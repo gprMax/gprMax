@@ -55,6 +55,14 @@ Eigenmode ports
   a physical wall, so a closed guide reduced by symmetry is classified like the
   full guide instead of reporting insufficient exterior geometry.
 
+Source and receiver names
+-------------------------
+
+* In ``src_steps``/``rx_steps`` runs, generated names such as ``Rx(x,y,z)`` now
+  follow the position used in each model run, with global grid indices under
+  MPI. They previously kept the position from the input. Names given by the
+  user are unchanged.
+
 The `changes since 4.0.2
 <https://github.com/gprMax/gprMax/compare/v.4.0.2...master>`_ lists revisions
 merged since the last release.
