@@ -129,11 +129,11 @@ For example, these declarations select TMz and TEz respectively:
 TM uses one internal cell and TE uses two internal cells on the invariant axis.
 The physical coordinates on that axis may be written as ``inf`` in commands
 that accept points or bounds; gprMax resolves lower and upper bounds to the
-appropriate faces of the reduced domain. For a single source or receiver,
-``inf`` on the invariant axis selects the active interior reference layer
-(rather than a TE boundary layer whose fields are constrained). On an
-in-plane axis, ``-inf`` selects the lower domain face and ``inf`` the upper
-face.
+appropriate faces of the reduced domain. For a single point - a source,
+receiver, or the centre of a ``#sphere`` or ``#ellipsoid`` - ``inf`` on the
+invariant axis selects the active interior reference layer (rather than a TE
+boundary layer whose fields are constrained). On an in-plane axis, ``-inf``
+selects the lower domain face and ``inf`` the upper face.
 
 .. note::
 
@@ -981,7 +981,7 @@ Allows you to output file(s) containing information about the geometry of a mode
 
 * ``f1 f2 f3`` are the lower left (x,y,z) coordinates of the volume of the geometry view in metres.
 * ``f4 f5 f6`` are the upper right (x,y,z) coordinates of the volume of the geometry view in metres.
-* ``f7 f8 f9`` are the spatial discretisation of the geometry view in metres. Typically these will be the same as the spatial discretisation of the model but they can be courser if desired.
+* ``f7 f8 f9`` are the spatial discretisation of the geometry view in metres. Typically these will be the same as the spatial discretisation of the model but they can be courser if desired. Each must be a finite value (``inf`` is not accepted).
 * ``file1`` is the filename of the file where the geometry view will be stored in the same directory as the input file.
 * ``c1`` can be either n (normal) or f (fine) which specifies whether to output the geometry information on a per-cell basis (n) or a per-cell-edge basis (f). The fine mode should be reserved for viewing detailed parts of the geometry that occupy small volumes, as using this mode can generate geometry files with large file sizes.
 
@@ -1132,13 +1132,28 @@ a later tagged volume replaces the older tag in its cells, while a later
 untagged volume clears those cells to tag ID zero. Consequently
 ``#cylinder: ... plastic n container`` followed by a smaller untagged
 free-space cylinder creates a tagged hollow shell. The tag must always be the
-last argument. To keep the positional grammar unambiguous and backward
-compatible, hash-command users must explicitly provide the preceding ``y`` or
+last argument. Hash-command users must explicitly provide the preceding ``y`` or
 ``n`` smoothing argument whenever a tag is present. A tagged
 ``#fractal_box`` must therefore provide its seed and smoothing arguments
 before the tag. Tags may contain letters, digits, ``_``, ``-``, ``.``, and
 ``:``; spaces are not permitted. The Python API does not require an explicit
 smoothing argument when ``tag`` is used.
+
+The final argument may also be written explicitly as ``tag=name``. This is
+recommended for generated input files. There is an ambiguity in the legacy
+form ``#box: ... a n c``: it can mean three directional materials, or material
+``a`` with smoothing off and tag ``c``. If ``n`` is a defined material ID,
+gprMax rejects this form rather than silently building an isotropic object.
+The same rule applies to ``y``, ``Y``, and ``N`` when that exact material ID
+exists, and to all the volumetric commands listed above. Material IDs are
+case-sensitive and are not globally reserved.
+
+Write ``#box: ... a n tag=c`` to request an isotropic tagged box explicitly.
+For three directional materials, use descriptive IDs such as ``mat_y`` rather
+than ``n``, or append a smoothing marker and tag after all three IDs:
+``#box: ... a n c n tag=body``. The Python API's separate ``material_id``,
+``material_ids``, and ``tag`` arguments do not have this ambiguity. For a
+fractal box, ``tag=name`` still follows the seed and smoothing arguments.
 
 Directional volumes use the three ordered x/y/z material IDs followed by
 the smoothing marker and tag, for example:
@@ -1196,6 +1211,7 @@ For example, to specify a sphere with centre at (0.5, 0.5, 0.5), radius 100 mm, 
 .. note::
 
     * Sphere objects are permitted to extend outwith the model domain if desired, however, only parts of object inside the domain will be created.
+    * In a 2D model the centre may use ``inf`` following the general 2D convention: on the invariant axis it selects the active interior reference layer, and on an in-plane axis ``-inf``/``inf`` place the centre on the lower/upper domain face (only the part of the sphere inside the domain is created). In a 3D model ``inf`` is not allowed in the centre. NaN is never a valid coordinate.
 
 #cylinder:
 ----------
@@ -1334,6 +1350,7 @@ For example, to specify an ellipsoid with centre at (0.045, 0.045, 0.045), and s
 .. note::
 
     * Ellipsoidal objects are permitted to extend outwith the model domain if desired, however, only parts of object inside the domain will be created.
+    * In a 2D model the centre may use ``inf`` following the general 2D convention: on the invariant axis it selects the active interior reference layer, and on an in-plane axis ``-inf``/``inf`` place the centre on the lower/upper domain face (only the part of the ellipsoid inside the domain is created). In a 3D model ``inf`` is not allowed in the centre. NaN is never a valid coordinate.
 
 .. _fractals:
 
@@ -1389,6 +1406,8 @@ Allows you to add rough surfaces to a ``#fractal_box`` in the model. A fractal d
 
 Up to six ``#add_rough_surface commands`` can be given for any ``#fractal_box`` corresponding to the six surfaces.
 
+The surface must discretise to at least 2 cells in size in at least one of its two in-plane directions. A footprint that is a single cell in both directions (including one that only rounds down to it, e.g. 1.4 x 1.4 cells) cannot express any roughness variation and is rejected with an error; a 1-cell-wide strip (e.g. 1 x N cells) still varies along its long direction and is accepted.
+
 For example, if a ``#fractal_box`` has been specified using: ``#fractal_box: 0 0 0 0.1 0.1 0.1 1.5 1 1 1 50 my_soil my_fractal_box`` then to apply a rough surface that varies between 85 mm and 110 mm (i.e. valleys that are up to 15 mm deep and peaks that are up to 10 mm tall) to the surface that is in the positive z direction, use ``#add_surface_roughness: 0 0 0.1 0.1 0.1 0.1 1.5 1 1 0.085 0.110 my_fractal_box``.
 
 #add_surface_water:
@@ -1427,6 +1446,8 @@ Allows you to add grass with roots to a ``#fractal_box`` in the model. The blade
 * ``i2`` is an optional parameter which controls the seeding of the random number generator used to create the fractals. By default (if you don't specify this parameter) the random number generator will be seeded by trying to read data from ``/dev/urandom`` (or the Windows analogue) if available or from the clock otherwise.
 
 For example, to apply 100 blades of grass that vary in height between 100 and 150 mm to the entire surface in the positive z direction of a ``#fractal_box`` that had been specified using ``#fractal_box: 0 0 0 0.1 0.1 0.1 1.5 1 1 50 my_soil my_fractal_box``, use ``#add_grass: 0 0 0.1 0.1 0.1 0.1 1.5 0.2 0.25 100 my_fractal_box``.
+
+As with ``#add_surface_roughness``, the surface must discretise to at least 2 cells in size in at least one of its two in-plane directions; a single cell in both directions is rejected with an error.
 
 .. note::
 
@@ -1471,6 +1492,7 @@ database. The syntax of the command is:
       objects without overwriting the surrounding cells.
     * The spatial resolution of the geometry objects must match the spatial resolution defined in the model.
     * The spatial resolution must be specified as a root attribute of the HDF5 file with the name ``dx_dy_dz`` equal to a tuple of floats, e.g. (0.002, 0.002, 0.002)
+    * The file may extend beyond the model domain: the part that lies outside is dropped (on every axis), the same way a file overhanging the domain's upper boundary always has been. A file that misses the domain entirely on any axis is rejected with an error. This is what makes the placement the toolboxes suggest usable: STLtoVoxel and STEPtoVoxel print the file's own origin as the suggested ``f1 f2 f3``, and that origin is negative whenever the source model has negative coordinates. Clipping a placement below the domain currently applies to serial runs only: under MPI such a placement still fails during the geometry view construction, which is separate follow-up work.
     * Legacy ``.txt`` material files are not accepted by the simulator.
       First convert the original HDF5/text pair using the
       :ref:`legacy_geometry_conversion` utility, then supply the converted
@@ -2088,6 +2110,7 @@ For example, to specify a discrete plane wave in a TFSF box (0.010, 0.010, 0.010
 .. note::
 
     * Plane waves support non-dispersive dielectric backgrounds and multi-pole Debye, Lorentz, and Drude media. They do not currently support ``user``-defined waveforms.
+    * The TFSF box must lie strictly inside the model domain: no face may coincide with a domain boundary. Beyond such a face there is no scattered-field region and the auxiliary one-dimensional grid has no cells outside the domain projection, so the corrections there would be ill-defined. Use ``#plane_wave_axial`` for normally incident waves that fill or half-fill the domain; its box may span the domain.
     * The plane-wave command must be defined on the main grid. Its TFSF box may contain a complete subgrid, but must strictly enclose the subgrid's HSG outer coupling surface wherever the two regions overlap.
     * MPI domain decomposition is supported. Every rank advances an identical, small auxiliary one-dimensional DPW, while TFSF corrections are restricted to the Yee components owned by that rank. This adds no per-timestep plane-wave communication beyond the normal field-halo exchange.
     * This plane wave implementation was based on an initial implementation made possible by a `Google Summer of Code <https://summerofcode.withgoogle.com/>`_ (GSoC) project and `more details can be found in the original pull request <https://github.com/gprMax/gprMax/pull/373>`_.
@@ -2116,6 +2139,7 @@ For example, to specify a discrete plane wave in a TFSF box (0.010, 0.010, 0.010
 .. note::
 
     * Plane waves support non-dispersive dielectric backgrounds and multi-pole Debye, Lorentz, and Drude media. They do not currently support ``user``-defined waveforms.
+    * The TFSF box must lie strictly inside the model domain: no face may coincide with a domain boundary. Beyond such a face there is no scattered-field region and the auxiliary one-dimensional grid has no cells outside the domain projection, so the corrections there would be ill-defined. Use ``#plane_wave_axial`` for normally incident waves that fill or half-fill the domain; its box may span the domain.
     * The plane-wave command must be defined on the main grid. Its TFSF box may contain a complete subgrid, but must strictly enclose the subgrid's HSG outer coupling surface wherever the two regions overlap.
     * MPI domain decomposition is supported. Every rank advances an identical, small auxiliary one-dimensional DPW, while TFSF corrections are restricted to the Yee components owned by that rank. This adds no per-timestep plane-wave communication beyond the normal field-halo exchange.
     * This plane wave implementation was based on an initial implementation made possible by a `Google Summer of Code <https://summerofcode.withgoogle.com/>`_ (GSoC) project and `more details can be found in the original pull request <https://github.com/gprMax/gprMax/pull/373>`_.
@@ -2145,6 +2169,7 @@ For example, to specify a discrete plane wave in a TFSF box (0.010, 0.010, 0.010
 
     * For simulations that do not involve half-space setups it is recommended to use either the ``#plane_wave_angles`` or ``#plane_wave_vector`` commands instead as the formulations are more efficient and faster if the background medium of propagation for the plane wave is homogeneous.
     * Plane waves support non-dispersive dielectric layers and multi-pole Debye, Lorentz, and Drude layers. They do not currently support ``user``-defined waveforms.
+    * The TFSF box may span the model domain: faces that coincide with domain boundaries are allowed (unlike ``#plane_wave_angles`` and ``#plane_wave_vector``, which require the box strictly inside the domain).
     * The plane-wave command must be defined on the main grid. Its TFSF box may contain a complete subgrid, but must strictly enclose the subgrid's HSG outer coupling surface wherever the two regions overlap.
     * MPI domain decomposition is supported. The layered one-dimensional material profile is assembled collectively once during model construction using the actual electric, magnetic, and dispersive update-coefficient rows. The compact auxiliary profile is then replicated, and the timestep loop requires no plane-wave-specific MPI communication.
     * This plane wave implementation was based on an initial implementation made possible by a `Google Summer of Code <https://summerofcode.withgoogle.com/>`_ (GSoC) project and `more details can be found in the original pull request <https://github.com/gprMax/gprMax/pull/373>`_.
@@ -2450,7 +2475,7 @@ Provides a simple method of defining multiple output points in the model. The sy
     #rx_array: f1 f2 f3 f4 f5 f6 f7 f8 f9
 
 * ``f1 f2 f3`` are the lower left (x,y,z) coordinates of the output line/rectangle/volume, and ``f4 f5 f6`` are the upper right (x,y,z) coordinates of the output line/rectangle/volume.
-* ``f7 f8 f9`` are the increments (x,y,z) which define the number of output points in each direction. ``f7``, ``f8``, or  ``f9`` can be set to zero to prevent any output points in a particular direction. Otherwise, the minimum value of ``f7`` is :math:`\Delta x`, the minimum value of ``f8`` is :math:`\Delta y`, and the minimum value of ``f9`` is :math:`\Delta z`.
+* ``f7 f8 f9`` are the increments (x,y,z) which define the number of output points in each direction. ``f7``, ``f8``, or  ``f9`` can be set to zero to prevent any output points in a particular direction. Otherwise, the minimum value of ``f7`` is :math:`\Delta x`, the minimum value of ``f8`` is :math:`\Delta y`, and the minimum value of ``f9`` is :math:`\Delta z`. Each must be a finite value - use zero, not ``inf``, to suppress output points in a direction.
 
 Automatic voltage-source port output
 ------------------------------------
@@ -2509,6 +2534,10 @@ grid at its own timestep and writes
 to the main grid or the subgrid. See :ref:`sar-output` for the formulation and
 datasets, and :ref:`sar-2d-cylinder-validation` for analytical TMz and TEz
 validation against homogeneous lossy-cylinder series.
+
+This hash command uses the recommended rectangular temporal window. It has
+no positional window argument. For the optional Python API ``hann_end`` taper
+and the cautions on full Hann, see :ref:`sar-temporal-windows`.
 
 For port-power normalisation, replace the numeric target amplitude by
 ``incident_power`` or ``accepted_power`` and insert the target power in watts
@@ -2578,6 +2607,11 @@ The output is written to ``/radiometry/<output ID>`` and contains local
 absorbed-power density, normalised absorption density, and per-tag integrals.
 It does not require ``#material_density``. See :ref:`radiometry-output` for
 the dimensional meaning of each normalisation.
+
+Like ``#sar``, this hash command uses a rectangular temporal window. The
+Python API's alternatives and their limitations are described in
+:ref:`sar-temporal-windows`; full Hann is not recommended for transient
+radiometric weights.
 
 .. warning::
 
@@ -2863,7 +2897,7 @@ or
 
 * ``f1 f2 f3`` are the lower left (x,y,z) coordinates of the volume of the snapshot in metres.
 * ``f4 f5 f6`` are the upper right (x,y,z) coordinates of the volume of the snapshot in metres.
-* ``f7 f8 f9`` are the spatial discretisation of the snapshot in metres.
+* ``f7 f8 f9`` are the spatial discretisation of the snapshot in metres. Each must be a finite value; in a 2D model any finite value on the invariant axis exports the single live plane, so ``inf`` is not accepted there.
 * ``f10`` or ``i1`` are the time in seconds (float) or the zero-based iteration number (integer) which denote the electric-field time level at which the snapshot will be taken.
 * ``file1`` is the name of the file where the snapshot will be stored. Snapshot files are automatically stored in a directory with the name of the input file appended with '_snaps'. For multiple model runs each model run will have its own directory, i.e. '_snaps1', 'snaps2' etc...
 
@@ -2987,7 +3021,7 @@ point and an equivalent-current frequency-domain radiation pattern:
 
     #ntff_surface: 0.03 0.03 0.03 0.07 0.07 0.07 radiation_surface
     #ksir_time_rx: 0.12 0.05 0.05 radiation_surface transient Ez first_arrival
-    #ntff_frequency: radiation_surface antenna_band 0.8e9 1.0e9 1.2e9 hann
+    #ntff_frequency: radiation_surface antenna_band 0.8e9 1.0e9 1.2e9 rectangular
     #ntff_far_field_array: 0 180 5 0 360 5 antenna_band pattern Etheta Ephi radiation_intensity
 
 The observation point may lie outside the FDTD domain because KSIR evaluates
@@ -3079,8 +3113,8 @@ Declares a streaming frequency transform for a previously defined surface:
     #ksir_frequency: surface_id transform_id f1 [f2 ...] [window]
 
 ``transform_id`` must be globally unique. At least one non-negative frequency
-is required. The optional final ``window`` is ``rectangular`` (the default) or
-``hann``. Frequencies above the temporal Nyquist limit are rejected rather
+is required. The optional final ``window`` is ``rectangular`` (the default),
+``hann_end``, or ``hann``. Frequencies above the temporal Nyquist limit are rejected rather
 than being silently aliased. Frequencies are accumulated directly during time
 stepping; field histories are not retained. Surface phasors are saved under
 the transform's HDF5 group so that it remains useful even when it has no receiver
@@ -3090,16 +3124,55 @@ The engineering convention is used throughout: phasors have time dependence
 ``exp(+j*omega*t)``, the forward transform kernel is ``exp(-j*omega*t)``, and
 the outgoing Green function contains ``exp(-j*k*R)``.
 
-A frequency transform still requires a sufficiently long FDTD time window.
-The ``hann`` window reduces leakage from a truncated non-zero tail, but it is
-not a replacement for allowing the physical surface fields to decay. A
-``rectangular`` window retains the unmodified engineering phasor and is
-required by gain normalisation, but is more sensitive to end-of-record
-truncation.
+.. _ntff-frequency-windows:
+
+Choosing a frequency-transform window
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+These choices apply to KSIR, equivalent-current NTFF, and layered NTFF
+frequency transforms. They weight the recorded fields, not the FDTD updates.
+
+* ``rectangular`` applies no taper and is recommended for transient radiation
+  and scattering calculations. Run long enough for the relevant fields to
+  decay, and check convergence by extending the time window.
+* ``hann_end`` is an optional **end-only** taper. For ``N > 1`` samples, set
+  ``u = n / (N - 1)``. The weight is exactly one for ``u <= 0.8``, then
+  ``0.5 * (1 + cos(pi * (u - 0.8) / 0.2))`` to zero at the last sample.
+  Thus only the final 20% of the sample interval is tapered. A one-sample
+  record retains weight one. This is a falling half-Hann at the end, **not**
+  a half-Hann declining throughout the run. The fixed taper fraction is
+  recorded as ``window_taper_fraction`` in HDF5; the window name is included
+  in saved-surface compatibility checks.
+* ``hann`` retains the existing full symmetric Hann, zero at both ends and
+  largest at mid-record. It is **not recommended for transient far-field or
+  RCS amplitudes**: it suppresses early pulses, and extending the simulation
+  changes their weights even when the response has already decayed. Its
+  behaviour is unchanged for compatibility with existing calculations.
+
+.. warning::
+
+   Use ``hann_end`` with care: the useful response on every sampled surface
+   must have decayed before the taper starts. It suppresses any physical
+   late-time radiation or ringing that remains, and cannot recover a missing
+   resonant tail. Neither taper makes a too-short simulation physically
+   converged. Compare with longer, untapered runs before interpreting amplitudes.
+
+The incident plane-wave spectrum used for RCS receives the same weights,
+but incident and scattered fields arrive at different times; windowing does
+not generally cancel in their ratio. A scalar window-gain correction cannot
+generally restore the transient spectrum. Gain, realised gain, and
+port-normalised efficiency still require ``rectangular``. A window may also
+change a radiation pattern, not just its overall scale.
 
 .. code-block:: none
 
-    #ksir_frequency: radiation_surface antenna_band 0.8e9 1.0e9 1.2e9 hann
+    #ksir_frequency: radiation_surface antenna_band 0.8e9 1.0e9 1.2e9 rectangular
+
+To opt into the end-only taper after verifying adequate field decay:
+
+.. code-block:: none
+
+    #ksir_frequency: radiation_surface tapered_band 0.8e9 1.0e9 1.2e9 hann_end
 
 #ntff_frequency:
 ----------------
@@ -3167,7 +3240,7 @@ surfaces are not yet enabled.
 
 .. code-block:: none
 
-    #ntff_frequency: radiation_surface current_band 0.8e9 1.0e9 1.2e9 hann
+    #ntff_frequency: radiation_surface current_band 0.8e9 1.0e9 1.2e9 rectangular
 
 #ntff_layered_background:
 -------------------------
@@ -3772,6 +3845,8 @@ Allows you to control the number of cells (thickness) of PML that are used on th
 * ``i5`` is the number of cells of PML to use on the side of the model domain furthest from the origin of the y-axis (ymax).
 * ``i6`` is the number of cells of PML to use on the side of the model domain furthest from the origin of the z-axis (zmax).
 * ``i1 i2 i3 i4 i5 i6`` may be set to zero to turn off the PML on a specific side of the model domain.
+
+In a 2D model the invariant axis carries no PML: it is switched off automatically, and a 1-cell (TM) or 2-cell (TE) axis cannot host opposing PML slabs anyway. The single-value form can still be used in a 2D model; it then applies to the transverse faces only, and any cells requested for the invariant axis are dropped with a message. A face with a declared ``#symmetry_boundary`` also carries no PML, and is excluded when the command checks that the requested cells fit the domain.
 
 For example to use a PML with 20 cells (thicker than the default 10 cells) on only the z-axis sides of the domain use:
 

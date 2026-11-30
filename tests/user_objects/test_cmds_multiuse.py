@@ -59,6 +59,8 @@ from gprMax.user_objects.cmds_multiuse import (
 
 from .conftest import make_waveform
 
+INF = float("inf")
+
 # ---------------------------------------------------------------------------
 # ExcitationFile
 # ---------------------------------------------------------------------------
@@ -110,9 +112,7 @@ class TestExcitationFile:
             ("pulse\n0\n", "at least two"),
         ],
     )
-    def test_build_rejects_invalid_waveform_tables(
-        self, stub_grid, tmp_path, content, error
-    ):
+    def test_build_rejects_invalid_waveform_tables(self, stub_grid, tmp_path, content, error):
         path = tmp_path / "invalid.txt"
         path.write_text(content, encoding="utf-8")
 
@@ -221,9 +221,7 @@ class TestVoltageSource:
     @pytest.mark.parametrize("resistance", [np.nan, np.inf])
     def test_validate_rejects_non_finite_resistance(self, stub_grid, resistance):
         stub_grid.waveforms.append(make_waveform("wf1"))
-        v = VoltageSource(
-            p1=(0, 0, 0), polarisation="x", resistance=resistance, waveform_id="wf1"
-        )
+        v = VoltageSource(p1=(0, 0, 0), polarisation="x", resistance=resistance, waveform_id="wf1")
         with pytest.raises(ValueError, match="finite source resistance"):
             v._validate_parameters(stub_grid)
 
@@ -425,7 +423,6 @@ class TestDPWVectorMOverwriteBug:
 
 
 class TestDPWPrecomputeValidation:
-
     @pytest.mark.parametrize(
         "cls",
         [DiscretePlaneWaveAngles, DiscretePlaneWaveVector, DiscretePlaneWaveAxial],
@@ -461,6 +458,7 @@ class TestRx:
         assert r.order == 7
         assert r.hash == "#rx"
 
+
 # ---------------------------------------------------------------------------
 # RxArray
 # ---------------------------------------------------------------------------
@@ -488,8 +486,13 @@ class TestRxArrayBoundsValidation:
 
         uip = MagicMock()
         uip.resolve_inf_point.side_effect = lambda point, role=None: point
-        uip.check_src_rx_point.side_effect = [(True, np.array([0, 0, 0])), (True, np.array([10, 20, 30]))]
-        uip.discretise_static_point.side_effect = lambda point: np.rint(np.asarray(point) / stub_grid.dl).astype(int)
+        uip.check_src_rx_point.side_effect = [
+            (True, np.array([0, 0, 0])),
+            (True, np.array([10, 20, 30])),
+        ]
+        uip.discretise_static_point.side_effect = lambda point: np.rint(
+            np.asarray(point) / stub_grid.dl
+        ).astype(int)
 
         # Mock Rx so its inner build chain does not run; we just want to
         # observe the two check_src_rx_point arguments.
@@ -504,6 +507,20 @@ class TestRxArrayBoundsValidation:
         assert calls[0].args == (lower, a.params_str(), "lower")
         assert calls[1].args == (upper, a.params_str(), "upper")
         assert a.lower_point == lower and a.upper_point == upper
+
+    @pytest.mark.parametrize("step", [INF, float("nan")])
+    def test_non_finite_step_is_rejected(self, stub_grid, step):
+        """inf/nan used to crash in round_int before the step checks ran."""
+        a = RxArray(p1=(0.0, 0.0, 0.0), p2=(0.01, 0.0, 0.0), dl=(0.01, 0.0, step))
+        uip = MagicMock()
+        uip.resolve_inf_point.side_effect = lambda point, role=None: point
+        uip.check_src_rx_point.side_effect = [
+            (True, np.array([0, 0, 0])),
+            (True, np.array([10, 0, 0])),
+        ]
+        with patch.object(RxArray, "_create_uip", return_value=uip):
+            with pytest.raises(ValueError, match="the step size must be a finite value"):
+                a.build(stub_grid)
 
 
 # ---------------------------------------------------------------------------
@@ -529,23 +546,29 @@ class TestMaterial:
 
     def test_build_rejects_low_er(self, stub_grid):
         m = Material(er=0.5, se=0.0, mr=1.0, sm=0.0, id="x")
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="one or greater for static"):
             m.build(stub_grid)
 
     def test_build_rejects_low_mr(self, stub_grid):
         m = Material(er=1.0, se=0.0, mr=0.5, sm=0.0, id="x")
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="one or greater for magnetic"):
             m.build(stub_grid)
 
     def test_build_rejects_negative_sm(self, stub_grid):
         m = Material(er=1.0, se=0.0, mr=1.0, sm=-1.0, id="x")
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="non-negative value for magnetic loss"):
             m.build(stub_grid)
 
     @pytest.mark.parametrize(
         "field,value",
-        [("er", np.nan), ("er", np.inf), ("mr", np.nan), ("mr", np.inf),
-         ("se", np.nan), ("sm", np.nan)],
+        [
+            ("er", np.nan),
+            ("er", np.inf),
+            ("mr", np.nan),
+            ("mr", np.inf),
+            ("se", np.nan),
+            ("sm", np.nan),
+        ],
     )
     def test_build_rejects_non_finite_non_pec_parameters(self, stub_grid, field, value):
         values = {"er": 2.0, "se": 0.0, "mr": 1.0, "sm": 0.0, "id": "bad"}
@@ -565,7 +588,7 @@ class TestMaterial:
         m1 = Material(er=2.0, se=0.0, mr=1.0, sm=0.0, id="dup")
         m1.build(stub_grid)
         m2 = Material(er=3.0, se=0.0, mr=1.0, sm=0.0, id="dup")
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="already exists"):
             m2.build(stub_grid)
 
     def test_build_missing_kwarg_raises(self, stub_grid):
@@ -764,6 +787,45 @@ class TestSoilPeplinski:
         with pytest.raises(ValueError, match="must all be finite"):
             soil.build(stub_grid)
 
+    def test_build_rejects_sand_plus_clay_exceeding_one(self, stub_grid):
+        soil = SoilPeplinski(
+            sand_fraction=0.7,
+            clay_fraction=0.4,
+            bulk_density=2.0,
+            sand_density=2.66,
+            water_fraction_lower=0.001,
+            water_fraction_upper=0.25,
+            id="soil1",
+        )
+        with pytest.raises(ValueError, match="sum of the sand and clay fractions to not exceed 1"):
+            soil.build(stub_grid)
+
+    def test_build_rejects_bulk_density_exceeding_sand_density(self, stub_grid):
+        soil = SoilPeplinski(
+            sand_fraction=0.5,
+            clay_fraction=0.5,
+            bulk_density=3.0,
+            sand_density=2.66,
+            water_fraction_lower=0.001,
+            water_fraction_upper=0.25,
+            id="soil1",
+        )
+        with pytest.raises(ValueError, match="bulk density to be less than the sand"):
+            soil.build(stub_grid)
+
+    def test_build_rejects_zero_bulk_density(self, stub_grid):
+        soil = SoilPeplinski(
+            sand_fraction=0.5,
+            clay_fraction=0.5,
+            bulk_density=0.0,
+            sand_density=2.66,
+            water_fraction_lower=0.001,
+            water_fraction_upper=0.25,
+            id="soil1",
+        )
+        with pytest.raises(ValueError, match="positive value for the bulk density"):
+            soil.build(stub_grid)
+
 
 # ---------------------------------------------------------------------------
 # MaterialRange / MaterialList
@@ -806,8 +868,14 @@ class TestMaterialRange:
         return MaterialRange(**values)
 
     def test_build_rejects_negative_upper_magnetic_loss(self, stub_grid):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="upper range of magnetic loss"):
             self._make(ro_upper=-0.1).build(stub_grid)
+
+    def test_build_rejects_duplicate_id(self, stub_grid):
+        m = self._make()
+        m.build(stub_grid)
+        with pytest.raises(ValueError, match="already exists"):
+            self._make().build(stub_grid)
 
     @pytest.mark.parametrize(
         "overrides",
@@ -831,6 +899,12 @@ class TestMaterialList:
     def test_constructor_stores_kwargs(self):
         m = MaterialList(list_of_materials=["m1", "m2"], id="list1")
         assert m.kwargs["list_of_materials"] == ["m1", "m2"]
+
+    def test_build_rejects_duplicate_id(self, stub_grid):
+        m = MaterialList(list_of_materials=["m1", "m2"], id="list1")
+        m.build(stub_grid)
+        with pytest.raises(ValueError, match="already exists"):
+            m.build(stub_grid)
 
 
 class TestMaterialListHash:
@@ -866,19 +940,25 @@ class TestMaterialCrim:
         assert material.hash == "#material_crim"
 
     @pytest.mark.parametrize(
-        "overrides",
+        "overrides,match",
         [
-            {"matrix_fraction": -0.1},
-            {"fraction_lower": -0.1},
-            {"fraction_lower": 0.4, "fraction_upper": 0.3},
-            {"matrix_fraction": 0.8, "fraction_upper": 0.3},
-            {"f_min": 0},
-            {"f_min": 2e9, "f_max": 1e9},
-            {"a": 0},
-            {"a": np.nan},
+            ({"matrix_fraction": -0.1}, "matrix fraction to be between 0 and 1"),
+            ({"fraction_lower": -0.1}, "lower limit of the dispersive volumetric fraction"),
+            (
+                {"fraction_lower": 0.4, "fraction_upper": 0.3},
+                "lower limit of the dispersive volumetric fraction to be less than or equal to the upper limit",
+            ),
+            (
+                {"matrix_fraction": 0.8, "fraction_upper": 0.3},
+                "matrix fraction plus the upper limit",
+            ),
+            ({"f_min": 0}, "positive values for f_min and f_max"),
+            ({"f_min": 2e9, "f_max": 1e9}, "f_min to be less than f_max"),
+            ({"a": 0}, "positive value for the shape factor"),
+            ({"a": np.nan}, "finite"),
         ],
     )
-    def test_build_rejects_invalid_parameters(self, stub_grid, overrides):
+    def test_build_rejects_invalid_parameters(self, stub_grid, overrides, match):
         kwargs = {
             "matrix_id": "sand",
             "matrix_fraction": 0.6,
@@ -892,7 +972,23 @@ class TestMaterialCrim:
         }
         kwargs.update(overrides)
 
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=match):
+            MaterialCrim(**kwargs).build(stub_grid)
+
+    def test_build_rejects_duplicate_id(self, stub_grid):
+        kwargs = {
+            "matrix_id": "sand",
+            "matrix_fraction": 0.6,
+            "dispersive_id": "water",
+            "fraction_lower": 0.02,
+            "fraction_upper": 0.35,
+            "f_min": 1e6,
+            "f_max": 3e9,
+            "a": 0.5,
+            "id": "wetsand",
+        }
+        MaterialCrim(**kwargs).build(stub_grid)
+        with pytest.raises(ValueError, match="already exists"):
             MaterialCrim(**kwargs).build(stub_grid)
 
     def test_build_registers_mixing_model(self, stub_grid):
