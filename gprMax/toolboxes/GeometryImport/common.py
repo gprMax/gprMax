@@ -339,11 +339,6 @@ def write_geometry_hdf5(
             raise ValueError("material data references an index absent from material_keys")
     else:
         keys = None
-    xyz = None
-    if origin is not None:
-        xyz = tuple(float(value) for value in origin)
-        if len(xyz) != 3 or not np.isfinite(xyz).all():
-            raise ValueError("origin must contain three finite coordinates")
     tags, names = _validate_tags(tag_data, tag_names, materials.shape)
 
     with atomic_output_path(path) as temporary:
@@ -358,29 +353,13 @@ def write_geometry_hdf5(
             if material_database is not None:
                 h5.attrs["MaterialDatabase"] = str(material_database)
                 h5.attrs["MaterialDatabaseSchemaVersion"] = 1
-            _write_tag_datasets(h5, tags, names, compression=compression)
-    _validate_tags(tag_data, tag_names, materials.shape)
-
-    target_path = Path(path)
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    with atomic_output_path(target_path) as temporary, h5py.File(temporary, "w") as h5:
-        h5.create_dataset("data", data=materials, compression=compression)
-        h5.attrs["dx_dy_dz"] = dxyz
-        h5.attrs["shape_nxyz"] = materials.shape
-        if xyz is not None:
-            h5.attrs["origin_xyz"] = xyz
-        if keys is not None:
-            h5.create_dataset("material_keys", data=np.asarray(keys, dtype="S"))
-        if material_database is not None:
-            h5.attrs["MaterialDatabase"] = str(material_database)
-            h5.attrs["MaterialDatabaseSchemaVersion"] = 1
-        write_tag_datasets(
-            h5,
-            tag_data,
-            tag_names,
-            shape=materials.shape,
-            compression=compression,
-        )
+            write_tag_datasets(
+                h5,
+                tags,
+                names,
+                shape=materials.shape,
+                compression=compression,
+            )
 
 
 def write_geometry_preview(
