@@ -77,14 +77,30 @@ def test_transmission_line_host_arrays_pack_state_and_activity(float64_config):
 
     arrays = transmission_line_host_arrays([line], grid)
 
-    # The host reproduces the CPU source's direct iteration*dt comparison;
-    # 3*0.1 is slightly greater than the requested stop time 0.3.
-    assert arrays["info"].tolist() == [[2, 3, 4, 2, 0, 3, 1, 2, 2, 2]]
+    # The stop time no longer bounds the packed activity: the line stays
+    # active from its first in-window iteration to the final iteration.
+    assert arrays["info"].tolist() == [[2, 3, 4, 2, 0, 3, 1, 2, 2, 3]]
     np.testing.assert_array_equal(arrays["voltage"], line.voltage)
     np.testing.assert_array_equal(arrays["current"], line.current)
     np.testing.assert_array_equal(arrays["waveform_whole"][0], line.waveformvalues_wholedt)
     np.testing.assert_array_equal(arrays["waveform_half"][0], line.waveformvalues_halfdt)
     assert arrays["resistance"].dtype == np.float64
+
+
+def test_transmission_line_host_arrays_activity_spans_to_final_iteration(float64_config):
+    grid = SimpleNamespace(iterations=4, dt=0.1)
+
+    inside = _line()
+    inside.start, inside.stop = 0.1, 0.2
+    arrays = transmission_line_host_arrays([inside], grid)
+    # Active from iteration 1; the stop at 0.2 does not end device activity.
+    assert arrays["info"][0, 8:].tolist() == [1, 3]
+
+    beyond = _line()
+    beyond.start, beyond.stop = 10.0, 20.0
+    arrays = transmission_line_host_arrays([beyond], grid)
+    # A line whose window starts after the run keeps the never-active sentinel.
+    assert arrays["info"][0, 8:].tolist() == [1, 0]
 
 
 def test_transmission_line_host_arrays_keep_coincident_line_states_separate(float64_config):
