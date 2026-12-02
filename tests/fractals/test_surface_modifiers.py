@@ -365,15 +365,18 @@ class TestAddGrassBuild:
 
     def test_blade_heights_are_sparse_and_within_range(self, boxed_grid):
         # The height-map becomes a probability distribution, then discrete
-        # blade heights: zero where there is no blade, a height in range
-        # where there is one.
+        # blade heights: zero where there is no blade, a height in the
+        # requested range (both limits inclusive) where there is one.
         AddGrass(**GRASS_KWARGS).build(boxed_grid)
         heights = volume_of(boxed_grid).fractalsurfaces[0].fractalsurface
         assert heights.shape == (8, 8)
         planted = heights[heights > 0]
         assert planted.size > 0
         assert np.all(planted >= 11)
-        assert np.all(planted < 14)
+        assert np.all(planted <= 14)
+        # The upper limit itself is drawable. With the previous half-open
+        # randint no blade could ever reach it.
+        assert 14 in planted
 
     def test_grass_is_created_as_a_material(self, boxed_grid):
         AddGrass(**GRASS_KWARGS).build(boxed_grid)
@@ -423,6 +426,24 @@ class TestAddGrassValidation:
     def test_negative_blade_heights_raise(self, boxed_grid, limits):
         with pytest.raises(ValueError):
             AddGrass(**{**GRASS_KWARGS, "limits": limits}).build(boxed_grid)
+
+    # The box face sits at cell 10 (HIGH = 0.010), so any upper limit that
+    # discretises to 10 or below leaves no room for a blade.
+    @pytest.mark.parametrize("limits", [(0.005, 0.010), (0.005, 0.009)])
+    def test_an_upper_limit_at_or_below_the_box_face_raises(self, boxed_grid, limits):
+        # Every drawn top would land inside the box and fill no cells.
+        with pytest.raises(ValueError, match="contains no blade height"):
+            AddGrass(**{**GRASS_KWARGS, "limits": limits}).build(boxed_grid)
+
+    def test_a_sub_cell_height_range_builds_at_one_height(self, boxed_grid):
+        # Both limits discretise to cell 13. This used to crash inside
+        # randint with "low >= high"; now every blade takes that single
+        # height.
+        AddGrass(**{**GRASS_KWARGS, "limits": (0.0126, 0.0134)}).build(boxed_grid)
+        heights = volume_of(boxed_grid).fractalsurfaces[0].fractalsurface
+        planted = heights[heights > 0]
+        assert planted.size > 0
+        assert np.all(planted == 13)
 
     @pytest.mark.parametrize(
         "p1, p2",

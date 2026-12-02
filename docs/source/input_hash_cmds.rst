@@ -1447,6 +1447,8 @@ Allows you to add grass with roots to a ``#fractal_box`` in the model. The blade
 
 For example, to apply 100 blades of grass that vary in height between 100 and 150 mm to the entire surface in the positive z direction of a ``#fractal_box`` that had been specified using ``#fractal_box: 0 0 0 0.1 0.1 0.1 1.5 1 1 50 my_soil my_fractal_box``, use ``#add_grass: 0 0 0.1 0.1 0.1 0.1 1.5 0.2 0.25 100 my_fractal_box``.
 
+The two limits are the coordinates of the blade tops, and blades are produced across the whole range after discretisation: a blade whose top discretises to the upper limit can be drawn, and its height is its top cell minus the fractal box surface cell. An upper limit that discretises to the fractal box surface or below is rejected with an error, because no blade of any height fits between the surface and the limit. A range narrower than one grid cell, where both limits discretise to the same cell, gives every blade that single height.
+
 As with ``#add_surface_roughness``, the surface must discretise to at least 2 cells in size in at least one of its two in-plane directions; a single cell in both directions is rejected with an error.
 
 .. note::
