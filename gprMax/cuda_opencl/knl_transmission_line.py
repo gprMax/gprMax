@@ -93,7 +93,10 @@ update_transmission_line_magnetic = {
         """
     // tl_info columns: x, y, z, polarisation, state offset, line length,
     // source position, antenna position, first active iteration, last active
-    // iteration. One work-item advances one complete line.
+    // iteration (the final iteration of the run). The activity window spans
+    // first_active to the end of the run; the excitation stop time bounds
+    // only the precomputed, already-windowed drive. One work-item advances
+    // one complete line.
 
     $CUDA_IDX
 
@@ -112,7 +115,10 @@ update_transmission_line_magnetic = {
 
         // CPU output is sampled at the start of the time step. The line state
         // has not changed during the bulk H update, so storing it here is
-        // equivalent and avoids an additional device-kernel launch.
+        // equivalent and avoids an additional device-kernel launch. The store
+        // precedes the refresh and advance below, so it stays equivalent on
+        // every post-start iteration now that the line keeps advancing after
+        // the excitation stop.
         Vtotal[i * $NY_TLOUTPUTS + iteration] = voltage[antenna];
         Itotal[i * $NY_TLOUTPUTS + iteration] = current[antenna];
 
