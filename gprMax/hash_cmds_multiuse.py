@@ -20,6 +20,7 @@ import logging
 import numpy as np
 
 import gprMax.config as config
+from gprMax.ntff.frequency_domain import WINDOWS as NTFF_WINDOWS
 from gprMax.surface_impedance_presets import DEFAULT_METAL_FIT_ORDER, DEFAULT_METAL_FIT_TOLERANCE
 
 from .user_objects.cmds_multiuse import (
@@ -536,7 +537,8 @@ def process_multicmds(multicmds):
         tracking_config_keys = {
             "residual_tolerance", "beta_drift_tolerance", "verification_overlap",
             "edge_fraction_max", "tracking_overlap", "assignment_margin", "subspace_margin", "unmatched_cost",
-            "cluster_gap", "extra_candidates", "max_depth", "min_relative_step", "max_solves",
+            "cluster_gap", "extra_candidates", "max_depth", "min_relative_step", "max_solves", "midpoint_tolerance",
+            "midpoint_refinement",
         }
         tracking_values = {
             key: options.pop(key) for key in tuple(options) if key in tracking_config_keys
@@ -1061,7 +1063,7 @@ def process_multicmds(multicmds):
                     f"'{cmdname}: {cmdinstance}' requires a surface ID, transform ID, and one or more frequencies"
                 )
             window = "rectangular"
-            if tokens[-1].lower() in ("rectangular", "hann"):
+            if tokens[-1].lower() in NTFF_WINDOWS:
                 window = tokens.pop().lower()
             if len(tokens) < 3:
                 raise ValueError(f"{cmdname} requires at least one frequency")
@@ -1083,7 +1085,7 @@ def process_multicmds(multicmds):
                     f"'{cmdname}: {cmdinstance}' requires a surface ID, transform ID, and one or more frequencies"
                 )
             window = "rectangular"
-            if tokens[-1].lower() in ("rectangular", "hann"):
+            if tokens[-1].lower() in NTFF_WINDOWS:
                 window = tokens.pop().lower()
             if len(tokens) < 3:
                 raise ValueError(f"{cmdname} requires at least one frequency")
@@ -1126,7 +1128,7 @@ def process_multicmds(multicmds):
                     "background ID, and one or more frequencies"
                 )
             window = "rectangular"
-            if tokens[-1].lower() in ("rectangular", "hann"):
+            if tokens[-1].lower() in NTFF_WINDOWS:
                 window = tokens.pop().lower()
             if len(tokens) < 4:
                 raise ValueError(f"{cmdname} requires at least one frequency")
