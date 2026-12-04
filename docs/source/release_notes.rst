@@ -52,6 +52,21 @@ Eigenmode ports
   a physical wall, so a closed guide reduced by symmetry is classified like the
   full guide instead of reporting insufficient exterior geometry.
 
+Fractal surfaces
+----------------
+
+* ``#add_grass`` now delivers blade heights across the whole requested range.
+  The blade top is drawn from the discretised height limits inclusively, so a
+  blade can reach the upper limit, and its height is measured from the fractal
+  box surface to its top cell. Previously every blade stopped one grid cell
+  short of the requested maximum: the documentation's own example produced
+  blades between 100 and 148 mm instead of 100 and 150 mm. A height range
+  narrower than one grid cell crashed the build with ``ValueError: low >=
+  high``; such a range now gives every blade that single height. An upper
+  limit that discretises to the fractal box surface or below is rejected with
+  an error instead of silently planting blades that never appear. Seeded grass
+  models produce a different blade-height distribution than previous releases.
+
 The `changes since 4.0.2
 <https://github.com/gprMax/gprMax/compare/v.4.0.2...master>`_ lists revisions
 merged since the last release.
