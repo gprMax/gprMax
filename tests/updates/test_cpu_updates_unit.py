@@ -90,42 +90,45 @@ class TestConstruction:
 
 
 class TestStoreOutputs:
-    """``store_outputs`` delegates to ``fields_outputs.store_outputs``."""
+    """``store_outputs`` stores through one ``fields_outputs.ReceiverOutputs``."""
 
-    def test_delegates_to_the_module_level_function(self, monkeypatch, make_wiring_grid, recorder):
-        """Patched on ``cpu_updates``, where the name was bound at import."""
-        spy = recorder("store_outputs")
-        monkeypatch.setattr(cpu_updates_module, "store_outputs_cpu", spy)
+    @pytest.fixture
+    def receiver_outputs(self, monkeypatch, recorder):
+        """Replace ``ReceiverOutputs`` where ``cpu_updates`` bound it at import."""
+        built = []
 
+        class FakeReceiverOutputs:
+            def __init__(self, grid):
+                self.grid = grid
+                self.store = recorder("store")
+                built.append(self)
+
+        monkeypatch.setattr(cpu_updates_module, "ReceiverOutputs", FakeReceiverOutputs)
+        return built
+
+    def test_builds_the_receiver_store_for_its_own_grid(self, make_wiring_grid, receiver_outputs):
         grid = make_wiring_grid()
         CPUUpdates(grid).store_outputs(7)
 
-        assert spy.call_count == 1
+        assert len(receiver_outputs) == 1
+        assert receiver_outputs[0].grid is grid
 
-    def test_passes_grid_then_iteration_in_that_order(
-        self, monkeypatch, make_wiring_grid, recorder
+    def test_reuses_one_receiver_store_for_every_time_step(
+        self, make_wiring_grid, receiver_outputs
     ):
-        """``store_outputs(G, iteration)`` — a swap here would be silent.
+        updates = CPUUpdates(make_wiring_grid())
+        for iteration in range(3):
+            updates.store_outputs(iteration)
 
-        Both arguments are positional and neither is type-checked, so the
-        transposed call would run and write field values into the wrong
-        time-series slot.
-        """
-        spy = recorder("store_outputs")
-        monkeypatch.setattr(cpu_updates_module, "store_outputs_cpu", spy)
+        assert len(receiver_outputs) == 1
+        assert receiver_outputs[0].store.calls == [((0,), {}), ((1,), {}), ((2,), {})]
 
+    def test_each_solver_builds_its_own_receiver_store(self, make_wiring_grid, receiver_outputs):
         grid = make_wiring_grid()
-        CPUUpdates(grid).store_outputs(3)
+        CPUUpdates(grid).store_outputs(0)
+        CPUUpdates(grid).store_outputs(0)
 
-        assert spy.args_of(0) == (grid, 3)
-
-    def test_passes_no_keyword_arguments(self, monkeypatch, make_wiring_grid, recorder):
-        spy = recorder("store_outputs")
-        monkeypatch.setattr(cpu_updates_module, "store_outputs_cpu", spy)
-
-        CPUUpdates(make_wiring_grid()).store_outputs(0)
-
-        assert spy.kwargs_of(0) == {}
+        assert len(receiver_outputs) == 2
 
 
 class TestStoreSnapshots:
