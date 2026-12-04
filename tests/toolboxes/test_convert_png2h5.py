@@ -134,7 +134,7 @@ def test_convert_png_rejects_changed_mapping_before_replacing_geometry(tmp_path)
     result = convert_png(image, (0.001, 0.001, 0.001), ([255, 0, 0],), zcells=1)
     original_geometry = result.geometry_file.read_bytes()
 
-    with pytest.raises(ValueError, match="keys which do not match"):
+    with pytest.raises(ValueError, match="material keys that do not match"):
         convert_png(
             image,
             (0.001, 0.001, 0.001),
@@ -143,6 +143,34 @@ def test_convert_png_rejects_changed_mapping_before_replacing_geometry(tmp_path)
         )
 
     assert result.geometry_file.read_bytes() == original_geometry
+
+
+@pytest.mark.parametrize(
+    "document,message",
+    (
+        ("[]", "must contain a JSON object at its root"),
+        ('{"database": null, "materials": {}}', "missing its 'database' metadata object"),
+        (
+            '{"database": {"id": "layers_materials"}, "materials": null}',
+            "missing its 'materials' mapping",
+        ),
+        ('{"database": ', "invalid JSON"),
+    ),
+)
+def test_convert_png_rejects_malformed_database_before_replacing_geometry(
+    tmp_path, document, message
+):
+    image = tmp_path / "layers.png"
+    _png(image)
+    result = convert_png(image, (0.001, 0.001, 0.001), ([255, 0, 0],), zcells=1)
+    original_geometry = result.geometry_file.read_bytes()
+    result.material_database_file.write_text(document, encoding="utf-8")
+
+    with pytest.raises(ValueError, match=message):
+        convert_png(image, (0.001, 0.001, 0.001), ([255, 0, 0],), zcells=1)
+
+    assert result.geometry_file.read_bytes() == original_geometry
+    assert result.material_database_file.read_text(encoding="utf-8") == document
 
 
 def _capture_built_grid(monkeypatch):
