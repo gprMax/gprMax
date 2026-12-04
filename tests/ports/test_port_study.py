@@ -372,3 +372,346 @@ def test_cuda_port_study_matches_cpu(tmp_path, gpu_device):
 @pytest.mark.gpu
 def test_opencl_port_study_matches_cpu(tmp_path, opencl_device):
     _assert_device_port_study_matches_cpu(tmp_path, "opencl", opencl=[opencl_device])
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("output_name", "expected_aggregate", "expected_cases"),
+    [
+        (
+            "patch_v1.2",
+            "patch_v1.2_study.h5",
+            ("patch_v1.21.h5", "patch_v1.22.h5"),
+        ),
+        (
+            "antenna_0.5mm",
+            "antenna_0.5mm_study.h5",
+            ("antenna_0.5mm1.h5", "antenna_0.5mm2.h5"),
+        ),
+        (
+            "run.out",
+            "run.out_study.h5",
+            ("run.out1.h5", "run.out2.h5"),
+        ),
+        (
+            "archive.tar.gz",
+            "archive.tar.gz_study.h5",
+            ("archive.tar.gz1.h5", "archive.tar.gz2.h5"),
+        ),
+        (
+            "patch_v1.2.h5",
+            "patch_v1.2_study.h5",
+            ("patch_v1.21.h5", "patch_v1.22.h5"),
+        ),
+    ],
+)
+def test_port_study_dotted_output_name_writes_literal_aggregate(
+    tmp_path, output_name, expected_aggregate, expected_cases
+):
+    scene, sources = _two_port_scene()
+    study = _two_port_study(sources)
+
+    gprMax.run(
+        scenes=[scene],
+        study=study,
+        outputfile=tmp_path / output_name,
+        hide_progress_bars=True,
+        log_level=30,
+    )
+
+    assert study.result is not None
+    assert study.result.output_file == tmp_path / expected_aggregate
+    assert (tmp_path / expected_aggregate).is_file()
+    for case_name in expected_cases:
+        assert (tmp_path / case_name).is_file()
+    assert not (tmp_path / "patch_v1.h5").exists()
+    assert not (tmp_path / "antenna_0.h5").exists()
+    assert not (tmp_path / "run.h5").exists()
+    assert not (tmp_path / "archive.tar.h5").exists()
+
+
+@pytest.mark.integration
+def test_port_study_dotted_name_does_not_overwrite_plain_output(tmp_path):
+    plain_scene, _ = _two_port_scene()
+    gprMax.run(
+        scenes=[plain_scene],
+        outputfile=tmp_path / "patch_v1",
+        hide_progress_bars=True,
+        log_level=30,
+    )
+    plain_output = tmp_path / "patch_v1.h5"
+    original = plain_output.read_bytes()
+
+    dotted_scene, dotted_sources = _two_port_scene()
+    study = _two_port_study(dotted_sources)
+    gprMax.run(
+        scenes=[dotted_scene],
+        study=study,
+        outputfile=tmp_path / "patch_v1.2",
+        hide_progress_bars=True,
+        log_level=30,
+    )
+
+    assert plain_output.read_bytes() == original
+    assert (tmp_path / "patch_v1.2_study.h5").is_file()
+    assert (tmp_path / "patch_v1.21.h5").is_file()
+    assert (tmp_path / "patch_v1.22.h5").is_file()
+    assert study.result.output_file == tmp_path / "patch_v1.2_study.h5"
+
+
+@pytest.mark.integration
+def test_port_study_dotted_restart_uses_its_own_aggregate_not_plain_collision(tmp_path):
+    output = tmp_path / "patch_v1.2"
+    scene, sources = _two_port_scene()
+    study = _two_port_study(sources)
+    gprMax.run(
+        scenes=[scene],
+        study=study,
+        outputfile=output,
+        hide_progress_bars=True,
+        log_level=30,
+    )
+    aggregate = tmp_path / "patch_v1.2_study.h5"
+    with h5py.File(aggregate) as complete:
+        original = complete["S_source"][...]
+
+    decoy = tmp_path / "patch_v1.h5"
+    with h5py.File(decoy, "w") as invalid:
+        invalid.attrs["StudyType"] = "not-a-port-study"
+
+    restart_scene, restart_sources = _two_port_scene()
+    restarted = _two_port_study(restart_sources)
+    gprMax.run(
+        scenes=[restart_scene],
+        study=restarted,
+        i=2,
+        outputfile=output,
+        hide_progress_bars=True,
+        log_level=30,
+    )
+
+    assert restarted.result.output_file == aggregate
+    with h5py.File(aggregate) as complete:
+        assert complete.attrs["Complete"]
+        assert complete.attrs["CasesCompleted"] == 2
+        np.testing.assert_array_equal(complete["S_source"][...], original)
+    with h5py.File(decoy) as invalid:
+        assert invalid.attrs["StudyType"] == "not-a-port-study"
+
+
+@pytest.mark.integration
+def test_hash_port_study_dotted_input_name_writes_literal_aggregate(tmp_path):
+    cases = tmp_path / "ports.csv"
+    cases.write_text(
+        "case_id,object_id,active,scale\n"
+        "drive_p1,voltage_source_1,true,1\n"
+        "drive_p2,voltage_source_2,true,1\n"
+    )
+    inputfile = tmp_path / "patch_v1.2.in"
+    inputfile.write_text(
+        "#title: dotted port study input\n"
+        "#dx_dy_dz: 0.002 0.002 0.002\n"
+        "#domain: 0.024 0.024 0.024\n"
+        "#pml_cells: 2\n"
+        "#time_window: 4e-10\n"
+        "#waveform: ricker 1 5e9 pulse\n"
+        "#voltage_source: z 0.010 0.012 0.012 50 pulse 0 4e-10 p1 10\n"
+        "#voltage_source: z 0.014 0.012 0.012 50 pulse 0 4e-10 p2 10\n"
+        f"#study: port {cases.name}\n"
+    )
+
+    returned = gprMax.run(
+        inputfile=inputfile,
+        hide_progress_bars=True,
+        log_level=30,
+    )
+
+    assert returned["study"].output_file == tmp_path / "patch_v1.2_study.h5"
+    assert (tmp_path / "patch_v1.2_study.h5").is_file()
+    assert (tmp_path / "patch_v1.21.h5").is_file()
+    assert (tmp_path / "patch_v1.22.h5").is_file()
+    assert not (tmp_path / "patch_v1.h5").exists()
+
+
+def _run_port_study_at(outputfile):
+    scene, sources = _two_port_scene()
+    study = _two_port_study(sources)
+    gprMax.run(
+        scenes=[scene],
+        study=study,
+        outputfile=outputfile,
+        hide_progress_bars=True,
+        log_level=30,
+    )
+    return study
+
+
+@pytest.mark.integration
+def test_port_study_dotted_directory_keeps_aggregate_beside_cases(tmp_path):
+    output = tmp_path / "v1.2" / "patch"
+    output.parent.mkdir()
+    study = _run_port_study_at(output)
+
+    assert study.result.output_file == output.parent / "patch_study.h5"
+    assert (output.parent / "patch_study.h5").is_file()
+    assert (output.parent / "patch1.h5").is_file()
+    assert (output.parent / "patch2.h5").is_file()
+    assert not (output.parent / "patch.h5").exists()
+    assert not (tmp_path / "patch_study.h5").exists()
+
+
+@pytest.mark.integration
+def test_port_study_space_in_dotted_output_name_is_preserved(tmp_path):
+    output = tmp_path / "my patch v1.2"
+    study = _run_port_study_at(output)
+
+    assert study.result.output_file == tmp_path / "my patch v1.2_study.h5"
+    assert (tmp_path / "my patch v1.2_study.h5").is_file()
+    assert (tmp_path / "my patch v1.21.h5").is_file()
+    assert (tmp_path / "my patch v1.22.h5").is_file()
+    assert not (tmp_path / "my patch v1.h5").exists()
+
+
+@pytest.mark.integration
+def test_port_study_unicode_in_dotted_output_name_is_preserved(tmp_path):
+    output = tmp_path / "ge\u00e4nde_v1.2"
+    study = _run_port_study_at(output)
+
+    assert study.result.output_file == tmp_path / "ge\u00e4nde_v1.2_study.h5"
+    assert (tmp_path / "ge\u00e4nde_v1.2_study.h5").is_file()
+    assert (tmp_path / "ge\u00e4nde_v1.21.h5").is_file()
+    assert (tmp_path / "ge\u00e4nde_v1.22.h5").is_file()
+    assert not (tmp_path / "ge\u00e4nde_v1.h5").exists()
+
+
+@pytest.mark.integration
+def test_port_study_uppercase_hdf5_suffix_is_stripped_before_numbering(tmp_path):
+    output = tmp_path / "Patch_V1.2.H5"
+    study = _run_port_study_at(output)
+
+    assert study.result.output_file == tmp_path / "Patch_V1.2_study.h5"
+    assert (tmp_path / "Patch_V1.2_study.h5").is_file()
+    assert (tmp_path / "Patch_V1.21.h5").is_file()
+    assert (tmp_path / "Patch_V1.22.h5").is_file()
+    assert not (tmp_path / "Patch_V1.h5").exists()
+
+
+@pytest.mark.integration
+def test_port_study_hdf5_like_extension_is_not_stripped(tmp_path):
+    output = tmp_path / "run.hdf5"
+    study = _run_port_study_at(output)
+
+    assert study.result.output_file == tmp_path / "run.hdf5_study.h5"
+    assert (tmp_path / "run.hdf5_study.h5").is_file()
+    assert (tmp_path / "run.hdf51.h5").is_file()
+    assert (tmp_path / "run.hdf52.h5").is_file()
+    assert not (tmp_path / "run.h5").exists()
+
+
+@pytest.mark.integration
+def test_port_study_trailing_dot_output_name_is_preserved(tmp_path):
+    output = tmp_path / "patch."
+    study = _run_port_study_at(output)
+
+    assert study.result.output_file == tmp_path / "patch._study.h5"
+    assert (tmp_path / "patch._study.h5").is_file()
+    assert (tmp_path / "patch.1.h5").is_file()
+    assert (tmp_path / "patch.2.h5").is_file()
+    assert not (tmp_path / "patch.h5").exists()
+
+
+@pytest.mark.integration
+def test_port_study_leading_dot_output_name_is_preserved(tmp_path):
+    output = tmp_path / ".patch"
+    study = _run_port_study_at(output)
+
+    assert study.result.output_file == tmp_path / ".patch_study.h5"
+    assert (tmp_path / ".patch_study.h5").is_file()
+    assert (tmp_path / ".patch1.h5").is_file()
+    assert (tmp_path / ".patch2.h5").is_file()
+    assert not (tmp_path / ".patch.h5").exists()
+
+
+@pytest.mark.integration
+def test_port_study_dotted_directory_and_dotted_filename_are_preserved(tmp_path):
+    output = tmp_path / "v1.2" / "patch.v3.4"
+    output.parent.mkdir()
+    study = _run_port_study_at(output)
+
+    assert study.result.output_file == output.parent / "patch.v3.4_study.h5"
+    assert (output.parent / "patch.v3.4_study.h5").is_file()
+    assert (output.parent / "patch.v3.41.h5").is_file()
+    assert (output.parent / "patch.v3.42.h5").is_file()
+    assert not (output.parent / "patch.v3.h5").exists()
+
+
+@pytest.mark.integration
+def test_port_study_study_suffix_in_output_name_is_preserved(tmp_path):
+    output = tmp_path / "run.study.h5"
+    study = _run_port_study_at(output)
+
+    assert study.result.output_file == tmp_path / "run.study_study.h5"
+    assert (tmp_path / "run.study_study.h5").is_file()
+    assert (tmp_path / "run.study1.h5").is_file()
+    assert (tmp_path / "run.study2.h5").is_file()
+    assert not (tmp_path / "run.h5").exists()
+
+
+@pytest.mark.integration
+def test_port_study_extension_like_output_name_keeps_study_suffix(tmp_path):
+    output = tmp_path / "run.out.h5"
+    study = _run_port_study_at(output)
+
+    assert study.result.output_file == tmp_path / "run.out_study.h5"
+    assert (tmp_path / "run.out_study.h5").is_file()
+    assert (tmp_path / "run.out1.h5").is_file()
+    assert (tmp_path / "run.out2.h5").is_file()
+    assert not (tmp_path / "run.h5").exists()
+
+
+@pytest.mark.integration
+def test_port_study_dotted_siblings_write_separate_aggregates(tmp_path):
+    first = _run_port_study_at(tmp_path / "patch_v1.2")
+    second = _run_port_study_at(tmp_path / "patch_v1.3")
+
+    assert first.result.output_file == tmp_path / "patch_v1.2_study.h5"
+    assert second.result.output_file == tmp_path / "patch_v1.3_study.h5"
+    assert (tmp_path / "patch_v1.2_study.h5").is_file()
+    assert (tmp_path / "patch_v1.3_study.h5").is_file()
+    assert first.result.output_file != second.result.output_file
+    assert not (tmp_path / "patch_v1.h5").exists()
+
+
+@pytest.mark.integration
+def test_hash_port_study_dotted_output_override_writes_literal_aggregate(tmp_path):
+    cases = tmp_path / "ports.csv"
+    cases.write_text(
+        "case_id,object_id,active,scale\n"
+        "drive_p1,voltage_source_1,true,1\n"
+        "drive_p2,voltage_source_2,true,1\n"
+    )
+    inputfile = tmp_path / "ports.in"
+    inputfile.write_text(
+        "#title: dotted port study output override\n"
+        "#dx_dy_dz: 0.002 0.002 0.002\n"
+        "#domain: 0.024 0.024 0.024\n"
+        "#pml_cells: 2\n"
+        "#time_window: 4e-10\n"
+        "#waveform: ricker 1 5e9 pulse\n"
+        "#voltage_source: z 0.010 0.012 0.012 50 pulse 0 4e-10 p1 10\n"
+        "#voltage_source: z 0.014 0.012 0.012 50 pulse 0 4e-10 p2 10\n"
+        f"#study: port {cases.name}\n"
+    )
+
+    returned = gprMax.run(
+        inputfile=inputfile,
+        outputfile=tmp_path / "override_v1.2",
+        hide_progress_bars=True,
+        log_level=30,
+    )
+
+    assert returned["study"].output_file == tmp_path / "override_v1.2_study.h5"
+    assert (tmp_path / "override_v1.2_study.h5").is_file()
+    assert (tmp_path / "override_v1.21.h5").is_file()
+    assert (tmp_path / "override_v1.22.h5").is_file()
+    assert not (tmp_path / "override_v1.h5").exists()

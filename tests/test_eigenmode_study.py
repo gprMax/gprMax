@@ -1552,3 +1552,218 @@ def test_opencl_virtual_waveguide_eigenmode_study_matches_cpu(tmp_path, opencl_d
         virtual=True,
         opencl=[opencl_device],
     )
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("output_name", "expected_aggregate", "expected_cases"),
+    [
+        (
+            "guide_v1.2",
+            "guide_v1.2_study.h5",
+            ("guide_v1.21.h5", "guide_v1.22.h5"),
+        ),
+        (
+            "mode_0.5mm",
+            "mode_0.5mm_study.h5",
+            ("mode_0.5mm1.h5", "mode_0.5mm2.h5"),
+        ),
+        (
+            "study.out",
+            "study.out_study.h5",
+            ("study.out1.h5", "study.out2.h5"),
+        ),
+        (
+            "guide_v1.2.h5",
+            "guide_v1.2_study.h5",
+            ("guide_v1.21.h5", "guide_v1.22.h5"),
+        ),
+    ],
+)
+def test_eigenmode_study_dotted_output_name_writes_literal_aggregate(
+    tmp_path, output_name, expected_aggregate, expected_cases
+):
+    scene, excitation = _two_port_waveguide_scene()
+    study = _study(excitation)
+
+    gprMax.run(
+        scenes=[scene],
+        study=study,
+        outputfile=tmp_path / output_name,
+        hide_progress_bars=True,
+        log_level=30,
+    )
+
+    assert study.result is not None
+    assert study.result.output_file == tmp_path / expected_aggregate
+    assert (tmp_path / expected_aggregate).is_file()
+    for case_name in expected_cases:
+        assert (tmp_path / case_name).is_file()
+    assert not (tmp_path / "guide_v1.h5").exists()
+    assert not (tmp_path / "mode_0.h5").exists()
+    assert not (tmp_path / "study.h5").exists()
+
+
+@pytest.mark.integration
+def test_eigenmode_study_dotted_restart_uses_its_own_aggregate_not_plain_collision(tmp_path):
+    output = tmp_path / "guide_v1.2"
+    scene, excitation = _two_port_waveguide_scene()
+    study = _study(excitation)
+    gprMax.run(
+        scenes=[scene],
+        study=study,
+        outputfile=output,
+        hide_progress_bars=True,
+        log_level=30,
+    )
+    aggregate = tmp_path / "guide_v1.2_study.h5"
+    with h5py.File(aggregate) as complete:
+        original = complete["S"][:, :, 0].copy()
+
+    decoy = tmp_path / "guide_v1.h5"
+    with h5py.File(decoy, "w") as invalid:
+        invalid.attrs["StudyType"] = "not-an-eigenmode-study"
+
+    restart_scene, restart_excitation = _two_port_waveguide_scene()
+    restarted = _study(restart_excitation)
+    gprMax.run(
+        scenes=[restart_scene],
+        study=restarted,
+        i=2,
+        outputfile=output,
+        hide_progress_bars=True,
+        log_level=30,
+    )
+
+    assert restarted.result.output_file == aggregate
+    with h5py.File(aggregate) as complete:
+        assert complete.attrs["Complete"]
+        assert complete.attrs["CasesCompleted"] == 2
+        np.testing.assert_array_equal(complete["S"][:, :, 0], original)
+    with h5py.File(decoy) as invalid:
+        assert invalid.attrs["StudyType"] == "not-an-eigenmode-study"
+
+
+def _run_eigenmode_study_at(outputfile):
+    scene, excitation = _two_port_waveguide_scene()
+    study = _study(excitation)
+    gprMax.run(
+        scenes=[scene],
+        study=study,
+        outputfile=outputfile,
+        hide_progress_bars=True,
+        log_level=30,
+    )
+    return study
+
+
+@pytest.mark.integration
+def test_eigenmode_study_dotted_directory_keeps_aggregate_beside_cases(tmp_path):
+    output = tmp_path / "v1.2" / "guide"
+    output.parent.mkdir()
+    study = _run_eigenmode_study_at(output)
+
+    assert study.result.output_file == output.parent / "guide_study.h5"
+    assert (output.parent / "guide_study.h5").is_file()
+    assert (output.parent / "guide1.h5").is_file()
+    assert (output.parent / "guide2.h5").is_file()
+    assert not (output.parent / "guide.h5").exists()
+    assert not (tmp_path / "guide_study.h5").exists()
+
+
+@pytest.mark.integration
+def test_eigenmode_study_space_in_dotted_output_name_is_preserved(tmp_path):
+    output = tmp_path / "my guide v1.2"
+    study = _run_eigenmode_study_at(output)
+
+    assert study.result.output_file == tmp_path / "my guide v1.2_study.h5"
+    assert (tmp_path / "my guide v1.2_study.h5").is_file()
+    assert (tmp_path / "my guide v1.21.h5").is_file()
+    assert (tmp_path / "my guide v1.22.h5").is_file()
+    assert not (tmp_path / "my guide v1.h5").exists()
+
+
+@pytest.mark.integration
+def test_eigenmode_study_unicode_in_dotted_output_name_is_preserved(tmp_path):
+    output = tmp_path / "f\u00fchrung_v1.2"
+    study = _run_eigenmode_study_at(output)
+
+    assert study.result.output_file == tmp_path / "f\u00fchrung_v1.2_study.h5"
+    assert (tmp_path / "f\u00fchrung_v1.2_study.h5").is_file()
+    assert (tmp_path / "f\u00fchrung_v1.21.h5").is_file()
+    assert (tmp_path / "f\u00fchrung_v1.22.h5").is_file()
+    assert not (tmp_path / "f\u00fchrung_v1.h5").exists()
+
+
+@pytest.mark.integration
+def test_eigenmode_study_uppercase_hdf5_suffix_is_stripped_before_numbering(tmp_path):
+    output = tmp_path / "Guide_V1.2.H5"
+    study = _run_eigenmode_study_at(output)
+
+    assert study.result.output_file == tmp_path / "Guide_V1.2_study.h5"
+    assert (tmp_path / "Guide_V1.2_study.h5").is_file()
+    assert (tmp_path / "Guide_V1.21.h5").is_file()
+    assert (tmp_path / "Guide_V1.22.h5").is_file()
+    assert not (tmp_path / "Guide_V1.h5").exists()
+
+
+@pytest.mark.integration
+def test_eigenmode_study_hdf5_like_extension_is_not_stripped(tmp_path):
+    output = tmp_path / "guide.hdf5"
+    study = _run_eigenmode_study_at(output)
+
+    assert study.result.output_file == tmp_path / "guide.hdf5_study.h5"
+    assert (tmp_path / "guide.hdf5_study.h5").is_file()
+    assert (tmp_path / "guide.hdf51.h5").is_file()
+    assert (tmp_path / "guide.hdf52.h5").is_file()
+    assert not (tmp_path / "guide.h5").exists()
+
+
+@pytest.mark.integration
+def test_eigenmode_study_trailing_dot_output_name_is_preserved(tmp_path):
+    output = tmp_path / "guide."
+    study = _run_eigenmode_study_at(output)
+
+    assert study.result.output_file == tmp_path / "guide._study.h5"
+    assert (tmp_path / "guide._study.h5").is_file()
+    assert (tmp_path / "guide.1.h5").is_file()
+    assert (tmp_path / "guide.2.h5").is_file()
+    assert not (tmp_path / "guide.h5").exists()
+
+
+@pytest.mark.integration
+def test_eigenmode_study_leading_dot_output_name_is_preserved(tmp_path):
+    output = tmp_path / ".guide"
+    study = _run_eigenmode_study_at(output)
+
+    assert study.result.output_file == tmp_path / ".guide_study.h5"
+    assert (tmp_path / ".guide_study.h5").is_file()
+    assert (tmp_path / ".guide1.h5").is_file()
+    assert (tmp_path / ".guide2.h5").is_file()
+    assert not (tmp_path / ".guide.h5").exists()
+
+
+@pytest.mark.integration
+def test_eigenmode_study_dotted_directory_and_dotted_filename_are_preserved(tmp_path):
+    output = tmp_path / "v1.2" / "guide.v3.4"
+    output.parent.mkdir()
+    study = _run_eigenmode_study_at(output)
+
+    assert study.result.output_file == output.parent / "guide.v3.4_study.h5"
+    assert (output.parent / "guide.v3.4_study.h5").is_file()
+    assert (output.parent / "guide.v3.41.h5").is_file()
+    assert (output.parent / "guide.v3.42.h5").is_file()
+    assert not (output.parent / "guide.v3.h5").exists()
+
+
+@pytest.mark.integration
+def test_eigenmode_study_dotted_siblings_write_separate_aggregates(tmp_path):
+    first = _run_eigenmode_study_at(tmp_path / "guide_v1.2")
+    second = _run_eigenmode_study_at(tmp_path / "guide_v1.3")
+
+    assert first.result.output_file == tmp_path / "guide_v1.2_study.h5"
+    assert second.result.output_file == tmp_path / "guide_v1.3_study.h5"
+    assert (tmp_path / "guide_v1.2_study.h5").is_file()
+    assert (tmp_path / "guide_v1.3_study.h5").is_file()
+    assert first.result.output_file != second.result.output_file
+    assert not (tmp_path / "guide_v1.h5").exists()

@@ -77,6 +77,25 @@ _CSV_COLUMNS = {
 }
 
 
+def _aggregate_study_output_path(output_file_path, case_suffix) -> Path:
+    """Return ``<output prefix>_study.h5`` without treating dots as suffixes.
+
+    Study output prefixes can legitimately contain dots, for example
+    ``patch_v1.2`` or ``results/run.out``.  ``Path.with_suffix`` interprets
+    everything after the final dot as a file extension, so using it here would
+    redirect ``patch_v1.2`` to ``patch_v1.h5`` and make unrelated studies
+    overwrite one another.  Strip only the model-number suffix that the run
+    configuration appended, then append the aggregate filename literally.
+    """
+
+    base = Path(output_file_path)
+    if case_suffix and base.name.endswith(case_suffix):
+        base = base.with_name(base.name[: -len(case_suffix)])
+    if not base.name:
+        return base / "_study.h5"
+    return base.with_name(base.name + "_study.h5")
+
+
 @dataclass
 class ObjectState:
     """Overrides for one study object in one case.
@@ -1325,9 +1344,7 @@ class PortStudy(Study):
             model_config = config.get_model_config()
             base = Path(model_config.output_file_path)
             suffix = model_config.appendmodelnumber
-            if suffix and base.name.endswith(suffix):
-                base = base.with_name(base.name[: -len(suffix)])
-            self._aggregate_output_path = base.with_name(base.name + "_study").with_suffix(".h5")
+            self._aggregate_output_path = _aggregate_study_output_path(base, suffix)
 
     def write_hdf5(self, h5file) -> None:
         super().write_hdf5(h5file)
@@ -2574,9 +2591,7 @@ class EigenmodeStudy(Study):
             model_config = config.get_model_config()
             base = Path(model_config.output_file_path)
             suffix = model_config.appendmodelnumber
-            if suffix and base.name.endswith(suffix):
-                base = base.with_name(base.name[: -len(suffix)])
-            self._aggregate_output_path = base.with_name(base.name + "_study").with_suffix(".h5")
+            self._aggregate_output_path = _aggregate_study_output_path(base, suffix)
 
     def collect_case(self, model) -> None:
         """Collect one excitation run's complete incident/outgoing modal waves."""
