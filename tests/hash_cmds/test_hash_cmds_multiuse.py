@@ -460,6 +460,24 @@ class TestSnapshot:
         objs = process_multicmds(multicmds_template)
         assert objs[0].kwargs["fileext"] is None
 
+    @pytest.mark.parametrize("filename", ["snap_t1.5ns", "run.v2", "model.final_state"])
+    def test_dotted_filename_without_format_keeps_name(self, multicmds_template, filename):
+        # A dot in the name is not a file format: the name is kept whole and
+        # the default format applies, matching the Python API.
+        multicmds_template["#snapshot"] = [f"0 0 0 0.1 0.1 0.1 0.01 0.01 0.01 100 {filename}"]
+        objs = process_multicmds(multicmds_template)
+        assert objs[0].kwargs["filename"] == filename
+        assert objs[0].kwargs["fileext"] is None
+
+    @pytest.mark.parametrize(
+        ("filename", "fileext"),
+        [("snap_t1.5ns.h5", ".h5"), ("snap_t1.5ns.vtkhdf", ".vtkhdf"), ("old.vtk", ".vtk")],
+    )
+    def test_format_suffix_after_dotted_name(self, multicmds_template, filename, fileext):
+        multicmds_template["#snapshot"] = [f"0 0 0 0.1 0.1 0.1 0.01 0.01 0.01 100 {filename}"]
+        objs = process_multicmds(multicmds_template)
+        assert objs[0].kwargs["fileext"] == fileext
+
     def test_wrong_arity_rejected(self, multicmds_template):
         multicmds_template["#snapshot"] = ["0 0 0 0.1 0.1 0.1 0.01 0.01 0.01 100"]
         with pytest.raises(ValueError):
