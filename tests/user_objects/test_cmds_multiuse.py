@@ -150,10 +150,14 @@ class TestWaveform:
         assert wv.amp == 1.0
         assert wv.freq == 1e9
 
-    def test_build_unknown_wavetype_raises(self, stub_grid):
+    def test_build_unknown_wavetype_raises(self, stub_grid, caplog):
         w = Waveform(wave_type="notarealwave", amp=1.0, freq=1e9, id="wf1")
-        with pytest.raises(ValueError):
-            w.build(stub_grid)
+        with caplog.at_level("ERROR", logger="gprMax.user_objects.cmds_multiuse"):
+            with pytest.raises(ValueError, match="must have one of the following types"):
+                w.build(stub_grid)
+        assert len(caplog.records) == 1
+        assert caplog.records[0].levelname == "ERROR"
+        assert caplog.records[0].exc_info is None
 
     def test_build_missing_wavetype_raises(self, stub_grid):
         w = Waveform(amp=1.0, freq=1e9, id="wf1")
@@ -162,7 +166,7 @@ class TestWaveform:
 
     def test_build_zero_frequency_raises(self, stub_grid):
         w = Waveform(wave_type="gaussian", amp=1.0, freq=0, id="wf1")
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="greater than zero"):
             w.build(stub_grid)
 
     @pytest.mark.parametrize("field,value", [("amp", np.nan), ("freq", np.inf)])
@@ -175,7 +179,7 @@ class TestWaveform:
     def test_build_duplicate_id_raises(self, stub_grid):
         stub_grid.waveforms.append(make_waveform("wf1"))
         w = Waveform(wave_type="gaussian", amp=1.0, freq=1e9, id="wf1")
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="already exists"):
             w.build(stub_grid)
 
 
@@ -1036,6 +1040,44 @@ class TestPMLCFS:
         p = PMLCFS()
         assert p.order == 19
         assert p.hash == "#pml_cfs"
+
+    def test_build_rejects_invalid_scaling_profile_with_reason(self, stub_grid):
+        p = PMLCFS(
+            alphascalingprofile="invalid",
+            alphascalingdirection="forward",
+            alphamin=0.0,
+            alphamax=1.0,
+            kappascalingprofile="constant",
+            kappascalingdirection="forward",
+            kappamin=1.0,
+            kappamax=1.0,
+            sigmascalingprofile="quartic",
+            sigmascalingdirection="forward",
+            sigmamin=0.0,
+            sigmamax=1.0,
+        )
+        with pytest.raises(ValueError, match="must have scaling type"):
+            p.build(stub_grid)
+
+    def test_build_rejects_more_than_two_terms_with_reason(self, stub_grid):
+        kwargs = {
+            "alphascalingprofile": "constant",
+            "alphascalingdirection": "forward",
+            "alphamin": 0.0,
+            "alphamax": 1.0,
+            "kappascalingprofile": "constant",
+            "kappascalingdirection": "forward",
+            "kappamin": 1.0,
+            "kappamax": 1.0,
+            "sigmascalingprofile": "quartic",
+            "sigmascalingdirection": "forward",
+            "sigmamin": 0.0,
+            "sigmamax": 1.0,
+        }
+        PMLCFS(**kwargs).build(stub_grid)
+        PMLCFS(**kwargs).build(stub_grid)
+        with pytest.raises(ValueError, match="can only be used up to two times"):
+            PMLCFS(**kwargs).build(stub_grid)
 
 
 pytestmark = pytest.mark.unit
