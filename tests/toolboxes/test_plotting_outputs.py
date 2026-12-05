@@ -311,6 +311,7 @@ def test_plot_ascan_all_unrecorded_receivers_raises_value_error(tmp_path):
 
 def test_plot_bscan_trace_group_rx_prefix(tmp_path):
     from gprMax.toolboxes.Plotting.plot_Bscan import mpl_plot as bscan_plot
+
     filename = tmp_path / "bscan_rx.h5"
     with h5py.File(filename, "w") as output:
         output.attrs["nrx"] = 1
@@ -330,3 +331,83 @@ def test_plot_bscan_trace_group_rx_prefix(tmp_path):
     )
     assert len(pyplot.get_fignums()) == 1
     pyplot.close("all")
+
+
+def _write_bscan_h5(filename):
+    with h5py.File(filename, "w") as output:
+        output.attrs["Iterations"] = 2
+        output.attrs["nrx"] = 1
+        output.attrs["dt"] = 1e-10
+        rx1 = output.create_group("rxs/rx1")
+        rx1.attrs["Name"] = "surface"
+        field = rx1.create_dataset("Ez", data=np.array([[1.0, 2.0], [3.0, 4.0]]))
+        field.attrs["SampleInterval"] = 1e-10
+        field.attrs["TimeSampleOffset"] = 0.0
+        field.attrs["Quantity"] = "Ez"
+
+
+def test_plot_bscan_main_accepts_argv_and_saves_to_output_dir(tmp_path):
+    from gprMax.toolboxes.Plotting.plot_Bscan import main as bscan_main
+
+    filename = tmp_path / "bscan_cli.h5"
+    _write_bscan_h5(filename)
+    out_dir = tmp_path / "plots"
+
+    plt.close("all")
+    pyplot = bscan_main([str(filename), "Ez", "-o", str(out_dir)])
+    pyplot.close("all")
+
+    assert (out_dir / "bscan_cli_rx1.png").exists()
+    assert not (tmp_path / "bscan_cli_rx1.png").exists()
+
+
+@pytest.mark.parametrize("flag", ["--output-dir", "--output"])
+def test_plot_bscan_main_long_flags_accepted(tmp_path, flag):
+    from gprMax.toolboxes.Plotting.plot_Bscan import main as bscan_main
+
+    filename = tmp_path / "bscan_long.h5"
+    _write_bscan_h5(filename)
+    out_dir = tmp_path / "custom_out"
+
+    plt.close("all")
+    pyplot = bscan_main([str(filename), "Ez", "-gather", flag, str(out_dir)])
+    pyplot.close("all")
+
+    assert (out_dir / "bscan_long_gathered.png").exists()
+
+
+def test_plot_bscan_main_nested_directory_creation(tmp_path):
+    from gprMax.toolboxes.Plotting.plot_Bscan import main as bscan_main
+
+    filename = tmp_path / "bscan_nested.h5"
+    _write_bscan_h5(filename)
+    out_dir = tmp_path / "nested" / "deep" / "plots"
+
+    plt.close("all")
+    pyplot = bscan_main([str(filename), "Ez", "-o", str(out_dir)])
+    pyplot.close("all")
+
+    assert (out_dir / "bscan_nested_rx1.png").exists()
+
+
+def test_plot_bscan_empty_output_dir_rejected(tmp_path):
+    from gprMax.toolboxes.Plotting.plot_Bscan import main as bscan_main
+
+    filename = tmp_path / "bscan_empty_dir.h5"
+    _write_bscan_h5(filename)
+
+    with pytest.raises(ValueError, match="Output directory cannot be empty"):
+        bscan_main([str(filename), "Ez", "-o", ""])
+
+
+def test_plot_bscan_default_saves_next_to_file_when_save_flag(tmp_path):
+    from gprMax.toolboxes.Plotting.plot_Bscan import main as bscan_main
+
+    filename = tmp_path / "bscan_default.h5"
+    _write_bscan_h5(filename)
+
+    plt.close("all")
+    pyplot = bscan_main([str(filename), "Ez", "-save"])
+    pyplot.close("all")
+
+    assert (tmp_path / "bscan_default_rx1.png").exists()
