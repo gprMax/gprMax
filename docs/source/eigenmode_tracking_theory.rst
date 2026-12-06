@@ -1075,6 +1075,11 @@ physical leakage and artificial truncation effects.
 Refinement and larger-window comparisons
 ----------------------------------------
 
+The default ``verification="fast"`` uses the original solve to assess the
+equation residuals, physical enclosure and field near the window edges.
+Request ``verification="full"`` to test mesh convergence or the sensitivity
+of an open-guide mode to the window boundary.
+
 With ``verification="full"``, the refined solve halves each physical transverse
 spacing, expands the stored Yee constitutive arrays and PEC/PMC masks, and
 rebuilds the solver operators. It retains the solve frequency, FDTD time step,

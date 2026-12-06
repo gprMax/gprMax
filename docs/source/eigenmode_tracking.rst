@@ -47,9 +47,16 @@ time stepping.
 Look at both field plots. The two branches share a dispersion curve, but
 their transverse electric fields should retain distinct x and y orientations
 at both ports. Selecting mode 1 in ``EigenmodeExcitation`` then drives the
-first polarization. This example uses fast verification for a closed guide.
-For an open cross-section, start with the default ``verification="full"``
-and leave room outside the aperture for the larger-window comparisons.
+first polarization. This closed-guide example uses the default
+``verification="fast"``. It checks the solved fields on the original
+cross-section without additional verification solves.
+
+Set ``verification="full"`` for an open guide or when you need to test
+mesh convergence. It compares the mode on a finer transverse mesh and,
+for an open guide, on two larger windows. Leave enough space outside the
+aperture and clear of PML for both comparisons. A change in field shape or
+propagation constant as the window grows can reveal a box mode or a
+physical mode whose field extends beyond the original aperture.
 
 Tracking input arguments
 ========================
@@ -77,7 +84,7 @@ table lists every ``EigenmodeTrackingConfig`` control.
      - ``"legacy"``
      - ``"auto"`` follows fields through rank changes, detects degenerate groups and refines ambiguous intervals. ``"legacy"`` uses solver ordering and manually declared groups.
    * - ``verification``
-     - ``"full"``
+     - ``"fast"``
      - With automatic tracking, ``"full"`` adds finer-grid and open-window comparisons; ``"fast"`` checks residuals and edge fields without those extra solves.
    * - ``tracking_config``
      - ``None``
@@ -1006,9 +1013,8 @@ Run these commands from the repository root in that order:
 
 ``plot_fields=True`` writes modal-profile figures in geometry-only and full
 runs. The result plotter produces the modal S-parameter and receiver-trace
-figures after each full run. This example uses ``verification="fast"`` for
-inspection; when adapting the model, omit that setting or select ``"full"``
-for the additional convergence checks. The double-precision CPU runs were
+figures after each full run. To repeat this closed-guide example with a
+finer-mesh comparison, set ``verification="full"`` on both ports. The double-precision CPU runs were
 regenerated on 24 October 2026. Worst co-polarized S11 is -62.9 dB for either
 polarization, and the largest co-polarized S21 magnitude deviation from
 0 dB is 0.0000326 dB. Both launches retain valid power-wave masks, finite

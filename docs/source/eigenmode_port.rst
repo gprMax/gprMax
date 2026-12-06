@@ -316,11 +316,16 @@ source and receiving ports. Automatic tracking compares the electric and
 magnetic fields across the candidate modes and uses the eigenvalue trend to
 follow a branch through a change of rank. For a degenerate group, it follows
 the space spanned by the fields and selects a consistent basis within it.
-If a match is ambiguous, it can solve at intermediate frequencies. For an
-open guide, use automatic tracking with the default ``verification="full"``
-to check sensitivity to the mesh and port window. The
-:doc:`eigenmode_tracking` guide illustrates both the two TE11 polarizations
-in a circular guide and a branch crossing in an anisotropic guide.
+If a match is ambiguous, it can solve at intermediate frequencies. See
+:doc:`eigenmode_tracking` for the circular TE11 pair and for a branch
+crossing in an anisotropic guide.
+
+Automatic tracking uses ``verification="fast"`` by default. Set
+``verification="full"`` on an open waveguide port or when you want to check
+mesh convergence. The extra solves compare the field pattern and propagation
+constant on a finer transverse mesh and, for an open guide, on larger
+windows. A mode that changes appreciably with the window size may be a
+spurious mode of the finite box or a guided mode truncated by the aperture.
 
 Choosing the solve frequencies
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

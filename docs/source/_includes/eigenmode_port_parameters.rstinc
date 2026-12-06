@@ -28,8 +28,8 @@
      - ``"legacy"``
      - Use ``"auto"`` for degenerate modes, anisotropic materials or open cross-sections. It matches branches, selects fields within degenerate groups and checks confinement. ``"legacy"`` preserves ordering, solve counts, and manual grouping and skips symmetry selection. See :doc:`eigenmode_tracking` for tracking setup and examples.
    * - ``verification``
-     - ``"full"``
-     - Applies only with automatic tracking. ``"full"`` requests mesh and open-window checks; ``"fast"`` uses residual and artificial-edge diagnostics without verification solves.
+     - ``"fast"``
+     - With automatic tracking, ``"fast"`` checks residuals and edge fields on the original cross-section. Select ``"full"`` for an open guide or to test mesh convergence. It compares modes on a finer mesh and, for open guides, on larger windows.
    * - ``tracking_config``
      - ``None``
      - Optional :class:`gprMax.EigenmodeTrackingConfig` or mapping of thresholds and solve limits. The complete parameter table is in :doc:`eigenmode_tracking`.

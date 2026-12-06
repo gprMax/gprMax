@@ -421,7 +421,7 @@ class EigenmodePortSpec:
     anchors: str | tuple[float, ...]
     plot_fields: bool | None
     tracking: str = 'legacy'
-    verification: str = 'full'
+    verification: str = 'fast'
     tracking_config: EigenmodeTrackingConfig = field(default_factory=EigenmodeTrackingConfig)
     resolved_anchors: tuple[float, ...] = field(default_factory=tuple)
     degenerate: tuple[tuple[int, ...], ...] = ()
