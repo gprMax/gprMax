@@ -572,12 +572,125 @@ reduced eigenpair test with its assigned eigenvalue.
 4. Identify invariant blocks from discrete symmetry
 ===================================================
 
-Symmetry supplies transformations that leave a port eigenproblem unchanged.
-Within a degenerate span these transformations become small matrices. Reducing
-those matrices separates the span into invariant blocks: an **irreducible
-subspace** has no smaller nonzero subspace preserved by every group operation.
-An arbitrary-dimensional degenerate group can therefore contain several
-singlets and doublets, including repeated copies of the same representation.
+Discrete symmetry can separate modes that the longitudinal-field and
+gradient tests leave in the same subspace. It also helps interpret the
+result. A mirror parity, for example, tells the reader how the complete
+field transforms under reflection. The saved closure error measures how
+closely the candidate span reproduces the reflected fields.
+
+The order of separation matters. Projection onto a gradient eigenspace
+and projection onto a symmetry subspace need not commute, so the two
+tests can select different bases within the same degenerate span. For
+example, a symmetry that exchanges the transverse axes also exchanges
+:math:`K_u` and :math:`K_v`. It reverses the sign of the directional
+operator :math:`K_u-K_v` and can exchange the two gradient directions.
+gprMax therefore applies :ref:`gradient separation
+<tracking-gradient-separation-theory>` within each longitudinal family
+first. It then tests symmetry within compatible candidate spans.
+
+A symmetry of the sampled port acts on a candidate span through a small
+matrix. Reducing these matrices together identifies blocks preserved by
+every group operation. An **irreducible subspace** has no smaller nonzero
+subspace with that property. A degenerate group can contain several such
+blocks, including repeated copies of the same singlet or doublet.
+
+.. _tracking-yee-group-bound:
+
+Symmetries of the sampled port cross-section
+--------------------------------------------
+
+Consider a uniform square transverse lattice with spacing :math:`h`, with
+the propagation axis held fixed. A native rotation must map grid samples
+back to grid samples. In particular, its action on a shortest translation is
+
+.. math::
+
+   R_\theta(h,0)=h(\cos\theta,\sin\theta)\in h\mathbb Z^2.
+
+The integer components must still have squared length one. They can only be
+:math:`(\pm1,0)` or :math:`(0,\pm1)`, giving rotations by multiples of
+:math:`90^\circ`. Together with the two axis mirrors and two diagonal mirrors,
+these operations form **C4v**. C4v has eight operations: four rotations and
+four reflections. It is different from C8v, whose fundamental rotation is
+:math:`45^\circ` and which has sixteen operations.
+
+.. figure:: ../../images_shared/mode_tracking_lattice_rotations.png
+   :width: 100%
+   :alt: A shortest square-lattice vector rotates onto a sample at 90 degrees but falls between samples at 60 and 45 degrees.
+
+   A quarter turn maps the square lattice onto itself. Rotations by 60 or
+   45 degrees require interpolation. The illustrated vertices are one Yee
+   sublattice; the field-component transformation also maps the staggered
+   sublattices and applies the vector signs.
+
+A quarter turn exchanges the transverse E components and their staggered
+locations, and likewise the H components. To preserve the complete discrete
+problem it must also preserve the material tensors, wall masks, spacing,
+and aperture. Unequal transverse spacings usually reduce the available
+group to axis C2v or one of its subgroups. Detection tests these sampled
+quantities at every solved anchor and enumerates the subgroups whose positioned
+operations are common to the bank. The trial priority is described in
+:ref:`tracking-symmetry-certification-after-separation`.
+
+Symmetry uses the midpoint of the active port extent. The extent is derived
+from unconstrained electric Yee samples, with physical tangential PEC walls
+required at any moved face. All exterior electric samples must be clamped;
+the wall constraints then also make their exterior Faraday curls zero. For
+SIBC, the extent includes both retained field families and every boundary-row
+address; an address outside the proposed extent retains the full window.
+Unretained exterior samples can be excluded, but active air padding
+and its artificial boundary remain part of the problem. The original solve
+and field-array shapes are unchanged. Field actions are exact signed
+permutations on the retained extent, extended by zero into inactive padding;
+full-field closure and Maxwell checks still apply. This extent check does not
+classify the structure as open or closed and does not threshold field amplitudes.
+If the padding cannot be proved inactive, the full window is used. A closed
+guide that fills its window also retains that full extent.
+
+The detector tests individual operations and enumerates their supported
+subgroups: C4v, axis or diagonal C2v, C4, C2, the four Cs mirror embeddings,
+and C1. Axis-exchanging operations require equal spacing and compatible
+staggered shapes. Only operations with the same affine translation in physical
+coordinates are common across anchors. A single mirror fixes a line, not a
+unique point along that line. C1 provides no additional basis information and
+leaves independent separation and continuation in place. C4 has complex
+one-dimensional characters :math:`1,-1,i,-i`; conjugate characters are not
+automatically combined into a mirror-oriented doublet. Explicit automatic
+polarization still requires a certified C4v E pair with usable electric
+moments, as described in :ref:`tracking-symmetry-options`.
+
+The :ref:`group illustration <tracking-native-group-figure>` shows every
+supported embedding, and the :ref:`centre illustration <tracking-port-centres-figure>`
+distinguishes inactive exterior from active air padding. Both figures can be
+regenerated from the repository root with
+``python -m testing.eigenmode_support.symmetry.illustrate_native_groups``.
+The generator verifies each sampled pattern with the runtime detector before
+writing the SVG and PNG assets.
+
+This bound concerns rotations and mirrors of a square **two-dimensional port
+cross section**, with its normal fixed. A three-dimensional cubic lattice has
+additional operations that exchange the normal with other axes. Other lattice
+types have different planar symmetries: a hexagonal lattice admits 60-degree
+rotations, whereas a square lattice does not [tracking-IUCr]_.
+
+.. figure:: ../../images_shared/mode_tracking_sampled_geometries.png
+   :width: 100%
+   :alt: Square, hexagonal, and octagonal ideal boundaries overlaid on sampled transverse material masks.
+
+   Ideal boundaries and material samples on square grids. The aligned square
+   retains C4v, the hexagon retains C2v, and the octagon retains C4v. This
+   illustration shows the longitudinal-electric sample mask; detection checks
+   all relevant staggered material and wall arrays.
+
+An ideal circular cross section has continuous rotational symmetry. A centered
+staircase on a square grid can retain C4v, so some continuum doublets survive
+and others split. Similarly, the two-dimensional representations of C6v
+restrict to one-dimensional representations of C2v. For an octagon, the C8v
+:math:`E_1` and :math:`E_3` doublets restrict to the C4v :math:`E` doublet,
+whereas :math:`E_2` splits into :math:`B_1` and :math:`B_2`. The selected
+C6v/C8v numerical examples in :ref:`tracking-symmetry-examples` exhibit both
+retained degeneracy and splitting. Their resolved branches remain separate
+under the nominal mixing tolerance.
 
 .. _tracking-symmetry-certification-after-separation:
 
@@ -598,13 +711,6 @@ symmetry trials fail, the last validated basis carries forward. The HDF5
 group ``mode_separation`` records the independent transforms, blocks, scores,
 candidates and rejected trials. The subsequent symmetry results appear in
 ``symmetry_subspaces``.
-
-A generator must map the staggered samples, material tensors and wall rows
-onto themselves at every anchor. On a square transverse Yee lattice the
-largest possible group is C4v. Active air padding, unequal spacings or a
-change in wall material can reduce the group. The lattice derivation and
-sampled cross-sections in :ref:`tracking-yee-group-bound` show how to
-determine which generators remain available.
 
 Represent each symmetry on the candidate fields
 -----------------------------------------------
@@ -772,9 +878,6 @@ All parities describe the complete vector fields, including the axial-vector
 transformation of H.
 
 Repeated equivalent representations admit multiple choices of their copies.
-Before spatial symmetry detection, the native path resolves longitudinal-field
-families and gradient subspaces as described in :ref:`tracking-gradient-separation-theory`. The independent symmetry
-stage applies the commutant decomposition within compatible candidate spans.
 Mirror parity selects partners within each C4v E doublet. Under C4v or axis
 C2v, compatible equal-axis-parity singlets can subsequently be combined into
 an axis-oriented source basis. Diagonal C2v, C4, C2, and Cs retain their
@@ -1432,104 +1535,6 @@ limit for mixed eigenvectors. The current ``1e-7`` default also applies to
 legacy degenerate groups. Setting
 ``EigenmodeTrackingConfig(residual_tolerance=1e-9)`` restores the earlier
 mixed-vector limit and applies it to the other anchor residuals as well.
-
-.. _tracking-yee-group-bound:
-
-Symmetries of the sampled port cross-section
-============================================
-
-Consider a uniform square transverse lattice with spacing :math:`h`, with
-the propagation axis held fixed. A native rotation must map grid samples
-back to grid samples. In particular, its action on a shortest translation is
-
-.. math::
-
-   R_\theta(h,0)=h(\cos\theta,\sin\theta)\in h\mathbb Z^2.
-
-The integer components must still have squared length one. They can only be
-:math:`(\pm1,0)` or :math:`(0,\pm1)`, giving rotations by multiples of
-:math:`90^\circ`. Together with the two axis mirrors and two diagonal mirrors,
-these operations form **C4v**. C4v has eight operations: four rotations and
-four reflections. It is different from C8v, whose fundamental rotation is
-:math:`45^\circ` and which has sixteen operations.
-
-.. figure:: ../../images_shared/mode_tracking_lattice_rotations.png
-   :width: 100%
-   :alt: A shortest square-lattice vector rotates onto a sample at 90 degrees but falls between samples at 60 and 45 degrees.
-
-   A quarter turn maps the square lattice onto itself. Rotations by 60 or
-   45 degrees require interpolation. The illustrated vertices are one Yee
-   sublattice; the field-component transformation also maps the staggered
-   sublattices and applies the vector signs.
-
-A quarter turn exchanges the transverse E components and their staggered
-locations, and likewise the H components. To preserve the complete discrete
-problem it must also preserve the material tensors, wall masks, spacing,
-and aperture. Unequal transverse spacings usually reduce the available
-group to axis C2v or one of its subgroups. Detection tests these sampled
-quantities at every solved anchor and enumerates the subgroups whose positioned
-operations are common to the bank. The trial priority is described in
-:ref:`tracking-symmetry-certification-after-separation`.
-
-Symmetry uses the midpoint of the active port extent. The extent is derived
-from unconstrained electric Yee samples, with physical tangential PEC walls
-required at any moved face. All exterior electric samples must be clamped;
-the wall constraints then also make their exterior Faraday curls zero. For
-SIBC, the extent includes both retained field families and every boundary-row
-address; an address outside the proposed extent retains the full window.
-Unretained exterior samples can be excluded, but active air padding
-and its artificial boundary remain part of the problem. The original solve
-and field-array shapes are unchanged. Field actions are exact signed
-permutations on the retained extent, extended by zero into inactive padding;
-full-field closure and Maxwell checks still apply. This extent check does not
-classify the structure as open or closed and does not threshold field amplitudes.
-If the padding cannot be proved inactive, the full window is used. A closed
-guide that fills its window also retains that full extent.
-
-The detector tests individual operations and enumerates their supported
-subgroups: C4v, axis or diagonal C2v, C4, C2, the four Cs mirror embeddings,
-and C1. Axis-exchanging operations require equal spacing and compatible
-staggered shapes. Only operations with the same affine translation in physical
-coordinates are common across anchors. A single mirror fixes a line, not a
-unique point along that line. C1 provides no additional basis information and
-leaves independent separation and continuation in place. C4 has complex
-one-dimensional characters :math:`1,-1,i,-i`; conjugate characters are not
-automatically combined into a mirror-oriented doublet. Explicit automatic
-polarization still requires a certified C4v E pair with usable electric
-moments, as described in :ref:`tracking-symmetry-options`.
-
-The :ref:`group illustration <tracking-native-group-figure>` shows every
-supported embedding, and the :ref:`centre illustration <tracking-port-centres-figure>`
-distinguishes inactive exterior from active air padding. Both figures can be
-regenerated from the repository root with
-``python -m testing.eigenmode_support.symmetry.illustrate_native_groups``.
-The generator verifies each sampled pattern with the runtime detector before
-writing the SVG and PNG assets.
-
-This bound concerns rotations and mirrors of a square **two-dimensional port
-cross section**, with its normal fixed. A three-dimensional cubic lattice has
-additional operations that exchange the normal with other axes. Other lattice
-types have different planar symmetries: a hexagonal lattice admits 60-degree
-rotations, whereas a square lattice does not [tracking-IUCr]_.
-
-.. figure:: ../../images_shared/mode_tracking_sampled_geometries.png
-   :width: 100%
-   :alt: Square, hexagonal, and octagonal ideal boundaries overlaid on sampled transverse material masks.
-
-   Ideal boundaries and material samples on square grids. The aligned square
-   retains C4v, the hexagon retains C2v, and the octagon retains C4v. This
-   illustration shows the longitudinal-electric sample mask; detection checks
-   all relevant staggered material and wall arrays.
-
-An ideal circular cross section has continuous rotational symmetry. A centered
-staircase on a square grid can retain C4v, so some continuum doublets survive
-and others split. Similarly, the two-dimensional representations of C6v
-restrict to one-dimensional representations of C2v. For an octagon, the C8v
-:math:`E_1` and :math:`E_3` doublets restrict to the C4v :math:`E` doublet,
-whereas :math:`E_2` splits into :math:`B_1` and :math:`B_2`. The selected
-C6v/C8v numerical examples in :ref:`tracking-symmetry-examples` exhibit both
-retained degeneracy and splitting. Their resolved branches remain separate
-under the nominal mixing tolerance.
 
 Validation and reproducibility
 ==============================
