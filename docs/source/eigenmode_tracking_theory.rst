@@ -45,12 +45,17 @@ source or monitor channel.
 
 .. _tracking-anchor-residuals:
 
-Eigenpair and reconstructed-field residuals at an anchor
---------------------------------------------------------
+Eigenpair and Maxwell residuals for a raw mode
+----------------------------------------------
 
-Numerical validity uses eigenpair and reconstructed Maxwell-equation residuals
-from the actual discrete operators, with default tolerance ``1e-7``. For the
-reduced eigenproblem :math:`Av=\lambda v`, the eigenpair residual is
+At a solved anchor, gprMax checks the reduced eigenpair and the fields
+reconstructed from it. The **reconstructed-field residual** is the Maxwell
+residual for the raw mode. For a full-vector port it tests the transverse
+equations as described below. After rotation or interpolation, gprMax uses
+a :ref:`four-equation Maxwell residual <tracking-reconstructed-maxwell>`
+with a different normalization. The default anchor tolerance is ``1e-7``.
+
+For the reduced eigenproblem :math:`Av=\lambda v`, the eigenpair residual is
 
 .. math::
 
@@ -499,12 +504,13 @@ common eigenbasis.
 
 .. _tracking-reconstructed-maxwell:
 
-Check the Maxwell equations after a change of basis
----------------------------------------------------
+Maxwell residual for a rotated or interpolated field
+----------------------------------------------------
 
-Rotating a group changes the field assigned to each channel. To check a
-trial column, gprMax takes its six native field components and its own
-stored :math:`n_{\rm op}`. With the transverse scaling defined in
+After a rotation, each channel contains a linear combination of the solved
+fields. At a midpoint, it contains an interpolation of the aligned endpoint
+fields. In both cases gprMax checks the six supplied components against
+the full-vector equations at the trial frequency, using the trial value of :math:`n_{\rm op}`. With the transverse scaling defined in
 :ref:`tracking-anchor-residuals`, set :math:`e_w=E_w` and
 :math:`h_w=-i\eta_0 H_w`. The two longitudinal fields predicted by the
 discrete curl equations are
