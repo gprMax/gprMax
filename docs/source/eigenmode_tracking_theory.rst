@@ -5,36 +5,32 @@
 Eigenmode tracking theory
 *************************
 
-A waveguide eigensolver returns fields at one frequency. A broadband port
-needs a channel whose meaning persists as frequency changes. In an
-anisotropic guide a crossing can exchange two modes' numerical ranks. In a
-circular guide the eigensolver may return a different rotation of the same
-TE11 pair at every frequency. At an open boundary a third issue arises:
-a field that is easy to track can still be distorted by the finite window.
+A broadband port needs a field basis throughout its operating band. An eigensolve supplies candidate fields at one frequency.
+Their numerical rank can change at a crossing, and a solver can return a
+different linear combination of a degenerate pair at each anchor. For
+example, in a circular guide two successive solves can describe the same
+TE11 pair even when neither field points in the same direction as before.
 
-Use ``tracking="auto"`` for these structures. Association follows an
-isolated branch or a whole degenerate span across frequencies. Basis
-selection then chooses fields within the span for excitation and reception.
-Two further tests examine the fields between solved anchors and the effect
-of truncating the cross-section. See :doc:`eigenmode_tracking` for the
-port settings, examples and output files.
+With ``tracking="auto"``, gprMax first checks the solved fields and follows
+each branch or degenerate span outwards from the band centre. Within a
+persistent span it separates field families, tests discrete symmetries, and
+chooses channel fields that can be continued across the band. It then tests
+how well the aligned fields interpolate between anchors. A separate
+confinement check assesses the effect of the finite port window. See
+:doc:`eigenmode_tracking` for settings, examples and output files.
 
 .. contents:: On this page
    :local:
    :depth: 1
 
-Following branches through a frequency sweep
-============================================
+1. Solve and validate the anchor modes
+======================================
 
-With ``tracking="auto"``, public labels are seeded at the solved anchor nearest
-the band center, choosing the lower frequency on a tie. Tracking proceeds
-outwards in both directions using complex E/H overlap and a prediction of the
-next eigenvalue. It uses the physical fields of the 1D and 2D solvers with
-their Yee sampling and numerical-dispersion conventions. One-to-one
-assignment includes an explicit unmatched state;
-an ambiguous assignment is not forced merely to keep a mode number present.
-Extra internal candidates, including missing degenerate partners, do not
-create additional public source or monitor channels.
+At each frequency anchor the port solves the transverse eigenproblem for the
+requested channels and nearby candidates. Their sampled fields and propagation
+constants are the input to branch association. For higher-order modes,
+anisotropic materials, degeneracies or open ports, use ``tracking="auto"``.
+
 By default, ``extra_candidates`` requests four additional eigenpairs per
 solve, subject to the number of free degrees of freedom. The full-vector
 solver also enlarges the Arnoldi search space in its sparse eigensolve.
@@ -43,6 +39,86 @@ branches into the comparison. The larger search space helps retain all
 independent vectors of a repeated eigenvalue through an Arnoldi restart.
 If the returned group lacks a partner, a rotation within its span cannot
 recover the missing field.
+
+A search candidate can supply a missing partner without creating a public
+source or monitor channel.
+
+.. _tracking-anchor-residuals:
+
+Eigenpair and reconstructed-field residuals at an anchor
+--------------------------------------------------------
+
+Numerical validity uses eigenpair and reconstructed Maxwell-equation residuals
+from the actual discrete operators, with default tolerance ``1e-7``. For the
+reduced eigenproblem :math:`Av=\lambda v`, the eigenpair residual is
+
+.. math::
+
+   r_{\mathrm{eig}} =
+   \frac{\|Av-\lambda v\|_2}
+        {\max(\|Av\|_2+\|\lambda v\|_2,\;10^{-2}\|v\|_2)}.
+
+The reduced eigenvalue is dimensionless. The denominator floor provides an
+absolute-defect scale per unit vector norm at cutoff, while the first term
+preserves the relative test away from cutoff. An exact zero eigenpair with a
+nonzero vector has zero residual. Zero vectors and nonfinite defects are
+assigned an infinite residual. Each mixed vector uses the same formula with
+its assigned eigenvalue.
+
+For a full-vector port, write the native transverse fields as
+:math:`e_t=(E_u,E_v)^{\mathsf T}` and
+:math:`h_t=-i\eta_0(H_u,H_v)^{\mathsf T}`, with each component stacked in
+Yee sample order. Here :math:`\eta_0` is the free-space impedance. The
+first-order transverse operators :math:`P,Q` in :doc:`eigenmode_port_theory`
+relate these fields through
+
+.. math::
+
+   P h_t=\zeta e_t,\qquad Qe_t=\zeta h_t,\qquad
+   \zeta=i n_{\rm op},\qquad \lambda=\zeta^2=-n_{\rm op}^2.
+
+Here :math:`n_{\rm op}` is the effective index of the discrete operator,
+before conversion to the phase propagation constant used by the FDTD grid.
+For a nonzero root, reconstruction gives :math:`h_t=Qe_t/\zeta`. Substituting
+those fields into the other equation gives an independent check. Define
+
+.. math::
+
+   d(a,b;s)=\frac{\|a-b\|_2}{\max(\|a\|_2+\|b\|_2,\,s)}.
+
+On a raw eigenmode gprMax evaluates
+:math:`d(P h_t,\zeta e_t;10^{-2}s_0)` with
+:math:`s_0=\|e_t\|_2+\|h_{t,\mathrm{free}}\|_2`. The operator acts on
+the free magnetic samples. The comparison uses the retained electric
+rows, including static Faraday equations at PEC samples, and excludes the
+rows paired with PMC constraints. At a verified zero root the two
+first-order equations decouple. The solver takes the larger of
+:math:`d(P h_t,0;10^{-2}s_0)` and :math:`d(Qe_t,0;10^{-2}s_0)`.
+A zero field norm or a nonfinite defect or denominator gives an infinite
+raw residual. The larger of the reduced eigenpair and reconstructed-field residuals
+determines numerical validity. In the scalar 1D eigensolve the
+complementary fields are reconstructed directly and the raw field diagnostic
+uses the scalar eigenpair residual.
+
+The full-vector solver reconstructs numerical-zero modes directly from the
+first-order transverse equations. It tests the eigenvalue and the
+unit-vector defect at zero against a roundoff scale based on the spectral
+shift and transverse Yee stencil. If the reduced nullspace has basis
+:math:`X`, the range of :math:`QX` gives the magnetic cutoff fields and
+the right nullspace of :math:`QX` gives the coefficients of the electric
+cutoff fields in :math:`X`. The magnetic fields retain the corresponding
+reduced preimages for eigenpair checks.
+
+A valid zero-root mode can be tracked through cutoff. Source eligibility
+still requires positive forward power.
+
+2. Follow branches and degenerate spans across frequency
+========================================================
+
+The anchor nearest the band centre seeds the public labels, with the lower
+frequency chosen on a tie. Tracking proceeds towards both band edges. Each
+assignment compares the complex E/H fields and the predicted eigenvalue.
+A candidate can remain unmatched when the evidence is ambiguous.
 
 Field overlap and eigenvalue prediction
 ---------------------------------------
@@ -254,8 +330,8 @@ the fields on either side before using that fixed-profile approximation.
 
 .. _eigenmode-degenerate-theory:
 
-Choosing channel fields within a tracked span
-=============================================
+3. Build a channel basis within each persistent span
+====================================================
 
 An isolated mode needs only a phase convention. A persistent degenerate
 span admits many bases with the same propagation constant. To assign a
@@ -280,6 +356,32 @@ value: below 0.9 warns, and below 0.6 rejects an in-band match. Legitimate
 automatic guard trimming and cutoff exclusion apply to the whole group;
 failed groups never silently fall back member by member. Non-propagating
 group anchors are excluded from excitation and physical references.
+
+Construct a repeatable reference frame
+--------------------------------------
+
+For generic alignment, gprMax constructs a repeatable basis from the subspace projector
+:math:`\Pi=QQ^{\mathrm H}`. Let :math:`e_\ell` be a coordinate vector in the
+flattened E/H sample order, and let :math:`W` contain the canonical columns
+already selected. For each unused coordinate, form
+
+.. math::
+
+   z_\ell=(I-WW^{\mathrm H})\Pi e_\ell.
+
+Choose the largest :math:`\|z_\ell\|_2`, breaking an exact tie by the lowest
+coordinate index. Normalize it and multiply by a complex phase so its selected
+coordinate is positive real. Repeat until there are :math:`r` columns.
+The implementation applies the projector through :math:`Q` without forming
+the dense :math:`N\times N` matrix. A missing independent direction is an
+error.
+
+For the resulting frame :math:`F_c`, a least-squares solve determines
+:math:`T_c=F^\dagger F_c`, so :math:`FT_c=F_c` up to numerical precision.
+Because the projector depends on the span, this construction avoids choosing
+an orientation from arbitrary raw eigenvectors. The fixed sample ordering
+defines the orientation of this reference frame.
+Power normalization is then applied before transport.
 
 Power conditioning and normalization
 ------------------------------------
@@ -306,7 +408,7 @@ first uses the SVD preconditioner :math:`B=V\Sigma^{-1}` and tests
 :math:`p_{\min}>p_{\max}/10^8`, ensuring an independent positive-power basis.
 A small eigenvalue residual does not substitute for this power test.
 
-For generic subspace alignment, the canonical basis described below has
+For generic subspace alignment, the canonical basis constructed above has
 transform :math:`T_c` and power matrix
 :math:`P_c=T_c^{\mathrm H}PT_c=Z\operatorname{diag}(p_j)Z^{\mathrm H}`.
 The implementation normalizes the complete power form:
@@ -395,10 +497,51 @@ can operate. The hierarchy is a sequence of restricted generalized
 eigenproblems, not an assumption that all three operators have a complete
 common eigenbasis.
 
+.. _tracking-reconstructed-maxwell:
+
+Check the Maxwell equations after a change of basis
+---------------------------------------------------
+
+Rotating a group changes the field assigned to each channel. To check a
+trial column, gprMax takes its six native field components and its own
+stored :math:`n_{\rm op}`. With the transverse scaling defined in
+:ref:`tracking-anchor-residuals`, set :math:`e_w=E_w` and
+:math:`h_w=-i\eta_0 H_w`. The two longitudinal fields predicted by the
+discrete curl equations are
+
+.. math::
+
+   \widehat e_w &= \varepsilon_{ww}^{-1}
+          (D^H_u h_v-D^H_v h_u),\\
+   \widehat h_w &= \mu_{ww}^{-1}
+          (D^E_u e_v-D^E_v e_u).
+
+Here :math:`D^H` and :math:`D^E` differentiate the sampled H and E
+components on their respective staggered grids. The derivatives and
+inverse material operators are those assembled at the test frequency.
+For each column, compare the two transverse equations and both predicted
+longitudinal components with the supplied fields. The reported Maxwell
+residual is the largest of the four defects,
+
+.. math::
+
+   r_{\rm M}=\max\big\{&
+      d(P h_t,\zeta e_t;s_F),\ d(Q e_t,\zeta h_t;s_F),\\
+      &d(\widehat e_w,e_w;s_F),\ d(\widehat h_w,h_w;s_F)\big\},\qquad
+   s_F=\max(\|e_t\|_2+\|h_t\|_2,10^{-300}).
+
+Each comparison uses its own active rows. The transverse equations use the
+retained Faraday rows and free magnetic rows, respectively. The
+longitudinal comparisons use retained non-PEC electric samples and retained
+non-PMC magnetic samples. The full transverse norm in the denominator
+gives a meaningful scale even for a TE or TM mode with a vanishing
+longitudinal component. A rotated column must pass both this test and the
+reduced eigenpair test with its assigned eigenvalue.
+
 .. _tracking-symmetry-theory:
 
-Discrete symmetry and irreducible subspaces
--------------------------------------------
+4. Identify invariant blocks from discrete symmetry
+===================================================
 
 Symmetry supplies transformations that leave a port eigenproblem unchanged.
 Within a degenerate span these transformations become small matrices. Reducing
@@ -407,104 +550,35 @@ subspace** has no smaller nonzero subspace preserved by every group operation.
 An arbitrary-dimensional degenerate group can therefore contain several
 singlets and doublets, including repeated copies of the same representation.
 
-Why the square transverse Yee grid supports at most C4v
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.. _tracking-symmetry-certification-after-separation:
 
-Consider a uniform square transverse lattice with spacing :math:`h`, with
-the propagation axis held fixed. A native rotation must map grid samples
-back to grid samples. In particular, its action on a shortest translation is
+Choose candidate spans and symmetry groups
+------------------------------------------
 
-.. math::
+Within a separated family, blocks with equal absolute directionality scores
+and matching total-gradient scores are candidates for symmetry certification.
+gprMax tests C4v first, followed by axis C2v, diagonal C2v, C4, C2, and Cs
+with each of the u, v, diagonal and antidiagonal mirrors. C1 adds no
+orientation information. Each trial must preserve the discrete operators and
+the candidate field span, satisfy the group relations and yield a complete
+irreducible decomposition.
 
-   R_\theta(h,0)=h(\cos\theta,\sin\theta)\in h\mathbb Z^2.
+If the independent field separation failed its checks, a symmetry trial can
+still seek longitudinal families within the retained parent span. If all
+symmetry trials fail, the last validated basis carries forward. The HDF5
+group ``mode_separation`` records the independent transforms, blocks, scores,
+candidates and rejected trials. The subsequent symmetry results appear in
+``symmetry_subspaces``.
 
-The integer components must still have squared length one. They can only be
-:math:`(\pm1,0)` or :math:`(0,\pm1)`, giving rotations by multiples of
-:math:`90^\circ`. Together with the two axis mirrors and two diagonal mirrors,
-these operations form **C4v**. C4v has eight operations: four rotations and
-four reflections. It is different from C8v, whose fundamental rotation is
-:math:`45^\circ` and which has sixteen operations.
+A generator must map the staggered samples, material tensors and wall rows
+onto themselves at every anchor. On a square transverse Yee lattice the
+largest possible group is C4v. Active air padding, unequal spacings or a
+change in wall material can reduce the group. The lattice derivation and
+sampled cross-sections in :ref:`tracking-yee-group-bound` show how to
+determine which generators remain available.
 
-.. figure:: ../../images_shared/mode_tracking_lattice_rotations.png
-   :width: 100%
-   :alt: A shortest square-lattice vector rotates onto a sample at 90 degrees but falls between samples at 60 and 45 degrees.
-
-   A quarter turn maps the square lattice onto itself. Rotations by 60 or
-   45 degrees require interpolation. The illustrated vertices are one Yee
-   sublattice; the field-component transformation also maps the staggered
-   sublattices and applies the vector signs.
-
-A quarter turn exchanges the transverse E components and their staggered
-locations, and likewise the H components. To preserve the complete discrete
-problem it must also preserve the material tensors, wall masks, spacing,
-and aperture. Unequal transverse spacings usually reduce the available
-group to axis C2v or one of its subgroups. Detection tests these sampled
-quantities at every solved anchor and enumerates the subgroups whose positioned
-operations are common to the bank. The trial priority is described in
-:ref:`tracking-symmetry-certification-after-separation`.
-
-Symmetry uses the midpoint of the active port extent. The extent is derived
-from unconstrained electric Yee samples, with physical tangential PEC walls
-required at any moved face. All exterior electric samples must be clamped;
-the wall constraints then also make their exterior Faraday curls zero. For
-SIBC, the extent includes both retained field families and every boundary-row
-address; an address outside the proposed extent retains the full window.
-Unretained exterior samples can be excluded, but active air padding
-and its artificial boundary remain part of the problem. The original solve
-and field-array shapes are unchanged. Field actions are exact signed
-permutations on the retained extent, extended by zero into inactive padding;
-full-field closure and Maxwell checks still apply. This extent check does not
-classify the structure as open or closed and does not threshold field amplitudes.
-If the padding cannot be proved inactive, the full window is used. A closed
-guide that fills its window also retains that full extent.
-
-The detector tests individual operations and enumerates their supported
-subgroups: C4v, axis or diagonal C2v, C4, C2, the four Cs mirror embeddings,
-and C1. Axis-exchanging operations require equal spacing and compatible
-staggered shapes. Only operations with the same affine translation in physical
-coordinates are common across anchors. A single mirror fixes a line, not a
-unique point along that line. C1 provides no additional basis information and
-leaves independent separation and continuation in place. C4 has complex
-one-dimensional characters :math:`1,-1,i,-i`; conjugate characters are not
-automatically combined into a mirror-oriented doublet. Explicit automatic
-polarization still requires a certified C4v E pair with usable electric
-moments, as described in :ref:`tracking-symmetry-options`.
-
-The :ref:`group illustration <tracking-native-group-figure>` shows every
-supported embedding, and the :ref:`centre illustration <tracking-port-centres-figure>`
-distinguishes inactive exterior from active air padding. Both figures can be
-regenerated from the repository root with
-``python -m testing.eigenmode_support.symmetry.illustrate_native_groups``.
-The generator verifies each sampled pattern with the runtime detector before
-writing the SVG and PNG assets.
-
-This bound concerns rotations and mirrors of a square **two-dimensional port
-cross section**, with its normal fixed. A three-dimensional cubic lattice has
-additional operations that exchange the normal with other axes. Other lattice
-types have different planar symmetries: a hexagonal lattice admits 60-degree
-rotations, whereas a square lattice does not [tracking-IUCr]_.
-
-.. figure:: ../../images_shared/mode_tracking_sampled_geometries.png
-   :width: 100%
-   :alt: Square, hexagonal, and octagonal ideal boundaries overlaid on sampled transverse material masks.
-
-   Ideal boundaries and material samples on square grids. The aligned square
-   retains C4v, the hexagon retains C2v, and the octagon retains C4v. This
-   illustration shows the longitudinal-electric sample mask; detection checks
-   all relevant staggered material and wall arrays.
-
-An ideal circular cross section has continuous rotational symmetry. A centered
-staircase on a square grid can retain C4v, so some continuum doublets survive
-and others split. Similarly, the two-dimensional representations of C6v
-restrict to one-dimensional representations of C2v. For an octagon, the C8v
-:math:`E_1` and :math:`E_3` doublets restrict to the C4v :math:`E` doublet,
-whereas :math:`E_2` splits into :math:`B_1` and :math:`B_2`. The selected
-C6v/C8v numerical examples in :ref:`tracking-symmetry-examples` exhibit both
-retained degeneracy and splitting. Their resolved branches remain separate
-under the nominal mixing tolerance.
-
-Vector actions and symmetry validation
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Represent each symmetry on the candidate fields
+-----------------------------------------------
 
 For an orthogonal spatial transformation :math:`R` acting about the port
 centre :math:`\mathbf c`, the complete fields transform as
@@ -528,32 +602,103 @@ divided by retained dual area (relative tolerance :math:`10^{-10}`, absolute
 :math:`10^{-12}`). This includes the frequency-dependent ADE response and
 clipped corner rows, so equal material names alone do not certify symmetry.
 
-Let :math:`F` contain the flattened E/H columns of an eligible group after
-power whitening. Compute each modal representation by least squares,
+Let :math:`F` contain one column of flattened E and impedance-scaled H samples
+per mode after power whitening. Applying the signed sample permutation to
+each column gives :math:`\mathcal S_R F`. A least-squares solve expresses the
+transformed fields in the original frame. With :math:`F^\dagger` denoting the
+Moore--Penrose pseudoinverse, the representation is
 
 .. math::
 
    D_R=F^\dagger\mathcal S_RF,\qquad
    \mathcal S_RF\simeq FD_R.
 
-Check span closure, unitarity, and the group relations with tolerance
-:math:`10^{-8}`. For C4v these include :math:`D_{90}^4=I`,
-:math:`D_u^2=I`, and :math:`D_uD_{90}D_u=D_{90}^{-1}`. Material symmetry
-alone is insufficient if the supplied modal span omits a required partner;
-closure detects that case.
+For each generator :math:`R`, the relative closure error is
+:math:`\|\mathcal S_R F-FD_R\|_{\rm F}/\|\mathcal S_R F\|_{\rm F}`.
+Closure tests whether the transformed fields can be expressed in the
+candidate span. A missing symmetry partner can therefore cause a trial to
+fail even in a perfectly symmetric guide. The generator matrices must
+also be unitary within :math:`\tau=10^{-8}` and satisfy the group
+relations. For C4v, these include :math:`D_{90}^4=I`,
+:math:`D_u^2=I` and :math:`D_uD_{90}D_u=D_{90}^{-1}`.
 
-The implementation finds the **commutant**: all matrices :math:`X` satisfying
+Construct the commutant and split invariant blocks
+--------------------------------------------------
+
+The **commutant** consists of all matrices that satisfy
 
 .. math::
 
    XD_R-D_RX=0\quad\text{for every supplied generator }R.
 
-These are linear equations solved with SVD. A complex irreducible block has
-a one-dimensional commutant (scalar multiples of the identity). Otherwise,
-the eigenspaces of a nonscalar Hermitian commutant element give smaller
-invariant blocks, and the process repeats. This handles groups of any size.
-Neighboring subspaces provide a continuation probe for repeated copies;
-principal-angle matching keeps the selected blocks continuous across anchors.
+If such a matrix is Hermitian, each of its eigenspaces is invariant under every
+generator. This gives a way to find the irreducible blocks using only the
+small representation matrices.
+
+Start with an orthonormal coordinate basis :math:`B` for the candidate
+block. For each generator form :math:`G_R=B^{\mathrm H}D_R B`. If the
+block has dimension :math:`r`, the unknown :math:`X` is an
+:math:`r\times r` matrix. Stack its columns into :math:`x=\mathrm{vec}(X)`.
+The equation :math:`G_RX-XG_R=0` then becomes a linear system,
+
+.. math::
+
+   K_R x=0,\qquad K_R=I_r\otimes G_R-G_R^{\mathsf T}\otimes I_r,\qquad
+   K=\begin{bmatrix}K_{R_1}\\ \vdots\\ K_{R_m}\end{bmatrix}.
+
+The transpose in the Kronecker product follows from column stacking, including
+for complex :math:`G_R`. Compute :math:`K=U\Sigma V^{\mathrm H}` and
+collect in :math:`Z` the right singular vectors with
+:math:`\sigma_j\leq\tau\max(1,\sigma_{\max})`. Reshaping each column of
+:math:`Z` in the same column order gives a basis for the commutant.
+
+The identity always belongs to the commutant. If its dimension is one,
+all commuting matrices are scalar multiples of the identity and the
+unitary complex representation on this block is irreducible. Otherwise,
+choose a Hermitian probe :math:`S` in the original coordinates and
+project it into the commutant of the current block,
+
+.. math::
+
+   s=\mathrm{vec}(B^{\mathrm H}S B),\qquad
+   Y=\mathrm{vec}^{-1}(ZZ^{\mathrm H}s),\qquad
+   X=\tfrac12(Y+Y^{\mathrm H}).
+
+With no neighbouring frame the probe has diagonal entries :math:`1,2,\ldots`.
+When a neighbouring frame is available, express its blocks in the current
+frame and orthonormalize each block to obtain :math:`Q_j`. The probe
+:math:`S=\sum_j j\,Q_jQ_j^{\mathrm H}` favours a split consistent
+with those blocks. If the projected probe gives no resolved split, try the
+Hermitian and skew-Hermitian parts of each reshaped kernel vector
+:math:`A`, using :math:`(A+A^{\mathrm H})/2` and
+:math:`(A-A^{\mathrm H})/(2i)`.
+
+Diagonalize :math:`X` and split its ordered eigenvalues at gaps larger than
+:math:`\tau\max(1,\max_j|\lambda_j(X)|)`. For each resulting group of
+eigenvectors :math:`W_j`, repeat the construction with :math:`BW_j`.
+Once each block has a one-dimensional commutant, collect the resulting
+bases :math:`B_j` as columns of :math:`T`. The final tests require
+
+.. math::
+
+   \max_{R,j}\|D_R B_j-B_j(B_j^{\mathrm H}D_R B_j)\|_2\leq10\tau,
+   \qquad \|T^{\mathrm H}T-I\|_2\leq\tau.
+
+The first bound checks leakage out of each block. The second checks that
+the blocks together still span the candidate with orthonormal columns.
+A reducible span with no resolved split fails the symmetry trial.
+
+For example, a mirror represented by :math:`\operatorname{diag}(1,-1)`
+commutes with every diagonal matrix. A diagonal probe with distinct
+entries therefore separates the even and odd singlets. If the guide also
+has a quarter-turn that exchanges the two axes, a diagonal matrix must
+have equal entries to commute with that rotation. The joint commutant
+then consists of scalar matrices, so the two fields form one irreducible
+C4v doublet. Its two channel directions are chosen together in the next
+stage.
+
+Read the symmetry labels
+------------------------
 
 C4v has four one-dimensional irreducible representations and one
 two-dimensional representation [tracking-C4v]_. All other supported groups
@@ -607,33 +752,49 @@ an axis-oriented source basis. Diagonal C2v, C4, C2, and Cs retain their
 singlet characters and use phase continuation without that axis-selection step.
 The original irreducible basis and the final source transform are both saved.
 
-.. _tracking-symmetry-certification-after-separation:
+.. [tracking-IUCr] International Union of Crystallography, *Matrices, mappings,
+   and crystallographic symmetry*, educational pamphlet.
+   https://www.iucr.org/what-we-do/education/pamphlets/matrices-mappings-and-crystallographic-symmetry
 
-Independent symmetry certification after separation
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.. [tracking-C4v] D. Senechal, *Group-Theoretical Classification of
+   Superconducting States*, 2020, Tables 1 and 2 (C4v operations and characters).
+   https://www.cond-mat.de/events/correl20/manuscripts/senechal.pdf
 
-Only after this separation passes the mixed eigen-residual, reconstructed
-Maxwell, positive-power, and complete measurement-basis checks is spatial
-symmetry detected. Within a family, blocks with equal absolute eta and matching
-total-gradient scores form candidates for symmetry certification. The complete
-candidate must pass closure, group relations, and irreducible decomposition;
-equal absolute eta alone does not certify an E pair. Failed symmetry trials
-leave the independent separation intact. Failed separation trials retain the
-earlier validated parent basis. The HDF5 ``mode_separation`` group stores the
-pre-symmetry transforms, blocks, selection scores, candidates, and rejected-trial
-reasons separately from ``symmetry_subspaces``. If independent separation
-was rejected, the certified symmetry trial can still attempt longitudinal
-selection within the retained parent span. Supported candidates are tried in
-this order: C4v, axis C2v, diagonal C2v, C4, C2, then Cs with u, v, diagonal,
-and antidiagonal mirrors. This is a deterministic priority among subgroups;
-groups of the same order need not contain one another. C1 supplies no basis
-information and is not an alignment trial. No trial relaxes the physical
-acceptance criteria.
+5. Orient the channels and continue them across anchors
+=======================================================
+
+For a certified doublet, transverse electric moments or mirror parity
+select a pair of channel fields. Singlets retain their symmetry labels
+during phase continuation. The remaining freedom in an unresolved block
+is a rotation within its span.
+
+.. _tracking-moment-orientation-theory:
+
+Electric moments first, mirror parity second
+--------------------------------------------
+
+Within a certified C4v E doublet, form the two transverse moment columns :math:`M`
+from the power-whitened fields. For :math:`M=U\Sigma V^{\mathrm H}`, try
+:math:`T=VU^{\mathrm H}`. This unitary transformation preserves the identity
+power matrix. Accept it when the moments are strong and independent, align
+with the transverse axes, and have the expected vector parities. The smallest
+moment singular value must exceed :math:`10^{-12}` times the field scale,
+the moment condition number must be below :math:`10^8`, and the off-axis
+and parity errors must satisfy the :math:`10^{-8}` check.
+
+Higher-order fields often have canceling integrated electric moments. In
+that case, diagonalize the Hermitian part of the u-mirror representation
+within the doublet. Its eigenvalues :math:`-1,+1` select the odd/even vector
+partners. Check them with the v-mirror: their :math:`(u,v)` parities are
+:math:`(-,+)` and :math:`(+,-)`. Choose deterministic reference phases;
+a quarter turn relates the two zero-moment partners. Continue each channel
+with a scalar phase at subsequent anchors, preserving these parities even
+when the electric moments vanish or reappear.
 
 .. _tracking-axis-selection:
 
 Axis-sensitive selection of equal-parity partners
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+-------------------------------------------------
 
 This post-symmetry step applies to C4v and axis C2v. Some degenerate singlets
 have the same two axis-mirror parities. For example,
@@ -696,33 +857,10 @@ Axis orientation can combine distinct irreps of a degenerate span. In HDF5,
 ``A2+B2`` state their symmetry content. ``axis_sensitive`` records decisions
 and directional scores; it does not introduce a new user parameter.
 
-.. _tracking-moment-orientation-theory:
-
-Electric moments first, mirror parity second
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Within a certified C4v E doublet, form the two transverse moment columns :math:`M`
-from the power-whitened fields. For :math:`M=U\Sigma V^{\mathrm H}`, try
-:math:`T=VU^{\mathrm H}`. This unitary transformation preserves the identity
-power matrix. Accept it when the moments are strong and independent, align
-with the transverse axes, and have the expected vector parities. The smallest
-moment singular value must exceed :math:`10^{-12}` times the field scale,
-the moment condition number must be below :math:`10^8`, and the off-axis
-and parity errors must satisfy the :math:`10^{-8}` check.
-
-Higher-order fields often have canceling integrated electric moments. In
-that case, diagonalize the Hermitian part of the u-mirror representation
-within the doublet. Its eigenvalues :math:`-1,+1` select the odd/even vector
-partners. Check them with the v-mirror: their :math:`(u,v)` parities are
-:math:`(-,+)` and :math:`(+,-)`. Choose deterministic reference phases;
-a quarter turn relates the two zero-moment partners. Continue each channel
-with a scalar phase at subsequent anchors, preserving these parities even
-when the electric moments vanish or reappear.
-
 .. _tracking-native-singlet-orientation:
 
 Phase continuation for other native singlets
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+--------------------------------------------
 
 Diagonal C2v, C4, C2, and Cs use the one-dimensional complex irreducible
 blocks in the table above. At the reference anchor, choose each singlet's
@@ -762,21 +900,6 @@ Automatic selection tries the remaining certified subgroups after a failed
 trial, then retains the fallback basis if none passes. Symmetry selection is
 enabled by automatic tracking and is skipped by legacy tracking.
 The HDF5 diagnostics record which basis was used at each group and anchor.
-
-Symmetry references
-^^^^^^^^^^^^^^^^^^^
-
-.. [tracking-IUCr] International Union of Crystallography, *Matrices, mappings,
-   and crystallographic symmetry*, educational pamphlet.
-   https://www.iucr.org/what-we-do/education/pamphlets/matrices-mappings-and-crystallographic-symmetry
-
-.. [tracking-C4v] D. Senechal, *Group-Theoretical Classification of
-   Superconducting States*, 2020, Tables 1 and 2 (C4v operations and characters).
-   https://www.cond-mat.de/events/correl20/manuscripts/senechal.pdf
-
-
-Polarization and transport across anchors
-=========================================
 
 Prescribing the electric direction of a certified pair
 ------------------------------------------------------
@@ -838,33 +961,6 @@ diagonal directions need not diagonalize the mirror actions; native parity is
 certified before this final rotation. Maxwell residuals and complete-bank
 measurement conditioning are checked again afterward. The default ``None``
 retains the automatic orientation.
-
-Deterministic basis without electric directions
------------------------------------------------
-
-When integrated electric moments cannot supply a physical orientation, the
-code constructs a repeatable basis from the subspace projector
-:math:`\Pi=QQ^{\mathrm H}`. Let :math:`e_\ell` be a coordinate vector in the
-flattened E/H sample order, and let :math:`W` contain the canonical columns
-already selected. For each unused coordinate, form
-
-.. math::
-
-   z_\ell=(I-WW^{\mathrm H})\Pi e_\ell.
-
-Choose the largest :math:`\|z_\ell\|_2`, breaking an exact tie by the lowest
-coordinate index. Normalize it and multiply by a complex phase so its selected
-coordinate is positive real. Repeat until there are :math:`r` columns.
-The implementation applies the projector through :math:`Q` without forming
-the dense :math:`N\times N` matrix. A missing independent direction is an
-error.
-
-For the resulting frame :math:`F_c`, a least-squares solve determines
-:math:`T_c=F^\dagger F_c`, so :math:`FT_c=F_c` up to numerical precision.
-Because the projector depends on the span, this construction avoids choosing
-an orientation from arbitrary raw eigenvectors. The fixed sample ordering
-defines its convention; it is not a requested physical polarization.
-Power normalization is then applied before transport.
 
 .. _tracking-unresolved-transport-theory:
 
@@ -938,64 +1034,14 @@ Here the columns of :math:`X` are the raw reduced eigenvectors and :math:`T`
 is the accepted basis transformation. The cutoff-safe expression for
 :math:`r_{\mathrm{eig}}` is given in :ref:`tracking-anchor-residuals`.
 
-The common ``residual_tolerance`` setting controls input eigenpair, mixed-vector,
-and available reconstructed-field residual checks.
-This changes the acceptance policy from released 4.0.1: the general default
-was ``1e-8``, and mixed-mode eigen-residual acceptance used a separate fixed
-``1e-9`` limit. The new default is ``1e-7``, including legacy degenerate groups,
-so the mixed-mode limit is relaxed by a factor of 100 at the default.
-Additional reconstructed Maxwell-residual checks impose a separate physical
-consistency requirement where the solver supplies them. Set
-``EigenmodeTrackingConfig(residual_tolerance=1e-9)`` to retain the previous
-mixed-mode limit; this setting also tightens the other residual checks.
-Propagation constants and eigenvalues are never replaced by a group average
-to make mixing pass. Mixing resolved splitting or opposite propagation
-branches remains forbidden; a numerical rotation cannot repair that physical
-incompatibility.
-
-Checking the fields at and between anchors
-==========================================
-
-.. _tracking-anchor-residuals:
-
-Eigenpair and reconstructed-field residuals at an anchor
---------------------------------------------------------
-
-Numerical validity uses eigenpair and reconstructed Maxwell-equation residuals
-from the actual discrete operators, with default tolerance ``1e-7``. For the
-reduced eigenproblem :math:`Av=\lambda v`, the eigenpair residual is
-
-.. math::
-
-   r_{\mathrm{eig}} =
-   \frac{\|Av-\lambda v\|_2}
-        {\max(\|Av\|_2+\|\lambda v\|_2,\;10^{-2}\|v\|_2)}.
-
-The reduced eigenvalue is dimensionless. The denominator floor provides an
-absolute-defect scale per unit vector norm at cutoff, while the first term
-preserves the relative test away from cutoff. An exact zero eigenpair with a
-nonzero vector has zero residual. Zero vectors and nonfinite defects are
-assigned an infinite residual. Each mixed vector uses the same formula with
-its assigned eigenvalue.
-
-The full-vector solver reconstructs numerical-zero modes directly from the
-first-order transverse equations. It tests the eigenvalue and the
-unit-vector defect at zero against a roundoff scale based on the spectral
-shift and transverse Yee stencil. If the reduced nullspace has basis
-:math:`X`, the range of :math:`QX` gives the magnetic cutoff fields and
-the right nullspace of :math:`QX` gives the coefficients of the electric
-cutoff fields in :math:`X`. The magnetic fields retain the corresponding
-reduced preimages for eigenpair checks. The reconstructed-field residual
-checks the discrete Maxwell equations independently. The transverse field
-test uses the same floor on the combined electric and impedance-scaled
-magnetic norm. The larger of the two residuals controls numerical validity.
-A valid zero-root mode can be tracked through cutoff. Source eligibility
-still requires positive forward power.
+The default ``residual_tolerance=1e-7`` applies to input eigenpairs, mixed
+columns and available reconstructed-field checks. Each column retains its
+own eigenvalue and propagation constant.
 
 .. _tracking-midpoint-theory:
 
-Maxwell residual of the interpolated field
-------------------------------------------
+6. Test interpolation between the accepted anchors
+==================================================
 
 An anchor residual tests a field returned by an eigensolve. A broadband
 port also uses fields at unsolved frequencies. Even a pair of correctly
@@ -1009,7 +1055,32 @@ of their aligned endpoint values. gprMax evaluates the material response at
 :math:`f_m`, builds the staggered Maxwell operator there and tests the trial
 fields against its equations. This residual requires no midpoint eigensolve.
 
-The port records the maximum residual over the tested channels in
+For a full-vector port this is the four-equation test in
+:ref:`tracking-reconstructed-maxwell` with all six endpoint components
+interpolated on their native Yee samples and
+:math:`\zeta_m=i(n_{{\rm op},a}+n_{{\rm op},b})/2`.
+
+For a scalar 1D port, the midpoint test combines the reduced residual
+:math:`r_{\rm eig}` at :math:`\lambda=-n_{\rm op}^2` with two
+reconstruction defects. In the local coordinates :math:`(t,a,w)`, let
+:math:`p` be the primary scalar field. The trial transverse and longitudinal
+components :math:`(t_f,w_f)` and their predicted values are
+
+.. math::
+
+   \mathrm{TM}:\quad &p=E_a,\quad (t_f,w_f)=\eta_0(H_t,H_w),\quad
+      (\widehat t_f,\widehat w_f)=
+      (-n_{\rm op}\mu_t^{-1}p,\ i\mu_w^{-1}D_{\rm node\to cell}p),\\
+   \mathrm{TE}:\quad &p=\eta_0 H_a,\quad (t_f,w_f)=(E_t,E_w),\quad
+      (\widehat t_f,\widehat w_f)=
+      (n_{\rm op}\varepsilon_t^{-1}p,\ -i\varepsilon_w^{-1}D_{\rm Ampere}p).
+
+The scalar residual is evaluated on free scalar rows. With
+:math:`s=\max(\|p\|_2+\|t_f\|_2,10^{-300})`, take the maximum of
+:math:`r_{\rm eig}`, :math:`d(t_f,\widehat t_f;s)` and
+:math:`d(w_f,\widehat w_f;s)`.
+
+The port saves the largest residual over eligible channels in
 ``mode_tracking/midpoint_residuals``, one value per final interval. NaN means
 that no channel was eligible or the operator index was unavailable.
 ``MidpointResidualTolerance`` and ``MidpointRefinementEnabled`` record the
@@ -1018,8 +1089,8 @@ and keeps the anchors. With ``midpoint_refinement=True``, gprMax solves at
 the flagged midpoints, rebuilds the bank and repeats the test within the
 same depth, spacing and solve limits used for ambiguous associations.
 
-Confinement in a finite port window
-===================================
+7. Assess confinement and source eligibility
+============================================
 
 A finite artificial transverse window can support eigenvectors that mainly
 describe the truncation box rather than the intended guide. Such a box mode
@@ -1165,8 +1236,8 @@ as ``insufficient_non_pml_exterior_geometry``,
 verification eigensolve leaves the primary profile unresolved; it does not
 retroactively make a numerically valid primary eigensolve fail.
 
-Source eligibility and saved diagnostics
-========================================
+Decide which profiles can drive the port
+----------------------------------------
 
 Numerical validity determines whether usable fields exist. Tracking confidence
 determines whether anchors may be connected. Propagation and forward power
@@ -1189,7 +1260,7 @@ tracking.
 .. _tracking-hdf5-theory:
 
 Saved tracking diagnostics and indexing
----------------------------------------
+=======================================
 
 The shared resolved bank is reused by sources, receivers, cached studies,
 virtual guides, and plots. Geometry-only runs can inspect dispersion and E/H
@@ -1281,7 +1352,7 @@ masks continue to control how results may be used; a quality label does not
 replace them.
 
 Legacy phase tracking
----------------------
+=====================
 
 This subsection describes independent-mode phase tracking with
 ``tracking="legacy"``. Declared groups use
@@ -1323,6 +1394,113 @@ successfully tracked retained candidate produces the monitor-reference mask.
 A center-only tracking fallback collapses both masks so that a rejected mode
 cannot re-enter monitor interpolation. Non-propagating reference anchors are
 never used by TF/SF source synthesis or treated as power waves.
+
+Residual tolerance in earlier releases
+--------------------------------------
+
+Release 4.0.1 used a general tolerance of ``1e-8`` and a fixed ``1e-9``
+limit for mixed eigenvectors. The current ``1e-7`` default also applies to
+legacy degenerate groups. Setting
+``EigenmodeTrackingConfig(residual_tolerance=1e-9)`` restores the earlier
+mixed-vector limit and applies it to the other anchor residuals as well.
+
+.. _tracking-yee-group-bound:
+
+Symmetries of the sampled port cross-section
+============================================
+
+Consider a uniform square transverse lattice with spacing :math:`h`, with
+the propagation axis held fixed. A native rotation must map grid samples
+back to grid samples. In particular, its action on a shortest translation is
+
+.. math::
+
+   R_\theta(h,0)=h(\cos\theta,\sin\theta)\in h\mathbb Z^2.
+
+The integer components must still have squared length one. They can only be
+:math:`(\pm1,0)` or :math:`(0,\pm1)`, giving rotations by multiples of
+:math:`90^\circ`. Together with the two axis mirrors and two diagonal mirrors,
+these operations form **C4v**. C4v has eight operations: four rotations and
+four reflections. It is different from C8v, whose fundamental rotation is
+:math:`45^\circ` and which has sixteen operations.
+
+.. figure:: ../../images_shared/mode_tracking_lattice_rotations.png
+   :width: 100%
+   :alt: A shortest square-lattice vector rotates onto a sample at 90 degrees but falls between samples at 60 and 45 degrees.
+
+   A quarter turn maps the square lattice onto itself. Rotations by 60 or
+   45 degrees require interpolation. The illustrated vertices are one Yee
+   sublattice; the field-component transformation also maps the staggered
+   sublattices and applies the vector signs.
+
+A quarter turn exchanges the transverse E components and their staggered
+locations, and likewise the H components. To preserve the complete discrete
+problem it must also preserve the material tensors, wall masks, spacing,
+and aperture. Unequal transverse spacings usually reduce the available
+group to axis C2v or one of its subgroups. Detection tests these sampled
+quantities at every solved anchor and enumerates the subgroups whose positioned
+operations are common to the bank. The trial priority is described in
+:ref:`tracking-symmetry-certification-after-separation`.
+
+Symmetry uses the midpoint of the active port extent. The extent is derived
+from unconstrained electric Yee samples, with physical tangential PEC walls
+required at any moved face. All exterior electric samples must be clamped;
+the wall constraints then also make their exterior Faraday curls zero. For
+SIBC, the extent includes both retained field families and every boundary-row
+address; an address outside the proposed extent retains the full window.
+Unretained exterior samples can be excluded, but active air padding
+and its artificial boundary remain part of the problem. The original solve
+and field-array shapes are unchanged. Field actions are exact signed
+permutations on the retained extent, extended by zero into inactive padding;
+full-field closure and Maxwell checks still apply. This extent check does not
+classify the structure as open or closed and does not threshold field amplitudes.
+If the padding cannot be proved inactive, the full window is used. A closed
+guide that fills its window also retains that full extent.
+
+The detector tests individual operations and enumerates their supported
+subgroups: C4v, axis or diagonal C2v, C4, C2, the four Cs mirror embeddings,
+and C1. Axis-exchanging operations require equal spacing and compatible
+staggered shapes. Only operations with the same affine translation in physical
+coordinates are common across anchors. A single mirror fixes a line, not a
+unique point along that line. C1 provides no additional basis information and
+leaves independent separation and continuation in place. C4 has complex
+one-dimensional characters :math:`1,-1,i,-i`; conjugate characters are not
+automatically combined into a mirror-oriented doublet. Explicit automatic
+polarization still requires a certified C4v E pair with usable electric
+moments, as described in :ref:`tracking-symmetry-options`.
+
+The :ref:`group illustration <tracking-native-group-figure>` shows every
+supported embedding, and the :ref:`centre illustration <tracking-port-centres-figure>`
+distinguishes inactive exterior from active air padding. Both figures can be
+regenerated from the repository root with
+``python -m testing.eigenmode_support.symmetry.illustrate_native_groups``.
+The generator verifies each sampled pattern with the runtime detector before
+writing the SVG and PNG assets.
+
+This bound concerns rotations and mirrors of a square **two-dimensional port
+cross section**, with its normal fixed. A three-dimensional cubic lattice has
+additional operations that exchange the normal with other axes. Other lattice
+types have different planar symmetries: a hexagonal lattice admits 60-degree
+rotations, whereas a square lattice does not [tracking-IUCr]_.
+
+.. figure:: ../../images_shared/mode_tracking_sampled_geometries.png
+   :width: 100%
+   :alt: Square, hexagonal, and octagonal ideal boundaries overlaid on sampled transverse material masks.
+
+   Ideal boundaries and material samples on square grids. The aligned square
+   retains C4v, the hexagon retains C2v, and the octagon retains C4v. This
+   illustration shows the longitudinal-electric sample mask; detection checks
+   all relevant staggered material and wall arrays.
+
+An ideal circular cross section has continuous rotational symmetry. A centered
+staircase on a square grid can retain C4v, so some continuum doublets survive
+and others split. Similarly, the two-dimensional representations of C6v
+restrict to one-dimensional representations of C2v. For an octagon, the C8v
+:math:`E_1` and :math:`E_3` doublets restrict to the C4v :math:`E` doublet,
+whereas :math:`E_2` splits into :math:`B_1` and :math:`B_2`. The selected
+C6v/C8v numerical examples in :ref:`tracking-symmetry-examples` exhibit both
+retained degeneracy and splitting. Their resolved branches remain separate
+under the nominal mixing tolerance.
 
 Validation and reproducibility
 ==============================
