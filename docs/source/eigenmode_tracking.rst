@@ -5,60 +5,51 @@
 Eigenmode tracking guide
 ************************
 
-Mode tracking connects independently solved port fields into a consistent
-broadband field bank. It follows branches through crossings, aligns phase,
-and selects reproducible bases for degenerate groups. This guide covers the
-inputs, workflow, automatic symmetry selection, and inspection of the resulting fields.
-For aperture setup and S-parameter measurement, see :doc:`eigenmode_port`;
-for equations and implementation details, see :doc:`eigenmode_tracking_theory`.
+Use automatic tracking for broadband ports in structures with degenerate
+modes, anisotropic materials or open transverse boundaries. A mode can
+change rank at a crossing, and a degenerate pair can rotate between solves.
+In an open guide, even a consistently tracked field may reach the
+artificial edge of the port. Tracking follows the
+fields across frequency. Verification tests their sensitivity to the mesh
+and aperture. For port placement and excitation, see :doc:`eigenmode_port`.
+For the field comparisons and residuals, see :doc:`eigenmode_tracking_theory`.
 
 .. contents:: On this page
    :local:
    :depth: 2
 
-Enabling tracking and choosing what to inspect
-==============================================
+First example: track the two circular-guide polarizations
+=========================================================
 
-Add ``tracking="auto"`` to each participating source and receiver port.
-This also enables symmetry detection and basis selection for eligible
-degenerate groups on supported 3D port cross sections. Explicit
-``mode_polarizations`` takes precedence when selecting a pair's directions.
-Start with the default ``verification="full"`` when evaluating a model.
-``verification="fast"`` skips the extra mesh and window solves, so it provides
-less evidence about box modes. Examples 8 and 9 use ``fast`` to keep their
-inspection runs short; change it to ``full`` to perform those extra checks.
+In the circular guide of :ref:`eigenmode-example-8`, the two fundamental
+TE11 modes have the same propagation constant. One channel should launch
+an x-polarized wave and the other a y-polarized wave. Give the source and
+receiving ports the same mode and tracking settings. This fragment uses the
+geometry and frequency band of the runnable example below.
 
 .. code-block:: python
 
-   scene.add(gprMax.EigenmodePort(
-       port=1, p1=(0.02, 0.005, 0), p2=(0.02, 0.075, float("inf")),
-       direction="+", modes=(1, 2), anchors="auto",
-       tracking="auto", verification="full", plot_fields=True,
-   ))
+   anchors = (16.9e9, 20e9, 21e9, 22e9, 23e9, 24e9, 27.1e9)
+   for port, z, direction in ((1, 0.024, "+"), (2, 0.064, "-")):
+       scene.add(gprMax.EigenmodePort(
+           port=port, p1=(0.001, 0.001, z), p2=(0.015, 0.015, z),
+           direction=direction, modes=(1, 2), anchors=anchors,
+           tracking="auto", verification="fast", plot_fields=True,
+       ))
 
-``anchors="auto"`` and ``tracking="auto"`` do different jobs: **anchors choose
-where to solve; tracking chooses which solutions to connect**. You can also
-provide an explicit list of anchor frequencies, as Examples 8 and 9 do.
+Run the example from the repository root to inspect the fields before
+time stepping.
 
-Mode labels are assigned at the anchor nearest the band center (the lower
-frequency on a tie), then followed toward both ends of the band. Thus
-``mode=1`` means a tracked channel, not necessarily the first raw solution at
-every frequency. When comparing with an older run, check the actual fields
-at both ports rather than assuming that the same number means the same
-polarization.
+.. code-block:: console
 
-Run Examples 8 and 9 with ``--geometry-only`` to inspect their dispersion
-curves and modal fields before the time-domain simulation. Their scripts set
-``plot_fields=True``, so a full run also produces these plots. At a crossing,
-check that the labels follow consistent fields. For TE11, check that the chosen
-polarizations stay aligned. For an open guide, check the outer-edge fields and
-any confinement warnings. Read the warning status as well as the curve: a
-smooth curve can still describe a questionable profile.
+   python examples/features/eigenmode_ports/example_8_auto_degenerate_te11/auto_degenerate_te11.py --geometry-only
 
-Tracking does not guarantee low S11. Correctly matched fields can still be
-interpolated too coarsely, especially near cutoff. Check convergence with
-closer anchor spacing, a suitable aperture, mesh resolution, PML thickness,
-and recording duration when small reflections matter.
+Look at both field plots. The two branches share a dispersion curve, but
+their transverse electric fields should retain distinct x and y orientations
+at both ports. Selecting mode 1 in ``EigenmodeExcitation`` then drives the
+first polarization. This example uses fast verification for a closed guide.
+For an open cross-section, start with the default ``verification="full"``
+and leave room outside the aperture for the larger-window comparisons.
 
 Tracking input arguments
 ========================
@@ -84,7 +75,7 @@ table lists every ``EigenmodeTrackingConfig`` control.
      - Frequencies in Hz at which to solve the port. Accepts a positive frequency, an increasing sequence, or automatic selection. Ambiguous assignments trigger midpoint solves. Interpolation warnings can also trigger solves when midpoint refinement is enabled.
    * - ``tracking``
      - ``"legacy"``
-     - ``"auto"`` enables field assignment, group detection, automatic symmetry selection, and adaptive refinement. ``"legacy"`` retains ordering and manual grouping and skips symmetry selection. Automatic tracking is experimental.
+     - ``"auto"`` follows fields through rank changes, detects degenerate groups and refines ambiguous intervals. ``"legacy"`` uses solver ordering and manually declared groups.
    * - ``verification``
      - ``"full"``
      - With automatic tracking, ``"full"`` adds finer-grid and open-window comparisons; ``"fast"`` checks residuals and edge fields without those extra solves.
@@ -101,10 +92,8 @@ table lists every ``EigenmodeTrackingConfig`` control.
      - ``None``
      - ``True`` writes dispersion and modal-field plots in all runs; ``False`` suppresses them; ``None`` writes them in geometry-only runs.
 
-Symmetry detection and basis selection run automatically with ``tracking="auto"``
-on supported 3D port cross sections. Legacy tracking skips symmetry selection.
-Polarization vectors use the Python API. Keep the same basis convention
-at both ports when comparing their channel coefficients.
+Use the Python API to prescribe polarization vectors. Keep the same basis
+convention at both ports when comparing channel coefficients.
 
 Advanced thresholds and limits
 ------------------------------
@@ -112,9 +101,9 @@ Advanced thresholds and limits
 Most users can leave these settings at their defaults. Inspect the fields and
 geometry before relaxing a threshold to suppress a warning. Pass
 ``tracking_config=gprMax.EigenmodeTrackingConfig(...)`` or a mapping to
-override the defaults below. Omitted fields keep their defaults. All thresholds
-are dimensionless; integer controls count candidates, refinement steps, or
-additional solves. These controls apply only to automatic tracking.
+override the defaults below. Omitted fields keep their defaults. Thresholds are dimensionless. Integer controls count candidates, refinement
+steps or additional solves. Automatic tracking uses the full configuration.
+Legacy degenerate groups also use the mixed-mode residual tolerance.
 Thresholds must be finite and in ``(0, 1]``; ``extra_candidates`` and
 ``max_depth`` are nonnegative integers, and ``max_solves`` is a positive integer.
 
@@ -197,14 +186,14 @@ The equivalent hash options use the field names directly, without a
 
    #eigenmode_port: 1 0.02 0.005 0 0.02 0.075 inf + 1,2 auto y tracking=auto verification=full midpoint_refinement=true midpoint_tolerance=1e-3
 
-How automatic tracking works
-============================
+Following a channel across the band
+===================================
 
-An **anchor** is a frequency at which the port eigenproblem is solved. A
-**candidate** is one of that solve's eigenmodes. A **branch** is the sequence
-of fields associated across anchors. A **degenerate group** contains independent
-fields with the same propagation constant; its individual eigenvectors can
-rotate while their combined span stays unchanged.
+At an **anchor** the port solves for a set of **candidate** modes. A
+**branch** connects fields belonging to the same channel across anchors.
+Choosing ``anchors="auto"`` sets the primary solve frequencies. Choosing
+``tracking="auto"`` sets how to connect the solutions, whether the primary
+frequencies were chosen automatically or supplied explicitly.
 
 .. figure:: ../../images_shared/mode_tracking_workflow.svg
    :width: 100%
@@ -257,21 +246,8 @@ The candidate-cluster gap and the mixing tolerance serve different purposes.
 and residual checks decide whether their fields may be combined. Increasing
 ``cluster_gap`` alone does not enable approximate mixing of split modes.
 
-Why track modes?
-================
-
-A broadband pulse contains many frequencies. To launch the intended mode
-across that band, the port needs to know what its field looks like at each
-frequency. It solves the fields at a set of frequencies called **anchors**,
-then interpolates between them.
-
-That interpolation only makes sense if the anchor fields belong together.
-Blending an x-polarized mode at one frequency with an unrelated y-polarized
-mode at the next creates the wrong broadband source, even if both individual
-mode solves are accurate. It can also make the receiving port measure the
-wrong channel. **Mode tracking decides which fields belong to the same mode
-as frequency changes.** Its verification checks also warn about profiles that
-may be distorted by the finite port aperture.
+Recognizing crossings, degeneracy and window truncation
+=======================================================
 
 When mode numbers swap: a crossing in an anisotropic guide
 ----------------------------------------------------------
@@ -350,50 +326,34 @@ The pair does not need to be declared with ``degenerate``, and
 directions instead of x/y, and use the same choice at both ports.
 
 Even if you request only ``modes=(1,)``, the tracker can solve the second member
-internally to align the pair. That extra solve does not add another public
+internally to align the pair. That internal partner does not add another public
 input or output channel. Alignment is only allowed when the modes really can
 be mixed without breaking their field equations. Two nearby modes with
 different, resolved propagation constants stay separate.
 
-When the mode belongs to the artificial box
--------------------------------------------
+When the port truncates an open guide
+-------------------------------------
 
-An open guide, such as a coplanar waveguide, has fields extending into the
-surrounding air. The mode solver can only see the finite cross-section inside
-the port aperture. Its artificial outer boundary can influence the fields
-or support a pattern that mainly belongs to that calculation box. This is a
-**box mode**; it is not the same as a legitimate mode confined by the physical
-metal walls of a waveguide.
+A coplanar waveguide has a field that extends into the surrounding air.
+A finite port can cut off that field or support a mode of the artificial
+box itself. Both can satisfy the discrete eigenproblem and have smooth
+dispersion curves. The practical test is to change the aperture while
+keeping the physical guide fixed.
 
-A box mode can be solved very accurately and still be a poor representation
-of the intended guide. If used for injection or measurement, it can produce
-results that depend strongly on the chosen aperture. Following that pattern
-consistently across frequency would not, by itself, make it a good profile.
+With ``verification="full"``, the tracker compares the fields and propagation
+constant on a finer mesh and, for open guides, on two larger windows drawn
+from the model. It also measures the field near the window edges. A warning
+identifies a sensitive profile. A mode with a valid solution, confident
+assignment and positive forward power remains available for excitation.
 
-With ``verification="full"``, automatic tracking asks practical questions:
+For a low-frequency mode with a long tail, enlarge the aperture and leave
+enough non-PML exterior geometry for the comparisons. Check the effective
+index, field shape and measured scattering as the aperture grows. For an
+impedance ground plane, also check how much of the lossy surface lies inside
+the window. See :ref:`sibc-port-aperture` for the microstrip example.
 
-* Is much of the field still present near the artificial outer boundary?
-* If the window is enlarged using the surrounding model geometry, does the
-  field pattern or propagation constant change appreciably?
-* Does a finer transverse grid give a consistent result?
-
-These checks can flag a **suspected** box mode or poorly confined profile.
-Mesh sensitivity alone does not prove that a mode is a box artifact. Nor can
-the checks always distinguish an artificial mode from a real guided mode
-whose field has simply been cut off by a small aperture.
-
-For example, a low-frequency CPW mode can have a wide field extending far into
-the air. A small aperture may truncate it and trigger a warning, even though
-it is the intended mode. **A confinement or box-mode warning does not remove
-the profile:** it remains available if its numerical solution, tracking, and
-forward power are valid. The warning says that accuracy may be reduced.
-Enlarge the aperture, leave enough surrounding non-PML geometry for the
-checks, and compare the fields and S-parameters. Tracking helps identify the
-problem; it cannot supply the missing space around the guide.
-
-
-Degeneracy and polarization choices
-===================================
+Choosing fields within a degenerate group
+=========================================
 
 .. _eigenmode-degeneracy-explained:
 
@@ -413,43 +373,25 @@ combinations, such as two diagonal polarizations, describe the same pair
 equally well. The chosen pair of patterns is called a **basis**. Changing
 the basis changes how we label and combine the channels, not the guide.
 
-Why mode numbers alone can be misleading
+Automatic groups and legacy declarations
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-An eigensolver finds valid field patterns, but symmetry does not tell it
-which one to call vertical. At one frequency it might return vertical and
-horizontal patterns as modes 1 and 2; at another it might return the same
-patterns in reverse order, or two diagonal combinations. Small numerical
-differences can change that choice even when the physical guide is unchanged.
-This is a change of basis, not evidence that the guide has converted the
-wave's polarization.
+Use ``tracking="auto"`` to find the group and select its fields. In a
+symmetric circular guide the tracker can identify a pair whose members
+transform into one another under a quarter turn. For the fundamental pair,
+``mode_polarizations="y"`` assigns the first channel to y and infers the
+partner direction from the positive port normal. Apply the same choice at
+the receiver. See :ref:`tracking-symmetry-options` for the exact eligibility
+conditions.
 
-Broadband ports solve several frequency anchors and interpolate their
-fields. If mode 1 means vertical at one anchor and diagonal at the next,
-interpolating those raw patterns would change the intended polarization
-across the pulse spectrum. Tracking the complete degenerate pair lets
-gprMax compare the same two-channel space before choosing its labels.
+With ``tracking="legacy"``, declare the complete pair with
+``degenerate=(1, 2)``. Supply ``mode_polarizations`` to prescribe the
+directions. With no prescribed direction, interpret the pair according to
+the legacy basis reported for the model.
 
-Which option should I use?
-^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-* Use ``degenerate=(1, 2)`` when you want the pair tracked together but do
-  not need mode numbers to mean particular physical directions with legacy
-  tracking. Its initial basis is arbitrary; subsequent anchors follow it smoothly.
-* Also use ``mode_polarizations="y"`` when you want mode 1
-  to mean vertical and mode 2 horizontal for a z-directed guide. gprMax
-  enforces those physical directions independently at each retained anchor.
-  Use the same assignments at the receiving port to measure the same labels.
-* Use ``tracking="auto"`` to detect groups, separate their field families,
-  and use symmetry to refine and orient compatible modes. The fundamental circular
-  pair selects transverse directions as in :ref:`eigenmode-example-8`.
-  ``degenerate`` is ignored in this mode; ``mode_polarizations`` remains useful
-  for rotating or swapping the default directions.
-
-Declaring the pair neither excites both channels nor forces their physical
-propagation constants to become equal. ``EigenmodeExcitation`` still selects
-the channel to launch. A declared pair contributes two channels to a complete
-S-matrix study, so each needs its own independent excitation case.
+Each requested member is a channel. Use ``EigenmodeExcitation`` to choose
+which one to launch. Measuring a complete scattering matrix requires an
+independent excitation for each input channel.
 
 Near equality alone is not enough to justify mixing. For example, an
 elliptical guide can split the circular pair into modes with different
@@ -815,6 +757,45 @@ need not itself have a single reflection parity; its two-channel space
 retains the certified symmetry. The final fields must still pass all
 physical and measurement checks.
 
+.. _tracking-hybrid-conventions:
+
+TE/TM and HE/EH conventions
+---------------------------
+
+TE modes have zero longitudinal electric field, :math:`E_w=0`; TM modes have
+zero longitudinal magnetic field, :math:`H_w=0`. Dielectric guides generally
+support **hybrid modes**, with both components nonzero. We use **HE** and
+**EH** for the conventional hybrid families. Their identification follows
+the vector fields and dispersion of a reference waveguide; the numerical
+longitudinal-content score alone does not assign an HE/EH name.
+
+In an ideal circular dielectric guide, :math:`\mathrm{HE}_{mn}` and
+:math:`\mathrm{EH}_{mn}` use azimuthal order m and radial order n. The
+fundamental pair is :math:`\mathrm{HE}_{11}`. Sine/cosine angular partners
+belong to the same family and share the same indices. For rectangular or
+square dielectric cores, an HE-like or EH-like label refers to a stated
+reference-field convention; the circular angular/radial indices do not
+directly become transverse m/n indices. See the
+`COMSOL vector hybrid-mode example <https://doc.comsol.com/6.4/doc/com.comsol.help.models.woptics.microstructured_optical_fiber/microstructured_optical_fiber.html>`_
+and its HE/EH field comparisons.
+
+The runtime retains stable branch labels B1, B2, and so on. These labels
+identify computed channels through frequency sweeps. Field plots may add a
+verified conventional name, while parity and symmetry labels describe the
+computed orientation.
+
+Analytical validation
+---------------------
+
+The :ref:`validation gallery <eigenmode_tracking_validation_catalog>` compares
+modal profiles and propagation constants for PEC rectangular, square, and
+cylindrical guides, an open dielectric cylinder, and persistent pairs crossing
+in an anisotropic square bore. Analytical fields check the computed channels
+and do not determine their runtime labels.
+
+Interpreting the tracking results
+=================================
+
 .. _tracking-hdf5-results:
 
 Reading the saved HDF5 results
@@ -836,6 +817,9 @@ The paths in the first table are relative to either port group.
    * - ``mode_tracking``
      - Anchor matching, overlaps, numerical residuals, and requested/adaptive frequencies.
      - Use ``numerical_valid`` and residuals to assess solved fields. Check ``unresolved_interval_*`` for intervals whose mode assignment remains uncertain.
+   * - ``mode_tracking/midpoint_residuals``
+     - Maximum staggered Maxwell residual across eligible channels in each interval between final anchors.
+     - Compare to the group's ``MidpointResidualTolerance`` attribute. NaN marks an untested interval. See :ref:`tracking-midpoint-theory`.
    * - ``mode_tracking/anchor_quality``
      - Mode/frequency rows with confinement, artifact, edge-fraction, validity, and reason fields.
      - Inspect ``confinement``, ``artifact``, and ``reasons`` for aperture or box-mode warnings, even when the numerical solve is valid.
@@ -900,48 +884,11 @@ Inspect ``mode_separation``, ``symmetry_subspaces``, and
 require their validity masks and finite complex values. The detailed schema
 and transform conventions are in :ref:`tracking-hdf5-theory`.
 
-.. _tracking-hybrid-conventions:
+Responding to tracking warnings
+-------------------------------
 
-TE/TM and HE/EH conventions
----------------------------
-
-TE modes have zero longitudinal electric field, :math:`E_w=0`; TM modes have
-zero longitudinal magnetic field, :math:`H_w=0`. Dielectric guides generally
-support **hybrid modes**, with both components nonzero. We use **HE** and
-**EH** for the conventional hybrid families. Their identification follows
-the vector fields and dispersion of a reference waveguide; the numerical
-longitudinal-content score alone does not assign an HE/EH name.
-
-In an ideal circular dielectric guide, :math:`\mathrm{HE}_{mn}` and
-:math:`\mathrm{EH}_{mn}` use azimuthal order m and radial order n. The
-fundamental pair is :math:`\mathrm{HE}_{11}`. Sine/cosine angular partners
-belong to the same family and share the same indices. For rectangular or
-square dielectric cores, an HE-like or EH-like label refers to a stated
-reference-field convention; the circular angular/radial indices do not
-directly become transverse m/n indices. See the
-`COMSOL vector hybrid-mode example <https://doc.comsol.com/6.4/doc/com.comsol.help.models.woptics.microstructured_optical_fiber/microstructured_optical_fiber.html>`_
-and its HE/EH field comparisons.
-
-The runtime retains stable branch labels B1, B2, and so on. These labels
-identify computed channels through frequency sweeps. Field plots may add a
-verified conventional name, while parity and symmetry labels describe the
-computed orientation.
-
-Analytical validation
----------------------
-
-The :ref:`validation gallery <eigenmode_tracking_validation_catalog>` compares
-modal profiles and propagation constants for PEC rectangular, square, and
-cylindrical guides, an open dielectric cylinder, and persistent pairs crossing
-in an anisotropic square bore. Analytical fields check the computed channels
-and do not determine their runtime labels.
-
-Warnings and inspection
------------------------
-
-A warning about the aperture is different from a failed mode solve or an
-uncertain mode identity. Use the following distinction when deciding what to
-change:
+Read the status for the affected mode and frequency, then decide whether
+to change the window, the frequency sampling or the underlying solve.
 
 .. list-table:: What the result means for your source
    :class: api-parameters
@@ -963,11 +910,16 @@ change:
      - Read the reason: surrounding geometry may be unavailable, refinement
        may be unsupported, or the extra-solve budget may be exhausted.
    * - Unsure which mode connects to the next anchor
-     - The tracker tries more candidates and intermediate frequencies. If
+     - Each solve includes extra candidates. The tracker subdivides ambiguous intervals. If
        still unresolved, it uses the automatic-anchor fallback or raises an
        error for explicit anchors. It does not interpolate across the gap.
      - Inspect the fields on both sides of the uncertain interval and the
        anchor-selection message before trusting the broadband result.
+   * - High midpoint Maxwell residual
+     - The interpolated fields satisfy the discrete equations poorly at an
+       interval midpoint. The default policy warns and keeps the anchors.
+     - Add primary anchors in that interval or enable ``midpoint_refinement``
+       to request an extra solve. Compare the scattering result after refinement.
    * - Failed numerical solution
      - Fields that fail the equation checks, contain nonfinite values, or
        cannot be reconstructed or aligned reliably cannot supply a profile.

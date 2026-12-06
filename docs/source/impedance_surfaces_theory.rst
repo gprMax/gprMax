@@ -4,11 +4,18 @@
 Surface impedance: theory and validation
 ****************************************
 
-For API parameters, model setup, and troubleshooting, start with
-:doc:`impedance_surfaces`. This page defines the boundary model and its
-discrete implementation, then records the validation evidence. Runtime
-restrictions are listed once in the practical guide; a derivation here is
-not a claim of support for additional geometries or backends.
+A conductor can dissipate power even when its skin depth is smaller than a
+Yee cell. A surface impedance boundary condition (SIBC) represents that
+loss through the relation between tangential electric field and surface
+current. For a dispersive metal, auxiliary differential equations (ADEs)
+store the history of that relation at the wall. The conductor interior is
+excluded from the field solve.
+
+The derivation follows a wall from its continuous impedance to its FDTD
+update, then evaluates that update at a port frequency. This last step
+gives the eigenmode solver the same discrete surface response as the
+time-domain guide. For the public API and a copper waveguide example,
+see :doc:`impedance_surfaces`.
 
 The `published HTML guide <https://docs.gprmax.com/en/latest/impedance_surfaces_theory.html>`_
 renders the equations and cross-references in full.
@@ -68,9 +75,10 @@ is represented by the surface current :math:`\mathbf K` and coupled to the
 boundary E degree of freedom through the clipped circulation and local ADE
 update described below.
 
-Here, a *surface-current port* is an internal boundary coupling, not a
-user-defined voltage or eigenmode measurement port. For an electric edge
-with unit tangent :math:`\hat{\mathbf t}_p`, it uses
+At each boundary electric edge, the algorithm couples one tangential field
+sample to a local surface current. We call this internal coupling a
+*surface-current port*. For an edge with unit tangent
+:math:`\hat{\mathbf t}_p`, the coupled components are
 
 .. math::
 
@@ -255,8 +263,13 @@ The realization stored by gprMax is
 This scaling balances the first-order input and output coupling while
 preserving the Foster transfer function.
 
-Exact trapezoidal ADE
-=====================
+Time-domain surface response
+============================
+
+For a fitted impedance, the tangential electric field depends on the
+history of the surface current. Integrating each pole with the trapezoidal rule
+gives a local recurrence. Its coefficients are shared by edges made of the
+same metal, and each surface-current port stores its own state.
 
 Continuous state equation
 -------------------------
@@ -498,63 +511,11 @@ PML, and solver restrictions in :doc:`impedance_surfaces` still apply.
 Sparse locally implicit FDTD algorithm
 ======================================
 
-.. _impedance-stability-theory:
-
-Clipped-circulation stability
------------------------------
-
-The public timestep cap is applied as
-
-.. math::
-
-   \Delta t_{\mathrm{used}}=\min(f_{\mathrm{user}},0.99)
-       \Delta t_{\mathrm{CFL,rounded}}.
-
-Here the default requested factor is one. The operational consequences and
-user command are in :ref:`impedance-automatic-timestep`.
-
-For a homogeneous nondispersive exterior, retained voxel quadrants give
-matched electric and magnetic energy weights: each retained voxel contributes
-one quarter of its volume to an incident E edge and one half to an incident H
-face. With these weights, the compiled clipped Ampere circulation is the
-weighted transpose of the retained Faraday curl. The resulting geometric
-stability bound is the ordinary Cartesian CFL bound; quarter-cell electric
-areas alone do not imply an additional timestep reduction.
-
-A strict margin below that bound matters. A retained one-voxel cavity can
-attain the bound exactly. Before the automatic SIBC margin was introduced,
-a source-free CPU audit of a passive 1 MOhm cavity at the rounded Cartesian
-CFL timestep showed approximately 198-fold field-norm
-amplification in double precision and severe late-time growth in single
-precision over 200,000 steps. A timestep factor of 0.99 kept both runs bounded.
-The tested copper-preset cavity also remained bounded at that timestep.
-The :ref:`impedance-automatic-timestep` now applies the 0.99 margin without
-requiring an explicit user command.
-
-A historical audit using the ordinary rounded timestep and complete CPU solver
-confirmed that, on the 1 mm test mesh, ``dt`` is rounded down by two binary64
-ULPs and is below the mathematical CFL limit. Nevertheless, the stored
-float32 coefficients of the 1 MOhm cavity give an effective Courant factor
-of approximately 1.000000018 and predict the observed growth. A factor of
-0.9999999 removed exponential growth in that case but still allowed large
-transient amplification. See
-``testing/validation/impedance_surface/default_cfl_report.md`` for the
-coefficient derivation and checks of the actual timestep rounding.
-
-This is a demonstrated margin for the tested cases, not an unconditional
-stability guarantee for dispersive bulk media, PML, or every contact/source
-configuration. Surface passivity and amplification eigenvalues should be
-checked together with the geometric energy balance and actual long-time
-field growth.
-
-Reproduce the audit with
-``python -m testing.validation.impedance_surface.stability --steps 20000``.
-Use ``--historical`` to disable the automatic cap within this validation
-driver and reproduce the pre-protection results; this diagnostic switch is
-not a simulation input option. Protected results use separate filenames so
-the historical records remain available.
-The derivation, scope, recorded results, and precision-sensitive reproducer
-are in ``testing/validation/impedance_surface/stability_report.md``.
+At a boundary edge, part of the usual Yee integration contour lies inside
+the excluded volume. Ampere's law on the retained part of the dual face
+relates the new electric sample to the magnetic circulation and surface
+currents. Eliminating those currents with the discrete impedance law leaves
+one scalar electric-field update, even where two exposed faces meet.
 
 Integral Ampere row
 -------------------
@@ -665,6 +626,64 @@ non-dispersive :math:`a_+,a_-` values. These arrays are empty when no
 dispersive material touches the boundary. The magnetic circulation and
 surface-port geometry are unchanged.
 
+.. _impedance-stability-theory:
+
+Clipped-circulation stability
+-----------------------------
+
+The public timestep cap is applied as
+
+.. math::
+
+   \Delta t_{\mathrm{used}}=\min(f_{\mathrm{user}},0.99)
+       \Delta t_{\mathrm{CFL,rounded}}.
+
+Here the default requested factor is one. The operational consequences and
+user command are in :ref:`impedance-automatic-timestep`.
+
+For a homogeneous nondispersive exterior, retained voxel quadrants give
+matched electric and magnetic energy weights: each retained voxel contributes
+one quarter of its volume to an incident E edge and one half to an incident H
+face. With these weights, the compiled clipped Ampere circulation is the
+weighted transpose of the retained Faraday curl. The resulting geometric
+stability bound is the ordinary Cartesian CFL bound; quarter-cell electric
+areas alone do not imply an additional timestep reduction.
+
+A strict margin below that bound matters. A retained one-voxel cavity can
+attain the bound exactly. Before the automatic SIBC margin was introduced,
+a source-free CPU audit of a passive 1 MOhm cavity at the rounded Cartesian
+CFL timestep showed approximately 198-fold field-norm
+amplification in double precision and severe late-time growth in single
+precision over 200,000 steps. A timestep factor of 0.99 kept both runs bounded.
+The tested copper-preset cavity also remained bounded at that timestep.
+The :ref:`impedance-automatic-timestep` now applies the 0.99 margin without
+requiring an explicit user command.
+
+A historical audit using the ordinary rounded timestep and complete CPU solver
+confirmed that, on the 1 mm test mesh, ``dt`` is rounded down by two binary64
+ULPs and is below the mathematical CFL limit. Nevertheless, the stored
+float32 coefficients of the 1 MOhm cavity give an effective Courant factor
+of approximately 1.000000018 and predict the observed growth. A factor of
+0.9999999 removed exponential growth in that case but still allowed large
+transient amplification. See
+``testing/validation/impedance_surface/default_cfl_report.md`` for the
+coefficient derivation and checks of the actual timestep rounding.
+
+This is a demonstrated margin for the tested cases, not an unconditional
+stability guarantee for dispersive bulk media, PML, or every contact/source
+configuration. Surface passivity and amplification eigenvalues should be
+checked together with the geometric energy balance and actual long-time
+field growth.
+
+Reproduce the audit with
+``python -m testing.validation.impedance_surface.stability --steps 20000``.
+Use ``--historical`` to disable the automatic cap within this validation
+driver and reproduce the pre-protection results; this diagnostic switch is
+not a simulation input option. Protected results use separate filenames so
+the historical records remain available.
+The derivation, scope, recorded results, and precision-sensitive reproducer
+are in ``testing/validation/impedance_surface/stability_report.md``.
+
 Packed data and update order
 ----------------------------
 
@@ -710,6 +729,12 @@ second per-port state buffer.
 
 Exact surface-ADE reduction for FDFD
 ====================================
+
+A waveguide mode must see the same wall loss and phase response as a wave
+propagating in the FDTD guide. Assume harmonic time dependence in the
+surface recurrence and eliminate its stored states. The resulting complex
+admittance enters the port's boundary rows with the same retained areas
+and magnetic stencil as the FDTD update.
 
 Algorithmic impedance
 ---------------------
@@ -874,11 +899,15 @@ Eigenmode solution and FDTD injection
 
 A direct modal solve reuses the component IDs, retained masks, clipped H
 weights, dual fractions, port models, FDTD ``dt``, and normal cell spacing
-from the already compiled grid. There is no separately
-redrawn FDFD wall.
-This shared geometry is as important as sharing the exact discrete ADE law
-(``f``, ``q``, and ``Z0`` in its local Foster form): a half-cell area or sign
-mismatch would change both loss and mode phase.
+from the compiled FDTD grid. The mode solver therefore uses the same wall
+location, effective boundary area and discrete Foster coefficients
+(``f``, ``q`` and ``Z0``) as the time-domain update.
+The cross-section also inherits the type of each transverse edge. An
+artificial PEC edge clamps tangential E and can remove a lossy boundary
+row. At a domain PMC symmetry cut in the full-vector solve, tangential E
+remains free and the tangential magnetic field is reflected with odd
+parity. The surface-current equation therefore remains active where the wall
+crosses the cut. This distinction matters for attenuation in a half-guide.
 
 For a rectangular impedance guide, extend the port one cell into the opaque
 wall beyond the inner aperture bounds ``guide_y0``, ``guide_y1``, ``guide_z0``,
@@ -1131,12 +1160,20 @@ plates at the window edges, in all three orientations and both directions,
 with active and passive ports. The modal PEC constraints include the static
 Faraday equations at clamped E samples. The auxiliary grid omits those entire
 surface rows and freezes their detached main-grid counterparts, while retaining
-every magnetic term and ADE coefficient of unconstrained rows. All ports
-replace complete physical SIBC walls on the rim by PEC, matching the auxiliary
-update when a virtual guide is attached. The physical-continuation
+every magnetic term and ADE coefficient of unconstrained rows. At an
+artificial PEC rim, a complete SIBC wall on the rim takes the PEC condition
+in both the port and the attached auxiliary guide. The physical-continuation
 tests cover one or both walls on that rim, active and passive ports, all three
 normals, and both propagation directions. Opaque padding beyond a physical
 wall retains its surface equation in both direct and virtual ports.
+
+A direct port can retain a live SIBC row on a magnetic symmetry cut. The
+auxiliary waveguide supports a PMC-facing edge only when every affected
+electric sample is already inactive in physical PEC or excluded opaque
+interior. A live SIBC boundary sample must evolve its current and therefore
+does not meet that condition. The half- and full-guide comparisons are in
+``tests/test_eigenmode_port_pmc_symmetry.py``.
+
 The profile audit retained in
 ``testing/validation/impedance_surface/results/sibc_pml/profile_audit.json``
 found late growth with two duplicated unshifted HORIPML terms in both an
@@ -1384,14 +1421,14 @@ and recorded comparisons are in
 ``testing/validation/impedance_surface/analytical_validation_report.md``.
 
 
-Reproducibility metadata
-========================
+Reproducing the discrete model
+==============================
 
 See :ref:`impedance-output` for the stored surface realization, discrete
 coefficients, fit provenance, and modal anchor metadata.
 
 Implementation map
-==================
+------------------
 
 The main implementation files are:
 
@@ -1427,7 +1464,7 @@ The main implementation files are:
      - Continuous/discrete model metadata and provenance.
 
 Internal realization diagnostics
-================================
+--------------------------------
 
 These checks concern generated coefficients and low-level implementation
 work; the public API does not accept arbitrary state-space coefficients.

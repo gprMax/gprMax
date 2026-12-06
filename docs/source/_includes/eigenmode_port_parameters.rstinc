@@ -26,7 +26,7 @@
      - ``True`` forces modal-field PNGs, ``False`` suppresses them. ``None`` enables them only in geometry-only runs.
    * - ``tracking``
      - ``"legacy"``
-     - Experimental ``"auto"`` enables branch assignment, automatic degeneracy detection, symmetry-based basis selection, and mode-quality diagnostics. ``"legacy"`` preserves ordering, solve counts, and manual grouping and skips symmetry selection. See :doc:`eigenmode_tracking` for tracking setup and examples.
+     - Use ``"auto"`` for degenerate modes, anisotropic materials or open cross-sections. It matches branches, selects fields within degenerate groups and checks confinement. ``"legacy"`` preserves ordering, solve counts, and manual grouping and skips symmetry selection. See :doc:`eigenmode_tracking` for tracking setup and examples.
    * - ``verification``
      - ``"full"``
      - Applies only with automatic tracking. ``"full"`` requests mesh and open-window checks; ``"fast"`` uses residual and artificial-edge diagnostics without verification solves.
@@ -38,4 +38,4 @@
      - Legacy tracking only: a group such as ``(1, 2)``, or disjoint groups such as ``((1, 2), (3, 4))``. All members must be in ``modes``. With ``tracking="auto"``, this argument is ignored and groups are detected from the solved spectrum.
    * - ``mode_polarizations``
      - ``None``
-     - Optional single transverse axis (``"x"``, ``"y"``, ``"z"``) or finite nonzero real three-vector. The orthogonal partner is inferred from the positive port normal. Automatic tracking applies directions only to certified C4v E pairs with significant, well-conditioned rank-two electric moments. Keep the complete port window, padding, sampled materials, and PEC/SIBC boundary treatment C4v-symmetric; see :ref:`tracking-symmetry-options`. Shared direction pairs in both trackers and mode/group mappings in legacy tracking remain available with a deprecation warning until their removal in gprMax 5.0. Explicit pairs preserve both directions and signs, including valid nonorthogonal directions. See :doc:`eigenmode_tracking` for migration examples.
+     - Optional single transverse axis (``"x"``, ``"y"``, ``"z"``) or finite nonzero real three-vector. The orthogonal partner is inferred from the positive port normal. Automatic tracking applies directions only to certified C4v E pairs with significant, well-conditioned rank-two electric moments. Preserve C4v symmetry in the active sampled materials and boundary constraints, including active air within the window; see :ref:`tracking-symmetry-options`. Shared direction pairs in both trackers and mode/group mappings in legacy tracking remain available with a deprecation warning until their removal in gprMax 5.0. Explicit pairs preserve both directions and signs, including valid nonorthogonal directions. See :doc:`eigenmode_tracking` for migration examples.
