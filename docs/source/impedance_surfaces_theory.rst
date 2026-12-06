@@ -30,7 +30,10 @@ Conventions and continuous boundary model
 Time, propagation, and current
 ------------------------------
 
-gprMax uses
+Let :math:`\mathbf F(\mathbf r,t)` denote the electric or magnetic field
+at position :math:`\mathbf r` and time :math:`t`. A tilde denotes its
+complex frequency representation. With :math:`j^2=-1` and
+:math:`\omega=2\pi f` for frequency :math:`f` in hertz, gprMax uses
 
 .. math::
 
@@ -40,7 +43,10 @@ gprMax uses
    \qquad
    \widetilde F(\omega)=\int F(t)e^{-j\omega t}\,\mathrm dt.
 
-A forward mode in local coordinate ``w`` varies as
+In local coordinates, :math:`u,v` span the cross-section and :math:`w`
+measures distance along the guide. For a forward attenuating mode,
+:math:`\beta_r` is the phase constant and :math:`\alpha` the attenuation
+constant. The field varies as
 
 .. math::
 
@@ -86,7 +92,9 @@ sample to a local surface current. We call this internal coupling a
    \qquad
    k_p=\hat{\mathbf t}_p\cdot\mathbf K.
 
-With this convention, the time-averaged power dissipated at the surface is
+Let :math:`\Gamma` be the exposed metal surface, :math:`\mathrm dS` its
+area element, and a superscript :math:`*` complex conjugation. The
+time-averaged power dissipated at the surface is
 
 .. math::
 
@@ -99,7 +107,12 @@ which is non-negative when :math:`\operatorname{Re}Z_s\ge 0`.
 Rational state-space impedance
 ------------------------------
 
-The reusable continuous model is
+The surface model maps tangential surface current to tangential electric
+field. In its state-space representation, :math:`A` governs the internal
+states, :math:`B` couples current into them, :math:`C` reads out their
+field contribution, and :math:`D` gives the instantaneous field per unit
+current. With :math:`I` the identity on the state space and :math:`s` the
+Laplace variable, the fitted impedance on the frequency axis is
 
 .. math::
 
@@ -128,7 +141,9 @@ real impedance. Active surface impedances are not part of the public API.
 Common-metal Foster presets
 ---------------------------
 
-For a thick good conductor, the target under the stated time convention is
+For a thick nonmagnetic conductor, let :math:`\sigma` be its conductivity,
+:math:`\rho=1/\sigma` its resistivity, and :math:`\mu_0` the vacuum
+permeability. The target surface impedance under this time convention is
 
 .. math::
 
@@ -184,7 +199,9 @@ The measured reference quantity is stored as resistivity and inverted only
 when constructing the target impedance. Named presets describe pure bulk
 metal at the reference temperature, not an alloy or plated finish.
 
-The fit uses a positive-real Foster form
+The Foster fit has :math:`N` relaxation terms. Here :math:`R_0` is the
+zero-frequency resistance of the fit, :math:`R_m` is the resistance
+weight of term :math:`m`, and :math:`a_m` is its decay rate,
 
 .. math::
 
@@ -426,8 +443,12 @@ The compiler classifies the edge as follows:
 * exactly two diagonally opposite metal quadrants: reject the non-manifold
   edge contact before any field-update data are compiled.
 
-The retained dielectric quadrants determine the electric mass and the
-conductive mass,
+Let :math:`\mathcal R(e)` be the set of dielectric quadrants retained
+around edge :math:`e`, with :math:`q` indexing its members. Each quadrant
+has area :math:`\Delta b\,\Delta c/4`, relative permittivity
+:math:`\epsilon_{r,q}` and conductivity :math:`\sigma_q`. With
+:math:`\epsilon_0` the vacuum permittivity, the electric and conductive
+masses are
 
 .. math::
 
@@ -529,7 +550,9 @@ Integral Ampere row
 -------------------
 
 The geometry compiler creates one integrated Ampere row per retained boundary
-electric edge:
+electric edge :math:`e`. The set :math:`\mathcal P(e)` contains the local
+surface-current ports that contribute to that edge. Summing their signed
+currents gives the last term in the update,
 
 .. math::
 
@@ -729,7 +752,8 @@ the selected Foster order, rather than conductor volume:
    \qquad
    \text{state}\sim O(N_{\Gamma,K}\overline N_p),
 
-where :math:`N_{\Gamma,K}` is the number of local surface-current ports and
+where :math:`N_{\Gamma,E}` counts the retained boundary electric rows,
+:math:`N_{\Gamma,K}` is the number of local surface-current ports and
 :math:`\overline N_p` is their average selected pole count. Shared model
 coefficient storage is also linear in pole count. The optimized representation
 therefore avoids both the former quadratic dense-matrix arithmetic and its
@@ -988,7 +1012,9 @@ and air filling,
    k_c=\frac{\pi}{a},\qquad
    \beta_0=\sqrt{k^2-k_c^2}.
 
-First-order wall perturbation gives the attenuation
+With surface resistance :math:`R_s=\operatorname{Re} Z_s` and free-space
+wave impedance :math:`\eta_0`, first-order wall perturbation gives the
+attenuation per unit length
 
 .. math::
 
@@ -1061,7 +1087,9 @@ zero. The retained dual area and clipped H circulation remain active:
    E_e^{n+1}=E_e^n+\frac{\Delta t}{\epsilon A_e}
      \left(r_{H,e}^{n+1/2}+A_e Q_e^{n+1/2}\right)
 
-for a lossless nondispersive retained host. This locates the PMC at the
+for a lossless nondispersive retained host of permittivity :math:`\epsilon`.
+Here :math:`A_e` is the retained dual area and :math:`Q_e` is the signed
+PML curl correction, zero outside the PML. This locates the PMC at the
 main-voxel face; it does not zero the nearest retained half-cell H samples.
 The built-in volume material ``pmc`` retains its existing discretisation.
 Using it, or a material with infinite magnetic conductivity, emits a warning:

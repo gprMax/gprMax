@@ -54,10 +54,13 @@ solved for the mode. The Maxwell residual :math:`r_{\rm M}` tests the
 fields reconstructed from that solution. Both use the default anchor
 tolerance ``1e-7``.
 
+Let :math:`u,v` be the two axes across the port and :math:`w` its normal.
 For a full-vector port, stack the native transverse components in Yee
 sample order as :math:`e_t=(E_u,E_v)^{\mathsf T}` and
 :math:`h_t=-i\eta_0(H_u,H_v)^{\mathsf T}`, where :math:`\eta_0` is the
-free-space impedance. Let :math:`P` map magnetic samples to electric rows
+free-space impedance and :math:`i^2=-1`. The superscripts
+:math:`\mathsf T` and :math:`\mathrm H` denote transpose and conjugate
+transpose, respectively. Let :math:`P` map magnetic samples to electric rows
 and :math:`Q` map electric samples to magnetic rows, with the port's wall
 constraints included. The first-order Maxwell equations are
 
@@ -113,8 +116,15 @@ nonzero vector has zero residual. Zero vectors and nonfinite defects are
 assigned an infinite residual. Each mixed vector uses the same formula with
 its assigned eigenvalue.
 
-To evaluate :math:`r_{\rm M}` on the reconstructed fields, use the same
-normalized defect for each first-order equation,
+To evaluate the Maxwell residual :math:`r_{\rm M}`, write each discrete
+field equation as :math:`a=b`. Here :math:`a` and :math:`b` are the
+vectors obtained by evaluating the left- and right-hand sides on the same
+retained Yee samples for one mode. For example, in
+:math:`P h_t=\zeta e_t`, the magnetic field gives :math:`a=P h_t`, and
+the electric field gives :math:`b=\zeta e_t`. Their difference is the
+error in this equation. With :math:`\|\cdot\|_2` denoting the Euclidean
+norm and :math:`s` a lower bound on the normalization scale, the
+dimensionless defect is
 
 .. math::
 
@@ -225,7 +235,9 @@ columns for this comparison.
 Let :math:`F\in\mathbb C^{N\times r}` contain the flattened E/H field columns
 for an :math:`r`-mode group. Candidate assignment uses the normalized columns
 :math:`q_i` above; alignment uses the full E/H frame at its current scaling.
-The reduced singular value decomposition (SVD) is
+In the reduced singular value decomposition, the columns of :math:`U`
+and :math:`V` are the left and right singular vectors of the field matrix
+:math:`F`. The diagonal of :math:`\Sigma` contains its singular values,
 
 .. math::
 
@@ -300,6 +312,10 @@ contains the neighboring reference fields, recovery uses
 .. math::
 
    Y=QQ^{\mathrm H}R,\qquad T=F^{+}Y.
+
+Here :math:`Y` contains the projected reference fields, :math:`F^+` is
+the Moore--Penrose pseudoinverse, and the columns of :math:`T` give the
+coefficients of those fields in the original cluster basis.
 
 When the cluster merges previously resolved groups, successful raw-column
 assignment alone does not bypass recovery. Each assigned subgroup must match
@@ -471,7 +487,10 @@ Longitudinal-field families
 ---------------------------
 
 Let :math:`E_w` and :math:`Z_{\rm ref}H_w` contain native longitudinal field
-samples, with one column per mode in the power-whitened parent basis. Form
+samples, with one column per mode in the power-whitened parent basis.
+The reference impedance :math:`Z_{\rm ref}=\eta_0` scales H to the same
+units as E. For a column :math:`c` of coefficients specifying a linear
+combination of modes, form
 
 .. math::
 
@@ -564,9 +583,14 @@ defined in :ref:`tracking-anchor-residuals`, set :math:`e_w=E_w` and
           (D^E_u e_v-D^E_v e_u).
 
 Here :math:`D^H` and :math:`D^E` differentiate the sampled H and E
-components on their respective staggered grids. The derivatives and
-inverse material operators are those assembled at the test frequency.
-For each column, :math:`r_{\rm M}` is the largest of the four defects.
+components on their respective staggered grids. The operators :math:`\varepsilon_{ww}^{-1}` and :math:`\mu_{ww}^{-1}` are
+the inverse longitudinal relative permittivity and permeability operators
+on the respective samples. All operators use the test frequency.
+For the longitudinal electric check, the two sides of the defect are
+:math:`a=\widehat e_w`, reconstructed from the transverse magnetic field,
+and :math:`b=e_w`, supplied by the trial field. The magnetic check pairs
+:math:`\widehat h_w` with :math:`h_w` in the same order. For each mode
+column, :math:`r_{\rm M}` is the largest of the four equation defects.
 All four use the full transverse field scale :math:`s_F` shown below.
 The raw-mode check used :math:`10^{-2}s_0`.
 
@@ -801,7 +825,9 @@ The equation :math:`G_RX-XG_R=0` then becomes a linear system,
    K_R x=0,\qquad K_R=I_r\otimes G_R-G_R^{\mathsf T}\otimes I_r,\qquad
    K=\begin{bmatrix}K_{R_1}\\ \vdots\\ K_{R_m}\end{bmatrix}.
 
-The transpose in the Kronecker product follows from column stacking, including
+Here :math:`I_r` is the identity on the block, :math:`\otimes` denotes
+the Kronecker product, and :math:`m` counts the generators. The transpose
+in that product follows from column stacking, including
 for complex :math:`G_R`. Compute :math:`K=U\Sigma V^{\mathrm H}` and
 collect in :math:`Z` the right singular vectors with
 :math:`s_j\leq \mathrm{tol}_{\rm sym}\max(1,s_{\max})`. Reshaping each column of
@@ -1215,7 +1241,9 @@ interpolated on their native Yee samples and
 
 For a scalar 1D port, the midpoint test combines the reduced residual
 :math:`r_{\rm eig}` at :math:`\lambda=-n_{\rm op}^2` with two
-reconstruction defects. In the local coordinates :math:`(t,a,w)`, let
+reconstruction defects. Here :math:`t` runs across the line mesh,
+:math:`a` is the invariant axis of the 2D model, and :math:`w` is the
+propagation axis. Let
 :math:`p` be the primary scalar field. The trial transverse and longitudinal
 components :math:`(t_f,w_f)` and their predicted values are
 
@@ -1260,7 +1288,10 @@ still supply usable forward-power fields. Conversely, decay along the guide
 below cutoff does not imply poor transverse confinement. Complex beta alone
 is never the box-mode test.
 
-The propagation-constant comparison uses
+Let :math:`\beta_{\rm base}` be the propagation constant on the original
+port and :math:`\beta_{\rm test}` its value after mesh refinement or window
+enlargement at the same frequency. With :math:`k_0=2\pi f/c` the free-space
+wavenumber, the normalized change is
 
 .. math::
 
@@ -1744,7 +1775,10 @@ retain their original dates and source hashes. Compact figures were
 regenerated from their original field archives; this is not a new PEC
 simulation. The open dielectric cylinder is a new full-vector comparison.
 
-For the vacuum-filled rectangular and square guides,
+For a vacuum-filled rectangular or square guide, let :math:`a,b` be the
+bore widths along :math:`x,y` and :math:`m,n` the respective transverse
+mode indices. The cutoff wavenumber :math:`k_c` determines the longitudinal
+propagation constant :math:`\beta` through
 
 .. math::
 
@@ -1752,7 +1786,10 @@ For the vacuum-filled rectangular and square guides,
 
 TE fields have :math:`H_z\propto\cos(m\pi x/a)\cos(n\pi y/b)`; TM fields have
 :math:`E_z\propto\sin(m\pi x/a)\sin(n\pi y/b)`. The cylindrical PEC reference
-uses :math:`J_m(k_c r)` with TE roots of :math:`J'_m(k_c a)=0` and TM roots of
+uses the Bessel function :math:`J_m(k_c r)`, where :math:`m` is the
+azimuthal order, :math:`r` is distance from the axis, and :math:`a` now
+denotes the bore radius. A prime denotes differentiation with respect to
+the function's argument. The boundary selects TE roots of :math:`J'_m(k_c a)=0` and TM roots of
 :math:`J_m(k_c a)=0`. The comparison plots include every reported channel;
 the compact field pages show the first sixteen channels.
 
@@ -1777,7 +1814,11 @@ the compact field pages show the first sixteen channels.
      - 192 × 192 and 256 × 256; 60 mm window
 
 For the open dielectric cylinder, the exact reference matches all four
-tangential components at the circular interface. Longitudinal fields use
+tangential components at core radius :math:`a`. Here :math:`\epsilon_c`
+and :math:`\epsilon_s` are the core and cladding relative permittivities.
+The dimensionless numbers :math:`u` and :math:`w` describe transverse
+oscillation in the core and decay in the cladding, respectively.
+:math:`K_m` is the decaying modified Bessel function. Longitudinal fields use
 :math:`J_m(ur/a)` inside and :math:`K_m(wr/a)` outside, with
 :math:`u^2=a^2(\epsilon_c k_0^2-\beta^2)` and
 :math:`w^2=a^2(\beta^2-\epsilon_s k_0^2)`. For hybrid modes,

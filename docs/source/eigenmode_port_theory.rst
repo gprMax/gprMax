@@ -48,7 +48,9 @@ Frequency and wavenumber convention
 -----------------------------------
 
 Both FDFD solvers distinguish the physical solve frequency from the symbols
-of the FDTD differences. At each modal solve frequency,
+of the FDTD differences. For a solve at frequency :math:`f` in hertz, let
+:math:`c` be the vacuum speed of light. The physical angular frequency
+:math:`\omega` and vacuum wavenumber :math:`k_0` are
 
 .. math::
 
@@ -1041,7 +1043,10 @@ Why Complex Modes Need I/Q Injection
 ------------------------------------
 
 A single real scalar waveform cannot reproduce a general complex spatial
-profile. Let
+profile. At one field sample let :math:`F_R` and :math:`F_I` be the real
+and imaginary parts of the mode, with :math:`j^2=-1`. Let :math:`C(\omega)`
+be the one-sided drive spectrum and :math:`Z(t)` its real time-domain
+waveform, obtained by the inverse real Fourier transform,
 
 .. math::
 
@@ -1140,8 +1145,9 @@ preserve unit power. gprMax constructs the cross-power matrix
    \left\{\sum_{k,l}w_{k,m}P_{kl}w_{l,m}\right\},
    \qquad a_m=\frac{1}{\sqrt{p_m}}.
 
-Thus the interpolated frequency-bin source mode is renormalized rather than
-assuming that linear field weights retain one-watt power. Invalid or nearly
+Here :math:`k,l` index the solved anchors, :math:`p_m` is the real power
+of the interpolated profile in frequency bin :math:`m`, and :math:`a_m`
+is the amplitude factor that restores unit power. Invalid or nearly
 zero interpolated power is an error because a finite fallback would no longer
 represent the requested one-watt incident wave.
 
@@ -1263,7 +1269,8 @@ Virtual-guide aperture coupling
 For a virtual guide the TF/SF incident-mode correction is applied on an
 internal plane of the auxiliary grid rather than the main grid. Let
 :math:`w` be the port-normal coordinate and :math:`u,v` the transverse
-coordinates. At the main/auxiliary split the normal magnetic sample is shared,
+coordinates. Let :math:`\Gamma` denote the aperture where the main grid
+meets the auxiliary grid. The grids share the normal magnetic sample there,
 
 .. math::
 
@@ -1272,7 +1279,11 @@ coordinates. At the main/auxiliary split the normal magnetic sample is shared,
 
 and the aperture updates for :math:`E_u` and :math:`E_v` use the ordinary Yee
 curl with the two normal-neighbour magnetic samples taken from different
-grids. In schematic form,
+grids. Here :math:`n` counts time steps, :math:`C_A` multiplies the old
+electric field, and :math:`C_u,C_v,C_w` weight the magnetic differences
+along the indicated axes. The transverse differences :math:`\Delta_u` and
+:math:`\Delta_v` act on neighbouring samples of the normal magnetic field.
+The aperture update is
 
 .. math::
 
@@ -1303,7 +1314,11 @@ each dispersive aperture sample, the curl result above is completed by
    E^{n+1} &= E_{\mathrm{curl}}^{n+1} - C_{\rm hist}h_{\rm bulk}^n,\\
    T_m^{n+1} &= d_m T_m^n + b_m(E^n-E^{n+1}).
 
-Here :math:`d_m` multiplies the previous pole state, and
+For material pole :math:`m`, :math:`T_m^n` is its stored state at step
+:math:`n`, :math:`a_m` weights its contribution to the bulk history, and
+:math:`b_m` weights the change in electric field that drives the next
+state. :math:`E_{\rm curl}^{n+1}` is the electric update before the history
+correction. The factor :math:`d_m` multiplies the previous pole state, and
 :math:`C_{\rm hist}` converts the accumulated bulk history
 :math:`h_{\rm bulk}^n` to an electric-field correction. The coefficients
 are the same as in the bulk ADE update. The auxiliary boundary owns this history because the ordinary bulk
@@ -1334,8 +1349,9 @@ Automatic ports share one candidate-frequency list, but tracking, retained
 source/reference masks, and fallback policies are resolved independently for
 each port and mode. Ports with explicit anchors retain their individually
 requested candidate frequencies.
-For each requested frequency :math:`f_q`, a Cython kernel applies the
-recursive DFT
+For each requested frequency :math:`f_q`, let :math:`x_n` be a sampled
+field component at step :math:`n` and :math:`X_q^{(n)}` the complex
+Fourier sum accumulated before that sample. The recursive update is
 
 .. math::
 
@@ -1401,8 +1417,10 @@ electric and magnetic Gram matrices,
         (\mathbf E_m^*\times\mathbf H_n)\cdot\hat{\mathbf w}\,dA,
 
 and solves both systems for the total electric and magnetic modal
-coefficients. If :math:`x=a+b` is the electric coefficient and the staggered
-magnetic coefficient is
+coefficients. For each mode, let :math:`a` be the complex amplitude of
+the wave travelling in the declared port direction and :math:`b` the
+amplitude travelling back. The electric coefficient is :math:`x=a+b`.
+The staggered magnetic coefficient is
 :math:`y=p_+a-p_-b`, where :math:`p_+` and :math:`p_-` are the forward
 and backward half-cell phase factors, then
 
@@ -1410,9 +1428,9 @@ and backward half-cell phase factors, then
 
    a=\frac{y+p_-x}{p_++p_-},\qquad b=x-a.
 
-Here :math:`a` travels in the receiver's declared direction and :math:`b`
-travels in the opposite direction. With port directions defined into the
-device, the single-source scattering result is
+With port directions defined into the device, driving mode :math:`n`
+at port 1 gives the following scattering coefficient for mode :math:`m`
+at receiving port :math:`j`,
 
 .. math::
 
