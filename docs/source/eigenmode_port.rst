@@ -81,9 +81,11 @@ cell sizes are in metres, frequencies in Hz, and times in seconds.
 
 First use ``geometry_only=True`` to build the material grid and solve the
 modes without FDTD time stepping. Inspect the modal-field and waveform PNGs.
-Set ``geometry_only=False`` to accumulate the spectra and write the HDF5 and
-S-parameter CSV files. The example scripts below package these two operations
-behind ``--geometry-only`` and the default full run, respectively.
+Set ``geometry_only=False`` to run the FDTD simulation. At each time step,
+the port monitors accumulate the field spectra at the requested frequencies.
+After the run, gprMax writes the HDF5 results and the S-parameter CSV file.
+The example scripts use ``--geometry-only`` for inspection and run FDTD by
+default.
 
 Before interpreting S-parameters, check the termination: the port itself
 does not absorb returning waves. This example extends the physical guide
@@ -283,88 +285,84 @@ See :ref:`eigenmode-power` for the integrals and phase convention.
 Choosing frequency anchors
 --------------------------
 
-An eigenmode is the electric and magnetic field pattern that a guide supports
-at a particular frequency. An **anchor** is a frequency at which gprMax solves
-that pattern directly. The field pattern, the relative sizes of its electric
-and magnetic fields, and its propagation constant can change with frequency.
-The propagation constant determines how quickly the wave's phase changes as
-it travels along the guide.
+An **anchor** is a frequency at which gprMax solves for the electric and
+magnetic fields of a port mode. With one anchor, the source and monitor use
+a fixed field pattern across the pulse spectrum. This works well for a
+narrow band in which the mode changes little. Over a wider band, multiple
+anchors can give a more accurate modal reference for launching the wave and
+separating incident from outgoing waves at the monitor.
 
-With a single anchor, gprMax uses one solved pattern and effective index
-throughout the pulse's frequency range. This is a useful approximation for a
-narrow band or a mode that changes little over the band. For a wide band,
-however, the pattern at the centre may describe the band edges poorly. The
-source can then launch a less accurate wave, and the monitor can misidentify
-how much of the measured field is incoming or outgoing.
+Between anchors, the port interpolates the solved fields. For each channel,
+those fields must form a continuous basis across frequency. For example, if
+a channel represents an x-polarized mode, its field pattern can change with
+frequency, but interpolating it with the orthogonal polarization at the next
+anchor would launch the wrong field. Tracking establishes which solutions
+belong together and aligns their phases before interpolation.
 
-Multiple anchors let gprMax follow these changes. It solves the guide's
-cross-section at several frequencies, matches the same physical mode between
-solutions, aligns their phases, and interpolates between the retained
-solutions. This gives the source and monitors a reference that varies with
-frequency. When the mode changes smoothly and is tracked successfully, this
-can reduce reflection caused by an inaccurate injected mode and improve the
-amplitude and phase of the extracted S-parameters across the band.
+Choosing a tracking method
+^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-These are additional cross-section solves during setup; they do not require
-one complete FDTD simulation per anchor. A broadband pulse still covers many
-frequencies in one time-domain run. Anchors and output frequency bins have
-different jobs: anchors control how accurately the mode is represented,
-whereas output bins select where the measured spectrum is reported. Asking
-for more output bins alone does not improve the modal reference. More anchors
-increase setup cost and storage, so compare results as you refine their
-spacing instead of assuming that a larger list is always better.
+The default, ``tracking="legacy"``, follows each individual mode by its
+eigenvalue rank and checks field overlap at neighbouring anchors. This works
+for an isolated mode whose rank stays fixed. At a crossing, two modes can
+exchange ranks even though each field varies smoothly. At a degeneracy, the
+solver can return a different combination of the same fields at each anchor.
+In either case, a low overlap can flag a mismatch, but checking a fixed
+rank alone cannot identify the intended channel.
 
-``anchors="auto"`` gives automatic ports a common candidate list covering the
-output band and significant excitation spectrum. Candidates include band
-edges, centre, spectral limits, and geometrically spaced intermediate values.
-Extra candidates outside the output band cover parts of the pulse that can
-still excite the model. Tracking and the decision to retain or discard an
-anchor are resolved independently for each port and mode, or whole declared
-degenerate group. Passive-only setups use the requested band alone.
+Use ``tracking="auto"`` for broadband ports involving higher-order modes,
+anisotropic materials or degenerate modes. Set it on both the
+source and receiving ports. Automatic tracking compares the electric and
+magnetic fields across the candidate modes and uses the eigenvalue trend to
+follow a branch through a change of rank. For a degenerate group, it follows
+the space spanned by the fields and selects a consistent basis within it.
+If a match is ambiguous, it can solve at intermediate frequencies. For an
+open guide, use automatic tracking with the default ``verification="full"``
+to check sensitivity to the mesh and port window. The
+:doc:`eigenmode_tracking` guide illustrates both the two TE11 polarizations
+in a circular guide and a branch crossing in an anisotropic guide.
 
-Use explicit anchors where the mode changes rapidly, especially near cutoff,
-as in example 6. Cutoff is the boundary between a travelling mode and a field
-that decays along the guide. Closer anchors can resolve a smooth but rapid
-change. A scalar or one-element tuple selects one fixed modal profile; use it
-for a narrow band or when the mode cannot be matched uniquely across a wider
-band.
+Choosing the solve frequencies
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Multiple anchors can fail for several different reasons:
+``anchors="auto"`` chooses the primary solve frequencies. Set
+``tracking="auto"`` separately to enable automatic branch matching.
+Automatic anchor selection covers the band edges, centre, significant
+pulse spectrum and geometrically spaced intermediate frequencies. Guard
+anchors outside the output band cover the pulse tails. Passive-only setups
+use the requested band alone. These cross-section solves take place during
+setup. One broadband FDTD run still supplies the measured spectrum, and the
+output frequency bins select where that spectrum is reported.
 
-* **The anchors are too far apart.** Their patterns may differ too much to
-  identify them confidently as the same mode. Inspect the fields and try
-  closer spacing in the region of rapid change.
-* **Two modes become indistinguishable or exchange order.** The mode number
-  alone does not guarantee the same physical pattern at every frequency.
-  Interpolating unrelated patterns would create an incorrect reference.
-  With legacy tracking, declare a complete degenerate group using
-  ``degenerate`` and optionally select physical ``mode_polarizations``.
-  With ``tracking="auto"``, grouping and branch assignment are automatic;
-  ``mode_polarizations`` remains an optional physical-direction override.
-  A resolved split requires independent modes rather than degenerate mixing.
-* **The mode reaches cutoff or a non-propagating gap.** A decaying, or
-  *evanescent*, mode cannot supply the same one-watt travelling-wave source
-  as a propagating mode. The interpolation cannot bridge a gap where that
-  travelling mode ceases to exist. At exact cutoff, separating forward and
-  backward waves can also become numerically ambiguous. Split disconnected
-  propagating ranges into separate bands and inspect the validity masks near
-  cutoff.
+Use explicit anchors where the modal fields or impedance change rapidly,
+especially near cutoff, as in Example 6. Inspect neighbouring profiles and,
+with automatic tracking, the :ref:`midpoint Maxwell residual
+<tracking-midpoint-theory>`. The overlap tests continuity at the anchors.
+The residual tests how well the interpolated fields satisfy Maxwell's
+equations between them. Refine the spacing and compare the resulting
+S-parameters when a small reflection matters.
 
-The legacy tracking check measures the similarity, or **overlap**, of neighbouring
-patterns. An overlap below 0.9 warns; below 0.6 the match is treated as
-ambiguous. With automatic anchors, gprMax may discard a failing candidate
-outside the output band and use the nearest retained endpoint there. An
-in-band failure for an independently tracked mode may instead select a
-single band-centre anchor, provided that it carries forward real power. This allows the run to proceed with a fixed
-reference, whose accuracy can decrease away from that frequency. Multiple
-explicit anchors remain strict: a tracking failure is an error that requires
-revising the anchor choice.
+Interpreting a tracking failure or cutoff
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Automatic tracking first uses candidate assignment and adaptive solves to
-resolve identities, as described in :ref:`eigenmode-auto-tracking-theory`.
-Persistent ambiguity still follows the automatic-anchor fallback or
-explicit-anchor error policy. Confinement or artifact warnings alone do not
-trigger either response.
+For individual legacy modes, a neighbouring-field overlap below 0.9 raises
+a warning and an overlap below 0.6 makes the match ambiguous. A known
+degenerate group can be declared explicitly with ``degenerate`` under legacy
+tracking. Automatic tracking detects such groups and attempts to resolve
+ambiguous assignments before applying the anchor policy.
+
+With automatic anchors, a failed guard can be discarded and the nearest
+retained endpoint used for that spectral tail. An unresolved in-band match
+for an individual mode may fall back to a single band-centre anchor if it
+carries forward real power. The resulting fixed reference can lose accuracy
+away from the centre. With multiple explicit anchors, an unresolved match
+raises an error. Inspect the competing fields and revise the sampling.
+A confinement warning on its own leaves the anchor policy unchanged.
+
+At cutoff, the forward and backward waves can become difficult to separate.
+Below cutoff, an evanescent field can serve as a receiving reference but
+cannot supply a one-watt travelling-wave source. Split disconnected
+propagating ranges into separate bands and inspect the validity masks.
 
 Two anchor banks serve different purposes. ``anchor_mode_valid`` selects
 propagating profiles for source injection and power normalization.
