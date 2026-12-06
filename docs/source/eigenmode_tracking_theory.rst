@@ -48,14 +48,41 @@ source or monitor channel.
 Eigenpair and Maxwell residuals for a raw mode
 ----------------------------------------------
 
-At a solved anchor, gprMax checks the reduced eigenpair and the fields
-reconstructed from it. The **reconstructed-field residual** is the Maxwell
-residual for the raw mode. For a full-vector port it tests the transverse
-equations as described below. After rotation or interpolation, gprMax uses
-a :ref:`four-equation Maxwell residual <tracking-reconstructed-maxwell>`
-with a different normalization. The default anchor tolerance is ``1e-7``.
+At a solved anchor, two residuals measure the accuracy of a mode.
+The eigenpair residual :math:`r_{\rm eig}` tests the reduced problem
+solved for the mode. The Maxwell residual :math:`r_{\rm M}` tests the
+fields reconstructed from that solution. Both use the default anchor
+tolerance ``1e-7``.
 
-For the reduced eigenproblem :math:`Av=\lambda v`, the eigenpair residual is
+For a full-vector port, stack the native transverse components in Yee
+sample order as :math:`e_t=(E_u,E_v)^{\mathsf T}` and
+:math:`h_t=-i\eta_0(H_u,H_v)^{\mathsf T}`, where :math:`\eta_0` is the
+free-space impedance. Let :math:`P` map magnetic samples to electric rows
+and :math:`Q` map electric samples to magnetic rows, with the port's wall
+constraints included. The first-order Maxwell equations are
+
+.. math::
+
+   P h_t=\zeta e_t,\qquad Qe_t=\zeta h_t,\qquad
+   \zeta=i n_{\rm op},\qquad \lambda=\zeta^2=-n_{\rm op}^2.
+
+Here :math:`n_{\rm op}` is the effective index of the discrete operator
+before conversion to the FDTD phase propagation constant. Applying :math:`P`
+to the second equation and substituting the first gives
+:math:`P Q e_t=\zeta^2 e_t` on the free electric rows. The eigensolver
+stores only those electric unknowns. Let :math:`S` insert their values
+:math:`v` into the full array, with zeros at clamped samples, so that
+:math:`e_t=S v` and :math:`S^{\mathrm H}` selects the free rows. The
+reduced electric operator :math:`A` and its eigenproblem are therefore
+
+.. math::
+
+   A=S^{\mathrm H}P Q S,\qquad A v=\lambda v.
+
+Here the product uses the free magnetic samples. When a PEC clamp couples
+to a static magnetic component, :math:`Q` includes its reconstruction
+from the wall equation, as derived in :doc:`eigenmode_port_theory`.
+For a computed eigenpair :math:`(v,\lambda)`, the normalized defect is
 
 .. math::
 
@@ -70,40 +97,35 @@ nonzero vector has zero residual. Zero vectors and nonfinite defects are
 assigned an infinite residual. Each mixed vector uses the same formula with
 its assigned eigenvalue.
 
-For a full-vector port, write the native transverse fields as
-:math:`e_t=(E_u,E_v)^{\mathsf T}` and
-:math:`h_t=-i\eta_0(H_u,H_v)^{\mathsf T}`, with each component stacked in
-Yee sample order. Here :math:`\eta_0` is the free-space impedance. The
-first-order transverse operators :math:`P,Q` in :doc:`eigenmode_port_theory`
-relate these fields through
-
-.. math::
-
-   P h_t=\zeta e_t,\qquad Qe_t=\zeta h_t,\qquad
-   \zeta=i n_{\rm op},\qquad \lambda=\zeta^2=-n_{\rm op}^2.
-
-Here :math:`n_{\rm op}` is the effective index of the discrete operator,
-before conversion to the phase propagation constant used by the FDTD grid.
-For a nonzero root, reconstruction gives :math:`h_t=Qe_t/\zeta`. Substituting
-those fields into the other equation gives an independent check. Define
+To evaluate :math:`r_{\rm M}` on the reconstructed fields, use the same
+normalized defect for each first-order equation,
 
 .. math::
 
    d(a,b;s)=\frac{\|a-b\|_2}{\max(\|a\|_2+\|b\|_2,\,s)}.
 
-On a raw eigenmode gprMax evaluates
-:math:`d(P h_t,\zeta e_t;10^{-2}s_0)` with
-:math:`s_0=\|e_t\|_2+\|h_{t,\mathrm{free}}\|_2`. The operator acts on
-the free magnetic samples. The comparison uses the retained electric
-rows, including static Faraday equations at PEC samples, and excludes the
-rows paired with PMC constraints. At a verified zero root the two
-first-order equations decouple. The solver takes the larger of
-:math:`d(P h_t,0;10^{-2}s_0)` and :math:`d(Qe_t,0;10^{-2}s_0)`.
-A zero field norm or a nonfinite defect or denominator gives an infinite
-raw residual. The larger of the reduced eigenpair and reconstructed-field residuals
-determines numerical validity. In the scalar 1D eigensolve the
-complementary fields are reconstructed directly and the raw field diagnostic
-uses the scalar eigenpair residual.
+For a nonzero root the solver obtains :math:`h_t=Qe_t/\zeta`, so it
+tests the remaining equation :math:`P h_t=\zeta e_t`. At a verified
+zero root the two equations decouple and the solver tests both. With
+:math:`s_0=\|e_t\|_2+\|h_{t,\mathrm{free}}\|_2`, the raw-mode Maxwell
+residual is
+
+.. math::
+
+   r_{\rm M}=
+   \begin{cases}
+     d(P h_t,\zeta e_t;10^{-2}s_0), & \zeta\ne 0,\\
+     \max\{d(P h_t,0;10^{-2}s_0),\,d(Qe_t,0;10^{-2}s_0)\}, & \zeta=0.
+   \end{cases}
+
+The :math:`P` comparison uses the retained electric rows, including static
+Faraday equations at PEC samples, and excludes rows paired with PMC
+constraints. The :math:`Q` comparison uses the free magnetic rows. A zero
+field norm or a nonfinite defect or denominator gives an infinite raw
+residual. The larger of :math:`r_{\rm eig}` and :math:`r_{\rm M}` determines
+numerical validity. The scalar 1D solver reconstructs the complementary
+fields directly from its scalar eigenvector and records
+:math:`r_{\rm M}=r_{\rm eig}` for a raw mode.
 
 The full-vector solver reconstructs numerical-zero modes directly from the
 first-order transverse equations. It tests the eigenvalue and the
@@ -507,13 +529,14 @@ common eigenbasis.
 Maxwell residual for a rotated or interpolated field
 ----------------------------------------------------
 
-After a rotation, each channel contains a linear combination of the solved
-fields. At a midpoint, it contains an interpolation of the aligned endpoint
-fields. In both cases gprMax checks the six supplied components against
-the full-vector equations at the trial frequency, using the trial value of :math:`n_{\rm op}`. With the transverse scaling defined in
-:ref:`tracking-anchor-residuals`, set :math:`e_w=E_w` and
-:math:`h_w=-i\eta_0 H_w`. The two longitudinal fields predicted by the
-discrete curl equations are
+A rotation mixes the six field components from several solved modes.
+Interpolation combines the six components from neighbouring anchors. To
+test either trial field, gprMax evaluates :math:`r_{\rm M}` at the trial
+frequency using its assigned :math:`n_{\rm op}`. Here the Maxwell residual
+tests both transverse equations explicitly and also checks the two
+longitudinal components against the discrete curls. With the scaling
+defined in :ref:`tracking-anchor-residuals`, set :math:`e_w=E_w` and
+:math:`h_w=-i\eta_0 H_w`. The curls predict
 
 .. math::
 
@@ -525,9 +548,9 @@ discrete curl equations are
 Here :math:`D^H` and :math:`D^E` differentiate the sampled H and E
 components on their respective staggered grids. The derivatives and
 inverse material operators are those assembled at the test frequency.
-For each column, compare the two transverse equations and both predicted
-longitudinal components with the supplied fields. The reported Maxwell
-residual is the largest of the four defects,
+For each column, :math:`r_{\rm M}` is the largest of the four defects.
+All four use the full transverse field scale :math:`s_F` shown below.
+The raw-mode check used :math:`10^{-2}s_0`.
 
 .. math::
 
@@ -1061,7 +1084,7 @@ of their aligned endpoint values. gprMax evaluates the material response at
 :math:`f_m`, builds the staggered Maxwell operator there and tests the trial
 fields against its equations. This residual requires no midpoint eigensolve.
 
-For a full-vector port this is the four-equation test in
+For a full-vector port this gives :math:`r_{\rm M}` from the four-equation test in
 :ref:`tracking-reconstructed-maxwell` with all six endpoint components
 interpolated on their native Yee samples and
 :math:`\zeta_m=i(n_{{\rm op},a}+n_{{\rm op},b})/2`.
