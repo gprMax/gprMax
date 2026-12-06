@@ -125,18 +125,13 @@ Use a constant resistance for an idealised boundary experiment:
    scene.add(gprMax.SurfaceImpedance(id="resistive_wall", resistance=50.0))
    scene.add(gprMax.SurfaceImpedance(id="pmc_wall", resistance=float("inf")))
 
-Assign either ID to the same kind of opaque volume geometry as copper. A
-frequency-independent real resistance is not the dispersive surface response
-of a physical metal; gprMax reports that limitation when it is built.
-
-Positive infinite resistance gives exactly zero surface admittance and is
-the PMC boundary at the main-voxel face. It does not approximate infinity
-with a large finite number. Built-in ``pmc`` volume geometry uses legacy H
-constraints that can move a flat wall's effective reflection plane by half
-a cell. Its use, including PMC-equivalent materials, warns once per affected
-grid. Unused declarations, internal TE constraints, and PMC symmetry planes
-do not trigger that geometry warning. See :ref:`impedance-pmc-theory` for
-the exact update and reflection-plane validation.
+Assign either ID to a solid wall, just as for copper. Use a constant
+resistance for a frequency-independent wall. Use a metal preset or
+conductivity when the surface resistance should vary with frequency.
+Infinite resistance places an ideal magnetic wall (PMC) at the voxel face.
+The built-in ``pmc`` volume uses a different field placement and can shift
+the reflection plane by half a cell. See :ref:`impedance-pmc-theory` for
+the derivation and the reflected-wave comparison.
 
 Equivalent hash commands
 ------------------------
@@ -160,14 +155,12 @@ command syntax and :ref:`input-api` for the Python constructor reference.
 Building geometry
 =================
 
-Geometry follows declaration order: later objects overwrite earlier ones.
-Several primitives with the same surface-impedance ID can form a body;
-a later air or dielectric object can cut a cavity. Tags are optional
-metadata, not a way to assign impedance.
-The final voxel geometry determines which faces receive the boundary law.
-Refine curved or oblique walls until both their staircase representation and
-the result of interest converge; avoiding skin-depth cells does not remove
-the need to resolve the surrounding fields and geometry.
+Draw the metal as a solid body and assign it a surface-impedance ID.
+Objects are applied in order. For example, draw a metal box first and an
+air box second to cut out a waveguide bore. Only the exposed faces of the
+finished body carry the surface response. A curved wall becomes a set of
+steps on the grid. Refine the mesh until the mode or scattering result of
+interest stops changing appreciably.
 
 Supported geometry
 ------------------
@@ -194,14 +187,11 @@ Those sheet and line objects have retained fields on both sides and require a
 two-sided sheet transition condition rather than the implemented one-sided
 opaque-volume boundary.
 
-Impedance geometry can be exported and reimported with
-``GeometryObjectsWrite`` and ``GeometryObjectsRead``. The paired JSON
-material database records each model's continuous realization and the
-private marker rows that identify its voxel boundary. Reimport restores
-the model under its original ID, applies the ``SurfaceImpedance``
-time-step margin automatically, and reuses an identical model already
-defined in the destination scene. A destination model with the same ID
-but different coefficients is rejected rather than silently replaced.
+To reuse a wall in another scene, keep the geometry export and its paired
+JSON material database together. ``GeometryObjectsRead`` restores the
+surface model under its original ID. If the destination already defines
+that ID, its coefficients must match. See :ref:`impedance-geometry-theory`
+for how the imported cells identify the wall.
 
 The volume must occupy at least one cell along every non-empty axis and there
 must be at least one retained cell between the complete impedance region and
@@ -212,19 +202,17 @@ outer boundary, subject to the requirements in :ref:`sibc-pml`.
 Voxel-boundary topology
 -----------------------
 
-The final voxel geometry, after all drawing and cutout operations, must have
-an unambiguous boundary. Cells belonging to one body must meet through full
-faces, not only through an edge or corner. Both the opaque body and the
-surrounding retained field region must remain locally connected. Separate
-bodies are allowed; a contact between different surface-impedance IDs is
-still checked as part of the same excluded geometry, with no surface response on an
-internal metal-to-metal face.
+A conductor joined only at a corner or along an edge has an ambiguous
+surface on this grid. Connect neighbouring parts of one body through a
+full cell face. If the parts are separate conductors, leave a gap. The
+cells just outside the conductor must also connect through faces locally.
+These rules apply even when two touching solids use different impedance
+IDs. An internal metal-to-metal face carries no surface response.
 
-When an error identifies a bad edge or vertex, inspect that part of the
-voxel model. Thicken a narrow connection, separate touching bodies, refine
-the mesh, or shift a curved surface relative to the grid. Two individually
-valid primitives can produce an invalid union or cutout. The exact local
-quadrant tests are in :ref:`impedance-geometry-theory`.
+If the build reports an edge or vertex, look at the cells around that
+location in the finished geometry. Thicken a narrow neck, move the bodies
+apart, or refine the mesh and inspect the new shape. The exact tests are
+in :ref:`impedance-geometry-theory`.
 
 Contacts and symmetry
 ---------------------
@@ -272,17 +260,10 @@ Time step and supported solver configurations
 Automatic time-step margin
 --------------------------
 
-FDTD advances fields in small time steps. The mesh imposes a maximum
-Courant--Friedrichs--Lewy (CFL) time step; the usual stability-factor command
-scales that limit. Declaring any ``SurfaceImpedance`` caps the factor at
-**0.99**, preserving a smaller user setting. It does not multiply a factor
-of 0.8 by 0.99: the result remains 0.8.
-
-The cap applies before time windows and sources are built, even for an
-unused surface declaration. If it reduces the requested factor, the build
-log explains the change and reports the effective time step. Geometry reuse
-does not apply the cap twice, and the original Scene objects are unchanged.
-Models without a surface declaration keep their ordinary time-step behaviour.
+Declaring a ``SurfaceImpedance`` limits the FDTD stability factor to
+**0.99**, even if no object ultimately uses the surface. A requested factor
+of 1 becomes 0.99. A smaller value such as 0.8 stays at 0.8. If the cap
+changes the time step, the build log gives the value used by the run.
 
 To request more margin, use the existing command:
 
@@ -303,9 +284,8 @@ a separate stability condition described in :ref:`pml-higher-order-stability`.
 Supported solver configurations
 -------------------------------
 
-The implementation supports three-dimensional and two-dimensional main-grid
-CPU models. All TE and TM invariant-axis orientations are supported.
-The following combinations are deliberately rejected:
+Use the CPU main grid for SIBC walls in 3D or in any 2D TE/TM orientation.
+The following configurations are unsupported.
 
 * CUDA, OpenCL, and Metal field solvers;
 * MPI domain decomposition and subgrids;

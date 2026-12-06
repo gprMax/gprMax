@@ -623,8 +623,8 @@ solves:
 
 .. code-block:: text
 
-   Omega * Euv = eigenvalue * Euv
-   Omega = P * Q
+   transverse_product = P * Q
+   transverse_product * Euv = eigenvalue * Euv  (on free electric rows)
 
 where the operator index is recovered from:
 
@@ -632,16 +632,20 @@ where the operator index is recovered from:
 
    operator_neff = sqrt(-eigenvalue)
 
-Here the matrix ``Omega = P * Q`` is distinct from the scalar temporal symbol
-:math:`\Omega`. The branch follows ``exp(+j*omega*t - j*beta*w)``:
+Here :math:`P` maps transverse magnetic samples to electric rows and
+:math:`Q` maps electric samples to magnetic rows. Their product acts on
+the electric field. Restricting the product to the free electric unknowns
+gives the operator :math:`A` used in :ref:`tracking-anchor-residuals`.
+The branch follows ``exp(+j*omega*t - j*beta*w)``:
 ``Re(operator_neff) >= 0`` and ``Im(operator_neff) <= 0`` for passive forward
 propagation. When the real part is zero, the negative-imaginary branch gives
 evanescent decay in positive ``w``. The public ``complex_neff`` is then
 recovered as described in :ref:`eigenmode-frequency-symbols`.
 
-Because the operators connect the correct staggered Yee component grids, there
-is no separate PEC-neighbour spurious-mode rejection heuristic in this solver.
-The old candidate scoring/filtering path has been removed.
+A field concentrated near a conductor may be a physical wall mode.
+The checks in :ref:`tracking-anchor-residuals` evaluate its discrete field
+equations, and :doc:`eigenmode_tracking_theory` describes how mesh and window
+comparisons test its sensitivity to the port cross-section.
 
 2D Degree-of-Freedom Reduction
 ------------------------------
@@ -651,7 +655,7 @@ of freedom from the eigenproblem:
 
 .. code-block:: python
 
-   Omega = Omega[self.free_euv_mask, :][:, self.free_euv_mask]
+   A = transverse_product[self.free_euv_mask, :][:, self.free_euv_mask]
 
 Removing electric samples does not, in general, justify setting their paired
 transverse magnetic samples to zero. Write :math:`s=i n_{\mathrm{op}}` and use
@@ -679,12 +683,12 @@ electric operator is therefore
 For conventional voxel PEC walls the forcing :math:`P_{ca}Q_a` vanishes on the
 free electric columns, and the usual sparse product suffices. Otherwise the
 solver applies this Schur complement through a sparse factorization of
-:math:`P_{cc}`. Shift-invert iteration factors the sparse block system
+:math:`P_{cc}`. With spectral shift :math:`\lambda_{\rm shift}`, shift-invert iteration factors the sparse block system
 
 .. math::
 
    \begin{pmatrix}
-   P_{fa}Q_a-\sigma I & P_{fc}\\
+   P_{fa}Q_a-\lambda_{\rm shift} I & P_{fc}\\
    P_{ca}Q_a & P_{cc}
    \end{pmatrix},
 
@@ -1295,12 +1299,14 @@ each dispersive aperture sample, the curl result above is completed by
 
 .. math::
 
-   \Phi^n &= \sum_m \operatorname{Re}(a_m T_m^n),\\
-   E^{n+1} &= E_{\mathrm{curl}}^{n+1} - C_\Phi\Phi^n,\\
-   T_m^{n+1} &= f_m T_m^n + b_m(E^n-E^{n+1}).
+   h_{\rm bulk}^n &= \sum_m \operatorname{Re}(a_m T_m^n),\\
+   E^{n+1} &= E_{\mathrm{curl}}^{n+1} - C_{\rm hist}h_{\rm bulk}^n,\\
+   T_m^{n+1} &= d_m T_m^n + b_m(E^n-E^{n+1}).
 
-These are the same real or complex bulk ADE coefficients used inside the
-grid. The auxiliary boundary owns this history because the ordinary bulk
+Here :math:`d_m` multiplies the previous pole state, and
+:math:`C_{\rm hist}` converts the accumulated bulk history
+:math:`h_{\rm bulk}^n` to an electric-field correction. The coefficients
+are the same as in the bulk ADE update. The auxiliary boundary owns this history because the ordinary bulk
 kernels omit tangential E on its outer plane. The final corrected field is
 shared with the main grid. For SIBC contact rows, the auxiliary guide instead
 copies the complete sparse constitutive equation, including every retained
@@ -1314,7 +1320,7 @@ Modal reception and scattering coefficients
 ===========================================
 
 Exactly one global band and zero or more distinct port/mode excitations may
-exist whenever modal ports are used. Excitation may be omitted only when every
+exist whenever modal ports are used. During FDTD time stepping, excitation may be omitted only when every
 port is a passive virtual guide; that form writes raw modal spectra but no S
 matrix. Every ``EigenmodePort`` owns one monitor at its reference plane; each
 selected excitation additionally applies a TF/SF source. Port indices are
@@ -1322,7 +1328,8 @@ one-based and unique, and each port carries an explicit tuple of monitored
 mode indices. Every excitation selects one of the modes listed by its port.
 All ports accumulate the common DFT bins from ``EigenmodeBand``. Exactly one
 active channel permits S-parameter normalization; a simultaneous driven state
-retains its decomposed waves without constructing S.
+writes the decomposed waves and active reflection ratios for the driven
+channels. A complete S matrix requires independent excitations.
 Automatic ports share one candidate-frequency list, but tracking, retained
 source/reference masks, and fallback policies are resolved independently for
 each port and mode. Ports with explicit anchors retain their individually
@@ -1430,14 +1437,15 @@ when
 
 .. math::
 
-   \sigma_i > \max\left(
-      \frac{\epsilon}{10^{-3}},
-      \frac{\sigma_{\max}}{\kappa_{\mathrm{lim}}}
+   s_i > \max\left(
+      \frac{p_{\rm mach}}{10^{-3}},
+      \frac{s_{\max}}{\kappa_{\mathrm{lim}}}
    \right),
    \qquad
-   \kappa_{\mathrm{lim}}=\min\left(10^{10},\frac{10^{-3}}{\epsilon}\right),
+   \kappa_{\mathrm{lim}}=\min\left(10^{10},\frac{10^{-3}}{p_{\rm mach}}\right),
 
-where :math:`\epsilon` is the precision of the stored field components. If all
+Here :math:`s_i` is a singular value and :math:`p_{\rm mach}` is the gap
+between 1 and the next larger representable number in the stored field precision. If all
 singular values pass, gprMax solves the complete system directly. If not, a
 truncated full-system SVD fallback is considered only when the active set
 contains both power-wave and generalized-only coordinates. The discarded
@@ -1559,6 +1567,26 @@ step and frequency spacing separately when checking scattering convergence.
 Complete matrices, active reflection, and antenna normalization
 ---------------------------------------------------------------
 
+Consider a device with a left port numbered 1 and a right port numbered 2,
+with one propagating mode at each. At a particular frequency, let
+:math:`a_1,a_2` be the complex amplitudes (magnitude and phase) of waves
+travelling toward the device and :math:`b_1,b_2` those travelling away from it.
+The matrix relation is
+
+.. math::
+
+   \begin{bmatrix}b_1\\b_2\end{bmatrix}
+   =
+   \begin{bmatrix}S_{11}&S_{12}\\S_{21}&S_{22}\end{bmatrix}
+   \begin{bmatrix}a_1\\a_2\end{bmatrix}.
+
+The first index of :math:`S_{ij}` names the **output** channel and the second
+names the **input** channel. Driving port 1 while no wave enters from port 2
+sets :math:`a_2=0`, giving :math:`b_1=S_{11}a_1` and
+:math:`b_2=S_{21}a_1`. Measuring both ports therefore determines the first
+column. It does not reveal how the device responds to a wave entering from
+port 2.
+
 For independent cases, assemble the measured incident and outgoing columns
 into :math:`A(f)` and :math:`B(f)`. The complete matrix satisfies
 
@@ -1578,9 +1606,9 @@ A simultaneous drive q has spectral multiplier
 
 .. math::
 
-   w_q(f) = A_q\exp(j\phi_q)\exp(-j2\pi f\tau_q).
+   w_q(f) = A_q\exp(j\phi_q)\exp(-j2\pi f\,t_{\mathrm{delay},q}).
 
-The API takes :math:`\phi_q` in degrees and :math:`\tau_q` in seconds.
+The API takes :math:`\phi_q` in degrees and :math:`t_{\mathrm{delay},q}` in seconds.
 For a coherent incident vector :math:`a`, active reflection is
 
 .. math::

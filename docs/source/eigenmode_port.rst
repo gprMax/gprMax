@@ -324,7 +324,8 @@ Automatic tracking uses ``verification="fast"`` by default. Set
 ``verification="full"`` on an open waveguide port or when you want to check
 mesh convergence. The extra solves compare the field pattern and propagation
 constant on a finer transverse mesh and, for an open guide, on larger
-windows. A mode that changes appreciably with the window size may be a
+windows. Automatic mesh refinement of an SIBC wall is unavailable. To
+check that wall, refine the model mesh and repeat the run. A mode that changes appreciably with the window size may be a
 spurious mode of the finite box or a guided mode truncated by the aperture.
 
 Choosing the solve frequencies
@@ -416,21 +417,11 @@ main-domain PML absorbs the radiated fields.
 How the virtual waveguide works
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-1. gprMax copies the material cross-section at the port into a separate,
-   straight numerical waveguide. This auxiliary grid uses the same cell
-   sizes and time step as the grid containing the port, and has its own PML
-   at the far end.
-2. The port aperture connects the two grids. Electric and magnetic fields
-   are exchanged at every time step, allowing waves to travel through the
-   connection in both directions. A wave returning from the device enters
-   the auxiliary guide and travels to its PML, where it is absorbed.
-3. If the port has an ``EigenmodeExcitation``, gprMax places that source
-   inside the auxiliary guide. The launched wave travels through the
-   aperture into the physical feed. If there is no excitation on that port,
-   it simply acts as a passive matched termination.
-
-The following diagram separates the physical horn geometry from its numerical
-continuation; it is schematic and not drawn to scale.
+Think of the virtual guide as a straight extension behind the port. A
+returning wave crosses the measurement plane and travels down that
+extension to its absorber. If the port has an excitation, the forward
+wave starts inside the extension and enters the physical feed through the
+same plane. Without an excitation the virtual guide acts as a load.
 
 .. figure:: ../../images_shared/virtual_horn_geometry.png
    :alt: A horn and port inside the main grid with a closed NTFF surface, coupled to a separate virtual waveguide containing the modal source and absorber.
@@ -440,17 +431,11 @@ continuation; it is schematic and not drawn to scale.
    wave into the horn and a returning wave towards its own PML. The NTFF rear
    face remains in air behind the physical feed.
 
-The auxiliary guide does not occupy space behind the port in the main
-geometry, so it does not cross the NTFF box. Its fields are still calculated
-during the run, so it adds some memory and time-stepping cost. The modal
-monitor remains at the physical port plane, where it measures incident and
-outgoing waves for S-parameters.
-
-A matched termination reduces reflections from the *feed termination*; it
-does not remove the antenna's own mismatch or force its S11 to zero. The
-antenna's reflected wave is measured at the port before travelling into the
-auxiliary absorber. The approach follows Wang and Langdon [WAN2010]_; see
-:ref:`eigenmode-virtual-coupling` for the field-update equations.
+Keep the monitor at the physical port plane. It measures the wave reflected
+by the device before that wave enters the absorber, so a mismatched antenna
+can still have a large S11. The extension takes memory and time to simulate
+but occupies no space in the main geometry. See :ref:`eigenmode-virtual-coupling`
+for the two-grid update [WAN2010]_.
 
 How to use it
 ^^^^^^^^^^^^^
@@ -598,25 +583,16 @@ An S-parameter divides an outgoing coefficient by the incident coefficient of
 the driven channel. For example, S11 describes reflection at the driven port,
 and S21 describes the response at port 2 to a drive at port 1.
 
-A number in an output array is not enough to tell whether it is usable. The
-reference pattern may be missing or unsuitable; two waves may be too similar
-to separate reliably; or the source may provide almost no signal at that
-frequency. There is also a physical distinction: a decaying field can have a
-meaningful coefficient without carrying forward real power on its own.
-Dividing by a nearly zero incident signal can produce a large, misleading
-S-parameter even when the individual coefficients are well defined.
+Each frequency has a **validity mask** for the quantity being measured.
+For a plot of S21, start with ``coefficient_valid_S`` at port 2. For a
+power-wave interpretation, use ``power_wave_valid_S``. A false entry means
+the requested interpretation is unavailable at that frequency. Treat it as
+a gap in the plot. A zero value with a true mask can be a measured zero.
 
-The **validity masks** record these different checks for each mode and
-frequency. A mask is an array of true/false values, stored as 1/0 in HDF5.
-True means that the value passes the named check; false means that it should
-not be used for that purpose. A false mask does **not** mean zero reflection,
-zero transmission, or an absent field. Keep the mask alongside the data when
-plotting or calculating results, including when a stored coefficient is
-finite or zero.
-
-The first two masks check the reference patterns before measuring wave
-amounts. The next two check the measured coefficients. The final two check
-the S-parameter ratio after division by the incident signal:
+If a frequency is missing, the table shows where to look next. A port
+needs a reference field, a way to separate incoming and outgoing waves,
+and enough incident signal to form a ratio. A below-cutoff mode may pass
+the coefficient check while carrying no forward real power on its own.
 
 .. list-table::
    :class: api-parameters
@@ -645,16 +621,11 @@ the S-parameter ratio after division by the incident signal:
      - ``(M, F)``
      - The S ratio also passes the physical power checks for both the driven input and the measured output. Use this mask when interpreting reflection or transmission as power.
 
-For example, below cutoff ``coefficient_valid`` may be true while
-``power_wave_valid`` is false: the monitor can describe the decaying field,
-but its coefficient squared is not transported power. Near exact cutoff,
-``reference_basis_valid`` may be true while ``coefficient_valid`` is false:
-a pattern exists, but the forward and backward contributions are too similar
-to separate reliably. At a weakly excited frequency, the individual
-coefficients may pass their checks while ``coefficient_valid_S`` is false
-because their ratio would divide by too little incident signal. The incident
-floor is -60 dB relative to the peak within each reference-normalization
-class; this is a signal-strength check, not an accuracy guarantee.
+Near cutoff a reference field can exist even when the incoming and
+outgoing components are too similar to separate. At other frequencies the
+source signal can be too weak to form S. The incident floor is -60 dB
+relative to the peak in its reference-normalization class. See
+:ref:`eigenmode-measurement-theory` for the separation and ratio tests.
 
 Here ``F`` is the number of output frequencies and ``M`` is the number of
 monitored modes at that port. All six masks share the ``(M, F)`` shape of
@@ -702,10 +673,8 @@ in lossy ports. Both matrices have shape ``(F, M, M)``;
 numerical changes; a large value indicates a more difficult separation.
 Invalid ratios remain in the frequency array as NaNs.
 
-Passing these masks is necessary for the stated interpretation, but it does
-not prove that the simulation has converged. Check the mesh, run duration,
-port placement, and anchor spacing as well. A usable coefficient can still
-be inaccurate if the physical setup or its numerical resolution is poor.
+Check convergence separately by changing the mesh, recording time, port
+placement or anchor spacing and comparing the same valid frequency bins.
 
 Reading lossy and near-cutoff results
 -------------------------------------
@@ -735,25 +704,10 @@ all declared channels.
 Why one excitation gives one column
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Consider a device with a left port numbered 1 and a right port numbered 2,
-with one propagating mode at each. At a particular frequency, let
-:math:`a_1,a_2` be the complex amplitudes (magnitude and phase) of waves
-travelling toward the device and :math:`b_1,b_2` those travelling away from it.
-The matrix relation is
-
-.. math::
-
-   \begin{bmatrix}b_1\\b_2\end{bmatrix}
-   =
-   \begin{bmatrix}S_{11}&S_{12}\\S_{21}&S_{22}\end{bmatrix}
-   \begin{bmatrix}a_1\\a_2\end{bmatrix}.
-
-The first index of :math:`S_{ij}` names the **output** channel and the second
-names the **input** channel. Driving port 1 while no wave enters from port 2
-sets :math:`a_2=0`, giving :math:`b_1=S_{11}a_1` and
-:math:`b_2=S_{21}a_1`. Measuring both ports therefore determines the first
-column. It does not reveal how the device responds to a wave entering from
-port 2.
+Drive port 1 and read the outgoing waves at ports 1 and 2 to obtain
+S11 (reflection) and S21 (transmission). Drive port 2 in a second case
+to obtain S12 and S22. The first index gives the receiving channel and
+the second gives the driven channel.
 
 .. list-table:: Two independent excitations for a two-channel matrix
    :class: api-parameters
@@ -770,23 +724,11 @@ port 2.
      - Transmission to port 1; reflection back to port 2
      - Second column: S12 and S22
 
-In each case the finite-difference time-domain (FDTD) solver advances the
-electric and magnetic fields through time. A broadband pulse excites many
-frequencies, and the port's discrete Fourier transform (DFT) extracts the
-response at every requested frequency from that time record. This gives a
-column at many frequencies; it still probes only one input channel. Adding
-DFT bins refines the frequency sampling. Adding modal anchors refines the
-frequency-dependent field profiles. Neither supplies the missing excitation
-from the other channel.
-
-Driving both ports simultaneously with one fixed combination of amplitudes
-and phases gives a combined response, such as
-:math:`b_1=S_{11}a_1+S_{12}a_2`. That single measurement cannot separate the
-two contributions. It is useful for active reflection or array radiation,
-while independent excitation cases provide the information needed for a full
-matrix. Reciprocity can relate S12 and S21 under suitable assumptions, but it
-does not generally determine S22 from S11; ``EigenmodeStudy`` measures every
-input channel instead of assuming symmetry.
+A broadband pulse gives a column at many frequencies in one run. More
+output frequencies sample that column more finely. More anchors improve
+the port fields used to measure it. To obtain another column, change the
+driven channel. Driving two channels together gives the response to that
+combination, which is useful for active reflection or array radiation.
 
 What the study runs and reuses
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -809,18 +751,12 @@ Geometry and modal solves are reused, but each excitation still requires its
 own time-domain simulation. Reusing the modal basis avoids repeating the
 cross-section eigenmode calculations for an unchanged device.
 
-In the ideal two-port example above, only the driven channel has an incoming
-wave, so dividing the measured outgoing waves by that incoming amplitude
-directly gives one column. Real simulations can also measure incoming waves
-at nominally passive channels, for example from imperfect absorbing
-boundaries. The study retains these measurements. It puts the incoming
-vectors from all cases into the columns of :math:`A(f)` and the outgoing
-vectors into :math:`B(f)`, then solves :math:`B(f)=S(f)A(f)` at each frequency.
-This separates the responses using the measured excitations. Frequencies
-with missing or insufficiently independent measurements are marked invalid;
-the study also retains the measured matrices and conditioning diagnostics.
-This correction does not replace checking the mesh, absorbing boundaries,
-and simulation duration for convergence.
+A wave can also enter at a nominally passive port, for example after a
+reflection from an absorber. The study uses the incident waves it actually
+measures in each case. It marks a frequency invalid if the cases do not
+provide enough independent information there. The incident matrix,
+conditioning test and relation to reciprocity are in
+:ref:`eigenmode-measurement-theory`.
 
 Python example: excite each port in turn
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -1036,16 +972,19 @@ See :doc:`input_api` for subgrid construction.
 Supported configurations
 ------------------------
 
-Ordinary eigenmode injection and monitoring support CPU, CUDA, OpenCL, and
-Metal, including 2D TE/TM models. Main-grid direct ports and virtual guides
-also support domain-decomposed MPI CPU models. Direct HSG ports and their
-virtual guides run on CPU or CUDA and do not support MPI. An SIBC wall imposes the
-stricter CPU main-grid restrictions in :doc:`impedance_surfaces`.
+For an ordinary single run, direct eigenmode ports work on CPU, CUDA,
+OpenCL and Metal, including 2D TE/TM. On a domain-decomposed main grid,
+use MPI with the CPU solver. Three limits affect the choice of model.
 
-An ``EigenmodeStudy`` reuses one fixed model through independent cases; its
-supported combinations are documented in the study reference in
-:doc:`input_api`. Support for an ordinary single run does not by itself
-imply support for that run inside a reusable study.
+* **HSG subgrids.** Keep the entire port network in one grid. Direct
+  subgrid ports and their virtual guides require CPU or CUDA and cannot
+  run with MPI.
+* **Impedance walls.** SIBC ports require a CPU main grid. If a PMC
+  symmetry cut crosses the live aperture, use a direct port and continue
+  the physical guide into the domain PML. See :ref:`sibc-pml`.
+* **Reusable studies.** ``EigenmodeStudy`` uses a fixed model across its
+  excitation cases. Check the study restrictions in :doc:`input_api`
+  before using a single-run configuration for a complete matrix.
 
 Troubleshooting
 ===============

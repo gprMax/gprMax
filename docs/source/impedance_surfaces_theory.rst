@@ -192,16 +192,17 @@ The fit uses a positive-real Foster form
       =R_0+\sum_{m=1}^{N}R_m\frac{s}{s+a_m},
    \qquad R_0,R_m\ge0,\quad a_m>0.
 
-The target is first normalised by the lower fit frequency and by its impedance
-scale. For each requested runtime order, deterministic logarithmic relaxation
+Each pole rate :math:`a_m` is positive and has time constant
+:math:`\tau_m=1/a_m`. The fit therefore represents the wall's response
+with a sum of decaying contributions. The target is first normalised by
+the lower fit frequency and by its impedance scale. For each requested runtime order, deterministic logarithmic relaxation
 grids with several out-of-band extensions are tested. Active subsets from
 slightly overcomplete grids supply additional non-uniform starting points.
 The pole locations are then refined in logarithmic frequency by deterministic
 bounded Powell searches. At every nonlinear evaluation, column-scaled bounded
 least squares fits the direct term and Foster residues to the real and
-imaginary parts of the target with relative-error weighting. The residues remain
-non-negative, so the result is passive over the complete frequency axis, not
-only at the sample points. A separate grid of at least 16,385 points certifies
+imaginary parts of the target with relative-error weighting. Nonnegative residues make the fitted surface passive over the full frequency
+axis. The stated error tolerance applies inside the fit band. A separate grid of at least 16,385 points certifies
 the reported maximum and RMS errors.
 
 Automatic order selection tests Foster models with 1 through 64 poles in
@@ -282,8 +283,8 @@ For one boundary port, the continuous state relation is
    \qquad
    e=C\mathbf x+Dk.
 
-The state is convolution memory for the surface law; it is not an electric or
-magnetic field inside the conductor. gprMax stores :math:`e^n` and
+The state stores the previous surface response needed to compute the
+present tangential electric field. gprMax stores :math:`e^n` and
 :math:`\mathbf x^n` at integer electric times and :math:`k^{n+1/2}` at the
 magnetic half time.
 
@@ -333,7 +334,7 @@ entries. For pole :math:`m`, define
 
 .. math::
 
-   f_m=F_{mm},\qquad q_m=L_mG_m,\qquad y_{p,m}^n=L_mx_{p,m}^n.
+   d_m=F_{mm},\qquad q_m=L_mG_m,\qquad y_{p,m}^n=L_mx_{p,m}^n.
 
 The history and state update for surface-current port :math:`p` then reduce to
 
@@ -341,9 +342,10 @@ The history and state update for surface-current port :math:`p` then reduce to
 
    h_p^n=\sum_m y_{p,m}^n,
    \qquad
-   y_{p,m}^{n+1}=f_m y_{p,m}^n+q_m k_p^{n+1/2}.
+   y_{p,m}^{n+1}=d_m y_{p,m}^n+q_m k_p^{n+1/2}.
 
-The read-only :math:`f_m,q_m` coefficients are shared by every port using a
+The dimensionless factor :math:`d_m` carries the previous pole state into
+the next time step. The read-only :math:`d_m,q_m` coefficients are shared by every port using a
 material, while every port owns its own local :math:`y_{p,m}` history. The
 history is summed once, the locally implicit electric edge is solved, and the
 independent pole states are then advanced in place. No second state buffer or
@@ -369,6 +371,12 @@ convergence and long-time decay tests.
 
 Discrete geometry and contacts
 ==============================
+
+The geometry export keeps the continuous surface model and its private
+voxel marker IDs in the paired JSON material database. On import the
+marker identifies which exposed faces use each impedance. An existing
+model with the same ID must have identical coefficients. The restored
+model uses the same time-step cap as a newly declared surface.
 
 Rasterized topology
 -------------------
@@ -575,7 +583,7 @@ Foster pole
 
 .. math::
 
-   y_{p,m}^{n+1}=f_m y_{p,m}^n+q_mk_p^{n+1/2}.
+   y_{p,m}^{n+1}=d_m y_{p,m}^n+q_mk_p^{n+1/2}.
 
 This analytic scalar elimination naturally handles several faces sharing one
 electric edge; it does not perform a dense solve at each time step. A flat
@@ -595,7 +603,7 @@ bulk dispersive electric coefficients before division. The electric row uses
 
    a_+^{\mathrm{disp}}=\sum_q A_q EA_q,
    \qquad a_-^{\mathrm{disp}}=\sum_q A_q EB_q,
-   \qquad r_H\longmapsto r_H-\Phi^n.
+   \qquad r_H\longmapsto r_H-h_{\rm bulk}^n.
 
 Each retained material pole owns the area-scaled complex history
 :math:`S=\epsilon_0 A_q T`. Using the bulk recurrence coefficients
@@ -603,13 +611,13 @@ Each retained material pole owns the area-scaled complex history
 
 .. math::
 
-   f=\mathrm{eqt},\qquad b=\epsilon_0 A_q\mathrm{zt},
+   d=\mathrm{eqt},\qquad b=\epsilon_0 A_q\mathrm{zt},
    \qquad c=\mathrm{eqt2},\qquad
-   \Phi^n=\sum_{q,m}\operatorname{Re}(c_{q,m}S_{q,m}^n),
+   h_{\rm bulk}^n=\sum_{q,m}\operatorname{Re}(c_{q,m}S_{q,m}^n),
 
 .. math::
 
-   S_{q,m}^{n+1}=f_{q,m}S_{q,m}^n+b_{q,m}(e^n-e^{n+1}).
+   S_{q,m}^{n+1}=d_{q,m}S_{q,m}^n+b_{q,m}(e^n-e^{n+1}).
 
 Both the instantaneous polarization contribution and Drude's equivalent
 conductivity are included in :math:`EA_q,EB_q`. Updating only the history
@@ -696,7 +704,7 @@ The geometry compiler stores:
   boundary edge;
 * port model, unique state offset, :math:`g_p`, :math:`g_p/Z_{0,p}`,
   :math:`1/Z_{0,p}`, face normal, and face area;
-* one copy of the :math:`f_m,q_m` vectors and :math:`Z_0` for each used
+* one copy of the :math:`d_m,q_m` vectors and :math:`Z_0` for each used
   material model;
 * one in-place :math:`y_{p,m}` value per port and selected pole.
 
@@ -760,7 +768,7 @@ For the diagonal Foster representation this is equivalently the local pole sum
 .. math::
 
    Z_{\mathrm{alg}}(f,\Delta t)
-      =Z_0+\sum_m\frac{q_m}{z-f_m}.
+      =Z_0+\sum_m\frac{q_m}{z-d_m}.
 
 The midpoint boundary equation is
 
@@ -876,8 +884,8 @@ The modal boundary mapper also includes their exact discrete response. For
 
 .. math::
 
-   H_m(z)=\tfrac12\left[\frac{c_m b_m}{z-f_m}
-                  +\frac{c_m^* b_m^*}{z-f_m^*}\right].
+   H_m(z)=\tfrac12\left[\frac{c_m b_m}{z-d_m}
+                  +\frac{c_m^* b_m^*}{z-d_m^*}\right].
 
 If :math:`\delta_\pm=a_\pm^{\mathrm{disp}}-a_\pm`, the additional
 midpoint-time Ampere load is
@@ -990,11 +998,11 @@ First-order wall perturbation gives the attenuation
         +\frac{2k_c^2}{k\beta_0a}
       \right].
 
-For a complex local surface impedance, define the real geometry factor
+For a complex local surface impedance, define the wall geometry factor
 
 .. math::
 
-   Q(f)=\frac{1}{\eta_0}
+   G_{\rm wall}(f)=\frac{1}{\eta_0}
       \left[
         \frac{k}{\beta_0b}
         +\frac{2k_c^2}{k\beta_0a}
@@ -1005,8 +1013,8 @@ To first order,
 .. math::
 
    \beta(f)\simeq
-      \beta_0+Q\operatorname{Im}Z_s
-      -jQ\operatorname{Re}Z_s,
+      \beta_0+G_{\rm wall}\operatorname{Im}Z_s
+      -jG_{\rm wall}\operatorname{Re}Z_s,
    \qquad
    S_{21}^{\mathrm{theory}}(f)=e^{-j\beta(f)L}.
 
@@ -1031,7 +1039,7 @@ For cubic spacing :math:`\Delta`, its analytical lossless reference is
    \right\}.
 
 That reference replaces :math:`\beta_0` by :math:`\beta_Y` in the phase term
-while retaining the continuum perturbation factor :math:`Q`. The pure
+while retaining the continuum perturbation factor :math:`G_{\rm wall}`. The pure
 continuum result is written separately so mesh dispersion remains visible
 rather than being mistaken for a copper-boundary error. The FDTD attenuation
 comparison uses :math:`-\ln|S_{21}|/L`, so its loss acceptance criterion is
@@ -1096,10 +1104,10 @@ to the ordinary curl from the native PML histories. The surface equation is
 
    d_e E_e^{n+1}
    = a_e E_e^n + r_{H,e}^{n+1/2}
-     - \Phi_e^n - \sum_p (g_p/Z_{0p})h_p^n + A_e Q_e^{n+1/2},
+     - h_{{\rm bulk},e}^n - \sum_p (g_p/Z_{0p})h_p^n + A_e Q_e^{n+1/2},
 
 where :math:`d_e` is the local implicit denominator, :math:`a_e` its
-old-field numerator, :math:`\Phi_e^n` the bulk-polarization history load,
+old-field numerator, :math:`h_{{\rm bulk},e}^n` the bulk-polarization history load,
 and :math:`h_p` the sum of the Foster histories at port :math:`p`.
 The denominator and numerator include the retained-area sums of electric
 storage, conductivity, and instantaneous polarization terms. Uniform
@@ -1283,7 +1291,7 @@ isolated one-way propagation measurement.
 
 The copper release checks cover three milestones. The attenuation
 :math:`-k_0\operatorname{Im}n_{\mathrm{eff}}` stored for
-each exact in-band FDFD anchor is compared with :math:`Q\operatorname{Re}Z_s`
+each exact in-band FDFD anchor is compared with :math:`G_{\rm wall}\operatorname{Re}Z_s`
 using a 1% relative L2 error threshold. The driven FDTD port must have maximum
 :math:`S_{11}<-20` dB after the
 complex modal field is injected. Finally, attenuation obtained from the FDTD
@@ -1478,8 +1486,7 @@ and fit band rather than editing the internal coefficients to bypass it.
 ``non-positive discrete feedthrough Z0``
     The locally implicit elimination divides by ``Z0``. Use a proper passive
     realization with sufficient positive direct term, or re-express the fit
-    in a positive-real Foster form. Do not add an arbitrary epsilon merely to
-    bypass the check.
+    in a positive-real Foster form. Adding a small offset to the denominator changes the surface response.
 
 .. _impedance-future-work:
 
