@@ -3694,7 +3694,9 @@ def transmission_line_host_arrays(transmissionlines, G):
 
     # Columns are x, y, z, polarisation, state offset, number of active line
     # cells, source position, antenna position, first active iteration, and
-    # last active iteration. Keep this layout in sync with knl_transmission_line.py.
+    # last active iteration (the final iteration of the run for any line that
+    # ever activates; the excitation stop time bounds only the precomputed
+    # drive). Keep this layout in sync with knl_transmission_line.py.
     info = np.zeros((ntl, 10), dtype=np.int32)
     resistance = np.zeros(ntl, dtype=real)
     abcv0 = np.zeros(ntl, dtype=real)
@@ -3728,10 +3730,15 @@ def transmission_line_host_arrays(transmissionlines, G):
         else:
             raise ValueError(f"Invalid transmission-line polarisation {tl.polarisation!r}.")
 
-        active = np.flatnonzero((times >= tl.start) & (times <= tl.stop))
+        # The start/stop window bounds only the precomputed drive (zero
+        # outside the window), so a line stays active from its first
+        # in-window iteration to the final iteration of the run: the device
+        # kernels keep advancing it (and keep loading the antenna) after the
+        # excitation stops, exactly like the CPU source loop.
+        active = np.flatnonzero(times >= tl.start)
         if active.size:
             first_active = int(active[0])
-            last_active = int(active[-1])
+            last_active = int(G.iterations) - 1
         else:
             first_active = 1
             last_active = 0
@@ -4053,6 +4060,12 @@ class TransmissionLine(Source):
         """Updates electric field value in the main grid from voltage value in
             the transmission line.
 
+            The excitation window (start/stop) bounds only the drive, which is
+            precomputed and zero outside the window. From the start time onwards
+            the line voltage advance, its absorbing boundary, and the antenna
+            feed-edge prescription keep updating to the end of the run, so the
+            antenna remains loaded by the line after the excitation is removed.
+
         Args:
             iteration: int of current iteration (timestep).
             updatecoeffsE: memory view of array of electric field update
@@ -4063,7 +4076,7 @@ class TransmissionLine(Source):
             G: FDTDGrid class describing a grid in a model.
         """
 
-        if iteration * G.dt >= self.start and iteration * G.dt <= self.stop:
+        if iteration * G.dt >= self.start:
             i = self.xcoord
             j = self.ycoord
             k = self.zcoord
@@ -4083,6 +4096,12 @@ class TransmissionLine(Source):
         """Updates current value in transmission line from magnetic field values
             in the main grid.
 
+            The excitation window (start/stop) bounds only the drive, which is
+            precomputed and zero outside the window. From the start time onwards
+            the antenna current refresh and the line current advance keep
+            updating to the end of the run, so the antenna remains loaded by the
+            line after the excitation is removed.
+
         Args:
             iteration: int of current iteration (timestep).
             updatecoeffsH: memory view of array of magnetic field update
@@ -4093,7 +4112,7 @@ class TransmissionLine(Source):
             G: FDTDGrid class describing a grid in a model.
         """
 
-        if iteration * G.dt >= self.start and iteration * G.dt <= self.stop:
+        if iteration * G.dt >= self.start:
             i = self.xcoord
             j = self.ycoord
             k = self.zcoord
