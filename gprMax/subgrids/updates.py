@@ -58,7 +58,13 @@ def create_updates(model: Model):
         # the previous (pre-start) level remains zero. The next ordinary
         # update_electric() then moves this E(0) into its history slot.
         precursors.update_electric()
-        sgu = SubgridUpdater(sg, precursors, model.G)
+        if getattr(sg, "dgtd", None) is not None:
+            from .dgtd.runtime import DGTDCpuUpdater
+
+            sgu = DGTDCpuUpdater(sg, precursors, model.G)
+            sgu.attach_dgtd()
+        else:
+            sgu = SubgridUpdater(sg, precursors, model.G)
         updaters.append(sgu)
 
     updates = SubgridUpdates(model.G, updaters)

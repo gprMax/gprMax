@@ -446,6 +446,8 @@ def write_hd5_data(basegrp, grid: FDTDGrid, is_subgrid: bool = False):
         basegrp.attrs["ratio"] = grid.ratio
         basegrp.attrs["interpolation"] = grid.interpolation
         basegrp.attrs["coupling_mode"] = getattr(grid, "coupling_mode", "refining_hsg")
+        if getattr(grid, "dgtd_geometry", None) is not None:
+            grid.dgtd_geometry.write_hdf5(basegrp.create_group("dgtd"), grid.dgtd_backend)
 
     # Create group for sources (except transmission lines); add type and positional data attributes
     srclist = (

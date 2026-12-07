@@ -503,9 +503,27 @@ class Model:
 
             validate_ntff_source_enclosure(self, self.G)
 
+        for subgrid in self.subgrids:
+            if getattr(subgrid, "dgtd", None) is not None:
+                from gprMax.subgrids.dgtd.runtime import DGGeometry
+
+                if getattr(subgrid, "dgtd_geometry", None) is None:
+                    subgrid.dgtd_geometry = DGGeometry(subgrid)
+                else:
+                    # A reused mesh can have moving sources in a new shot.
+                    subgrid.dgtd_geometry.link.check_ownership(subgrid)
         self._output_geometry()
 
     def _output_geometry(self):
+        dgtd_output = False
+        if self.subgrids and config.sim_config.args.geometry_only:
+            for subgrid in self.subgrids:
+                if getattr(subgrid, "dgtd_geometry", None) is not None:
+                    output = config.get_model_config().output_file_path
+                    path = output.with_name(f"{output.name}.{subgrid.name}.dgtd.msh")
+                    subgrid.dgtd_geometry.write_mesh(path)
+                    logger.info(f"Written DGTD mesh: {path}")
+                    dgtd_output = True
         if self.eigenmode_field_outputs:
             from gprMax.eigenmode_field_output import write_eigenmode_fields
             from pathlib import Path
@@ -517,6 +535,7 @@ class Model:
         if (
             not self.geometryviews
             and not self.geometryobjects
+            and not dgtd_output
             and config.sim_config.args.geometry_only
         ):
             logger.warning(

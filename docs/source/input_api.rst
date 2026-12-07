@@ -2356,6 +2356,7 @@ options are ignored for ``ratio=1``.
         subgrid=True, autotranslate=True,
     )
 
+.. include:: dgtd.inc
 
 .. _pml-tuning:
 

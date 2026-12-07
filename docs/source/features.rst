@@ -538,6 +538,12 @@ precision of the main grid. Explicit internal PML slabs remain active.
 Examples are in :ref:`Advanced features <examples-subgrid>`; configuration
 details and restrictions are in :doc:`input_api`.
 
+A Huygens subgrid can contain a geometry-first tetrahedral Maxwell solver.
+Gmsh meshes material interfaces and conducting walls from CAD. The discontinuous
+Galerkin time-domain (DGTD) solver supports field degrees P1–P4, PEC, PMC and
+passive surface impedances on the CPU and NVIDIA CUDA backends. A rectangular
+Yee collar exchanges fields with the existing Huygens surfaces. See :ref:`dgtd-patch`.
+
 Dispersive materials
 ====================
 

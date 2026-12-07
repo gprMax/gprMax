@@ -259,6 +259,7 @@ class SubGridHSG(SubGridBase):
             is direct.
         filter (bool): Turn on the 3-pole filter. Increases numerical stability.
             Defaults to True. Ignored when ``ratio=1``.
+        dgtd (DGTDPatch): Optional Gmsh tetrahedral patch inside the working region.
     """
 
     @property
@@ -280,6 +281,7 @@ class SubGridHSG(SubGridBase):
         subgrid_pml_thickness=6,
         interpolation=1,
         filter=True,
+        dgtd=None,
     ):
         # The HSG formulation fixes this separation. Keep the public argument
         # for API compatibility, but deliberately do not use a supplied value.
@@ -306,6 +308,12 @@ class SubGridHSG(SubGridBase):
         kwargs["filter"] = filter
 
         super().__init__(**kwargs)
+        if dgtd is not None:
+            from .dgtd import DGTDPatch
+
+            if not isinstance(dgtd, DGTDPatch):
+                raise TypeError("dgtd must be a DGTDPatch")
+        self.dgtd = dgtd
 
     def build(self, model: Model) -> SubGridHSGUser:
         import gprMax.config as config
@@ -317,5 +325,10 @@ class SubGridHSG(SubGridBase):
             sg = CUDASubGridHSG(**self.kwargs)
         else:
             sg = SubGridHSGUser(**self.kwargs)
+        sg.dgtd = self.dgtd
         self.setup(sg, model)
+        if self.dgtd is not None:
+            from .dgtd.operator import read_mesh
+
+            sg.dgtd_mesh = read_mesh(self.dgtd, sg.dl, export=config.sim_config.args.geometry_only)
         return sg

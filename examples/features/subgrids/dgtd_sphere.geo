@@ -1,0 +1,20 @@
+// CAD in millimetres. Fragment the dielectric and air before tetrahedralising.
+SetFactory("OpenCASCADE");
+DefineConstant[ center = 42, halfWidth = 6, radius = 3, hmin = 2.2, hmax = 4, circlePoints = 8 ];
+lo = center - halfWidth;
+width = 2 * halfWidth;
+Box(1) = {lo, lo, lo, width, width, width};
+Sphere(2) = {center, center, center, radius};
+volumes() = BooleanFragments{ Volume{1}; Delete; }{ Volume{2}; Delete; };
+a = center - radius - 0.0001;
+b = center + radius + 0.0001;
+dielectric() = Volume In BoundingBox{a, a, a, b, b, b};
+air() = volumes();
+air() -= dielectric();
+outer() = CombinedBoundary{ Volume{volumes()}; };
+Physical Volume("free_space") = {air()};
+Physical Volume("dielectric") = {dielectric()};
+Physical Surface("yee") = {outer()};
+Mesh.MeshSizeMin = hmin;
+Mesh.MeshSizeMax = hmax;
+Mesh.MeshSizeFromCurvature = circlePoints;

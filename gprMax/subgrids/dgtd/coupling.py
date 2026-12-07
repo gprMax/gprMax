@@ -1,0 +1,319 @@
+"""Power-paired tangential traces between a rectangular Yee cavity and tetrahedra."""
+
+from itertools import product
+
+import numpy as np
+from numpy.polynomial.legendre import leggauss
+from scipy.sparse import coo_matrix, diags, eye, hstack
+from scipy.spatial import cKDTree
+
+
+def _clip(poly, axis, bound, sign):
+    """Clip a convex polygon against one edge of a Yee face."""
+    out = []
+    if len(poly):
+        a = poly[-1]
+        for b in poly:
+            da, db = sign * (a[axis] - bound), sign * (b[axis] - bound)
+            if (da < 0) != (db < 0):
+                out.append(a + da / (da - db) * (b - a))
+            if db >= 0:
+                out.append(b)
+            a = b
+    return out
+
+
+def _cross_masses(xy, ref, cell_area, quad):
+    """Integrate DG cardinal functions against four tangential Yee edge functions per tile."""
+    inv = np.linalg.inv((xy[1:] - xy[0]).T)
+    bary_quad, weights = quad
+    for i, j in product(
+        *(range(int(a), int(b)) for a, b in zip(np.floor(xy.min(0)), np.ceil(xy.max(0))))
+    ):
+        poly = xy
+        for axis, lower in enumerate((i, j)):
+            poly = _clip(poly, axis, lower, 1)
+            poly = _clip(poly, axis, lower + 1, -1)
+        cross_mass = np.zeros((ref.count, 4))
+        area = 0.0
+        for k in range(1, len(poly) - 1):
+            tri = np.array([poly[0], poly[k], poly[k + 1]])
+            jac = abs(np.linalg.det((tri[1:] - tri[0]).T))
+            if jac <= 1e-15:
+                continue
+            pts = bary_quad @ tri
+            rs = (pts - xy[0]) @ inv.T
+            basis = ref.basis(np.column_stack((1 - rs.sum(1), rs)))
+            u, v = (pts - (i, j)).T
+            edges = np.column_stack((1 - v, v, 1 - u, u))
+            cross_mass += (basis.T * weights) @ edges * (jac * cell_area)
+            area += jac / 2
+        if area:
+            yield i, j, area, cross_mass
+
+
+def _quadrature(p):
+    x, w = leggauss((p + 4) // 2)
+    x, w = (x + 1) / 2, w / 2
+    u, v = np.meshgrid(x, x, indexing="ij")
+    r, s = u.ravel(), ((1 - u) * v).ravel()
+    return np.column_stack((1 - r - s, r, s)), (np.outer(w, w) * (1 - u)).ravel()
+
+
+class _Triplets:
+    def __init__(self):
+        self.rows, self.cols, self.values = [], [], []
+
+    def append(self, rows, cols, values):
+        rows, cols, values = np.broadcast_arrays(rows, cols, values)
+        self.rows.extend(rows.ravel())
+        self.cols.extend(cols.ravel())
+        self.values.extend(values.ravel())
+
+    def csr(self, shape):
+        result = coo_matrix((self.values, (self.rows, self.cols)), shape=shape).tocsr()
+        result.eliminate_zeros()
+        return result
+
+
+def _field_indices(keys, shape):
+    """Component-major indices into three equally shaped gprMax field arrays."""
+    if not keys:
+        return np.empty(0, dtype=np.int64)
+    array = np.array(keys, dtype=np.int64)
+    return np.ravel_multi_index(array.T, (3, *shape))
+
+
+class YeeCoupling:
+    def __init__(self, op, grid, eps0):
+        if not op.yee:
+            raise ValueError("An embedded DGTD patch needs six exterior sides tagged 'yee'")
+        dl = np.asarray(grid.dl)
+        origin = grid.local_to_global(np.zeros(3))
+        local = (op.vertices - origin) / dl
+        near_integer = np.abs(local - np.rint(local)) < 1e-8
+        local[near_integer] = np.rint(local[near_integer])
+        used = local[np.unique(op.tets)]
+        bounds = np.array([used.min(0), used.max(0)])
+        if not np.allclose(bounds, np.rint(bounds), atol=1e-8, rtol=0):
+            raise ValueError("DGTD outer box must lie on fine Yee grid planes")
+        self.lo, self.hi = np.rint(bounds).astype(int)
+        start = np.array(
+            [grid.n_boundary_cells_x, grid.n_boundary_cells_y, grid.n_boundary_cells_z]
+        )
+        stop = start + [grid.nwx, grid.nwy, grid.nwz]
+        if np.any(self.lo <= start) or np.any(self.hi >= stop):
+            raise ValueError(
+                "DGTD needs at least one fine Yee cell between its box and each Huygens inner surface"
+            )
+        background = self.check_ownership(grid)
+        inv_eps = 1 / (eps0 * background.er)
+        self.decay = background.se * inv_eps
+
+        edges, drive, feedback = {}, _Triplets(), _Triplets()
+        coverage = {}
+        basis_vectors = np.eye(3, dtype=int)
+        quad = _quadrature(int(op.ref.powers[0].sum()))
+        reference_inverse_mass = np.linalg.inv(op.ref.triangle.mass)
+        nodes = np.arange(op.nf)
+        for index, (k, f) in enumerate(op.yee):
+            normal = op.faces[k, f, :3]
+            axis = int(np.argmax(np.abs(normal)))
+            side = self.hi[axis] if normal[axis] > 0 else self.lo[axis]
+            ids = np.delete(op.tets[k], f)
+            if np.any(np.abs(local[ids, axis] - side) > 1e-8):
+                raise ValueError(
+                    "Every 'yee' triangle must lie on an outward-facing rectangular box side"
+                )
+            a, b = [d for d in range(3) if d != axis]
+            xy = local[ids][:, [a, b]]
+            if grid.dgtd.match_yee and (
+                np.any(np.ptp(xy, axis=0) > 1 + 1e-8)
+                or not np.allclose(xy, np.rint(xy), atol=1e-8, rtol=0)
+            ):
+                raise ValueError(
+                    "match_yee requires each interface triangle to span half of one Yee face"
+                )
+            area2 = abs(np.linalg.det((xy[1:] - xy[0]).T)) * dl[a] * dl[b]
+            inverse_mass = reference_inverse_mass / area2
+            tet_nodes = k * op.n + op.ref.faces[f]
+            for i, j, area, cross_mass in _cross_masses(xy, op.ref.triangle, dl[a] * dl[b], quad):
+                tile = (axis, side, i, j)
+                coverage[tile] = coverage.get(tile, 0.0) + area
+                base = np.zeros(3, dtype=int)
+                base[[axis, a, b]] = side, i, j
+                projection = inverse_mass @ cross_mass
+                for col, (component, cell) in enumerate(
+                    (
+                        (a, base),
+                        (a, base + basis_vectors[b]),
+                        (b, base),
+                        (b, base + basis_vectors[a]),
+                    )
+                ):
+                    key = (component, *cell)
+                    edge = edges.setdefault(key, len(edges))
+                    drive.append(3 * (index * op.nf + nodes) + component, edge, projection[:, col])
+                    # -e . (n x H) = (n x e) . H. Use the same cross-mass for the reverse map.
+                    h_axis = 3 - axis - component
+                    sign = np.cross(normal, basis_vectors[component])[h_axis]
+                    feedback.append(edge, 6 * tet_nodes + 3 + h_axis, sign * cross_mass[:, col])
+        lengths = self.hi - self.lo
+        tile_count = 2 * sum(lengths[a] * lengths[(a + 1) % 3] for a in range(3))
+        if len(coverage) != tile_count or not np.allclose(
+            list(coverage.values()), 1, rtol=0, atol=1e-8
+        ):
+            raise ValueError(
+                "Physical surface 'yee' must cover every tile on all six sides exactly once"
+            )
+
+        key_list = list(edges)
+        self.edge_ids = _field_indices(key_list, grid.Ex.shape)
+        self.drive = drive.csr((3 * len(op.yee) * op.nf, len(edges)))
+        weights, self.curl, hkeys = self._exterior_curl(key_list, grid, inv_eps)
+        magnetic = diags(weights / np.prod(dl)) @ feedback.csr((len(edges), op.size))
+        self.feedback = hstack((magnetic, -self.decay * eye(len(edges))), format="csr")
+        self.feedback.eliminate_zeros()
+        self.h_ids = _field_indices(hkeys, grid.Hx.shape)
+        self.sample_e = self._samples(op, grid, origin, magnetic=False)
+        self.sample_h = self._samples(op, grid, origin, magnetic=True)
+
+    def check_ownership(self, grid):
+        region = tuple(slice(lo - 1, hi + 1) for lo, hi in zip(self.lo, self.hi))
+        ids = np.unique(grid.ID[(slice(None), *region)])
+        if len(ids) != 1 or not np.all(grid.solid[region] == ids[0]):
+            raise ValueError(
+                "Use Gmsh for geometry in the DGTD box and a homogeneous one-cell Yee collar"
+            )
+        medium = next(m for m in grid.materials if m.numID == ids[0])
+        if (
+            getattr(medium, "poles", 0)
+            or medium.directional_materials is not None
+            or medium.is_pec
+            or medium.is_pmc
+            or not np.isfinite([medium.se, medium.sm]).all()
+        ):
+            raise ValueError(
+                "DGTD coupling requires a finite isotropic nondispersive Yee background"
+            )
+        for collection in (
+            grid.voltagesources,
+            grid.hertziandipoles,
+            grid.magneticdipoles,
+            grid.transmissionlines,
+            grid.magneticfrillsources,
+            grid.networkterminals,
+        ):
+            for obj in collection:
+                if np.all(obj.coord >= self.lo - 1) and np.all(obj.coord <= self.hi + 1):
+                    raise ValueError(
+                        "Place Yee sources outside the DGTD patch and its one-cell collar"
+                    )
+        for port in (*grid.eigenmodesources, *grid.eigenmodereceivers):
+            first = np.empty(3, dtype=int)
+            last = np.empty(3, dtype=int)
+            first[port.normal_axis] = last[port.normal_axis] = port.plane_index
+            first[list(port.transverse_axes)] = port.transverse_start
+            last[list(port.transverse_axes)] = port.transverse_stop
+            if np.all(first <= self.hi + 1) and np.all(last >= self.lo - 1):
+                raise ValueError(
+                    "Place Yee modal apertures outside the DGTD patch and its one-cell collar"
+                )
+        for wave in grid.discreteplanewaves:
+            start, stop = np.asarray(wave.corners).reshape(2, 3)
+            for axis in range(3):
+                transverse = [d for d in range(3) if d != axis]
+                spans = np.all(start[transverse] <= self.hi[transverse] + 1) and np.all(
+                    stop[transverse] >= self.lo[transverse] - 1
+                )
+                if spans and any(
+                    self.lo[axis] - 1 <= plane <= self.hi[axis] + 1
+                    for plane in (start[axis], stop[axis])
+                ):
+                    raise ValueError(
+                        "A Yee total-field/scattered-field surface intersects the DGTD patch or its collar"
+                    )
+        for monitor in grid.sar_monitors:
+            if np.any(
+                np.all(
+                    (monitor.sampling_cells >= self.lo) & (monitor.sampling_cells < self.hi), axis=1
+                )
+            ):
+                raise ValueError("Yee SAR material sampling overlaps DGTD volumes")
+        if grid.impedance_surfaces is not None:
+            coords = grid.impedance_surfaces.edge_info[:, 1:4]
+            if np.any(np.all((coords >= self.lo - 1) & (coords <= self.hi + 1), axis=1)):
+                raise ValueError(
+                    "Assign impedance boundaries in the DGTD patch through Gmsh physical surfaces"
+                )
+        for slab in grid.pmls["internal_specs"]:
+            if np.all(np.array([slab.xs, slab.ys, slab.zs]) < self.hi + 1) and np.all(
+                np.array([slab.xf, slab.yf, slab.zf]) > self.lo - 1
+            ):
+                raise ValueError("An internal PML overlaps the DGTD patch or its one-cell collar")
+        return medium
+
+    def _exterior_curl(self, edges, grid, inv_eps):
+        """Exterior Faraday-dual contour contributions, including truncated box-edge areas."""
+        unit = np.eye(3, dtype=int)
+
+        def outside(cell):
+            return int(np.any(cell < self.lo) or np.any(cell >= self.hi))
+
+        hkeys, curl, weights = {}, _Triplets(), []
+        for row, (c, *coords) in enumerate(edges):
+            cell = np.array(coords)
+            a, b = (c + 1) % 3, (c + 2) % 3
+            fraction = (
+                sum(
+                    outside(cell - u * unit[a] - v * unit[b])
+                    for u, v in product(range(2), repeat=2)
+                )
+                / 4
+            )
+            weights.append(inv_eps / fraction)
+            for axis, h_comp, sign in ((a, b, 1), (b, a, -1)):
+                for h_cell, direction in ((cell, 1), (cell - unit[axis], -1)):
+                    face_fraction = (outside(h_cell) + outside(h_cell - unit[h_comp])) / 2
+                    if face_fraction:
+                        key = (h_comp, *h_cell)
+                        column = hkeys.setdefault(key, len(hkeys))
+                        curl.append(
+                            row,
+                            column,
+                            sign * direction * weights[-1] * face_fraction / grid.dl[axis],
+                        )
+        return np.asarray(weights), curl.csr((len(edges), len(hkeys))), list(hkeys)
+
+    def _samples(self, op, grid, origin, magnetic):
+        """Evaluate DG at interior Yee output locations; samples inside opaque holes are zero."""
+        keys, points = [], []
+        for c in range(3):
+            offset = np.eye(3)[c] / 2
+            if magnetic:
+                offset = 0.5 - offset
+            axes = [np.arange(lo + (off == 0), hi) for lo, hi, off in zip(self.lo, self.hi, offset)]
+            coords = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
+            keys.extend((c, *coord) for coord in coords)
+            points.extend(origin + (coords + offset) * grid.dl)
+        ids = _field_indices(keys, grid.Ex.shape)
+        matrix = _Triplets()
+        if keys:
+            pts = np.asarray(points)
+            components = np.asarray(keys)[:, 0] + 3 * int(magnetic)
+            tree = cKDTree(pts)
+            assigned = np.zeros(len(pts), dtype=bool)
+            for k, xyz in enumerate(op.xyz):
+                center = xyz.mean(0)
+                radius = np.linalg.norm(xyz - center, axis=1).max() * (1 + 1e-10)
+                rows = np.array(tree.query_ball_point(center, radius), dtype=int)
+                rows = rows[~assigned[rows]]
+                rst = (pts[rows] - xyz[0]) @ op.inverse[k].T
+                bary = np.column_stack((1 - rst.sum(1), rst))
+                inside = np.all(bary >= -1e-9, axis=1)
+                rows = rows[inside]
+                if len(rows):
+                    cols = 6 * (k * op.n + np.arange(op.n)) + components[rows, None]
+                    matrix.append(rows[:, None], cols, op.ref.basis(bary[inside]))
+                    assigned[rows] = True
+        return ids, matrix.csr((len(ids), op.size))

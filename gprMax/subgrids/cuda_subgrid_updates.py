@@ -323,9 +323,16 @@ def create_cuda_updates(model, subgrid_hsg_cls):
                 cls = CUDAPrecursorNodesFiltered if sg.filter else CUDAPrecursorNodes
             precursors = cls(model.G, sg)
 
-            sgu = CUDASubgridUpdater(sg, precursors, model.G, shared=updates)
+            updater_type = CUDASubgridUpdater
+            if getattr(sg, "dgtd", None) is not None:
+                from .dgtd.runtime import DGTDCudaUpdater
+
+                updater_type = DGTDCudaUpdater
+            sgu = updater_type(sg, precursors, model.G, shared=updates)
             # Register immediately so subsequent setup errors clean up this child.
             updates.updaters.append(sgu)
+            if getattr(sg, "dgtd", None) is not None:
+                sgu.attach_dgtd()
 
             # Both grids' arrays are on the device by now, so the interface and
             # the precursor descriptors can be built against them.

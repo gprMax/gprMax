@@ -1,0 +1,48 @@
+"""A conforming dielectric sphere in a tetrahedral DG patch inside a refining HSG.
+
+From the repository root, run python -m examples.features.subgrids.dgtd_sphere --order 2 --output sphere.
+Add --gpu 0 to run the same geometry with CUDA.
+"""
+
+import argparse
+from pathlib import Path
+
+import gprMax
+
+
+def scene(order=2):
+    model = gprMax.Scene()
+    model.add(gprMax.Domain(p1=(0.09,) * 3))
+    model.add(gprMax.Discretisation(p1=(0.003,) * 3))
+    model.add(gprMax.TimeWindow(iterations=100))
+    model.add(gprMax.PMLThickness(thickness=5))
+    model.add(gprMax.OMPThreads(4))
+    model.add(gprMax.Waveform(wave_type="ricker", amp=1, freq=6e9, id="pulse"))
+    model.add(
+        gprMax.HertzianDipole(p1=(0.024, 0.042, 0.042), polarisation="z", waveform_id="pulse")
+    )
+    model.add(gprMax.Rx(p1=(0.060, 0.042, 0.042), id="transmitted"))
+    patch = gprMax.DGTDPatch(Path(__file__).with_suffix(".geo"), length_scale=1e-3, order=order)
+    fine = gprMax.SubGridHSG(p1=(0.030,) * 3, p2=(0.054,) * 3, ratio=3, id="fine", dgtd=patch)
+    fine.add(gprMax.Material(er=3, se=0.005, mr=1, sm=0, id="dielectric"))
+    fine.add(gprMax.Rx(p1=(0.042,) * 3, id="inside"))
+    model.add(fine)
+    return model
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--order", type=int, choices=range(1, 5), default=2)
+    parser.add_argument("--gpu", type=int)
+    parser.add_argument("--output", type=Path, default=Path("dgtd_sphere"))
+    args = parser.parse_args()
+    backend = {} if args.gpu is None else {"gpu": [args.gpu]}
+    gprMax.run(
+        scenes=[scene(args.order)],
+        outputfile=args.output,
+        subgrid=True,
+        autotranslate=True,
+        cpu_precision="double",
+        gpu_precision="double",
+        **backend
+    )
