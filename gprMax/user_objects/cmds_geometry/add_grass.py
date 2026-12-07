@@ -222,6 +222,18 @@ class AddGrass(GeometryUserObject):
                 "grass (the same restriction as #add_surface_roughness in 2D mode)."
             )
 
+        # A blade top is drawn at or above the surface cell and the blade
+        # fills the cells between the box face and its top, so the upper
+        # limit must discretise beyond the face for any blade to exist.
+        normal_axis = "xyz".index(requestedsurface[0])
+        face_cell = discretised_p2[normal_axis]
+        if fractalrange[1] <= face_cell:
+            raise ValueError(
+                f"{self.__str__()} upper height limit ({limits[1]:g}m) discretises to cell "
+                f"{fractalrange[1]}, at or below the {requestedsurface} face of the fractal box "
+                f"(cell {face_cell}); the requested range contains no blade height."
+            )
+
         # A grass surface needs at least two spectral samples: a footprint
         # that discretises to a single cell in both in-plane directions has
         # a one-sample spectrum, so the density map the blades are placed
@@ -325,8 +337,16 @@ class AddGrass(GeometryUserObject):
         height_offset = int(lower_extent[normal]) if lower_extent is not None else 0
         heights = np.zeros((density.shape[0], density.shape[1]))
         for i in range(len(bladesindex[0])):
+            # The drawn value is the blade-top cell index. The blade build
+            # (FractalBox.build and the MPI grass stamp) fills the cells
+            # between the box face and that top, so the height of a blade is
+            # its top minus the box-face cell. The upper limit must be
+            # drawable too, hence the inclusive bound: a half-open randint
+            # here made every blade 1 cell shorter than the requested
+            # maximum, and a height range narrower than one cell crashed
+            # with "low >= high".
             heights[bladesindex[0][i], bladesindex[1][i]] = R.randint(
-                surface.fractalrange[0], surface.fractalrange[1]
+                surface.fractalrange[0], surface.fractalrange[1] + 1
             ) + height_offset
 
         if te_axis is not None:
