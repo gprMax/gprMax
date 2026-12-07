@@ -52,6 +52,18 @@ def test_cursor_preserves_integer_rgb_values(monkeypatch):
     np.testing.assert_array_equal(materials[0], [10, 20, 30])
 
 
+def test_cursor_uses_displayed_pixel_boundaries(monkeypatch):
+    monkeypatch.setattr("gprMax.toolboxes.Utilities.convert_png2h5.plt.connect", lambda *args: None)
+    image = np.arange(12, dtype=np.uint8).reshape(2, 2, 3)
+    materials = []
+    cursor = Cursor(image, materials)
+
+    for x, y in [(-0.6, 0), (0, 1.6), (0.6, 0.8)]:
+        cursor(SimpleNamespace(dblclick=False, xdata=x, ydata=y))
+
+    np.testing.assert_array_equal(materials, [image[1, 1]])
+
+
 def _png(filename):
     # Rows are stored top to bottom. The converter's established clockwise
     # rotation maps these to an (x, y) cell-centred geometry array.
