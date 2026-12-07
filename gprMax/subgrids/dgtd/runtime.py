@@ -16,7 +16,7 @@ from ..updates import SubgridUpdater
 from .backends import CUDA, OpenMP
 from .coupling import YeeCoupling
 from .lts import ABSchedule, ABStepper
-from .operator import DGOperator
+from .operator import DGOperator, read_mesh
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +49,10 @@ class DGGeometry:
 
     def __init__(self, grid):
         spec = grid.dgtd
-        self.mesh = mesh = grid.dgtd_mesh
+        # Subgrid material definitions are complete here, including database materials.
+        self.mesh = mesh = read_mesh(
+            spec, grid.dl, materials=grid.materials, export=config.sim_config.args.geometry_only
+        )
         eps0 = config.sim_config.em_consts["e0"]
         self.op = op = DGOperator(
             mesh, spec, grid.materials, grid.surface_impedance_models, eps0, config.m0
@@ -97,10 +100,14 @@ class DGGeometry:
             "courant": spec.courant,
             "time_integrator": spec.time_integrator,
             "match_yee": spec.match_yee,
+            "mesh_mode": "imported" if spec.geometry.suffix.lower() == ".msh" else "cad",
             "materials": json.dumps(materials),
             "boundaries": json.dumps(wall_ids),
             "impedance_sha256": json.dumps(wall_hashes),
         }
+        if "mesh_sizing" in mesh:
+            self.metadata["mesh_mode"] = "physics"
+            self.metadata["mesh_sizing"] = str(mesh["mesh_sizing"])
         if self.ab is not None:
             self.metadata.update(
                 fast_elements=int(np.count_nonzero(self.ab.strides == 1)),

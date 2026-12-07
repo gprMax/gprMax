@@ -20,6 +20,7 @@ millimetre and gprMax scene coordinates are in metres.
     patch = gprMax.DGTDPatch(
         "examples/features/subgrids/dgtd_sphere.geo",
         order=2, length_scale=1e-3, match_yee=True,
+        mesh_sizing=gprMax.DGTDMeshSizing(max_frequency=18e9),
     )
     fine = gprMax.SubGridHSG(
         p1=(0.030,) * 3, p2=(0.054,) * 3, ratio=3, id="fine", dgtd=patch,
@@ -60,6 +61,47 @@ field receivers and snapshots can sample the DG fields inside the box.
 If a sampling point lies exactly on a material jump, it takes the value
 from the first containing tetrahedron. To resolve the two traces, place
 receivers on the respective sides.
+
+**Physics-controlled mesh sizing.** Set ``max_frequency`` in Hz to the highest
+frequency the calculation should resolve. For the 6 GHz Ricker pulse in the
+example, the chosen upper frequency is 18 GHz. Gmsh sizes each physical volume
+using its material on the subgrid. At the upper frequency the bulk target is
+:math:`h=\lambda_\mathrm{phase}/N`, where :math:`\lambda_\mathrm{phase}=2\pi/\mathrm{Re}(k)`
+includes electric and magnetic conductivity. In lossless media this gives
+:math:`\lambda_0/\sqrt{\epsilon_r\mu_r}`. The default is :math:`N=10/p` for
+field degree :math:`p=1,\ldots,4`. Set ``elements_per_wavelength`` to override it.
+The quadratic value of five follows the 3D guidance for
+`COMSOL's time-explicit electromagnetic interface <https://doc.comsol.com/6.4/doc/com.comsol.help.rf/rf_ug_radio_frequency.07.071.html>`_.
+The higher-order scaling and the following defaults are gprMax choices.
+
+At a material jump, the surface target is ``interface_factor`` (default 0.6)
+times the smaller adjacent bulk target. PEC, PMC and SIBC faces use the same
+rule with the surrounding meshed media. Copper represented by an SIBC thus
+uses the adjacent medium and the shape of the wall to size the surface.
+Curved features request at least ``curvature_points`` (default 24) elements per
+full circle. Sizes grow out from the meshed curves and triangles according to
+:math:`h_b+(g-1)d`, where :math:`h_b` is a sampled boundary size, :math:`d` is
+the distance to its sample, and :math:`g` is ``growth_rate`` (default 1.4).
+This controls the target field. Actual neighboring tetrahedron sizes depend
+on their shape and connectivity. Volume optimization improves the poorest
+tetrahedra, whose insphere diameters govern the explicit time step. gprMax
+uses Gmsh's native optimizer and also Netgen when available for closed volumes
+without embedded entities. The fitted material faces and any fixed Yee face
+triangulations serve as constraints.
+
+Finer CAD point sizes, curvature settings, and background size fields can
+resolve additional geometric features such as a narrow gap. Physics sizing
+clears the CAD minimum-size floor so that it can resolve shorter wavelengths.
+Omit ``mesh_sizing`` for the CAD sizing alone. An existing ``.msh`` is always
+imported directly. COMSOL also documents separate
+`curvature, growth and narrow-region controls <https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_ref_mesh.24.85.html>`_.
+
+.. figure:: ../../images_shared/dgtd_physics_sphere_section.png
+   :alt: Sections through two tetrahedral meshes of the same dielectric sphere and its rectangular Yee grid.
+
+   Section through the 3 mm radius example at :math:`x=42.071` mm. Physics
+   sizing increases the number of sphere facets from 78 to 454. Both meshes
+   have the same 1,728 coupling triangles on the 1 mm Yee lattice.
 
 **Coupling and time step.** Put the six coupling surfaces on fine Yee grid
 planes. By default each surface triangle can intersect multiple Yee faces.

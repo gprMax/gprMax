@@ -12,13 +12,54 @@ from pathlib import Path
 import numpy as np
 from scipy.linalg import expm
 
+from gprMax.dispersion import material_propagation
 from gprMax.impedance_surfaces import SurfaceImpedanceModel
 from gprMax.materials import DispersiveMaterial
 
 from .reference import ReferenceTet
 
 
-def read_mesh(spec, dl, *, export=False):
+def _sizing_options(spec, materials):
+    sizing = spec.mesh_sizing
+    resolution = sizing.resolution(spec.order)
+    media = {}
+    for material in materials:
+        if (
+            material.is_pec
+            or material.is_pmc
+            or isinstance(material, DispersiveMaterial)
+            or material.directional_materials is not None
+        ):
+            continue
+        properties = [float(x) for x in (material.er, material.se, material.mr, material.sm)]
+        if (
+            not np.isfinite(properties).all()
+            or min(material.er, material.mr) <= 0
+            or min(material.se, material.sm) < 0
+        ):
+            continue
+        beta = material_propagation(material, [sizing.max_frequency])[0].real
+        if np.isfinite(beta) and beta > 0:
+            wavelength = float(2 * np.pi / beta)
+            media[material.ID] = dict(
+                properties=properties,
+                wavelength_m=wavelength,
+                bulk_target_m=wavelength / resolution,
+            )
+    return dict(
+        max_frequency_hz=float(sizing.max_frequency),
+        elements_per_wavelength=float(resolution),
+        interface_factor=float(sizing.interface_factor),
+        growth_rate=float(sizing.growth_rate),
+        curvature_points=int(sizing.curvature_points),
+        length_scale=float(spec.length_scale),
+        media=media,
+        materials=spec.materials,
+        boundaries={k: str(getattr(v, "ID", v)) for k, v in spec.boundaries.items()},
+    )
+
+
+def read_mesh(spec, dl, *, materials=(), export=False):
     if importlib.util.find_spec("gmsh") is None:
         raise ImportError("Install the DGTD extra with python -m pip install 'gprMax[dgtd]'")
     # Gmsh options, loaded CAD models and the current model are process-global.
@@ -31,6 +72,8 @@ def read_mesh(spec, dl, *, export=False):
         options = (
             dict(spacing=(dl / spec.length_scale).tolist(), labels=labels) if spec.match_yee else {}
         )
+        if spec.mesh_sizing is not None and spec.geometry.suffix.lower() == ".geo":
+            options["sizing"] = _sizing_options(spec, materials)
         if export:
             options["export"] = str(output.with_suffix(".msh"))
         result = subprocess.run(

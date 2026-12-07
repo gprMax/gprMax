@@ -2,6 +2,7 @@
 
 import json
 import sys
+from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -34,7 +35,162 @@ def _match_rectangular_faces(gmsh, spacing, labels):
             gmsh.model.mesh.setTransfiniteSurface(face, "AlternateLeft")
 
 
-def extract(path, spacing=None, labels=(), export=None):
+def _entity_sizes(gmsh, sizing):
+    """Translate material groups and boundary conditions into CAD-entity size targets."""
+    limits, volume_media, used_media = {}, {}, {}
+    owners = defaultdict(set)
+    for _, tag in gmsh.model.getEntities(3):
+        groups = gmsh.model.getPhysicalGroupsForEntity(3, tag)
+        if len(groups) != 1:
+            raise ValueError(f"DGTD CAD volume {tag} requires one named physical material group")
+        name = gmsh.model.getPhysicalName(3, groups[0])
+        material = sizing["materials"].get(name, name)
+        if material not in sizing["media"]:
+            raise ValueError(
+                f"DGTD volume {name!r} requires a named, nondispersive subgrid material"
+            )
+        medium = sizing["media"][material]
+        used_media[name] = dict(material=material, **medium)
+        volume_media[tag] = tuple(medium["properties"])
+        limits[3, tag] = medium["bulk_target_m"] / sizing["length_scale"]
+    if not volume_media:
+        raise ValueError("DGTD physics sizing requires CAD volumes")
+    interface_count = wall_count = 0
+    for dim in (3, 2, 1):
+        for entity in gmsh.model.getEntities(dim):
+            if entity not in limits:
+                continue
+            if dim == 2:
+                groups = gmsh.model.getPhysicalGroupsForEntity(*entity)
+                label = gmsh.model.getPhysicalName(2, groups[0]) if len(groups) else None
+                condition = sizing["boundaries"].get(label, label)
+                wall = condition not in (None, "yee", "interface")
+                jump = len({volume_media[v] for v in owners[entity]}) > 1
+                if wall or jump:
+                    limits[entity] *= sizing["interface_factor"]
+                    interface_count += int(jump)
+                    wall_count += int(wall)
+            boundary = gmsh.model.getBoundary([entity], combined=False, oriented=False)
+            if dim >= 2:
+                boundary += list(gmsh.model.mesh.getEmbedded(*entity))
+            for child in boundary:
+                limits[child] = min(limits.get(child, np.inf), limits[entity])
+                if dim == 3 and child[0] == 2:
+                    owners[child].add(entity[1])
+    report = {
+        key: sizing[key]
+        for key in (
+            "max_frequency_hz",
+            "elements_per_wavelength",
+            "interface_factor",
+            "growth_rate",
+            "curvature_points",
+        )
+    }
+    report.update(
+        materials=used_media, material_interface_surfaces=interface_count, wall_surfaces=wall_count
+    )
+    return limits, report
+
+
+def _boundary_samples(gmsh, dim, maximum, limits):
+    """Group the attained curve or triangle sizes for a graded distance field."""
+    from scipy.spatial import cKDTree
+
+    tags, xyz, _ = gmsh.model.mesh.getNodes()
+    order = np.argsort(tags)
+    kind = 1 if dim == 1 else 2
+    blocks = [gmsh.model.mesh.getElementsByType(kind, tag)[1] for d, tag in limits if d == dim]
+    if not blocks:
+        return []
+    connectivity = np.concatenate(blocks)
+    vertices = xyz.reshape(-1, 3)[order[np.searchsorted(tags[order], connectivity)]]
+    cells = vertices.reshape(-1, dim + 1, 3)
+    edges = cells - np.roll(cells, 1, axis=1)
+    h = np.sqrt(np.sum(edges**2, axis=2).mean(axis=1))
+    keep = (h > 0) & (h < maximum)
+    h, cells = h[keep], cells[keep]
+    if not len(h):
+        return []
+    # Round down within each 20% size band. A tree per band lets a finer, more
+    # distant surface constrain the size even when a coarse surface is nearer.
+    bins = np.floor(np.log(h / h.min()) / np.log(1.2)).astype(int)
+    trees = []
+    for band in np.unique(bins):
+        mask = bins == band
+        selected = cells[mask]
+        points = np.vstack((selected.reshape(-1, 3), selected.mean(axis=1)))
+        trees.append((h[mask].min(), cKDTree(np.unique(points, axis=0))))
+    return trees
+
+
+def _generate_graded_mesh(gmsh, sizing):
+    limits, report = _entity_sizes(gmsh, sizing)
+    # Gmsh applies its global factor after invoking the callback. Work in actual
+    # CAD lengths so a coarse global factor cannot override a wavelength cap.
+    factor = gmsh.option.getNumber("Mesh.MeshSizeFactor")
+    if not np.isfinite(factor) or factor <= 0:
+        raise ValueError("Physics sizing requires a positive finite Gmsh MeshSizeFactor")
+    maximum = min(max(limits.values()), factor * gmsh.option.getNumber("Mesh.MeshSizeMax"))
+    gmsh.option.setNumber("Mesh.MeshSizeMin", 0)
+    gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
+    gmsh.option.setNumber("Mesh.OptimizeNetgen", 0)  # Choose the compatible volume optimizer below.
+    curvature = max(
+        report["curvature_points"] * max(factor, 1),
+        gmsh.option.getNumber("Mesh.MeshSizeFromCurvature"),
+    )
+    gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", curvature)
+    report["curvature_points"] = curvature
+    slope = sizing["growth_rate"] - 1
+    trees = []
+
+    def target(dim, tag, x, y, z, cad_size):
+        size = min(factor * cad_size, limits.get((dim, tag), maximum), maximum)
+        for base, tree in trees:
+            if size <= base:
+                break
+            if slope == 0:
+                size = base
+                break
+            distance, _ = tree.query((x, y, z), distance_upper_bound=(size - base) / slope)
+            size = min(size, base + slope * distance)
+        return size / factor
+
+    # Gmsh supplies the existing CAD and background-field size to the callback.
+    # Each higher dimension also sees the actual mesh on its bounding entities,
+    # including the prescribed triangles of a matched rectangular Yee surface.
+    gmsh.model.mesh.setSizeCallback(target)
+    for dim in (1, 2, 3):
+        gmsh.model.mesh.generate(dim)
+        if dim < 3:
+            trees.extend(_boundary_samples(gmsh, dim, maximum, limits))
+            trees.sort(key=lambda entry: entry[0])
+
+    # Slivers have short insphere diameters even on a smooth edge-size field.
+    # Optimize the volume after the physical surfaces have their final triangles.
+    def worst_quality():
+        tags, _ = gmsh.model.mesh.getElementsByType(4)
+        if not len(tags):
+            raise ValueError("DGTD physics sizing requires linear tetrahedra")
+        return float(np.min(gmsh.model.mesh.getElementQualities(tags, "minSICN")))
+
+    report["min_sicn_before_optimization"] = worst_quality()
+    gmsh.option.setNumber(
+        "Mesh.OptimizeThreshold", max(0.5, gmsh.option.getNumber("Mesh.OptimizeThreshold"))
+    )
+    gmsh.model.mesh.optimize("", niter=10)
+    report["volume_optimizers"] = ["Gmsh"]
+    # Netgen's optimizer takes a closed shell. A sheet embedded inside a
+    # single volume is an internal constraint and must stay with Gmsh.
+    embedded = any(gmsh.model.mesh.getEmbedded(*entity) for entity in gmsh.model.getEntities(3))
+    if not embedded and "Netgen" in gmsh.option.getString("General.BuildOptions").split():
+        gmsh.model.mesh.optimize("Netgen", niter=3)
+        report["volume_optimizers"].append("Netgen")
+    report["min_sicn"] = worst_quality()
+    return report
+
+
+def extract(path, spacing=None, labels=(), export=None, sizing=None):
     import gmsh
 
     gmsh.initialize([], readConfigFiles=False)
@@ -42,10 +198,16 @@ def extract(path, spacing=None, labels=(), export=None):
         gmsh.option.setNumber("General.Terminal", 0)
         gmsh.option.setNumber("General.NumThreads", 1)
         gmsh.open(str(path))
+        sizing_report = None
         if path.suffix.lower() == ".geo":
+            if sizing is not None:
+                gmsh.model.mesh.clear()  # A .geo can itself contain a Mesh command.
             if spacing is not None:
                 _match_rectangular_faces(gmsh, np.asarray(spacing), labels)
-            gmsh.model.mesh.generate(3)
+            if sizing is None:
+                gmsh.model.mesh.generate(3)
+            else:
+                sizing_report = _generate_graded_mesh(gmsh, sizing)
         node_ids, coordinates, _ = gmsh.model.mesh.getNodes()
         permutation = np.argsort(node_ids)
         ordered_ids = node_ids[permutation]
@@ -79,6 +241,8 @@ def extract(path, spacing=None, labels=(), export=None):
             result[key + "_group"] = np.concatenate(labels)
             result[key + "_names"] = np.array(names)
         result["gmsh_version"] = np.array(gmsh.__version__)
+        if sizing_report is not None:
+            result["mesh_sizing"] = np.array(json.dumps(sizing_report, sort_keys=True))
         if export is not None:
             gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)
             gmsh.option.setNumber("Mesh.Binary", 1)

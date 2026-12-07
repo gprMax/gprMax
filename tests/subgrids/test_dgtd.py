@@ -441,6 +441,7 @@ def _run(
     n=1,
     time_integrator="rk4",
     timestep_factor=None,
+    mesh_sizing=None,
 ):
     model = gprMax.Scene()
     for obj in (
@@ -464,6 +465,7 @@ def _run(
             materials={"core": material},
             match_yee=match_yee,
             time_integrator=time_integrator,
+            mesh_sizing=mesh_sizing,
             boundaries={"coating": wall} if wall else {},
         )
         if geometry
@@ -558,11 +560,17 @@ def test_opaque_pec_hole_in_gmsh_volume(tmp_path):
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
-@pytest.mark.parametrize("method", ["rk4", "lts-ab3"])
-def test_p4_refining_hsg_cpu_cuda(tmp_path, gpu_device, method):
+@pytest.mark.parametrize(
+    "method,sizing",
+    [("rk4", None), ("lts-ab3", None), ("lts-ab3", gprMax.DGTDMeshSizing(15e9))],
+    ids=["rk4", "lts-ab3", "lts-ab3-physics"],
+)
+def test_p4_refining_hsg_cpu_cuda(tmp_path, gpu_device, method, sizing):
     geo = tmp_path / "box.geo"
     geo.write_text(BOX)
-    options = dict(p=4, ratio=3, material="glass", iterations=45, time_integrator=method)
+    options = dict(
+        p=4, ratio=3, material="glass", iterations=45, time_integrator=method, mesh_sizing=sizing
+    )
     cpu = _run(tmp_path / "cpu", geo, **options)
     gpu = _run(tmp_path / "cuda", geo, gpu=gpu_device, **options)
     for expected, actual in zip(cpu, gpu):
@@ -574,14 +582,25 @@ def test_p4_refining_hsg_cpu_cuda(tmp_path, gpu_device, method):
 
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
-def test_gmsh_matching_faces_and_geometry_only_roundtrip(tmp_path):
+@pytest.mark.parametrize("sizing", [None, gprMax.DGTDMeshSizing(12e9)])
+def test_gmsh_matching_faces_and_geometry_only_roundtrip(tmp_path, sizing):
     geo = tmp_path / "sheet.geo"
     geo.write_text(SHEET)
-    result = _run(tmp_path / "mesh", geo, wall="pmc", match_yee=True, geometry_only=True)
+    result = _run(
+        tmp_path / "mesh", geo, wall="pmc", match_yee=True, geometry_only=True, mesh_sizing=sizing
+    )
     assert result.is_file()
-    _run(tmp_path / "mesh_solve", result, wall="pmc", match_yee=True, iterations=3)
+    _run(
+        tmp_path / "mesh_solve",
+        result,
+        wall="pmc",
+        match_yee=True,
+        iterations=3,
+        mesh_sizing=sizing,
+    )
     with h5py.File(tmp_path / "mesh_solve.h5") as h5:
         group = h5["subgrids/fine/dgtd"]
+        assert group.attrs["mesh_mode"] == "imported" and "mesh_sizing" not in group.attrs
         names = list(group["tri_names"].asstr()[:])
         triangles = group["tri"][...][group["tri_group"][:] == names.index("yee")]
         assert len(triangles) == 6 * 4 * 4 * 2
@@ -609,7 +628,8 @@ def test_two_sided_fitted_copper_cpu_cuda_and_reused_mesh(tmp_path, gpu_device):
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
-def test_lts_copper_pulse_relative_to_pec(tmp_path, gpu_device):
+@pytest.mark.parametrize("sizing", [None, gprMax.DGTDMeshSizing(15e9)], ids=["cad", "physics"])
+def test_lts_copper_pulse_relative_to_pec(tmp_path, gpu_device, sizing):
     geo = tmp_path / "sheet.geo"
     geo.write_text(
         SHEET
@@ -622,7 +642,7 @@ def test_lts_copper_pulse_relative_to_pec(tmp_path, gpu_device):
     )
     # gprMax applies a 0.99 parent CFL cap to SIBC scenes. Sample the PEC control
     # at exactly the same physical times to resolve the much smaller copper signal.
-    options = dict(iterations=75, timestep_factor=0.99)
+    options = dict(iterations=75, timestep_factor=0.99, mesh_sizing=sizing)
     signals = {}
     for method in ("ab3", "lts-ab3"):
         for wall in ("copper", "pec"):
@@ -642,6 +662,8 @@ def test_lts_copper_pulse_relative_to_pec(tmp_path, gpu_device):
         tmp_path / "ab3_pec.h5"
     ) as ref:
         a, b = (f["subgrids/fine/dgtd"].attrs for f in (local, ref))
+        if sizing:
+            assert json.loads(a["mesh_sizing"])["wall_surfaces"] == 1
         assert local.attrs["dt"] == ref.attrs["dt"] and a["dt"] == b["dt"]
         assert (
             a["mesh_sha256"] == b["mesh_sha256"] and min(a["fast_elements"], a["slow_elements"]) > 0

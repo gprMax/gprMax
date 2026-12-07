@@ -327,8 +327,4 @@ class SubGridHSG(SubGridBase):
             sg = SubGridHSGUser(**self.kwargs)
         sg.dgtd = self.dgtd
         self.setup(sg, model)
-        if self.dgtd is not None:
-            from .dgtd.operator import read_mesh
-
-            sg.dgtd_mesh = read_mesh(self.dgtd, sg.dl, export=config.sim_config.args.geometry_only)
         return sg
