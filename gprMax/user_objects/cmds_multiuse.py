@@ -2925,15 +2925,14 @@ class EigenmodePort(GridUserObject):
             valid nonorthogonal directions.
             None preserves the current assignment. Physical selection requires a
             3D cross-section and independent transverse directions.
-        tracking (str): Mode tracking method. One of 'legacy' or 'auto'.
-            ``'legacy'`` keeps solver ordering and manual ``degenerate`` groups;
-            the experimental ``'auto'`` adds branch tracking, automatic degeneracy
-            detection and symmetry-based basis selection for eligible degenerate
-            spans (default ``'legacy'``).
-        verification (str): Quality checks for automatic tracking. One of 'full'
-            or 'fast'. ``'full'`` adds finer-mesh and open-window verification
-            solves; ``'fast'`` checks residuals and edge fields only (default
-            ``'full'``).
+        tracking (str): The default ``'legacy'`` follows solver ordering and
+            uses manually declared ``degenerate`` groups. Use ``'auto'`` to
+            match branches across anchors and select a consistent basis
+            within detected degenerate groups.
+        verification (str): Quality checks for automatic tracking. The default ``'fast'``
+            checks residuals and edge fields on the original mesh. Select
+            ``'full'`` to test mesh convergence or to check an open guide on
+            larger port windows.
         tracking_config (EigenmodeTrackingConfig, mapping or None): Numerical
             thresholds and solve limits for automatic tracking, as a
             :class:`gprMax.EigenmodeTrackingConfig` or a mapping of its field names
@@ -3035,7 +3034,7 @@ class EigenmodePort(GridUserObject):
         from gprMax.eigenmode_tracking import normalize_groups, normalize_polarizations
 
         tracking = str(self.kwargs.get("tracking", "legacy")).lower()
-        verification = str(self.kwargs.get("verification", "full")).lower()
+        verification = str(self.kwargs.get("verification", "fast")).lower()
         if tracking not in ("legacy", "auto"):
             raise ValueError(f"{self.params_str()} tracking must be legacy or auto.")
         if verification not in ("full", "fast"):
