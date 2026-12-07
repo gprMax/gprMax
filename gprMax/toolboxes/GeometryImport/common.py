@@ -132,8 +132,15 @@ def write_null_material_database(
             existing = json.loads(target.read_text(encoding="utf-8"))
         except json.JSONDecodeError as exc:
             raise ValueError(f"Existing material database {target} is invalid JSON") from exc
+        if not isinstance(existing, dict):
+            raise ValueError(f"Existing material database {target} must contain a JSON object")
+        database = existing.get("database")
         recorded = existing.get("materials")
-        if existing.get("database", {}).get("id") != database_id or not isinstance(recorded, dict):
+        if (
+            not isinstance(database, dict)
+            or database.get("id") != database_id
+            or not isinstance(recorded, dict)
+        ):
             raise ValueError(f"Existing material database {target} is not compatible")
         if tuple(recorded) != keys:
             raise ValueError(
@@ -156,6 +163,14 @@ def write_null_material_database(
             },
             "metadata": item_metadata,
         }
+    document = create_database_document(
+        database_id,
+        entries,
+        name="Imported geometry material assignments",
+        description="Replace null constitutive values before importing this geometry.",
+    )
+    with atomic_output_path(target) as temporary:
+        write_database(temporary, document)
     target.parent.mkdir(parents=True, exist_ok=True)
     with atomic_output_path(target) as temporary:
         write_database(
@@ -248,6 +263,20 @@ def _validate_tags(
     return tags, names
 
 
+def _write_tag_datasets(
+    h5: h5py.File,
+    tags: np.ndarray | None,
+    names: tuple[str, ...] | None,
+    *,
+    compression: str | None,
+) -> None:
+    if tags is None:
+        return
+    h5.create_dataset("tag_data", data=tags, compression=compression)
+    h5.create_dataset("tag_names", data=np.asarray(names, dtype="S"))
+    h5.attrs["GeometryTagsSchemaVersion"] = 1
+
+
 def write_tag_datasets(
     h5: h5py.File,
     tag_data: np.ndarray | None,
@@ -259,11 +288,7 @@ def write_tag_datasets(
     """Write the established gprMax geometry-tag schema to an open file."""
 
     tags, names = _validate_tags(tag_data, tag_names, shape)
-    if tags is None:
-        return
-    h5.create_dataset("tag_data", data=tags, compression=compression)
-    h5.create_dataset("tag_names", data=np.asarray(names, dtype="S"))
-    h5.attrs["GeometryTagsSchemaVersion"] = 1
+    _write_tag_datasets(h5, tags, names, compression=compression)
 
 
 def write_geometry_hdf5(
@@ -314,29 +339,27 @@ def write_geometry_hdf5(
             raise ValueError("material data references an index absent from material_keys")
     else:
         keys = None
+    tags, names = _validate_tags(tag_data, tag_names, materials.shape)
 
-    _validate_tags(tag_data, tag_names, materials.shape)
-
-    target_path = Path(path)
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    with atomic_output_path(target_path) as temporary, h5py.File(temporary, "w") as h5:
-        h5.create_dataset("data", data=materials, compression=compression)
-        h5.attrs["dx_dy_dz"] = dxyz
-        h5.attrs["shape_nxyz"] = materials.shape
-        if xyz is not None:
-            h5.attrs["origin_xyz"] = xyz
-        if keys is not None:
-            h5.create_dataset("material_keys", data=np.asarray(keys, dtype="S"))
-        if material_database is not None:
-            h5.attrs["MaterialDatabase"] = str(material_database)
-            h5.attrs["MaterialDatabaseSchemaVersion"] = 1
-        write_tag_datasets(
-            h5,
-            tag_data,
-            tag_names,
-            shape=materials.shape,
-            compression=compression,
-        )
+    with atomic_output_path(path) as temporary:
+        with h5py.File(temporary, "w") as h5:
+            h5.create_dataset("data", data=materials, compression=compression)
+            h5.attrs["dx_dy_dz"] = dxyz
+            h5.attrs["shape_nxyz"] = materials.shape
+            if xyz is not None:
+                h5.attrs["origin_xyz"] = xyz
+            if keys is not None:
+                h5.create_dataset("material_keys", data=np.asarray(keys, dtype="S"))
+            if material_database is not None:
+                h5.attrs["MaterialDatabase"] = str(material_database)
+                h5.attrs["MaterialDatabaseSchemaVersion"] = 1
+            write_tag_datasets(
+                h5,
+                tags,
+                names,
+                shape=materials.shape,
+                compression=compression,
+            )
 
 
 def write_geometry_preview(
@@ -389,5 +412,6 @@ def write_geometry_preview(
         image.field_data["MaterialKeys"] = np.asarray(tuple(material_keys), dtype=str)
     if names is not None:
         image.field_data["TagNames"] = np.asarray(names, dtype=str)
-    image.save(Path(path))
+    with atomic_output_path(path) as temporary:
+        image.save(Path(temporary))
     return True
