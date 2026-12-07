@@ -15,6 +15,8 @@ from ..cuda_subgrid_updates import CUDASubgridUpdater
 from ..updates import SubgridUpdater
 from .backends import CUDA, OpenMP
 from .coupling import YeeCoupling
+from .cuda_ab import CudaABStepper
+from .cuda_graph import capture
 from .lts import ABSchedule, ABStepper
 from .operator import DGOperator, read_mesh
 
@@ -181,11 +183,12 @@ class DGTDRuntime:
         self.state = state = backend.zeros(size)
         residual, rhs = backend.zeros(size), backend.zeros(size)
         trace = backend.zeros(link.drive.shape[0])
-        flux = backend.zeros(op.k * 4 * op.nf * 6)
+        # CUDA lifts warp-local face fluxes directly. OpenMP retains its
+        # two-pass face buffer between its face and volume parallel loops.
+        flux = None if isinstance(backend, CUDA) else backend.zeros(op.k * 4 * op.nf * 6)
         edges, edge_rhs = state[op.size :], rhs[op.size :]
         exterior_h = backend.zeros(len(link.h_ids))
         forcing = backend.zeros(edge_count)
-        self.read_e = backend.fields(grid, "E", link.edge_ids, edges, store=False)
         self.read_h = backend.fields(grid, "H", link.h_ids, exterior_h, store=False)
         self.external_curl = backend.matrix(link.curl, exterior_h, forcing)
         self.write_e = backend.fields(grid, "E", link.edge_ids, edges, store=True)
@@ -195,10 +198,23 @@ class DGTDRuntime:
         self.maxwell = backend.maxwell(op, state, trace, flux, rhs, wall_storage)
         self.stage = backend.integrator(state, residual, rhs)
         self.ab = None
+        self.rk_graph = None
         if geometry.ab is not None:
-            self.ab = ABStepper(
-                backend, op, link, geometry.ab, state, rhs, trace, flux, forcing, wall_storage
-            )
+            if isinstance(backend, CUDA):
+                self.ab = CudaABStepper(
+                    backend, op, link, geometry.ab, state, rhs, trace, forcing, wall_storage
+                )
+            else:
+                self.ab = ABStepper(
+                    backend, op, link, geometry.ab, state, rhs, trace, flux, forcing, wall_storage
+                )
+        elif isinstance(backend, CUDA):
+            self.rk_batch = min(self.steps, 8)
+            self.rk_graph = capture(backend, [self._rk_tick] * self.rk_batch)
+        if isinstance(self.ab, CudaABStepper) and edge_count:
+            self.read_e = self.ab.edge_reader(grid, link.edge_ids, edges)
+        else:
+            self.read_e = backend.fields(grid, "E", link.edge_ids, edges, store=False)
         self.sample = {}
         for field, (ids, matrix) in (("E", link.sample_e), ("H", link.sample_h)):
             samples = backend.zeros(len(ids))
@@ -211,7 +227,12 @@ class DGTDRuntime:
         if self.ab is not None:
             self.ab.half_step(self._rk_tick)
         else:
-            for _ in range(self.steps):
+            remaining = self.steps
+            if self.rk_graph is not None:
+                repeats, remaining = divmod(remaining, self.rk_batch)
+                for _ in range(repeats):
+                    self.rk_graph()
+            for _ in range(remaining):
                 self._rk_tick()
 
     def _rk_tick(self):

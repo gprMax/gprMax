@@ -11,10 +11,10 @@
  * E_t + Z q is the outgoing characteristic. The numerical flux preserves it
  * at material jumps and impedance walls. The Yee port prescribes E_t and
  * accepts the interior current through the transpose surface integral. */
-DG_INLINE void dg_face(int id, int np, int nf, const int *local_faces,
+DG_INLINE void dg_face_flux(int id, int np, int nf, const int *local_faces,
     const int *plus, const double *faces, const double *medium,
     const int *walls, const double *coeff, const double *state,
-    const double *yee, double *flux, double *history, double *scratch, int stage)
+    const double *yee, double *out, double *history, double *scratch, int stage)
 {
     int face = id / nf, elem = face / 4, j = id % nf;
     int node = elem * np + local_faces[(face % 4) * nf + j];
@@ -70,9 +70,18 @@ DG_INLINE void dg_face(int id, int np, int nf, const int *local_faces,
     if (stage == 5) return;
     for (int c = 0; c < 3; ++c) {
         int a = (c+1)%3, b = (c+2)%3;
-        flux[6*id+c] = n[3]*delta_q[c];
-        flux[6*id+3+c] = n[3]*(n[b]*delta_e[a] - n[a]*delta_e[b]);
+        out[c] = n[3]*delta_q[c];
+        out[3+c] = n[3]*(n[b]*delta_e[a] - n[a]*delta_e[b]);
     }
+}
+
+DG_INLINE void dg_face(int id, int np, int nf, const int *local_faces,
+    const int *plus, const double *faces, const double *medium,
+    const int *walls, const double *coeff, const double *state,
+    const double *yee, double *flux, double *history, double *scratch, int stage)
+{
+    dg_face_flux(id, np, nf, local_faces, plus, faces, medium, walls, coeff,
+                 state, yee, flux + 6*id, history, scratch, stage);
 }
 
 /* Exact ADE memory and endpoint, driven by a quadratic in the outgoing trace.

@@ -5,6 +5,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .cuda_graph import GraphDriver
+
 
 class OpenMP:
     def __init__(self, threads):
@@ -107,10 +109,17 @@ class CUDA:
             + (here / "kernels.cu").read_text()
         )
         real = "float" if updater.grid.Ex.dtype == np.float32 else "double"
+        geometry = getattr(updater.grid, "dgtd_geometry", None)
+        if geometry is not None:
+            source = f"#define DG_TILE_NODES {geometry.op.n}\n" + source
         self.module = updater.source_module(
             source.replace("YEE_REAL", real), options=config.sim_config.devices["nvcc_opts"]
         )
         self.functions = {}
+        self._tables = {}
+        self._csr = {}
+        self.capture_stream = None
+        self.graph_driver = GraphDriver.available()
 
     def zeros(self, size):
         return self.gpuarray.zeros(size, dtype=np.float64)
@@ -130,7 +139,10 @@ class CUDA:
         grid = ((int(count) + block[0] - 1) // block[0], 1, 1)
 
         def run(*args):
-            fun.prepared_call(grid, block, int(count), *fixed, *args)
+            if self.capture_stream is None:
+                fun.prepared_call(grid, block, int(count), *fixed, *args)
+            else:
+                fun.prepared_async_call(grid, block, self.capture_stream, int(count), *fixed, *args)
 
         return run
 
@@ -140,9 +152,92 @@ class CUDA:
     def ab_kernel(self, name, count, signature, *fixed):
         return self._launch(name, count, signature, *(getattr(x, "gpudata", x) for x in fixed))
 
+    def tile_tables(self, op):
+        if op not in self._tables:
+            # Both impedance weights include the surface-to-volume Jacobian.
+            other = np.maximum(op.plus[:, :, 0], 0) // op.n
+            other_z = op.medium[other, 4]
+            scale = op.faces[:, :, 3] / (op.medium[:, None, 4] + other_z)
+            self._tables[op] = {
+                key: self.buffer(array)
+                for key, array in (
+                    ("nodes", op.ref.faces),
+                    ("geometry", op.faces),
+                    ("plus", op.plus),
+                    ("weights", np.stack((scale, scale * other_z), axis=-1)),
+                    ("medium", op.medium),
+                    ("wall", op.wall),
+                    ("diff", op.ref.derivative.transpose(0, 2, 1)),
+                    ("lift", op.ref.lift.transpose(0, 2, 1)),
+                    ("inverse", op.inverse),
+                )
+            }
+        return self._tables[op]
+
+    def tiled_maxwell(self, op, state, drive, rhs, wall_storage):
+        tables = self.tile_tables(op)
+        coeff = self.buffer(op.wall_coeff)
+        tile = self.ab_kernel(
+            "rk_tile_" + str(op.n),
+            32 * op.k,
+            "P" * 23 + "iidi",
+            0,
+            tables["nodes"],
+            tables["plus"],
+            tables["geometry"],
+            tables["weights"],
+            tables["medium"],
+            tables["wall"],
+            coeff,
+            tables["diff"],
+            tables["lift"],
+            tables["inverse"],
+            state,
+            drive,
+            state,
+            rhs,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            *wall_storage,
+        )
+        face_ids = np.flatnonzero(np.repeat(op.wall[:, :, 1].ravel() > 0, op.nf)).astype(np.int32)
+        finish = None
+        if face_ids.size:
+            finish = self.ab_kernel(
+                "rk_wall_finish",
+                len(face_ids),
+                "ii" + "P" * 11,
+                op.n,
+                op.nf,
+                self.buffer(face_ids),
+                tables["nodes"],
+                tables["plus"],
+                tables["geometry"],
+                tables["medium"],
+                tables["wall"],
+                coeff,
+                state,
+                drive,
+                *wall_storage,
+            )
+
+        def evaluate(stage=0):
+            if stage != 5:
+                tile(0, stage, 0.0, 0)
+            elif finish is not None:
+                finish()
+
+        return evaluate
+
     def maxwell(self, op, state, drive, flux, rhs, wall_storage=None):
         if wall_storage is None:
             wall_storage = [self.zeros(max(1, op.history_size)) for _ in range(2)]
+        if flux is None:
+            return self.tiled_maxwell(op, state, drive, rhs, wall_storage)
         medium = self._upload(op.medium)
         faces = self._launch(
             "face_rhs",
@@ -188,16 +283,26 @@ class CUDA:
             "rk_stage", state.size, "PPPddd", state.gpudata, residual.gpudata, rhs.gpudata
         )
 
+    def csr_buffers(self, matrix):
+        # Startup, the two AB banks and RK stages share identical, read-only maps.
+        key = id(matrix)
+        if key not in self._csr:
+            if matrix.nnz > np.iinfo(np.int32).max:
+                raise ValueError("DGTD coupling matrix exceeds CUDA index range")
+            buffers = (
+                self._upload(matrix.indptr.astype(np.int32, copy=False)),
+                self._upload(matrix.indices.astype(np.int32, copy=False)),
+                self._upload(matrix.data),
+            )
+            self._csr[key] = matrix, buffers  # Keep the identity valid for this solver's lifetime.
+        return self._csr[key][1]
+
     def matrix(self, matrix, src, dst, bias=None):
-        if matrix.nnz > np.iinfo(np.int32).max:
-            raise ValueError("DGTD coupling matrix exceeds CUDA index range")
         return self._launch(
             "csr",
             matrix.shape[0],
             "PPPPPP",
-            self._upload(matrix.indptr.astype(np.int32)),
-            self._upload(matrix.indices.astype(np.int32)),
-            self._upload(matrix.data),
+            *self.csr_buffers(matrix),
             src.gpudata,
             dst.gpudata,
             bias.gpudata if bias is not None else 0,
@@ -213,5 +318,19 @@ class CUDA:
             self._upload(ids),
             *(array.gpudata for array in arrays),
             buffer.gpudata,
-            int(store)
+            int(store),
+        )
+
+    def ab_edge_reader(self, grid, ids, state, past1, past2):
+        arrays = [getattr(grid, "E" + axis + "_dev") for axis in "xyz"]
+        return self.ab_kernel(
+            "ab_read_yee",
+            len(ids),
+            "q" + "P" * 8,
+            int(arrays[0].size),
+            self._upload(ids),
+            *arrays,
+            state,
+            past1,
+            past2,
         )

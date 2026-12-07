@@ -325,6 +325,89 @@ def test_cuda_ab3_copper_impedance_both_tiers(tmp_path, gpu_device, monkeypatch)
         context.detach()
 
 
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "p,strides,steps,edges_slow",
+    [(1, (1, 1), 1, False), (2, (1, 2), 6, False), (3, (2, 2), 2, True), (4, (2, 1), 2, True)],
+)
+def test_cooperative_cuda_ab_matches_all_field_and_wall_states(
+    p, strides, steps, edges_slow, gpu_device, monkeypatch
+):
+    """Exercise both bank parities, float Yee imports, and all nodes and wall histories."""
+    from pycuda import driver, gpuarray
+    from pycuda.compiler import SourceModule
+    from scipy.sparse import csr_matrix, eye, hstack
+
+    import gprMax.config as config
+    from gprMax.subgrids.dgtd.backends import CUDA
+    from gprMax.subgrids.dgtd.cuda_ab import CudaABStepper
+
+    monkeypatch.setattr(config, "sim_config", SimpleNamespace(devices={"nvcc_opts": ["-w"]}))
+    wall = SurfaceImpedanceModel("wall", A=[[-4.0]], B=[2.0], C=[0.8], D=0.3)
+    op = _two_tets(p, wall)
+    op.medium[1, 2:4] = (0.03, 0.01)
+    plan = SimpleNamespace(dt=0.0005, steps=steps, strides=np.array(strides), edges_slow=edges_slow)
+    op.prepare_walls(plan.dt, RK_C)
+    initial = np.random.default_rng(912).uniform(-1, 1, op.size + 3)
+    link = SimpleNamespace(
+        drive=eye(3, format="csr"),
+        feedback=hstack((csr_matrix((3, op.size)), -eye(3)), format="csr"),
+    )
+    ids = np.arange(3, dtype=np.int64)
+
+    def integrate(backend, grid=None):
+        state = backend.buffer(initial.copy())
+        rhs, residual = (backend.zeros(state.size) for _ in range(2))
+        trace, forcing = backend.zeros(3), backend.zeros(3)
+        flux = backend.zeros(4 * op.k * op.nf * 6) if grid is None else None
+        storage = [backend.zeros(op.history_size) for _ in range(2)]
+        evaluate = backend.maxwell(op, state, trace, flux, rhs, storage)
+        update = backend.integrator(state, residual, rhs)
+        edge_rhs = backend.matrix(link.feedback, state, rhs[op.size :], forcing)
+        if grid is not None:
+            step = CudaABStepper(backend, op, link, plan, state, rhs, trace, forcing, storage)
+            read = step.edge_reader(grid, ids, state[op.size :])
+        else:
+            step = ABStepper(backend, op, link, plan, state, rhs, trace, flux, forcing, storage)
+
+        def rk_tick():
+            for i, (a, b) in enumerate(zip(RK_A, RK_B)):
+                evaluate(i)
+                edge_rhs()
+                update(a, b, plan.dt)
+            evaluate(5)
+
+        for half in range(11):
+            if half % 2 == 0:
+                imported = np.cos(ids + half).astype(np.float32)
+                if grid is None:
+                    state[op.size :] = imported
+                else:
+                    for i, axis in enumerate("xyz"):
+                        getattr(grid, "E" + axis + "_dev").set(imported[i : i + 1])
+                    read()
+            step.half_step(rk_tick)
+        return [array.get() if grid is not None else array.copy() for array in (state, *storage)]
+
+    reference = integrate(OpenMP(1))
+    context = driver.Device(gpu_device).make_context()
+    try:
+        grid = SimpleNamespace(gpuarray=gpuarray, Ex=np.empty(1, dtype=np.float32))
+        for axis in "xyz":
+            setattr(grid, "E" + axis + "_dev", gpuarray.zeros(1, dtype=np.float32))
+        actual = integrate(CUDA(SimpleNamespace(grid=grid, source_module=SourceModule)), grid)
+        for host, device in zip(reference, actual):
+            np.testing.assert_allclose(device, host, rtol=2e-11, atol=2e-13)
+        if p == 2:
+            eager = CUDA(SimpleNamespace(grid=grid, source_module=SourceModule))
+            eager.graph_driver = None
+            for host, device in zip(reference, integrate(eager, grid)):
+                np.testing.assert_allclose(device, host, rtol=2e-11, atol=2e-13)
+    finally:
+        context.pop()
+        context.detach()
+
+
 def test_nonmatching_yee_interface_cancels_discrete_power():
     # Six tetrahedra fill a 2x2x2 Yee box. Every side triangle crosses Yee edges.
     xyz = np.array([[i & 1, (i >> 1) & 1, i >> 2] for i in range(8)]) * 2 + 2
@@ -493,7 +576,7 @@ def _run(
         log_level=40,
         cpu_precision="double",
         gpu_precision="double",
-        **({} if gpu is None else {"gpu": [gpu]})
+        **({} if gpu is None else {"gpu": [gpu]}),
     )
     if geometry_only:
         return path.with_suffix(".fine.dgtd.msh")

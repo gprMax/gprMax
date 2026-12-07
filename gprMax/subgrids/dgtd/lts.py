@@ -1,6 +1,7 @@
 """Two-rate Adams–Bashforth integration for the linear DG–Yee Maxwell operator."""
 
 import math
+from functools import partial
 
 import numpy as np
 
@@ -27,15 +28,34 @@ def _components(nodes, width):
     return (nodes[:, None] * width + np.arange(width, dtype=np.int32)).ravel()
 
 
-class ABStepper:
-    """Batch operations on resident buffers. Only shared face traces cross time tiers."""
+class ABStartup:
+    """Collect two prior field samples at each tier's own spacing using RK4."""
 
-    def __init__(self, backend, op, link, plan, state, rhs, trace, flux, forcing, wall_storage):
+    def __init__(self, plan):
         self.dt = plan.dt
         self.steps = plan.steps
         self.startup_ticks_done = 0
         self.has_slow = bool(np.any(plan.strides == 2))
         self.startup_ticks = 4 if self.has_slow else 2
+        self.save_history = {}
+
+    def startup(self, rk_tick):
+        remaining = self.steps
+        while remaining and self.startup_ticks_done < self.startup_ticks:
+            for stride, save in self.save_history.items():
+                if self.startup_ticks_done % stride == 0:
+                    save()
+            rk_tick()
+            self.startup_ticks_done += 1
+            remaining -= 1
+        return remaining
+
+
+class ABStepper(ABStartup):
+    """Batch operations on resident buffers. Only shared face traces cross time tiers."""
+
+    def __init__(self, backend, op, link, plan, state, rhs, trace, flux, forcing, wall_storage):
+        super().__init__(plan)
         self.mean, past1, past2 = (backend.zeros(state.size) for _ in range(3))
         nodes, plus, geometry, medium, wall, diff, lift, inv = map(
             backend.buffer,
@@ -109,6 +129,7 @@ class ABStepper:
                 actions.append(backend.matrix(link.feedback, self.mean, rhs[op.size :], forcing))
             advance = bind("ab_advance", len(indices), "PPPPPd", dofs, state, past1, past2, rhs)
             self.groups[stride] = predictor(dofs), actions, advance
+            self.save_history[stride] = partial(advance, 0.0)
 
         # Predict only slow trace nodes needed by fast neighbors. The inverse set is
         # the compact register of fine interval means needed by the slow flux.
@@ -134,14 +155,7 @@ class ABStepper:
                 )
 
     def half_step(self, rk_tick):
-        remaining = self.steps
-        while remaining and self.startup_ticks_done < self.startup_ticks:
-            for stride, (_, _, save) in self.groups.items():
-                if self.startup_ticks_done % stride == 0:
-                    save(0.0)
-            rk_tick()
-            self.startup_ticks_done += 1
-            remaining -= 1
+        remaining = self.startup(rk_tick)
         if not remaining:
             return
         if not self.has_slow:

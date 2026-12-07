@@ -125,6 +125,13 @@ CUDA the field state, impedance history, and both transfers stay on the same
 device as the surrounding grid. Geometry and sparse operators are built on
 the host. The solver still allocates and updates the enclosing Yee arrays.
 
+One CUDA warp advances a tetrahedron. It reads the neighbor traces, forms the
+oriented face fluxes in shared memory, and applies the volume curl and face
+lift in the same kernel. For P2 the curl is affine, so its four vertex values
+determine its values at all ten nodes. The quadratic lift reuses sums over
+the three face vertices and three edge midpoints. For P1, P3 and P4 the warp
+applies the nodal reference matrices directly.
+
 Set ``time_integrator="lts-ab3"`` on ``DGTDPatch`` for two-rate third-order
 Adams–Bashforth integration. Select ``"ab3"`` for a uniform-step comparison.
 Both use the same fine time step :math:`h` at the same ``courant`` (default
@@ -141,5 +148,12 @@ integrated over the same interval. The linear upwind flux therefore transfers
 equal and opposite integrated numerical flux across the face. Each impedance
 face advances its own ADE state with a matrix exponential driven by the
 quadratic outgoing characteristic. The surrounding Yee update is second order.
+
+During an AB3 step CUDA reads the interval means from one array and writes the
+next means to a second. Only nodes shared by different time tiers need extra
+trace storage. The element kernel advances the fields, updates the histories
+and produces the next trace in the same pass. A separate kernel integrates
+the returning DG current on the Yee edges. When the CUDA driver supports
+stream capture, the solver replays the repeating launch sequence as a graph.
 
 Testing of the Yee-DGTD interface is ongoing.
