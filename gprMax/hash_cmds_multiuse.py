@@ -112,7 +112,9 @@ def process_multicmds(multicmds):
     """
 
     if multicmds.get("#include_file"):
-        raise ValueError("#include_file must be expanded by input-file preprocessing before command dispatch")
+        raise ValueError(
+            "#include_file must be expanded by input-file preprocessing before command dispatch"
+        )
     scene_objects = []
 
     cmdname = "#waveform"
@@ -120,10 +122,11 @@ def process_multicmds(multicmds):
         for cmdinstance in multicmds[cmdname]:
             tmp = cmdinstance.split()
             if len(tmp) != 4:
-                logger.exception(
+                message = (
                     "'" + cmdname + ": " + " ".join(tmp) + "'" + " requires exactly four parameters"
                 )
-                raise ValueError
+                logger.error(message)
+                raise ValueError(message)
 
             waveform = Waveform(wave_type=tmp[0], amp=float(tmp[1]), freq=float(tmp[2]), id=tmp[3])
             scene_objects.append(waveform)
@@ -284,7 +287,7 @@ def process_multicmds(multicmds):
                     ),
                 )
             else:
-                logger.exception(
+                message = (
                     "'"
                     + cmdname
                     + ": "
@@ -292,7 +295,8 @@ def process_multicmds(multicmds):
                     + "'"
                     + " requires six, eight, nine, ten, or eleven parameters"
                 )
-                raise ValueError
+                logger.error(message)
+                raise ValueError(message)
 
             scene_objects.append(voltage_source)
 
@@ -301,7 +305,7 @@ def process_multicmds(multicmds):
         for cmdinstance in multicmds[cmdname]:
             tmp = cmdinstance.split()
             if len(tmp) < 5:
-                logger.exception(
+                message = (
                     "'"
                     + cmdname
                     + ": "
@@ -309,7 +313,8 @@ def process_multicmds(multicmds):
                     + "'"
                     + " requires at least five parameters"
                 )
-                raise ValueError
+                logger.error(message)
+                raise ValueError(message)
             if len(tmp) == 5:
                 hertzian_dipole = HertzianDipole(
                     polarisation=tmp[0],
@@ -325,10 +330,9 @@ def process_multicmds(multicmds):
                     stop=float(tmp[6]),
                 )
             else:
-                logger.exception(
-                    "'" + cmdname + ": " + " ".join(tmp) + "'" + " too many parameters"
-                )
-                raise ValueError
+                message = "'" + cmdname + ": " + " ".join(tmp) + "'" + " too many parameters"
+                logger.error(message)
+                raise ValueError(message)
 
             scene_objects.append(hertzian_dipole)
 
@@ -337,7 +341,7 @@ def process_multicmds(multicmds):
         for cmdinstance in multicmds[cmdname]:
             tmp = cmdinstance.split()
             if len(tmp) < 5:
-                logger.exception(
+                message = (
                     "'"
                     + cmdname
                     + ": "
@@ -345,7 +349,8 @@ def process_multicmds(multicmds):
                     + "'"
                     + " requires at least five parameters"
                 )
-                raise ValueError
+                logger.error(message)
+                raise ValueError(message)
             if len(tmp) == 5:
                 magnetic_dipole = MagneticDipole(
                     polarisation=tmp[0],
@@ -361,10 +366,9 @@ def process_multicmds(multicmds):
                     stop=float(tmp[6]),
                 )
             else:
-                logger.exception(
-                    "'" + cmdname + ": " + " ".join(tmp) + "'" + " too many parameters"
-                )
-                raise ValueError
+                message = "'" + cmdname + ": " + " ".join(tmp) + "'" + " too many parameters"
+                logger.error(message)
+                raise ValueError(message)
 
             scene_objects.append(magnetic_dipole)
 
@@ -373,10 +377,11 @@ def process_multicmds(multicmds):
         for cmdinstance in multicmds[cmdname]:
             tmp = cmdinstance.split()
             if len(tmp) < 6:
-                logger.exception(
+                message = (
                     "'" + cmdname + ": " + " ".join(tmp) + "'" + " requires at least six parameters"
                 )
-                raise ValueError
+                logger.error(message)
+                raise ValueError(message)
 
             if len(tmp) == 6:
                 tl = TransmissionLine(
@@ -395,10 +400,9 @@ def process_multicmds(multicmds):
                     stop=float(tmp[7]),
                 )
             else:
-                logger.exception(
-                    "'" + cmdname + ": " + " ".join(tmp) + "'" + " too many parameters"
-                )
-                raise ValueError
+                message = "'" + cmdname + ": " + " ".join(tmp) + "'" + " too many parameters"
+                logger.error(message)
+                raise ValueError(message)
 
             scene_objects.append(tl)
 
@@ -500,7 +504,9 @@ def process_multicmds(multicmds):
     if eigenmode_port_cmds and not eigenmode_excitation_cmds:
         port_numbers = {int(command.split()[0]) for command in eigenmode_port_cmds}
         virtual_numbers = {int(command.split()[0]) for command in virtual_waveguide_cmds}
-        if port_numbers != virtual_numbers and not getattr(config.sim_config, 'geometry_only', False):
+        if port_numbers != virtual_numbers and not getattr(
+            config.sim_config, "geometry_only", False
+        ):
             raise ValueError(
                 "Eigenmode ports require at least one #eigenmode_excitation, unless "
                 "every port has a passive #virtual_waveguide or the run is geometry-only."
@@ -541,9 +547,20 @@ def process_multicmds(multicmds):
         from gprMax.eigenmode_config import EigenmodeTrackingConfig
 
         tracking_config_keys = {
-            "residual_tolerance", "beta_drift_tolerance", "verification_overlap",
-            "edge_fraction_max", "tracking_overlap", "assignment_margin", "subspace_margin", "unmatched_cost",
-            "cluster_gap", "extra_candidates", "max_depth", "min_relative_step", "max_solves", "midpoint_tolerance",
+            "residual_tolerance",
+            "beta_drift_tolerance",
+            "verification_overlap",
+            "edge_fraction_max",
+            "tracking_overlap",
+            "assignment_margin",
+            "subspace_margin",
+            "unmatched_cost",
+            "cluster_gap",
+            "extra_candidates",
+            "max_depth",
+            "min_relative_step",
+            "max_solves",
+            "midpoint_tolerance",
             "midpoint_refinement",
         }
         tracking_values = {
@@ -691,8 +708,9 @@ def process_multicmds(multicmds):
         for cmdinstance in multicmds[cmdname]:
             tmp = cmdinstance.split()
             if len(tmp) not in [1, 3]:
-                logger.exception(f"{cmdname} requires either one or three parameter(s)")
-                raise ValueError
+                message = f"{cmdname} requires either one or three parameter(s)"
+                logger.error(message)
+                raise ValueError(message)
 
             if len(tmp) > 1:
                 try:
@@ -714,7 +732,7 @@ def process_multicmds(multicmds):
         for cmdinstance in multicmds[cmdname]:
             tmp = cmdinstance.split()
             if len(tmp) != 3 and len(tmp) < 5:
-                logger.exception(
+                message = (
                     "'"
                     + cmdname
                     + ": "
@@ -722,7 +740,8 @@ def process_multicmds(multicmds):
                     + "'"
                     + " has an incorrect number of parameters"
                 )
-                raise ValueError
+                logger.error(message)
+                raise ValueError(message)
             if len(tmp) == 3:
                 rx = Rx(p1=(float(tmp[0]), float(tmp[1]), float(tmp[2])))
             else:
@@ -739,10 +758,11 @@ def process_multicmds(multicmds):
         for cmdinstance in multicmds[cmdname]:
             tmp = cmdinstance.split()
             if len(tmp) != 9:
-                logger.exception(
+                message = (
                     "'" + cmdname + ": " + " ".join(tmp) + "'" + " requires exactly nine parameters"
                 )
-                raise ValueError
+                logger.error(message)
+                raise ValueError(message)
 
             p1 = (float(tmp[0]), float(tmp[1]), float(tmp[2]))
             p2 = (float(tmp[3]), float(tmp[4]), float(tmp[5]))
@@ -1009,7 +1029,7 @@ def process_multicmds(multicmds):
         for cmdinstance in multicmds[cmdname]:
             tmp = cmdinstance.split()
             if len(tmp) != 11:
-                logger.exception(
+                message = (
                     "'"
                     + cmdname
                     + ": "
@@ -1017,7 +1037,8 @@ def process_multicmds(multicmds):
                     + "'"
                     + " requires exactly eleven parameters"
                 )
-                raise ValueError
+                logger.error(message)
+                raise ValueError(message)
 
             p1 = (float(tmp[0]), float(tmp[1]), float(tmp[2]))
             p2 = (float(tmp[3]), float(tmp[4]), float(tmp[5]))
@@ -1378,9 +1399,7 @@ def process_multicmds(multicmds):
             tokens = cmdinstance.split()
             kwargs = parse_point_options(cmdname, cmdinstance, tokens, 3)
             scene_objects.append(
-                NTFFLayeredTimeFarField(
-                    float(tokens[0]), float(tokens[1]), tokens[2], **kwargs
-                )
+                NTFFLayeredTimeFarField(float(tokens[0]), float(tokens[1]), tokens[2], **kwargs)
             )
 
     cmdname = "#ntff_layered_time_far_field_array"
@@ -1401,10 +1420,11 @@ def process_multicmds(multicmds):
         for cmdinstance in multicmds[cmdname]:
             tmp = cmdinstance.split()
             if len(tmp) != 5:
-                logger.exception(
+                message = (
                     "'" + cmdname + ": " + " ".join(tmp) + "'" + " requires exactly five parameters"
                 )
-                raise ValueError
+                logger.error(message)
+                raise ValueError(message)
 
             material = Material(
                 er=float(tmp[0]), se=float(tmp[1]), mr=float(tmp[2]), sm=float(tmp[3]), id=tmp[4]
@@ -1451,11 +1471,12 @@ def process_multicmds(multicmds):
             poles = int(tmp[0]) if tmp else 0
             required = 2 + 2 * poles
             if poles <= 0 or len(tmp) < required:
-                logger.exception(
+                message = (
                     f"'{cmdname}: {' '.join(tmp)}' requires a positive pole count, "
                     "two values per pole, and at least one material identifier"
                 )
-                raise ValueError
+                logger.error(message)
+                raise ValueError(message)
 
             er_delta = []
             tau = []
@@ -1477,11 +1498,12 @@ def process_multicmds(multicmds):
             poles = int(tmp[0]) if tmp else 0
             required = 2 + 3 * poles
             if poles <= 0 or len(tmp) < required:
-                logger.exception(
+                message = (
                     f"'{cmdname}: {' '.join(tmp)}' requires a positive pole count, "
                     "three values per pole, and at least one material identifier"
                 )
-                raise ValueError
+                logger.error(message)
+                raise ValueError(message)
 
             material_ids = tmp[(3 * poles) + 1 : len(tmp)]
             er_delta = []
@@ -1509,11 +1531,12 @@ def process_multicmds(multicmds):
             poles = int(tmp[0]) if tmp else 0
             required = 2 + 2 * poles
             if poles <= 0 or len(tmp) < required:
-                logger.exception(
+                message = (
                     f"'{cmdname}: {' '.join(tmp)}' requires a positive pole count, "
                     "two values per pole, and at least one material identifier"
                 )
-                raise ValueError
+                logger.error(message)
+                raise ValueError(message)
 
             material_ids = tmp[(2 * poles) + 1 : len(tmp)]
             omega = []
@@ -1534,7 +1557,7 @@ def process_multicmds(multicmds):
             tmp = cmdinstance.split()
 
             if len(tmp) != 7:
-                logger.exception(
+                message = (
                     "'"
                     + cmdname
                     + ": "
@@ -1542,7 +1565,8 @@ def process_multicmds(multicmds):
                     + "'"
                     + " requires at exactly seven parameters"
                 )
-                raise ValueError
+                logger.error(message)
+                raise ValueError(message)
             soil = SoilPeplinski(
                 sand_fraction=float(tmp[0]),
                 clay_fraction=float(tmp[1]),
@@ -1570,7 +1594,7 @@ def process_multicmds(multicmds):
         for cmdinstance in multicmds[cmdname]:
             tmp = cmdinstance.split()
             if len(tmp) != 11:
-                logger.exception(
+                message = (
                     "'"
                     + cmdname
                     + ": "
@@ -1578,7 +1602,8 @@ def process_multicmds(multicmds):
                     + "'"
                     + " requires exactly eleven parameters"
                 )
-                raise ValueError
+                logger.error(message)
+                raise ValueError(message)
 
             p1 = float(tmp[0]), float(tmp[1]), float(tmp[2])
             p2 = float(tmp[3]), float(tmp[4]), float(tmp[5])
@@ -1592,7 +1617,7 @@ def process_multicmds(multicmds):
         for cmdinstance in multicmds[cmdname]:
             tmp = cmdinstance.split()
             if len(tmp) != 7:
-                logger.exception(
+                message = (
                     "'"
                     + cmdname
                     + ": "
@@ -1600,7 +1625,8 @@ def process_multicmds(multicmds):
                     + "'"
                     + " requires exactly seven parameters"
                 )
-                raise ValueError
+                logger.error(message)
+                raise ValueError(message)
 
             p1 = float(tmp[0]), float(tmp[1]), float(tmp[2])
             p2 = float(tmp[3]), float(tmp[4]), float(tmp[5])
@@ -1613,7 +1639,7 @@ def process_multicmds(multicmds):
             tmp = cmdinstance.split()
 
             if len(tmp) != 9:
-                logger.exception(
+                message = (
                     "'"
                     + cmdname
                     + ": "
@@ -1621,7 +1647,8 @@ def process_multicmds(multicmds):
                     + "'"
                     + " requires at exactly nine parameters"
                 )
-                raise ValueError
+                logger.error(message)
+                raise ValueError(message)
             material_range = MaterialRange(
                 er_lower=float(tmp[0]),
                 er_upper=float(tmp[1]),
@@ -1641,10 +1668,11 @@ def process_multicmds(multicmds):
             tmp = cmdinstance.split()
 
             if len(tmp) < 2:
-                logger.exception(
+                message = (
                     "'" + cmdname + ": " + " ".join(tmp) + "'" + " requires at least two parameters"
                 )
-                raise ValueError
+                logger.error(message)
+                raise ValueError(message)
 
             tokens = len(tmp)
             lmats = []
@@ -1681,10 +1709,9 @@ def process_multicmds(multicmds):
         for cmdinstance in multicmds[cmdname]:
             tmp = cmdinstance.split()
             if len(tmp) not in (1, 2):
-                logger.exception(
-                    "'" + cmdname + ": " + " ".join(tmp) + "' requires one or two parameters"
-                )
-                raise ValueError
+                message = "'" + cmdname + ": " + " ".join(tmp) + "' requires one or two parameters"
+                logger.error(message)
+                raise ValueError(message)
             scene_objects.append(
                 PMLFormulation(formulation=tmp[0], id=tmp[1] if len(tmp) == 2 else None)
             )
@@ -1695,7 +1722,7 @@ def process_multicmds(multicmds):
             tmp = cmdinstance.split()
 
             if len(tmp) not in (12, 13):
-                logger.exception(
+                message = (
                     "'"
                     + cmdname
                     + ": "
@@ -1703,7 +1730,8 @@ def process_multicmds(multicmds):
                     + "'"
                     + " requires twelve or thirteen parameters"
                 )
-                raise ValueError
+                logger.error(message)
+                raise ValueError(message)
 
             pml_cfs = PMLCFS(
                 alphascalingprofile=tmp[0],
@@ -1729,14 +1757,15 @@ def process_multicmds(multicmds):
             tmp = cmdinstance.split()
 
             if len(tmp) not in (7, 8, 9):
-                logger.exception(
+                message = (
                     "'"
                     + cmdname
                     + ": "
                     + " ".join(tmp)
                     + "' requires seven, eight, or nine parameters"
                 )
-                raise ValueError
+                logger.error(message)
+                raise ValueError(message)
 
             profile_id = tmp[7] if len(tmp) >= 8 else None
             if profile_id is not None and profile_id.lower() == "none":
@@ -1765,10 +1794,11 @@ def process_multicmds(multicmds):
             tmp = cmdinstance.split()
 
             if len(tmp) != 2:
-                logger.exception(
+                message = (
                     "'" + cmdname + ": " + " ".join(tmp) + "'" + " requires exactly two parameters"
                 )
-                raise ValueError
+                logger.error(message)
+                raise ValueError(message)
 
             symmetry_boundary = SymmetryBoundary(face=tmp[0].lower(), type=tmp[1].lower())
             scene_objects.append(symmetry_boundary)
