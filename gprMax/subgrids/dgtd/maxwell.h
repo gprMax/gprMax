@@ -45,7 +45,9 @@ DG_INLINE void dg_face(int id, int np, int nf, const int *local_faces,
             const double *law = coeff + wall[0];
             int order = wall[1], first = wall[2] + 3*j*(order+1) + c;
             double memory = 0;
-            if (order) {
+            if (order && stage == 6) {
+                memory = scratch[first];  /* Interval-mean Cx from dg_ab_wall. */
+            } else if (order) {
                 if (stage == 0) history[first] = outgoing;
                 const double *map = law + 1 + stage*(order+2);
                 if (stage == 5) {
@@ -71,6 +73,50 @@ DG_INLINE void dg_face(int id, int np, int nf, const int *local_faces,
         flux[6*id+c] = n[3]*delta_q[c];
         flux[6*id+3+c] = n[3]*(n[b]*delta_e[a] - n[a]*delta_e[b]);
     }
+}
+
+/* Exact ADE memory and endpoint, driven by a quadratic in the outgoing trace.
+ * Each thread owns this oriented wall node, including on two-sided sheets. */
+DG_INLINE void dg_ab_wall(int id, int np, int nf, const int *local_faces,
+    const double *faces, const double *medium, const int *walls, const double *coeff,
+    const double *state, const double *past1, const double *past2,
+    double *history, double *scratch)
+{
+    int face = id/nf, elem = face/4, j = id%nf;
+    const int *wall = walls + 3*face;
+    int order = wall[1];
+    if (!order) return;
+    int i = 6*(elem*np + local_faces[(face%4)*nf+j]);
+    const double *u[3] = {state+i, past1+i, past2+i};
+    const double *n = faces+4*face, *mean = coeff+wall[0]+1;
+    const double *transition = mean+order+3, *input = transition+order*order;
+    for (int c=0; c<3; ++c) {
+        int a=(c+1)%3, b=(c+2)%3, first=wall[2]+3*j*(order+1)+c;
+        double w[3], memory=0;
+        for (int t=0; t<3; ++t) {
+            const double *v=u[t];
+            w[t]=v[c]-n[c]*(n[0]*v[0]+n[1]*v[1]+n[2]*v[2])
+                +medium[5*elem+4]*(n[b]*v[3+a]-n[a]*v[3+b]);
+            memory += mean[order+t]*w[t];
+        }
+        for (int m=0; m<order; ++m) memory += mean[m]*history[first+3+3*m];
+        scratch[first]=memory;
+        for (int l=0; l<order; ++l) {
+            double x=0;
+            for (int t=0; t<3; ++t) x += input[3*l+t]*w[t];
+            for (int m=0; m<order; ++m) x += transition[l*order+m]*history[first+3+3*m];
+            scratch[first+3+3*l]=x;
+        }
+        for (int l=0; l<order; ++l) history[first+3+3*l]=scratch[first+3+3*l];
+    }
+}
+
+/* Mean of the nodal quadratic over a local step, or either half of a slow step. */
+DG_INLINE double dg_ab_mean(double u, double past1, double past2, int phase)
+{
+    if (phase == 1) return (17*u-7*past1+2*past2)/12;
+    if (phase == 2) return (29*u-25*past1+8*past2)/12;
+    return (23*u-16*past1+5*past2)/12;
 }
 
 /* One DG volume node. Only reference differentiation and lift matrices are

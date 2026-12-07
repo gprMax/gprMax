@@ -14,9 +14,14 @@ from gprMax.impedance_surfaces import SurfaceImpedanceModel
 from gprMax.materials import Material
 from gprMax.subgrids.dgtd.backends import OpenMP
 from gprMax.subgrids.dgtd.coupling import YeeCoupling
+from gprMax.subgrids.dgtd.lts import ABSchedule, ABStepper
 from gprMax.subgrids.dgtd.operator import DGOperator
 from gprMax.subgrids.dgtd.reference import ReferenceTet
-from gprMax.subgrids.dgtd.runtime import RK_C
+from gprMax.subgrids.dgtd.runtime import RK_A, RK_B, RK_C
+from gprMax.surface_impedance_presets import (
+    fit_metal_surface_impedance,
+    good_conductor_surface_impedance,
+)
 
 
 @pytest.mark.parametrize("p", [1, 2, 3, 4])
@@ -36,7 +41,7 @@ def test_reference_polynomial_exactness_and_discrete_integration_by_parts(p):
         np.testing.assert_allclose(md + md.T, surface, atol=4e-14)
 
 
-def _two_tets(p, wall):
+def _two_tets(p, wall, eps0=1.0, mu0=1.0):
     tet = np.array([[0, 1, 2, 3], [2, 0, 1, 4]])
     tri = np.array([np.delete(ids, f) for ids in tet for f in (0, 1, 2)])
     mesh = dict(
@@ -51,7 +56,7 @@ def _two_tets(p, wall):
         tri_group=np.zeros(6, int),
     )
     spec = SimpleNamespace(order=p, boundaries={"wall": wall}, materials={}, courant=0.75)
-    return DGOperator(mesh, spec, [Material(0, "air")], {}, 1.0, 1.0)
+    return DGOperator(mesh, spec, [Material(0, "air")], {}, eps0, mu0)
 
 
 @pytest.mark.parametrize("wall", ["pec", "pmc", SurfaceImpedanceModel("wall", D=0.25)])
@@ -117,6 +122,207 @@ def test_dynamic_wall_recovers_complex_impedance_with_a_stiff_pole():
     phase = np.exp(-2j * np.pi * dt * np.arange(len(current)))
     measured = (phase @ electric) / (phase @ current)
     np.testing.assert_allclose(measured, wall.impedance(1.0), rtol=4e-4)
+
+
+def test_ab_schedule_honours_local_limits_and_groups_yee_edges():
+    op = SimpleNamespace(
+        k=4, dt_limit=0.13, dt_limits=np.array([0.13, 0.24, 0.26, 0.4]), yee=[(2, 0), (3, 1)]
+    )
+    plan = ABSchedule(op, 1.0, np.inf, True)
+    assert plan.steps == 8 and plan.dt == 0.125 and plan.edges_slow
+    np.testing.assert_array_equal(plan.strides, [1, 1, 2, 2])
+    op.yee.append((1, 2))
+    assert not ABSchedule(op, 1.0, np.inf, True).edges_slow
+    op.yee = [(3, 0)]
+    np.testing.assert_array_equal(ABSchedule(op, 1.0, 0.16, True).strides, [1, 1, 2, 1])
+    assert ABSchedule(op, 0.125, np.inf, True).steps == 1
+    uniform = ABSchedule(op, 1.0, np.inf, False)
+    assert uniform.dt == plan.dt
+    assert np.all(uniform.strides == 1)
+
+
+@pytest.mark.parametrize("strides", [(1, 1), (1, 2), (2, 1)])
+def test_ab3_temporal_order_against_exact_semidiscrete_maxwell(strides, record_property):
+    from scipy.linalg import expm
+
+    op = _two_tets(2, "pec")
+    # A material jump and the reversed shared triangle exercise both upwind traces.
+    op.medium[1] = (0.25, 1, 0.03, 0, 0.5)
+    backend = OpenMP(1)
+    state = backend.zeros(op.size)
+    rhs = backend.zeros(op.size)
+    flux = backend.zeros(4 * op.k * op.nf * 6)
+    trace = backend.zeros(1)
+    wall = [backend.zeros(1), backend.zeros(1)]
+    evaluate = backend.maxwell(op, state, trace, flux, rhs, wall)
+    matrix = np.empty((op.size, op.size))
+    for i in range(op.size):
+        state.fill(0)
+        state[i] = 1
+        evaluate(0)
+        matrix[:, i] = rhs
+    initial = np.random.default_rng(720).standard_normal(op.size)
+    end = 0.12
+    exact = expm(end * matrix) @ initial
+    errors = []
+    for count in (32, 64, 128):
+        state[:] = initial
+        h = end / count
+        plan = SimpleNamespace(dt=h, steps=2, strides=np.array(strides), edges_slow=False)
+        stepper = ABStepper(backend, op, None, plan, state, rhs, trace, flux, None, wall)
+        stage = backend.integrator(state, backend.zeros(op.size), rhs)
+
+        def rk_tick():
+            for s, (a, b) in enumerate(zip(RK_A, RK_B)):
+                evaluate(s)
+                stage(a, b, h)
+
+        for _ in range(count // 2):
+            stepper.half_step(rk_tick)
+        errors.append(np.linalg.norm(state - exact))
+    orders = np.log2(np.array(errors[:-1]) / errors[1:])
+    record_property("temporal_orders", orders.tolist())
+    assert np.min(orders) > 2.85, (errors, orders)
+
+
+def test_mixed_rate_face_returns_same_integrated_star_on_both_sides():
+    op = _two_tets(3, "pmc")
+    op.medium[1] = (0.25, 1, 0, 0, 0.5)
+    backend = OpenMP(1)
+    state = np.random.default_rng(932).standard_normal(op.size)
+    flux = backend.zeros(4 * op.k * op.nf * 6)
+    plan = SimpleNamespace(dt=0.001, steps=2, strides=np.array([1, 2]), edges_slow=False)
+    stepper = ABStepper(
+        backend,
+        op,
+        None,
+        plan,
+        state,
+        backend.zeros(op.size),
+        backend.zeros(1),
+        flux,
+        None,
+        [backend.zeros(1), backend.zeros(1)],
+    )
+    # Supply constant prehistory at each tier, then exercise two unequal fine steps.
+    stepper.half_step(lambda: None)
+    stepper.half_step(lambda: None)
+    stars = {1: [], 2: []}
+
+    def record(elem):
+        f = 3
+        normal = op.faces[elem, f, :3]
+        u = stepper.mean.reshape(op.k, op.n, 6)[elem, op.ref.faces[f]]
+        dq = flux.reshape(op.k, 4, op.nf, 6)[elem, f, :, :3] / op.faces[elem, f, 3]
+        electric = u[:, :3] - np.outer(u[:, :3] @ normal, normal) + op.medium[elem, 4] * dq
+        current = -np.cross(normal, u[:, 3:]) - dq
+        stars[elem + 1].append(np.column_stack((electric, current)))
+
+    stepper.groups[1][1].append(lambda: record(0))
+    stepper.groups[2][1].append(lambda: record(1))
+    stepper.half_step(lambda: pytest.fail("Unexpected RK startup"))
+    left = np.mean(stars[1], axis=0)
+    # Match barycentric node order and reverse the oriented current on the second tet.
+    order = {node: i for i, node in enumerate(op.ref.faces[3])}
+    right = stars[2][0][[order[node - op.n] for node in op.plus[0, 3]]]
+    np.testing.assert_allclose(left[:, :3], right[:, :3], rtol=0, atol=2e-15)
+    np.testing.assert_allclose(left[:, 3:], -right[:, 3:], rtol=0, atol=2e-15)
+
+
+def _copper_spectrum(backend, path):
+    fit = fit_metal_surface_impedance("copper", 1e9, 10e9, 3)
+    model = SurfaceImpedanceModel("copper", A=fit.A, B=fit.B, C=fit.C, D=fit.D)
+    mu0 = 4e-7 * np.pi
+    op = _two_tets(1, model, 1 / (mu0 * 299792458**2), mu0)
+    h = 1e-12
+    op.prepare_walls(h, RK_C)
+    state = backend.zeros(op.size)
+    host_state = np.zeros(op.size)
+    trace = backend.zeros(1)
+    flux = backend.zeros(4 * op.k * op.nf * 6)
+    wall = [backend.zeros(op.history_size) for _ in range(2)]
+    plan = SimpleNamespace(dt=h, steps=2, strides=np.array([1, 2]), edges_slow=False)
+    stepper = ABStepper(
+        backend, op, None, plan, state, backend.zeros(op.size), trace, flux, None, wall
+    )
+    frequencies = np.array([1e9, 5e9, 10e9])
+    fitted = model.impedance(frequencies)
+    physical = good_conductor_surface_impedance(frequencies, fit.conductivity_s_per_m)
+    result = {
+        "frequency_hz": frequencies.tolist(),
+        "conductivity_s_per_m": fit.conductivity_s_per_m,
+        "fit_ohm": np.column_stack((fitted.real, fitted.imag)).tolist(),
+        "half_space_ohm": np.column_stack((physical.real, physical.imag)).tolist(),
+    }
+    for elem, stride in enumerate((1, 2)):
+        dt = stride * h
+        face = np.flatnonzero(op.faces[elem, :, 0] < -0.9999).item()
+        nodes = elem * op.n + op.ref.faces[face]
+        predict, (faces, _), save = stepper.groups[stride]
+
+        def prescribe(i):
+            host_state[6 * nodes + 1] = np.cos(2 * np.pi * frequencies * (i * dt))
+            if hasattr(state, "set"):
+                state.set(host_state)
+            else:
+                state[:] = host_state
+
+        for i in (-2, -1):
+            prescribe(i)
+            save(0)
+        # Discard 4 ns of transient; integrate an integer number of periods of each tone.
+        start = round(4e-9 / dt)
+        electric = np.zeros(3, dtype=complex)
+        current = np.zeros(3, dtype=complex)
+        for i in range(start + round(1e-9 / dt)):
+            prescribe(i)
+            predict(0)
+            faces()
+            if i >= start:
+                v = flux.get() if hasattr(flux, "get") else flux
+                q = -v.reshape(op.k, 4, op.nf, 6)[elem, face, :, 1] / op.faces[elem, face, 3]
+                times = (i - np.arange(3))[:, None] * dt
+                w = np.array([23, -16, 5]) @ np.cos(2 * np.pi * times * frequencies) / 12
+                phase = np.exp(-2j * np.pi * frequencies * (i * dt))
+                electric += (w - op.medium[elem, 4] * q) * phase
+                current += q * phase
+            save(0)
+        measured = electric / current
+        result[str(stride)] = dict(
+            dt_s=dt,
+            impedance_ohm=np.column_stack((measured.real, measured.imag)).tolist(),
+            relative_error_vs_fit=(abs(measured / fitted - 1)).tolist(),
+            relative_error_vs_half_space=(abs(measured / physical - 1)).tolist(),
+        )
+        assert np.all(measured.real > 0)
+        np.testing.assert_allclose(measured, fitted, rtol=6e-4)
+        np.testing.assert_allclose(measured, physical, rtol=0.016)
+    path.write_text(json.dumps(result, indent=2))
+
+
+def test_ab3_copper_impedance_both_tiers(tmp_path):
+    _copper_spectrum(OpenMP(1), tmp_path / "copper_openmp.json")
+
+
+@pytest.mark.gpu
+def test_cuda_ab3_copper_impedance_both_tiers(tmp_path, gpu_device, monkeypatch):
+    from pycuda import driver, gpuarray
+    from pycuda.compiler import SourceModule
+
+    import gprMax.config as config
+    from gprMax.subgrids.dgtd.backends import CUDA
+
+    monkeypatch.setattr(config, "sim_config", SimpleNamespace(devices={"nvcc_opts": ["-w"]}))
+    context = driver.Device(gpu_device).make_context()
+    try:
+        grid = SimpleNamespace(gpuarray=gpuarray, Ex=np.empty(1))
+        _copper_spectrum(
+            CUDA(SimpleNamespace(grid=grid, source_module=SourceModule)),
+            tmp_path / "copper_cuda.json",
+        )
+    finally:
+        context.pop()
+        context.detach()
 
 
 def test_nonmatching_yee_interface_cancels_discrete_power():
@@ -232,7 +438,9 @@ def _run(
     match_yee=False,
     wall=None,
     geometry_only=False,
-    n=1
+    n=1,
+    time_integrator="rk4",
+    timestep_factor=None,
 ):
     model = gprMax.Scene()
     for obj in (
@@ -246,6 +454,8 @@ def _run(
         gprMax.Rx(p1=(0.060, 0.042, 0.042), id="outer"),
     ):
         model.add(obj)
+    if timestep_factor is not None:
+        model.add(gprMax.TimeStepStabilityFactor(f=timestep_factor))
     patch = (
         gprMax.DGTDPatch(
             geometry,
@@ -253,6 +463,7 @@ def _run(
             length_scale=0.001,
             materials={"core": material},
             match_yee=match_yee,
+            time_integrator=time_integrator,
             boundaries={"coating": wall} if wall else {},
         )
         if geometry
@@ -293,11 +504,13 @@ def _run(
             assert attrs["nodes_per_element"] == (p + 1) * (p + 2) * (p + 3) // 6
             assert attrs["backend"] == ("CUDA" if gpu is not None else "OpenMP")
             assert attrs["match_yee"] == match_yee
+            assert attrs["time_integrator"] == time_integrator
             assert dgtd["volume_properties"][0, 0] == (4 if material == "glass" else 1)
             if wall == "copper":
                 assert "coating" in attrs["impedance_sha256"]
                 assert len(json.loads(dgtd["impedance_models"].asstr()[()])["coating"]["A"]) == 3
-                assert attrs["substeps_per_half_step"] < 100
+                if time_integrator == "rk4":
+                    assert attrs["substeps_per_half_step"] < 100
     return fields
 
 
@@ -345,10 +558,11 @@ def test_opaque_pec_hole_in_gmsh_volume(tmp_path):
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
-def test_p4_refining_hsg_cpu_cuda(tmp_path, gpu_device):
+@pytest.mark.parametrize("method", ["rk4", "lts-ab3"])
+def test_p4_refining_hsg_cpu_cuda(tmp_path, gpu_device, method):
     geo = tmp_path / "box.geo"
     geo.write_text(BOX)
-    options = dict(p=4, ratio=3, material="glass", iterations=45)
+    options = dict(p=4, ratio=3, material="glass", iterations=45, time_integrator=method)
     cpu = _run(tmp_path / "cpu", geo, **options)
     gpu = _run(tmp_path / "cuda", geo, gpu=gpu_device, **options)
     for expected, actual in zip(cpu, gpu):
@@ -389,4 +603,58 @@ def test_two_sided_fitted_copper_cpu_cuda_and_reused_mesh(tmp_path, gpu_device):
         assert np.max(np.abs(expected)) > 1e-6
         np.testing.assert_allclose(
             actual, expected, rtol=1e-8, atol=1e-10 * np.max(np.abs(expected))
+        )
+
+
+@pytest.mark.integration
+@pytest.mark.gpu
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
+def test_lts_copper_pulse_relative_to_pec(tmp_path, gpu_device):
+    geo = tmp_path / "sheet.geo"
+    geo.write_text(
+        SHEET
+        + """
+    p = newp; Point(p) = {42,42,42,1.5}; Point{p} In Surface{w(0)};
+    Field[1] = Ball; Field[1].XCenter=42; Field[1].YCenter=42; Field[1].ZCenter=42;
+    Field[1].Radius=2; Field[1].Thickness=2; Field[1].VIn=1.5; Field[1].VOut=6;
+    Background Field=1; Mesh.MeshSizeMin=1.5; Mesh.MeshSizeMax=6;
+    """
+    )
+    # gprMax applies a 0.99 parent CFL cap to SIBC scenes. Sample the PEC control
+    # at exactly the same physical times to resolve the much smaller copper signal.
+    options = dict(iterations=75, timestep_factor=0.99)
+    signals = {}
+    for method in ("ab3", "lts-ab3"):
+        for wall in ("copper", "pec"):
+            signals[method, wall] = _run(
+                tmp_path / f"{method}_{wall}", geo, wall=wall, time_integrator=method, **options
+            )
+    gpu = _run(
+        tmp_path / "cuda",
+        geo,
+        wall="copper",
+        time_integrator="lts-ab3",
+        gpu=gpu_device,
+        n=2,
+        **options,
+    )
+    with h5py.File(tmp_path / "lts-ab3_copper.h5") as local, h5py.File(
+        tmp_path / "ab3_pec.h5"
+    ) as ref:
+        a, b = (f["subgrids/fine/dgtd"].attrs for f in (local, ref))
+        assert local.attrs["dt"] == ref.attrs["dt"] and a["dt"] == b["dt"]
+        assert (
+            a["mesh_sha256"] == b["mesh_sha256"] and min(a["fast_elements"], a["slow_elements"]) > 0
+        )
+    for j in (0, 1):
+        uniform = signals["ab3", "copper"][j] - signals["ab3", "pec"][j]
+        local = signals["lts-ab3", "copper"][j] - signals["lts-ab3", "pec"][j]
+        assert np.linalg.norm(uniform) > 1e-6 * np.linalg.norm(signals["ab3", "pec"][j])
+        assert np.linalg.norm(local - uniform) < 0.01 * np.linalg.norm(uniform)
+        np.testing.assert_allclose(
+            gpu[j], signals["lts-ab3", "copper"][j], rtol=1e-8, atol=1e-10 * np.max(abs(gpu[j]))
+        )
+    with h5py.File(tmp_path / "cuda1.h5") as first, h5py.File(tmp_path / "cuda2.h5") as second:
+        np.testing.assert_array_equal(
+            first["subgrids/fine/rxs/rx1/Ez"][:], second["subgrids/fine/rxs/rx1/Ez"][:]
         )

@@ -15,6 +15,7 @@ from ..cuda_subgrid_updates import CUDASubgridUpdater
 from ..updates import SubgridUpdater
 from .backends import CUDA, OpenMP
 from .coupling import YeeCoupling
+from .lts import ABSchedule, ABStepper
 from .operator import DGOperator
 
 logger = logging.getLogger(__name__)
@@ -54,9 +55,19 @@ class DGGeometry:
             mesh, spec, grid.materials, grid.surface_impedance_models, eps0, config.m0
         )
         self.link = link = YeeCoupling(op, grid, eps0)
-        rate = max(1 / op.dt_limit, link.decay / spec.courant)
-        self.steps = max(1, math.ceil(grid.dt * 0.5 * rate))
-        self.dt = grid.dt / (2 * self.steps)
+        self.ab = None
+        if spec.time_integrator == "rk4":
+            rate = max(1 / op.dt_limit, link.decay / spec.courant)
+            self.steps = max(1, math.ceil(grid.dt * 0.5 * rate))
+            self.dt = grid.dt / (2 * self.steps)
+        else:
+            self.ab = ABSchedule(
+                op,
+                grid.dt / 2,
+                spec.courant / link.decay if link.decay else np.inf,
+                spec.time_integrator == "lts-ab3",
+            )
+            self.steps, self.dt = self.ab.steps, self.ab.dt
         op.prepare_walls(self.dt, RK_C)
         wall_names = set(str(s) for s in mesh["tri_names"])
         boundaries = {s: spec.boundaries.get(s, s) for s in sorted(wall_names)}
@@ -84,11 +95,18 @@ class DGGeometry:
             "substeps_per_half_step": self.steps,
             "dt": self.dt,
             "courant": spec.courant,
+            "time_integrator": spec.time_integrator,
             "match_yee": spec.match_yee,
             "materials": json.dumps(materials),
             "boundaries": json.dumps(wall_ids),
             "impedance_sha256": json.dumps(wall_hashes),
         }
+        if self.ab is not None:
+            self.metadata.update(
+                fast_elements=int(np.count_nonzero(self.ab.strides == 1)),
+                slow_elements=int(np.count_nonzero(self.ab.strides == 2)),
+                yee_time_stride=2 if self.ab.edges_slow else 1,
+            )
         logger.info(
             "DGTD %s: %d tetrahedra, P%d, %d substeps per Yee half step, dt=%g s",
             grid.name,
@@ -97,6 +115,15 @@ class DGGeometry:
             self.steps,
             self.dt,
         )
+        if self.ab is not None:
+            logger.info(
+                "DGTD %s uses %s with %d elements at h, %d at 2h, and Yee edges at %dh",
+                grid.name,
+                spec.time_integrator,
+                self.metadata["fast_elements"],
+                self.metadata["slow_elements"],
+                self.metadata["yee_time_stride"],
+            )
 
     def write_mesh(self, path):
         """Publish a complete MSH file, preserving the input on preview of a saved mesh."""
@@ -115,6 +142,8 @@ class DGGeometry:
     def write_hdf5(self, group, backend):
         group.attrs.update(self.metadata)
         group.attrs["backend"] = backend
+        if self.ab is not None:
+            group.create_dataset("element_time_stride", data=self.ab.strides, compression="gzip")
         for key in ("vertices", "tet", "tri", "tet_group", "tri_group"):
             group.create_dataset(key, data=self.mesh[key], compression="gzip", shuffle=True)
         for key in ("tet_names", "tri_names"):
@@ -155,8 +184,14 @@ class DGTDRuntime:
         self.write_e = backend.fields(grid, "E", link.edge_ids, edges, store=True)
         self.drive = backend.matrix(link.drive, edges, trace)
         self.return_current = backend.matrix(link.feedback, state, edge_rhs, forcing)
-        self.maxwell = backend.maxwell(op, state, trace, flux, rhs)
+        wall_storage = [backend.zeros(max(1, op.history_size)) for _ in range(2)]
+        self.maxwell = backend.maxwell(op, state, trace, flux, rhs, wall_storage)
         self.stage = backend.integrator(state, residual, rhs)
+        self.ab = None
+        if geometry.ab is not None:
+            self.ab = ABStepper(
+                backend, op, link, geometry.ab, state, rhs, trace, flux, forcing, wall_storage
+            )
         self.sample = {}
         for field, (ids, matrix) in (("E", link.sample_e), ("H", link.sample_h)):
             samples = backend.zeros(len(ids))
@@ -166,14 +201,20 @@ class DGTDRuntime:
             )
 
     def _half_step(self):
-        for _ in range(self.steps):
-            for i, (a, b) in enumerate(zip(RK_A, RK_B)):
-                self.drive()
-                self.maxwell(i)
-                self.return_current()
-                self.stage(a, b, self.dt)
-            if self.dynamic_wall:
-                self.maxwell(5)
+        if self.ab is not None:
+            self.ab.half_step(self._rk_tick)
+        else:
+            for _ in range(self.steps):
+                self._rk_tick()
+
+    def _rk_tick(self):
+        for i, (a, b) in enumerate(zip(RK_A, RK_B)):
+            self.drive()
+            self.maxwell(i)
+            self.return_current()
+            self.stage(a, b, self.dt)
+        if self.dynamic_wall:
+            self.maxwell(5)
 
     def magnetic(self):
         # Exterior H is now at n+1/2. Hold its circulation over [n,n+1].

@@ -172,7 +172,8 @@ class DGOperator:
         diameter = 2 / self.faces[:, :, 3].sum(axis=1)
         speed = np.sqrt(self.medium[:, 0] * self.medium[:, 1])
         rate = (spec.order + 1) ** 2 * speed / diameter + self.medium[:, 2:4].max(axis=1)
-        self.dt_limit = spec.courant / rate.max()
+        self.dt_limits = spec.courant / rate
+        self.dt_limit = self.dt_limits.min()
         if not np.isfinite(self.dt_limit) or self.dt_limit <= 0 or self.history_size > index_limit:
             raise ValueError("DGTD mesh exceeds numeric or device index limits")
         digest = hashlib.sha256()
@@ -211,6 +212,27 @@ class DGOperator:
                     coeff = np.r_[F.ravel(), g0, g1]
                 self.wall_coeff[pos : pos + len(coeff)] = coeff
                 pos += len(coeff)
+
+    def ab_wall_coefficients(self, dt):
+        """Endpoint x and interval-mean Cx for a quadratic outgoing characteristic."""
+        coefficients = self.wall_coeff.copy()
+        # Initial value, first and second derivative in normalized time,
+        # from samples at 0, -1 and -2 local steps.
+        polynomial = np.array([[1, 0, 0], [1.5, -2, 0.5], [1, -2, 1]])
+        for offset, (law, impedance) in self.dynamic_laws.items():
+            n = law.order
+            augmented = np.zeros((n + 4, n + 4))
+            augmented[:n, :n] = dt * (law.A - np.outer(law.B, law.C) / (impedance + law.D))
+            augmented[:n, n] = dt * law.B / (impedance + law.D)
+            augmented[n, n + 1] = augmented[n + 1, n + 2] = 1
+            augmented[-1, :n] = law.C
+            response = expm(augmented)
+            weights = response[:, n : n + 3] @ polynomial
+            packed = np.r_[
+                response[-1, :n], weights[-1], response[:n, :n].ravel(), weights[:n].ravel()
+            ]
+            coefficients[offset + 1 : offset + 1 + len(packed)] = packed
+        return coefficients
 
     @staticmethod
     def _media(mesh, spec, materials, eps0, mu0):

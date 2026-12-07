@@ -10,7 +10,7 @@ from pathlib import Path
 import gprMax
 
 
-def scene(order=2, match_yee=False):
+def scene(order=2, match_yee=False, time_integrator="rk4"):
     model = gprMax.Scene()
     model.add(gprMax.Domain(p1=(0.09,) * 3))
     model.add(gprMax.Discretisation(p1=(0.003,) * 3))
@@ -23,7 +23,11 @@ def scene(order=2, match_yee=False):
     )
     model.add(gprMax.Rx(p1=(0.060, 0.042, 0.042), id="transmitted"))
     patch = gprMax.DGTDPatch(
-        Path(__file__).with_suffix(".geo"), length_scale=1e-3, order=order, match_yee=match_yee
+        Path(__file__).with_suffix(".geo"),
+        length_scale=1e-3,
+        order=order,
+        match_yee=match_yee,
+        time_integrator=time_integrator,
     )
     fine = gprMax.SubGridHSG(p1=(0.030,) * 3, p2=(0.054,) * 3, ratio=3, id="fine", dgtd=patch)
     fine.add(gprMax.Material(er=3, se=0.005, mr=1, sm=0, id="dielectric"))
@@ -36,6 +40,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--order", type=int, choices=range(1, 5), default=2)
     parser.add_argument("--gpu", type=int)
+    parser.add_argument("--time-integrator", choices=("rk4", "ab3", "lts-ab3"), default="rk4")
     parser.add_argument("--output", type=Path, default=Path("dgtd_sphere"))
     parser.add_argument(
         "--match-yee", action="store_true", help="Split each fine Yee face into two triangles."
@@ -46,7 +51,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     backend = {} if args.gpu is None else {"gpu": [args.gpu]}
     gprMax.run(
-        scenes=[scene(args.order, args.match_yee)],
+        scenes=[scene(args.order, args.match_yee, args.time_integrator)],
         outputfile=args.output,
         subgrid=True,
         autotranslate=True,

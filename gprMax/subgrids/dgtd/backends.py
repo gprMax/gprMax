@@ -1,5 +1,6 @@
 """Resident DG fields, surface transfers and time integration on OpenMP or CUDA."""
 
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -16,7 +17,16 @@ class OpenMP:
     def zeros(size):
         return np.zeros(size, dtype=np.float64)
 
-    def maxwell(self, op, state, drive, flux, rhs):
+    @staticmethod
+    def buffer(array):
+        return np.ascontiguousarray(array).ravel()
+
+    def ab_kernel(self, name, count, signature, *fixed):
+        return partial(getattr(self.kernels, name), self.threads, *fixed)
+
+    def maxwell(self, op, state, drive, flux, rhs, wall_storage=None):
+        if wall_storage is None:
+            wall_storage = [self.zeros(max(1, op.history_size)) for _ in range(2)]
         faces = (
             self.threads,
             op.n,
@@ -30,8 +40,7 @@ class OpenMP:
             state,
             drive,
             flux,
-            self.zeros(max(1, op.history_size)),
-            self.zeros(max(1, op.history_size)),
+            *wall_storage,
         )
         volume = (
             self.threads,
@@ -125,7 +134,15 @@ class CUDA:
 
         return run
 
-    def maxwell(self, op, state, drive, flux, rhs):
+    def buffer(self, array):
+        return self.gpuarray.to_gpu(np.ascontiguousarray(array).ravel())
+
+    def ab_kernel(self, name, count, signature, *fixed):
+        return self._launch(name, count, signature, *(getattr(x, "gpudata", x) for x in fixed))
+
+    def maxwell(self, op, state, drive, flux, rhs, wall_storage=None):
+        if wall_storage is None:
+            wall_storage = [self.zeros(max(1, op.history_size)) for _ in range(2)]
         medium = self._upload(op.medium)
         faces = self._launch(
             "face_rhs",
@@ -142,8 +159,7 @@ class CUDA:
             state.gpudata,
             drive.gpudata,
             flux.gpudata,
-            self.zeros(max(1, op.history_size)).gpudata,
-            self.zeros(max(1, op.history_size)).gpudata,
+            *(a.gpudata for a in wall_storage),
         )
         volume = self._launch(
             "volume_rhs",

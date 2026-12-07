@@ -71,7 +71,7 @@ CAD coupling faces bounded by four straight Cartesian edges. Gmsh then
 splits each Yee face into two matching triangles, and gprMax checks the mesh.
 Interior tetrahedra remain unstructured in both cases.
 
-An upwind Maxwell flux handles interior material jumps. A five-stage
+An upwind Maxwell flux handles interior material jumps. By default a five-stage
 fourth-order Runge–Kutta scheme advances the volume fields and boundary
 electric edges within each fine Yee half step. The exterior magnetic
 circulation is sampled at the Yee midpoint. The smallest element, fastest
@@ -82,5 +82,22 @@ characteristics. On CPU the face and volume kernels use Cython/OpenMP. On
 CUDA the field state, impedance history, and both transfers stay on the same
 device as the surrounding grid. Geometry and sparse operators are built on
 the host. The solver still allocates and updates the enclosing Yee arrays.
+
+Set ``time_integrator="lts-ab3"`` on ``DGTDPatch`` for two-rate third-order
+Adams–Bashforth integration. Select ``"ab3"`` for a uniform-step comparison.
+Both use the same fine time step :math:`h` at the same ``courant`` (default
+0.25 for AB3). The local CFL estimate uses the insphere diameter, material
+wave speed, loss rate and field degree of each tetrahedron. Elements that
+can take :math:`2h` advance once for every two updates of the fast elements.
+The Yee boundary edges and all tetrahedra touching the Yee surface share
+the fastest rate required there. Both tiers meet at each Yee half step.
+
+RK4 startup supplies two prior samples at each tier's own step. At a shared
+face, the fast elements use the interval means of a quadratic through the last
+three slow traces. The slow elements use the mean of the two fast traces
+integrated over the same interval. The linear upwind flux therefore transfers
+equal and opposite integrated numerical flux across the face. Each impedance
+face advances its own ADE state with a matrix exponential driven by the
+quadratic outgoing characteristic. The surrounding Yee update is second order.
 
 Testing of the Yee-DGTD interface is ongoing.
