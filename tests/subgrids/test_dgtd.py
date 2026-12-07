@@ -142,7 +142,7 @@ def test_ab_schedule_honours_local_limits_and_groups_yee_edges():
 
 
 @pytest.mark.parametrize("strides", [(1, 1), (1, 2), (2, 1)])
-def test_ab3_temporal_order_against_exact_semidiscrete_maxwell(strides, record_property):
+def test_ab3_temporal_order_against_exact_semidiscrete_maxwell(strides, record_testsuite_property):
     from scipy.linalg import expm
 
     op = _two_tets(2, "pec")
@@ -181,7 +181,7 @@ def test_ab3_temporal_order_against_exact_semidiscrete_maxwell(strides, record_p
             stepper.half_step(rk_tick)
         errors.append(np.linalg.norm(state - exact))
     orders = np.log2(np.array(errors[:-1]) / errors[1:])
-    record_property("temporal_orders", orders.tolist())
+    record_testsuite_property(f"ab3_temporal_orders_{strides[0]}_{strides[1]}", orders.tolist())
     assert np.min(orders) > 2.85, (errors, orders)
 
 
