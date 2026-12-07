@@ -125,6 +125,13 @@ Python object or use its deterministic ID. Sources omitted from a case are
 inactive; receivers omitted from a case keep their original position and are
 recorded, unless their state sets ``record=False``.
 
+A user-supplied ``id`` (``id='measurement'`` below, or the fourth ``#rx``
+field in an input file) is an alias for the object's generated study ID. Each
+ID must be unambiguous: an ID that repeats another object's ID, or that
+matches the ID generated for any object in the study (naming the first of two
+receivers ``rx_2``, for example), is rejected with an error rather than
+resolved to one of the two candidates.
+
 .. code-block:: python
 
     source = gprMax.HertzianDipole(

@@ -308,6 +308,7 @@ class Study:
                 "VoltageSource reuse is available through PortStudy so its fixed terminal "
                 "resistance and automatic source-owned port are validated together."
             )
+        bound_objects: list[Any] = []
         for object_type, prefix in supported:
             index = 0
             for user_object in all_objects:
@@ -318,15 +319,25 @@ class Study:
                 setattr(user_object, "_study_id", study_id)
                 registry[study_id] = user_object
                 reference_ids[id(user_object)] = study_id
-                explicit_id = getattr(user_object, "id", None)
-                if explicit_id:
-                    explicit_id = str(explicit_id)
-                    if explicit_id == study_id:
-                        aliases[explicit_id] = study_id
-                    elif explicit_id in aliases or explicit_id in registry:
-                        raise ValueError(f"Study object alias '{explicit_id}' is not unique.")
-                    else:
-                        aliases[explicit_id] = study_id
+                bound_objects.append(user_object)
+
+        # Alias uniqueness is checked against the complete canonical registry,
+        # so an explicit ID that matches any object's generated study ID is
+        # rejected even when that object is processed later in the loop above.
+        # Checking during registration alone would let the first receiver's
+        # explicit ID "rx_2" silently shadow the second receiver's own ID.
+        for user_object in bound_objects:
+            explicit_id = getattr(user_object, "id", None)
+            if not explicit_id:
+                continue
+            explicit_id = str(explicit_id)
+            study_id = reference_ids[id(user_object)]
+            if explicit_id == study_id:
+                aliases[explicit_id] = study_id
+            elif explicit_id in aliases or explicit_id in registry:
+                raise ValueError(f"Study object alias '{explicit_id}' is not unique.")
+            else:
+                aliases[explicit_id] = study_id
 
         if not registry:
             raise ValueError(

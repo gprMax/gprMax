@@ -55,6 +55,15 @@ Eigenmode ports
   a physical wall, so a closed guide reduced by symmetry is classified like the
   full guide instead of reporting insufficient exterior geometry.
 
+Scenes, studies and subgrids
+----------------------------
+
+* Study object IDs are now checked against every generated study ID before a
+  case runs. A user-supplied ``id`` that matches the ID generated for another
+  object in the study, such as naming the first of two receivers ``rx_2``,
+  used to be accepted and silently redirected that study object's cases to
+  the wrong source or receiver; it is now rejected with an error.
+
 The `changes since 4.0.2
 <https://github.com/gprMax/gprMax/compare/v.4.0.2...master>`_ lists revisions
 merged since the last release.
