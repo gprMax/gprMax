@@ -406,7 +406,7 @@ def test_port_rim_does_not_supply_physical_enclosure(monkeypatch, enclosed):
 
     source.tracking_diagnostics = {}
     source.mpi_coordinator = False
-    source.verification = "fast"
+    assert source.verification == "fast"
     assert tracking._edge_fraction(solver, 0) > source.tracking_config.edge_fraction_max
     record = tracking.assess_anchor_quality(source, grid, (source.frequency,), (solver,), (1,))[0]
     assert record["physical_enclosure"] is enclosed
