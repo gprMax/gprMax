@@ -16,11 +16,13 @@
 # along with gprMax. If not, see <https://www.gnu.org/licenses/>.
 
 import logging
+from pathlib import Path
 
 import numpy as np
 
 import gprMax.config as config
 from gprMax.ntff.frequency_domain import WINDOWS as NTFF_WINDOWS
+from gprMax.snapshots import Snapshot as SnapshotWriter
 from gprMax.surface_impedance_presets import DEFAULT_METAL_FIT_ORDER, DEFAULT_METAL_FIT_TOLERANCE
 
 from .user_objects.cmds_multiuse import (
@@ -92,6 +94,10 @@ from .user_objects.cmds_output import (
 from .user_objects.cmds_singleuse import PMLFormulation
 
 logger = logging.getLogger(__name__)
+
+# Suffixes of a #snapshot filename that name a file format: the supported
+# formats plus the retired VTK ones, which Snapshot rejects with a clear error.
+SNAPSHOT_FILENAME_SUFFIXES = (*SnapshotWriter.fileexts, ".vti", ".vtk")
 
 
 def process_multicmds(multicmds):
@@ -1038,10 +1044,13 @@ def process_multicmds(multicmds):
             p2 = (float(tmp[3]), float(tmp[4]), float(tmp[5]))
             dl = (float(tmp[6]), float(tmp[7]), float(tmp[8]))
             filename = tmp[10]
-            if "." in filename:
-                fileext = "." + filename.split(".")[-1]
-            else:
-                fileext = None
+            # Only treat the suffix as a file format when it is one: a dotted
+            # name such as snap_t1.5ns keeps its dots and gets the default
+            # format, as it already does through the Python API. Legacy VTK
+            # suffixes are passed through so they still get the clear
+            # "not a valid format" error from Snapshot.
+            suffix = Path(filename).suffix
+            fileext = suffix if suffix in SNAPSHOT_FILENAME_SUFFIXES else None
 
             try:
                 iterations = int(tmp[9])

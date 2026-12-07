@@ -352,7 +352,7 @@ class EigenmodeSource(Source):
         from gprMax.eigenmode_config import EigenmodeTrackingConfig
 
         self.tracking = "legacy"
-        self.verification = "full"
+        self.verification = "fast"
         self.tracking_config = EigenmodeTrackingConfig()
         self.tracking_diagnostics = None
         self.anchor_quality_diagnostics = []
