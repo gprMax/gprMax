@@ -6,6 +6,7 @@ import h5py
 import numpy as np
 
 from gprMax._version import __version__
+from gprMax.toolboxes.Utilities.output_paths import atomic_output_path
 
 
 def write_eigenmode_fields(path, grid, ports=()):
@@ -19,8 +20,8 @@ def write_eigenmode_fields(path, grid, ports=()):
     if missing or not monitors:
         raise ValueError(f"Eigenmode field output has missing/unprepared ports: {sorted(missing)}")
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with h5py.File(path, "w") as output:
+    path.resolve().parent.mkdir(parents=True, exist_ok=True)
+    with atomic_output_path(path) as temporary, h5py.File(temporary, "w") as output:
         output.attrs.update(
             schema="gprmax-eigenmode-fields",
             schema_version=2,
