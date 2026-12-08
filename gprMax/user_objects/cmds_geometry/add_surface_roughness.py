@@ -53,9 +53,17 @@ class AddSurfaceRoughness(GeometryUserObject):
     def hash(self):
         return "#add_surface_roughness"
 
-    _allowed_kwargs = frozenset({
-        "frac_dim", "fractal_box_id", "limits", "p1", "p2", "seed", "weighting",
-    })
+    _allowed_kwargs = frozenset(
+        {
+            "frac_dim",
+            "fractal_box_id",
+            "limits",
+            "p1",
+            "p2",
+            "seed",
+            "weighting",
+        }
+    )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -69,7 +77,7 @@ class AddSurfaceRoughness(GeometryUserObject):
             limits = np.array(self.kwargs["limits"])
             fractal_box_id = self.kwargs["fractal_box_id"]
         except KeyError:
-            logger.exception(f"{self.__str__()} incorrect parameters")
+            logger.error(f"{self.__str__()} incorrect parameters")
             raise
 
         try:
@@ -122,9 +130,7 @@ class AddSurfaceRoughness(GeometryUserObject):
             )
         p1_ranged = uip.resolve_inf_point(p1, role="lower")
         p2_ranged = uip.resolve_inf_point(p2, role="upper")
-        if flat_axis is not None and (
-            np.isinf(p1_arr[flat_axis]) or np.isinf(p2_arr[flat_axis])
-        ):
+        if flat_axis is not None and (np.isinf(p1_arr[flat_axis]) or np.isinf(p2_arr[flat_axis])):
             p1_single = uip.resolve_inf_point(p1, role=None)
             p2_single = uip.resolve_inf_point(p2, role=None)
             p1 = tuple(p1_single[a] if a == flat_axis else p1_ranged[a] for a in range(3))
@@ -241,6 +247,27 @@ class AddSurfaceRoughness(GeometryUserObject):
         # if the fractal surface has been applied in the minus or plus
         # direction).
         uip.point_within_bounds(grid_bound, f"{self.__str__()}")
+
+        # A rough surface needs at least two spectral samples to carry any
+        # variation. A footprint that discretises to a single cell in both
+        # in-plane directions (e.g. a 1x1-cell patch, or one that rounds
+        # down to it, like 1.4 x 1.4 cells) has a one-sample spectrum:
+        # zeroing the DC component zeroes the whole field, so the
+        # generator's min/max rescale would divide by zero. Reject it here
+        # with a geometry-level message; a 1-cell-wide strip (1xN or Nx1)
+        # still varies along its long axis and is accepted.
+        inplane_extents = [
+            discretised_p2[axis] - discretised_p1[axis]
+            for axis in range(3)
+            if discretised_p1[axis] != discretised_p2[axis]
+        ]
+        if inplane_extents[0] < 2 and inplane_extents[1] < 2:
+            raise ValueError(
+                f"{self.__str__()} requires a surface that is at least 2 cells in size in at"
+                " least one in-plane direction (a single cell in both directions cannot"
+                f" express any surface roughness variation); the requested surface is"
+                f" {inplane_extents[0]} x {inplane_extents[1]} cells"
+            )
 
         surface = grid.create_fractal_surface(xs, xf, ys, yf, zs, zf, frac_dim, seed)
         surface.surfaceID = requestedsurface

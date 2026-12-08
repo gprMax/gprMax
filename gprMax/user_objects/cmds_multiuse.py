@@ -70,6 +70,16 @@ from gprMax.waveforms import Waveform as WaveformUser
 
 logger = logging.getLogger(__name__)
 
+
+def _format_point(point) -> str:
+    """Format coordinates for a log message, e.g. ``(0.005, 0)``.
+
+    Formatting each value with ``:g`` keeps NumPy scalars from printing as
+    ``np.float64(0.005)``, as they do inside a tuple with NumPy 2.
+    """
+    return "(" + ", ".join(f"{value:g}" for value in point) + ")"
+
+
 # Keep this module importable before ``gprMax.ports``: that module imports the
 # NTFF package, whose public interface in turn imports the port evaluators.
 # The local value is the public default used by the port layer.
@@ -366,10 +376,19 @@ class Waveform(GridUserObject):
     def hash(self):
         return "#waveform"
 
-    _allowed_kwargs = frozenset({
-        "amp", "fill_value", "freq", "id", "kind", "user_func", "user_time", "user_values",
-        "wave_type",
-    })
+    _allowed_kwargs = frozenset(
+        {
+            "amp",
+            "fill_value",
+            "freq",
+            "id",
+            "kind",
+            "user_func",
+            "user_time",
+            "user_values",
+            "wave_type",
+        }
+    )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -383,10 +402,12 @@ class Waveform(GridUserObject):
             )
             raise
         if wavetype not in WaveformUser.types:
-            logger.exception(
-                f"{self.params_str()} must have one of the following types {','.join(WaveformUser.types)}."
+            message = (
+                f"{self.params_str()} must have one of the following types "
+                f"{','.join(WaveformUser.types)}."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         if wavetype != "user":
             try:
@@ -407,8 +428,9 @@ class Waveform(GridUserObject):
                 logger.error(message)
                 raise ValueError(message)
             if any(x.ID == ID for x in grid.waveforms):
-                logger.exception(self.params_str() + (f" with ID {ID} already exists."))
-                raise ValueError
+                message = self.params_str() + (f" with ID {ID} already exists.")
+                logger.error(message)
+                raise ValueError(message)
 
             w = WaveformUser()
             w.ID = ID
@@ -439,15 +461,16 @@ class Waveform(GridUserObject):
                 raise
 
             if any(x.ID == ID for x in grid.waveforms):
-                logger.exception(self.params_str() + (f" with ID {ID} already exists."))
-                raise ValueError
+                message = self.params_str() + (f" with ID {ID} already exists.")
+                logger.error(message)
+                raise ValueError(message)
 
             if "user_func" in self.kwargs and "user_values" in self.kwargs:
                 msg = (
                     self.params_str() + " a user-defined waveform requires exactly one of "
                     "'user_func' or 'user_values', not both."
                 )
-                logger.exception(msg)
+                logger.error(msg)
                 raise ValueError(msg)
 
             w = WaveformUser()
@@ -458,7 +481,7 @@ class Waveform(GridUserObject):
                 userfunc = self.kwargs["user_func"]
                 if not callable(userfunc):
                     msg = self.params_str() + " 'user_func' must be a callable."
-                    logger.exception(msg)
+                    logger.error(msg)
                     raise ValueError(msg)
                 # Smoke-test at build time so a broken signature or a return
                 # type fails fast here, before any more expensive grid
@@ -540,7 +563,7 @@ class Waveform(GridUserObject):
                     self.params_str() + " a user-defined waveform requires either 'user_func' "
                     "or 'user_values'."
                 )
-                logger.exception(msg)
+                logger.error(msg)
                 raise ValueError(msg)
 
         grid.waveforms.append(w)
@@ -2080,7 +2103,7 @@ class MagneticFrillSource(GridUserObject):
         )
 
 
-def _dpw_tfsf_corners(uip, p1, p2, params_str):
+def _dpw_tfsf_corners(uip, p1, p2, params_str, is_axial=False):
     """Discretises and validates the TFSF box corners for a discrete plane
     wave, shared by all three #plane_wave_* builders.
 
@@ -2097,7 +2120,10 @@ def _dpw_tfsf_corners(uip, p1, p2, params_str):
     their meaning.
 
     Also enforces start < stop on the free (in-plane) axes - all three
-    axes in 3D.
+    axes in 3D - and, for the non-axial commands, that no free-axis face
+    lies on a domain boundary. The axial command is exempt: its auxiliary
+    1D grid is two-sided and its documented half-space models span the
+    domain.
 
     Returns:
         start, stop: discretised corner index arrays.
@@ -2148,12 +2174,43 @@ def _dpw_tfsf_corners(uip, p1, p2, params_str):
         if is_2d and ax == inv:
             continue
         if start[ax] >= stop[ax]:
-            logger.exception(
+            message = (
                 f"{params_str} the lower TFSF box corner must be strictly "
                 f"less than the upper corner on the {'xyz'[ax]}-axis "
                 f"(got indices {start[ax]} and {stop[ax]})."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
+
+    # A box face on the domain boundary has no scattered-field region beyond
+    # it, and the correction at that face would write onto the wall plane
+    # while its 1D sample index looks one cell outside the domain projection,
+    # where the non-axial auxiliary grid has no cells. Axial waves keep a
+    # two-sided 1D grid with room beyond both faces, so they may span the
+    # domain.
+    if not is_axial:
+        global_size = np.asarray(
+            getattr(uip.grid, "global_size", (uip.grid.nx, uip.grid.ny, uip.grid.nz)),
+            dtype=np.int32,
+        )
+        for ax in range(3):
+            if is_2d and ax == inv:
+                continue
+            if start[ax] < 1 or stop[ax] > global_size[ax] - 1:
+                lower = start[ax] < 1
+                letter = "xyz"[ax]
+                face = f"{letter}0" if lower else f"{letter}max"
+                index = start[ax] if lower else stop[ax]
+                message = (
+                    f"{params_str} the TFSF box must lie strictly inside the "
+                    f"domain: its {letter}-face at index {index} coincides "
+                    f"with the {face} domain boundary. Move the box at "
+                    f"least one cell inside on every axis, or use "
+                    f"#plane_wave_axial for normally incident waves that "
+                    f"fill or half-fill the domain."
+                )
+                logger.error(message)
+                raise ValueError(message)
 
     return start, stop
 
@@ -2216,11 +2273,22 @@ class DiscretePlaneWaveAngles(GridUserObject):
     def hash(self):
         return "#plane_wave_angles"
 
-    _allowed_kwargs = frozenset({
-        "material_id", "max_angle_diff", "p1", "p2", "phi", "precompute", "psi", "theta",
-        "waveform_id", "start", "stop",
-        *_DPW_TERMINATION_KWARGS,
-    })
+    _allowed_kwargs = frozenset(
+        {
+            "material_id",
+            "max_angle_diff",
+            "p1",
+            "p2",
+            "phi",
+            "precompute",
+            "psi",
+            "theta",
+            "waveform_id",
+            "start",
+            "stop",
+            *_DPW_TERMINATION_KWARGS,
+        }
+    )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -2270,36 +2338,37 @@ class DiscretePlaneWaveAngles(GridUserObject):
 
         # Check if there is a waveformID in the waveforms list
         if not any(x.ID == waveform_id for x in grid.waveforms):
-            logger.exception(
+            message = (
                 f"{self.params_str()} there is no waveform " + f"with the identifier {waveform_id}."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         # Check if there is a materialID in the materials list
         if not any(x.ID == material_id for x in grid.materials):
-            logger.exception(
+            message = (
                 f"{self.params_str()} there is no material " + f"with the identifier {material_id}."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         # Check angles
         if not np.isfinite(theta) or theta < 0 or theta > 180:
-            logger.exception(
-                f"{self.params_str()} Polar angle theta must be between 0 and 180 degrees."
-            )
-            raise ValueError
+            message = f"{self.params_str()} Polar angle theta must be between 0 and 180 degrees."
+            logger.error(message)
+            raise ValueError(message)
 
         if not np.isfinite(phi) or phi < 0 or phi > 360:
-            logger.exception(
-                f"{self.params_str()} Azimuthal angle phi must be between 0 and 360 degrees."
-            )
-            raise ValueError
+            message = f"{self.params_str()} Azimuthal angle phi must be between 0 and 360 degrees."
+            logger.error(message)
+            raise ValueError(message)
 
         if not np.isfinite(psi) or psi < 0 or psi > 360:
-            logger.exception(
+            message = (
                 f"{self.params_str()} Polarisation angle psi must be between 0 and 360 degrees."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
         if not np.isfinite(max_angle_diff) or max_angle_diff <= 0:
             raise ValueError(f"{self.params_str()} max_angle_diff must be finite and positive")
 
@@ -2409,11 +2478,20 @@ class DiscretePlaneWaveVector(GridUserObject):
     def hash(self):
         return "#plane_wave_vector"
 
-    _allowed_kwargs = frozenset({
-        "m_vec", "material_id", "p1", "p2", "precompute", "psi", "waveform_id", "start",
-        "stop",
-        *_DPW_TERMINATION_KWARGS,
-    })
+    _allowed_kwargs = frozenset(
+        {
+            "m_vec",
+            "material_id",
+            "p1",
+            "p2",
+            "precompute",
+            "psi",
+            "waveform_id",
+            "start",
+            "stop",
+            *_DPW_TERMINATION_KWARGS,
+        }
+    )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -2443,25 +2521,28 @@ class DiscretePlaneWaveVector(GridUserObject):
 
         # Check if there is a waveformID in the waveforms list
         if not any(x.ID == waveform_id for x in grid.waveforms):
-            logger.exception(
+            message = (
                 f"{self.params_str()} there is no waveform " + f"with the identifier {waveform_id}."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         # Check if there is a materialID in the materials list
         if not any(x.ID == material_id for x in grid.materials):
-            logger.exception(
+            message = (
                 f"{self.params_str()} there is no material " + f"with the identifier {material_id}."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         # Check angle
 
         if not np.isfinite(psi) or psi < 0 or psi > 360:
-            logger.exception(
+            message = (
                 f"{self.params_str()} Polarisation angle psi must be between 0 and 360 degrees."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         m_values = np.asarray(m_vec)
         if (
@@ -2586,10 +2667,19 @@ class DiscretePlaneWaveAxial(GridUserObject):
     def hash(self):
         return "#plane_wave_axial"
 
-    _allowed_kwargs = frozenset({
-        "axis", "p1", "p2", "precompute", "psi", "waveform_id", "start", "stop",
-        *_DPW_TERMINATION_KWARGS,
-    })
+    _allowed_kwargs = frozenset(
+        {
+            "axis",
+            "p1",
+            "p2",
+            "precompute",
+            "psi",
+            "waveform_id",
+            "start",
+            "stop",
+            *_DPW_TERMINATION_KWARGS,
+        }
+    )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -2613,20 +2703,22 @@ class DiscretePlaneWaveAxial(GridUserObject):
 
         # Check if there is a waveformID in the waveforms list
         if not any(x.ID == waveform_id for x in grid.waveforms):
-            logger.exception(
+            message = (
                 f"{self.params_str()} there is no waveform " + f"with the identifier {waveform_id}."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         # Check polarisation angle
         if not np.isfinite(psi) or psi < 0 or psi > 360:
-            logger.exception(
+            message = (
                 f"{self.params_str()} Polarisation angle psi must be between 0 and 360 degrees."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         uip = self._create_uip(grid)
-        start, stop = _dpw_tfsf_corners(uip, p1, p2, self.params_str())
+        start, stop = _dpw_tfsf_corners(uip, p1, p2, self.params_str(), is_axial=True)
 
         DPW = DiscretePlaneWaveUser(grid)
         DPW.corners = np.array([*start, *stop], dtype=np.int32)
@@ -2656,17 +2748,19 @@ class DiscretePlaneWaveAxial(GridUserObject):
             DPW.theta = 0.0
             DPW.phi = 0.0
         else:
-            logger.exception(f"{self.params_str()} DPW Axis must be x, y, or z.")
-            raise ValueError
+            message = f"{self.params_str()} DPW Axis must be x, y, or z."
+            logger.error(message)
+            raise ValueError(message)
 
         # In a 2D model the propagation axis must be in-plane.
         mode = config.get_model_config().mode
         if mode.startswith("2D") and axis.lower() == mode[-1]:
-            logger.exception(
+            message = (
                 f"{self.params_str()} in {mode} mode the propagation axis must be "
                 f"in-plane; '{axis.lower()}' is the invariant axis."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         startstop = _configure_dpw_time_window(self, DPW, grid)
 
@@ -2720,9 +2814,17 @@ class EigenmodeBand(GridUserObject):
     def hash(self):
         return "#eigenmode_band"
 
-    _allowed_kwargs = frozenset({
-        "fmax", "fmin", "frequencies", "id", "points", "spectral_threshold", "transition",
-    })
+    _allowed_kwargs = frozenset(
+        {
+            "fmax",
+            "fmin",
+            "frequencies",
+            "id",
+            "points",
+            "spectral_threshold",
+            "transition",
+        }
+    )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -2823,15 +2925,14 @@ class EigenmodePort(GridUserObject):
             valid nonorthogonal directions.
             None preserves the current assignment. Physical selection requires a
             3D cross-section and independent transverse directions.
-        tracking (str): Mode tracking method. One of 'legacy' or 'auto'.
-            ``'legacy'`` keeps solver ordering and manual ``degenerate`` groups;
-            the experimental ``'auto'`` adds branch tracking, automatic degeneracy
-            detection and symmetry-based basis selection for eligible degenerate
-            spans (default ``'legacy'``).
-        verification (str): Quality checks for automatic tracking. One of 'full'
-            or 'fast'. ``'full'`` adds finer-mesh and open-window verification
-            solves; ``'fast'`` checks residuals and edge fields only (default
-            ``'full'``).
+        tracking (str): The default ``'legacy'`` follows solver ordering and
+            uses manually declared ``degenerate`` groups. Use ``'auto'`` to
+            match branches across anchors and select a consistent basis
+            within detected degenerate groups.
+        verification (str): Quality checks for automatic tracking. The default ``'fast'``
+            checks residuals and edge fields on the original mesh. Select
+            ``'full'`` to test mesh convergence or to check an open guide on
+            larger port windows.
         tracking_config (EigenmodeTrackingConfig, mapping or None): Numerical
             thresholds and solve limits for automatic tracking, as a
             :class:`gprMax.EigenmodeTrackingConfig` or a mapping of its field names
@@ -2847,10 +2948,22 @@ class EigenmodePort(GridUserObject):
     def hash(self):
         return "#eigenmode_port"
 
-    _allowed_kwargs = frozenset({
-        "anchors", "degenerate", "direction", "mode_polarizations", "modes", "p1", "p2",
-        "plot_fields", "port", "tracking", "tracking_config", "verification",
-    })
+    _allowed_kwargs = frozenset(
+        {
+            "anchors",
+            "degenerate",
+            "direction",
+            "mode_polarizations",
+            "modes",
+            "p1",
+            "p2",
+            "plot_fields",
+            "port",
+            "tracking",
+            "tracking_config",
+            "verification",
+        }
+    )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -2921,7 +3034,7 @@ class EigenmodePort(GridUserObject):
         from gprMax.eigenmode_tracking import normalize_groups, normalize_polarizations
 
         tracking = str(self.kwargs.get("tracking", "legacy")).lower()
-        verification = str(self.kwargs.get("verification", "full")).lower()
+        verification = str(self.kwargs.get("verification", "fast")).lower()
         if tracking not in ("legacy", "auto"):
             raise ValueError(f"{self.params_str()} tracking must be legacy or auto.")
         if verification not in ("full", "fast"):
@@ -2929,13 +3042,14 @@ class EigenmodePort(GridUserObject):
         tracking_config = EigenmodeTrackingConfig.from_value(self.kwargs.get("tracking_config"))
 
         degenerate = (
-            ()
-            if tracking == "auto"
-            else normalize_groups(self.kwargs.get("degenerate"), modes)
+            () if tracking == "auto" else normalize_groups(self.kwargs.get("degenerate"), modes)
         )
         polarization_input = self.kwargs.get("mode_polarizations")
         mode_polarizations = normalize_polarizations(
-            polarization_input, degenerate, normal_axis, invariant_axis,
+            polarization_input,
+            degenerate,
+            normal_axis,
+            invariant_axis,
             unresolved=tracking == "auto" and not degenerate,
         )
         plot_fields = self.kwargs.get("plot_fields")
@@ -3104,10 +3218,20 @@ class EigenmodeExcitation(GridUserObject):
     def hash(self):
         return "#eigenmode_excitation"
 
-    _allowed_kwargs = frozenset({
-        "amplitude", "delay_s", "frequencies", "frequency", "mode", "phase_deg",
-        "plot_waveform", "port", "power", "waveform",
-    })
+    _allowed_kwargs = frozenset(
+        {
+            "amplitude",
+            "delay_s",
+            "frequencies",
+            "frequency",
+            "mode",
+            "phase_deg",
+            "plot_waveform",
+            "port",
+            "power",
+            "waveform",
+        }
+    )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -3486,11 +3610,27 @@ class _EigenmodeSourceBuilder(GridUserObject):
     def hash(self):
         return "#eigenmode_port"
 
-    _allowed_kwargs = frozenset({
-        "dft_frequencies", "dft_points", "dft_start", "dft_stop", "direction",
-        "frequencies", "frequency", "mode_count", "mode_index", "normal", "p1", "p2",
-        "plot_fields", "port_index", "spectral_threshold", "w", "waveform_id",
-    })
+    _allowed_kwargs = frozenset(
+        {
+            "dft_frequencies",
+            "dft_points",
+            "dft_start",
+            "dft_stop",
+            "direction",
+            "frequencies",
+            "frequency",
+            "mode_count",
+            "mode_index",
+            "normal",
+            "p1",
+            "p2",
+            "plot_fields",
+            "port_index",
+            "spectral_threshold",
+            "w",
+            "waveform_id",
+        }
+    )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -3547,16 +3687,19 @@ class _EigenmodeSourceBuilder(GridUserObject):
             plot_fields = bool(plot_fields)
 
         if normal not in ["x", "y", "z"]:
-            logger.exception(f"{self.params_str()} normal must be x, y, or z.")
-            raise ValueError
+            message = f"{self.params_str()} normal must be x, y, or z."
+            logger.error(message)
+            raise ValueError(message)
 
         if direction not in ["+", "-"]:
-            logger.exception(f"{self.params_str()} direction must be + or -.")
-            raise ValueError
+            message = f"{self.params_str()} direction must be + or -."
+            logger.error(message)
+            raise ValueError(message)
 
         if mode_index < 1:
-            logger.exception(f"{self.params_str()} mode_index must be one or greater.")
-            raise ValueError
+            message = f"{self.params_str()} mode_index must be one or greater."
+            logger.error(message)
+            raise ValueError(message)
         if mode_count < mode_index:
             raise ValueError(
                 f"{self.params_str()} mode_count must be at least the excited mode_index "
@@ -3586,10 +3729,9 @@ class _EigenmodeSourceBuilder(GridUserObject):
             )
 
         if not any(x.ID == waveform_id for x in grid.waveforms):
-            logger.exception(
-                f"{self.params_str()} there is no waveform with the identifier {waveform_id}."
-            )
-            raise ValueError
+            message = f"{self.params_str()} there is no waveform with the identifier {waveform_id}."
+            logger.error(message)
+            raise ValueError(message)
 
         axis_map = {"x": 0, "y": 1, "z": 2}
         normal_axis = axis_map[normal]
@@ -3597,11 +3739,12 @@ class _EigenmodeSourceBuilder(GridUserObject):
         mode = config.get_model_config().mode
         invariant_axis = "xyz".index(mode[-1]) if mode.startswith("2D") else None
         if invariant_axis is not None and normal_axis == invariant_axis:
-            logger.exception(
+            message = (
                 f"{self.params_str()} in {mode} mode the source normal must be "
                 "in-plane and cannot equal the invariant axis."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         full_lower = np.zeros(3, dtype=np.float64)
         full_upper = np.zeros(3, dtype=np.float64)
@@ -3623,10 +3766,9 @@ class _EigenmodeSourceBuilder(GridUserObject):
 
         domain_size = np.asarray(getattr(grid, "global_size", grid.size), dtype=np.int32)
         if plane_index < 0 or plane_index > domain_size[normal_axis]:
-            logger.exception(
-                f"{self.params_str()} normal source plane coordinate is outside the grid."
-            )
-            raise ValueError
+            message = f"{self.params_str()} normal source plane coordinate is outside the grid."
+            logger.error(message)
+            raise ValueError(message)
 
         if direction == "+" and plane_index < 1:
             raise ValueError(
@@ -3637,23 +3779,24 @@ class _EigenmodeSourceBuilder(GridUserObject):
         if np.any(lower[transverse_axes] < 0) or np.any(
             upper[transverse_axes] > domain_size[transverse_axes]
         ):
-            logger.exception(f"{self.params_str()} transverse source bounds are outside the grid.")
-            raise ValueError
+            message = f"{self.params_str()} transverse source bounds are outside the grid."
+            logger.error(message)
+            raise ValueError(message)
 
         if np.any(lower[transverse_axes] >= upper[transverse_axes]):
-            logger.exception(
-                f"{self.params_str()} lower transverse coordinates must be less than upper transverse coordinates."
-            )
-            raise ValueError
+            message = f"{self.params_str()} lower transverse coordinates must be less than upper transverse coordinates."
+            logger.error(message)
+            raise ValueError(message)
 
         if invariant_axis is not None and (
             lower[invariant_axis] != 0 or upper[invariant_axis] != domain_size[invariant_axis]
         ):
-            logger.exception(
+            message = (
                 f"{self.params_str()} in {mode} mode must span the complete "
                 "invariant-axis thickness; use inf for both invariant coordinates."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         source = EigenmodeSourceUser(grid)
         source.normal = normal
@@ -3702,7 +3845,8 @@ class _EigenmodeSourceBuilder(GridUserObject):
         )
         logger.info(
             f"{self.grid_name(grid)}Eigenmode source with normal {normal}{direction}, "
-            f"transverse bounds {p1} m to {p2} m, normal coordinate {w:g} m, "
+            f"transverse bounds {_format_point(p1)} m to {_format_point(p2)} m, "
+            f"normal coordinate {w:g} m, "
             f"exciting mode {mode_index}, monitoring {mode_count} mode(s) at port {port_index}, "
             f"{frequency_description}, using waveform {waveform_id} created."
         )
@@ -3721,11 +3865,25 @@ class _EigenmodeReceiverBuilder(GridUserObject):
     def hash(self):
         return "#eigenmode_port"
 
-    _allowed_kwargs = frozenset({
-        "dft_frequencies", "dft_points", "dft_start", "dft_stop", "direction",
-        "frequencies", "frequency", "id", "mode_count", "normal", "p1", "p2", "plot_fields",
-        "port_index", "w",
-    })
+    _allowed_kwargs = frozenset(
+        {
+            "dft_frequencies",
+            "dft_points",
+            "dft_start",
+            "dft_stop",
+            "direction",
+            "frequencies",
+            "frequency",
+            "id",
+            "mode_count",
+            "normal",
+            "p1",
+            "p2",
+            "plot_fields",
+            "port_index",
+            "w",
+        }
+    )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -3904,7 +4062,8 @@ class _EigenmodeReceiverBuilder(GridUserObject):
         logger.info(
             f"{self.grid_name(grid)}Eigenmode receiver {port_id!r}, normal {normal}{direction}, "
             f"monitoring modes 1-{mode_count} at port {port_index}, "
-            f"transverse bounds {p1} m to {p2} m, normal coordinate {w:g} m created."
+            f"transverse bounds {_format_point(p1)} m to {_format_point(p2)} m, "
+            f"normal coordinate {w:g} m created."
         )
 
 
@@ -4066,27 +4225,43 @@ class RxArray(GridUserObject):
             lower_point = lower_ranged
             upper_point = upper_ranged
 
-        _, discretised_lower_point = uip.check_src_rx_point(
-            lower_point, self.params_str(), "lower"
-        )
-        _, discretised_upper_point = uip.check_src_rx_point(
-            upper_point, self.params_str(), "upper"
-        )
+        _, discretised_lower_point = uip.check_src_rx_point(lower_point, self.params_str(), "lower")
+        _, discretised_upper_point = uip.check_src_rx_point(upper_point, self.params_str(), "upper")
+        # A step is a physical quantity: unlike a coordinate, `inf` is never
+        # a meaningful step on any axis (use 0 as the documented no-stepping
+        # marker). Checked on the raw request because the discretisation
+        # below cannot round a non-finite value.
+        if not all(math.isfinite(v) for v in self.dl):
+            raise ValueError(f"{self.params_str()} the step size must be a finite value.")
         discretised_dl = uip.discretise_static_point(self.dl)
 
         if any(discretised_lower_point > discretised_upper_point):
             raise ValueError(
                 f"{self.params_str()} the lower coordinates should be less than the upper coordinates."
             )
-        if any(discretised_dl < 0):
+        raw_dl = np.asarray(self.dl)
+        # Zero and the one-cell minimum carry a dimensionless tolerance
+        # sized to the precision of the smallest supported real input: a
+        # float32 spacing can land a full relative ULP (up to ~1.2e-7)
+        # away from its decimal value, and coordinate arithmetic leaves
+        # the same wobble around zero, so any step within 1e-6 of zero is
+        # the documented zero marker and any step within 1e-6 of the
+        # spacing is a one-cell step. Deliberate sub-cell or negative
+        # requests deviate by orders more and still raise at every grid
+        # scale.
+        tolerance = grid.dl * 1e-6
+        if any(raw_dl < -tolerance):
             raise ValueError(f"{self.params_str()} the step size should not be less than zero.")
-
-        discretised_dl = np.where(discretised_dl == 0, 1, discretised_dl)
-
-        if any(discretised_dl < 1):
+        if any(
+            (raw_dl > tolerance)
+            & (raw_dl < grid.dl * (1 - 1e-6))
+            & (discretised_lower_point != discretised_upper_point)
+        ):
             raise ValueError(
                 f"{self.params_str()} the step size should not be less than the spatial discretisation."
             )
+
+        discretised_dl = np.where(discretised_dl == 0, 1, discretised_dl)
 
         # Iterate in the user's coordinate frame, on this grid's lattice.
         # The checked points above may already be translated to local MPI
@@ -4139,9 +4314,15 @@ class Material(GridUserObject):
     def hash(self):
         return "#material"
 
-    _allowed_kwargs = frozenset({
-        "er", "id", "mr", "se", "sm",
-    })
+    _allowed_kwargs = frozenset(
+        {
+            "er",
+            "id",
+            "mr",
+            "se",
+            "sm",
+        }
+    )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -4170,35 +4351,34 @@ class Material(GridUserObject):
             ) from exc
 
         if not np.isfinite(er) or er < 1:
-            logger.exception(
-                f"{self.params_str()} requires a finite value of one or greater for static (DC) permittivity."
-            )
-            raise ValueError
+            message = f"{self.params_str()} requires a finite value of one or greater for static (DC) permittivity."
+            logger.error(message)
+            raise ValueError(message)
         # Positive infinity is the documented representation of a PEC.
         if np.isnan(se) or se < 0:
-            logger.exception(
+            message = (
                 f"{self.params_str()} requires a non-negative value for electric conductivity."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
         if not np.isfinite(mr) or mr < 1:
-            logger.exception(
-                f"{self.params_str()} requires a finite value of one or greater for magnetic permeability."
-            )
-            raise ValueError
+            message = f"{self.params_str()} requires a finite value of one or greater for magnetic permeability."
+            logger.error(message)
+            raise ValueError(message)
         # Positive infinity is the documented representation of a PMC.
         if np.isnan(sm) or sm < 0:
-            logger.exception(
-                f"{self.params_str()} requires a non-negative value for magnetic loss."
-            )
-            raise ValueError
+            message = f"{self.params_str()} requires a non-negative value for magnetic loss."
+            logger.error(message)
+            raise ValueError(message)
 
         if (
             is_reserved_impedance_id(material_id)
             or any(x.ID == material_id for x in grid.materials)
             or material_id in getattr(grid, "surface_impedance_models", {})
         ):
-            logger.exception(f"{self.params_str()} with ID {material_id} already exists")
-            raise ValueError
+            message = f"{self.params_str()} with ID {material_id} already exists"
+            logger.error(message)
+            raise ValueError(message)
 
         # Create a new instance of the Material class material
         # (start index after pec & free_space)
@@ -4249,9 +4429,13 @@ class MaterialFromDatabase(GridUserObject):
     def hash(self):
         return "#material_from_database"
 
-    _allowed_kwargs = frozenset({
-        "database", "id", "material",
-    })
+    _allowed_kwargs = frozenset(
+        {
+            "database",
+            "id",
+            "material",
+        }
+    )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -4418,9 +4602,14 @@ class AddDebyeDispersion(GridUserObject):
     def hash(self):
         return "#add_dispersion_debye"
 
-    _allowed_kwargs = frozenset({
-        "er_delta", "material_ids", "poles", "tau",
-    })
+    _allowed_kwargs = frozenset(
+        {
+            "er_delta",
+            "material_ids",
+            "poles",
+            "tau",
+        }
+    )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -4521,9 +4710,15 @@ class AddLorentzDispersion(GridUserObject):
     def hash(self):
         return "#add_dispersion_lorentz"
 
-    _allowed_kwargs = frozenset({
-        "delta", "er_delta", "material_ids", "omega", "poles",
-    })
+    _allowed_kwargs = frozenset(
+        {
+            "delta",
+            "er_delta",
+            "material_ids",
+            "omega",
+            "poles",
+        }
+    )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -4623,9 +4818,14 @@ class AddDrudeDispersion(GridUserObject):
     def hash(self):
         return "#add_dispersion_drude"
 
-    _allowed_kwargs = frozenset({
-        "alpha", "material_ids", "omega", "poles",
-    })
+    _allowed_kwargs = frozenset(
+        {
+            "alpha",
+            "material_ids",
+            "omega",
+            "poles",
+        }
+    )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -4716,10 +4916,17 @@ class SoilPeplinski(GridUserObject):
     def hash(self):
         return "#soil_peplinski"
 
-    _allowed_kwargs = frozenset({
-        "bulk_density", "clay_fraction", "id", "sand_density", "sand_fraction",
-        "water_fraction_lower", "water_fraction_upper",
-    })
+    _allowed_kwargs = frozenset(
+        {
+            "bulk_density",
+            "clay_fraction",
+            "id",
+            "sand_density",
+            "sand_fraction",
+            "water_fraction_lower",
+            "water_fraction_upper",
+        }
+    )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -4751,52 +4958,67 @@ class SoilPeplinski(GridUserObject):
         # sand_fraction/clay_fraction are physical fractions - values
         # above 1 were previously unvalidated.
         if not (0 <= sand_fraction <= 1):
-            logger.exception(
-                f"{self.params_str()} requires the sand fraction to be between 0 and 1."
-            )
-            raise ValueError
+            message = f"{self.params_str()} requires the sand fraction to be between 0 and 1."
+            logger.error(message)
+            raise ValueError(message)
         if not (0 <= clay_fraction <= 1):
-            logger.exception(
-                f"{self.params_str()} requires the clay fraction to be between 0 and 1."
-            )
-            raise ValueError
-        if bulk_density < 0:
-            logger.exception(f"{self.params_str()} requires a positive value for the bulk density.")
-            raise ValueError
+            message = f"{self.params_str()} requires the clay fraction to be between 0 and 1."
+            logger.error(message)
+            raise ValueError(message)
+        if sand_fraction + clay_fraction > 1:
+            message = f"{self.params_str()} requires the sum of the sand and clay fractions to not exceed 1."
+            logger.error(message)
+            raise ValueError(message)
+        if bulk_density <= 0:
+            message = f"{self.params_str()} requires a positive value for the bulk density."
+            logger.error(message)
+            raise ValueError(message)
         # sand_density is a divisor in PeplinskiSoil.calculate_properties()
         # (materials.py) - zero would raise a ZeroDivisionError there,
         # not here, at build time.
         if sand_density <= 0:
-            logger.exception(
+            message = (
                 f"{self.params_str()} requires a value greater than zero for the sand particle "
                 "density."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
+        if bulk_density >= sand_density:
+            message = (
+                f"{self.params_str()} requires the bulk density to be less than the sand "
+                "particle density."
+            )
+            logger.error(message)
+            raise ValueError(message)
         if water_fraction_lower < 0:
-            logger.exception(
+            message = (
                 f"{self.params_str()} requires a positive value for the lower limit of the water volumetric "
                 "fraction."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
         # water_fraction_upper is also a divisor (via the bin midpoints
         # calculate_properties() generates between the lower/upper
         # limits) - a reversed or all-zero range would produce a zero (or
         # negative-width) bin range and risk division by zero.
         if water_fraction_upper <= 0:
-            logger.exception(
+            message = (
                 f"{self.params_str()} requires a value greater than zero for the upper limit of "
                 "the water volumetric fraction."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
         if water_fraction_lower > water_fraction_upper:
-            logger.exception(
+            message = (
                 f"{self.params_str()} requires the lower limit of the water volumetric fraction "
                 "to be less than or equal to the upper limit."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
         if any(x.ID == ID for x in grid.mixingmodels):
-            logger.exception(f"{self.params_str()} with ID {ID} already exists")
-            raise ValueError
+            message = f"{self.params_str()} with ID {ID} already exists"
+            logger.error(message)
+            raise ValueError(message)
 
         # Create a new instance of the Material class material
         # (start index after pec & free_space)
@@ -4843,10 +5065,19 @@ class MaterialRange(GridUserObject):
     def hash(self):
         return "#material_range"
 
-    _allowed_kwargs = frozenset({
-        "er_lower", "er_upper", "id", "mr_lower", "mr_upper", "ro_lower", "ro_upper",
-        "sigma_lower", "sigma_upper",
-    })
+    _allowed_kwargs = frozenset(
+        {
+            "er_lower",
+            "er_upper",
+            "id",
+            "mr_lower",
+            "mr_upper",
+            "ro_lower",
+            "ro_upper",
+            "sigma_lower",
+            "sigma_upper",
+        }
+    )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -4880,49 +5111,51 @@ class MaterialRange(GridUserObject):
             raise ValueError(f"{self.params_str()} material-range limits must all be finite")
 
         if er_lower < 1:
-            logger.exception(
+            message = (
                 f"{self.params_str()} requires a value greater or equal to 1 "
                 "for the lower range of relative permittivity."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
         if mr_lower < 1:
-            logger.exception(
+            message = (
                 f"{self.params_str()} requires a value greater or equal to 1 "
                 "for the lower range of relative magnetic permeability."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
         if sigma_lower < 0:
-            logger.exception(
-                f"{self.params_str()} requires a positive value for the lower limit of conductivity."
-            )
-            raise ValueError
+            message = f"{self.params_str()} requires a positive value for the lower limit of conductivity."
+            logger.error(message)
+            raise ValueError(message)
         if ro_lower < 0:
-            logger.exception(
+            message = (
                 f"{self.params_str()} requires a positive value for the lower range magnetic loss."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
         if er_upper < 1:
-            logger.exception(
+            message = (
                 f"{self.params_str()} requires a value greater or equal to 1"
                 "for the upper range of relative permittivity."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
         if mr_upper < 1:
-            logger.exception(
+            message = (
                 f"{self.params_str()} requires a value greater or equal to 1"
                 "for the upper range of relative magnetic permeability"
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
         if sigma_upper < 0:
-            logger.exception(
-                f"{self.params_str()} requires a positive value for the upper range of conductivity."
-            )
-            raise ValueError
+            message = f"{self.params_str()} requires a positive value for the upper range of conductivity."
+            logger.error(message)
+            raise ValueError(message)
         if ro_upper < 0:
-            logger.exception(
-                f"{self.params_str()} requires a positive value for the upper range of magnetic loss."
-            )
-            raise ValueError
+            message = f"{self.params_str()} requires a positive value for the upper range of magnetic loss."
+            logger.error(message)
+            raise ValueError(message)
         ranges = (
             ("relative permittivity", er_lower, er_upper),
             ("electric conductivity", sigma_lower, sigma_upper),
@@ -4935,8 +5168,9 @@ class MaterialRange(GridUserObject):
                     f"{self.params_str()} lower {label} limit must not exceed its upper limit"
                 )
         if any(x.ID == ID for x in grid.mixingmodels):
-            logger.exception(f"{self.params_str()} with ID {ID} already exists")
-            raise ValueError
+            message = f"{self.params_str()} with ID {ID} already exists"
+            logger.error(message)
+            raise ValueError(message)
 
         s = RangeMaterialUser(
             ID,
@@ -4972,9 +5206,12 @@ class MaterialList(GridUserObject):
     def hash(self):
         return "#material_list"
 
-    _allowed_kwargs = frozenset({
-        "id", "list_of_materials",
-    })
+    _allowed_kwargs = frozenset(
+        {
+            "id",
+            "list_of_materials",
+        }
+    )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -4987,8 +5224,9 @@ class MaterialList(GridUserObject):
             logger.exception(f"{self.params_str()} requires at at least 2 parameters.")
             raise
         if any(x.ID == ID for x in grid.mixingmodels):
-            logger.exception(f"{self.params_str()} with ID {ID} already exists")
-            raise ValueError
+            message = f"{self.params_str()} with ID {ID} already exists"
+            logger.error(message)
+            raise ValueError(message)
 
         s = ListMaterialUser(ID, list_of_materials)
 
@@ -5032,10 +5270,19 @@ class MaterialCrim(GridUserObject):
     def hash(self):
         return "#material_crim"
 
-    _allowed_kwargs = frozenset({
-        "a", "dispersive_id", "f_max", "f_min", "fraction_lower", "fraction_upper", "id",
-        "matrix_fraction", "matrix_id",
-    })
+    _allowed_kwargs = frozenset(
+        {
+            "a",
+            "dispersive_id",
+            "f_max",
+            "f_min",
+            "fraction_lower",
+            "fraction_upper",
+            "id",
+            "matrix_fraction",
+            "matrix_id",
+        }
+    )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -5063,46 +5310,53 @@ class MaterialCrim(GridUserObject):
             raise ValueError(f"{self.params_str()} requires all numeric parameters to be finite")
 
         if not (0 <= matrix_fraction <= 1):
-            logger.exception(
-                f"{self.params_str()} requires the matrix fraction to be between 0 and 1."
-            )
-            raise ValueError
+            message = f"{self.params_str()} requires the matrix fraction to be between 0 and 1."
+            logger.error(message)
+            raise ValueError(message)
         if fraction_lower < 0:
-            logger.exception(
+            message = (
                 f"{self.params_str()} requires a positive value for the lower limit of the "
                 "dispersive volumetric fraction."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
         if fraction_upper <= 0:
-            logger.exception(
+            message = (
                 f"{self.params_str()} requires a value greater than zero for the upper limit of "
                 "the dispersive volumetric fraction."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
         if fraction_lower > fraction_upper:
-            logger.exception(
+            message = (
                 f"{self.params_str()} requires the lower limit of the dispersive volumetric "
                 "fraction to be less than or equal to the upper limit."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
         if matrix_fraction + fraction_upper > 1:
-            logger.exception(
+            message = (
                 f"{self.params_str()} requires the matrix fraction plus the upper limit of the "
                 "dispersive volumetric fraction to not exceed 1."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
         if f_min <= 0 or f_max <= 0:
-            logger.exception(f"{self.params_str()} requires positive values for f_min and f_max.")
-            raise ValueError
+            message = f"{self.params_str()} requires positive values for f_min and f_max."
+            logger.error(message)
+            raise ValueError(message)
         if f_min >= f_max:
-            logger.exception(f"{self.params_str()} requires f_min to be less than f_max.")
-            raise ValueError
+            message = f"{self.params_str()} requires f_min to be less than f_max."
+            logger.error(message)
+            raise ValueError(message)
         if a <= 0:
-            logger.exception(f"{self.params_str()} requires a positive value for the shape factor.")
-            raise ValueError
+            message = f"{self.params_str()} requires a positive value for the shape factor."
+            logger.error(message)
+            raise ValueError(message)
         if any(x.ID == ID for x in grid.mixingmodels):
-            logger.exception(f"{self.params_str()} with ID {ID} already exists")
-            raise ValueError
+            message = f"{self.params_str()} with ID {ID} already exists"
+            logger.error(message)
+            raise ValueError(message)
 
         s = CrimMixtureUser(
             ID,
@@ -5163,11 +5417,23 @@ class PMLCFS(GridUserObject):
     def hash(self):
         return "#pml_cfs"
 
-    _allowed_kwargs = frozenset({
-        "alphamax", "alphamin", "alphascalingdirection", "alphascalingprofile", "kappamax",
-        "kappamin", "kappascalingdirection", "kappascalingprofile", "profile_id",
-        "sigmamax", "sigmamin", "sigmascalingdirection", "sigmascalingprofile",
-    })
+    _allowed_kwargs = frozenset(
+        {
+            "alphamax",
+            "alphamin",
+            "alphascalingdirection",
+            "alphascalingprofile",
+            "kappamax",
+            "kappamin",
+            "kappascalingdirection",
+            "kappascalingprofile",
+            "profile_id",
+            "sigmamax",
+            "sigmamin",
+            "sigmascalingdirection",
+            "sigmascalingprofile",
+        }
+    )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -5195,19 +5461,17 @@ class PMLCFS(GridUserObject):
             or kappascalingprofile not in CFSParameter.scalingprofiles.keys()
             or sigmascalingprofile not in CFSParameter.scalingprofiles.keys()
         ):
-            logger.exception(
-                f"{self.params_str()} must have scaling type {','.join(CFSParameter.scalingprofiles.keys())}"
-            )
-            raise ValueError
+            message = f"{self.params_str()} must have scaling type {','.join(CFSParameter.scalingprofiles.keys())}"
+            logger.error(message)
+            raise ValueError(message)
         if (
             alphascalingdirection not in CFSParameter.scalingdirections
             or kappascalingdirection not in CFSParameter.scalingdirections
             or sigmascalingdirection not in CFSParameter.scalingdirections
         ):
-            logger.exception(
-                f"{self.params_str()} must have scaling type {','.join(CFSParameter.scalingdirections)}"
-            )
-            raise ValueError
+            message = f"{self.params_str()} must have scaling type {','.join(CFSParameter.scalingdirections)}"
+            logger.error(message)
+            raise ValueError(message)
 
         if isinstance(sigmamax, str) and sigmamax.lower() == "none":
             sigmamax = None
@@ -5276,10 +5540,11 @@ class PMLCFS(GridUserObject):
         terms.append(cfs)
 
         if len(terms) > 2:
-            logger.exception(
+            message = (
                 f"{self.params_str()} can only be used up to two times, for up to a 2nd order PML."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
 
 class PMLSlab(GridUserObject):
@@ -5335,9 +5600,16 @@ class PMLSlab(GridUserObject):
     def hash(self):
         return "#pml_slab"
 
-    _allowed_kwargs = frozenset({
-        "build_pec", "id", "maximum_face", "p1", "p2", "profile_id",
-    })
+    _allowed_kwargs = frozenset(
+        {
+            "build_pec",
+            "id",
+            "maximum_face",
+            "p1",
+            "p2",
+            "profile_id",
+        }
+    )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -5431,8 +5703,8 @@ class PMLSlab(GridUserObject):
             continuous_upper = uip.discrete_to_continuous(upper)
         logger.info(
             f"{self.grid_name(grid)}Internal PML slab '{ID}' from "
-            f"{tuple(continuous_lower)}m to "
-            f"{tuple(continuous_upper)}m, with maximum "
+            f"{_format_point(continuous_lower)} m to "
+            f"{_format_point(continuous_upper)} m, with maximum "
             f"stretching on its {maximum_face} face"
             + (
                 f", using profile '{profile_id}'"
@@ -5480,9 +5752,12 @@ class SymmetryBoundary(GridUserObject):
     def hash(self):
         return "#symmetry_boundary"
 
-    _allowed_kwargs = frozenset({
-        "face", "type",
-    })
+    _allowed_kwargs = frozenset(
+        {
+            "face",
+            "type",
+        }
+    )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -5496,33 +5771,34 @@ class SymmetryBoundary(GridUserObject):
             raise
 
         if face not in self.VALID_FACES:
-            logger.exception(
-                f"{self.params_str()} face must be one of {', '.join(self.VALID_FACES)}."
-            )
-            raise ValueError
+            message = f"{self.params_str()} face must be one of {', '.join(self.VALID_FACES)}."
+            logger.error(message)
+            raise ValueError(message)
 
         if boundary_type not in self.VALID_TYPES:
-            logger.exception(
-                f"{self.params_str()} type must be one of {', '.join(self.VALID_TYPES)}."
-            )
-            raise ValueError
+            message = f"{self.params_str()} type must be one of {', '.join(self.VALID_TYPES)}."
+            logger.error(message)
+            raise ValueError(message)
 
         if config.get_model_config().mode.startswith("2D"):
-            logger.exception(f"{self.params_str()} cannot currently be used in 2D mode.")
-            raise ValueError
+            message = f"{self.params_str()} cannot currently be used in 2D mode."
+            logger.error(message)
+            raise ValueError(message)
 
         if isinstance(grid, SubGridBaseGrid):
-            logger.exception(
+            message = (
                 f"{self.params_str()} cannot be used on a subgrid. It may still be "
                 "used on the main grid of a model that contains subgrids."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         if face in grid.symmetry_boundaries:
-            logger.exception(
+            message = (
                 f"{self.params_str()} a symmetry boundary has already been set on face '{face}'."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         grid.symmetry_boundaries[face] = boundary_type
         overridden_thickness = grid.pmls["thickness"][face]

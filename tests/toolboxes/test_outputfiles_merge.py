@@ -15,14 +15,21 @@
 # You should have received a copy of the GNU General Public License
 # along with gprMax. If not, see <https://www.gnu.org/licenses/>.
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import h5py
 import numpy as np
 import pytest
 
-from gprMax.toolboxes.Utilities.outputfiles_merge import get_output_data, merge_files
+from gprMax.toolboxes.Utilities.outputfiles_merge import get_output_data, main, merge_files
 
 
-def _write_output(filename, offset=0, iterations=3, dtype=np.float64, record=True, trace_offset=0.0):
+def _write_output(
+    filename, offset=0, iterations=3, dtype=np.float64, record=True, trace_offset=0.0
+):
     with h5py.File(filename, "w") as output:
         output.attrs["Title"] = "merge test"
         output.attrs["Iterations"] = iterations
@@ -36,7 +43,9 @@ def _write_output(filename, offset=0, iterations=3, dtype=np.float64, record=Tru
         receiver.attrs["Position"] = (1.0 + offset, 2.0, 3.0)
         receiver.attrs["GridPosition"] = (10 + offset, 20, 30)
         if record:
-            field = receiver.create_dataset("Ez", data=np.asarray(np.arange(iterations) + offset, dtype=dtype))
+            field = receiver.create_dataset(
+                "Ez", data=np.asarray(np.arange(iterations) + offset, dtype=dtype)
+            )
             field.attrs["SampleInterval"] = 1e-10
             field.attrs["TimeSampleOffset"] = trace_offset
             field.attrs["Quantity"] = "Ez"
@@ -80,7 +89,9 @@ def _write_output(filename, offset=0, iterations=3, dtype=np.float64, record=Tru
         subgrid_receiver = subgrid.create_group("rxs/rx1")
         subgrid_receiver.attrs["Name"] = "fine surface"
         subgrid_receiver.attrs["Position"] = (2.0 + offset, 3.0, 4.0)
-        subgrid_receiver.create_dataset("Ex", data=np.asarray(np.arange(2 * iterations) + 10 * offset, dtype=dtype))
+        subgrid_receiver.create_dataset(
+            "Ex", data=np.asarray(np.arange(2 * iterations) + 10 * offset, dtype=dtype)
+        )
         subgrid_port = subgrid.create_group("ports/subgrid_receive")
         subgrid_port.attrs["Position"] = (4.0 + offset, 5.0, 6.0)
         subgrid_port.attrs["TimeSampleOffset"] = 0.25e-10
@@ -192,7 +203,9 @@ def test_merge_accepts_terminal_voltage_without_point_receiver(tmp_path):
             port.attrs["Position"] = (index, 0, 0)
             port.attrs["TimeSampleOffset"] = 0.5e-10
             port.create_dataset("time", data=(np.arange(3) + 0.5) * 1e-10)
-            port.create_dataset("Vtotal", data=np.asarray(np.arange(3) + 10 * index, dtype=np.float32))
+            port.create_dataset(
+                "Vtotal", data=np.asarray(np.arange(3) + 10 * index, dtype=np.float32)
+            )
             port.create_dataset("S11", data=np.ones(2, dtype=np.complex64))
 
     merged = merge_files(files)
@@ -362,7 +375,9 @@ def test_get_output_data_receiver_name_error_description(tmp_path):
     filename = tmp_path / "model.h5"
     _write_output(filename)
 
-    with pytest.raises(ValueError, match="is not a supported real time-domain output for receiver 'surface'"):
+    with pytest.raises(
+        ValueError, match="is not a supported real time-domain output for receiver 'surface'"
+    ):
         get_output_data(filename, 1, "invalid_comp", receiver_name="surface")
 
 
@@ -373,3 +388,76 @@ def test_get_output_data_receiver_name_selection(tmp_path):
     data, dt = get_output_data(filename, 1, "Ez", receiver_name="surface")
     np.testing.assert_array_equal(data, [0, 1, 2])
     assert dt == 1e-10
+
+
+@pytest.mark.parametrize("folder", ["survey", "survey[1]"])
+def test_cli_merges_only_the_named_series(tmp_path, folder):
+    directory = tmp_path / folder
+    directory.mkdir()
+    for number in range(1, 4):
+        _write_output(directory / f"cylinder_Bscan_2D{number}.h5", number)
+    for number in range(1, 3):
+        _write_output(directory / f"cylinder_Bscan_2D_study{number}.h5", number)
+
+    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[2]))
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "gprMax.toolboxes.Utilities.outputfiles_merge",
+            str(directory / "cylinder_Bscan_2D"),
+            "--remove-files",
+        ],
+        check=True,
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    with h5py.File(directory / "cylinder_Bscan_2D_merged.h5", "r") as merged:
+        assert merged["rxs/rx1/Ez"].shape == (3, 3)
+    assert sorted(path.name for path in directory.glob("*.h5")) == [
+        "cylinder_Bscan_2D_merged.h5",
+        "cylinder_Bscan_2D_study1.h5",
+        "cylinder_Bscan_2D_study2.h5",
+    ]
+
+
+def test_main_accepts_argv_and_keeps_sources_by_default(tmp_path):
+    for number in range(1, 3):
+        _write_output(tmp_path / f"bscan{number}.h5", number)
+
+    exit_code = main([str(tmp_path / "bscan")])
+
+    assert exit_code == 0
+    merged_path = tmp_path / "bscan_merged.h5"
+    assert merged_path.exists()
+    with h5py.File(merged_path, "r") as merged:
+        assert merged["rxs/rx1/Ez"].shape == (3, 2)
+    assert (tmp_path / "bscan1.h5").exists()
+    assert (tmp_path / "bscan2.h5").exists()
+
+
+def test_main_supports_output_file_and_remove_files(tmp_path):
+    for number in range(1, 3):
+        _write_output(tmp_path / f"bscan{number}.h5", number)
+    output_file = tmp_path / "custom_dir" / "merged_output.h5"
+    output_file.parent.mkdir()
+
+    exit_code = main([str(tmp_path / "bscan"), "-o", str(output_file), "--remove-files"])
+
+    assert exit_code == 0
+    assert output_file.exists()
+    with h5py.File(output_file, "r") as merged:
+        assert merged["rxs/rx1/Ez"].shape == (3, 2)
+    assert not (tmp_path / "bscan1.h5").exists()
+    assert not (tmp_path / "bscan2.h5").exists()
+
+
+def test_main_no_matching_files_raises_system_exit(tmp_path, capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        main([str(tmp_path / "nonexistent")])
+
+    assert exc_info.value.code == 2
+    assert "No output files match" in capsys.readouterr().err

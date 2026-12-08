@@ -47,9 +47,13 @@ class MagneticEdge(GeometryUserObject):
     def hash(self):
         return "#magnetic_edge"
 
-    _allowed_kwargs = frozenset({
-        "material_id", "p1", "p2",
-    })
+    _allowed_kwargs = frozenset(
+        {
+            "material_id",
+            "p1",
+            "p2",
+        }
+    )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -61,7 +65,7 @@ class MagneticEdge(GeometryUserObject):
             p2 = self.kwargs["p2"]
             material_id = self.kwargs["material_id"]
         except KeyError:
-            logger.exception(f"{self.__str__()} requires exactly 3 parameters")
+            logger.error(f"{self.__str__()} requires exactly 3 parameters")
             raise
 
         uip = self._create_uip(grid)
@@ -110,8 +114,9 @@ class MagneticEdge(GeometryUserObject):
             or (zs != zf and (xs != xf or ys != yf))
             or (xs == xf and ys == yf and zs == zf)
         ):
-            logger.exception(f"{self.__str__()} the edge is not specified correctly")
-            raise ValueError
+            message = f"{self.__str__()} the edge is not specified correctly"
+            logger.error(message)
+            raise ValueError(message)
 
         if invariant_axis is not None:
             run_axis = 0 if xs != xf else 1 if ys != yf else 2 if zs != zf else None

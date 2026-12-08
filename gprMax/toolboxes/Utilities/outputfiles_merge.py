@@ -16,15 +16,14 @@
 # along with gprMax. If not, see <https://www.gnu.org/licenses/>.
 
 import argparse
-import glob
 import os
 from pathlib import Path
 
 import h5py
 import numpy as np
 
-from gprMax.utilities.utilities import natural_keys
 from gprMax.toolboxes.Utilities.output_paths import atomic_output_path, validate_output_path
+from gprMax.toolboxes.Utilities.outputfiles_trace import discover_files
 from gprMax.toolboxes.Utilities.receiver_identity import (
     match_receiver,
     receiver_catalogue,
@@ -32,7 +31,7 @@ from gprMax.toolboxes.Utilities.receiver_identity import (
     select_receiver,
 )
 from gprMax.toolboxes.Utilities.trace_time import read_time_history
-
+from gprMax.utilities.utilities import natural_keys
 
 TIME_DOMAIN_RECEIVER_OUTPUTS = frozenset(("Ex", "Ey", "Ez", "Hx", "Hy", "Hz", "Ix", "Iy", "Iz"))
 TIME_DOMAIN_VOLTAGE_OUTPUTS = frozenset(("Vtotal",))
@@ -50,7 +49,14 @@ def _grid_group(output, grid_path="/"):
 
 
 def get_output_data(
-    filename, rxnumber, rxcomponent, grid_path="/", trace_group=None, *, receiver_name=None, return_time_offset=False
+    filename,
+    rxnumber,
+    rxcomponent,
+    grid_path="/",
+    trace_group=None,
+    *,
+    receiver_name=None,
+    return_time_offset=False,
 ):
     """Gets B-scan output data from a model.
 
@@ -78,11 +84,14 @@ def get_output_data(
             if receiver_name is None and f"rxs/rx{rxnumber}" not in grid:
                 raise ValueError(f"Receiver {rxnumber} is outside the valid range 1-{nrx}")
             path = select_receiver(
-                receiver_catalogue(grid), f"name:{receiver_name}" if receiver_name is not None else rxnumber
+                receiver_catalogue(grid),
+                f"name:{receiver_name}" if receiver_name is not None else rxnumber,
             ).path
             allowed = TIME_DOMAIN_RECEIVER_OUTPUTS
             description = (
-                f"receiver {receiver_name!r}" if receiver_name is not None else f"receiver {rxnumber}"
+                f"receiver {receiver_name!r}"
+                if receiver_name is not None
+                else f"receiver {rxnumber}"
             )
         else:
             path = str(trace_group).strip("/")
@@ -96,7 +105,9 @@ def get_output_data(
                 raise ValueError(f"Trace group {path!r} was not found in {filename}")
 
         if rxcomponent not in allowed:
-            raise ValueError(f"{rxcomponent!r} is not a supported real time-domain output for {description}")
+            raise ValueError(
+                f"{rxcomponent!r} is not a supported real time-domain output for {description}"
+            )
         if not receiver_recorded(grid[path]):
             raise ValueError(
                 f"{description} was not recorded (record=false) in {filename}; "
@@ -164,13 +175,18 @@ def _validate_receiver_dataset(reference, candidate, path, filename, iterations,
     if candidate.shape != expected:
         qualifier = "original one-dimensional A-scan" if candidate.ndim != 1 else str(expected)
         raise ValueError(f"{path} in {filename} has shape {candidate.shape}; expected {qualifier}")
-    if not np.issubdtype(candidate.dtype, np.number) or np.issubdtype(candidate.dtype, np.complexfloating):
+    if not np.issubdtype(candidate.dtype, np.number) or np.issubdtype(
+        candidate.dtype, np.complexfloating
+    ):
         raise ValueError(
             f"{path} in {filename} has dtype {candidate.dtype}; "
             "B-scan traces must contain real numeric time-domain samples"
         )
     if candidate.dtype != reference.dtype:
-        raise ValueError(f"Inconsistent dtype for {path} in {filename}: " f"{candidate.dtype} != {reference.dtype}")
+        raise ValueError(
+            f"Inconsistent dtype for {path} in {filename}: "
+            f"{candidate.dtype} != {reference.dtype}"
+        )
 
     if set(candidate.attrs) != set(reference.attrs):
         raise ValueError(f"Receiver metadata differs for {path} in {filename}")
@@ -180,9 +196,13 @@ def _validate_receiver_dataset(reference, candidate, path, filename, iterations,
 
     if "SampleInterval" in candidate.attrs:
         sample_interval = float(candidate.attrs["SampleInterval"])
-        if not np.isfinite(sample_interval) or not np.isclose(sample_interval, dt, rtol=1e-12, atol=0.0):
+        if not np.isfinite(sample_interval) or not np.isclose(
+            sample_interval, dt, rtol=1e-12, atol=0.0
+        ):
             raise ValueError(f"Invalid SampleInterval metadata for {path} in {filename}")
-    if "TimeSampleOffset" in candidate.attrs and not np.isfinite(float(candidate.attrs["TimeSampleOffset"])):
+    if "TimeSampleOffset" in candidate.attrs and not np.isfinite(
+        float(candidate.attrs["TimeSampleOffset"])
+    ):
         raise ValueError(f"Invalid TimeSampleOffset metadata for {path} in {filename}")
     if "Quantity" in candidate.attrs:
         quantity = candidate.attrs["Quantity"]
@@ -226,28 +246,34 @@ def _voltage_sample_count(group, parent_name, iterations, filename):
     path = dataset.name
     if not isinstance(dataset, h5py.Dataset) or dataset.ndim != 1:
         raise ValueError(f"{path} in {filename} is not a one-dimensional voltage trace")
-    if not np.issubdtype(dataset.dtype, np.number) or np.issubdtype(dataset.dtype, np.complexfloating):
+    if not np.issubdtype(dataset.dtype, np.number) or np.issubdtype(
+        dataset.dtype, np.complexfloating
+    ):
         raise ValueError(f"{path} in {filename} is not a real numeric voltage trace")
 
     if parent_name == "ports":
         valid_lengths = {iterations, max(0, iterations - 1)}
         if dataset.size not in valid_lengths:
             raise ValueError(
-                f"{path} in {filename} has {dataset.size} samples; expected " f"{iterations} or {iterations - 1}"
+                f"{path} in {filename} has {dataset.size} samples; expected "
+                f"{iterations} or {iterations - 1}"
             )
         sample_count = dataset.size
         if "time" in group and group["time"].shape != (sample_count,):
             raise ValueError(f"{group.name}/time in {filename} is inconsistent with Vtotal")
     elif parent_name == "tls":
         if dataset.size != iterations:
-            raise ValueError(f"{path} in {filename} has {dataset.size} samples; expected {iterations}")
+            raise ValueError(
+                f"{path} in {filename} has {dataset.size} samples; expected {iterations}"
+            )
         sample_count = iterations
         if "time_voltage" in group and group["time_voltage"].shape != (sample_count,):
             raise ValueError(f"{group.name}/time_voltage in {filename} is inconsistent with Vtotal")
     else:
         if dataset.size not in (iterations, iterations + 1):
             raise ValueError(
-                f"{path} in {filename} has {dataset.size} samples; expected " f"{iterations} or {iterations + 1}"
+                f"{path} in {filename} has {dataset.size} samples; expected "
+                f"{iterations} or {iterations + 1}"
             )
         # A magnetic-frill source stores one extra endpoint in its raw arrays;
         # the port transform and physical output use the first Iterations values.
@@ -274,7 +300,8 @@ def _validate_voltage_time_axis(group, parent_name, sample_count, dt, filename):
     expected = _voltage_time_offset(group, parent_name) + np.arange(sample_count) * dt
     if not np.allclose(values, expected, rtol=1e-6, atol=1e-30):
         raise ValueError(
-            f"{group.name}/{time_name} in {filename} is inconsistent with the " "grid time step and voltage offset"
+            f"{group.name}/{time_name} in {filename} is inconsistent with the "
+            "grid time step and voltage offset"
         )
 
 
@@ -282,13 +309,17 @@ def _validate_voltage_traces(reference, candidate, grid_path, filename):
     reference_paths = set(_voltage_trace_paths(reference))
     candidate_paths = set(_voltage_trace_paths(candidate))
     if candidate_paths != reference_paths:
-        raise ValueError(f"Time-domain voltage outputs differ in grid {grid_path or '/'} of {filename}")
+        raise ValueError(
+            f"Time-domain voltage outputs differ in grid {grid_path or '/'} of {filename}"
+        )
 
     iterations = int(reference.attrs["Iterations"])
     dt = float(reference.attrs["dt"])
     for path in reference_paths:
         parent_name = path.split("/", maxsplit=1)[0]
-        reference_count = _voltage_sample_count(reference[path], parent_name, iterations, reference.file.filename)
+        reference_count = _voltage_sample_count(
+            reference[path], parent_name, iterations, reference.file.filename
+        )
         candidate_count = _voltage_sample_count(candidate[path], parent_name, iterations, filename)
         if candidate_count != reference_count:
             raise ValueError(f"Inconsistent voltage trace length for {path} in {filename}")
@@ -338,7 +369,9 @@ def _validate_grid(reference, candidate, grid_path, filename):
     candidate_receivers = receiver_catalogue(candidate)
     receiver_paths = {}
     if len(reference_receivers) != nrx or len(candidate_receivers) != nrx:
-        raise ValueError(f"Receiver count does not match nrx in grid {grid_path or '/'} of {filename}")
+        raise ValueError(
+            f"Receiver count does not match nrx in grid {grid_path or '/'} of {filename}"
+        )
     for rxpath in reference_receivers:
         if rxpath not in reference:
             raise ValueError(f"Missing {rxpath} in reference grid {grid_path or '/'}")
@@ -363,16 +396,25 @@ def _validate_grid(reference, candidate, grid_path, filename):
 
     reference_paths = set(_position_group_paths(reference))
     inverse_receivers = {value: key for key, value in receiver_paths.items()}
-    candidate_paths = {inverse_receivers.get(path, path) for path in _position_group_paths(candidate)}
+    candidate_paths = {
+        inverse_receivers.get(path, path) for path in _position_group_paths(candidate)
+    }
     if candidate_paths != reference_paths:
         raise ValueError(
-            f"Position-bearing source/receiver structure differs in " f"grid {grid_path or '/'} of {filename}"
+            f"Position-bearing source/receiver structure differs in "
+            f"grid {grid_path or '/'} of {filename}"
         )
     for path in reference_paths:
         candidate_path = receiver_paths.get(path, path)
-        _validate_position(candidate[candidate_path], "Position", f"{grid_path or '/'}/{path} in {filename}")
-        if ("GridPosition" in reference[path].attrs) != ("GridPosition" in candidate[candidate_path].attrs):
-            raise ValueError(f"GridPosition metadata differs for {grid_path or '/'}/{path} in {filename}")
+        _validate_position(
+            candidate[candidate_path], "Position", f"{grid_path or '/'}/{path} in {filename}"
+        )
+        if ("GridPosition" in reference[path].attrs) != (
+            "GridPosition" in candidate[candidate_path].attrs
+        ):
+            raise ValueError(
+                f"GridPosition metadata differs for {grid_path or '/'}/{path} in {filename}"
+            )
         _validate_position(
             candidate[candidate_path],
             "GridPosition",
@@ -426,7 +468,9 @@ def _validate_recorded_receivers(reference, receiver_mappings, outputfiles, grid
                     if index == reference_index or not flags[index]:
                         continue
                     with h5py.File(outputfile, "r") as source:
-                        group = _grid_group(source, grid_path)[receiver_mappings[index][grid_path][rxpath]]
+                        group = _grid_group(source, grid_path)[
+                            receiver_mappings[index][grid_path][rxpath]
+                        ]
                         if set(group.keys()) != set(outputs):
                             raise ValueError(
                                 f"Receiver outputs differ for {rxpath} in grid {grid_path or '/'} of {outputfile}"
@@ -506,7 +550,9 @@ def _write_trace_metadata(destination_grid, source_grid, index, filename, receiv
                 if isinstance(metadata[f"{parent_name}/{name}"], h5py.Group)
             )
     inverse_receivers = {value: key for key, value in receiver_paths.items()}
-    if {inverse_receivers.get(path, path) for path in _position_group_paths(source_grid)} != expected_paths:
+    if {
+        inverse_receivers.get(path, path) for path in _position_group_paths(source_grid)
+    } != expected_paths:
         raise ValueError(f"Position-bearing source/receiver structure differs in {filename}")
 
     for path in expected_paths:
@@ -561,7 +607,9 @@ def _create_voltage_outputs(destination_grid, reference_grid, outputfiles):
             if name in source_group.attrs:
                 destination_group.attrs[name] = source_group.attrs[name]
         destination_group.attrs["MergedTimeDomainOnly"] = True
-        sample_count = _voltage_sample_count(source_group, parent_name, iterations, reference_grid.file.filename)
+        sample_count = _voltage_sample_count(
+            source_group, parent_name, iterations, reference_grid.file.filename
+        )
         dataset = destination_group.create_dataset(
             "Vtotal",
             shape=(sample_count, len(outputfiles)),
@@ -601,16 +649,21 @@ def merge_files(outputfiles, merged_outputfile=None, removefiles=False):
         raise FileNotFoundError("Output file(s) not found: " + ", ".join(missing))
 
     merged_outputfile = (
-        Path(merged_outputfile) if merged_outputfile is not None else _default_merged_filename(outputfiles)
+        Path(merged_outputfile)
+        if merged_outputfile is not None
+        else _default_merged_filename(outputfiles)
     )
     validate_output_path(
-        merged_outputfile, outputfiles, message="Merged output file must not overwrite an input file"
+        merged_outputfile,
+        outputfiles,
+        message="Merged output file must not overwrite an input file",
     )
 
     with h5py.File(outputfiles[0], "r") as reference:
         grid_paths = _output_grid_paths(reference)
         if not any(
-            int(_grid_group(reference, path).attrs.get("nrx", 0)) or _voltage_trace_paths(_grid_group(reference, path))
+            int(_grid_group(reference, path).attrs.get("nrx", 0))
+            or _voltage_trace_paths(_grid_group(reference, path))
             for path in grid_paths
         ):
             raise ValueError(
@@ -636,10 +689,14 @@ def merge_files(outputfiles, merged_outputfile=None, removefiles=False):
             receiver_mappings.append(file_mapping)
 
         selection = _recording_selection(reference, receiver_mappings, outputfiles, grid_paths)
-        _validate_recorded_receivers(reference, receiver_mappings, outputfiles, grid_paths, selection)
+        _validate_recorded_receivers(
+            reference, receiver_mappings, outputfiles, grid_paths, selection
+        )
         _validate_voltage_files(reference, outputfiles, grid_paths)
 
-        with atomic_output_path(merged_outputfile) as temporary, h5py.File(temporary, "w") as merged:
+        with atomic_output_path(merged_outputfile) as temporary, h5py.File(
+            temporary, "w"
+        ) as merged:
             for name, value in reference.attrs.items():
                 merged.attrs[name] = value
 
@@ -650,7 +707,9 @@ def merge_files(outputfiles, merged_outputfile=None, removefiles=False):
                     destination_grid.attrs[name] = value
                 destination_grid.attrs["MergedOutput"] = True
                 destination_grid.attrs["MergedOutputSchemaVersion"] = MERGED_OUTPUT_SCHEMA_VERSION
-                destination_grid.attrs["MergedContent"] = "real_time_domain_receivers_and_terminal_voltages"
+                destination_grid.attrs[
+                    "MergedContent"
+                ] = "real_time_domain_receivers_and_terminal_voltages"
                 destination_grid.attrs["ntraces"] = len(outputfiles)
 
                 for rxpath in receiver_catalogue(source_grid):
@@ -689,7 +748,9 @@ def merge_files(outputfiles, merged_outputfile=None, removefiles=False):
                         source_grid = _grid_group(source, grid_path)
                         destination_grid = _grid_group(merged, grid_path)
                         receiver_paths = receiver_mappings[index][grid_path]
-                        _write_trace_metadata(destination_grid, source_grid, index, outputfile, receiver_paths)
+                        _write_trace_metadata(
+                            destination_grid, source_grid, index, outputfile, receiver_paths
+                        )
                         _write_voltage_outputs(destination_grid, source_grid, index)
                         for rxpath, source_rxpath in receiver_paths.items():
                             if not selection[(grid_path, rxpath)][0][index]:
@@ -706,7 +767,7 @@ def merge_files(outputfiles, merged_outputfile=None, removefiles=False):
     return merged_outputfile
 
 
-if __name__ == "__main__":
+def main(argv: list[str] | None = None) -> int:
     # Parse command line arguments
     parser = argparse.ArgumentParser(
         description="Merges traces (A-scans) from multiple "
@@ -729,17 +790,19 @@ if __name__ == "__main__":
         default=False,
         help="flag to remove individual output files after merge",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    files = glob.glob(args.basefilename + "*.h5")
     requested_output = Path(args.output_file).resolve() if args.output_file else None
     outputfiles = [
-        filename
-        for filename in files
-        if "_merged" not in Path(filename).stem
-        and (requested_output is None or Path(filename).resolve() != requested_output)
+        str(filename)
+        for filename in discover_files(args.basefilename)
+        if requested_output is None or filename.resolve() != requested_output
     ]
-    outputfiles.sort(key=natural_keys)
     if not outputfiles:
         parser.error(f"No output files match {args.basefilename}*.h5")
     merge_files(outputfiles, merged_outputfile=args.output_file, removefiles=args.remove_files)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
