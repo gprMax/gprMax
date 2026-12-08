@@ -409,3 +409,43 @@ def test_plot_ascan_default_saves_next_to_file_when_save_flag(tmp_path):
 
     assert (tmp_path / "sim_rxs_rx1.png").exists()
     assert (tmp_path / "sim_rxs_rx2.png").exists()
+
+
+@pytest.mark.parametrize("ext", [".h5", ".out"])
+def test_plot_ascan_main_preserves_dotted_filenames(tmp_path, ext):
+    input_dir = tmp_path / "models"
+    input_dir.mkdir()
+    file_v1 = _create_ascan_test_file(input_dir / f"model.v1{ext}")
+    file_v2 = _create_ascan_test_file(input_dir / f"model.v2{ext}")
+    output_dir = tmp_path / "plots"
+
+    try:
+        plot_ascan_main([str(file_v1), "--outputs", "Ez", "-o", str(output_dir)])
+        plt.close("all")
+        plot_ascan_main([str(file_v2), "--outputs", "Ez", "-o", str(output_dir)])
+    finally:
+        plt.close("all")
+
+    assert (output_dir / "model.v1_rxs_rx1.png").exists()
+    assert (output_dir / "model.v2_rxs_rx1.png").exists()
+    assert not (output_dir / "model_rxs_rx1.png").exists()
+
+
+@pytest.mark.parametrize("ext", [".h5", ".out"])
+def test_plot_ascan_mpl_plot_preserves_dotted_filenames(tmp_path, ext):
+    input_dir = tmp_path / "models"
+    input_dir.mkdir()
+    file_v1 = _create_ascan_test_file(input_dir / f"model.v1{ext}")
+    file_v2 = _create_ascan_test_file(input_dir / f"model.v2{ext}")
+    output_dir = tmp_path / "plots_api"
+
+    try:
+        mpl_plot(file_v1, ["Ez"], show=False, output_dir=output_dir)
+        plt.close("all")
+        mpl_plot(file_v2, ["Ez"], show=False, output_dir=output_dir)
+    finally:
+        plt.close("all")
+
+    assert (output_dir / "model.v1_rxs_rx1.png").exists()
+    assert (output_dir / "model.v2_rxs_rx1.png").exists()
+    assert not (output_dir / "model_rxs_rx1.png").exists()
