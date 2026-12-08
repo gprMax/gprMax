@@ -118,14 +118,15 @@ class GeometryView(Generic[GridType]):
 
     def set_filename(self):
         """Construct filename from user-supplied name and model number."""
+        # Drop a known output extension before appending the model number, so
+        # geo.vtk with model 2 gives geo2.vtkhdf rather than geo.vtk2.vtkhdf.
+        # Any other dot is part of the name and is kept.
+        base = self.filenamebase
+        suffix = Path(base).suffix
+        if suffix.lower() in {".h5", ".vtk", self.FILE_EXTENSION}:
+            base = base[: -len(suffix)]
         parts = config.get_model_config().output_file_path.parts
-        filename = Path(
-            *parts[:-1], self.filenamebase + config.get_model_config().appendmodelnumber
-        )
-        if filename.suffix.lower() in {".h5", ".vtk", self.FILE_EXTENSION}:
-            self.filename = filename.with_suffix(self.FILE_EXTENSION)
-        else:
-            self.filename = filename.with_name(filename.name + self.FILE_EXTENSION)
+        self.filename = Path(*parts[:-1], base + config.get_model_config().appendmodelnumber + self.FILE_EXTENSION)
 
     @abstractmethod
     def prep_vtk(self):
