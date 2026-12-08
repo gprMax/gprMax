@@ -31,6 +31,9 @@ Execution
 Eigenmode ports
 ---------------
 
+* Automatic mode tracking now defaults to ``verification="fast"``. Set
+  ``verification="full"`` to retain the finer-mesh comparison and, for open
+  waveguide ports, the larger-window checks.
 * Eigenmode ports whose cross-section touches a PMC symmetry boundary now
   solve the correct modes. The port window was closed with artificial PEC on
   every edge, which is right on a PEC symmetry plane but turned a PMC plane
