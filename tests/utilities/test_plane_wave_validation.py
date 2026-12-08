@@ -379,9 +379,49 @@ def test_a_node_outside_the_owned_normal_range_is_ignored():
 class _Collective:
     def __init__(self, gathered):
         self.gathered = gathered
+        self.calls = []
 
     def allgather(self, value):
+        self.calls.append(value)
         return self.gathered
+
+
+@pytest.mark.parametrize(
+    "face_axis, transverse_axis, component, source",
+    [
+        (0, 1, 2, 4),
+        (0, 2, 2, 4),
+        (1, 0, 2, 3),
+        (1, 2, 2, 3),
+        (2, 0, 0, 4),
+        (2, 1, 0, 4),
+    ],
+)
+def test_empty_owned_transverse_range_is_ignored(face_axis, transverse_axis, component, source):
+    grid = _grid_3d()
+    corners = CORNERS_3D.copy()
+    corners[transverse_axis] = -7
+    corners[3 + transverse_axis] = -2
+    projections = np.zeros(6)
+    projections[source] = 1
+    point = [3, 3, 3]
+    point[face_axis] = 1
+    # A negative stop would make the old slice read this out-of-range node.
+    grid.ID[(component, *point)] = BLOCK
+    comm = _Collective([(None, None)])
+
+    validate_plane_wave_tfsf_background(
+        grid,
+        corners,
+        OWNED_LOWER_3D,
+        OWNED_UPPER_3D,
+        grid.materials[FREE_SPACE],
+        projections,
+        -1,
+        comm=comm,
+    )
+
+    assert comm.calls == [(None, None)]
 
 
 def test_mpi_collective_combines_rank_errors():

@@ -263,6 +263,8 @@ def validate_plane_wave_tfsf_background(
             u_stop = min(u_stop, upper[0])
             v_start = max(v_start, lower[1])
             v_stop = min(v_stop, upper[1])
+        if u_start >= u_stop or v_start >= v_stop:
+            continue
         ids = ids_on(axis, component, node, u_start, u_stop, v_start, v_stop)
         if ids.size == 0:
             continue
