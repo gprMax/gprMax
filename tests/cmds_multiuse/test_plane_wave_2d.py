@@ -62,8 +62,12 @@ def _scene_2d(mode="TM"):
 
 def _angles_dpw(theta, phi, psi):
     return gprMax.DiscretePlaneWaveAngles(
-        p1=(0.015, 0.015, INF), p2=(0.045, 0.045, INF),
-        theta=theta, phi=phi, psi=psi, waveform_id="w",
+        p1=(0.015, 0.015, INF),
+        p2=(0.045, 0.045, INF),
+        theta=theta,
+        phi=phi,
+        psi=psi,
+        waveform_id="w",
     )
 
 
@@ -89,7 +93,7 @@ def test_tmz_in_plane_angles_accepted_with_inf_corners(tmp_path):
 def test_tmz_out_of_plane_theta_rejected(tmp_path):
     scene = _scene_2d("TM")
     scene.add(_angles_dpw(theta=60, phi=26.565051177, psi=90))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="must propagate in-plane"):
         _run(scene, tmp_path, "tmz_theta")
 
 
@@ -97,7 +101,7 @@ def test_tmz_wrong_psi_rejected_naming_dead_components(tmp_path):
     # psi=0 gives in-plane E - dead in TM.
     scene = _scene_2d("TM")
     scene.add(_angles_dpw(theta=90, phi=26.565051177, psi=0))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="must not excite the structurally-dead field components"):
         _run(scene, tmp_path, "tmz_psi")
 
 
@@ -111,7 +115,7 @@ def test_tez_wrong_psi_rejected(tmp_path):
     # psi=90 gives E along z - dead in TE.
     scene = _scene_2d("TE")
     scene.add(_angles_dpw(theta=90, phi=26.565051177, psi=90))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="must not excite the structurally-dead field components"):
         _run(scene, tmp_path, "tez_psi")
 
 
@@ -122,8 +126,11 @@ def test_tmz_in_plane_vector_accepted(tmp_path):
     scene = _scene_2d("TM")
     scene.add(
         gprMax.DiscretePlaneWaveVector(
-            p1=(0.015, 0.015, INF), p2=(0.045, 0.045, INF),
-            m_vec=(1, 2, 0), psi=90, waveform_id="w",
+            p1=(0.015, 0.015, INF),
+            p2=(0.045, 0.045, INF),
+            m_vec=(1, 2, 0),
+            psi=90,
+            waveform_id="w",
         )
     )
     _run(scene, tmp_path, "vec_ok")
@@ -133,11 +140,14 @@ def test_tmz_out_of_plane_vector_rejected(tmp_path):
     scene = _scene_2d("TM")
     scene.add(
         gprMax.DiscretePlaneWaveVector(
-            p1=(0.015, 0.015, INF), p2=(0.045, 0.045, INF),
-            m_vec=(1, 2, 3), psi=90, waveform_id="w",
+            p1=(0.015, 0.015, INF),
+            p2=(0.045, 0.045, INF),
+            m_vec=(1, 2, 3),
+            psi=90,
+            waveform_id="w",
         )
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="must propagate in-plane"):
         _run(scene, tmp_path, "vec_bad")
 
 
@@ -148,8 +158,11 @@ def test_axial_invariant_axis_rejected(tmp_path):
     scene = _scene_2d("TM")
     scene.add(
         gprMax.DiscretePlaneWaveAxial(
-            p1=(0.015, 0.015, INF), p2=(0.045, 0.045, INF),
-            axis="z", psi=90, waveform_id="w",
+            p1=(0.015, 0.015, INF),
+            p2=(0.045, 0.045, INF),
+            axis="z",
+            psi=90,
+            waveform_id="w",
         )
     )
     # gprMax raises bare ValueError (the message goes to its logger, which
@@ -162,8 +175,11 @@ def test_axial_in_plane_axis_accepted(tmp_path):
     scene = _scene_2d("TM")
     scene.add(
         gprMax.DiscretePlaneWaveAxial(
-            p1=(0.015, 0.015, INF), p2=(0.045, 0.045, INF),
-            axis="x", psi=90, waveform_id="w",
+            p1=(0.015, 0.015, INF),
+            p2=(0.045, 0.045, INF),
+            axis="x",
+            psi=90,
+            waveform_id="w",
         )
     )
     _run(scene, tmp_path, "axial_ok")
@@ -180,8 +196,12 @@ def test_explicit_invariant_corner_overridden_with_warning(tmp_path, capsys):
     scene = _scene_2d("TM")
     scene.add(
         gprMax.DiscretePlaneWaveAngles(
-            p1=(0.015, 0.015, 0.0), p2=(0.045, 0.045, 0.0),
-            theta=90, phi=26.565051177, psi=90, waveform_id="w",
+            p1=(0.015, 0.015, 0.0),
+            p2=(0.045, 0.045, 0.0),
+            theta=90,
+            phi=26.565051177,
+            psi=90,
+            waveform_id="w",
         )
     )
     _run(scene, tmp_path, "corner_warn")
@@ -193,8 +213,12 @@ def test_inverted_in_plane_corners_rejected(tmp_path):
     scene = _scene_2d("TM")
     scene.add(
         gprMax.DiscretePlaneWaveAngles(
-            p1=(0.045, 0.015, INF), p2=(0.015, 0.045, INF),
-            theta=90, phi=26.565051177, psi=90, waveform_id="w",
+            p1=(0.045, 0.015, INF),
+            p2=(0.015, 0.045, INF),
+            theta=90,
+            phi=26.565051177,
+            psi=90,
+            waveform_id="w",
         )
     )
     with pytest.raises(ValueError):
@@ -226,13 +250,19 @@ def _build_3d_vector_dpw(tmp_path, m_vec, dl):
         scene.add(gprMax.Waveform(wave_type="ricker", amp=1, freq=10e9, id="w"))
         scene.add(
             gprMax.DiscretePlaneWaveVector(
-                p1=(0.007, 0.007, 0.007), p2=(0.021, 0.021, 0.021),
-                m_vec=m_vec, psi=90, waveform_id="w",
+                p1=(0.007, 0.007, 0.007),
+                p2=(0.021, 0.021, 0.021),
+                m_vec=m_vec,
+                psi=90,
+                waveform_id="w",
             )
         )
         gprMax.run(
-            scenes=[scene], n=1, geometry_only=True,
-            outputfile=tmp_path / "vec3d", hide_progress_bars=True,
+            scenes=[scene],
+            n=1,
+            geometry_only=True,
+            outputfile=tmp_path / "vec3d",
+            hide_progress_bars=True,
         )
         return captured["grid"].discreteplanewaves[0]
     finally:
@@ -282,13 +312,20 @@ def test_3d_in_plane_theta_90_does_not_overflow_integer_mapper(tmp_path):
         scene.add(gprMax.Waveform(wave_type="ricker", amp=1, freq=10e9, id="w"))
         scene.add(
             gprMax.DiscretePlaneWaveAngles(
-                p1=(0.007, 0.007, 0.007), p2=(0.021, 0.021, 0.021),
-                theta=90, phi=26.565051177, psi=90, waveform_id="w",
+                p1=(0.007, 0.007, 0.007),
+                p2=(0.021, 0.021, 0.021),
+                theta=90,
+                phi=26.565051177,
+                psi=90,
+                waveform_id="w",
             )
         )
         gprMax.run(
-            scenes=[scene], n=1, geometry_only=True,
-            outputfile=tmp_path / "theta90", hide_progress_bars=True,
+            scenes=[scene],
+            n=1,
+            geometry_only=True,
+            outputfile=tmp_path / "theta90",
+            hide_progress_bars=True,
         )
         dpw = captured["grid"].discreteplanewaves[0]
         assert list(dpw.m[:3]) == [2, 1, 0]
@@ -318,7 +355,9 @@ def test_2d_dpw_solve_dead_components_identically_zero(tmp_path, mode, psi):
         rx = f["rxs/rx1"]
         for comp in _DEAD[mode]:
             data = rx[comp][:]
-            assert np.all(data == 0), f"dead component {comp} is nonzero (max {np.max(np.abs(data)):g})"
+            assert np.all(
+                data == 0
+            ), f"dead component {comp} is nonzero (max {np.max(np.abs(data)):g})"
         live_max = max(np.max(np.abs(rx[comp][:])) for comp in _LIVE[mode])
         assert live_max > 1e-3, "live components degenerate (wave never arrived)"
         for comp in _LIVE[mode]:
@@ -339,9 +378,9 @@ def test_2d_dpw_tfsf_leakage_outside_box_is_small(tmp_path):
         inside = np.max(np.abs(f["rxs/rx1/Ez"][:]))
         outside = np.max(np.abs(f["rxs/rx2/Ez"][:]))
     assert inside > 1e-3
-    assert outside < 1e-3 * inside, (
-        f"TFSF leakage too large: outside {outside:g} vs inside {inside:g}"
-    )
+    assert (
+        outside < 1e-3 * inside
+    ), f"TFSF leakage too large: outside {outside:g} vs inside {inside:g}"
 
 
 def test_axial_2d_solve_dead_components_identically_zero(tmp_path):
@@ -350,8 +389,11 @@ def test_axial_2d_solve_dead_components_identically_zero(tmp_path):
     scene = _scene_2d("TM")
     scene.add(
         gprMax.DiscretePlaneWaveAxial(
-            p1=(0.015, 0.015, INF), p2=(0.045, 0.045, INF),
-            axis="x", psi=90, waveform_id="w",
+            p1=(0.015, 0.015, INF),
+            p2=(0.045, 0.045, INF),
+            axis="x",
+            psi=90,
+            waveform_id="w",
         )
     )
     scene.add(gprMax.Rx(p1=(0.03, 0.03, INF)))
