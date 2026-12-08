@@ -1511,8 +1511,9 @@ class FDTDGrid:
                 step,
             )
         except ValueError as e:
-            logger.exception("Source(s) will be stepped to a position outside the domain.")
-            raise ValueError from e
+            message = "Source(s) will be stepped to a position outside the domain."
+            logger.error(message)
+            raise ValueError(message) from e
 
     def update_receiver_positions(self, step: int = 0) -> None:
         """Update the positions of receivers in the grid.
@@ -1530,8 +1531,9 @@ class FDTDGrid:
             public_receivers = (rx for rx in self.rxs if not getattr(rx, "source_bound", False))
             self._update_positions(public_receivers, self.rxsteps, step)
         except ValueError as e:
-            logger.exception("Receiver(s) will be stepped to a position outside the domain.")
-            raise ValueError from e
+            message = "Receiver(s) will be stepped to a position outside the domain."
+            logger.error(message)
+            raise ValueError(message) from e
 
     def validate_point_source_position(self, source, point) -> None:
         """Reject conventional point sources outside their physical Yee component.

@@ -326,7 +326,9 @@ class TestIterationOrder:
 
         assert calls.index("store_snapshots") < calls.index("update_magnetic")
 
-    @pytest.mark.parametrize("stage", ["time_start", "update_magnetic", "finalise", "calculate_solve_time"])
+    @pytest.mark.parametrize(
+        "stage", ["time_start", "update_magnetic", "finalise", "calculate_solve_time"]
+    )
     def test_failure_always_cleans_up(self, recording_updates, monkeypatch, stage):
         def fail(*args):
             raise RuntimeError("controlled failure")
@@ -337,7 +339,9 @@ class TestIterationOrder:
         assert recording_updates.calls[-1] == "cleanup"
         assert recording_updates.calls.count("cleanup") == 1
 
-    def test_cleanup_failure_does_not_hide_original_error(self, recording_updates, monkeypatch, caplog):
+    def test_cleanup_failure_does_not_hide_original_error(
+        self, recording_updates, monkeypatch, caplog
+    ):
         def fail_solve():
             raise ValueError("original solver failure")
 
@@ -590,7 +594,9 @@ class TestOptionalAndBackendSpecificSteps:
         }
         body = [c for c in updates.calls if c not in PROLOGUE + EPILOGUE]
         assert body == [
-            step for step in CPU_ITERATION_ORDER if not any(step.startswith(prefix) for prefix in inherited_noops)
+            step
+            for step in CPU_ITERATION_ORDER
+            if not any(step.startswith(prefix) for prefix in inherited_noops)
         ]
 
     def test_a_non_cpu_backend_is_still_bracketed(self):
@@ -646,9 +652,7 @@ class TestCreateSolver:
             updates_config.model_config.materials["maxpoles"] = maxpoles
             if hasattr(grid, "maxpoles"):
                 grid.maxpoles = maxpoles
-                grid.dispersivedtype = updates_config.model_config.materials[
-                    "dispersivedtype"
-                ]
+                grid.dispersivedtype = updates_config.model_config.materials["dispersivedtype"]
             return SimpleNamespace(G=grid)
 
         return _make
@@ -694,19 +698,15 @@ class TestCreateSolver:
         assert callable(solver.updates.dispersive_update_b)
 
     def test_an_unknown_grid_type_raises_value_error(self, make_model):
-        """The terminal ``else`` logs and raises — with no message.
-
-        ``raise ValueError`` bare, so the reason exists only in the log. The
-        same pattern as ``check_kappamin`` in the PML, recorded in PR 10.
-        """
-        with pytest.raises(ValueError):
+        """The terminal ``else`` logs and carries the reason on ``ValueError``."""
+        with pytest.raises(ValueError, match="Cannot create Solver: Unknown grid type"):
             create_solver(make_model(object()))
 
     def test_a_subclass_of_fdtd_grid_is_rejected(self, make_model):
         """``type(grid) is FDTDGrid``, so inheritance does not qualify.
 
         Every branch of the dispatch uses exact type identity. A user or a
-        test that subclasses ``FDTDGrid`` to add behaviour gets a bare
+        test that subclasses ``FDTDGrid`` to add behaviour gets a
         ``ValueError`` rather than the CPU backend, which is surprising —
         subclassing is otherwise how this codebase extends grids
         (``SubGridBaseGrid`` does exactly that).
@@ -717,13 +717,13 @@ class TestCreateSolver:
         class DerivedGrid(FDTDGrid):
             pass
 
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="Cannot create Solver: Unknown grid type"):
             create_solver(make_model(DerivedGrid()))
 
     def test_the_error_is_logged_before_raising(self, make_model, caplog):
-        """The message the bare ``ValueError`` omits."""
+        """The message carried on ``ValueError`` is also written to the log."""
         with caplog.at_level("ERROR", logger="gprMax.solvers"):
-            with pytest.raises(ValueError):
+            with pytest.raises(ValueError, match="Cannot create Solver: Unknown grid type"):
                 create_solver(make_model(object()))
 
         assert "Unknown grid type" in caplog.text
