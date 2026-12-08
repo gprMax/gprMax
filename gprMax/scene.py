@@ -156,19 +156,21 @@ class Scene:
 
         if duplicate_types:
             names = ", ".join(sorted(t.__name__ for t in duplicate_types))
-            logger.exception(f"Duplicate single-use commands exist in the input: {names}.")
-            raise ValueError
+            message = f"Duplicate single-use commands exist in the input: {names}."
+            logger.error(message)
+            raise ValueError(message)
 
         # Check essential commands and warn user if missing
         for cmd_type in self.ESSENTIAL_CMDS:
             d = any(isinstance(cmd, cmd_type) for cmd in self.single_use_objects)
             if not d:
-                logger.exception(
+                message = (
                     "Your input file is missing essential commands "
                     + "required to run a model. Essential commands "
                     + "are: Domain, Discretisation, Time Window"
                 )
-                raise ValueError
+                logger.error(message)
+                raise ValueError(message)
 
         # Record declared symmetry faces on the grid before the single-use
         # commands are built. SymmetryBoundary disables the PML on its face,

@@ -97,3 +97,36 @@ def test_bounds_check_uses_last_model_actually_run_not_model_end():
     step_size = np.array([5, 0, 0], dtype=np.int32)
 
     grid._update_positions([item], step_size, 0)  # should not raise
+
+
+def test_update_simple_source_positions_out_of_bounds_carries_reason_and_logs_error(caplog):
+    grid = _make_grid(nx=10, ny=10, nz=10)
+    grid.hertziandipoles = [_FakeItem((8, 5, 5))]
+    grid.magneticdipoles = []
+    grid.srcsteps = np.array([2, 0, 0], dtype=np.int32)
+
+    with caplog.at_level("ERROR", logger="gprMax.grid.fdtd_grid"):
+        with pytest.raises(
+            ValueError, match=r"Source\(s\) will be stepped to a position outside the domain\."
+        ):
+            grid.update_simple_source_positions(0)
+
+    assert len(caplog.records) == 1
+    assert caplog.records[0].levelname == "ERROR"
+    assert caplog.records[0].exc_info is None
+
+
+def test_update_receiver_positions_out_of_bounds_carries_reason_and_logs_error(caplog):
+    grid = _make_grid(nx=10, ny=10, nz=10)
+    grid.rxs = [_FakeItem((8, 5, 5))]
+    grid.rxsteps = np.array([2, 0, 0], dtype=np.int32)
+
+    with caplog.at_level("ERROR", logger="gprMax.grid.fdtd_grid"):
+        with pytest.raises(
+            ValueError, match=r"Receiver\(s\) will be stepped to a position outside the domain\."
+        ):
+            grid.update_receiver_positions(0)
+
+    assert len(caplog.records) == 1
+    assert caplog.records[0].levelname == "ERROR"
+    assert caplog.records[0].exc_info is None
