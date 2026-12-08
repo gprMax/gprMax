@@ -245,7 +245,10 @@ def test_convert_png_rejects_final_path_symlink_and_hardlink_collisions(tmp_path
     original_image = image.read_bytes()
 
     symlink_h5 = tmp_path / "alias.h5"
-    symlink_h5.symlink_to(image)
+    try:
+        symlink_h5.symlink_to(image)
+    except OSError as error:
+        pytest.skip(f"Filesystem does not permit symlink creation: {error}")
     with pytest.raises(ValueError, match="must not overwrite the input image"):
         convert_png(
             image,
@@ -265,7 +268,10 @@ def test_convert_png_rejects_final_path_symlink_and_hardlink_collisions(tmp_path
         )
 
     db_link = tmp_path / "dbtarget_materials.json"
-    db_link.symlink_to(image)
+    try:
+        db_link.symlink_to(image)
+    except OSError as error:
+        pytest.skip(f"Filesystem does not permit symlink creation: {error}")
     with pytest.raises(ValueError, match="must not overwrite the input image"):
         convert_png(
             image,
@@ -277,7 +283,10 @@ def test_convert_png_rejects_final_path_symlink_and_hardlink_collisions(tmp_path
     db_real = tmp_path / "same_materials.json"
     db_real.write_text("{}", encoding="utf-8")
     geom_link = tmp_path / "same.h5"
-    geom_link.symlink_to(db_real)
+    try:
+        geom_link.symlink_to(db_real)
+    except OSError as error:
+        pytest.skip(f"Filesystem does not permit symlink creation: {error}")
     with pytest.raises(ValueError, match="must not overwrite the material database file"):
         convert_png(
             image,
