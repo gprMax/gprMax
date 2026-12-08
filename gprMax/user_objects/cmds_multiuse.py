@@ -402,10 +402,12 @@ class Waveform(GridUserObject):
             )
             raise
         if wavetype not in WaveformUser.types:
-            logger.exception(
-                f"{self.params_str()} must have one of the following types {','.join(WaveformUser.types)}."
+            message = (
+                f"{self.params_str()} must have one of the following types "
+                f"{','.join(WaveformUser.types)}."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         if wavetype != "user":
             try:
@@ -426,8 +428,9 @@ class Waveform(GridUserObject):
                 logger.error(message)
                 raise ValueError(message)
             if any(x.ID == ID for x in grid.waveforms):
-                logger.exception(self.params_str() + (f" with ID {ID} already exists."))
-                raise ValueError
+                message = self.params_str() + (f" with ID {ID} already exists.")
+                logger.error(message)
+                raise ValueError(message)
 
             w = WaveformUser()
             w.ID = ID
@@ -458,15 +461,16 @@ class Waveform(GridUserObject):
                 raise
 
             if any(x.ID == ID for x in grid.waveforms):
-                logger.exception(self.params_str() + (f" with ID {ID} already exists."))
-                raise ValueError
+                message = self.params_str() + (f" with ID {ID} already exists.")
+                logger.error(message)
+                raise ValueError(message)
 
             if "user_func" in self.kwargs and "user_values" in self.kwargs:
                 msg = (
                     self.params_str() + " a user-defined waveform requires exactly one of "
                     "'user_func' or 'user_values', not both."
                 )
-                logger.exception(msg)
+                logger.error(msg)
                 raise ValueError(msg)
 
             w = WaveformUser()
@@ -477,7 +481,7 @@ class Waveform(GridUserObject):
                 userfunc = self.kwargs["user_func"]
                 if not callable(userfunc):
                     msg = self.params_str() + " 'user_func' must be a callable."
-                    logger.exception(msg)
+                    logger.error(msg)
                     raise ValueError(msg)
                 # Smoke-test at build time so a broken signature or a return
                 # type fails fast here, before any more expensive grid
@@ -559,7 +563,7 @@ class Waveform(GridUserObject):
                     self.params_str() + " a user-defined waveform requires either 'user_func' "
                     "or 'user_values'."
                 )
-                logger.exception(msg)
+                logger.error(msg)
                 raise ValueError(msg)
 
         grid.waveforms.append(w)
@@ -2170,12 +2174,13 @@ def _dpw_tfsf_corners(uip, p1, p2, params_str, is_axial=False):
         if is_2d and ax == inv:
             continue
         if start[ax] >= stop[ax]:
-            logger.exception(
+            message = (
                 f"{params_str} the lower TFSF box corner must be strictly "
                 f"less than the upper corner on the {'xyz'[ax]}-axis "
                 f"(got indices {start[ax]} and {stop[ax]})."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
     # A box face on the domain boundary has no scattered-field region beyond
     # it, and the correction at that face would write onto the wall plane
@@ -2196,7 +2201,7 @@ def _dpw_tfsf_corners(uip, p1, p2, params_str, is_axial=False):
                 letter = "xyz"[ax]
                 face = f"{letter}0" if lower else f"{letter}max"
                 index = start[ax] if lower else stop[ax]
-                logger.exception(
+                message = (
                     f"{params_str} the TFSF box must lie strictly inside the "
                     f"domain: its {letter}-face at index {index} coincides "
                     f"with the {face} domain boundary. Move the box at "
@@ -2204,7 +2209,8 @@ def _dpw_tfsf_corners(uip, p1, p2, params_str, is_axial=False):
                     f"#plane_wave_axial for normally incident waves that "
                     f"fill or half-fill the domain."
                 )
-                raise ValueError
+                logger.error(message)
+                raise ValueError(message)
 
     return start, stop
 
@@ -2332,36 +2338,37 @@ class DiscretePlaneWaveAngles(GridUserObject):
 
         # Check if there is a waveformID in the waveforms list
         if not any(x.ID == waveform_id for x in grid.waveforms):
-            logger.exception(
+            message = (
                 f"{self.params_str()} there is no waveform " + f"with the identifier {waveform_id}."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         # Check if there is a materialID in the materials list
         if not any(x.ID == material_id for x in grid.materials):
-            logger.exception(
+            message = (
                 f"{self.params_str()} there is no material " + f"with the identifier {material_id}."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         # Check angles
         if not np.isfinite(theta) or theta < 0 or theta > 180:
-            logger.exception(
-                f"{self.params_str()} Polar angle theta must be between 0 and 180 degrees."
-            )
-            raise ValueError
+            message = f"{self.params_str()} Polar angle theta must be between 0 and 180 degrees."
+            logger.error(message)
+            raise ValueError(message)
 
         if not np.isfinite(phi) or phi < 0 or phi > 360:
-            logger.exception(
-                f"{self.params_str()} Azimuthal angle phi must be between 0 and 360 degrees."
-            )
-            raise ValueError
+            message = f"{self.params_str()} Azimuthal angle phi must be between 0 and 360 degrees."
+            logger.error(message)
+            raise ValueError(message)
 
         if not np.isfinite(psi) or psi < 0 or psi > 360:
-            logger.exception(
+            message = (
                 f"{self.params_str()} Polarisation angle psi must be between 0 and 360 degrees."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
         if not np.isfinite(max_angle_diff) or max_angle_diff <= 0:
             raise ValueError(f"{self.params_str()} max_angle_diff must be finite and positive")
 
@@ -2514,25 +2521,28 @@ class DiscretePlaneWaveVector(GridUserObject):
 
         # Check if there is a waveformID in the waveforms list
         if not any(x.ID == waveform_id for x in grid.waveforms):
-            logger.exception(
+            message = (
                 f"{self.params_str()} there is no waveform " + f"with the identifier {waveform_id}."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         # Check if there is a materialID in the materials list
         if not any(x.ID == material_id for x in grid.materials):
-            logger.exception(
+            message = (
                 f"{self.params_str()} there is no material " + f"with the identifier {material_id}."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         # Check angle
 
         if not np.isfinite(psi) or psi < 0 or psi > 360:
-            logger.exception(
+            message = (
                 f"{self.params_str()} Polarisation angle psi must be between 0 and 360 degrees."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         m_values = np.asarray(m_vec)
         if (
@@ -2693,17 +2703,19 @@ class DiscretePlaneWaveAxial(GridUserObject):
 
         # Check if there is a waveformID in the waveforms list
         if not any(x.ID == waveform_id for x in grid.waveforms):
-            logger.exception(
+            message = (
                 f"{self.params_str()} there is no waveform " + f"with the identifier {waveform_id}."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         # Check polarisation angle
         if not np.isfinite(psi) or psi < 0 or psi > 360:
-            logger.exception(
+            message = (
                 f"{self.params_str()} Polarisation angle psi must be between 0 and 360 degrees."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         uip = self._create_uip(grid)
         start, stop = _dpw_tfsf_corners(uip, p1, p2, self.params_str(), is_axial=True)
@@ -2736,17 +2748,19 @@ class DiscretePlaneWaveAxial(GridUserObject):
             DPW.theta = 0.0
             DPW.phi = 0.0
         else:
-            logger.exception(f"{self.params_str()} DPW Axis must be x, y, or z.")
-            raise ValueError
+            message = f"{self.params_str()} DPW Axis must be x, y, or z."
+            logger.error(message)
+            raise ValueError(message)
 
         # In a 2D model the propagation axis must be in-plane.
         mode = config.get_model_config().mode
         if mode.startswith("2D") and axis.lower() == mode[-1]:
-            logger.exception(
+            message = (
                 f"{self.params_str()} in {mode} mode the propagation axis must be "
                 f"in-plane; '{axis.lower()}' is the invariant axis."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         startstop = _configure_dpw_time_window(self, DPW, grid)
 
@@ -3673,16 +3687,19 @@ class _EigenmodeSourceBuilder(GridUserObject):
             plot_fields = bool(plot_fields)
 
         if normal not in ["x", "y", "z"]:
-            logger.exception(f"{self.params_str()} normal must be x, y, or z.")
-            raise ValueError
+            message = f"{self.params_str()} normal must be x, y, or z."
+            logger.error(message)
+            raise ValueError(message)
 
         if direction not in ["+", "-"]:
-            logger.exception(f"{self.params_str()} direction must be + or -.")
-            raise ValueError
+            message = f"{self.params_str()} direction must be + or -."
+            logger.error(message)
+            raise ValueError(message)
 
         if mode_index < 1:
-            logger.exception(f"{self.params_str()} mode_index must be one or greater.")
-            raise ValueError
+            message = f"{self.params_str()} mode_index must be one or greater."
+            logger.error(message)
+            raise ValueError(message)
         if mode_count < mode_index:
             raise ValueError(
                 f"{self.params_str()} mode_count must be at least the excited mode_index "
@@ -3712,10 +3729,9 @@ class _EigenmodeSourceBuilder(GridUserObject):
             )
 
         if not any(x.ID == waveform_id for x in grid.waveforms):
-            logger.exception(
-                f"{self.params_str()} there is no waveform with the identifier {waveform_id}."
-            )
-            raise ValueError
+            message = f"{self.params_str()} there is no waveform with the identifier {waveform_id}."
+            logger.error(message)
+            raise ValueError(message)
 
         axis_map = {"x": 0, "y": 1, "z": 2}
         normal_axis = axis_map[normal]
@@ -3723,11 +3739,12 @@ class _EigenmodeSourceBuilder(GridUserObject):
         mode = config.get_model_config().mode
         invariant_axis = "xyz".index(mode[-1]) if mode.startswith("2D") else None
         if invariant_axis is not None and normal_axis == invariant_axis:
-            logger.exception(
+            message = (
                 f"{self.params_str()} in {mode} mode the source normal must be "
                 "in-plane and cannot equal the invariant axis."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         full_lower = np.zeros(3, dtype=np.float64)
         full_upper = np.zeros(3, dtype=np.float64)
@@ -3749,10 +3766,9 @@ class _EigenmodeSourceBuilder(GridUserObject):
 
         domain_size = np.asarray(getattr(grid, "global_size", grid.size), dtype=np.int32)
         if plane_index < 0 or plane_index > domain_size[normal_axis]:
-            logger.exception(
-                f"{self.params_str()} normal source plane coordinate is outside the grid."
-            )
-            raise ValueError
+            message = f"{self.params_str()} normal source plane coordinate is outside the grid."
+            logger.error(message)
+            raise ValueError(message)
 
         if direction == "+" and plane_index < 1:
             raise ValueError(
@@ -3763,23 +3779,24 @@ class _EigenmodeSourceBuilder(GridUserObject):
         if np.any(lower[transverse_axes] < 0) or np.any(
             upper[transverse_axes] > domain_size[transverse_axes]
         ):
-            logger.exception(f"{self.params_str()} transverse source bounds are outside the grid.")
-            raise ValueError
+            message = f"{self.params_str()} transverse source bounds are outside the grid."
+            logger.error(message)
+            raise ValueError(message)
 
         if np.any(lower[transverse_axes] >= upper[transverse_axes]):
-            logger.exception(
-                f"{self.params_str()} lower transverse coordinates must be less than upper transverse coordinates."
-            )
-            raise ValueError
+            message = f"{self.params_str()} lower transverse coordinates must be less than upper transverse coordinates."
+            logger.error(message)
+            raise ValueError(message)
 
         if invariant_axis is not None and (
             lower[invariant_axis] != 0 or upper[invariant_axis] != domain_size[invariant_axis]
         ):
-            logger.exception(
+            message = (
                 f"{self.params_str()} in {mode} mode must span the complete "
                 "invariant-axis thickness; use inf for both invariant coordinates."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         source = EigenmodeSourceUser(grid)
         source.normal = normal
@@ -5444,19 +5461,17 @@ class PMLCFS(GridUserObject):
             or kappascalingprofile not in CFSParameter.scalingprofiles.keys()
             or sigmascalingprofile not in CFSParameter.scalingprofiles.keys()
         ):
-            logger.exception(
-                f"{self.params_str()} must have scaling type {','.join(CFSParameter.scalingprofiles.keys())}"
-            )
-            raise ValueError
+            message = f"{self.params_str()} must have scaling type {','.join(CFSParameter.scalingprofiles.keys())}"
+            logger.error(message)
+            raise ValueError(message)
         if (
             alphascalingdirection not in CFSParameter.scalingdirections
             or kappascalingdirection not in CFSParameter.scalingdirections
             or sigmascalingdirection not in CFSParameter.scalingdirections
         ):
-            logger.exception(
-                f"{self.params_str()} must have scaling type {','.join(CFSParameter.scalingdirections)}"
-            )
-            raise ValueError
+            message = f"{self.params_str()} must have scaling type {','.join(CFSParameter.scalingdirections)}"
+            logger.error(message)
+            raise ValueError(message)
 
         if isinstance(sigmamax, str) and sigmamax.lower() == "none":
             sigmamax = None
@@ -5525,10 +5540,11 @@ class PMLCFS(GridUserObject):
         terms.append(cfs)
 
         if len(terms) > 2:
-            logger.exception(
+            message = (
                 f"{self.params_str()} can only be used up to two times, for up to a 2nd order PML."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
 
 class PMLSlab(GridUserObject):
@@ -5755,33 +5771,34 @@ class SymmetryBoundary(GridUserObject):
             raise
 
         if face not in self.VALID_FACES:
-            logger.exception(
-                f"{self.params_str()} face must be one of {', '.join(self.VALID_FACES)}."
-            )
-            raise ValueError
+            message = f"{self.params_str()} face must be one of {', '.join(self.VALID_FACES)}."
+            logger.error(message)
+            raise ValueError(message)
 
         if boundary_type not in self.VALID_TYPES:
-            logger.exception(
-                f"{self.params_str()} type must be one of {', '.join(self.VALID_TYPES)}."
-            )
-            raise ValueError
+            message = f"{self.params_str()} type must be one of {', '.join(self.VALID_TYPES)}."
+            logger.error(message)
+            raise ValueError(message)
 
         if config.get_model_config().mode.startswith("2D"):
-            logger.exception(f"{self.params_str()} cannot currently be used in 2D mode.")
-            raise ValueError
+            message = f"{self.params_str()} cannot currently be used in 2D mode."
+            logger.error(message)
+            raise ValueError(message)
 
         if isinstance(grid, SubGridBaseGrid):
-            logger.exception(
+            message = (
                 f"{self.params_str()} cannot be used on a subgrid. It may still be "
                 "used on the main grid of a model that contains subgrids."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         if face in grid.symmetry_boundaries:
-            logger.exception(
+            message = (
                 f"{self.params_str()} a symmetry boundary has already been set on face '{face}'."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         grid.symmetry_boundaries[face] = boundary_type
         overridden_thickness = grid.pmls["thickness"][face]
