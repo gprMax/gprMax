@@ -313,7 +313,9 @@ def _mpl_plot_file(file, outputs, fft, show, f, output_dir=None):
             # receiver's figure would ever be shown/saved.
             suffix = "_" + rxpath.strip("/").replace("/", "_")
             save_base = (output_dir / file.name) if output_dir is not None else file
-            handle_plot_output(plt, fig, str(save_base), suffix=suffix, show=show)
+            handle_plot_output(
+                plt, fig, str(save_base), suffix=suffix, show=show, input_filenames=[file]
+            )
 
     if not recorded_receivers:
         f.close()

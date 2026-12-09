@@ -22,9 +22,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import h5py
+import matplotlib
+
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+from matplotlib.figure import Figure
 
 from gprMax.toolboxes.Plotting.plot_Ascan import fft_plot_range
 from gprMax.toolboxes.Plotting.plot_Ascan import main as plot_ascan_main
@@ -33,6 +37,7 @@ from gprMax.toolboxes.Plotting.plot_Bscan import gather_receiver_outputs
 from gprMax.toolboxes.Plotting.plot_source_wave import check_timewindow
 from gprMax.toolboxes.Plotting.plot_source_wave import mpl_plot as plot_source_wave
 from gprMax.user_objects.cmds_singleuse import TimeWindow
+from gprMax.utilities.utilities import handle_plot_output
 from gprMax.waveforms import Waveform
 
 
@@ -449,3 +454,181 @@ def test_plot_ascan_mpl_plot_preserves_dotted_filenames(tmp_path, ext):
     assert (output_dir / "model.v1_rxs_rx1.png").exists()
     assert (output_dir / "model.v2_rxs_rx1.png").exists()
     assert not (output_dir / "model_rxs_rx1.png").exists()
+
+
+@pytest.mark.parametrize("link_kind", ["symlink", "hardlink"])
+def test_plot_ascan_output_dir_rejects_input_alias(tmp_path, link_kind):
+    input_dir = tmp_path / "models"
+    input_dir.mkdir()
+    ascan_file = _create_ascan_test_file(input_dir / "sim.h5")
+    original_bytes = ascan_file.read_bytes()
+
+    output_dir = tmp_path / "plots"
+    output_dir.mkdir()
+    alias_png = output_dir / "sim_rxs_rx1.png"
+    if link_kind == "symlink":
+        alias_png.symlink_to(ascan_file)
+    else:
+        os.link(ascan_file, alias_png)
+
+    plt.close("all")
+    try:
+        with pytest.raises(ValueError, match="must not overwrite an input file"):
+            plot_ascan_main([str(ascan_file), "--outputs", "Ez", "-o", str(output_dir)])
+        plt.close("all")
+        with pytest.raises(ValueError, match="must not overwrite an input file"):
+            mpl_plot(ascan_file, ["Ez"], show=False, output_dir=output_dir)
+    finally:
+        plt.close("all")
+
+    assert ascan_file.read_bytes() == original_bytes
+
+
+def test_handle_plot_output_rejects_input_alias(tmp_path):
+    fig = plt.figure()
+    input_file = tmp_path / "plot.png"
+    input_file.write_bytes(b"initial")
+
+    initial_figs = set(plt.get_fignums())
+    with pytest.raises(ValueError, match="must not overwrite an input file"):
+        handle_plot_output(
+            plt, fig, str(input_file), suffix="", show=False, input_filenames=[input_file]
+        )
+    assert set(plt.get_fignums()) == initial_figs - {fig.number}
+
+
+def test_handle_plot_output_rejects_destination_aliasing_input_hdf5(tmp_path):
+    fig = plt.figure()
+    sim_file = tmp_path / "sim.h5"
+    sim_file.write_bytes(b"hdf5_data")
+    dest_symlink = tmp_path / "sim_rx1.png"
+    dest_symlink.symlink_to(sim_file)
+
+    initial_figs = set(plt.get_fignums())
+    with pytest.raises(ValueError, match="must not overwrite an input file"):
+        handle_plot_output(
+            plt, fig, str(sim_file), suffix="_rx1", show=False, input_filenames=[sim_file]
+        )
+    assert set(plt.get_fignums()) == initial_figs - {fig.number}
+
+
+def test_handle_plot_output_allows_explicit_png_output(tmp_path):
+    fig = plt.figure()
+    output_png = tmp_path / "wave.png"
+    handle_plot_output(plt, fig, str(output_png), suffix="", show=False)
+    assert output_png.is_file()
+    assert output_png.stat().st_size > 0
+
+    fig2 = plt.figure()
+    handle_plot_output(plt, fig2, str(output_png), suffix="", show=False)
+    assert output_png.is_file()
+    assert output_png.stat().st_size > 0
+
+
+def test_plot_source_wave_cli_explicit_png_output_integration(tmp_path):
+    from gprMax.toolboxes.Plotting.plot_source_wave import main as plot_source_wave_main
+
+    target = tmp_path / "custom_wave.png"
+    plt.close("all")
+    try:
+        plot_source_wave_main(["gaussian", "1", "1e9", "6e-9", "1.926e-12", "-o", str(target)])
+        assert target.is_file()
+        assert target.stat().st_size > 0
+    finally:
+        plt.close("all")
+
+
+def test_handle_plot_output_creates_parent_directories(tmp_path):
+    fig = plt.figure()
+    nested_output = tmp_path / "sub" / "folder" / "sim.h5"
+    handle_plot_output(plt, fig, str(nested_output), suffix="_rx1", show=False)
+    plt.close(fig)
+
+    dest = tmp_path / "sub" / "folder" / "sim_rx1.png"
+    assert dest.is_file()
+    assert dest.stat().st_size > 0
+
+
+def test_handle_plot_output_writes_atomically_and_preserves_existing(tmp_path, monkeypatch):
+    fig = plt.figure()
+    sim_file = tmp_path / "sim.h5"
+    dest = tmp_path / "sim_rx1.png"
+    sentinel = b"existing_plot_content"
+    dest.write_bytes(sentinel)
+
+    def failing_savefig(self, fname, *args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Figure, "savefig", failing_savefig)
+    with pytest.raises(OSError, match="disk full"):
+        handle_plot_output(plt, fig, str(sim_file), suffix="_rx1", show=False)
+    assert dest.read_bytes() == sentinel
+    assert fig.number not in plt.get_fignums()
+
+
+def test_handle_plot_output_handles_symlink_destination(tmp_path):
+    fig = plt.figure()
+    sim_file = tmp_path / "sim.h5"
+    target = tmp_path / "plot_target.png"
+    target.write_bytes(b"stale")
+    link = tmp_path / "sim_rx1.png"
+    link.symlink_to(target)
+
+    handle_plot_output(plt, fig, str(sim_file), suffix="_rx1", show=False)
+    plt.close(fig)
+
+    assert link.is_symlink()
+    assert target.read_bytes().startswith(b"\x89PNG")
+
+
+def test_handle_plot_output_preserves_dotted_filenames(tmp_path):
+    fig1 = plt.figure()
+    dotted_noext = tmp_path / "model_1.5GHz"
+    handle_plot_output(plt, fig1, str(dotted_noext), suffix="_preview", show=False)
+    plt.close(fig1)
+
+    assert (tmp_path / "model_1.5GHz_preview.png").is_file()
+    assert not (tmp_path / "model_1_preview.png").exists()
+
+    fig2 = plt.figure()
+    dotted_h5 = tmp_path / "survey_v1.2.h5"
+    handle_plot_output(plt, fig2, str(dotted_h5), suffix="_rx1", show=False)
+    plt.close(fig2)
+
+    assert (tmp_path / "survey_v1.2_rx1.png").is_file()
+
+    fig3 = plt.figure()
+    dotted_out = tmp_path / "survey.v1.out"
+    handle_plot_output(plt, fig3, str(dotted_out), suffix="_rx1", show=False)
+    plt.close(fig3)
+
+    assert (tmp_path / "survey.v1_rx1.png").is_file()
+    assert not (tmp_path / "survey.v1.out_rx1.png").exists()
+
+
+@pytest.mark.parametrize(
+    ("input_name", "expected_png"),
+    [
+        ("legacy.out", "legacy_rxs_rx1.png"),
+        ("survey.v1.out", "survey.v1_rxs_rx1.png"),
+    ],
+)
+def test_plot_ascan_strips_legacy_out_extension(tmp_path, input_name, expected_png):
+    filename = tmp_path / input_name
+    with h5py.File(filename, "w") as output:
+        output.attrs["gprMax"] = "3.1.7"
+        output.attrs["Title"] = "Legacy A-scan"
+        output.attrs["Iterations"] = 4
+        output.attrs["dt"] = 1e-10
+        output.attrs["nrx"] = 1
+        rx1 = output.create_group("rxs/rx1")
+        rx1.create_dataset("Ez", data=[0.0, 1.0, -0.5, 0.25])
+
+    plt.close("all")
+    try:
+        mpl_plot(str(filename), ["Ez"], show=False)
+    finally:
+        plt.close("all")
+
+    assert (tmp_path / expected_png).is_file()
+    assert not (tmp_path / f"{input_name}_rxs_rx1.png").exists()
