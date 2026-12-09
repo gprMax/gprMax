@@ -65,6 +65,7 @@ def run_optimisation(
     stop_on_target=True,
     checkpoint=False,
     resume=False,
+    on_resume_accepted=None,
 ):
     """Propose -> simulate scenarios -> evaluate -> deliver matching feedback.
 
@@ -77,6 +78,8 @@ def run_optimisation(
     n_trials counts proposals, max_simulations counts worker attempts. Exact
     duplicates may use an opt-in cache. Opt-in native checkpoints support recovery.
     stop_on_target=False permits fixed-budget comparisons while reporting target_met.
+    on_resume_accepted, if given, is called without arguments once a resume has
+    passed every compatibility check and before any further optimisation work.
     """
     # 1. Validate stopping settings and prepare the objective callback.
     # These thresholds/budgets are separate from how the objective is calculated.
@@ -148,6 +151,11 @@ def run_optimisation(
         and metadata.get("capabilities", {}).get("continue_after_failure") is False
     ):
         raise ValueError("This optimiser requires on_failure='stop'")
+    if resume and on_resume_accepted is not None and not state.get("finished_reason"):
+        # After the last refusal above and before anything is asked or run, so
+        # what the caller saves here survives even a hard kill of this run. A
+        # finished run only reports its saved result, so nothing is recorded.
+        on_resume_accepted()
     directory.mkdir(exist_ok=resume)
     if not resume:
         write_json(

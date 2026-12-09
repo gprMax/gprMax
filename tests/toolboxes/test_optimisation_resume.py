@@ -313,6 +313,111 @@ def test_documented_restart_command_resumes_a_killed_starter_script(tmp_path):
         assert len(complete) == 1, candidate
 
 
+_SCRIPT = """
+import sys
+from pathlib import Path
+
+import numpy as np
+
+import gprMax
+from gprMax.toolboxes.Optimisation import Real, optimise
+
+TARGET_PEAK = {target!r}
+
+
+{model}
+
+{objective}
+
+if __name__ == "__main__":
+    # my_script.py [total] [--resume]
+    options = {{"resume": "--resume" in sys.argv[1:]}}
+    totals = [int(argument) for argument in sys.argv[1:] if argument.isdigit()]
+    if totals:
+        options["evaluations"] = totals[0]
+    optimise(
+        parameters={{"permittivity": Real(2.0, 8.0)}},
+        model=tiny_model,
+        objective=peak_error,
+        directory=Path(__file__).with_name("results"),
+        seed=7,
+        **options,
+    )
+"""
+
+
+def _launch_and_kill(folder, prefix, *arguments):
+    """Run my_script.py and SIGKILL it as soon as it prints a line starting with prefix."""
+    process = subprocess.Popen(
+        [sys.executable, str(folder / "my_script.py"), *arguments],
+        cwd=folder,
+        env=_environment(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        output = []
+        for line in process.stdout:
+            output.append(line)
+            if line.startswith(prefix):
+                process.kill()  # SIGKILL: no Python clean-up, finally blocks included, runs.
+                break
+    finally:
+        process.kill()
+        process.wait(timeout=60)
+    assert any(line.startswith(prefix) for line in output), "".join(output)
+    _stop_leftover_workers(folder)
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not Path("/proc/self/cmdline").exists(), reason="needs Linux /proc")
+def test_raised_total_survives_a_kill_and_a_restart_that_omits_it(tmp_path):
+    pytest.importorskip("optuna")
+    pytest.importorskip("cloudpickle")
+    source = _SCRIPT.format(
+        target=TARGET_PEAK,
+        model=inspect.getsource(tiny_model),
+        objective=inspect.getsource(peak_error),
+    )
+    straight, killed = tmp_path / "straight", tmp_path / "killed"
+    for folder in (straight, killed):
+        folder.mkdir()
+        (folder / "my_script.py").write_text(source)
+
+    def launch(folder, *arguments):
+        return subprocess.run(
+            [sys.executable, str(folder / "my_script.py"), *arguments],
+            cwd=folder,
+            env=_environment(),
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+
+    run = launch(straight, "5")
+    assert run.returncode == 0, run.stdout + run.stderr
+
+    # Start with a total of 3, then raise it to 5 on resume; both runs are killed.
+    # The second kill comes while the fourth evaluation is reported, so the run
+    # still needs further simulations and cannot have finished on its own.
+    _launch_and_kill(killed, "Evaluation 2:", "3")
+    _launch_and_kill(killed, "Evaluation 4:", "5", "--resume")
+    results = killed / "results"
+    assert json.loads((results / "optimise_settings.json").read_text())["evaluations"] == 5
+
+    resumed = launch(killed, "--resume")  # The total is omitted: the raised one is used.
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert "up to 5 evaluations" in resumed.stdout
+
+    def trials(folder):
+        record = json.loads((folder / "results/optimiser/result.json").read_text())
+        return [(t["parameters"], t["status"], t["value"]) for t in record["trials"]]
+
+    assert len(trials(killed)) == 5
+    assert trials(killed) == trials(straight)
+
+
 @pytest.fixture(scope="module")
 def interrupted(tmp_path_factory):
     """A TPE run with a declared data file, stopped by Ctrl+C in its second evaluation."""

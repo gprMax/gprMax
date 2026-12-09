@@ -23,6 +23,7 @@ from ._storage import json_copy, sha256, write_json
 from .adapters import make_optimiser
 from .campaign import Campaign
 from .models import Problem, Scenario
+from .optimisation import run_optimisation
 from .optimisers import ObjectiveResult
 from .parameters import ParameterSpace
 from .processing import Evaluation
@@ -195,12 +196,6 @@ def _finished_run(storage):
         return reason, len(record["trials"])
     except (OSError, ValueError, TypeError, KeyError):
         return None  # run_optimisation decides from the checkpoint itself.
-
-
-def _checkpoint_stamp(storage):
-    """Identify the checkpoint file; save_checkpoint replaces it with a new file."""
-    status = (storage / "optimiser" / "checkpoint.bin").stat()
-    return status.st_ino, status.st_mtime_ns
 
 
 def _choose_settings(requested, saved):
@@ -386,7 +381,6 @@ def optimise(
     if resume:
         # Campaign.resume re-checks the model, files and execution settings.
         campaign = Campaign.resume(problem, storage, execution)
-        stamp = _checkpoint_stamp(storage)
     else:
         # Stored as JSON, so keep the target as run_optimisation does: a plain float.
         if settings["target_value"] is not None:
@@ -434,23 +428,31 @@ def optimise(
                 f"Complete batches of {size} permit {evaluations // size * size} evaluations within this limit.",
                 flush=True,
             )
-    try:
-        result = campaign.optimise(
-            optimiser=adapter,
-            evaluator=evaluator,
-            n_trials=evaluations,
-            seed=settings["seed"],
-            target_value=settings["target_value"],
-            stop_on_target=settings["stop_on_target"],
-            checkpoint=checkpoint,
-            resume=resume,
-        )
-    finally:
-        # run_optimisation replaces the checkpoint only after its resume checks
-        # pass, so a refused resume leaves the saved total unchanged. Saved in
-        # finally so a raised total is kept if this run is interrupted again.
-        if resume and evaluations != saved["evaluations"] and _checkpoint_stamp(storage) != stamp:
-            write_json(storage / _SETTINGS_FILE, {**saved, "evaluations": evaluations})
+
+    def save_new_total():
+        """Record a raised evaluations total once run_optimisation has accepted the resume.
+
+        Saved before any further evaluation, not when the run ends, so a later
+        resume that omits evaluations continues to this total even after a kill
+        that skips all Python clean-up. A refused resume never calls this.
+        """
+        write_json(storage / _SETTINGS_FILE, {**saved, "evaluations": evaluations})
+
+    # Campaign.optimise has no parameter for this callback, so call the loop directly.
+    result = run_optimisation(
+        campaign,
+        optimiser=adapter,
+        evaluator=evaluator,
+        n_trials=evaluations,
+        seed=settings["seed"],
+        target_value=settings["target_value"],
+        stop_on_target=settings["stop_on_target"],
+        checkpoint=checkpoint,
+        resume=resume,
+        on_resume_accepted=(
+            save_new_total if resume and evaluations != saved["evaluations"] else None
+        ),
+    )
     if result.stop_reason == "trial_failed":
         failed = next((trial for trial in result.trials if trial.status == "failed"), None)
         if failed is None:
