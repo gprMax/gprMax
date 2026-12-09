@@ -69,6 +69,14 @@ Geometry import
   instead of undefined behaviour. Using NumPy >= 2.2 is recommended
   regardless.
 
+Source and receiver names
+-------------------------
+
+* In ``src_steps``/``rx_steps`` runs, generated names such as ``Rx(x,y,z)`` now
+  follow the position used in each model run, with global grid indices under
+  MPI. They previously kept the position from the input. Names given by the
+  user are unchanged.
+
 The `changes since 4.0.2
 <https://github.com/gprMax/gprMax/compare/v.4.0.2...master>`_ lists revisions
 merged since the last release.
@@ -272,6 +280,16 @@ Discrete plane waves
   normally incident waves that fill or half-fill the domain, whose box may
   span the domain (its two-sided 1D grid keeps valid samples beyond both
   faces).
+* A vector/angle discrete plane wave whose active TFSF correction nodes use
+  incompatible electromagnetic properties is now rejected. The check follows
+  the actual correction kernels and compares only the properties each
+  corrected component reads: electric parameters and dispersion for E,
+  magnetic parameters for H. A differently named material with equivalent
+  component properties is accepted; PEC/PMC on the boundary is rejected.
+  Where equivalence cannot be established reliably, a warning is issued
+  instead. Such models previously ran and could produce silently incorrect
+  incident fields. Use ``#plane_wave_axial`` for layered or half-space
+  models.
 
 Scenes, studies and subgrids
 ----------------------------
