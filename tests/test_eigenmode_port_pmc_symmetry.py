@@ -23,7 +23,7 @@ NY, NZ = 18, 28
 PLANE = 14
 
 
-def _guide(wall, *, half_face=None, window_in_wall=2, tracking="legacy"):
+def _guide(wall, *, half_face=None, window_in_wall=2, **port_options):
     """A 20 x 10 mm guide along z with 3 mm walls, or the half beside ``half_face``.
 
     The full guide spans x = 4..24 cells. The half keeps the cells beside the
@@ -65,7 +65,7 @@ def _guide(wall, *, half_face=None, window_in_wall=2, tracking="legacy"):
         port=1,
         p1=(window[0] * DL, (4 - window_in_wall) * DL, PLANE * DL),
         p2=(window[1] * DL, (14 + window_in_wall) * DL, PLANE * DL),
-        direction="+", modes=(1,), anchors=(FREQUENCY,), plot_fields=False, tracking=tracking,
+        direction="+", modes=(1,), anchors=(FREQUENCY,), plot_fields=False, **port_options,
     ))
     scene.add(gprMax.EigenmodeExcitation(port=1, mode=1, waveform="pulse", plot_waveform=False))
     return scene
@@ -111,7 +111,7 @@ def test_impedance_wall_half_guide_matches_full_guide(tmp_path, half_face):
 
 def test_closed_half_guide_is_verified_like_the_full_guide(tmp_path):
     """A PMC symmetry edge counts as a physical wall for automatic verification."""
-    options = dict(window_in_wall=0, tracking="auto")
+    options = dict(window_in_wall=0, tracking="auto", verification="full")
     full = _port_source(_guide("pec", **options), tmp_path / "full")
     half = _port_source(_guide("pec", half_face="x0", **options), tmp_path / "half")
     full_record, half_record = full.anchor_quality_diagnostics[0], half.anchor_quality_diagnostics[0]
