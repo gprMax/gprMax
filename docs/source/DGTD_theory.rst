@@ -57,6 +57,49 @@ matrices and the inverse element Jacobian. This is the nodal Maxwell
 formulation described by
 `Hesthaven and Warburton <https://doi.org/10.1006/jcph.2002.7118>`_.
 
+Directional and dispersive media
+================================
+
+A tetrahedron can carry a different material along each Cartesian axis.
+For component :math:`i`, the electric equation becomes
+
+.. math::
+
+   \epsilon_0\epsilon_{\infty,i}\dot E_i =
+      (\nabla\times\mathbf H)_i-\sigma_{e,i} E_i-\sum_m \dot P_{im}.
+
+Each electric pole contributes a local polarization at every field node.
+With angular resonance or plasma frequency :math:`\omega_m=2\pi f_m`,
+the material commands specify the following equations.
+
+.. math::
+
+   \tau_m \dot P_{im}+P_{im}
+     &=\epsilon_0\Delta\epsilon_{im} E_i
+       &&\text{(Debye)},\\
+   \ddot P_{im}+2\delta_m\dot P_{im}+\omega_m^2 P_{im}
+     &=\epsilon_0\Delta\epsilon_{im}\omega_m^2 E_i
+       &&\text{(Lorentz)},\\
+   \ddot P_{im}+\alpha_m\dot P_{im}
+     &=\epsilon_0\omega_m^2 E_i
+       &&\text{(Drude)}.
+
+The magnetic equation uses the directional permeability and magnetic
+conductivity. Each component's inverse mass scales its volume curl and
+face lift together. The face flux uses a positive scalar impedance
+penalty :math:`Z=\sqrt{\min_i\mu_i/\min_i\epsilon_{\infty,i}^{\rm abs}}`,
+where :math:`\epsilon_{\infty,i}^{\rm abs}=\epsilon_0\epsilon_{\infty,i}`.
+This choice preserves continuity of tangential fields and dissipates
+jumps in the two traces. The exact anisotropic characteristic impedance
+also depends on face orientation and polarization.
+
+RK4 advances the pole variables at the same stages as the fields. AB3
+stores two previous samples of every active pole on its element's time
+tier. Its field and pole updates use averages over the same interval.
+The local time-step estimate includes the fastest directional wave speed,
+the electric and magnetic loss rates and a norm bound on the local
+polarization evolution matrix.
+
 Interior flux and walls
 =======================
 
@@ -140,26 +183,25 @@ Cartesian PML
 
 A coordinate stretch :math:`s_i(s)=1+d_i/s` along each Cartesian axis
 gives the inverse constitutive multiplier :math:`s_i/(s_j s_k)` for
-component :math:`i`, where :math:`i,j,k` are cyclic. If :math:`u` is
-one electric or magnetic component and :math:`r` its ordinary DG update
-including its face lift, the time-domain implementation advances
+component :math:`i`, where :math:`i,j,k` are cyclic. Let :math:`r` be
+the unattenuated curl including its face lift. Two first-order filters
+implement this multiplier with local variables :math:`v,w`,
 
 .. math::
 
-   \dot u=r+\psi,\qquad
-   \dot\psi=(d_i-d_j-d_k)r-d_jd_k u-(d_j+d_k)\psi.
+   \dot v=r-d_jv,\qquad \dot w=\dot v-d_kw,\qquad
+   r_{\mathrm{PML}}=\dot v+(d_i-d_k)w.
 
 Each damping rate rises cubically from the physical region into its
 absorber. The coax backing uses an axial stretch restricted to the shielded
 extension. The exterior PML uses the directional stretches of the outer
 box, including their combinations at edges and corners.
 
-In a conductive guide the backing uses a single axial stretch, common to
-all materials in the aperture. Let :math:`\gamma=\sigma_e/\epsilon` for
-an electric component and :math:`\gamma=\sigma_m/\mu` for a magnetic
-component. The driving curl in the memory equation is then
-:math:`r+\gamma u`. Applying the stretch to this curl retains the
-ordinary material loss in :math:`\dot u=r+\psi`.
+The stretched curl enters the ordinary directional constitutive update.
+Thus the background conductivity and polarization poles continue through
+the layer, including at edges and corners where two or three stretches
+overlap. A port backing uses one axial stretch profile shared by all
+materials in the aperture.
 
 Eigenmode port
 ==============
@@ -184,7 +226,12 @@ the two weak equations for test fields :math:`\mathbf v,q` are
    &-\omega^2(\epsilon_c w,q)=0.
 
 Here each inner product integrates over the aperture with the conjugated
-test function. The transverse magnetic trace follows from
+test function. A surface-impedance wall with impedance :math:`Z_s(\omega)`
+retains the electric trace along its edge and the longitudinal electric
+field. On its rim :math:`\Gamma_s` the first left-hand side gains the term
+:math:`-j\omega\int_{\Gamma_s} e_t\overline{v_t}/Z_s\,dl`; the second gains
+:math:`+j\omega\int_{\Gamma_s}w\overline q/Z_s\,dl`. These terms apply the
+wall law to both tangential electric components. The transverse magnetic trace in isotropic media follows from
 :math:`\mathbf h=\beta\,\hat{\mathbf z}\times(\mathbf e+\nabla_t w)/(\omega\mu_c)`.
 The aperture approximation has its own order, independent of the P2
 default for the volume DG fields. A related mixed-element formulation and a

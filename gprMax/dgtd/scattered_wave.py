@@ -72,6 +72,8 @@ class ScatteredRickerPlaneWave(UserObject):
         return drive, prescribe
 
     def bind(self, op, rhs, eps0, mu0, pml):
+        if getattr(op, "bulk", None) is not None and np.any(op.bulk.special):
+            raise ValueError("Use a DGTD TF/SF plane wave for anisotropic or dispersive scatterers")
         if np.any(op.medium[:, 2:4]) or not np.allclose(mu0 * op.medium[:, 1], 1, rtol=1e-10):
             raise ValueError("The scattered dielectric drive requires lossless, nonmagnetic media")
         contrast = eps0 * op.medium[:, 0] - 1

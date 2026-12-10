@@ -94,7 +94,7 @@ class YeeCoupling:
         local = (op.vertices - origin) / dl
         near_integer = np.abs(local - np.rint(local)) < 1e-8
         local[near_integer] = np.rint(local[near_integer])
-        used = local[np.unique(op.tets)]
+        used = local[np.unique(op.tets[: op.physical_count])]
         bounds = np.array([used.min(0), used.max(0)])
         if not np.allclose(bounds, np.rint(bounds), atol=1e-8, rtol=0):
             raise ValueError("DGTD outer box must lie on Yee grid planes")
@@ -333,7 +333,7 @@ class YeeCoupling:
             components = np.asarray(keys)[:, 0] + 3 * int(magnetic)
             tree = cKDTree(pts)
             assigned = np.zeros(len(pts), dtype=bool)
-            for k, xyz in enumerate(op.xyz):
+            for k, xyz in enumerate(op.xyz[: op.physical_count]):
                 center = xyz.mean(0)
                 radius = np.linalg.norm(xyz - center, axis=1).max() * (1 + 1e-10)
                 rows = np.array(tree.query_ball_point(center, radius), dtype=int)

@@ -12,11 +12,18 @@ from pathlib import Path
 import numpy as np
 from scipy.linalg import expm
 
-from gprMax.dispersion import material_propagation
+from gprMax.dispersion import (
+    material_propagation,
+    diagnostic_frequencies,
+    complex_relative_permeability,
+    complex_relative_permittivity,
+)
+import gprMax.config as config
 from gprMax.impedance_surfaces import SurfaceImpedanceModel
 from gprMax.materials import DispersiveMaterial
 
 from .reference import ReferenceTet
+from .bulk import BulkMedia, mapped_materials, register_axes
 
 
 def _sizing_options(spec, materials):
@@ -24,12 +31,7 @@ def _sizing_options(spec, materials):
     resolution = sizing.resolution(spec.order)
     media = {}
     for material in materials:
-        if (
-            material.is_pec
-            or material.is_pmc
-            or isinstance(material, DispersiveMaterial)
-            or material.directional_materials is not None
-        ):
+        if material.is_pec or material.is_pmc:
             continue
         properties = [float(x) for x in (material.er, material.se, material.mr, material.sm)]
         if (
@@ -38,7 +40,15 @@ def _sizing_options(spec, materials):
             or min(material.se, material.sm) < 0
         ):
             continue
-        beta = material_propagation(material, [sizing.max_frequency])[0].real
+        axes = material.directional_materials or (material,)
+        if len(axes) == 1 and not isinstance(material, DispersiveMaterial):
+            beta = material_propagation(material, [sizing.max_frequency])[0].real
+        else:
+            frequency = diagnostic_frequencies(axes, sizing.max_frequency)
+            eps = np.max([abs(complex_relative_permittivity(m, frequency)) for m in axes], axis=0)
+            mu = np.max([abs(complex_relative_permeability(m, frequency)) for m in axes], axis=0)
+            # Conservative bound over directions for a diagonal constitutive tensor.
+            beta = np.max(2 * np.pi * frequency * np.sqrt(eps * mu)) / config.sim_config.em_consts["c"]
         if np.isfinite(beta) and beta > 0:
             wavelength = float(2 * np.pi / beta)
             media[material.ID] = dict(
@@ -46,6 +56,8 @@ def _sizing_options(spec, materials):
                 wavelength_m=wavelength,
                 bulk_target_m=wavelength / resolution,
             )
+            if material.directional_materials or isinstance(material, DispersiveMaterial):
+                media[material.ID]["axis_material_ids"] = [m.ID for m in axes]
     return dict(
         max_frequency_hz=float(sizing.max_frequency),
         elements_per_wavelength=float(resolution),
@@ -58,12 +70,13 @@ def _sizing_options(spec, materials):
         boundary_size=sizing.boundary_size,
         length_scale=float(spec.length_scale),
         media=media,
-        materials=spec.materials,
+        materials=mapped_materials(spec),
         boundaries={k: str(getattr(v, "ID", v)) for k, v in spec.boundaries.items()},
     )
 
 
 def read_mesh(spec, dl=None, *, materials=(), export=False):
+    register_axes(spec, materials)
     if importlib.util.find_spec("gmsh") is None:
         raise ImportError("Install the DGTD extra with python -m pip install 'gprMax[dgtd]'")
     # Gmsh options, loaded CAD models and the current model are process-global.
@@ -120,6 +133,8 @@ class DGOperator:
         self.ref = ref = ReferenceTet(spec.order)
         self.vertices = mesh["vertices"]
         self.tets = mesh["tet"]
+        self.physical_count = mesh.get("physical_count", len(self.tets))
+        self.virtual_guides = mesh.get("virtual_guides", {})
         self.volume_names = np.asarray(mesh["tet_names"])[mesh["tet_group"]]
         self.xyz = self.vertices[self.tets]
         jacobian = (self.xyz[:, 1:] - self.xyz[:, :1]).transpose(0, 2, 1)
@@ -127,7 +142,8 @@ class DGOperator:
         if not np.all(np.isfinite(det) & (det > 0)):
             raise ValueError("Degenerate Gmsh tetrahedron")
         self.inverse = np.linalg.inv(jacobian)
-        self.medium = self._media(mesh, spec, materials, eps0, mu0)
+        self.bulk = BulkMedia(mesh, spec, materials, eps0, mu0)
+        self.medium = self.bulk.medium
         self.k = len(self.tets)
         self.n = ref.count
         self.nf = ref.triangle.count
@@ -175,6 +191,26 @@ class DGOperator:
         for key, sides in owners.items():
             name = tagged.get(key)
             condition = spec.boundaries.get(name, name)
+            seam = mesh.get("virtual_seams", {}).get(key)
+            if seam is not None:
+                if condition == "yee":
+                    raise ValueError("An internal virtual guide cannot replace a Yee coupling face")
+                if condition not in (None, "pec", "interface"):
+                    cap = wall_models.get(condition) if isinstance(condition, str) else condition
+                    # An exterior conducting cap is replaced by the port. A
+                    # sheet between two physical tetrahedra retains its law.
+                    if (
+                        len(sides) != 2
+                        or not isinstance(cap, SurfaceImpedanceModel)
+                        or cap.allow_active
+                        or cap.is_pmc
+                    ):
+                        raise ValueError("A virtual port requires an open cut or an exterior conducting end face")
+                for k, f in sides:
+                    if k not in seam:
+                        self.plus[k, f] = -1
+                sides = [(k, f) for k, f in sides if k in seam]
+                condition = "interface"
             if len(sides) > 2:
                 raise ValueError(f"Non-manifold DGTD face {key}")
             if condition is None or condition == "interface":
@@ -236,7 +272,13 @@ class DGOperator:
         diameter = 2 / self.faces[:, :, 3].sum(axis=1)
         speed = np.sqrt(self.medium[:, 0] * self.medium[:, 1])
         rate = (spec.order + 1) ** 2 * speed / diameter + self.medium[:, 2:4].max(axis=1)
-        self.dt_limits = spec.courant / rate
+        self.dt_limits = spec.courant / (rate + self.bulk.rate)
+        for guide in self.virtual_guides.values():
+            from .native_pml import axial_step_limit
+
+            # Include the strongest cubic axial PML damping in the RK bound.
+            limit = axial_step_limit(guide.pml * guide.spacing, self.medium[guide.elements])
+            self.dt_limits[guide.elements] = np.minimum(self.dt_limits[guide.elements], limit)
         self.dt_limit = self.dt_limits.min()
         if not np.isfinite(self.dt_limit) or self.dt_limit <= 0 or self.history_size > index_limit:
             raise ValueError("DGTD mesh exceeds numeric or device index limits")
@@ -297,34 +339,3 @@ class DGOperator:
             ]
             coefficients[offset + 1 : offset + 1 + len(packed)] = packed
         return coefficients
-
-    @staticmethod
-    def _media(mesh, spec, materials, eps0, mu0):
-        table = {m.ID: m for m in materials}
-        unknown = spec.materials.keys() - set(mesh["tet_names"])
-        if unknown:
-            raise ValueError(f"Unknown DGTD volume names: {sorted(unknown)}")
-        rows = []
-        for name in mesh["tet_names"]:
-            material = table.get(spec.materials.get(name, name))
-            if (
-                material is None
-                or isinstance(material, DispersiveMaterial)
-                or material.directional_materials is not None
-            ):
-                raise ValueError(
-                    f"DGTD volume {name!r} requires a named, nondispersive material on its Yee grid"
-                )
-            eps, mu = material.er * eps0, material.mr * mu0
-            if (
-                material.is_pec
-                or material.is_pmc
-                or not np.isfinite([eps, mu, material.se, material.sm]).all()
-                or min(eps, mu) <= 0
-                or min(material.se, material.sm) < 0
-            ):
-                raise ValueError(
-                    f"Invalid medium in {name!r}. Apply PEC, PMC and SIBC to physical surfaces"
-                )
-            rows.append((1 / eps, 1 / mu, material.se / eps, material.sm / mu, np.sqrt(mu / eps)))
-        return np.asarray(rows)[mesh["tet_group"]]

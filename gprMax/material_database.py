@@ -43,6 +43,7 @@ from gprMax.impedance_surfaces import is_reserved_impedance_id
 from gprMax.materials import (
     DispersiveMaterial,
     Material,
+    register_fdtd_poles,
     validate_drude_pole,
     validate_lorentz_pole,
 )
@@ -689,9 +690,7 @@ def build_material_from_spec(
             result.inclusive_conductivity = spec.inclusive_conductivity
 
         result.averagable = bool(spec.averagable) and config.get_model_config().dispersive_averaging
-        config.get_model_config().materials["maxpoles"] = max(
-            config.get_model_config().materials["maxpoles"], result.poles
-        )
+        register_fdtd_poles(grid, result.poles)
 
     result.database_provenance = {
         "database_id": spec.source.database_id,

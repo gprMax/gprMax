@@ -11,14 +11,16 @@ DG_INLINE void dg_pml(int id, const int *nodes, const double *rates, const doubl
 {
     int node = id / 6, c = id % 3, j = 6*nodes[node] + id%6;
     const double *d = rates + 5*node;
-    double dy = d[(c+1)%3], dz = d[(c+2)%3], r = rhs[j], old_q = q[id];
-    /* In a one-axis lossy backing the stretch acts on the curl, before the
-       local constitutive loss. r already contains -gamma*state. */
-    double curl = r + d[3 + (id%6)/3]*state[j];
-    double dq = (d[c]-dy-dz)*curl - dy*dz*state[j] - (dy+dz)*old_q;
-    rhs[j] = r + old_q;
-    residual[id] = a*residual[id] + dt*dq;
-    q[id] += b*residual[id];
+    double dy = d[(c+1)%3], dz = d[(c+2)%3];
+    /* Apply s/(s+dy) and (s+dx)/(s+dz) to the unattenuated curl.
+       This realization is regular even when dy == dz or a stretch vanishes. */
+    double first = rhs[j] + d[3 + (id%6)/3]*state[j] - dy*q[2*id];
+    double second = first - dz*q[2*id+1];
+    rhs[j] += -dy*q[2*id] + (d[c]-dz)*q[2*id+1];
+    residual[2*id] = a*residual[2*id] + dt*first;
+    residual[2*id+1] = a*residual[2*id+1] + dt*second;
+    q[2*id] += b*residual[2*id];
+    q[2*id+1] += b*residual[2*id+1];
 }
 
 /* One oriented face node. q = -normal x H is the outgoing surface current.
@@ -148,14 +150,15 @@ DG_INLINE void dg_ab_pml(int i, const int *ids, const int *nodes, const double *
     const double *mean, double *rhs, double *q, double *q1, double *q2, double dt)
 {
     int id=ids[i], node=id/6, c=id%3, j=6*nodes[node]+id%6;
-    const double *d=rates+3*node;
-    double r=rhs[j], m=dg_ab_mean(q[id], q1[id], q2[id], 0);
+    const double *d=rates+5*node;
+    int v=2*id, w=v+1;
+    double mv=dg_ab_mean(q[v],q1[v],q2[v],0), mw=dg_ab_mean(q[w],q1[w],q2[w],0);
     double dy=d[(c+1)%3], dz=d[(c+2)%3];
-    rhs[j] += m;
-    double dq=(d[c]-dy-dz)*r - dy*dz*mean[j] - (dy+dz)*m;
-    q2[id]=q1[id];
-    q1[id]=q[id];
-    q[id]+=dt*dq;
+    double first=rhs[j]+d[3+(id%6)/3]*mean[j]-dy*mv;
+    double second=first-dz*mw;
+    rhs[j] += -dy*mv+(d[c]-dz)*mw;
+    q2[v]=q1[v]; q1[v]=q[v]; q[v]+=dt*first;
+    q2[w]=q1[w]; q1[w]=q[w]; q[w]+=dt*second;
 }
 
 /* One DG volume node. Only reference differentiation and lift matrices are
@@ -191,5 +194,42 @@ DG_INLINE void dg_volume(int id, int np, int nf, const double *diff,
         rhs[6*id+c] = mat[0]*val[c] - mat[2]*state[6*id+c];
         rhs[6*id+3+c] = mat[1]*val[3+c] - mat[3]*state[6*id+3+c];
     }
+}
+// Each thread owns one active DG field component and its polarization histories.
+DG_INLINE void dg_bulk_rk(int i, int n, int poles, const int* ids, const double* k,
+                        const double* state, double* rhs, double* aux, double* res,
+                        double a,double b,double dt)
+{
+    int j=ids[i];
+    double e=state[j], r=k[0]*rhs[j]+k[1]*e;
+    for (int m=0; m<poles; ++m) {
+        int l=(2*m)*n+i;
+        const double* c=k+2+6*m;
+        double p=aux[l], u=aux[l+n];
+        double dp=c[0]*e+c[1]*p+c[2]*u, du=c[3]*e+c[4]*p+c[5]*u;
+        r-=dp;
+        res[l]=a*res[l]+dt*dp; res[l+n]=a*res[l+n]+dt*du;
+        aux[l]+=b*res[l]; aux[l+n]+=b*res[l+n];
+    }
+    rhs[j]=r;
+}
+
+DG_INLINE void dg_bulk_ab(int i, int n,int poles,const int* ids,const double* k,
+                        const double* mean,double* rhs,double* aux,double* old,
+                        double* older,double dt)
+{
+    int j=ids[i];
+    double e=mean[j],r=k[0]*rhs[j]+k[1]*e;
+    for (int m=0;m<poles;++m) {
+        int l=2*m*n+i, h=l+n;
+        const double* c=k+2+6*m;
+        double p=(23*aux[l]-16*old[l]+5*older[l])/12;
+        double u=(23*aux[h]-16*old[h]+5*older[h])/12;
+        double dp=c[0]*e+c[1]*p+c[2]*u,du=c[3]*e+c[4]*p+c[5]*u;
+        r-=dp;
+        older[l]=old[l]; older[h]=old[h]; old[l]=aux[l]; old[h]=aux[h];
+        aux[l]+=dt*dp; aux[h]+=dt*du;
+    }
+    rhs[j]=r;
 }
 #endif

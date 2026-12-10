@@ -69,6 +69,7 @@ class Context:
         # on model_num > 0 runs, where model_config.reuse_geometry() is True
         # and no new Model is created.
         self.model: Optional[Model] = None
+        self._dgtd_mesh = None
 
     def _start_simulation(self) -> None:
         """Run pre-simulation steps
@@ -130,7 +131,9 @@ class Context:
         if api_scene is not None and getattr(api_scene, "dgtd_domain", None) is not None:
             from .dgtd.standalone import run_domain
 
-            run_domain(api_scene, model_config)
+            cached_mesh = self._dgtd_mesh if model_config.reuse_geometry() else None
+            mesh = run_domain(api_scene, model_config, cached_mesh)
+            self._dgtd_mesh = mesh if config.sim_config.geometry_fixed else None
             return
 
         if not model_config.reuse_geometry():

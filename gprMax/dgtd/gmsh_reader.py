@@ -47,11 +47,11 @@ def _entity_sizes(gmsh, sizing):
         material = sizing["materials"].get(name, name)
         if material not in sizing["media"]:
             raise ValueError(
-                f"DGTD volume {name!r} requires a named, nondispersive subgrid material"
+                f"DGTD volume {name!r} requires a bulk material with a finite mesh target in the requested band"
             )
         medium = sizing["media"][material]
         used_media[name] = dict(material=material, **medium)
-        volume_media[tag] = tuple(medium["properties"])
+        volume_media[tag] = (tuple(medium["properties"]), tuple(medium.get("axis_material_ids", ())))
         limits[3, tag] = medium["bulk_target_m"] / sizing["length_scale"]
     if not volume_media:
         raise ValueError("DGTD physics sizing requires CAD volumes")

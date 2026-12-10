@@ -24,6 +24,7 @@ def cube():
     ref = ReferenceTet(4)
     return SimpleNamespace(
         xyz=xyz,
+        physical_count=len(xyz),
         ref=ref,
         n=ref.count,
         inverse=np.linalg.inv((xyz[:, 1:] - xyz[:, :1]).transpose(0, 2, 1)),

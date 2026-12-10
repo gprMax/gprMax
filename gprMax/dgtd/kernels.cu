@@ -137,6 +137,30 @@ __global__ void native_port_record(int count, const double *value, double *histo
     if (i < count) history[offset+i] = value[i];
 }
 
+/* A one-port admittance has one current and a small set of conjugate poles.
+ * Eliminate the feed-through capacitance before updating any pole history. */
+__global__ void native_network_stage(int count, const double *voltage, const double *free_rate,
+    const double *coeff, double *state, double *residual, double *current, int poles,
+    double conductance, double capacitance, double beta, double source, double source_rate,
+    double a, double b, double h)
+{
+    if (blockIdx.x || threadIdx.x) return;
+    const double u = voltage[0] - source;
+    double dynamic = 0;
+    for (int k = 0; k < poles; ++k) dynamic += state[2*k];
+    current[0] = (conductance*u + dynamic + capacitance*(free_rate[0] - source_rate))
+                 / (1 + beta*capacitance);
+    if (!h) return;
+    for (int k = 0; k < poles; ++k) {
+        const double *c = coeff + 4*k;
+        const double x = state[2*k], y = state[2*k+1];
+        residual[2*k] = a*residual[2*k] + h*(c[0]*x - c[1]*y + c[2]*u);
+        residual[2*k+1] = a*residual[2*k+1] + h*(c[0]*y + c[1]*x + c[3]*u);
+        state[2*k] += b*residual[2*k];
+        state[2*k+1] += b*residual[2*k+1];
+    }
+}
+
 /* A warp owns one tetrahedron. Face fluxes and reference derivatives only
  * travel between lanes of that warp. No neighboring warp reads an endpoint
  * while it is being updated: all fluxes read immutable interval means. */
@@ -402,4 +426,17 @@ __global__ void ab_read_yee(int count, long long stride, const long long *ids, c
     if (mean && imported != state[i])
         mean[i] = dg_ab_mean(imported, past1[i], past2[i], 0);
     state[i] = imported;
+}
+__global__ void bulk_rk(int n, int poles, const int* ids, const double* coeff, const double* fields,
+                        double* rhs, double* aux, double* residual, double a, double b, double dt)
+{
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i<n) dg_bulk_rk(i,n,poles,ids,coeff,fields,rhs,aux,residual,a,b,dt);
+}
+
+__global__ void bulk_ab(int n, int poles, const int* ids, const double* coeff, const double* mean,
+                        double* rhs, double* aux, double* old, double* older, double dt)
+{
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i<n) dg_bulk_ab(i,n,poles,ids,coeff,mean,rhs,aux,old,older,dt);
 }

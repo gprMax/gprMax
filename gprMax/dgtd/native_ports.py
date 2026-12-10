@@ -138,25 +138,23 @@ def mode_indices(modes):
 
 def validate_modal_options(objects):
     """Check options even when a geometry-only run stops before constructing a backend."""
+    from .virtual_guide import configurations
+
+    virtual = configurations(objects)
     for obj in objects:
         if type(obj).__name__ == "EigenmodePort":
             p = obj.kwargs
             if "launch_offset" in p and "pml_backing" not in p:
                 raise ValueError("launch_offset requires a PML-backed numerical port")
             indices = mode_indices(p["modes"])
-            if p.get("plot_fields") not in (None, False):
-                raise ValueError("Native DG modal ports do not implement plot_fields=True")
-            if "pml_backing" in p:
-                if (
-                    p.get("tracking", "auto") != "auto"
-                    or p.get("verification", "fast") != "fast"
-                    or p.get("mode_polarizations") is not None
-                    or p.get("degenerate") is not None
-                ):
-                    raise ValueError("Native DG vector ports use automatic mode and degeneracy tracking")
+            if "pml_backing" in p or p["port"] in virtual:
+                if p.get("tracking", "auto") != "auto" or p.get("verification", "fast") != "fast":
+                    raise ValueError("DG vector ports use automatic FEM tracking and fast verification")
                 continue
+            if p.get("plot_fields"):
+                raise ValueError("Native DG port field plots require a numerical eigenmode port")
             if indices != (1,):
-                raise ValueError("Native DG waveguide ports currently support one fundamental mode")
+                raise ValueError("Native DG rectangular end faces use TE10. Add VirtualWaveguide or pml_backing for multiple modes")
             tracking = str(p.get("tracking", "legacy")).lower()
             if (
                 tracking != "legacy"
@@ -166,8 +164,8 @@ def validate_modal_options(objects):
                 or p.get("mode_polarizations") is not None
             ):
                 raise ValueError(
-                    "Native DG modal ports use a fixed polarization. Full modal verification, "
-                    "tracking controls and degeneracy options require an FDFD port."
+                    "Native DG rectangular end faces use a fixed TE10 polarization. "
+                    "Use a numerical port with VirtualWaveguide or pml_backing for FEM mode tracking."
                 )
         if type(obj).__name__ == "EigenmodeExcitation" and obj.kwargs.get("plot_waveform") not in (None, False):
             raise ValueError("Native DG modal ports do not implement plot_waveform=True")
@@ -287,6 +285,8 @@ class _ModalPort:
         _check_guide_rim(op, op.tets[k[:, None], fv[f]], fv, lo, hi, direction, tol)
         self.elements = np.unique(k)
         medium = op.medium[k[0]]
+        if getattr(op, "bulk", None) is not None and op.bulk.special[k].any():
+            raise ValueError("Use the backed vector eigenmode port for anisotropic or dispersive guide media")
         if medium[2] or medium[3] or not np.allclose(op.medium[k], medium, rtol=1e-10, atol=0):
             raise ValueError("DG TE10 port requires a homogeneous lossless waveguide cross section")
         self.eta = medium[4]
@@ -356,19 +356,34 @@ def _gap(op, obj, axis):
     local = np.einsum("kij,kj->ki", op.inverse, point - op.xyz[:, 0])
     bary = np.column_stack((1 - local.sum(axis=1), local))
     inside = np.all(bary >= -1e-8, axis=1)
+    inside[op.physical_count :] = False
     if obj.gap is None:
         # The input gives one point. Choose the element whose interior most
         # strongly contains it (at a tie the Gmsh element index breaks ties).
         if not inside.any():
             raise ValueError("DG lumped terminal p1 is outside the mesh")
-        k = np.array([np.argmax(bary.min(axis=1))])
+        k = np.array([np.argmax(bary[: op.physical_count].min(axis=1))])
     else:
-        k = np.flatnonzero(op.volume_names == obj.gap)
+        k = np.flatnonzero(op.volume_names[: op.physical_count] == obj.gap)
         if not k.size or not inside[k].any():
             raise ValueError(f"DG lumped terminal point must lie in physical volume {obj.gap!r}")
     length = np.ptp(op.xyz[k, :, axis])
     jac = np.abs(np.linalg.det(op.xyz[k, 1:] - op.xyz[k, :1]))
     return k, length, jac
+
+
+def _terminal_rows(op, obj):
+    if obj.polarisation.lower() not in ("x", "y", "z"):
+        raise ValueError("DG terminal polarisation must be x, y or z")
+    axis = "xyz".index(obj.polarisation.lower())
+    k, length, jac = _gap(op, obj, axis)
+    volume = jac.sum() / 6
+    ids = 6 * (k[:, None] * op.n + np.arange(op.n)) + axis
+    # V = -L <E_axis>. The reciprocal current lift does work V * I into the mesh.
+    measure = -length / volume * jac[:, None] * op.ref.mass.sum(axis=0)
+    inverse = op.bulk.inverse_mass(k)[:, axis] if op.bulk else op.medium[k, 0]
+    response = -length / volume * np.broadcast_to(inverse[:, None], ids.shape)
+    return k, length, _row(ids, measure, op.size), _row(ids, response, op.size), np.sum(measure * response)
 
 
 class _Lumped:
@@ -383,21 +398,8 @@ class _Lumped:
         if self.ref is not None and (self.R != 0 or not np.isfinite(self.ref) or self.ref <= 0):
             raise ValueError("reference_impedance requires a hard voltage source and a positive value")
         self.ref = self.R or self.ref or 50.0
-        if obj.polarisation.lower() not in ("x", "y", "z"):
-            raise ValueError("DG terminal polarisation must be x, y or z")
-        axis = "xyz".index(obj.polarisation.lower())
-        k, self.length, jac = _gap(op, obj, axis)
-        self.elements = k
-        volume = jac.sum() / 6
-        ids = 6 * (k[:, None] * op.n + np.arange(op.n)) + axis
-        # V = -L <E_axis>_gap; J = (L/volume) I e_axis. Electromagnetic
-        # work of the impressed source is exactly V*I in the DG mass inner product.
-        measure = -self.length / volume * jac[:, None] * op.ref.mass.sum(axis=0)
-        V = _row(ids, measure, state.size)
+        self.elements, self.length, V, lift, self.beta = _terminal_rows(op, obj)
         self.voltage_row = V
-        response = -self.length / volume * np.broadcast_to(op.medium[k, 0, None], ids.shape)
-        lift = _row(ids, response, rhs.size)
-        self.beta = np.sum(measure * response)
         self.projection = _Projection(backend, state, [V], iterations)
         if obj.waveform_id not in waveforms:
             raise ValueError(f"Unknown DG terminal drive waveform {obj.waveform_id!r}")
@@ -575,7 +577,9 @@ class _Lumped:
 class NativePorts:
     """Bind existing gprMax user objects to one physical DG region."""
 
-    def __init__(self, scene, op, backend, state, rhs, dt, iterations, waveforms, *, integration_dt=None):
+    def __init__(
+        self, scene, op, backend, state, rhs, dt, iterations, waveforms, *, integration_dt=None, network_models=None
+    ):
         objects = getattr(scene, "children", scene)
         validate_modal_options(objects)
         by_type = {}
@@ -601,7 +605,7 @@ class NativePorts:
                     raise ValueError("DG eigenmode port numbers must be unique and positive")
                 numbers.add(number)
                 mode = _ModalPort
-                if obj.kwargs.get("pml_backing") is not None:
+                if obj.kwargs.get("pml_backing") is not None or number in op.virtual_guides:
                     from .vector_port import VectorPort
 
                     mode = VectorPort
@@ -626,23 +630,47 @@ class NativePorts:
                     used.add(identifier)
                 term = _Lumped(obj, number, op, backend, state, rhs, dt, iterations, waveforms, integration_dt)
                 self.lumped.append(term)
-        self.all = self.modal + self.lumped
+        from .native_networks import bind_networks
+
+        self.networks = bind_networks(
+            by_type, op, backend, state, rhs, waveforms, dt, iterations, integration_dt, network_models
+        )
+        voltage_ids = {p.name.split("/")[-1] for p in self.lumped if not p.tl}
+        if any(p.output and p.obj.ID in voltage_ids for p in self.networks):
+            raise ValueError("DG voltage and network port outputs require distinct IDs")
+        self.all = self.modal + self.lumped + self.networks
+        from .plane_wave import PLANE_WAVES
+
+        self.additional_drive = bool(
+            self.lumped or any(p.drive_id for p in self.networks) or any(isinstance(o, PLANE_WAVES) for o in objects)
+        )
         layers = [p.pml for p in self.modal if hasattr(p, "pml")]
         self.backing_nodes = np.concatenate([q.node_ids for q in layers]) if layers else np.empty(0, int)
         if len(np.unique(self.backing_nodes)) != len(self.backing_nodes):
             raise ValueError("Port backing layers overlap")
-        if any(integration_dt > q.dt_limit for q in layers):
-            raise ValueError("Reduce DG Courant or increase the port PML thickness")
+        for layer in layers:
+            if integration_dt > layer.dt_limit * (1 + 8 * np.finfo(float).eps):
+                raise ValueError(
+                    f"DGTD port backing requires an RK step <= {layer.dt_limit:g} s, "
+                    f"received {integration_dt:g} s. Reduce DGTDSolver(courant=...) "
+                    "or increase the backing PML thickness."
+                )
         self.backing_stages = [q.bind(backend, state, rhs) for q in layers]
         self.hard = [port for port in self.lumped if port.R == 0]
-        for port in self.hard:
-            for other in self.lumped:
+        backing_elements = np.unique(self.backing_nodes // op.n)
+        for terminal in self.lumped + self.networks:
+            if np.intersect1d(terminal.elements, backing_elements).size:
+                raise ValueError("DG terminal gap overlaps an eigenmode port backing PML")
+            if any(np.intersect1d(terminal.elements, mode.elements).size for mode in self.modal):
+                raise ValueError("DG terminal gap overlaps an eigenmode port measurement or launch plane")
+        for port in self.hard + self.networks:
+            for other in self.lumped + self.networks:
                 if (
                     other is not port
                     and port.obj.polarisation.lower() == other.obj.polarisation.lower()
                     and np.intersect1d(port.elements, other.elements).size
                 ):
-                    raise ValueError("A hard DG voltage constraint must have its own gap and polarization")
+                    raise ValueError("A DG network or hard voltage constraint requires its own gap and polarization")
 
     def assert_outside_pml(self, op, node_ids):
         if np.intersect1d(self.backing_nodes, node_ids).size:
@@ -657,14 +685,18 @@ class NativePorts:
         for port in self.hard:
             port.impose(time)
 
-    def stage(self, time):
-        for port in self.all:
+    def stage(self, time, a=0.0, b=0.0, dt=0.0):
+        for port in self.modal + self.lumped:
             port.stage(time)
+        for port in self.networks:
+            port.stage(time, a, b, dt)
 
     def bind_interval_fields(self, backend, mean):
         """Bind terminal feedback to the AB predictor's mean over this interval."""
         if self.backing_stages:
             raise ValueError("Numerical DG port backing requires RK4")
+        if self.networks:
+            raise ValueError("DG rational network terminals require time_integrator='rk4'")
         for port in self.lumped:
             if port.R == 0:
                 raise ValueError("A constrained zero-resistance DG voltage source requires RK4")
@@ -689,12 +721,12 @@ class NativePorts:
     def sample(self, index, time):
         for port in self.modal:
             port.projection.sample(index)
-        for port in self.lumped:
+        for port in self.lumped + self.networks:
             port.sample(index, time)
 
     def write_hdf5(self, h5):
         times = self.dt * np.arange(self.iterations)
-        for port in self.lumped:
+        for port in self.lumped + self.networks:
             port.write(h5, times)
         spectra = {p.number: p.spectra(self.dt) for p in self.modal}
         driven = [p for p in self.modal if p.waveform is not None]
@@ -750,6 +782,15 @@ class NativePorts:
                 )
             if hasattr(port, "pml"):
                 g.attrs["Termination"] = "Cartesian PML backing"
+                if port.virtual_guide is not None:
+                    guide = port.virtual_guide
+                    g.attrs.update(
+                        Termination="VirtualWaveguide",
+                        AxialSpacing_m=guide.spacing,
+                        LengthCells=guide.length,
+                        PMLCells=guide.pml,
+                        SourceClearanceCells=guide.clearance,
+                    )
                 g.attrs["PMLThickness_m"] = port.pml.thickness.max()
                 g.attrs["LaunchOffset_m"] = port.launch_offset
                 g.attrs["CrossSectionFEMOrder"] = 1
@@ -767,7 +808,7 @@ class NativePorts:
             ).items():
                 g[key] = values
             g["incident_valid"] = np.array([_incident_ratio_valid(*vals) for vals in zip(a, physical, power)])
-            single_drive = len(driven) == 1 and not self.lumped
+            single_drive = len(driven) == 1 and not self.additional_drive
             reference = driven[0] if single_drive else port if port in driven else None
             if reference is None:
                 continue

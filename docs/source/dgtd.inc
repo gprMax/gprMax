@@ -56,8 +56,10 @@ between the subgrid and the Huygens inner surface or main-grid boundary/PML.
     subgrid.add(g.DGTDMesh(preset="normal", max_frequency=18e9, match_yee=True))
     yee_scene.add(subgrid)  # Or huygens_grid.add(subgrid) and yee_scene.add(huygens_grid).
 
-The default mesh preset is ``normal``. In each nondispersive material, Gmsh
-targets the phase wavelength divided by the elements per wavelength. The
+The default mesh preset is ``normal``. For an isotropic nondispersive material,
+Gmsh targets the phase wavelength divided by the elements per wavelength.
+For dispersive and directional media, the target uses a wavenumber bound
+over the sampled frequency band and the three Cartesian material components. The
 table gives the preset counts, calibrated for the default P2 solver.
 Changing the polynomial degree keeps the requested mesh sizes fixed. The
 interface factor scales the smaller incident bulk target at a
@@ -204,10 +206,13 @@ one CAD unit is a millimetre and global gprMax coordinates are in metres.
     scene.add(fine)
     gprMax.run(scenes=[scene], outputfile="sphere", subgrid=True, autotranslate=True)
 
-**Geometry and boundary conditions.** Define each isotropic, nondispersive
-medium as a Gmsh physical volume. The name selects a material on the subgrid.
+**Geometry and boundary conditions.** Define each medium as a Gmsh physical
+volume. The name selects a material on the subgrid.
 The optional ``materials={"CAD name": "material ID"}`` mapping overrides the
-name. Electric and magnetic conductivity may be finite and nonnegative.
+name. A tuple of three IDs in this mapping assigns a material per Cartesian
+axis. A native bulk solid accepts the corresponding ``material_ids``
+argument. The DG region uses the same conductivity, Debye, Lorentz and
+Drude declarations as the standalone solver in :doc:`DGTD`.
 Fragment adjacent CAD solids so their interface is a shared set of triangular
 faces. The solver obtains ordinary material interfaces from face connectivity.
 

@@ -125,6 +125,71 @@ def test_native_dg_ports_openmp(tmp_path):
     _check_ports(OpenMP(1), tmp_path)
 
 
+def _check_network(backend, tmp_path):
+    """A closed gap driven from a G+C+pole network has a matrix-exponential solution."""
+    from scipy.linalg import expm
+    from gprMax.dgtd.rk4 import RK_A, RK_B, RK_C
+
+    op = _box()
+    source = SimpleNamespace(calculate_value=lambda t, dt: 1.0)
+    dt, steps = 0.025, 41
+    for name, g, c, p, r in [
+        ("resistor", 0.3, 0.0, (), ()),
+        ("reactive", 0.1, 0.25, (-2 + 1j, -2 - 1j), (0.4 + 0.1j, 0.4 - 0.1j)),
+    ]:
+        model = gprMax.RationalNetwork("load", conductance=g, capacitance=c, poles=p, residues=r)
+        terminal = gprMax.NetworkTerminal((1.0, 0.5, 0.5), "x", "load", "feed", gap="gap")
+        excitation = gprMax.NetworkExcitation("feed", "src")
+        output = gprMax.NetworkPort("feed", spectrum_limit="nyquist")
+        objects = [model, terminal, excitation, output]
+        state, rhs, residual = (backend.zeros(op.size) for _ in range(3))
+        step = backend.integrator(state, residual, rhs)
+        ports = NativePorts(objects, op, backend, state, rhs, dt, steps, {"src": source})
+        for k in range(steps):
+            t = k * dt
+            ports.sample(k, t)
+            if k == steps - 1:
+                rhs.fill(0.0)
+                ports.stage(t)
+                break
+            for a, b, s in zip(RK_A, RK_B, RK_C):
+                rhs.fill(0.0)
+                ports.stage(t + s * dt, a, b, dt)
+                step(a, b, dt)
+        with h5py.File(tmp_path / f"{name}.h5", "w") as data:
+            ports.write_hdf5(data)
+            group = data["ports/feed"]
+            beta = ports.networks[0].beta
+            m = np.zeros((1 + len(p), 1 + len(p)), complex)
+            m[0, 0] = -g * beta / (1 + c * beta)
+            m[0, 1:] = -beta / (1 + c * beta)
+            m[1:, 0], m[1:, 1:] = r, np.diag(p)
+            init = np.zeros(len(m))
+            init[0] = -1.0
+            solution = np.array([expm(m * t) @ init for t in output.result.time])
+            expected_v = 1 + solution[:, 0].real
+            expected_i = (g * solution[:, 0].real + solution[:, 1:].real.sum(axis=1)) / (1 + c * beta)
+            np.testing.assert_allclose(group["Vtotal"], expected_v, rtol=2e-7, atol=1e-10)
+            np.testing.assert_allclose(group["Inetwork"], expected_i, rtol=2e-7, atol=1e-9)
+            np.testing.assert_allclose(group["Iterminal_spectrum"], -group["Inetwork_spectrum"][:])
+            assert group["valid_S11"][:].any()
+        with pytest.raises(ValueError, match="own gap"):
+            NativePorts(
+                [*objects, gprMax.NetworkTerminal((1, 0.5, 0.5), "x", "load", "other", gap="gap")],
+                op,
+                backend,
+                state,
+                rhs,
+                dt,
+                steps,
+                {"src": source},
+            )
+
+
+def test_native_network_openmp(tmp_path):
+    _check_network(OpenMP(1), tmp_path)
+
+
 @pytest.mark.parametrize(
     "option",
     [
@@ -221,7 +286,9 @@ def test_native_dg_ports_cuda(tmp_path, gpu_device, monkeypatch):
     with_context = driver.Device(gpu_device).make_context()
     try:
         grid = SimpleNamespace(gpuarray=gpuarray, Ex=np.empty(1))
-        _check_ports(CUDA(SimpleNamespace(grid=grid, source_module=SourceModule)), tmp_path)
+        backend = CUDA(SimpleNamespace(grid=grid, source_module=SourceModule))
+        _check_ports(backend, tmp_path)
+        _check_network(backend, tmp_path)
     finally:
         with_context.pop()
         with_context.detach()

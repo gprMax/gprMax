@@ -6,6 +6,7 @@ import math
 import tempfile
 from copy import copy
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import h5py
@@ -30,18 +31,34 @@ class DGGeometry:
 
     def __init__(self, grid):
         spec = grid.dgtd
-        # Subgrid material definitions are complete here, including database materials.
+        # A DG-only pole may require a shorter step than the exterior grid.
+        # Keep its definition and auxiliary storage local to the DG region.
+        region = getattr(grid, "dgtd_region", None)
+        local = SimpleNamespace(
+            materials=list(grid.materials),
+            surface_impedance_models=grid.surface_impedance_models,
+            dgtd_materials=True,
+            dt=None,
+        )
+        if region is not None:
+            for obj in region.bulk_children:
+                obj.build(local)
         self.mesh = mesh = read_mesh(
-            spec, grid.dl, materials=grid.materials, export=config.sim_config.args.geometry_only
+            spec, grid.dl, materials=local.materials, export=config.sim_config.args.geometry_only
         )
         eps0 = config.sim_config.em_consts["e0"]
-        self.op = op = DGOperator(
-            mesh, spec, grid.materials, grid.surface_impedance_models, eps0, config.m0
-        )
+        from .virtual_guide import attach_virtual_guides
+
+        if region is not None:
+            attach_virtual_guides(mesh, spec, region.runtime_children)
+        self.op = op = DGOperator(mesh, spec, local.materials, grid.surface_impedance_models, eps0, config.m0)
         self.link = link = YeeCoupling(op, grid, eps0)
         self.ab = None
         if spec.time_integrator == "rk4":
-            rate = max(1 / op.dt_limit, link.edge_rate / spec.courant)
+            from .vector_port import physical_backing_step_limit
+
+            limit = physical_backing_step_limit(op, region.runtime_children if region else (), op.dt_limit)
+            rate = max(1 / limit, link.edge_rate / spec.courant)
             self.steps = max(1, math.ceil(grid.dt * 0.5 * rate))
             self.dt = grid.dt / (2 * self.steps)
         else:
@@ -53,6 +70,10 @@ class DGGeometry:
             )
             self.steps, self.dt = self.ab.steps, self.ab.dt
         op.prepare_walls(self.dt, RK_C)
+        if region is not None:
+            from .mode_output import export_port_fields
+
+            export_port_fields(region.runtime_children, op, grid.dt, config.get_model_config().output_file_path)
         wall_names = set(str(s) for s in mesh["tri_names"])
         boundaries = {s: spec.boundaries.get(s, s) for s in sorted(wall_names)}
         wall_ids = {name: getattr(val, "ID", val) for name, val in boundaries.items()}
@@ -63,8 +84,11 @@ class DGGeometry:
             if law is not None:
                 wall_hashes[name] = law.model_hash
                 self.impedance_models[name] = surface_impedance_model_to_geometry_metadata(law)
-        materials = {str(s): spec.materials.get(str(s), str(s)) for s in mesh["tet_names"]}
-        table = {m.ID: (m.er, m.se, m.mr, m.sm) for m in grid.materials}
+        from .bulk import mapped_materials
+
+        mappings = mapped_materials(spec)
+        materials = {str(s): mappings.get(str(s), str(s)) for s in mesh["tet_names"]}
+        table = {m.ID: (m.er, m.se, m.mr, m.sm) for m in local.materials}
         self.volume_properties = np.array(
             [table[materials[str(name)]] for name in mesh["tet_names"]]
         )
@@ -76,6 +100,7 @@ class DGGeometry:
             "origin": spec.origin,
             "order": spec.order,
             "tetrahedra": op.k,
+            "physical_tetrahedra": op.physical_count,
             "nodes_per_element": op.n,
             "substeps_per_half_step": self.steps,
             "dt": self.dt,
@@ -87,6 +112,7 @@ class DGGeometry:
             "match_yee": spec.match_yee,
             "mesh_mode": "imported" if spec.geometry and spec.geometry.suffix.lower() == ".msh" else "cad",
             "materials": json.dumps(materials),
+            "constitutive_axes_xyz": json.dumps(op.bulk.material_metadata()),
             "boundaries": json.dumps(wall_ids),
             "impedance_sha256": json.dumps(wall_hashes),
         }
@@ -123,7 +149,7 @@ class DGGeometry:
             )
 
     def write_mesh(self, path):
-        """Publish a complete MSH file, preserving the input on preview of a saved mesh."""
+        """Publish the reimportable physical mesh in its original coordinate system."""
         if path.resolve() == Path(self.metadata["geometry"]):
             return
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -137,6 +163,9 @@ class DGGeometry:
             temporary.unlink(missing_ok=True)
 
     def write_hdf5(self, group, backend):
+        from .virtual_guide import write_guide_ranges
+
+        write_guide_ranges(group, self.op)
         group.attrs.update(self.metadata)
         group.attrs["backend"] = backend
         if self.ab is not None:
@@ -158,6 +187,7 @@ class DGGeometry:
         if self.native_output is not None:
             self.native_output.seek(0)
             with h5py.File(self.native_output, "r") as results:
+                group.attrs.update(results.attrs)
                 for key in results:
                     results.copy(key, group)
 
@@ -176,18 +206,38 @@ class DGTDRuntime:
         self.state = state = backend.zeros(size)
         residual, rhs = backend.zeros(size), backend.zeros(size)
         self.ports = self.ntff = None
+        self.incident = []
+        self.field_monitors = None
         self.time = 0.0
         region = getattr(grid, "dgtd_region", None)
         if region is not None and region.runtime_children:
             from gprMax.user_objects import cmds_multiuse as multi, cmds_output as output
             from .native_ports import NativePorts
             from .native_ntff import NativeNTFF
+            from .plane_wave import PLANE_WAVES, bind_plane_waves
+            from .field_monitors import FieldMonitors
 
             accepted = (
-                multi.VoltageSource, multi.TransmissionLine, multi.EigenmodePort,
-                multi.EigenmodeExcitation, multi.EigenmodeBand,
-                output.NTFFAntennaPorts, output.NTFFSurface, output.NTFFFrequencyTransform,
-                output.NTFFFarField, output.NTFFFarFieldArray,
+                *PLANE_WAVES,
+                multi.VoltageSource,
+                multi.TransmissionLine,
+                multi.EigenmodePort,
+                multi.RationalNetwork,
+                multi.NetworkTerminal,
+                multi.NetworkExcitation,
+                output.NetworkPort,
+                multi.VirtualWaveguide,
+                multi.EigenmodeExcitation,
+                multi.EigenmodeBand,
+                output.NTFFAntennaPorts,
+                output.NTFFSurface,
+                output.NTFFFrequencyTransform,
+                output.NTFFFarField,
+                output.NTFFFarFieldArray,
+                output.EigenmodeFieldOutput,
+                multi.Rx,
+                multi.RxArray,
+                output.Snapshot,
             )
             for child in region.runtime_children:
                 if type(child) not in accepted:
@@ -196,17 +246,44 @@ class DGTDRuntime:
             # geometry-fixed sweep reuses the unexcited operator and mesh.
             op = copy(op)
             op.wall, op.wall_coeff = op.wall.copy(), op.wall_coeff.copy()
-            self.ports = NativePorts(region.runtime_children, op, backend, state[:op.size],
-                                     rhs[:op.size], grid.dt, grid.iterations,
-                                     {w.ID: w for w in grid.waveforms}, integration_dt=self.dt)
+            children = getattr(grid, "dgtd_case_children", region.runtime_children)
+            self.ports = NativePorts(
+                children,
+                op,
+                backend,
+                state[: op.size],
+                rhs[: op.size],
+                grid.dt,
+                grid.iterations,
+                {w.ID: w for w in grid.waveforms},
+                integration_dt=self.dt,
+                network_models=getattr(grid, "rationalnetworkmodels", None),
+            )
             if not self.ports.all:
                 self.ports = None
             elif geometry.ab is not None:
                 raise ValueError("Coupled DGTD native ports require time_integrator='rk4'")
-            self.ntff = NativeNTFF(op, region.runtime_children, grid.dt, grid.iterations)
+            self.incident = bind_plane_waves(
+                children,
+                op,
+                backend,
+                rhs[: op.size],
+                {w.ID: w for w in grid.waveforms},
+                self.dt,
+                grid.iterations * grid.dt,
+                ab=geometry.ab,
+                pml_nodes=self.ports.backing_nodes if self.ports else (),
+            )
+            self.ntff = NativeNTFF(op, children, grid.dt, grid.iterations, self.incident)
+            if any(isinstance(o, (multi.Rx, multi.RxArray, output.Snapshot)) for o in children):
+                directory = config.get_model_config().set_snapshots_dir() / region.id
+                self.field_monitors = FieldMonitors(
+                    op, backend, state[: op.size], children, grid.dt, grid.iterations, directory
+                )
             if not self.ntff.active:
                 self.ntff = None
             self.geometry = geometry
+            self.study = config.sim_config.study if hasattr(grid, "dgtd_case_children") else None
             self.sample_count, self.host_dt, self.iterations = 0, grid.dt, grid.iterations
             self.native_fields = state[:op.size].reshape((op.k, op.n, 6))
         trace = backend.zeros(link.drive.shape[0])
@@ -231,11 +308,12 @@ class DGTDRuntime:
         wall_storage = [backend.zeros(max(1, op.history_size)) for _ in range(2)]
         self.maxwell = backend.maxwell(op, state, trace, flux, rhs, wall_storage)
         self.stage = backend.integrator(state, residual, rhs)
+        self.bulk = op.bulk.bind(backend, op, state, rhs, geometry.ab) if op.bulk.blocks else None
         self.ab = None
         self.rk_graph = None
         self.startup_graph = None
         if geometry.ab is not None:
-            if isinstance(backend, CUDA):
+            if isinstance(backend, CUDA) and not self.bulk:
                 self.ab = CudaABStepper(
                     backend, op, link, geometry.ab, state, rhs, trace, forcing, wall_storage
                 )
@@ -243,10 +321,14 @@ class DGTDRuntime:
                     # Each RK tick already launches all five Maxwell stages.
                     self.startup_graph = capture(backend, [self._rk_tick], min_actions=1)
             else:
+                if flux is None:
+                    flux = backend.zeros(op.k * 4 * op.nf * 6)
                 self.ab = ABStepper(
                     backend, op, link, geometry.ab, state, rhs, trace, flux, forcing, wall_storage
                 )
-        elif isinstance(backend, CUDA) and self.ports is None:
+                if self.bulk:
+                    self.bulk.bind_ab(backend, self.ab, geometry.ab, rhs)
+        elif isinstance(backend, CUDA) and self.ports is None and not self.incident:
             self.rk_batch = min(self.steps, 8)
             self.rk_graph = capture(backend, [self._rk_tick] * self.rk_batch)
         if isinstance(self.ab, CudaABStepper) and edge_count:
@@ -283,11 +365,16 @@ class DGTDRuntime:
             if self.ports is not None:
                 for absorb in self.ports.backing_stages:
                     absorb(a, b, self.dt)
-                self.ports.stage(self.time + RK_C[i] * self.dt)
+            if self.bulk:
+                self.bulk.stage(a, b, self.dt)
+            for wave in self.incident:
+                wave.stage(self.time + RK_C[i] * self.dt)
+            if self.ports is not None:
+                self.ports.stage(self.time + RK_C[i] * self.dt, a, b, self.dt)
             self.stage(a, b, self.dt)
         if self.dynamic_wall:
             self.maxwell(5)
-        if self.ports is not None:
+        if self.ports is not None or self.incident:
             self.time += self.dt
 
     def _sample_native(self):
@@ -297,6 +384,8 @@ class DGTDRuntime:
             self.ports.sample(index, t)
         if self.ntff is not None:
             self.ntff.record(self.native_fields, t)
+        if self.field_monitors is not None:
+            self.field_monitors.sample(self.native_fields, index)
         self.sample_count += 1
 
     def _finish_native(self):
@@ -310,15 +399,25 @@ class DGTDRuntime:
             with h5py.File(output, "w") as h5:
                 if self.ports is not None:
                     self.ports.write_hdf5(h5)
+                if self.field_monitors is not None:
+                    self.field_monitors.write(h5)
                 if self.ntff is not None:
-                    self.ntff.write(h5)
+                    selections = ()
+                    if self.study is not None and self.study.codebook is not None:
+                        selections = [
+                            s for s in self.study.codebook.embedded_far_fields if s.transform_id in self.ntff.transforms
+                        ]
+                    self.geometry.native_embedded = self.ntff.write(h5, selections)
+                else:
+                    self.geometry.native_embedded = {}
         except BaseException:
             output.close()
             raise
         self.geometry.native_output = output
 
     def magnetic(self):
-        if self.ports is not None or self.ntff is not None:
+        sampling = self.ports is not None or self.ntff is not None or self.field_monitors is not None
+        if sampling:
             self._sample_native()
         if self.edge_kick is not None and self.ab is not None:
             self.ab.restart()
@@ -328,7 +427,7 @@ class DGTDRuntime:
         if self.edge_kick is not None:
             self.edge_kick()
         self._half_step()
-        if (self.ports is not None or self.ntff is not None) and self.sample_count == self.iterations:
+        if sampling and self.sample_count == self.iterations:
             self._finish_native()
         for action in self.sample["H"]:
             action()

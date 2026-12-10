@@ -21,7 +21,7 @@ def native_pml(int threads, const int[::1] nodes, const double[::1] rates,
                const double[::1] state, double[::1] rhs, double[::1] q,
                double[::1] residual, double a, double b, double dt):
     cdef int i
-    for i in prange(q.shape[0], nogil=True, num_threads=threads, schedule="static"):
+    for i in prange(6 * nodes.shape[0], nogil=True, num_threads=threads, schedule="static"):
         dg_pml(i, &nodes[0], &rates[0], &state[0], &rhs[0], &q[0], &residual[0], a, b, dt)
 
 

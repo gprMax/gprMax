@@ -43,7 +43,8 @@ def _surface_rule(op, surface):
     ):
         raise ValueError("Invalid DGTD NTFF box bounds or omitted faces")
     eps = 64 * np.finfo(float).eps * max(np.abs(op.xyz).max(), (upper - lower).max())
-    lo, hi = op.xyz.min(axis=1), op.xyz.max(axis=1)
+    physical = op.xyz[: op.physical_count]
+    lo, hi = physical.min(axis=1), physical.max(axis=1)
     # A Duffy product rule integrates the P4 trace times a smooth far-zone phase.
     points, weights = np.polynomial.legendre.leggauss(max(3, int(op.ref.powers[0].sum())))
     s, t = np.meshgrid((points + 1) / 2, (points + 1) / 2, indexing="ij")
@@ -104,15 +105,22 @@ def _surface_rule(op, surface):
 
 
 class _SurfaceDFT:
-    def __init__(self, op, surface, transform, dt, steps):
+
+    def __init__(self, op, surface, transform, dt, steps, incident=()):
         self.xyz, self.normals, self.area, owners, self.basis = _surface_rule(op, surface)
         elements, self.rows = np.unique(owners, return_inverse=True)
         media = op.medium[elements]
+        bulk = getattr(op, "bulk", None)
+        if bulk is not None and np.any(bulk.special[elements]):
+            raise ValueError("DGTD NTFF traces require an isotropic nondispersive exterior")
         if np.any(media[:, 2:4]) or not np.all(media == media[0]):
             raise ValueError("DGTD NTFF surface must be in one lossless medium")
         if not surface.omit_faces:
-            outside = np.any((op.xyz < surface.lower_bound) | (op.xyz > surface.upper_bound), axis=(1, 2))
-            if not np.all(op.medium[outside] == media[0]):
+            physical = op.xyz[: op.physical_count]
+            outside = np.any((physical < surface.lower_bound) | (physical > surface.upper_bound), axis=(1, 2))
+            if not np.all(op.medium[: op.physical_count][outside] == media[0]) or (
+                bulk is not None and np.any(bulk.special[: op.physical_count][outside])
+            ):
                 raise ValueError("A closed homogeneous DGTD NTFF box must enclose all material contrasts")
         self.speed = np.sqrt(media[0, 0] * media[0, 1])
         self.impedance = media[0, 4]
@@ -134,8 +142,17 @@ class _SurfaceDFT:
             or np.unique(f).size != f.size
         ):
             raise ValueError("DGTD NTFF frequencies must be unique and within the Nyquist band")
-        if transform.plane_wave_index is not None:
-            raise ValueError("DGTD equivalent-current collection requires total fields")
+        enclosed = [
+            i
+            for i, wave in enumerate(incident)
+            if np.all(np.asarray(surface.lower_bound) < wave.lo) and np.all(np.asarray(surface.upper_bound) > wave.hi)
+        ]
+        index = transform.plane_wave_index
+        if index is not None and (not isinstance(index, (int, np.integer)) or index not in enclosed):
+            raise ValueError("DGTD plane_wave_index must identify a TF/SF box enclosed by the NTFF surface")
+        if index is None and len(enclosed) == 1:
+            index = enclosed[0]
+        self.incident = incident[index] if index is not None else None
         self.dt, self.window = dt, _window(transform.window, steps, np.float64)
         self.total = None
         self.device = False
@@ -222,14 +239,17 @@ def _port_power(root, association, frequencies):
                 # supplies no external illumination to the antenna.
                 inc = np.zeros_like(inc)
         else:
-            i = port["Itotal"][:]
+            network = "Inetwork" in port
+            i = -port["Inetwork"][:] if network else port["Itotal"][:]
             v = port["Vtotal"][: len(i)]
             t = port["time"][:]
             V, I = engineering_dft(np.column_stack((v, i)), frequencies, t[1] - t[0]).T
             z = port.attrs["ReferenceImpedance"]
             inc = np.abs(V + z * I) ** 2 / (8 * z)
             acc = 0.5 * (V * I.conj()).real
-            if "Vincident_spectrum" in port:
+            if network and not port.attrs.get("WaveformID", ""):
+                inc = np.zeros_like(inc)
+            elif "Vincident_spectrum" in port:
                 peak = np.max(np.abs(port["Vincident_spectrum"][:]), initial=0.0)
                 if peak > 0:
                     valid &= np.abs((V + z * I) / 2) >= 0.01 * peak
@@ -246,7 +266,7 @@ def _port_power(root, association, frequencies):
 class NativeNTFF:
     """Collect equivalent-current far fields on the native DG time grid."""
 
-    def __init__(self, op, children, dt, steps):
+    def __init__(self, op, children, dt, steps, incident=()):
         def named(kind):
             result = {}
             for obj in children:
@@ -262,7 +282,7 @@ class NativeNTFF:
         for key, transform in self.transforms.items():
             if transform.surface_id not in surfaces:
                 raise ValueError(f"Unknown DGTD NTFF surface {transform.surface_id}")
-            self.monitors[key] = _SurfaceDFT(op, surfaces[transform.surface_id], transform, dt, steps)
+            self.monitors[key] = _SurfaceDFT(op, surfaces[transform.surface_id], transform, dt, steps, incident)
             self.requests[key] = []
         self.associations = {}
         for obj in children:
@@ -281,7 +301,9 @@ class NativeNTFF:
         for monitor in self.monitors.values():
             monitor.record(fields, t)
 
-    def write(self, h5):
+    def write(self, h5, selections=()):
+        embedded = {}
+        selected = {(s.transform_id, s.output_id): s.key for s in selections}
         for key, monitor in self.monitors.items():
             transform = self.transforms[key]
             group = h5.require_group(f"ntff/{transform.surface_id}/frequency/{key}")
@@ -292,6 +314,22 @@ class NativeNTFF:
             group.attrs["wave_speed"] = monitor.speed
             group.attrs["impedance"] = monitor.impedance
             currents = monitor.currents()
+            incident_power = None
+            if monitor.incident is not None:
+                wave = monitor.incident
+                reference = (wave.hi + wave.lo) / 2
+                delay = (reference - wave.origin) @ wave.direction / wave.speed
+                times = (np.arange(len(monitor.window)) + monitor.offset) * monitor.dt
+                spectrum = engineering_dft(
+                    wave.amplitude(times - delay),
+                    monitor.frequencies,
+                    monitor.dt,
+                    window=monitor.window,
+                    time_offset=times[0],
+                )
+                incident_power = np.abs(spectrum) ** 2
+                group["incident_electric"] = spectrum[:, None] * wave.electric
+                group["incident_electric"].attrs["position"] = reference
             port_power = None
             if key in self.associations:
                 if transform.window != "rectangular":
@@ -327,6 +365,15 @@ class NativeNTFF:
                 intensity = radiation_intensity(electric, theta, phi, monitor.impedance)
                 fields["radiation_intensity"] = intensity
                 outputs = request.outputs or ("Etheta", "Ephi")
+                if "rcs" in outputs:
+                    if incident_power is None:
+                        raise ValueError(
+                            "DGTD RCS needs an enclosed TF/SF box. Select plane_wave_index for multiple sources"
+                        )
+                    valid = incident_power > np.max(incident_power, initial=0) * 1e-24
+                    fields["rcs"] = (
+                        8 * np.pi * monitor.impedance * intensity / np.where(valid, incident_power, np.nan)[:, None]
+                    )
                 ident = validate_identifier("DGTD NTFF far field", request.ID or f"ff{i}")
                 far = group.create_group(f"far_field/{ident}")
                 far["theta"], far["phi"], far["directions"] = theta, phi, directions
@@ -339,12 +386,35 @@ class NativeNTFF:
                     "radiation_efficiency",
                     "total_efficiency",
                 }
-                if (metrics | {"directivity", "directivity_dbi"}) & set(outputs):
+                selection = selected.get((key, ident))
+                if selection is not None or (metrics | {"directivity", "directivity_dbi"}) & set(outputs):
                     if power is None:
                         radius = np.max(np.linalg.norm(currents.positions - monitor.origin, axis=1))
                         quad = spherical_quadrature(radius, 2 * np.pi * max(monitor.frequencies) / monitor.speed, float)
                         _, e = evaluate(quad.theta, quad.phi)
                         power = radiation_intensity(e, quad.theta, quad.phi, monitor.impedance) @ quad.weights
+                    if selection is not None:
+                        sphere = project_cartesian_to_spherical(e, quad.theta, quad.phi, degrees=True)
+                        waves = [fields["Etheta"], fields["Ephi"], sphere[:, :, 1], sphere[:, :, 2]]
+                        embedded[selection] = dict(
+                            frequency=monitor.frequencies,
+                            transform_id=key,
+                            output_id=ident,
+                            theta=theta,
+                            phi=phi,
+                            etheta=waves[0],
+                            ephi=waves[1],
+                            sphere_theta=quad.theta,
+                            sphere_phi=quad.phi,
+                            sphere_weights=quad.weights,
+                            sphere_etheta=waves[2],
+                            sphere_ephi=waves[3],
+                            impedance=monitor.impedance,
+                            theta_order=quad.theta_order,
+                            phi_order=quad.phi_order,
+                            enclosure_radius=radius,
+                            valid=np.logical_and.reduce([np.isfinite(w).all(axis=1) for w in waves]),
+                        )
                     far["radiated_power"] = power
                     fields["directivity"], fields["directivity_dbi"] = directivity_from_intensity(intensity, power)
                 if metrics & set(outputs):
@@ -367,3 +437,6 @@ class NativeNTFF:
                     if name not in fields:
                         raise ValueError(f"Unsupported native DGTD NTFF output {name!r}")
                     far.require_group("fields")[name] = fields[name]
+        if embedded.keys() != set(selected.values()):
+            raise ValueError("Each embedded far-field selection must identify a DGTD far-field request")
+        return embedded

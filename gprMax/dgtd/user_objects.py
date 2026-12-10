@@ -147,14 +147,21 @@ _SOLIDS = {
 
 
 def _solid_definition(obj):
+    from .bulk import axis_ids
+
     kind = type(obj).__name__
     if kind not in _SOLIDS:
         raise TypeError(f"{kind} has no native DG geometry implementation")
-    if ("material_id" not in obj.kwargs and kind != "ThinWire") or "material_ids" in obj.kwargs:
-        raise ValueError("DG solids require a single physical material ID")
+    kwargs = dict(obj.kwargs)
+    if "material_ids" in kwargs:
+        if "material_id" in kwargs or kind in ("Plate", "ThinWire") or (kind == "Triangle" and not kwargs["thickness"]):
+            raise ValueError("Directional material_ids requires one bulk solid and three scalar material IDs")
+        kwargs["material_id"] = axis_ids(kwargs["material_ids"])
+    if "material_id" not in kwargs and kind != "ThinWire":
+        raise ValueError("DG solids require a material ID")
     if obj.kwargs.get("tag"):
         raise ValueError("Voxel geometry tags are unavailable on DG solids")
-    return kind, {key: np.asarray(value).tolist() for key, value in obj.kwargs.items()}
+    return kind, {key: np.asarray(value).tolist() for key, value in kwargs.items()}
 
 
 class _Region:
@@ -197,6 +204,7 @@ class _Region:
 
     def make_spec(self, objects=(), *, scene_geometry=()):
         from .native_ports import validate_modal_options
+        from .plane_wave import PLANE_WAVES, box_planes
 
         port_objects = (*objects, *self.children) if isinstance(self, DGTDDomain) else self.children
         validate_modal_options(port_objects)
@@ -205,12 +213,16 @@ class _Region:
         if self.solids and scene_geometry:
             raise ValueError("Declare ordered solids together on the scene or together on the DG region")
         solids = self.solids or [_solid_definition(obj) for obj in scene_geometry]
-        if solids:
+        incident = [obj for obj in port_objects if isinstance(obj, PLANE_WAVES)]
+        if solids or (incident and geo is None):
             if geo is not None or self.p1 is None:
                 raise ValueError("Native DG solids require region bounds and cannot be mixed with imported CAD")
-            planes = []
+            planes = [plane for obj in incident for plane in box_planes(obj)]
+            virtual = {o.kwargs["port"] for o in port_objects if type(o).__name__ == "VirtualWaveguide"}
             for obj in port_objects:
-                if type(obj).__name__ != "EigenmodePort" or "pml_backing" not in obj.kwargs:
+                if type(obj).__name__ != "EigenmodePort":
+                    continue
+                if "pml_backing" not in obj.kwargs and obj.kwargs["port"] not in virtual:
                     continue
                 p = obj.kwargs
                 a, b = np.asarray(p["p1"]), np.asarray(p["p2"])
@@ -253,25 +265,28 @@ class _Region:
 
     @property
     def host_children(self):
-        """Declarations shared with the coupled grid's material and waveform tables."""
-        from gprMax.user_objects.cmds_multiuse import (
-            Material,
-            MaterialFromDatabase,
-            Rx,
-            SurfaceImpedance,
-            Waveform,
-        )
+        """Boundary fits and waveforms shared with the owning Yee grid."""
+        from gprMax.user_objects.cmds_multiuse import SurfaceImpedance, Waveform
 
-        return [
-            obj
-            for obj in self.children
-            if isinstance(obj, (Material, MaterialFromDatabase, Rx, SurfaceImpedance, Waveform))
-        ]
+        return [obj for obj in self.children if isinstance(obj, (SurfaceImpedance, Waveform))]
+
+    @property
+    def bulk_children(self):
+        from gprMax.user_objects import cmds_multiuse as multi
+
+        types = (
+            multi.Material,
+            multi.MaterialFromDatabase,
+            multi.AddDebyeDispersion,
+            multi.AddLorentzDispersion,
+            multi.AddDrudeDispersion,
+        )
+        return sorted((obj for obj in self.children if isinstance(obj, types)), key=lambda obj: obj.order)
 
     @property
     def runtime_children(self):
-        host = self.host_children
-        return [obj for obj in self.children if obj not in host]
+        definitions = self.host_children + self.bulk_children
+        return [obj for obj in self.children if obj not in definitions]
 
     def attach(self, grid, backend, objects):
         requested = self.solver.backend

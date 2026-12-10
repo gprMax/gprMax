@@ -53,6 +53,9 @@ the geometry, feed, monitor and mesh settings using the built-in
 ``pec`` and ``free_space`` materials.
 To preview its mesh, add ``geometry_only=True`` to the final
 ``g.run`` call and open ``dgtd_subgrid.dgtd.msh`` in Gmsh.
+The MSH contains the physical device mesh. The solved subgrid's HDF5
+``dgtd`` group also contains any generated virtual-guide tetrahedra and
+identifies them in ``virtual_guides/portN``.
 
 .. code-block:: python
 
@@ -91,7 +94,11 @@ or 12 mm. The DG box faces must transmit fields to the host.
 
 A shielded guide inside the subgrid can also use the :ref:`eigenmode port <dgtd-eigenmode-port>`.
 Add the band, port and excitation to the subgrid. Point the port normal into
-the device and leave space for its straight backing guide inside the subgrid.
+the device. Add ``VirtualWaveguide(port=1)`` to the subgrid to generate the
+feed extension and its PML, or supply a physical straight backing using
+``pml_backing``. Native rational loads also belong to the subgrid. Add
+``NetworkTerminal`` at the DG gap and select its admittance with
+``network_id``. A model declared on the Yee host is available to its DG subgrid.
 The source and receiver use the modal fields on the DG triangles. The Yee
 host exchanges fields with the subgrid at its outer Huygens surface. Read the
 modal datasets under ``dgtd/eigenmode_ports/portN``.
@@ -176,6 +183,9 @@ For example, the following script puts a dielectric sphere in a 12 mm DG
 box. The surrounding 24 mm Huygens region has 1 mm Yee cells, three times
 finer than the main grid. A dipole on the main grid illuminates the sphere,
 and a receiver beyond the Huygens box records the transmitted field.
+Declare a material on the Yee host if both regions use it. A material or
+dispersion command added to ``SubGridDGTD`` applies to its tetrahedra.
+Its polarization variables then advance at the local DG time step.
 
 .. code-block:: python
 
@@ -244,7 +254,7 @@ Illuminating a DGTD subgrid with a plane wave
 =============================================
 
 For scattering from a DGTD subgrid, add the incident waveform and plane-wave
-source to the **Yee scene**. The host launches the wave on a
+source to the **Yee scene** to illuminate the whole subgrid. The host launches the wave on a
 total-field/scattered-field (TF/SF) box. The incident field reaches the
 subgrid through the same coupling faces that carry the scattered wave
 back to the Yee grid. Enclose the subgrid within the total-field region
@@ -268,6 +278,15 @@ source and monitors fixed. An exterior Yee monitor can sample the scattered
 field directly outside the injection box. Use the incident plane-wave
 spectrum to normalize the radar cross section.
 
+Alternatively, place a TF/SF source inside the DG region with
+``subgrid.add(g.DiscretePlaneWaveAngles(...))``. Set the injection box
+inside the coupling boundary. The DG elements inside this box then carry
+the total field. Its scattered field propagates outward through the DG
+elements and into the Yee host. A native NTFF surface between the TF/SF
+box and the coupling boundary can record ``outputs=["rcs"]`` directly.
+The angles, polarization, material and meshing requirements are the same
+as for the :ref:`standalone source <dgtd-scattered-plane-wave>`.
+
 Monitoring on either side
 =========================
 
@@ -288,6 +307,21 @@ example. For a DGTD subgrid inside a Huygens subgrid, the parent group is
 ``/subgrids/<HSG id>/dgtd``. Yee-owned monitors write
 their usual host outputs. The attributes ``yee_host``, ``interface_flux``,
 ``interface_time`` and ``mesh_sha256`` identify the configuration.
+
+Add an ``Rx``, ``RxArray`` or ``Snapshot`` to the DGTD subgrid to evaluate
+the local element field at physical coordinates. The subgrid records both
+electric and magnetic components at the owning Yee grid's sample interval.
+Its receiver traces are under ``dgtd/rxs`` in that grid's output. Snapshots
+are in a directory named for the DGTD subgrid under the run's ``_snaps``
+directory.
+
+A multiport ``EigenmodeStudy`` can place all modal ports and the excitation
+on one DGTD subgrid. Add a ``VirtualWaveguide`` to the subgrid for each port
+that needs an auxiliary feed. The study can retain embedded patterns from
+a native far-field request or a main-grid far-field request outside the
+subgrid. Give each selected transform a distinct ID and use the same
+frequencies as the ports. The case declarations and array weights follow
+the example in :doc:`DGTD`.
 
 To investigate a difference from a standalone result, first keep the
 antenna geometry, port reference plane, DG mesh settings and time record
