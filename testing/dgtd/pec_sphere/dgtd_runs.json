@@ -1,13 +1,50 @@
 {
-  "driver_sha256": "3156600d921184a6e889086d7c8958b1716ea1cc37e366160df12a31950dfc2d",
   "backend": "CUDA",
   "device": "NVIDIA GeForce RTX 4070 Laptop GPU",
   "precision": "double",
   "time_window_s": 2.4e-09,
-  "command": "python testing/dgtd/pec_sphere/run_dgtd.py --gpu 0 --size-mm SIZE",
   "runs": [
     {
-      "case": "dg_8mm",
+      "case": "dg_p1_8mm",
+      "solver": "dg",
+      "size_mm": 8.0,
+      "wall_seconds": 20.063955499999793,
+      "order": 1,
+      "tetrahedra": 22552,
+      "mesh_hash": "0023e79864bf49d5aebca11d863311aaba26523c25502328f6ed8f457589580e",
+      "solve_seconds": 13.720966900000349,
+      "samples": 4261,
+      "dt_s": 5.633802816901408e-13,
+      "gmsh_version": "4.15.2"
+    },
+    {
+      "case": "dg_p1_6mm",
+      "solver": "dg",
+      "size_mm": 6.0,
+      "wall_seconds": 56.05100610000045,
+      "order": 1,
+      "tetrahedra": 45550,
+      "mesh_hash": "a46208b6f8c851a811a1e1cfbc10cb54d4b67824a6f3e979eee54754de5b1e0b",
+      "solve_seconds": 48.74806279999939,
+      "samples": 7194,
+      "dt_s": 3.3365772278604197e-13,
+      "gmsh_version": "4.15.2"
+    },
+    {
+      "case": "dg_p1_4mm",
+      "solver": "dg",
+      "size_mm": 4.0,
+      "wall_seconds": 173.93467950000013,
+      "order": 1,
+      "tetrahedra": 115854,
+      "mesh_hash": "bfb190055df3a80f7b22758eaf85ad0dcfe2e4077204289830c2c3216e4038ff",
+      "solve_seconds": 158.3860181,
+      "samples": 9087,
+      "dt_s": 2.6414263702399293e-13,
+      "gmsh_version": "4.15.2"
+    },
+    {
+      "case": "dg_p2_8mm",
       "solver": "dg",
       "size_mm": 8.0,
       "wall_seconds": 72.88608510000086,
@@ -20,7 +57,7 @@
       "gmsh_version": "4.15.2"
     },
     {
-      "case": "dg_6mm",
+      "case": "dg_p2_6mm",
       "solver": "dg",
       "size_mm": 6.0,
       "wall_seconds": 241.50673219999953,
@@ -33,7 +70,7 @@
       "gmsh_version": "4.15.2"
     },
     {
-      "case": "dg_4mm",
+      "case": "dg_p2_4mm",
       "solver": "dg",
       "size_mm": 4.0,
       "wall_seconds": 806.5330891999984,
@@ -45,5 +82,12 @@
       "dt_s": 1.174053419430584e-13,
       "gmsh_version": "4.15.2"
     }
-  ]
+  ],
+  "reproduce": "python testing/dgtd/pec_sphere/run_dgtd.py --gpu 0 --order ORDER --size-mm SIZE",
+  "provenance": {
+    "base_driver_sha256": "3156600d921184a6e889086d7c8958b1716ea1cc37e366160df12a31950dfc2d",
+    "p1_source_revision": "129439253be6916393d421cd4486d8644b295f81",
+    "p1_wrapper_sha256": "cf032f9b174731704a095f35bc6564b9c67c3a90c2a1b53b0462c628f09190cd",
+    "p1_configuration": "The P1 wrapper used the P2 scene and changed only DGTDSolver.field_order to 1."
+  }
 }

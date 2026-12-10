@@ -51,13 +51,28 @@ def draw_mesh_section(ax, xyz, tetrahedra):
 
 def analyze(folder, output=None):
     output = output or folder
-    groups = [[p.stem for p in folder.glob(prefix + "_*mm.json")] for prefix in ("fdtd90", "dg")]
-    for tags in groups:
-        tags.sort(key=lambda tag: float(tag.split("_")[1][:-2].replace("p", ".")), reverse=True)
-    fdtd, dgtd = groups
-    tags = fdtd + dgtd
-    if not tags:
+    cases = {}
+    for prefix in ("fdtd90_", "dg_"):
+        for path in folder.glob(prefix + "*mm.json"):
+            info = solve_time(folder, path.stem)
+            size = info["size_mm"]
+            family = f"dg_p{info['order']}" if info["solver"] == "dg" else "fdtd90"
+            tag = f"{family}_{size:g}mm".replace(".", "p")
+            if tag in cases:
+                raise ValueError(f"Duplicate result for {tag} in {folder}")
+            cases[tag] = (family, path.with_suffix(".h5"), info)
+    if not cases:
         raise ValueError(f"No completed sphere runs in {folder}")
+    tags = sorted(cases, key=lambda tag: (
+        cases[tag][0] != "fdtd90", cases[tag][0], -cases[tag][2]["size_mm"]))
+    fdtd = [tag for tag in tags if cases[tag][0] == "fdtd90"]
+    # Field order does not change a tetrahedral mesh. Draw each mesh once.
+    dg_meshes = {}
+    for tag in tags:
+        if tag not in fdtd:
+            dg_meshes.setdefault(cases[tag][2]["mesh_hash"], tag)
+    dgtd = list(dg_meshes.values())
+    groups = (fdtd, dgtd)
     reference = np.array(
         [
             [
@@ -81,15 +96,18 @@ def analyze(folder, output=None):
             1, len(dgtd), squeeze=False, figsize=(4 * len(dgtd), 4.4), layout="constrained"
         )
     rcs = {}
+    mesh_metrics = {}
     for tag in tags:
-        info = solve_time(folder, tag)
-        ax = mesh_axes[tag]
+        family, path, info = cases[tag]
+        draw_mesh = tag in mesh_axes
+        if draw_mesh:
+            ax = mesh_axes[tag]
         size = info["size_mm"]
         surface_h = facets = ""
-        with h5py.File(folder / (tag + ".h5")) as h:
+        label = case_label(family, size)
+        with h5py.File(path) as h:
             data = read_rcs(h)
             if tag in fdtd:
-                label = case_label("fdtd", size)
                 count = round(90 / size) ** 3
                 edges = np.arange(-np.ceil(19 / size), np.ceil(19 / size) + 1) * size
                 xy = (edges[1:] + edges[:-1]) / 2
@@ -98,26 +116,31 @@ def analyze(folder, output=None):
                     edges, edges, occupied, cmap="Blues", edgecolors="#c8d6de", linewidth=0.18, shading="flat"
                 )
             else:
-                label = case_label("dg", size)
                 mesh = h["dgtd"]
-                assert int(mesh.attrs["order"]) == 2 and set(mesh["tet_names"].asstr()[:]) == {"free_space"}
-                xyz = (mesh["vertices"][:] - 0.081) * 1000
-                tri = mesh["tri"][:]
-                on_sphere = np.all(np.isclose(np.linalg.norm(xyz[tri], axis=2), 16, atol=1e-7), axis=1)
-                sphere = xyz[tri[on_sphere]]
-                facets = len(sphere)
-                edge_ids = np.concatenate([tri[on_sphere][:, [a, b]] for a, b in ((0, 1), (1, 2), (2, 0))])
-                unique, multiplicity = np.unique(np.sort(edge_ids, axis=1), axis=0, return_counts=True)
-                assert len(unique) and (multiplicity == 2).all()
-                surface_h = np.median(np.linalg.norm(xyz[unique[:, 0]] - xyz[unique[:, 1]], axis=1))
-                front = sphere[sphere[:, :, 2].mean(axis=1) >= 0]
-                ax.add_collection(
-                    PolyCollection(front[:, :, :2], facecolor="#d8ebf0", edgecolor="#276076", linewidth=0.45)
-                )
                 count = info["tetrahedra"]
-                section = sections[0, dgtd.index(tag)]
-                draw_mesh_section(section, xyz, mesh["tet"][:])
-                section.set_title(f"{label}\n{count:,} tetrahedra")
+                mesh_hash = mesh.attrs["mesh_sha256"]
+                assert mesh_hash == info["mesh_hash"] and mesh.attrs["order"] == info["order"]
+                assert set(mesh["tet_names"].asstr()[:]) == {"free_space"}
+                if draw_mesh:
+                    xyz = (mesh["vertices"][:] - 0.081) * 1000
+                    tri = mesh["tri"][:]
+                    on_sphere = np.all(np.isclose(np.linalg.norm(xyz[tri], axis=2), 16, atol=1e-7), axis=1)
+                    sphere = xyz[tri[on_sphere]]
+                    facets = len(sphere)
+                    edge_ids = np.concatenate([tri[on_sphere][:, [a, b]] for a, b in ((0, 1), (1, 2), (2, 0))])
+                    unique, multiplicity = np.unique(np.sort(edge_ids, axis=1), axis=0, return_counts=True)
+                    assert len(unique) and (multiplicity == 2).all()
+                    surface_h = np.median(np.linalg.norm(xyz[unique[:, 0]] - xyz[unique[:, 1]], axis=1))
+                    front = sphere[sphere[:, :, 2].mean(axis=1) >= 0]
+                    ax.add_collection(
+                        PolyCollection(front[:, :, :2], facecolor="#d8ebf0", edgecolor="#276076", linewidth=0.45)
+                    )
+                    section = sections[0, dgtd.index(tag)]
+                    draw_mesh_section(section, xyz, mesh["tet"][:])
+                    section.set_title(f"{size:g} mm cap\n{count:,} tetrahedra")
+                    mesh_metrics[mesh_hash] = facets, surface_h
+                else:
+                    facets, surface_h = mesh_metrics[mesh_hash]
             assert np.isfinite(data).all() and np.all(data >= 0)
             steps = int(h.attrs["Iterations"])
         rcs[tag] = data
@@ -126,15 +149,16 @@ def analyze(folder, output=None):
         summary.append(
             [label, count, steps, facets, surface_h, rms(err), rms(back), info["solve_seconds"], info["wall_seconds"]]
         )
-        ax.add_patch(Circle((0, 0), 16, fill=False, ls="--", lw=0.8, color="#323232"))
-        ax.set(xlim=(-18, 18), ylim=(-18, 18), aspect="equal", title=label, xlabel="x (mm)")
-        if ax.get_subplotspec().is_first_col():
-            ax.set_ylabel("y (mm)")
+        if draw_mesh:
+            ax.add_patch(Circle((0, 0), 16, fill=False, ls="--", lw=0.8, color="#323232"))
+            ax.set(xlim=(-18, 18), ylim=(-18, 18), aspect="equal", title=label if tag in fdtd else f"DGTD ({size:g} mm cap)", xlabel="x (mm)")
+            if ax.get_subplotspec().is_first_col():
+                ax.set_ylabel("y (mm)")
     fig.suptitle("PEC sphere · central voxel slice and surface triangulation")
     save(fig, output, "meshes")
     if dgtd:
         sections[0, 0].set_ylabel("y (mm)")
-        section_fig.suptitle("P2 volume meshes through the PEC sphere · coordinates relative to centre")
+        section_fig.suptitle("DGTD volume meshes through the PEC sphere · coordinates relative to centre")
         save(section_fig, output, "volume_meshes")
     write(
         output,
@@ -159,7 +183,7 @@ def analyze(folder, output=None):
                     [f / 1e9, name, angle, reference[j, plane, k], *(rcs[tag][j, plane, k] for tag in tags)]
                 )
     write(output, "absolute_rcs", ["GHz", "plane", "angle_deg", "Mie_m2", *(t + "_m2" for t in tags)], patterns)
-    plot(output, output, time_label="Solve time (s)")
+    plot(output, output)
 
 
 if __name__ == "__main__":

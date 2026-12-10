@@ -13,21 +13,28 @@ import pandas as pd
 
 
 def case_label(solver, size_mm):
-    if solver == "dg":
-        return f"gprMax DGTD (P2, {size_mm:g} mm cap)"
+    if solver.startswith("dg"):
+        order = 2 if solver == "dg" else int(solver.removeprefix("dg_p"))
+        return f"gprMax DGTD (P{order}, {size_mm:g} mm cap)"
     return f"gprMax FDTD ({size_mm:g} mm)"
 
 
 def mesh_colors(tags):
-    palette = {"fdtd90": ("#bc855d", "#c2611c", "#8c350c"), "dg": ("#699ec0", "#347f9f", "#004f75")}
+    palettes = {"fdtd90": ("#bc855d", "#c2611c", "#8c350c"),
+                "dg_p1": ("#5eaf9c", "#158674", "#005f4f"),
+                "dg_p2": ("#699ec0", "#386faa", "#183e82")}
+    palettes["dg"] = palettes["dg_p2"]
+    used = {}
     colors = {}
-    for solver, options in palette.items():
-        group = (tag for tag in tags if tag.startswith(solver + "_"))
-        colors.update({tag: options[i % len(options)] for i, tag in enumerate(group)})
+    for tag in tags:
+        family = tag.rsplit("_", 2)[0]
+        index = used.get(family, 0)
+        colors[tag] = palettes[family][index % len(palettes[family])]
+        used[family] = index + 1
     return colors
 
 
-def plot(folder, output, time_label="CUDA solve time (s)"):
+def plot(folder, output):
     data = pd.read_csv(folder / "absolute_rcs.csv")
     summary = pd.read_csv(folder / "comparison.csv").set_index("case")
     back = data[(data.plane == "H-plane") & (data.angle_deg == 180)]
@@ -36,12 +43,12 @@ def plot(folder, output, time_label="CUDA solve time (s)"):
     colors = mesh_colors(data.columns[4:])
     labels = {}
     for column, color in colors.items():
-        solver, size, _ = column.split("_")
+        solver, size, _ = column.rsplit("_", 2)
         mm = size.removesuffix("mm").replace("p", ".")
         label = case_label(solver, float(mm))
         labels[column] = label
         row = summary.loc[label]
-        style = "o-" if solver == "dg" else "s--"
+        style = "s--" if solver == "fdtd90" else ("^:" if solver == "dg_p1" else "o-")
         (curve,) = axes[0].plot(back.GHz, 10 * np.log10(back[column]), style, ms=3, label=label, color=color)
         error = {}
         for frequency, rows in data.groupby("GHz"):
@@ -50,10 +57,9 @@ def plot(folder, output, time_label="CUDA solve time (s)"):
         np.testing.assert_allclose(rms, row.band_RMS_relative_cut_RCS_percent, rtol=1e-9)
         axes[1].plot(error.keys(), error.values(), style, ms=3, color=curve.get_color())
         axes[2].plot(row.solve_s, rms, style[0], color=curve.get_color())
-        axes[2].annotate(mm + " mm", (row.solve_s, rms), xytext=(4, 3), textcoords="offset points", fontsize=8)
     axes[0].set(xlabel="Frequency (GHz)", ylabel="Backscatter (dBsm)")
-    axes[1].set(xlabel="Frequency (GHz)", ylabel="Relative angular RCS error (%)")
-    axes[2].set(xlabel=time_label, ylabel="Band RMS angular RCS error (%)", xscale="log")
+    axes[1].set(xlabel="Frequency (GHz)", ylabel="Relative angular RCS error (%)", yscale="log")
+    axes[2].set(xlabel="Stepping time (s)", ylabel="Band RMS angular RCS error (%)", xscale="log", yscale="log")
     axes[2].margins(0.22)
     for ax in axes:
         ax.grid(alpha=0.25)
@@ -74,7 +80,7 @@ def plot(folder, output, time_label="CUDA solve time (s)"):
                     cut.angle_deg,
                     10 * np.log10(cut[column].clip(lower=1e-30)),
                     color=color,
-                    ls="-" if column.startswith("dg_") else "--",
+                    ls="--" if column.startswith("fdtd90_") else (":" if column.startswith("dg_p1_") else "-"),
                     lw=1,
                     label=labels[column],
                 )

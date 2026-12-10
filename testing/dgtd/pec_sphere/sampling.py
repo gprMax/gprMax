@@ -18,12 +18,13 @@ def run_sphere(build_scene, args, solver):
     size = args.size_mm
     if not np.isfinite(size) or size <= 0:
         raise ValueError("--size-mm must be positive and finite")
-    stem = f"{solver}_{size:g}mm".replace(".", "p")
+    scene = build_scene(size)
+    prefix = f"dg_p{scene.dgtd_domain.solver.field_order}" if solver == "dg" else solver
+    stem = f"{prefix}_{size:g}mm".replace(".", "p")
     args.output.mkdir(parents=True, exist_ok=True)
     result = args.output / (stem + ".h5")
     if result.exists():
         raise FileExistsError(result)
-    scene = build_scene(size)
     start = perf_counter()
     run_case(scene, args, stem)
     if args.geometry_only:

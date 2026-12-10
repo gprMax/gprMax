@@ -359,13 +359,14 @@ vacuum. A pulsed plane wave illuminates the sphere through a 40 mm
 total-field/scattered-field box. A 42 mm NTFF box samples the scattered field.
 Keeping P2 fixed and reducing the bulk mesh cap from 8 to 6 to
 4 mm reduces the band RMS angular RCS error from 2.57% to 1.43% to 0.67%.
+P1 on the same three meshes gives 4.74%, 2.46% and 1.14%, respectively.
 At each frequency this metric is the relative :math:`L^2` error in linear
 RCS over 61 directions in each principal plane. All seven frequencies
 from 2 to 5 GHz carry equal weight. The 0.75 mm Yee control gave 10.37%
 with the same observation surface, physical domain and record length.
 
 .. figure:: ../../images_shared/dgtd_pec_mie_rcs.png
-   :alt: Absolute bistatic RCS in two principal planes for a PEC sphere, comparing the analytic Mie series, three P2 tetrahedral meshes and three Yee grids.
+   :alt: Absolute bistatic RCS in two principal planes for a PEC sphere, comparing Mie theory with P1 and P2 on three tetrahedral meshes and FDTD on three Yee grids.
 
    The forward direction is zero degrees and backscatter is 180 degrees.
    The panels use absolute RCS in dB relative to one square metre. This

@@ -465,7 +465,8 @@ sphere. A concentric 42 mm NTFF box records the scattered field for
 comparison with :ref:`Mie theory <dgtd-mie-reference>`.
 
 From the repository root, the following command runs the P2 sphere case
-on CUDA with an 8 mm bulk mesh cap. It writes ``runs/pec_sphere/dg_8mm.h5``.
+on CUDA with an 8 mm bulk mesh cap. It writes ``runs/pec_sphere/dg_p2_8mm.h5``.
+Pass ``--order 1`` to run P1 on the same mesh.
 The :download:`DGTD sphere driver <../../testing/dgtd/pec_sphere/run_dgtd.py>` sets
 up the source and geometry. The :download:`sampling code <../../testing/dgtd/pec_sphere/sampling.py>`
 defines both observation planes and reads the RCS in square metres.
