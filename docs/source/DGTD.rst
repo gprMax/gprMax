@@ -915,7 +915,7 @@ Add one ``g.DGTDDomain(...)`` to the scene to use DGTD throughout the simulation
 SubGridDGTD
 -----------
 
-Add ``g.SubGridDGTD(...)`` to a Yee scene or a ``SubGridHSG``. The enclosing host supplies the grid spacing and exterior absorber. See :doc:`DGTD_subgrid` for interface placement.
+Add ``g.SubGridDGTD(...)`` to the main Yee scene. The host supplies the grid spacing and exterior absorber. See :doc:`DGTD_subgrid` for interface placement.
 
 .. list-table::
    :header-rows: 1
@@ -926,16 +926,25 @@ Add ``g.SubGridDGTD(...)`` to a Yee scene or a ``SubGridHSG``. The enclosing hos
      - Expected input
    * - ``p1``, ``p2``
      - Both ``None``
-     - Lower and upper corners in global metres, including on a nested host. Supply both for native solids. Imported mesh bounds can be inferred. Coupling faces must meet the host lattice.
+     - Global corners of the direct interface or the Huygens inner surface, on main grid planes. Imported direct meshes can infer their bounds. Huygens requires both corners.
    * - ``id``
      - ``"dgtd"``
      - Nonempty region name without path separators.
+   * - ``coupling``
+     - ``"direct"``
+     - ``"direct"`` exchanges flux on one box. ``"huygens"`` requires the mesh to fit both the inner and outer surfaces on all six sides. Both attach to the main scene.
+   * - ``is_os_sep``
+     - 2 (Huygens)
+     - Positive integer separation from inner surface to outer surface in main Yee cells.
+   * - ``pml_separation_m``
+     - Two host cell widths per axis (Huygens)
+     - Positive scalar clearance from the outer surface to the DG PML in metres. Set the local absorber independently with ``region.add(PMLThickness(thickness_m=...))``.
    * - ``interface_flux``
      - ``"alternating"``
      - ``"alternating"`` returns the DG magnetic trace. ``"characteristic"`` adds damping of the tangential electric-field mismatch.
    * - ``interface_time``
      - ``"held"``
-     - ``"held"`` uses the exterior circulation during the DG update. ``"symmetric"`` splits the exterior update equally before and after it. Both interface arguments are keyword-only.
+     - ``"held"`` uses the exterior circulation during the DG update. ``"symmetric"`` splits the exterior update equally before and after it. Both interface arguments apply only to direct flux.
 
 GmshGeometry
 ------------
@@ -1003,7 +1012,7 @@ Use this command for native solids or a ``.geo`` file. A ``.msh`` file already s
      - Positive upper size target in metres at material jumps and walls.
    * - ``match_yee``
      - ``False``
-     - Boolean for a subgrid. Mesh each rectangular coupling face with triangles fitted to the owning Yee cells.
+     - Boolean for a direct-flux subgrid. Mesh each rectangular coupling face with triangles fitted to the owning Yee cells.
 
 DGTDSolver
 ----------
@@ -1022,7 +1031,7 @@ Add this command when changing the polynomial representation, time update or bac
      - Integer 1–4. P2 uses a quadratic field in each tetrahedron.
    * - ``time_integrator``
      - ``"rk4"``
-     - ``"rk4"``, ``"ab3"`` (uniform) or ``"lts-ab3"`` (two rates). Use RK4 for an eigenmode port, a rational network terminal, a hard voltage constraint or a TF/SF source. Coupled native drives also require RK4.
+     - ``"rk4"``, ``"ab3"`` (uniform) or ``"lts-ab3"`` (two rates). Use RK4 for an eigenmode port, a rational network terminal, a hard voltage constraint or a TF/SF source. Two-surface Huygens coupling and coupled native ports also require RK4.
    * - ``courant``
      - Integrator-dependent
      - Fraction of the DG stability estimate, in (0, 1]. Defaults to 0.75 for RK4 and 0.25 for either AB3 method.
@@ -1360,7 +1369,7 @@ select frequencies for a reflection plot.
 PMLThickness
 ------------
 
-For a standalone DGTD domain this declares Cartesian UPML inside the meshed box. A coupled model uses the host’s exterior PML.
+For a standalone DGTD domain this declares Cartesian UPML inside the meshed box. A coupled model uses the host’s exterior PML. A Huygens DGTD subgrid also accepts a local ``PMLThickness(thickness_m=...)`` beyond its outer surface.
 
 .. list-table::
    :header-rows: 1

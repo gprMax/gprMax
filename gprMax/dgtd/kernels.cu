@@ -104,6 +104,14 @@ __global__ void csr(int count, const int *ptr, const int *col, const double *val
     }
 }
 
+__global__ void huygens_stage(int count, const int *ids, double *rhs, const double *e0,
+    const double *e1, const double *h0, const double *h1, double t)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count)
+        rhs[ids[i]] += (1-t)*e0[i] + t*e1[i] + (0.5-t)*h0[i] + (0.5+t)*h1[i];
+}
+
 __global__ void yee_transfer(int count, long long stride, const long long *ids,
     YEE_REAL *x, YEE_REAL *y, YEE_REAL *z, double *buffer, int store)
 {

@@ -80,7 +80,7 @@ class Scene:
             self.dgtd_domain = user_object
         elif isinstance(user_object, SubGridDGTD):
             if self.dgtd_region is not None or self.dgtd_domain is not None:
-                raise ValueError("A main Yee grid supports one direct DGTD subgrid")
+                raise ValueError("A main Yee grid supports one DGTD subgrid")
             self.dgtd_region = user_object
         elif isinstance(user_object, SubGridUserBase):
             if self.dgtd_domain is not None:
@@ -342,9 +342,7 @@ class Scene:
             # object. This reference allows the multi and geo user objects
             # to build in the correct subgrid.
             subgrid = subgrid_object.subgrid
-            region = getattr(subgrid_object, "dgtd_region", None)
-            host_children = region.host_children if region is not None else []
-            self.build_grid_objects([*subgrid_object.children_grid, *host_children], subgrid)
+            self.build_grid_objects(subgrid_object.children_grid, subgrid)
             self.build_output_objects(subgrid_object.children_output, model, subgrid)
             self.process_geometry_objects(subgrid_object.children_geometry, subgrid)
             self._build_internal_pml_enclosures(subgrid)
@@ -399,7 +397,7 @@ class Scene:
                     "cpu",
                     "cuda",
                 ):
-                    raise ValueError("Direct DGTD coupling requires a single CPU or CUDA grid")
+                    raise ValueError("DGTD coupling requires a single CPU or CUDA grid")
                 self.dgtd_region.attach(
                     model.G, config.sim_config.general["solver"],
                     (*self.grid_objects, *self.output_objects),

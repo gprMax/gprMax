@@ -1,6 +1,7 @@
 """Geometry, physics-controlled mesh and time integration declarations for tetrahedral DG."""
 
 from dataclasses import dataclass, field
+from numbers import Real
 from pathlib import Path
 
 import numpy as np
@@ -253,7 +254,9 @@ class _Region:
             raise ValueError("Declare ordered solids together on the scene or together on the DG region")
         solids = self.solids or [_solid_definition(obj) for obj in scene_geometry]
         incident = [obj for obj in port_objects if isinstance(obj, PLANE_WAVES)]
-        if solids or (incident and geo is None):
+        if solids or (
+            geo is None and (incident or isinstance(self, SubGridDGTD) and self.p1 is not None)
+        ):
             if geo is not None or self.p1 is None:
                 raise ValueError("Native DG solids require region bounds and cannot be mixed with imported CAD")
             planes = [plane for obj in incident for plane in box_planes(obj)]
@@ -344,9 +347,91 @@ class DGTDDomain(_Region):
 
 
 class SubGridDGTD(_Region):
-    """Geometry-first DGTD subgrid on a main Yee grid or in the working volume of a SubGridHSG."""
+    """Tetrahedral working volume on the main Yee grid. Huygens bounds locate its inner surface."""
 
-    def __init__(self, p1=None, p2=None, id="dgtd", *, interface_flux="alternating", interface_time="held"):
+    def __init__(
+        self,
+        p1=None,
+        p2=None,
+        id="dgtd",
+        *,
+        coupling="direct",
+        interface_flux=None,
+        interface_time=None,
+        is_os_sep=None,
+        pml_separation_m=None,
+    ):
         super().__init__(p1, p2, id)
-        self.interface_flux = interface_flux
-        self.interface_time = interface_time
+        if coupling not in ("direct", "huygens"):
+            raise ValueError("DGTD coupling must be 'direct' or 'huygens'")
+        if coupling == "direct" and (is_os_sep is not None or pml_separation_m is not None):
+            raise ValueError("is_os_sep and pml_separation_m require Huygens coupling")
+        if coupling == "huygens":
+            if p1 is None:
+                raise ValueError("DGTD Huygens coupling requires inner-surface corners p1 and p2")
+            if interface_flux is not None or interface_time is not None:
+                raise ValueError(
+                    "interface_flux and interface_time apply only to direct DGTD coupling"
+                )
+        if is_os_sep is not None and (
+            isinstance(is_os_sep, bool)
+            or not isinstance(is_os_sep, (int, np.integer))
+            or is_os_sep < 1
+        ):
+            raise ValueError("is_os_sep must be a positive integer in main-grid cells")
+        if pml_separation_m is not None and (
+            isinstance(pml_separation_m, bool)
+            or not isinstance(pml_separation_m, Real)
+            or not np.isfinite(pml_separation_m)
+            or pml_separation_m <= 0
+        ):
+            raise ValueError("pml_separation_m must be a positive finite length in metres")
+        self.coupling = coupling
+        self.is_os_sep = 2 if is_os_sep is None else is_os_sep
+        self.pml_separation_m = pml_separation_m
+        self.interface_flux = "alternating" if interface_flux is None else interface_flux
+        self.interface_time = "held" if interface_time is None else interface_time
+        self.local_pml = None
+
+    def add(self, obj):
+        from gprMax.user_objects.cmds_singleuse import PMLThickness
+
+        if isinstance(obj, PMLThickness):
+            if self.coupling != "huygens" or self.local_pml is not None:
+                raise ValueError("Specify one local PMLThickness on a Huygens DGTD subgrid")
+            if obj.thickness_m is None or np.any(np.asarray(obj.thickness_m) <= 0):
+                raise ValueError("DGTD Huygens PML requires positive thickness_m on all six sides")
+            self.local_pml = obj
+        else:
+            super().add(obj)
+
+    def make_spec(self, objects=(), *, scene_geometry=()):
+        from gprMax.user_objects.cmds_multiuse import (
+            EigenmodePort,
+            NetworkTerminal,
+            TransmissionLine,
+            VoltageSource,
+        )
+        from .plane_wave import PLANE_WAVES
+
+        if self.coupling == "huygens":
+            if self.solver.time_integrator != "rk4":
+                raise ValueError("DGTD Huygens coupling requires time_integrator='rk4'")
+            if self.mesh.match_yee:
+                raise ValueError(
+                    "match_yee applies to direct flux. Huygens requires fitted inner and outer surfaces."
+                )
+        if self.solver.time_integrator != "rk4":
+            rk_objects = (
+                EigenmodePort,
+                NetworkTerminal,
+                TransmissionLine,
+                VoltageSource,
+                *PLANE_WAVES,
+            )
+            for obj in self.children:
+                if isinstance(obj, rk_objects):
+                    raise ValueError(
+                        f"{type(obj).__name__} inside a DGTD subgrid requires time_integrator='rk4'"
+                    )
+        return super().make_spec(objects, scene_geometry=scene_geometry)

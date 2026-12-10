@@ -272,8 +272,7 @@ def write_hdf5_outputfile(outputfile: Path, title: str, model: Model):
         sg_ports = [True for sg in model.subgrids if sg.port_monitors]
         sg_eigenmode_ports = [True for sg in model.subgrids if sg.eigenmodeports]
         sg_sar = [True for sg in model.subgrids if getattr(sg, "sar_monitors", ())]
-        sg_dgtd = any(getattr(sg, "dgtd_geometry", None) is not None for sg in model.subgrids)
-        if sg_rxs or sg_tls or sg_frills or sg_ports or sg_eigenmode_ports or sg_sar or sg_dgtd:
+        if sg_rxs or sg_tls or sg_frills or sg_ports or sg_eigenmode_ports or sg_sar:
             for sg in model.subgrids:
                 grp = f.create_group(f"/subgrids/{sg.name}")
                 write_hd5_data(grp, sg, is_subgrid=True)

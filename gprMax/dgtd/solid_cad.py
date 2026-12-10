@@ -119,7 +119,10 @@ def build(gmsh, bounds, solids, planes, outer, impedance_walls=()):
         labels.append("pec" if kind == "ThinWire" else p["material_id"])
     for a, b in planes:
         tools.append((2, rectangle(occ, a, b)))
-    _, ancestry = occ.fragment([(3, box)], tools)
+    if tools:
+        _, ancestry = occ.fragment([(3, box)], tools)
+    else:
+        ancestry = [[(3, box)]]
     inside = set(ancestry[0])
     media = {}
     sheets = {}

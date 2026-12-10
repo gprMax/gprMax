@@ -14,9 +14,7 @@ import h5py
 import gprMax.config as config
 from gprMax.impedance_surfaces import surface_impedance_model_to_geometry_metadata
 
-from gprMax.subgrids.cuda_subgrid_updates import CUDASubgridUpdater
-from gprMax.subgrids.updates import SubgridUpdater
-from .backends import CUDA, OpenMP
+from .backends import CUDA
 from .coupling import YeeCoupling
 from .cuda_ab import CudaABStepper
 from .cuda_graph import capture
@@ -42,6 +40,12 @@ class DGGeometry:
         )
         for obj in region.bulk_children:
             obj.build(local)
+        huygens = None
+        if region.coupling == "huygens":
+            from .huygens import HuygensCoupling
+
+            huygens = HuygensCoupling(grid, region)
+            spec = huygens.mesh_spec(spec)
         self.mesh = mesh = read_mesh(
             spec, grid.dl, materials=local.materials, export=config.sim_config.args.geometry_only
         )
@@ -50,13 +54,22 @@ class DGGeometry:
 
         attach_virtual_guides(mesh, spec, region.runtime_children)
         self.op = op = DGOperator(mesh, spec, local.materials, grid.surface_impedance_models, eps0, config.m0)
-        self.link = link = YeeCoupling(op, grid, eps0)
+        self.huygens = huygens
+        if huygens is None:
+            self.link = link = YeeCoupling(op, grid, eps0)
+        else:
+            self.link = link = huygens
+            huygens.prepare(op, grid, eps0, config.m0)
         self.ab = None
         if spec.time_integrator == "rk4":
             from .vector_port import physical_backing_step_limit
 
             limit = physical_backing_step_limit(op, region.runtime_children, op.dt_limit)
-            rate = max(1 / limit, link.edge_rate / spec.courant)
+            rate = (
+                max(1 / limit, link.edge_rate / spec.courant)
+                if huygens is None
+                else 1 / min(limit, huygens.pml.dt_limit)
+            )
             self.steps = max(1, math.ceil(grid.dt * 0.5 * rate))
             self.dt = grid.dt / (2 * self.steps)
         else:
@@ -106,14 +119,26 @@ class DGGeometry:
             "time_integrator": spec.time_integrator,
             "interface_flux": spec.interface_flux,
             "interface_time": spec.interface_time,
-            "yee_host": "huygens" if hasattr(grid, "local_to_global") else "main",
+            "yee_host": "main",
+            "coupling": region.coupling,
             "match_yee": spec.match_yee,
-            "mesh_mode": "imported" if spec.geometry and spec.geometry.suffix.lower() == ".msh" else "cad",
+            "mesh_mode": "imported"
+            if spec.geometry and spec.geometry.suffix.lower() == ".msh"
+            else "cad",
             "materials": json.dumps(materials),
             "constitutive_axes_xyz": json.dumps(op.bulk.material_metadata()),
             "boundaries": json.dumps(wall_ids),
             "impedance_sha256": json.dumps(wall_hashes),
         }
+        if huygens is not None:
+            del self.metadata["interface_time"], self.metadata["interface_flux"]
+            self.metadata.update(
+                inner_bounds_m=[region.p1, region.p2],
+                outer_bounds_m=huygens.outer,
+                is_os_sep=region.is_os_sep,
+                pml_separation_m=huygens.clearance,
+                pml_thickness_m=huygens.thickness,
+            )
         self.native_output = None
         if spec.solid_cad is not None:
             self.metadata["cad_model"] = json.dumps(spec.solid_cad)
@@ -195,7 +220,7 @@ class DGTDRuntime:
         self.steps, self.dt = geometry.steps, geometry.dt
         grid.dgtd_backend = type(backend).__name__
         self.dynamic_wall = bool(op.history_size)
-        edge_count = len(link.edge_ids)
+        edge_count = 0 if geometry.huygens is not None else len(link.edge_ids)
         size = op.size + edge_count
         if size > np.iinfo(np.int32).max:
             raise ValueError("DGTD state exceeds kernel index range")
@@ -268,7 +293,10 @@ class DGTDRuntime:
                 self.dt,
                 grid.iterations * grid.dt,
                 ab=geometry.ab,
-                pml_nodes=self.ports.backing_nodes if self.ports else (),
+                pml_nodes=np.union1d(
+                    self.ports.backing_nodes if self.ports else (),
+                    geometry.huygens.pml.node_ids if geometry.huygens else (),
+                ),
             )
             self.ntff = NativeNTFF(op, children, grid.dt, grid.iterations, self.incident)
             if any(isinstance(o, (multi.Rx, multi.RxArray, output.Snapshot)) for o in children):
@@ -282,10 +310,20 @@ class DGTDRuntime:
             self.study = config.sim_config.study if hasattr(grid, "dgtd_case_children") else None
             self.sample_count, self.host_dt, self.iterations = 0, grid.dt, grid.iterations
             self.native_fields = state[:op.size].reshape((op.k, op.n, 6))
-        trace = backend.zeros(link.drive.shape[0])
-        # CUDA lifts warp-local face fluxes directly. OpenMP retains its
-        # two-pass face buffer between its face and volume parallel loops.
+        trace = backend.zeros(1 if geometry.huygens is not None else link.drive.shape[0])
         flux = None if isinstance(backend, CUDA) else backend.zeros(op.k * 4 * op.nf * 6)
+        wall_storage = [backend.zeros(max(1, op.history_size)) for _ in range(2)]
+        self.maxwell = backend.maxwell(op, state, trace, flux, rhs, wall_storage)
+        self.stage = backend.integrator(state, residual, rhs)
+        self.bulk = op.bulk.bind(backend, op, state, rhs, geometry.ab) if op.bulk.blocks else None
+        self.ab = self.rk_graph = self.startup_graph = None
+        self.huygens = None
+        if geometry.huygens is not None:
+            from .huygens import HuygensTransfer
+
+            self.huygens = HuygensTransfer(link, grid, backend, state, rhs)
+            self.pml_stage = link.pml.bind(backend, state, rhs)
+            return
         edges, edge_rhs = state[op.size :], rhs[op.size :]
         exterior_h = backend.zeros(len(link.h_ids))
         forcing = backend.zeros(edge_count)
@@ -301,13 +339,6 @@ class DGTDRuntime:
         self.write_e = backend.fields(grid, "E", link.edge_ids, edges, store=True)
         self.drive = backend.matrix(link.drive, edges, trace)
         self.return_current = backend.matrix(link.feedback, state, edge_rhs, forcing)
-        wall_storage = [backend.zeros(max(1, op.history_size)) for _ in range(2)]
-        self.maxwell = backend.maxwell(op, state, trace, flux, rhs, wall_storage)
-        self.stage = backend.integrator(state, residual, rhs)
-        self.bulk = op.bulk.bind(backend, op, state, rhs, geometry.ab) if op.bulk.blocks else None
-        self.ab = None
-        self.rk_graph = None
-        self.startup_graph = None
         if geometry.ab is not None:
             if isinstance(backend, CUDA) and not self.bulk:
                 self.ab = CudaABStepper(
@@ -351,13 +382,18 @@ class DGTDRuntime:
             for _ in range(remaining):
                 self._rk_tick()
 
-    def _rk_tick(self):
+    def _rk_tick(self, host_fraction=0.0):
         for i, (a, b) in enumerate(zip(RK_A, RK_B)):
-            self.drive()
+            if self.huygens is None:
+                self.drive()
             if self.ports is not None:
                 self.ports.pre_stage(self.time + RK_C[i] * self.dt)
             self.maxwell(i)
-            self.return_current()
+            if self.huygens is None:
+                self.return_current()
+            else:
+                self.pml_stage(a, b, self.dt)
+                self.huygens.add_stage(host_fraction + RK_C[i] / (2 * self.steps))
             if self.ports is not None:
                 for absorb in self.ports.backing_stages:
                     absorb(a, b, self.dt)
@@ -415,6 +451,9 @@ class DGTDRuntime:
         sampling = self.ports is not None or self.ntff is not None or self.field_monitors is not None
         if sampling:
             self._sample_native()
+        if self.huygens is not None:
+            self.huygens.magnetic()
+            return
         if self.edge_kick is not None and self.ab is not None:
             self.ab.restart()
         self.read_e()
@@ -429,34 +468,20 @@ class DGTDRuntime:
             action()
 
     def electric(self):
+        if self.huygens is not None:
+            self.huygens.electric()
+            for sub in range(2 * self.steps):
+                if sub == self.steps:
+                    self.huygens.transfer(self.huygens.send["E"])
+                self._rk_tick(sub / (2 * self.steps))
+            if (
+                self.ports or self.ntff or self.field_monitors
+            ) and self.sample_count == self.iterations:
+                self._finish_native()
+            return
         self._half_step()
         if self.edge_kick is not None:
             self.edge_kick()
         self.write_e()
         for action in self.sample["E"]:
             action()
-
-
-class _DGTDUpdates:
-    def update_magnetic(self):
-        super().update_magnetic()
-        self.dgtd.magnetic()
-
-    def update_electric_a(self):
-        super().update_electric_a()
-        self.dgtd.electric()
-
-
-class DGTDCpuUpdater(_DGTDUpdates, SubgridUpdater):
-    def attach_dgtd(self):
-        self.dgtd = DGTDRuntime(self.grid, OpenMP(config.get_model_config().ompthreads))
-
-
-class DGTDCudaUpdater(_DGTDUpdates, CUDASubgridUpdater):
-    def attach_dgtd(self):
-        self.dgtd = DGTDRuntime(self.grid, CUDA(self))
-
-    def cleanup(self):
-        # Release the DG kernel and allocation references with the shared context current.
-        self.dgtd = None
-        super().cleanup()

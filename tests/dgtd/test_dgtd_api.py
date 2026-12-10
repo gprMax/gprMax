@@ -22,6 +22,98 @@ Physical Volume("free_space")={1}; Physical Surface("yee")={s()};
 """
 
 
+@pytest.mark.parametrize("integrator", ["ab3", "lts-ab3"])
+def test_subgrid_integrator_selection(integrator):
+    opts = dict(p1=(0.03,) * 3, p2=(0.06,) * 3)
+    for coupling in ("direct", "huygens"):
+        region = g.SubGridDGTD(**opts, coupling=coupling)
+        region.add(g.DGTDMesh(max_frequency=3e9))
+        region.add(g.DGTDSolver(time_integrator=integrator))
+        if coupling == "huygens":
+            with pytest.raises(ValueError, match="Huygens.*rk4"):
+                region.make_spec()
+        else:
+            assert region.make_spec().time_integrator == integrator
+            region.add(
+                g.VoltageSource(
+                    p1=(0.045,) * 3, polarisation="z", resistance=50, waveform_id="feed"
+                )
+            )
+            with pytest.raises(ValueError, match="VoltageSource.*rk4"):
+                region.make_spec()
+
+
+def test_method_specific_subgrid_options():
+    bounds = dict(p1=(0.03,) * 3, p2=(0.06,) * 3)
+    with pytest.raises(ValueError, match="only to direct"):
+        g.SubGridDGTD(**bounds, coupling="huygens", interface_time="held")
+    with pytest.raises(ValueError, match="require Huygens"):
+        g.SubGridDGTD(**bounds, is_os_sep=2)
+    with pytest.raises(ValueError, match="inner-surface corners"):
+        g.SubGridDGTD(coupling="huygens")
+    with pytest.raises(ValueError, match="positive integer"):
+        g.SubGridDGTD(**bounds, coupling="huygens", is_os_sep=0)
+    region = g.SubGridDGTD(**bounds, coupling="huygens")
+    region.add(g.PMLThickness(thickness_m=0.012))
+    with pytest.raises(ValueError, match="one local PML"):
+        region.add(g.PMLThickness(thickness_m=0.010))
+    with pytest.raises(TypeError, match="dgtd"):
+        g.SubGridHSG(**bounds, id="fine", dgtd=region)
+    with pytest.raises(ValueError):
+        g.SubGridHSG(**bounds, id="fine").add(region)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
+def test_huygens_rectangular_mesh_roundtrip(tmp_path):
+    spacing = np.array([0.002, 0.003, 0.004])
+    inner = np.array([[9, 8, 10], [15, 17, 14]]) * spacing
+    thickness = np.array([0.010, 0.012, 0.016, 0.008, 0.011, 0.014])
+    for stage in ("build", "import", "missing_os", "missing_is"):
+        scene = g.Scene()
+        scene.add(g.Domain(p1=tuple(28 * spacing)))
+        scene.add(g.Discretisation(p1=tuple(spacing)))
+        scene.add(g.TimeWindow(iterations=2))
+        scene.add(g.PMLThickness(thickness=3))
+        scene.add(g.OMPThreads(n=2))
+        # Keep the imported mesh bounds fixed while moving only one coupling surface.
+        sep = {"missing_os": 1, "missing_is": 3}.get(stage, 2)
+        corners = inner + np.array([[1], [-1]]) * spacing if stage == "missing_is" else inner
+        pml = thickness + np.tile(spacing, 2) if stage == "missing_os" else thickness
+        region = g.SubGridDGTD(*corners, coupling="huygens", is_os_sep=sep, pml_separation_m=0.006)
+        region.add(g.PMLThickness(thickness_m=pml))
+        if stage == "build":
+            region.add(g.DGTDMesh(preset="coarse", max_frequency=2e9, max_size=0.008))
+        else:
+            region.add(g.GmshGeometry(tmp_path / "build.dgtd.msh"))
+        scene.add(region)
+        if stage.startswith("missing"):
+            label = "outer" if stage == "missing_os" else "inner"
+            with pytest.raises(ValueError, match=f"Huygens {label} surface"):
+                g.run(
+                    scenes=[scene],
+                    outputfile=tmp_path / stage,
+                    geometry_only=True,
+                    cpu_precision="double",
+                )
+            continue
+        g.run(
+            scenes=[scene],
+            outputfile=tmp_path / stage,
+            geometry_only=(stage == "build"),
+            cpu_precision="double",
+            hide_progress_bars=True,
+        )
+    with h5py.File(tmp_path / "import.h5") as handle:
+        result = handle["dgtd"]
+        outer = inner + np.array([[-1], [1]]) * 2 * spacing
+        bounds = outer + np.array([[-1], [1]]) * (0.006 + thickness.reshape(2, 3))
+        vertices = result["vertices"][:]
+        np.testing.assert_allclose([vertices.min(axis=0), vertices.max(axis=0)], bounds)
+        np.testing.assert_allclose(result.attrs["outer_bounds_m"], outer)
+        assert result.attrs["mesh_mode"] == "imported"
+
+
 def test_nine_presets_and_degree(tmp_path):
     geo = tmp_path / "box.geo"
     geo.write_text(BOX)
@@ -99,7 +191,7 @@ def test_invalid_geometry_origin(origin):
         g.GmshGeometry("box.geo", origin=origin)
 
 
-def _run_coupled(tmp_path, nested, gpu=None):
+def _run_coupled(tmp_path, huygens, gpu=None, order=2):
     geo = tmp_path / "dk.geo"
     geo.write_text(BOX.replace("36,36,36", "-6,-6,-6"))
     scene = g.Scene()
@@ -111,26 +203,25 @@ def _run_coupled(tmp_path, nested, gpu=None):
         g.OMPThreads(2),
     ):
         scene.add(obj)
-    region = g.SubGridDGTD(p1=(0.036,) * 3, p2=(0.048,) * 3, id="core")
-    region.add(g.GmshGeometry(geo, length_scale=0.001, origin=(0.042,) * 3))
-    region.add(g.DGTDMesh("coarse", match_yee=not nested))
+    region = g.SubGridDGTD(
+        p1=(0.036,) * 3, p2=(0.048,) * 3, id="core", coupling="huygens" if huygens else "direct"
+    )
+    if order != 2:
+        region.add(g.DGTDSolver(field_order=order))
+    if not huygens:
+        region.add(g.GmshGeometry(geo, length_scale=0.001, origin=(0.042,) * 3))
+    region.add(g.DGTDMesh("coarse", match_yee=not huygens))
     region.add(g.Waveform(wave_type="sine", freq=2e9, amp=1, id="drive"))
     region.add(g.VoltageSource(p1=(0.042,) * 3, polarisation="z", resistance=500, waveform_id="drive", id="feed"))
     region.add(g.NTFFSurface(p1=(0.038,) * 3, p2=(0.046,) * 3, id="box"))
     region.add(g.NTFFFrequencyTransform(surface_id="box", id="xf", frequencies=[2e9]))
     region.add(g.NTFFFarField(theta=90, phi=0, transform_id="xf", id="broadside"))
-    if nested:
-        host = g.SubGridHSG(p1=(0.030,) * 3, p2=(0.054,) * 3, id="fine", ratio=3)
-        host.add(region)
-        scene.add(host)
-    else:
-        scene.add(region)
+    scene.add(region)
     output = tmp_path / ("cpu" if gpu is None else "gpu")
     g.run(
         scenes=[scene],
         outputfile=output,
         autotranslate=True,
-        subgrid=nested,
         gpu=None if gpu is None else [gpu],
         cpu_precision="double",
         gpu_precision="double",
@@ -138,32 +229,38 @@ def _run_coupled(tmp_path, nested, gpu=None):
         log_level=40,
     )
     with h5py.File(output.with_suffix(".h5")) as h5:
-        group = h5["subgrids/fine/dgtd" if nested else "dgtd"]
+        group = h5["dgtd"]
         assert group.attrs["id"] == "core"
-        np.testing.assert_array_equal(group.attrs["origin"], (0.042,) * 3)
-        np.testing.assert_allclose(group["vertices"][:].min(axis=0), region.p1)
-        assert group.attrs["order"] == 2
+        assert group.attrs["coupling"] == region.coupling
+        if huygens:
+            np.testing.assert_allclose(group.attrs["inner_bounds_m"], (region.p1, region.p2))
+            np.testing.assert_allclose(group.attrs["outer_bounds_m"], [(0.030,) * 3, (0.054,) * 3])
+            assert "subgrids" not in h5
+        else:
+            np.testing.assert_array_equal(group.attrs["origin"], (0.042,) * 3)
+            np.testing.assert_allclose(group["vertices"][:].min(axis=0), region.p1)
+        assert group.attrs["order"] == order
         assert json.loads(group.attrs["mesh_sizing"])["preset"] == "coarse"
         v = group["ports/feed/Vtotal"][:]
         e = group["ntff/box/frequency/xf/far_field/broadside/fields/Etheta"][:]
-        assert len(v) == (48 if nested else 16) and np.isfinite(v).all() and np.max(abs(v)) > 0
+        assert len(v) == 16 and np.isfinite(v).all() and np.max(abs(v)) > 0
         assert np.isfinite(e).all() and np.max(abs(e)) > 0
         return v, e
 
 
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
-@pytest.mark.parametrize("nested", [False, True])
-def test_coupled_api(tmp_path, nested):
-    _run_coupled(tmp_path, nested)
+@pytest.mark.parametrize("huygens", [False, True])
+def test_coupled_api(tmp_path, huygens):
+    _run_coupled(tmp_path, huygens)
 
 
 @pytest.mark.gpu
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
-@pytest.mark.parametrize("nested", [False, True])
-def test_coupled_api_cuda(tmp_path, nested, gpu_device):
-    cpu = _run_coupled(tmp_path, nested)
-    gpu = _run_coupled(tmp_path, nested, gpu_device)
+@pytest.mark.parametrize("huygens,order", [(False, 2), (True, 2), (True, 4)])
+def test_coupled_api_cuda(tmp_path, huygens, order, gpu_device):
+    cpu = _run_coupled(tmp_path, huygens, order=order)
+    gpu = _run_coupled(tmp_path, huygens, gpu_device, order)
     for expected, actual in zip(cpu, gpu):
         np.testing.assert_allclose(actual, expected, rtol=1e-7, atol=np.max(abs(expected)) * 1e-8)

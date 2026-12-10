@@ -11,7 +11,7 @@ Geometry-first domain and subgrid API
 """""""""""""""""""""""""""""""""""""
 
 Use ``DGTDDomain`` as the sole spatial domain of a standalone scene, or add a
-``SubGridDGTD`` to a Yee scene or a ``SubGridHSG``. Each accepts the same
+``SubGridDGTD`` to the main Yee scene. Each accepts the same
 ``GmshGeometry``, ``DGTDMesh`` and ``DGTDSolver`` children. Coordinates are
 global metres. A standalone domain can cross the origin or lie entirely at
 negative coordinates. For a Gmsh import, ``origin`` sets the global position
@@ -40,11 +40,11 @@ remap CAD names to model names. Build shared faces with conformal CAD
 operations such as ``BooleanFragments``. A premeshed ``.msh`` can be imported
 by omitting ``DGTDMesh``. Select a ``.geo`` input to change mesh controls.
 
-For a DGTD subgrid, tag the six rectangular exterior faces ``yee`` and
+For direct flux, tag the six rectangular exterior faces ``yee`` and
 place them on Yee lattice planes. ``DGTDMesh(match_yee=True)`` requests two
 Gmsh triangles per Cartesian face tile. With the default ``False``, the
 coupler integrates over triangle--tile intersections. Keep one host cell
-between the subgrid and the Huygens inner surface or main-grid boundary/PML.
+between the subgrid and the main-grid boundary/PML.
 
 .. code-block:: python
 
@@ -54,7 +54,7 @@ between the subgrid and the Huygens inner surface or main-grid boundary/PML.
                              length_scale=1e-3))
     subgrid.add(g.Material(id="dielectric", er=4, mr=1, se=0, sm=0))
     subgrid.add(g.DGTDMesh(preset="normal", max_frequency=18e9, match_yee=True))
-    yee_scene.add(subgrid)  # Or huygens_grid.add(subgrid) and yee_scene.add(huygens_grid).
+    yee_scene.add(subgrid)
 
 The default mesh preset is ``normal``. For an isotropic nondispersive material,
 Gmsh targets the phase wavelength divided by the elements per wavelength.
@@ -179,14 +179,12 @@ Setting up a DGTD subgrid
 """""""""""""""""""""""""
 
 Use a DGTD subgrid to resolve an object whose shape matters to scattering,
-transmission or wall losses. The subgrid takes its geometry from Gmsh. It can
-couple directly to the main Cartesian Yee grid or to a refined Yee grid
-inside a Huygens subgrid.
+transmission or wall losses. The subgrid takes its geometry from Gmsh. The main Cartesian Yee grid exchanges fields through direct flux or two Huygens surfaces.
 Install the optional mesher from the repository root with
 ``python -m pip install -e ".[dgtd]"``. For NVIDIA CUDA use
 ``python -m pip install -e ".[cuda,dgtd]"`` and the usual gprMax CUDA toolchain.
 
-The supplied sphere example defines its air and dielectric volumes in
+The direct-flux sphere example defines its air and dielectric volumes in
 ``examples/features/subgrids/dgtd_sphere.geo``. Its Python scene uses the
 following arrangement. One CAD unit is a millimetre and global gprMax
 coordinates are in metres.
@@ -197,13 +195,15 @@ coordinates are in metres.
     subgrid.add(gprMax.GmshGeometry("examples/features/subgrids/dgtd_sphere.geo", length_scale=1e-3))
     subgrid.add(gprMax.DGTDMesh(max_frequency=18e9, match_yee=True))
     subgrid.add(gprMax.DGTDSolver(field_order=2))
-    fine = gprMax.SubGridHSG(
-        p1=(0.030,) * 3, p2=(0.054,) * 3, ratio=3, id="fine", dgtd=subgrid,
-    )
-    fine.add(gprMax.Material(er=3, se=0.005, mr=1, sm=0, id="dielectric"))
-    fine.add(gprMax.Rx(p1=(0.042,) * 3, id="inside"))
-    scene.add(fine)
-    gprMax.run(scenes=[scene], outputfile="sphere", subgrid=True, autotranslate=True)
+    subgrid.add(gprMax.Material(er=3, se=0.005, mr=1, sm=0, id="dielectric"))
+    subgrid.add(gprMax.Rx(p1=(0.042,) * 3, id="inside"))
+    scene.add(subgrid)
+    gprMax.run(scenes=[scene], outputfile="sphere")
+
+For two-surface coupling, use ``SubGridDGTD(p1=..., p2=..., coupling="huygens")``
+on the same scene. The corners specify the inner surface. Native Gmsh geometry
+includes the outer surface, clearance and DG absorber. See :doc:`DGTD_subgrid`
+for a complete example and the integrators available with each method.
 
 **Geometry and boundary conditions.** Define each medium as a Gmsh physical
 volume. The name selects a material on the subgrid.
@@ -225,15 +225,14 @@ the subgrid and register the fit on the subgrid:
 
 .. code-block:: python
 
-    fine.add(gprMax.SurfaceImpedance(
+    subgrid.add(gprMax.SurfaceImpedance(
         id="copper", preset="copper", fit_frequency_range=(1e9, 10e9), fit_order=3,
     ))
 
 The solver supports field polynomial degrees 1 through 4 on straight-sided
 tetrahedra. Curved material and wall surfaces have triangular facets. Refine
 those facets to check geometric convergence, independently of field degree.
-Inside a Huygens subgrid, keep at least one fine Yee cell between the DG box
-and every Huygens inner surface. Use a homogeneous Yee background across the box and its one-cell
+For direct flux, use a homogeneous Yee background across the box and its one-cell
 collar. Keep host sources, host modal apertures and exterior PMLs clear of
 the subgrid and collar. Put native DG sources and ports inside the subgrid. Ordinary
 field receivers and snapshots can sample the DG fields inside the box.
@@ -282,7 +281,7 @@ imported directly. COMSOL also documents separate
    sizing increases the number of sphere facets from 78 to 454. Both meshes
    have the same 1,728 coupling triangles on the 1 mm Yee lattice.
 
-**Coupling and time step.** Put the six coupling surfaces on fine Yee grid
+**Coupling and time step.** Put the six coupling surfaces on main Yee grid
 planes. By default each surface triangle can intersect multiple Yee faces.
 The code integrates the DG trace against each intersected tangential edge
 function. It uses the same cross-mass matrix, transposed, to return the
@@ -294,7 +293,7 @@ Interior tetrahedra remain unstructured in both cases.
 
 An upwind Maxwell flux handles interior material jumps. By default a five-stage
 fourth-order Runge–Kutta scheme advances the volume fields and boundary
-electric edges within each fine Yee half step. The exterior magnetic
+electric edges within each main Yee half step. The exterior magnetic
 circulation is sampled at the Yee midpoint. The smallest element, fastest
 wave speed, loss rates and polynomial degree determine the DG substep.
 ``courant`` scales its limit (default 0.75). A local matrix exponential
@@ -335,8 +334,7 @@ and produces the next trace in the same pass. A separate kernel integrates
 the returning DG current on the Yee edges. When the CUDA driver supports
 stream capture, the solver replays the repeating launch sequence as a graph.
 
-**Direct coupling to the main Yee grid.** Add a DGTD subgrid directly to a scene to
-remove the auxiliary Huygens grid. Define its Gmsh materials and impedance
+**Direct coupling to the main Yee grid.** Choose the default direct coupling on the main scene. Define its Gmsh materials and impedance
 models on the main grid. The rectangular coupling surface must lie on main-grid
 planes, with one homogeneous exterior Yee cell clear of sources, walls and
 PML. The triangles can cross Yee tile edges. For example, a direct version of
@@ -408,16 +406,11 @@ acoustic wave equation by `Kozdon and Wilcox <https://arxiv.org/abs/1410.5746>`_
 The direct gprMax method
 pairs a triangular DG face mass with the Yee edge transfer on one surface.
 
-**Outputs.** A geometry-only run writes
-``<output>.<subgrid id>.dgtd.msh`` in the input CAD units. Supply this file in
-place of the ``.geo`` with the same ``length_scale`` and ``origin`` to
-reuse its placement. The HDF5 vertices are in global metres.
-For a DGTD subgrid on the main Yee grid, the mesh filename is ``<output>.dgtd.msh`` and its HDF5
-group is ``/dgtd``. The attributes ``yee_host``, ``interface_flux`` and
-``interface_time`` identify the coupling in both layouts.
-Time-domain HDF5 output includes the tetrahedra, triangles, vertices in
-metres, physical groups, material properties, impedance models, mesh hash
-and integration settings under ``/subgrids/<id>/dgtd``.
+**Outputs.** A geometry-only run writes ``<output>.dgtd.msh`` in the input
+CAD units. Supply the same scale and origin on reimport. The ``/dgtd``
+HDF5 group contains vertices in global metres, connectivity, physical groups,
+materials, impedance models, mesh hash and integration settings. Its
+``coupling`` attribute identifies the exchange.
 The ``mesh_mode`` attribute records how the mesh was obtained. For a
 physics-sized CAD mesh, ``mesh_sizing`` records the sizing parameters, each
 material's phase wavelength and target size, and the minimum signed inverse
@@ -427,7 +420,7 @@ for each tetrahedron in mesh order. The attributes ``fast_elements``,
 ``slow_elements`` and ``yee_time_stride`` summarize the partition.
 Preview an interface-matched mesh in Gmsh with
 ``python -m examples.features.subgrids.dgtd_sphere --match-yee --geometry-only --output sphere``,
-then open ``sphere.fine.dgtd.msh``.
+then open ``sphere.dgtd.msh``.
 Run the example on CUDA with
 ``python -m examples.features.subgrids.dgtd_sphere --gpu 0 --order 4``.
 Omit ``--gpu 0`` to use OpenMP.
@@ -440,5 +433,5 @@ The two-rate coefficients follow Table 4 of
 For a discussion of the cost of volume differentiation, face lifting and
 irregular neighbor reads on GPUs, see
 `Klöckner et al. <https://arxiv.org/abs/0901.1024>`_.
-For a DGTD subgrid inside ``SubGridHSG``, the outer coarse-to-fine Yee transfer uses
-gprMax's switched Huygens exchange [HAR2021]_.
+The Yee-to-Yee switched Huygens scheme is described by [HAR2021]_.
+The two-surface DG exchange is derived in :doc:`DGTD_subgrid_theory`.

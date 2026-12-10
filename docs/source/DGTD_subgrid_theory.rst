@@ -2,7 +2,7 @@
 Theory of the Yee–DGTD interface
 ********************************
 
-At a DG boundary the tetrahedral solver needs an electric trace. The
+With direct coupling, the tetrahedral solver needs an electric trace. The
 neighboring Yee edges need the magnetic circulation along the part of
 their dual contour that lies inside the subgrid. The interface uses the
 same surface integral for both operations. This permits the two meshes
@@ -113,8 +113,8 @@ The host CFL condition and the error of the internal time integrator
 still apply. Symmetric timing can introduce appreciable damping even
 with the alternating spatial flux.
 
-Subcycling and the outer Huygens exchange
-=========================================
+Direct-flux subcycling
+======================
 
 For RK4 let :math:`h_{\rm lim}` be the smaller permissible interval from
 the element and edge rates. The subgrid divides a host half step into
@@ -130,12 +130,37 @@ touching the interface and the shared electric edges constrained to a
 compatible rate. Under symmetric timing the solver restarts the AB
 histories with RK after the first edge increment of each host step.
 
-For a DGTD subgrid directly on the main grid, this triangular-to-rectangular
-interface is the only mesh transfer. In a ``SubGridHSG``, the same local
-calculation uses the fine Yee spacing and time step. Beyond the fine Yee
-collar, the existing switched Huygens exchange couples fine and coarse
-Yee fields [HAR2021]_. The DG face is physically separate from the Huygens
-surface.
+Two-surface Huygens exchange
+============================
+
+The host and the tetrahedral mesh overlap. Both the inner and outer boxes
+must be unions of complete interior triangular faces. On the inner surface the Yee
+tangential fields supply a two-sided DG flux correction. For a face with
+normal :math:`\mathbf n`, background impedance :math:`Z` and interpolated
+host traces :math:`\mathbf E_Y,\mathbf H_Y`, define
+
+.. math::
+
+   \delta q = \frac{\mathbf E_{Y,t}}{2Z}
+              + \frac{\mathbf n\times\mathbf H_Y}{2}.
+
+Apply the face lift to :math:`(\delta q/\epsilon,
+-Z\mathbf n\times\delta q/\mu)`, with opposite trace signs on the
+two sides. Spatial interpolation uses the staggered location of each Yee
+component. At time fraction :math:`c` of a coarse step, electric traces
+use weights :math:`(1-c,c)` at the electric endpoints. Magnetic traces
+use :math:`(1/2-c,1/2+c)` on the preceding and current half-step samples.
+This extrapolates the magnetic trace over the latter half of the step.
+
+At the outer surface let :math:`M` be one outside the box and zero inside,
+evaluated independently at each Yee component. For the Yee curl :math:`C_h`,
+the correction :math:`M C_h U-C_h(MU)` acts only on stencils crossing the
+surface. Evaluate :math:`U` from the DG polynomial at the actual staggered
+positions. The integer-time DG electric field corrects the host magnetic
+update; the half-step magnetic field corrects the electric update. A DG
+Cartesian PML absorbs the outward field beyond the outer surface.
+The energy argument for the single direct-flux interface above does not
+establish a stability bound for this overlapping exchange.
 
 Testing the coupled update
 ==========================

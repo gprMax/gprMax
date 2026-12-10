@@ -748,19 +748,23 @@ def validate_tfsf_subgrid_enclosure(model) -> None:
 
 
 def _validate_ntff_subgrid_enclosure(model, compiled_surfaces) -> None:
-    """Prevent a main-grid NTFF surface cutting an HSG coupling region."""
+    """Keep main-grid NTFF surfaces clear of both Yee and DG Huygens exchanges."""
 
+    boxes = [(sg.name, *_subgrid_outer_bounds(sg, model.G, physical=True)) for sg in model.subgrids]
+    region = getattr(model.G, "dgtd_region", None)
+    if region is not None and region.coupling == "huygens":
+        offset = region.is_os_sep * np.asarray(model.G.dl)
+        boxes.append((region.id, np.asarray(region.p1) - offset, np.asarray(region.p2) + offset))
     for surface_id, compiled in compiled_surfaces.items():
         sample_surface = next(iter(compiled.surfaces.values()))
         lower, upper = _completed_logical_bounds(sample_surface, compiled.closure)
-        for subgrid in model.subgrids:
-            outer_lower, outer_upper = _subgrid_outer_bounds(subgrid, model.G, physical=True)
+        for name, outer_lower, outer_upper in boxes:
             if not _boxes_overlap(lower, upper, outer_lower, outer_upper):
                 continue
             if not (np.all(lower < outer_lower) and np.all(upper > outer_upper)):
                 raise ValueError(
                     f"NTFF surface {surface_id!r} must strictly enclose the "
-                    f"complete outer coupling surface of subgrid {subgrid.name!r}, "
+                    f"complete outer coupling surface of subgrid {name!r}, "
                     "or be disjoint from it."
                 )
 

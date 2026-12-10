@@ -503,37 +503,36 @@ class Model:
 
             validate_ntff_source_enclosure(self, self.G)
 
-        for grid in grids:
-            if getattr(grid, "dgtd", None) is not None:
-                from gprMax.dgtd.runtime import DGGeometry
+        grid = self.G
+        if getattr(grid, "dgtd", None) is not None:
+            from gprMax.dgtd.runtime import DGGeometry
 
-                if getattr(grid, "dgtd_geometry", None) is None:
-                    grid.dgtd_geometry = DGGeometry(grid)
-                else:
-                    # A reused mesh can have moving sources in a new shot.
-                    grid.dgtd_geometry.link.check_ownership(grid)
-                if grid is self.G:
-                    link = grid.dgtd_geometry.link
-                    for sg in self.subgrids:
-                        lo = np.array((sg.i0, sg.j0, sg.k0)) - sg.is_os_sep
-                        hi = np.array((sg.i1, sg.j1, sg.k1)) + sg.is_os_sep
-                        if np.all(link.lo - 1 <= hi) and np.all(link.hi + 1 >= lo):
-                            raise ValueError(
-                                "A direct DGTD subgrid or its collar overlaps a Huygens subgrid"
-                            )
+            if getattr(grid, "dgtd_geometry", None) is None:
+                grid.dgtd_geometry = DGGeometry(grid)
+            else:
+                # A reused mesh can have moving sources in a new shot.
+                grid.dgtd_geometry.link.check_ownership(grid)
+            link = grid.dgtd_geometry.link
+            for sg in self.subgrids:
+                lo = np.array((sg.i0, sg.j0, sg.k0)) - sg.is_os_sep
+                hi = np.array((sg.i1, sg.j1, sg.k1)) + sg.is_os_sep
+                if np.all(link.lo - 1 <= hi) and np.all(link.hi + 1 >= lo):
+                    raise ValueError(
+                        "The DGTD coupling region or its collar overlaps a Yee Huygens subgrid"
+                    )
         self._output_geometry()
 
     def _output_geometry(self):
         dgtd_output = False
-        if config.sim_config.args.geometry_only:
-            for grid in (self.G, *self.subgrids):
-                if getattr(grid, "dgtd_geometry", None) is not None:
-                    output = config.get_model_config().output_file_path
-                    suffix = "" if grid is self.G else "." + grid.name
-                    path = output.with_name(f"{output.name}{suffix}.dgtd.msh")
-                    grid.dgtd_geometry.write_mesh(path)
-                    logger.info(f"Written DGTD mesh: {path}")
-                    dgtd_output = True
+        if (
+            config.sim_config.args.geometry_only
+            and getattr(self.G, "dgtd_geometry", None) is not None
+        ):
+            output = config.get_model_config().output_file_path
+            path = output.with_name(f"{output.name}.dgtd.msh")
+            self.G.dgtd_geometry.write_mesh(path)
+            logger.info(f"Written DGTD mesh: {path}")
+            dgtd_output = True
         if self.eigenmode_field_outputs:
             from gprMax.eigenmode_field_output import write_eigenmode_fields
             from pathlib import Path
@@ -824,10 +823,7 @@ class Model:
             or self.G.eigenmodeports
             or self.G.sar_monitors
             or any(grid.eigenmodeports for grid in self.subgrids)
-            or any(
-                getattr(grid, "dgtd_geometry", None) is not None
-                for grid in (self.G, *self.subgrids)
-            )
+            or getattr(self.G, "dgtd_geometry", None) is not None
         ):
             write_hdf5_outputfile(config.get_model_config().output_file_path_ext, self.title, self)
 

@@ -16,7 +16,7 @@ def case_parser(script, description):
     return parser
 
 
-def run_case(scene, args, stem):
+def run_case(scene, args, stem, *, yee_subgrid=False):
     args.output.mkdir(parents=True, exist_ok=True)
     prefix = args.output / stem
     # Keep the model's original solve timer alongside the data for refinement studies.
@@ -31,6 +31,7 @@ def run_case(scene, args, stem):
             cpu_precision="double",
             gpu_precision="double",
             hide_progress_bars=True,
+            **({"subgrid": True, "autotranslate": True} if yee_subgrid else {}),
             **({} if args.gpu is None else {"gpu": [args.gpu]}),
         )
     finally:

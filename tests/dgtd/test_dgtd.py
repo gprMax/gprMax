@@ -431,19 +431,16 @@ def _nonmatching_box(order):
     grid = SimpleNamespace(
         dgtd=spec,
         dl=np.ones(3),
-        local_to_global=lambda coord: coord,
         materials=[air],
         ID=np.full((6, 7, 7, 7), 2),
         solid=np.full((7, 7, 7), 2),
         Ex=np.zeros((7, 7, 7)),
         Hx=np.zeros((7, 7, 7)),
-        n_boundary_cells_x=0,
-        n_boundary_cells_y=0,
-        n_boundary_cells_z=0,
-        nwx=6,
-        nwy=6,
-        nwz=6,
-        pmls={"internal_specs": []},
+        size=np.full(3, 6),
+        pmls={
+            "internal_specs": [],
+            "thickness": {axis + side: 0 for axis in "xyz" for side in ("0", "max")},
+        },
         impedance_surfaces=None,
         voltagesources=[],
         hertziandipoles=[],
@@ -574,7 +571,7 @@ def test_symmetric_exchange_matches_leapfrog_work_per_yee_step(method):
     plan = None if method == "rk4" else ABSchedule(op, grid.dt / 2, dt, True)
     op.prepare_walls(dt, RK_C)
     grid.dgtd_region = gprMax.SubGridDGTD()
-    grid.dgtd_geometry = SimpleNamespace(op=op, link=link, steps=8, dt=dt, ab=plan)
+    grid.dgtd_geometry = SimpleNamespace(huygens=None, op=op, link=link, steps=8, dt=dt, ab=plan)
     rng = np.random.default_rng(19)
     for name in ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz"):
         setattr(grid, name, rng.normal(size=grid.Ex.shape))
@@ -637,7 +634,6 @@ def _run(
     geometry,
     *,
     p=2,
-    ratio=1,
     material="free_space",
     gpu=None,
     iterations=85,
@@ -648,7 +644,6 @@ def _run(
     time_integrator="rk4",
     timestep_factor=None,
     mesh_sizing=None,
-    direct=False,
     interface_flux="alternating",
     interface_time="held",
 ):
@@ -678,27 +673,19 @@ def _run(
         else:
             subgrid.add(gprMax.DGTDMesh(max_frequency=mesh_sizing, match_yee=match_yee))
         subgrid.add(gprMax.DGTDSolver(field_order=p, time_integrator=time_integrator))
-    owner = (
-        model
-        if direct
-        else gprMax.SubGridHSG(p1=(0.030,) * 3, p2=(0.054,) * 3, id="fine", ratio=ratio, dgtd=subgrid)
-    )
-    owner.add(gprMax.Material(er=4, se=0, mr=1, sm=0, id="glass"))
+    model.add(gprMax.Material(er=4, se=0, mr=1, sm=0, id="glass"))
     if wall == "copper":
-        owner.add(
+        model.add(
             gprMax.SurfaceImpedance(
                 id="copper", preset="copper", fit_frequency_range=(1e9, 10e9), fit_order=3
             )
         )
-    owner.add(gprMax.Rx(p1=(0.042,) * 3, id="inner"))
-    if direct and subgrid:
+    model.add(gprMax.Rx(p1=(0.042,) * 3, id="inner"))
+    if subgrid:
         model.add(subgrid)
-    elif not direct:
-        model.add(owner)
     gprMax.run(
         scenes=[model],
         outputfile=path,
-        subgrid=not direct,
         autotranslate=True,
         geometry_only=geometry_only,
         n=n,
@@ -710,17 +697,17 @@ def _run(
         **({} if gpu is None else {"gpu": [gpu]}),
     )
     if geometry_only:
-        return path.with_suffix(".dgtd.msh" if direct else ".fine.dgtd.msh")
+        return path.with_suffix(".dgtd.msh")
     filename = path.with_name(path.name + str(n)) if n > 1 else path
     with h5py.File(filename.with_suffix(".h5")) as out:
-        inner = "rxs/rx2/Ez" if direct else "subgrids/fine/rxs/rx1/Ez"
+        inner = "rxs/rx2/Ez"
         fields = [np.array(out[key]) for key in ("rxs/rx1/Ez", inner)]
         if subgrid:
-            dgtd = out["dgtd" if direct else "subgrids/fine/dgtd"]
+            dgtd = out["dgtd"]
             attrs = dgtd.attrs
             assert attrs["interface_flux"] == interface_flux
             assert attrs["interface_time"] == interface_time
-            assert attrs["yee_host"] == ("main" if direct else "huygens")
+            assert attrs["yee_host"] == "main"
             assert attrs["nodes_per_element"] == (p + 1) * (p + 2) * (p + 3) // 6
             assert attrs["backend"] == ("CUDA" if gpu is not None else "OpenMP")
             assert attrs["match_yee"] == match_yee
@@ -739,12 +726,10 @@ def _run(
 def test_direct_characteristic_main_grid_mesh_and_receivers(tmp_path):
     geo = tmp_path / "box.geo"
     geo.write_text(BOX)
-    options = dict(
-        direct=True, interface_flux="characteristic", interface_time="symmetric", match_yee=True
-    )
+    options = dict(interface_flux="characteristic", interface_time="symmetric", match_yee=True)
     mesh = _run(tmp_path / "box", geo, geometry_only=True, **options)
     assert mesh.is_file()
-    reference = _run(tmp_path / "yee", None, direct=True)
+    reference = _run(tmp_path / "yee", None)
     air = _run(tmp_path / "direct", mesh, **options)
     for expected, actual in zip(reference, air):
         assert np.linalg.norm(actual - expected) < 0.15 * np.linalg.norm(expected)
@@ -760,7 +745,6 @@ def test_direct_characteristic_quartic_cpu_cuda(tmp_path, gpu_device, method):
     options = dict(
         p=4,
         iterations=50,
-        direct=True,
         interface_flux="characteristic",
         interface_time="symmetric",
         time_integrator=method,
@@ -823,12 +807,10 @@ def test_opaque_pec_hole_in_gmsh_volume(tmp_path):
     [("rk4", None), ("lts-ab3", None), ("lts-ab3", 15e9)],
     ids=["rk4", "lts-ab3", "lts-ab3-physics"],
 )
-def test_p4_refining_hsg_cpu_cuda(tmp_path, gpu_device, method, sizing):
+def test_p4_direct_subcycling_cpu_cuda(tmp_path, gpu_device, method, sizing):
     geo = tmp_path / "box.geo"
     geo.write_text(BOX)
-    options = dict(
-        p=4, ratio=3, material="glass", iterations=45, time_integrator=method, mesh_sizing=sizing
-    )
+    options = dict(p=4, material="glass", iterations=45, time_integrator=method, mesh_sizing=sizing)
     cpu = _run(tmp_path / "cpu", geo, **options)
     gpu = _run(tmp_path / "cuda", geo, gpu=gpu_device, **options)
     for expected, actual in zip(cpu, gpu):
@@ -857,7 +839,7 @@ def test_gmsh_matching_faces_and_geometry_only_roundtrip(tmp_path, sizing):
         mesh_sizing=sizing,
     )
     with h5py.File(tmp_path / "mesh_solve.h5") as h5:
-        group = h5["subgrids/fine/dgtd"]
+        group = h5["dgtd"]
         assert group.attrs["mesh_mode"] == "imported" and "mesh_sizing" not in group.attrs
         names = list(group["tri_names"].asstr()[:])
         triangles = group["tri"][...][group["tri_group"][:] == names.index("yee")]
@@ -919,7 +901,7 @@ def test_lts_copper_pulse_relative_to_pec(tmp_path, gpu_device, sizing):
     with h5py.File(tmp_path / "lts-ab3_copper.h5") as local, h5py.File(
         tmp_path / "ab3_pec.h5"
     ) as ref:
-        a, b = (f["subgrids/fine/dgtd"].attrs for f in (local, ref))
+        a, b = (f["dgtd"].attrs for f in (local, ref))
         if sizing:
             assert json.loads(a["mesh_sizing"])["wall_surfaces"] == 1
         assert local.attrs["dt"] == ref.attrs["dt"] and a["dt"] == b["dt"]
@@ -935,6 +917,4 @@ def test_lts_copper_pulse_relative_to_pec(tmp_path, gpu_device, sizing):
             gpu[j], signals["lts-ab3", "copper"][j], rtol=1e-8, atol=1e-10 * np.max(abs(gpu[j]))
         )
     with h5py.File(tmp_path / "cuda1.h5") as first, h5py.File(tmp_path / "cuda2.h5") as second:
-        np.testing.assert_array_equal(
-            first["subgrids/fine/rxs/rx1/Ez"][:], second["subgrids/fine/rxs/rx1/Ez"][:]
-        )
+        np.testing.assert_array_equal(first["rxs/rx2/Ez"][:], second["rxs/rx2/Ez"][:])

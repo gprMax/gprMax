@@ -2374,10 +2374,9 @@ class EigenmodeStudy(Study):
             )
             for subgrid in scene.subgrid_objects
         )
-        for host in (scene, *scene.subgrid_objects):
-            region = getattr(host, "dgtd_region", None)
-            if region is not None:
-                containers.append((f"DGTD subgrid {region.id!r}", region.runtime_children))
+        region = getattr(scene, "dgtd_region", None)
+        if region is not None:
+            containers.append((f"DGTD subgrid {region.id!r}", region.runtime_children))
         excitations = [
             (label, objects, item)
             for label, objects in containers
@@ -2527,10 +2526,9 @@ class EigenmodeStudy(Study):
 
         import gprMax.config as config
 
-        for host in (model.G, *model.subgrids):
-            region = getattr(host, "dgtd_region", None)
-            if region is None or self._excitation not in region.runtime_children:
-                continue
+        host = model.G
+        region = getattr(host, "dgtd_region", None)
+        if region is not None and self._excitation in region.runtime_children:
             from gprMax.user_objects.cmds_output import NTFFFrequencyTransform
 
             yee_drives = (

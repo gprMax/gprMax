@@ -84,14 +84,93 @@ def _field_indices(keys, shape):
     return np.ravel_multi_index(array.T, (3, *shape))
 
 
-class YeeCoupling:
+class YeeRegion:
+    """Check the Yee background and devices that intersect a DG coupling region."""
+
+    def check_ownership(self, grid):
+        region = tuple(slice(lo - 1, hi + 1) for lo, hi in zip(self.lo, self.hi))
+        ids = np.unique(grid.ID[(slice(None), *region)])
+        if len(ids) != 1 or not np.all(grid.solid[region] == ids[0]):
+            raise ValueError(
+                "Use Gmsh for geometry in the DGTD box and a homogeneous one-cell Yee collar"
+            )
+        medium = next(m for m in grid.materials if m.numID == ids[0])
+        if (
+            getattr(medium, "poles", 0)
+            or medium.directional_materials is not None
+            or medium.is_pec
+            or medium.is_pmc
+            or not np.isfinite([medium.er, medium.mr, medium.se, medium.sm]).all()
+            or min(medium.er, medium.mr) <= 0
+            or min(medium.se, medium.sm) < 0
+        ):
+            raise ValueError(
+                "DGTD coupling requires a passive finite isotropic nondispersive Yee background"
+            )
+        for collection in (
+            grid.voltagesources,
+            grid.hertziandipoles,
+            grid.magneticdipoles,
+            grid.transmissionlines,
+            grid.magneticfrillsources,
+            grid.networkterminals,
+        ):
+            for obj in collection:
+                if np.all(obj.coord >= self.lo - 1) and np.all(obj.coord <= self.hi + 1):
+                    raise ValueError(
+                        "Place Yee sources outside the DGTD subgrid and its one-cell collar"
+                    )
+        for port in (*grid.eigenmodesources, *grid.eigenmodereceivers):
+            first = np.empty(3, dtype=int)
+            last = np.empty(3, dtype=int)
+            first[port.normal_axis] = last[port.normal_axis] = port.plane_index
+            first[list(port.transverse_axes)] = port.transverse_start
+            last[list(port.transverse_axes)] = port.transverse_stop
+            if np.all(first <= self.hi + 1) and np.all(last >= self.lo - 1):
+                raise ValueError(
+                    "Place Yee modal apertures outside the DGTD subgrid and its one-cell collar"
+                )
+        for wave in grid.discreteplanewaves:
+            start, stop = np.asarray(wave.corners).reshape(2, 3)
+            for axis in range(3):
+                transverse = [d for d in range(3) if d != axis]
+                overlaps = np.all(start[transverse] <= self.hi[transverse] + 1) and np.all(
+                    stop[transverse] >= self.lo[transverse] - 1
+                )
+                if overlaps and any(
+                    self.lo[axis] - 1 <= plane <= self.hi[axis] + 1
+                    for plane in (start[axis], stop[axis])
+                ):
+                    raise ValueError(
+                        "A Yee total-field/scattered-field surface intersects the DGTD subgrid or its collar"
+                    )
+        for monitor in grid.sar_monitors:
+            if np.any(
+                np.all(
+                    (monitor.sampling_cells >= self.lo) & (monitor.sampling_cells < self.hi), axis=1
+                )
+            ):
+                raise ValueError("Yee SAR material sampling overlaps DGTD volumes")
+        if grid.impedance_surfaces is not None:
+            coords = grid.impedance_surfaces.edge_info[:, 1:4]
+            if np.any(np.all((coords >= self.lo - 1) & (coords <= self.hi + 1), axis=1)):
+                raise ValueError(
+                    "Assign impedance boundaries in the DGTD subgrid through Gmsh physical surfaces"
+                )
+        for slab in grid.pmls["internal_specs"]:
+            if np.all(np.array([slab.xs, slab.ys, slab.zs]) < self.hi + 1) and np.all(
+                np.array([slab.xf, slab.yf, slab.zf]) > self.lo - 1
+            ):
+                raise ValueError("An internal PML overlaps the DGTD subgrid or its one-cell collar")
+        return medium
+
+
+class YeeCoupling(YeeRegion):
     def __init__(self, op, grid, eps0):
         if not op.yee:
             raise ValueError("An embedded DGTD subgrid needs six exterior sides tagged 'yee'")
         dl = np.asarray(grid.dl)
-        embedded = hasattr(grid, "local_to_global")
-        origin = grid.local_to_global(np.zeros(3)) if embedded else np.zeros(3)
-        local = (op.vertices - origin) / dl
+        local = op.vertices / dl
         near_integer = np.abs(local - np.rint(local)) < 1e-8
         local[near_integer] = np.rint(local[near_integer])
         used = local[np.unique(op.tets[: op.physical_count])]
@@ -99,18 +178,11 @@ class YeeCoupling:
         if not np.allclose(bounds, np.rint(bounds), atol=1e-8, rtol=0):
             raise ValueError("DGTD outer box must lie on Yee grid planes")
         self.lo, self.hi = np.rint(bounds).astype(int)
-        if embedded:
-            start = np.array(
-                [grid.n_boundary_cells_x, grid.n_boundary_cells_y, grid.n_boundary_cells_z]
-            )
-            stop = start + [grid.nwx, grid.nwy, grid.nwz]
-        else:
-            start = np.array([grid.pmls["thickness"][a + "0"] for a in "xyz"])
-            stop = grid.size - [grid.pmls["thickness"][a + "max"] for a in "xyz"]
+        start = np.array([grid.pmls["thickness"][a + "0"] for a in "xyz"])
+        stop = grid.size - [grid.pmls["thickness"][a + "max"] for a in "xyz"]
         if np.any(self.lo <= start) or np.any(self.hi >= stop):
-            boundary = "Huygens inner surface" if embedded else "main-grid boundary or PML"
             raise ValueError(
-                f"DGTD needs at least one Yee cell between its box and each {boundary}"
+                "DGTD needs at least one Yee cell between its box and each main-grid boundary or PML"
             )
         background = self.check_ownership(grid)
         inv_eps = 1 / (eps0 * background.er)
@@ -203,85 +275,8 @@ class YeeCoupling:
             self.edge_rate += np.asarray(abs(damping).sum(axis=1)).max()
         self.feedback.eliminate_zeros()
         self.h_ids = _field_indices(hkeys, grid.Hx.shape)
-        self.sample_e = self._samples(op, grid, origin, magnetic=False)
-        self.sample_h = self._samples(op, grid, origin, magnetic=True)
-
-    def check_ownership(self, grid):
-        region = tuple(slice(lo - 1, hi + 1) for lo, hi in zip(self.lo, self.hi))
-        ids = np.unique(grid.ID[(slice(None), *region)])
-        if len(ids) != 1 or not np.all(grid.solid[region] == ids[0]):
-            raise ValueError(
-                "Use Gmsh for geometry in the DGTD box and a homogeneous one-cell Yee collar"
-            )
-        medium = next(m for m in grid.materials if m.numID == ids[0])
-        if (
-            getattr(medium, "poles", 0)
-            or medium.directional_materials is not None
-            or medium.is_pec
-            or medium.is_pmc
-            or not np.isfinite([medium.er, medium.mr, medium.se, medium.sm]).all()
-            or min(medium.er, medium.mr) <= 0
-            or min(medium.se, medium.sm) < 0
-        ):
-            raise ValueError(
-                "DGTD coupling requires a passive finite isotropic nondispersive Yee background"
-            )
-        for collection in (
-            grid.voltagesources,
-            grid.hertziandipoles,
-            grid.magneticdipoles,
-            grid.transmissionlines,
-            grid.magneticfrillsources,
-            grid.networkterminals,
-        ):
-            for obj in collection:
-                if np.all(obj.coord >= self.lo - 1) and np.all(obj.coord <= self.hi + 1):
-                    raise ValueError(
-                        "Place Yee sources outside the DGTD subgrid and its one-cell collar"
-                    )
-        for port in (*grid.eigenmodesources, *grid.eigenmodereceivers):
-            first = np.empty(3, dtype=int)
-            last = np.empty(3, dtype=int)
-            first[port.normal_axis] = last[port.normal_axis] = port.plane_index
-            first[list(port.transverse_axes)] = port.transverse_start
-            last[list(port.transverse_axes)] = port.transverse_stop
-            if np.all(first <= self.hi + 1) and np.all(last >= self.lo - 1):
-                raise ValueError(
-                    "Place Yee modal apertures outside the DGTD subgrid and its one-cell collar"
-                )
-        for wave in grid.discreteplanewaves:
-            start, stop = np.asarray(wave.corners).reshape(2, 3)
-            for axis in range(3):
-                transverse = [d for d in range(3) if d != axis]
-                overlaps = np.all(start[transverse] <= self.hi[transverse] + 1) and np.all(
-                    stop[transverse] >= self.lo[transverse] - 1
-                )
-                if overlaps and any(
-                    self.lo[axis] - 1 <= plane <= self.hi[axis] + 1
-                    for plane in (start[axis], stop[axis])
-                ):
-                    raise ValueError(
-                        "A Yee total-field/scattered-field surface intersects the DGTD subgrid or its collar"
-                    )
-        for monitor in grid.sar_monitors:
-            if np.any(
-                np.all(
-                    (monitor.sampling_cells >= self.lo) & (monitor.sampling_cells < self.hi), axis=1
-                )
-            ):
-                raise ValueError("Yee SAR material sampling overlaps DGTD volumes")
-        if grid.impedance_surfaces is not None:
-            coords = grid.impedance_surfaces.edge_info[:, 1:4]
-            if np.any(np.all((coords >= self.lo - 1) & (coords <= self.hi + 1), axis=1)):
-                raise ValueError(
-                    "Assign impedance boundaries in the DGTD subgrid through Gmsh physical surfaces"
-                )
-        for slab in grid.pmls["internal_specs"]:
-            if np.all(np.array([slab.xs, slab.ys, slab.zs]) < self.hi + 1) and np.all(
-                np.array([slab.xf, slab.yf, slab.zf]) > self.lo - 1
-            ):
-                raise ValueError("An internal PML overlaps the DGTD subgrid or its one-cell collar")
-        return medium
+        self.sample_e = self._samples(op, grid, magnetic=False)
+        self.sample_h = self._samples(op, grid, magnetic=True)
 
     def _exterior_curl(self, edges, grid, inv_eps):
         """Exterior Faraday-dual contour contributions, including truncated box-edge areas."""
@@ -315,7 +310,7 @@ class YeeCoupling:
                         )
         return np.asarray(weights), curl.csr((len(edges), len(hkeys))), list(hkeys)
 
-    def _samples(self, op, grid, origin, magnetic):
+    def _samples(self, op, grid, magnetic):
         """Evaluate DG at interior Yee output locations; samples inside opaque holes are zero."""
         keys, points = [], []
         for c in range(3):
@@ -325,7 +320,7 @@ class YeeCoupling:
             axes = [np.arange(lo + (off == 0), hi) for lo, hi, off in zip(self.lo, self.hi, offset)]
             coords = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
             keys.extend((c, *coord) for coord in coords)
-            points.extend(origin + (coords + offset) * grid.dl)
+            points.extend((coords + offset) * grid.dl)
         ids = _field_indices(keys, grid.Ex.shape)
         matrix = _Triplets()
         if keys:

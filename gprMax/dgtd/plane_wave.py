@@ -58,7 +58,7 @@ def wave_axes(obj):
     return radial, -np.cos(psi) * ephi - np.sin(psi) * etheta
 
 
-def interface_faces(op, obj):
+def interface_faces(op, obj, label="DGTD TF/SF box"):
     """Locate both traces and verify that all six specified rectangles are complete."""
     planes = list(box_planes(obj))
     lo, hi = (np.asarray(obj.kwargs[key]) for key in ("p1", "p2"))
@@ -78,9 +78,9 @@ def interface_faces(op, obj):
         found |= mask
         expected = np.delete(np.asarray(b) - a, axis).prod()
         if not np.isclose(areas[mask & inside[k]].sum(), expected, atol=1e-8 * expected, rtol=0):
-            raise ValueError("DGTD TF/SF box needs six complete, conformal interior mesh surfaces")
+            raise ValueError(f"{label} needs six complete, conformal interior mesh surfaces")
     if not np.all(found):
-        raise ValueError("A DGTD TF/SF surface cuts through tetrahedra")
+        raise ValueError(f"{label} cuts through tetrahedra")
     return k, f, np.where(inside[k], 1.0, -1.0)
 
 

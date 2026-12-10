@@ -1,4 +1,4 @@
-"""A conforming dielectric sphere in a DGTD subgrid on a main or refined Yee grid.
+"""A conforming dielectric sphere in a DGTD subgrid on the main Yee grid.
 
 From the repository root, run python -m examples.features.subgrids.dgtd_sphere --order 2 --output sphere.
 Add --gpu 0 to run the same geometry with CUDA.
@@ -16,9 +16,9 @@ def scene(
     time_integrator="rk4",
     mesh_frequency=18e9,
     *,
-    direct=False,
-    interface_flux="alternating",
-    interface_time="held"
+    coupling="direct",
+    interface_flux=None,
+    interface_time=None
 ):
     model = gprMax.Scene()
     model.add(gprMax.Domain(p1=(0.09,) * 3))
@@ -31,21 +31,25 @@ def scene(
         gprMax.HertzianDipole(p1=(0.024, 0.042, 0.042), polarisation="z", waveform_id="pulse")
     )
     model.add(gprMax.Rx(p1=(0.060, 0.042, 0.042), id="transmitted"))
-    subgrid = gprMax.SubGridDGTD(interface_flux=interface_flux, interface_time=interface_time)
-    subgrid.add(gprMax.GmshGeometry(Path(__file__).with_suffix(".geo"), length_scale=1e-3))
+    subgrid = gprMax.SubGridDGTD(
+        p1=(0.036,) * 3,
+        p2=(0.048,) * 3,
+        coupling=coupling,
+        interface_flux=interface_flux,
+        interface_time=interface_time,
+    )
+    if coupling == "direct":
+        subgrid.add(gprMax.GmshGeometry(Path(__file__).with_suffix(".geo"), length_scale=1e-3))
+    else:
+        subgrid.add(gprMax.Sphere(p1=(0.042,) * 3, r=0.003, material_id="dielectric"))
     subgrid.add(gprMax.DGTDMesh(
         preset="normal" if mesh_frequency is not None else None,
         max_frequency=mesh_frequency, match_yee=match_yee,
     ))
     subgrid.add(gprMax.DGTDSolver(field_order=order, time_integrator=time_integrator))
-    owner = (
-        model
-        if direct
-        else gprMax.SubGridHSG(p1=(0.030,) * 3, p2=(0.054,) * 3, ratio=3, id="fine", dgtd=subgrid)
-    )
-    owner.add(gprMax.Material(er=3, se=0.005, mr=1, sm=0, id="dielectric"))
-    owner.add(gprMax.Rx(p1=(0.042,) * 3, id="inside"))
-    model.add(subgrid if direct else owner)
+    subgrid.add(gprMax.Material(er=3, se=0.005, mr=1, sm=0, id="dielectric"))
+    subgrid.add(gprMax.Rx(p1=(0.042,) * 3, id="inside"))
+    model.add(subgrid)
     return model
 
 
@@ -53,11 +57,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--order", type=int, choices=range(1, 5), default=2)
     parser.add_argument("--gpu", type=int)
-    parser.add_argument("--direct", action="store_true", help="Attach DGTD to the main Yee grid.")
-    parser.add_argument(
-        "--interface-flux", choices=("alternating", "characteristic"), default="alternating"
-    )
-    parser.add_argument("--interface-time", choices=("held", "symmetric"), default="held")
+    parser.add_argument("--coupling", choices=("direct", "huygens"), default="direct")
+    parser.add_argument("--interface-flux", choices=("alternating", "characteristic"))
+    parser.add_argument("--interface-time", choices=("held", "symmetric"))
     parser.add_argument("--time-integrator", choices=("rk4", "ab3", "lts-ab3"), default="rk4")
     sizing = parser.add_mutually_exclusive_group()
     sizing.add_argument(
@@ -72,7 +74,7 @@ if __name__ == "__main__":
     )
     parser.add_argument("--output", type=Path, default=Path("dgtd_sphere"))
     parser.add_argument(
-        "--match-yee", action="store_true", help="Split each fine Yee face into two triangles."
+        "--match-yee", action="store_true", help="Split each main Yee face into two triangles."
     )
     parser.add_argument(
         "--geometry-only", action="store_true", help="Write the Gmsh mesh and exit."
@@ -86,13 +88,12 @@ if __name__ == "__main__":
                 args.match_yee,
                 args.time_integrator,
                 args.mesh_frequency,
-                direct=args.direct,
+                coupling=args.coupling,
                 interface_flux=args.interface_flux,
                 interface_time=args.interface_time,
             )
         ],
         outputfile=args.output,
-        subgrid=not args.direct,
         autotranslate=True,
         cpu_precision="double",
         gpu_precision="double",

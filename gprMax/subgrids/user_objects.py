@@ -259,7 +259,6 @@ class SubGridHSG(SubGridBase):
             is direct.
         filter (bool): Turn on the 3-pole filter. Increases numerical stability.
             Defaults to True. Ignored when ``ratio=1``.
-        dgtd (SubGridDGTD): Optional Gmsh DGTD subgrid inside the working region.
     """
 
     @property
@@ -281,7 +280,6 @@ class SubGridHSG(SubGridBase):
         subgrid_pml_thickness=6,
         interpolation=1,
         filter=True,
-        dgtd=None,
     ):
         # The HSG formulation fixes this separation. Keep the public argument
         # for API compatibility, but deliberately do not use a supplied value.
@@ -308,23 +306,6 @@ class SubGridHSG(SubGridBase):
         kwargs["filter"] = filter
 
         super().__init__(**kwargs)
-        self.dgtd_region = None
-        if dgtd is not None:
-            from gprMax.dgtd.user_objects import SubGridDGTD
-
-            if not isinstance(dgtd, SubGridDGTD):
-                raise TypeError("dgtd must be a SubGridDGTD")
-            self.add(dgtd)
-
-    def add(self, node):
-        from gprMax.dgtd.user_objects import SubGridDGTD
-
-        if isinstance(node, SubGridDGTD):
-            if self.dgtd_region is not None:
-                raise ValueError("A Huygens grid supports one DGTD subgrid")
-            self.dgtd_region = node
-        else:
-            super().add(node)
 
     def build(self, model: Model) -> SubGridHSGUser:
         import gprMax.config as config
@@ -336,11 +317,5 @@ class SubGridHSG(SubGridBase):
             sg = CUDASubGridHSG(**self.kwargs)
         else:
             sg = SubGridHSGUser(**self.kwargs)
-        if self.dgtd_region is not None:
-            scene = config.sim_config.get_scene()
-            self.dgtd_region.attach(
-                sg, config.sim_config.general["solver"],
-                (*scene.grid_objects, *scene.output_objects, *self.children_grid, *self.children_output),
-            )
         self.setup(sg, model)
         return sg
