@@ -204,8 +204,9 @@ class CUDAPrecursorMixin:
                 if sa is None:
                     sa, sb, n_a, n_b = s_a, s_b, na, nb
                 elif (s_a, s_b, na, nb) != (sa, sb, n_a, n_b):
-                    logger.exception(f"{name}: taps disagree on stride or extent")
-                    raise ValueError
+                    message = f"{name}: taps disagree on stride or extent"
+                    logger.error(message)
+                    raise ValueError(message)
             # Unused taps repeat the first base; their weight is zero
             while len(bases) < 4:
                 bases.append(bases[0])

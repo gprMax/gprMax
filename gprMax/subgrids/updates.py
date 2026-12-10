@@ -50,8 +50,9 @@ def create_updates(model: Model):
         elif sg_type == SubGridHSG:
             precursors = PrecursorNodes(model.G, sg)
         else:
-            logger.exception(f"{str(sg)} is not a subgrid type")
-            raise ValueError
+            message = f"{str(sg)} is not a subgrid type"
+            logger.error(message)
+            raise ValueError(message)
 
         # The main grid may now have a nonzero hard-source E(0). Seed the
         # current electric precursor level before hsg_2 first reads it;
