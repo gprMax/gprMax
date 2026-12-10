@@ -68,6 +68,8 @@ def _entity_sizes(gmsh, sizing):
                 jump = len({volume_media[v] for v in owners[entity]}) > 1
                 if wall or jump:
                     limits[entity] *= sizing["interface_factor"]
+                    if sizing.get("boundary_size") is not None:
+                        limits[entity] = min(limits[entity], sizing["boundary_size"] / sizing["length_scale"])
                     interface_count += int(jump)
                     wall_count += int(wall)
             boundary = gmsh.model.getBoundary([entity], combined=False, oriented=False)
@@ -90,6 +92,7 @@ def _entity_sizes(gmsh, sizing):
     report.update(
         materials=used_media, material_interface_surfaces=interface_count, wall_surfaces=wall_count
     )
+    report.update({key: sizing[key] for key in ("preset", "min_size", "max_size", "boundary_size") if sizing.get(key) is not None})
     return limits, report
 
 
@@ -132,6 +135,9 @@ def _generate_graded_mesh(gmsh, sizing):
     if not np.isfinite(factor) or factor <= 0:
         raise ValueError("Physics sizing requires a positive finite Gmsh MeshSizeFactor")
     maximum = min(max(limits.values()), factor * gmsh.option.getNumber("Mesh.MeshSizeMax"))
+    if sizing.get("max_size") is not None:
+        maximum = min(maximum, sizing["max_size"] / sizing["length_scale"])
+    minimum = (sizing.get("min_size") or 0.0) / sizing["length_scale"]
     gmsh.option.setNumber("Mesh.MeshSizeMin", 0)
     gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
     gmsh.option.setNumber("Mesh.OptimizeNetgen", 0)  # Choose the compatible volume optimizer below.
@@ -154,7 +160,7 @@ def _generate_graded_mesh(gmsh, sizing):
                 break
             distance, _ = tree.query((x, y, z), distance_upper_bound=(size - base) / slope)
             size = min(size, base + slope * distance)
-        return size / factor
+        return max(size, minimum) / factor
 
     # Gmsh supplies the existing CAD and background-field size to the callback.
     # Each higher dimension also sees the actual mesh on its bounding entities,

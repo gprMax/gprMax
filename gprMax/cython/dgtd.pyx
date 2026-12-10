@@ -4,6 +4,10 @@
 from cython.parallel cimport prange
 
 cdef extern from "../subgrids/dgtd/maxwell.h" nogil:
+    void dg_pml(int, const int*, const double*, const double*, double*, double*,
+                double*, double, double, double) noexcept
+    void dg_ab_pml(int, const int*, const int*, const double*, const double*, double*,
+                   double*, double*, double*, double) noexcept
     void dg_face(int, int, int, const int*, const int*, const double*, const double*,
                  const int*, const double*, const double*, const double*, double*, double*, double*, int) noexcept
     void dg_volume(int, int, int, const double*, const double*, const double*, const double*,
@@ -11,6 +15,22 @@ cdef extern from "../subgrids/dgtd/maxwell.h" nogil:
     double dg_ab_mean(double, double, double, int) noexcept
     void dg_ab_wall(int, int, int, const int*, const double*, const double*, const int*,
                     const double*, const double*, const double*, const double*, double*, double*) noexcept
+
+
+def native_pml(int threads, const int[::1] nodes, const double[::1] rates,
+               const double[::1] state, double[::1] rhs, double[::1] q,
+               double[::1] residual, double a, double b, double dt):
+    cdef int i
+    for i in prange(q.shape[0], nogil=True, num_threads=threads, schedule="static"):
+        dg_pml(i, &nodes[0], &rates[0], &state[0], &rhs[0], &q[0], &residual[0], a, b, dt)
+
+
+def native_ab_pml(int threads, const int[::1] ids, const int[::1] nodes,
+                  const double[::1] rates, const double[::1] mean, double[::1] rhs,
+                  double[::1] q, double[::1] q1, double[::1] q2, double dt):
+    cdef int i
+    for i in prange(ids.shape[0], nogil=True, num_threads=threads, schedule="static"):
+        dg_ab_pml(i, &ids[0], &nodes[0], &rates[0], &mean[0], &rhs[0], &q[0], &q1[0], &q2[0], dt)
 
 
 def faces(int threads, int np, int nf, const int[::1] nodes, const int[::1] plus,

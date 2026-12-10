@@ -1117,6 +1117,7 @@ class VoltageSource(GridUserObject):
         id: Optional[str] = None,
         spectrum_limit=DEFAULT_PORT_SPECTRUM_LIMIT,
         reference_impedance: Optional[float] = None,
+        gap: Optional[str] = None,
     ):
         from gprMax.ports import validate_spectrum_limit
 
@@ -1145,6 +1146,7 @@ class VoltageSource(GridUserObject):
         self.id = id
         self.spectrum_limit = spectrum_limit
         self.reference_impedance = reference_impedance
+        self.gap = gap  # Optional Gmsh physical volume for a DG terminal.
         self._source = None
         self._monitor = None
         self._port_output_id = None
@@ -1371,6 +1373,8 @@ class VoltageSource(GridUserObject):
         # A Scene may be built again against a new grid. Do not carry runtime
         # source/monitor ownership or a previously assigned automatic ID into
         # the new build.
+        if self.gap is not None:
+            raise ValueError("VoltageSource gap names a Gmsh volume and requires a DGTD region")
         self._source = None
         self._monitor = None
         self._port_output_id = None
@@ -1794,6 +1798,7 @@ class TransmissionLine(GridUserObject):
         waveform_id: str,
         start: Optional[float] = None,
         stop: Optional[float] = None,
+        gap: Optional[str] = None,
     ):
         super().__init__(
             polarisation=polarisation,
@@ -1805,6 +1810,7 @@ class TransmissionLine(GridUserObject):
         )
 
         self.point = p1
+        self.gap = gap
         self.polarisation = polarisation
         self.resistance = resistance
         self.waveform_id = waveform_id
@@ -1812,6 +1818,8 @@ class TransmissionLine(GridUserObject):
         self.stop = stop
 
     def build(self, grid: FDTDGrid):
+        if self.gap is not None:
+            raise ValueError("TransmissionLine gap names a Gmsh volume and requires a DGTD region")
         # Check the position of the voltage source
         uip = self._create_uip(grid)
         point = uip.resolve_inf_point(self.point)

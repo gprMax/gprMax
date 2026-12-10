@@ -24,6 +24,8 @@ from gprMax.geometry_tags import GeometryTagMap, GeometryTagRegistry
 from gprMax.grid.fdtd_grid import FDTDGrid
 from gprMax.materials import create_built_in_materials
 from gprMax.model import Model
+from gprMax.subgrids.dgtd import DGTDPatch
+from gprMax.subgrids.dgtd.user_objects import DGTDDomain, SubGridDGTD
 from gprMax.subgrids.grid import SubGridBaseGrid
 from gprMax.subgrids.user_objects import SubGridBase as SubGridUserBase
 from gprMax.subgrids.user_objects import validate_subgrid_id
@@ -62,8 +64,11 @@ class Scene:
         self.geometry_objects: List[GeometryUserObject] = []
         self.output_objects: List[OutputUserObject] = []
         self.subgrid_objects: List[SubGridUserBase] = []
+        self.dgtd: DGTDPatch | None = None
+        self.dgtd_domain: DGTDDomain | None = None
+        self.dgtd_region: SubGridDGTD | None = None
 
-    def add(self, user_object: UserObject):
+    def add(self, user_object: UserObject | DGTDPatch | DGTDDomain | SubGridDGTD):
         """Add the user object to the scene.
 
         Args:
@@ -71,7 +76,20 @@ class Scene:
                 `gprMax.Domain`
         """
         # Check for
-        if isinstance(user_object, SubGridUserBase):
+        if isinstance(user_object, DGTDDomain):
+            if any((self.dgtd_domain, self.dgtd, self.dgtd_region, self.subgrid_objects)):
+                raise ValueError("A standalone DGTD domain must be the sole domain in its Scene")
+            self.dgtd_domain = user_object
+        elif isinstance(user_object, (DGTDPatch, SubGridDGTD)):
+            if self.dgtd is not None or self.dgtd_region is not None or self.dgtd_domain is not None:
+                raise ValueError("A main Yee grid supports one direct DGTD patch")
+            if isinstance(user_object, DGTDPatch):
+                self.dgtd = user_object
+            else:
+                self.dgtd_region = user_object
+        elif isinstance(user_object, SubGridUserBase):
+            if self.dgtd_domain is not None:
+                raise ValueError("A standalone DGTD domain cannot own Yee subgrids")
             self.subgrid_objects.append(user_object)
         elif isinstance(user_object, ModelUserObject):
             self.single_use_objects.append(user_object)
@@ -88,7 +106,7 @@ class Scene:
         """Validate the Scene's execution requirement and output namespace."""
         if self.subgrid_objects and not enabled:
             raise ValueError("Scene contains subgrids; run with subgrid=True (CPU or CUDA).")
-        identifiers = set()
+        identifiers = {self.dgtd_region.id} if self.dgtd_region is not None else set()
         for subgrid in self.subgrid_objects:
             identifier = subgrid.kwargs.get("id")
             validate_subgrid_id(identifier)
@@ -238,7 +256,8 @@ class Scene:
         return objects
 
     def process_multi_use_objects(self, model: Model):
-        self.build_grid_objects(self.grid_objects, model.G)
+        host_children = self.dgtd_region.host_children if self.dgtd_region is not None else []
+        self.build_grid_objects([*self.grid_objects, *host_children], model.G)
         self.build_output_objects(self.output_objects, model, model.G)
         self.build_model_objects(self.subgrid_objects, model)
 
@@ -328,7 +347,9 @@ class Scene:
             # object. This reference allows the multi and geo user objects
             # to build in the correct subgrid.
             subgrid = subgrid_object.subgrid
-            self.build_grid_objects(subgrid_object.children_grid, subgrid)
+            region = getattr(subgrid_object, "dgtd_region", None)
+            host_children = region.host_children if region is not None else []
+            self.build_grid_objects([*subgrid_object.children_grid, *host_children], subgrid)
             self.build_output_objects(subgrid_object.children_output, model, subgrid)
             self.process_geometry_objects(subgrid_object.children_geometry, subgrid)
             self._build_internal_pml_enclosures(subgrid)
@@ -378,6 +399,19 @@ class Scene:
 
         try:
             self.validate_subgrids(enabled=config.sim_config.general.get("subgrid", False))
+            if self.dgtd is not None or self.dgtd_region is not None:
+                if model.G.is_distributed or config.sim_config.general["solver"] not in (
+                    "cpu",
+                    "cuda",
+                ):
+                    raise ValueError("Direct DGTD coupling requires a single CPU or CUDA grid")
+                if self.dgtd_region is not None:
+                    self.dgtd_region.attach(
+                        model.G, config.sim_config.general["solver"],
+                        (*self.grid_objects, *self.output_objects),
+                    )
+                else:
+                    model.G.dgtd = self.dgtd
 
             # Create pre-defined (built-in) materials
             create_built_in_materials(model.G)

@@ -39,6 +39,11 @@ class ABStartup:
         self.startup_ticks = 4 if self.has_slow else 2
         self.save_history = {}
 
+    def restart(self):
+        # A split exterior kick changes the edge state discontinuously. Seed both
+        # tiers from the homogeneous DG evolution on this side of that kick.
+        self.startup_ticks_done = 0
+
     def startup(self, rk_tick):
         remaining = self.steps
         while remaining and self.startup_ticks_done < self.startup_ticks:

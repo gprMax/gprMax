@@ -1,4 +1,4 @@
-"""Geometry-first tetrahedral Maxwell patch for a Huygens subgrid."""
+"""Geometry-first tetrahedral Maxwell patch for a Yee grid."""
 
 from dataclasses import dataclass, field
 from numbers import Integral, Real
@@ -22,6 +22,10 @@ class DGTDMeshSizing:
     interface_factor: float = 0.6
     growth_rate: float = 1.4
     curvature_points: int = 24
+    min_size: float | None = None
+    max_size: float | None = None
+    boundary_size: float | None = None
+    preset: str | None = None
 
     def __post_init__(self):
         for name in ("max_frequency", "elements_per_wavelength", "interface_factor", "growth_rate"):
@@ -37,6 +41,17 @@ class DGTDMeshSizing:
                 raise ValueError(f"DGTD mesh {name} must be positive and finite")
         if self.interface_factor > 1 or self.growth_rate < 1:
             raise ValueError("DGTD interface_factor must be at most 1 and growth_rate at least 1")
+        for name in ("min_size", "max_size", "boundary_size"):
+            value = getattr(self, name)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, Real)
+                or not np.isfinite(value) or value <= 0
+            ):
+                raise ValueError(f"DGTD {name} must be a positive finite length in metres")
+        if self.min_size is not None and any(
+            cap is not None and self.min_size > cap for cap in (self.max_size, self.boundary_size)
+        ):
+            raise ValueError("DGTD min_size exceeds the specified size cap")
         if (
             isinstance(self.curvature_points, bool)
             or not isinstance(self.curvature_points, Integral)
@@ -52,12 +67,15 @@ class DGTDMeshSizing:
 class DGTDPatch:
     """Gmsh geometry in global coordinates, with a rectangular physical surface named 'yee'.
 
-    Physical volume names refer to materials on the owning SubGridHSG. The optional
+    Add the patch to a Scene for direct coupling, or pass it to a SubGridHSG.
+    Physical volume names refer to materials on the owning Yee grid. The optional
     materials mapping overrides these names. Physical surfaces may be 'pec', 'pmc',
     'yee', or mapped through boundaries to one of those names or a SurfaceImpedanceModel.
     length_scale converts Gmsh coordinates to metres. order is the field polynomial degree.
-    Set match_yee to triangulate rectangular CAD sides on the fine Yee lattice.
+    Set match_yee to triangulate rectangular CAD sides on the owning Yee lattice.
     time_integrator selects low-storage RK4, uniform AB3, or two-rate LTS-AB3.
+    The characteristic interface flux damps the tangential electric jump.
+    Symmetric interface timing pairs the two edge impulses with the exterior leapfrog work.
     Supply mesh_sizing to generate a wavelength- and interface-graded mesh from CAD.
     """
 
@@ -70,6 +88,9 @@ class DGTDPatch:
     match_yee: bool = False
     time_integrator: str = "rk4"
     mesh_sizing: DGTDMeshSizing | None = None
+    interface_flux: str = "alternating"
+    interface_time: str = "held"
+    bounds: tuple | None = None
 
     def __post_init__(self):
         if (
@@ -82,6 +103,10 @@ class DGTDPatch:
             raise ValueError("DGTD length_scale must be positive and finite")
         if self.time_integrator not in ("rk4", "ab3", "lts-ab3"):
             raise ValueError("DGTD time_integrator must be rk4, ab3, or lts-ab3")
+        if self.interface_flux not in ("alternating", "characteristic"):
+            raise ValueError("DGTD interface_flux must be alternating or characteristic")
+        if self.interface_time not in ("held", "symmetric"):
+            raise ValueError("DGTD interface_time must be held or symmetric")
         if self.courant is None:
             object.__setattr__(self, "courant", 0.75 if self.time_integrator == "rk4" else 0.25)
         if not 0 < self.courant <= 1:

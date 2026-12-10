@@ -89,28 +89,35 @@ class YeeCoupling:
         if not op.yee:
             raise ValueError("An embedded DGTD patch needs six exterior sides tagged 'yee'")
         dl = np.asarray(grid.dl)
-        origin = grid.local_to_global(np.zeros(3))
+        embedded = hasattr(grid, "local_to_global")
+        origin = grid.local_to_global(np.zeros(3)) if embedded else np.zeros(3)
         local = (op.vertices - origin) / dl
         near_integer = np.abs(local - np.rint(local)) < 1e-8
         local[near_integer] = np.rint(local[near_integer])
         used = local[np.unique(op.tets)]
         bounds = np.array([used.min(0), used.max(0)])
         if not np.allclose(bounds, np.rint(bounds), atol=1e-8, rtol=0):
-            raise ValueError("DGTD outer box must lie on fine Yee grid planes")
+            raise ValueError("DGTD outer box must lie on Yee grid planes")
         self.lo, self.hi = np.rint(bounds).astype(int)
-        start = np.array(
-            [grid.n_boundary_cells_x, grid.n_boundary_cells_y, grid.n_boundary_cells_z]
-        )
-        stop = start + [grid.nwx, grid.nwy, grid.nwz]
+        if embedded:
+            start = np.array(
+                [grid.n_boundary_cells_x, grid.n_boundary_cells_y, grid.n_boundary_cells_z]
+            )
+            stop = start + [grid.nwx, grid.nwy, grid.nwz]
+        else:
+            start = np.array([grid.pmls["thickness"][a + "0"] for a in "xyz"])
+            stop = grid.size - [grid.pmls["thickness"][a + "max"] for a in "xyz"]
         if np.any(self.lo <= start) or np.any(self.hi >= stop):
+            boundary = "Huygens inner surface" if embedded else "main-grid boundary or PML"
             raise ValueError(
-                "DGTD needs at least one fine Yee cell between its box and each Huygens inner surface"
+                f"DGTD needs at least one Yee cell between its box and each {boundary}"
             )
         background = self.check_ownership(grid)
         inv_eps = 1 / (eps0 * background.er)
         self.decay = background.se * inv_eps
 
         edges, drive, feedback = {}, _Triplets(), _Triplets()
+        penalty, trace_ids = _Triplets(), []
         coverage = {}
         basis_vectors = np.eye(3, dtype=int)
         quad = _quadrature(int(op.ref.powers[0].sum()))
@@ -137,6 +144,8 @@ class YeeCoupling:
             area2 = abs(np.linalg.det((xy[1:] - xy[0]).T)) * dl[a] * dl[b]
             inverse_mass = reference_inverse_mass / area2
             tet_nodes = k * op.n + op.ref.faces[f]
+            if op.characteristic:
+                trace_ids.extend((6 * tet_nodes[:, None] + np.arange(3)).ravel())
             for i, j, area, cross_mass in _cross_masses(xy, op.ref.triangle, dl[a] * dl[b], quad):
                 tile = (axis, side, i, j)
                 coverage[tile] = coverage.get(tile, 0.0) + area
@@ -158,6 +167,12 @@ class YeeCoupling:
                     h_axis = 3 - axis - component
                     sign = np.cross(normal, basis_vectors[component])[h_axis]
                     feedback.append(edge, 6 * tet_nodes + 3 + h_axis, sign * cross_mass[:, col])
+                    if op.characteristic:
+                        penalty.append(
+                            edge,
+                            3 * (index * op.nf + nodes) + component,
+                            cross_mass[:, col] / op.medium[k, 4],
+                        )
         lengths = self.hi - self.lo
         tile_count = 2 * sum(lengths[a] * lengths[(a + 1) % 3] for a in range(3))
         if len(coverage) != tile_count or not np.allclose(
@@ -171,8 +186,21 @@ class YeeCoupling:
         self.edge_ids = _field_indices(key_list, grid.Ex.shape)
         self.drive = drive.csr((3 * len(op.yee) * op.nf, len(edges)))
         weights, self.curl, hkeys = self._exterior_curl(key_list, grid, inv_eps)
-        magnetic = diags(weights / np.prod(dl)) @ feedback.csr((len(edges), op.size))
+        inverse_edge_mass = diags(weights / np.prod(dl))
+        magnetic = inverse_edge_mass @ feedback.csr((len(edges), op.size))
         self.feedback = hstack((magnetic, -self.decay * eye(len(edges))), format="csr")
+        self.edge_rate = self.decay
+        if op.characteristic:
+            # Return q* = q_D + (E_D,t - P e)/Z_D in the same face mass
+            # used by the DG lift. Even across tiles this gives -||E_D,t-P e||^2/Z_D.
+            weighted_return = inverse_edge_mass @ penalty.csr((len(edges), self.drive.shape[0]))
+            restriction = coo_matrix(
+                (np.ones(len(trace_ids)), (np.arange(len(trace_ids)), trace_ids)),
+                shape=(len(trace_ids), op.size),
+            ).tocsr()
+            damping = weighted_return @ self.drive
+            self.feedback += hstack((weighted_return @ restriction, -damping), format="csr")
+            self.edge_rate += np.asarray(abs(damping).sum(axis=1)).max()
         self.feedback.eliminate_zeros()
         self.h_ids = _field_indices(hkeys, grid.Hx.shape)
         self.sample_e = self._samples(op, grid, origin, magnetic=False)
@@ -191,10 +219,12 @@ class YeeCoupling:
             or medium.directional_materials is not None
             or medium.is_pec
             or medium.is_pmc
-            or not np.isfinite([medium.se, medium.sm]).all()
+            or not np.isfinite([medium.er, medium.mr, medium.se, medium.sm]).all()
+            or min(medium.er, medium.mr) <= 0
+            or min(medium.se, medium.sm) < 0
         ):
             raise ValueError(
-                "DGTD coupling requires a finite isotropic nondispersive Yee background"
+                "DGTD coupling requires a passive finite isotropic nondispersive Yee background"
             )
         for collection in (
             grid.voltagesources,
@@ -223,10 +253,10 @@ class YeeCoupling:
             start, stop = np.asarray(wave.corners).reshape(2, 3)
             for axis in range(3):
                 transverse = [d for d in range(3) if d != axis]
-                spans = np.all(start[transverse] <= self.hi[transverse] + 1) and np.all(
+                overlaps = np.all(start[transverse] <= self.hi[transverse] + 1) and np.all(
                     stop[transverse] >= self.lo[transverse] - 1
                 )
-                if spans and any(
+                if overlaps and any(
                     self.lo[axis] - 1 <= plane <= self.hi[axis] + 1
                     for plane in (start[axis], stop[axis])
                 ):

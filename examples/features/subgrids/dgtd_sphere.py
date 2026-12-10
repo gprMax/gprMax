@@ -1,4 +1,4 @@
-"""A conforming dielectric sphere in a tetrahedral DG patch inside a refining HSG.
+"""A conforming dielectric sphere in a tetrahedral DG patch on a main or refined Yee grid.
 
 From the repository root, run python -m examples.features.subgrids.dgtd_sphere --order 2 --output sphere.
 Add --gpu 0 to run the same geometry with CUDA.
@@ -10,7 +10,16 @@ from pathlib import Path
 import gprMax
 
 
-def scene(order=2, match_yee=False, time_integrator="rk4", mesh_frequency=18e9):
+def scene(
+    order=2,
+    match_yee=False,
+    time_integrator="rk4",
+    mesh_frequency=18e9,
+    *,
+    direct=False,
+    interface_flux="alternating",
+    interface_time="held"
+):
     model = gprMax.Scene()
     model.add(gprMax.Domain(p1=(0.09,) * 3))
     model.add(gprMax.Discretisation(p1=(0.003,) * 3))
@@ -28,12 +37,18 @@ def scene(order=2, match_yee=False, time_integrator="rk4", mesh_frequency=18e9):
         order=order,
         match_yee=match_yee,
         time_integrator=time_integrator,
+        interface_flux=interface_flux,
+        interface_time=interface_time,
         mesh_sizing=gprMax.DGTDMeshSizing(mesh_frequency) if mesh_frequency is not None else None,
     )
-    fine = gprMax.SubGridHSG(p1=(0.030,) * 3, p2=(0.054,) * 3, ratio=3, id="fine", dgtd=patch)
-    fine.add(gprMax.Material(er=3, se=0.005, mr=1, sm=0, id="dielectric"))
-    fine.add(gprMax.Rx(p1=(0.042,) * 3, id="inside"))
-    model.add(fine)
+    owner = (
+        model
+        if direct
+        else gprMax.SubGridHSG(p1=(0.030,) * 3, p2=(0.054,) * 3, ratio=3, id="fine", dgtd=patch)
+    )
+    owner.add(gprMax.Material(er=3, se=0.005, mr=1, sm=0, id="dielectric"))
+    owner.add(gprMax.Rx(p1=(0.042,) * 3, id="inside"))
+    model.add(patch if direct else owner)
     return model
 
 
@@ -41,6 +56,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--order", type=int, choices=range(1, 5), default=2)
     parser.add_argument("--gpu", type=int)
+    parser.add_argument("--direct", action="store_true", help="Attach DGTD to the main Yee grid.")
+    parser.add_argument(
+        "--interface-flux", choices=("alternating", "characteristic"), default="alternating"
+    )
+    parser.add_argument("--interface-time", choices=("held", "symmetric"), default="held")
     parser.add_argument("--time-integrator", choices=("rk4", "ab3", "lts-ab3"), default="rk4")
     sizing = parser.add_mutually_exclusive_group()
     sizing.add_argument(
@@ -63,9 +83,19 @@ if __name__ == "__main__":
     args = parser.parse_args()
     backend = {} if args.gpu is None else {"gpu": [args.gpu]}
     gprMax.run(
-        scenes=[scene(args.order, args.match_yee, args.time_integrator, args.mesh_frequency)],
+        scenes=[
+            scene(
+                args.order,
+                args.match_yee,
+                args.time_integrator,
+                args.mesh_frequency,
+                direct=args.direct,
+                interface_flux=args.interface_flux,
+                interface_time=args.interface_time,
+            )
+        ],
         outputfile=args.output,
-        subgrid=True,
+        subgrid=not args.direct,
         autotranslate=True,
         cpu_precision="double",
         gpu_precision="double",

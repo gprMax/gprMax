@@ -52,6 +52,10 @@ def _sizing_options(spec, materials):
         interface_factor=float(sizing.interface_factor),
         growth_rate=float(sizing.growth_rate),
         curvature_points=int(sizing.curvature_points),
+        preset=sizing.preset,
+        min_size=sizing.min_size,
+        max_size=sizing.max_size,
+        boundary_size=sizing.boundary_size,
         length_scale=float(spec.length_scale),
         media=media,
         materials=spec.materials,
@@ -59,7 +63,7 @@ def _sizing_options(spec, materials):
     )
 
 
-def read_mesh(spec, dl, *, materials=(), export=False):
+def read_mesh(spec, dl=None, *, materials=(), export=False):
     if importlib.util.find_spec("gmsh") is None:
         raise ImportError("Install the DGTD extra with python -m pip install 'gprMax[dgtd]'")
     # Gmsh options, loaded CAD models and the current model are process-global.
@@ -69,9 +73,11 @@ def read_mesh(spec, dl, *, materials=(), export=False):
         labels = [name for name, condition in spec.boundaries.items() if condition == "yee"]
         if spec.boundaries.get("yee", "yee") == "yee":
             labels.append("yee")
-        options = (
-            dict(spacing=(dl / spec.length_scale).tolist(), labels=labels) if spec.match_yee else {}
-        )
+        options = {}
+        if spec.match_yee:
+            if dl is None:
+                raise ValueError("match_yee requires a Yee grid spacing")
+            options.update(spacing=(np.asarray(dl) / spec.length_scale).tolist(), labels=labels)
         if spec.mesh_sizing is not None and spec.geometry.suffix.lower() == ".geo":
             options["sizing"] = _sizing_options(spec, materials)
         if export:
@@ -96,6 +102,12 @@ def read_mesh(spec, dl, *, materials=(), export=False):
         if export:
             data["msh_file"] = output.with_suffix(".msh").read_bytes()
     data["vertices"] *= spec.length_scale
+    if spec.bounds is not None:
+        used = data["vertices"][np.unique(data["tet"])]
+        bounds = np.array([used.min(axis=0), used.max(axis=0)])
+        tolerance = 1e-8 * np.ptp(bounds, axis=0)
+        if not np.allclose(bounds, spec.bounds, rtol=0, atol=tolerance):
+            raise ValueError(f"DGTD mesh bounds {bounds.tolist()} differ from declared bounds {spec.bounds}")
     return data
 
 
@@ -104,6 +116,7 @@ class DGOperator:
         self.ref = ref = ReferenceTet(spec.order)
         self.vertices = mesh["vertices"]
         self.tets = mesh["tet"]
+        self.volume_names = np.asarray(mesh["tet_names"])[mesh["tet_group"]]
         self.xyz = self.vertices[self.tets]
         jacobian = (self.xyz[:, 1:] - self.xyz[:, :1]).transpose(0, 2, 1)
         det = np.abs(np.linalg.det(jacobian))
@@ -119,6 +132,7 @@ class DGOperator:
         if max(self.size, 6 * 4 * self.nf * self.k) > index_limit:
             raise ValueError("DGTD field or face-flux array exceeds the kernel index range")
         self.history_size = 0
+        self.characteristic = getattr(spec, "interface_flux", "alternating") == "characteristic"
         self.yee = []
         self.faces = np.empty((self.k, 4, 4))
         self.plus = np.empty((self.k, 4, self.nf), dtype=np.int32)
@@ -181,6 +195,9 @@ class DGOperator:
                 if condition == "yee":
                     start = len(self.yee) * self.nf
                     self.plus[k, f] = -3 - start - np.arange(self.nf)
+                    # A negative wall-law offset marks a characteristic Yee port.
+                    if self.characteristic:
+                        self.wall[k, f, 0] = -1
                     self.yee.append((k, f))
                 elif condition == "pmc":
                     self.plus[k, f] = -2
@@ -292,7 +309,7 @@ class DGOperator:
                 or material.directional_materials is not None
             ):
                 raise ValueError(
-                    f"DGTD volume {name!r} requires a named, nondispersive subgrid material"
+                    f"DGTD volume {name!r} requires a named, nondispersive material on its Yee grid"
                 )
             eps, mu = material.er * eps0, material.mr * mu0
             if (

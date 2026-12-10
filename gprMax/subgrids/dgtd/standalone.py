@@ -1,0 +1,326 @@
+"""Geometry-first DG Maxwell model with no owning Yee grid."""
+
+import logging
+from functools import partial
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from time import perf_counter
+from types import SimpleNamespace
+
+import h5py
+import numpy as np
+
+import gprMax.config as config
+from gprMax.materials import create_built_in_materials
+from gprMax.user_objects import cmds_multiuse as multi
+from gprMax.user_objects import cmds_output as output
+from gprMax.user_objects import cmds_singleuse as single
+from gprMax.utilities.host_info import set_omp_threads
+
+from .backends import CUDA, OpenMP
+from .lts import ABStepper
+from .native_pml import NativePML
+from .operator import DGOperator, read_mesh
+from .runtime import RK_A, RK_B, RK_C
+from .scattered_wave import ScatteredRickerPlaneWave
+
+logger = logging.getLogger(__name__)
+
+
+def _objects(scene):
+    children = [
+        *scene.single_use_objects,
+        *scene.grid_objects,
+        *scene.output_objects,
+        *scene.geometry_objects,
+        *scene.dgtd_domain.children,
+    ]
+    accepted = (
+        ScatteredRickerPlaneWave,
+        single.TimeWindow,
+        single.Title,
+        single.OutputDir,
+        single.OMPThreads,
+        single.PMLThickness,
+        single.PMLProps,
+        multi.Material,
+        multi.MaterialFromDatabase,
+        multi.SurfaceImpedance,
+        multi.Waveform,
+        multi.VoltageSource,
+        multi.TransmissionLine,
+        multi.EigenmodePort,
+        multi.EigenmodeExcitation,
+        multi.EigenmodeBand,
+        output.NTFFAntennaPorts,
+        output.NTFFSurface,
+        output.NTFFFarField,
+        output.NTFFFarFieldArray,
+        output.NTFFFrequencyTransform,
+    )
+    for obj in children:
+        if type(obj) not in accepted:
+            raise ValueError(f"Unsupported standalone DGTD object: {type(obj).__name__}")
+    if scene.dgtd is not None or scene.subgrid_objects:
+        raise ValueError("A standalone DGTD domain cannot contain a Yee subgrid")
+    unique = (single.TimeWindow, single.Title, single.OutputDir, single.OMPThreads)
+    for cls in unique:
+        if sum(isinstance(obj, cls) for obj in children) > 1:
+            raise ValueError(f"Multiple standalone DGTD {cls.__name__} declarations")
+    return children
+
+
+def _pml_thickness(children, op):
+    declarations = []
+    for obj in children:
+        if isinstance(obj, single.PMLProps):
+            if obj.pml_formulation:
+                raise ValueError("Native DGTD provides Cartesian UPML; an explicit RIPML formulation is unavailable")
+            obj = obj.pml_thickness
+        if isinstance(obj, single.PMLThickness):
+            declarations.append(obj)
+    if not declarations:
+        return np.zeros(6)
+    if len(declarations) != 1:
+        raise ValueError("Specify one PML thickness per DGTD domain")
+    obj = declarations[0]
+    if obj.thickness_m is not None:
+        return np.asarray(obj.thickness_m)
+    counts = np.atleast_1d(obj.thickness)
+    if counts.shape not in ((1,), (6,)) or counts.dtype.kind not in "iu" or np.any(counts < 0):
+        raise ValueError("PMLThickness requires one or six nonnegative integer counts")
+    # No lattice exists. A legacy count measures median tetrahedral edge lengths.
+    from itertools import combinations
+
+    length = np.median([np.linalg.norm(op.xyz[:, i] - op.xyz[:, j], axis=1) for i, j in combinations(range(4), 2)])
+    return np.broadcast_to(counts, (6,)) * length
+
+
+def _write_mesh(group, mesh, op):
+    group.attrs["mesh_sha256"] = op.mesh_hash
+    group.attrs["gmsh_version"] = str(mesh["gmsh_version"])
+    if "mesh_sizing" in mesh:
+        group.attrs["mesh_sizing"] = str(mesh["mesh_sizing"])
+    for key in ("vertices", "tet", "tri", "tet_group", "tri_group"):
+        group.create_dataset(key, data=mesh[key], compression="gzip", shuffle=True)
+    for key in ("tet_names", "tri_names"):
+        group.create_dataset(key, data=mesh[key].astype(object), dtype=h5py.string_dtype())
+    group["vertices"].attrs["units"] = "m"
+
+
+def _advance(backend, op, medium, children, pml, h5):
+    from .native_ports import NativePorts
+    from .native_ntff import NativeNTFF
+
+    dt, steps = medium.dt, medium.iterations
+    plan = medium.ab
+    h = dt if plan is None else plan.dt
+    state, residual, rhs = (backend.zeros(op.size) for _ in range(3))
+    waveforms = {wave.ID: wave for wave in medium.waveforms}
+    ports = NativePorts(children, op, backend, state, rhs, dt, steps, waveforms, integration_dt=h)
+    ports.assert_outside_pml(op, pml.node_ids)
+    ntff = NativeNTFF(op, children, dt, steps)
+    pml_stage = pml.bind(backend, state, rhs)
+    drives = [o for o in children if isinstance(o, ScatteredRickerPlaneWave)]
+    scatter = prescribe = None
+    if drives:
+        if len(drives) != 1 or plan or ports.all or not np.all(pml.thickness > 0) or op.history_size:
+            raise ValueError("Plane-wave scattering requires one RK4 drive and a closed vacuum PML")
+        scatter = drives[0].bind(op, rhs, config.sim_config.em_consts["e0"], config.m0, pml)
+        drive, prescribe = drives[0].boundary_trace(op, backend, pml)
+    else:
+        drive = backend.zeros(1)
+    flux = backend.zeros(op.k * 4 * op.nf * 6) if plan or not isinstance(backend, CUDA) else None
+    wall_storage = [backend.zeros(max(1, op.history_size)) for _ in range(2)]
+    maxwell = backend.maxwell(op, state, drive, None if isinstance(backend, CUDA) else flux, rhs, wall_storage)
+    rk = backend.integrator(state, residual, rhs)
+    fields = state.reshape((op.k, op.n, 6))
+    rk_time = 0.0
+
+    def tick():
+        nonlocal rk_time
+        for stage, (a, b, c) in enumerate(zip(RK_A, RK_B, RK_C)):
+            ports.pre_stage(rk_time + c * h)
+            if prescribe is not None:
+                prescribe(rk_time + c * h)
+            maxwell(stage)
+            if pml_stage is not None:
+                pml_stage(a, b, h)
+            ports.stage(rk_time + c * h)
+            if scatter is not None:
+                scatter(rk_time + c * h)
+            rk(a, b, h)
+        if op.history_size:
+            maxwell(5)
+        rk_time += h
+
+    if plan:
+        for port in ports.lumped:
+            # V=-L<E> couples all elements in the same physical terminal gap.
+            plan.strides[port.elements] = 1
+            if port.R and port.beta * h / port.R >= 0.5:
+                raise ValueError("The terminal RC response needs a smaller DGTD AB3 Courant factor")
+        stepper = ABStepper(backend, op, None, plan, state, rhs, drive, flux, None, wall_storage)
+        pml.bind_ab(backend, op, stepper, plan, rhs)
+        ports.bind_interval_fields(backend, stepper.mean)
+        tier_time = {}
+
+        def interval(stride):
+            ports.interval(tier_time[stride], stride * h)
+            tier_time[stride] += stride * h
+
+        if ports.all:
+            for stride, (_, actions, _) in stepper.groups.items():
+                actions.append(partial(interval, stride))
+        h5["dgtd"].create_dataset("element_time_stride", data=plan.strides, compression="gzip")
+        h5["dgtd"].attrs["integration_dt"] = h
+    tic = perf_counter()
+    for i in range(steps):
+        time = i * dt
+        ports.sample(i, time)
+        if ntff.active:
+            ntff.record(fields, time)
+        if i == steps - 1:
+            if any(port.R == 0 for port in ports.lumped):
+                # The hard-terminal current is the Lagrange multiplier of the
+                # voltage constraint. It needs the unconstrained endpoint RHS.
+                maxwell(0)
+                if pml_stage is not None:
+                    pml_stage(0.0, 0.0, 0.0)
+                ports.stage(time)
+            break
+        rk_time = time
+        if plan:
+            tier_time.update({stride: time for stride in stepper.groups})
+            stepper.half_step(tick)
+        else:
+            tick()
+    final = fields.get() if isinstance(backend, CUDA) else fields
+    if not np.isfinite(final).all():
+        raise FloatingPointError("Nonfinite field in standalone DGTD solution")
+    h5["dgtd"].attrs["time_loop_seconds"] = perf_counter() - tic
+    ports.write_hdf5(h5)
+    ntff.write(h5)
+    h5["dgtd"].create_dataset("final_fields", data=final, compression="gzip", shuffle=True)
+
+
+def _solve(op, medium, children, pml, h5, model_config, solver):
+    if solver == "cpu":
+        threads = model_config.ompthreads or set_omp_threads()
+        _advance(OpenMP(threads), op, medium, children, pml, h5)
+        return
+    from pycuda import gpuarray
+    from pycuda.compiler import SourceModule
+
+    context = model_config.device["dev"].make_context()
+    try:
+        grid = SimpleNamespace(
+            gpuarray=gpuarray, Ex=np.empty(0, dtype=np.float64), dgtd_geometry=SimpleNamespace(op=op)
+        )
+        backend = CUDA(SimpleNamespace(grid=grid, source_module=SourceModule))
+        try:
+            _advance(backend, op, medium, children, pml, h5)
+        finally:
+            del backend
+    finally:
+        context.pop()
+        context.detach()
+
+
+def run_domain(scene, model_config):
+    """Compile one CAD domain and write its native mesh, port traces and requested outputs."""
+    region = scene.dgtd_domain
+    children = _objects(scene)
+    solver = config.sim_config.general["solver"]
+    if solver not in ("cpu", "cuda"):
+        raise ValueError("Standalone DGTD supports Cython/OpenMP or CUDA")
+    if config.sim_config.study is not None:
+        raise ValueError("Native DGTD does not yet support automated study port activation")
+    spec = region.make_spec((*scene.grid_objects, *scene.output_objects))
+    backend_name = region.solver.backend if region.solver is not None else "auto"
+    if backend_name not in (None, "auto", "cython" if solver == "cpu" else "cuda", solver):
+        raise ValueError("DGTDSolver backend conflicts with the gprMax.run device selection")
+    medium = SimpleNamespace(materials=[], surface_impedance_models={}, waveforms=[], title="")
+    create_built_in_materials(medium)
+    for obj in children:
+        if isinstance(obj, (multi.Material, multi.MaterialFromDatabase, multi.SurfaceImpedance)):
+            obj.build(medium)
+        if isinstance(obj, (single.OutputDir, single.Title, single.OMPThreads)):
+            obj.build(medium)
+    mesh = read_mesh(spec, None, materials=medium.materials, export=config.sim_config.geometry_only)
+    op = DGOperator(
+        mesh, spec, medium.materials, medium.surface_impedance_models, config.sim_config.em_consts["e0"], config.m0
+    )
+    op.mesh = mesh
+    if op.yee:
+        raise ValueError("Standalone exterior faces require PEC, PMC or impedance conditions")
+    pml = NativePML(op, _pml_thickness(children, op))
+    if len(pml.node_ids):
+        lower = op.xyz.min(axis=(0, 1)) + pml.thickness[0]
+        upper = op.xyz.max(axis=(0, 1)) - pml.thickness[1]
+        for obj in children:
+            if isinstance(obj, output.NTFFSurface):
+                points = (obj.lower_bound, obj.upper_bound)
+            elif isinstance(obj, multi.EigenmodePort):
+                points = (obj.kwargs["p1"], obj.kwargs["p2"])
+            elif isinstance(obj, (multi.VoltageSource, multi.TransmissionLine)):
+                points = (obj.point,)
+            else:
+                continue
+            if np.any(np.asarray(points) < lower - 1e-12) or np.any(np.asarray(points) > upper + 1e-12):
+                raise ValueError(f"{type(obj).__name__} enters the coordinate-stretched DGTD PML")
+    ticks = 2 if spec.time_integrator == "lts-ab3" else 1
+    limits = np.minimum(op.dt_limits, pml.ab_dt_limits)
+    medium.dt = min(op.dt_limit, pml.dt_limit) if spec.time_integrator == "rk4" else ticks * min(limits)
+    window = next((obj for obj in children if isinstance(obj, single.TimeWindow)), None)
+    if window is None:
+        raise ValueError("Standalone DGTD requires a TimeWindow")
+    window.build(medium)
+    if window.time is not None:
+        medium.dt = window.time / (medium.iterations - 1)
+    medium.ab = None
+    if spec.time_integrator != "rk4":
+        h = medium.dt / ticks
+        strides = np.where((ticks == 2) & (limits >= 2 * h), 2, 1).astype(np.uint8)
+        medium.ab = SimpleNamespace(dt=h, steps=ticks, strides=strides, edges_slow=False)
+    for obj in children:
+        if isinstance(obj, multi.Waveform):
+            obj.build(medium)
+    op.prepare_walls(medium.dt / ticks, RK_C)
+    path = Path(model_config.output_file_path_ext)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if config.sim_config.geometry_only:
+        msh_path = path.with_suffix(".dgtd.msh")
+        if msh_path.resolve() != spec.geometry:
+            msh_path.write_bytes(mesh["msh_file"])
+        return
+    logger.info(
+        "Standalone DGTD P%d: %d tetrahedra, %d samples, dt=%g s, %s",
+        spec.order,
+        op.k,
+        medium.iterations,
+        medium.dt,
+        solver,
+    )
+    with NamedTemporaryFile(suffix=".h5", dir=path.parent, delete=False) as tmp:
+        temporary = Path(tmp.name)
+    try:
+        with h5py.File(temporary, "w") as h5:
+            h5.attrs.update(dt=medium.dt, Iterations=medium.iterations, Title=medium.title)
+            group = h5.create_group("dgtd")
+            group.attrs.update(
+                backend="OpenMP" if solver == "cpu" else "CUDA",
+                order=spec.order,
+                geometry=str(spec.geometry),
+                tetrahedra=op.k,
+                time_integrator=spec.time_integrator,
+                courant=spec.courant,
+                dt=medium.dt,
+                pml_thickness_m=pml.thickness.ravel(),
+                pml_formulation="Cartesian UPML" if len(pml.node_ids) else "none",
+            )
+            _write_mesh(group, mesh, op)
+            _solve(op, medium, children, pml, h5, model_config, solver)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)

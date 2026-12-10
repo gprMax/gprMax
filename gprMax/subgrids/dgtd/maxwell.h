@@ -6,11 +6,22 @@
 #else
 #define DG_INLINE static inline
 #endif
+DG_INLINE void dg_pml(int id, const int *nodes, const double *rates, const double *state,
+                      double *rhs, double *q, double *residual, double a, double b, double dt)
+{
+    int node = id / 6, c = id % 3, j = 6*nodes[node] + id%6;
+    const double *d = rates + 3*node;
+    double dy = d[(c+1)%3], dz = d[(c+2)%3], r = rhs[j], old_q = q[id];
+    double dq = (d[c]-dy-dz)*r - dy*dz*state[j] - (dy+dz)*old_q;
+    rhs[j] = r + old_q;
+    residual[id] = a*residual[id] + dt*dq;
+    q[id] += b*residual[id];
+}
 
 /* One oriented face node. q = -normal x H is the outgoing surface current.
  * E_t + Z q is the outgoing characteristic. The numerical flux preserves it
  * at material jumps and impedance walls. The Yee port prescribes E_t and
- * accepts the interior current through the transpose surface integral. */
+ * accepts the star current through the transpose surface integral. */
 DG_INLINE void dg_face_flux(int id, int np, int nf, const int *local_faces,
     const int *plus, const double *faces, const double *medium,
     const int *walls, const double *coeff, const double *state,
@@ -35,8 +46,8 @@ DG_INLINE void dg_face_flux(int id, int np, int nf, const int *local_faces,
             double qr = n[b]*v[3+a] - n[a]*v[3+b];
             star = (outgoing - er + zr*qr) / (z + zr);
         } else if (neighbor <= -3) {
-            delta_q[c] = 0;
             delta_e[c] = yee[3*(-3-neighbor)+c] - et;
+            delta_q[c] = walls[3*face] < 0 ? delta_e[c]/z : 0;
             continue;
         } else if (neighbor == -2) {
             star = 0;  /* PMC */
@@ -126,6 +137,22 @@ DG_INLINE double dg_ab_mean(double u, double past1, double past2, int phase)
     if (phase == 1) return (17*u-7*past1+2*past2)/12;
     if (phase == 2) return (29*u-25*past1+8*past2)/12;
     return (23*u-16*past1+5*past2)/12;
+}
+
+/* Interval-mean coordinate stretch. Each tetrahedron owns its PML history and
+ * advances it at the same rate as its Maxwell fields. */
+DG_INLINE void dg_ab_pml(int i, const int *ids, const int *nodes, const double *rates,
+    const double *mean, double *rhs, double *q, double *q1, double *q2, double dt)
+{
+    int id=ids[i], node=id/6, c=id%3, j=6*nodes[node]+id%6;
+    const double *d=rates+3*node;
+    double r=rhs[j], m=dg_ab_mean(q[id], q1[id], q2[id], 0);
+    double dy=d[(c+1)%3], dz=d[(c+2)%3];
+    rhs[j] += m;
+    double dq=(d[c]-dy-dz)*r - dy*dz*mean[j] - (dy+dz)*m;
+    q2[id]=q1[id];
+    q1[id]=q[id];
+    q[id]+=dt*dq;
 }
 
 /* One DG volume node. Only reference differentiation and lift matrices are

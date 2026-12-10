@@ -39,7 +39,9 @@ logger = logging.getLogger(__name__)
 class Solver:
     """Generic solver for Update objects"""
 
-    def __init__(self, updates: Updates):
+    direct_dgtd = None
+
+    def __init__(self, updates: Updates, direct_dgtd=None):
         """
         Args:
             updates: Updates contains methods to run FDTD algorithm.
@@ -51,6 +53,8 @@ class Solver:
             )
 
         self.updates = updates
+        if direct_dgtd is not None:
+            self.direct_dgtd = direct_dgtd
         self.solvetime = 0
         self.memused = 0
 
@@ -65,12 +69,18 @@ class Solver:
             self._solve(iterator)
         except BaseException:
             try:
-                self.updates.cleanup()
+                self._cleanup()
             except Exception:
                 logger.exception("Resource cleanup failed after a solver error")
             raise
         else:
-            self.updates.cleanup()
+            self._cleanup()
+
+    def _cleanup(self):
+        # Release resident DG buffers and graphs while the Yee CUDA context is current.
+        if self.direct_dgtd is not None:
+            del self.direct_dgtd
+        self.updates.cleanup()
 
     def _solve(self, iterator):
         """Run and finalise only successful simulations; solve owns cleanup."""
@@ -89,6 +99,8 @@ class Solver:
             self.updates.update_magnetic_sources(iteration)
             self.updates.update_eigenmode_sources_magnetic(iteration)
             self.updates.update_plane_waves_magnetic(iteration)
+            if self.direct_dgtd is not None:
+                self.direct_dgtd.magnetic()
 
             if getattr(self.updates, "is_distributed", False) is True:
                 self.updates.halo_swap_magnetic()
@@ -106,6 +118,8 @@ class Solver:
 
             # time loop at this point is still at working on fields updated to be at n+1
             self.updates.update_electric_a()
+            if self.direct_dgtd is not None:
+                self.direct_dgtd.electric()
             # Apply the PMC ghost-image correction on the active local
             # backend. MPI ranks dispatch only their owned global faces.
             self.updates.update_symmetry_boundaries_electric()
@@ -206,6 +220,18 @@ def create_solver(model: Model) -> Solver:
         logger.error(message)
         raise ValueError(message)
 
-    solver = Solver(updates)
+    if getattr(grid, "dgtd_geometry", None) is not None:
+        from .subgrids.dgtd.backends import CUDA, OpenMP
+        from .subgrids.dgtd.runtime import DGTDRuntime
 
-    return solver
+        try:
+            backend = (
+                CUDA(updates)
+                if isinstance(updates, CUDAUpdates)
+                else OpenMP(config.get_model_config().ompthreads)
+            )
+            return Solver(updates, DGTDRuntime(grid, backend))
+        except BaseException:
+            updates.cleanup()
+            raise
+    return Solver(updates)

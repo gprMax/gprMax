@@ -1,4 +1,17 @@
 /* maxwell.h is prepended by the existing PyCUDA SourceModule compiler. */
+__global__ void native_pml(int count, const int *nodes, const double *rates,
+    const double *state, double *rhs, double *q, double *residual, double a, double b, double dt)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) dg_pml(i, nodes, rates, state, rhs, q, residual, a, b, dt);
+}
+
+__global__ void native_ab_pml(int count, const int *ids, const int *nodes, const double *rates,
+    const double *mean, double *rhs, double *q, double *q1, double *q2, double dt)
+{
+    int i=blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) dg_ab_pml(i, ids, nodes, rates, mean, rhs, q, q1, q2, dt);
+}
 __global__ void face_rhs(int count, int np, int nf, const int *nodes, const int *plus,
     const double *geometry, const double *medium, const int *wall, const double *law,
     const double *state, const double *yee, double *flux, double *history, double *scratch, int stage)
@@ -101,6 +114,27 @@ __global__ void yee_transfer(int count, long long stride, const long long *ids,
         if (store) field[idx % stride] = (YEE_REAL) buffer[i];
         else buffer[i] = (double) field[idx % stride];
     }
+}
+
+__global__ void add_edge_impulse(int count, double *edge, const double *impulse)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) edge[i] += impulse[i];
+}
+
+/* The lift has one entry per DISTINCT field index, including at a corner
+ * shared by several port triangles. No atomic write or full-grid transfer. */
+__global__ void native_port_lift(int count, const int *ids, const double *lift,
+    double *rhs, const double *feedback, double drive, double gain)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) rhs[ids[i]] += lift[i] * (drive - (feedback ? gain * feedback[0] : 0));
+}
+
+__global__ void native_port_record(int count, const double *value, double *history, int offset)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) history[offset+i] = value[i];
 }
 
 /* A warp owns one tetrahedron. Face fluxes and reference derivatives only

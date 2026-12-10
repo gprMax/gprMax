@@ -308,12 +308,28 @@ class SubGridHSG(SubGridBase):
         kwargs["filter"] = filter
 
         super().__init__(**kwargs)
+        self.dgtd_region = None
+        self.dgtd = None
         if dgtd is not None:
             from .dgtd import DGTDPatch
+            from .dgtd.user_objects import SubGridDGTD
 
-            if not isinstance(dgtd, DGTDPatch):
-                raise TypeError("dgtd must be a DGTDPatch")
-        self.dgtd = dgtd
+            if isinstance(dgtd, SubGridDGTD):
+                self.add(dgtd)
+            elif isinstance(dgtd, DGTDPatch):
+                self.dgtd = dgtd
+            else:
+                raise TypeError("dgtd must be a SubGridDGTD or DGTDPatch")
+
+    def add(self, node):
+        from .dgtd.user_objects import SubGridDGTD
+
+        if isinstance(node, SubGridDGTD):
+            if self.dgtd is not None or self.dgtd_region is not None:
+                raise ValueError("A Huygens grid supports one DGTD patch")
+            self.dgtd_region = node
+        else:
+            super().add(node)
 
     def build(self, model: Model) -> SubGridHSGUser:
         import gprMax.config as config
@@ -325,6 +341,13 @@ class SubGridHSG(SubGridBase):
             sg = CUDASubGridHSG(**self.kwargs)
         else:
             sg = SubGridHSGUser(**self.kwargs)
-        sg.dgtd = self.dgtd
+        if self.dgtd_region is not None:
+            scene = config.sim_config.get_scene()
+            self.dgtd_region.attach(
+                sg, config.sim_config.general["solver"],
+                (*scene.grid_objects, *scene.output_objects, *self.children_grid, *self.children_output),
+            )
+        else:
+            sg.dgtd = self.dgtd
         self.setup(sg, model)
         return sg

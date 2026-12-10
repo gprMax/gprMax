@@ -72,10 +72,10 @@ def _capture_supported(backend, status, operation):
     return True
 
 
-def capture(backend, actions):
+def capture(backend, actions, *, min_actions=2):
     """Record immutable kernel arguments, then replay on the Yee default stream."""
     api = backend.graph_driver
-    if api is None or len(actions) < 2:
+    if api is None or len(actions) < min_actions:
         return None
     from pycuda import driver
 

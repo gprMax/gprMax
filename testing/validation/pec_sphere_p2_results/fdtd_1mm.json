@@ -1,0 +1,7 @@
+{
+  "solver": "fdtd",
+  "size_mm": 1.0,
+  "wall_seconds": 49.60377719999815,
+  "case": "fdtd_1mm",
+  "solve_seconds": 8.9798
+}

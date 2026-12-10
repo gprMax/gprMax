@@ -272,7 +272,8 @@ def write_hdf5_outputfile(outputfile: Path, title: str, model: Model):
         sg_ports = [True for sg in model.subgrids if sg.port_monitors]
         sg_eigenmode_ports = [True for sg in model.subgrids if sg.eigenmodeports]
         sg_sar = [True for sg in model.subgrids if getattr(sg, "sar_monitors", ())]
-        if sg_rxs or sg_tls or sg_frills or sg_ports or sg_eigenmode_ports or sg_sar:
+        sg_dgtd = any(getattr(sg, "dgtd_geometry", None) is not None for sg in model.subgrids)
+        if sg_rxs or sg_tls or sg_frills or sg_ports or sg_eigenmode_ports or sg_sar or sg_dgtd:
             for sg in model.subgrids:
                 grp = f.create_group(f"/subgrids/{sg.name}")
                 write_hd5_data(grp, sg, is_subgrid=True)
@@ -446,8 +447,9 @@ def write_hd5_data(basegrp, grid: FDTDGrid, is_subgrid: bool = False):
         basegrp.attrs["ratio"] = grid.ratio
         basegrp.attrs["interpolation"] = grid.interpolation
         basegrp.attrs["coupling_mode"] = getattr(grid, "coupling_mode", "refining_hsg")
-        if getattr(grid, "dgtd_geometry", None) is not None:
-            grid.dgtd_geometry.write_hdf5(basegrp.create_group("dgtd"), grid.dgtd_backend)
+
+    if getattr(grid, "dgtd_geometry", None) is not None:
+        grid.dgtd_geometry.write_hdf5(basegrp.create_group("dgtd"), grid.dgtd_backend)
 
     # Create group for sources (except transmission lines); add type and positional data attributes
     srclist = (

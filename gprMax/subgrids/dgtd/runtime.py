@@ -4,9 +4,11 @@ import json
 import logging
 import math
 import tempfile
+from copy import copy
 from pathlib import Path
 
 import numpy as np
+import h5py
 
 import gprMax.config as config
 from gprMax.impedance_surfaces import surface_impedance_model_to_geometry_metadata
@@ -62,14 +64,14 @@ class DGGeometry:
         self.link = link = YeeCoupling(op, grid, eps0)
         self.ab = None
         if spec.time_integrator == "rk4":
-            rate = max(1 / op.dt_limit, link.decay / spec.courant)
+            rate = max(1 / op.dt_limit, link.edge_rate / spec.courant)
             self.steps = max(1, math.ceil(grid.dt * 0.5 * rate))
             self.dt = grid.dt / (2 * self.steps)
         else:
             self.ab = ABSchedule(
                 op,
                 grid.dt / 2,
-                spec.courant / link.decay if link.decay else np.inf,
+                spec.courant / link.edge_rate if link.edge_rate else np.inf,
                 spec.time_integrator == "lts-ab3",
             )
             self.steps, self.dt = self.ab.steps, self.ab.dt
@@ -101,12 +103,18 @@ class DGGeometry:
             "dt": self.dt,
             "courant": spec.courant,
             "time_integrator": spec.time_integrator,
+            "interface_flux": spec.interface_flux,
+            "interface_time": spec.interface_time,
+            "yee_host": "huygens" if hasattr(grid, "local_to_global") else "main",
             "match_yee": spec.match_yee,
             "mesh_mode": "imported" if spec.geometry.suffix.lower() == ".msh" else "cad",
             "materials": json.dumps(materials),
             "boundaries": json.dumps(wall_ids),
             "impedance_sha256": json.dumps(wall_hashes),
         }
+        self.native_output = None
+        if getattr(grid, "dgtd_region", None) is not None:
+            self.metadata["id"] = grid.dgtd_region.id
         if "mesh_sizing" in mesh:
             self.metadata["mesh_mode"] = "physics"
             self.metadata["mesh_sizing"] = str(mesh["mesh_sizing"])
@@ -167,6 +175,11 @@ class DGGeometry:
         ]
         if self.impedance_models:
             group["impedance_models"] = json.dumps(self.impedance_models)
+        if self.native_output is not None:
+            self.native_output.seek(0)
+            with h5py.File(self.native_output, "r") as results:
+                for key in results:
+                    results.copy(key, group)
 
 
 class DGTDRuntime:
@@ -182,6 +195,40 @@ class DGTDRuntime:
             raise ValueError("DGTD state exceeds kernel index range")
         self.state = state = backend.zeros(size)
         residual, rhs = backend.zeros(size), backend.zeros(size)
+        self.ports = self.ntff = None
+        self.time = 0.0
+        region = getattr(grid, "dgtd_region", None)
+        if region is not None and region.runtime_children:
+            from gprMax.user_objects import cmds_multiuse as multi, cmds_output as output
+            from .native_ports import NativePorts
+            from .native_ntff import NativeNTFF
+
+            accepted = (
+                multi.VoltageSource, multi.TransmissionLine, multi.EigenmodePort,
+                multi.EigenmodeExcitation, multi.EigenmodeBand,
+                output.NTFFAntennaPorts, output.NTFFSurface, output.NTFFFrequencyTransform,
+                output.NTFFFarField, output.NTFFFarFieldArray,
+            )
+            for child in region.runtime_children:
+                if type(child) not in accepted:
+                    raise ValueError(f"Unsupported object in coupled DGTD region: {type(child).__name__}")
+            # Each solve gets its own modal boundary rows, including when a
+            # geometry-fixed sweep reuses the unexcited operator and mesh.
+            op = copy(op)
+            op.wall, op.wall_coeff = op.wall.copy(), op.wall_coeff.copy()
+            self.ports = NativePorts(region.runtime_children, op, backend, state[:op.size],
+                                     rhs[:op.size], grid.dt, grid.iterations,
+                                     {w.ID: w for w in grid.waveforms}, integration_dt=self.dt)
+            if not self.ports.all:
+                self.ports = None
+            elif geometry.ab is not None:
+                raise ValueError("Coupled DGTD native ports require time_integrator='rk4'")
+            self.ntff = NativeNTFF(op, region.runtime_children, grid.dt, grid.iterations)
+            if not self.ntff.active:
+                self.ntff = None
+            self.geometry = geometry
+            self.sample_count, self.host_dt, self.iterations = 0, grid.dt, grid.iterations
+            self.native_fields = state[:op.size].reshape((op.k, op.n, 6))
         trace = backend.zeros(link.drive.shape[0])
         # CUDA lifts warp-local face fluxes directly. OpenMP retains its
         # two-pass face buffer between its face and volume parallel loops.
@@ -190,7 +237,14 @@ class DGTDRuntime:
         exterior_h = backend.zeros(len(link.h_ids))
         forcing = backend.zeros(edge_count)
         self.read_h = backend.fields(grid, "H", link.h_ids, exterior_h, store=False)
-        self.external_curl = backend.matrix(link.curl, exterior_h, forcing)
+        self.edge_kick = None
+        if grid.dgtd.interface_time == "symmetric":
+            impulse = backend.zeros(edge_count)
+            self.external_curl = backend.matrix((grid.dt / 2) * link.curl, exterior_h, impulse)
+            self.edge_kick = backend.add_edge_impulse(edges, impulse)
+            # The subcycled DG + boundary-edge block only sees its internal flux.
+        else:
+            self.external_curl = backend.matrix(link.curl, exterior_h, forcing)
         self.write_e = backend.fields(grid, "E", link.edge_ids, edges, store=True)
         self.drive = backend.matrix(link.drive, edges, trace)
         self.return_current = backend.matrix(link.feedback, state, edge_rhs, forcing)
@@ -199,16 +253,20 @@ class DGTDRuntime:
         self.stage = backend.integrator(state, residual, rhs)
         self.ab = None
         self.rk_graph = None
+        self.startup_graph = None
         if geometry.ab is not None:
             if isinstance(backend, CUDA):
                 self.ab = CudaABStepper(
                     backend, op, link, geometry.ab, state, rhs, trace, forcing, wall_storage
                 )
+                if self.edge_kick is not None:
+                    # Each RK tick already launches all five Maxwell stages.
+                    self.startup_graph = capture(backend, [self._rk_tick], min_actions=1)
             else:
                 self.ab = ABStepper(
                     backend, op, link, geometry.ab, state, rhs, trace, flux, forcing, wall_storage
                 )
-        elif isinstance(backend, CUDA):
+        elif isinstance(backend, CUDA) and self.ports is None:
             self.rk_batch = min(self.steps, 8)
             self.rk_graph = capture(backend, [self._rk_tick] * self.rk_batch)
         if isinstance(self.ab, CudaABStepper) and edge_count:
@@ -225,7 +283,7 @@ class DGTDRuntime:
 
     def _half_step(self):
         if self.ab is not None:
-            self.ab.half_step(self._rk_tick)
+            self.ab.half_step(self.startup_graph or self._rk_tick)
         else:
             remaining = self.steps
             if self.rk_graph is not None:
@@ -238,24 +296,65 @@ class DGTDRuntime:
     def _rk_tick(self):
         for i, (a, b) in enumerate(zip(RK_A, RK_B)):
             self.drive()
+            if self.ports is not None:
+                self.ports.pre_stage(self.time + RK_C[i] * self.dt)
             self.maxwell(i)
             self.return_current()
+            if self.ports is not None:
+                self.ports.stage(self.time + RK_C[i] * self.dt)
             self.stage(a, b, self.dt)
         if self.dynamic_wall:
             self.maxwell(5)
+        if self.ports is not None:
+            self.time += self.dt
+
+    def _sample_native(self):
+        index = self.sample_count
+        t = index * self.host_dt
+        if self.ports is not None:
+            self.ports.sample(index, t)
+        if self.ntff is not None:
+            self.ntff.record(self.native_fields, t)
+        self.sample_count += 1
+
+    def _finish_native(self):
+        # Finalise on the live device context, after the hard-source current
+        # from stage zero of the final sample has been recorded.
+        previous = self.geometry.native_output
+        if previous is not None:
+            previous.close()
+        output = tempfile.SpooledTemporaryFile(max_size=8 * 1024**2)
+        try:
+            with h5py.File(output, "w") as h5:
+                if self.ports is not None:
+                    self.ports.write_hdf5(h5)
+                if self.ntff is not None:
+                    self.ntff.write(h5)
+        except BaseException:
+            output.close()
+            raise
+        self.geometry.native_output = output
 
     def magnetic(self):
-        # Exterior H is now at n+1/2. Hold its circulation over [n,n+1].
-        # Integrate the interface E degrees of freedom with DG at every stage.
+        if self.ports is not None or self.ntff is not None:
+            self._sample_native()
+        if self.edge_kick is not None and self.ab is not None:
+            self.ab.restart()
         self.read_e()
         self.read_h()
         self.external_curl()
+        if self.edge_kick is not None:
+            self.edge_kick()
         self._half_step()
+        if (self.ports is not None or self.ntff is not None) and self.sample_count == self.iterations:
+            self._finish_native()
         for action in self.sample["H"]:
             action()
 
     def electric(self):
         self._half_step()
+        if self.edge_kick is not None:
+            self.edge_kick()
         self.write_e()
         for action in self.sample["E"]:
             action()

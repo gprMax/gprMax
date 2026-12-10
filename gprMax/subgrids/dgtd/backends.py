@@ -80,6 +80,10 @@ class OpenMP:
         return multiply
 
     @staticmethod
+    def add_edge_impulse(edges, impulse):
+        return partial(np.add, edges, impulse, out=edges)
+
+    @staticmethod
     def fields(grid, prefix, ids, buffer, *, store):
         groups = []
         for component, axis in enumerate("xyz"):
@@ -307,6 +311,9 @@ class CUDA:
             dst.gpudata,
             bias.gpudata if bias is not None else 0,
         )
+
+    def add_edge_impulse(self, edges, impulse):
+        return self.ab_kernel("add_edge_impulse", edges.size, "PP", edges, impulse)
 
     def fields(self, grid, prefix, ids, buffer, *, store):
         arrays = [getattr(grid, prefix + axis + "_dev") for axis in "xyz"]

@@ -126,6 +126,13 @@ class Context:
         model_config = self._create_model_config(model_num)
         config.sim_config.set_model_config(model_config)
 
+        api_scene = config.sim_config.get_scene(model_num)
+        if api_scene is not None and getattr(api_scene, "dgtd_domain", None) is not None:
+            from .subgrids.dgtd.standalone import run_domain
+
+            run_domain(api_scene, model_config)
+            return
+
         if not model_config.reuse_geometry():
             scene = self._get_scene(model_num)
             self.model = self._create_model()

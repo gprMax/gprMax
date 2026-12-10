@@ -35,7 +35,7 @@ class CudaABStepper(ABStartup):
         cross0, cross1 = (backend.zeros(count) if count else 0 for _ in range(2))
         tables = backend.tile_tables(op)
         neighbors = backend.buffer(cpu_neighbors) if count else tables["plus"]
-        self.seed = bind(
+        self.seed = self.seed_kernel = bind(
             "ab_seed",
             state.size,
             "i" + "P" * 7,
@@ -137,6 +137,11 @@ class CudaABStepper(ABStartup):
                         )
                     )
                 self.updates[stride, bank] = actions
+
+    def restart(self):
+        super().restart()
+        self.bank = 0
+        self.seed = self.seed_kernel
 
     def edge_reader(self, grid, ids, edges):
         read = self.backend.ab_edge_reader(grid, ids, edges, *self.edge_history)
