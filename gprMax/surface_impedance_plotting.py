@@ -23,11 +23,21 @@ import hashlib
 import re
 from pathlib import Path
 
+import matplotlib
 import numpy as np
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 
 from gprMax.surface_impedance_presets import good_conductor_surface_impedance
+from gprMax.toolboxes.Utilities.output_paths import atomic_output_path
+
+
+def _resolve_plot_destination(output_path: str | Path) -> tuple[Path, str]:
+    raw = Path(output_path)
+    suffix = raw.suffix.lstrip(".")
+    plot_format = (suffix or matplotlib.rcParams["savefig.format"]).lower()
+    destination = raw if suffix else raw.with_name(f"{raw.name}.{plot_format}")
+    return destination, plot_format
 
 
 def surface_impedance_fit_plot_path(output_stem: Path, model_id: str) -> Path:
@@ -71,60 +81,64 @@ def plot_good_conductor_surface_impedance_fit(
 
     figure = Figure(figsize=(11.2, 8.0), constrained_layout=True)
     FigureCanvasAgg(figure)
-    axes = figure.subplots(2, 2)
-    frequency_ghz = frequencies * 1e-9
+    try:
+        axes = figure.subplots(2, 2)
+        frequency_ghz = frequencies * 1e-9
 
-    response_panels = (
-        (axes[0, 0], intended.real, fitted.real, "Real impedance", "Re(Z) (Ohm)"),
-        (axes[0, 1], intended.imag, fitted.imag, "Imaginary impedance", "Im(Z) (Ohm)"),
-        (axes[1, 0], np.abs(intended), np.abs(fitted), "Magnitude", "|Z| (Ohm)"),
-    )
-    for axis, target_values, fit_values, title, ylabel in response_panels:
-        axis.plot(frequency_ghz, target_values, color="black", linewidth=2.2, label="Intended")
-        axis.plot(
-            frequency_ghz,
-            fit_values,
-            color="#d95f02",
-            linestyle="--",
-            linewidth=1.8,
-            label="Fitted",
+        response_panels = (
+            (axes[0, 0], intended.real, fitted.real, "Real impedance", "Re(Z) (Ohm)"),
+            (axes[0, 1], intended.imag, fitted.imag, "Imaginary impedance", "Im(Z) (Ohm)"),
+            (axes[1, 0], np.abs(intended), np.abs(fitted), "Magnitude", "|Z| (Ohm)"),
         )
-        axis.set_xscale("log")
-        axis.set_title(title)
-        axis.set_xlabel("Frequency (GHz)")
-        axis.set_ylabel(ylabel)
-        axis.grid(True, which="both", alpha=0.28)
-        axis.legend()
+        for axis, target_values, fit_values, title, ylabel in response_panels:
+            axis.plot(frequency_ghz, target_values, color="black", linewidth=2.2, label="Intended")
+            axis.plot(
+                frequency_ghz,
+                fit_values,
+                color="#d95f02",
+                linestyle="--",
+                linewidth=1.8,
+                label="Fitted",
+            )
+            axis.set_xscale("log")
+            axis.set_title(title)
+            axis.set_xlabel("Frequency (GHz)")
+            axis.set_ylabel(ylabel)
+            axis.grid(True, which="both", alpha=0.28)
+            axis.legend()
 
-    error_axis = axes[1, 1]
-    error_axis.semilogy(
-        frequency_ghz,
-        np.maximum(100 * relative_error, np.finfo(np.float64).tiny),
-        color="#1b9e77",
-        linewidth=2,
-    )
-    error_axis.axhline(
-        100 * float(fit_tolerance),
-        color="#7570b3",
-        linestyle=":",
-        linewidth=1.7,
-        label="Requested tolerance",
-    )
-    error_axis.set_title("Complex relative error")
-    error_axis.set_xlabel("Frequency (GHz)")
-    error_axis.set_ylabel("Error (%)")
-    error_axis.grid(True, which="both", alpha=0.28)
-    error_axis.legend()
+        error_axis = axes[1, 1]
+        error_axis.semilogy(
+            frequency_ghz,
+            np.maximum(100 * relative_error, np.finfo(np.float64).tiny),
+            color="#1b9e77",
+            linewidth=2,
+        )
+        error_axis.axhline(
+            100 * float(fit_tolerance),
+            color="#7570b3",
+            linestyle=":",
+            linewidth=1.7,
+            label="Requested tolerance",
+        )
+        error_axis.set_title("Complex relative error")
+        error_axis.set_xlabel("Frequency (GHz)")
+        error_axis.set_ylabel("Error (%)")
+        error_axis.grid(True, which="both", alpha=0.28)
+        error_axis.legend()
 
-    maximum_error = float(relative_error.max())
-    rms_error = float(np.sqrt(np.mean(relative_error**2)))
-    figure.suptitle(
-        f"Surface impedance {model.ID!r}: {target_label}\n"
-        f"requested order {requested_order}, selected runtime poles "
-        f"{selected_pole_count}; maximum error {100 * maximum_error:.4g}%, "
-        f"RMS error {100 * rms_error:.4g}%"
-    )
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    figure.savefig(output_path, dpi=180)
-    figure.clear()
-    return output_path
+        maximum_error = float(relative_error.max())
+        rms_error = float(np.sqrt(np.mean(relative_error**2)))
+        figure.suptitle(
+            f"Surface impedance {model.ID!r}: {target_label}\n"
+            f"requested order {requested_order}, selected runtime poles "
+            f"{selected_pole_count}; maximum error {100 * maximum_error:.4g}%, "
+            f"RMS error {100 * rms_error:.4g}%"
+        )
+        destination, plot_format = _resolve_plot_destination(output_path)
+        destination.resolve().parent.mkdir(parents=True, exist_ok=True)
+        with atomic_output_path(destination) as temporary:
+            figure.savefig(temporary, dpi=180, format=plot_format)
+    finally:
+        figure.clear()
+    return destination

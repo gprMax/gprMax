@@ -208,8 +208,8 @@ def mpl_plot(
         cb.set_label("Voltage [V]")
 
     suffix = f"_{safe_trace_id}"
-    save_base = (output_dir / file.stem) if output_dir is not None else file
-    handle_plot_output(plt, fig, str(save_base), suffix=suffix, show=show)
+    save_base = (output_dir / file.name) if output_dir is not None else file
+    handle_plot_output(plt, fig, str(save_base), suffix=suffix, show=show, input_filenames=[file])
 
     return plt
 
