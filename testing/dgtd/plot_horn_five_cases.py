@@ -17,8 +17,8 @@ from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 import numpy as np
 import pandas as pd
 
-from testing.validation.compare_horn_fem import cut, gprmax_results
-from testing.validation.validate_dgtd_horn_fdtd import build_scene
+from testing.dgtd.compare_horn_fem import cut, gprmax_results
+from testing.dgtd.validate_dgtd_horn_fdtd import build_scene
 
 
 NAMES = ["gprMax FDTD", "gprMax DGTD", "Hybrid · inside DG", "Hybrid · outside on Yee", "COMSOL FEM"]

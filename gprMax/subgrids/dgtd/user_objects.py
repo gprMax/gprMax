@@ -93,7 +93,7 @@ class DGTDMesh:
 
 @dataclass(frozen=True)
 class DGTDSolver:
-    """Polynomial degree (1 through 4) and explicit time integration on the run backend."""
+    """Field degree (P2 by default, P1 through P4) and explicit time integration."""
 
     field_order: int = 2
     time_integrator: str = "rk4"
@@ -135,6 +135,23 @@ def _frequency(objects):
     return max(candidates, default=None)
 
 
+_SOLIDS = {
+    "Box", "Cylinder", "CylindricalSector", "Cone", "Sphere", "Ellipsoid",
+    "ThinWire", "Helix", "Plate", "Triangle",
+}
+
+
+def _solid_definition(obj):
+    kind = type(obj).__name__
+    if kind not in _SOLIDS:
+        raise TypeError(f"{kind} has no native DG geometry implementation")
+    if ("material_id" not in obj.kwargs and kind != "ThinWire") or "material_ids" in obj.kwargs:
+        raise ValueError("DG solids require a single physical material ID")
+    if obj.kwargs.get("tag"):
+        raise ValueError("Voxel geometry tags are unavailable on DG solids")
+    return kind, {key: np.asarray(value).tolist() for key, value in obj.kwargs.items()}
+
+
 class _Region:
     def __init__(self, p1, p2, id):
         from gprMax.subgrids.user_objects import validate_subgrid_id
@@ -150,6 +167,7 @@ class _Region:
                 raise ValueError("DGTD bounds require two finite, strictly ordered 3-D corners")
             self.p1, self.p2 = (tuple(row) for row in bounds)
         self.geometry = None
+        self.solids = []
         self.mesh = DGTDMesh()
         self.solver = DGTDSolver()
         self.children = []
@@ -165,18 +183,44 @@ class _Region:
                 self._declarations.add(name)
                 setattr(self, name, obj)
                 return
-        if not isinstance(obj, UserObject) or isinstance(obj, GeometryUserObject):
+        if isinstance(obj, GeometryUserObject):
+            self.solids.append(_solid_definition(obj))
+            return
+        if not isinstance(obj, UserObject):
             raise TypeError("DGTD regions take GmshGeometry, DGTDMesh, DGTDSolver or a model object")
         self.children.append(obj)
 
-    def make_spec(self, objects=()):
+    def make_spec(self, objects=(), *, scene_geometry=()):
         from .native_ports import validate_modal_options
 
-        validate_modal_options((*objects, *self.children) if isinstance(self, DGTDDomain) else self.children)
+        port_objects = (*objects, *self.children) if isinstance(self, DGTDDomain) else self.children
+        validate_modal_options(port_objects)
         geo = self.geometry
-        if geo is None:
+        cad = None
+        if self.solids and scene_geometry:
+            raise ValueError("Declare ordered solids together on the scene or together on the DG region")
+        solids = self.solids or [_solid_definition(obj) for obj in scene_geometry]
+        if solids:
+            if geo is not None or self.p1 is None:
+                raise ValueError("Native DG solids require region bounds and cannot be mixed with imported CAD")
+            planes = []
+            for obj in port_objects:
+                if type(obj).__name__ != "EigenmodePort" or "pml_backing" not in obj.kwargs:
+                    continue
+                p = obj.kwargs
+                a, b = np.asarray(p["p1"]), np.asarray(p["p2"])
+                planes.append((a.tolist(), b.tolist()))
+                if p.get("launch_offset", 0):
+                    shift = (a == b) * float(p["launch_offset"]) * (1 if p["direction"] == "+" else -1)
+                    planes.append(((a - shift).tolist(), (b - shift).tolist()))
+            laws = [obj.kwargs["id"] for obj in (*objects, *self.children) if type(obj).__name__ == "SurfaceImpedance"]
+            cad = dict(
+                bounds=(self.p1, self.p2), solids=solids, planes=planes, impedance_walls=laws,
+                outer="yee" if isinstance(self, SubGridDGTD) else "pec",
+            )
+        if geo is None and cad is None:
             raise ValueError(f"DGTD region {self.id!r} requires GmshGeometry")
-        imported = Path(geo.path).suffix.lower() == ".msh"
+        imported = geo is not None and Path(geo.path).suffix.lower() == ".msh"
         if imported and "mesh" in self._declarations:
             raise ValueError("DGTDMesh controls CAD generation; supply .geo to remesh an imported .msh")
         if self.mesh.match_yee and not isinstance(self, SubGridDGTD):
@@ -186,10 +230,11 @@ class _Region:
             frequency = None if self.mesh.max_frequency is not None else _frequency((*objects, *self.children))
             sizing = self.mesh.sizing(frequency)
         return DGTDPatch(
-            geometry=geo.path,
-            length_scale=geo.length_scale,
-            materials=geo.materials,
-            boundaries=geo.boundaries,
+            geometry=geo.path if geo else None,
+            solid_cad=cad,
+            length_scale=geo.length_scale if geo else 1.0,
+            materials=geo.materials if geo else {},
+            boundaries=geo.boundaries if geo else {},
             order=self.solver.field_order,
             time_integrator=self.solver.time_integrator,
             courant=self.solver.courant,

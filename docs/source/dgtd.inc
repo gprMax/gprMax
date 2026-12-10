@@ -3,6 +3,10 @@
 Tetrahedral DGTD patch
 ^^^^^^^^^^^^^^^^^^^^^^
 
+For a runnable antenna and CAD workflow, see :doc:`DGTD` and :doc:`DGTD_subgrid`.
+The element equations and the interface work balance are in :doc:`DGTD_theory`
+and :doc:`DGTD_subgrid_theory`.
+
 Geometry-first domain and subgrid API
 """""""""""""""""""""""""""""""""""""
 
@@ -100,8 +104,9 @@ frequency-dependent TE impedance. The port reports power waves between the
 fundamental and next cutoff. ``power_wave_valid_S`` also requires a measured
 incident amplitude within 60 dB of its in-band peak. One driven modal channel
 gives one S-matrix column. Multiple driven channels give active reflections.
-Higher modes, arbitrary cross sections, mode tracking, modal convergence
-checks and automatic diagnostic PNGs require the FDTD eigenmode port.
+The PML-backed DG port also supports a numerical TEM mode on a homogeneous
+two-conductor aperture. Full-vector multimode tracking and modal convergence
+checks use the FDTD eigenmode port.
 
 ``VoltageSource`` and ``TransmissionLine`` accept a named physical
 gap volume with ``gap=``; with a point alone the containing tetrahedron defines
@@ -150,7 +155,7 @@ store complex feed reflection from 8 to 12 GHz and full-sphere patterns at
 
     python -m examples.features.subgrids.dgtd_horn --gpu 0 --preset coarse --output horn_five_band_standalone
     python -m examples.features.subgrids.dgtd_horn --gpu 0 --hybrid --output horn_five_band_hybrid
-    python -m testing.validation.validate_dgtd_horn_fdtd --gpu 0 --output horn_five_band_fdtd
+    python -m testing.dgtd.validate_dgtd_horn_fdtd --gpu 0 --output horn_five_band_fdtd
 
 The standalone and embedded models fit the PEC walls with Gmsh triangles.
 The embedded model couples the DG air box to a 2 mm Yee host. The full Yee
@@ -160,14 +165,14 @@ also clears the feed-width column behind the port. In the DG and FEM models
 the finite feed has a PEC back and exterior air behind it. These differences
 matter when comparing a deep reflection minimum or a rear radiation null.
 
-The COMSOL RF reference in ``testing/validation/comsol_dgtd_horn`` solves the
+The COMSOL RF reference in ``testing/dgtd/comsol_dgtd_horn`` solves the
 frequency-domain electric-field equation with quadratic Nédélec edge elements
 and a spherical PML. The published results, five-degree cuts, complex S11
-and mesh sensitivity data are in ``testing/validation/dgtd_horn_results``.
+and mesh sensitivity data are in ``testing/dgtd/dgtd_horn_results``.
 The comparison uses absolute directivity and the common feed reference plane.
 
 Existing patch interface and coupling benchmarks
-"""""""""""""""""""""""""""""""""""""""""""""""
+""""""""""""""""""""""""""""""""""""""""""""""""
 
 Use a DGTD patch to resolve an object whose shape matters to scattering,
 transmission or wall losses. The patch takes its geometry from Gmsh. It can
@@ -223,7 +228,8 @@ tetrahedra. Curved material and wall surfaces have triangular facets. Refine
 those facets to check geometric convergence, independently of field degree.
 Inside a Huygens subgrid, keep at least one fine Yee cell between the DG box
 and every Huygens inner surface. Use a homogeneous Yee background across the box and its one-cell
-collar. Put sources, modal apertures and PMLs outside this region. Ordinary
+collar. Keep host sources, host modal apertures and exterior PMLs clear of
+the patch and collar. Put native DG sources and ports inside the patch. Ordinary
 field receivers and snapshots can sample the DG fields inside the box.
 If a sampling point lies exactly on a material jump, it takes the value
 from the first containing tetrahedron. To resolve the two traces, place

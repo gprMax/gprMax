@@ -79,7 +79,7 @@ class DGTDPatch:
     Supply mesh_sizing to generate a wavelength- and interface-graded mesh from CAD.
     """
 
-    geometry: Path | str
+    geometry: Path | str | None
     order: int = 2
     materials: dict = field(default_factory=dict)
     boundaries: dict = field(default_factory=dict)
@@ -91,6 +91,7 @@ class DGTDPatch:
     interface_flux: str = "alternating"
     interface_time: str = "held"
     bounds: tuple | None = None
+    solid_cad: dict | None = None
 
     def __post_init__(self):
         if (
@@ -115,6 +116,12 @@ class DGTDPatch:
             raise ValueError("DGTD match_yee must be a boolean")
         if self.mesh_sizing is not None and not isinstance(self.mesh_sizing, DGTDMeshSizing):
             raise TypeError("mesh_sizing must be a DGTDMeshSizing")
+        if self.solid_cad is not None:
+            if self.geometry is not None:
+                raise ValueError("Choose one DG geometry source, native solids or a Gmsh file")
+            return
+        if self.geometry is None:
+            raise ValueError("DGTD requires a Gmsh file or native solid geometry")
         path = Path(self.geometry).resolve()
         if path.suffix.lower() not in {".geo", ".msh"} or not path.is_file():
             raise ValueError(f"DGTD requires an existing Gmsh .geo or .msh file: {path}")

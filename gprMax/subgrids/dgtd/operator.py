@@ -78,7 +78,9 @@ def read_mesh(spec, dl=None, *, materials=(), export=False):
             if dl is None:
                 raise ValueError("match_yee requires a Yee grid spacing")
             options.update(spacing=(np.asarray(dl) / spec.length_scale).tolist(), labels=labels)
-        if spec.mesh_sizing is not None and spec.geometry.suffix.lower() == ".geo":
+        if spec.solid_cad is not None:
+            options["solid_cad"] = spec.solid_cad
+        if spec.mesh_sizing is not None and (spec.solid_cad is not None or spec.geometry.suffix.lower() == ".geo"):
             options["sizing"] = _sizing_options(spec, materials)
         if export:
             options["export"] = str(output.with_suffix(".msh"))
@@ -93,7 +95,7 @@ def read_mesh(spec, dl=None, *, materials=(), export=False):
             ],
             capture_output=True,
             text=True,
-            cwd=spec.geometry.parent,
+            cwd=spec.geometry.parent if spec.geometry else tmp,
         )
         if result.returncode:
             raise ValueError(f"Gmsh failed for {spec.geometry}: {result.stderr.strip()}")

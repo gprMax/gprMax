@@ -13,15 +13,15 @@ A 16 mm radius PEC sphere in vacuum is illuminated along +x with the electric fi
 Run from the repository root with the gprMax CUDA and Gmsh dependencies available. Use a fresh output directory. Each log records the solver timer used in the comparison. The commands below use PowerShell.
 
 ```powershell
-$out = 'testing/validation/pec_sphere_p2_rerun'
+$out = 'testing/dgtd/pec_sphere_p2_rerun'
 New-Item -ItemType Directory -Path $out -ErrorAction Stop | Out-Null
 foreach ($solver in 'fdtd90','fdtd','dg') {
     $sizes = if ($solver -eq 'dg') { 8,6,4 } else { 1.5,1,0.75 }
     foreach ($size in $sizes) {
         $tag = "${solver}_${size}mm".Replace('.', 'p')
-        python -u -m testing.validation.pec_p2_sweep $out $solver $size 2>&1 | Out-File "$out/$tag.log" -Encoding utf8
+        python -u -m testing.dgtd.pec_p2_sweep $out $solver $size 2>&1 | Out-File "$out/$tag.log" -Encoding utf8
         if ($LASTEXITCODE) { throw "$tag failed" }
     }
 }
-python -m testing.validation.plot_pec_p2_sweep $out
+python -m testing.dgtd.plot_pec_p2_sweep $out
 ```

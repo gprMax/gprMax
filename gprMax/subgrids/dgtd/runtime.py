@@ -92,7 +92,7 @@ class DGGeometry:
             [table[materials[str(name)]] for name in mesh["tet_names"]]
         )
         self.metadata = {
-            "geometry": str(spec.geometry),
+            "geometry": str(spec.geometry) if spec.geometry else "native Gmsh solids",
             "gmsh_version": str(mesh["gmsh_version"]),
             "mesh_sha256": op.mesh_hash,
             "length_scale": spec.length_scale,
@@ -107,12 +107,14 @@ class DGGeometry:
             "interface_time": spec.interface_time,
             "yee_host": "huygens" if hasattr(grid, "local_to_global") else "main",
             "match_yee": spec.match_yee,
-            "mesh_mode": "imported" if spec.geometry.suffix.lower() == ".msh" else "cad",
+            "mesh_mode": "imported" if spec.geometry and spec.geometry.suffix.lower() == ".msh" else "cad",
             "materials": json.dumps(materials),
             "boundaries": json.dumps(wall_ids),
             "impedance_sha256": json.dumps(wall_hashes),
         }
         self.native_output = None
+        if spec.solid_cad is not None:
+            self.metadata["cad_model"] = json.dumps(spec.solid_cad)
         if getattr(grid, "dgtd_region", None) is not None:
             self.metadata["id"] = grid.dgtd_region.id
         if "mesh_sizing" in mesh:
@@ -301,6 +303,8 @@ class DGTDRuntime:
             self.maxwell(i)
             self.return_current()
             if self.ports is not None:
+                for absorb in self.ports.backing_stages:
+                    absorb(a, b, self.dt)
                 self.ports.stage(self.time + RK_C[i] * self.dt)
             self.stage(a, b, self.dt)
         if self.dynamic_wall:

@@ -8,7 +8,7 @@ import numpy as np
 from matplotlib.collections import LineCollection, PolyCollection
 from matplotlib.patches import Circle
 from testing.validation.mie_pec import pec_sphere_bistatic_rcs
-from testing.validation.plot_sphere_farfield_study import (
+from testing.dgtd.plot_sphere_farfield_study import (
     ANGLE, FREQ, RADIUS, db, domain_rcs, incident_power, plt, read_fields,
     relative_error, rms, save, sigma, solve_time, write,
 )

@@ -61,9 +61,10 @@ testing/other_codes/cst/under_test/
 
 # Generated dielectric-sphere sweep and packaged copies of the horn figures
 /testing/validation/sphere_farfield_results/
-/testing/validation/dgtd_horn_results/five_case_figures/horn_figures.zip
-/testing/validation/dgtd_horn_results/yee_ramahi/*.log
-/testing/validation/pec_sphere_p2_results/*.log
+/testing/dgtd/sphere_farfield_results/
+/testing/dgtd/dgtd_horn_results/five_case_figures/horn_figures.zip
+/testing/dgtd/dgtd_horn_results/yee_ramahi/*.log
+/testing/dgtd/pec_sphere_p2_results/*.log
 
 # Test coverage files
 .pytest_cache/

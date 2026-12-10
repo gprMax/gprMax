@@ -1,4 +1,4 @@
-"""Power-conjugate DG terminal lifts and rectangular TE10 modal ports.
+"""Power-conjugate DG terminals and rectangular TE10 or numerical TEM ports.
 
 DG uses collocated E/H at integer times. The aperture projection uses the
 physical triangular mass matrix. An impedance boundary terminates a feed
@@ -131,22 +131,29 @@ def validate_modal_options(objects):
     for obj in objects:
         if type(obj).__name__ == "EigenmodePort":
             p = obj.kwargs
+            if "launch_offset" in p and "pml_backing" not in p:
+                raise ValueError("launch_offset requires a PML-backed numerical port")
             if list(np.atleast_1d(p["modes"])) != [1]:
-                raise ValueError("Native DG waveguide ports support the fundamental rectangular TE10 mode")
+                raise ValueError("Native DG waveguide ports currently support one fundamental mode")
+            # In a homogeneous TEM line the voltage-normalized aperture field
+            # is frequency independent. Its inner conductor fixes its polarity.
+            numerical_tem = "pml_backing" in p
+            tracking = str(p.get("tracking", "legacy")).lower()
             if (
-                str(p.get("tracking", "legacy")).lower() != "legacy"
+                tracking not in (("legacy", "auto") if numerical_tem else ("legacy",))
                 or str(p.get("verification", "fast")).lower() != "fast"
                 or p.get("tracking_config") is not None
                 or p.get("degenerate") is not None
                 or p.get("mode_polarizations") is not None
             ):
                 raise ValueError(
-                    "Native DG TE10 uses a fixed analytic polarization; modal tracking, verification='full', and degeneracy options require an FDFD port"
+                    "Native DG modal ports use a fixed polarization. Full modal verification, "
+                    "tracking controls and degeneracy options require an FDFD port."
                 )
             if p.get("plot_fields") not in (None, False):
-                raise ValueError("Native DG TE10 does not implement plot_fields=True")
+                raise ValueError("Native DG modal ports do not implement plot_fields=True")
         if type(obj).__name__ == "EigenmodeExcitation" and obj.kwargs.get("plot_waveform") not in (None, False):
-            raise ValueError("Native DG TE10 does not implement plot_waveform=True")
+            raise ValueError("Native DG modal ports do not implement plot_waveform=True")
 
 
 def _modal_waveform(excitation, band, dt, iterations, waveforms):
@@ -154,7 +161,7 @@ def _modal_waveform(excitation, band, dt, iterations, waveforms):
         return None
     p = excitation.kwargs
     if int(p["mode"]) != 1:
-        raise ValueError("Native DG rectangular waveguide excitation requires mode 1 (TE10)")
+        raise ValueError("Native DG waveguide excitation requires mode 1")
     if "amplitude" in p and "power" in p:
         raise ValueError("EigenmodeExcitation accepts amplitude or power")
     power = float(p.get("power", 1))
@@ -576,9 +583,12 @@ class NativePorts:
                 if number in numbers or number <= 0:
                     raise ValueError("DG eigenmode port numbers must be unique and positive")
                 numbers.add(number)
-                self.modal.append(
-                    _ModalPort(obj, drives.pop(number, None), band, op, backend, state, rhs, dt, iterations, waveforms)
-                )
+                mode = _ModalPort
+                if obj.kwargs.get("pml_backing") is not None:
+                    from .tem_port import TEMPort
+
+                    mode = TEMPort
+                self.modal.append(mode(obj, drives.pop(number, None), band, op, backend, state, rhs, dt, iterations, waveforms))
             if drives:
                 raise ValueError(f"Unknown excited DG eigenmode ports {sorted(drives)}")
         for name in ("VoltageSource", "TransmissionLine"):
@@ -598,6 +608,13 @@ class NativePorts:
                 term = _Lumped(obj, number, op, backend, state, rhs, dt, iterations, waveforms, integration_dt)
                 self.lumped.append(term)
         self.all = self.modal + self.lumped
+        layers = [p.pml for p in self.modal if hasattr(p, "pml")]
+        self.backing_nodes = np.concatenate([q.node_ids for q in layers]) if layers else np.empty(0, int)
+        if len(np.unique(self.backing_nodes)) != len(self.backing_nodes):
+            raise ValueError("Port backing layers overlap")
+        if any(integration_dt > q.dt_limit for q in layers):
+            raise ValueError("Reduce DG Courant or increase the port PML thickness")
+        self.backing_stages = [q.bind(backend, state, rhs) for q in layers]
         self.hard = [port for port in self.lumped if port.R == 0]
         for port in self.hard:
             for other in self.lumped:
@@ -609,6 +626,8 @@ class NativePorts:
                     raise ValueError("A hard DG voltage constraint must have its own gap and polarization")
 
     def assert_outside_pml(self, op, node_ids):
+        if np.intersect1d(self.backing_nodes, node_ids).size:
+            raise ValueError("Domain and port backing PML overlap")
         if len(node_ids):
             pml_elements = np.unique(node_ids // op.n)
             for port in self.all:
@@ -625,6 +644,8 @@ class NativePorts:
 
     def bind_interval_fields(self, backend, mean):
         """Bind terminal feedback to the AB predictor's mean over this interval."""
+        if self.backing_stages:
+            raise ValueError("Numerical TEM port backing requires RK4")
         for port in self.lumped:
             if port.R == 0:
                 raise ValueError("A constrained zero-resistance DG voltage source requires RK4")
@@ -666,7 +687,7 @@ class NativePorts:
                 Normal=port.normal,
                 ModeIndices=[1],
                 IsSource=port in driven,
-                Mode="rectangular_TE10",
+                Mode=getattr(port, "mode_name", "rectangular_TE10"),
                 P1=port.corners[0],
                 P2=port.corners[1],
                 BandMinHz=port.band.fmin,
@@ -690,6 +711,11 @@ class NativePorts:
                     DriveDelays=[drive.get("delay_s", 0.0)],
                     DriveWaveformIDs=[drive.get("waveform", "auto")],
                 )
+            if hasattr(port, "pml"):
+                g.attrs["Termination"] = "Cartesian PML backing"
+                g.attrs["PMLThickness_m"] = port.pml.thickness.max()
+                g.attrs["LaunchOffset_m"] = port.launch_offset
+                g.attrs["CrossSectionFEMOrder"] = 2
             for key, values in dict(
                 time=times,
                 frequency=port.band.dft_frequencies,

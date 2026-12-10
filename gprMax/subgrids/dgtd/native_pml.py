@@ -16,9 +16,10 @@ class NativePML:
     We integrate u'=r+q and q'=(d_i-d_j-d_k)r-d_j*d_k*u-(d_j+d_k)q.
     """
 
-    def __init__(self, op, thickness):
+    def __init__(self, op, thickness, elements=None):
         self.thickness = np.asarray(thickness, dtype=float).reshape(2, 3)
-        lower, upper = op.xyz.min(axis=(0, 1)), op.xyz.max(axis=(0, 1))
+        selected = op.xyz if elements is None else op.xyz[elements]
+        lower, upper = selected.min(axis=(0, 1)), selected.max(axis=(0, 1))
         if np.any(self.thickness.sum(axis=0) >= upper - lower):
             raise ValueError("Opposite DGTD PMLs must leave a positive interior width")
         self.dt_limit = np.inf
@@ -39,6 +40,8 @@ class NativePML:
                 if width:
                     grade = np.maximum(0, 1 - distance / width) ** 3
                     rates[:, :, axis] += -2 * np.log(1e-6) * speed / width * grade
+        if elements is not None:
+            rates[~np.isin(np.arange(op.k), elements)] = 0
         active = np.any(rates > 0, axis=2)
         if np.any(op.medium[active.any(axis=1), 2:4]):
             raise ValueError("Native DGTD Cartesian PML requires lossless material in PML elements")

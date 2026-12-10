@@ -7,7 +7,7 @@ from time import perf_counter
 
 import gprMax as g
 import h5py
-from testing.validation.sphere_farfield_study import CENTER, RADIUS, receivers
+from testing.dgtd.sphere_farfield_study import CENTER, RADIUS, receivers
 from gprMax.subgrids.dgtd.scattered_wave import ScatteredRickerPlaneWave
 
 

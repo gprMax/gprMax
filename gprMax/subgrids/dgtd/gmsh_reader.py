@@ -196,16 +196,24 @@ def _generate_graded_mesh(gmsh, sizing):
     return report
 
 
-def extract(path, spacing=None, labels=(), export=None, sizing=None):
+def extract(path, spacing=None, labels=(), export=None, sizing=None, solid_cad=None):
     import gmsh
 
     gmsh.initialize([], readConfigFiles=False)
     try:
         gmsh.option.setNumber("General.Terminal", 0)
         gmsh.option.setNumber("General.NumThreads", 1)
-        gmsh.open(str(path))
+        if solid_cad is None:
+            gmsh.open(str(path))
+        else:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("solid_cad", Path(__file__).with_name("solid_cad.py"))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            gmsh.model.add("DG solids")
+            module.build(gmsh, **solid_cad)
         sizing_report = None
-        if path.suffix.lower() == ".geo":
+        if solid_cad is not None or path.suffix.lower() == ".geo":
             if sizing is not None:
                 gmsh.model.mesh.clear()  # A .geo can itself contain a Mesh command.
             if spacing is not None:

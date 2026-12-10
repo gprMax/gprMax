@@ -1,5 +1,6 @@
 """Geometry-first DG Maxwell model with no owning Yee grid."""
 
+import json
 import logging
 from functools import partial
 from pathlib import Path
@@ -32,7 +33,6 @@ def _objects(scene):
         *scene.single_use_objects,
         *scene.grid_objects,
         *scene.output_objects,
-        *scene.geometry_objects,
         *scene.dgtd_domain.children,
     ]
     accepted = (
@@ -144,6 +144,8 @@ def _advance(backend, op, medium, children, pml, h5):
             if prescribe is not None:
                 prescribe(rk_time + c * h)
             maxwell(stage)
+            for absorb in ports.backing_stages:
+                absorb(a, b, h)
             if pml_stage is not None:
                 pml_stage(a, b, h)
             ports.stage(rk_time + c * h)
@@ -236,7 +238,7 @@ def run_domain(scene, model_config):
         raise ValueError("Standalone DGTD supports Cython/OpenMP or CUDA")
     if config.sim_config.study is not None:
         raise ValueError("Native DGTD does not yet support automated study port activation")
-    spec = region.make_spec((*scene.grid_objects, *scene.output_objects))
+    spec = region.make_spec((*scene.grid_objects, *scene.output_objects), scene_geometry=scene.geometry_objects)
     backend_name = region.solver.backend if region.solver is not None else "auto"
     if backend_name not in (None, "auto", "cython" if solver == "cpu" else "cuda", solver):
         raise ValueError("DGTDSolver backend conflicts with the gprMax.run device selection")
@@ -311,7 +313,7 @@ def run_domain(scene, model_config):
             group.attrs.update(
                 backend="OpenMP" if solver == "cpu" else "CUDA",
                 order=spec.order,
-                geometry=str(spec.geometry),
+                geometry=str(spec.geometry) if spec.geometry else "native Gmsh solids",
                 tetrahedra=op.k,
                 time_integrator=spec.time_integrator,
                 courant=spec.courant,
@@ -319,6 +321,8 @@ def run_domain(scene, model_config):
                 pml_thickness_m=pml.thickness.ravel(),
                 pml_formulation="Cartesian UPML" if len(pml.node_ids) else "none",
             )
+            if spec.solid_cad is not None:
+                group.attrs["cad_model"] = json.dumps(spec.solid_cad)
             _write_mesh(group, mesh, op)
             _solve(op, medium, children, pml, h5, model_config, solver)
         temporary.replace(path)
