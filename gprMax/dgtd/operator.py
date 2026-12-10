@@ -104,6 +104,8 @@ def read_mesh(spec, dl=None, *, materials=(), export=False):
         if export:
             data["msh_file"] = output.with_suffix(".msh").read_bytes()
     data["vertices"] *= spec.length_scale
+    if any(spec.origin):
+        data["vertices"] += spec.origin
     if spec.bounds is not None:
         used = data["vertices"][np.unique(data["tet"])]
         bounds = np.array([used.min(axis=0), used.max(axis=0)])

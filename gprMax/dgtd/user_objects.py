@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import DGTDMeshSizing, DGTDRegionSpec
+from . import DGTDMeshSizing, DGTDRegionSpec, _geometry_origin
 
 
 # (elements per material wavelength, interface/bulk ratio, growth, points/circle).
@@ -29,13 +29,18 @@ class GmshGeometry:
 
     Physical volume names select materials. Physical surface names select PEC,
     PMC, SIBC, interior interfaces or Yee coupling. Maps override these names.
-    length_scale converts CAD coordinates to metres.
+    length_scale converts CAD coordinates to metres. origin places the CAD
+    origin in global metres: global_point = origin + length_scale * cad_point.
     """
 
     path: Path | str
     materials: dict = field(default_factory=dict)
     boundaries: dict = field(default_factory=dict)
     length_scale: float = 1.0
+    origin: tuple[float, float, float] = (0.0, 0.0, 0.0)
+
+    def __post_init__(self):
+        object.__setattr__(self, "origin", _geometry_origin(self.origin))
 
 
 @dataclass(frozen=True)
@@ -233,6 +238,7 @@ class _Region:
             geometry=geo.path if geo else None,
             solid_cad=cad,
             length_scale=geo.length_scale if geo else 1.0,
+            origin=geo.origin if geo else (0.0, 0.0, 0.0),
             materials=geo.materials if geo else {},
             boundaries=geo.boundaries if geo else {},
             order=self.solver.field_order,

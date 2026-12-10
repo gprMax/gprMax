@@ -19,6 +19,10 @@ discretization error and run cost. Use a DGTD subgrid when the fitted geometry
 is localized and you want to keep a Yee exterior. Use :doc:`DGTD` when
 you want one tetrahedral domain throughout, or for a first introduction
 to materials, feeds and mesh presets. Testing of the Yee–DGTD interface is ongoing.
+The :ref:`DGTD argument tables <dgtd-api-reference>` give the subgrid
+coupling options and the placement convention for imported meshes. Set
+``GmshGeometry(origin=...)`` in global metres, including for a DGTD
+subgrid hosted inside a Huygens subgrid.
 
 A first example with a monopole in a Yee domain
 ===============================================

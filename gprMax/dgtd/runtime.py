@@ -73,6 +73,7 @@ class DGGeometry:
             "gmsh_version": str(mesh["gmsh_version"]),
             "mesh_sha256": op.mesh_hash,
             "length_scale": spec.length_scale,
+            "origin": spec.origin,
             "order": spec.order,
             "tetrahedra": op.k,
             "nodes_per_element": op.n,

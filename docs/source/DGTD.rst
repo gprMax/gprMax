@@ -7,6 +7,7 @@ Finite-difference time-domain (FDTD) and discontinuous Galerkin time-domain
 can measure the reflected pulse at an antenna feed and obtain a frequency
 response from a single broadband run with either method. The first choice
 is how to represent the antenna in space.
+For constructor arguments, units and defaults, see :ref:`dgtd-api-reference`.
 
 Choosing between FDTD and DGTD
 ==============================
@@ -224,15 +225,23 @@ the dielectric volume and fits the triangular faces to the patch edges.
    region.add(g.Plate(p1=(0.034, 0.036, 0.0416), p2=(0.058, 0.056, 0.0416),
                       material_id="pec"))
 
-For an existing CAD model, the equivalent declaration on a fresh region
-could be as follows. The names on the left are physical groups in the
-Gmsh file. The names on the right belong to gprMax.
+Suppose the complete Gmsh model is drawn in millimetres with the feed
+centre at its local origin. To place that feed at (30, 40, 20) mm in the
+simulation, import the geometry on a fresh region as follows. The names
+on the left are Gmsh physical groups. Those on the right belong to gprMax.
 
 .. code-block:: python
 
    region.add(g.GmshGeometry("patch.geo", length_scale=1e-3,
+                             origin=(0.030, 0.040, 0.020),
                              materials={"board": "substrate"},
                              boundaries={"metal": "pec"}))
+
+For example, the CAD point (−5, 0, 2) mm now lies at (25, 40, 22) mm.
+Supply port, source and monitor positions in that global frame. The file
+describes the whole meshed region, including the surrounding field volume.
+If you give the region explicit corners, gprMax checks them against the
+placed mesh. The same placement applies to an imported ``.msh``.
 
 Feed
 ====
@@ -701,3 +710,652 @@ Run either gprMax solver from the repository root.
    contain eleven frequencies. The
    :download:`complex reflection samples <../../testing/dgtd/microstrip_patch/s11.csv>`
    include the finer sweep around resonance.
+
+.. _dgtd-api-reference:
+
+DGTD Python API reference
+=========================
+
+Use these tables when writing a standalone domain or a DGTD subgrid. Coordinates and lengths are in metres unless an argument specifies CAD units. Add each declaration to its owning region with ``region.add(...)``. Source positions, port planes and measuring surfaces share the global coordinate system.
+
+DGTDDomain
+----------
+
+Add one ``g.DGTDDomain(...)`` to the scene to use DGTD throughout the simulation.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``p1``, ``p2``
+     - Both ``None``
+     - Lower and upper three-component corners of the entire domain, including PML. Native solids require both. For an imported mesh, omit both to use its extent or supply both to check it after placement. Negative coordinates are valid.
+   * - ``id``
+     - ``"dgtd"``
+     - Nonempty region name without path separators.
+
+SubGridDGTD
+-----------
+
+Add ``g.SubGridDGTD(...)`` to a Yee scene or a ``SubGridHSG``. The enclosing host supplies the grid spacing and exterior absorber. See :doc:`DGTD_subgrid` for interface placement.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``p1``, ``p2``
+     - Both ``None``
+     - Lower and upper corners in global metres, including on a nested host. Supply both for native solids. Imported mesh bounds can be inferred. Coupling faces must meet the host lattice.
+   * - ``id``
+     - ``"dgtd"``
+     - Nonempty region name without path separators.
+   * - ``interface_flux``
+     - ``"alternating"``
+     - ``"alternating"`` returns the DG magnetic trace. ``"characteristic"`` adds damping of the tangential electric-field mismatch.
+   * - ``interface_time``
+     - ``"held"``
+     - ``"held"`` uses the exterior circulation during the DG update. ``"symmetric"`` splits the exterior update equally before and after it. Both interface arguments are keyword-only.
+
+GmshGeometry
+------------
+
+Import the complete field volume from CAD or a saved mesh. Use ``global_point = origin + length_scale * cad_point`` for each node. Geometry-only previews retain the file’s local coordinates and CAD units. Reimport a preview with the same scale and origin to reproduce its placement. HDF5 vertices are already in global metres.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``path``
+     - Required
+     - Path to a ``.geo`` model with physical groups or a ``.msh`` file containing labelled linear tetrahedra and boundary triangles.
+   * - ``materials``
+     - ``{}``
+     - Mapping from physical volume names to gprMax material IDs. An unmapped name is its own material ID.
+   * - ``boundaries``
+     - ``{}``
+     - Mapping from physical surface names to wall or interface IDs, such as ``pec``, ``pmc``, ``yee``, ``interface`` or a declared surface-impedance ID.
+   * - ``length_scale``
+     - ``1.0``
+     - Positive metres per CAD unit. Use ``1e-3`` for a drawing in millimetres.
+   * - ``origin``
+     - ``(0, 0, 0)``
+     - Three finite global coordinates in metres. They locate the file’s local zero, which may lie anywhere relative to the mesh.
+
+DGTDMesh
+--------
+
+Use this command for native solids or a ``.geo`` file. A ``.msh`` file already supplies the discretization. Preset sizes stay fixed when you change the field order.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``preset``
+     - ``"normal"``
+     - In increasing resolution: ``extremely_coarse``, ``extra_coarse``, ``coarser``, ``coarse``, ``normal``, ``fine``, ``finer``, ``extra_fine``, ``extremely_fine``. ``very_coarse`` and ``very_fine`` are aliases for the corresponding ``extra_`` presets.
+   * - ``max_frequency``
+     - Inferred
+     - Highest frequency to resolve, in Hz. By default gprMax takes the maximum of available eigenmode-band limits, NTFF frequencies and four times the characteristic frequency of eligible waveforms. Set it explicitly when the model supplies none of these.
+   * - ``elements_per_wavelength``
+     - Preset
+     - Positive target number of bulk edges per material phase wavelength.
+   * - ``interface_factor``
+     - Preset
+     - Multiplier in (0, 1] applied to the smaller adjacent bulk size at a material jump or wall.
+   * - ``growth_rate``
+     - Preset
+     - Size-transition control, at least 1. Values closer to 1 extend the fine mesh farther from a boundary.
+   * - ``curvature_points``
+     - Preset
+     - Integer of at least 3 giving the requested number of points per circle.
+   * - ``min_size``, ``max_size``
+     - Both ``None``
+     - Positive lower and upper limits on the size target in metres. Geometry can still force shorter edges.
+   * - ``boundary_size``
+     - ``None``
+     - Positive upper size target in metres at material jumps and walls.
+   * - ``match_yee``
+     - ``False``
+     - Boolean for a subgrid. Mesh each rectangular coupling face with triangles fitted to the owning Yee cells.
+
+DGTDSolver
+----------
+
+Add this command when changing the polynomial representation, time update or backend.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``field_order``
+     - ``2``
+     - Integer 1–4. P2 uses a quadratic field in each tetrahedron.
+   * - ``time_integrator``
+     - ``"rk4"``
+     - ``"rk4"``, ``"ab3"`` (uniform) or ``"lts-ab3"`` (two rates). Use RK4 for a PML-backed eigenmode port, a hard voltage constraint or the standalone scattered plane wave. Coupled native drives also require RK4.
+   * - ``courant``
+     - Integrator-dependent
+     - Fraction of the DG stability estimate, in (0, 1]. Defaults to 0.75 for RK4 and 0.25 for either AB3 method.
+   * - ``backend``
+     - ``"auto"``
+     - Use the backend selected by ``g.run``. Explicit choices ``"cython"`` (alias ``"cpu"``) and ``"cuda"`` must agree with the run device.
+
+ScatteredRickerPlaneWave
+------------------------
+
+Standalone scattering source for PEC and lossless nonmagnetic dielectric targets in vacuum. It prescribes a unit-amplitude pulse travelling along +x, polarized along z. Use RK4 and a vacuum PML on all six sides.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``frequency``
+     - Required
+     - Positive Ricker peak spectral frequency in Hz.
+   * - ``origin``
+     - Required
+     - Global (x, y, z) reference point in metres for the incident pulse.
+   * - ``delay``
+     - Required
+     - Positive time in seconds when the incident pulse peaks at that point.
+
+EigenmodePort
+-------------
+
+Use a straight PEC-enclosed feed with a conformal reference plane. Supplying ``pml_backing`` selects the numerical eigenmode port. The rectangular end-face option used in the horn example instead uses the analytical fundamental TE10 mode.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``port``
+     - Required
+     - Unique positive integer port number.
+   * - ``p1``, ``p2``
+     - Required
+     - Opposite corners of the axis-aligned port aperture in global metres. One coordinate is equal at both corners.
+   * - ``direction``
+     - Required
+     - ``"+"`` or ``"-"`` along the aperture-normal coordinate, pointing into the device.
+   * - ``modes``
+     - Required
+     - Positive integer N for modes 1 through N, or an increasing tuple of distinct mode indices. For the analytical end face use ``(1,)``.
+   * - ``pml_backing``
+     - Optional
+     - Positive axial PML thickness in metres behind the numerical port. Provide enough straight guide for the launch offset and absorbing layer.
+   * - ``launch_offset``
+     - ``0.4 * pml_backing``
+     - Nonnegative separation in metres from the reference plane toward the backing, for the numerical port.
+   * - ``anchors``
+     - ``"auto"``
+     - Numerical port: optional additional tracking frequencies in Hz within the band. The analytical end face accepts one matching frequency.
+   * - ``tracking_config``
+     - ``None``
+     - Optional numerical tracking controls: ``residual_tolerance``, ``extra_candidates``, ``cluster_gap``, ``tracking_overlap``, ``max_depth``, ``min_relative_step`` and ``max_solves``.
+   * - ``tracking``, ``verification``
+     - Automatic / fast
+     - For the numerical port keep automatic tracking and fast verification. The implementation chooses the polarization basis at degeneracies.
+
+EigenmodeBand
+-------------
+
+Declare one band for the native eigenmode ports on a region.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``id``
+     - Required
+     - Nonempty band name without whitespace.
+   * - ``fmin``, ``fmax``, ``points``
+     - Required
+     - Positive frequency limits in Hz and the number of samples. The highest frequency must be below Nyquist.
+   * - ``frequencies``
+     - Optional
+     - Additional DFT frequencies in Hz within the band.
+   * - ``spectral_threshold``
+     - ``1e-3``
+     - Spectral threshold between zero and one for excitation bandwidth checks.
+   * - ``transition``
+     - ``"auto"``
+     - Automatic or positive transition width in Hz for the generated pulse.
+
+EigenmodeExcitation
+-------------------
+
+One driven channel yields one S-matrix column. Simultaneously driven DG ports use a common base waveform.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``port``, ``mode``
+     - Required
+     - Port number and one of the modes requested on that port.
+   * - ``waveform``
+     - ``"auto"``
+     - Use the band-generated pulse or name a ``Waveform`` on this region.
+   * - ``power``, ``amplitude``
+     - Unit drive
+     - Supply one of positive power in watts or a nonzero modal amplitude. With neither supplied the power setting is 1 W.
+   * - ``phase_deg``, ``delay_s``
+     - Both ``0``
+     - Drive phase in degrees and time delay in seconds.
+
+VoltageSource
+-------------
+
+The DG terminal measures voltage from the average axial electric field over its physical gap.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``p1``, ``polarisation``
+     - Required
+     - Point inside the gap in global metres and electric-field direction (``x``, ``y`` or ``z``).
+   * - ``waveform_id``
+     - Required
+     - ID of a waveform declared for the region.
+   * - ``gap``
+     - ``None``
+     - Physical volume name in the Gmsh mesh. The named volume defines the gap average. With no name the tetrahedron containing ``p1`` defines it.
+   * - ``start``, ``stop``
+     - Both ``None``
+     - Optional drive interval in seconds. Supply both, with ``0 <= start < stop``.
+   * - ``resistance``
+     - Required
+     - Series resistance in ohms. Zero imposes a hard voltage constraint and requires RK4.
+   * - ``id``
+     - Automatic
+     - Optional output port ID.
+   * - ``reference_impedance``
+     - ``50`` Ω for a hard source
+     - Positive reporting impedance for a zero-resistance source. A finite-resistance source uses its series resistance.
+   * - ``spectrum_limit``
+     - ``10``
+     - Resolution threshold in elements per wavelength for reporting the spectrum, or ``"nyquist"``.
+
+TransmissionLine
+----------------
+
+The DG line loads the gap with a matched semi-infinite line and records its incident and total voltage and current.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``p1``, ``polarisation``
+     - Required
+     - Point inside the gap in global metres and electric-field direction (``x``, ``y`` or ``z``).
+   * - ``waveform_id``
+     - Required
+     - ID of a waveform declared for the region.
+   * - ``gap``
+     - ``None``
+     - Physical volume name in the Gmsh mesh. The named volume defines the gap average. With no name the tetrahedron containing ``p1`` defines it.
+   * - ``start``, ``stop``
+     - Both ``None``
+     - Optional drive interval in seconds. Supply both, with ``0 <= start < stop``.
+   * - ``resistance``
+     - Required
+     - Positive characteristic resistance in ohms.
+
+PMLThickness
+------------
+
+For a standalone DGTD domain this declares Cartesian UPML inside the meshed box. A coupled model uses the host’s exterior PML.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``thickness_m``
+     - One thickness form required
+     - Physical thickness in metres, scalar or six values in (x−, y−, z−, x+, y+, z+) order. Use zero for a side without absorption.
+   * - ``thickness``
+     - Alternative to ``thickness_m``
+     - Nonnegative integer or six integers in the same order. On a standalone DG mesh each count represents the median tetrahedral edge length.
+
+PMLProps
+--------
+
+Existing scripts can specify the standalone absorber with this count-based command. Use ``PMLThickness(thickness_m=...)`` to keep physical thickness fixed during mesh refinement.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``thickness``
+     - Optional
+     - One nonnegative integer count shared by all six sides.
+   * - ``x0``, ``y0``, ``z0``, ``xmax``, ``ymax``, ``zmax``
+     - Alternative to ``thickness``
+     - Supply all six counts to set the sides independently.
+   * - ``formulation``
+     - ``None``
+     - Leave unset for the native Cartesian UPML.
+
+Material
+--------
+
+A bulk DG region accepts a scalar, nondispersive material law. The arguments retain their FDTD names.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``id``
+     - Required
+     - Material name used by geometry or an imported volume mapping.
+   * - ``er``, ``mr``
+     - Required
+     - Positive relative permittivity and permeability.
+   * - ``se``, ``sm``
+     - Required
+     - Finite nonnegative electric conductivity (S/m) and magnetic conductivity (Ω/m).
+
+MaterialFromDatabase
+--------------------
+
+Use a database entry whose resolved bulk properties satisfy the DG material law above.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``database``, ``material``
+     - Required
+     - Database name or local database path and the material entry key.
+   * - ``id``
+     - Entry name
+     - Optional local material ID used for geometry assignments.
+
+SurfaceImpedance
+----------------
+
+Assign the law to an opaque conductor or sheet by its ID. Imported meshes apply the same law through the physical surface mapping. See :doc:`impedance_surfaces` for the fitting options.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``id``
+     - Required
+     - Boundary-law identifier.
+   * - ``resistance``, ``preset``, ``conductivity``
+     - Supply one
+     - Constant surface resistance in ohms, a metal preset such as ``"copper"``, or bulk conductivity in S/m for a fitted metal law.
+   * - ``fit_frequency_range``
+     - For a metal fit
+     - Pair of positive frequencies in Hz covering the operating band.
+   * - ``fit_order``, ``fit_tolerance``, ``plot_fit``
+     - ``"auto"`` / ``0.002`` / ``False``
+     - Order and error tolerance for the rational fit, and a boolean to plot it.
+
+Native geometry objects
+-----------------------
+
+These constructors use the same physical dimensions as their FDTD counterparts. DGTD builds their boundaries in Gmsh and assigns a single ``material_id`` to each part. All coordinates and radii below are in metres. Add overlapping solids in construction order; later solids take precedence. The argument lists below describe the native DG geometry inputs.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 46 30
+
+   * - Object
+     - Arguments
+     - Interpretation
+   * - ``Box``
+     - ``p1``, ``p2``, ``material_id``
+     - Opposite corners.
+   * - ``Cylinder``
+     - ``p1``, ``p2``, ``r``, ``material_id``
+     - End centres and radius.
+   * - ``Cone``
+     - ``p1``, ``p2``, ``r1``, ``r2``, ``material_id``
+     - End centres and end radii.
+   * - ``Sphere``
+     - ``p1``, ``r``, ``material_id``
+     - Centre and radius.
+   * - ``Ellipsoid``
+     - ``p1``, ``xr``, ``yr``, ``zr``, ``material_id``
+     - Centre and three semiaxes.
+   * - ``CylindricalSector``
+     - ``normal``, ``ctr1``, ``ctr2``, ``extent1``, ``extent2``, ``r``, ``start``, ``end``, ``material_id``
+     - Axis, transverse centre, axial limits, radius, starting angle and angular sweep in degrees.
+   * - ``Helix``
+     - ``p1``, ``p2``, ``coil_radius``, ``wire_radius``, ``pitch``, ``turns``, ``handedness``, ``material_id``
+     - Axis direction from p1 to p2. Handedness is ``"r"`` or ``"l"``.
+   * - ``ThinWire``
+     - ``p1``, ``p2``, ``radius``
+     - PEC cylinder with a resolved physical radius.
+   * - ``Plate``
+     - ``p1``, ``p2``, ``material_id``
+     - Opposite corners of an axis-aligned sheet.
+   * - ``Triangle``
+     - ``p1``, ``p2``, ``p3``, ``thickness``, ``material_id``
+     - Three corners and extrusion thickness. Zero thickness gives a sheet.
+
+NTFFSurface
+-----------
+
+Collect equivalent currents on an axis-aligned box cutting through the tetrahedra. Use a homogeneous, lossless exterior and enclose all material contrasts for a closed surface.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``p1``, ``p2``, ``id``
+     - Required
+     - Lower and upper corners in global metres and the surface name.
+   * - ``origin``
+     - Box centre
+     - Global reference point in metres for far-field phase.
+   * - ``omit_faces``
+     - Empty
+     - Face names to exclude from the integral, chosen from ``x0``, ``xmax``, ``y0``, ``ymax``, ``z0`` and ``zmax``.
+
+NTFFFrequencyTransform
+----------------------
+
+Accumulate the DG traces at the requested frequencies.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``surface_id``, ``id``
+     - Required
+     - Existing surface name and unique transform name.
+   * - ``frequencies``
+     - Required
+     - Distinct frequency samples in Hz between zero and Nyquist.
+   * - ``window``
+     - ``"rectangular"``
+     - Time window for the transform. Port-normalized gain and efficiency require a rectangular window.
+   * - ``save_surface_dft``
+     - ``True``
+     - Store quadrature points, normals, weights and transformed electric and magnetic surface currents.
+   * - ``plane_wave_index``
+     - ``None``
+     - Leave unset for native DGTD. For absolute scattering cross section, use the incident-spectrum normalization in :ref:`dgtd-scattered-plane-wave`.
+
+NTFFFarField
+------------
+
+Sample the complex far field at paired observation angles.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``theta``, ``phi``
+     - Required
+     - Polar angle from +z (0–180°) and azimuth from +x toward +y. Supply scalars or broadcastable arrays in degrees.
+   * - ``transform_id``, ``id``
+     - Required / automatic
+     - Transform name and optional name for the output.
+   * - ``outputs``
+     - ``Etheta``, ``Ephi``
+     - Sequence of field components or derived quantities such as ``directivity_dbi`` or ``realized_gain_dbi``. Gain and efficiency require ``NTFFAntennaPorts``.
+
+NTFFFarFieldArray
+-----------------
+
+Sample a product grid of polar angles and azimuths. This is an array of observation directions.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``theta_start``, ``theta_stop``, ``theta_step``
+     - Required
+     - First and last polar angles (degrees) and positive increment.
+   * - ``phi_start``, ``phi_stop``, ``phi_step``
+     - Required
+     - First and last azimuths (degrees) and positive increment.
+   * - ``transform_id``, ``id``, ``outputs``
+     - As for ``NTFFFarField``
+     - Transform name, optional output name and quantities to record.
+
+NTFFAntennaPorts
+----------------
+
+Use incident and accepted power from the region’s ports to normalize antenna gain and efficiency.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``transform_id``
+     - Required
+     - Name of a rectangular-window frequency transform.
+   * - ``port_ids``
+     - Required
+     - Distinct local output IDs of the antenna ports, e.g. ``('port1',)``. Each transform frequency must be sampled at every associated eigenmode port.
+
+DGTDRegionSpec
+--------------
+
+Lower-level specification for code that constructs a DG region directly. The domain and subgrid builders assemble this object from the declarations above.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``geometry``
+     - Required
+     - Path to the labelled ``.geo`` or ``.msh``. Native builders supply ``None`` and a ``solid_cad`` description.
+   * - ``materials``, ``boundaries``
+     - Empty mappings
+     - Physical group mappings as for ``GmshGeometry``.
+   * - ``length_scale``, ``origin``
+     - ``1.0`` / ``(0, 0, 0)``
+     - Metres per CAD unit and global position of the file origin. Native solids already use global metres.
+   * - ``bounds``, ``solid_cad``
+     - Both ``None``
+     - Optional pair of global corners for checking the mesh and optional native CAD description generated by the region builder.
+   * - ``order``, ``time_integrator``, ``courant``
+     - ``2`` / ``"rk4"`` / inferred
+     - Polynomial order, stepping method and stability factor as for ``DGTDSolver``.
+   * - ``mesh_sizing``, ``match_yee``
+     - ``None`` / ``False``
+     - Optional ``DGTDMeshSizing`` object for CAD and flag for host-matched triangulation.
+   * - ``interface_flux``, ``interface_time``
+     - ``"alternating"`` / ``"held"``
+     - Coupling choices as for ``SubGridDGTD``.
+
+DGTDMeshSizing
+--------------
+
+Lower-level sizing parameters for ``DGTDRegionSpec``. For a named resolution preset in a model script, use ``DGTDMesh``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``max_frequency``
+     - Required
+     - Positive design frequency in Hz.
+   * - ``elements_per_wavelength``
+     - ``10 / order``
+     - Positive target number of elements per phase wavelength.
+   * - ``interface_factor``, ``growth_rate``, ``curvature_points``
+     - ``0.6`` / ``1.4`` / ``24``
+     - Interface refinement, size transition and minimum points per circle as for ``DGTDMesh``.
+   * - ``min_size``, ``max_size``, ``boundary_size``
+     - All ``None``
+     - Optional positive size limits in metres as for ``DGTDMesh``.
+   * - ``preset``
+     - ``None``
+     - Preset label recorded with the resolved sizing values. ``DGTDMesh`` resolves the preset into numerical values.

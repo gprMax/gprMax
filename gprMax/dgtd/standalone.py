@@ -314,6 +314,8 @@ def run_domain(scene, model_config):
                 backend="OpenMP" if solver == "cpu" else "CUDA",
                 order=spec.order,
                 geometry=str(spec.geometry) if spec.geometry else "native Gmsh solids",
+                length_scale=spec.length_scale,
+                origin=spec.origin,
                 tetrahedra=op.k,
                 time_integrator=spec.time_integrator,
                 courant=spec.courant,

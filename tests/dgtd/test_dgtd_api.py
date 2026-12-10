@@ -49,11 +49,24 @@ def test_signed_domain_measured_bounds(tmp_path, monkeypatch):
     geo = tmp_path / "negative.geo"
     geo.write_text(BOX.replace("36,36,36", "-6,-6,-6").replace('"yee"', '"pec"'))
     monkeypatch.setattr(config, "sim_config", SimpleNamespace(em_consts=config.SimulationConfig.em_consts))
-    owner = g.DGTDDomain(p1=(-0.006,) * 3, p2=(0.006,) * 3)
-    owner.add(g.GmshGeometry(geo, length_scale=0.001))
+    origin = (-0.010, 0.020, 0.001)
+    owner = g.DGTDDomain(p1=np.subtract(origin, 0.006), p2=np.add(origin, 0.006))
+    owner.add(g.GmshGeometry(geo, length_scale=0.001, origin=origin))
     owner.add(g.DGTDMesh(max_frequency=1e9, max_size=0.006, boundary_size=0.003))
-    mesh = read_mesh(owner.make_spec(), materials=[Material(0, "free_space")])
+    mesh = read_mesh(owner.make_spec(), materials=[Material(0, "free_space")], export=True)
     np.testing.assert_allclose(mesh["vertices"].min(axis=0), owner.p1)
+    np.testing.assert_allclose(mesh["vertices"].max(axis=0), owner.p2)
+    preview = tmp_path / "preview.msh"
+    preview.write_bytes(mesh["msh_file"])
+    local = g.DGTDDomain()
+    local.add(g.GmshGeometry(preview, length_scale=0.001))
+    unplaced = read_mesh(local.make_spec())
+    np.testing.assert_allclose(unplaced["vertices"] + origin, mesh["vertices"])
+    saved = g.DGTDDomain(owner.p1, owner.p2)
+    saved.add(g.GmshGeometry(preview, length_scale=0.001, origin=origin))
+    imported = read_mesh(saved.make_spec())
+    for key in ("vertices", "tet", "tri", "tet_group", "tri_group", "tet_names", "tri_names"):
+        np.testing.assert_array_equal(imported[key], mesh[key])
     assert json.loads(str(mesh["mesh_sizing"]))["boundary_size"] == 0.003
     wrong = g.DGTDDomain(p1=(0,) * 3, p2=(0.012,) * 3)
     wrong.add(owner.geometry)
@@ -62,9 +75,15 @@ def test_signed_domain_measured_bounds(tmp_path, monkeypatch):
         read_mesh(wrong.make_spec(), materials=[Material(0, "free_space")])
 
 
+@pytest.mark.parametrize("origin", [1, (1, 2), (1, 2, 3, 4), (0, np.nan, 0), (np.inf, 0, 0), ("a", "b", "c")])
+def test_invalid_geometry_origin(origin):
+    with pytest.raises(ValueError, match="origin"):
+        g.GmshGeometry("box.geo", origin=origin)
+
+
 def _run_coupled(tmp_path, nested, gpu=None):
     geo = tmp_path / "dk.geo"
-    geo.write_text(BOX)
+    geo.write_text(BOX.replace("36,36,36", "-6,-6,-6"))
     scene = g.Scene()
     for obj in (
         g.Domain(p1=(0.09,) * 3),
@@ -75,7 +94,7 @@ def _run_coupled(tmp_path, nested, gpu=None):
     ):
         scene.add(obj)
     region = g.SubGridDGTD(p1=(0.036,) * 3, p2=(0.048,) * 3, id="core")
-    region.add(g.GmshGeometry(geo, length_scale=0.001))
+    region.add(g.GmshGeometry(geo, length_scale=0.001, origin=(0.042,) * 3))
     region.add(g.DGTDMesh("coarse", match_yee=not nested))
     region.add(g.Waveform(wave_type="sine", freq=2e9, amp=1, id="drive"))
     region.add(g.VoltageSource(p1=(0.042,) * 3, polarisation="z", resistance=500, waveform_id="drive", id="feed"))
@@ -103,6 +122,8 @@ def _run_coupled(tmp_path, nested, gpu=None):
     with h5py.File(output.with_suffix(".h5")) as h5:
         group = h5["subgrids/fine/dgtd" if nested else "dgtd"]
         assert group.attrs["id"] == "core"
+        np.testing.assert_array_equal(group.attrs["origin"], (0.042,) * 3)
+        np.testing.assert_allclose(group["vertices"][:].min(axis=0), region.p1)
         assert group.attrs["order"] == 2
         assert json.loads(group.attrs["mesh_sizing"])["preset"] == "coarse"
         v = group["ports/feed/Vtotal"][:]

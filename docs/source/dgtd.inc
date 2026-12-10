@@ -14,8 +14,11 @@ Use ``DGTDDomain`` as the sole spatial domain of a standalone scene, or add a
 ``SubGridDGTD`` to a Yee scene or a ``SubGridHSG``. Each accepts the same
 ``GmshGeometry``, ``DGTDMesh`` and ``DGTDSolver`` children. Coordinates are
 global metres. A standalone domain can cross the origin or lie entirely at
-negative coordinates. Optional ``p1`` and ``p2`` verify the CAD bounding box
-after meshing. The solver infers the bounds when they are omitted.
+negative coordinates. For a Gmsh import, ``origin`` sets the global position
+of the file's local zero after unit conversion. Optional region corners
+``p1`` and ``p2`` verify the placed mesh bounds. An imported mesh supplies
+its own extent when they are omitted. See :ref:`dgtd-api-reference` for
+the argument tables.
 
 .. code-block:: python
 
@@ -405,7 +408,8 @@ pairs a triangular DG face mass with the Yee edge transfer on one surface.
 
 **Outputs.** A geometry-only run writes
 ``<output>.<subgrid id>.dgtd.msh`` in the input CAD units. Supply this file in
-place of the ``.geo`` with the same ``length_scale`` to reuse the mesh.
+place of the ``.geo`` with the same ``length_scale`` and ``origin`` to
+reuse its placement. The HDF5 vertices are in global metres.
 For a DGTD subgrid on the main Yee grid, the mesh filename is ``<output>.dgtd.msh`` and its HDF5
 group is ``/dgtd``. The attributes ``yee_host``, ``interface_flux`` and
 ``interface_time`` identify the coupling in both layouts.

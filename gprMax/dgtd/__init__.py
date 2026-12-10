@@ -7,6 +7,13 @@ from pathlib import Path
 import numpy as np
 
 
+def _geometry_origin(value):
+    point = np.asarray(value)
+    if point.shape != (3,) or point.dtype.kind not in "iuf" or not np.isfinite(point).all():
+        raise ValueError("Gmsh origin requires three finite coordinates in global metres")
+    return tuple(map(float, point))
+
+
 @dataclass(frozen=True)
 class DGTDMeshSizing:
     """Size Gmsh tetrahedra at max_frequency (Hz), using the material's phase wavelength.
@@ -72,7 +79,8 @@ class DGTDRegionSpec:
     names refer to materials in the model. The optional materials mapping
     overrides these names. Physical surfaces may be 'pec', 'pmc',
     'yee', or mapped through boundaries to one of those names or a SurfaceImpedanceModel.
-    length_scale converts Gmsh coordinates to metres. order is the field polynomial degree.
+    length_scale converts Gmsh coordinates to metres. origin places the Gmsh
+    coordinate origin in global metres. order is the field polynomial degree.
     Set match_yee to triangulate rectangular CAD sides on the owning Yee lattice.
     time_integrator selects low-storage RK4, uniform AB3, or two-rate LTS-AB3.
     The characteristic interface flux damps the tangential electric jump.
@@ -93,8 +101,10 @@ class DGTDRegionSpec:
     interface_time: str = "held"
     bounds: tuple | None = None
     solid_cad: dict | None = None
+    origin: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
     def __post_init__(self):
+        object.__setattr__(self, "origin", _geometry_origin(self.origin))
         if (
             isinstance(self.order, bool)
             or not isinstance(self.order, Integral)
@@ -118,6 +128,8 @@ class DGTDRegionSpec:
         if self.mesh_sizing is not None and not isinstance(self.mesh_sizing, DGTDMeshSizing):
             raise TypeError("mesh_sizing must be a DGTDMeshSizing")
         if self.solid_cad is not None:
+            if any(self.origin):
+                raise ValueError("Gmsh origin applies to imported geometry; native solids use global coordinates")
             if self.geometry is not None:
                 raise ValueError("Choose one DG geometry source, native solids or a Gmsh file")
             return
