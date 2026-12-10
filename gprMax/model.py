@@ -451,6 +451,10 @@ class Model:
         if config.sim_config.study is not None:
             config.sim_config.study.apply_case(self)
 
+        # Positions are now final for this run
+        for grid in grids:
+            grid.refresh_stepped_labels()
+
         for grid in grids:
             for monitor in grid.sar_monitors:
                 monitor.prepare_run()
