@@ -1,0 +1,275 @@
+"""PML-backed DG modal port on a material-conformal triangular aperture."""
+
+import numpy as np
+from scipy import linalg, sparse
+
+from gprMax.eigenmode_config import EigenmodeTrackingConfig
+from gprMax.ntff.conventions import engineering_dft
+
+from .native_pml import NativePML
+from .native_ports import _Projection, _lift, _modal_waveform, _row, mode_indices
+from .tem_port import backing_elements
+from .vector_modes import ApertureFEM
+
+
+def _trace(op, lo, hi, direction, tol):
+    k, f = np.nonzero((op.plus[:, :, 0] >= 0) & (op.faces[:, :, :3] @ direction < -1 + 1e-8))
+    face_vertices = np.array([np.delete(np.arange(4), i) for i in range(4)])
+    triangles = op.tets[k[:, None], face_vertices[f]]
+    xyz = op.vertices[triangles]
+    inside = np.all((xyz >= lo - tol) & (xyz <= hi + tol), axis=(1, 2))
+    if not np.any(inside):
+        raise ValueError("Vector FEM port requires a conformal interior plane through the guide")
+    return k[inside], f[inside], triangles[inside]
+
+
+def _factor_rows(rows):
+    """Store independent real aperture functionals, allowing complex frequency-dependent profiles."""
+    matrix = sparse.vstack(rows, format="csr")
+    cols = np.unique(matrix.indices)
+    local = matrix[:, cols].toarray()
+    real = np.concatenate((local.real, local.imag))
+    norms = np.linalg.norm(real, axis=1)
+    # Preserve the relative accuracy of weak functionals and E/H with different units.
+    scaled = real / np.where(norms > 0, norms, 1)[:, None]
+    _, r, piv = linalg.qr(scaled.T, pivoting=True, mode="economic")
+    diag = abs(r.diagonal())
+    rank = np.count_nonzero(diag > diag.max(initial=0) * 1e-11)
+    if not rank:
+        raise ValueError("Port fields have zero aperture rank")
+    basis = scaled[piv[:rank]]
+    coeff = np.empty((len(scaled), rank))
+    coeff[piv] = linalg.solve_triangular(r[:rank, :rank], r[:rank]).T
+    coeff *= norms[:, None]
+    n = len(rows)
+    return [_row(cols, row, matrix.shape[1]) for row in basis], coeff[:n] + 1j * coeff[n:]
+
+
+def _power_and_duals(e, h, mass):
+    """Normalize traces and construct the reciprocal (unconjugated) modal projectors."""
+
+    def reaction(a, b):
+        return np.einsum("mfq,nfq->mn", a[..., 0], (mass @ b)[..., 1]) - np.einsum(
+            "mfq,nfq->mn", a[..., 1], (mass @ b)[..., 0]
+        )
+
+    flux = reaction(e, h.conj()).diagonal().copy()
+    transporting = flux.real > 1e-7 * abs(flux)
+    norm = np.sqrt(0.5 * np.where(transporting, flux.real, abs(flux)))
+    if np.any(norm <= 0) or not np.isfinite(norm).all():
+        raise ValueError("Singular modal flux near cutoff; move the port frequency")
+    e, h = e / norm[:, None, None, None], h / norm[:, None, None, None]
+    gram = reaction(e, h)
+    if np.linalg.cond(gram) > 1e10:
+        raise ValueError("Ill-conditioned reciprocal port basis; refine the aperture or move the frequency")
+    inverse = np.linalg.inv(gram)
+    # V_j = integral Eobs x Hdual_j, I_j = integral Edual_j x Hobs.
+    hdual = np.einsum("ji,ifqd->jfqd", inverse.T, h)
+    edual = np.einsum("ji,ifqd->jfqd", inverse, e)
+    edual, hdual = (edual[..., ::-1] * [-1, 1], hdual[..., ::-1] * [1, -1])
+    power = reaction(e, h.conj())
+    diagonal = np.diag(power)
+    impedance = np.einsum("mfqd,mfqd->m", e.conj(), mass @ e) / diagonal.conj()
+    orthogonal = np.max(abs(power - np.diag(diagonal)), axis=1) < 1e-6 * abs(diagonal)
+    valid_power = transporting & orthogonal & (abs(diagonal.imag) < 1e-6 * abs(diagonal))
+    return e, h, hdual, edual, impedance, valid_power
+
+
+def _drive_signals(samples, dt, frequencies, coefficients):
+    """Apply the complex sheet profiles to the positive-frequency source spectrum."""
+    nfft = 1 << (2 * len(samples) - 1).bit_length()
+    bins = np.fft.rfftfreq(nfft, dt)
+    spectrum = np.fft.rfft(samples, nfft)
+    for profile in coefficients.T:
+        # irfft supplies the conjugate negative-frequency image for the real DG state.
+        transfer = np.interp(bins, frequencies, profile)
+        yield np.fft.irfft(spectrum * transfer, nfft)[: len(samples)]
+
+
+def _sheet_lift(op, axes, direction, sign, launches, e, h, size):
+    drive = None
+    for side, k, f, evaluate in launches:
+        et = np.zeros((len(k), op.nf, 3), complex)
+        ht = np.zeros_like(et)
+        et[:, :, axes], ht[:, :, axes] = evaluate(e), sign * evaluate(h)
+        medium = op.medium[k]
+        impedance = medium[:, None, 4:5]
+        # Field jumps on the two traces supply both equivalent sheet currents.
+        dq = 0.5 * (side * et / impedance + np.cross(ht, direction))
+        de = side * np.cross(direction, impedance * dq)
+        profiles = np.concatenate((medium[:, None, 0:1] * dq, medium[:, None, 1:2] * de), axis=-1)
+        lifted = (op.ref.lift[f] * op.faces[k, f, 3, None, None]) @ profiles
+        dest = 6 * (k[:, None] * op.n + np.arange(op.n))
+        row = _row(dest[:, :, None] + np.arange(6), lifted, size)
+        drive = row if drive is None else drive + row
+    return drive
+
+
+def _interpolator(op, source_faces, target_faces, axes):
+    """Map affine transverse fields between triangulations of a straight guide."""
+    from matplotlib.tri import Triangulation
+
+    ids, triangles = np.unique(source_faces, return_inverse=True)
+    triangles = triangles.reshape(-1, 3)
+    points = op.vertices[ids][:, axes]
+    tri = Triangulation(*points.T, triangles=triangles.copy())
+    xy = op.vertices[target_faces][:, :, axes]
+    bary = op.ref.triangle.nodes
+    targets = ((1 - 1e-8) * bary + 1e-8 / 3) @ xy
+    origin = points[triangles[:, 0]]
+    jac = points[triangles[:, 1:]] - origin[:, None, :]
+    cells = tri.get_trifinder()(targets[..., 0], targets[..., 1])
+    if np.any(cells < 0):
+        raise ValueError("Port launch and reference planes must have the same cross section")
+    local = np.einsum("fqi,fqij->fqj", targets - origin[cells], np.linalg.inv(jac)[cells])
+    coordinates = np.concatenate((1 - local.sum(axis=-1, keepdims=True), local), axis=-1)
+    # Both transverse fields of this mixed element are affine on each triangle.
+    weights = coordinates @ np.linalg.pinv(bary)
+
+    def evaluate(field):
+        return np.einsum("fqi,fqid->fqd", weights, field[cells])
+
+    return evaluate, cells
+
+
+class VectorPort:
+    mode_name = "vector_FEM"
+
+    def __init__(self, obj, excitation, band, op, backend, state, rhs, dt, iterations, waveforms):
+        p = obj.kwargs
+        self.number, self.band = int(p["port"]), band
+        self.indices = mode_indices(p["modes"])
+        self.drive_parameters = excitation.kwargs if excitation else {}
+        self.driven_index = self.drive_parameters.get("mode", self.indices[0])
+        self.waveform = _modal_waveform(excitation, band, dt, iterations, waveforms, self.indices)
+        self.corners = np.asarray((p["p1"], p["p2"]), dtype=float)
+        if self.corners.shape != (2, 3) or not np.isfinite(self.corners).all():
+            raise ValueError("Vector port requires two finite three-dimensional corners")
+        lo, hi = self.corners.min(axis=0), self.corners.max(axis=0)
+        normal_axes = np.flatnonzero(lo == hi)
+        self.direction = p["direction"]
+        if len(normal_axes) != 1 or self.direction not in ("+", "-"):
+            raise ValueError("Vector port requires an axis-aligned aperture and signed direction")
+        axis = normal_axes[0]
+        axes = [(axis + 1) % 3, (axis + 2) % 3]
+        self.normal = "xyz"[axis]
+        sign = 1 if self.direction == "+" else -1
+        direction = np.eye(3)[axis] * sign
+        tol = np.max(hi - lo) * 1e-8
+        k, f, faces = _trace(op, lo, hi, direction, tol)
+        backing = backing_elements(op, k, f, faces, lo, hi, axis, sign, tol)
+        width, self.launch_offset = float(p["pml_backing"]), float(p["launch_offset"])
+        if width + self.launch_offset >= np.ptp(op.xyz[backing, :, axis]) + tol:
+            raise ValueError("Port launch plane must lie between the reference plane and its PML")
+        widths = np.zeros((2, 3))
+        widths[int(sign < 0), axis] = width
+        self.pml = NativePML(op, widths, elements=backing)
+        ids, conn = np.unique(faces, return_inverse=True)
+        fem = ApertureFEM(op.vertices[ids][:, axes], conn.reshape(-1, 3), op.medium[k], op.ref.triangle.nodes)
+        self.elements = np.unique(k)
+        mass = (2 * fem.area * fem.length**2)[:, None, None] * op.ref.triangle.mass
+        nodes = 6 * (k[:, None] * op.n + op.ref.faces[f])
+        launches = []
+        if excitation:
+            shift = self.launch_offset * direction
+            for side in (1, -1):
+                lk, lf, lt = _trace(op, lo - shift, hi - shift, side * direction, tol)
+                evaluate, cells = _interpolator(op, faces, lt, axes)
+                if not np.allclose(op.medium[lk, None], op.medium[k[cells]], rtol=1e-9, atol=0):
+                    raise ValueError("Material cross section differs between mode and launch planes")
+                launches.append((side, lk, lf, evaluate))
+                self.elements = np.union1d(self.elements, lk)
+        freq = np.asarray(band.dft_frequencies)
+        extra = p.get("anchors", "auto")
+        if isinstance(extra, str):
+            if extra != "auto":
+                raise ValueError("Vector port anchors must be auto or frequencies in the band")
+            extra = []
+        extra = np.atleast_1d(extra).astype(float)
+        if not np.isfinite(extra).all() or np.any((extra < band.fmin) | (extra > band.fmax)):
+            raise ValueError("Vector port tracking anchors must lie inside the measurement band")
+        frequencies = np.union1d(freq, extra)
+        config = EigenmodeTrackingConfig.from_value(p.get("tracking_config"))
+        controls = {
+            "residual_tolerance",
+            "extra_candidates",
+            "cluster_gap",
+            "tracking_overlap",
+            "max_depth",
+            "min_relative_step",
+            "max_solves",
+        }
+        defaults = EigenmodeTrackingConfig()
+        unsupported = [
+            key for key in vars(defaults) if key not in controls and getattr(config, key) != getattr(defaults, key)
+        ]
+        if unsupported:
+            raise ValueError(f"Unsupported DG vector tracking controls: {', '.join(unsupported)}")
+        budget = max(config.max_solves, len(frequencies)) if p.get("tracking_config") is None else config.max_solves
+        selection = np.array(self.indices) - 1
+        ntrack = self.indices[-1]
+        count = min(ntrack + config.extra_candidates, len(fem.free) - 1)
+        if count < ntrack:
+            raise ValueError("Refine the aperture mesh for the requested mode count")
+        # Include neighbouring modes before basis selection, even for a one-mode port.
+        previous = None
+        rows, drives, beta, impedance, overlap, valid = [], [], [], [], [], []
+        self.tracking_frequencies = []
+
+        solves = 0
+
+        def track_at(hz, last, depth=0):
+            nonlocal solves
+            solves += 1
+            if solves > budget:
+                raise ValueError("Vector port exceeded its solve budget; increase tracking_config.max_solves")
+            frame = fem.track(
+                fem.solve(hz, count, config.residual_tolerance),
+                last,
+                gap=min(config.cluster_gap, config.residual_tolerance),
+            )
+            if last is not None and np.min(frame.overlap[:ntrack]) < config.tracking_overlap:
+                start = self.tracking_frequencies[-1]
+                if depth >= config.max_depth or (hz - start) / hz <= config.min_relative_step:
+                    raise ValueError(f"Mode tracking lost overlap at {hz:g} Hz; inspect the aperture mesh and band")
+                midpoint = track_at((start + hz) / 2, last, depth + 1)
+                return track_at(hz, midpoint, depth + 1)
+            self.tracking_frequencies.append(hz)
+            return frame
+
+        for hz in frequencies:
+            previous = frame = track_at(hz, previous)
+            E, H, dual_h, dual_e, z, power = _power_and_duals(frame.electric[:ntrack], frame.magnetic[:ntrack], mass)
+            if hz in freq:
+                beta.append(frame.beta[selection])
+                overlap.append(frame.overlap[selection])
+                impedance.append(z[selection])
+                valid.append(power[selection])
+                for m in selection:
+                    for offset, weights in ((0, dual_h[m]), (3, sign * dual_e[m])):
+                        rows.append(_row(nodes[:, :, None] + offset + axes, mass @ weights, state.size))
+            if excitation:
+                m = self.driven_index - 1
+                drives.append(_sheet_lift(op, axes, direction, sign, launches, E[m], H[m], rhs.size))
+        self.beta, self.impedance, self.overlap, self.power_valid = (
+            np.asarray(x).T for x in (beta, impedance, overlap, valid)
+        )
+        basis, coeff = _factor_rows(rows)
+        self.coeff = coeff.reshape(len(freq), len(selection), 2, -1)
+        self.projection = _Projection(backend, state, basis, iterations)
+        self.lifts = []
+        if drives:
+            basis, coeff = _factor_rows(drives)
+            self.time = dt * np.arange(iterations)
+            samples = np.array([self.waveform(t) for t in self.time])
+            for row, drive_samples in zip(basis, _drive_signals(samples, dt, frequencies, coeff)):
+                self.lifts.append((_lift(backend, rhs, row), drive_samples))
+
+    def stage(self, time):
+        for lift, signal in self.lifts:
+            lift(np.interp(time, self.time, signal, left=0, right=0))
+
+    def spectra(self, dt):
+        measured = engineering_dft(self.projection.read().T, self.band.dft_frequencies, dt)
+        v, i = np.einsum("fmvr,fr->vmf", self.coeff, measured)
+        return v, i, (v + i) / 2, (v - i) / 2, np.isfinite(v) & np.isfinite(i), self.impedance

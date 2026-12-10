@@ -2946,8 +2946,10 @@ class EigenmodePort(GridUserObject):
             :class:`gprMax.EigenmodeTrackingConfig` or a mapping of its field names
             to values; omitted fields keep their defaults (default None, all
             defaults).
-        pml_backing (float): DG-only axial PML thickness in metres. Selects a
-            numerical TEM port on a homogeneous two-conductor section.
+        pml_backing (float): DG-only axial PML thickness in metres behind the reference plane.
+        mode_solver (str): With a DG backing PML, the default ``"vector"`` uses
+            a triangular vector FEM on the aperture. Select ``"tem"`` for a
+            voltage-calibrated homogeneous two-conductor line.
         launch_offset (float): Distance in metres behind the DG reference
             plane at which the incident wave is launched. Defaults to 0.4 times
             the backing PML thickness for a separated launch and measurement.
@@ -2968,6 +2970,7 @@ class EigenmodePort(GridUserObject):
             "direction",
             "mode_polarizations",
             "pml_backing",
+            "mode_solver",
             "launch_offset",
             "modes",
             "p1",
@@ -2994,8 +2997,8 @@ class EigenmodePort(GridUserObject):
     def build(self, grid: FDTDGrid):
         if grid.eigenmodeband is None:
             raise ValueError(f"{self.params_str()} requires one preceding EigenmodeBand.")
-        if "pml_backing" in self.kwargs or "launch_offset" in self.kwargs:
-            raise ValueError("pml_backing is a DGTD numerical TEM port option")
+        if {"pml_backing", "launch_offset", "mode_solver"} & self.kwargs.keys():
+            raise ValueError("pml_backing, launch_offset and mode_solver are DGTD port options")
         try:
             port = int(self.kwargs["port"])
             p1 = tuple(float(value) for value in self.kwargs["p1"])

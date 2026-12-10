@@ -1,4 +1,4 @@
-"""Power-conjugate DG terminals and rectangular TE10 or numerical TEM ports.
+"""Power-conjugate DG terminals and modal ports.
 
 DG uses collocated E/H at integer times. The aperture projection uses the
 physical triangular mass matrix. An impedance boundary terminates a feed
@@ -126,6 +126,16 @@ def _band(obj, dt):
     )
 
 
+def mode_indices(modes):
+    raw = np.atleast_1d(modes)
+    if len(raw) == 0 or any(isinstance(v, (bool, np.bool_)) or int(v) != v or v < 1 for v in raw):
+        raise ValueError("Native DG modes must be positive integer indices")
+    indices = tuple(range(1, int(raw[0]) + 1)) if np.isscalar(modes) else tuple(map(int, raw))
+    if tuple(sorted(set(indices))) != indices:
+        raise ValueError("Native DG modes must be unique and increasing")
+    return indices
+
+
 def validate_modal_options(objects):
     """Check options even when a geometry-only run stops before constructing a backend."""
     for obj in objects:
@@ -133,7 +143,22 @@ def validate_modal_options(objects):
             p = obj.kwargs
             if "launch_offset" in p and "pml_backing" not in p:
                 raise ValueError("launch_offset requires a PML-backed numerical port")
-            if list(np.atleast_1d(p["modes"])) != [1]:
+            solver = p.get("mode_solver", "vector" if "pml_backing" in p else "te10")
+            indices = mode_indices(p["modes"])
+            if solver not in (("vector", "tem") if "pml_backing" in p else ("te10",)):
+                raise ValueError("Native DG vector and TEM ports require pml_backing")
+            if p.get("plot_fields") not in (None, False):
+                raise ValueError("Native DG modal ports do not implement plot_fields=True")
+            if solver == "vector":
+                if (
+                    p.get("tracking", "auto") != "auto"
+                    or p.get("verification", "fast") != "fast"
+                    or p.get("mode_polarizations") is not None
+                    or p.get("degenerate") is not None
+                ):
+                    raise ValueError("Native DG vector ports use automatic mode and degeneracy tracking")
+                continue
+            if indices != (1,):
                 raise ValueError("Native DG waveguide ports currently support one fundamental mode")
             # In a homogeneous TEM line the voltage-normalized aperture field
             # is frequency independent. Its inner conductor fixes its polarity.
@@ -150,18 +175,16 @@ def validate_modal_options(objects):
                     "Native DG modal ports use a fixed polarization. Full modal verification, "
                     "tracking controls and degeneracy options require an FDFD port."
                 )
-            if p.get("plot_fields") not in (None, False):
-                raise ValueError("Native DG modal ports do not implement plot_fields=True")
         if type(obj).__name__ == "EigenmodeExcitation" and obj.kwargs.get("plot_waveform") not in (None, False):
             raise ValueError("Native DG modal ports do not implement plot_waveform=True")
 
 
-def _modal_waveform(excitation, band, dt, iterations, waveforms):
+def _modal_waveform(excitation, band, dt, iterations, waveforms, modes=(1,)):
     if excitation is None:
         return None
     p = excitation.kwargs
-    if int(p["mode"]) != 1:
-        raise ValueError("Native DG waveguide excitation requires mode 1")
+    if p["mode"] not in modes:
+        raise ValueError("Native DG waveguide excitation requires a mode included at the port")
     if "amplitude" in p and "power" in p:
         raise ValueError("EigenmodeExcitation accepts amplitude or power")
     power = float(p.get("power", 1))
@@ -586,9 +609,12 @@ class NativePorts:
                 mode = _ModalPort
                 if obj.kwargs.get("pml_backing") is not None:
                     from .tem_port import TEMPort
+                    from .vector_port import VectorPort
 
-                    mode = TEMPort
-                self.modal.append(mode(obj, drives.pop(number, None), band, op, backend, state, rhs, dt, iterations, waveforms))
+                    mode = TEMPort if obj.kwargs.get("mode_solver") == "tem" else VectorPort
+                self.modal.append(
+                    mode(obj, drives.pop(number, None), band, op, backend, state, rhs, dt, iterations, waveforms)
+                )
             if drives:
                 raise ValueError(f"Unknown excited DG eigenmode ports {sorted(drives)}")
         for name in ("VoltageSource", "TransmissionLine"):
@@ -645,7 +671,7 @@ class NativePorts:
     def bind_interval_fields(self, backend, mean):
         """Bind terminal feedback to the AB predictor's mean over this interval."""
         if self.backing_stages:
-            raise ValueError("Numerical TEM port backing requires RK4")
+            raise ValueError("Numerical DG port backing requires RK4")
         for port in self.lumped:
             if port.R == 0:
                 raise ValueError("A constrained zero-resistance DG voltage source requires RK4")
@@ -681,11 +707,15 @@ class NativePorts:
         driven = [p for p in self.modal if p.waveform is not None]
         for port in self.modal:
             v, i, a, b, physical, impedance = spectra[port.number]
+            vector = getattr(port, "mode_name", None) == "vector_FEM"
+            a, b, physical = map(np.atleast_2d, (a, b, physical))
+            power = port.power_valid if vector else physical
+            indices = getattr(port, "indices", (1,))
             g = h5.create_group(f"eigenmode_ports/port{port.number}")
             g.attrs.update(
                 Direction=port.direction,
                 Normal=port.normal,
-                ModeIndices=[1],
+                ModeIndices=indices,
                 IsSource=port in driven,
                 Mode=getattr(port, "mode_name", "rectangular_TE10"),
                 P1=port.corners[0],
@@ -694,17 +724,29 @@ class NativePorts:
                 BandMaxHz=port.band.fmax,
                 SpectralThreshold=port.band.spectral_threshold,
                 IncidentFloorDB=INCIDENT_FLOOR_DB,
-                CutoffFrequency=port.cutoff,
-                NextCutoffFrequency=port.next_cutoff,
-                TerminationAnchorHz=port.anchor,
-                TerminationImpedance=port.zref,
             )
+            if vector:
+                g["beta_rad_per_m"] = port.beta
+                g["tracking_overlap"] = port.overlap
+                g["tracking_frequency"] = port.tracking_frequencies
+                g.attrs.update(
+                    Tracking="auto",
+                    CrossSectionElement="Nedelec-1 / P1",
+                    Normalization="reciprocal traveling-wave coefficients",
+                )
+            else:
+                g.attrs.update(
+                    CutoffFrequency=port.cutoff,
+                    NextCutoffFrequency=port.next_cutoff,
+                    TerminationAnchorHz=port.anchor,
+                    TerminationImpedance=port.zref,
+                )
             if port in driven:
                 drive = port.drive_parameters
                 amplitude = float(drive.get("amplitude", np.sqrt(drive.get("power", 1.0))))
                 g.attrs.update(
-                    ExcitationMode=1,
-                    ExcitationModes=[1],
+                    ExcitationMode=drive["mode"],
+                    ExcitationModes=[drive["mode"]],
                     DriveAmplitudes=[amplitude],
                     DrivePowers=[amplitude**2],
                     DrivePhasesDegrees=[drive.get("phase_deg", 0.0)],
@@ -715,31 +757,37 @@ class NativePorts:
                 g.attrs["Termination"] = "Cartesian PML backing"
                 g.attrs["PMLThickness_m"] = port.pml.thickness.max()
                 g.attrs["LaunchOffset_m"] = port.launch_offset
-                g.attrs["CrossSectionFEMOrder"] = 2
+                g.attrs["CrossSectionFEMOrder"] = 1 if vector else 2
+            if vector:
+                g["electric_coefficient_spectrum"], g["magnetic_coefficient_spectrum"] = v, i
+            else:
+                g["time"], g["voltage"], g["current"] = times, v, i
             for key, values in dict(
-                time=times,
                 frequency=port.band.dft_frequencies,
-                voltage=v,
-                current=i,
                 mode_impedance=impedance,
-                incident=a[None],
-                outgoing=b[None],
-                coefficient_valid=physical[None],
-                power_wave_valid=physical[None],
+                incident=a,
+                outgoing=b,
+                coefficient_valid=physical,
+                power_wave_valid=power,
             ).items():
                 g[key] = values
-            incident_valid = _incident_ratio_valid(a, physical, physical)
-            g["incident_valid"] = incident_valid[None]
+            g["incident_valid"] = np.array([_incident_ratio_valid(*vals) for vals in zip(a, physical, power)])
             single_drive = len(driven) == 1 and not self.lumped
             reference = driven[0] if single_drive else port if port in driven else None
             if reference is None:
                 continue
             _, _, incident, _, propagation, _ = spectra[reference.number]
-            valid = physical & _incident_ratio_valid(incident, propagation, propagation)
+            source_mode = getattr(reference, "driven_index", 1)
+            row = getattr(reference, "indices", (1,)).index(source_mode)
+            incident, propagation = np.atleast_2d(incident)[row], np.atleast_2d(propagation)[row]
+            ref_power = reference.power_valid[row] if hasattr(reference, "power_valid") else propagation
+            valid = physical & _incident_ratio_valid(incident, propagation, ref_power)
             S = _divide(b, incident, valid)
+            power_valid = valid & power & ref_power
             if single_drive:
-                g["S"], g["power_wave_valid_S"], g["coefficient_valid_S"] = S[None], valid[None], valid[None]
-                key = f"S{port.number}{reference.number}"
-                g[key], g[f"valid_{key}"] = S, valid
+                g["S"], g["power_wave_valid_S"], g["coefficient_valid_S"] = S, power_valid, valid
+                if len(indices) == 1:
+                    key = f"S{port.number}{reference.number}"
+                    g[key], g[f"valid_{key}"] = S[0], valid[0]
             elif port in driven:
-                g["active_S"], g["power_wave_valid_active_S"] = S[None], valid[None]
+                g["active_S"], g["power_wave_valid_active_S"], g["coefficient_valid_active_S"] = S, power_valid, valid

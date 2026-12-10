@@ -212,7 +212,9 @@ def _port_power(root, association, frequencies):
                 # Use the incident spectrum over the full excitation band. An
                 # NTFF request can be a single bin at a source-spectrum zero.
                 if "incident_valid" in port:
-                    valid &= port["incident_valid"][:].reshape(-1, len(band))[:, indices].all(axis=0)
+                    modes = np.asarray(port.attrs.get("ModeIndices", [1]))
+                    driven = np.isin(modes, port.attrs.get("ExcitationModes", modes))
+                    valid &= port["incident_valid"][:].reshape(-1, len(band))[driven][:, indices].all(axis=0)
                 elif "power_wave_valid_S" in port:
                     valid &= port["power_wave_valid_S"][:][:, indices].all(axis=0)
             else:

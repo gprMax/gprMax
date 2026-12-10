@@ -10,9 +10,12 @@ DG_INLINE void dg_pml(int id, const int *nodes, const double *rates, const doubl
                       double *rhs, double *q, double *residual, double a, double b, double dt)
 {
     int node = id / 6, c = id % 3, j = 6*nodes[node] + id%6;
-    const double *d = rates + 3*node;
+    const double *d = rates + 5*node;
     double dy = d[(c+1)%3], dz = d[(c+2)%3], r = rhs[j], old_q = q[id];
-    double dq = (d[c]-dy-dz)*r - dy*dz*state[j] - (dy+dz)*old_q;
+    /* In a one-axis lossy backing the stretch acts on the curl, before the
+       local constitutive loss. r already contains -gamma*state. */
+    double curl = r + d[3 + (id%6)/3]*state[j];
+    double dq = (d[c]-dy-dz)*curl - dy*dz*state[j] - (dy+dz)*old_q;
     rhs[j] = r + old_q;
     residual[id] = a*residual[id] + dt*dq;
     q[id] += b*residual[id];

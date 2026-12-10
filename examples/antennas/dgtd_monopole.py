@@ -25,7 +25,7 @@ def add_monopole(region):
                                points=2, frequencies=frequencies))
     region.add(g.EigenmodePort(port=1, modes=(1,), direction="+",
                                p1=point(-4.65, -4.65, -6), p2=point(4.65, 4.65, -6),
-                               pml_backing=0.005, launch_offset=0.002))
+                               pml_backing=0.005, launch_offset=0.002, mode_solver="tem"))
     region.add(g.Waveform(wave_type="ricker", amp=1, freq=4.5e9, id="pulse"))
     region.add(g.EigenmodeExcitation(port=1, mode=1, waveform="pulse"))
 

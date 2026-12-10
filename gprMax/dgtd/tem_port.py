@@ -89,6 +89,43 @@ def transverse_mode(points, faces, bary_nodes):
     return field, energy, np.sqrt(min(te, tm))
 
 
+def backing_elements(op, k, f, faces, lo, hi, axis, sign, tol):
+    """Find the shielded component behind an internal port cut and check its PEC rim."""
+    axes = np.flatnonzero(hi > lo)
+    fv = np.array([np.delete(np.arange(4), j) for j in range(4)])
+    # The backing component is isolated by PEC sidewalls and the selected cut.
+    neighbors = op.plus[:, :, 0] // op.n
+    blocked = set(k)
+    seen = set()
+    pending = list(neighbors[k, f])
+    while pending:
+        elem = pending.pop()
+        if elem in seen or elem in blocked or elem < 0:
+            continue
+        seen.add(elem)
+        pending.extend(neighbors[elem])
+    backing = np.array(sorted(seen))
+    if not len(backing):
+        raise ValueError("The port cut has no backing volume")
+    back_xyz = op.xyz[backing]
+    backing_faces = op.plus[backing, :, 0]
+    exterior = backing_faces < 0
+    if np.any(backing_faces[exterior] != -1) or np.any(op.wall[backing, :, 0][exterior] != 0):
+        raise ValueError("Port backing requires PEC conductor walls and a PEC end cap")
+    if np.any((back_xyz[:, :, axis] - lo[axis]) * sign > tol) or np.any(
+        (back_xyz[:, :, axes] < lo[axes] - tol) | (back_xyz[:, :, axes] > hi[axes] + tol)
+    ):
+        raise ValueError("Port backing must be a straight shielded feed")
+    edge = np.sort(faces[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1)
+    edges, counts = np.unique(edge, axis=0, return_counts=True)
+    wk, wf = np.nonzero((op.plus[:, :, 0] == -1) & (op.wall[:, :, 0] == 0))
+    walls = op.tets[wk[:, None], fv[wf]]
+    wall_edges = set(map(tuple, np.sort(walls[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1)))
+    if any(tuple(x) not in wall_edges for x in edges[counts == 1]):
+        raise ValueError("Port aperture rims must terminate on PEC conductors")
+    return backing
+
+
 class TEMPort(_ModalPort):
     mode_name = "numerical_TEM"
 
@@ -120,34 +157,8 @@ class TEMPort(_ModalPort):
         planar, energy, cutoff_k = transverse_mode(
             op.vertices[ids][:, axes], conn.reshape(-1, 3), op.ref.triangle.nodes
         )
-        # The backing component is isolated by PEC sidewalls and the selected cut.
-        neighbors = op.plus[:, :, 0] // op.n
-        blocked = set(k)
-        seen = set()
-        pending = list(neighbors[k, f])
-        while pending:
-            elem = pending.pop()
-            if elem in seen or elem in blocked or elem < 0:
-                continue
-            seen.add(elem)
-            pending.extend(neighbors[elem])
-        backing = np.array(sorted(seen))
+        backing = backing_elements(op, k, f, faces, lo, hi, axis, sign, tol)
         back_xyz = op.xyz[backing]
-        backing_faces = op.plus[backing, :, 0]
-        exterior = backing_faces < 0
-        if np.any(backing_faces[exterior] != -1) or np.any(op.wall[backing, :, 0][exterior] != 0):
-            raise ValueError("TEM backing requires PEC conductor walls and a PEC end cap")
-        if np.any((back_xyz[:, :, axis] - lo[axis]) * sign > tol) or np.any(
-            (back_xyz[:, :, axes] < lo[axes] - tol) | (back_xyz[:, :, axes] > hi[axes] + tol)
-        ):
-            raise ValueError("TEM backing must be a straight shielded feed")
-        edge = np.sort(faces[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1)
-        edges, counts = np.unique(edge, axis=0, return_counts=True)
-        wk, wf = np.nonzero((op.plus[:, :, 0] == -1) & (op.wall[:, :, 0] == 0))
-        walls = op.tets[wk[:, None], fv[wf]]
-        wall_edges = set(map(tuple, np.sort(walls[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1)))
-        if any(tuple(x) not in wall_edges for x in edges[counts == 1]):
-            raise ValueError("TEM aperture rims must terminate on PEC conductors")
         medium = op.medium[k[0]]
         if medium[2] or medium[3] or not np.allclose(op.medium[np.r_[k, backing]], medium, rtol=1e-10, atol=0):
             raise ValueError("TEM mode and backing require one lossless homogeneous material")
