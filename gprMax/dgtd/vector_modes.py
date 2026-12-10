@@ -10,6 +10,7 @@ import numpy as np
 from scipy import linalg, sparse
 from scipy.constants import c, epsilon_0, mu_0
 from scipy.optimize import linear_sum_assignment
+from scipy.sparse.csgraph import connected_components, dijkstra
 from scipy.sparse.linalg import LinearOperator, eigs, splu
 
 from gprMax.eigenmode_tracking import _canonical_subspace_transform, _persistent_groups
@@ -60,6 +61,49 @@ class ApertureFEM:
         self.curl = 2 * self.sign * (grad[:, a, 0] * grad[:, b, 1] - grad[:, a, 1] * grad[:, b, 0])
         self.frame_weight = np.sqrt(self.area[:, None, None] / len(bary))
         self.port_xy = bary @ ((points - points.min(axis=0)) / np.ptp(points, axis=0))[t]
+        self.voltage_path = self._voltage_path(points, edges, counts, bary)
+
+    def _voltage_path(self, points, edges, counts, bary):
+        """An inner-to-outer integration path for a two-conductor cross section."""
+        rim = edges[counts == 1]
+        vertices, links = np.unique(rim, return_inverse=True)
+        a, b = links.reshape(-1, 2).T
+        boundary = sparse.coo_matrix((np.ones(len(a)), (a, b)), shape=(len(vertices),) * 2)
+        count, groups = connected_components(boundary, directed=False)
+        if count != 2:
+            return None
+        rims = [vertices[groups == i] for i in range(2)]
+        inner, outer = sorted(rims, key=lambda ids: np.prod(np.ptp(points[ids], axis=0)))
+        weights = np.linalg.norm(points[edges[:, 1]] - points[edges[:, 0]], axis=1)
+        graph = sparse.coo_matrix((weights, edges.T), shape=(len(points),) * 2).tocsr()
+        dist, pred, _ = dijkstra(graph, directed=False, indices=inner, min_only=True, return_predecessors=True)
+        dest = outer[np.argmin(dist[outer])]
+        if not np.isfinite(dist[dest]):
+            return None
+        path = [dest]
+        while pred[path[-1]] >= 0:
+            path.append(pred[path[-1]])
+        path = np.asarray(path[::-1])
+        by_edge = {tuple(edge): i for i, edge in enumerate(edges)}
+        ids = [by_edge[tuple(sorted(pair))] for pair in zip(path[:-1], path[1:])]
+        _, first = np.unique(self.edge, return_index=True)
+        cells, local = np.divmod(first[ids], 3)
+        # Nedelec-1 is affine on a triangle: its edge midpoint integrates exactly.
+        midpoint = np.eye(3)[self.pairs[local]].mean(axis=1)
+        return cells, midpoint @ np.linalg.pinv(bary), np.diff(points[path], axis=0)
+
+    def terminal_voltages(self, frame):
+        """Integrate only transverse TEM fields, for which voltage is path independent."""
+        volts = np.full(len(frame.beta), np.nan + 0j)
+        if self.voltage_path is None:
+            return volts
+        transverse = np.ones(len(volts), dtype=bool)
+        for axial, field in ((frame.longitudinal_e, frame.electric), (frame.longitudinal_h, frame.magnetic)):
+            axial_scale = np.max(abs(axial), axis=(1, 2, 3))
+            transverse &= axial_scale < 1e-7 * np.max(abs(field), axis=(1, 2, 3))
+        cells, shape, tangent = self.voltage_path
+        volts[transverse] = np.einsum("fq,mfqd,fd->m", shape, frame.electric[transverse][:, cells], tangent)
+        return volts
 
     def initial_basis(self, basis):
         """Orient the aperture basis using spatial moments in physical transverse axes."""

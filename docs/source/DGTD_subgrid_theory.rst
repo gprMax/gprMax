@@ -4,7 +4,7 @@ Theory of the Yee–DGTD interface
 
 At a DG boundary the tetrahedral solver needs an electric trace. The
 neighboring Yee edges need the magnetic circulation along the part of
-their dual contour that lies inside the patch. The interface uses the
+their dual contour that lies inside the subgrid. The interface uses the
 same surface integral for both operations. This permits the two meshes
 to have different face partitions. See :doc:`DGTD_subgrid` for the
 geometry and API, and :doc:`DGTD_theory` for the element equations.
@@ -13,7 +13,7 @@ Projecting electric fields onto a triangular face
 =================================================
 
 Let :math:`e` contain the tangential Yee electric edge values on the six
-sides of the patch. On a given face tile, two edge functions interpolate
+sides of the subgrid. On a given face tile, two edge functions interpolate
 each tangential component linearly in the transverse coordinate. For a DG
 triangle :math:`f`, write :math:`\ell_i` for its scalar trace basis and
 :math:`w_j` for the corresponding component of a Yee edge function. The
@@ -41,7 +41,7 @@ field and an arbitrary current,
    e^T B_f^T q^* = p_f^T M_f q^* .
 
 The Yee update divides this load by the electric edge mass :math:`M_e`.
-That mass uses the fraction of the dual volume exterior to the patch,
+That mass uses the fraction of the dual volume exterior to the subgrid,
 including at box edges and corners. Using a full Yee dual volume at
 those locations would change the interface work. For background on
 mass-compatible nonconforming projections in a wave problem, see
@@ -117,7 +117,7 @@ Subcycling and the outer Huygens exchange
 =========================================
 
 For RK4 let :math:`h_{\rm lim}` be the smaller permissible interval from
-the element and edge rates. The patch divides a host half step into
+the element and edge rates. The subgrid divides a host half step into
 
 .. math::
 
@@ -130,7 +130,7 @@ touching the interface and the shared electric edges constrained to a
 compatible rate. Under symmetric timing the solver restarts the AB
 histories with RK after the first edge increment of each host step.
 
-For a patch directly on the main grid, this triangular-to-rectangular
+For a DGTD subgrid directly on the main grid, this triangular-to-rectangular
 interface is the only mesh transfer. In a ``SubGridHSG``, the same local
 calculation uses the fine Yee spacing and time step. Beyond the fine Yee
 collar, the existing switched Huygens exchange couples fine and coarse
@@ -145,4 +145,4 @@ energy drift and numerical damping from radiation loss. Track the discrete
 energy above and the amplitude and phase of a resonant mode over successive
 periods. Refine the host time step at fixed geometry to test the temporal
 exchange. A separate transmitted-pulse test measures reflection at the
-interface and phase error after the pulse crosses the patch.
+interface and phase error after the pulse crosses the subgrid.

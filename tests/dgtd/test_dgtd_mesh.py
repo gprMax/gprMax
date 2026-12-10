@@ -36,7 +36,7 @@ def test_mesh_uses_phase_wavelength_and_field_degree(media):
     mu = glass.mr + glass.sm / (1j * omega * constants["m0"])
     wavelength = constants["c"] / (f * np.sqrt(eps * mu).real)
     for order in (1, 2, 3, 4):
-        spec = gprMax.DGTDPatch(geo, order=order, mesh_sizing=gprMax.DGTDMeshSizing(f))
+        spec = gprMax.DGTDRegionSpec(geo, order=order, mesh_sizing=gprMax.DGTDMeshSizing(f))
         settings = _sizing_options(spec, media)
         record = settings["media"][glass.ID]
         assert record["wavelength_m"] == pytest.approx(wavelength)
@@ -81,7 +81,7 @@ def test_realized_material_interface_sizes_and_growth(tmp_path, media):
     geo.write_text(TWO_BOXES)
     sizes = {}
     for growth in (1.18, 1.8):
-        spec = gprMax.DGTDPatch(
+        spec = gprMax.DGTDRegionSpec(
             geo,
             length_scale=1e-3,
             materials={"left": "free_space", "right": "glass"},
@@ -113,7 +113,7 @@ def test_realized_material_interface_sizes_and_growth(tmp_path, media):
 def test_same_material_seam_and_tagged_wall(tmp_path, media, condition, wall_count):
     geo = tmp_path / "sheet.geo"
     geo.write_text(TWO_BOXES + 'Physical Surface("sheet")={mid()};')
-    spec = gprMax.DGTDPatch(
+    spec = gprMax.DGTDRegionSpec(
         geo,
         length_scale=1e-3,
         materials={"left": "glass", "right": "glass"},
@@ -141,7 +141,7 @@ def test_physics_mesh_keeps_embedded_sheet_and_finer_cad_field(tmp_path, media):
     Background Field=1; Mesh.MeshSizeFactor=1.5;
     """
     )
-    spec = gprMax.DGTDPatch(
+    spec = gprMax.DGTDRegionSpec(
         geo,
         length_scale=1e-3,
         boundaries={"foil": "copper"},

@@ -8,8 +8,44 @@ from gprMax.ntff.conventions import engineering_dft
 
 from .native_pml import NativePML
 from .native_ports import _Projection, _lift, _modal_waveform, _row, mode_indices
-from .tem_port import backing_elements
 from .vector_modes import ApertureFEM
+
+
+def backing_elements(op, k, f, faces, lo, hi, axis, sign, tol):
+    """Find the shielded component behind an internal port cut and check its PEC rim."""
+    axes = np.flatnonzero(hi > lo)
+    fv = np.array([np.delete(np.arange(4), j) for j in range(4)])
+    # The backing component is isolated by PEC sidewalls and the selected cut.
+    neighbors = op.plus[:, :, 0] // op.n
+    blocked = set(k)
+    seen = set()
+    pending = list(neighbors[k, f])
+    while pending:
+        elem = pending.pop()
+        if elem in seen or elem in blocked or elem < 0:
+            continue
+        seen.add(elem)
+        pending.extend(neighbors[elem])
+    backing = np.array(sorted(seen))
+    if not len(backing):
+        raise ValueError("The port cut has no backing volume")
+    back_xyz = op.xyz[backing]
+    backing_faces = op.plus[backing, :, 0]
+    exterior = backing_faces < 0
+    if np.any(backing_faces[exterior] != -1) or np.any(op.wall[backing, :, 0][exterior] != 0):
+        raise ValueError("Port backing requires PEC conductor walls and a PEC end cap")
+    if np.any((back_xyz[:, :, axis] - lo[axis]) * sign > tol) or np.any(
+        (back_xyz[:, :, axes] < lo[axes] - tol) | (back_xyz[:, :, axes] > hi[axes] + tol)
+    ):
+        raise ValueError("Port backing must be a straight shielded feed")
+    edge = np.sort(faces[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1)
+    edges, counts = np.unique(edge, axis=0, return_counts=True)
+    wk, wf = np.nonzero((op.plus[:, :, 0] == -1) & (op.wall[:, :, 0] == 0))
+    walls = op.tets[wk[:, None], fv[wf]]
+    wall_edges = set(map(tuple, np.sort(walls[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1)))
+    if any(tuple(x) not in wall_edges for x in edges[counts == 1]):
+        raise ValueError("Port aperture rims must terminate on PEC conductors")
+    return backing
 
 
 def _trace(op, lo, hi, direction, tol):
@@ -214,6 +250,7 @@ class VectorPort:
         # Include neighbouring modes before basis selection, even for a one-mode port.
         previous = None
         rows, drives, beta, impedance, overlap, valid = [], [], [], [], [], []
+        line_impedances = []
         self.tracking_frequencies = []
 
         solves = 0
@@ -239,8 +276,20 @@ class VectorPort:
 
         for hz in frequencies:
             previous = frame = track_at(hz, previous)
+            volts = fem.terminal_voltages(frame)
+            calibrated = np.isfinite(volts) & (abs(volts) > 0)
+            volts[~calibrated] = np.nan
+            phase = np.ones(len(volts), complex)
+            phase[calibrated] = volts[calibrated].conj() / abs(volts[calibrated])
+            for field in (frame.electric, frame.magnetic, frame.longitudinal_e, frame.longitudinal_h):
+                field *= phase[:, None, None, None]
             E, H, dual_h, dual_e, z, power = _power_and_duals(frame.electric[:ntrack], frame.magnetic[:ntrack], mass)
             if hz in freq:
+                # The field impedance z is Et²/conj(flux). Replace its numerator
+                # with the squared terminal voltage to obtain the line impedance.
+                electric = frame.electric[selection]
+                norm = np.einsum("mfqd,mfqd->m", electric.conj(), mass @ electric).real
+                line_impedances.append(abs(volts[selection])**2 * z[selection] / norm)
                 beta.append(frame.beta[selection])
                 overlap.append(frame.overlap[selection])
                 impedance.append(z[selection])
@@ -254,6 +303,7 @@ class VectorPort:
         self.beta, self.impedance, self.overlap, self.power_valid = (
             np.asarray(x).T for x in (beta, impedance, overlap, valid)
         )
+        self.line_impedance = np.asarray(line_impedances).T
         basis, coeff = _factor_rows(rows)
         self.coeff = coeff.reshape(len(freq), len(selection), 2, -1)
         self.projection = _Projection(backend, state, basis, iterations)

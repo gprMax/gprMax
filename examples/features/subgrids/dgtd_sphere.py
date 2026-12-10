@@ -1,4 +1,4 @@
-"""A conforming dielectric sphere in a tetrahedral DG patch on a main or refined Yee grid.
+"""A conforming dielectric sphere in a DGTD subgrid on a main or refined Yee grid.
 
 From the repository root, run python -m examples.features.subgrids.dgtd_sphere --order 2 --output sphere.
 Add --gpu 0 to run the same geometry with CUDA.
@@ -31,7 +31,7 @@ def scene(
         gprMax.HertzianDipole(p1=(0.024, 0.042, 0.042), polarisation="z", waveform_id="pulse")
     )
     model.add(gprMax.Rx(p1=(0.060, 0.042, 0.042), id="transmitted"))
-    patch = gprMax.DGTDPatch(
+    subgrid = gprMax.DGTDRegionSpec(
         Path(__file__).with_suffix(".geo"),
         length_scale=1e-3,
         order=order,
@@ -44,11 +44,11 @@ def scene(
     owner = (
         model
         if direct
-        else gprMax.SubGridHSG(p1=(0.030,) * 3, p2=(0.054,) * 3, ratio=3, id="fine", dgtd=patch)
+        else gprMax.SubGridHSG(p1=(0.030,) * 3, p2=(0.054,) * 3, ratio=3, id="fine", dgtd=subgrid)
     )
     owner.add(gprMax.Material(er=3, se=0.005, mr=1, sm=0, id="dielectric"))
     owner.add(gprMax.Rx(p1=(0.042,) * 3, id="inside"))
-    model.add(patch if direct else owner)
+    model.add(subgrid if direct else owner)
     return model
 
 

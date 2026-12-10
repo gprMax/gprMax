@@ -1,7 +1,13 @@
 """Independent Yee-grid model of the WR-90 horn in examples/features/subgrids/dgtd_horn.geo."""
 
-import argparse
 from pathlib import Path
+import sys
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from testing.dgtd.runner import case_parser, run_case
+
 
 import numpy as np
 import gprMax as g
@@ -75,9 +81,5 @@ def build_scene():
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--gpu", type=int)
-    parser.add_argument("--output", type=Path, default=Path("horn_fdtd"))
-    args = parser.parse_args()
-    options = {} if args.gpu is None else {"gpu": [args.gpu]}
-    g.run(scenes=[build_scene()], outputfile=args.output, cpu_precision="double", gpu_precision="double", **options)
+    args = case_parser(__file__, __doc__).parse_args()
+    run_case(build_scene(), args, "fdtd")

@@ -1,4 +1,4 @@
-"""Geometry-first tetrahedral Maxwell solver for standalone domains and Yee-coupled patches."""
+"""Geometry-first tetrahedral Maxwell solver for standalone domains and Yee-coupled DGTD subgrids."""
 
 from dataclasses import dataclass, field
 from numbers import Integral, Real
@@ -64,12 +64,13 @@ class DGTDMeshSizing:
 
 
 @dataclass(frozen=True)
-class DGTDPatch:
-    """Gmsh geometry in global coordinates, with a rectangular physical surface named 'yee'.
+class DGTDRegionSpec:
+    """Geometry, mesh sizing and solver settings for a tetrahedral Maxwell domain.
 
-    Add the patch to a Scene for direct coupling, or pass it to a SubGridHSG.
-    Physical volume names refer to materials on the owning Yee grid. The optional
-    materials mapping overrides these names. Physical surfaces may be 'pec', 'pmc',
+    For a DGTD subgrid, tag its rectangular exterior 'yee' and add the specification
+    to a Scene for direct coupling, or pass it to a SubGridHSG. Physical volume
+    names refer to materials in the model. The optional materials mapping
+    overrides these names. Physical surfaces may be 'pec', 'pmc',
     'yee', or mapped through boundaries to one of those names or a SurfaceImpedanceModel.
     length_scale converts Gmsh coordinates to metres. order is the field polynomial degree.
     Set match_yee to triangulate rectangular CAD sides on the owning Yee lattice.

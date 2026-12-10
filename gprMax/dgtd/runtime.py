@@ -1,4 +1,4 @@
-"""Advance a DG patch and the tangential Yee edges that close its boundary."""
+"""Advance a DGTD subgrid and the tangential Yee edges that close its boundary."""
 
 import json
 import logging

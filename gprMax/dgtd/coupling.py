@@ -87,7 +87,7 @@ def _field_indices(keys, shape):
 class YeeCoupling:
     def __init__(self, op, grid, eps0):
         if not op.yee:
-            raise ValueError("An embedded DGTD patch needs six exterior sides tagged 'yee'")
+            raise ValueError("An embedded DGTD subgrid needs six exterior sides tagged 'yee'")
         dl = np.asarray(grid.dl)
         embedded = hasattr(grid, "local_to_global")
         origin = grid.local_to_global(np.zeros(3)) if embedded else np.zeros(3)
@@ -237,7 +237,7 @@ class YeeCoupling:
             for obj in collection:
                 if np.all(obj.coord >= self.lo - 1) and np.all(obj.coord <= self.hi + 1):
                     raise ValueError(
-                        "Place Yee sources outside the DGTD patch and its one-cell collar"
+                        "Place Yee sources outside the DGTD subgrid and its one-cell collar"
                     )
         for port in (*grid.eigenmodesources, *grid.eigenmodereceivers):
             first = np.empty(3, dtype=int)
@@ -247,7 +247,7 @@ class YeeCoupling:
             last[list(port.transverse_axes)] = port.transverse_stop
             if np.all(first <= self.hi + 1) and np.all(last >= self.lo - 1):
                 raise ValueError(
-                    "Place Yee modal apertures outside the DGTD patch and its one-cell collar"
+                    "Place Yee modal apertures outside the DGTD subgrid and its one-cell collar"
                 )
         for wave in grid.discreteplanewaves:
             start, stop = np.asarray(wave.corners).reshape(2, 3)
@@ -261,7 +261,7 @@ class YeeCoupling:
                     for plane in (start[axis], stop[axis])
                 ):
                     raise ValueError(
-                        "A Yee total-field/scattered-field surface intersects the DGTD patch or its collar"
+                        "A Yee total-field/scattered-field surface intersects the DGTD subgrid or its collar"
                     )
         for monitor in grid.sar_monitors:
             if np.any(
@@ -274,13 +274,13 @@ class YeeCoupling:
             coords = grid.impedance_surfaces.edge_info[:, 1:4]
             if np.any(np.all((coords >= self.lo - 1) & (coords <= self.hi + 1), axis=1)):
                 raise ValueError(
-                    "Assign impedance boundaries in the DGTD patch through Gmsh physical surfaces"
+                    "Assign impedance boundaries in the DGTD subgrid through Gmsh physical surfaces"
                 )
         for slab in grid.pmls["internal_specs"]:
             if np.all(np.array([slab.xs, slab.ys, slab.zs]) < self.hi + 1) and np.all(
                 np.array([slab.xf, slab.yf, slab.zf]) > self.lo - 1
             ):
-                raise ValueError("An internal PML overlaps the DGTD patch or its one-cell collar")
+                raise ValueError("An internal PML overlaps the DGTD subgrid or its one-cell collar")
         return medium
 
     def _exterior_curl(self, edges, grid, inv_eps):

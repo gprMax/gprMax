@@ -240,22 +240,20 @@ Feed
 Once the coax geometry is defined, add an ``EigenmodePort`` across its
 uniform bore, 6 mm below the ground disk. This cross section is the
 **port reference plane**. The excitation launches a wave toward the
-antenna. The port uses the voltage and current at the reference plane to
+antenna. The port projects the electric and magnetic fields at that plane to
 separate the incident and reflected waves. The reflected amplitude divided
 by the incident amplitude gives :math:`S_{11}`.
 
 The fundamental wave in this feed has electric and magnetic fields
-transverse to the cable axis, hence its name **TEM**. The example selects
-``mode_solver="tem"`` to obtain a voltage-calibrated line impedance. This port
-computes its electric field from the potential between the two conductor
-rims on the meshed aperture. Give it a straight, homogeneous, lossless
-two-conductor section with PEC walls and end cap. The solver also estimates
-the frequency at which a second mode can propagate. Interpret the reported
-single-mode power waves below that cutoff.
+transverse to the cable axis, hence its name **TEM**. The eigenmode port
+finds this mode from Maxwell's equations on the meshed cross-section.
+For this two-conductor feed it also integrates the electric field from the
+pin to the shield. That voltage and the modal power give the characteristic
+impedance of the line in ohms.
 
 Two lengths locate the termination. The 5 mm ``pml_backing`` absorbs waves in
 the shielded extension. The 2 mm ``launch_offset`` separates the source sheet
-from the plane where voltage and current are measured. Keep enough straight
+from the plane where the modal amplitudes are measured. Keep enough straight
 guide behind that plane for both lengths. Native CAD inserts the two planes
 before meshing. An imported mesh must already contain the cuts. Use RK4 for
 this port. The existing rectangular-guide declaration supports the fundamental
@@ -282,13 +280,13 @@ mesh is sized for that comparison. To study a higher band, select the
 new frequencies, cover them with the source and mesh, and check that the
 port still reports a valid single mode.
 
-.. _dgtd-vector-port:
+.. _dgtd-eigenmode-port:
 
-Vector modes in a lossy guide
------------------------------
+The eigenmode port
+------------------
 
-For a rectangular guide, a dielectric-loaded guide, or a feed with several
-propagating modes, keep the default ``mode_solver="vector"``. The port solves
+For a coaxial line, rectangular guide or feed with several propagating
+modes, use ``EigenmodePort`` with a backing PML. The port solves
 Maxwell's equations on the triangles cut by the reference plane. Each triangle
 inherits the permittivity, permeability and electric and magnetic conductivities
 of the adjoining volume. Use a straight, PEC-enclosed feed with the same cross
@@ -324,10 +322,10 @@ Excite one port and one mode per run to build successive network columns.
 Read ``beta_rad_per_m`` for phase and attenuation, ``tracking_overlap`` for
 branch continuity, and ``coefficient_valid_S`` before interpreting a complex
 ratio. Use ``power_wave_valid_S`` when interpreting its squared magnitude as a
-power fraction. Lossy modes can yield valid traveling-wave ratios while the
-superposed forward and backward fields have interference terms in their power.
+power fraction.
 The ``mode_impedance`` array reports the transverse field impedance in ohms.
-The voltage-calibrated coax example above reports the line impedance.
+For a two-conductor TEM mode, ``line_impedance`` gives the circuit impedance
+used to renormalize coaxial reflection to a specified reference such as 50 Ω.
 
 For an antenna with a short feed gap, a 50 Ω lumped line can replace the
 coaxial port. The example below assumes an imported physical volume named
@@ -378,14 +376,14 @@ This formulation gives the scattered field in a single run.
 
 From the repository root, the following command runs the P2 sphere case
 on CUDA with an 8 mm bulk mesh cap. It writes ``runs/pec_sphere/dg_8mm.h5``.
-The :download:`sphere driver <../../testing/dgtd/pec_sphere/run.py>` sets
+The :download:`DGTD sphere driver <../../testing/dgtd/pec_sphere/run_dgtd.py>` sets
 up the source and geometry. The :download:`sampling code <../../testing/dgtd/pec_sphere/sampling.py>`
 defines both observation planes and computes the RCS in square metres.
-For a tetrahedral patch inside a Yee host, see :ref:`dgtd-subgrid-plane-wave`.
+For a DGTD subgrid inside a Yee host, see :ref:`dgtd-subgrid-plane-wave`.
 
 .. code-block:: console
 
-   python -m testing.dgtd.pec_sphere.run runs/pec_sphere dg 8
+   python testing/dgtd/pec_sphere/run_dgtd.py --size-mm 8 --gpu 0
 
 Absorbing boundaries
 ====================
@@ -620,10 +618,9 @@ That corresponds to roughly 16% of the incident power returning to the
 feed, since the reflected power fraction is :math:`|S_{11}|^2`. The rest
 of the incident power enters the device.
 
-If a requested frequency is missing, inspect its validity flag before
-interpreting the plotted curve. Check the incident pulse bandwidth and
-the port's ``NextCutoffFrequency`` attribute. Weak excitation and a
-frequency outside the single-mode band both invalidate the ratio.
+If a requested frequency is missing, inspect its validity flag, the incident
+pulse spectrum and the modal propagation constant in ``beta_rad_per_m``.
+An evanescent mode or weak incident signal can invalidate a power ratio.
 
 To view the pattern from the arrays above, plot one curve per frequency.
 Zero dB marks the strongest direction of each cut. This plot compares
@@ -642,16 +639,17 @@ pattern shape. Absolute gain requires a power normalization.
    plt.show()
 
 The printed reflection uses the numerical port impedance. The comparison
-below renormalizes the DG feed result to 49.94 Ω. COMSOL uses the same
-exposed PEC geometry, vacuum and reference plane, a coaxial lumped port,
-a spherical radiation PML and quadratic frequency-domain Nédélec elements.
-Across seven frequencies the largest standalone difference in reflection
-magnitude is 0.24 dB. The relative :math:`L^2` differences in normalized
-cut amplitude are 0.23%, 1.05% and 2.08% at 3, 4.5 and 6 GHz. Each pattern
-is normalized to its own cut maximum.
+below uses a common 49.94 Ω reference for all three solvers. COMSOL uses
+quadratic frequency-domain Nédélec elements and a coaxial lumped port.
+gprMax FDTD maps the same conductor dimensions to a 0.5 mm Yee grid.
+Across seven frequencies, the largest differences from COMSOL in
+:math:`|S_{11}|` expressed in dB are 4.46 dB for FDTD and 0.15 dB for
+DGTD. Each radiation cut is normalized to its own maximum. At 3, 4.5
+and 6 GHz the relative :math:`L^2` errors in linear cut amplitude are
+14.50%, 27.36% and 9.54% for FDTD and 0.23%, 1.05% and 2.08% for DGTD.
 
 .. figure:: ../../testing/dgtd/coaxial_monopole/monopole.png
-   :alt: Feed reflection and normalized monopole patterns from standalone DGTD and COMSOL frequency-domain FEM.
+   :alt: Feed reflection and normalized monopole patterns from COMSOL, gprMax FDTD and gprMax DGTD.
 
    Reflection at the feed and total electric-field magnitude in the
    :math:`\phi=0^\circ` plane. The S-parameter panel includes all seven
@@ -660,3 +658,46 @@ is normalized to its own cut maximum.
 Inspect the :download:`complex reflection samples <../../testing/dgtd/coaxial_monopole/monopole_s11.csv>`,
 :download:`angular samples <../../testing/dgtd/coaxial_monopole/monopole_patterns.csv>`
 and :download:`exported COMSOL reflection and field samples <../../testing/dgtd/coaxial_monopole/comsol_monopole_cut.csv>`.
+
+A microstrip patch antenna on a finite substrate
+=================================================
+
+The :download:`microstrip model <../../testing/dgtd/microstrip_patch/antenna.py>`
+adds a lossy dielectric substrate between a finite PEC ground plane and a
+rectangular PEC radiator. A coaxial probe connects to the radiator through
+the substrate. COMSOL and gprMax DGTD build the antenna from the same
+:download:`solid dimensions <../../testing/dgtd/microstrip_patch/geometry.json>`.
+gprMax FDTD maps those dimensions to a 0.5 mm Yee grid. The feed
+cross-sections show how the three solvers represent the circular bore.
+Run either gprMax solver from the repository root.
+
+.. code-block:: console
+
+   python testing/dgtd/microstrip_patch/run_dgtd.py --gpu 0
+   python testing/dgtd/microstrip_patch/run_fdtd.py --gpu 0
+
+.. figure:: ../../testing/dgtd/microstrip_patch/mesh.png
+   :alt: Antenna plan and the COMSOL, gprMax FDTD and gprMax DGTD port cross-sections.
+
+   The feed lies at the cross in the top view. The circles in the three
+   port views mark the specified radii of the pin and shield bore.
+
+.. figure:: ../../testing/dgtd/microstrip_patch/reflection.png
+   :alt: Input reflection for COMSOL, gprMax FDTD and gprMax DGTD across 3 to 5.5 GHz.
+
+   The solvers report reflection at the same feed plane and 50 Ω
+   reference impedance. The lowest sampled reflection is −29.43 dB at
+   3.675 GHz in COMSOL, −20.93 dB at 3.700 GHz in gprMax FDTD and
+   −26.28 dB at 3.725 GHz in gprMax DGTD.
+
+.. figure:: ../../testing/dgtd/microstrip_patch/patterns.png
+   :alt: Principal-plane radiation patterns from all three solvers at three frequencies.
+
+   Total far-field magnitude in the xz and yz planes. Each pair of cuts
+   shares a normalization at a given frequency. At 3.75 GHz the relative
+   :math:`L^2` difference from COMSOL over both cuts is 1.88% for gprMax
+   FDTD and 0.52% for gprMax DGTD. The
+   :download:`angular samples <../../testing/dgtd/microstrip_patch/patterns.csv>`
+   contain eleven frequencies. The
+   :download:`complex reflection samples <../../testing/dgtd/microstrip_patch/s11.csv>`
+   include the finer sweep around resonance.

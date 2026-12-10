@@ -52,14 +52,14 @@ def test_signed_domain_measured_bounds(tmp_path, monkeypatch):
     owner = g.DGTDDomain(p1=(-0.006,) * 3, p2=(0.006,) * 3)
     owner.add(g.GmshGeometry(geo, length_scale=0.001))
     owner.add(g.DGTDMesh(max_frequency=1e9, max_size=0.006, boundary_size=0.003))
-    mesh = read_mesh(owner.patch, materials=[Material(0, "free_space")])
+    mesh = read_mesh(owner.make_spec(), materials=[Material(0, "free_space")])
     np.testing.assert_allclose(mesh["vertices"].min(axis=0), owner.p1)
     assert json.loads(str(mesh["mesh_sizing"]))["boundary_size"] == 0.003
     wrong = g.DGTDDomain(p1=(0,) * 3, p2=(0.012,) * 3)
     wrong.add(owner.geometry)
     wrong.add(owner.mesh)
     with pytest.raises(ValueError, match="mesh bounds"):
-        read_mesh(wrong.patch, materials=[Material(0, "free_space")])
+        read_mesh(wrong.make_spec(), materials=[Material(0, "free_space")])
 
 
 def _run_coupled(tmp_path, nested, gpu=None):

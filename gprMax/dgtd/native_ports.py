@@ -143,13 +143,10 @@ def validate_modal_options(objects):
             p = obj.kwargs
             if "launch_offset" in p and "pml_backing" not in p:
                 raise ValueError("launch_offset requires a PML-backed numerical port")
-            solver = p.get("mode_solver", "vector" if "pml_backing" in p else "te10")
             indices = mode_indices(p["modes"])
-            if solver not in (("vector", "tem") if "pml_backing" in p else ("te10",)):
-                raise ValueError("Native DG vector and TEM ports require pml_backing")
             if p.get("plot_fields") not in (None, False):
                 raise ValueError("Native DG modal ports do not implement plot_fields=True")
-            if solver == "vector":
+            if "pml_backing" in p:
                 if (
                     p.get("tracking", "auto") != "auto"
                     or p.get("verification", "fast") != "fast"
@@ -160,12 +157,9 @@ def validate_modal_options(objects):
                 continue
             if indices != (1,):
                 raise ValueError("Native DG waveguide ports currently support one fundamental mode")
-            # In a homogeneous TEM line the voltage-normalized aperture field
-            # is frequency independent. Its inner conductor fixes its polarity.
-            numerical_tem = "pml_backing" in p
             tracking = str(p.get("tracking", "legacy")).lower()
             if (
-                tracking not in (("legacy", "auto") if numerical_tem else ("legacy",))
+                tracking != "legacy"
                 or str(p.get("verification", "fast")).lower() != "fast"
                 or p.get("tracking_config") is not None
                 or p.get("degenerate") is not None
@@ -608,10 +602,9 @@ class NativePorts:
                 numbers.add(number)
                 mode = _ModalPort
                 if obj.kwargs.get("pml_backing") is not None:
-                    from .tem_port import TEMPort
                     from .vector_port import VectorPort
 
-                    mode = TEMPort if obj.kwargs.get("mode_solver") == "tem" else VectorPort
+                    mode = VectorPort
                 self.modal.append(
                     mode(obj, drives.pop(number, None), band, op, backend, state, rhs, dt, iterations, waveforms)
                 )
@@ -729,6 +722,8 @@ class NativePorts:
                 g["beta_rad_per_m"] = port.beta
                 g["tracking_overlap"] = port.overlap
                 g["tracking_frequency"] = port.tracking_frequencies
+                if np.any(np.isfinite(port.line_impedance)):
+                    g["line_impedance"] = port.line_impedance
                 g.attrs.update(
                     Tracking="auto",
                     CrossSectionElement="Nedelec-1 / P1",
@@ -757,7 +752,7 @@ class NativePorts:
                 g.attrs["Termination"] = "Cartesian PML backing"
                 g.attrs["PMLThickness_m"] = port.pml.thickness.max()
                 g.attrs["LaunchOffset_m"] = port.launch_offset
-                g.attrs["CrossSectionFEMOrder"] = 1 if vector else 2
+                g.attrs["CrossSectionFEMOrder"] = 1
             if vector:
                 g["electric_coefficient_spectrum"], g["magnetic_coefficient_spectrum"] = v, i
             else:

@@ -1,7 +1,13 @@
 """Straight coax and finite-ground monopole, with all dimensions specified in mm."""
 
-import argparse
 from pathlib import Path
+import sys
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from testing.dgtd.runner import case_parser, run_case
+
 
 import gprMax as g
 import numpy as np
@@ -9,7 +15,7 @@ import numpy as np
 from examples.antennas.dgtd_monopole import add_monopole, point
 
 
-def scene(antenna=False, coupled=False, order=None):
+def build_scene(antenna=True, coupled=False, order=None):
     model = g.Scene()
     model.add(g.TimeWindow(time=1.2e-9 if antenna else 0.7e-9))
     model.add(g.OMPThreads(n=4))
@@ -40,9 +46,7 @@ def scene(antenna=False, coupled=False, order=None):
     cyl(4.6, -14, 14, "free_space")
     cyl(2, -15, 15, "pec")
     r.add(g.DGTDMesh(preset="coarse", max_frequency=7e9, max_size=0.005, curvature_points=20))
-    r.add(
-        g.EigenmodeBand(id="band", fmin=0.15e9, fmax=18e9, points=2, frequencies=tuple(np.linspace(3e9, 6e9, 7)))
-    )
+    r.add(g.EigenmodeBand(id="band", fmin=0.15e9, fmax=18e9, points=2, frequencies=tuple(np.linspace(3e9, 6e9, 7))))
     for i, z in enumerate((-6, 6)):
         r.add(
             g.EigenmodePort(
@@ -52,7 +56,6 @@ def scene(antenna=False, coupled=False, order=None):
                 direction="-" if i else "+",
                 modes=(1,),
                 pml_backing=0.005,
-                mode_solver="tem",
                 launch_offset=0.002,
             )
         )
@@ -63,18 +66,14 @@ def scene(antenna=False, coupled=False, order=None):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("output", type=Path)
-    p.add_argument("--cuda", action="store_true")
-    p.add_argument("--coupled", action="store_true")
-    p.add_argument("--antenna", action="store_true")
-    p.add_argument("--order", type=int, help="Override the solver default (P2)")
-    a = p.parse_args()
-    g.run(
-        scenes=[scene(a.antenna, a.coupled, a.order)],
-        outputfile=a.output,
-        hide_progress_bars=True,
-        cpu_precision="double",
-        gpu_precision="double",
-        **({"gpu": [0]} if a.cuda else {})
+    parser = case_parser(__file__, __doc__)
+    parser.add_argument(
+        "--through", action="store_true", help="Replace the monopole with the matched coaxial through-line"
     )
+    parser.add_argument("--coupled", action="store_true", help="Place a DGTD subgrid on a Yee host")
+    parser.add_argument("--order", type=int, choices=range(1, 5), help="DG polynomial order (default: 2)")
+    args = parser.parse_args()
+    stem = "dgtd_subgrid" if args.coupled else "dgtd"
+    if args.through:
+        stem = ("subgrid_" if args.coupled else "") + ("through_cpu" if args.gpu is None else "through_cuda")
+    run_case(build_scene(not args.through, args.coupled, args.order), args, stem)

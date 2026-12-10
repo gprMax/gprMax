@@ -1,7 +1,7 @@
-.. _dgtd-patch:
+.. _dgtd-subgrid-api:
 
-Tetrahedral DGTD patch
-^^^^^^^^^^^^^^^^^^^^^^
+DGTD domains and subgrids
+^^^^^^^^^^^^^^^^^^^^^^^^^
 
 For a runnable antenna and CAD workflow, see :doc:`DGTD` and :doc:`DGTD_subgrid`.
 The element equations and the interface work balance are in :doc:`DGTD_theory`
@@ -37,21 +37,21 @@ remap CAD names to model names. Build shared faces with conformal CAD
 operations such as ``BooleanFragments``. A premeshed ``.msh`` can be imported
 by omitting ``DGTDMesh``. Select a ``.geo`` input to change mesh controls.
 
-For a coupled patch, tag the six rectangular exterior faces ``yee`` and
+For a DGTD subgrid, tag the six rectangular exterior faces ``yee`` and
 place them on Yee lattice planes. ``DGTDMesh(match_yee=True)`` requests two
 Gmsh triangles per Cartesian face tile. With the default ``False``, the
 coupler integrates over triangle--tile intersections. Keep one host cell
-between the patch and the Huygens inner surface or main-grid boundary/PML.
+between the subgrid and the Huygens inner surface or main-grid boundary/PML.
 
 .. code-block:: python
 
-    patch = g.SubGridDGTD(id="inclusion", interface_flux="characteristic",
+    subgrid = g.SubGridDGTD(id="inclusion", interface_flux="characteristic",
                           interface_time="symmetric")
-    patch.add(g.GmshGeometry("examples/features/subgrids/dgtd_sphere.geo",
+    subgrid.add(g.GmshGeometry("examples/features/subgrids/dgtd_sphere.geo",
                              length_scale=1e-3))
-    patch.add(g.Material(id="dielectric", er=4, mr=1, se=0, sm=0))
-    patch.add(g.DGTDMesh(preset="normal", max_frequency=18e9, match_yee=True))
-    yee_scene.add(patch)  # Or huygens_grid.add(patch) and yee_scene.add(huygens_grid).
+    subgrid.add(g.Material(id="dielectric", er=4, mr=1, se=0, sm=0))
+    subgrid.add(g.DGTDMesh(preset="normal", max_frequency=18e9, match_yee=True))
+    yee_scene.add(subgrid)  # Or huygens_grid.add(subgrid) and yee_scene.add(huygens_grid).
 
 The default mesh preset is ``normal``. In each nondispersive material, Gmsh
 targets the phase wavelength divided by the elements per wavelength. The
@@ -92,21 +92,18 @@ The solver defaults to P2 and RK4. P1 through P4 are supported. Set the run
 device with the usual ``g.run(..., gpu=[0])`` for CUDA or omit ``gpu`` for
 Cython/OpenMP.
 
-The rectangular TE10 port uses ``EigenmodeBand``, ``EigenmodePort``
-and ``EigenmodeExcitation``. Put the reference plane across the full, uniform
-cross section of an axis-aligned, nonsquare, lossless guide, bounded on all
-four sides by straight PEC walls. Tile the feed with conformal PEC triangles
-and point ``direction`` into the guide. Only the trace on that side is driven.
-The single matching anchor (the band midpoint by default) sets the resistive
-termination. At each requested frequency, the solver projects both tangential
-fields on the normalized TE10 profile and separates the two waves using the
-frequency-dependent TE impedance. The port reports power waves between the
-fundamental and next cutoff. ``power_wave_valid_S`` also requires a measured
-incident amplitude within 60 dB of its in-band peak. One driven modal channel
-gives one S-matrix column. Multiple driven channels give active reflections.
-With ``pml_backing`` the DG port solves the transverse vector FEM problem
-and tracks modes across frequency. A homogeneous two-conductor line can use
-``mode_solver="tem"`` for voltage calibration. See :ref:`dgtd-vector-port`.
+The :ref:`eigenmode port <dgtd-eigenmode-port>` uses ``EigenmodeBand``,
+``EigenmodePort`` and ``EigenmodeExcitation``. Place the reference plane
+across a straight section of the feed, point ``direction`` into the device,
+and set ``pml_backing`` to the thickness of the absorbing termination.
+The port solves for the fields on the meshed cross-section and tracks each
+requested mode across frequency. On a two-conductor line the TEM mode also
+gives the circuit impedance. One driven mode gives one S-matrix column.
+Check ``power_wave_valid_S`` before using its magnitude to calculate power.
+
+The rectangular end-face option used by the horn example omits
+``pml_backing``. It imposes the analytical TE10 profile on a conformal
+rectangular PEC end face and matches the feed at one anchor frequency.
 
 ``VoltageSource`` and ``TransmissionLine`` accept a named physical
 gap volume with ``gap=``; with a point alone the containing tetrahedron defines
@@ -153,9 +150,9 @@ store complex feed reflection from 8 to 12 GHz and full-sphere patterns at
 
 .. code-block:: console
 
-    python -m examples.features.subgrids.dgtd_horn --gpu 0 --preset coarse --output horn_five_band_standalone
+    python testing/dgtd/horn/run_dgtd.py --gpu 0 --output runs/horn
     python -m examples.features.subgrids.dgtd_horn --gpu 0 --hybrid --output horn_five_band_hybrid
-    python -m testing.dgtd.horn.run_fdtd --gpu 0 --output horn_five_band_fdtd
+    python testing/dgtd/horn/run_fdtd.py --gpu 0 --output runs/horn
 
 The standalone and embedded models fit the PEC walls with Gmsh triangles.
 The embedded model couples the DG air box to a 2 mm Yee host. The full Yee
@@ -172,11 +169,11 @@ standalone solvers are in ``testing/dgtd/horn``. Testing of the Yee–DGTD
 subgrid is ongoing.
 The comparison uses absolute directivity and the common feed reference plane.
 
-Setting up a coupled patch
-""""""""""""""""""""""""""
+Setting up a DGTD subgrid
+"""""""""""""""""""""""""
 
-Use a DGTD patch to resolve an object whose shape matters to scattering,
-transmission or wall losses. The patch takes its geometry from Gmsh. It can
+Use a DGTD subgrid to resolve an object whose shape matters to scattering,
+transmission or wall losses. The subgrid takes its geometry from Gmsh. It can
 couple directly to the main Cartesian Yee grid or to a refined Yee grid
 inside a Huygens subgrid.
 Install the optional mesher from the repository root with
@@ -185,18 +182,19 @@ Install the optional mesher from the repository root with
 
 The supplied sphere example defines its air and dielectric volumes in
 ``examples/features/subgrids/dgtd_sphere.geo``. Its Python scene uses the
-following arrangement. Gmsh coordinates are global. Here one CAD unit is a
-millimetre and gprMax scene coordinates are in metres.
+following arrangement. ``DGTDRegionSpec`` is the specification that
+``SubGridDGTD`` builds from the geometry, mesh and solver commands. Here
+one CAD unit is a millimetre and global gprMax coordinates are in metres.
 
 .. code-block:: python
 
-    patch = gprMax.DGTDPatch(
+    subgrid = gprMax.DGTDRegionSpec(
         "examples/features/subgrids/dgtd_sphere.geo",
         order=2, length_scale=1e-3, match_yee=True,
         mesh_sizing=gprMax.DGTDMeshSizing(max_frequency=18e9),
     )
     fine = gprMax.SubGridHSG(
-        p1=(0.030,) * 3, p2=(0.054,) * 3, ratio=3, id="fine", dgtd=patch,
+        p1=(0.030,) * 3, p2=(0.054,) * 3, ratio=3, id="fine", dgtd=subgrid,
     )
     fine.add(gprMax.Material(er=3, se=0.005, mr=1, sm=0, id="dielectric"))
     fine.add(gprMax.Rx(p1=(0.042,) * 3, id="inside"))
@@ -216,7 +214,7 @@ impedance ID for a passive scalar SIBC. A tagged wall between two meshed
 volumes acts as an opaque, two-sided sheet. To model a solid conductor by its
 surface, cut the metal volume from the computational domain and tag the faces
 of the resulting hole. For example, use ``boundaries={"metal": "copper"}`` on
-the patch and register the fit on the subgrid:
+the subgrid and register the fit on the subgrid:
 
 .. code-block:: python
 
@@ -230,7 +228,7 @@ those facets to check geometric convergence, independently of field degree.
 Inside a Huygens subgrid, keep at least one fine Yee cell between the DG box
 and every Huygens inner surface. Use a homogeneous Yee background across the box and its one-cell
 collar. Keep host sources, host modal apertures and exterior PMLs clear of
-the patch and collar. Put native DG sources and ports inside the patch. Ordinary
+the subgrid and collar. Put native DG sources and ports inside the subgrid. Ordinary
 field receivers and snapshots can sample the DG fields inside the box.
 If a sampling point lies exactly on a material jump, it takes the value
 from the first containing tetrahedron. To resolve the two traces, place
@@ -306,7 +304,7 @@ determine its values at all ten nodes. The quadratic lift reuses sums over
 the three face vertices and three edge midpoints. For P1, P3 and P4 the warp
 applies the nodal reference matrices directly.
 
-Set ``time_integrator="lts-ab3"`` on ``DGTDPatch`` for two-rate third-order
+Set ``time_integrator="lts-ab3"`` on ``DGTDRegionSpec`` for two-rate third-order
 Adams–Bashforth integration. Select ``"ab3"`` for a uniform-step comparison.
 Both use the same fine time step :math:`h` at the same ``courant`` (default
 0.25 for AB3). The local CFL estimate uses the insphere diameter, material
@@ -330,7 +328,7 @@ and produces the next trace in the same pass. A separate kernel integrates
 the returning DG current on the Yee edges. When the CUDA driver supports
 stream capture, the solver replays the repeating launch sequence as a graph.
 
-**Direct coupling to the main Yee grid.** Add a patch directly to a scene to
+**Direct coupling to the main Yee grid.** Add a DGTD subgrid directly to a scene to
 remove the auxiliary Huygens grid. Define its Gmsh materials and impedance
 models on the main grid. The rectangular coupling surface must lie on main-grid
 planes, with one homogeneous exterior Yee cell clear of sources, walls and
@@ -339,7 +337,7 @@ the sphere uses the following settings.
 
 .. code-block:: python
 
-    scene.add(gprMax.DGTDPatch(
+    scene.add(gprMax.DGTDRegionSpec(
         "examples/features/subgrids/dgtd_sphere.geo",
         length_scale=1e-3, order=2,
         mesh_sizing=gprMax.DGTDMeshSizing(max_frequency=18e9),
@@ -408,7 +406,7 @@ pairs a triangular DG face mass with the Yee edge transfer on one surface.
 **Outputs.** A geometry-only run writes
 ``<output>.<subgrid id>.dgtd.msh`` in the input CAD units. Supply this file in
 place of the ``.geo`` with the same ``length_scale`` to reuse the mesh.
-For a main-grid patch the mesh filename is ``<output>.dgtd.msh`` and its HDF5
+For a DGTD subgrid on the main Yee grid, the mesh filename is ``<output>.dgtd.msh`` and its HDF5
 group is ``/dgtd``. The attributes ``yee_host``, ``interface_flux`` and
 ``interface_time`` identify the coupling in both layouts.
 Time-domain HDF5 output includes the tetrahedra, triangles, vertices in
@@ -436,5 +434,5 @@ The two-rate coefficients follow Table 4 of
 For a discussion of the cost of volume differentiation, face lifting and
 irregular neighbor reads on GPUs, see
 `Klöckner et al. <https://arxiv.org/abs/0901.1024>`_.
-For a patch inside ``SubGridHSG``, the outer coarse-to-fine Yee transfer uses
+For a DGTD subgrid inside ``SubGridHSG``, the outer coarse-to-fine Yee transfer uses
 gprMax's switched Huygens exchange [HAR2021]_.

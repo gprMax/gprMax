@@ -24,7 +24,7 @@ from gprMax.geometry_tags import GeometryTagMap, GeometryTagRegistry
 from gprMax.grid.fdtd_grid import FDTDGrid
 from gprMax.materials import create_built_in_materials
 from gprMax.model import Model
-from gprMax.dgtd import DGTDPatch
+from gprMax.dgtd import DGTDRegionSpec
 from gprMax.dgtd.user_objects import DGTDDomain, SubGridDGTD
 from gprMax.subgrids.grid import SubGridBaseGrid
 from gprMax.subgrids.user_objects import SubGridBase as SubGridUserBase
@@ -64,11 +64,11 @@ class Scene:
         self.geometry_objects: List[GeometryUserObject] = []
         self.output_objects: List[OutputUserObject] = []
         self.subgrid_objects: List[SubGridUserBase] = []
-        self.dgtd: DGTDPatch | None = None
+        self.dgtd: DGTDRegionSpec | None = None
         self.dgtd_domain: DGTDDomain | None = None
         self.dgtd_region: SubGridDGTD | None = None
 
-    def add(self, user_object: UserObject | DGTDPatch | DGTDDomain | SubGridDGTD):
+    def add(self, user_object: UserObject | DGTDRegionSpec | DGTDDomain | SubGridDGTD):
         """Add the user object to the scene.
 
         Args:
@@ -80,10 +80,10 @@ class Scene:
             if any((self.dgtd_domain, self.dgtd, self.dgtd_region, self.subgrid_objects)):
                 raise ValueError("A standalone DGTD domain must be the sole domain in its Scene")
             self.dgtd_domain = user_object
-        elif isinstance(user_object, (DGTDPatch, SubGridDGTD)):
+        elif isinstance(user_object, (DGTDRegionSpec, SubGridDGTD)):
             if self.dgtd is not None or self.dgtd_region is not None or self.dgtd_domain is not None:
-                raise ValueError("A main Yee grid supports one direct DGTD patch")
-            if isinstance(user_object, DGTDPatch):
+                raise ValueError("A main Yee grid supports one direct DGTD subgrid")
+            if isinstance(user_object, DGTDRegionSpec):
                 self.dgtd = user_object
             else:
                 self.dgtd_region = user_object

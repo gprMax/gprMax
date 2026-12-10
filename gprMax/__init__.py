@@ -57,7 +57,7 @@ from .studies import (
     combine_embedded_modal_responses,
     modal_array_weights,
 )
-from .dgtd import DGTDMeshSizing, DGTDPatch
+from .dgtd import DGTDMeshSizing, DGTDRegionSpec
 from .dgtd.scattered_wave import ScatteredRickerPlaneWave
 from .dgtd.user_objects import DGTDDomain, DGTDMesh, DGTDSolver, GmshGeometry, SubGridDGTD
 from .subgrids.user_objects import SubGridHSG

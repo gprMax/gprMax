@@ -8,22 +8,27 @@ A 16 mm radius PEC sphere in vacuum is illuminated along +x with the electric fi
 
 [Principal-plane patterns](../../../images_shared/dgtd_pec_mie_rcs.png) · [Surface meshes](meshes.png)
 
-Replot the error and timing figure from the CSVs with `python -m testing.dgtd.pec_sphere.plot --output figures/sphere`.
+## Run the solvers
 
-## Reproducing the sweep
+From the repository root, run either solver independently. Both commands write to `runs/pec_sphere` by default. Use `--output DIRECTORY` to change it, omit `--gpu 0` for Cython/OpenMP, or add `--geometry-only` to build the model without time stepping.
 
-Run from the repository root with the gprMax CUDA and Gmsh dependencies available. Use a fresh output directory. Each log records the solver timer used in the comparison. The commands below use PowerShell.
+```console
+python testing/dgtd/pec_sphere/run_dgtd.py --gpu 0
+python testing/dgtd/pec_sphere/run_fdtd.py --gpu 0
+```
+
+The defaults use a 6 mm bulk DGTD mesh cap and 1 mm Yee spacing. The plot command compares the completed runs in the selected directory with Mie theory. To reproduce the six-mesh refinement study, run the following sweep in PowerShell. Each solve writes its own size-labelled HDF5 file, model log and timing record.
 
 ```powershell
-$out = 'runs/pec_sphere'
-New-Item -ItemType Directory -Path $out -ErrorAction Stop | Out-Null
-foreach ($solver in 'fdtd90','dg') {
-    $sizes = if ($solver -eq 'dg') { 8,6,4 } else { 1.5,1,0.75 }
-    foreach ($size in $sizes) {
-        $tag = "${solver}_${size}mm".Replace('.', 'p')
-        python -u -m testing.dgtd.pec_sphere.run $out $solver $size 2>&1 | Out-File "$out/$tag.log" -Encoding utf8
-        if ($LASTEXITCODE) { throw "$tag failed" }
-    }
-}
-python -m testing.dgtd.pec_sphere.extract $out
+foreach ($h in 8,6,4) { python testing/dgtd/pec_sphere/run_dgtd.py --size-mm $h --gpu 0 --output runs/sphere_sweep }
+foreach ($h in 1.5,1,0.75) { python testing/dgtd/pec_sphere/run_fdtd.py --size-mm $h --gpu 0 --output runs/sphere_sweep }
+```
+
+## Plot the comparison
+
+Redraw the published data, or use `--runs` to read your simulation outputs. Figures are written to `figures/pec_sphere` by default. Use `--output DIRECTORY` to select another destination.
+
+```console
+python testing/dgtd/pec_sphere/plot.py
+python testing/dgtd/pec_sphere/plot.py --runs runs/pec_sphere
 ```

@@ -664,8 +664,8 @@ def _run(
         model.add(obj)
     if timestep_factor is not None:
         model.add(gprMax.TimeStepStabilityFactor(f=timestep_factor))
-    patch = (
-        gprMax.DGTDPatch(
+    subgrid = (
+        gprMax.DGTDRegionSpec(
             geometry,
             order=p,
             length_scale=0.001,
@@ -683,7 +683,7 @@ def _run(
     owner = (
         model
         if direct
-        else gprMax.SubGridHSG(p1=(0.030,) * 3, p2=(0.054,) * 3, id="fine", ratio=ratio, dgtd=patch)
+        else gprMax.SubGridHSG(p1=(0.030,) * 3, p2=(0.054,) * 3, id="fine", ratio=ratio, dgtd=subgrid)
     )
     owner.add(gprMax.Material(er=4, se=0, mr=1, sm=0, id="glass"))
     if wall == "copper":
@@ -693,8 +693,8 @@ def _run(
             )
         )
     owner.add(gprMax.Rx(p1=(0.042,) * 3, id="inner"))
-    if direct and patch:
-        model.add(patch)
+    if direct and subgrid:
+        model.add(subgrid)
     elif not direct:
         model.add(owner)
     gprMax.run(
@@ -717,7 +717,7 @@ def _run(
     with h5py.File(filename.with_suffix(".h5")) as out:
         inner = "rxs/rx2/Ez" if direct else "subgrids/fine/rxs/rx1/Ez"
         fields = [np.array(out[key]) for key in ("rxs/rx1/Ez", inner)]
-        if patch:
+        if subgrid:
             dgtd = out["dgtd" if direct else "subgrids/fine/dgtd"]
             attrs = dgtd.attrs
             assert attrs["interface_flux"] == interface_flux

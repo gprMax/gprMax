@@ -519,7 +519,7 @@ class Model:
                         hi = np.array((sg.i1, sg.j1, sg.k1)) + sg.is_os_sep
                         if np.all(link.lo - 1 <= hi) and np.all(link.hi + 1 >= lo):
                             raise ValueError(
-                                "A direct DGTD patch or its collar overlaps a Huygens subgrid"
+                                "A direct DGTD subgrid or its collar overlaps a Huygens subgrid"
                             )
         self._output_geometry()
 

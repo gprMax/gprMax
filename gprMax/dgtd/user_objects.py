@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import DGTDMeshSizing, DGTDPatch
+from . import DGTDMeshSizing, DGTDRegionSpec
 
 
 # (elements per material wavelength, interface/bulk ratio, growth, points/circle).
@@ -229,7 +229,7 @@ class _Region:
         if not imported:
             frequency = None if self.mesh.max_frequency is not None else _frequency((*objects, *self.children))
             sizing = self.mesh.sizing(frequency)
-        return DGTDPatch(
+        return DGTDRegionSpec(
             geometry=geo.path if geo else None,
             solid_cad=cad,
             length_scale=geo.length_scale if geo else 1.0,
@@ -276,10 +276,6 @@ class _Region:
         grid.dgtd_region = self
         grid.dgtd = self.make_spec(objects)
 
-    @property
-    def patch(self):
-        return self.make_spec()
-
 
 class DGTDDomain(_Region):
     """Standalone geometry-first domain. Optional signed bounds are in global metres."""
@@ -289,7 +285,7 @@ class DGTDDomain(_Region):
 
 
 class SubGridDGTD(_Region):
-    """Geometry-first patch on a main Yee grid or in the working volume of a SubGridHSG."""
+    """Geometry-first DGTD subgrid on a main Yee grid or in the working volume of a SubGridHSG."""
 
     def __init__(self, p1=None, p2=None, id="dgtd", *, interface_flux="alternating", interface_time="held"):
         super().__init__(p1, p2, id)

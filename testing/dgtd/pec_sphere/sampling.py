@@ -3,14 +3,44 @@
 import csv
 import json
 import re
+from time import perf_counter
 
 import gprMax as g
+import h5py
 import numpy as np
+from testing.dgtd.runner import run_case
 
 FREQ = np.arange(2, 5.01, 0.5) * 1e9
 ANGLE = np.arange(0, 181, 3.0)
 CENTER = 0.081
 RADIUS = 0.016
+
+
+def run_sphere(build_scene, args, solver):
+    size = args.size_mm
+    if not np.isfinite(size) or size <= 0:
+        raise ValueError("--size-mm must be positive and finite")
+    stem = f"{solver}_{size:g}mm".replace(".", "p")
+    args.output.mkdir(parents=True, exist_ok=True)
+    result = args.output / (stem + ".h5")
+    if result.exists():
+        raise FileExistsError(result)
+    scene = build_scene(args.output, stem, size)
+    start = perf_counter()
+    run_case(scene, args, stem)
+    if args.geometry_only:
+        return
+    meta = dict(case=stem, solver=solver, size_mm=size, wall_seconds=perf_counter() - start)
+    if solver == "dg":
+        with h5py.File(result) as h:
+            attrs = h["dgtd"].attrs
+            meta.update(
+                order=int(attrs["order"]),
+                tetrahedra=int(attrs["tetrahedra"]),
+                mesh_hash=str(attrs["mesh_sha256"]),
+                solve_seconds=float(attrs["time_loop_seconds"]),
+            )
+    (args.output / (stem + ".json")).write_text(json.dumps(meta, indent=2))
 
 
 def receivers(owner, inside, center=CENTER, half=None):
@@ -83,10 +113,13 @@ def solve_time(folder, case):
     if "solve_seconds" in manifest:
         return manifest
     line = re.search(r"Time taken: (.+)", (folder / (case + ".log")).read_text(encoding="utf-8-sig"))
-    durations = re.findall(r"([\d.]+) (minutes?|seconds?)", line.group(1))
+    if line is None:
+        raise ValueError(f"Missing solve timer in {case}.log")
+    durations = re.findall(r"([\d.]+) (hours?|minutes?|seconds?)", line.group(1))
     if not durations:
         raise ValueError("Missing solve timer")
-    manifest["solve_seconds"] = sum(float(v) * (60 if unit.startswith("minute") else 1) for v, unit in durations)
+    seconds = {"hour": 3600, "minute": 60, "second": 1}
+    manifest["solve_seconds"] = sum(float(v) * seconds[unit.rstrip("s")] for v, unit in durations)
     return manifest
 
 

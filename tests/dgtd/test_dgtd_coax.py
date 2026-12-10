@@ -2,9 +2,10 @@
 
 import numpy as np
 import pytest
+from scipy.constants import c, epsilon_0, mu_0
 
 import gprMax as g
-from gprMax.dgtd.tem_port import transverse_mode
+from gprMax.dgtd.vector_modes import ApertureFEM
 
 
 def test_tem_impedance_and_polarity():
@@ -18,9 +19,22 @@ def test_tem_impedance_and_polarity():
             b = i * 48 + (j + 1) % 48
             faces.extend(((a, a + 48, b + 48), (a, b + 48, b)))
     faces = np.asarray(faces)
-    field, energy, kcut = transverse_mode(xy, faces, np.eye(3))
-    np.testing.assert_allclose(energy, 2 * np.pi / np.log(2.3), rtol=0.003)
-    assert (np.sum(field * xy[faces], axis=2) > 0).all() and kcut > 0
+    eta = np.sqrt(mu_0 / epsilon_0)
+    medium = np.tile([1 / epsilon_0, 1 / mu_0, 0, 0, eta], (len(faces), 1))
+    quadrature = np.eye(3) / 2 + 1 / 6
+    aperture = ApertureFEM(xy, faces, medium, quadrature)
+    previous = None
+    for frequency in (3e9, 6e9):
+        frame = aperture.track(aperture.solve(frequency, 2), previous)
+        voltages = aperture.terminal_voltages(frame)
+        np.testing.assert_allclose(frame.beta[0], 2 * np.pi * frequency / c, rtol=1e-9)
+        assert np.isfinite(voltages[0]) and np.isnan(voltages[1])
+        field = frame.electric[0] / voltages[0]
+        radial = quadrature @ xy[faces]
+        assert np.all(np.einsum("fqd,fqd->fq", field.real, radial) > 0)
+        norm = np.einsum("f,fqd,fqd->", aperture.area * aperture.length**2 / 3, field.conj(), field)
+        np.testing.assert_allclose(eta / norm, eta * np.log(2.3) / (2 * np.pi), rtol=0.008)
+        previous = frame
 
 
 @pytest.mark.parametrize("owner", [g.DGTDDomain, g.SubGridDGTD])

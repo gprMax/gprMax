@@ -1,43 +1,46 @@
-"""Read the calibrated numerical TEM port and monopole radiation cut."""
-
-import csv
+"""Read the coaxial eigenmode port and monopole radiation cut."""
 
 import h5py
 import numpy as np
+from testing.dgtd.coax_impedance import dg_impedance, yee_impedance
 
 BAND = np.linspace(3e9, 6e9, 7)
 
 
-def load(path):
+def load(path, yee_modes=None):
     with h5py.File(path) as h:
         scope = h if "eigenmode_ports" in h else h["dgtd"]
-        dg = h["dgtd"]
         meta = dict(
-            order=int(dg.attrs["order"]),
-            mesh_hash=str(dg.attrs["mesh_sha256"]),
-            tetrahedra=int(dg.attrs["tetrahedra"]),
-            gmsh_version=str(dg.attrs["gmsh_version"]),
-            backend=str(dg.attrs["backend"]),
-            time_integrator=str(dg.attrs["time_integrator"]),
-            dg_dt_s=float(dg.attrs["dt"]),
             output_dt_s=float(h.attrs["dt"]),
             recorded_steps=int(h.attrs["Iterations"]),
         )
-        assert meta["order"] == 2
+        if yee_modes is None:
+            dg = h["dgtd"].attrs
+            meta.update(
+                order=int(dg["order"]),
+                mesh_hash=str(dg["mesh_sha256"]),
+                tetrahedra=int(dg["tetrahedra"]),
+                gmsh_version=str(dg["gmsh_version"]),
+                backend=str(dg["backend"]),
+                time_integrator=str(dg["time_integrator"]),
+            )
+        else:
+            meta.update(cells=h.attrs["nx_ny_nz"].tolist(), spacing_m=h.attrs["dx_dy_dz"].tolist())
         spectra = []
         for g in scope["eigenmode_ports"].values():
-            if g.attrs["Mode"] != "numerical_TEM":
-                raise ValueError(f"Expected a numerical TEM port in {path}")
+            if yee_modes is None and g.attrs["Mode"] != "vector_FEM":
+                raise ValueError(f"Expected a DGTD eigenmode port in {path}")
             index = np.searchsorted(g["frequency"][:], BAND)
             np.testing.assert_allclose(g["frequency"][:][index], BAND)
-            if not g["power_wave_valid_S"][0, index].all():
+            if not (g["power_wave_valid_S"][0, index].all() and g["coefficient_valid_S"][0, index].all()):
                 raise ValueError(f"Invalid powered frequency in {path}")
             s = g["S"][0, index]
-            assert np.isfinite(s).all()
+            if not np.isfinite(s).all():
+                raise ValueError(f"Nonfinite scattering coefficients in {path}")
             spectra.append(s)
         port = scope["eigenmode_ports/port1"]
-        z = port.attrs["TerminationImpedance"]
-        meta["next_cutoff_hz"] = float(port.attrs["NextCutoffFrequency"])
+        z = dg_impedance(port)[index] if yee_modes is None else yee_impedance(yee_modes, BAND, 0.030)
+        meta["line_impedance_ohm"] = z.tolist()
         cuts = None
         if "ntff" in scope:
             transform = scope["ntff/box/frequency/ff"]
@@ -54,10 +57,3 @@ def load(path):
 
 def db(x):
     return 20 * np.log10(np.maximum(abs(x), 1e-12))
-
-
-def write(path, cols, rows):
-    with path.open("w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(cols)
-        w.writerows(rows)

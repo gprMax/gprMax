@@ -259,7 +259,7 @@ class SubGridHSG(SubGridBase):
             is direct.
         filter (bool): Turn on the 3-pole filter. Increases numerical stability.
             Defaults to True. Ignored when ``ratio=1``.
-        dgtd (DGTDPatch): Optional Gmsh tetrahedral patch inside the working region.
+        dgtd (DGTDRegionSpec): Optional Gmsh DGTD subgrid inside the working region.
     """
 
     @property
@@ -311,22 +311,22 @@ class SubGridHSG(SubGridBase):
         self.dgtd_region = None
         self.dgtd = None
         if dgtd is not None:
-            from gprMax.dgtd import DGTDPatch
+            from gprMax.dgtd import DGTDRegionSpec
             from gprMax.dgtd.user_objects import SubGridDGTD
 
             if isinstance(dgtd, SubGridDGTD):
                 self.add(dgtd)
-            elif isinstance(dgtd, DGTDPatch):
+            elif isinstance(dgtd, DGTDRegionSpec):
                 self.dgtd = dgtd
             else:
-                raise TypeError("dgtd must be a SubGridDGTD or DGTDPatch")
+                raise TypeError("dgtd must be a SubGridDGTD or DGTDRegionSpec")
 
     def add(self, node):
         from gprMax.dgtd.user_objects import SubGridDGTD
 
         if isinstance(node, SubGridDGTD):
             if self.dgtd is not None or self.dgtd_region is not None:
-                raise ValueError("A Huygens grid supports one DGTD patch")
+                raise ValueError("A Huygens grid supports one DGTD subgrid")
             self.dgtd_region = node
         else:
             super().add(node)

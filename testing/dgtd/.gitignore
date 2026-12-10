@@ -3,6 +3,7 @@ __pycache__/
 **/_cache/
 *.h5
 *.npz
+!microstrip_patch/geometry.npz
 *.log
 *.msh
 *.mph

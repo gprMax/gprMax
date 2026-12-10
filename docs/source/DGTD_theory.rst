@@ -133,7 +133,7 @@ integrated flux over the common interval. This property concerns flux
 balance. The temporal error still depends on the chosen step. The
 multirate coefficients follow
 `Grote and Mitkova <https://arxiv.org/abs/1109.4480>`_.
-The PML-backed TEM example uses RK4.
+The PML-backed eigenmode port uses RK4.
 
 Cartesian PML
 =============
@@ -161,8 +161,8 @@ component. The driving curl in the memory equation is then
 :math:`r+\gamma u`. Applying the stretch to this curl retains the
 ordinary material loss in :math:`\dot u=r+\psi`.
 
-Vector aperture eigenproblem
-============================
+Eigenmode port
+==============
 
 Take the guide axis to be :math:`z` and write a forward field as
 :math:`\mathbf E(x,y)\exp(j\omega t-j\beta z)`. Thus attenuation
@@ -216,18 +216,20 @@ corresponding in-phase and quadrature time signals.
 Port observables and radiation
 ==============================
 
-On a homogeneous two-conductor aperture :math:`A`, the TEM field follows
-from :math:`\nabla_t^2\varphi=0` with unit potential on the inner rim and
-zero on the outer rim. The port solves this problem with continuous
-quadratic triangles. Set :math:`\mathbf e_m=-\nabla_t\varphi`,
-:math:`G=\int_A|\mathbf e_m|^2\,dA`, and let :math:`\hat{\mathbf s}`
-point into the device. Then
+The same aperture eigenproblem yields the TEM mode of a homogeneous
+two-conductor line. Its transverse electric field is curl free, so the
+voltage integral from the inner rim to the outer rim is independent of the
+path. With the positive axis pointing into the device, define
 
 .. math::
 
-   Z_0=\frac{\sqrt{\mu/\epsilon}}{G},\quad
-   V=\frac{1}{G}\int_A\mathbf e_m\cdot\mathbf E\,dA,\quad
-   I=\int_A(\hat{\mathbf s}\times\mathbf e_m)\cdot\mathbf H\,dA.
+   V_0=\int_{\mathrm{inner}}^{\mathrm{outer}} \mathbf e\cdot d\boldsymbol\ell,
+   \qquad F=\int_A(\mathbf e\times\mathbf h^*)\cdot\hat{\mathbf s}\,dA,
+   \qquad Z_0=\frac{|V_0|^2}{F^*}.
+
+DGTD integrates along a connected path of mesh edges and fixes the phase
+so the inner-to-outer voltage is real and positive. The exported
+``line_impedance`` is independent of the eigenvector amplitude.
 
 For peak phasors and real :math:`Z_0`, the power waves are
 :math:`a=(V+Z_0I)/(2\sqrt{2Z_0})` and
