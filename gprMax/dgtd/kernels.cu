@@ -122,6 +122,23 @@ __global__ void add_edge_impulse(int count, double *edge, const double *impulse)
     if (i < count) edge[i] += impulse[i];
 }
 
+// One quadratic form per tetrahedron and Cartesian field component.
+__global__ void dg_field_energy(int count, int nodes, const double *mass, const double *weights,
+                                double *terms, const double *fields)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count) return;
+    const double *field = fields + (i / 6) * nodes * 6 + i % 6;
+    double value = 0.0;
+    for (int a = 0; a < nodes; ++a) {
+        double product = 0.0;
+        for (int b = 0; b < nodes; ++b)
+            product += mass[a * nodes + b] * field[6 * b];
+        value += field[6 * a] * product;
+    }
+    terms[i] = weights[i] * value;
+}
+
 /* The lift has one entry per DISTINCT field index, including at a corner
  * shared by several port triangles. No atomic write or full-grid transfer. */
 __global__ void native_port_lift(int count, const int *ids, const double *lift,

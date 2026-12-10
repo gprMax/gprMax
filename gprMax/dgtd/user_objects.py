@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import DGTDMeshSizing, DGTDRegionSpec, _geometry_origin
+from . import _MeshSizing, _RegionSpec, _geometry_origin
 
 
 # (elements per material wavelength, interface/bulk ratio, growth, points/circle).
@@ -47,13 +47,14 @@ class GmshGeometry:
 class DGTDMesh:
     """Physics-controlled Gmsh target sizes. Length overrides are in metres.
 
+    Set preset=None to use the sizing fields of an imported Gmsh CAD file.
     Presets adjust the wavelength, wall, curvature and growth controls together.
     Explicit controls override the corresponding preset component. max_frequency
     is in Hz and defaults to the highest source/analysis band declared on the owner.
     min_size floors the requested target; Gmsh may make smaller elements to fit CAD.
     """
 
-    preset: str = "normal"
+    preset: str | None = "normal"
     max_frequency: float | None = None
     elements_per_wavelength: float | None = None
     interface_factor: float | None = None
@@ -66,16 +67,22 @@ class DGTDMesh:
     presets = tuple(_PRESETS)
 
     def __post_init__(self):
+        if not isinstance(self.match_yee, bool):
+            raise ValueError("DGTD match_yee must be a boolean")
+        if self.preset is None:
+            if any(value is not None for key, value in vars(self).items() if key not in ("preset", "match_yee")):
+                raise ValueError("CAD-only mesh sizing cannot be combined with physics sizing overrides")
+            return
         name = str(self.preset).strip().lower().replace("-", "_").replace(" ", "_")
         name = {"very_fine": "extra_fine", "very_coarse": "extra_coarse"}.get(name, name)
         if name not in _PRESETS:
             raise ValueError(f"Unknown DGTD mesh preset {name!r}. Choose from {self.presets}")
         object.__setattr__(self, "preset", name)
-        if not isinstance(self.match_yee, bool):
-            raise ValueError("DGTD match_yee must be a boolean")
         self.sizing(1.0)  # Validate explicit overrides even before a scene exists.
 
     def sizing(self, inferred_frequency):
+        if self.preset is None:
+            return None
         count, ratio, growth, curvature = _PRESETS[self.preset]
         frequency = self.max_frequency if self.max_frequency is not None else inferred_frequency
         if frequency is None:
@@ -83,7 +90,7 @@ class DGTDMesh:
                 "DGTD mesh needs max_frequency in Hz, a band-limited Waveform, "
                 "an EigenmodeBand or NTFF analysis frequencies"
             )
-        return DGTDMeshSizing(
+        return _MeshSizing(
             max_frequency=frequency,
             elements_per_wavelength=(count if self.elements_per_wavelength is None else self.elements_per_wavelength),
             interface_factor=ratio if self.interface_factor is None else self.interface_factor,
@@ -97,6 +104,33 @@ class DGTDMesh:
 
 
 @dataclass(frozen=True)
+class DGTDConvergence:
+    """Stop a standalone transient after its field energy and complex spectra settle."""
+
+    dft_tolerance: float = 1e-3
+    energy_tolerance: float = 1e-6
+    interval: float | None = None
+    consecutive: int = 3
+    min_time: float = 0.0
+    frequencies: tuple[float, ...] = ()
+
+    def __post_init__(self):
+        for name in ("dft_tolerance", "energy_tolerance"):
+            if not 0 < getattr(self, name) < 1:
+                raise ValueError(f"{name} must be a fraction between zero and one")
+        if self.interval is not None and not (np.isfinite(self.interval) and self.interval > 0):
+            raise ValueError("DGTD convergence interval must be positive seconds")
+        if not np.isfinite(self.min_time) or self.min_time < 0:
+            raise ValueError("DGTD convergence min_time must be nonnegative seconds")
+        if isinstance(self.consecutive, bool) or not isinstance(self.consecutive, (int, np.integer)) or self.consecutive < 1:
+            raise ValueError("DGTD convergence consecutive must be a positive integer")
+        f = np.asarray(self.frequencies, dtype=float)
+        if f.ndim != 1 or not np.isfinite(f).all() or np.any(f <= 0):
+            raise ValueError("DGTD convergence frequencies must be positive frequencies in Hz")
+        object.__setattr__(self, "frequencies", tuple(np.unique(f)))
+
+
+@dataclass(frozen=True)
 class DGTDSolver:
     """Field degree (P2 by default, P1 through P4) and explicit time integration."""
 
@@ -104,6 +138,7 @@ class DGTDSolver:
     time_integrator: str = "rk4"
     courant: float | None = None
     backend: str = "auto"
+    convergence: DGTDConvergence | None = None
 
     def __post_init__(self):
         if (
@@ -112,6 +147,8 @@ class DGTDSolver:
             or not 1 <= self.field_order <= 4
         ):
             raise ValueError("DGTD field_order must be an integer from 1 through 4")
+        if self.convergence is not None and not isinstance(self.convergence, DGTDConvergence):
+            raise TypeError("DGTDSolver convergence requires DGTDConvergence")
         if self.backend not in ("auto", "cpu", "cython", "cuda"):
             raise ValueError("DGTD backend must be auto, cython, cpu or cuda")
         if self.time_integrator not in ("rk4", "ab3", "lts-ab3"):
@@ -207,6 +244,8 @@ class _Region:
         from .plane_wave import PLANE_WAVES, box_planes
 
         port_objects = (*objects, *self.children) if isinstance(self, DGTDDomain) else self.children
+        if self.solver.convergence is not None and isinstance(self, SubGridDGTD):
+            raise ValueError("DGTD convergence stopping requires a standalone domain; the Yee host owns the subgrid clock")
         validate_modal_options(port_objects)
         geo = self.geometry
         cad = None
@@ -218,11 +257,8 @@ class _Region:
             if geo is not None or self.p1 is None:
                 raise ValueError("Native DG solids require region bounds and cannot be mixed with imported CAD")
             planes = [plane for obj in incident for plane in box_planes(obj)]
-            virtual = {o.kwargs["port"] for o in port_objects if type(o).__name__ == "VirtualWaveguide"}
             for obj in port_objects:
                 if type(obj).__name__ != "EigenmodePort":
-                    continue
-                if "pml_backing" not in obj.kwargs and obj.kwargs["port"] not in virtual:
                     continue
                 p = obj.kwargs
                 a, b = np.asarray(p["p1"]), np.asarray(p["p2"])
@@ -238,15 +274,17 @@ class _Region:
         if geo is None and cad is None:
             raise ValueError(f"DGTD region {self.id!r} requires GmshGeometry")
         imported = geo is not None and Path(geo.path).suffix.lower() == ".msh"
-        if imported and "mesh" in self._declarations:
+        if imported and "mesh" in self._declarations and self.mesh.preset is not None:
             raise ValueError("DGTDMesh controls CAD generation; supply .geo to remesh an imported .msh")
         if self.mesh.match_yee and not isinstance(self, SubGridDGTD):
             raise ValueError("match_yee requires a Yee host")
         sizing = None
-        if not imported:
+        if self.mesh.preset is None and geo is None:
+            raise ValueError("CAD-only mesh sizing requires a GmshGeometry file")
+        if not imported and self.mesh.preset is not None:
             frequency = None if self.mesh.max_frequency is not None else _frequency((*objects, *self.children))
             sizing = self.mesh.sizing(frequency)
-        return DGTDRegionSpec(
+        return _RegionSpec(
             geometry=geo.path if geo else None,
             solid_cad=cad,
             length_scale=geo.length_scale if geo else 1.0,

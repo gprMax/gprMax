@@ -8,11 +8,12 @@ if not __package__:
 
 from testing.dgtd.runner import case_parser
 
+import numpy as np
 import gprMax as g
-from testing.dgtd.pec_sphere.sampling import RADIUS, receivers, run_sphere
+from testing.dgtd.pec_sphere.sampling import run_sphere
 
 
-def build_scene(folder, case, size):
+def build_scene(size):
     scene = g.Scene()
     scene.add(g.TimeWindow(time=2.4e-9))
     dx = size * 0.001
@@ -27,8 +28,18 @@ def build_scene(folder, case, size):
             p1=(center - source_half,) * 3, p2=(center + source_half,) * 3, axis="x", psi=90, waveform_id="pulse"
         )
     )
-    scene.add(g.Sphere(p1=(center,) * 3, r=RADIUS, material_id="pec", averaging="n"))
-    receivers(scene, False, center, 0.021)
+    scene.add(g.Sphere(p1=(center,) * 3, r=0.016, material_id="pec", averaging="n"))
+    # Principal-plane cuts from forward scatter (0 degrees) to backscatter (180).
+    degrees = np.arange(0, 181, 3.0)
+    angles = np.deg2rad(degrees)
+    theta = np.r_[np.full(len(angles), 90.0), np.rad2deg(np.arccos(np.clip(np.sin(angles), -1, 1)))]
+    phi = np.r_[degrees, np.where(degrees > 90, 180.0, 0.0)]
+    frequencies = np.arange(2, 5.01, 0.5) * 1e9
+    scene.add(g.NTFFSurface(p1=(center - 0.021,) * 3, p2=(center + 0.021,) * 3,
+                            origin=(center,) * 3, id="box"))
+    scene.add(g.KSIRFrequencyTransform("box", "band", frequencies, save_surface_dft=False, plane_wave_index=0))
+    scene.add(g.KSIRFarField(theta=theta, phi=phi, transform_id="band", id="cuts",
+                                outputs=("Etheta", "Ephi", "rcs")))
     return scene
 
 

@@ -44,6 +44,24 @@ def test_nine_presets_and_degree(tmp_path):
     assert g.DGTDMesh("very coarse").preset == "extra_coarse"
 
 
+def test_imported_cad_sizing_and_required_port_termination(tmp_path):
+    geo = tmp_path / "box.geo"
+    geo.write_text(BOX)
+    owner = g.SubGridDGTD()
+    owner.add(g.GmshGeometry(geo))
+    owner.add(g.DGTDMesh(preset=None, match_yee=True))
+    spec = owner.make_spec()
+    assert spec.mesh_sizing is None and spec.match_yee
+    with pytest.raises(ValueError, match="CAD-only"):
+        g.DGTDMesh(preset=None, max_size=1e-3)
+
+    owner.add(g.EigenmodePort(port=1, p1=(36, 36, 36), p2=(48, 48, 36), direction="+", modes=1))
+    with pytest.raises(ValueError, match="VirtualWaveguide or pml_backing"):
+        owner.make_spec()
+    owner.add(g.VirtualWaveguide(port=1, length_cells=10, pml_cells=4, source_clearance_cells=2))
+    owner.make_spec()
+
+
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 def test_signed_domain_measured_bounds(tmp_path, monkeypatch):
     geo = tmp_path / "negative.geo"

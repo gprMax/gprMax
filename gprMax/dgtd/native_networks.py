@@ -116,34 +116,7 @@ class NetworkGap:
         self.inject = _lift(backend, rhs, lift, self.current, 1.0)
         if output:
             self.record = _Projection(backend, self.current, [sparse.eye(1, format="csr")], steps)
-            edges = np.maximum.reduce(
-                [np.linalg.norm(op.xyz[:, i] - op.xyz[:, j], axis=1) for i in range(4) for j in range(i)]
-            )
-            frequency = np.fft.rfftfreq(steps, dt)
-            self.cells = np.full_like(frequency, np.inf)
-            for group in np.unique(op.bulk.groups):
-                axes = op.bulk.axes[group]
-                edge = edges[op.bulk.groups == group].max()
-                # Bound the shortest wavelength across principal directions.
-                er = np.maximum.reduce(
-                    [
-                        (
-                            abs(complex_relative_permittivity(m, frequency))
-                            if m.se or getattr(m, "poles", 0)
-                            else np.full_like(frequency, m.er)
-                        )
-                        for m in axes
-                    ]
-                )
-                mr = np.maximum.reduce(
-                    [
-                        abs(complex_relative_permeability(m, frequency)) if m.sm else np.full_like(frequency, m.mr)
-                        for m in axes
-                    ]
-                )
-                self.cells[1:] = np.minimum(
-                    self.cells[1:], 1 / (edge * frequency[1:] * np.sqrt(op.bulk.eps0 * op.bulk.mu0 * er[1:] * mr[1:]))
-                )
+            self.op = op
         self.poles = np.array(model.poles, dtype=complex)
         self.residues = np.array(model.residues, dtype=complex)
         self.kernel = None
@@ -211,15 +184,46 @@ class NetworkGap:
             self.pending = None
         self.inject(0.0)
 
+    def _mesh_resolution(self, frequency):
+        op = self.op
+        edges = np.maximum.reduce(
+            [np.linalg.norm(op.xyz[:, i] - op.xyz[:, j], axis=1) for i in range(4) for j in range(i)]
+        )
+        cells = np.full_like(frequency, np.inf)
+        for group in np.unique(op.bulk.groups):
+            axes = op.bulk.axes[group]
+            edge = edges[op.bulk.groups == group].max()
+            # Bound the shortest wavelength across principal directions.
+            er = np.maximum.reduce(
+                [
+                    (
+                        abs(complex_relative_permittivity(m, frequency))
+                        if m.se or getattr(m, "poles", 0)
+                        else np.full_like(frequency, m.er)
+                    )
+                    for m in axes
+                ]
+            )
+            mr = np.maximum.reduce(
+                [
+                    abs(complex_relative_permeability(m, frequency)) if m.sm else np.full_like(frequency, m.mr)
+                    for m in axes
+                ]
+            )
+            cells[1:] = np.minimum(
+                cells[1:], 1 / (edge * frequency[1:] * np.sqrt(op.bulk.eps0 * op.bulk.mu0 * er[1:] * mr[1:]))
+            )
+        return cells
+
     def write(self, h5, times):
         if self.output is None:
             return
-        v, current = self.voltage.read()[0], self.record.read()[0]
+        v, current = self.voltage.read(stop=len(times))[0], self.record.read(stop=len(times))[0]
         generator = np.array([self.source(t) for t in times])
         if not np.isfinite([v, current, generator]).all():
             raise ValueError(f"Nonfinite DGTD network port trace at {self.obj.ID!r}")
         f = np.fft.rfftfreq(len(times), self.dt)
-        cells = self.cells
+        cells = self._mesh_resolution(f)
         full_band = self.output.spectrum_limit == "nyquist"
         mesh_valid = cells >= (10.0 if full_band else self.output.spectrum_limit)
         first_unresolved = np.flatnonzero(~mesh_valid)

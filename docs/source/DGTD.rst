@@ -54,9 +54,9 @@ FDTD is a natural starting point. Use standalone DGTD when fitting the
 geometry is important throughout the device. If only the antenna needs a
 fitted mesh and a large exterior can stay Cartesian, see :doc:`DGTD_subgrid`.
 The :download:`PEC sphere comparison <../../testing/dgtd/pec_sphere/comparison.csv>`
-gives a measured trade-off. The 0.75 mm Yee grid took 5.58 s of stepping
+illustrates the trade-off. The 0.75 mm Yee grid took 5.58 s of stepping
 with 10.37% angular scattering error. A P2 DG mesh with an 8 mm bulk
-size cap took 16.19 s with 2.74% error in the same CUDA study. These
+size cap took 65.52 s with 2.57% error on the same GPU. These
 errors compare the angular radar cross section with the analytical Mie
 solution across 2–5 GHz for a 16 mm radius perfectly conducting sphere.
 
@@ -288,8 +288,7 @@ the shielded extension. The 2 mm ``launch_offset`` separates the source sheet
 from the plane where the modal amplitudes are measured. Keep enough straight
 guide behind that plane for both lengths. Native CAD inserts the two planes
 before meshing. An imported mesh must already contain the cuts. Use RK4 for
-this port. The existing rectangular-guide declaration supports the fundamental
-TE10 mode. ``VoltageSource`` and ``TransmissionLine`` describe lumped terminals.
+this port. ``VoltageSource`` and ``TransmissionLine`` describe lumped terminals.
 For a mesh-convergence study, give a lumped terminal a named physical gap
 volume so that its dimensions stay fixed during refinement.
 
@@ -460,42 +459,16 @@ The output ``ntff/scatter/frequency/band/far_field/cut/fields/rcs`` is
 in square metres. Its normalization uses the incident spectrum evaluated
 at the centre of the TF/SF box with the same window as the surface fields.
 
-The standalone PEC sphere reference case uses a second formulation,
-``g.ScatteredRickerPlaneWave`` as its only excitation. The wave travels
-in the positive :math:`x` direction, with its electric field along
-:math:`z` and a peak amplitude of 1 V/m. These directions and the Ricker
-pulse shape are fixed. Set ``frequency`` to the pulse's peak spectral
-frequency in hertz. The pulse reaches its time-domain peak at ``origin``
-(in metres) at time ``delay`` (in seconds).
-
-In the example the sphere is centred at (81, 81, 81) mm. After adding
-its geometry to ``region``, add the source and a vacuum PML on all six
-sides. The source uses RK4, the default time integrator, and supports
-PEC objects and lossless, nonmagnetic dielectrics in vacuum. If you adapt
-an antenna model for this calculation, remove its ports and their drives.
-
-.. code-block:: python
-
-   region.add(g.ScatteredRickerPlaneWave(frequency=3.5e9,
-                                         origin=(0.081, 0.081, 0.081),
-                                         delay=0.55e-9))
-   region.add(g.PMLThickness(thickness_m=0.015))
-
-The solver advances the **scattered** electric and magnetic fields.
-To measure them, attach an ``NTFFSurface`` to the DG domain, enclosing
-the sphere and lying entirely in the vacuum before the PML. Record
-:math:`E_\theta` and :math:`E_\phi` with the frequency transform and
-far-field monitor described below. To obtain absolute RCS, multiply the
-sum of their squared far-field magnitudes by :math:`4\pi` and divide by
-the squared magnitude of the incident pulse spectrum at each frequency,
-as in :ref:`dgtd-mie-reference`.
-This formulation gives the scattered field in a single run.
+The PEC sphere driver uses an axial wave travelling along +x with electric
+polarization along +z. Its 40 mm TF/SF box encloses the 32 mm diameter
+sphere. A concentric 42 mm NTFF box records the scattered field for
+comparison with :ref:`Mie theory <dgtd-mie-reference>`.
 
 From the repository root, the following command runs the P2 sphere case
 on CUDA with an 8 mm bulk mesh cap. It writes ``runs/pec_sphere/dg_8mm.h5``.
 The :download:`DGTD sphere driver <../../testing/dgtd/pec_sphere/run_dgtd.py>` sets
 up the source and geometry. The :download:`sampling code <../../testing/dgtd/pec_sphere/sampling.py>`
-defines both observation planes and computes the RCS in square metres.
+defines both observation planes and reads the RCS in square metres.
 For a DGTD subgrid inside a Yee host, see :ref:`dgtd-subgrid-plane-wave`.
 
 .. code-block:: console
@@ -691,6 +664,35 @@ target fixed. To test geometric convergence, refine the mesh around the
 aperture and conductor surfaces at fixed degree. To test field convergence,
 reuse the same mesh and vary the degree.
 
+For a broadband pulse, the standalone solver can check whether a longer
+record still changes the measured spectrum. Set a generous maximum
+``TimeWindow`` and pass a convergence policy to the solver. In this
+monopole example, the eigenmode port supplies its analysis band and the
+NTFF monitor supplies its three radiation frequencies.
+
+.. code-block:: python
+
+   domain.add(g.DGTDSolver(convergence=g.DGTDConvergence(
+       dft_tolerance=1e-3, energy_tolerance=1e-6, consecutive=3)))
+
+The solver checks two quantities. It compares the complex DFT at successive
+checkpoints for each port wave and for the tangential currents on each NTFF
+surface. It also integrates electric and magnetic field energy over the
+tetrahedra and compares it to the highest energy observed at a checkpoint.
+Both ratios must meet their tolerances for the specified number of consecutive
+intervals after the drive has decayed. A requested snapshot delays stopping
+until its output time. The default check interval is one period of the lowest
+positive monitored frequency. A receiver or lumped-terminal model can specify
+its frequencies directly, for example ``frequencies=(3e9, 4.5e9, 6e9)``.
+
+In the HDF5 file, ``Iterations`` gives the number of samples actually recorded.
+``dgtd/convergence`` records the stop reason, requested and completed sample
+counts, checkpoint times, field energy in joules and both convergence ratios.
+Port spectra and receiver histories use the completed record. A tapered NTFF
+window keeps the weights defined by the requested maximum duration. For
+bounded transients, a rectangular window makes the convergence comparison
+particularly easy to interpret.
+
 The following call runs the first example on CUDA with its default P2
 solver. Use the CUDA installation described in :doc:`accelerators` with
 the ``dgtd`` extra. On CPU, omit ``gpu=[0]`` and set ``cpu_precision="double"``. To try
@@ -843,7 +845,7 @@ and :download:`exported COMSOL reflection and field samples <../../testing/dgtd/
 A microstrip patch antenna on a finite substrate
 =================================================
 
-The :download:`microstrip model <../../testing/dgtd/microstrip_patch/antenna.py>`
+The :download:`microstrip model <../../testing/dgtd/microstrip_patch/run_dgtd.py>`
 adds a lossy dielectric substrate between a finite PEC ground plane and a
 rectangular PEC radiator. A coaxial probe connects to the radiator through
 the substrate. COMSOL and gprMax DGTD build the antenna from the same
@@ -965,7 +967,7 @@ Import the complete field volume from CAD or a saved mesh. Use ``global_point = 
 DGTDMesh
 --------
 
-Use this command for native solids or a ``.geo`` file. A ``.msh`` file already supplies the discretization. Preset sizes stay fixed when you change the field order.
+Use this command for native solids or a ``.geo`` file. A ``.msh`` file already supplies the discretization. Preset sizes stay fixed when you change the field order. For an imported ``.geo`` model with its own Gmsh sizing fields, ``DGTDMesh(preset=None)`` uses the sizes in the CAD file.
 
 .. list-table::
    :header-rows: 1
@@ -1019,13 +1021,42 @@ Add this command when changing the polynomial representation, time update or bac
      - Integer 1–4. P2 uses a quadratic field in each tetrahedron.
    * - ``time_integrator``
      - ``"rk4"``
-     - ``"rk4"``, ``"ab3"`` (uniform) or ``"lts-ab3"`` (two rates). Use RK4 for a PML-backed eigenmode port, a hard voltage constraint or the standalone scattered plane wave. Coupled native drives also require RK4.
+     - ``"rk4"``, ``"ab3"`` (uniform) or ``"lts-ab3"`` (two rates). Use RK4 for an eigenmode port, a rational network terminal, a hard voltage constraint or a TF/SF source. Coupled native drives also require RK4.
    * - ``courant``
      - Integrator-dependent
      - Fraction of the DG stability estimate, in (0, 1]. Defaults to 0.75 for RK4 and 0.25 for either AB3 method.
    * - ``backend``
      - ``"auto"``
      - Use the backend selected by ``g.run``. Explicit choices ``"cython"`` (alias ``"cpu"``) and ``"cuda"`` must agree with the run device.
+   * - ``convergence``
+     - ``None``
+     - Optional ``DGTDConvergence`` policy for a standalone domain. A coupled DGTD subgrid follows its Yee host through the host time window.
+
+DGTDConvergence
+---------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 23 19 58
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``dft_tolerance``
+     - ``1e-3``
+     - Maximum fractional change of a complex spectral amplitude between checkpoints. NTFF uses the area-weighted norm of each surface-current distribution.
+   * - ``energy_tolerance``
+     - ``1e-6``
+     - Upper bound on the ratio of current field energy to its sampled peak. The integral includes physical and virtual-guide tetrahedra and uses the instantaneous permittivity and permeability tensors. Material, wall and circuit auxiliary-state energies are separate from this diagnostic.
+   * - ``interval``, ``consecutive``
+     - One period / ``3``
+     - Positive interval in seconds between checks and number of successive passing intervals.
+   * - ``min_time``
+     - ``0.0``
+     - Earliest time in seconds at which a qualifying interval may start. Set this to cover the propagation delay or ring-down of interest.
+   * - ``frequencies``
+     - Inferred
+     - Frequencies in Hz for receivers and lumped-terminal traces. Eigenmode and NTFF monitors always use their own frequency lists. A model with only receivers or lumped ports must supply a list.
 
 DiscretePlaneWaveAngles, DiscretePlaneWaveVector and DiscretePlaneWaveAxial
 --------------------------------------------------------------------------------
@@ -1066,32 +1097,10 @@ The DG source precomputes the waveform history. It uses continuous
 propagation angles and requires no auxiliary one-dimensional grid or
 termination settings.
 
-ScatteredRickerPlaneWave
-------------------------
-
-Standalone scattering source for PEC and lossless nonmagnetic dielectric targets in vacuum. It prescribes a unit-amplitude pulse travelling along +x, polarized along z. Use RK4 and a vacuum PML on all six sides.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 26 23 51
-
-   * - Argument
-     - Default
-     - Expected input
-   * - ``frequency``
-     - Required
-     - Positive Ricker peak spectral frequency in Hz.
-   * - ``origin``
-     - Required
-     - Global (x, y, z) reference point in metres for the incident pulse.
-   * - ``delay``
-     - Required
-     - Positive time in seconds when the incident pulse peaks at that point.
-
 EigenmodePort
 -------------
 
-Use a straight conducting feed with a conformal reference plane. Supplying ``pml_backing`` selects the numerical eigenmode port. The rectangular end-face option used in the horn example uses the analytical fundamental TE10 mode.
+Use a straight conducting feed with a conformal reference plane. Attach a ``VirtualWaveguide`` to the aperture or supply ``pml_backing`` for a feed extension included in the geometry.
 
 .. list-table::
    :header-rows: 1
@@ -1111,7 +1120,7 @@ Use a straight conducting feed with a conformal reference plane. Supplying ``pml
      - ``"+"`` or ``"-"`` along the aperture-normal coordinate, pointing into the device.
    * - ``modes``
      - Required
-     - Positive integer N for modes 1 through N, or an increasing tuple of distinct mode indices. For the analytical end face use ``(1,)``.
+     - Positive integer N for modes 1 through N, or an increasing tuple of distinct mode indices.
    * - ``pml_backing``
      - Optional
      - Positive axial PML thickness in metres behind the numerical port. Provide enough straight guide for the launch offset and absorbing layer.
@@ -1120,7 +1129,7 @@ Use a straight conducting feed with a conformal reference plane. Supplying ``pml
      - Nonnegative separation in metres from the reference plane toward the backing, for the numerical port.
    * - ``anchors``
      - ``"auto"``
-     - Numerical port: optional additional tracking frequencies in Hz within the band. The analytical end face accepts one matching frequency.
+     - Optional additional tracking frequencies in Hz within the band.
    * - ``tracking_config``
      - ``None``
      - Optional numerical tracking controls: ``residual_tolerance``, ``extra_candidates``, ``cluster_gap``, ``tracking_overlap``, ``max_depth``, ``min_relative_step`` and ``max_solves``.
@@ -1651,65 +1660,3 @@ Field sampling arguments
    * - ``Snapshot``
      - ``p1``, ``p2``, ``dl``, ``filename``, ``iterations`` or ``time``, optional ``outputs`` and ``fileext``
      - Cartesian sampling volume in metres. Select a zero-based iteration or time in seconds. The default file format is ``.vtkhdf``.
-
-DGTDRegionSpec
---------------
-
-Lower-level specification for code that constructs a DG region directly. The domain and subgrid builders assemble this object from the declarations above.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 26 23 51
-
-   * - Argument
-     - Default
-     - Expected input
-   * - ``geometry``
-     - Required
-     - Path to the labelled ``.geo`` or ``.msh``. Native builders supply ``None`` and a ``solid_cad`` description.
-   * - ``materials``, ``boundaries``
-     - Empty mappings
-     - Physical group mappings as for ``GmshGeometry``.
-   * - ``length_scale``, ``origin``
-     - ``1.0`` / ``(0, 0, 0)``
-     - Metres per CAD unit and global position of the file origin. Native solids already use global metres.
-   * - ``bounds``, ``solid_cad``
-     - Both ``None``
-     - Optional pair of global corners for checking the mesh and optional native CAD description generated by the region builder.
-   * - ``order``, ``time_integrator``, ``courant``
-     - ``2`` / ``"rk4"`` / inferred
-     - Polynomial order, stepping method and stability factor as for ``DGTDSolver``.
-   * - ``mesh_sizing``, ``match_yee``
-     - ``None`` / ``False``
-     - Optional ``DGTDMeshSizing`` object for CAD and flag for host-matched triangulation.
-   * - ``interface_flux``, ``interface_time``
-     - ``"alternating"`` / ``"held"``
-     - Coupling choices as for ``SubGridDGTD``.
-
-DGTDMeshSizing
---------------
-
-Lower-level sizing parameters for ``DGTDRegionSpec``. For a named resolution preset in a model script, use ``DGTDMesh``.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 26 23 51
-
-   * - Argument
-     - Default
-     - Expected input
-   * - ``max_frequency``
-     - Required
-     - Positive design frequency in Hz.
-   * - ``elements_per_wavelength``
-     - ``10 / order``
-     - Positive target number of elements per phase wavelength.
-   * - ``interface_factor``, ``growth_rate``, ``curvature_points``
-     - ``0.6`` / ``1.4`` / ``24``
-     - Interface refinement, size transition and minimum points per circle as for ``DGTDMesh``.
-   * - ``min_size``, ``max_size``, ``boundary_size``
-     - All ``None``
-     - Optional positive size limits in metres as for ``DGTDMesh``.
-   * - ``preset``
-     - ``None``
-     - Preset label recorded with the resolved sizing values. ``DGTDMesh`` resolves the preset into numerical values.

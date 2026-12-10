@@ -259,7 +259,7 @@ class SubGridHSG(SubGridBase):
             is direct.
         filter (bool): Turn on the 3-pole filter. Increases numerical stability.
             Defaults to True. Ignored when ``ratio=1``.
-        dgtd (DGTDRegionSpec): Optional Gmsh DGTD subgrid inside the working region.
+        dgtd (SubGridDGTD): Optional Gmsh DGTD subgrid inside the working region.
     """
 
     @property
@@ -309,23 +309,18 @@ class SubGridHSG(SubGridBase):
 
         super().__init__(**kwargs)
         self.dgtd_region = None
-        self.dgtd = None
         if dgtd is not None:
-            from gprMax.dgtd import DGTDRegionSpec
             from gprMax.dgtd.user_objects import SubGridDGTD
 
-            if isinstance(dgtd, SubGridDGTD):
-                self.add(dgtd)
-            elif isinstance(dgtd, DGTDRegionSpec):
-                self.dgtd = dgtd
-            else:
-                raise TypeError("dgtd must be a SubGridDGTD or DGTDRegionSpec")
+            if not isinstance(dgtd, SubGridDGTD):
+                raise TypeError("dgtd must be a SubGridDGTD")
+            self.add(dgtd)
 
     def add(self, node):
         from gprMax.dgtd.user_objects import SubGridDGTD
 
         if isinstance(node, SubGridDGTD):
-            if self.dgtd is not None or self.dgtd_region is not None:
+            if self.dgtd_region is not None:
                 raise ValueError("A Huygens grid supports one DGTD subgrid")
             self.dgtd_region = node
         else:
@@ -347,7 +342,5 @@ class SubGridHSG(SubGridBase):
                 sg, config.sim_config.general["solver"],
                 (*scene.grid_objects, *scene.output_objects, *self.children_grid, *self.children_output),
             )
-        else:
-            sg.dgtd = self.dgtd
         self.setup(sg, model)
         return sg

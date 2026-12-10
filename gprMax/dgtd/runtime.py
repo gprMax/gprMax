@@ -33,31 +33,29 @@ class DGGeometry:
         spec = grid.dgtd
         # A DG-only pole may require a shorter step than the exterior grid.
         # Keep its definition and auxiliary storage local to the DG region.
-        region = getattr(grid, "dgtd_region", None)
+        region = grid.dgtd_region
         local = SimpleNamespace(
             materials=list(grid.materials),
             surface_impedance_models=grid.surface_impedance_models,
             dgtd_materials=True,
             dt=None,
         )
-        if region is not None:
-            for obj in region.bulk_children:
-                obj.build(local)
+        for obj in region.bulk_children:
+            obj.build(local)
         self.mesh = mesh = read_mesh(
             spec, grid.dl, materials=local.materials, export=config.sim_config.args.geometry_only
         )
         eps0 = config.sim_config.em_consts["e0"]
         from .virtual_guide import attach_virtual_guides
 
-        if region is not None:
-            attach_virtual_guides(mesh, spec, region.runtime_children)
+        attach_virtual_guides(mesh, spec, region.runtime_children)
         self.op = op = DGOperator(mesh, spec, local.materials, grid.surface_impedance_models, eps0, config.m0)
         self.link = link = YeeCoupling(op, grid, eps0)
         self.ab = None
         if spec.time_integrator == "rk4":
             from .vector_port import physical_backing_step_limit
 
-            limit = physical_backing_step_limit(op, region.runtime_children if region else (), op.dt_limit)
+            limit = physical_backing_step_limit(op, region.runtime_children, op.dt_limit)
             rate = max(1 / limit, link.edge_rate / spec.courant)
             self.steps = max(1, math.ceil(grid.dt * 0.5 * rate))
             self.dt = grid.dt / (2 * self.steps)
@@ -70,10 +68,9 @@ class DGGeometry:
             )
             self.steps, self.dt = self.ab.steps, self.ab.dt
         op.prepare_walls(self.dt, RK_C)
-        if region is not None:
-            from .mode_output import export_port_fields
+        from .mode_output import export_port_fields
 
-            export_port_fields(region.runtime_children, op, grid.dt, config.get_model_config().output_file_path)
+        export_port_fields(region.runtime_children, op, grid.dt, config.get_model_config().output_file_path)
         wall_names = set(str(s) for s in mesh["tri_names"])
         boundaries = {s: spec.boundaries.get(s, s) for s in sorted(wall_names)}
         wall_ids = {name: getattr(val, "ID", val) for name, val in boundaries.items()}
@@ -93,6 +90,7 @@ class DGGeometry:
             [table[materials[str(name)]] for name in mesh["tet_names"]]
         )
         self.metadata = {
+            "id": region.id,
             "geometry": str(spec.geometry) if spec.geometry else "native Gmsh solids",
             "gmsh_version": str(mesh["gmsh_version"]),
             "mesh_sha256": op.mesh_hash,
@@ -119,8 +117,6 @@ class DGGeometry:
         self.native_output = None
         if spec.solid_cad is not None:
             self.metadata["cad_model"] = json.dumps(spec.solid_cad)
-        if getattr(grid, "dgtd_region", None) is not None:
-            self.metadata["id"] = grid.dgtd_region.id
         if "mesh_sizing" in mesh:
             self.metadata["mesh_mode"] = "physics"
             self.metadata["mesh_sizing"] = str(mesh["mesh_sizing"])
@@ -209,8 +205,8 @@ class DGTDRuntime:
         self.incident = []
         self.field_monitors = None
         self.time = 0.0
-        region = getattr(grid, "dgtd_region", None)
-        if region is not None and region.runtime_children:
+        region = grid.dgtd_region
+        if region.runtime_children:
             from gprMax.user_objects import cmds_multiuse as multi, cmds_output as output
             from .native_ports import NativePorts
             from .native_ntff import NativeNTFF

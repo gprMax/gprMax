@@ -178,6 +178,34 @@ multirate coefficients follow
 `Grote and Mitkova <https://arxiv.org/abs/1109.4480>`_.
 The PML-backed eigenmode port uses RK4.
 
+Convergence of a pulsed response
+================================
+
+At a checkpoint the standalone solver integrates the instantaneous field energy
+using the same nodal basis as the Maxwell update. If :math:`u_{K,c}` contains
+the nodal values of field component :math:`c` on tetrahedron :math:`K`, then
+
+.. math::
+
+   W = \tfrac12 \sum_{K,c} |\det J_K|\, m_{K,c}\,
+            u_{K,c}^{T} M_{\mathrm{ref}} u_{K,c}.
+
+Here :math:`M_{\mathrm{ref}}` is the reference tetrahedron mass matrix and
+:math:`m_{K,c}` is the instantaneous directional permittivity or permeability.
+The sum includes the absorber and virtual feed elements. For a dispersive
+material this quantity measures the field contribution to energy.
+
+For a monitored complex spectrum :math:`F_j(f)` at checkpoint :math:`j`,
+the solver compares the norm of :math:`F_j-F_{j-1}` with the larger of the
+two spectral norms at the same frequency. A relative floor of :math:`10^{-12}`
+of the channel's band peak regularizes spectral nulls. Eigenmode ports use
+incident and outgoing waves. NTFF surfaces use the area-weighted spatial
+norm of each tangential equivalent-current distribution. The solver takes
+the largest fractional change over channels and frequencies. A check passes
+when this change and :math:`W_j/\max_{k\le j}W_k` both meet their tolerances.
+A sequence of passing checks terminates the solve after the excitation
+has decayed. See :doc:`DGTD` for the stopping policy and HDF5 diagnostics.
+
 Cartesian PML
 =============
 
@@ -317,22 +345,20 @@ the absolute bistatic radar cross section is
    \sigma(\hat{\mathbf r})=4\pi\lim_{r\to\infty}
         r^2\,\frac{|\mathbf E_{\rm scat}(r\hat{\mathbf r})|^2}{|E_0|^2}.
 
-The :ref:`standalone source <dgtd-scattered-plane-wave>` splits the total
-field into the known vacuum incident field and the unknown scattered
-field. For a lossless, nonmagnetic dielectric with permittivity
-:math:`\epsilon`, the scattered electric-field update contains the source
-:math:`(\epsilon_0/\epsilon-1)\,\partial_t\mathbf E_{\rm inc}`. This
-term vanishes in vacuum. On a PEC face, the prescribed scattered
-tangential electric field is :math:`-\mathbf E_{\rm inc,t}`, so the total
-tangential field vanishes. For the broadband Ricker pulse,
-:math:`E_0` in the RCS formula is the incident Fourier amplitude at the
-frequency of interest. The NTFF output gives the distance-scaled
-scattered far field, so the numerator uses
-:math:`|E_\theta|^2+|E_\phi|^2` directly.
+The :ref:`TF/SF source <dgtd-scattered-plane-wave>` adds the incident
+tangential electric and magnetic traces at the faces of the injection box.
+The PEC sphere lies inside the box, where the wall condition enforces
+zero total tangential electric field. Outside the box the unknown is the
+scattered field. The NTFF monitor there supplies the distance-scaled
+far field. At each frequency its RCS uses
+:math:`|E_\theta|^2+|E_\phi|^2` and the incident Fourier amplitude
+computed with the same time window.
 
 The PEC Mie series supplies the reference for a sphere of radius 16 mm in
-vacuum. Keeping P2 fixed and reducing the bulk mesh cap from 8 to 6 to
-4 mm reduces the band RMS angular RCS error from 2.74% to 1.44% to 0.67%.
+vacuum. A pulsed plane wave illuminates the sphere through a 40 mm
+total-field/scattered-field box. A 42 mm NTFF box samples the scattered field.
+Keeping P2 fixed and reducing the bulk mesh cap from 8 to 6 to
+4 mm reduces the band RMS angular RCS error from 2.57% to 1.43% to 0.67%.
 At each frequency this metric is the relative :math:`L^2` error in linear
 RCS over 61 directions in each principal plane. All seven frequencies
 from 2 to 5 GHz carry equal weight. The 0.75 mm Yee control gave 10.37%

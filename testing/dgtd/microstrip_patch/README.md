@@ -52,9 +52,4 @@ python testing/dgtd/microstrip_patch/plot.py
 python testing/dgtd/microstrip_patch/plot.py --runs runs/microstrip_patch
 ```
 
-The comparison uses the supplied COMSOL curves and port mesh. To regenerate them, run the RF Module frequency-domain model in a licensed Windows installation and pass its export to the plot command. The solver script accepts `--comsol` to set the COMSOL installation path.
-
-```console
-python -m testing.dgtd.microstrip_patch.run_fem runs/microstrip_patch/fem
-python testing/dgtd/microstrip_patch/plot.py --runs runs/microstrip_patch --fem runs/microstrip_patch/fem/patch_cut.csv
-```
+The retained COMSOL reference consists of the reflection and pattern tables and the exported port mesh.

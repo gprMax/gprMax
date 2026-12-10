@@ -59,8 +59,16 @@ eigensource_test_run/
 # CST comparisons that are not ready for review
 testing/other_codes/cst/under_test/
 
-# Generated dielectric-sphere sweep and packaged copies of the horn figures
-/testing/validation/sphere_farfield_results/
+# Local outputs from the DGTD validation scripts
+/runs/coaxial_monopole/
+/runs/horn/
+/runs/microstrip_patch/
+/runs/pec_sphere/
+/runs/sphere_sweep/
+/figures/coaxial_monopole/
+/figures/horn/
+/figures/microstrip_patch/
+/figures/pec_sphere/
 
 # Test coverage files
 .pytest_cache/
@@ -74,10 +82,10 @@ cov.xml
 # Agents
 AGENTS.md
 .codex_tmp
+/.worktrees/
 
 # marimo runtime cache
 __marimo__/
 
 !examples/features/eigenmode_ports/example_9_C2v_square_anisotropic_crossing/square_crossing_mode*_results.png
 !examples/features/eigenmode_ports/example_8_auto_degenerate_te11/auto_degenerate_te11_mode*_results.png
-/testing/dgtd_subgrid/sphere_farfield_results/

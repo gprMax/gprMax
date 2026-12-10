@@ -5,14 +5,12 @@ import json
 import re
 from time import perf_counter
 
-import gprMax as g
 import h5py
 import numpy as np
 from testing.dgtd.runner import run_case
 
 FREQ = np.arange(2, 5.01, 0.5) * 1e9
 ANGLE = np.arange(0, 181, 3.0)
-CENTER = 0.081
 RADIUS = 0.016
 
 
@@ -25,7 +23,7 @@ def run_sphere(build_scene, args, solver):
     result = args.output / (stem + ".h5")
     if result.exists():
         raise FileExistsError(result)
-    scene = build_scene(args.output, stem, size)
+    scene = build_scene(size)
     start = perf_counter()
     run_case(scene, args, stem)
     if args.geometry_only:
@@ -43,24 +41,6 @@ def run_sphere(build_scene, args, solver):
     (args.output / (stem + ".json")).write_text(json.dumps(meta, indent=2))
 
 
-def receivers(owner, inside, center=CENTER, half=None):
-    # In-plane E polarization (+z) gives the parallel cut in xz, perpendicular in xy.
-    a = np.deg2rad(ANGLE)
-    theta = np.r_[np.full(len(a), 90.0), np.rad2deg(np.arccos(np.clip(np.sin(a), -1, 1)))]
-    phi = np.r_[ANGLE, np.where(ANGLE > 90, 180.0, 0.0)]
-    if half is None:
-        half = 0.021 if inside else 0.057
-    owner.add(g.NTFFSurface(p1=(center - half,) * 3, p2=(center + half,) * 3, id="box", origin=(center,) * 3))
-    if inside:
-        owner.add(g.NTFFFrequencyTransform("box", "band", FREQ, save_surface_dft=False))
-        owner.add(g.NTFFFarField(theta=theta, phi=phi, transform_id="band", id="cuts", outputs=("Etheta", "Ephi")))
-    else:
-        owner.add(g.KSIRFrequencyTransform("box", "band", FREQ, save_surface_dft=False, plane_wave_index=0))
-        owner.add(
-            g.KSIRFarField(theta=theta, phi=phi, transform_id="band", id="cuts", outputs=("Etheta", "Ephi", "rcs"))
-        )
-
-
 def read_fields(h, prefix=""):
     band = h[prefix + "ntff/box/frequency/band"]
     np.testing.assert_allclose(band["frequencies"][:], FREQ, rtol=1e-12)
@@ -73,39 +53,12 @@ def read_fields(h, prefix=""):
     return e.reshape(len(FREQ), 2, len(ANGLE), 2)
 
 
-def incident_power(h):
-    group = h["ntff/box/frequency/band/far_field/cuts/fields"]
-    # The host solver scales the physical scattered fields using its auxiliary discrete plane wave.
-    # Recover exactly the spectrum used by that solver, with all strong directions as a cross-check.
-    scattered = 4 * np.pi * np.sum(abs(read_fields(h)) ** 2, -1).reshape(len(FREQ), -1)
-    sigma = group["rcs"][:]
-    if not np.isfinite(sigma).all():
-        raise ValueError("Nonfinite RCS normalization")
-    power = []
-    for row, field in zip(sigma, scattered):
-        strong = row > max(row) * 1e-4
-        norms = field[strong] / row[strong]
-        np.testing.assert_allclose(norms, norms[0], rtol=5e-11, atol=0)
-        power.append(np.mean(norms))
-    power = np.asarray(power)
-    if not np.all(power > power.max() * 1e-4):
-        raise ValueError("Weak incident spectrum")
-    return power
-
-
-def sigma(e, inc):
-    return 4 * np.pi * np.sum(abs(e) ** 2, -1) / inc[:, None, None]
-
-
-def domain_rcs(h):
-    t = np.arange(h.attrs["Iterations"]) * h.attrs["dt"]
-    f0 = 3.5e9
-    u = np.pi * f0 * (t - 0.55e-9)
-    pulse = (1 - 2 * u * u) * np.exp(-u * u)
-    numeric = h.attrs["dt"] * (np.exp(-2j * np.pi * FREQ[:, None] * t) @ pulse)
-    exact = 2 * FREQ**2 / (np.sqrt(np.pi) * f0**3) * np.exp(-((FREQ / f0) ** 2))
-    np.testing.assert_allclose(abs(numeric), exact, rtol=1e-11, atol=0)
-    return sigma(read_fields(h), abs(numeric) ** 2)
+def read_rcs(h):
+    fields = read_fields(h)
+    values = h["ntff/box/frequency/band/far_field/cuts/fields/rcs"][:]
+    if values.shape != (len(FREQ), 2 * len(ANGLE)) or not np.isfinite(values).all() or np.any(values < 0):
+        raise ValueError("Invalid sphere RCS cut")
+    return values.reshape(fields.shape[:-1])
 
 
 def solve_time(folder, case):

@@ -99,6 +99,8 @@ def test_scattering_receivers_and_rcs(tmp_path, coupled):
         scene.add(g.PMLThickness(thickness=4))
     region_type = g.SubGridDGTD if coupled else g.DGTDDomain
     region = region_type((0.03,) * 3, (0.06,) * 3)
+    if not coupled:
+        region.add(g.DGTDSolver(convergence=g.DGTDConvergence(interval=2e-11)))
     region.add(g.DGTDMesh("coarse", min_size=0.003, max_size=0.005))
     region.add(g.Waveform(wave_type="sine", amp=1, freq=2e9, id="pulse"))
     region.add(g.DiscretePlaneWaveAxial(axis="x", psi=90, waveform_id="pulse", p1=(0.039,) * 3, p2=(0.051,) * 3))
@@ -110,6 +112,11 @@ def test_scattering_receivers_and_rcs(tmp_path, coupled):
     scene.add(region)
     g.run(scenes=[scene], outputfile=tmp_path / "scatter", hide_progress_bars=True, log_level=40)
     with h5py.File(tmp_path / "scatter.h5") as h:
+        if not coupled:
+            check = h["dgtd/convergence"]
+            assert check.attrs["reason"] == "time_window"
+            assert check.attrs["completed_samples"] == check.attrs["requested_samples"]
+            assert len(check["time_s"]) > 1
         native = h["dgtd"] if coupled else h
         measured = native["rxs/rx1/Ez"][:]
         t = np.arange(len(measured)) * h.attrs["dt"]

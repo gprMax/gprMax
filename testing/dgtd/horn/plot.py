@@ -29,21 +29,45 @@ def read_run(path, solver):
             angles, values = cut(run, idx, azimuth)
             cuts.append(pd.DataFrame(dict(frequency_Hz=frequency, solver=solver, plane=plane,
                                           signed_theta_deg=angles, directivity_dBi=values)))
-    return reflection, pd.concat(cuts)
+    return reflection, pd.concat(cuts), dict(zip(FREQUENCIES, run["power_fraction"]))
 
 
 def compare(output, runs=()):
-    reflection, cuts = (pd.read_csv(DATA / name) for name in ("s11.csv", "far_field_cuts.csv"))
+    reflection, cuts = (pd.read_csv(DATA / name, float_precision="round_trip") for name in ("s11.csv", "far_field_cuts.csv"))
+    metrics = pd.read_csv(DATA / "metrics.csv", float_precision="round_trip")
     for solver, path in runs:
-        new_s, new_cuts = read_run(path, solver)
+        new_s, new_cuts, power_fraction = read_run(path, solver)
+        # Use the same angular interval as the archived FEM main-beam comparison.
+        for index, row in metrics[metrics.solver == solver].iterrows():
+            selection = (cuts.frequency_Hz == row.frequency_Hz) & (cuts.plane == row.plane)
+            reference = cuts[selection & (cuts.solver == "COMSOL")].set_index("signed_theta_deg")
+            sample = new_cuts[(new_cuts.frequency_Hz == row.frequency_Hz) &
+                              (new_cuts.plane == row.plane)].set_index("signed_theta_deg")
+            angles = reference.index[reference.index.to_series().between(row.beam_min_deg, row.beam_max_deg)]
+            if len(angles) != row.beam_sample_count:
+                raise ValueError("Incomplete COMSOL main-beam angular cut")
+            error = (
+                sample.loc[angles, "directivity_dBi"] - reference.loc[angles, "directivity_dBi"]
+            )
+            metrics.loc[index, ["boresight_dBi", "main_beam_rms_error_dB", "main_beam_max_error_dB",
+                                "radiated_to_accepted"]] = (sample.at[0, "directivity_dBi"],
+                    np.sqrt(np.mean(error**2)), np.max(abs(error)), power_fraction[row.frequency_Hz])
+
+        for ref in reflection[reflection.solver == "COMSOL"].itertuples():
+            mask = np.isclose(new_s.frequency_Hz, ref.frequency_Hz, atol=1, rtol=0)
+            trial = new_s.loc[mask]
+            new_s.loc[mask, "S11_dB_minus_FEM_dB"] = trial.S11_dB - ref.S11_dB
+            new_s.loc[mask, "abs_complex_S11_minus_FEM"] = np.hypot(
+                trial.S11_real - ref.S11_real, trial.S11_imag - ref.S11_imag)
         reflection = pd.concat([reflection[reflection.solver != solver], new_s])
         cuts = pd.concat([cuts[cuts.solver != solver], new_cuts])
     for table in (reflection, cuts):
         if set(table.solver) != set(STYLES):
             raise ValueError(f"Unexpected horn solver labels: {sorted(table.solver.unique())}")
     if runs:
-        reflection[["frequency_Hz", "solver", "S11_real", "S11_imag", "S11_dB"]].to_csv(output / "s11.csv", index=False)
-        cuts.to_csv(output / "far_field_cuts.csv", index=False)
+        reflection.to_csv(output / "s11.csv", index=False, lineterminator="\n")
+        cuts.to_csv(output / "far_field_cuts.csv", index=False, lineterminator="\n")
+        metrics.to_csv(output / "metrics.csv", index=False, lineterminator="\n")
 
     fig, axes = plt.subplots(2, 5, figsize=(15, 6), sharex=True, sharey=True, layout="constrained")
     for ax_row, plane in zip(axes, ("E", "H")):

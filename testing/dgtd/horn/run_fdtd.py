@@ -1,4 +1,4 @@
-"""Independent Yee-grid model of the WR-90 horn in examples/features/subgrids/dgtd_horn.geo."""
+"""Run the WR-90 pyramidal horn on a Cartesian Yee grid."""
 
 from pathlib import Path
 import sys
@@ -7,7 +7,6 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from testing.dgtd.runner import case_parser, run_case
-
 
 import numpy as np
 import gprMax as g

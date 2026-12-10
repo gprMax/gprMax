@@ -8,11 +8,13 @@ if not __package__:
 
 from testing.dgtd.runner import case_parser, run_case
 
-
 import gprMax as g
 import numpy as np
 
-from examples.antennas.dgtd_monopole import add_monopole, point
+
+def point(x, y, z):
+    """Antenna dimensions in mm, relative to the top centre of the ground disk."""
+    return tuple(0.048 + 0.001 * v for v in (x, y, z))
 
 
 def build_scene(antenna=True, coupled=False, order=None):
@@ -25,43 +27,48 @@ def build_scene(antenna=True, coupled=False, order=None):
         model.add(g.PMLThickness(thickness=6))
     ext = (30, 30, 30) if antenna else (12, 12, 18)
     bounds = dict(p1=point(*(-np.array(ext))), p2=point(*ext), id="feed")
-    r = (
+    region = (
         g.SubGridDGTD(**bounds, interface_flux="characteristic", interface_time="symmetric")
         if coupled
         else g.DGTDDomain(**bounds)
     )
     if order is not None:
-        r.add(g.DGTDSolver(field_order=order))
+        region.add(g.DGTDSolver(field_order=order))
+
+    def cylinder(radius, bottom, top, material):
+        region.add(g.Cylinder(p1=point(0, 0, bottom), p2=point(0, 0, top),
+                         r=radius * 1e-3, material_id=material))
+
     if antenna:
-        add_monopole(r)
+        # The built-in materials are vacuum and perfect electric conductor.
+        cylinder(7, -15, 0, "pec")           # Feed housing
+        cylinder(14, -1, 0, "pec")           # Ground disk
+        cylinder(4.6, -14, 0, "free_space")  # Bore through housing and disk
+        cylinder(2, -15, 12, "pec")          # Centre conductor and radiator
+    else:
+        cylinder(7, -15, 15, "pec")
+        cylinder(4.6, -14, 14, "free_space")
+        cylinder(2, -15, 15, "pec")
+
+    frequencies = tuple(np.linspace(3e9, 6e9, 7))
+    region.add(g.EigenmodeBand(id="band", fmin=0.15e9, fmax=18e9, points=2, frequencies=frequencies))
+    planes = [(-6, "+")] if antenna else [(-6, "+"), (6, "-")]
+    for number, (z, direction) in enumerate(planes, start=1):
+        region.add(g.EigenmodePort(port=number, direction=direction, modes=(1,),
+                                  p1=point(-4.65, -4.65, z), p2=point(4.65, 4.65, z),
+                                  pml_backing=0.005, launch_offset=0.002))
+    region.add(g.Waveform(wave_type="ricker", amp=1, freq=4.5e9, id="pulse"))
+    region.add(g.EigenmodeExcitation(port=1, mode=1, waveform="pulse"))
+    if antenna:
+        region.add(g.NTFFSurface(id="box", p1=point(-18, -18, -18),
+                                 p2=point(18, 18, 18), origin=point(0, 0, 0)))
+        region.add(g.NTFFFrequencyTransform("box", "ff", (3e9, 4.5e9, 6e9), save_surface_dft=False))
+        region.add(g.NTFFFarField(id="cut", transform_id="ff", theta=np.arange(0, 181, 5),
+                                  phi=np.zeros(37), outputs=("directivity_dbi", "Etheta", "Ephi")))
         if not coupled:
-            r.add(g.PMLThickness(thickness_m=0.009))
-        model.add(r)
-        return model
-
-    def cyl(radius, z1, z2, material):
-        r.add(g.Cylinder(p1=point(0, 0, z1), p2=point(0, 0, z2), r=0.001 * radius, material_id=material))
-
-    cyl(7, -15, 15, "pec")
-    cyl(4.6, -14, 14, "free_space")
-    cyl(2, -15, 15, "pec")
-    r.add(g.DGTDMesh(preset="coarse", max_frequency=7e9, max_size=0.005, curvature_points=20))
-    r.add(g.EigenmodeBand(id="band", fmin=0.15e9, fmax=18e9, points=2, frequencies=tuple(np.linspace(3e9, 6e9, 7))))
-    for i, z in enumerate((-6, 6)):
-        r.add(
-            g.EigenmodePort(
-                port=i + 1,
-                p1=point(-4.65, -4.65, z),
-                p2=point(4.65, 4.65, z),
-                direction="-" if i else "+",
-                modes=(1,),
-                pml_backing=0.005,
-                launch_offset=0.002,
-            )
-        )
-    r.add(g.Waveform(wave_type="ricker", amp=1, freq=4.5e9, id="pulse"))
-    r.add(g.EigenmodeExcitation(port=1, mode=1, waveform="pulse"))
-    model.add(r)
+            region.add(g.PMLThickness(thickness_m=0.009))
+    region.add(g.DGTDMesh(preset="coarse", max_frequency=7e9, max_size=0.005, curvature_points=20))
+    model.add(region)
     return model
 
 

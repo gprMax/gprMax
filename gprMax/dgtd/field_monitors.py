@@ -102,11 +102,11 @@ class FieldMonitors:
             for snap in self.snapshots[index]:
                 snap.write(data)
 
-    def write(self, root):
+    def write(self, root, count=None):
         root.attrs["nrx"] = len(self.receivers)
         root.attrs["ReceiverOrder"] = "construction"
         if self.projection:
-            data = self.projection.read()
+            data = self.projection.read(stop=count)
             for i, (point, name, fields, start) in enumerate(self.receivers, 1):
                 group = root.create_group(f"rxs/rx{i}")
                 group.attrs.update(Position=point, Name=name or f"Rx{i}", BuildIndex=i - 1)

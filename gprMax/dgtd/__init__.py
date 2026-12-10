@@ -15,7 +15,7 @@ def _geometry_origin(value):
 
 
 @dataclass(frozen=True)
-class DGTDMeshSizing:
+class _MeshSizing:
     """Size Gmsh tetrahedra at max_frequency (Hz), using the material's phase wavelength.
 
     elements_per_wavelength defaults to 10 / field order. interface_factor scales
@@ -71,13 +71,11 @@ class DGTDMeshSizing:
 
 
 @dataclass(frozen=True)
-class DGTDRegionSpec:
+class _RegionSpec:
     """Geometry, mesh sizing and solver settings for a tetrahedral Maxwell domain.
 
-    For a DGTD subgrid, tag its rectangular exterior 'yee' and add the specification
-    to a Scene for direct coupling, or pass it to a SubGridHSG. Physical volume
-    names refer to materials in the model. The optional materials mapping
-    overrides these names. Physical surfaces may be 'pec', 'pmc',
+    Physical volume names refer to materials in the model. The materials
+    mapping overrides these names. Physical surfaces may be 'pec', 'pmc',
     'yee', or mapped through boundaries to one of those names or a SurfaceImpedanceModel.
     length_scale converts Gmsh coordinates to metres. origin places the Gmsh
     coordinate origin in global metres. order is the field polynomial degree.
@@ -96,7 +94,7 @@ class DGTDRegionSpec:
     courant: float | None = None
     match_yee: bool = False
     time_integrator: str = "rk4"
-    mesh_sizing: DGTDMeshSizing | None = None
+    mesh_sizing: _MeshSizing | None = None
     interface_flux: str = "alternating"
     interface_time: str = "held"
     bounds: tuple | None = None
@@ -125,8 +123,8 @@ class DGTDRegionSpec:
             raise ValueError("DGTD courant must lie in (0, 1]")
         if not isinstance(self.match_yee, bool):
             raise ValueError("DGTD match_yee must be a boolean")
-        if self.mesh_sizing is not None and not isinstance(self.mesh_sizing, DGTDMeshSizing):
-            raise TypeError("mesh_sizing must be a DGTDMeshSizing")
+        if self.mesh_sizing is not None and not isinstance(self.mesh_sizing, _MeshSizing):
+            raise TypeError("mesh_sizing must be a _MeshSizing")
         if self.solid_cad is not None:
             if any(self.origin):
                 raise ValueError("Gmsh origin applies to imported geometry; native solids use global coordinates")

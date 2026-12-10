@@ -24,7 +24,6 @@ from .native_pml import NativePML
 from .operator import DGOperator, read_mesh
 from .plane_wave import PLANE_WAVES, bind_plane_waves
 from .rk4 import RK_A, RK_B, RK_C
-from .scattered_wave import ScatteredRickerPlaneWave
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +37,6 @@ def _objects(scene):
     ]
     accepted = (
         *PLANE_WAVES,
-        ScatteredRickerPlaneWave,
         single.TimeWindow,
         single.Title,
         single.OutputDir,
@@ -75,7 +73,7 @@ def _objects(scene):
     for obj in children:
         if type(obj) not in accepted:
             raise ValueError(f"Unsupported standalone DGTD object: {type(obj).__name__}")
-    if scene.dgtd is not None or scene.subgrid_objects:
+    if scene.dgtd_region is not None or scene.subgrid_objects:
         raise ValueError("A standalone DGTD domain cannot contain a Yee subgrid")
     unique = (single.TimeWindow, single.Title, single.OutputDir, single.OMPThreads)
     for cls in unique:
@@ -152,15 +150,7 @@ def _advance(backend, op, medium, children, pml, h5):
     )
     ntff = NativeNTFF(op, children, dt, steps, incident)
     pml_stage = pml.bind(backend, state, rhs)
-    drives = [o for o in children if isinstance(o, ScatteredRickerPlaneWave)]
-    scatter = prescribe = None
-    if drives:
-        if len(drives) != 1 or plan or incident or ports.all or not np.all(pml.thickness > 0) or op.history_size:
-            raise ValueError("Plane-wave scattering requires one RK4 drive and a closed vacuum PML")
-        scatter = drives[0].bind(op, rhs, config.sim_config.em_consts["e0"], config.m0, pml)
-        drive, prescribe = drives[0].boundary_trace(op, backend, pml)
-    else:
-        drive = backend.zeros(1)
+    drive = backend.zeros(1)
     flux = backend.zeros(op.k * 4 * op.nf * 6) if plan or not isinstance(backend, CUDA) else None
     wall_storage = [backend.zeros(max(1, op.history_size)) for _ in range(2)]
     maxwell = backend.maxwell(op, state, drive, None if isinstance(backend, CUDA) else flux, rhs, wall_storage)
@@ -177,8 +167,6 @@ def _advance(backend, op, medium, children, pml, h5):
         nonlocal rk_time
         for stage, (a, b, c) in enumerate(zip(RK_A, RK_B, RK_C)):
             ports.pre_stage(rk_time + c * h)
-            if prescribe is not None:
-                prescribe(rk_time + c * h)
             maxwell(stage)
             for absorb in ports.backing_stages:
                 absorb(a, b, h)
@@ -186,8 +174,6 @@ def _advance(backend, op, medium, children, pml, h5):
                 pml_stage(a, b, h)
             if bulk:
                 bulk.stage(a, b, h)
-            if scatter is not None:
-                scatter(rk_time + c * h)
             for wave in incident:
                 wave.stage(rk_time + c * h)
             ports.stage(rk_time + c * h, a, b, h)
@@ -221,6 +207,12 @@ def _advance(backend, op, medium, children, pml, h5):
         h5["dgtd"].attrs["integration_dt"] = h
     elif op.bulk.blocks:
         bulk = op.bulk.bind(backend, op, state, rhs)
+    stopping = None
+    converged = False
+    if getattr(medium, "convergence", None) is not None:
+        from .convergence import ConvergenceMonitor
+
+        stopping = ConvergenceMonitor(medium.convergence, op, backend, ports, incident, ntff, monitors, dt, steps)
     tic = perf_counter()
     for i in range(steps):
         time = i * dt
@@ -228,13 +220,13 @@ def _advance(backend, op, medium, children, pml, h5):
         monitors.sample(fields, i)
         if ntff.active:
             ntff.record(fields, time)
-        if i == steps - 1:
+        if stopping is not None and i and i % stopping.stride == 0:
+            converged = stopping.check(i, fields)
+        if converged or i == steps - 1:
             if ports.hard or ports.networks:
                 # A hard voltage constraint or network capacitance needs the
                 # full unconstrained voltage derivative at the final sample.
                 ports.pre_stage(time)
-                if prescribe is not None:
-                    prescribe(time)
                 maxwell(0)
                 for absorb in ports.backing_stages:
                     absorb(0.0, 0.0, 0.0)
@@ -242,8 +234,6 @@ def _advance(backend, op, medium, children, pml, h5):
                     pml_stage(0.0, 0.0, 0.0)
                 if bulk:
                     bulk.stage(0.0, 0.0, 0.0)
-                if scatter is not None:
-                    scatter(time)
                 for wave in incident:
                     wave.stage(time)
                 ports.stage(time)
@@ -258,8 +248,14 @@ def _advance(backend, op, medium, children, pml, h5):
     if not np.isfinite(final).all():
         raise FloatingPointError("Nonfinite field in standalone DGTD solution")
     h5["dgtd"].attrs["time_loop_seconds"] = perf_counter() - tic
-    ports.write_hdf5(h5)
-    monitors.write(h5)
+    count = i + 1
+    if stopping is not None:
+        stopping.write(h5["dgtd"].create_group("convergence"), steps, count, converged)
+        h5.attrs["Iterations"] = count
+        for monitor in ntff.monitors.values():
+            monitor.window = monitor.window[:count]
+    ports.write_hdf5(h5, count)
+    monitors.write(h5, count)
     study = getattr(config.sim_config, "study", None)
     selections = study.codebook.embedded_far_fields if study is not None and study.codebook is not None else ()
     embedded = ntff.write(h5, selections)
@@ -311,6 +307,7 @@ def run_domain(scene, model_config, cached_mesh=None):
         raise ValueError("DGTDSolver backend conflicts with the gprMax.run device selection")
     medium = SimpleNamespace(materials=[], surface_impedance_models={}, waveforms=[], title="", dgtd_materials=True)
     create_built_in_materials(medium)
+    medium.convergence = region.solver.convergence
     medium.dt = None  # The mesh and pole frequencies jointly determine the DG step.
     for obj in children:
         if isinstance(obj, (multi.Material, multi.MaterialFromDatabase, multi.SurfaceImpedance)):

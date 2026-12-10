@@ -31,16 +31,13 @@ def scene(
         gprMax.HertzianDipole(p1=(0.024, 0.042, 0.042), polarisation="z", waveform_id="pulse")
     )
     model.add(gprMax.Rx(p1=(0.060, 0.042, 0.042), id="transmitted"))
-    subgrid = gprMax.DGTDRegionSpec(
-        Path(__file__).with_suffix(".geo"),
-        length_scale=1e-3,
-        order=order,
-        match_yee=match_yee,
-        time_integrator=time_integrator,
-        interface_flux=interface_flux,
-        interface_time=interface_time,
-        mesh_sizing=gprMax.DGTDMeshSizing(mesh_frequency) if mesh_frequency is not None else None,
-    )
+    subgrid = gprMax.SubGridDGTD(interface_flux=interface_flux, interface_time=interface_time)
+    subgrid.add(gprMax.GmshGeometry(Path(__file__).with_suffix(".geo"), length_scale=1e-3))
+    subgrid.add(gprMax.DGTDMesh(
+        preset="normal" if mesh_frequency is not None else None,
+        max_frequency=mesh_frequency, match_yee=match_yee,
+    ))
+    subgrid.add(gprMax.DGTDSolver(field_order=order, time_integrator=time_integrator))
     owner = (
         model
         if direct

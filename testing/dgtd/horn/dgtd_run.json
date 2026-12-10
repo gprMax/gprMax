@@ -1,0 +1,19 @@
+{
+  "solver": "CUDA",
+  "device": "NVIDIA GeForce RTX 4070 Laptop GPU",
+  "precision": "double",
+  "field_order": 2,
+  "mesh_sha256": "fb22f58db1d012b15ee53f989a99fb8cac60e4dc438127101265e47e9c9fdee0",
+  "dt_s": 1.9203687107924722e-13,
+  "samples": 15623,
+  "tetrahedra": 24004,
+  "physical_tetrahedra": 20836,
+  "gmsh_version": "4.15.2",
+  "mode": "vector_FEM",
+  "termination": "VirtualWaveguide",
+  "driver_sha256": "3b0800e7e8dd1af9b8050a13dfb4da4d36ed223a6ded07867c8e6a5e103e62f3",
+  "command": "python testing/dgtd/horn/run_dgtd.py --gpu 0",
+  "time_window_s": 3e-09,
+  "solve_seconds": 101.15332210000088,
+  "simulation_seconds": 119.1186
+}

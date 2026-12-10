@@ -1,0 +1,49 @@
+{
+  "driver_sha256": "3156600d921184a6e889086d7c8958b1716ea1cc37e366160df12a31950dfc2d",
+  "backend": "CUDA",
+  "device": "NVIDIA GeForce RTX 4070 Laptop GPU",
+  "precision": "double",
+  "time_window_s": 2.4e-09,
+  "command": "python testing/dgtd/pec_sphere/run_dgtd.py --gpu 0 --size-mm SIZE",
+  "runs": [
+    {
+      "case": "dg_8mm",
+      "solver": "dg",
+      "size_mm": 8.0,
+      "wall_seconds": 72.88608510000086,
+      "order": 2,
+      "tetrahedra": 22552,
+      "mesh_hash": "0023e79864bf49d5aebca11d863311aaba26523c25502328f6ed8f457589580e",
+      "solve_seconds": 65.52015910000046,
+      "samples": 9584,
+      "dt_s": 2.5044349368673693e-13,
+      "gmsh_version": "4.15.2"
+    },
+    {
+      "case": "dg_6mm",
+      "solver": "dg",
+      "size_mm": 6.0,
+      "wall_seconds": 241.50673219999953,
+      "order": 2,
+      "tetrahedra": 45550,
+      "mesh_hash": "a46208b6f8c851a811a1e1cfbc10cb54d4b67824a6f3e979eee54754de5b1e0b",
+      "solve_seconds": 232.00815150000017,
+      "samples": 16185,
+      "dt_s": 1.4829461196243204e-13,
+      "gmsh_version": "4.15.2"
+    },
+    {
+      "case": "dg_4mm",
+      "solver": "dg",
+      "size_mm": 4.0,
+      "wall_seconds": 806.5330891999984,
+      "order": 2,
+      "tetrahedra": 115854,
+      "mesh_hash": "bfb190055df3a80f7b22758eaf85ad0dcfe2e4077204289830c2c3216e4038ff",
+      "solve_seconds": 779.2426474000004,
+      "samples": 20443,
+      "dt_s": 1.174053419430584e-13,
+      "gmsh_version": "4.15.2"
+    }
+  ]
+}

@@ -52,6 +52,27 @@ def test_native_solids_use_p2_by_default(owner):
     assert [a[2] for a, b in spec.solid_cad["planes"]] == [0.0, -0.002]
 
 
+def test_faceted_coaxial_rim_keeps_pec_and_impedance_edges():
+    # Only the rim edge lies in the aperture plane. The next ring rotates
+    # around the cylinder, giving its conductor facets a nonzero axial normal.
+    from types import SimpleNamespace
+    from gprMax.dgtd.vector_port import _rim_laws
+
+    triangle = np.eye(3, 2)
+    lower = np.column_stack((triangle, np.zeros(3)))
+    upper = np.array([[0.8, 0.1, 1], [0.1, 0.8, 1], [0.1, 0.1, 1]])
+    vertices = np.vstack((lower, upper, [[0, 0, 2]]))
+    tets = np.array([[6, 0, 1, 3], [6, 1, 2, 4], [6, 2, 0, 5], [6, 0, 1, 2]])
+    plus = np.zeros((4, 4, 1), int)
+    plus[:, 0] = -1
+    wall = np.zeros((4, 4, 3), int)
+    wall[0, 0, 0] = 1
+    # The PEC cap shares all rim edges and must be excluded.
+    op = SimpleNamespace(vertices=vertices, tets=tets, plus=plus, wall=wall,
+                         dynamic_laws={}, wall_coeff=[0.0, 2.5])
+    assert _rim_laws(op, np.array([[0, 1, 2]]), np.arange(3), 2) == {(0, 1): 2.5}
+
+
 def native_mesh(tmp_path, cad, **options):
     import importlib.util
     import json

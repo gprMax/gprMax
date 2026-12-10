@@ -2628,7 +2628,6 @@ class EigenmodeStudy(Study):
     def dgtd_children(self, scene, children, model_config, case_index):
         """Select this solve's drive without changing the user's excitation."""
         from gprMax.dgtd.plane_wave import PLANE_WAVES
-        from gprMax.dgtd.scattered_wave import ScatteredRickerPlaneWave
         from gprMax.user_objects.cmds_multiuse import (
             EigenmodeExcitation,
             NetworkExcitation,
@@ -2637,7 +2636,7 @@ class EigenmodeStudy(Study):
         )
 
         self.bind_scene(scene)
-        other_drives = (NetworkExcitation, TransmissionLine, VoltageSource, ScatteredRickerPlaneWave, *PLANE_WAVES)
+        other_drives = (NetworkExcitation, TransmissionLine, VoltageSource, *PLANE_WAVES)
         if any(isinstance(obj, other_drives) for obj in children):
             raise ValueError("An eigenmode study requires its scheduled modal drive to be the sole excitation")
         port, mode = self._case_channels[case_index]

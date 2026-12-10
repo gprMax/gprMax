@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import gprMax
 import gprMax.config as config
+from gprMax.dgtd import _MeshSizing, _RegionSpec
 from gprMax.materials import Material
 from gprMax.dgtd.operator import _sizing_options, read_mesh
 
@@ -36,13 +36,13 @@ def test_mesh_uses_phase_wavelength_and_field_degree(media):
     mu = glass.mr + glass.sm / (1j * omega * constants["m0"])
     wavelength = constants["c"] / (f * np.sqrt(eps * mu).real)
     for order in (1, 2, 3, 4):
-        spec = gprMax.DGTDRegionSpec(geo, order=order, mesh_sizing=gprMax.DGTDMeshSizing(f))
+        spec = _RegionSpec(geo, order=order, mesh_sizing=_MeshSizing(f))
         settings = _sizing_options(spec, media)
         record = settings["media"][glass.ID]
         assert record["wavelength_m"] == pytest.approx(wavelength)
         assert record["bulk_target_m"] == pytest.approx(wavelength * order / 10)
         assert settings["media"][air.ID]["wavelength_m"] == pytest.approx(constants["c"] / f)
-    assert gprMax.DGTDMeshSizing(f, elements_per_wavelength=7).resolution(4) == 7
+    assert _MeshSizing(f, elements_per_wavelength=7).resolution(4) == 7
 
 
 @pytest.mark.parametrize(
@@ -58,7 +58,7 @@ def test_mesh_uses_phase_wavelength_and_field_degree(media):
 )
 def test_invalid_mesh_sizing(setting):
     with pytest.raises(ValueError):
-        gprMax.DGTDMeshSizing(**{"max_frequency": 10e9, **setting})
+        _MeshSizing(**{"max_frequency": 10e9, **setting})
 
 
 TWO_BOXES = """
@@ -81,11 +81,11 @@ def test_realized_material_interface_sizes_and_growth(tmp_path, media):
     geo.write_text(TWO_BOXES)
     sizes = {}
     for growth in (1.18, 1.8):
-        spec = gprMax.DGTDRegionSpec(
+        spec = _RegionSpec(
             geo,
             length_scale=1e-3,
             materials={"left": "free_space", "right": "glass"},
-            mesh_sizing=gprMax.DGTDMeshSizing(8e9, growth_rate=growth),
+            mesh_sizing=_MeshSizing(8e9, growth_rate=growth),
         )
         mesh = read_mesh(spec, np.ones(3) * 1e-3, materials=media)
         report = json.loads(str(mesh["mesh_sizing"]))
@@ -113,12 +113,12 @@ def test_realized_material_interface_sizes_and_growth(tmp_path, media):
 def test_same_material_seam_and_tagged_wall(tmp_path, media, condition, wall_count):
     geo = tmp_path / "sheet.geo"
     geo.write_text(TWO_BOXES + 'Physical Surface("sheet")={mid()};')
-    spec = gprMax.DGTDRegionSpec(
+    spec = _RegionSpec(
         geo,
         length_scale=1e-3,
         materials={"left": "glass", "right": "glass"},
         boundaries={"sheet": condition},
-        mesh_sizing=gprMax.DGTDMeshSizing(4e9),
+        mesh_sizing=_MeshSizing(4e9),
     )
     mesh = read_mesh(spec, np.ones(3) * 1e-3, materials=media)
     report = json.loads(str(mesh["mesh_sizing"]))
@@ -141,11 +141,11 @@ def test_physics_mesh_keeps_embedded_sheet_and_finer_cad_field(tmp_path, media):
     Background Field=1; Mesh.MeshSizeFactor=1.5;
     """
     )
-    spec = gprMax.DGTDRegionSpec(
+    spec = _RegionSpec(
         geo,
         length_scale=1e-3,
         boundaries={"foil": "copper"},
-        mesh_sizing=gprMax.DGTDMeshSizing(8e9),
+        mesh_sizing=_MeshSizing(8e9),
     )
     mesh = read_mesh(spec, np.ones(3) * 1e-3, materials=media)
     assert json.loads(str(mesh["mesh_sizing"]))["wall_surfaces"] == 1

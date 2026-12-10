@@ -46,8 +46,15 @@ def _rim_laws(op, faces, ids, axis):
     edges, counts = np.unique(np.sort(faces[:, pairs].reshape(-1, 2), axis=1), axis=0, return_counts=True)
     rim = {tuple(edge): {} for edge in edges[counts == 1]}
     fv = np.array([np.delete(np.arange(4), j) for j in range(4)])
-    wk, wf = np.nonzero((op.plus[:, :, 0] == -1) & (abs(op.faces[:, :, axis]) < 1e-7))
-    for k, f, triangle in zip(wk, wf, op.tets[wk[:, None], fv[wf]]):
+    # A cylindrical conductor is faceted independently above and below the cut.
+    # Its facet normal can have an axial component even on a straight guide.
+    # Select walls by their shared rim edges and exclude coplanar end caps.
+    plane = op.vertices[ids[0], axis]
+    tol = np.ptp(op.vertices[ids], axis=0).max() * 1e-8
+    wk, wf = np.nonzero(op.plus[:, :, 0] == -1)
+    triangles = op.tets[wk[:, None], fv[wf]]
+    side = np.max(np.abs(op.vertices[triangles, axis] - plane), axis=1) > tol
+    for k, f, triangle in zip(wk[side], wf[side], triangles[side]):
         for edge in np.sort(triangle[pairs], axis=1):
             key = tuple(edge)
             if key not in rim:
@@ -416,7 +423,7 @@ class VectorPort:
         for lift, signal in self.lifts:
             lift(np.interp(time, self.time, signal, left=0, right=0))
 
-    def spectra(self, dt):
-        measured = engineering_dft(self.projection.read().T, self.band.dft_frequencies, dt)
+    def spectra(self, dt, count=None):
+        measured = engineering_dft(self.projection.read(stop=count).T, self.band.dft_frequencies, dt)
         v, i = np.einsum("fmvr,fr->vmf", self.coeff, measured)
         return v, i, (v + i) / 2, (v - i) / 2, np.isfinite(v) & np.isfinite(i), self.impedance

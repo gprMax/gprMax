@@ -3,6 +3,7 @@
 import json
 from importlib.util import find_spec
 from itertools import combinations, permutations
+from pathlib import Path
 from types import SimpleNamespace
 
 import h5py
@@ -572,6 +573,7 @@ def test_symmetric_exchange_matches_leapfrog_work_per_yee_step(method):
     dt = grid.dt / 16
     plan = None if method == "rk4" else ABSchedule(op, grid.dt / 2, dt, True)
     op.prepare_walls(dt, RK_C)
+    grid.dgtd_region = gprMax.SubGridDGTD()
     grid.dgtd_geometry = SimpleNamespace(op=op, link=link, steps=8, dt=dt, ab=plan)
     rng = np.random.default_rng(19)
     for name in ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz"):
@@ -664,22 +666,18 @@ def _run(
         model.add(obj)
     if timestep_factor is not None:
         model.add(gprMax.TimeStepStabilityFactor(f=timestep_factor))
-    subgrid = (
-        gprMax.DGTDRegionSpec(
-            geometry,
-            order=p,
-            length_scale=0.001,
-            materials={"core": material},
-            match_yee=match_yee,
-            time_integrator=time_integrator,
-            mesh_sizing=mesh_sizing,
-            interface_flux=interface_flux,
-            interface_time=interface_time,
+    subgrid = None
+    if geometry:
+        subgrid = gprMax.SubGridDGTD(interface_flux=interface_flux, interface_time=interface_time)
+        subgrid.add(gprMax.GmshGeometry(
+            geometry, length_scale=0.001, materials={"core": material},
             boundaries={"coating": wall} if wall else {},
-        )
-        if geometry
-        else None
-    )
+        ))
+        if Path(geometry).suffix == ".msh" or mesh_sizing is None:
+            subgrid.add(gprMax.DGTDMesh(preset=None, match_yee=match_yee))
+        else:
+            subgrid.add(gprMax.DGTDMesh(max_frequency=mesh_sizing, match_yee=match_yee))
+        subgrid.add(gprMax.DGTDSolver(field_order=p, time_integrator=time_integrator))
     owner = (
         model
         if direct
@@ -822,7 +820,7 @@ def test_opaque_pec_hole_in_gmsh_volume(tmp_path):
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
 @pytest.mark.parametrize(
     "method,sizing",
-    [("rk4", None), ("lts-ab3", None), ("lts-ab3", gprMax.DGTDMeshSizing(15e9))],
+    [("rk4", None), ("lts-ab3", None), ("lts-ab3", 15e9)],
     ids=["rk4", "lts-ab3", "lts-ab3-physics"],
 )
 def test_p4_refining_hsg_cpu_cuda(tmp_path, gpu_device, method, sizing):
@@ -842,7 +840,7 @@ def test_p4_refining_hsg_cpu_cuda(tmp_path, gpu_device, method, sizing):
 
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
-@pytest.mark.parametrize("sizing", [None, gprMax.DGTDMeshSizing(12e9)])
+@pytest.mark.parametrize("sizing", [None, 12e9])
 def test_gmsh_matching_faces_and_geometry_only_roundtrip(tmp_path, sizing):
     geo = tmp_path / "sheet.geo"
     geo.write_text(SHEET)
@@ -888,7 +886,7 @@ def test_two_sided_fitted_copper_cpu_cuda_and_reused_mesh(tmp_path, gpu_device):
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
-@pytest.mark.parametrize("sizing", [None, gprMax.DGTDMeshSizing(15e9)], ids=["cad", "physics"])
+@pytest.mark.parametrize("sizing", [None, 15e9], ids=["cad", "physics"])
 def test_lts_copper_pulse_relative_to_pec(tmp_path, gpu_device, sizing):
     geo = tmp_path / "sheet.geo"
     geo.write_text(

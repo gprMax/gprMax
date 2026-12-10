@@ -8,22 +8,37 @@ if not __package__:
 
 from testing.dgtd.runner import case_parser
 
+import numpy as np
 import gprMax as g
-from testing.dgtd.pec_sphere.sampling import CENTER, receivers, run_sphere
+from testing.dgtd.pec_sphere.sampling import run_sphere
 
 
-def build_scene(folder, case, size):
+def build_scene(size):
     scene = g.Scene()
     scene.add(g.TimeWindow(time=2.4e-9))
-    geo = folder / (case + ".geo")
-    geo.write_text(f"h={size:g};\n" + Path(__file__).with_name("pec_sphere_p2.geo").read_text())
+    center = 0.081
     region = g.DGTDDomain(p1=(0.036,) * 3, p2=(0.126,) * 3, id="sphere")
-    region.add(g.GmshGeometry(geo, length_scale=1e-3))
-    region.add(g.DGTDMesh(preset="coarser", max_frequency=6e9, max_size=size * 1e-3))
+    # Partition the vacuum 5 mm before the PML to keep injection-face elements outside the absorber.
+    region.add(g.Box(p1=(center - 0.025,) * 3, p2=(center + 0.025,) * 3, material_id="free_space"))
+    region.add(g.Sphere(p1=(center,) * 3, r=0.016, material_id="pec"))
+    # Set both the bulk cap and the PEC surface target in metres.
+    region.add(g.DGTDMesh(preset="coarser", max_frequency=6e9,
+                          max_size=size * 1e-3, boundary_size=size * 0.5e-3))
     region.add(g.DGTDSolver(field_order=2))
     region.add(g.PMLThickness(thickness_m=0.015))
-    region.add(g.ScatteredRickerPlaneWave(frequency=3.5e9, origin=(CENTER,) * 3, delay=0.55e-9))
-    receivers(region, True)
+    region.add(g.Waveform(wave_type="ricker", freq=3.5e9, amp=1, id="incident"))
+    region.add(g.DiscretePlaneWaveAxial(p1=(center - 0.020,) * 3, p2=(center + 0.020,) * 3,
+                                        axis="x", psi=90, waveform_id="incident"))
+    # Principal-plane cuts from forward scatter (0 degrees) to backscatter (180).
+    angles = np.deg2rad(np.arange(0, 181, 3))
+    theta = np.r_[np.full(len(angles), 90.0), np.rad2deg(np.arccos(np.clip(np.sin(angles), -1, 1)))]
+    phi = np.r_[np.rad2deg(angles), np.where(angles > np.pi / 2, 180.0, 0.0)]
+    frequencies = np.arange(2, 5.01, 0.5) * 1e9
+    region.add(g.NTFFSurface(p1=(center - 0.021,) * 3, p2=(center + 0.021,) * 3,
+                            origin=(center,) * 3, id="box"))
+    region.add(g.NTFFFrequencyTransform("box", "band", frequencies, save_surface_dft=False, plane_wave_index=0))
+    region.add(g.NTFFFarField(theta=theta, phi=phi, transform_id="band", id="cuts",
+                                outputs=("Etheta", "Ephi", "rcs")))
     scene.add(region)
     return scene
 

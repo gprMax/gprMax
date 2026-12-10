@@ -1,4 +1,4 @@
-"""Native DG terminal work and TE10 wave decomposition, including GPU transfers."""
+"""Native DG terminal work and network loads, including GPU transfers."""
 
 from itertools import permutations, product
 from types import SimpleNamespace
@@ -44,40 +44,10 @@ def _copy(buffer, values):
 def _check_ports(backend, tmp_path):
     op = _box()
     dt, steps = 0.025, 200
-    time = np.arange(steps) * dt
-    freq, reflection = 0.4, 0.32 + 0.21j
+    freq = 0.4
     source = SimpleNamespace(calculate_value=lambda t, dt: np.cos(2 * np.pi * freq * t))
     state, rhs = backend.zeros(op.size), backend.zeros(op.size)
-    objects = [
-        gprMax.EigenmodeBand(id="test", fmin=freq, fmax=freq, points=1),
-        gprMax.EigenmodePort(port=1, p1=(0, 0, 0), p2=(2, 1, 0), modes=1, direction="+"),
-        gprMax.EigenmodeExcitation(port=1, mode=1, waveform="src"),
-    ]
-    ports = NativePorts(objects, op, backend, state, rhs, dt, steps, {"src": source})
-    z = 1 / np.sqrt(1 - (0.25 / freq) ** 2)
-    coords = np.einsum("ni,kia->kna", op.ref.nodes, op.xyz)
-    phi = np.sin(np.pi * coords[:, :, 0] / 2)
     u = np.zeros((op.k, op.n, 6))
-    for index, t in enumerate(time):
-        phasor = np.exp(2j * np.pi * freq * t)
-        u[:, :, 1] = phi * np.real((1 + reflection) * phasor)
-        u[:, :, 3] = -phi * np.real((1 - reflection) * phasor) / z
-        _copy(state, u.flatten())
-        ports.sample(index, t)
-    ports.stage(0.0)
-    forced = rhs.get() if hasattr(rhs, "get") else rhs
-    forced = forced.reshape(op.k, op.n, 6)
-    assert np.any(forced[:, :, 1]) and np.allclose(forced[:, :, 1], -forced[:, :, 3])
-    with h5py.File(tmp_path / "modal.h5", "w") as data:
-        ports.write_hdf5(data)
-        assert data["eigenmode_ports/port1/valid_S11"][0]
-        np.testing.assert_allclose(data["eigenmode_ports/port1/S11"][0], reflection, atol=1e-13)
-        g = data["eigenmode_ports/port1"]
-        phase = dt * np.exp(-2j * np.pi * freq * time)
-        v, i = phase @ g["voltage"][:], phase @ g["current"][:]
-        accepted = abs(g["incident"][0, 0]) ** 2 - abs(g["outgoing"][0, 0]) ** 2
-        np.testing.assert_allclose(accepted, 0.5 * (v * i.conjugate()).real)
-
     for constructor, resistance in [
         (gprMax.VoltageSource, 6.0),
         (gprMax.TransmissionLine, 6.0),
@@ -188,67 +158,6 @@ def _check_network(backend, tmp_path):
 
 def test_native_network_openmp(tmp_path):
     _check_network(OpenMP(1), tmp_path)
-
-
-@pytest.mark.parametrize(
-    "option",
-    [
-        {"tracking": "auto"},
-        {"verification": "full"},
-        {"plot_fields": True},
-        {"tracking_config": {}},
-        {"mode_polarizations": "x"},
-        {"modes": 2},
-    ],
-)
-def test_modal_solver_specific_options_are_checked(option):
-    op = _box()
-    settings = dict(port=1, p1=(0, 0, 0), p2=(2, 1, 0), modes=1, direction="+")
-    settings.update(option)
-    objects = [gprMax.EigenmodeBand(id="test", fmin=0.3, fmax=0.4, points=2), gprMax.EigenmodePort(**settings)]
-    with pytest.raises(ValueError, match="Native DG"):
-        NativePorts(objects, op, OpenMP(1), np.zeros(op.size), np.zeros(op.size), 0.1, 200, {})
-
-
-def test_port_requires_four_pec_walls():
-    op = _box()
-    op.plus[op.faces[:, :, 0] < -0.9999] = -2  # Remove the PEC boundary on one side.
-    objects = [
-        gprMax.EigenmodeBand(id="band", fmin=0.3, fmax=0.4, points=2),
-        gprMax.EigenmodePort(port=1, p1=(0, 0, 0), p2=(2, 1, 0), modes=1, direction="+"),
-    ]
-    with pytest.raises(ValueError, match="four sides"):
-        NativePorts(objects, op, OpenMP(1), np.zeros(op.size), np.zeros(op.size), 0.1, 200, {})
-
-
-def test_modal_validity_uses_propagation_and_incident_floor(tmp_path):
-    op = _box()
-    dt, steps = 0.05, 1600
-    time = np.arange(steps) * dt
-    band = gprMax.EigenmodeBand(id="band", fmin=0.2, fmax=0.6, points=9, spectral_threshold=0.2)
-    port = gprMax.EigenmodePort(port=1, p1=(0, 0, 0), p2=(2, 1, 0), modes=1, direction="+", anchors=0.35)
-    excitation = gprMax.EigenmodeExcitation(port=1, mode=1, waveform="test")
-    drive = SimpleNamespace(
-        calculate_value=lambda t, dt: np.sin(2 * np.pi * 0.35 * t) * np.sin(np.pi * t / (steps * dt)) ** 2
-    )
-    ports = NativePorts(
-        [band, port, excitation], op, OpenMP(1), np.zeros(op.size), np.zeros(op.size), dt, steps, {"test": drive}
-    )
-    # Set collocated voltage/current traces at complete DFT cycles. A weak
-    # propagating bin falls below the S floor, while one above it is kept.
-    v, i = ports.modal[0].projection.read()
-    for f, amplitude in ((0.35, 1.0), (0.4, 2e-3), (0.45, 1e-5)):
-        signal = amplitude * np.sin(2 * np.pi * f * time)
-        v += signal
-        i += signal * np.sqrt(1 - (0.25 / f) ** 2)
-    with h5py.File(tmp_path / "masks.h5", "w") as h5:
-        ports.write_hdf5(h5)
-        g = h5["eigenmode_ports/port1"]
-        np.testing.assert_array_equal(g["valid_S11"][:], [0, 0, 0, 1, 1, 0, 0, 0, 0])
-        np.testing.assert_array_equal(g["power_wave_valid"][:][0], [0, 0, 1, 1, 1, 1, 0, 0, 0])
-        np.testing.assert_allclose(g["S11"][:][g["valid_S11"][:]], 0.0, atol=1e-12)
-        assert np.isnan(g["S11"][:][~g["valid_S11"][:]]).all()
-        assert g.attrs["SpectralThreshold"] == 0.2 and g.attrs["IncidentFloorDB"] == -60
 
 
 def test_delayed_hard_source_imposes_gap_voltage_at_its_start():

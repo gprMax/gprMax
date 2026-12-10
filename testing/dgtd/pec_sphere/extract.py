@@ -15,12 +15,9 @@ from testing.dgtd.pec_sphere.sampling import (
     FREQ,
     RADIUS,
     db,
-    domain_rcs,
-    incident_power,
-    read_fields,
+    read_rcs,
     relative_error,
     rms,
-    sigma,
     solve_time,
     write,
 )
@@ -90,11 +87,9 @@ def analyze(folder, output=None):
         size = info["size_mm"]
         surface_h = facets = ""
         with h5py.File(folder / (tag + ".h5")) as h:
+            data = read_rcs(h)
             if tag in fdtd:
                 label = case_label("fdtd", size)
-                data = sigma(read_fields(h), incident_power(h))
-                stored = h["ntff/box/frequency/band/far_field/cuts/fields/rcs"][:]
-                np.testing.assert_allclose(data.reshape(stored.shape), stored, rtol=1e-10, atol=1e-16)
                 count = round(90 / size) ** 3
                 edges = np.arange(-np.ceil(19 / size), np.ceil(19 / size) + 1) * size
                 xy = (edges[1:] + edges[:-1]) / 2
@@ -104,7 +99,6 @@ def analyze(folder, output=None):
                 )
             else:
                 label = case_label("dg", size)
-                data = domain_rcs(h)
                 mesh = h["dgtd"]
                 assert int(mesh.attrs["order"]) == 2 and set(mesh["tet_names"].asstr()[:]) == {"free_space"}
                 xyz = (mesh["vertices"][:] - 0.081) * 1000

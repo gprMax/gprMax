@@ -106,9 +106,9 @@ requested mode across frequency. On a two-conductor line the TEM mode also
 gives the circuit impedance. One driven mode gives one S-matrix column.
 Check ``power_wave_valid_S`` before using its magnitude to calculate power.
 
-The rectangular end-face option used by the horn example omits
-``pml_backing``. It imposes the analytical TE10 profile on a conformal
-rectangular PEC end face and matches the feed at one anchor frequency.
+The horn driver uses a ``VirtualWaveguide`` to generate its feed extension
+and PML from the aperture triangles. The same vector mode solver treats
+the rectangular guide and the coaxial feed.
 
 ``VoltageSource`` and ``TransmissionLine`` accept a named physical
 gap volume with ``gap=``; with a point alone the containing tetrahedron defines
@@ -127,8 +127,8 @@ its ``dgtd`` HDF5 group. Coupled native sources use RK4. Coupled regions
 excited from the Yee grid also support uniform and two-rate AB3.
 
 Standalone domains support ``time_integrator="rk4"``, ``"ab3"`` or
-``"lts-ab3"`` with TE10 ports and finite-resistance terminals. A hard
-voltage constraint requires RK4. The two-rate solver synchronises both
+``"lts-ab3"`` with finite-resistance terminals. Eigenmode ports and hard
+voltage constraints require RK4. The two-rate solver synchronises both
 tiers at the output interval and records the fine step as ``integration_dt``
 in the HDF5 ``dgtd`` group. ``element_time_stride`` contains one or two per
 tetrahedron. Multi-element lumped terminals share the fast clock. The
@@ -146,10 +146,11 @@ In a coupled model the Yee host owns the exterior PML.
 Horn antenna verification
 """""""""""""""""""""""""
 
-The geometry in ``examples/features/subgrids/dgtd_horn.geo`` defines a
+The standalone driver in ``testing/dgtd/horn/run_dgtd.py`` defines a
 22.86 × 10.16 mm air-filled rectangular feed and a 30 mm linear flare ending
-at a 42 × 32 mm aperture. The feed launches TE10 along +z. The E-plane is
-yz and the H-plane is xz. These commands run the broadband 3 ns models and
+at a 42 × 32 mm aperture. The dominant mode propagates along +z,
+with its E-plane in yz and H-plane in xz. The DGTD eigenmode port solves the aperture on its triangular mesh
+and uses a virtual guide for termination. These commands run the broadband 3 ns models and
 store complex feed reflection from 8 to 12 GHz and full-sphere patterns at
 8, 9, 10, 11 and 12 GHz. Omit ``--gpu 0`` for Cython/OpenMP.
 
@@ -187,17 +188,15 @@ Install the optional mesher from the repository root with
 
 The supplied sphere example defines its air and dielectric volumes in
 ``examples/features/subgrids/dgtd_sphere.geo``. Its Python scene uses the
-following arrangement. ``DGTDRegionSpec`` is the specification that
-``SubGridDGTD`` builds from the geometry, mesh and solver commands. Here
-one CAD unit is a millimetre and global gprMax coordinates are in metres.
+following arrangement. One CAD unit is a millimetre and global gprMax
+coordinates are in metres.
 
 .. code-block:: python
 
-    subgrid = gprMax.DGTDRegionSpec(
-        "examples/features/subgrids/dgtd_sphere.geo",
-        order=2, length_scale=1e-3, match_yee=True,
-        mesh_sizing=gprMax.DGTDMeshSizing(max_frequency=18e9),
-    )
+    subgrid = gprMax.SubGridDGTD()
+    subgrid.add(gprMax.GmshGeometry("examples/features/subgrids/dgtd_sphere.geo", length_scale=1e-3))
+    subgrid.add(gprMax.DGTDMesh(max_frequency=18e9, match_yee=True))
+    subgrid.add(gprMax.DGTDSolver(field_order=2))
     fine = gprMax.SubGridHSG(
         p1=(0.030,) * 3, p2=(0.054,) * 3, ratio=3, id="fine", dgtd=subgrid,
     )
@@ -272,7 +271,7 @@ triangulations serve as constraints.
 Finer CAD point sizes, curvature settings, and background size fields can
 resolve additional geometric features such as a narrow gap. Physics sizing
 clears the CAD minimum-size floor so that it can resolve shorter wavelengths.
-Omit ``mesh_sizing`` for the CAD sizing alone. An existing ``.msh`` is always
+Use ``DGTDMesh(preset=None)`` to keep the sizes specified in the CAD file. An existing ``.msh`` is always
 imported directly. COMSOL also documents separate
 `curvature, growth and narrow-region controls <https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_ref_mesh.24.85.html>`_.
 
@@ -312,7 +311,7 @@ determine its values at all ten nodes. The quadratic lift reuses sums over
 the three face vertices and three edge midpoints. For P1, P3 and P4 the warp
 applies the nodal reference matrices directly.
 
-Set ``time_integrator="lts-ab3"`` on ``DGTDRegionSpec`` for two-rate third-order
+Set ``time_integrator="lts-ab3"`` on ``DGTDSolver`` for two-rate third-order
 Adams–Bashforth integration. Select ``"ab3"`` for a uniform-step comparison.
 Both use the same fine time step :math:`h` at the same ``courant`` (default
 0.25 for AB3). The local CFL estimate uses the insphere diameter, material
@@ -345,13 +344,11 @@ the sphere uses the following settings.
 
 .. code-block:: python
 
-    scene.add(gprMax.DGTDRegionSpec(
-        "examples/features/subgrids/dgtd_sphere.geo",
-        length_scale=1e-3, order=2,
-        mesh_sizing=gprMax.DGTDMeshSizing(max_frequency=18e9),
-        time_integrator="lts-ab3",
-        interface_flux="characteristic", interface_time="held",
-    ))
+    subgrid = gprMax.SubGridDGTD(interface_flux="characteristic", interface_time="held")
+    subgrid.add(gprMax.GmshGeometry("examples/features/subgrids/dgtd_sphere.geo", length_scale=1e-3))
+    subgrid.add(gprMax.DGTDMesh(max_frequency=18e9))
+    subgrid.add(gprMax.DGTDSolver(field_order=2, time_integrator="lts-ab3"))
+    scene.add(subgrid)
     scene.add(gprMax.Material(er=3, se=0.005, mr=1, sm=0, id="dielectric"))
 
 The interface shares tangential Yee electric edges. Let :math:`e` denote
