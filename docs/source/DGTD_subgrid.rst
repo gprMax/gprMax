@@ -18,7 +18,7 @@ fields so waves can enter or leave the box. This exchange has its own
 discretization error and run cost. Use a patch when the fitted geometry
 is localized and you want to keep a Yee exterior. Use :doc:`DGTD` when
 you want one tetrahedral domain throughout, or for a first introduction
-to materials, feeds and mesh presets.
+to materials, feeds and mesh presets. Testing of the Yee–DGTD interface is ongoing.
 
 A first example with a monopole in a Yee domain
 ===============================================
@@ -37,7 +37,7 @@ a CUDA-enabled installation to run on the GPU.
 
 .. code-block:: console
 
-   python -m testing.dgtd.coax.run hybrid_monopole --antenna --coupled
+   python -m testing.dgtd.coaxial_monopole.run hybrid_monopole --antenna --coupled
 
 In Python, first build the host scene with the usual FDTD commands for
 the domain, cell spacing and exterior PML. Then create a ``SubGridDGTD``
@@ -85,6 +85,13 @@ backing PML still terminates its shielded feed. The outer radiation PML
 now belongs to the host, where ``thickness=6`` means six Yee cells,
 or 12 mm. The DG box faces must transmit fields to the host.
 
+A shielded guide inside the patch can also use the :ref:`dgtd-vector-port`.
+Add the band, port and excitation to the patch. Point the port normal into
+the device and leave space for its straight backing guide inside the patch.
+The source and receiver use the modal fields on the DG triangles. The Yee
+host exchanges fields with the patch at its outer Huygens surface. Read the
+modal datasets under ``dgtd/eigenmode_ports/portN``.
+
 Read the first result
 =====================
 
@@ -109,6 +116,9 @@ requested reflection samples and checks the dimensions of the angular cut.
        print(np.column_stack((frequency[keep] / 1e9, 20 * np.log10(abs(s11)))))
        cut = patch["ntff/box/frequency/ff/far_field/cut"]
        print(cut["fields/Etheta"].shape)
+
+Plot the radiation pattern as in :ref:`dgtd-read-monopole`, using the transform
+under ``patch["ntff/box/frequency/ff"]``.
 
 Placing the interface
 =====================
@@ -215,7 +225,7 @@ The additional term damps a tangential electric mismatch. Independently,
 the internal solve. ``"symmetric"`` applies half of the exterior update
 before that solve and half after it. For a long cavity ring-down, check both
 frequency and amplitude decay at the intended host time step. See
-:doc:`DGTD_subgrid_theory` for the discrete work balance and cavity data.
+:doc:`DGTD_subgrid_theory` for the discrete work balance.
 
 For a patch excited from the host, ``time_integrator="lts-ab3"`` permits
 eligible elements to step at twice the fine DG interval. Coupled native
@@ -236,7 +246,7 @@ patch through the same coupling faces that carry the scattered wave
 back to the Yee grid. Enclose the patch within the total-field region
 and keep every injection face clear of the patch and its one-cell collar.
 
-In the dielectric sphere study the host is a 162 mm cube with 3 mm Yee
+For example, take the host to be a 162 mm cube with 3 mm Yee
 cells. The DG patch extends from 54 to 108 mm on each axis. The following
 host declarations place the injection faces at 30 and 132 mm and excite
 the same propagation direction and electric polarization as the
@@ -248,13 +258,11 @@ the same propagation direction and electric polarization as the
    scene.add(g.DiscretePlaneWaveAxial(p1=(0.030,) * 3, p2=(0.132,) * 3,
                                       axis="x", psi=90, waveform_id="pulse"))
 
-Inside the illuminated patch the fields include the incident wave. The
-runs a second case with the sphere material set to vacuum on the same
-mesh. At each observation angle it subtracts the complex reference
-fields before taking squared magnitudes. An exterior Yee monitor can
-instead sample the scattered-field region outside the injection box.
-The published study applies the same reference subtraction to both
-monitors and uses the host incident spectrum to normalize the RCS.
+Inside the illuminated patch, subtract the complex far field from a second run
+with the scatterer replaced by its background material. Keep the mesh,
+source and monitors fixed. An exterior Yee monitor can sample the scattered
+field directly outside the injection box. Use the incident plane-wave
+spectrum to normalize the radar cross section.
 
 Monitoring on either side
 =========================
@@ -283,7 +291,3 @@ fixed and refine the host spacing with the same physical PML depth.
 This tests sensitivity to the exterior discretization. Repeat on the
 same host with a finer DG mesh to test the device resolution. Compare
 the complex reflection and the angular patterns at common valid frequencies.
-
-records a second radiating example with an exterior Yee monitor.
-
-Testing of the Yee-DGTD interface is ongoing.

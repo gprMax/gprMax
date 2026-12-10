@@ -245,7 +245,8 @@ separate the incident and reflected waves. The reflected amplitude divided
 by the incident amplitude gives :math:`S_{11}`.
 
 The fundamental wave in this feed has electric and magnetic fields
-transverse to the cable axis, hence its name **TEM**. The numerical port
+transverse to the cable axis, hence its name **TEM**. The example selects
+``mode_solver="tem"`` to obtain a voltage-calibrated line impedance. This port
 computes its electric field from the potential between the two conductor
 rims on the meshed aperture. Give it a straight, homogeneous, lossless
 two-conductor section with PEC walls and end cap. The solver also estimates
@@ -280,6 +281,53 @@ list asks for the seven samples used in the 3–6 GHz comparison. The
 mesh is sized for that comparison. To study a higher band, select the
 new frequencies, cover them with the source and mesh, and check that the
 port still reports a valid single mode.
+
+.. _dgtd-vector-port:
+
+Vector modes in a lossy guide
+-----------------------------
+
+For a rectangular guide, a dielectric-loaded guide, or a feed with several
+propagating modes, keep the default ``mode_solver="vector"``. The port solves
+Maxwell's equations on the triangles cut by the reference plane. Each triangle
+inherits the permittivity, permeability and electric and magnetic conductivities
+of the adjoining volume. Use a straight, PEC-enclosed feed with the same cross
+section and material distribution extending through the backing PML.
+
+For example, a WR-90 guide has a 22.86 mm by 10.16 mm bore. For a straight
+guide along +z with its reference plane at 30 mm, the following declarations
+measure the first two modes and launch the second. The 15–16 GHz band is above
+the first two modal cutoffs in an air-filled guide. The backing extends toward
+smaller z. Set the DG mesh size to resolve the transverse field variation as
+well as propagation in the guide.
+
+.. code-block:: python
+
+   region.add(g.EigenmodeBand(id="guide", fmin=15e9, fmax=16e9, points=5))
+   region.add(g.EigenmodePort(port=1, direction="+", modes=(1, 2),
+                              p1=(0, 0, 0.030), p2=(0.02286, 0.01016, 0.030),
+                              pml_backing=0.018, launch_offset=0.004))
+   region.add(g.EigenmodeExcitation(port=1, mode=2, waveform="auto"))
+
+At the lowest frequency mode 1 has the largest real part of the squared
+propagation constant. The solver follows the field overlap as frequency
+increases. At a repeated eigenvalue it chooses a reproducible basis for the
+whole group. Individual polarizations within an exactly degenerate group are a
+basis convention. For weak overlap the tracker inserts intermediate frequency
+solves. Complex fields drive both electric and magnetic sheet currents through
+in-phase and quadrature waveforms. An undriven port uses the same backing PML.
+
+The HDF5 arrays under ``eigenmode_ports/port1`` have one row per requested
+mode and one column per frequency. In the example, ``S[0]`` measures reflection
+from incident mode 2 into mode 1, and ``S[1]`` measures reflection into mode 2.
+Excite one port and one mode per run to build successive network columns.
+Read ``beta_rad_per_m`` for phase and attenuation, ``tracking_overlap`` for
+branch continuity, and ``coefficient_valid_S`` before interpreting a complex
+ratio. Use ``power_wave_valid_S`` when interpreting its squared magnitude as a
+power fraction. Lossy modes can yield valid traveling-wave ratios while the
+superposed forward and backward fields have interference terms in their power.
+The ``mode_impedance`` array reports the transverse field impedance in ohms.
+The voltage-calibrated coax example above reports the line impedance.
 
 For an antenna with a short feed gap, a 50 Ω lumped line can replace the
 coaxial port. The example below assumes an imported physical volume named
@@ -602,13 +650,13 @@ magnitude is 0.24 dB. The relative :math:`L^2` differences in normalized
 cut amplitude are 0.23%, 1.05% and 2.08% at 3, 4.5 and 6 GHz. Each pattern
 is normalized to its own cut maximum.
 
-.. figure:: ../../testing/dgtd/coax/monopole.png
+.. figure:: ../../testing/dgtd/coaxial_monopole/monopole.png
    :alt: Feed reflection and normalized monopole patterns from standalone DGTD and COMSOL frequency-domain FEM.
 
    Reflection at the feed and total electric-field magnitude in the
    :math:`\phi=0^\circ` plane. The S-parameter panel includes all seven
    solved COMSOL frequencies.
 
-Inspect the :download:`complex reflection samples <../../testing/dgtd/coax/monopole_s11.csv>`,
-:download:`angular samples <../../testing/dgtd/coax/monopole_patterns.csv>`
-and :download:`exported COMSOL reflection and field samples <../../testing/dgtd/coax/comsol_monopole_cut.csv>`.
+Inspect the :download:`complex reflection samples <../../testing/dgtd/coaxial_monopole/monopole_s11.csv>`,
+:download:`angular samples <../../testing/dgtd/coaxial_monopole/monopole_patterns.csv>`
+and :download:`exported COMSOL reflection and field samples <../../testing/dgtd/coaxial_monopole/comsol_monopole_cut.csv>`.

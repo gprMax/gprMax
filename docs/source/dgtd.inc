@@ -104,9 +104,9 @@ frequency-dependent TE impedance. The port reports power waves between the
 fundamental and next cutoff. ``power_wave_valid_S`` also requires a measured
 incident amplitude within 60 dB of its in-band peak. One driven modal channel
 gives one S-matrix column. Multiple driven channels give active reflections.
-The PML-backed DG port also supports a numerical TEM mode on a homogeneous
-two-conductor aperture. Full-vector multimode tracking and modal convergence
-checks use the FDTD eigenmode port.
+With ``pml_backing`` the DG port solves the transverse vector FEM problem
+and tracks modes across frequency. A homogeneous two-conductor line can use
+``mode_solver="tem"`` for voltage calibration. See :ref:`dgtd-vector-port`.
 
 ``VoltageSource`` and ``TransmissionLine`` accept a named physical
 gap volume with ``gap=``; with a point alone the containing tetrahedron defines
@@ -167,12 +167,13 @@ matter when comparing a deep reflection minimum or a rear radiation null.
 
 The COMSOL RF reference solves the
 frequency-domain electric-field equation with quadratic Nédélec edge elements
-and a spherical PML. The published results, five-degree cuts, complex S11
-and solve times are in ``testing/dgtd/horn``. 
+and a spherical PML. Five-degree cuts, complex reflection and solve times for the three
+standalone solvers are in ``testing/dgtd/horn``. Testing of the Yee–DGTD
+subgrid is ongoing.
 The comparison uses absolute directivity and the common feed reference plane.
 
-Existing patch interface and coupling benchmarks
-""""""""""""""""""""""""""""""""""""""""""""""""
+Setting up a coupled patch
+""""""""""""""""""""""""""
 
 Use a DGTD patch to resolve an object whose shape matters to scattering,
 transmission or wall losses. The patch takes its geometry from Gmsh. It can
@@ -404,4 +405,36 @@ acoustic wave equation by `Kozdon and Wilcox <https://arxiv.org/abs/1410.5746>`_
 The direct gprMax method
 pairs a triangular DG face mass with the Yee edge transfer on one surface.
 
-Testing of the Yee-DGTD interface is ongoing.
+**Outputs.** A geometry-only run writes
+``<output>.<subgrid id>.dgtd.msh`` in the input CAD units. Supply this file in
+place of the ``.geo`` with the same ``length_scale`` to reuse the mesh.
+For a main-grid patch the mesh filename is ``<output>.dgtd.msh`` and its HDF5
+group is ``/dgtd``. The attributes ``yee_host``, ``interface_flux`` and
+``interface_time`` identify the coupling in both layouts.
+Time-domain HDF5 output includes the tetrahedra, triangles, vertices in
+metres, physical groups, material properties, impedance models, mesh hash
+and integration settings under ``/subgrids/<id>/dgtd``.
+The ``mesh_mode`` attribute records how the mesh was obtained. For a
+physics-sized CAD mesh, ``mesh_sizing`` records the sizing parameters, each
+material's phase wavelength and target size, and the minimum signed inverse
+condition number of the tetrahedra before and after volume optimization.
+For AB3, ``dt`` gives :math:`h`, and ``element_time_stride`` contains 1 or 2
+for each tetrahedron in mesh order. The attributes ``fast_elements``,
+``slow_elements`` and ``yee_time_stride`` summarize the partition.
+Preview an interface-matched mesh in Gmsh with
+``python -m examples.features.subgrids.dgtd_sphere --match-yee --geometry-only --output sphere``,
+then open ``sphere.fine.dgtd.msh``.
+Run the example on CUDA with
+``python -m examples.features.subgrids.dgtd_sphere --gpu 0 --order 4``.
+Omit ``--gpu 0`` to use OpenMP.
+
+**Numerical background.** The tetrahedral operators follow the nodal Maxwell
+DG formulation of `Hesthaven and Warburton <https://www.sciencedirect.com/science/article/pii/S0021999102971184>`_.
+The RK4 integrator is from `Carpenter and Kennedy <https://ntrs.nasa.gov/citations/19940028444>`_.
+The two-rate coefficients follow Table 4 of
+`Grote and Mitkova <https://arxiv.org/pdf/1109.4480#page=11>`_.
+For a discussion of the cost of volume differentiation, face lifting and
+irregular neighbor reads on GPUs, see
+`Klöckner et al. <https://arxiv.org/abs/0901.1024>`_.
+For a patch inside ``SubGridHSG``, the outer coarse-to-fine Yee transfer uses
+gprMax's switched Huygens exchange [HAR2021]_.

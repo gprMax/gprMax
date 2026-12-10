@@ -13,15 +13,15 @@ The monopole extends the pin 12 mm above a 1 mm thick PEC ground disk of radius 
 Redraw both figures from the published tables.
 
 ~~~console
-python -m testing.dgtd.coax.plot --output figures/coax
+python -m testing.dgtd.coaxial_monopole.plot --output figures/coax
 ~~~
 
 To recalculate the gprMax curves, create a fresh run directory and run these commands from the repository root. The final command validates the port power masks and writes new CSVs and figures against the exported COMSOL fields.
 
 ~~~console
 python -c "from pathlib import Path; Path('runs/coax').mkdir(parents=True, exist_ok=True)"
-python -m testing.dgtd.coax.run runs/coax/through_cpu
-python -m testing.dgtd.coax.run runs/coax/through_cuda --cuda
-python -m testing.dgtd.coax.run runs/coax/antenna_cuda --cuda --antenna
-python -m testing.dgtd.coax.plot --runs runs/coax --output runs/coax/comparison
+python -m testing.dgtd.coaxial_monopole.run runs/coax/through_cpu
+python -m testing.dgtd.coaxial_monopole.run runs/coax/through_cuda --cuda
+python -m testing.dgtd.coaxial_monopole.run runs/coax/antenna_cuda --cuda --antenna
+python -m testing.dgtd.coaxial_monopole.plot --runs runs/coax --output runs/coax/comparison
 ~~~

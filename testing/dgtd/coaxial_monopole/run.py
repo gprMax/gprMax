@@ -52,6 +52,7 @@ def scene(antenna=False, coupled=False, order=None):
                 direction="-" if i else "+",
                 modes=(1,),
                 pml_backing=0.005,
+                mode_solver="tem",
                 launch_offset=0.002,
             )
         )

@@ -137,4 +137,12 @@ collar, the existing switched Huygens exchange couples fine and coarse
 Yee fields [HAR2021]_. The DG face is physically separate from the Huygens
 surface.
 
-Testing of the Yee-DGTD interface is ongoing.
+Testing the coupled update
+==========================
+
+Testing of the coupled update is ongoing. A source-free PEC cavity separates
+energy drift and numerical damping from radiation loss. Track the discrete
+energy above and the amplitude and phase of a resonant mode over successive
+periods. Refine the host time step at fixed geometry to test the temporal
+exchange. A separate transmitted-pulse test measures reflection at the
+interface and phase error after the pulse crosses the patch.

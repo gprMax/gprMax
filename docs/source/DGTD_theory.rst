@@ -154,6 +154,65 @@ absorber. The coax backing uses an axial stretch restricted to the shielded
 extension. The exterior PML uses the directional stretches of the outer
 box, including their combinations at edges and corners.
 
+In a conductive guide the backing uses a single axial stretch, common to
+all materials in the aperture. Let :math:`\gamma=\sigma_e/\epsilon` for
+an electric component and :math:`\gamma=\sigma_m/\mu` for a magnetic
+component. The driving curl in the memory equation is then
+:math:`r+\gamma u`. Applying the stretch to this curl retains the
+ordinary material loss in :math:`\dot u=r+\psi`.
+
+Vector aperture eigenproblem
+============================
+
+Take the guide axis to be :math:`z` and write a forward field as
+:math:`\mathbf E(x,y)\exp(j\omega t-j\beta z)`. Thus attenuation
+corresponds to :math:`\operatorname{Im}\beta<0`. On each aperture
+triangle the solver uses :math:`\epsilon_c=\epsilon-j\sigma_e/\omega`
+and :math:`\mu_c=\mu-j\sigma_m/\omega`. It represents the transverse
+electric field :math:`\mathbf e` by lowest-order Nédélec edge functions
+and :math:`w=E_z/(j\beta)` by continuous linear nodal functions.
+At PEC rims the tangential electric degrees of freedom and the boundary
+values of :math:`w` vanish. With physical transverse coordinates,
+the two weak equations for test fields :math:`\mathbf v,q` are
+
+.. math::
+
+   \omega^2(\epsilon_c\mathbf e,\mathbf v)
+   -(\mu_c^{-1}\nabla_t\times\mathbf e,\nabla_t\times\mathbf v)
+   &=\beta^2\big(\mu_c^{-1}(\mathbf e+\nabla_t w),\mathbf v\big),\\
+   \big(\mu_c^{-1}(\mathbf e+\nabla_t w),\nabla_t q\big)
+   &-\omega^2(\epsilon_c w,q)=0.
+
+Here each inner product integrates over the aperture with the conjugated
+test function. The transverse magnetic trace follows from
+:math:`\mathbf h=\beta\,\hat{\mathbf z}\times(\mathbf e+\nabla_t w)/(\omega\mu_c)`.
+The aperture approximation has its own order, independent of the P2
+default for the volume DG fields. A related mixed-element formulation and a
+half-loaded waveguide benchmark appear in the
+`DOLFINx waveguide demo <https://docs.fenicsproject.org/dolfinx/v0.10.0.post0/python/demos/demo_half_loaded_waveguide.html>`_.
+
+The port matches successive electric fields by total overlap. At a repeated
+root the vectors span the same eigenspace after any nonsingular basis change.
+The first frequency uses transverse field moments to choose a basis in
+physical aperture coordinates. At later frequencies a subspace alignment
+preserves the tracked polarization. Neighbouring eigenvalues whose splitting
+exceeds the numerical tolerance retain their own eigenvectors.
+
+For reciprocal materials define the unconjugated reaction matrix
+:math:`G_{mn}=\int_A(\mathbf e_m\times\mathbf h_n)\cdot\hat{\mathbf z}\,dA`.
+For the measured phasors, set
+:math:`x_n=\int_A(\mathbf E\times\mathbf h_n)\cdot\hat{\mathbf z}\,dA`
+and :math:`y_m=\int_A(\mathbf e_m\times\mathbf H)\cdot\hat{\mathbf z}\,dA`.
+Then :math:`V=G^{-T}x`, :math:`I=G^{-1}y`, and the incoming and outgoing
+coefficients are :math:`a=(V+I)/2` and :math:`b=(V-I)/2`.
+Propagating profiles are scaled to unit forward time-average power.
+The power test uses the *conjugated* Poynting integral. It checks whether
+the forward/backward and intermodal interference terms permit the usual
+squared-amplitude power interpretation. For a real time-domain field,
+the positive-frequency sheet spectrum multiplies the complex modal profile
+by the source spectrum. Conjugate negative frequencies supply the
+corresponding in-phase and quadrature time signals.
+
 Port observables and radiation
 ==============================
 
@@ -178,6 +237,13 @@ and :math:`S_{21}=b_2/a_1`. The vacuum coax check uses radii 2 and 4.6 mm
 and reference-plane separation :math:`L=12` mm. Its TEM reference is
 :math:`Z_0=\eta_0\ln(4.6/2)/(2\pi)`,
 :math:`S_{11}=0` and :math:`S_{21}=\exp(-j2\pi fL/c_0)`.
+
+.. figure:: ../../testing/dgtd/coaxial_monopole/through.png
+   :alt: Measured input reflection, transmission magnitude and phase error of the coax through-line on Cython and CUDA for standalone DGTD.
+
+   The finite input reflection is the numerical residual for a matched
+   line. Zero dB transmission and zero phase error are the analytic
+   references in the middle and right panels. CPU and CUDA curves overlap.
 
 For a radiating device, integrate the Love currents
 :math:`\mathbf J_s=\mathbf n\times\mathbf H` and
