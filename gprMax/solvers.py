@@ -221,8 +221,8 @@ def create_solver(model: Model) -> Solver:
         raise ValueError(message)
 
     if getattr(grid, "dgtd_geometry", None) is not None:
-        from .subgrids.dgtd.backends import CUDA, OpenMP
-        from .subgrids.dgtd.runtime import DGTDRuntime
+        from .dgtd.backends import CUDA, OpenMP
+        from .dgtd.runtime import DGTDRuntime
 
         try:
             backend = (

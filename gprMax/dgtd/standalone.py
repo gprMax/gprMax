@@ -22,7 +22,7 @@ from .backends import CUDA, OpenMP
 from .lts import ABStepper
 from .native_pml import NativePML
 from .operator import DGOperator, read_mesh
-from .runtime import RK_A, RK_B, RK_C
+from .rk4 import RK_A, RK_B, RK_C
 from .scattered_wave import ScatteredRickerPlaneWave
 
 logger = logging.getLogger(__name__)

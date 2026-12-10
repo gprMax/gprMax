@@ -12,7 +12,7 @@ import pytest
 import gprMax
 import gprMax.config as config
 from gprMax.materials import Material
-from gprMax.subgrids.dgtd.operator import _sizing_options, read_mesh
+from gprMax.dgtd.operator import _sizing_options, read_mesh
 
 
 @pytest.fixture

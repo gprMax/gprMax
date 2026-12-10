@@ -9,10 +9,10 @@ import pytest
 
 from gprMax import VoltageSource
 from gprMax.materials import Material
-from gprMax.subgrids.dgtd.backends import OpenMP
-from gprMax.subgrids.dgtd.native_pml import NativePML
-from gprMax.subgrids.dgtd.operator import DGOperator
-from gprMax.subgrids.dgtd.runtime import RK_A, RK_B
+from gprMax.dgtd.backends import OpenMP
+from gprMax.dgtd.native_pml import NativePML
+from gprMax.dgtd.operator import DGOperator
+from gprMax.dgtd.rk4 import RK_A, RK_B
 
 
 def _guide():
@@ -75,7 +75,7 @@ def test_pml_reduces_returned_tem_pulse_energy():
 
 
 def _driven(backend, op, scheme, path):
-    from gprMax.subgrids.dgtd.standalone import _advance
+    from gprMax.dgtd.standalone import _advance
 
     # An excited resistor near the UPML sends significant fields into the layer;
     # varying the tier on adjacent tets exercises the shared-face flux register.
@@ -109,7 +109,7 @@ def test_cuda_native_source_lts_pml(tmp_path, gpu_device, monkeypatch):
     from pycuda import driver, gpuarray
     from pycuda.compiler import SourceModule
     import gprMax.config as config
-    from gprMax.subgrids.dgtd.backends import CUDA
+    from gprMax.dgtd.backends import CUDA
 
     op = _guide()
     ref = _driven(OpenMP(1), op, "lts-ab3", tmp_path / "cpu.h5")

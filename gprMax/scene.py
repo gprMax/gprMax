@@ -24,8 +24,8 @@ from gprMax.geometry_tags import GeometryTagMap, GeometryTagRegistry
 from gprMax.grid.fdtd_grid import FDTDGrid
 from gprMax.materials import create_built_in_materials
 from gprMax.model import Model
-from gprMax.subgrids.dgtd import DGTDPatch
-from gprMax.subgrids.dgtd.user_objects import DGTDDomain, SubGridDGTD
+from gprMax.dgtd import DGTDPatch
+from gprMax.dgtd.user_objects import DGTDDomain, SubGridDGTD
 from gprMax.subgrids.grid import SubGridBaseGrid
 from gprMax.subgrids.user_objects import SubGridBase as SubGridUserBase
 from gprMax.subgrids.user_objects import validate_subgrid_id

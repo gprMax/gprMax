@@ -291,6 +291,54 @@ coaxial port. The example below assumes an imported physical volume named
    region.add(g.TransmissionLine(p1=(0.040, 0.040, 0.0308), polarisation="z",
                                  resistance=50.0, waveform_id="pulse", gap="feed_gap"))
 
+.. _dgtd-scattered-plane-wave:
+
+Plane-wave excitation for scattering
+====================================
+
+For a radar cross section (RCS) calculation, illuminate the object with
+a plane wave. The standalone PEC sphere example uses
+``g.ScatteredRickerPlaneWave`` as its only excitation. The wave travels
+in the positive :math:`x` direction, with its electric field along
+:math:`z` and a peak amplitude of 1 V/m. These directions and the Ricker
+pulse shape are fixed. Set ``frequency`` to the pulse's peak spectral
+frequency in hertz. The pulse reaches its time-domain peak at ``origin``
+(in metres) at time ``delay`` (in seconds).
+
+In the example the sphere is centred at (81, 81, 81) mm. After adding
+its geometry to ``region``, add the source and a vacuum PML on all six
+sides. The source uses RK4, the default time integrator, and supports
+PEC objects and lossless, nonmagnetic dielectrics in vacuum. If you adapt
+an antenna model for this calculation, remove its ports and their drives.
+
+.. code-block:: python
+
+   region.add(g.ScatteredRickerPlaneWave(frequency=3.5e9,
+                                         origin=(0.081, 0.081, 0.081),
+                                         delay=0.55e-9))
+   region.add(g.PMLThickness(thickness_m=0.015))
+
+The solver advances the **scattered** electric and magnetic fields.
+To measure them, attach an ``NTFFSurface`` to the DG domain, enclosing
+the sphere and lying entirely in the vacuum before the PML. Record
+:math:`E_\theta` and :math:`E_\phi` with the frequency transform and
+far-field monitor described below. To obtain absolute RCS, multiply the
+sum of their squared far-field magnitudes by :math:`4\pi` and divide by
+the squared magnitude of the incident pulse spectrum at each frequency,
+as in :ref:`dgtd-mie-reference`.
+This formulation gives the scattered field in a single run.
+
+From the repository root, the following command runs the P2 sphere case
+on CUDA with an 8 mm bulk mesh cap. It writes ``runs/pec_sphere/dg_8mm.h5``.
+The :download:`sphere driver <../../testing/dgtd/pec_sphere/run.py>` sets
+up the source and geometry. The :download:`sampling code <../../testing/dgtd/pec_sphere/sampling.py>`
+defines both observation planes and computes the RCS in square metres.
+For a tetrahedral patch inside a Yee host, see :ref:`dgtd-subgrid-plane-wave`.
+
+.. code-block:: console
+
+   python -m testing.dgtd.pec_sphere.run runs/pec_sphere dg 8
+
 Absorbing boundaries
 ====================
 

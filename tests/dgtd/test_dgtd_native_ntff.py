@@ -8,8 +8,8 @@ import numpy as np
 import pytest
 
 import gprMax as g
-from gprMax.subgrids.dgtd.native_ntff import NativeNTFF, _port_power, _surface_rule
-from gprMax.subgrids.dgtd.reference import ReferenceTet
+from gprMax.dgtd.native_ntff import NativeNTFF, _port_power, _surface_rule
+from gprMax.dgtd.reference import ReferenceTet
 
 
 def cube():

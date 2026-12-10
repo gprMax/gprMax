@@ -325,7 +325,7 @@ def create_cuda_updates(model, subgrid_hsg_cls):
 
             updater_type = CUDASubgridUpdater
             if getattr(sg, "dgtd", None) is not None:
-                from .dgtd.runtime import DGTDCudaUpdater
+                from gprMax.dgtd.runtime import DGTDCudaUpdater
 
                 updater_type = DGTDCudaUpdater
             sgu = updater_type(sg, precursors, model.G, shared=updates)

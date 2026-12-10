@@ -11,7 +11,7 @@ import pytest
 import gprMax as g
 import gprMax.config as config
 from gprMax.materials import Material
-from gprMax.subgrids.dgtd.operator import read_mesh
+from gprMax.dgtd.operator import read_mesh
 
 
 BOX = """

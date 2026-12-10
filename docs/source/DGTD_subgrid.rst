@@ -224,6 +224,38 @@ synchronizes with the Yee half step. Increasing the field degree or
 reducing the smallest element can require additional DG steps per host
 update.
 
+.. _dgtd-subgrid-plane-wave:
+
+Illuminating a patch with a plane wave
+======================================
+
+For scattering from a DG patch, add the incident waveform and plane-wave
+source to the **Yee scene**. The host launches the wave on a
+total-field/scattered-field (TF/SF) box. The incident field reaches the
+patch through the same coupling faces that carry the scattered wave
+back to the Yee grid. Enclose the patch within the total-field region
+and keep every injection face clear of the patch and its one-cell collar.
+
+In the dielectric sphere study the host is a 162 mm cube with 3 mm Yee
+cells. The DG patch extends from 54 to 108 mm on each axis. The following
+host declarations place the injection faces at 30 and 132 mm and excite
+the same propagation direction and electric polarization as the
+:ref:`standalone sphere <dgtd-scattered-plane-wave>`.
+
+.. code-block:: python
+
+   scene.add(g.Waveform(wave_type="ricker", amp=1, freq=3.5e9, id="pulse"))
+   scene.add(g.DiscretePlaneWaveAxial(p1=(0.030,) * 3, p2=(0.132,) * 3,
+                                      axis="x", psi=90, waveform_id="pulse"))
+
+Inside the illuminated patch the fields include the incident wave. The
+runs a second case with the sphere material set to vacuum on the same
+mesh. At each observation angle it subtracts the complex reference
+fields before taking squared magnitudes. An exterior Yee monitor can
+instead sample the scattered-field region outside the injection box.
+The published study applies the same reference subtraction to both
+monitors and uses the host incident spectrum to normalize the RCS.
+
 Monitoring on either side
 =========================
 

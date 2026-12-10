@@ -9,9 +9,9 @@ import pytest
 
 import gprMax
 from gprMax.materials import Material
-from gprMax.subgrids.dgtd.backends import OpenMP
-from gprMax.subgrids.dgtd.native_ports import NativePorts
-from gprMax.subgrids.dgtd.operator import DGOperator
+from gprMax.dgtd.backends import OpenMP
+from gprMax.dgtd.native_ports import NativePorts
+from gprMax.dgtd.operator import DGOperator
 
 
 def _box():
@@ -215,7 +215,7 @@ def test_native_dg_ports_cuda(tmp_path, gpu_device, monkeypatch):
     from pycuda import driver, gpuarray
     from pycuda.compiler import SourceModule
     from gprMax import config
-    from gprMax.subgrids.dgtd.backends import CUDA
+    from gprMax.dgtd.backends import CUDA
 
     monkeypatch.setattr(config, "sim_config", SimpleNamespace(devices={"nvcc_opts": ["-w"]}))
     with_context = driver.Device(gpu_device).make_context()

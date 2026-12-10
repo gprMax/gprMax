@@ -8,7 +8,6 @@ from time import perf_counter
 import gprMax as g
 import h5py
 from testing.dgtd.pec_sphere.sampling import CENTER, RADIUS, receivers
-from gprMax.subgrids.dgtd.scattered_wave import ScatteredRickerPlaneWave
 
 
 def run(folder, solver, size):
@@ -39,7 +38,7 @@ def run(folder, solver, size):
         region.add(g.DGTDMesh(preset="coarser", max_frequency=6e9, max_size=size*1e-3))
         region.add(g.DGTDSolver(field_order=2))
         region.add(g.PMLThickness(thickness_m=0.015))
-        region.add(ScatteredRickerPlaneWave(frequency=3.5e9, origin=(CENTER,) * 3, delay=0.55e-9))
+        region.add(g.ScatteredRickerPlaneWave(frequency=3.5e9, origin=(CENTER,) * 3, delay=0.55e-9))
         receivers(region, True)
         scene.add(region)
     start = perf_counter()

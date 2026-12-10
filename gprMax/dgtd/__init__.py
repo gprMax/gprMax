@@ -1,4 +1,4 @@
-"""Geometry-first tetrahedral Maxwell patch for a Yee grid."""
+"""Geometry-first tetrahedral Maxwell solver for standalone domains and Yee-coupled patches."""
 
 from dataclasses import dataclass, field
 from numbers import Integral, Real

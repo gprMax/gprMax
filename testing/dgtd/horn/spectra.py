@@ -30,7 +30,7 @@ def gprmax_results(path):
         # powers consequently have units W s², which cancel in each ratio.
         radiated = pat["radiated_power"][:]
         if exterior:
-            from gprMax.subgrids.dgtd.native_ntff import _port_power
+            from gprMax.dgtd.native_ntff import _port_power
             from gprMax import NTFFAntennaPorts
             association = NTFFAntennaPorts(transform_id="band", port_ids=("port1",))
             incident, accepted, valid = _port_power(root, association, FREQUENCIES)

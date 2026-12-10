@@ -59,7 +59,7 @@ def create_updates(model: Model):
         # update_electric() then moves this E(0) into its history slot.
         precursors.update_electric()
         if getattr(sg, "dgtd", None) is not None:
-            from .dgtd.runtime import DGTDCpuUpdater
+            from gprMax.dgtd.runtime import DGTDCpuUpdater
 
             sgu = DGTDCpuUpdater(sg, precursors, model.G)
             sgu.attach_dgtd()

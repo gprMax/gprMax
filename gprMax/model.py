@@ -505,7 +505,7 @@ class Model:
 
         for grid in grids:
             if getattr(grid, "dgtd", None) is not None:
-                from gprMax.subgrids.dgtd.runtime import DGGeometry
+                from gprMax.dgtd.runtime import DGGeometry
 
                 if getattr(grid, "dgtd_geometry", None) is None:
                     grid.dgtd_geometry = DGGeometry(grid)

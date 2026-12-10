@@ -311,8 +311,8 @@ class SubGridHSG(SubGridBase):
         self.dgtd_region = None
         self.dgtd = None
         if dgtd is not None:
-            from .dgtd import DGTDPatch
-            from .dgtd.user_objects import SubGridDGTD
+            from gprMax.dgtd import DGTDPatch
+            from gprMax.dgtd.user_objects import SubGridDGTD
 
             if isinstance(dgtd, SubGridDGTD):
                 self.add(dgtd)
@@ -322,7 +322,7 @@ class SubGridHSG(SubGridBase):
                 raise TypeError("dgtd must be a SubGridDGTD or DGTDPatch")
 
     def add(self, node):
-        from .dgtd.user_objects import SubGridDGTD
+        from gprMax.dgtd.user_objects import SubGridDGTD
 
         if isinstance(node, SubGridDGTD):
             if self.dgtd is not None or self.dgtd_region is not None:

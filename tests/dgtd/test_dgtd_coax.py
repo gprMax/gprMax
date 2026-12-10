@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 import gprMax as g
-from gprMax.subgrids.dgtd.tem_port import transverse_mode
+from gprMax.dgtd.tem_port import transverse_mode
 
 
 def test_tem_impedance_and_polarity():
@@ -48,7 +48,7 @@ def native_mesh(tmp_path, cad, **options):
     if importlib.util.find_spec("gmsh") is None:
         pytest.skip("Gmsh unavailable")
     archive = tmp_path / "out.npz"
-    reader = Path(g.__file__).parent / "subgrids/dgtd/gmsh_reader.py"
+    reader = Path(g.__file__).parent / "dgtd/gmsh_reader.py"
     subprocess.run(
         [
             sys.executable,

@@ -128,7 +128,7 @@ class Context:
 
         api_scene = config.sim_config.get_scene(model_num)
         if api_scene is not None and getattr(api_scene, "dgtd_domain", None) is not None:
-            from .subgrids.dgtd.standalone import run_domain
+            from .dgtd.standalone import run_domain
 
             run_domain(api_scene, model_config)
             return

@@ -3,7 +3,7 @@
 
 from cython.parallel cimport prange
 
-cdef extern from "../subgrids/dgtd/maxwell.h" nogil:
+cdef extern from "../dgtd/maxwell.h" nogil:
     void dg_pml(int, const int*, const double*, const double*, double*, double*,
                 double*, double, double, double) noexcept
     void dg_ab_pml(int, const int*, const int*, const double*, const double*, double*,

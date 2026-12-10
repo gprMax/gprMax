@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from scipy.constants import c, epsilon_0, mu_0
 
-from gprMax.subgrids.dgtd.scattered_wave import ScatteredRickerPlaneWave
+from gprMax import ScatteredRickerPlaneWave
 
 
 def model():

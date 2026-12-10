@@ -188,6 +188,8 @@ Fourier-transforms the currents. The exterior Green function gives the
 transverse far field at each requested angle. The monopole comparison in
 :doc:`DGTD` uses both polarizations.
 
+.. _dgtd-mie-reference:
+
 PEC sphere and the Mie reference
 ================================
 
@@ -199,6 +201,19 @@ the absolute bistatic radar cross section is
 
    \sigma(\hat{\mathbf r})=4\pi\lim_{r\to\infty}
         r^2\,\frac{|\mathbf E_{\rm scat}(r\hat{\mathbf r})|^2}{|E_0|^2}.
+
+The :ref:`standalone source <dgtd-scattered-plane-wave>` splits the total
+field into the known vacuum incident field and the unknown scattered
+field. For a lossless, nonmagnetic dielectric with permittivity
+:math:`\epsilon`, the scattered electric-field update contains the source
+:math:`(\epsilon_0/\epsilon-1)\,\partial_t\mathbf E_{\rm inc}`. This
+term vanishes in vacuum. On a PEC face, the prescribed scattered
+tangential electric field is :math:`-\mathbf E_{\rm inc,t}`, so the total
+tangential field vanishes. For the broadband Ricker pulse,
+:math:`E_0` in the RCS formula is the incident Fourier amplitude at the
+frequency of interest. The NTFF output gives the distance-scaled
+scattered far field, so the numerator uses
+:math:`|E_\theta|^2+|E_\phi|^2` directly.
 
 The PEC Mie series supplies the reference for a sphere of radius 16 mm in
 vacuum. Keeping P2 fixed and reducing the bulk mesh cap from 8 to 6 to

@@ -12,12 +12,13 @@ import pytest
 import gprMax
 from gprMax.impedance_surfaces import SurfaceImpedanceModel
 from gprMax.materials import Material
-from gprMax.subgrids.dgtd.backends import OpenMP
-from gprMax.subgrids.dgtd.coupling import YeeCoupling
-from gprMax.subgrids.dgtd.lts import ABSchedule, ABStepper
-from gprMax.subgrids.dgtd.operator import DGOperator
-from gprMax.subgrids.dgtd.reference import ReferenceTet
-from gprMax.subgrids.dgtd.runtime import DGTDRuntime, RK_A, RK_B, RK_C
+from gprMax.dgtd.backends import OpenMP
+from gprMax.dgtd.coupling import YeeCoupling
+from gprMax.dgtd.lts import ABSchedule, ABStepper
+from gprMax.dgtd.operator import DGOperator
+from gprMax.dgtd.reference import ReferenceTet
+from gprMax.dgtd.rk4 import RK_A, RK_B, RK_C
+from gprMax.dgtd.runtime import DGTDRuntime
 from gprMax.surface_impedance_presets import (
     fit_metal_surface_impedance,
     good_conductor_surface_impedance,
@@ -310,7 +311,7 @@ def test_cuda_ab3_copper_impedance_both_tiers(tmp_path, gpu_device, monkeypatch)
     from pycuda.compiler import SourceModule
 
     import gprMax.config as config
-    from gprMax.subgrids.dgtd.backends import CUDA
+    from gprMax.dgtd.backends import CUDA
 
     monkeypatch.setattr(config, "sim_config", SimpleNamespace(devices={"nvcc_opts": ["-w"]}))
     context = driver.Device(gpu_device).make_context()
@@ -339,8 +340,8 @@ def test_cooperative_cuda_ab_matches_all_field_and_wall_states(
     from scipy.sparse import csr_matrix, eye, hstack
 
     import gprMax.config as config
-    from gprMax.subgrids.dgtd.backends import CUDA
-    from gprMax.subgrids.dgtd.cuda_ab import CudaABStepper
+    from gprMax.dgtd.backends import CUDA
+    from gprMax.dgtd.cuda_ab import CudaABStepper
 
     monkeypatch.setattr(config, "sim_config", SimpleNamespace(devices={"nvcc_opts": ["-w"]}))
     wall = SurfaceImpedanceModel("wall", A=[[-4.0]], B=[2.0], C=[0.8], D=0.3)

@@ -13,40 +13,17 @@ import h5py
 import gprMax.config as config
 from gprMax.impedance_surfaces import surface_impedance_model_to_geometry_metadata
 
-from ..cuda_subgrid_updates import CUDASubgridUpdater
-from ..updates import SubgridUpdater
+from gprMax.subgrids.cuda_subgrid_updates import CUDASubgridUpdater
+from gprMax.subgrids.updates import SubgridUpdater
 from .backends import CUDA, OpenMP
 from .coupling import YeeCoupling
 from .cuda_ab import CudaABStepper
 from .cuda_graph import capture
 from .lts import ABSchedule, ABStepper
 from .operator import DGOperator, read_mesh
+from .rk4 import RK_A, RK_B, RK_C
 
 logger = logging.getLogger(__name__)
-
-# Carpenter–Kennedy five-stage, fourth-order, two-register explicit RK.
-RK_A = (
-    0.0,
-    -567301805773 / 1357537059087,
-    -2404267990393 / 2016746695238,
-    -3550918686646 / 2091501179385,
-    -1275806237668 / 842570457699,
-)
-RK_B = (
-    1432997174477 / 9575080441755,
-    5161836677717 / 13612068292357,
-    1720146321549 / 2090206949498,
-    3134564353537 / 4481467310338,
-    2277821191437 / 14882151754819,
-)
-RK_C = (
-    0.0,
-    1432997174477 / 9575080441755,
-    2526269341429 / 6820363962896,
-    2006345519317 / 3224310063776,
-    2802321613138 / 2924317926251,
-)
-
 
 class DGGeometry:
     """Mesh and coupling operators shared by geometry-only and time-domain runs."""
