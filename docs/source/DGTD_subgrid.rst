@@ -2,14 +2,14 @@
 Using a DGTD subgrid
 ********************
 
-Suppose the rounded pin of an antenna needs fine geometric detail, but
-most of the model is air. With finite-difference time-domain (FDTD) you
-set a Cartesian Yee grid and gprMax assigns geometry to its field locations.
-With discontinuous Galerkin time-domain (DGTD) you draw the pin first.
-Gmsh fits tetrahedra to its surface, and a polynomial describes the fields
-inside each tetrahedron. The Yee grid is economical in open space. The DG
-mesh can resolve the curved feed locally, at the cost of more work per
-element and a smaller time step near fine features.
+A coax-fed monopole has a rounded pin and shield surrounded by a much
+larger volume of air. On a finite-difference time-domain (FDTD) grid,
+gprMax assigns each conductor to locations on an existing Cartesian Yee
+lattice. In discontinuous Galerkin time-domain (DGTD), Gmsh fits
+tetrahedra to the specified conductor surfaces. A polynomial describes
+the fields inside each tetrahedron. The Yee grid is economical in open
+space. The DG mesh can resolve the curved feed locally, at the cost of
+more work per element and a smaller time step near fine features.
 
 A **DGTD subgrid**, or *patch*, combines the two descriptions. The main
 scene owns the Yee grid. A ``SubGridDGTD`` owns the field solution inside
@@ -39,8 +39,15 @@ a CUDA-enabled installation to run on the GPU.
 
    python -m testing.dgtd.coax.run hybrid_monopole --antenna --coupled
 
-The equivalent Python setup below shows which object owns each part of
-the model. To preview its mesh, add ``geometry_only=True`` to the final
+In Python, first build the host scene with the usual FDTD commands for
+the domain, cell spacing and exterior PML. Then create a ``SubGridDGTD``
+inside that scene. The patch uses the same geometry-first procedure as a
+standalone DGTD domain. Define any new materials on the patch with
+``g.Material``, add the solids with their ``material_id``, and specify
+the local mesh with ``DGTDMesh``. Here ``add_monopole(patch)`` supplies
+the geometry, feed, monitor and mesh settings using the built-in
+``pec`` and ``free_space`` materials.
+To preview its mesh, add ``geometry_only=True`` to the final
 ``g.run`` call and open ``hybrid_monopole.dgtd.msh`` in Gmsh.
 
 .. code-block:: python
@@ -81,10 +88,10 @@ or 12 mm. The DG box faces must transmit fields to the host.
 Read the first result
 =====================
 
-Check that the run used a P2 patch on the main Yee grid. Then read the
-reflected wave at the coaxial port. The patch's measurements are stored
-under ``dgtd`` in the host HDF5 file. This code reads the seven requested
-reflection samples and checks the dimensions of the angular cut.
+The coupled run writes one HDF5 file, ``hybrid_monopole.h5``. The
+``dgtd`` group identifies the host and field order and contains the
+measurements made inside the patch. The example below reads the seven
+requested reflection samples and checks the dimensions of the angular cut.
 
 .. code-block:: python
 
@@ -106,11 +113,10 @@ reflection samples and checks the dimensions of the angular cut.
 Placing the interface
 =====================
 
-Choose the box so its boundary lies in a uniform part of the model. In
-the monopole the whole feed fits inside the box. A wave leaving the
-antenna therefore goes from vacuum represented by tetrahedra to vacuum
-represented by Yee cells. It encounters a change of discretization at
-that surface even though the physical material stays the same.
+The ``p1`` and ``p2`` corners of ``SubGridDGTD`` locate the six faces
+where the solvers exchange fields. In the monopole model the box
+encloses the whole feed, and all six faces lie in vacuum. A radiated
+wave thus crosses from tetrahedra into Yee cells in the same material.
 
 #. Set all six exterior faces on host grid planes. Leave a *collar*, a
    layer of uniform Yee material at least one host cell wide just outside
@@ -187,12 +193,12 @@ For a direct main-grid patch the mesh-only filename is ``<output>.dgtd.msh``.
 Choosing flux and time integration
 ==================================
 
-For the first monopole run, keep the interface settings shown in the
-script and the default RK4 time integrator. There are two distinct
-choices when you change this setup. The **flux** determines which
-electric and magnetic information crosses each face. **Timing** determines
-when the exterior Yee update and the smaller DG time steps exchange it.
-Neither setting changes the antenna drawing or the mesh.
+After placing the box, specify how the solvers exchange fields at its
+faces. On ``SubGridDGTD``, ``interface_flux`` selects the numerical flux
+that relates the tangential electric and magnetic fields on the two
+sides. ``interface_time`` sets when that exchange occurs during a Yee
+step. The monopole uses characteristic flux with symmetric timing and
+advances the fields inside the patch with RK4.
 
 Let :math:`P e` denote the host's tangential electric field projected onto
 a DG face. With outward normal :math:`\mathbf n`, the DG surface current
@@ -207,8 +213,7 @@ The ``characteristic`` choice returns
 The additional term damps a tangential electric mismatch. Independently,
 ``interface_time="held"`` applies the exterior magnetic circulation during
 the internal solve. ``"symmetric"`` applies half of the exterior update
-before that solve and half after it. The monopole uses the characteristic
-flux with symmetric timing. For a long cavity ring-down, check both
+before that solve and half after it. For a long cavity ring-down, check both
 frequency and amplitude decay at the intended host time step. See
 :doc:`DGTD_subgrid_theory` for the discrete work balance and cavity data.
 
@@ -222,9 +227,10 @@ update.
 Monitoring on either side
 =========================
 
-Decide which field you want to sample. To measure radiation around the
-antenna within the fitted mesh, attach the NTFF objects to the patch, as
-in ``add_monopole(patch)``. The integration uses fields from the tetrahedra.
+The object that owns the NTFF surface determines which solver supplies
+the fields. In the monopole, ``add_monopole(patch)`` attaches the
+surface and transform to the patch. They use the fields from the
+tetrahedra surrounding the antenna.
 To measure the outgoing wave after it crosses the coupling interface, put
 a closed NTFF surface on the Yee host, outside the patch and collar and
 before the exterior PML. A host Ramahi monitor uses a Kirchhoff surface

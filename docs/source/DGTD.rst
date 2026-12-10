@@ -62,11 +62,10 @@ solution across 2–5 GHz for a 16 mm radius perfectly conducting sphere.
 A first example with a coax-fed monopole
 ========================================
 
-How much of a wave sent up the coax comes back, and in which directions
-does the antenna radiate? In this example the coax passes through a metal
-ground disk. Its centre conductor extends 12 mm above the disk to make the
-radiator. The script measures reflection at seven frequencies from 3 to
-6 GHz and computes a radiation pattern at 3, 4.5 and 6 GHz.
+The example models a coaxial feed passing through a metal ground disk.
+Its centre conductor extends 12 mm above the disk to form the monopole.
+The two outputs are the reflection at the feed from 3 to 6 GHz and the
+radiation pattern at 3, 4.5 and 6 GHz.
 
 Run these commands from a checkout of this branch in your gprMax Python
 environment. The first command installs the DGTD extra, including the
@@ -94,10 +93,13 @@ from the centre of the ground disk and translates them into global metres.
    :language: python
    :start-at: import numpy
 
-For a first run, use the script as supplied and go to :ref:`dgtd-read-monopole`
-to read the result. The sections below follow the setup in the order you
-would use to design your own antenna. Examples that change a material,
-feed or mesh are variations on the original model.
+To inspect this run, go to :ref:`dgtd-read-monopole`. To build your own
+model, first define the materials. Draw each solid or sheet and assign
+its material by ID. Add the feed, the absorbing layers and the surfaces
+where you want to record fields. With those features in place,
+``DGTDMesh`` sets the element sizes and ``g.run`` calls Gmsh to mesh the
+geometry before the time integration begins. The sections below follow
+that sequence, using the monopole as the worked example.
 
 .. figure:: ../../images_shared/dgtd_coax_monopole_mesh.png
    :alt: Axial sections of the straight coax mesh and the finite-ground monopole mesh. Orange segments mark the reference planes.
@@ -110,21 +112,31 @@ feed or mesh are variations on the original model.
 Materials
 =========
 
-Choose what the wave travels through and which surfaces carry current.
-Here the fields propagate in vacuum (``free_space``). The pin, housing and
-ground disk are perfect electric conductors (``pec``). For PEC the solver
-enforces zero tangential electric field on the metal surface and excludes
-the metal interior from the field mesh. Both IDs are built in.
-To specify a dielectric, give it a material ID and use that ID on the solid.
-For a dielectric-filled variant of the example, add the following declaration
-before the cylinder calls in ``add_monopole``. Replace the third cylinder
-call with the one shown here, then add the inner pin as before.
+The first step is to define the materials used by the geometry. DGTD uses
+the same ``g.Material`` command as Yee FDTD. Its ``id`` names a set of
+electromagnetic properties. A geometry object refers to that name through
+``material_id``. The monopole uses two built-in IDs, ``free_space`` for
+the bore and surrounding air and ``pec`` for the conductors, so the
+original script can use both names directly.
+
+For a dielectric-filled coax, declare the filling on the DG region before
+adding the cylinders in ``add_monopole``. This example defines a lossless
+material with relative permittivity 2.1.
 
 .. code-block:: python
 
    region.add(g.Material(id="feed_fill", er=2.1, mr=1, se=0, sm=0))
-   # At the bore step, after the housing and ground disk:
-   cylinder(4.6, -14, 0, "feed_fill")
+
+Then replace the vacuum bore cylinder, the third cylinder in the original
+script, with the following object. Keep the centre pin as the fourth
+cylinder. Gmsh meshes the annulus between the pin and housing, and the
+solver uses the properties of ``feed_fill`` in those tetrahedra. At the
+PEC faces it enforces zero tangential electric field.
+
+.. code-block:: python
+
+   region.add(g.Cylinder(p1=point(0, 0, -14), p2=point(0, 0, 0),
+                         r=4.6e-3, material_id="feed_fill"))
 
 The feed now has a lower wave speed and a different characteristic
 impedance. The plots below use the original vacuum bore. For a lossy
@@ -157,12 +169,12 @@ define the law and assign it to the sheet that carries the current.
 Geometry
 ========
 
-Use ``DGTDDomain(p1=..., p2=...)`` to set the physical extent, including
-the air and the absorber. These corners set a bounding box. The element
-sizes come later from ``DGTDMesh``. Coordinates are global and may be
-negative. Inside this box the order of overlapping solids sets the final
-material. The four cylinder calls in the script can be read as a drawing
-sequence.
+With the material IDs available, add the antenna parts to the
+``DGTDDomain``. Its corners ``p1`` and ``p2`` give the physical extent
+of the antenna, surrounding air and absorber in global coordinates, which
+may be negative. Each part has a physical shape and a material ID. Where
+two solids overlap, the later solid supplies the material in the overlap.
+The monopole uses this rule to form its coaxial feed in four operations.
 
 #. Make a solid metal feed housing with a 7 mm outer radius.
 #. Add a wider metal disk to its upper end.
@@ -225,12 +237,12 @@ Gmsh file. The names on the right belong to gprMax.
 Feed
 ====
 
-Send a known wave toward the antenna and measure the wave that returns.
-Imagine cutting the coax across its bore, 6 mm below the disk where the
-cross section is uniform. That cut is the **port reference plane**. The
-port measures voltage and current there and separates the forward and
-backward waves. Their ratio is the input reflection coefficient
-:math:`S_{11}`.
+Once the coax geometry is defined, add an ``EigenmodePort`` across its
+uniform bore, 6 mm below the ground disk. This cross section is the
+**port reference plane**. The excitation launches a wave toward the
+antenna. The port uses the voltage and current at the reference plane to
+separate the incident and reflected waves. The reflected amplitude divided
+by the incident amplitude gives :math:`S_{11}`.
 
 The fundamental wave in this feed has electric and magnetic fields
 transverse to the cable axis, hence its name **TEM**. The numerical port
@@ -282,10 +294,11 @@ coaxial port. The example below assumes an imported physical volume named
 Absorbing boundaries
 ====================
 
-A radiating antenna needs an open exterior, yet the computation must stop
-at a finite box. A **perfectly matched layer** (PML) attenuates outgoing
-waves before they reach that box boundary. Include the absorber in the
-dimensions you give to ``DGTDDomain``.
+The next declaration sets the outer boundary of the radiation problem.
+Add ``PMLThickness`` to the standalone domain to place a **perfectly
+matched layer** (PML) around its exterior. Outgoing waves lose amplitude
+as they cross the layer. Its thickness is part of the box dimensions
+specified by ``DGTDDomain``.
 
 The exterior PML occupies the outer 9 mm of the mesh on all six sides. A
 six-entry ``thickness_m`` specifies different depths in the order
@@ -306,11 +319,11 @@ occupies a separate part of the model inside the shield.
 Far field
 =========
 
-To predict what a distant antenna would receive, surround the radiator
-with a closed numerical measuring surface. The near-to-far-field (NTFF)
-transform uses its electric and magnetic fields to calculate radiation
-in selected directions. This surface samples the solution without adding
-a wall or extending the mesh to the observer.
+Before meshing, add an ``NTFFSurface`` around the monopole to record
+the fields needed for its radiation pattern. During the run, the
+near-to-far-field (NTFF) transform samples electric and magnetic fields
+on this closed surface. From those samples it computes the far field at
+the requested frequencies and angles.
 
 Place the closed ``NTFFSurface`` in a homogeneous, lossless region between
 the antenna and the exterior absorber. The monopole's box has a half-width
@@ -340,9 +353,11 @@ use the same phase origin and frequency samples.
 Mesh generation
 ===============
 
-Use ``DGTDMesh`` to turn the drawing into field elements. For the first
-run, keep the example's ``coarse`` preset, 7 GHz design frequency and 20
-points per circle. The requested results extend to 6 GHz. For a new model,
+After defining the geometry, materials, feed and monitors, add
+``DGTDMesh`` to the region. It specifies how finely Gmsh should divide
+the field volumes into tetrahedra. The faces follow material interfaces
+and metal walls. The monopole uses the ``coarse`` preset, a 7 GHz design
+frequency and 20 points per circle for results up to 6 GHz. For a new model,
 start with ``normal`` and set ``max_frequency`` to cover the analysis band.
 Higher frequencies and slower-wave materials have shorter wavelengths
 and need smaller elements.
@@ -440,9 +455,9 @@ to 1 mm while allowing the bulk target to follow the local wavelength.
 Solve
 =====
 
-Now advance the fields for long enough to capture the returned pulse and
-the antenna's decay. ``TimeWindow(time=1.2e-9)`` records 1.2 ns in this
-example. The solver chooses its internal time step from the mesh, material
+With the mesh settings in place, ``g.run`` builds the model and advances
+the electric and magnetic fields. ``TimeWindow(time=1.2e-9)`` records
+1.2 ns of the monopole response. The solver chooses its internal time step from the mesh, material
 properties and field order. Extending the time window gives a longer
 record and more steps. If a changed antenna rings for longer, repeat the
 run with a longer window and check that its spectrum has settled.
@@ -475,7 +490,7 @@ inside ``make_scene`` before returning the scene.
 Inspect the output
 ==================
 
-Open the HDF5 file to answer the two questions posed at the start.
+The run writes the port response and radiation cuts to ``monopole.h5``.
 For reflection, read the complex :math:`S_{11}` at frequencies where the port
 has a propagating mode and enough incident signal for a meaningful ratio.
 The port stores this check in ``power_wave_valid_S``. For radiation, read
