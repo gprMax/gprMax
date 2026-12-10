@@ -155,7 +155,7 @@ store complex feed reflection from 8 to 12 GHz and full-sphere patterns at
 
     python -m examples.features.subgrids.dgtd_horn --gpu 0 --preset coarse --output horn_five_band_standalone
     python -m examples.features.subgrids.dgtd_horn --gpu 0 --hybrid --output horn_five_band_hybrid
-    python -m testing.dgtd.validate_dgtd_horn_fdtd --gpu 0 --output horn_five_band_fdtd
+    python -m testing.dgtd.horn.run_fdtd --gpu 0 --output horn_five_band_fdtd
 
 The standalone and embedded models fit the PEC walls with Gmsh triangles.
 The embedded model couples the DG air box to a 2 mm Yee host. The full Yee
@@ -165,10 +165,10 @@ also clears the feed-width column behind the port. In the DG and FEM models
 the finite feed has a PEC back and exterior air behind it. These differences
 matter when comparing a deep reflection minimum or a rear radiation null.
 
-The COMSOL RF reference in ``testing/dgtd/comsol_dgtd_horn`` solves the
+The COMSOL RF reference solves the
 frequency-domain electric-field equation with quadratic Nédélec edge elements
 and a spherical PML. The published results, five-degree cuts, complex S11
-and mesh sensitivity data are in ``testing/dgtd/dgtd_horn_results``.
+and solve times are in ``testing/dgtd/horn``. 
 The comparison uses absolute directivity and the common feed reference plane.
 
 Existing patch interface and coupling benchmarks

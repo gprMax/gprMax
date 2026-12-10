@@ -215,5 +215,5 @@ with the same observation surface, physical domain and record length.
    The panels use absolute RCS in dB relative to one square metre. This
    retains amplitude errors that normalization to a pattern peak would hide.
 
-Download the :download:`absolute RCS samples <../../testing/dgtd/pec_sphere_p2_results/absolute_rcs.csv>`
-and :download:`mesh and timing comparison <../../testing/dgtd/pec_sphere_p2_results/comparison.csv>`.
+Download the :download:`absolute RCS samples <../../testing/dgtd/pec_sphere/absolute_rcs.csv>`
+and :download:`mesh and timing comparison <../../testing/dgtd/pec_sphere/comparison.csv>`.

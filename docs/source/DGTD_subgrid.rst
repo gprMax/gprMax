@@ -2,18 +2,46 @@
 Using a DGTD subgrid
 ********************
 
-Use ``SubGridDGTD`` to tetrahedralize a bounded part of a Yee model. Put
-the curved conductors, dielectric interfaces and DG ports inside the
-patch. The host retains its Cartesian mesh, exterior sources and radiation
-boundary. Both the patch and the surrounding Yee grid run on the selected
-Cython/OpenMP or CUDA backend.
+Suppose the rounded pin of an antenna needs fine geometric detail, but
+most of the model is air. With finite-difference time-domain (FDTD) you
+set a Cartesian Yee grid and gprMax assigns geometry to its field locations.
+With discontinuous Galerkin time-domain (DGTD) you draw the pin first.
+Gmsh fits tetrahedra to its surface, and a polynomial describes the fields
+inside each tetrahedron. The Yee grid is economical in open space. The DG
+mesh can resolve the curved feed locally, at the cost of more work per
+element and a smaller time step near fine features.
 
-A monopole in a Yee domain
-==========================
+A **DGTD subgrid**, or *patch*, combines the two descriptions. The main
+scene owns the Yee grid. A ``SubGridDGTD`` owns the field solution inside
+a rectangular box. At the six faces, the solvers exchange tangential
+fields so waves can enter or leave the box. This exchange has its own
+discretization error and run cost. Use a patch when the fitted geometry
+is localized and you want to keep a Yee exterior. Use :doc:`DGTD` when
+you want one tetrahedral domain throughout, or for a first introduction
+to materials, feeds and mesh presets.
 
-The script below uses the same radiator, feed, field order and near-to-far
-surface as the standalone example in :doc:`DGTD`. The exterior now consists
-of 2 mm Yee cells with a six-cell PML. Run it from the repository root.
+A first example with a monopole in a Yee domain
+===============================================
+
+The first example moves the standalone monopole into a Yee scene. Its
+pin, disk, coaxial feed and measuring surface use the same geometry as
+before. A pulse travels up the coax, radiates across the patch boundary
+and is absorbed at the edge of the Yee grid. The port measures reflection
+in the coax. The near-to-far-field (NTFF) surface measures radiation
+inside the patch.
+
+From the repository root, in a gprMax environment with the DGTD extra
+installed (``python -m pip install -e ".[dgtd]"``), run the supplied case.
+It writes ``hybrid_monopole.h5`` using Cython/OpenMP. Append ``--cuda`` in
+a CUDA-enabled installation to run on the GPU.
+
+.. code-block:: console
+
+   python -m testing.dgtd.coax.run hybrid_monopole --antenna --coupled
+
+The equivalent Python setup below shows which object owns each part of
+the model. To preview its mesh, add ``geometry_only=True`` to the final
+``g.run`` call and open ``hybrid_monopole.dgtd.msh`` in Gmsh.
 
 .. code-block:: python
 
@@ -21,12 +49,14 @@ of 2 mm Yee cells with a six-cell PML. Run it from the repository root.
    from examples.antennas.dgtd_monopole import add_monopole, point
 
    scene = g.Scene()
+   # The host sets the outer dimensions, Yee cell size and absorbing boundary.
    scene.add(g.Domain(p1=(0.096,) * 3))
    scene.add(g.Discretisation(p1=(0.002,) * 3))
    scene.add(g.TimeWindow(time=1.2e-9))
    scene.add(g.OMPThreads(n=4))
    scene.add(g.PMLThickness(thickness=6))
 
+   # The patch owns the fitted geometry, numerical feed, NTFF surface and mesh.
    patch = g.SubGridDGTD(id="feed", p1=point(-30, -30, -30),
                          p2=point(30, 30, 30), interface_flux="characteristic",
                          interface_time="symmetric")
@@ -35,27 +65,68 @@ of 2 mm Yee cells with a six-cell PML. Run it from the repository root.
    g.run(scenes=[scene], outputfile="hybrid_monopole",
          cpu_precision="double", gpu_precision="double")
 
-``add_monopole`` adds the PEC solids, shielded TEM feed, NTFF surface
-and ``DGTDMesh`` to the patch. The port backing absorbs waves inside the
-coax. Radiation crosses the patch faces and propagates across the exterior
-Yee grid to the host PML. The plot in :doc:`DGTD` compares this run and
-the standalone result with the same COMSOL antenna.
+In this drawing, ``point(0, 0, 0)`` is the centre of the ground disk,
+48 mm along each global axis. The 60 mm patch extends from 18 to 78 mm
+on each axis of the 96 mm Yee box. As both endpoints are multiples of the
+2 mm host spacing, each face lands on a grid plane.
+
+When adapting a standalone device, pass the patch to the same geometry
+and feed builder (here ``add_monopole(patch)``). Add each device solid
+once, on the patch, so Gmsh can partition it before meshing. A solid
+added to the main scene follows the Yee rasterization path. The coax's
+backing PML still terminates its shielded feed. The outer radiation PML
+now belongs to the host, where ``thickness=6`` means six Yee cells,
+or 12 mm. The DG box faces must transmit fields to the host.
+
+Read the first result
+=====================
+
+Check that the run used a P2 patch on the main Yee grid. Then read the
+reflected wave at the coaxial port. The patch's measurements are stored
+under ``dgtd`` in the host HDF5 file. This code reads the seven requested
+reflection samples and checks the dimensions of the angular cut.
+
+.. code-block:: python
+
+   import h5py
+   import numpy as np
+
+   with h5py.File("hybrid_monopole.h5") as out:
+       patch = out["dgtd"]
+       print(patch.attrs["yee_host"], patch.attrs["order"])
+       port = patch["eigenmode_ports/port1"]
+       frequency = port["frequency"][:]
+       valid = port["power_wave_valid_S"][0, :].astype(bool)
+       keep = valid & (frequency >= 3e9) & (frequency <= 6e9)
+       s11 = port["S"][0, :][keep]
+       print(np.column_stack((frequency[keep] / 1e9, 20 * np.log10(abs(s11)))))
+       cut = patch["ntff/box/frequency/ff/far_field/cut"]
+       print(cut["fields/Etheta"].shape)
 
 Placing the interface
 =====================
 
-#. Choose a rectangular box whose six exterior faces lie on host lattice
-   planes. Keep a homogeneous Yee collar at least one host cell wide.
-   Keep host sources, PEC objects and PML outside this collar. Native DG
-   sources and conductor geometry belong inside the patch.
+Choose the box so its boundary lies in a uniform part of the model. In
+the monopole the whole feed fits inside the box. A wave leaving the
+antenna therefore goes from vacuum represented by tetrahedra to vacuum
+represented by Yee cells. It encounters a change of discretization at
+that surface even though the physical material stays the same.
+
+#. Set all six exterior faces on host grid planes. Leave a *collar*, a
+   layer of uniform Yee material at least one host cell wide just outside
+   the box. Keep host sources, metal and PML clear of the box and collar.
+   Here the host PML begins 12 mm from the outer boundary, leaving 6 mm
+   (three Yee cells) of air between each patch face and the PML.
 #. Add native solids or a ``GmshGeometry`` to the patch. Gmsh labels the
    exterior of a native box ``yee``. For an imported model, give the six
    exterior faces that physical name or supply a boundary-name mapping.
    The physical material groups and wall conditions use the conventions in
    :doc:`DGTD`.
-#. Add ``DGTDMesh`` and, if needed, ``DGTDSolver``. P2 and RK4 are the
-   defaults. With ``match_yee=False``, a triangle can cross several Yee
-   tiles. With ``match_yee=True``, Gmsh splits each host tile into two
+#. Add ``DGTDMesh`` and, if needed, ``DGTDSolver``. Their settings apply
+   inside the box. ``Discretisation`` sets the host spacing. The default
+   P2 field is quadratic in each tetrahedron. With ``match_yee=False``,
+   a boundary triangle can cross several Yee tiles.
+   With ``match_yee=True``, Gmsh splits each host tile into two
    triangles. The matched option requires four straight Cartesian edges on
    each coupling surface. The interior mesh follows the material geometry
    in both cases.
@@ -72,12 +143,32 @@ Placing the interface
    number of sphere facets while preserving the matched rectangular
    coupling mesh.
 
-For example, in a 90 mm host with 3 mm Yee spacing, the following fragment
-places a 12 mm DG box inside a 24 mm Huygens region. The 3:1 refinement
-gives a 1 mm fine Yee collar grid. Here ``scene`` already has its Yee
-domain, spacing, time window and excitation.
+Nesting the patch in a Huygens subgrid
+======================================
+
+The monopole couples directly to the main Yee grid. If the Cartesian
+fields near the device also need finer resolution, a ``SubGridHSG``
+provides a local region of smaller Yee cells. The DG patch then exchanges
+fields with these fine cells. The Huygens surfaces farther out exchange
+fields between the fine and coarse Yee grids.
+
+For example, the following script puts a dielectric sphere in a 12 mm DG
+box. The surrounding 24 mm Huygens region has 1 mm Yee cells, three times
+finer than the main grid. A dipole on the main grid illuminates the sphere,
+and a receiver beyond the Huygens box records the transmitted field.
 
 .. code-block:: python
+
+   import gprMax as g
+
+   scene = g.Scene()
+   scene.add(g.Domain(p1=(0.090,) * 3))
+   scene.add(g.Discretisation(p1=(0.003,) * 3))
+   scene.add(g.TimeWindow(iterations=100))
+   scene.add(g.PMLThickness(thickness=5))
+   scene.add(g.Waveform(wave_type="ricker", amp=1, freq=6e9, id="pulse"))
+   scene.add(g.HertzianDipole(p1=(0.024, 0.042, 0.042), polarisation="z", waveform_id="pulse"))
+   scene.add(g.Rx(p1=(0.060, 0.042, 0.042), id="transmitted"))
 
    fine = g.SubGridHSG(id="fine", p1=(0.030,) * 3, p2=(0.054,) * 3, ratio=3)
    patch = g.SubGridDGTD(id="sphere", p1=(0.036,) * 3, p2=(0.048,) * 3)
@@ -95,6 +186,13 @@ For a direct main-grid patch the mesh-only filename is ``<output>.dgtd.msh``.
 
 Choosing flux and time integration
 ==================================
+
+For the first monopole run, keep the interface settings shown in the
+script and the default RK4 time integrator. There are two distinct
+choices when you change this setup. The **flux** determines which
+electric and magnetic information crosses each face. **Timing** determines
+when the exterior Yee update and the smaller DG time steps exchange it.
+Neither setting changes the antenna drawing or the mesh.
 
 Let :math:`P e` denote the host's tangential electric field projected onto
 a DG face. With outward normal :math:`\mathbf n`, the DG surface current
@@ -124,21 +222,29 @@ update.
 Monitoring on either side
 =========================
 
-A DG-owned NTFF surface measures the polynomial fields in the tetrahedra.
-A Yee-owned NTFF surface outside the patch measures the field after it has
-crossed the coupling interface. An exterior Yee Ramahi (Kirchhoff surface
-integral representation) monitor therefore includes propagation and
-interface errors in the far-field comparison. Put the complete sampling
-surface in one homogeneous region and inside the exterior PML's inner
-edge. Use the same phase origin, frequencies and angular cuts when
-comparing the two placements.
+Decide which field you want to sample. To measure radiation around the
+antenna within the fitted mesh, attach the NTFF objects to the patch, as
+in ``add_monopole(patch)``. The integration uses fields from the tetrahedra.
+To measure the outgoing wave after it crosses the coupling interface, put
+a closed NTFF surface on the Yee host, outside the patch and collar and
+before the exterior PML. A host Ramahi monitor uses a Kirchhoff surface
+integral to reconstruct the far field from those Yee samples. The two
+measurements can differ as a result of coupling, propagation and sampling.
+Keep the whole surface in homogeneous, lossless material, and use the same
+phase origin, frequencies and angular cuts for a comparison.
 
-For a direct patch the mesh and settings are in ``/dgtd``. A native feed
-writes ``/dgtd/eigenmode_ports/port1``, and the example's cut is in
-``/dgtd/ntff/box/frequency/ff/far_field/cut``. For a patch inside an HSG
-the parent group is ``/subgrids/<HSG id>/dgtd``. Yee-owned monitors write
+The direct patch uses the output layout shown in the first example. For
+a patch inside a Huygens subgrid, the corresponding parent group is
+``/subgrids/<HSG id>/dgtd``. Yee-owned monitors write
 their usual host outputs. The attributes ``yee_host``, ``interface_flux``,
 ``interface_time`` and ``mesh_sha256`` identify the configuration.
+
+To investigate a difference from a standalone result, first keep the
+antenna geometry, port reference plane, DG mesh settings and time record
+fixed and refine the host spacing with the same physical PML depth.
+This tests sensitivity to the exterior discretization. Repeat on the
+same host with a finer DG mesh to test the device resolution. Compare
+the complex reflection and the angular patterns at common valid frequencies.
 
 records a second radiating example with an exterior Yee monitor.
 

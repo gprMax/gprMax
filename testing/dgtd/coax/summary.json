@@ -1,0 +1,54 @@
+{
+  "through_cpu": {
+    "order": 2,
+    "mesh_hash": "b02a99f7835708ae754a204525f5dfcfba4c456e1d2a1e75550c2fb7e1de984c",
+    "tetrahedra": 15742,
+    "gmsh_version": "4.15.2",
+    "backend": "OpenMP",
+    "time_integrator": "rk4",
+    "dg_dt_s": 3.196784947709732e-14,
+    "output_dt_s": 3.196784947709732e-14,
+    "recorded_steps": 21898,
+    "next_cutoff_hz": 15018499393.82177,
+    "impedance_ohm": 49.85092526190544,
+    "max_S11_dB": -70.20280475255862,
+    "max_abs_S21_error_dB": 6.328221412623079e-05,
+    "max_phase_error_deg": 0.02314448232875768
+  },
+  "through_cuda": {
+    "order": 2,
+    "mesh_hash": "b02a99f7835708ae754a204525f5dfcfba4c456e1d2a1e75550c2fb7e1de984c",
+    "tetrahedra": 15742,
+    "gmsh_version": "4.15.2",
+    "backend": "CUDA",
+    "time_integrator": "rk4",
+    "dg_dt_s": 3.196784947709732e-14,
+    "output_dt_s": 3.196784947709732e-14,
+    "recorded_steps": 21898,
+    "next_cutoff_hz": 15018499393.821768,
+    "impedance_ohm": 49.85092526190544,
+    "max_S11_dB": -70.20280475255308,
+    "max_abs_S21_error_dB": 6.328221412623079e-05,
+    "max_phase_error_deg": 0.02314448232875768
+  },
+  "through_backend_max_complex_delta": 6.004449063730082e-16,
+  "antenna_cuda": {
+    "order": 2,
+    "mesh_hash": "3ddf8aa353746c69bc2b28475c00fbfa93444982bb54ae1cd0c720e534b8bcd7",
+    "tetrahedra": 21922,
+    "gmsh_version": "4.15.2",
+    "backend": "CUDA",
+    "time_integrator": "rk4",
+    "dg_dt_s": 3.58155499179227e-14,
+    "output_dt_s": 3.58155499179227e-14,
+    "recorded_steps": 33506,
+    "next_cutoff_hz": 15007235563.03911,
+    "max_complex_S11_error": 0.024640361314614282,
+    "max_abs_S11_error_dB": 0.23723664093299668,
+    "relative_cut_amplitude_errors": [
+      0.002306743164433652,
+      0.010542430468107664,
+      0.020805770761476366
+    ]
+  }
+}

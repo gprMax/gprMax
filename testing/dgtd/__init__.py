@@ -1,1 +1,1 @@
-"""Validation cases for the standalone and Yee-coupled DGTD solvers."""
+"""Standalone DGTD validation cases."""

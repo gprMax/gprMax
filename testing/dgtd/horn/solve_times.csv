@@ -1,0 +1,4 @@
+solver,frequency_GHz,scope,solve_seconds,run_seconds,source,separate_far_field_export_s
+gprMax FDTD,8–12,one broadband time loop,28.3095,56.7418,five_fdtd.log,0
+gprMax DGTD,8–12,one broadband time loop,107.41469920000236,125.1249,standalone HDF5 and five_standalone_retry.log,0
+COMSOL FEM,"8,9,10,11,12",one frequency sweep,78.0,93.0,guide_inward/fem.log; native pattern export separate (21 s),21

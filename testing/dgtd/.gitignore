@@ -3,3 +3,6 @@ __pycache__/
 **/_cache/
 *.h5
 *.npz
+*.log
+*.msh
+*.mph
