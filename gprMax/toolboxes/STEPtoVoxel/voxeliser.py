@@ -18,11 +18,13 @@ own meaning to its non-negative mesh IDs.
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
+
+from gprMax.toolboxes.Utilities.output_paths import atomic_output_path
 
 # HDF5 output for gprMax
 try:
@@ -1083,7 +1085,7 @@ def voxelise_material_grid(
 # =============================================================================
 
 
-def write_gprmax_hdf5(path_h5: str, mat_grid: np.ndarray, grid: GridSpec) -> None:
+def write_gprmax_hdf5(path_h5: str | Path, mat_grid: np.ndarray, grid: GridSpec) -> None:
     """
     Write gprMax geometry file:
       dataset "data": material index grid
@@ -1103,7 +1105,9 @@ def write_gprmax_hdf5(path_h5: str, mat_grid: np.ndarray, grid: GridSpec) -> Non
     if mat_grid.shape != (grid.nx, grid.ny, grid.nz):
         raise ValueError("mat_grid shape does not match grid")
 
-    with h5py.File(path_h5, "w") as f:
+    path = Path(path_h5)
+    path.resolve().parent.mkdir(parents=True, exist_ok=True)
+    with atomic_output_path(path) as temporary, h5py.File(temporary, "w") as f:
         f.create_dataset("data", data=mat_grid, compression="gzip")
         f.attrs["dx_dy_dz"] = (
             float(grid.dxyz_world[0]),
@@ -1124,7 +1128,7 @@ def write_gprmax_hdf5(path_h5: str, mat_grid: np.ndarray, grid: GridSpec) -> Non
 
 
 def write_voxel_cache_hdf5(
-    path_h5: str,
+    path_h5: str | Path,
     mat_grid: np.ndarray,
     grid: GridSpec,
     *,
@@ -1133,7 +1137,7 @@ def write_voxel_cache_hdf5(
     compression: Optional[str] = "gzip",
 ) -> None:
     """
-    Write an existing voxel grid through a temporary file and os.replace.
+    Write an existing voxel grid atomically through a staged temporary file.
 
     Stored format (HDF5):
       dataset "data": int16 grid (nx, ny, nz)
@@ -1146,7 +1150,7 @@ def write_voxel_cache_hdf5(
 
     Notes:
       - No voxel classification or unit conversion occurs here.
-      - The completed .tmp file replaces the destination after HDF5 is closed.
+      - Publication happens only after the temporary HDF5 file is closed.
     """
     if not _HAS_H5PY:
         raise RuntimeError("h5py not installed. pip install h5py")
@@ -1159,15 +1163,13 @@ def write_voxel_cache_hdf5(
             f"mat_grid shape {mat_grid.shape} does not match grid {(grid.nx, grid.ny, grid.nz)}"
         )
 
-    # Prepare metadata JSON
     meta_json = ""
     if meta is not None:
-        # ensure serializable and deterministic ordering
         meta_json = json.dumps(meta, sort_keys=True, separators=(",", ":"))
 
-    tmp_path = path_h5 + ".tmp"
-
-    with h5py.File(tmp_path, "w") as f:
+    path = Path(path_h5)
+    path.resolve().parent.mkdir(parents=True, exist_ok=True)
+    with atomic_output_path(path) as temporary, h5py.File(temporary, "w") as f:
         f.create_dataset("data", data=mat_grid, compression=compression)
 
         f.attrs["dx_dy_dz"] = (
@@ -1186,11 +1188,8 @@ def write_voxel_cache_hdf5(
         if meta_json:
             f.attrs["meta_json"] = meta_json
 
-    # Publish only after the temporary HDF5 file has been closed.
-    os.replace(tmp_path, path_h5)
 
-
-def read_voxel_cache_hdf5(path_h5: str) -> Tuple[np.ndarray, Dict[str, Any]]:
+def read_voxel_cache_hdf5(path_h5: str | Path) -> Tuple[np.ndarray, Dict[str, Any]]:
     """
     Read cached voxel grid and relevant attrs.
 
