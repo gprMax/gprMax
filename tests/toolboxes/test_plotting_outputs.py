@@ -316,6 +316,7 @@ def test_plot_ascan_all_unrecorded_receivers_raises_value_error(tmp_path):
 
 def test_plot_bscan_trace_group_rx_prefix(tmp_path):
     from gprMax.toolboxes.Plotting.plot_Bscan import mpl_plot as bscan_plot
+
     filename = tmp_path / "bscan_rx.h5"
     with h5py.File(filename, "w") as output:
         output.attrs["nrx"] = 1
@@ -344,7 +345,9 @@ def test_handle_plot_output_rejects_input_alias(tmp_path):
 
     initial_figs = set(plt.get_fignums())
     with pytest.raises(ValueError, match="must not overwrite an input file"):
-        handle_plot_output(plt, fig, str(input_file), suffix="", show=False, input_filenames=[input_file])
+        handle_plot_output(
+            plt, fig, str(input_file), suffix="", show=False, input_filenames=[input_file]
+        )
     assert set(plt.get_fignums()) == initial_figs - {fig.number}
 
 
@@ -357,7 +360,9 @@ def test_handle_plot_output_rejects_destination_aliasing_input_hdf5(tmp_path):
 
     initial_figs = set(plt.get_fignums())
     with pytest.raises(ValueError, match="must not overwrite an input file"):
-        handle_plot_output(plt, fig, str(sim_file), suffix="_rx1", show=False, input_filenames=[sim_file])
+        handle_plot_output(
+            plt, fig, str(sim_file), suffix="_rx1", show=False, input_filenames=[sim_file]
+        )
     assert set(plt.get_fignums()) == initial_figs - {fig.number}
 
 
@@ -481,3 +486,71 @@ def test_plot_ascan_strips_legacy_out_extension(tmp_path, input_name, expected_p
 
     assert (tmp_path / expected_png).is_file()
     assert not (tmp_path / f"{input_name}_rxs_rx1.png").exists()
+
+
+@pytest.mark.parametrize(
+    ("fmt", "magic"),
+    [
+        ("pdf", b"%PDF"),
+        ("svg", b"<svg"),
+    ],
+)
+def test_handle_plot_output_supports_vector_formats_and_dpi(tmp_path, fmt, magic):
+    fig = plt.figure()
+    dest_base = tmp_path / "vector_plot.h5"
+    handle_plot_output(
+        plt, fig, str(dest_base), suffix="_rx1", show=False, image_format=fmt, dpi=300
+    )
+    plt.close(fig)
+
+    out_path = tmp_path / f"vector_plot_rx1.{fmt}"
+    assert out_path.is_file()
+    assert magic in out_path.read_bytes()[:256]
+
+
+def test_handle_plot_output_rejects_invalid_format_and_dpi(tmp_path):
+    fig1 = plt.figure()
+    with pytest.raises(ValueError, match="Unsupported plot format"):
+        handle_plot_output(plt, fig1, str(tmp_path / "bad"), show=False, image_format="jpg")
+
+    fig2 = plt.figure()
+    with pytest.raises(ValueError, match="Plot DPI must be a positive integer"):
+        handle_plot_output(plt, fig2, str(tmp_path / "bad"), show=False, dpi=0)
+
+    fig3 = plt.figure()
+    with pytest.raises(ValueError, match="Plot DPI must be a positive integer"):
+        handle_plot_output(plt, fig3, str(tmp_path / "bad"), show=False, dpi=True)
+
+
+@pytest.mark.parametrize(
+    ("fmt", "magic"),
+    [
+        ("pdf", b"%PDF"),
+        ("svg", b"<svg"),
+    ],
+)
+def test_handle_plot_output_supports_vector_formats_and_dpi(tmp_path, fmt, magic):
+    fig = plt.figure()
+    dest_base = tmp_path / "vector_plot.h5"
+    handle_plot_output(
+        plt, fig, str(dest_base), suffix="_rx1", show=False, image_format=fmt, dpi=300
+    )
+    plt.close(fig)
+
+    out_path = tmp_path / f"vector_plot_rx1.{fmt}"
+    assert out_path.is_file()
+    assert magic in out_path.read_bytes()[:256]
+
+
+def test_handle_plot_output_rejects_invalid_format_and_dpi(tmp_path):
+    fig1 = plt.figure()
+    with pytest.raises(ValueError, match="Unsupported plot format"):
+        handle_plot_output(plt, fig1, str(tmp_path / "bad"), show=False, image_format="jpg")
+
+    fig2 = plt.figure()
+    with pytest.raises(ValueError, match="Plot DPI must be a positive integer"):
+        handle_plot_output(plt, fig2, str(tmp_path / "bad"), show=False, dpi=0)
+
+    fig3 = plt.figure()
+    with pytest.raises(ValueError, match="Plot DPI must be a positive integer"):
+        handle_plot_output(plt, fig3, str(tmp_path / "bad"), show=False, dpi=True)

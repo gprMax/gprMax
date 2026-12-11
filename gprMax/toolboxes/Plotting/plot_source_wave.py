@@ -69,7 +69,17 @@ def check_timewindow(timewindow, dt):
     return timewindow, iterations
 
 
-def mpl_plot(w, timewindow, dt, iterations, fft=False, show=True, output_file=None):
+def mpl_plot(
+    w,
+    timewindow,
+    dt,
+    iterations,
+    fft=False,
+    show=True,
+    output_file=None,
+    image_format=None,
+    dpi=150,
+):
     """Plots waveform and prints useful information about its properties.
 
         This previews the waveform formula evaluated at whole timesteps,
@@ -90,10 +100,15 @@ def mpl_plot(w, timewindow, dt, iterations, fft=False, show=True, output_file=No
             is saved to file instead.
         output_file: Path or str of the output file or directory. Defaults to
             None (which saves to ``Path.cwd() / w.type``).
+        image_format: output image format (``'png'``, ``'pdf'``, or ``'svg'``).
+            Defaults to None (inferred from ``output_file`` extension when
+            present, otherwise ``'png'``).
+        dpi: positive integer resolution in dots per inch for saved figures.
 
     Returns:
         plt: matplotlib plot object.
     """
+    resolved_format = image_format
     if output_file is not None:
         raw_str = str(output_file)
         target_str = raw_str.strip()
@@ -107,8 +122,12 @@ def mpl_plot(w, timewindow, dt, iterations, fft=False, show=True, output_file=No
             if target.parent:
                 target.parent.mkdir(parents=True, exist_ok=True)
             savefile = target
+            if resolved_format is None and target.suffix.lower() in {".png", ".pdf", ".svg"}:
+                resolved_format = target.suffix.lower().lstrip(".")
     else:
         savefile = Path.cwd() / w.type
+    if resolved_format is None:
+        resolved_format = "png"
 
     # Validate once before bulk sampling.
     w.validate()
@@ -194,7 +213,14 @@ def mpl_plot(w, timewindow, dt, iterations, fft=False, show=True, output_file=No
     # Turn on grid
     [ax.grid(which="both", axis="both", linestyle="-.") for ax in fig.axes]
 
-    handle_plot_output(plt, fig, str(savefile), show=show)
+    handle_plot_output(
+        plt,
+        fig,
+        str(savefile),
+        show=show,
+        image_format=resolved_format,
+        dpi=dpi,
+    )
 
     return plt
 
@@ -254,6 +280,18 @@ def main(argv=None):
         dest="output_file",
         help="output filename or directory for saved plot",
     )
+    parser.add_argument(
+        "--format",
+        choices=("png", "pdf", "svg"),
+        default=None,
+        help="image format for saved plots (default: png or inferred from -o extension)",
+    )
+    parser.add_argument(
+        "--dpi",
+        type=int,
+        default=150,
+        help="resolution in DPI for saved plots (default: 150)",
+    )
     args = parser.parse_args(argv)
 
     if args.output_file is not None:
@@ -286,6 +324,8 @@ def main(argv=None):
         fft=args.fft,
         show=not (args.save or args.output_file is not None),
         output_file=args.output_file,
+        image_format=args.format,
+        dpi=args.dpi,
     )
 
 
