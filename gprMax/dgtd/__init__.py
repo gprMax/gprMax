@@ -51,8 +51,10 @@ class _MeshSizing:
         for name in ("min_size", "max_size", "boundary_size"):
             value = getattr(self, name)
             if value is not None and (
-                isinstance(value, bool) or not isinstance(value, Real)
-                or not np.isfinite(value) or value <= 0
+                isinstance(value, bool)
+                or not isinstance(value, Real)
+                or not np.isfinite(value)
+                or value <= 0
             ):
                 raise ValueError(f"DGTD {name} must be a positive finite length in metres")
         if self.min_size is not None and any(
@@ -80,7 +82,7 @@ class _RegionSpec:
     length_scale converts Gmsh coordinates to metres. origin places the Gmsh
     coordinate origin in global metres. order is the field polynomial degree.
     Set match_yee to triangulate rectangular CAD sides on the owning Yee lattice.
-    time_integrator selects low-storage RK4, uniform AB3, or two-rate LTS-AB3.
+    Subgrids use Verlet or RK4. Standalone domains use RK4, AB3 or two-rate LTS-AB3.
     Supply mesh_sizing to generate a wavelength- and interface-graded mesh from CAD.
     """
 
@@ -107,10 +109,12 @@ class _RegionSpec:
             raise ValueError("DGTD order must be an integer from 1 through 4")
         if not np.isfinite(self.length_scale) or self.length_scale <= 0:
             raise ValueError("DGTD length_scale must be positive and finite")
-        if self.time_integrator not in ("rk4", "ab3", "lts-ab3"):
-            raise ValueError("DGTD time_integrator must be rk4, ab3, or lts-ab3")
+        if self.time_integrator not in ("rk4", "ab3", "lts-ab3", "verlet"):
+            raise ValueError("DGTD time_integrator must be rk4, ab3, lts-ab3 or verlet")
         if self.courant is None:
-            object.__setattr__(self, "courant", 0.75 if self.time_integrator == "rk4" else 0.25)
+            object.__setattr__(
+                self, "courant", 0.75 if self.time_integrator in ("rk4", "verlet") else 0.25
+            )
         if not 0 < self.courant <= 1:
             raise ValueError("DGTD courant must lie in (0, 1]")
         if not isinstance(self.match_yee, bool):
@@ -119,7 +123,9 @@ class _RegionSpec:
             raise TypeError("mesh_sizing must be a _MeshSizing")
         if self.solid_cad is not None:
             if any(self.origin):
-                raise ValueError("Gmsh origin applies to imported geometry; native solids use global coordinates")
+                raise ValueError(
+                    "Gmsh origin applies to imported geometry; native solids use global coordinates"
+                )
             if self.geometry is not None:
                 raise ValueError("Choose one DG geometry source, native solids or a Gmsh file")
             return

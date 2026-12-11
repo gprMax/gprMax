@@ -6,12 +6,13 @@ In a Yee grid, an electric edge and its surrounding magnetic samples enter
 a discrete circulation. In a tetrahedral discontinuous Galerkin time-domain
 (DGTD) mesh, each element carries a polynomial for each field component.
 The two elements at a face can therefore give different tangential fields.
-A Maxwell Riemann solver supplies the common trace used in both updates.
-This couples neighboring elements while keeping the volume mass matrix
-local. The runnable antenna model is in :doc:`DGTD`. When the mesh is a
-subgrid, the tetrahedra retain this interior flux. The alternating trace
-at a Yee boundary and the two-surface Huygens exchange are derived in
-:doc:`DGTD_subgrid_theory`.
+The standalone solver uses a Maxwell Riemann solver to supply a common
+trace to both elements while keeping the volume mass matrix local.
+The runnable antenna model is in :doc:`DGTD`. In a DGTD subgrid the
+Verlet integrator uses centered interior traces and RK4 uses upwind
+interior traces. Both use the same alternating trace and magnetic collar
+at the Yee boundary. See
+:doc:`DGTD_subgrid_theory` for the coupled equations.
 
 Maxwell fields on a tetrahedron
 ===============================
@@ -92,11 +93,14 @@ conductivity. Each component's inverse mass scales its volume curl and
 face lift together. The face flux uses a positive scalar impedance
 penalty :math:`Z=\sqrt{\min_i\mu_i/\min_i\epsilon_{\infty,i}^{\rm abs}}`,
 where :math:`\epsilon_{\infty,i}^{\rm abs}=\epsilon_0\epsilon_{\infty,i}`.
-This choice preserves continuity of tangential fields and dissipates
-jumps in the two traces. The exact anisotropic characteristic impedance
+The upwind solver dissipates jumps in tangential fields.
+The Verlet subgrid integrator uses the same positive reference impedance
+to weight its centered averages. The exact anisotropic characteristic impedance
 also depends on face orientation and polarization.
 
-RK4 advances the pole variables at the same stages as the fields. AB3
+The Verlet subgrid integrator uses the implicit midpoint method for
+the local constitutive system. See :doc:`DGTD_subgrid_theory`. RK4
+advances the poles at the same stages as the fields. AB3
 stores two previous samples of every active pole on its element's time
 tier. Its field and pole updates use averages over the same interval.
 The local time-step estimate includes the fastest directional wave speed,
@@ -137,7 +141,7 @@ the impedance model.
 Explicit time integration
 =========================
 
-The default five-stage, fourth-order low-storage Runge–Kutta method evaluates
+The standalone solver's default five-stage, fourth-order low-storage Runge–Kutta method evaluates
 the element curl and face lift at every stage. The element step estimate is
 
 .. math::

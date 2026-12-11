@@ -25,7 +25,6 @@ from .grid.cuda_grid import CUDAGrid
 from .grid.fdtd_grid import FDTDGrid
 from .grid.metal_grid import MetalGrid
 from .grid.opencl_grid import OpenCLGrid
-from .subgrids.updates import SubgridUpdates
 from .subgrids.updates import create_updates as create_subgrid_updates
 from .updates.cpu_updates import CPUUpdates
 from .updates.cuda_updates import CUDAUpdates
@@ -39,9 +38,9 @@ logger = logging.getLogger(__name__)
 class Solver:
     """Generic solver for Update objects"""
 
-    direct_dgtd = None
+    dgtd = None
 
-    def __init__(self, updates: Updates, direct_dgtd=None):
+    def __init__(self, updates: Updates, dgtd=None):
         """
         Args:
             updates: Updates contains methods to run FDTD algorithm.
@@ -53,8 +52,8 @@ class Solver:
             )
 
         self.updates = updates
-        if direct_dgtd is not None:
-            self.direct_dgtd = direct_dgtd
+        if dgtd is not None:
+            self.dgtd = dgtd
         self.solvetime = 0
         self.memused = 0
 
@@ -78,8 +77,8 @@ class Solver:
 
     def _cleanup(self):
         # Release resident DG buffers and graphs while the Yee CUDA context is current.
-        if self.direct_dgtd is not None:
-            del self.direct_dgtd
+        if self.dgtd is not None:
+            del self.dgtd
         self.updates.cleanup()
 
     def _solve(self, iterator):
@@ -99,8 +98,8 @@ class Solver:
             self.updates.update_magnetic_sources(iteration)
             self.updates.update_eigenmode_sources_magnetic(iteration)
             self.updates.update_plane_waves_magnetic(iteration)
-            if self.direct_dgtd is not None:
-                self.direct_dgtd.magnetic()
+            if self.dgtd is not None:
+                self.dgtd.magnetic()
 
             if getattr(self.updates, "is_distributed", False) is True:
                 self.updates.halo_swap_magnetic()
@@ -118,8 +117,8 @@ class Solver:
 
             # time loop at this point is still at working on fields updated to be at n+1
             self.updates.update_electric_a()
-            if self.direct_dgtd is not None:
-                self.direct_dgtd.electric()
+            if self.dgtd is not None:
+                self.dgtd.electric()
             # Apply the PMC ghost-image correction on the active local
             # backend. MPI ranks dispatch only their owned global faces.
             self.updates.update_symmetry_boundaries_electric()
@@ -146,8 +145,8 @@ class Solver:
             if isinstance(self.updates, CUDAUpdates):
                 self.memused = self.updates.calculate_memory_used(iteration)
 
-        if self.direct_dgtd is not None:
-            self.direct_dgtd.validate_final_fields()
+        if self.dgtd is not None:
+            self.dgtd.validate_final_fields()
         self.updates.finalise()
         self.solvetime = self.updates.calculate_solve_time()
 

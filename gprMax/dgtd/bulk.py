@@ -9,21 +9,32 @@ from gprMax.dispersion import complex_relative_permeability, complex_relative_pe
 
 
 def axis_ids(ids):
-    if not isinstance(ids, (tuple, list)) or len(ids) != 3 or not all(isinstance(i, str) and i for i in ids):
+    if (
+        not isinstance(ids, (tuple, list))
+        or len(ids) != 3
+        or not all(isinstance(i, str) and i for i in ids)
+    ):
         raise ValueError("DGTD material_ids requires three material names in x, y, z order")
     return "Anisotropic+" + "+".join(f"{len(i)}:{i}" for i in ids)
 
 
 def mapped_materials(spec):
-    return {name: ids if isinstance(ids, str) else axis_ids(ids) for name, ids in spec.materials.items()}
+    return {
+        name: ids if isinstance(ids, str) else axis_ids(ids) for name, ids in spec.materials.items()
+    }
 
 
 def register_axes(spec, materials):
     """Create the same directional material record used by Yee geometry objects."""
     from types import SimpleNamespace
+
     from gprMax.materials import create_directional_material
 
-    combinations = [p["material_ids"] for _, p in (spec.solid_cad or {}).get("solids", ()) if "material_ids" in p]
+    combinations = [
+        p["material_ids"]
+        for _, p in (spec.solid_cad or {}).get("solids", ())
+        if "material_ids" in p
+    ]
     combinations.extend(ids for ids in spec.materials.values() if not isinstance(ids, str))
     grid = SimpleNamespace(materials=materials)
     table = {m.ID: m for m in materials}
@@ -43,7 +54,9 @@ def pole_matrices(material):
             rows.append((rate * material.deltaer[pole] / material.er, -rate, 0, 0, 0, 0))
         elif "lorentz" in material.type:
             w = 2 * np.pi * material.tau[pole]
-            rows.append((0, 0, w, w * material.deltaer[pole] / material.er, -w, -2 * material.alpha[pole]))
+            rows.append(
+                (0, 0, w, w * material.deltaer[pole] / material.er, -w, -2 * material.alpha[pole])
+            )
         elif "drude" in material.type:
             w = 2 * np.pi * material.tau[pole]
             rows.append((0, 0, w, w / material.er, 0, -material.alpha[pole]))
@@ -53,6 +66,21 @@ def pole_matrices(material):
     if not np.isfinite(coefficients).all():
         raise ValueError(f"Nonfinite DGTD dispersion coefficients for material {material.ID!r}")
     return coefficients
+
+
+def _midpoint_coefficients(ratio, correction, gamma, poles, dt):
+    """Eliminate each local pole pair at the field midpoint.
+
+    For y' = b E + A y, the mean rate over the step is
+    (I - dt A/2)^-1 (b E_mid + A y_old). The first row contributes to
+    the polarization current in Ampère's law, including every pole on this axis.
+    """
+    equations = poles.reshape(-1, 2, 3)
+    maps = np.linalg.solve(np.eye(2) - 0.5 * dt * equations[:, :, 1:], equations)
+    denominator = 1 + 0.5 * dt * (gamma + maps[:, 0, 0].sum())
+    if not np.isfinite(denominator) or denominator <= 0:
+        raise ValueError("Invalid DGTD midpoint material response")
+    return np.r_[ratio, correction, 1 / denominator, maps.ravel()]
 
 
 class BulkMedia:
@@ -71,6 +99,7 @@ class BulkMedia:
         self.axes = []
         inverse_mass = []
         rows, rates, special, self.blocks = [], [], [], []
+        self.verlet_blocks = []
         for group, name in enumerate(mesh["tet_names"]):
             mat = by_id.get(mapping.get(name, name))
             if mat is None:
@@ -84,25 +113,34 @@ class BulkMedia:
                 or min(*er, *mr) <= 0
                 or min(*se, *sm) < 0
             ):
-                raise ValueError(f"Invalid medium in {name!r}. Apply PEC, PMC and SIBC to physical surfaces")
+                raise ValueError(
+                    f"Invalid medium in {name!r}. Apply PEC, PMC and SIBC to physical surfaces"
+                )
             ie, im = 1 / (eps0 * er), 1 / (mu0 * mr)
             inverse_mass.append(np.r_[ie, im])
             gamma = np.r_[se * ie, sm * im]
             # Fastest wave speed gives a conservative geometric CFL bound.
-            rows.append((ie.max(), im.max(), gamma[:3].max(), gamma[3:].max(), np.sqrt(ie.max() / im.max())))
+            rows.append(
+                (ie.max(), im.max(), gamma[:3].max(), gamma[3:].max(), np.sqrt(ie.max() / im.max()))
+            )
             ratios = np.r_[ie / ie.max(), im / im.max()]
             correction = np.repeat(rows[-1][2:4], 3) * ratios - gamma
             rate = 0.0
             active = False
             for c in range(6):
                 poles = pole_matrices(axes[c]) if c < 3 else np.empty((0, 6))
-                if ratios[c] == 1 and correction[c] == 0 and not len(poles):
+                directional = ratios[c] != 1 or correction[c] != 0 or len(poles) > 0
+                if directional or gamma[c]:
+                    self.verlet_blocks.append((group, c, ratios[c], correction[c], gamma[c], poles))
+                if not directional:
                     continue
                 active = True
                 self.blocks.append((group, c, float(ratios[c]), float(correction[c]), poles))
                 if len(poles):
                     # Infinity norm of the local E,P,U generator bounds the pole spectrum.
-                    rate = max(rate, np.abs(poles[:, :3]).sum(), abs(poles[:, 3:]).sum(axis=1).max())
+                    rate = max(
+                        rate, np.abs(poles[:, :3]).sum(), abs(poles[:, 3:]).sum(axis=1).max()
+                    )
             rates.append(rate)
             special.append(active)
         self.inverse_by_group = np.asarray(inverse_mass)
@@ -144,35 +182,84 @@ class BulkMedia:
         f = frequencies[positive]
         if not f.size:
             return result
-        edges = np.maximum.reduce([np.linalg.norm(op.xyz[:, i] - op.xyz[:, j], axis=1)
-                                   for i in range(4) for j in range(i)])
+        edges = np.maximum.reduce(
+            [
+                np.linalg.norm(op.xyz[:, i] - op.xyz[:, j], axis=1)
+                for i in range(4)
+                for j in range(i)
+            ]
+        )
         order = int(op.ref.powers[0].sum())
         for group in np.unique(self.groups):
             axes = self.axes[group]
-            er = np.maximum.reduce([abs(complex_relative_permittivity(m, f)) if m.se or getattr(m, "poles", 0)
-                                    else np.full_like(f, m.er) for m in axes])
-            mr = np.maximum.reduce([abs(complex_relative_permeability(m, f)) if m.sm
-                                    else np.full_like(f, m.mr) for m in axes])
+            er = np.maximum.reduce(
+                [
+                    abs(complex_relative_permittivity(m, f))
+                    if m.se or getattr(m, "poles", 0)
+                    else np.full_like(f, m.er)
+                    for m in axes
+                ]
+            )
+            mr = np.maximum.reduce(
+                [
+                    abs(complex_relative_permeability(m, f)) if m.sm else np.full_like(f, m.mr)
+                    for m in axes
+                ]
+            )
             h = edges[self.groups == group].max()
             resolution = order / (h * f * np.sqrt(self.eps0 * self.mu0 * er * mr))
-            result[positive] = np.minimum(result[positive], np.where(np.isfinite(resolution), resolution, 0))
+            result[positive] = np.minimum(
+                result[positive], np.where(np.isfinite(resolution), resolution, 0)
+            )
         return result
 
     def material_metadata(self):
         def describe(m):
             record = dict(id=m.ID, er=m.er, mr=m.mr, se=m.se, sm=m.sm)
             if getattr(m, "poles", 0):
-                record.update(law=m.type, tau=list(m.tau), deltaer=list(m.deltaer), alpha=list(m.alpha))
+                record.update(
+                    law=m.type, tau=list(m.tau), deltaer=list(m.deltaer), alpha=list(m.alpha)
+                )
             return record
 
         return [[describe(m) for m in axes] for axes in self.axes]
+
+    def bind_verlet(self, backend, op, state, rhs, dt):
+        """Bind one electric solve and two half-step magnetic solves per fine tick."""
+        from .backends import CUDA
+
+        electric, magnetic, histories = [], [], []
+        for group, component, ratio, correction, gamma, poles in self.verlet_blocks:
+            elements = np.flatnonzero(self.groups == group)
+            if not elements.size:
+                continue
+            nodes = elements[:, None] * op.n + np.arange(op.n)
+            ids = (6 * nodes.ravel() + component).astype(np.int32)
+            step = dt if component < 3 else dt / 2
+            params = _midpoint_coefficients(ratio, correction, gamma, poles, step)
+            size = 2 * len(poles) * len(ids)
+            if size > np.iinfo(np.int32).max:
+                raise ValueError("DGTD polarization history exceeds the kernel index range")
+            aux = backend.zeros(max(1, size))
+            if size:
+                histories.append(aux)
+            args = (len(poles), backend.buffer(ids), backend.buffer(params), state, rhs, aux, step)
+            if isinstance(backend, CUDA):
+                update = backend.ab_kernel("bulk_verlet", len(ids), "iPPPPPd", *args)
+            else:
+                from gprMax.cython.dgtd_bulk import bulk_verlet
+
+                update = partial(bulk_verlet, backend.threads, *args)
+            actions = electric if component < 3 else magnetic
+            actions.append(update)
+        return electric, magnetic, histories
 
     def bind(self, backend, op, state, rhs, plan=None):
         """Bind each active material component, split by its local clock."""
         from .backends import CUDA
 
         bound = copy(self)
-        bound.stages, bound.histories = [], []
+        bound.stages, bound.histories, bound.polarizations = [], [], []
         for group, c, ratio, correction, poles in self.blocks:
             for stride in (1, 2) if plan else (1,):
                 elements = self.groups == group
@@ -192,13 +279,26 @@ class BulkMedia:
                 indices = backend.buffer(ids)
                 if isinstance(backend, CUDA):
                     stage = backend.ab_kernel(
-                        "bulk_rk", len(ids), "i" + "P" * 6 + "ddd", count, indices, params, state, rhs, aux, res
+                        "bulk_rk",
+                        len(ids),
+                        "i" + "P" * 6 + "ddd",
+                        count,
+                        indices,
+                        params,
+                        state,
+                        rhs,
+                        aux,
+                        res,
                     )
                 else:
                     from gprMax.cython.dgtd_bulk import bulk_rk
 
-                    stage = partial(bulk_rk, backend.threads, count, indices, params, state, rhs, aux, res)
+                    stage = partial(
+                        bulk_rk, backend.threads, count, indices, params, state, rhs, aux, res
+                    )
                 bound.stages.append(stage)
+                if count:
+                    bound.polarizations.append(aux)
                 if plan:
                     bound.histories.append((stride, ids, indices, poles, params, aux))
         return bound
@@ -230,11 +330,22 @@ class BulkMedia:
                 from gprMax.cython.dgtd_bulk import bulk_ab
 
                 correct = partial(
-                    bulk_ab, backend.threads, len(poles), indices, params, stepper.mean, rhs, aux, old, older
+                    bulk_ab,
+                    backend.threads,
+                    len(poles),
+                    indices,
+                    params,
+                    stepper.mean,
+                    rhs,
+                    aux,
+                    old,
+                    older,
                 )
             if len(poles):
                 hist_ids = backend.buffer(np.arange(aux.size, dtype=np.int32))
-                save = backend.ab_kernel("ab_advance", aux.size, "PPPPPd", hist_ids, aux, old, older, aux)
+                save = backend.ab_kernel(
+                    "ab_advance", aux.size, "PPPPPd", hist_ids, aux, old, older, aux
+                )
                 previous = stepper.save_history[stride]
 
                 def snapshot(previous=previous, save=save):

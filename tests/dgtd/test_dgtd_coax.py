@@ -32,7 +32,9 @@ def test_tem_impedance_and_polarity():
         field = frame.electric[0] / voltages[0]
         radial = quadrature @ xy[faces]
         assert np.all(np.einsum("fqd,fqd->fq", field.real, radial) > 0)
-        norm = np.einsum("f,fqd,fqd->", aperture.area * aperture.length**2 / 3, field.conj(), field)
+        norm = np.einsum(
+            "f,fqd,fqd->", aperture.area * aperture.length**2 / 3, field.conj(), field
+        )
         np.testing.assert_allclose(eta / norm, eta * np.log(2.3) / (2 * np.pi), rtol=0.008)
         previous = frame
 
@@ -44,11 +46,17 @@ def test_native_solids_use_p2_by_default(owner):
     domain.add(g.DGTDMesh(max_frequency=3e9))
     domain.add(
         g.EigenmodePort(
-            port=1, p1=(-0.004, -0.004, 0), p2=(0.004, 0.004, 0), direction="+", modes=(1,), pml_backing=0.005
+            port=1,
+            p1=(-0.004, -0.004, 0),
+            p2=(0.004, 0.004, 0),
+            direction="+",
+            modes=(1,),
+            pml_backing=0.005,
         )
     )
     spec = domain.make_spec()
     assert spec.order == 2 and spec.solid_cad["solids"][0][0] == "Sphere"
+    assert spec.time_integrator == "rk4"
     assert [a[2] for a, b in spec.solid_cad["planes"]] == [0.0, -0.002]
 
 
@@ -56,6 +64,7 @@ def test_faceted_coaxial_rim_keeps_pec_and_impedance_edges():
     # Only the rim edge lies in the aperture plane. The next ring rotates
     # around the cylinder, giving its conductor facets a nonzero axial normal.
     from types import SimpleNamespace
+
     from gprMax.dgtd.vector_port import _rim_laws
 
     triangle = np.eye(3, 2)
@@ -68,8 +77,9 @@ def test_faceted_coaxial_rim_keeps_pec_and_impedance_edges():
     wall = np.zeros((4, 4, 3), int)
     wall[0, 0, 0] = 1
     # The PEC cap shares all rim edges and must be excluded.
-    op = SimpleNamespace(vertices=vertices, tets=tets, plus=plus, wall=wall,
-                         dynamic_laws={}, wall_coeff=[0.0, 2.5])
+    op = SimpleNamespace(
+        vertices=vertices, tets=tets, plus=plus, wall=wall, dynamic_laws={}, wall_coeff=[0.0, 2.5]
+    )
     assert _rim_laws(op, np.array([[0, 1, 2]]), np.arange(3), 2) == {(0, 1): 2.5}
 
 
@@ -106,7 +116,10 @@ def test_embedded_pec_sheet_and_volume_precedence(tmp_path):
         planes=[],
         solids=[
             ("Box", dict(p1=(0.001,) * 3, p2=(0.008,) * 3, material_id="substrate")),
-            ("Cylinder", dict(p1=(0.005, 0.005, 0), p2=(0.005, 0.005, 0.01), r=0.001, material_id="pec")),
+            (
+                "Cylinder",
+                dict(p1=(0.005, 0.005, 0), p2=(0.005, 0.005, 0.01), r=0.001, material_id="pec"),
+            ),
             ("Plate", dict(p1=(0.007, 0.003, 0.004), p2=(0.009, 0.008, 0.004), material_id="pec")),
         ],
     )

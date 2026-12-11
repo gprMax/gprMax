@@ -40,7 +40,7 @@ remap CAD names to model names. Build shared faces with conformal CAD
 operations such as ``BooleanFragments``. A premeshed ``.msh`` can be imported
 by omitting ``DGTDMesh``. Select a ``.geo`` input to change mesh controls.
 
-For direct flux, tag the six rectangular exterior faces ``yee`` and
+For a DGTD subgrid, tag the six rectangular exterior faces ``yee`` and
 place them on Yee lattice planes. ``DGTDMesh(match_yee=True)`` requests two
 Gmsh triangles per Cartesian face tile. With the default ``False``, the
 coupler integrates over triangle--tile intersections. Keep one host cell
@@ -93,9 +93,15 @@ and the smallest insphere diameter used in the timestep bound.
 value, gprMax takes the largest of the modal-band upper edge, requested NTFF
 frequencies, and four times each built-in waveform's characteristic frequency.
 Set the band explicitly for an impulse or user waveform with no declared band.
-The solver defaults to P2 and RK4. P1 through P4 are supported. Set the run
-device with the usual ``g.run(..., gpu=[0])`` for CUDA or omit ``gpu`` for
+Both solvers default to P2 and support P1 through P4. The automatic time
+integrator selects RK4 for standalone domains. A magnetic-collar subgrid
+uses Störmer–Verlet for host-driven scatterers and RK4 for native DG
+sources, ports, networks and impedance walls. Set the run device with
+the usual ``g.run(..., gpu=[0])`` for CUDA or omit ``gpu`` for
 Cython/OpenMP.
+
+Excitation and time stepping
+""""""""""""""""""""""""""""
 
 The :ref:`eigenmode port <dgtd-eigenmode-port>` uses ``EigenmodeBand``,
 ``EigenmodePort`` and ``EigenmodeExcitation``. Place the reference plane
@@ -122,9 +128,9 @@ apply a 40 dB incident-amplitude floor.
 
 ``NTFFSurface``, ``NTFFFrequencyTransform`` and
 angular far-field requests integrate DG traces in a homogeneous, lossless
-exterior. For a coupled region, native port and NTFF results appear inside
-its ``dgtd`` HDF5 group. Coupled native sources use RK4. Coupled regions
-excited from the Yee grid also support uniform and two-rate AB3.
+exterior. Both standalone and coupled models can record these fields.
+In a coupled model, add each source and monitor to the region that owns
+it. DG-owned port and NTFF results appear in the ``dgtd`` HDF5 group.
 
 Standalone domains support ``time_integrator="rk4"``, ``"ab3"`` or
 ``"lts-ab3"`` with finite-resistance terminals. Eigenmode ports and hard
@@ -171,92 +177,54 @@ matter when comparing a deep reflection minimum or a rear radiation null.
 The COMSOL RF reference solves the
 frequency-domain electric-field equation with quadratic Nédélec edge elements
 and a spherical PML. Five-degree cuts, complex reflection and solve times for the three
-standalone solvers are in ``testing/dgtd/horn``. Testing of the Yee–DGTD
-subgrid is ongoing.
+standalone solvers are in ``testing/dgtd/horn``.
 The comparison uses absolute directivity and the common feed reference plane.
 
 Setting up a DGTD subgrid
 """""""""""""""""""""""""
 
-Use a DGTD subgrid to resolve an object whose shape matters to scattering,
-transmission or wall losses. The subgrid takes its geometry from Gmsh. The main Cartesian Yee grid exchanges fields through direct flux or two Huygens surfaces.
-Install the optional mesher from the repository root with
-``python -m pip install -e ".[dgtd]"``. For NVIDIA CUDA use
-``python -m pip install -e ".[cuda,dgtd]"`` and the usual gprMax CUDA toolchain.
+A ``SubGridDGTD`` resolves a localized scatterer on a tetrahedral mesh.
+The six box faces share tangential electric edges with the host. The
+magnetic collar advances the exterior Yee magnetic samples that enter the
+curl at these edges on the finer DG time step. The rest of the host
+retains its own time step. See :doc:`DGTD_subgrid_theory` for the
+mass-corrected projection and the time-discrete energy balance.
 
-The direct-flux sphere example defines its air and dielectric volumes in
-``examples/features/subgrids/dgtd_sphere.geo``. Its Python scene uses the
-following arrangement. One CAD unit is a millimetre and global gprMax
-coordinates are in metres.
+Put the exterior PML and background material on the main scene. Keep
+the Yee background homogeneous, lossless, isotropic and
+nondispersive on the shared electric edges and in the one-cell exterior
+magnetic collar. Only the DG mesh defines the material inside the box.
+The DG interior supports electric and magnetic conductivity, diagonal
+anisotropy in Cartesian coordinates and multipole Debye, Lorentz or
+Drude electric dispersion. Use one material ID for an isotropic solid or
+three IDs for its x, y and z components. Name ideal walls ``pec`` or
+``pmc``. For a finite-conductivity wall, register a ``SurfaceImpedance``
+on the subgrid and use its ID on the corresponding physical surface.
 
-.. code-block:: python
-
-    subgrid = gprMax.SubGridDGTD()
-    subgrid.add(gprMax.GmshGeometry("examples/features/subgrids/dgtd_sphere.geo", length_scale=1e-3))
-    subgrid.add(gprMax.DGTDMesh(max_frequency=18e9, match_yee=True))
-    subgrid.add(gprMax.DGTDSolver(field_order=2))
-    subgrid.add(gprMax.Material(er=3, se=0.005, mr=1, sm=0, id="dielectric"))
-    subgrid.add(gprMax.Rx(p1=(0.042,) * 3, id="inside"))
-    scene.add(subgrid)
-    gprMax.run(scenes=[scene], outputfile="sphere")
-
-For experimental two-surface coupling, use ``SubGridDGTD(p1=..., p2=..., coupling="huygens")``
-on the same scene. The corners specify the inner surface. Gmsh fits both surfaces,
-separated by at least two host cells, and generates the local graded absorber.
-The default is ``is_os_sep=2, absorber="auto"``. See :doc:`DGTD_subgrid`
-for a complete example and the integrators available with each method.
-
-**Geometry and boundary conditions.** Define each medium as a Gmsh physical
-volume. The name selects a material on the subgrid.
-The optional ``materials={"CAD name": "material ID"}`` mapping overrides the
-name. A tuple of three IDs in this mapping assigns a material per Cartesian
-axis. A native bulk solid accepts the corresponding ``material_ids``
-argument. The DG region uses the same conductivity, Debye, Lorentz and
-Drude declarations as the standalone solver in :doc:`DGTD`.
-Fragment adjacent CAD solids so their interface is a shared set of triangular
-faces. The solver obtains ordinary material interfaces from face connectivity.
-
-Each exterior triangle must have a named physical surface. Use ``yee`` for the
-six sides of the coupling box, ``pec`` or ``pmc`` for a perfect wall, or an
-impedance ID for a passive scalar SIBC. A tagged wall between two meshed
-volumes acts as an opaque, two-sided sheet. To model a solid conductor by its
-surface, cut the metal volume from the computational domain and tag the faces
-of the resulting hole. For example, use ``boundaries={"metal": "copper"}`` on
-the subgrid and register the fit on the subgrid:
-
-.. code-block:: python
-
-    subgrid.add(gprMax.SurfaceImpedance(
-        id="copper", preset="copper", fit_frequency_range=(1e9, 10e9), fit_order=3,
-    ))
-
-The solver supports field polynomial degrees 1 through 4 on straight-sided
-tetrahedra. Curved material and wall surfaces have triangular facets. Refine
-those facets to check geometric convergence, independently of field degree.
-For direct flux, use a homogeneous Yee background across the box and its one-cell
-collar. Keep host sources, host modal apertures and exterior PMLs clear of
-the subgrid and collar. Put native DG sources and ports inside the subgrid. Ordinary
-field receivers and snapshots can sample the DG fields inside the box.
-If a sampling point lies exactly on a material jump, it takes the value
-from the first containing tetrahedron. To resolve the two traces, place
-receivers on the respective sides.
+The :doc:`DGTD_subgrid` tutorial uses a 3 mm radius sphere with
+relative permittivity 3. The Gmsh physical volume ``dielectric`` selects
+its material. A ``materials`` mapping on ``GmshGeometry`` can override a
+physical volume name. Fragment adjacent solids so their common interface
+has a single set of triangular faces. Each exterior triangle belongs to
+a named physical surface. A tagged internal PEC or PMC surface acts as an
+opaque, two-sided sheet.
 
 **Physics-controlled mesh sizing.** Set ``max_frequency`` in Hz to the highest
 frequency the calculation should resolve. For the 6 GHz Ricker pulse in the
 example, the chosen upper frequency is 18 GHz. Gmsh sizes each physical volume
-using its material on the subgrid. At the upper frequency the bulk target is
+using its material on the subgrid. For an isotropic, nondispersive
+material, the bulk target at the upper frequency is
 :math:`h=\lambda_\mathrm{phase}/N`, where :math:`\lambda_\mathrm{phase}=2\pi/\mathrm{Re}(k)`
 includes electric and magnetic conductivity. In lossless media this gives
-:math:`\lambda_0/\sqrt{\epsilon_r\mu_r}`. The default is :math:`N=10/p` for
-field degree :math:`p=1,\ldots,4`. Set ``elements_per_wavelength`` to override it.
-The quadratic value of five follows the 3D guidance for
+:math:`\lambda_0/\sqrt{\epsilon_r\mu_r}`. The ``normal`` preset uses
+:math:`N=5` for all field degrees. Set ``elements_per_wavelength`` to override it.
+The quadratic target follows the 3D guidance for
 `COMSOL's time-explicit electromagnetic interface <https://doc.comsol.com/6.4/doc/com.comsol.help.rf/rf_ug_radio_frequency.07.071.html>`_.
-The higher-order scaling and the following defaults are gprMax choices.
+The following defaults are gprMax choices.
 
 At a material jump, the surface target is ``interface_factor`` (default 0.6)
-times the smaller adjacent bulk target. PEC, PMC and SIBC faces use the same
-rule with the surrounding meshed media. Copper represented by an SIBC thus
-uses the adjacent medium and the shape of the wall to size the surface.
+times the smaller adjacent bulk target. PEC and PMC faces use the same
+rule with the surrounding meshed media.
 Curved features request at least ``curvature_points`` (default 24) elements per
 full circle. Sizes grow out from the meshed curves and triangles according to
 :math:`h_b+(g-1)d`, where :math:`h_b` is a sampled boundary size, :math:`d` is
@@ -282,141 +250,31 @@ imported directly. COMSOL also documents separate
    sizing increases the number of sphere facets from 78 to 454. Both meshes
    have the same 1,728 coupling triangles on the 1 mm Yee lattice.
 
-**Coupling and time step.** Put the six coupling surfaces on main Yee grid
-planes. By default each surface triangle can intersect multiple Yee faces.
-The code integrates the DG trace against each intersected tangential edge
-function. It uses the same cross-mass matrix, transposed, to return the
-magnetic surface current to the Yee electric edges. This pairs the two
-spatial transfers in the discrete interface power. Set ``match_yee=True`` for
-CAD coupling faces bounded by four straight Cartesian edges. Gmsh then
-splits each Yee face into two matching triangles, and gprMax checks the mesh.
-Interior tetrahedra remain unstructured in both cases.
-
-An upwind Maxwell flux handles interior material jumps. By default a five-stage
-fourth-order Runge–Kutta scheme advances the volume fields and boundary
-electric edges within each main Yee half step. The exterior magnetic
-circulation is sampled at the Yee midpoint. The smallest element, fastest
-wave speed, loss rates and polynomial degree determine the DG substep.
-``courant`` scales its limit (default 0.75). A local matrix exponential
-advances the impedance history using linearly varying outgoing
-characteristics. On CPU the face and volume kernels use Cython/OpenMP. On
-CUDA the field state, impedance history, and both transfers stay on the same
-device as the surrounding grid. Geometry and sparse operators are built on
-the host. The solver still allocates and updates the enclosing Yee arrays.
-
-One CUDA warp advances a tetrahedron. It reads the neighbor traces, forms the
-oriented face fluxes in shared memory, and applies the volume curl and face
-lift in the same kernel. For P2 the curl is affine, so its four vertex values
-determine its values at all ten nodes. The quadratic lift reuses sums over
-the three face vertices and three edge midpoints. For P1, P3 and P4 the warp
-applies the nodal reference matrices directly.
-
-Set ``time_integrator="lts-ab3"`` on ``DGTDSolver`` for two-rate third-order
-Adams–Bashforth integration. Select ``"ab3"`` for a uniform-step comparison.
-Both use the same fine time step :math:`h` at the same ``courant`` (default
-0.25 for AB3). The local CFL estimate uses the insphere diameter, material
-wave speed, loss rate and field degree of each tetrahedron. Elements that
-can take :math:`2h` advance once for every two updates of the fast elements.
-The Yee boundary edges and all tetrahedra touching the Yee surface share
-the fastest rate required there. Both tiers meet at each Yee half step.
-
-RK4 startup supplies two prior samples at each tier's own step. At a shared
-face, the fast elements use the interval means of a quadratic through the last
-three slow traces. The slow elements use the mean of the two fast traces
-integrated over the same interval. The linear upwind flux therefore transfers
-equal and opposite integrated numerical flux across the face. Each impedance
-face advances its own ADE state with a matrix exponential driven by the
-quadratic outgoing characteristic. The surrounding Yee update is second order.
-
-During an AB3 step CUDA reads the interval means from one array and writes the
-next means to a second. Only nodes shared by different time tiers need extra
-trace storage. The element kernel advances the fields, updates the histories
-and produces the next trace in the same pass. A separate kernel integrates
-the returning DG current on the Yee edges. When the CUDA driver supports
-stream capture, the solver replays the repeating launch sequence as a graph.
-
-**Direct coupling to the main Yee grid.** Choose the default direct coupling on the main scene. Define its Gmsh materials and impedance
-models on the main grid. The rectangular coupling surface must lie on main-grid
-planes, with one homogeneous exterior Yee cell clear of sources, walls and
-PML. The triangles can cross Yee tile edges. For example, a direct version of
-the sphere uses the following settings.
-
-.. code-block:: python
-
-    scene.add(gprMax.TimeStepStabilityFactor(f=0.5))
-    subgrid = gprMax.SubGridDGTD()
-    subgrid.add(gprMax.GmshGeometry("examples/features/subgrids/dgtd_sphere.geo", length_scale=1e-3))
-    subgrid.add(gprMax.DGTDMesh(max_frequency=18e9))
-    subgrid.add(gprMax.DGTDSolver(field_order=2, time_integrator="lts-ab3"))
-    scene.add(subgrid)
-    scene.add(gprMax.Material(er=3, se=0.005, mr=1, sm=0, id="dielectric"))
-
-The interface shares tangential Yee electric edges. Let :math:`e` denote
-their field values, :math:`p=P e` their facewise :math:`L^2` projection, and
-:math:`q=-\boldsymbol n\times H_D` the current for the outward DG normal.
-The alternating flux sets :math:`E^*=p,\ q^*=q`. For each DG face with
-mass matrix :math:`M_f`, the Yee edge equation receives :math:`P^T M_f q`.
-The Yee edge mass accounts for the exterior portion of its dual volume.
-The two sides assign equal and opposite work to the interface,
-
-.. math::
-
-   \dot{\mathcal E}_\Gamma =
-      \sum_f \left[e^T P^T M_f q-(P e)^T M_f q\right]=0 .
-
-**Matching the work in time.** The exterior Yee magnetic circulation at
-:math:`n+1/2` gives the boundary electric field rate :math:`b`. Add
-:math:`k=\Delta t\,b/2` to the edges, advance the DG fields and edges together
-under their internal operator, and add :math:`k` again. If the exterior edge
-mass is :math:`M_e` and the two complete-step endpoints are
-:math:`e^n,e^{n+1}`, the work of the two updates is exactly
-
-.. math::
-
-   W_\Gamma=\Delta t\,\left(\frac{e^n+e^{n+1}}{2}\right)^T M_e b .
-
-The exterior leapfrog magnetic energy :math:`(H^{n-1/2})^TM_h H^{n+1/2}/2`
-contains the opposite interface work. The resulting coupled energy change in a
-closed lossless exterior is the change during the internal DG/edge solve.
-Positivity of the exterior modified energy requires its Yee CFL bound. RK4
-or two-rate AB3 introduces its own time-discretisation error. For AB3, both
-tiers rebuild their histories with RK after the first edge update of each host step.
-
-Related approaches include the 3D overlapping Yee layer of
-`Wu et al. <https://aces-society.org/includes/downloadpaper.php?nf=23-8-2&of=ACES_Journal_August_2023_Paper_2>`_
-and the energy-compatible interpolation used for Yee-to-Yee subgridding by
-`Wang et al. <https://arxiv.org/abs/2202.10770>`_. Mass-compatible projection
-between finite differences and triangular DG elements was analysed for the
-acoustic wave equation by `Kozdon and Wilcox <https://arxiv.org/abs/1410.5746>`_.
-The direct gprMax method
-pairs a triangular DG face mass with the Yee edge transfer on one surface.
+**Coupling and time step.** The subgrid uses a mass-corrected Whitney
+trace on every intersection between a triangle and a Yee tile.
+A transposed transfer returns the magnetic surface current. The
+:ref:`time integrator <dgtd-subgrid-integrator>` advances the DG fields,
+boundary edges and collar at the same stages. Set
+``TimeStepStabilityFactor(f=0.5)`` on the host for the example.
+The subgrid's ``DGTDSolver(courant=...)`` scales the element step estimate
+(default 0.75). The solver chooses an integer number of equal substeps
+per Yee half step. The element sizes, directional wave speeds, conductivity,
+pole rates and field order determine how many substeps are needed.
 
 **Outputs.** A geometry-only run writes ``<output>.dgtd.msh`` in the input
 CAD units. Supply the same scale and origin on reimport. The ``/dgtd``
 HDF5 group contains vertices in global metres, connectivity, physical groups,
-materials, impedance models, mesh hash and integration settings. Its
-``coupling`` attribute identifies the exchange.
-The ``mesh_mode`` attribute records how the mesh was obtained. For a
-physics-sized CAD mesh, ``mesh_sizing`` records the sizing parameters, each
-material's phase wavelength and target size, and the minimum signed inverse
-condition number of the tetrahedra before and after volume optimization.
-For AB3, ``dt`` gives :math:`h`, and ``element_time_stride`` contains 1 or 2
-for each tetrahedron in mesh order. The attributes ``fast_elements``,
-``slow_elements`` and ``yee_time_stride`` summarize the partition.
+materials, mesh hash and integration settings. The ``coupling`` attribute
+is ``"magnetic_collar"``. The ``dt`` and ``substeps_per_half_step``
+attributes specify the DG substep and its count per host half step.
+In the same group, ``mesh_mode`` records how the mesh was obtained.
+For a physics-sized CAD mesh, ``mesh_sizing`` records the sizing
+parameters, each material's phase wavelength and target size, and the
+minimum signed inverse condition number of the tetrahedra before and
+after volume optimization.
+
 Preview an interface-matched mesh in Gmsh with
 ``python -m examples.features.subgrids.dgtd_sphere --match-yee --geometry-only --output sphere``,
-then open ``sphere.dgtd.msh``.
-Run the example on CUDA with
+then open ``sphere.dgtd.msh``. Run the example on CUDA with
 ``python -m examples.features.subgrids.dgtd_sphere --gpu 0 --order 4``.
 Omit ``--gpu 0`` to use OpenMP.
-
-**Numerical background.** The tetrahedral operators follow the nodal Maxwell
-DG formulation of `Hesthaven and Warburton <https://www.sciencedirect.com/science/article/pii/S0021999102971184>`_.
-The RK4 integrator is from `Carpenter and Kennedy <https://ntrs.nasa.gov/citations/19940028444>`_.
-The two-rate coefficients follow Table 4 of
-`Grote and Mitkova <https://arxiv.org/pdf/1109.4480#page=11>`_.
-For a discussion of the cost of volume differentiation, face lifting and
-irregular neighbor reads on GPUs, see
-`Klöckner et al. <https://arxiv.org/abs/0901.1024>`_.
-The Yee-to-Yee switched Huygens scheme is described by [HAR2021]_.
-The two-surface DG exchange is derived in :doc:`DGTD_subgrid_theory`.

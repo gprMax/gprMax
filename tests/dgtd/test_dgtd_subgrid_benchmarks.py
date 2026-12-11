@@ -1,4 +1,4 @@
-"""Prevent mixing solver configurations when regenerating the public comparisons."""
+"""Check benchmark configurations and the collar's discrete energy diagnostic."""
 
 import json
 from importlib.util import find_spec
@@ -6,33 +6,80 @@ from importlib.util import find_spec
 import h5py
 import numpy as np
 import pytest
+from scipy.constants import epsilon_0
 
 pytest.importorskip("pandas", reason="validation plot scripts require pandas")
 
 from testing.dgtd.subgrid_pec_sphere import plot as sphere
+from testing.dgtd.subgrid_pec_sphere.run_dgtd import build_scene
 from testing.dgtd.subgrid_stability import plot as cavity
+from testing.dgtd.subgrid_stability.run_dgtd import run
+from testing.validation.mie_dielectric import dielectric_sphere_bistatic_rcs
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize(
-    "method,settings",
-    [("direct", dict(interface_flux="alternating", interface_time="held")),
-     ("huygens", dict(huygens_filter=False, local_absorber="upml", is_os_sep=2))],
-)
-def test_sphere_rejects_other_interface_settings(tmp_path, monkeypatch, method, settings):
-    monkeypatch.setattr(sphere, "METHODS", {method: method})
-    with h5py.File(tmp_path / f"{method}_p2.h5", "w") as h:
-        h.create_group("dgtd").attrs.update(coupling=method, order=2, time_integrator="rk4", **settings)
+def test_sphere_rejects_mismatched_integrator(tmp_path):
+    with h5py.File(tmp_path / "collar_p2.h5", "w") as h:
+        attrs = h.create_group("dgtd").attrs
+        attrs.update(cavity.COLLAR, coupling="magnetic_collar")
+        attrs["time_integrator"] = "rk4"
     with pytest.raises(ValueError, match="benchmark configuration"):
         sphere.extract(tmp_path, 2)
 
 
 @pytest.mark.unit
-def test_cavity_rejects_absorber_off_control(tmp_path, monkeypatch):
-    monkeypatch.setattr(cavity, "CASES", {"huygens": ("case.json", "huygens", False)})
-    report = dict(method="huygens", order=2, host_courant=1.0, dielectric_inclusion=False,
-                  huygens_filter=True, absorber="diagnostic_off", local_absorber="none",
-                  is_os_sep=2, outcome="growth threshold exceeded")
+@pytest.mark.parametrize("debye", [False, True])
+def test_sphere_uses_dielectric_response_at_each_frequency(tmp_path, debye):
+    dielectric = dict(er=4, se=0.1, mr=1, sm=0)
+    if debye:
+        dielectric.update(law="debye", deltaer=[2], tau=[4e-11])
+    with h5py.File(tmp_path / "sphere.h5", "w") as group:
+        group["tet_names"] = ["free_space", "dielectric"]
+        group.attrs["constitutive_axes_xyz"] = json.dumps(
+            [[dict(er=1, se=0, mr=1, sm=0)] * 3, [dielectric] * 3]
+        )
+        target = sphere.sphere_target(group)
+    cuts = sphere.mie_cuts(target)
+    for index in (0, -1):
+        frequency = sphere.FREQ[index]
+        relative = 4 - 0.1j / (2 * np.pi * frequency * epsilon_0)
+        if debye:
+            relative += 2 / (1 + 2j * np.pi * frequency * 4e-11)
+        expected = dielectric_sphere_bistatic_rcs(
+            frequency, sphere.RADIUS, relative, np.deg2rad(sphere.ANGLE)
+        )
+        np.testing.assert_allclose(cuts[index, 0], expected, rtol=1e-13, atol=0)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("er, sigma", [(None, 0.1), (4, -0.1), (4, np.nan)])
+def test_sphere_rejects_invalid_conductivity(er, sigma):
+    with pytest.raises(ValueError, match="conductivity"):
+        build_scene(dielectric=er, conductivity=sigma)
+
+
+@pytest.mark.unit
+def test_sphere_rejects_nonphysical_debye_pole():
+    with pytest.raises(ValueError, match="Debye"):
+        build_scene(dielectric=2, debye=(2, 0))
+
+
+@pytest.mark.unit
+def test_cavity_rejects_mismatched_collar_settings(tmp_path, monkeypatch):
+    monkeypatch.setattr(cavity, "CASES", {"vacuum": ("case.json",)})
+    report = dict(
+        cavity.COLLAR,
+        method="magnetic_collar",
+        host_courant=0.5,
+        dielectric_inclusion=False,
+        pec_inclusion=False,
+        host_spacing_m=0.003,
+        host_cells=[20] * 3,
+        source_frequency_hz=8e9,
+        source_stop_s=4e-10,
+        precision="double",
+        yee_trace="whitney",
+    )
     (tmp_path / "case.json").write_text(json.dumps(report))
     with pytest.raises(ValueError, match="benchmark configuration"):
         cavity.collect(tmp_path)
@@ -40,24 +87,27 @@ def test_cavity_rejects_absorber_off_control(tmp_path, monkeypatch):
 
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
-def test_absorber_control_retains_mesh_and_clocks(tmp_path):
-    from testing.dgtd.subgrid_stability.run_dgtd import run
+@pytest.mark.parametrize("loaded", [False, True], ids=["vacuum", "dielectric"])
+def test_magnetic_collar_preserves_source_free_modified_energy(tmp_path, loaded):
+    report = run(tmp_path, order=2, steps=500, interval=10, loaded=loaded)
+    case = "loaded" if loaded else "vacuum"
+    cavity.check_case(case, report, tmp_path / "collar_p2.json")
+    data = np.genfromtxt(tmp_path / "collar_p2.csv", delimiter=",", names=True)
+    assert data["dg_field_energy_J"].max() > 0
+    invariant = data["modified_energy_J"][
+        data["time_s"] > report["source_stop_s"] + 2 * report["host_dt_s"]
+    ]
+    assert len(invariant) > 10 and invariant[0] > 0
+    np.testing.assert_allclose(invariant / invariant[0], 1, atol=5e-12, rtol=0)
 
-    # Continue past the 0.4 ns pulse so the scattered field reaches the graded layer.
-    settings = dict(output=tmp_path, method="huygens", order=2, steps=96, interval=8)
-    enabled = run(**settings)
-    control = run(**settings, diagnostic_no_absorber=True)
-    for key in ("mesh_hash", "host_dt_s", "dg_steps_per_host", "is_os_sep", "huygens_filter"):
-        assert enabled[key] == control[key]
-    assert enabled["outcome"] == control["outcome"] == "completed"
-    for stem, policy, layer in (("huygens_p2", "auto", "graded_loss"),
-                                ("huygens_p2_no_absorber", "diagnostic_off", "none")):
-        with h5py.File(tmp_path / (stem + ".h5")) as h:
-            assert (h["dgtd"].attrs["absorber"], h["dgtd"].attrs["local_absorber"]) == (policy, layer)
 
-    def dg_energy(stem):
-        return np.genfromtxt(tmp_path / (stem + ".csv"), delimiter=",", names=True)["dg_field_energy_J"]
-
-    damped, undamped = dg_energy("huygens_p2"), dg_energy("huygens_p2_no_absorber")
-    assert np.isfinite(damped).all() and np.isfinite(undamped).all()
-    assert np.linalg.norm(undamped - damped) > 1e-4 * np.linalg.norm(undamped)
+@pytest.mark.integration
+def test_yee_reference_has_no_dg_energy(tmp_path):
+    report = run(tmp_path, order=None, steps=300, interval=10)
+    cavity.check_case("yee", report, tmp_path / "yee.json")
+    data = np.genfromtxt(tmp_path / "yee.csv", delimiter=",", names=True)
+    np.testing.assert_array_equal(data["dg_field_energy_J"], 0)
+    energy = data["exclusive_leapfrog_energy_J"][
+        data["time_s"] > report["source_stop_s"] + 2 * report["host_dt_s"]
+    ]
+    np.testing.assert_allclose(energy / energy[0], 1, atol=5e-12, rtol=0)

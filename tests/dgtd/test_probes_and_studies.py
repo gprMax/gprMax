@@ -27,7 +27,13 @@ def test_polynomial_receivers_and_snapshots(tmp_path):
         g.Rx(p1=point, id="feed", outputs=("Ez", "Hx")),
         g.RxArray(p1=(0, 0, 0), p2=(1, 0, 0), dl=(0.5, 0, 0)),
         g.Snapshot(
-            p1=(0, 0, 0), p2=(2, 1, 1), dl=(0.5, 0.5, 0.5), time=0.1, filename="cut", fileext=".h5", outputs=("Hx",)
+            p1=(0, 0, 0),
+            p2=(2, 1, 1),
+            dl=(0.5, 0.5, 0.5),
+            time=0.1,
+            filename="cut",
+            fileext=".h5",
+            outputs=("Hx",),
         ),
     ]
     probes = FieldMonitors(op, OpenMP(1), fields.ravel(), requests, 0.1, 3, tmp_path)
@@ -59,9 +65,13 @@ def run_study(tmp_path, gpu=None):
     region.add(g.EigenmodeBand(id="band", fmin=8e9, fmax=12e9, points=3))
     for number, z, direction in ((1, 0, "+"), (2, 0.015, "-")):
         region.add(
-            g.EigenmodePort(port=number, direction=direction, modes=(1,), p1=(0, 0, z), p2=(0.02286, 0.01016, z))
+            g.EigenmodePort(
+                port=number, direction=direction, modes=(1,), p1=(0, 0, z), p2=(0.02286, 0.01016, z)
+            )
         )
-        region.add(g.VirtualWaveguide(port=number, length_cells=10, pml_cells=4, source_clearance_cells=2))
+        region.add(
+            g.VirtualWaveguide(port=number, length_cells=10, pml_cells=4, source_clearance_cells=2)
+        )
     excitation = g.EigenmodeExcitation(port=1, mode=1, waveform="auto")
     region.add(excitation)
     region.add(g.Rx(p1=(0.0091, 0.0043, 0.0062), id="centre", outputs=["Ey"]))
@@ -109,7 +119,10 @@ def run_study(tmp_path, gpu=None):
             assert np.max(abs(h["rxs/rx1/Ey"][:])) > 0
             with h5py.File(tmp_path / f"demo{i}_snaps/probe.h5") as snap:
                 np.testing.assert_allclose(
-                    snap["Ey"][0, 0, 0], h["rxs/rx1/Ey"][snap.attrs["iteration"]], rtol=1e-9, atol=1e-14
+                    snap["Ey"][0, 0, 0],
+                    h["rxs/rx1/Ey"][snap.attrs["iteration"]],
+                    rtol=1e-9,
+                    atol=1e-14,
                 )
             a = np.stack([h[f"eigenmode_ports/port{p}/incident"][0] for p in (1, 2)], axis=-1)
             np.testing.assert_allclose(
@@ -138,7 +151,8 @@ def test_standalone_eigenmode_study_cuda(tmp_path, gpu_device, cpu_study):
 
 
 @pytest.mark.integration
-def test_coupled_virtual_guide_study(tmp_path):
+@pytest.mark.parametrize("geometry_only", [True, False], ids=["export", "study"])
+def test_coupled_virtual_guide(tmp_path, geometry_only):
     if find_spec("gmsh") is None:
         pytest.skip("requires the Gmsh mesher")
     scene = g.Scene()
@@ -146,6 +160,7 @@ def test_coupled_virtual_guide_study(tmp_path):
         g.Domain(p1=(0.10,) * 3),
         g.Discretisation(p1=(0.002,) * 3),
         g.TimeWindow(iterations=100),
+        g.TimeStepStabilityFactor(f=0.5),
         g.PMLThickness(thickness=3),
         g.OMPThreads(2),
     ):
@@ -156,13 +171,33 @@ def test_coupled_virtual_guide_study(tmp_path):
     region.add(g.DGTDMesh("coarse", max_frequency=10e9, min_size=0.003, max_size=0.007))
     region.add(g.DGTDSolver(field_order=1))
     region.add(g.EigenmodeBand(id="b", fmin=10e9, fmax=10e9, points=1))
-    region.add(g.EigenmodePort(port=1, modes=(1,), direction="+", p1=(0.036, 0.040, 0.044), p2=(0.060, 0.052, 0.044)))
+    region.add(
+        g.EigenmodePort(
+            port=1, modes=(1,), direction="+", p1=(0.036, 0.040, 0.044), p2=(0.060, 0.052, 0.044)
+        )
+    )
     region.add(g.VirtualWaveguide(port=1, length_cells=10, pml_cells=4, source_clearance_cells=2))
+    scene.add(region)
+    if geometry_only:
+        region.add(g.EigenmodeFieldOutput(filename="feed", ports=(1,)))
+        g.run(
+            scenes=[scene],
+            geometry_only=True,
+            outputfile=tmp_path / "coupled",
+            hide_progress_bars=True,
+            log_level=40,
+            cpu_precision="double",
+        )
+        assert (tmp_path / "coupled.dgtd.msh").is_file()
+        with h5py.File(tmp_path / "feed.modes.h5") as h:
+            port = h["ports/1"]
+            assert port["beta_rad_per_m"][0, 0].real > 0
+            assert np.max(abs(port["fields/Ey/values"][:])) > 0
+        return
     region.add(g.Waveform(wave_type="sine", amp=1, freq=10e9, id="tone"))
     excitation = g.EigenmodeExcitation(port=1, mode=1, waveform="tone")
     region.add(excitation)
     region.add(g.Rx(p1=(0.0475, 0.0475, 0.0505), outputs=("Ey",)))
-    scene.add(region)
     study = g.EigenmodeStudy((g.StudyCase("drive", (g.ObjectState(excitation, port=1, mode=1),)),))
     g.run(
         scenes=[scene],
@@ -173,6 +208,8 @@ def test_coupled_virtual_guide_study(tmp_path):
         cpu_precision="double",
     )
     with h5py.File(tmp_path / "coupled.h5") as h:
+        assert h["dgtd"].attrs["coupling"] == "magnetic_collar"
+        assert h["dgtd"].attrs["time_integrator"] == "rk4"
         assert h["dgtd/eigenmode_ports/port1"].attrs["Termination"] == "VirtualWaveguide"
         assert np.max(abs(h["dgtd/rxs/rx1/Ey"][:])) > 0
         assert np.isfinite(h["study/eigenmode_response/S_column"][:]).all()

@@ -6,8 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import _MeshSizing, _RegionSpec, _geometry_origin
-
+from . import _geometry_origin, _MeshSizing, _RegionSpec
 
 # (elements per material wavelength, interface/bulk ratio, growth, points/circle).
 # Preset resolution is calibrated for P2 and is held fixed for polynomial-order studies.
@@ -71,8 +70,14 @@ class DGTDMesh:
         if not isinstance(self.match_yee, bool):
             raise ValueError("DGTD match_yee must be a boolean")
         if self.preset is None:
-            if any(value is not None for key, value in vars(self).items() if key not in ("preset", "match_yee")):
-                raise ValueError("CAD-only mesh sizing cannot be combined with physics sizing overrides")
+            if any(
+                value is not None
+                for key, value in vars(self).items()
+                if key not in ("preset", "match_yee")
+            ):
+                raise ValueError(
+                    "CAD-only mesh sizing cannot be combined with physics sizing overrides"
+                )
             return
         name = str(self.preset).strip().lower().replace("-", "_").replace(" ", "_")
         name = {"very_fine": "extra_fine", "very_coarse": "extra_coarse"}.get(name, name)
@@ -93,7 +98,9 @@ class DGTDMesh:
             )
         return _MeshSizing(
             max_frequency=frequency,
-            elements_per_wavelength=(count if self.elements_per_wavelength is None else self.elements_per_wavelength),
+            elements_per_wavelength=(
+                count if self.elements_per_wavelength is None else self.elements_per_wavelength
+            ),
             interface_factor=ratio if self.interface_factor is None else self.interface_factor,
             growth_rate=growth if self.growth_rate is None else self.growth_rate,
             curvature_points=curvature if self.curvature_points is None else self.curvature_points,
@@ -123,7 +130,11 @@ class DGTDConvergence:
             raise ValueError("DGTD convergence interval must be positive seconds")
         if not np.isfinite(self.min_time) or self.min_time < 0:
             raise ValueError("DGTD convergence min_time must be nonnegative seconds")
-        if isinstance(self.consecutive, bool) or not isinstance(self.consecutive, (int, np.integer)) or self.consecutive < 1:
+        if (
+            isinstance(self.consecutive, bool)
+            or not isinstance(self.consecutive, (int, np.integer))
+            or self.consecutive < 1
+        ):
             raise ValueError("DGTD convergence consecutive must be a positive integer")
         f = np.asarray(self.frequencies, dtype=float)
         if f.ndim != 1 or not np.isfinite(f).all() or np.any(f <= 0):
@@ -133,10 +144,14 @@ class DGTDConvergence:
 
 @dataclass(frozen=True)
 class DGTDSolver:
-    """Field degree (P2 by default, P1 through P4) and explicit time integration."""
+    """Field degree (P1 through P4) and explicit time integration.
+
+    The default selects Verlet for a magnetic collar and RK4 for a standalone
+    domain or a subgrid with native sources, ports or impedance walls.
+    """
 
     field_order: int = 2
-    time_integrator: str = "rk4"
+    time_integrator: str = "auto"
     courant: float | None = None
     backend: str = "auto"
     convergence: DGTDConvergence | None = None
@@ -153,12 +168,16 @@ class DGTDSolver:
             raise TypeError("DGTDSolver convergence requires DGTDConvergence")
         if self.backend not in ("auto", "cpu", "cython", "cuda"):
             raise ValueError("DGTD backend must be auto, cython, cpu or cuda")
-        if self.time_integrator not in ("rk4", "ab3", "lts-ab3"):
-            raise ValueError("DGTD time_integrator must be rk4, ab3 or lts-ab3")
+        if self.time_integrator not in ("auto", "rk4", "ab3", "lts-ab3", "verlet"):
+            raise ValueError("DGTD time_integrator must be auto, rk4, ab3, lts-ab3 or verlet")
         if self.courant is not None and not 0 < self.courant <= 1:
             raise ValueError("DGTD courant must lie in (0, 1]")
-        if (isinstance(self.rcs_incident_floor_db, bool) or not isinstance(self.rcs_incident_floor_db, Real)
-                or not np.isfinite(self.rcs_incident_floor_db) or self.rcs_incident_floor_db > 0):
+        if (
+            isinstance(self.rcs_incident_floor_db, bool)
+            or not isinstance(self.rcs_incident_floor_db, Real)
+            or not np.isfinite(self.rcs_incident_floor_db)
+            or self.rcs_incident_floor_db > 0
+        ):
             raise ValueError("DGTD rcs_incident_floor_db must be finite and at most zero")
 
 
@@ -183,8 +202,16 @@ def _frequency(objects):
 
 
 _SOLIDS = {
-    "Box", "Cylinder", "CylindricalSector", "Cone", "Sphere", "Ellipsoid",
-    "ThinWire", "Helix", "Plate", "Triangle",
+    "Box",
+    "Cylinder",
+    "CylindricalSector",
+    "Cone",
+    "Sphere",
+    "Ellipsoid",
+    "ThinWire",
+    "Helix",
+    "Plate",
+    "Triangle",
 }
 
 
@@ -196,8 +223,14 @@ def _solid_definition(obj):
         raise TypeError(f"{kind} has no native DG geometry implementation")
     kwargs = dict(obj.kwargs)
     if "material_ids" in kwargs:
-        if "material_id" in kwargs or kind in ("Plate", "ThinWire") or (kind == "Triangle" and not kwargs["thickness"]):
-            raise ValueError("Directional material_ids requires one bulk solid and three scalar material IDs")
+        if (
+            "material_id" in kwargs
+            or kind in ("Plate", "ThinWire")
+            or (kind == "Triangle" and not kwargs["thickness"])
+        ):
+            raise ValueError(
+                "Directional material_ids requires one bulk solid and three scalar material IDs"
+            )
         kwargs["material_id"] = axis_ids(kwargs["material_ids"])
     if "material_id" not in kwargs and kind != "ThinWire":
         raise ValueError("DG solids require a material ID")
@@ -207,7 +240,7 @@ def _solid_definition(obj):
 
 
 class _Region:
-    def __init__(self, p1, p2, id):
+    def __init__(self, p1=None, p2=None, id="dgtd"):
         from gprMax.subgrids.user_objects import validate_subgrid_id
 
         validate_subgrid_id(id)
@@ -217,7 +250,11 @@ class _Region:
         self.p1 = self.p2 = None
         if p1 is not None:
             bounds = np.asarray([p1, p2], dtype=float)
-            if bounds.shape != (2, 3) or not np.isfinite(bounds).all() or np.any(bounds[0] >= bounds[1]):
+            if (
+                bounds.shape != (2, 3)
+                or not np.isfinite(bounds).all()
+                or np.any(bounds[0] >= bounds[1])
+            ):
                 raise ValueError("DGTD bounds require two finite, strictly ordered 3-D corners")
             self.p1, self.p2 = (tuple(row) for row in bounds)
         self.geometry = None
@@ -241,28 +278,37 @@ class _Region:
             self.solids.append(_solid_definition(obj))
             return
         if not isinstance(obj, UserObject):
-            raise TypeError("DGTD regions take GmshGeometry, DGTDMesh, DGTDSolver or a model object")
+            raise TypeError(
+                "DGTD regions take GmshGeometry, DGTDMesh, DGTDSolver or a model object"
+            )
         self.children.append(obj)
 
     def make_spec(self, objects=(), *, scene_geometry=()):
         from .native_ports import validate_modal_options
         from .plane_wave import PLANE_WAVES, box_planes
 
+        integrator = self._time_integrator()
         port_objects = (*objects, *self.children) if isinstance(self, DGTDDomain) else self.children
         if self.solver.convergence is not None and isinstance(self, SubGridDGTD):
-            raise ValueError("DGTD convergence stopping requires a standalone domain; the Yee host owns the subgrid clock")
+            raise ValueError(
+                "DGTD convergence stopping requires a standalone domain; the Yee host owns the subgrid clock"
+            )
         validate_modal_options(port_objects)
         geo = self.geometry
         cad = None
         if self.solids and scene_geometry:
-            raise ValueError("Declare ordered solids together on the scene or together on the DG region")
+            raise ValueError(
+                "Declare ordered solids together on the scene or together on the DG region"
+            )
         solids = self.solids or [_solid_definition(obj) for obj in scene_geometry]
         incident = [obj for obj in port_objects if isinstance(obj, PLANE_WAVES)]
         if solids or (
             geo is None and (incident or isinstance(self, SubGridDGTD) and self.p1 is not None)
         ):
             if geo is not None or self.p1 is None:
-                raise ValueError("Native DG solids require region bounds and cannot be mixed with imported CAD")
+                raise ValueError(
+                    "Native DG solids require region bounds and cannot be mixed with imported CAD"
+                )
             planes = [plane for obj in incident for plane in box_planes(obj)]
             for obj in port_objects:
                 if type(obj).__name__ != "EigenmodePort":
@@ -271,25 +317,40 @@ class _Region:
                 a, b = np.asarray(p["p1"]), np.asarray(p["p2"])
                 planes.append((a.tolist(), b.tolist()))
                 if p.get("launch_offset", 0):
-                    shift = (a == b) * float(p["launch_offset"]) * (1 if p["direction"] == "+" else -1)
+                    shift = (
+                        (a == b) * float(p["launch_offset"]) * (1 if p["direction"] == "+" else -1)
+                    )
                     planes.append(((a - shift).tolist(), (b - shift).tolist()))
-            laws = [obj.kwargs["id"] for obj in (*objects, *self.children) if type(obj).__name__ == "SurfaceImpedance"]
+            laws = [
+                obj.kwargs["id"]
+                for obj in (*objects, *self.children)
+                if type(obj).__name__ == "SurfaceImpedance"
+            ]
             cad = dict(
-                bounds=(self.p1, self.p2), solids=solids, planes=planes, impedance_walls=laws,
+                bounds=(self.p1, self.p2),
+                solids=solids,
+                planes=planes,
+                impedance_walls=laws,
                 outer="yee" if isinstance(self, SubGridDGTD) else "pec",
             )
         if geo is None and cad is None:
             raise ValueError(f"DGTD region {self.id!r} requires GmshGeometry")
         imported = geo is not None and Path(geo.path).suffix.lower() == ".msh"
         if imported and "mesh" in self._declarations and self.mesh.preset is not None:
-            raise ValueError("DGTDMesh controls CAD generation; supply .geo to remesh an imported .msh")
+            raise ValueError(
+                "DGTDMesh controls CAD generation; supply .geo to remesh an imported .msh"
+            )
         if self.mesh.match_yee and not isinstance(self, SubGridDGTD):
             raise ValueError("match_yee requires a Yee host")
         sizing = None
         if self.mesh.preset is None and geo is None:
             raise ValueError("CAD-only mesh sizing requires a GmshGeometry file")
         if not imported and self.mesh.preset is not None:
-            frequency = None if self.mesh.max_frequency is not None else _frequency((*objects, *self.children))
+            frequency = (
+                None
+                if self.mesh.max_frequency is not None
+                else _frequency((*objects, *self.children))
+            )
             sizing = self.mesh.sizing(frequency)
         return _RegionSpec(
             geometry=geo.path if geo else None,
@@ -299,7 +360,7 @@ class _Region:
             materials=geo.materials if geo else {},
             boundaries=geo.boundaries if geo else {},
             order=self.solver.field_order,
-            time_integrator=self.solver.time_integrator,
+            time_integrator=integrator,
             courant=self.solver.courant,
             mesh_sizing=sizing,
             match_yee=self.mesh.match_yee,
@@ -324,7 +385,9 @@ class _Region:
             multi.AddLorentzDispersion,
             multi.AddDrudeDispersion,
         )
-        return sorted((obj for obj in self.children if isinstance(obj, types)), key=lambda obj: obj.order)
+        return sorted(
+            (obj for obj in self.children if isinstance(obj, types)), key=lambda obj: obj.order
+        )
 
     @property
     def runtime_children(self):
@@ -341,104 +404,76 @@ class _Region:
         grid.dgtd = self.make_spec(objects)
 
 
+def native_objects():
+    """Runtime declarations shared by tetrahedral domains and subgrids."""
+    from gprMax.user_objects import cmds_multiuse as multi
+    from gprMax.user_objects import cmds_output as output
+
+    from .plane_wave import PLANE_WAVES
+
+    return (
+        *PLANE_WAVES,
+        multi.VoltageSource,
+        multi.TransmissionLine,
+        multi.EigenmodePort,
+        multi.RationalNetwork,
+        multi.NetworkTerminal,
+        multi.NetworkExcitation,
+        output.NetworkPort,
+        multi.VirtualWaveguide,
+        multi.EigenmodeExcitation,
+        multi.EigenmodeBand,
+        output.NTFFAntennaPorts,
+        output.NTFFSurface,
+        output.NTFFFrequencyTransform,
+        output.NTFFFarField,
+        output.NTFFFarFieldArray,
+        output.EigenmodeFieldOutput,
+        multi.Rx,
+        multi.RxArray,
+        output.Snapshot,
+    )
+
+
 class DGTDDomain(_Region):
     """Standalone geometry-first domain. Optional signed bounds are in global metres."""
 
-    def __init__(self, p1=None, p2=None, id="dgtd"):
-        super().__init__(p1, p2, id)
+    def _time_integrator(self):
+        choice = self.solver.time_integrator
+        if choice == "verlet":
+            raise ValueError("Verlet integration requires a magnetic collar DGTD subgrid")
+        return "rk4" if choice == "auto" else choice
 
 
 class SubGridDGTD(_Region):
-    """Couple a tetrahedral volume to the main Yee grid.
+    """Couple a tetrahedral volume to the main Yee grid with a magnetic collar.
 
-    Direct coupling uses alternating flux and symmetric time exchange. For
-    experimental Huygens coupling, p1 and p2 locate the inner surface.
-    The fitted outer surface is at least two host cells away. Its automatic
-    termination is a graded electric and magnetic loss layer.
+    Boundary electric edges, adjacent exterior magnetic samples and DG fields
+    share the fine clock. Only the exterior Yee collar needs a homogeneous,
+    lossless, isotropic, nondispersive medium.
     """
 
-    def __init__(
-        self,
-        p1=None,
-        p2=None,
-        id="dgtd",
-        *,
-        coupling="direct",
-        is_os_sep=None,
-        pml_separation_m=None,
-        absorber=None,
-    ):
-        super().__init__(p1, p2, id)
-        if coupling not in ("direct", "huygens"):
-            raise ValueError("DGTD coupling must be 'direct' or 'huygens'")
-        if coupling == "direct" and any(value is not None for value in (is_os_sep, pml_separation_m, absorber)):
-            raise ValueError("is_os_sep, pml_separation_m and absorber require Huygens coupling")
-        if coupling == "huygens":
-            if p1 is None:
-                raise ValueError("DGTD Huygens coupling requires inner-surface corners p1 and p2")
-            if absorber is not None and (not isinstance(absorber, str) or absorber != "auto"):
-                raise ValueError("The DGTD Huygens absorber must be 'auto'")
-            absorber = "auto"
-            if is_os_sep is None:
-                is_os_sep = 2
-        if is_os_sep is not None and (
-            isinstance(is_os_sep, bool)
-            or not isinstance(is_os_sep, (int, np.integer))
-            or is_os_sep < 2
-        ):
-            raise ValueError("is_os_sep must be an integer of at least two main-grid cells")
-        if pml_separation_m is not None and (
-            isinstance(pml_separation_m, bool)
-            or not isinstance(pml_separation_m, Real)
-            or not np.isfinite(pml_separation_m)
-            or pml_separation_m <= 0
-        ):
-            raise ValueError("pml_separation_m must be a positive finite length in metres")
-        self.coupling = coupling
-        self.is_os_sep = is_os_sep
-        self.absorber = absorber
-        self.pml_separation_m = pml_separation_m
-        self.absorber_thickness_m = None
+    def _time_integrator(self):
+        from gprMax.user_objects import cmds_multiuse as multi
 
-    def add(self, obj):
-        from gprMax.user_objects.cmds_singleuse import PMLThickness
-
-        if isinstance(obj, PMLThickness):
-            if self.coupling != "huygens" or self.absorber_thickness_m is not None:
-                raise ValueError("Specify one local PMLThickness on a Huygens DGTD subgrid")
-            if obj.thickness_m is None or np.any(np.asarray(obj.thickness_m) <= 0):
-                raise ValueError("The DGTD Huygens absorber requires positive thickness_m on all six sides")
-            self.absorber_thickness_m = obj.thickness_m
-        else:
-            super().add(obj)
-
-    def make_spec(self, objects=(), *, scene_geometry=()):
-        from gprMax.user_objects.cmds_multiuse import (
-            EigenmodePort,
-            NetworkTerminal,
-            TransmissionLine,
-            VoltageSource,
-        )
         from .plane_wave import PLANE_WAVES
 
-        if self.coupling == "huygens":
-            if self.solver.time_integrator != "rk4":
-                raise ValueError("DGTD Huygens coupling requires time_integrator='rk4'")
-            if self.mesh.match_yee:
-                raise ValueError(
-                    "match_yee applies to direct flux. Huygens requires fitted inner and outer surfaces."
-                )
-        if self.solver.time_integrator != "rk4":
-            rk_objects = (
-                EigenmodePort,
-                NetworkTerminal,
-                TransmissionLine,
-                VoltageSource,
-                *PLANE_WAVES,
-            )
-            for obj in self.children:
-                if isinstance(obj, rk_objects):
-                    raise ValueError(
-                        f"{type(obj).__name__} inside a DGTD subgrid requires time_integrator='rk4'"
-                    )
-        return super().make_spec(objects, scene_geometry=scene_geometry)
+        choice = self.solver.time_integrator
+        if choice not in ("auto", "verlet", "rk4"):
+            raise ValueError("A magnetic collar subgrid supports Verlet or RK4")
+        accepted = native_objects()
+        devices = (
+            *PLANE_WAVES,
+            multi.VoltageSource,
+            multi.TransmissionLine,
+            multi.EigenmodePort,
+            multi.NetworkTerminal,
+        )
+        for obj in self.runtime_children:
+            if type(obj) not in accepted:
+                raise ValueError(f"Unsupported object in coupled DGTD region: {type(obj).__name__}")
+            if isinstance(obj, devices):
+                if choice == "verlet":
+                    raise ValueError(f"{type(obj).__name__} inside a DGTD subgrid requires RK4")
+                choice = "rk4"
+        return "verlet" if choice == "auto" else choice

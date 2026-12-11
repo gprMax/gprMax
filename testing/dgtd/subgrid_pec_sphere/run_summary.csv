@@ -1,4 +1,3 @@
-method,host_courant,host_dt_s,host_steps,order,tetrahedra,mesh_hash,local_dt_s,flux,exchange,absorber,local_absorber,is_os_sep,filtered,weakest_incident_db,band_rms_relative_rcs_error,solve_seconds
-direct,0.5,2.40729150193e-12,666,2,2058,2eee26708bac7994afb6ebceaf46ad3ddb657152a2b3ba752574bda2d2e2649d,3.00911437742e-13,alternating,symmetric,,,,,-3.87184103225,0.0379885546356,3.2928
-huygens,1,4.81458300387e-12,334,2,23361,8f338130c3c8b93f3191c5a2c06a64e12f56b753155c27eb8a21faf06df78735,1.71949392995e-13,,,auto,graded_loss,2,True,-3.87184103277,0.0574117106598,37.9664
-fdtd_hsg,1,4.81458300387e-12,334,,,,1.60486100129e-12,,,,,2,True,-3.87184103277,0.0912098767901,2.7236
+method,target,relative_permittivity_inf,conductivity_S_per_m,debye_delta_er,debye_tau_s,host_courant,host_dt_s,host_steps,order,tetrahedra,mesh_hash,local_dt_s,integrator,yee_trace,yee_exchange,interior_flux,weakest_incident_db,band_rms_relative_rcs_error,solve_seconds
+magnetic_collar,pec,,,,,0.5,2.40729150193e-12,666,2,2095,063ee67c139105312e14fd732c853b9e04f65756119cb7c2634d9737789aae64,2.40729150193e-13,verlet,mass_corrected,magnetic_collar,centered,-3.87184103225,0.027455018239,2.4242
+fdtd_hsg,pec,,,,,1,4.81458300387e-12,334,,,,1.60486100129e-12,,,,,-3.87184103277,0.0912098767901,2.402

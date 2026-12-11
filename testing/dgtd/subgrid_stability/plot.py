@@ -1,4 +1,4 @@
-"""Collect the closed-cavity runs and plot post-pulse field-energy growth."""
+"""Plot nonoverlapping field energy and its time-discrete invariant in the closed cavity."""
 
 import argparse
 import json
@@ -9,100 +9,181 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-
 CASES = {
-    "yee": ("yee.json", "yee", False),
-    "direct": ("direct/direct_p2.json", "direct", False),
-    "huygens": ("huygens/huygens_p2.json", "huygens", False),
-    "direct_loaded": ("direct_loaded/direct_p2.json", "direct", True),
-    "huygens_loaded": ("huygens_loaded/huygens_p2.json", "huygens", True),
+    "yee": ("yee.json", "Yee reference, vacuum", "#555555", ":"),
+    "vacuum": ("vacuum/collar_p2.json", "Magnetic collar, vacuum", "#006c75", "-"),
+    "loaded": ("loaded/collar_p2.json", "Magnetic collar, dielectric", "#34579c", "--"),
 }
-LABELS = {"yee": "gprMax FDTD", "direct": "gprMax DGTD direct", "huygens": "gprMax DGTD Huygens"}
-COLORS = {"yee": "#333333", "direct": "#2f668c", "huygens": "#ab5827"}
+COLLAR = dict(
+    order=2,
+    interface_flux="alternating",
+    interface_time="symmetric",
+    interior_flux="centered",
+    yee_trace="mass_corrected",
+    time_integrator="verlet",
+    yee_exchange="magnetic_collar",
+    magnetic_space="nodal",
+)
+
+
+def check_case(case, report, path):
+    """Reject mismatched source pulses, solver settings and incomplete trajectories."""
+    loaded = case == "loaded"
+    expected = dict(
+        method="yee" if case == "yee" else "magnetic_collar",
+        host_courant=0.5,
+        host_spacing_m=0.003,
+        host_cells=[20] * 3,
+        dielectric_inclusion=loaded,
+        pec_inclusion=False,
+        precision="double",
+        source_frequency_hz=4e9 if loaded else 8e9,
+        source_stop_s=8e-10 if loaded else 4e-10,
+    )
+    if case != "yee":
+        expected.update(COLLAR)
+    if any(report.get(k) != v for k, v in expected.items()):
+        raise ValueError(f"{path} does not match the {case} benchmark configuration")
+    if (
+        report["outcome"] != "completed"
+        or report["last_sample_step"] != report["host_steps_requested"]
+    ):
+        raise ValueError(f"Incomplete cavity run in {path}")
+    if case != "yee":
+        with h5py.File(path.with_suffix(".h5")) as h:
+            attrs = h["dgtd"].attrs
+            required = dict(
+                COLLAR,
+                coupling=report["method"],
+                mesh_sha256=report["mesh_hash"],
+                backend=report["backend"],
+            )
+            if any(attrs.get(k) != v for k, v in required.items()):
+                raise ValueError(f"Conflicting DGTD metadata in {path} and HDF5")
+            np.testing.assert_allclose(h.attrs["dt"], report["host_dt_s"], rtol=1e-12, atol=0)
+            np.testing.assert_allclose(
+                attrs["dt"] * report["dg_steps_per_host"], report["host_dt_s"], rtol=1e-12, atol=0
+            )
+
+
+def read_trace(path, report):
+    trace = pd.read_csv(path.with_suffix(".csv"), converters={"modified_energy_J": float})
+    last, interval = report["last_sample_step"], report["sample_interval"]
+    steps = np.unique(np.r_[1, np.arange(interval, last + 1, interval), last])
+    if not np.array_equal(trace.step, steps) or not np.isfinite(trace.to_numpy()).all():
+        raise ValueError(f"Incomplete stability record in {path}")
+    np.testing.assert_allclose(trace.time_s, trace.step * report["host_dt_s"], rtol=1e-12, atol=0)
+    if report["method"] == "yee" and (trace.dg_field_energy_J != 0).any():
+        raise ValueError(f"Unexpected DG energy in the Yee reference {path}")
+    if trace.time_s.iat[-1] <= 6e-9 or not trace.time_s.between(2e-9, 6e-9).any():
+        raise ValueError(f"The record in {path} is too short for the post-pulse comparison")
+    return trace
 
 
 def collect(runs):
     frames, summaries = [], []
-    for case, (filename, method, loaded) in CASES.items():
+    clock = None
+    for case, (filename, *_) in CASES.items():
         path = runs / filename
         report = json.loads(path.read_text())
-        completed = report["outcome"] == "completed"
-        config = dict(report, coupling=report["method"])
-        if completed and method != "yee":
-            with h5py.File(path.with_suffix(".h5")) as h:
-                config.update(h["dgtd"].attrs)
-                if config["mesh_sha256"] != report["mesh_hash"]:
-                    raise ValueError(f"Conflicting mesh hashes in {path} and HDF5")
-                np.testing.assert_allclose(h.attrs["dt"], report["host_dt_s"], rtol=1e-12, atol=0)
-        expected = dict(coupling=method, dielectric_inclusion=loaded, host_courant=0.5 if method == "direct" else 1.0)
-        if method == "direct":
-            expected.update(interface_flux="alternating", interface_time="symmetric", order=2)
-        if method == "huygens":
-            expected.update(huygens_filter=True, absorber="auto", local_absorber="graded_loss", is_os_sep=2, order=2)
-        if any(config.get(key) != value for key, value in expected.items()):
-            raise ValueError(f"{path} does not match the {case} benchmark configuration")
-        trace = pd.read_csv(path.with_suffix(".csv"))
-        if method == "yee" and (trace.dg_field_energy_J != 0).any():
-            raise ValueError(f"Unexpected DG energy in the Yee reference {path}")
-        last, interval = report["last_sample_step"], report["sample_interval"]
-        steps = np.unique(np.r_[1, np.arange(interval, last + 1, interval), last])
-        if not np.array_equal(trace.step, steps):
-            raise ValueError(f"Incomplete stability record in {path}")
-        dt = report["host_dt_s"]
-        np.testing.assert_allclose(trace.time_s, trace.step * dt, rtol=1e-12, atol=0)
-        energy = trace.yee_field_energy_J + trace.dg_field_energy_J
-        if completed and (last != report["host_steps_requested"] or not np.isfinite(energy).all()):
-            raise ValueError(f"Invalid completion status in {path}")
-        peak = energy[trace.time_s <= report["source_stop_s"] + 2 * interval * dt].max()
-        if not completed and np.isfinite(energy.iloc[-1]) and energy.iloc[-1] <= 1e6 * peak:
-            raise ValueError(f"Reported growth does not exceed the measured threshold in {path}")
-        early = energy[trace.time_s.between(2e-9, 6e-9)].median()
-        late = energy[trace.time_s >= trace.time_s.iloc[-1] - 4e-9].median()
-        summaries.append(dict(case=case, **expected, backend=report["backend"], precision=report["precision"],
-                              host_dt_s=dt, requested_steps=report["host_steps_requested"], last_step=last,
-                              last_time_ns=1e9 * trace.time_s.iloc[-1], mesh_hash=report.get("mesh_hash"),
-                              tetrahedra=report.get("tetrahedra"), dg_steps_per_host=report.get("dg_steps_per_host"),
-                              outcome=report["outcome"], late_to_early_energy=late / early if completed else np.nan))
+        check_case(case, report, path)
+        settings = tuple(
+            report[k] for k in ("host_dt_s", "host_steps_requested", "sample_interval")
+        )
+        if clock is not None and settings != clock:
+            raise ValueError(f"Unmatched clocks or sampling intervals in {path}")
+        clock = settings
+        trace = read_trace(path, report)
+        early = trace.time_s.between(2e-9, 6e-9)
+        late = trace.time_s >= trace.time_s.iat[-1] - 4e-9
+        energy = trace.exclusive_leapfrog_energy_J
+        invariant = trace.modified_energy_J
+        if min(energy[early].median(), invariant[early].median()) <= 0:
+            raise ValueError(f"No measurable post-pulse energy in {path}")
+        deviation = abs(invariant[trace.time_s >= 2e-9] / invariant[early].median() - 1)
+        summaries.append(
+            dict(
+                case=case,
+                **report,
+                last_time_ns=1e9 * trace.time_s.iat[-1],
+                late_to_early_energy=energy[late].median() / energy[early].median(),
+                max_invariant_deviation=deviation.max(),
+            )
+        )
         trace.insert(0, "case", case)
         frames.append(trace)
     return pd.concat(frames, ignore_index=True), pd.DataFrame(summaries)
 
 
 def plot(data, summary, output):
-    fig, ax = plt.subplots(figsize=(8.2, 4.5), layout="constrained")
-    ax.axhline(0, color="0.6", linewidth=0.8)
+    """Show the energy of the combined physical domain after the pulse."""
+    fig, ax = plt.subplots(figsize=(9, 4.3), layout="constrained")
+    steps = int(summary.host_steps_requested.iat[0])
+    data = data[data.time_s >= 2e-9]
     for item in summary.itertuples():
-        trace = data[(data.case == item.case) & (data.time_s >= 2e-9)]
-        energy = trace.yee_field_energy_J + trace.dg_field_energy_J
-        reference = energy[trace.time_s <= 6e-9].median()
-        sample_period = np.median(np.diff(trace.time_s))
-        window = int(np.floor(4e-9 / sample_period)) + 1
-        if len(trace) < window or not np.isfinite(reference) or reference <= 0:
-            raise ValueError(f"The {item.case} record is too short for the post-pulse energy comparison")
-        level = 10 * np.log10(energy.rolling(window).median() / reference)
-        load = "dielectric" if item.dielectric_inclusion else "vacuum"
-        color = COLORS[item.coupling]
-        ax.plot(trace.time_s * 1e9, level, "--" if item.dielectric_inclusion else "-",
-                color=color, linewidth=1.6, label=f"{LABELS[item.coupling]}, {load}")
-        ax.plot(trace.time_s.iloc[-1] * 1e9, level.iloc[-1], "o" if item.outcome == "completed" else "x",
-                color=color, markersize=4)
-    ax.set(xlabel="Physical time (ns)", ylabel="Post-pulse field-energy change (dB)", xlim=(0, None))
-    ax.grid(alpha=0.25)
-    ax.legend(fontsize=8)
-    fig.savefig(output / "stability.png", dpi=150)
+        _, label, color, style = CASES[item.case]
+        trace = data[data.case == item.case]
+        time = trace.time_s * 1e6
+        energy = trace.exclusive_leapfrog_energy_J * 1e9
+        if item.case == "yee":
+            # The two vacuum traces coincide at this scale. Mark the reference
+            # at intervals so the full DGTD curve remains visible underneath.
+            ax.plot(
+                time,
+                energy,
+                "o",
+                markevery=(len(time) // 30, max(1, len(time) // 15)),
+                markersize=5,
+                markerfacecolor="none",
+                color=color,
+                label=label,
+                zorder=3,
+            )
+        else:
+            ax.plot(time, energy, linestyle=style, linewidth=1.8, color=color, label=label)
+        if item.case != "yee":
+            ax.annotate(
+                f"{energy.iloc[-1]:.3f} nJ",
+                (time.iloc[-1], energy.iloc[-1]),
+                xytext=(0, 7),
+                textcoords="offset points",
+                ha="right",
+                color=color,
+            )
+    ax.set(
+        title=f"Field energy after the pulse in a closed PEC cavity · {steps:,} host steps",
+        xlabel="Time (µs)",
+        ylabel="Field energy (nJ)",
+        xlim=(0, None),
+        ylim=(0, 1.16e9 * data.exclusive_leapfrog_energy_J.max()),
+    )
+    ax.grid(axis="y", alpha=0.25)
+    ax.spines[["top", "right"]].set_visible(False)
+    ax.legend(loc="lower center", ncol=3, frameon=False, fontsize=9)
+    fig.savefig(output / "stability.png", dpi=170)
     plt.close(fig)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--runs", type=Path, help="Parent directory containing all five cavity records")
+    parser.add_argument(
+        "--runs",
+        type=Path,
+        help="Parent directory containing both collar cases and the Yee reference",
+    )
     parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parent)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    data_path = args.output / "stability.csv"
+    data_path = args.output / "stability.csv.gz"
     summary_path = args.output / "stability_summary.csv"
     if args.runs:
         data, summary = collect(args.runs)
-        data.to_csv(data_path, index=False, float_format="%.12g", lineterminator="\n")
-        summary.to_csv(summary_path, index=False, float_format="%.12g", lineterminator="\n")
-    plot(pd.read_csv(data_path), pd.read_csv(summary_path), args.output)
+        # Keep all samples at full precision, including the roundoff-scale invariant changes.
+        data.to_csv(
+            data_path, index=False, lineterminator="\n", compression={"method": "gzip", "mtime": 0}
+        )
+        summary.to_csv(summary_path, index=False, float_format="%.16g", lineterminator="\n")
+    else:
+        data = pd.read_csv(data_path)
+        summary = pd.read_csv(summary_path)
+    plot(data, summary, args.output)

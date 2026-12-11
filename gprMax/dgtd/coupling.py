@@ -4,8 +4,10 @@ from itertools import product
 
 import numpy as np
 from numpy.polynomial.legendre import leggauss
-from scipy.sparse import coo_matrix, diags, eye, hstack
+from scipy.sparse import coo_matrix, diags, eye
 from scipy.spatial import cKDTree
+
+from gprMax import config
 
 
 def _clip(poly, axis, bound, sign):
@@ -24,7 +26,7 @@ def _clip(poly, axis, bound, sign):
 
 
 def _cross_masses(xy, ref, cell_area, quad):
-    """Integrate DG cardinal functions against four tangential Yee edge functions per tile."""
+    """Integrate the tangential Yee reconstruction on each triangle/tile intersection."""
     inv = np.linalg.inv((xy[1:] - xy[0]).T)
     bary_quad, weights = quad
     for i, j in product(
@@ -34,7 +36,9 @@ def _cross_masses(xy, ref, cell_area, quad):
         for axis, lower in enumerate((i, j)):
             poly = _clip(poly, axis, lower, 1)
             poly = _clip(poly, axis, lower + 1, -1)
-        cross_mass = np.zeros((ref.count, 4))
+        # Component (0 or 1), then the two integer offsets in this tile.
+        keys = [(0, 0, 0), (0, 0, 1), (1, 0, 0), (1, 1, 0)]
+        cross_mass = np.zeros((ref.count, len(keys)))
         area = 0.0
         for k in range(1, len(poly) - 1):
             tri = np.array([poly[0], poly[k], poly[k + 1]])
@@ -49,7 +53,7 @@ def _cross_masses(xy, ref, cell_area, quad):
             cross_mass += (basis.T * weights) @ edges * (jac * cell_area)
             area += jac / 2
         if area:
-            yield i, j, area, cross_mass
+            yield i, j, area, keys, cross_mass
 
 
 def _quadrature(p):
@@ -84,17 +88,13 @@ def _field_indices(keys, shape):
     return np.ravel_multi_index(array.T, (3, *shape))
 
 
-class YeeRegion:
-    """Check the Yee background and devices that intersect a DG coupling region."""
+class YeeCoupling:
+    """Power-paired interface traces and the native staggered magnetic collar."""
 
-    def check_ownership(self, grid):
-        region = tuple(slice(lo - 1, hi + 1) for lo, hi in zip(self.lo, self.hi))
-        ids = np.unique(grid.ID[(slice(None), *region)])
-        if len(ids) != 1 or not np.all(grid.solid[region] == ids[0]):
-            raise ValueError(
-                "Use Gmsh for geometry in the DGTD box and a homogeneous one-cell Yee collar"
-            )
-        medium = next(m for m in grid.materials if m.numID == ids[0])
+    def _background(self, grid):
+        """Read a representative exterior cell for the collar mass matrices."""
+        self.background_id = grid.solid[tuple(self.lo - 1)]
+        medium = next(m for m in grid.materials if m.numID == self.background_id)
         if (
             getattr(medium, "poles", 0)
             or medium.directional_materials is not None
@@ -102,11 +102,31 @@ class YeeRegion:
             or medium.is_pmc
             or not np.isfinite([medium.er, medium.mr, medium.se, medium.sm]).all()
             or min(medium.er, medium.mr) <= 0
-            or min(medium.se, medium.sm) < 0
+            or medium.se != 0
+            or medium.sm != 0
         ):
             raise ValueError(
-                "DGTD coupling requires a passive finite isotropic nondispersive Yee background"
+                "The magnetic collar requires a lossless isotropic nondispersive Yee background"
             )
+        return medium
+
+    def check_ownership(self, grid):
+        """Check only the exterior cell shell and the Yee samples owned by DG."""
+        halo = 1
+        # Interior Yee slots hold output samples. The actual material there
+        # comes from the tetrahedra, including those that touch a shared face.
+        shell = [slice(lo - halo, hi + halo) for lo, hi in zip(self.lo, self.hi)]
+        for axis in range(3):
+            for side in (self.lo[axis] - halo, self.hi[axis]):
+                face = shell.copy()
+                face[axis] = side
+                if np.any(grid.solid[tuple(face)] != self.background_id):
+                    raise ValueError("The DGTD subgrid requires a homogeneous one-cell Yee collar")
+        for ids, components in ((self.edge_ids, grid.ID[:3]), (self.h_ids, grid.ID[3:])):
+            if np.any(components.ravel()[ids] != self.background_id):
+                raise ValueError(
+                    "The shared electric edges and magnetic collar require a homogeneous Yee medium"
+                )
         for collection in (
             grid.voltagesources,
             grid.hertziandipoles,
@@ -116,7 +136,7 @@ class YeeRegion:
             grid.networkterminals,
         ):
             for obj in collection:
-                if np.all(obj.coord >= self.lo - 1) and np.all(obj.coord <= self.hi + 1):
+                if np.all(obj.coord >= self.lo - halo) and np.all(obj.coord <= self.hi + halo):
                     raise ValueError(
                         "Place Yee sources outside the DGTD subgrid and its one-cell collar"
                     )
@@ -126,7 +146,7 @@ class YeeRegion:
             first[port.normal_axis] = last[port.normal_axis] = port.plane_index
             first[list(port.transverse_axes)] = port.transverse_start
             last[list(port.transverse_axes)] = port.transverse_stop
-            if np.all(first <= self.hi + 1) and np.all(last >= self.lo - 1):
+            if np.all(first <= self.hi + halo) and np.all(last >= self.lo - halo):
                 raise ValueError(
                     "Place Yee modal apertures outside the DGTD subgrid and its one-cell collar"
                 )
@@ -134,11 +154,11 @@ class YeeRegion:
             start, stop = np.asarray(wave.corners).reshape(2, 3)
             for axis in range(3):
                 transverse = [d for d in range(3) if d != axis]
-                overlaps = np.all(start[transverse] <= self.hi[transverse] + 1) and np.all(
-                    stop[transverse] >= self.lo[transverse] - 1
+                overlaps = np.all(start[transverse] <= self.hi[transverse] + halo) and np.all(
+                    stop[transverse] >= self.lo[transverse] - halo
                 )
                 if overlaps and any(
-                    self.lo[axis] - 1 <= plane <= self.hi[axis] + 1
+                    self.lo[axis] - halo <= plane <= self.hi[axis] + halo
                     for plane in (start[axis], stop[axis])
                 ):
                     raise ValueError(
@@ -153,19 +173,16 @@ class YeeRegion:
                 raise ValueError("Yee SAR material sampling overlaps DGTD volumes")
         if grid.impedance_surfaces is not None:
             coords = grid.impedance_surfaces.edge_info[:, 1:4]
-            if np.any(np.all((coords >= self.lo - 1) & (coords <= self.hi + 1), axis=1)):
+            if np.any(np.all((coords >= self.lo - halo) & (coords <= self.hi + halo), axis=1)):
                 raise ValueError(
-                    "Assign impedance boundaries in the DGTD subgrid through Gmsh physical surfaces"
+                    "Keep Yee impedance surfaces outside the DGTD volume and its magnetic collar"
                 )
         for slab in grid.pmls["internal_specs"]:
-            if np.all(np.array([slab.xs, slab.ys, slab.zs]) < self.hi + 1) and np.all(
-                np.array([slab.xf, slab.yf, slab.zf]) > self.lo - 1
+            if np.all(np.array([slab.xs, slab.ys, slab.zs]) < self.hi + halo) and np.all(
+                np.array([slab.xf, slab.yf, slab.zf]) > self.lo - halo
             ):
                 raise ValueError("An internal PML overlaps the DGTD subgrid or its one-cell collar")
-        return medium
 
-
-class YeeCoupling(YeeRegion):
     def __init__(self, op, grid, eps0):
         if not op.yee:
             raise ValueError("An embedded DGTD subgrid needs six exterior sides tagged 'yee'")
@@ -184,9 +201,8 @@ class YeeCoupling(YeeRegion):
             raise ValueError(
                 "DGTD needs at least one Yee cell between its box and each main-grid boundary or PML"
             )
-        background = self.check_ownership(grid)
+        background = self._background(grid)
         inv_eps = 1 / (eps0 * background.er)
-        self.decay = background.se * inv_eps
 
         edges, drive, feedback = {}, _Triplets(), _Triplets()
         coverage = {}
@@ -215,20 +231,17 @@ class YeeCoupling(YeeRegion):
             area2 = abs(np.linalg.det((xy[1:] - xy[0]).T)) * dl[a] * dl[b]
             inverse_mass = reference_inverse_mass / area2
             tet_nodes = k * op.n + op.ref.faces[f]
-            for i, j, area, cross_mass in _cross_masses(xy, op.ref.triangle, dl[a] * dl[b], quad):
+            for i, j, area, keys, cross_mass in _cross_masses(
+                xy, op.ref.triangle, dl[a] * dl[b], quad
+            ):
                 tile = (axis, side, i, j)
                 coverage[tile] = coverage.get(tile, 0.0) + area
                 base = np.zeros(3, dtype=int)
                 base[[axis, a, b]] = side, i, j
                 projection = inverse_mass @ cross_mass
-                for col, (component, cell) in enumerate(
-                    (
-                        (a, base),
-                        (a, base + basis_vectors[b]),
-                        (b, base),
-                        (b, base + basis_vectors[a]),
-                    )
-                ):
+                for col, (local_component, di, dj) in enumerate(keys):
+                    component = (a, b)[local_component]
+                    cell = base + di * basis_vectors[a] + dj * basis_vectors[b]
                     key = (component, *cell)
                     edge = edges.setdefault(key, len(edges))
                     drive.append(3 * (index * op.nf + nodes) + component, edge, projection[:, col])
@@ -250,12 +263,52 @@ class YeeCoupling(YeeRegion):
         self.drive = drive.csr((3 * len(op.yee) * op.nf, len(edges)))
         weights, self.curl, hkeys = self._exterior_curl(key_list, grid, inv_eps)
         inverse_edge_mass = diags(weights / np.prod(dl))
-        magnetic = inverse_edge_mass @ feedback.csr((len(edges), op.size))
-        self.feedback = hstack((magnetic, -self.decay * eye(len(edges))), format="csr")
+        current = feedback.csr((len(edges), op.size))
+        surface_mass = _Triplets()
+        # A Whitney component is constant along an edge and linear across it.
+        # Assemble its consistent surface mass with both incident faces at a crease.
+        for axis, side, i, j in coverage:
+            a, b = [d for d in range(3) if d != axis]
+            cell = np.zeros(3, dtype=int)
+            cell[[axis, a, b]] = side, i, j
+            for c, across in ((a, b), (b, a)):
+                pair = np.array([edges[(c, *cell)], edges[(c, *(cell + basis_vectors[across]))]])
+                surface_mass.append(
+                    pair[:, None], pair, dl[a] * dl[b] / 6 * np.array([[2, 1], [1, 2]])
+                )
+        mass = surface_mass.csr((len(edges), len(edges)))
+        lumped = np.asarray(mass.sum(axis=1)).ravel()
+        # First Taylor correction to (M_lumped^-1 M_consistent)^(-1/2).
+        correction = 1.5 * eye(len(edges)) - 0.5 * diags(1 / lumped) @ mass
+        self.drive = (self.drive @ correction).tocsr()
+        current = correction.T @ current
+        self.feedback = (inverse_edge_mass @ current).tocsr()
         self.feedback.eliminate_zeros()
         self.h_ids = _field_indices(hkeys, grid.Hx.shape)
+        self.check_ownership(grid)
+        self._split_faraday(key_list, hkeys, grid, config.m0 * background.mr)
         self.sample_e = self._samples(op, grid, magnetic=False)
         self.sample_h = self._samples(op, grid, magnetic=True)
+
+    def _split_faraday(self, edges, hkeys, grid, permeability):
+        """Split the native Yee Faraday stencil by electric-edge ownership."""
+        edge_index = {key: row for row, key in enumerate(edges)}
+        outer_edges, outer, inner = {}, _Triplets(), _Triplets()
+        unit = np.eye(3, dtype=int)
+        for row, (c, *coords) in enumerate(hkeys):
+            cell = np.array(coords)
+            a, b = (c + 1) % 3, (c + 2) % 3
+            for axis, e_comp, sign in ((a, b, -1), (b, a, 1)):
+                for offset, direction in ((unit[axis], 1), (0, -1)):
+                    key = (e_comp, *(cell + offset))
+                    value = direction * sign / (permeability * grid.dl[axis])
+                    if key in edge_index:
+                        inner.append(row, edge_index[key], value)
+                    else:
+                        outer.append(row, outer_edges.setdefault(key, len(outer_edges)), value)
+        self.collar_inner = inner.csr((len(hkeys), len(edges)))
+        self.collar_outer = outer.csr((len(hkeys), len(outer_edges)))
+        self.outer_e_ids = _field_indices(list(outer_edges), grid.Ex.shape)
 
     def _exterior_curl(self, edges, grid, inv_eps):
         """Exterior Faraday-dual contour contributions, including truncated box-edge areas."""

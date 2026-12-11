@@ -3,16 +3,16 @@
 from itertools import combinations, permutations
 from types import SimpleNamespace
 
-import numpy as np
 import h5py
+import numpy as np
 import pytest
 
 from gprMax import VoltageSource
-from gprMax.materials import Material
 from gprMax.dgtd.backends import OpenMP
 from gprMax.dgtd.native_pml import NativePML
 from gprMax.dgtd.operator import DGOperator
 from gprMax.dgtd.rk4 import RK_A, RK_B
+from gprMax.materials import Material
 
 
 def _guide():
@@ -23,7 +23,9 @@ def _guide():
     tets = []
     for k in range(nz):
         for order in permutations(range(3)):
-            coords = np.vstack((np.zeros(3, int), np.cumsum(np.eye(3, dtype=int)[list(order)], axis=0)))
+            coords = np.vstack(
+                (np.zeros(3, int), np.cumsum(np.eye(3, dtype=int)[list(order)], axis=0))
+            )
             coords[:, 2] += k
             tets.append(indices[tuple(coords.T)])
     tet = np.array(tets)
@@ -41,7 +43,12 @@ def _guide():
         tri_names=np.array(["pec", "pmc"]),
     )
     return DGOperator(
-        mesh, SimpleNamespace(order=2, courant=0.75, boundaries={}, materials={}), [Material(0, "air")], {}, 1.0, 1.0
+        mesh,
+        SimpleNamespace(order=2, courant=0.75, boundaries={}, materials={}),
+        [Material(0, "air")],
+        {},
+        1.0,
+        1.0,
     )
 
 
@@ -87,9 +94,14 @@ def _driven(backend, op, scheme, path):
     ab = None
     if scheme != "rk4":
         tiers = np.where(np.arange(op.k) % 2, stride, 1)
-        ab = SimpleNamespace(dt=h, steps=stride, strides=tiers, edges_slow=False)
-    medium = SimpleNamespace(dt=stride * h, iterations=1 + 480 // stride, waveforms=[pulse], ab=ab,
-                             rcs_incident_floor_db=-40)
+        ab = SimpleNamespace(dt=h, steps=stride, strides=tiers)
+    medium = SimpleNamespace(
+        dt=stride * h,
+        iterations=1 + 480 // stride,
+        waveforms=[pulse],
+        ab=ab,
+        rcs_incident_floor_db=-40,
+    )
     with h5py.File(path, "w") as h5:
         h5.create_group("dgtd")
         _advance(backend, op, medium, [source], pml, h5)
@@ -109,6 +121,7 @@ def test_ab_with_native_source_and_pml(tmp_path, scheme):
 def test_cuda_native_source_lts_pml(tmp_path, gpu_device, monkeypatch):
     from pycuda import driver, gpuarray
     from pycuda.compiler import SourceModule
+
     import gprMax.config as config
     from gprMax.dgtd.backends import CUDA
 
@@ -117,8 +130,15 @@ def test_cuda_native_source_lts_pml(tmp_path, gpu_device, monkeypatch):
     monkeypatch.setattr(config, "sim_config", SimpleNamespace(devices={"nvcc_opts": ["-w"]}))
     context = driver.Device(gpu_device).make_context()
     try:
-        grid = SimpleNamespace(gpuarray=gpuarray, Ex=np.empty(1), dgtd_geometry=SimpleNamespace(op=op))
-        gpu = _driven(CUDA(SimpleNamespace(grid=grid, source_module=SourceModule)), op, "lts-ab3", tmp_path / "gpu.h5")
+        grid = SimpleNamespace(
+            gpuarray=gpuarray, Ex=np.empty(1), dgtd_geometry=SimpleNamespace(op=op)
+        )
+        gpu = _driven(
+            CUDA(SimpleNamespace(grid=grid, source_module=SourceModule)),
+            op,
+            "lts-ab3",
+            tmp_path / "gpu.h5",
+        )
         np.testing.assert_allclose(gpu, ref, atol=1e-13, rtol=5e-11)
     finally:
         context.pop()

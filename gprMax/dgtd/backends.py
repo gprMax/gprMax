@@ -71,11 +71,25 @@ class OpenMP:
         return update
 
     @staticmethod
+    def verlet_stage(state, rhs, volume_size):
+        volume = state[:volume_size].reshape(-1, 6)
+        rate = rhs[:volume_size].reshape(-1, 6)
+
+        def update(magnetic, dt):
+            components = slice(3, 6) if magnetic else slice(0, 3)
+            volume[:, components] += dt * rate[:, components]
+            if not magnetic:
+                state[volume_size:] += dt * rhs[volume_size:]
+
+        return update
+
+    @staticmethod
     def matrix(matrix, src, dst, bias=None):
         def multiply():
-            dst[:] = matrix @ src
+            product = matrix @ src
             if bias is not None:
-                dst[:] += bias
+                product += bias
+            dst[:] = product
 
         return multiply
 
@@ -182,10 +196,9 @@ class CUDA:
         tables = self.tile_tables(op)
         coeff = self.buffer(op.wall_coeff)
         tile = self.ab_kernel(
-            "rk_tile_" + str(op.n),
+            "maxwell_tile_" + str(op.n),
             32 * op.k,
-            "P" * 23 + "iidi",
-            0,
+            "P" * 15 + "i",
             tables["nodes"],
             tables["plus"],
             tables["geometry"],
@@ -198,14 +211,7 @@ class CUDA:
             tables["inverse"],
             state,
             drive,
-            state,
             rhs,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
             *wall_storage,
         )
         face_ids = np.flatnonzero(np.repeat(op.wall[:, :, 1].ravel() > 0, op.nf)).astype(np.int32)
@@ -231,7 +237,7 @@ class CUDA:
 
         def evaluate(stage=0):
             if stage != 5:
-                tile(0, stage, 0.0, 0)
+                tile(stage)
             elif finish is not None:
                 finish()
 
@@ -288,7 +294,6 @@ class CUDA:
         )
 
     def csr_buffers(self, matrix):
-        # Startup, the two AB banks and RK stages share identical, read-only maps.
         key = id(matrix)
         if key not in self._csr:
             if matrix.nnz > np.iinfo(np.int32).max:
@@ -300,6 +305,11 @@ class CUDA:
             )
             self._csr[key] = matrix, buffers  # Keep the identity valid for this solver's lifetime.
         return self._csr[key][1]
+
+    def verlet_stage(self, state, rhs, volume_size):
+        return self._launch(
+            "verlet_stage", state.size, "PPiid", state.gpudata, rhs.gpudata, volume_size
+        )
 
     def matrix(self, matrix, src, dst, bias=None):
         return self._launch(
@@ -322,7 +332,7 @@ class CUDA:
             len(ids),
             "qPPPPPi",
             int(arrays[0].size),
-            self._upload(ids),
+            self._upload(np.asarray(ids, dtype=np.int64)),
             *(array.gpudata for array in arrays),
             buffer.gpudata,
             int(store),

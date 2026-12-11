@@ -1,5 +1,6 @@
-"""PEC sphere on a Yee host with either direct-flux or two-surface DGTD coupling."""
+"""PEC or dielectric sphere in a magnetic-collar DGTD subgrid."""
 
+import math
 import sys
 from pathlib import Path
 
@@ -9,20 +10,65 @@ if not __package__:
 import gprMax as g
 from testing.dgtd.pec_sphere.sampling import RADIUS
 from testing.dgtd.runner import case_parser, run_case
-from testing.dgtd.subgrid_pec_sphere.host import CENTER, INNER_HI, INNER_LO, build_host
+from testing.dgtd.subgrid_pec_sphere.host import CENTER, INNER_HI, INNER_LO, SPACING, build_host
 
 
-def build_scene(coupling, order=2, empty=False):
-    scene = build_host()
-    if coupling == "direct":
-        scene.add(g.TimeStepStabilityFactor(f=0.5))
-        region = g.SubGridDGTD(INNER_LO, INNER_HI, id="sphere")
-    elif coupling == "huygens":
-        region = g.SubGridDGTD(INNER_LO, INNER_HI, id="sphere", coupling="huygens")
-    else:
-        raise ValueError("Choose direct or huygens coupling")
-    region.add(g.Sphere(p1=CENTER, r=RADIUS, material_id="free_space" if empty else "pec"))
-    region.add(g.DGTDMesh(preset="coarser", max_frequency=6e9, max_size=0.008, boundary_size=0.004))
+def build_scene(
+    order=2,
+    empty=False,
+    *,
+    spacing=SPACING,
+    boundary_size=0.004,
+    host_courant=0.5,
+    match_yee=False,
+    azimuth=0,
+    polar_angle=90,
+    polarisation=90,
+    dielectric=None,
+    conductivity=0.0,
+    debye=None,
+):
+    if not math.isfinite(conductivity) or conductivity < 0:
+        raise ValueError("Electric conductivity must be finite and nonnegative")
+    if conductivity and dielectric is None:
+        raise ValueError("Specify --dielectric with --conductivity")
+    if debye is not None:
+        if dielectric is None or not all(math.isfinite(v) and v > 0 for v in debye):
+            raise ValueError("A Debye pole requires --dielectric and positive, finite Δε and τ")
+        delta_er, tau_ps = debye
+    scene = build_host(
+        spacing,
+        azimuth,
+        polar_angle,
+        polarisation,
+        duration=1.6e-9 if dielectric is None else 3.2e-9,
+    )
+    scene.add(g.TimeStepStabilityFactor(f=host_courant))
+    region = g.SubGridDGTD(INNER_LO, INNER_HI, id="sphere")
+    material = "free_space" if empty else "pec"
+    if dielectric is not None:
+        if empty or not math.isfinite(dielectric) or dielectric <= 1:
+            raise ValueError(
+                "The dielectric sphere requires relative permittivity above one and a filled target"
+            )
+        material = "dielectric"
+        region.add(g.Material(id=material, er=dielectric, mr=1, se=conductivity, sm=0))
+        if debye is not None:
+            region.add(
+                g.AddDebyeDispersion(
+                    poles=1, er_delta=[delta_er], tau=[tau_ps * 1e-12], material_ids=[material]
+                )
+            )
+    region.add(g.Sphere(p1=CENTER, r=RADIUS, material_id=material))
+    region.add(
+        g.DGTDMesh(
+            preset="coarser",
+            max_frequency=6e9,
+            max_size=0.008,
+            boundary_size=boundary_size,
+            match_yee=match_yee,
+        )
+    )
     region.add(g.DGTDSolver(field_order=order))
     scene.add(region)
 
@@ -31,9 +77,61 @@ def build_scene(coupling, order=2, empty=False):
 
 if __name__ == "__main__":
     parser = case_parser(__file__, __doc__)
-    parser.add_argument("--coupling", choices=("direct", "huygens"), default="direct")
     parser.add_argument("--order", type=int, choices=range(1, 5), default=2)
     parser.add_argument("--empty", action="store_true", help="Fill the sphere with vacuum")
+    parser.add_argument("--spacing-mm", type=float, default=2.5)
+    parser.add_argument("--boundary-mm", type=float, default=4.0)
+    parser.add_argument("--host-courant", type=float, default=0.5)
+    parser.add_argument("--match-yee", action="store_true")
+    parser.add_argument(
+        "--azimuth",
+        type=float,
+        default=0.0,
+        help="Rotate illumination and both cuts about z (degrees)",
+    )
+    parser.add_argument(
+        "--polar-angle", type=float, default=90.0, help="Incident polar angle from +z in degrees"
+    )
+    parser.add_argument(
+        "--polarisation",
+        type=float,
+        default=90.0,
+        help="Incident electric polarisation angle in degrees",
+    )
+    parser.add_argument(
+        "--dielectric",
+        type=float,
+        help="High-frequency relative permittivity of the sphere (3.2 ns)",
+    )
+    parser.add_argument(
+        "--conductivity",
+        type=float,
+        default=0.0,
+        help="Electric conductivity in S/m for --dielectric",
+    )
+    parser.add_argument(
+        "--debye",
+        type=float,
+        nargs=2,
+        metavar=("DELTA_ER", "TAU_PS"),
+        help="Debye permittivity increment and relaxation time in ps for --dielectric",
+    )
     args = parser.parse_args()
-    name = f"{args.coupling}_p{args.order}" + ("_empty" if args.empty else "")
-    run_case(build_scene(args.coupling, args.order, args.empty), args, name)
+    name = f"collar_p{args.order}" + ("_empty" if args.empty else "")
+    if not args.geometry_only and (args.output / (name + ".h5")).exists():
+        raise FileExistsError(f"Choose a new --output directory for {name}")
+    scene = build_scene(
+        args.order,
+        args.empty,
+        spacing=1e-3 * args.spacing_mm,
+        boundary_size=1e-3 * args.boundary_mm,
+        host_courant=args.host_courant,
+        match_yee=args.match_yee,
+        azimuth=args.azimuth,
+        polar_angle=args.polar_angle,
+        polarisation=args.polarisation,
+        dielectric=args.dielectric,
+        conductivity=args.conductivity,
+        debye=args.debye,
+    )
+    run_case(scene, args, name)

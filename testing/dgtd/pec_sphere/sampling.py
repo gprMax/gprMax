@@ -7,6 +7,7 @@ from time import perf_counter
 
 import h5py
 import numpy as np
+
 from testing.dgtd.runner import run_case
 
 FREQ = np.arange(2, 5.01, 0.5) * 1e9
@@ -45,16 +46,20 @@ def run_sphere(build_scene, args, solver):
                 band = h["ntff/box/frequency/band"]
                 far = band["far_field/cuts"]
                 valid = band["rcs_valid"][:]
-                meta.update(frequencies_hz=band["frequencies"][:].tolist(), rcs_valid=valid.tolist())
+                meta.update(
+                    frequencies_hz=band["frequencies"][:].tolist(), rcs_valid=valid.tolist()
+                )
                 for pol in ("co", "cross"):
                     peak = far["rcs_" + pol][:].max(axis=1)
                     if not np.isfinite(peak[valid]).all():
                         raise ValueError("Nonfinite empty-domain RCS in the valid band")
-                    meta[f"max_rcs_{pol}_m2"] = [float(v) if ok else None for v, ok in zip(peak, valid)]
+                    meta[f"max_rcs_{pol}_m2"] = [
+                        float(v) if ok else None for v, ok in zip(peak, valid)
+                    ]
     (args.output / (stem + ".json")).write_text(json.dumps(meta, indent=2) + "\n")
 
 
-def read_fields(h, prefix=""):
+def read_fields(h, prefix="", *, azimuth=0, polar_angle=90):
     band = h[prefix + "ntff/box/frequency/band"]
     np.testing.assert_allclose(band["frequencies"][:], FREQ, rtol=1e-12)
     group = band["far_field/cuts"]
@@ -62,14 +67,21 @@ def read_fields(h, prefix=""):
     if not np.isfinite(e).all() or e.shape != (len(FREQ), 2 * len(ANGLE), 2):
         raise ValueError("Incomplete far-field cut")
     d = group["directions"][:]
-    np.testing.assert_allclose(d[:, 0], np.tile(np.cos(np.deg2rad(ANGLE)), 2), atol=1e-13)
+    phi = np.deg2rad(azimuth)
+    theta = np.deg2rad(polar_angle)
+    along = d @ [np.sin(theta) * np.cos(phi), np.sin(theta) * np.sin(phi), np.cos(theta)]
+    np.testing.assert_allclose(along, np.tile(np.cos(np.deg2rad(ANGLE)), 2), atol=1e-13)
     return e.reshape(len(FREQ), 2, len(ANGLE), 2)
 
 
-def read_rcs(h):
-    fields = read_fields(h)
+def read_rcs(h, *, azimuth=0, polar_angle=90):
+    fields = read_fields(h, azimuth=azimuth, polar_angle=polar_angle)
     values = h["ntff/box/frequency/band/far_field/cuts/fields/rcs"][:]
-    if values.shape != (len(FREQ), 2 * len(ANGLE)) or not np.isfinite(values).all() or np.any(values < 0):
+    if (
+        values.shape != (len(FREQ), 2 * len(ANGLE))
+        or not np.isfinite(values).all()
+        or np.any(values < 0)
+    ):
         raise ValueError("Invalid sphere RCS cut")
     return values.reshape(fields.shape[:-1])
 

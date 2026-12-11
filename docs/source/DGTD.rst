@@ -950,24 +950,21 @@ Add ``g.SubGridDGTD(...)`` to the main Yee scene. The host supplies the grid spa
      - Expected input
    * - ``p1``, ``p2``
      - Both ``None``
-     - Global corners of the direct interface or the Huygens inner surface, on main grid planes. Imported direct meshes can infer their bounds. Huygens requires both corners.
+     - Lower and upper corners of the box on Yee grid planes. Native solids require both. An imported mesh can supply its own bounds.
    * - ``id``
      - ``"dgtd"``
      - Nonempty region name without path separators.
-   * - ``coupling``
-     - ``"direct"``
-     - ``"direct"`` uses alternating flux on one box with symmetric time exchange. Experimental ``"huygens"`` uses filtered transfer on two fitted surfaces and an automatic local absorbing layer.
-   * - ``is_os_sep``
-     - 2 (Huygens)
-     - Integer of at least 2. Counts main Yee cells from the inner to the outer surface on every side.
-   * - ``pml_separation_m``
-     - Two host cell widths per axis (Huygens)
-     - Positive clearance from the outer surface to the DG absorbing layer in metres. Set its thickness independently with ``region.add(PMLThickness(thickness_m=...))``.
-   * - ``absorber``
-     - ``"auto"`` (Huygens)
-     - Omit or pass ``"auto"``. The subgrid generates one graded layer beyond the outer surface. Its default thickness is six host-cell widths along each axis.
 
-The direct examples set ``scene.add(g.TimeStepStabilityFactor(f=0.5))`` on
+The magnetic collar advances the boundary electric edges and their adjacent
+Yee magnetic samples on the DG clock. The tetrahedra support isotropic
+or Cartesian diagonal materials, electric and magnetic conductivity, and
+Debye, Lorentz or Drude electric dispersion. Keep the one-cell Yee collar
+homogeneous, isotropic, nondispersive and lossless. Add sources and
+monitors to the grid that owns them. The host supplies the exterior PML.
+See :ref:`dgtd-subgrid-integrator` for the time stepper used with DG
+ports, sources and impedance walls.
+
+The examples set ``scene.add(g.TimeStepStabilityFactor(f=0.5))`` on
 the Yee host. The host Courant factor and the subgrid's ``DGTDSolver(courant=...)``
 control separate time steps.
 
@@ -1037,7 +1034,7 @@ Use this command for native solids or a ``.geo`` file. A ``.msh`` file already s
      - Positive upper size target in metres at material jumps and walls.
    * - ``match_yee``
      - ``False``
-     - Boolean for a direct-flux subgrid. Mesh each rectangular coupling face with triangles fitted to the owning Yee cells.
+     - Boolean for a DGTD subgrid. Split each Cartesian face tile into two triangles on the coupling surface.
 
 DGTDSolver
 ----------
@@ -1055,11 +1052,11 @@ Add this command when changing the polynomial representation, time update or bac
      - ``2``
      - Integer 1–4. P2 uses a quadratic field in each tetrahedron.
    * - ``time_integrator``
-     - ``"rk4"``
-     - ``"rk4"``, ``"ab3"`` (uniform) or ``"lts-ab3"`` (two rates). Use RK4 for an eigenmode port, a rational network terminal, a hard voltage constraint or a TF/SF source. Two-surface Huygens coupling and coupled native ports also require RK4.
+     - ``"auto"``
+     - A subgrid chooses ``"verlet"`` for a host-driven scatterer or ``"rk4"`` for DG sources, ports, networks and impedance walls. Either can be selected explicitly for compatible models. A standalone domain defaults to ``"rk4"`` and also accepts ``"ab3"`` (uniform) or ``"lts-ab3"`` (two rates).
    * - ``courant``
      - Integrator-dependent
-     - Fraction of the DG stability estimate, in (0, 1]. Defaults to 0.75 for RK4 and 0.25 for either AB3 method.
+     - Fraction of the DG stability estimate, in (0, 1]. Defaults to 0.75 for Verlet and RK4, and 0.25 for either AB3 method.
    * - ``backend``
      - ``"auto"``
      - Use the backend selected by ``g.run``. Explicit choices ``"cython"`` (alias ``"cpu"``) and ``"cuda"`` must agree with the run device.
@@ -1403,9 +1400,8 @@ PMLThickness
 ------------
 
 For a standalone DGTD domain this declares Cartesian UPML inside the meshed box.
-A coupled model uses the Yee host's exterior PML. Inside a Huygens DGTD
-subgrid, ``PMLThickness(thickness_m=...)`` optionally overrides the six
-thicknesses of the automatic graded layer.
+For a DGTD subgrid, declare the exterior PML on the Yee host and leave
+at least one clear Yee cell between the PML and the subgrid.
 
 .. list-table::
    :header-rows: 1

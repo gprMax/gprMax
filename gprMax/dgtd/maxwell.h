@@ -49,10 +49,19 @@ DG_INLINE void dg_face_flux(int id, int np, int nf, const int *local_faces,
             double zr = medium[5*(neighbor/np)+4];
             double er = v[c] - n[c]*(n[0]*v[0]+n[1]*v[1]+n[2]*v[2]);
             double qr = n[b]*v[3+a] - n[a]*v[3+b];
+            if (walls[3*face] < 0) {
+                delta_q[c] = zr / (z + zr) * (qm - qr);
+                delta_e[c] = z / (z + zr) * (er - et);
+                continue;
+            }
             star = (outgoing - er + zr*qr) / (z + zr);
         } else if (neighbor <= -3) {
             delta_e[c] = yee[3*(-3-neighbor)+c] - et;
             delta_q[c] = 0;  /* Alternating trace takes the DG magnetic field. */
+            continue;
+        } else if (walls[3*face] < 0) {
+            delta_q[c] = neighbor == -2 ? qm : 0;
+            delta_e[c] = neighbor == -1 ? -et : 0;
             continue;
         } else if (neighbor == -2) {
             star = 0;  /* PMC */
@@ -196,6 +205,31 @@ DG_INLINE void dg_volume(int id, int np, int nf, const double *diff,
     }
 }
 // Each thread owns one active DG field component and its polarization histories.
+/* During a Verlet shear the opposite field is fixed. Use a local midpoint
+ * solve for the field and every pole on this axis, eliminating the pole
+ * increments before solving the single scalar field equation. */
+DG_INLINE void dg_bulk_verlet(int i, int n, int poles, const int *ids, const double *k,
+                              const double *state, double *rhs, double *aux, double dt)
+{
+    const int j = ids[i];
+    const double field = state[j];
+    double rate = k[0] * rhs[j] + k[1] * field;
+    for (int m = 0; m < poles; ++m) {
+        const int l = 2*m*n + i;
+        const double *c = k + 3 + 6*m;
+        rate -= c[0]*field + c[1]*aux[l] + c[2]*aux[l+n];
+    }
+    rhs[j] = rate * k[2];
+    const double midpoint = field + 0.5*dt*rhs[j];
+    for (int m = 0; m < poles; ++m) {
+        const int l = 2*m*n + i;
+        const double *c = k + 3 + 6*m;
+        const double p = aux[l], u = aux[l+n];
+        aux[l]   += dt * (c[0]*midpoint + c[1]*p + c[2]*u);
+        aux[l+n] += dt * (c[3]*midpoint + c[4]*p + c[5]*u);
+    }
+}
+
 DG_INLINE void dg_bulk_rk(int i, int n, int poles, const int* ids, const double* k,
                         const double* state, double* rhs, double* aux, double* res,
                         double a,double b,double dt)

@@ -6,7 +6,6 @@ import numpy as np
 
 from .backends import CUDA
 
-
 CUBIC_DAMPING = -2 * np.log(1e-6)
 
 
@@ -17,7 +16,7 @@ def axial_step_limit(width, medium):
 
 
 def cubic_damping_rates(op, thickness, elements=None):
-    """Directional nodal damping shared by Cartesian UPML and the Huygens loss layer."""
+    """Directional nodal damping for a Cartesian UPML."""
     thickness = np.asarray(thickness, dtype=float).reshape(2, 3)
     cells = slice(0, op.physical_count) if elements is None else elements
     selected = op.xyz[cells]
@@ -92,7 +91,9 @@ class NativePML:
                 q,
                 residual,
             )
-        return backend.ab_kernel("native_pml", count, "", self.node_ids, self.rk_rates.ravel(), state, rhs, q, residual)
+        return backend.ab_kernel(
+            "native_pml", count, "", self.node_ids, self.rk_rates.ravel(), state, rhs, q, residual
+        )
 
     def bind_ab(self, backend, op, stepper, plan, rhs):
         if not len(self.node_ids):
@@ -105,7 +106,9 @@ class NativePML:
                 continue
             ids = backend.buffer((6 * rows[:, None] + np.arange(6)).astype(np.int32))
             histories = backend.buffer((12 * rows[:, None] + np.arange(12)).astype(np.int32))
-            save = backend.ab_kernel("ab_advance", histories.size, "PPPPPd", histories, self.q, q1, q2, self.q)
+            save = backend.ab_kernel(
+                "ab_advance", histories.size, "PPPPPd", histories, self.q, q1, q2, self.q
+            )
             field_save = stepper.save_history[stride]
 
             def save_arrays(field_save=field_save, save=save):
@@ -114,6 +117,16 @@ class NativePML:
 
             stepper.save_history[stride] = save_arrays
             correct = backend.ab_kernel(
-                "native_ab_pml", ids.size, "P" * 8 + "d", ids, nodes, rates, stepper.mean, rhs, self.q, q1, q2
+                "native_ab_pml",
+                ids.size,
+                "P" * 8 + "d",
+                ids,
+                nodes,
+                rates,
+                stepper.mean,
+                rhs,
+                self.q,
+                q1,
+                q2,
             )
             actions.append(partial(correct, stride * plan.dt))

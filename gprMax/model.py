@@ -496,13 +496,6 @@ class Model:
                 prepare_transmission_line_ports(grid)
                 prepare_magnetic_frill_ports(grid)
 
-        # Source stepping is applied immediately above, so enclosure is
-        # checked against the positions actually used by this model run.
-        if self.G.ntff_monitors:
-            from gprMax.ntff.interface import validate_ntff_source_enclosure
-
-            validate_ntff_source_enclosure(self, self.G)
-
         grid = self.G
         if getattr(grid, "dgtd", None) is not None:
             from gprMax.dgtd.runtime import DGGeometry
@@ -520,6 +513,11 @@ class Model:
                     raise ValueError(
                         "The DGTD coupling region or its collar overlaps a Yee Huygens subgrid"
                     )
+        # Check the actual moved sources and the resolved DG mesh bounds.
+        if grid.ntff_monitors:
+            from gprMax.ntff.interface import validate_ntff_source_enclosure
+
+            validate_ntff_source_enclosure(self, grid)
         self._output_geometry()
 
     def _output_geometry(self):
@@ -913,7 +911,7 @@ class Model:
         if config.sim_config.general["solver"] == "cuda":
             mem_str = f" host + ~{humanize.naturalsize(solver.memused)} device"
         elif config.sim_config.general["solver"] == "opencl":
-            mem_str = f" host + unknown for device"
+            mem_str = " host + unknown for device"
 
         host_memory = _process_memory_bytes(self.p)
         host_memory_str = (
@@ -921,6 +919,6 @@ class Model:
         )
         logger.info(f"Memory used (estimated): {host_memory_str}{mem_str}")
         logger.info(
-            f"Time taken: "
+            "Time taken: "
             + f"{humanize.precisedelta(datetime.timedelta(seconds=solver.solvetime), format='%0.4f')}\n"
         )

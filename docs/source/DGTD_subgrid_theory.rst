@@ -2,181 +2,224 @@
 Theory of the Yee–DGTD interface
 ********************************
 
-With direct coupling, the tetrahedral solver needs an electric trace. The
-neighboring Yee edges need the magnetic circulation along the part of
-their dual contour that lies inside the subgrid. The interface uses the
-same surface integral for both operations. This permits the two meshes
-to have different face partitions. See :doc:`DGTD_subgrid` for the
-geometry and API, and :doc:`DGTD_theory` for the element equations.
+The magnetic collar consists of the exterior Yee magnetic samples used by
+Ampère's law on the tangential electric edges of the DG box. Those samples,
+the shared electric edges and the tetrahedral fields advance on the fine
+clock. Each magnetic sample has one evolving value. The rest of the Yee
+grid advances on the host clock. The :doc:`DGTD_subgrid` guide describes
+the geometry and the :doc:`DGTD_theory` chapter defines the nodal
+element operators.
 
-Projecting electric fields onto a triangular face
-=================================================
+Interior DG fluxes
+==================
 
-Let :math:`e` contain the tangential Yee electric edge values on the six
-sides of the subgrid. On a given face tile, two edge functions interpolate
-each tangential component linearly in the transverse coordinate. For a DG
-triangle :math:`f`, write :math:`\ell_i` for its scalar trace basis and
-:math:`w_j` for the corresponding component of a Yee edge function. The
-face and cross-mass matrices are
-
-.. math::
-
-   (M_f)_{ik}=\int_f\ell_i\ell_k\,dA,\qquad
-   (B_f)_{ij}=\sum_{\text{tiles } T}
-        \int_{f\cap T}\ell_i w_j\,dA,\qquad
-   P_f=M_f^{-1}B_f .
-
-The assembly clips the triangle to each intersecting tile and integrates
-over the intersection polygons. The projection is applied independently
-to each tangential component. This is an :math:`L^2` Galerkin projection.
-The square interpolation matrix in the reference element constructs its
-nodal basis once per order. On a Yee-matched mesh the same formula
-applies with each triangle contained in one tile.
-
-The projected electric trace is :math:`p_f=P_f e`. The DG current
-:math:`q^*` returns a load :math:`B_f^Tq^*=P_f^T M_f q^*` on the Yee
-edges. Thus the two descriptions assign the same power to a projected
-field and an arbitrary current,
+Let :math:`\mathbf n` point from the minus element to the plus element.
+In both traces use the same normal, the tangential electric field
+:math:`\mathbf e`, the magnetic current :math:`\mathbf q=-\mathbf n\times\mathbf H`
+and the reference impedances :math:`Z^\pm` of the two materials.
+With absolute high-frequency permittivities :math:`\epsilon_i` and
+permeabilities :math:`\mu_i` along the three Cartesian axes, the scalar
+reference impedance on each side is
 
 .. math::
 
-   e^T B_f^T q^* = p_f^T M_f q^* .
+   Z=\sqrt{\frac{\max_i(1/\epsilon_i)}{\max_i(1/\mu_i)}}.
 
-The Yee update divides this load by the electric edge mass :math:`M_e`.
-That mass uses the fraction of the dual volume exterior to the subgrid,
-including at box edges and corners. Using a full Yee dual volume at
-those locations would change the interface work. For background on
-mass-compatible nonconforming projections in a wave problem, see
-`Kozdon and Wilcox <https://arxiv.org/abs/1410.5746>`_.
-
-Alternating flux at the Yee boundary
-====================================
-
-The numerical electric trace comes from the Yee edges. The current comes
-from the interior DG magnetic field, with the normal pointing out of the
-DG box,
+For an isotropic medium this reduces to :math:`\sqrt{\mu/\epsilon}`.
+With Störmer–Verlet stepping the interior flux uses the impedance-weighted
+centered averages
 
 .. math::
 
-   E^*=p_f,\qquad q^*=-\mathbf n\times\mathbf H_D.
+   \mathbf e^* &= \frac{Z^+\mathbf e^-+Z^-\mathbf e^+}{Z^-+Z^+},\\
+   \mathbf q^* &= \frac{Z^-\mathbf q^-+Z^+\mathbf q^+}{Z^-+Z^+}.
 
-This alternating choice makes the DG work on each face equal and
-opposite to the work on the Yee edges. The contribution of the coupling
-surface to the semidiscrete energy rate is
+The complementary weights cancel the two elements' interface work.
+At a PEC wall the traces are :math:`(0,\mathbf q^-)`, and at a PMC wall
+they are :math:`(\mathbf e^-,0)`. Both give zero power through the wall.
+With these choices, electric rates depend on the magnetic field and
+magnetic rates depend on the electric field, apart from local
+conductivity and polarization terms.
+
+For DG-owned excitation, ports, networks and surface impedances, RK4
+uses the upwind interior and wall fluxes in :doc:`DGTD_theory`. At
+the six outer faces both time integrators exchange fields with the
+same magnetic collar.
+
+Projecting the electric field and returning the magnetic current
+================================================================
+
+Let :math:`e` collect the tangential electric edge values on the six box
+faces. On each Yee tile, the two Whitney edge functions for a tangential
+component are constant along that component and linear across it.
+For a DG triangle :math:`f`, write :math:`\ell_i` for a scalar trace
+basis function and :math:`w_j` for a Yee edge function. The face
+and cross-mass matrices are
 
 .. math::
 
-   \dot{\mathcal E}_{\Gamma}
-      =\sum_f\left(e^T B_f^T q^* - p_f^T M_f q^*\right)=0 .
+   (M_f)_{ik}=\int_f \ell_i\ell_k\,dA,\qquad
+   (B_f)_{ij}=\sum_{\text{tiles }T}\int_{f\cap T}\ell_i w_j\,dA.
 
-Upwind fluxes between adjacent DG tetrahedra, material loss, impedance
-walls and absorbing layers each contribute separately to the energy rate.
+The assembly clips each triangle to the intersected tiles and integrates
+over the intersection polygons. This permits different face partitions
+on the two meshes. The :math:`L^2` projection of the reconstructed
+component onto the face polynomial has matrix :math:`P_f=M_f^{-1}B_f`.
 
-Host timing and the discrete work
+The electric edge values receive a surface-mass correction before
+projection. With the assembled Whitney mass :math:`G` and its row-sum
+diagonal :math:`L=\operatorname{diag}(G\mathbf 1)`, the correction is
+
+.. math::
+
+   S=I+\tfrac12(I-L^{-1}G).
+
+This first-order approximation to :math:`(L^{-1}G)^{-1/2}` preserves
+constants and compensates for attenuation of short transverse wavelengths.
+At a box edge the mass includes contributions from both adjoining faces.
+
+The alternating trace takes its electric value from the corrected
+projection and its current from the DG magnetic field. For an outward
+DG normal, the trace and its corresponding weak load on the Yee grid
+are
+
+.. math::
+
+   E_f^* = P_f S e,\qquad q_f^*=-\mathbf n\times\mathbf H_D,\qquad
+   j_\Gamma=S^T\sum_f B_f^T q_f^* .
+
+Using the transpose of the correction on the return path makes the net
+semidiscrete interface work vanish,
+
+.. math::
+
+   \dot{\mathcal E}_\Gamma
+       =e^T j_\Gamma-\sum_f(E_f^*)^T M_f q_f^*=0.
+
+The Yee electric update divides the resulting load by the edge mass.
+This mass accounts for the exterior portion of each dual volume, including
+edges and corners. For related treatments see the mass-compatible
+nonconforming projection of `Kozdon and Wilcox <https://arxiv.org/abs/1410.5746>`_
+and the three-dimensional Yee power balance of `Bekmambetova, Zhang and Triverio
+<https://doi.org/10.1109/TAP.2018.2869617>`_.
+
+Magnetic collar and time stepping
 =================================
 
-Write :math:`b` for the electric edge rate due to the exterior Yee magnetic
-circulation at the host midpoint, and :math:`\Delta t` for the host step.
-The symmetric exchange first adds
-:math:`k=\Delta t\,b/2` to the electric edges. The DG and edge fields
-advance together with the internal operator, then the exterior adds
-:math:`k` again. The work of these two increments is exactly
+Split each collar sample's Faraday stencil into contributions from shared
+electric edges and ordinary exterior electric edges. The two sparse maps
+update the same magnetic field. The exterior Ampère circulation and the
+clipped electric and magnetic dual volumes supply the weighted transpose
+with opposite sign. A magnetic sample on a box face can have half a
+magnetic dual volume.
+
+Let :math:`\Delta t` be the host step and :math:`h_{\rm lim}` the
+smallest DG element step estimate, including conductivity and pole rates. The subgrid
+chooses an integer number of equal substeps per host half step,
 
 .. math::
 
-   W_{\Gamma}=\Delta t\left(\frac{e^n+e^{n+1}}{2}\right)^T M_e b .
-
-The exterior leapfrog magnetic energy uses the cross-time product
-:math:`(H^{n-1/2})^T M_h H^{n+1/2}/2` and contributes the opposite work.
-The host CFL condition and the internal time-integration error still
-apply. The measured amplitude decay is documented in
-:ref:`dgtd-subgrid-ringdown`.
-
-Direct-flux subcycling
-======================
-
-For RK4 let :math:`h_{\rm lim}` be the smaller permissible interval from
-the element and edge rates. The subgrid divides a host half step into
-
-.. math::
-
-   m=\max\!\left(1,\left\lceil\frac{\Delta t}{2h_{\rm lim}}\right\rceil\right),
+   m=\max\!\left(1,\left\lceil\frac{\Delta t}{2 h_{\rm lim}}\right\rceil\right),
    \qquad h=\frac{\Delta t}{2m}.
 
-Each substep advances the DG field and the boundary electric edges. For
-two-rate AB3 the tiers synchronize at each half step, with elements
-touching the interface and the shared electric edges constrained to a
-compatible rate. After the first edge increment of each host step, RK4
-rebuilds the AB histories. This uses two fine steps for uniform AB3 and
-four when a slow tier is present. If the host step contains only these
-startup steps, RK4 advances the full interval.
-
-Two-surface Huygens exchange
-============================
-
-The host and the tetrahedral mesh overlap. Both the inner and outer boxes
-must be unions of complete interior triangular faces. On the inner surface the Yee
-tangential fields supply a two-sided DG flux correction. For a face with
-normal :math:`\mathbf n`, background impedance :math:`Z` and interpolated
-host traces :math:`\mathbf E_Y,\mathbf H_Y`, define
+For the lossless equations, mass-normalize the fields and write
+:math:`C_i` for the discrete curl from electric group :math:`E_i` into
+the common magnetic vector :math:`H`. The fast group contains DG electric
+fields and shared edges. The slow group contains the remaining exterior
+Yee electric fields. The two groups use steps :math:`s_i=h` and
+:math:`s_i=\Delta t` respectively. A Störmer–Verlet step for one group
+consists of three updates,
 
 .. math::
 
-   \delta q = \frac{\mathbf E_{Y,t}}{2Z}
-              + \frac{\mathbf n\times\mathbf H_Y}{2}.
+   H' &= H-\tfrac{s_i}{2}C_iE_i,\\
+   E_i' &= E_i+s_i C_i^T H',\\
+   H'' &= H'-\tfrac{s_i}{2}C_i E_i'.
 
-Apply the face lift to :math:`(\delta q/\epsilon,
--Z\mathbf n\times\delta q/\mu)`, with opposite trace signs on the
-two sides. Spatial interpolation uses the staggered location of each Yee
-component. At time fraction :math:`c` of a coarse step, electric traces
-use weights :math:`(1-c,c)` at the electric endpoints. Magnetic traces
-use :math:`(1/2-c,1/2+c)` on the preceding and current half-step samples.
-This extrapolates the magnetic trace over the latter half of the step.
+One host step applies :math:`m` fast steps, one slow step and another
+:math:`m` fast steps. The slow step publishes the midpoint magnetic
+field for the ordinary Yee electric update. Exterior magnetic samples
+away from the collar use the equivalent staggered leapfrog representation.
 
-At the outer surface let :math:`M` be one outside the box and zero inside,
-evaluated independently at each Yee component. For the Yee curl :math:`C_h`,
-the correction :math:`M C_h U-C_h(MU)` acts only on stencils crossing the
-surface. Evaluate :math:`U` from the DG polynomial at the actual staggered
-positions. The integer-time DG electric field corrects the host magnetic
-update. The half-step magnetic field corrects the electric update. Beyond
-the outer surface, outward waves enter the local DG absorbing layer.
-The overlapping fields use different transfer operators on the two
-surfaces. Their late-time behavior is measured in :ref:`dgtd-subgrid-ringdown`.
+Constitutive update for Störmer–Verlet
+======================================
 
-The inner-surface transfer samples a weighted mean
-of neighboring Yee values before trilinear interpolation. The weights
-:math:`(1/4,1/2,1/4)` act along each coordinate axis, giving the Fourier
-multiplier :math:`\prod_j\cos^2(k_j\Delta x_j/2)`. It preserves a constant
-and suppresses grid-scale waves. It also attenuates physical waves as
-their wavelength approaches the grid spacing. The outer surface still
-uses DG polynomial evaluation at the staggered Yee stencil locations.
+For a diagonal medium the inverse mass for each Cartesian component
+scales its volume curl and face lift together. The Yee collar remains
+lossless, isotropic and nondispersive. Inside the DG mesh, let :math:`F`
+denote the resulting curl and face-lift rate of one field component
+:math:`u`. With conductivity alone, its equation is
+:math:`\dot u=F-r u`, where :math:`r=\sigma_{e,i}/\epsilon_i` for
+:math:`E_i` and :math:`r=\sigma_{m,i}/\mu_i` for :math:`H_i`. Centering
+the damping over the field update of duration :math:`\tau` gives
 
-The automatic absorbing layer uses a cubic spatial profile in each
-coordinate direction. Within element :math:`K` it takes the nodal mean of the sum
-of the three directional damping rates, :math:`a_K\geq0`, and adds
-:math:`-a_K E` and :math:`-a_K H` to Maxwell's equations. The resulting
-contribution to the semidiscrete element energy is :math:`-2a_K U_K`.
-Electric and magnetic losses preserve the intrinsic impedance. Reflection
-can still occur at oblique incidence or from the finite layer and its cap.
+.. math::
 
-Testing the coupled update
-==========================
+   u_{\rm new}=\frac{(1-r\tau/2)u_{\rm old}+\tau F}{1+r\tau/2} .
 
-The ``testing/dgtd/subgrid_stability/run_dgtd.py`` case excites a closed PEC cavity
-with a finite pulse and samples the host and subgrid field energies
-throughout the ringdown. The two energies are reported separately. Their
-sum includes the interior Yee samples of the direct subgrid or both
-fields in the Huygens overlap. The ``testing/dgtd/subgrid_pec_sphere``
-benchmark measures angular scattering error against Mie theory over a
-shorter record.
+Each magnetic update has :math:`\tau=h/2` and the electric update
+has :math:`\tau=h`. Multiplying the difference equation by the midpoint
+value :math:`\bar u=(u_{\rm old}+u_{\rm new})/2` gives the local
+dissipative contribution :math:`-r\tau\bar u^2` to the change in
+:math:`u^2/2`.
 
-For the role of discrete interface work in three-dimensional Yee
-subgridding, see `Bekmambetova, Zhang and Triverio
-<https://doi.org/10.1109/TAP.2018.2869617>`_. Bérenger examined late-time
-growth and filtering in `Huygens subgridding
-<https://www.sciencedirect.com/science/article/pii/S0021999111002075>`_.
-`Kopriva, Winters and Nordström <https://doi.org/10.1016/j.jcp.2024.113508>`_
-analyzed overset DG grids and tested penalties proportional to the field
-difference in the overlap. Applying that construction to staggered Yee
-fields and tetrahedral DG fields would require a shared overlap energy and
-compatible transfers in space and time.
+For dispersive electric components, use the Debye, Lorentz or Drude
+equations in :doc:`DGTD_theory`. At a single node on axis :math:`i`,
+normalize each polarization by the absolute high-frequency permittivity,
+:math:`p_m=P_{im}/\epsilon_i`. For Lorentz and Drude poles introduce
+:math:`v_m=\dot p_m/\omega_m` with angular frequency :math:`\omega_m`.
+The electric update then has the local equation
+
+.. math::
+
+   \dot E_i=F_i-\frac{\sigma_{e,i}}{\epsilon_i}E_i-\sum_m\dot p_m .
+
+Writing :math:`y` for the electric component and its pole variables and
+:math:`A` for their linear material operator, the implicit midpoint step is
+
+.. math::
+
+   (I-\tfrac h2 A)y^{n+1}=(I+\tfrac h2 A)y^n
+      +h(F_i,0,\ldots,0)^T .
+
+The magnetic half step supplies :math:`F_i`. Each solve couples the
+poles to the electric field at the same node and axis. The spatial curl
+and interface exchange remain explicit.
+
+RK4 substeps with native DG sources and walls
+=============================================
+
+The five-stage low-storage RK4 integrator evaluates the electric trace,
+DG volume and face rates, returned magnetic current and the fast part of
+the collar Faraday stencil at each stage. The DG fields, shared electric
+edges and collar magnetic samples share the same fine clock. The two
+exterior Faraday half updates still surround the coarse electric update.
+A DG waveform or local plane wave uses the stage time. The RK stages also
+sample the local polarization and port states. Dynamic surface impedance
+uses the wall history update described in :doc:`DGTD_theory`.
+
+Discrete energy in a closed lossless cavity
+============================================
+
+For the source-free, lossless, nondispersive problem with closed boundaries,
+substitution of the three Störmer–Verlet updates shows that each group
+preserves
+
+.. math::
+
+   Q=\tfrac12\|H\|^2+
+      \tfrac12\sum_i\left(\|E_i\|^2-\tfrac{s_i^2}{4}\|C_iE_i\|^2\right).
+
+The other electric group stays fixed during an update, so both groups
+preserve the same quadratic. It is positive when
+:math:`s_i\|C_i\|_2<2` for each group. Ordinary field energy can oscillate
+while :math:`Q` stays constant. This invariant applies to the centered
+Verlet scheme. Conductivity contributes physical dissipation, dispersive
+poles store material energy, and the RK4 scheme includes upwind
+dissipation and time-integration error.
+
+The :ref:`closed-cavity benchmark <dgtd-subgrid-ringdown>` counts each
+physical volume once and independently evaluates the modified energy.
+The separate PEC sphere benchmark measures angular scattering error against
+Mie theory. Energy conservation alone leaves phase error, mesh geometry
+error and jumps of normal magnetic flux across DG faces unconstrained.

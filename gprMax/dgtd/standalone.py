@@ -22,8 +22,9 @@ from .backends import CUDA, OpenMP
 from .lts import ABStepper
 from .native_pml import NativePML
 from .operator import DGOperator, read_mesh
-from .plane_wave import PLANE_WAVES, bind_plane_waves
-from .rk4 import RK_A, RK_B, RK_C
+from .plane_wave import bind_plane_waves
+from .rk4 import RK_C, RK4Stepper
+from .user_objects import native_objects
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +37,7 @@ def _objects(scene):
         *scene.dgtd_domain.children,
     ]
     accepted = (
-        *PLANE_WAVES,
+        *native_objects(),
         single.TimeWindow,
         single.Title,
         single.OutputDir,
@@ -50,25 +51,6 @@ def _objects(scene):
         multi.AddDrudeDispersion,
         multi.SurfaceImpedance,
         multi.Waveform,
-        multi.Rx,
-        multi.RxArray,
-        output.Snapshot,
-        output.EigenmodeFieldOutput,
-        multi.VoltageSource,
-        multi.RationalNetwork,
-        multi.NetworkTerminal,
-        multi.NetworkExcitation,
-        output.NetworkPort,
-        multi.TransmissionLine,
-        multi.EigenmodePort,
-        multi.VirtualWaveguide,
-        multi.EigenmodeExcitation,
-        multi.EigenmodeBand,
-        output.NTFFAntennaPorts,
-        output.NTFFSurface,
-        output.NTFFFarField,
-        output.NTFFFarFieldArray,
-        output.NTFFFrequencyTransform,
     )
     for obj in children:
         if type(obj) not in accepted:
@@ -87,7 +69,9 @@ def _pml_thickness(children, op):
     for obj in children:
         if isinstance(obj, single.PMLProps):
             if obj.pml_formulation:
-                raise ValueError("Native DGTD provides Cartesian UPML; an explicit RIPML formulation is unavailable")
+                raise ValueError(
+                    "Native DGTD provides Cartesian UPML; an explicit RIPML formulation is unavailable"
+                )
             obj = obj.pml_thickness
         if isinstance(obj, single.PMLThickness):
             declarations.append(obj)
@@ -105,7 +89,12 @@ def _pml_thickness(children, op):
     from itertools import combinations
 
     physical = op.xyz[: op.physical_count]
-    length = np.median([np.linalg.norm(physical[:, i] - physical[:, j], axis=1) for i, j in combinations(range(4), 2)])
+    length = np.median(
+        [
+            np.linalg.norm(physical[:, i] - physical[:, j], axis=1)
+            for i, j in combinations(range(4), 2)
+        ]
+    )
     return np.broadcast_to(counts, (6,)) * length
 
 
@@ -126,9 +115,9 @@ def _write_mesh(group, mesh, op):
 
 
 def _advance(backend, op, medium, children, pml, h5):
-    from .native_ports import NativePorts
-    from .native_ntff import NativeNTFF
     from .field_monitors import FieldMonitors
+    from .native_ntff import NativeNTFF
+    from .native_ports import NativePorts
 
     dt, steps = medium.dt, medium.iterations
     plan = medium.ab
@@ -148,51 +137,44 @@ def _advance(backend, op, medium, children, pml, h5):
         ab=plan,
         pml_nodes=absorber_nodes,
     )
-    ntff = NativeNTFF(op, children, dt, steps, incident, pml_nodes=absorber_nodes,
-                      other_sources=ports.has_port_source, incident_floor_db=medium.rcs_incident_floor_db)
+    ntff = NativeNTFF(
+        op,
+        children,
+        dt,
+        steps,
+        incident,
+        pml_nodes=absorber_nodes,
+        other_sources=ports.has_port_source,
+        incident_floor_db=medium.rcs_incident_floor_db,
+    )
     pml_stage = pml.bind(backend, state, rhs)
     drive = backend.zeros(1)
     flux = backend.zeros(op.k * 4 * op.nf * 6) if plan or not isinstance(backend, CUDA) else None
     wall_storage = [backend.zeros(max(1, op.history_size)) for _ in range(2)]
-    maxwell = backend.maxwell(op, state, drive, None if isinstance(backend, CUDA) else flux, rhs, wall_storage)
+    maxwell = backend.maxwell(
+        op, state, drive, None if isinstance(backend, CUDA) else flux, rhs, wall_storage
+    )
     rk = backend.integrator(state, residual, rhs)
     fields = state.reshape((op.k, op.n, 6))
     directory = (
-        config.get_model_config().set_snapshots_dir() if any(isinstance(o, output.Snapshot) for o in children) else None
+        config.get_model_config().set_snapshots_dir()
+        if any(isinstance(o, output.Snapshot) for o in children)
+        else None
     )
     monitors = FieldMonitors(op, backend, state, children, dt, steps, directory)
-    rk_time = 0.0
-    bulk = None
-
-    def tick():
-        nonlocal rk_time
-        for stage, (a, b, c) in enumerate(zip(RK_A, RK_B, RK_C)):
-            ports.pre_stage(rk_time + c * h)
-            maxwell(stage)
-            for absorb in ports.backing_stages:
-                absorb(a, b, h)
-            if pml_stage is not None:
-                pml_stage(a, b, h)
-            if bulk:
-                bulk.stage(a, b, h)
-            for wave in incident:
-                wave.stage(rk_time + c * h)
-            ports.stage(rk_time + c * h, a, b, h)
-            rk(a, b, h)
-        if op.history_size:
-            maxwell(5)
-        rk_time += h
-
     if plan:
         for port in ports.lumped:
             # V=-L<E> couples all elements in the same physical terminal gap.
             plan.strides[port.elements] = 1
             if port.R and port.beta * h / port.R >= 0.5:
                 raise ValueError("The terminal RC response needs a smaller DGTD AB3 Courant factor")
-        stepper = ABStepper(backend, op, None, plan, state, rhs, drive, flux, wall_storage)
+    # Bind material groups only after terminal gaps have been assigned to
+    # the fine tier, so polarization and fields always advance together.
+    bulk = op.bulk.bind(backend, op, state, rhs, plan) if op.bulk.blocks else None
+    if plan:
+        stepper = ABStepper(backend, op, plan, state, rhs, drive, flux, wall_storage)
         pml.bind_ab(backend, op, stepper, plan, rhs)
-        if op.bulk.blocks:
-            bulk = op.bulk.bind(backend, op, state, rhs, plan)
+        if bulk is not None:
             bulk.bind_ab(backend, stepper, plan, rhs)
         ports.bind_interval_fields(backend, stepper.mean)
         tier_time = {}
@@ -206,14 +188,23 @@ def _advance(backend, op, medium, children, pml, h5):
                 actions.append(partial(interval, stride))
         h5["dgtd"].create_dataset("element_time_stride", data=plan.strides, compression="gzip")
         h5["dgtd"].attrs["integration_dt"] = h
-    elif op.bulk.blocks:
-        bulk = op.bulk.bind(backend, op, state, rhs)
+    integrator = RK4Stepper(
+        maxwell, (rk,), ports, incident, bulk, dynamic_wall=bool(op.history_size), pml=pml_stage
+    )
+
+    def tick():
+        nonlocal rk_time
+        integrator.step(rk_time, h)
+        rk_time += h
+
     stopping = None
     converged = False
     if getattr(medium, "convergence", None) is not None:
         from .convergence import ConvergenceMonitor
 
-        stopping = ConvergenceMonitor(medium.convergence, op, backend, ports, incident, ntff, monitors, dt, steps)
+        stopping = ConvergenceMonitor(
+            medium.convergence, op, backend, ports, incident, ntff, monitors, dt, steps
+        )
     tic = perf_counter()
     for i in range(steps):
         time = i * dt
@@ -227,17 +218,7 @@ def _advance(backend, op, medium, children, pml, h5):
             if ports.hard or ports.networks:
                 # A hard voltage constraint or network capacitance needs the
                 # full unconstrained voltage derivative at the final sample.
-                ports.pre_stage(time)
-                maxwell(0)
-                for absorb in ports.backing_stages:
-                    absorb(0.0, 0.0, 0.0)
-                if pml_stage is not None:
-                    pml_stage(0.0, 0.0, 0.0)
-                if bulk:
-                    bulk.stage(0.0, 0.0, 0.0)
-                for wave in incident:
-                    wave.stage(time)
-                ports.stage(time)
+                integrator.rhs(time)
             break
         rk_time = time
         if plan:
@@ -258,7 +239,11 @@ def _advance(backend, op, medium, children, pml, h5):
     ports.write_hdf5(h5, count)
     monitors.write(h5, count)
     study = getattr(config.sim_config, "study", None)
-    selections = study.codebook.embedded_far_fields if study is not None and study.codebook is not None else ()
+    selections = (
+        study.codebook.embedded_far_fields
+        if study is not None and study.codebook is not None
+        else ()
+    )
     embedded = ntff.write(h5, selections)
     if study is not None:
         study.collect_dgtd(h5, config.sim_config.current_model, embedded)
@@ -277,7 +262,9 @@ def _solve(op, medium, children, pml, h5, model_config, solver):
     context = model_config.device["dev"].make_context()
     try:
         grid = SimpleNamespace(
-            gpuarray=gpuarray, Ex=np.empty(0, dtype=np.float64), dgtd_geometry=SimpleNamespace(op=op)
+            gpuarray=gpuarray,
+            Ex=np.empty(0, dtype=np.float64),
+            dgtd_geometry=SimpleNamespace(op=op),
         )
         backend = CUDA(SimpleNamespace(grid=grid, source_module=SourceModule))
         try:
@@ -302,11 +289,15 @@ def run_domain(scene, model_config, cached_mesh=None):
 
         if not isinstance(study, EigenmodeStudy):
             raise ValueError("Standalone DGTD supports EigenmodeStudy for modal channel activation")
-    spec = region.make_spec((*scene.grid_objects, *scene.output_objects), scene_geometry=scene.geometry_objects)
+    spec = region.make_spec(
+        (*scene.grid_objects, *scene.output_objects), scene_geometry=scene.geometry_objects
+    )
     backend_name = region.solver.backend if region.solver is not None else "auto"
     if backend_name not in (None, "auto", "cython" if solver == "cpu" else "cuda", solver):
         raise ValueError("DGTDSolver backend conflicts with the gprMax.run device selection")
-    medium = SimpleNamespace(materials=[], surface_impedance_models={}, waveforms=[], title="", dgtd_materials=True)
+    medium = SimpleNamespace(
+        materials=[], surface_impedance_models={}, waveforms=[], title="", dgtd_materials=True
+    )
     create_built_in_materials(medium)
     medium.convergence = region.solver.convergence
     medium.rcs_incident_floor_db = region.solver.rcs_incident_floor_db
@@ -317,13 +308,19 @@ def run_domain(scene, model_config, cached_mesh=None):
         if isinstance(obj, (single.OutputDir, single.Title, single.OMPThreads)):
             obj.build(medium)
     if study is not None:
-        children = study.dgtd_children(scene, children, model_config, config.sim_config.current_model)
+        children = study.dgtd_children(
+            scene, children, model_config, config.sim_config.current_model
+        )
     for obj in children:
-        if isinstance(obj, (multi.AddDebyeDispersion, multi.AddLorentzDispersion, multi.AddDrudeDispersion)):
+        if isinstance(
+            obj, (multi.AddDebyeDispersion, multi.AddLorentzDispersion, multi.AddDrudeDispersion)
+        ):
             obj.build(medium)
     mesh = cached_mesh
     if mesh is None:
-        mesh = read_mesh(spec, None, materials=medium.materials, export=config.sim_config.geometry_only)
+        mesh = read_mesh(
+            spec, None, materials=medium.materials, export=config.sim_config.geometry_only
+        )
         from .virtual_guide import attach_virtual_guides
 
         attach_virtual_guides(mesh, spec, children)
@@ -332,7 +329,12 @@ def run_domain(scene, model_config, cached_mesh=None):
 
         register_axes(spec, medium.materials)
     op = DGOperator(
-        mesh, spec, medium.materials, medium.surface_impedance_models, config.sim_config.em_consts["e0"], config.m0
+        mesh,
+        spec,
+        medium.materials,
+        medium.surface_impedance_models,
+        config.sim_config.em_consts["e0"],
+        config.m0,
     )
     op.mesh = mesh
     if op.yee:
@@ -346,11 +348,15 @@ def run_domain(scene, model_config, cached_mesh=None):
                 points = (obj.lower_bound, obj.upper_bound)
             elif isinstance(obj, multi.EigenmodePort):
                 points = (obj.kwargs["p1"], obj.kwargs["p2"])
-            elif isinstance(obj, (multi.VoltageSource, multi.TransmissionLine, multi.NetworkTerminal)):
+            elif isinstance(
+                obj, (multi.VoltageSource, multi.TransmissionLine, multi.NetworkTerminal)
+            ):
                 points = (obj.point,)
             else:
                 continue
-            if np.any(np.asarray(points) < lower - 1e-12) or np.any(np.asarray(points) > upper + 1e-12):
+            if np.any(np.asarray(points) < lower - 1e-12) or np.any(
+                np.asarray(points) > upper + 1e-12
+            ):
                 raise ValueError(f"{type(obj).__name__} enters the coordinate-stretched DGTD PML")
     ticks = 2 if spec.time_integrator == "lts-ab3" else 1
     limits = np.minimum(op.dt_limits, pml.ab_dt_limits)
@@ -370,7 +376,7 @@ def run_domain(scene, model_config, cached_mesh=None):
     if spec.time_integrator != "rk4":
         h = medium.dt / ticks
         strides = np.where((ticks == 2) & (limits >= 2 * h), 2, 1).astype(np.uint8)
-        medium.ab = SimpleNamespace(dt=h, steps=ticks, strides=strides, edges_slow=False)
+        medium.ab = SimpleNamespace(dt=h, steps=ticks, strides=strides)
     for obj in children:
         if isinstance(obj, multi.Waveform):
             obj.build(medium)

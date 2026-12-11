@@ -10,9 +10,8 @@ import pytest
 
 import gprMax as g
 import gprMax.config as config
-from gprMax.materials import Material
 from gprMax.dgtd.operator import read_mesh
-
+from gprMax.materials import Material
 
 BOX = """
 SetFactory("OpenCASCADE");
@@ -28,100 +27,98 @@ def test_invalid_rcs_floor(value):
         g.DGTDSolver(rcs_incident_floor_db=value)
 
 
-def test_nonfinite_coupled_state_is_rejected():
+@pytest.mark.parametrize("field", ["state", "collar_h", "polarization"])
+def test_nonfinite_coupled_state_is_rejected(field):
     from gprMax.dgtd.runtime import DGTDRuntime
 
     state = np.zeros((1 << 20) + 1)
-    runtime = SimpleNamespace(state=state)
+    fields = {"state": state, "collar_h": np.zeros(3), "polarization": np.zeros(4)}
+    runtime = SimpleNamespace(
+        state=state, collar_h=fields["collar_h"], histories=[fields["polarization"]]
+    )
     DGTDRuntime.validate_final_fields(runtime)
-    state[-1] = np.inf
+    fields[field][-1] = np.inf
     with pytest.raises(FloatingPointError, match="coupled DGTD"):
         DGTDRuntime.validate_final_fields(runtime)
 
 
-def test_huygens_filter_preserves_linear_fields_and_removes_nyquist_modes():
-    from gprMax.dgtd.huygens import _yee_interpolation
-
-    points = np.array([[2, 3, 4], [2.5, 3.125, 4.8], [3.7, 2.1, 4.]])
-    ids, sample = _yee_interpolation(points, (8, 8, 8))
-    nodes = np.array(np.unravel_index(ids, (8, 8, 8))).T
-    np.testing.assert_allclose(sample @ np.ones(len(ids)), 1)
-    np.testing.assert_allclose(sample @ nodes, points)
-    for coord in nodes.T:
-        np.testing.assert_allclose(sample @ (-1.)**coord, 0, atol=2e-16)
-
-
-@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
-@pytest.mark.parametrize("object_type", ["terminal", "ntff"])
-def test_huygens_rejects_objects_in_local_absorber(tmp_path, object_type):
-    dx = 0.003
-    scene = g.Scene()
-    for obj in (g.Domain(p1=(20 * dx,) * 3), g.Discretisation(p1=(dx,) * 3),
-                g.PMLThickness(thickness=0), g.TimeWindow(iterations=2), g.OMPThreads(n=1)):
-        scene.add(obj)
-    region = g.SubGridDGTD((9 * dx,) * 3, (11 * dx,) * 3, coupling="huygens", is_os_sep=2, pml_separation_m=dx)
-    region.add(g.PMLThickness(thickness_m=3 * dx))
-    region.add(g.DGTDMesh("coarser", max_frequency=2e9, min_size=dx, max_size=2 * dx))
-    if object_type == "terminal":
-        region.add(g.Waveform(wave_type="sine", amp=1, freq=2e9, id="s"))
-        region.add(g.VoltageSource(p1=(4.5 * dx, 10 * dx, 10 * dx), polarisation="y", resistance=50, waveform_id="s"))
-        message = "port elements overlap"
-    else:
-        region.add(g.NTFFSurface(p1=(4.5 * dx,) * 3, p2=(12 * dx,) * 3, id="box"))
-        region.add(g.NTFFFrequencyTransform("box", "f", [2e9]))
-        message = "NTFF traces overlap"
-    scene.add(region)
-    with pytest.raises(ValueError, match=message):
-        g.run(scenes=[scene], outputfile=tmp_path / "invalid", hide_progress_bars=True, log_level=40)
+def test_solver_defaults_are_resolved_by_the_domain():
+    bounds = dict(p1=(0.03,) * 3, p2=(0.06,) * 3)
+    solver = g.DGTDSolver(field_order=3)
+    for cls, integrator in ((g.SubGridDGTD, "verlet"), (g.DGTDDomain, "rk4")):
+        region = cls(**bounds)
+        region.add(g.Box(**bounds, material_id="free_space"))
+        region.add(g.DGTDMesh(max_frequency=3e9))
+        region.add(solver)
+        spec = region.make_spec()
+        assert spec.order == 3 and spec.time_integrator == integrator
 
 
 @pytest.mark.parametrize("integrator", ["ab3", "lts-ab3"])
-def test_subgrid_integrator_selection(integrator):
-    opts = dict(p1=(0.03,) * 3, p2=(0.06,) * 3)
-    for coupling in ("direct", "huygens"):
-        region = g.SubGridDGTD(**opts, coupling=coupling)
-        region.add(g.DGTDMesh(max_frequency=3e9))
+def test_collar_rejects_standalone_only_integrators(integrator):
+    region = g.SubGridDGTD((0.03,) * 3, (0.06,) * 3)
+    region.add(g.DGTDMesh(max_frequency=3e9))
+    with pytest.raises(ValueError, match="(?i)collar|subgrid"):
         region.add(g.DGTDSolver(time_integrator=integrator))
-        if coupling == "huygens":
-            with pytest.raises(ValueError, match="Huygens.*rk4"):
-                region.make_spec()
-        else:
-            assert region.make_spec().time_integrator == integrator
-            region.add(
-                g.VoltageSource(
-                    p1=(0.045,) * 3, polarisation="z", resistance=50, waveform_id="feed"
-                )
-            )
-            with pytest.raises(ValueError, match="VoltageSource.*rk4"):
-                region.make_spec()
+        region.make_spec()
 
 
-def test_method_specific_subgrid_options():
+def test_native_voltage_source_selects_rk4():
+    region = g.SubGridDGTD((0.03,) * 3, (0.06,) * 3)
+    region.add(g.DGTDMesh(max_frequency=3e9))
+    region.add(
+        g.VoltageSource(p1=(0.045,) * 3, polarisation="z", resistance=50, waveform_id="feed")
+    )
+    assert region.make_spec().time_integrator == "rk4"
+    with pytest.raises(ValueError, match="(?i)rk4"):
+        region.add(g.DGTDSolver(time_integrator="verlet"))
+        region.make_spec()
+
+
+def test_verlet_is_specific_to_the_magnetic_collar():
     bounds = dict(p1=(0.03,) * 3, p2=(0.06,) * 3)
-    direct = g.SubGridDGTD(**bounds)
-    assert direct.coupling == "direct" and direct.is_os_sep is None and direct.absorber is None
-    for option in ({"interface_flux": "characteristic"}, {"interface_time": "held"}, {"filter": False}):
+    region = g.SubGridDGTD(**bounds)
+    region.add(g.DGTDMesh(max_frequency=3e9))
+    region.add(g.DGTDSolver(time_integrator="verlet"))
+    assert region.make_spec().time_integrator == "verlet"
+
+    standalone = g.DGTDDomain(**bounds)
+    standalone.add(g.Box(**bounds, material_id="free_space"))
+    standalone.add(g.DGTDMesh(max_frequency=3e9))
+    with pytest.raises(ValueError, match="(?i)verlet"):
+        standalone.add(g.DGTDSolver(time_integrator="verlet"))
+        standalone.make_spec()
+
+
+@pytest.mark.parametrize(
+    "child",
+    [
+        g.HertzianDipole(p1=(0.045,) * 3, polarisation="z", waveform_id="feed"),
+        g.PMLThickness(thickness_m=0.012),
+    ],
+)
+def test_collar_rejects_host_only_objects(child):
+    region = g.SubGridDGTD((0.03,) * 3, (0.06,) * 3)
+    region.add(g.DGTDMesh(max_frequency=3e9))
+    with pytest.raises(ValueError, match=type(child).__name__):
+        region.add(child)
+        region.make_spec()
+
+
+def test_collar_has_no_method_selection_or_nesting():
+    bounds = dict(p1=(0.03,) * 3, p2=(0.06,) * 3)
+    for option in (
+        "coupling",
+        "exchange",
+        "trace",
+        "interior_flux",
+        "is_os_sep",
+        "absorber",
+        "magnetic_space",
+    ):
         with pytest.raises(TypeError, match="unexpected keyword"):
-            g.SubGridDGTD(**bounds, **option)
-    with pytest.raises(ValueError, match="require Huygens"):
-        g.SubGridDGTD(**bounds, is_os_sep=2)
-    with pytest.raises(ValueError, match="inner-surface corners"):
-        g.SubGridDGTD(coupling="huygens")
-    for gap in (0, 1, True, 2.5):
-        with pytest.raises(ValueError, match="at least two"):
-            g.SubGridDGTD(**bounds, coupling="huygens", is_os_sep=gap)
-    for absorber in ("upml", "none", "graded_loss"):
-        with pytest.raises(ValueError, match="auto"):
-            g.SubGridDGTD(**bounds, coupling="huygens", absorber=absorber)
-    with pytest.raises(ValueError, match="require Huygens"):
-        g.SubGridDGTD(**bounds, absorber="auto")
-    region = g.SubGridDGTD(**bounds, coupling="huygens")
-    assert (region.is_os_sep, region.absorber) == (2, "auto")
-    wider = g.SubGridDGTD(**bounds, coupling="huygens", absorber="auto", is_os_sep=3)
-    assert (wider.is_os_sep, wider.absorber) == (3, "auto")
-    region.add(g.PMLThickness(thickness_m=0.012))
-    with pytest.raises(ValueError, match="one local PML"):
-        region.add(g.PMLThickness(thickness_m=0.010))
+            g.SubGridDGTD(**bounds, **{option: None})
+    region = g.SubGridDGTD(**bounds)
     with pytest.raises(TypeError, match="dgtd"):
         g.SubGridHSG(**bounds, id="fine", dgtd=region)
     with pytest.raises(ValueError):
@@ -130,38 +127,22 @@ def test_method_specific_subgrid_options():
 
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
-def test_huygens_rectangular_mesh_roundtrip(tmp_path):
+def test_collar_rectangular_mesh_roundtrip(tmp_path):
     spacing = np.array([0.002, 0.003, 0.004])
-    inner = np.array([[9, 8, 10], [15, 17, 14]]) * spacing
-    thickness = np.array([0.010, 0.012, 0.016, 0.008, 0.011, 0.014])
-    for stage in ("build", "import", "missing_os", "missing_is"):
+    bounds = np.array([[9, 8, 10], [15, 17, 14]]) * spacing
+    for stage in ("build", "import"):
         scene = g.Scene()
         scene.add(g.Domain(p1=tuple(28 * spacing)))
         scene.add(g.Discretisation(p1=tuple(spacing)))
         scene.add(g.TimeWindow(iterations=2))
         scene.add(g.PMLThickness(thickness=3))
         scene.add(g.OMPThreads(n=2))
-        # Keep the imported mesh bounds fixed while moving only one coupling surface.
-        sep = 3 if stage.startswith("missing") else 2
-        corners = inner + np.array([[1], [-1]]) * spacing if stage == "missing_is" else inner
-        pml = thickness - np.tile(spacing, 2) if stage == "missing_os" else thickness
-        region = g.SubGridDGTD(*corners, coupling="huygens", is_os_sep=sep, pml_separation_m=0.006)
-        region.add(g.PMLThickness(thickness_m=pml))
+        region = g.SubGridDGTD(*bounds)
         if stage == "build":
             region.add(g.DGTDMesh(preset="coarse", max_frequency=2e9, max_size=0.008))
         else:
             region.add(g.GmshGeometry(tmp_path / "build.dgtd.msh"))
         scene.add(region)
-        if stage.startswith("missing"):
-            label = "outer" if stage == "missing_os" else "inner"
-            with pytest.raises(ValueError, match=f"Huygens {label} surface"):
-                g.run(
-                    scenes=[scene],
-                    outputfile=tmp_path / stage,
-                    geometry_only=True,
-                    cpu_precision="double",
-                )
-            continue
         g.run(
             scenes=[scene],
             outputfile=tmp_path / stage,
@@ -171,12 +152,10 @@ def test_huygens_rectangular_mesh_roundtrip(tmp_path):
         )
     with h5py.File(tmp_path / "import.h5") as handle:
         result = handle["dgtd"]
-        outer = inner + np.array([[-1], [1]]) * 2 * spacing
-        bounds = outer + np.array([[-1], [1]]) * (0.006 + thickness.reshape(2, 3))
         vertices = result["vertices"][:]
         np.testing.assert_allclose([vertices.min(axis=0), vertices.max(axis=0)], bounds)
-        np.testing.assert_allclose(result.attrs["outer_bounds_m"], outer)
         assert result.attrs["mesh_mode"] == "imported"
+        assert result.attrs["coupling"] == "magnetic_collar"
 
 
 def test_nine_presets_and_degree(tmp_path):
@@ -201,7 +180,7 @@ def test_nine_presets_and_degree(tmp_path):
     assert g.DGTDMesh("very coarse").preset == "extra_coarse"
 
 
-def test_imported_cad_sizing_and_required_port_termination(tmp_path):
+def test_imported_cad_sizing(tmp_path):
     geo = tmp_path / "box.geo"
     geo.write_text(BOX)
     owner = g.SubGridDGTD()
@@ -212,6 +191,37 @@ def test_imported_cad_sizing_and_required_port_termination(tmp_path):
     with pytest.raises(ValueError, match="CAD-only"):
         g.DGTDMesh(preset=None, max_size=1e-3)
 
+
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
+def test_host_ntff_checks_the_imported_collar_without_explicit_bounds(tmp_path):
+    geo = tmp_path / "box.geo"
+    geo.write_text(BOX)
+    region = g.SubGridDGTD(id="device")
+    region.add(g.GmshGeometry(geo, length_scale=0.001))
+    region.add(g.DGTDMesh(preset=None))
+    scene = g.Scene()
+    for obj in (
+        g.Domain(p1=(0.09,) * 3),
+        g.Discretisation(p1=(0.003,) * 3),
+        g.TimeWindow(iterations=8),
+        g.PMLThickness(thickness=4),
+        g.OMPThreads(2),
+        region,
+        g.NTFFSurface(p1=(0.024,) * 3, p2=(0.042,) * 3, id="cut"),
+        g.NTFFFrequencyTransform(surface_id="cut", id="xf", frequencies=[2e9]),
+    ):
+        scene.add(obj)
+    with pytest.raises(ValueError, match="coupling surface of subgrid 'device'"):
+        g.run(scenes=[scene], geometry_only=True, outputfile=tmp_path / "cut", log_level=40)
+
+
+@pytest.mark.parametrize("owner_type", [g.DGTDDomain, g.SubGridDGTD])
+def test_port_requires_termination(tmp_path, owner_type):
+    geo = tmp_path / "box.geo"
+    geo.write_text(BOX if owner_type is g.SubGridDGTD else BOX.replace('"yee"', '"pec"'))
+    owner = owner_type()
+    owner.add(g.GmshGeometry(geo))
+    owner.add(g.DGTDMesh(preset=None))
     owner.add(g.EigenmodePort(port=1, p1=(36, 36, 36), p2=(48, 48, 36), direction="+", modes=1))
     with pytest.raises(ValueError, match="VirtualWaveguide or pml_backing"):
         owner.make_spec()
@@ -219,11 +229,42 @@ def test_imported_cad_sizing_and_required_port_termination(tmp_path):
     owner.make_spec()
 
 
+def test_closed_yee_ntff_requires_the_driven_dg_volume_inside():
+    from gprMax.ntff.closures import ResolvedKSIRClosure
+    from gprMax.ntff.interface import validate_ntff_source_enclosure
+    from gprMax.ntff.surfaces import build_component_surface
+
+    region = g.SubGridDGTD((0.06,) * 3, (0.09,) * 3, id="device")
+    link = SimpleNamespace(lo=np.full(3, 6), hi=np.full(3, 9))
+    grid = SimpleNamespace(
+        dl=(0.01,) * 3, dgtd_region=region, dgtd_geometry=SimpleNamespace(link=link)
+    )
+    model = SimpleNamespace(G=grid, subgrids=[])
+    closure = ResolvedKSIRClosure("closed", (), (), True, True)
+
+    def check(lower, upper):
+        surface = build_component_surface("Ez", (lower,) * 3, (upper,) * 3, grid.dl, (25,) * 3)
+        grid.ntff_monitors = [
+            SimpleNamespace(name="box", surfaces={"Ez": surface}, closure=closure)
+        ]
+        validate_ntff_source_enclosure(model, grid)
+
+    check(12, 18)  # A passive box can be disjoint.
+    region.add(
+        g.VoltageSource(p1=(0.075,) * 3, polarisation="x", resistance=50, waveform_id="feed")
+    )
+    check(3, 12)
+    with pytest.raises(ValueError, match="device"):
+        check(12, 18)
+
+
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 def test_signed_domain_measured_bounds(tmp_path, monkeypatch):
     geo = tmp_path / "negative.geo"
     geo.write_text(BOX.replace("36,36,36", "-6,-6,-6").replace('"yee"', '"pec"'))
-    monkeypatch.setattr(config, "sim_config", SimpleNamespace(em_consts=config.SimulationConfig.em_consts))
+    monkeypatch.setattr(
+        config, "sim_config", SimpleNamespace(em_consts=config.SimulationConfig.em_consts)
+    )
     origin = (-0.010, 0.020, 0.001)
     owner = g.DGTDDomain(p1=np.subtract(origin, 0.006), p2=np.add(origin, 0.006))
     owner.add(g.GmshGeometry(geo, length_scale=0.001, origin=origin))
@@ -250,34 +291,60 @@ def test_signed_domain_measured_bounds(tmp_path, monkeypatch):
         read_mesh(wrong.make_spec(), materials=[Material(0, "free_space")])
 
 
-@pytest.mark.parametrize("origin", [1, (1, 2), (1, 2, 3, 4), (0, np.nan, 0), (np.inf, 0, 0), ("a", "b", "c")])
+@pytest.mark.parametrize(
+    "origin", [1, (1, 2), (1, 2, 3, 4), (0, np.nan, 0), (np.inf, 0, 0), ("a", "b", "c")]
+)
 def test_invalid_geometry_origin(origin):
     with pytest.raises(ValueError, match="origin"):
         g.GmshGeometry("box.geo", origin=origin)
 
 
-def _run_coupled(tmp_path, huygens, gpu=None, order=2):
+def _run_coupled(tmp_path, drive, gpu=None, order=2):
     geo = tmp_path / "dk.geo"
     geo.write_text(BOX.replace("36,36,36", "-6,-6,-6"))
     scene = g.Scene()
     for obj in (
         g.Domain(p1=(0.09,) * 3),
         g.Discretisation(p1=(0.003,) * 3),
-        g.TimeWindow(iterations=16),
+        g.TimeWindow(iterations=32),
+        g.TimeStepStabilityFactor(f=0.5),
         g.PMLThickness(thickness=4),
         g.OMPThreads(2),
+        g.Rx(p1=(0.057, 0.042, 0.042), outputs=["Ez"]),
     ):
         scene.add(obj)
-    region = g.SubGridDGTD(
-        p1=(0.036,) * 3, p2=(0.048,) * 3, id="core", coupling="huygens" if huygens else "direct",
-    )
+    region = g.SubGridDGTD((0.036,) * 3, (0.048,) * 3, id="core")
     if order != 2:
         region.add(g.DGTDSolver(field_order=order))
-    if not huygens:
-        region.add(g.GmshGeometry(geo, length_scale=0.001, origin=(0.042,) * 3))
-    region.add(g.DGTDMesh("coarse", match_yee=not huygens))
-    region.add(g.Waveform(wave_type="sine", freq=2e9, amp=1, id="drive"))
-    region.add(g.VoltageSource(p1=(0.042,) * 3, polarisation="z", resistance=500, waveform_id="drive", id="feed"))
+    region.add(g.GmshGeometry(geo, length_scale=0.001, origin=(0.042,) * 3))
+    region.add(g.DGTDMesh("coarse", match_yee=True))
+    waveform = g.Waveform(wave_type="sine", freq=2e9, amp=1, id="drive")
+    native = drive != "host"
+    (region if native else scene).add(waveform)
+    if drive == "voltage":
+        region.add(
+            g.VoltageSource(
+                p1=(0.042,) * 3, polarisation="z", resistance=500, waveform_id="drive", id="feed"
+            )
+        )
+        signal = "ports/feed/Vtotal"
+    elif drive == "line":
+        region.add(
+            g.TransmissionLine(
+                p1=(0.042,) * 3, polarisation="z", resistance=500, waveform_id="drive"
+            )
+        )
+        signal = "tls/tl1/Vtotal"
+    elif drive == "network":
+        region.add(g.RationalNetwork("load", conductance=0.002))
+        region.add(g.NetworkTerminal((0.042,) * 3, "z", "load", "feed"))
+        region.add(g.NetworkExcitation("feed", "drive"))
+        region.add(g.NetworkPort("feed", spectrum_limit="nyquist"))
+        signal = "ports/feed/Vtotal"
+    else:
+        scene.add(g.HertzianDipole(p1=(0.024, 0.042, 0.042), polarisation="z", waveform_id="drive"))
+        region.add(g.Rx(p1=(0.042,) * 3, outputs=["Ez"]))
+        signal = "rxs/rx1/Ez"
     region.add(g.NTFFSurface(p1=(0.038,) * 3, p2=(0.046,) * 3, id="box"))
     region.add(g.NTFFFrequencyTransform(surface_id="box", id="xf", frequencies=[2e9]))
     region.add(g.NTFFFarField(theta=90, phi=0, transform_id="xf", id="broadside"))
@@ -296,39 +363,40 @@ def _run_coupled(tmp_path, huygens, gpu=None, order=2):
     with h5py.File(output.with_suffix(".h5")) as h5:
         group = h5["dgtd"]
         assert group.attrs["id"] == "core"
-        assert group.attrs["coupling"] == region.coupling
-        if huygens:
-            assert group.attrs["huygens_filter"]
-            assert group.attrs["absorber"] == "auto" and group.attrs["local_absorber"] == "graded_loss"
-            assert group.attrs["is_os_sep"] == 2
-            np.testing.assert_allclose(group.attrs["inner_bounds_m"], (region.p1, region.p2))
-            np.testing.assert_allclose(group.attrs["outer_bounds_m"], [(0.030,) * 3, (0.054,) * 3])
-            assert "subgrids" not in h5
-        else:
-            np.testing.assert_array_equal(group.attrs["origin"], (0.042,) * 3)
-            np.testing.assert_allclose(group["vertices"][:].min(axis=0), region.p1)
+        assert group.attrs["coupling"] == "magnetic_collar"
+        assert group.attrs["yee_exchange"] == "magnetic_collar"
+        assert group.attrs["yee_trace"] == "mass_corrected"
+        assert group.attrs["interior_flux"] == ("upwind" if native else "centered")
+        assert group.attrs["magnetic_space"] == "nodal"
+        assert group.attrs["time_integrator"] == ("rk4" if native else "verlet")
+        np.testing.assert_array_equal(group.attrs["origin"], (0.042,) * 3)
+        np.testing.assert_allclose(group["vertices"][:].min(axis=0), region.p1)
         assert group.attrs["order"] == order
         assert json.loads(group.attrs["mesh_sizing"])["preset"] == "coarse"
-        v = group["ports/feed/Vtotal"][:]
-        e = group["ntff/box/frequency/xf/far_field/broadside/fields/Etheta"][:]
-        assert len(v) == 16 and np.isfinite(v).all() and np.max(abs(v)) > 0
-        assert np.isfinite(e).all() and np.max(abs(e)) > 0
-        return v, e
+        received = group[signal][:]
+        transmitted = h5["rxs/rx1/Ez"][:]
+        far_field = group["ntff/box/frequency/xf/far_field/broadside/fields/Etheta"][:]
+        assert len(received) == 32 and np.isfinite(received).all() and np.max(abs(received)) > 0
+        assert np.isfinite(transmitted).all() and np.max(abs(transmitted)) > 0
+        assert np.isfinite(far_field).all() and np.max(abs(far_field)) > 0
+        return received, transmitted, far_field
 
 
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
-@pytest.mark.parametrize("huygens", [False, True])
-def test_coupled_api(tmp_path, huygens):
-    _run_coupled(tmp_path, huygens)
+@pytest.mark.parametrize("drive", ["host", "voltage", "line", "network"])
+def test_coupled_api(tmp_path, drive):
+    _run_coupled(tmp_path, drive)
 
 
 @pytest.mark.gpu
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
-@pytest.mark.parametrize("huygens,order", [(False, 2), (True, 2), (True, 4)])
-def test_coupled_api_cuda(tmp_path, huygens, order, gpu_device):
-    cpu = _run_coupled(tmp_path, huygens, order=order)
-    gpu = _run_coupled(tmp_path, huygens, gpu_device, order)
+@pytest.mark.parametrize(
+    "drive,order", [("host", 2), ("voltage", 2), ("voltage", 4), ("network", 2)]
+)
+def test_coupled_api_cuda(tmp_path, drive, order, gpu_device):
+    cpu = _run_coupled(tmp_path, drive, order=order)
+    gpu = _run_coupled(tmp_path, drive, gpu_device, order)
     for expected, actual in zip(cpu, gpu):
         np.testing.assert_allclose(actual, expected, rtol=1e-7, atol=np.max(abs(expected)) * 1e-8)

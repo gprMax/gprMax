@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 
 import numpy as np
+
 import gprMax as g
 
 
@@ -12,6 +13,7 @@ def build_scene(*, hybrid=False, preset="coarser", duration=3e-9, yee_ntff=None,
         raise ValueError("Choose ramahi or equivalent-current for the exterior Yee NTFF")
     if yee_ntff and not hybrid:
         raise ValueError("Yee NTFF requires the hybrid domain")
+
     def point(*coords):
         return tuple(v + (0.064 if hybrid else 0.0) for v in coords)
 
@@ -30,15 +32,26 @@ def build_scene(*, hybrid=False, preset="coarser", duration=3e-9, yee_ntff=None,
         region.add(g.PMLThickness(thickness_m=0.012))
     cad = "dgtd_horn_hybrid.geo" if hybrid else "dgtd_horn.geo"
     region.add(
-        g.GmshGeometry(mesh_file or Path(__file__).with_name(cad), boundaries={"outer": "yee" if hybrid else "pec", "feed": "pec"})
+        g.GmshGeometry(
+            mesh_file or Path(__file__).with_name(cad),
+            boundaries={"outer": "yee" if hybrid else "pec", "feed": "pec"},
+        )
     )
     if mesh_file is None:
         region.add(g.DGTDMesh(preset=preset, max_frequency=12e9))
     region.add(g.DGTDSolver())
-    region.add(g.EigenmodeBand(id="band", fmin=8e9, fmax=12e9, points=41, frequencies=tuple(np.linspace(8e9, 12e9, 9))))
+    region.add(
+        g.EigenmodeBand(
+            id="band", fmin=8e9, fmax=12e9, points=41, frequencies=tuple(np.linspace(8e9, 12e9, 9))
+        )
+    )
     region.add(
         g.EigenmodePort(
-            port=1, p1=point(-0.01143, -0.00508, -0.020), p2=point(0.01143, 0.00508, -0.020), direction="+", modes=(1,)
+            port=1,
+            p1=point(-0.01143, -0.00508, -0.020),
+            p2=point(0.01143, 0.00508, -0.020),
+            direction="+",
+            modes=(1,),
         )
     )
     region.add(g.VirtualWaveguide(port=1, length_cells=24, pml_cells=10, source_clearance_cells=5))
@@ -53,7 +66,10 @@ def build_scene(*, hybrid=False, preset="coarser", duration=3e-9, yee_ntff=None,
     transform = g.KSIRFrequencyTransform if ramahi else g.NTFFFrequencyTransform
     observer.add(
         transform(
-            surface_id="surface", id="band", frequencies=(8e9, 9e9, 10e9, 11e9, 12e9), save_surface_dft=False
+            surface_id="surface",
+            id="band",
+            frequencies=(8e9, 9e9, 10e9, 11e9, 12e9),
+            save_surface_dft=False,
         )
     )
     outputs = ("Etheta", "Ephi", "directivity_dbi")
@@ -81,8 +97,13 @@ def build_scene(*, hybrid=False, preset="coarser", duration=3e-9, yee_ntff=None,
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hybrid", action="store_true")
-    parser.add_argument("--yee-ntff", nargs="?", const="ramahi", choices=("ramahi", "equivalent-current"),
-                        help="Sample exterior Yee fields using the selected transform (default Ramahi)")
+    parser.add_argument(
+        "--yee-ntff",
+        nargs="?",
+        const="ramahi",
+        choices=("ramahi", "equivalent-current"),
+        help="Sample exterior Yee fields using the selected transform (default Ramahi)",
+    )
     parser.add_argument("--mesh-file", type=Path, help="Reuse an existing physical-group Gmsh mesh")
     parser.add_argument("--geometry-only", action="store_true")
     parser.add_argument("--gpu", type=int, help="CUDA device index (default is Cython/OpenMP)")
@@ -90,8 +111,14 @@ if __name__ == "__main__":
     parser.add_argument("--preset", choices=g.DGTDMesh.presets, default="coarser")
     parser.add_argument("--ns", type=float, default=3.0, help="time window in nanoseconds")
     args = parser.parse_args()
-    model = build_scene(hybrid=args.hybrid, preset=args.preset, duration=args.ns * 1e-9,
-                        yee_ntff=args.yee_ntff, mesh_file=args.mesh_file)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    model = build_scene(
+        hybrid=args.hybrid,
+        preset=args.preset,
+        duration=args.ns * 1e-9,
+        yee_ntff=args.yee_ntff,
+        mesh_file=args.mesh_file,
+    )
     options = {} if args.gpu is None else {"gpu": [args.gpu]}
     g.run(
         scenes=[model],

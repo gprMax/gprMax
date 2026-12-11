@@ -14,11 +14,14 @@ DGTD and Yee–DGTD subgrids
 
 * :doc:`DGTD` solves Maxwell's equations on a Gmsh mesh with P1–P4 fields
   (P2 by default) on Cython/OpenMP or CUDA.
-* :doc:`DGTD_subgrid` couples the tetrahedral mesh to a Yee host. Direct
-  coupling uses alternating flux and symmetric time exchange. Experimental
-  Huygens coupling fits both transfer surfaces, spaces them at least two
-  host cells apart and adds a graded absorber automatically.
-  :ref:`dgtd-subgrid-ringdown` documents the measured drift in closed cavities.
+* :doc:`DGTD_subgrid` couples a tetrahedral mesh to a Yee host
+  through a lossless magnetic collar. The DG volume supports conductivity,
+  Cartesian diagonal materials and multipole Debye, Lorentz or Drude
+  electric dispersion. Place the box faces on Yee grid planes and the
+  exterior PML on the host. The default ``DGTDSolver(time_integrator="auto")``
+  selects Störmer–Verlet for passive scatterers and RK4 for native DG
+  sources, ports, network terminals and impedance walls. See
+  :ref:`dgtd-subgrid-ringdown` for closed-cavity energy measurements.
 
 Execution
 ---------

@@ -4,7 +4,6 @@ import argparse
 import csv
 import json
 import sys
-from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,19 +14,146 @@ import numpy as np
 
 import gprMax as g
 from gprMax import config
-from gprMax.dgtd.runtime import DGGeometry
+from gprMax.dgtd.backends import OpenMP
 from gprMax.solvers import Solver
 
 
-def run(output, method, order, steps, interval, gpu=None, host_courant=None, loaded=False, diagnostic_no_absorber=False):
+def _exterior_fractions(shape, link):
+    """Yee dual volumes outside the DG box for each staggered component."""
+    cells = np.moveaxis(np.indices(shape), 0, -1)
+    unit = np.eye(3, dtype=int)
+
+    def inside(offset):
+        return np.all((cells - offset >= link.lo) & (cells - offset < link.hi), axis=-1)
+
+    e, h = [], []
+    for c in range(3):
+        a, b = (c + 1) % 3, (c + 2) % 3
+        e.append(
+            1
+            - sum(
+                inside(i * unit[a] + j * unit[b]).astype(float) for i in range(2) for j in range(2)
+            )
+            / 4
+        )
+        h.append(1 - (inside(0).astype(float) + inside(unit[c])) / 2)
+    return e, h
+
+
+def _leapfrog_energy(fields, fractions, dx, dt):
+    """Post-step E^n and H^(n-1/2) in the lossless closed benchmark cavity."""
+    result = 0.0
+    for c in range(3):
+        a, b = (c + 1) % 3, (c + 2) % 3
+        curl = (
+            (np.roll(fields[b], -1, axis=a) - fields[b])
+            - (np.roll(fields[a], -1, axis=b) - fields[a])
+        ) / dx
+        h = fields[3 + c]
+        result += config.e0 * np.sum(fractions[0][c] * fields[c] ** 2)
+        result += config.m0 * np.sum(fractions[1][c] * h * (h - dt / config.m0 * curl))
+    return 0.5 * dx**3 * result
+
+
+def _magnetic_divergence(op, u, dx):
+    """Dimensionless element-interior div(B) and normal jumps on two-sided DG faces."""
+    permeability = 1 / op.bulk.inverse_mass(np.arange(op.k))[:, 3:]
+    b = u[:, :, 3:] * permeability[:, None, :]
+    div = np.einsum("krc,rij,kjc->ki", op.inverse, op.ref.derivative, b, optimize=True)
+    volume = np.abs(np.linalg.det(op.xyz[:, 1:] - op.xyz[:, :1]))
+    div2 = volume @ np.sum(div * (div @ op.ref.mass), axis=1)
+    b2 = volume @ np.sum(b * (op.ref.mass @ b), axis=(1, 2))
+    k, f = np.where(op.plus[:, :, 0] >= 0)
+    local = b[k[:, None], op.ref.faces[f]]
+    neighbor = b.reshape(-1, 3)[op.plus[k, f]]
+    jump = np.einsum("fc,fnc->fn", op.faces[k, f, :3], local - neighbor)
+    area = op.faces[k, f, 3] * volume[k]
+    mass = op.ref.triangle.mass
+    jump2 = area @ np.sum(jump * (jump @ mass), axis=1)
+    trace2 = area @ np.sum(local * (mass @ local), axis=(1, 2))
+    if min(b2, trace2) > 0:
+        return dict(
+            dg_broken_div_b=float(dx * np.sqrt(max(0, div2) / b2)),
+            dg_normal_b_jump=float(np.sqrt(max(0, jump2) / trace2)),
+        )
+    return {}
+
+
+class CollarEnergy:
+    """Evaluate the collar invariant independently of the integration kernels."""
+
+    def __init__(self, grid, dx):
+        geometry = grid.dgtd_geometry
+        self.link = link = geometry.link
+        self.op = op = geometry.op
+        self.dx = dx
+        self.host_dt = grid.dt
+        self.dg_dt = geometry.dt
+        det = np.abs(np.linalg.det(op.xyz[:, 1:] - op.xyz[:, :1]))
+        self.weights = 0.5 * det[:, None] / op.bulk.inverse_mass(np.arange(op.k))
+
+        # The native collar H samples advance on the fine clock. Count each
+        # exactly once, using its synchronised value in place of a host sample.
+        electric, magnetic = _exterior_fractions(grid.Ex.shape, link)
+        magnetic = np.array(magnetic)
+        self.h_weights = 0.5 * dx**3 * config.m0 * magnetic.ravel()[link.h_ids]
+        magnetic.ravel()[link.h_ids] = 0
+        self.fractions = electric, magnetic
+
+        self.state = np.zeros(op.size)
+        self.rate = np.zeros(op.size)
+        self.trace = np.zeros(link.drive.shape[0])
+        self.curl = OpenMP(1).maxwell(
+            op, self.state, self.trace, np.zeros(24 * op.k * op.nf), self.rate
+        )
+
+    def measure(self, fields, state, collar_h):
+        """Return DG, nonoverlapping and time-step-corrected energies in joules."""
+        op, link = self.op, self.link
+        self.state[:] = state[: op.size]
+        u = self.state.reshape(op.k, op.n, 6)
+        energy = np.sum(np.einsum("knc,knc->kc", u, op.ref.mass @ u) * self.weights)
+        exclusive = _leapfrog_energy(fields, self.fractions, self.dx, self.host_dt) + energy
+        exclusive += self.h_weights @ collar_h**2
+
+        # Evaluate the fast magnetic shear with the host-side Maxwell curl
+        # and the slow shear with the exterior Yee electric stencil.
+        edges = state[op.size :]
+        self.trace[:] = link.drive @ edges
+        self.curl()
+        rate = self.rate.reshape(op.k, op.n, 6)[:, :, 3:]
+        squared = np.einsum("knc,knc->kc", rate, op.ref.mass @ rate)
+        fast = (
+            np.sum(squared * self.weights[:, 3:])
+            + self.h_weights @ (link.collar_inner @ edges) ** 2
+        )
+        outer_e = np.asarray(fields[:3]).ravel()[link.outer_e_ids]
+        slow = self.h_weights @ (link.collar_outer @ outer_e) ** 2
+        modified = exclusive - 0.25 * (self.dg_dt**2 * fast + self.host_dt**2 * slow)
+        return energy, exclusive, modified
+
+
+def run(
+    output,
+    order,
+    steps,
+    interval,
+    gpu=None,
+    *,
+    host_courant=0.5,
+    loaded=False,
+    pec=False,
+    probes=False,
+    frequency_ghz=None,
+):
+    """Run the collar case, or the Yee-only vacuum reference when order is None."""
     if steps < 1 or interval < 1:
         raise ValueError("steps and interval must both be positive")
-    if method not in ("direct", "huygens", "yee"):
-        raise ValueError("Choose direct, huygens or the Yee reference")
-    if diagnostic_no_absorber and method != "huygens":
-        raise ValueError("The absorber-off control requires a Huygens subgrid")
-    if host_courant is None:
-        host_courant = 0.5 if method == "direct" else 1.0
+    if loaded and pec:
+        raise ValueError("Choose either a dielectric or PEC inclusion")
+    if order is None and (loaded or pec):
+        raise ValueError("The half-cell inclusion requires a conforming DG mesh")
+    method = "yee" if order is None else "magnetic_collar"
     dx = 0.003
     inner = np.array([[9, 9, 9], [11, 11, 11]]) * dx
     scene = g.Scene()
@@ -37,36 +163,53 @@ def run(output, method, order, steps, interval, gpu=None, host_courant=None, loa
     scene.add(g.OMPThreads(n=1))
     scene.add(g.PMLThickness(thickness=0))
     scene.add(g.TimeWindow(iterations=steps))
-    frequency = 4e9 if loaded else 8e9
+    frequency = 4e9 if loaded or pec else 8e9
+    if frequency_ghz is not None:
+        if not np.isfinite(frequency_ghz) or frequency_ghz <= 0:
+            raise ValueError("Source frequency must be finite and positive")
+        frequency = frequency_ghz * 1e9
     scene.add(g.Waveform(id="pulse", wave_type="ricker", amp=1, freq=frequency))
     stop = 3.2 / frequency
-    scene.add(g.HertzianDipole(p1=(4 * dx, 6 * dx, 7 * dx), polarisation="z",
-                              waveform_id="pulse", start=0, stop=stop))
-    if loaded:
-        scene.add(g.Material(id="dielectric", er=4, mr=1, se=0, sm=0))
-        inclusion = g.Box(p1=(9.5 * dx,) * 3, p2=(10.5 * dx,) * 3, material_id="dielectric")
-        if method == "yee":
-            raise ValueError("The half-cell dielectric inclusion requires a conforming DG mesh")
-    if method != "yee":
-        if method == "huygens":
-            region = g.SubGridDGTD(*inner, coupling="huygens", pml_separation_m=dx)
-            region.add(g.PMLThickness(thickness_m=3 * dx))
-        else:
-            region = g.SubGridDGTD(*inner)
+    scene.add(
+        g.HertzianDipole(
+            p1=(4 * dx, 6 * dx, 7 * dx), polarisation="z", waveform_id="pulse", start=0, stop=stop
+        )
+    )
+    if probes:
+        for name, indices in (("west", (5, 8, 10)), ("east", (14, 13, 11))):
+            scene.add(g.Rx(id=name, p1=tuple(dx * np.asarray(indices)), outputs=("Ex", "Ey", "Ez")))
+    if order is not None:
+        region = g.SubGridDGTD(*inner)
         if loaded:
-            region.add(inclusion)
+            scene.add(g.Material(id="dielectric", er=4, mr=1, se=0, sm=0))
+        if loaded or pec:
+            region.add(
+                g.Box(
+                    p1=(9.5 * dx,) * 3,
+                    p2=(10.5 * dx,) * 3,
+                    material_id="pec" if pec else "dielectric",
+                )
+            )
         region.add(g.DGTDMesh("coarser", max_frequency=8e9, min_size=dx, max_size=2 * dx))
         region.add(g.DGTDSolver(field_order=order))
         scene.add(region)
     output.mkdir(parents=True, exist_ok=True)
-    prefix = output / ("yee" if method == "yee" else f"{method}_p{order}")
-    if diagnostic_no_absorber:
-        prefix = prefix.with_name(prefix.name + "_no_absorber")
+    prefix = output / ("yee" if order is None else f"collar_p{order}")
     if any(prefix.with_suffix(ext).exists() for ext in (".csv", ".json", ".h5")):
         raise FileExistsError(f"Choose a new output directory for {prefix.name}")
-    report = dict(method=method, order=order, host_steps_requested=steps, source_stop_s=stop,
-                  sample_interval=interval, backend="OpenMP" if gpu is None else "CUDA", precision="double",
-                  host_courant=host_courant, dielectric_inclusion=loaded, source_frequency_hz=frequency)
+    report = dict(
+        method=method,
+        order=order,
+        host_steps_requested=steps,
+        source_stop_s=stop,
+        sample_interval=interval,
+        backend="OpenMP" if gpu is None else "CUDA",
+        precision="double",
+        host_courant=host_courant,
+        dielectric_inclusion=loaded,
+        pec_inclusion=pec,
+        source_frequency_hz=frequency,
+    )
     original = Solver._solve
 
     class GrowthDetected(Exception):
@@ -74,24 +217,41 @@ def run(output, method, order, steps, interval, gpu=None, host_courant=None, loa
 
     def measured(solver, iterator):
         grid = solver.updates.grid
-        dg = solver.direct_dgtd
-        report.update(host_dt_s=grid.dt, source_frequency_hz=frequency,
-                      host_spacing_m=dx, host_cells=[20, 20, 20], growth_energy_factor=1e6)
+        dg = solver.dgtd
+        report.update(
+            host_dt_s=grid.dt,
+            source_frequency_hz=frequency,
+            host_spacing_m=dx,
+            host_cells=[20, 20, 20],
+            growth_energy_factor=1e6,
+        )
         if dg is not None:
-            op = grid.dgtd_geometry.op
-            det = np.abs(np.linalg.det(op.xyz[:, 1:] - op.xyz[:, :1]))
-            weights = 0.5 * det[:, None] / op.bulk.inverse_mass(np.arange(op.k))
+            monitor = CollarEnergy(grid, dx)
+            op = monitor.op
             report.update(tetrahedra=op.k, dg_steps_per_host=2 * dg.steps, mesh_hash=op.mesh_hash)
             metadata = grid.dgtd_geometry.metadata
-            keys = ("interface_flux", "interface_time") if method == "direct" else (
-                "huygens_filter", "absorber", "local_absorber", "is_os_sep"
+            keys = (
+                "interface_flux",
+                "interface_time",
+                "interior_flux",
+                "yee_trace",
+                "time_integrator",
+                "yee_exchange",
+                "magnetic_space",
             )
             report.update((key, metadata[key]) for key in keys)
-        # Monitor the two grids separately because the Huygens overlap carries two fields.
-        # The Yee value is a positive staggered field norm on the stored grid.
         with prefix.with_suffix(".csv").open("x", newline="") as file:
             writer = csv.writer(file)
-            writer.writerow(("step", "time_s", "yee_field_energy_J", "dg_field_energy_J"))
+            writer.writerow(
+                (
+                    "step",
+                    "time_s",
+                    "yee_field_energy_J",
+                    "dg_field_energy_J",
+                    "exclusive_leapfrog_energy_J",
+                    "modified_energy_J",
+                )
+            )
 
             def sampled():
                 peak = 0.0
@@ -102,23 +262,38 @@ def run(output, method, order, steps, interval, gpu=None, host_courant=None, loa
                         continue
                     with np.errstate(over="ignore", invalid="ignore"):
                         yee = 0.0
+                        fields = []
                         for name in ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz"):
-                            field = getattr(grid, name) if gpu is None else getattr(grid, name + "_dev").get()
+                            field = (
+                                getattr(grid, name)
+                                if gpu is None
+                                else getattr(grid, name + "_dev").get()
+                            )
                             factor = config.e0 if name[0] == "E" else config.m0
+                            fields.append(field)
                             yee += 0.5 * dx**3 * factor * np.sum(field**2)
-                        energy = 0.0
-                        if dg is not None:
-                            u = dg.state[:op.size]
-                            u = (u if gpu is None else u.get()).reshape(op.k, op.n, 6)
-                            energy = np.sum(np.einsum("knc,knc->kc", u, op.ref.mass @ u) * weights)
-                    writer.writerow((n, n * grid.dt, yee, energy))
+                        if dg is None:
+                            energy = 0.0
+                            exclusive = modified = _leapfrog_energy(
+                                fields, ((1,) * 3, (1,) * 3), dx, grid.dt
+                            )
+                        else:
+                            state = dg.state if gpu is None else dg.state.get()
+                            h = dg.collar_h if gpu is None else dg.collar_h.get()
+                            energy, exclusive, modified = monitor.measure(fields, state, h)
+                            if n == steps:
+                                u = monitor.state.reshape(op.k, op.n, 6)
+                                report.update(_magnetic_divergence(op, u, dx))
+                    writer.writerow((n, n * grid.dt, yee, energy, exclusive, modified))
                     file.flush()
                     level = yee + energy
                     report["last_sample_step"] = n
                     if n * grid.dt <= stop + 2 * interval * grid.dt:
                         peak = max(peak, level)
                         report["reference_peak_J"] = float(peak)
-                    if not np.isfinite(level) or (peak > 0 and level > 1e6 * peak):
+                    if not np.isfinite([level, exclusive, modified]).all() or (
+                        peak > 0 and level > 1e6 * peak
+                    ):
                         report["outcome"] = "growth threshold exceeded"
                         raise GrowthDetected
                 if peak <= 0:
@@ -127,22 +302,16 @@ def run(output, method, order, steps, interval, gpu=None, host_courant=None, loa
 
             original(solver, sampled())
 
-    with ExitStack() as hooks:
-        hooks.enter_context(patch.object(Solver, "_solve", measured))
-        if diagnostic_no_absorber:
-            # Use the same mesh, step and PEC cap. Disable damping only after
-            # geometry setup so this control cannot change the DG step count.
-            prepare = DGGeometry.__init__
-
-            def prepare_control(geometry, grid):
-                prepare(geometry, grid)
-                geometry.huygens.loss_rate.fill(0)
-                geometry.metadata.update(absorber="diagnostic_off", local_absorber="none")
-
-            hooks.enter_context(patch.object(DGGeometry, "__init__", prepare_control))
+    with patch.object(Solver, "_solve", measured):
         try:
-            g.run(scenes=[scene], outputfile=prefix, cpu_precision="double", gpu_precision="double",
-                  gpu=None if gpu is None else [gpu], hide_progress_bars=True)
+            g.run(
+                scenes=[scene],
+                outputfile=prefix,
+                cpu_precision="double",
+                gpu_precision="double",
+                gpu=None if gpu is None else [gpu],
+                hide_progress_bars=True,
+            )
         except GrowthDetected:
             pass
     prefix.with_suffix(".json").write_text(json.dumps(report, indent=2))
@@ -151,20 +320,40 @@ def run(output, method, order, steps, interval, gpu=None, host_courant=None, loa
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--coupling", choices=("direct", "huygens"), default="direct")
     parser.add_argument("--order", type=int, default=2, choices=range(1, 5))
-    parser.add_argument("--steps", type=int, default=100000)
+    parser.add_argument("--steps", type=int, default=500000)
+    parser.add_argument(
+        "--probes", action="store_true", help="Record two exterior Yee probes at every host step"
+    )
+    parser.add_argument(
+        "--frequency-ghz", type=float, help="Override the Ricker frequency on the same cavity mesh"
+    )
     parser.add_argument("--interval", type=int, default=50)
     parser.add_argument("--gpu", type=int)
-    parser.add_argument("--host-courant", type=float, help="Defaults to 0.5 for direct and 1 for Huygens")
-    parser.add_argument("--loaded", action="store_true", help="Insert a 3 mm lossless cube of relative permittivity 4")
-    parser.add_argument("--diagnostic-no-absorber", action="store_true",
-                        help="Run the Huygens absorber-off control under a separate filename")
+    parser.add_argument("--host-courant", type=float, default=0.5)
+    inclusion = parser.add_mutually_exclusive_group()
+    inclusion.add_argument(
+        "--pec", action="store_true", help="Use an ideal PEC inclusion and the loaded-cavity pulse"
+    )
+    inclusion.add_argument(
+        "--loaded",
+        action="store_true",
+        help="Insert a 3 mm lossless cube of relative permittivity 4",
+    )
     parser.add_argument("--output", type=Path, help="Defaults to runs/subgrid_stability/<case>")
     args = parser.parse_args()
-    case = args.coupling + ("_loaded" if args.loaded else "")
-    result = run(args.output or Path("runs/subgrid_stability") / case, args.coupling, args.order,
-                 args.steps, args.interval, args.gpu, host_courant=args.host_courant, loaded=args.loaded,
-                 diagnostic_no_absorber=args.diagnostic_no_absorber)
+    case = "pec" if args.pec else "loaded" if args.loaded else "vacuum"
+    result = run(
+        args.output or Path("runs/subgrid_stability") / case,
+        args.order,
+        args.steps,
+        args.interval,
+        args.gpu,
+        host_courant=args.host_courant,
+        loaded=args.loaded,
+        pec=args.pec,
+        probes=args.probes,
+        frequency_ghz=args.frequency_ghz,
+    )
     print(f"{result['method']}: {result['outcome']} at host step {result['last_sample_step']}")
     sys.exit(0 if result["outcome"] == "completed" else 1)

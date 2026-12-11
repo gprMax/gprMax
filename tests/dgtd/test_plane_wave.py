@@ -1,11 +1,11 @@
-"""Plane-wave orientation, closed Huygens injection and its scattered-field trace."""
+"""Plane-wave orientation, closed total-field injection and its scattered-field trace."""
 
-from types import SimpleNamespace
 from importlib.util import find_spec
+from types import SimpleNamespace
 
+import h5py
 import numpy as np
 import pytest
-import h5py
 from scipy.constants import c
 
 import gprMax as g
@@ -63,9 +63,9 @@ def check_advance(backend, op, obj):
     maxwell = backend.maxwell(op, state, backend.zeros(1), flux, rhs)
     integrate = backend.integrator(state, residual, rhs)
     for _ in range(8):
-        for i, (a, b, c) in enumerate(zip(RK_A, RK_B, RK_C)):
+        for i, (a, b, stage_fraction) in enumerate(zip(RK_A, RK_B, RK_C)):
             maxwell(i)
-            wave.stage(t + c * dt)
+            wave.stage(t + stage_fraction * dt)
             integrate(a, b, dt)
         t += dt
     np.testing.assert_allclose(state.get() if device else state, exact(t), rtol=0, atol=1e-12)
@@ -98,6 +98,7 @@ def test_scattering_receivers_and_rcs(tmp_path, coupled):
     if coupled:
         scene.add(g.Domain(p1=(0.09,) * 3))
         scene.add(g.Discretisation(p1=(0.003,) * 3))
+        scene.add(g.TimeStepStabilityFactor(f=0.5))
         scene.add(g.PMLThickness(thickness=4))
     region_type = g.SubGridDGTD if coupled else g.DGTDDomain
     region = region_type((0.03,) * 3, (0.06,) * 3)
@@ -105,7 +106,11 @@ def test_scattering_receivers_and_rcs(tmp_path, coupled):
         region.add(g.DGTDSolver(convergence=g.DGTDConvergence(interval=2e-11)))
     region.add(g.DGTDMesh("coarse", min_size=0.003, max_size=0.005))
     region.add(g.Waveform(wave_type="sine", amp=1, freq=2e9, id="pulse"))
-    region.add(g.DiscretePlaneWaveAxial(axis="x", psi=90, waveform_id="pulse", p1=(0.039,) * 3, p2=(0.051,) * 3))
+    region.add(
+        g.DiscretePlaneWaveAxial(
+            axis="x", psi=90, waveform_id="pulse", p1=(0.039,) * 3, p2=(0.051,) * 3
+        )
+    )
     region.add(g.Rx(p1=(0.045,) * 3, outputs=["Ez"]))
     region.add(g.Rx(p1=(0.054, 0.045, 0.045), outputs=["Ez"]))
     region.add(g.NTFFSurface(p1=(0.036,) * 3, p2=(0.054,) * 3, id="scatter"))
@@ -119,6 +124,9 @@ def test_scattering_receivers_and_rcs(tmp_path, coupled):
             assert check.attrs["reason"] == "time_window"
             assert check.attrs["completed_samples"] == check.attrs["requested_samples"]
             assert len(check["time_s"]) > 1
+        if coupled:
+            assert h["dgtd"].attrs["coupling"] == "magnetic_collar"
+            assert h["dgtd"].attrs["time_integrator"] == "rk4"
         native = h["dgtd"] if coupled else h
         measured = native["rxs/rx1/Ez"][:]
         t = np.arange(len(measured)) * h.attrs["dt"]
@@ -130,7 +138,9 @@ def test_scattering_receivers_and_rcs(tmp_path, coupled):
         assert xf["rcs_valid"][0]
         assert abs(xf["incident_electric"][0, 2]) > 0
         rcs = xf["far_field/back/fields/rcs"][0, 0]
-        np.testing.assert_allclose(rcs, xf["far_field/back/rcs_co"][0, 0] + xf["far_field/back/rcs_cross"][0, 0])
+        np.testing.assert_allclose(
+            rcs, xf["far_field/back/rcs_co"][0, 0] + xf["far_field/back/rcs_cross"][0, 0]
+        )
         assert 0 <= rcs < 1e-5 * 0.012**2
 
 
@@ -138,6 +148,7 @@ def test_scattering_receivers_and_rcs(tmp_path, coupled):
 def test_oblique_tfsf_cuda(tmp_path, gpu_device, monkeypatch):
     from pycuda import driver, gpuarray
     from pycuda.compiler import SourceModule
+
     import gprMax.config as config
     from gprMax.dgtd.backends import CUDA
 
@@ -145,7 +156,9 @@ def test_oblique_tfsf_cuda(tmp_path, gpu_device, monkeypatch):
     monkeypatch.setattr(config, "sim_config", SimpleNamespace(devices={"nvcc_opts": ["-w"]}))
     ctx = driver.Device(gpu_device).make_context()
     try:
-        grid = SimpleNamespace(gpuarray=gpuarray, Ex=np.empty(1), dgtd_geometry=SimpleNamespace(op=op))
+        grid = SimpleNamespace(
+            gpuarray=gpuarray, Ex=np.empty(1), dgtd_geometry=SimpleNamespace(op=op)
+        )
         check_advance(CUDA(SimpleNamespace(grid=grid, source_module=SourceModule)), op, obj)
     finally:
         ctx.pop()

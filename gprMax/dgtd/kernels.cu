@@ -29,6 +29,14 @@ __global__ void volume_rhs(int count, int np, int nf, const double *diff,
     if (i < count) dg_volume(i, np, nf, diff, lift, inverse, medium, state, flux, rhs);
 }
 
+__global__ void verlet_stage(int count, double *state, const double *rhs, int volume_size,
+                             int magnetic, double dt)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count && magnetic == (i < volume_size && i % 6 >= 3))
+        state[i] += dt * rhs[i];
+}
+
 __global__ void rk_stage(int count, double *state, double *residual, const double *rhs,
     double a, double b, double dt)
 {
@@ -102,14 +110,6 @@ __global__ void csr(int count, const int *ptr, const int *col, const double *val
         for (int j = ptr[i]; j < ptr[i+1]; ++j) sum += val[j]*src[col[j]];
         dst[i] = sum;
     }
-}
-
-__global__ void huygens_stage(int count, const int *ids, double *rhs, const double *e0,
-    const double *e1, const double *h0, const double *h1, double t)
-{
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < count)
-        rhs[ids[i]] += (1-t)*e0[i] + t*e1[i] + (0.5-t)*h0[i] + (0.5+t)*h1[i];
 }
 
 __global__ void yee_transfer(int count, long long stride, const long long *ids,
@@ -186,18 +186,13 @@ __global__ void native_network_stage(int count, const double *voltage, const dou
     }
 }
 
-/* A warp owns one tetrahedron. Face fluxes and reference derivatives only
- * travel between lanes of that warp. No neighboring warp reads an endpoint
- * while it is being updated: all fluxes read immutable interval means. */
-#define DG_TILE_ARGS int count, const int *elements, const int *nodes, const int *plus, \
+/* Each warp evaluates the Maxwell right-hand side of one tetrahedron. */
+#define DG_TILE_ARGS int count, const int *nodes, const int *plus, \
     const double *geometry, const double *weights, const double *medium, const int *walls, \
     const double *coeff, const double *diff, const double *lift, const double *inverse, \
-    const double *mean, const double *yee, double *state, double *rhs, double *past1, \
-    double *past2, double *next_mean, const int *register_id, double *cross0, double *cross1, \
-    double *history, double *scratch, int mode, int stage, double dt, int dynamic_wall
-#define DG_TILE_PASS count, elements, nodes, plus, geometry, weights, medium, walls, coeff, \
-    diff, lift, inverse, mean, yee, state, rhs, past1, past2, next_mean, register_id, \
-    cross0, cross1, history, scratch, mode, stage, dt, dynamic_wall
+    const double *state, const double *yee, double *rhs, double *history, double *scratch, int stage
+#define DG_TILE_PASS count, nodes, plus, geometry, weights, medium, walls, coeff, \
+    diff, lift, inverse, state, yee, rhs, history, scratch, stage
 
 extern "C++" {
 // Equispaced P2 nodes are the barycentric pairs 00,01,...,33.
@@ -218,56 +213,51 @@ __device__ __forceinline__ double dg_nodal_curl(const double *grad, int node, in
     return grad[2 * (offset + (c + 2) % 3) + 1] - grad[2 * (offset + (c + 1) % 3)];
 }
 
-template <int N, int F, bool AB> __device__ __forceinline__ void dg_tile(DG_TILE_ARGS)
+template <int N, int F> __device__ __forceinline__ void dg_tile(DG_TILE_ARGS)
 {
     const int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= count)
         return; // count is a multiple of the warp size
     const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
-    const int k = elements ? elements[tid / 32] : tid / 32;
+    const int k = tid / 32;
     constexpr int derivative_nodes = N == 10 ? 4 : N;
     __shared__ double fields[4][6 * N], gradients[4][12 * derivative_nodes], fluxes[4][24 * F];
     __shared__ double lift_base[4][N == 10 ? 96 : 1];
     double *u = fields[warp], *grad = gradients[warp], *flux = fluxes[warp];
     const double *metric = inverse + 9 * k, *mat = medium + 5 * k;
     for (int d = lane; d < 6 * N; d += 32)
-        u[d] = mean[6 * N * k + d];
+        u[d] = state[6 * N * k + d];
     __syncwarp();
 
     for (int q = lane; q < 4 * F; q += 32) {
         const int id = 4 * F * k + q, face = id / F, neighbor = plus[id];
         double *out = flux + 6 * q;
         if (neighbor >= 0) {
-            // A tagged index addresses a compact trace on the other time tier.
-            constexpr int other_tier = 1 << 30;
-            const bool external = AB && (neighbor & other_tier);
-            const double *external_mean = mode == 2 ? cross1 : cross0;
-            const double *v = external ? external_mean + 6 * (neighbor ^ other_tier) : mean + 6 * neighbor;
+            const double *v = state + 6 * neighbor;
             const double *own = u + 6 * nodes[q], *n = geometry + 4 * face;
             // A six-double trace starts on a 16-byte boundary.
             const double2 *pair = reinterpret_cast<const double2 *>(v);
             const double2 v01 = pair[0], v23 = pair[1], v45 = pair[2];
             double de[3] = {v01.x - own[0], v01.y - own[1], v23.x - own[2]};
-            double dh[3] = {own[3] - v23.y, own[4] - v45.x, own[5] - v45.y}, dq[3];
+            double dh[3] = {own[3] - v23.y, own[4] - v45.x, own[5] - v45.y}, electric_flux[3];
             const double en = n[0] * de[0] + n[1] * de[1] + n[2] * de[2];
 #pragma unroll
             for (int c = 0; c < 3; ++c) {
                 const int a = (c + 1) % 3, b = (c + 2) % 3;
-                dq[c] = weights[2 * face] * (de[c] - n[c] * en) +
-                        weights[2 * face + 1] * (n[b] * dh[a] - n[a] * dh[b]);
-                out[c] = dq[c];
+                const double electric_jump = weights[2 * face] * (de[c] - n[c] * en);
+                const double current_jump = weights[2 * face + 1] * (n[b] * dh[a] - n[a] * dh[b]);
+                const bool centered = walls[3 * face] < 0;
+                out[c] = centered ? current_jump : electric_jump + current_jump;
+                electric_flux[c] = centered ? electric_jump : out[c];
             }
 #pragma unroll
             for (int c = 0; c < 3; ++c) {
                 const int a = (c + 1) % 3, b = (c + 2) % 3;
-                out[3 + c] = mat[4] * (n[b] * dq[a] - n[a] * dq[b]);
+                out[3 + c] = mat[4] * (n[b] * electric_flux[a] - n[a] * electric_flux[b]);
             }
         } else {
-            if (AB && dynamic_wall && walls[3 * face + 1])
-                dg_ab_wall(id, N, F, nodes, geometry, medium, walls, coeff, state, past1, past2, history,
-                           scratch);
-            dg_face_flux(id, N, F, nodes, plus, geometry, medium, walls, coeff, mean, yee, out, history,
-                         scratch, AB ? 6 : stage);
+            dg_face_flux(id, N, F, nodes, plus, geometry, medium, walls, coeff, state, yee, out, history,
+                         scratch, stage);
         }
     }
     // Differentiate each scalar once in reference space. Its two transverse
@@ -341,34 +331,11 @@ template <int N, int F, bool AB> __device__ __forceinline__ void dg_tile(DG_TILE
         }
         value = mat[c < 3 ? 0 : 1] * value - mat[c < 3 ? 2 : 3] * u[d];
         const int id = 6 * N * k + d;
-        if (!AB) {
-            rhs[id] = value;
-            continue;
-        }
-        const double old = state[id], previous = past1[id], next = old + dt * value;
-        if (dynamic_wall)
-            past2[id] = previous;
-        past1[id] = old;
-        state[id] = next;
-        next_mean[id] = dg_ab_mean(next, old, previous, 0);
-        const int reg = register_id ? register_id[N * k + i] : -1;
-        if (reg >= 0) {
-            const int j = 6 * reg + c;
-            if (mode == 1)
-                cross0[j] = u[d];
-            else if (mode == 2)
-                cross0[j] = 0.5 * (cross0[j] + u[d]);
-            else {
-                cross0[j] = dg_ab_mean(next, old, previous, 1);
-                cross1[j] = dg_ab_mean(next, old, previous, 2);
-            }
-        }
+        rhs[id] = value;
     }
 }
 }
-#define DG_ORDER(N,F) \
-__global__ void ab_tile_##N(DG_TILE_ARGS) { dg_tile<N,F,true>(DG_TILE_PASS); } \
-__global__ void rk_tile_##N(DG_TILE_ARGS) { dg_tile<N,F,false>(DG_TILE_PASS); }
+#define DG_ORDER(N,F) __global__ void maxwell_tile_##N(DG_TILE_ARGS) { dg_tile<N,F>(DG_TILE_PASS); }
 #if !defined(DG_TILE_NODES) || DG_TILE_NODES == 4
 DG_ORDER(4,3)
 #endif
@@ -393,48 +360,11 @@ __global__ void rk_wall_finish(int count, int np, int nf, const int *ids, const 
                      history, scratch, 5);
 }
 
-__global__ void ab_save_tier(int count, int width, int bulk, int edge_start, const int *elements,
-                             const double *state, double *past1, double *past2)
+__global__ void bulk_verlet(int n, int poles, const int *ids, const double *coeff, const double *fields,
+                            double *rhs, double *aux, double dt)
 {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= count)
-        return;
-    const int j = i < bulk ? width * elements[i / width] + i % width : edge_start + (i - bulk);
-    past2[j] = past1[j];
-    past1[j] = state[j];
-}
-
-__global__ void ab_seed(int count, int bulk, const int *register_id, const double *state,
-                        const double *past1, const double *past2, double *mean, double *cross0,
-                        double *cross1)
-{
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= count)
-        return;
-    const double u = state[i], v = past1[i], w = past2[i];
-    mean[i] = dg_ab_mean(u, v, w, 0);
-    const int reg = register_id && i < bulk ? register_id[i / 6] : -1;
-    if (reg >= 0) {
-        cross0[6 * reg + i % 6] = dg_ab_mean(u, v, w, 1);
-        cross1[6 * reg + i % 6] = dg_ab_mean(u, v, w, 2);
-    }
-}
-
-__global__ void ab_yee_edges(int count, const int *ptr, const int *col, const double *val,
-                             const double *mean, double *state, double *past1,
-                             double *past2, double *next_mean, double dt)
-{
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= count)
-        return;
-    double rate = 0;
-    for (int j = ptr[i]; j < ptr[i + 1]; ++j)
-        rate += val[j] * mean[col[j]];
-    const double u = state[i], v = past1[i], next = u + dt * rate;
-    state[i] = next;
-    past2[i] = v;
-    past1[i] = u;
-    next_mean[i] = dg_ab_mean(next, u, v, 0);
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) dg_bulk_verlet(i, n, poles, ids, coeff, fields, rhs, aux, dt);
 }
 
 __global__ void bulk_rk(int n, int poles, const int* ids, const double* coeff, const double* fields,
