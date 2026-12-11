@@ -1,4 +1,4 @@
-# Magnetic collar accuracy
+# DGTD subgrid accuracy
 
 These checks use the P2 mesh and the 2–5 GHz frequency band of the
 [sphere benchmark](../subgrid_pec_sphere/README.md). Run them from the repository root.

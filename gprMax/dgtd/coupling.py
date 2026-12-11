@@ -106,7 +106,7 @@ class YeeCoupling:
             or medium.sm != 0
         ):
             raise ValueError(
-                "The magnetic collar requires a lossless isotropic nondispersive Yee background"
+                "The DGTD subgrid boundary requires a lossless isotropic nondispersive Yee background"
             )
         return medium
 
@@ -121,11 +121,12 @@ class YeeCoupling:
                 face = shell.copy()
                 face[axis] = side
                 if np.any(grid.solid[tuple(face)] != self.background_id):
-                    raise ValueError("The DGTD subgrid requires a homogeneous one-cell Yee collar")
+                    raise ValueError("The DGTD subgrid requires a homogeneous outer layer of Yee cells")
         for ids, components in ((self.edge_ids, grid.ID[:3]), (self.h_ids, grid.ID[3:])):
             if np.any(components.ravel()[ids] != self.background_id):
                 raise ValueError(
-                    "The shared electric edges and magnetic collar require a homogeneous Yee medium"
+                    "The shared electric edges and adjacent magnetic samples require "
+                    "a homogeneous Yee medium"
                 )
         for collection in (
             grid.voltagesources,
@@ -138,7 +139,7 @@ class YeeCoupling:
             for obj in collection:
                 if np.all(obj.coord >= self.lo - halo) and np.all(obj.coord <= self.hi + halo):
                     raise ValueError(
-                        "Place Yee sources outside the DGTD subgrid and its one-cell collar"
+                        "Place Yee sources outside the DGTD subgrid and its exterior layer"
                     )
         for port in (*grid.eigenmodesources, *grid.eigenmodereceivers):
             first = np.empty(3, dtype=int)
@@ -148,7 +149,7 @@ class YeeCoupling:
             last[list(port.transverse_axes)] = port.transverse_stop
             if np.all(first <= self.hi + halo) and np.all(last >= self.lo - halo):
                 raise ValueError(
-                    "Place Yee modal apertures outside the DGTD subgrid and its one-cell collar"
+                    "Place Yee modal apertures outside the DGTD subgrid and its exterior layer"
                 )
         for wave in grid.discreteplanewaves:
             start, stop = np.asarray(wave.corners).reshape(2, 3)
@@ -162,7 +163,8 @@ class YeeCoupling:
                     for plane in (start[axis], stop[axis])
                 ):
                     raise ValueError(
-                        "A Yee total-field/scattered-field surface intersects the DGTD subgrid or its collar"
+                        "A Yee total-field/scattered-field surface intersects the DGTD subgrid "
+                        "or its exterior layer"
                     )
         for monitor in grid.sar_monitors:
             if np.any(
@@ -175,13 +177,13 @@ class YeeCoupling:
             coords = grid.impedance_surfaces.edge_info[:, 1:4]
             if np.any(np.all((coords >= self.lo - halo) & (coords <= self.hi + halo), axis=1)):
                 raise ValueError(
-                    "Keep Yee impedance surfaces outside the DGTD volume and its magnetic collar"
+                    "Keep Yee impedance surfaces outside the DGTD subgrid and its adjacent Yee cells"
                 )
         for slab in grid.pmls["internal_specs"]:
             if np.all(np.array([slab.xs, slab.ys, slab.zs]) < self.hi + halo) and np.all(
                 np.array([slab.xf, slab.yf, slab.zf]) > self.lo - halo
             ):
-                raise ValueError("An internal PML overlaps the DGTD subgrid or its one-cell collar")
+                raise ValueError("An internal PML overlaps the DGTD subgrid or its exterior layer")
 
     def __init__(self, op, grid, eps0):
         if not op.yee:
@@ -287,8 +289,49 @@ class YeeCoupling:
         self.h_ids = _field_indices(hkeys, grid.Hx.shape)
         self.check_ownership(grid)
         self._split_faraday(key_list, hkeys, grid, config.m0 * background.mr)
+        self.filter_weight = 0.0
+        self.magnetic_lift = None
         self.sample_e = self._samples(op, grid, magnetic=False)
         self.sample_h = self._samples(op, grid, magnetic=True)
+
+    def prepare_verlet_exchange(self, op, host_dt):
+        """Limit excitation near the first host sampling image by the slow impulses."""
+        # Assemble just the shared-edge contribution to the DG magnetic rate.
+        # For a face normal along axis d, the lift acts on -n x E*, using
+        # the inverse permeability of the receiving magnetic component.
+        tet, face = np.asarray(op.yee).T
+        metric = op.faces[tet, face]
+        axis = np.argmax(abs(metric[:, :3]), axis=1)
+        scale = metric[:, 3] * metric[np.arange(len(tet)), axis]
+        inv_mu = op.bulk.inverse_mass(tet)[:, 3:]
+        nodes = tet[:, None] * op.n + np.arange(op.n)
+        trace = np.arange(len(tet) * op.nf).reshape(-1, op.nf)
+        shape = (2, len(tet), op.n, op.nf)
+        rows = np.empty(shape, dtype=np.int32)
+        cols = np.empty_like(rows)
+        values = np.empty(shape)
+        for i, sign in enumerate((-1, 1)):
+            e, h = (axis - sign) % 3, (axis + sign) % 3
+            factor = sign * scale * inv_mu[np.arange(len(tet)), h]
+            rows[i] = (6 * nodes + 3 + h[:, None])[:, :, None]
+            cols[i] = (3 * trace + e[:, None])[:, None, :]
+            values[i] = op.ref.lift[face] * factor[:, None, None]
+        lift = coo_matrix(
+            (values.ravel(), (rows.ravel(), cols.ravel())), shape=(op.size, self.drive.shape[0])
+        )
+        lift = lift.tocsr() @ self.drive
+
+        # B maps shared E to both magnetic fields; the reverse map is -B*.
+        # Only filter if the edge frequency bound crosses host Nyquist.
+        gram = -(self.curl @ self.collar_inner + self.feedback @ lift)
+        bound = float(abs(gram).sum(axis=1).max())
+        self.filter_weight = 0.0
+        self.magnetic_lift = None
+        if bound * host_dt**2 > np.pi**2:
+            # I - alpha B B* targets 2*pi/host_dt. Cap alpha so that
+            # every eigenvalue of the filter stays in [0, 1].
+            self.filter_weight = min((host_dt / (2 * np.pi)) ** 2, 1 / bound)
+            self.magnetic_lift = lift
 
     def _split_faraday(self, edges, hkeys, grid, permeability):
         """Split the native Yee Faraday stencil by electric-edge ownership."""

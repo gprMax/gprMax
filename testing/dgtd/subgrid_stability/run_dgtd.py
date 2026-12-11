@@ -79,8 +79,8 @@ def _magnetic_divergence(op, u, dx):
     return {}
 
 
-class CollarEnergy:
-    """Evaluate the collar invariant independently of the integration kernels."""
+class SubgridEnergy:
+    """Evaluate the subgrid invariant independently of the integration kernels."""
 
     def __init__(self, grid, dx):
         geometry = grid.dgtd_geometry
@@ -92,7 +92,7 @@ class CollarEnergy:
         det = np.abs(np.linalg.det(op.xyz[:, 1:] - op.xyz[:, :1]))
         self.weights = 0.5 * det[:, None] / op.bulk.inverse_mass(np.arange(op.k))
 
-        # The native collar H samples advance on the fine clock. Count each
+        # The adjacent Yee H samples advance on the fine clock. Count each
         # exactly once, using its synchronised value in place of a host sample.
         electric, magnetic = _exterior_fractions(grid.Ex.shape, link)
         magnetic = np.array(magnetic)
@@ -128,7 +128,21 @@ class CollarEnergy:
             + self.h_weights @ (link.collar_inner @ edges) ** 2
         )
         outer_e = np.asarray(fields[:3]).ravel()[link.outer_e_ids]
-        slow = self.h_weights @ (link.collar_outer @ outer_e) ** 2
+        boundary_rate = link.collar_outer @ outer_e
+        slow = 0.0
+        if link.filter_weight:
+            # Independently evaluate the DG part of the filtered slow curl
+            # with the ordinary Maxwell kernel and zero volume fields.
+            correction = link.filter_weight * (link.curl @ boundary_rate)
+            boundary_rate += link.collar_inner @ correction
+            self.state.fill(0)
+            self.trace[:] = link.drive @ correction
+            self.curl()
+            slow = np.sum(
+                np.einsum("knc,knc->kc", rate, op.ref.mass @ rate) * self.weights[:, 3:]
+            )
+            self.state[:] = state[: op.size]
+        slow += self.h_weights @ boundary_rate**2
         modified = exclusive - 0.25 * (self.dg_dt**2 * fast + self.host_dt**2 * slow)
         return energy, exclusive, modified
 
@@ -146,14 +160,14 @@ def run(
     probes=False,
     frequency_ghz=None,
 ):
-    """Run the collar case, or the Yee-only vacuum reference when order is None."""
+    """Run the DGTD subgrid case, or the Yee-only vacuum reference when order is None."""
     if steps < 1 or interval < 1:
         raise ValueError("steps and interval must both be positive")
     if loaded and pec:
         raise ValueError("Choose either a dielectric or PEC inclusion")
     if order is None and (loaded or pec):
         raise ValueError("The half-cell inclusion requires a conforming DG mesh")
-    method = "yee" if order is None else "magnetic_collar"
+    method = "yee" if order is None else "dgtd_subgrid"
     dx = 0.003
     inner = np.array([[9, 9, 9], [11, 11, 11]]) * dx
     scene = g.Scene()
@@ -194,7 +208,7 @@ def run(
         region.add(g.DGTDSolver(field_order=order))
         scene.add(region)
     output.mkdir(parents=True, exist_ok=True)
-    prefix = output / ("yee" if order is None else f"collar_p{order}")
+    prefix = output / ("yee" if order is None else f"dgtd_subgrid_p{order}")
     if any(prefix.with_suffix(ext).exists() for ext in (".csv", ".json", ".h5")):
         raise FileExistsError(f"Choose a new output directory for {prefix.name}")
     report = dict(
@@ -226,7 +240,7 @@ def run(
             growth_energy_factor=1e6,
         )
         if dg is not None:
-            monitor = CollarEnergy(grid, dx)
+            monitor = SubgridEnergy(grid, dx)
             op = monitor.op
             report.update(tetrahedra=op.k, dg_steps_per_host=2 * dg.steps, mesh_hash=op.mesh_hash)
             metadata = grid.dgtd_geometry.metadata
@@ -237,6 +251,7 @@ def run(
                 "yee_trace",
                 "time_integrator",
                 "yee_exchange",
+                "exchange_filter_s2",
                 "magnetic_space",
             )
             report.update((key, metadata[key]) for key in keys)

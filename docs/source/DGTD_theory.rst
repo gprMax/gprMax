@@ -10,7 +10,7 @@ The standalone solver uses a Maxwell Riemann solver to supply a common
 trace to both elements while keeping the volume mass matrix local.
 The runnable antenna model is in :doc:`DGTD`. In a DGTD subgrid the
 Verlet integrator uses centered interior traces and RK4 uses upwind
-interior traces. Both use the same alternating trace and magnetic collar
+interior traces. Both use the same alternating trace
 at the Yee boundary. See
 :doc:`DGTD_subgrid_theory` for the coupled equations.
 

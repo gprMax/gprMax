@@ -5,9 +5,8 @@ Using a DGTD subgrid
 Use a ``SubGridDGTD`` to fit a tetrahedral mesh around a localized object
 while keeping the rest of the scene on the Cartesian Yee grid. The
 tetrahedra exchange tangential fields with the Yee grid at the six faces
-of a rectangular box. A **magnetic collar** consists of the exterior Yee
-magnetic samples that contribute to the electric update on those faces.
-The collar, boundary electric edges and tetrahedral fields advance
+of a rectangular box. The subgrid advances its tetrahedral fields,
+the electric edges on the box and the adjacent Yee magnetic samples
 together on the finer DG time step.
 
 The Yee scene supplies the exterior absorbing boundary. A source can
@@ -110,10 +109,10 @@ Placing and meshing the box
    36 and 48 mm lie on host planes 12 and 16.
 #. Keep the Yee background homogeneous, isotropic, lossless and
    nondispersive on the shared electric edges and in the one-cell
-   exterior collar. Inside the box the DG mesh supplies the material.
+   exterior layer. Inside the box the DG mesh supplies the material.
    A Yee solid inside the box cannot define a DG scatterer.
    Keep Yee sources, modal apertures, conductor surfaces and PMLs clear
-   of the box and collar. The example has five PML cells on each face
+   of the box and its exterior layer. The example has five PML cells on each face
    of the 90 mm host, leaving at least seven clear cells on each side.
 #. Declare the object and its material on the DG subgrid. Gmsh labels
    the exterior faces of a native box ``yee``. For imported geometry,
@@ -186,7 +185,7 @@ faster material response can increase that count. Choose P1 through P4
 with ``field_order``. The default is P2.
 
 The automatic time integrator selects how the DG fields, shared edges
-and collar samples advance together. Both integrators use the same
+and adjacent magnetic samples advance together. Both integrators use the same
 mass-corrected trace and alternating flux on all six box faces.
 
 .. list-table:: Selection with ``DGTDSolver(time_integrator="auto")``
@@ -208,6 +207,14 @@ An explicit ``"verlet"`` requires the first row. The main grid controls
 the run duration through ``TimeWindow``. For a resolution study, vary
 the material geometry and the exterior Yee spacing separately.
 
+At large host steps, fast oscillations at the interface can appear at
+lower frequencies in the recorded fields. Verlet automatically filters
+both directions of the exchange when the estimated interface bandwidth
+exceeds the host Nyquist frequency. The ``exchange_filter_s2`` attribute
+on ``/dgtd`` records the coefficient in seconds squared. Zero indicates
+that the filter is inactive. See :doc:`DGTD_subgrid_theory` for the
+criterion. Check temporal convergence by reducing the host Courant factor.
+
 Driving the dispersive sphere from a terminal
 =============================================
 
@@ -227,7 +234,7 @@ volume. Read the terminal voltage from ``/dgtd/ports/feed/Vtotal``.
 
 With the default ``time_integrator="auto"`` the terminal selects RK4 and
 upwind interior fluxes for the **entire DG region**. The material poles,
-shared electric edges and collar magnetic samples also advance at RK4
+shared electric edges and adjacent magnetic samples also advance at RK4
 stages. The rest of the Yee grid keeps its original time step. The
 default field order and DG Courant factor remain P2 and 0.75.
 
@@ -236,7 +243,7 @@ A driven antenna inside the subgrid
 
 The coupled monopole example places a coaxial feed, ground disk, pin
 and near-to-far-field monitor on the subgrid. A native eigenmode port
-launches a pulse up the coax. The magnetic collar passes the radiation
+launches a pulse up the coax. The DGTD subgrid passes the radiation
 to the surrounding Yee grid, whose PML absorbs it.
 
 .. code-block:: console
@@ -289,7 +296,7 @@ feed extension and its PML, or supply a physical straight backing using
 ``NetworkTerminal`` at the DG gap and select its admittance with
 ``network_id``. A model declared on the Yee host is available to its DG subgrid.
 The source and receiver use the modal fields on the DG triangles. The Yee
-host exchanges fields with the subgrid through the collar. Read the
+host exchanges fields with the subgrid at the box faces. Read the
 modal datasets under ``dgtd/eigenmode_ports/portN``.
 
 Read the feed response
@@ -325,8 +332,8 @@ with a ``VirtualWaveguide`` also records the generated elements in
 ``dgtd/virtual_guides/portN``. To drive several ports in turn, place the
 port definitions and excitation on one subgrid and use ``EigenmodeStudy``
 as in :doc:`DGTD`. Give each requested transform a distinct ID. Embedded
-patterns can come from the DG monitor or from a host monitor outside the
-collar and before the PML. A closed host surface measuring radiation
+patterns can come from the DG monitor or from a host monitor between the
+exterior layer and the PML. A closed host surface measuring radiation
 from a DG source must enclose the entire subgrid, including when Gmsh
 supplies the box bounds.
 
@@ -357,7 +364,7 @@ Illuminating a DGTD subgrid with a plane wave
 
 Add the waveform and plane wave to the **Yee scene**. Enclose the
 subgrid in the total-field region and keep the injection surfaces clear
-of the box and collar. On a 162 mm host with 3 mm cells and a DG box
+of the box and its exterior layer. On a 162 mm host with 3 mm cells and a DG box
 from 54 to 108 mm, for example, these commands place the injection faces
 at 30 and 132 mm.
 
@@ -380,7 +387,7 @@ box and the coupling boundary can record ``outputs=["rcs"]`` directly.
 The angles, polarization, material and meshing requirements are the same
 as for the :ref:`standalone source <dgtd-scattered-plane-wave>`.
 
-The PEC sphere benchmark compares the magnetic collar and a 3:1 refined
+The PEC sphere benchmark compares the DGTD subgrid and a 3:1 refined
 Yee subgrid with Mie theory.
 Both use the same incident wave and observation cuts.
 
@@ -394,7 +401,7 @@ Both use the same incident wave and observation cuts.
    :alt: Angular scattering errors for a PEC sphere using a tetrahedral subgrid and a refined Yee subgrid.
 
    The 16 mm radius PEC sphere uses a 2.5 mm exterior Yee grid. Across
-   seven frequencies from 2 to 5 GHz the P2 magnetic collar gave a
+   seven frequencies from 2 to 5 GHz the P2 DGTD subgrid gave a
    band RMS angular RCS error of 2.746% against Mie theory.
 
 For a dielectric Mie comparison, run the DGTD driver with

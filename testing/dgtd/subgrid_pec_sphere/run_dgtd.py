@@ -1,4 +1,4 @@
-"""PEC or dielectric sphere in a magnetic-collar DGTD subgrid."""
+"""PEC or dielectric sphere in a DGTD subgrid."""
 
 import math
 import sys
@@ -117,7 +117,7 @@ if __name__ == "__main__":
         help="Debye permittivity increment and relaxation time in ps for --dielectric",
     )
     args = parser.parse_args()
-    name = f"collar_p{args.order}" + ("_empty" if args.empty else "")
+    name = f"dgtd_subgrid_p{args.order}" + ("_empty" if args.empty else "")
     if not args.geometry_only and (args.output / (name + ".h5")).exists():
         raise FileExistsError(f"Choose a new --output directory for {name}")
     scene = build_scene(

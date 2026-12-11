@@ -23,7 +23,7 @@ python testing/dgtd/coaxial_monopole/run_dgtd.py --gpu 0
 python testing/dgtd/coaxial_monopole/run_fdtd.py --gpu 0
 ```
 
-The default DGTD model uses a standalone domain. Add `--coupled` to run the same driven eigenmode port inside a magnetic-collar subgrid with a half-Courant Yee host. The host PML surrounds the tetrahedral domain. The port retains its own local backing, and the solver uses synchronized RK4 for the driven subgrid. The coupled run writes `dgtd_subgrid.h5` and keeps the published standalone comparison in `dgtd.h5` separate.
+The default DGTD model uses a standalone domain. Add `--coupled` to run the same driven eigenmode port inside a DGTD subgrid with a half-Courant Yee host. The host PML surrounds the tetrahedral domain. The port retains its own local backing, and the solver uses synchronized RK4 for the driven subgrid. The coupled run writes `dgtd_subgrid.h5` and keeps the published standalone comparison in `dgtd.h5` separate.
 
 To include the separate through-line comparison, run the DGTD script once per backend.
 

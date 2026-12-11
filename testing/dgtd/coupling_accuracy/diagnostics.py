@@ -88,7 +88,7 @@ def measure_reflection(output, gpu):
     rows = []
     for angle in (0, 45):
         signals = {}
-        for method in ("yee", "collar"):
+        for method in ("yee", "dgtd_subgrid"):
             if method == "yee":
                 scene = build_host(azimuth=angle)
                 scene.add(g.TimeStepStabilityFactor(f=0.5))
@@ -111,7 +111,7 @@ def measure_reflection(output, gpu):
                 ez = rx["Ez"][:]
                 t = np.arange(len(ez)) * h.attrs["dt"]
                 signals[method] = np.exp(-2j * np.pi * FREQ[:, None] * t) @ ez
-        reflected = (signals["collar"] - signals["yee"]) / signals["yee"]
+        reflected = (signals["dgtd_subgrid"] - signals["yee"]) / signals["yee"]
         if not np.isfinite(reflected).all():
             raise ValueError("Invalid incident-side spectrum")
         for freq, ratio in zip(FREQ, reflected):

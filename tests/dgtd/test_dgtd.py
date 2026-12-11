@@ -439,6 +439,16 @@ def test_nonmatching_yee_interface_cancels_discrete_power(order):
     assert abs(dg_power) > 1e-4
     np.testing.assert_allclose(dg_power, -yee_power, rtol=1e-12)
 
+    # Isolate the magnetic lift in the actual DG kernel. Its sparse copy
+    # in the slow impulse must use the same face signs and node ordering.
+    link.prepare_verlet_exchange(op, host_dt=1.0)
+    assert link.filter_weight > 0
+    np.testing.assert_allclose(link.magnetic_lift @ edges, rhs - unforced, atol=1e-12)
+    gram = -(link.curl @ link.collar_inner + link.feedback @ link.magnetic_lift)
+    assert link.filter_weight * np.max(abs(gram).sum(axis=1)) <= 1 + 1e-14
+    link.prepare_verlet_exchange(op, host_dt=1e-6)
+    assert link.filter_weight == 0 and link.magnetic_lift is None
+
 
 def test_collar_faraday_is_the_yee_curl_and_the_power_adjoint(monkeypatch):
     mesh, grid, spec = _nonmatching_box(2)
@@ -750,6 +760,23 @@ def test_collar_main_grid_mesh_and_receivers(tmp_path, courant, inner_limit):
     air = _run(tmp_path / "collar", mesh, match_yee=True, **options)
     for expected, actual, limit in zip(reference, air, (0.03, inner_limit)):
         assert np.linalg.norm(actual - expected) < limit * np.linalg.norm(expected)
+
+
+@pytest.mark.integration
+@pytest.mark.gpu
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
+def test_full_courant_subgrid_exchange_cpu_cuda(tmp_path, gpu_device):
+    geo = tmp_path / "box.geo"
+    geo.write_text(BOX)
+    mesh = _run(tmp_path / "box", geo, geometry_only=True, match_yee=True)
+    options = dict(timestep_factor=1.0, match_yee=True)
+    cpu = _run(tmp_path / "cpu", mesh, **options)
+    cuda = _run(tmp_path / "cuda", mesh, gpu=gpu_device, **options)
+    for name in ("cpu", "cuda"):
+        with h5py.File(tmp_path / f"{name}.h5") as h:
+            assert h["dgtd"].attrs["exchange_filter_s2"] > 0
+    for expected, actual in zip(cpu, cuda):
+        np.testing.assert_allclose(actual, expected, rtol=1e-8, atol=1e-10 * np.max(abs(expected)))
 
 
 @pytest.mark.integration

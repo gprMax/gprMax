@@ -1,4 +1,4 @@
-"""Check benchmark configurations and the collar's discrete energy diagnostic."""
+"""Check benchmark configurations and the DGTD subgrid's discrete energy diagnostic."""
 
 import json
 from importlib.util import find_spec
@@ -19,9 +19,9 @@ from testing.validation.mie_dielectric import dielectric_sphere_bistatic_rcs
 
 @pytest.mark.unit
 def test_sphere_rejects_mismatched_integrator(tmp_path):
-    with h5py.File(tmp_path / "collar_p2.h5", "w") as h:
+    with h5py.File(tmp_path / "dgtd_subgrid_p2.h5", "w") as h:
         attrs = h.create_group("dgtd").attrs
-        attrs.update(cavity.COLLAR, coupling="magnetic_collar")
+        attrs.update(cavity.SUBGRID, coupling="magnetic_collar")
         attrs["time_integrator"] = "rk4"
     with pytest.raises(ValueError, match="benchmark configuration"):
         sphere.extract(tmp_path, 2)
@@ -65,11 +65,11 @@ def test_sphere_rejects_nonphysical_debye_pole():
 
 
 @pytest.mark.unit
-def test_cavity_rejects_mismatched_collar_settings(tmp_path, monkeypatch):
+def test_cavity_rejects_mismatched_subgrid_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(cavity, "CASES", {"vacuum": ("case.json",)})
     report = dict(
-        cavity.COLLAR,
-        method="magnetic_collar",
+        cavity.SUBGRID,
+        method="dgtd_subgrid",
         host_courant=0.5,
         dielectric_inclusion=False,
         pec_inclusion=False,
@@ -88,11 +88,15 @@ def test_cavity_rejects_mismatched_collar_settings(tmp_path, monkeypatch):
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 @pytest.mark.parametrize("loaded", [False, True], ids=["vacuum", "dielectric"])
-def test_magnetic_collar_preserves_source_free_modified_energy(tmp_path, loaded):
-    report = run(tmp_path, order=2, steps=500, interval=10, loaded=loaded)
-    case = "loaded" if loaded else "vacuum"
-    cavity.check_case(case, report, tmp_path / "collar_p2.json")
-    data = np.genfromtxt(tmp_path / "collar_p2.csv", delimiter=",", names=True)
+@pytest.mark.parametrize("courant", [0.5, 1.0])
+def test_dgtd_subgrid_preserves_source_free_modified_energy(tmp_path, loaded, courant):
+    report = run(tmp_path, order=2, steps=500, interval=10, loaded=loaded, host_courant=courant)
+    if courant == 0.5:
+        case = "loaded" if loaded else "vacuum"
+        cavity.check_case(case, report, tmp_path / "dgtd_subgrid_p2.json")
+    else:
+        assert report["exchange_filter_s2"] > 0
+    data = np.genfromtxt(tmp_path / "dgtd_subgrid_p2.csv", delimiter=",", names=True)
     assert data["dg_field_energy_J"].max() > 0
     invariant = data["modified_energy_J"][
         data["time_s"] > report["source_stop_s"] + 2 * report["host_dt_s"]

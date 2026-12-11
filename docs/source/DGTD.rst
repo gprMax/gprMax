@@ -955,10 +955,10 @@ Add ``g.SubGridDGTD(...)`` to the main Yee scene. The host supplies the grid spa
      - ``"dgtd"``
      - Nonempty region name without path separators.
 
-The magnetic collar advances the boundary electric edges and their adjacent
+The DGTD subgrid advances the boundary electric edges and their adjacent
 Yee magnetic samples on the DG clock. The tetrahedra support isotropic
 or Cartesian diagonal materials, electric and magnetic conductivity, and
-Debye, Lorentz or Drude electric dispersion. Keep the one-cell Yee collar
+Debye, Lorentz or Drude electric dispersion. Keep the adjacent layer of Yee cells
 homogeneous, isotropic, nondispersive and lossless. Add sources and
 monitors to the grid that owns them. The host supplies the exterior PML.
 See :ref:`dgtd-subgrid-integrator` for the time stepper used with DG

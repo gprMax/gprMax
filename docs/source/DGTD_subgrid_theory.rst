@@ -2,10 +2,10 @@
 Theory of the Yee–DGTD interface
 ********************************
 
-The magnetic collar consists of the exterior Yee magnetic samples used by
-Ampère's law on the tangential electric edges of the DG box. Those samples,
-the shared electric edges and the tetrahedral fields advance on the fine
-clock. Each magnetic sample has one evolving value. The rest of the Yee
+Ampère's law on the tangential electric edges of the DG box uses the
+adjacent exterior Yee magnetic samples. Those samples, the shared
+electric edges and the tetrahedral fields advance on the fine clock.
+Each magnetic sample has one evolving value. The rest of the Yee
 grid advances on the host clock. The :doc:`DGTD_subgrid` guide describes
 the geometry and the :doc:`DGTD_theory` chapter defines the nodal
 element operators.
@@ -44,7 +44,7 @@ conductivity and polarization terms.
 For DG-owned excitation, ports, networks and surface impedances, RK4
 uses the upwind interior and wall fluxes in :doc:`DGTD_theory`. At
 the six outer faces both time integrators exchange fields with the
-same magnetic collar.
+same set of Yee samples.
 
 Projecting the electric field and returning the magnetic current
 ================================================================
@@ -103,10 +103,10 @@ nonconforming projection of `Kozdon and Wilcox <https://arxiv.org/abs/1410.5746>
 and the three-dimensional Yee power balance of `Bekmambetova, Zhang and Triverio
 <https://doi.org/10.1109/TAP.2018.2869617>`_.
 
-Magnetic collar and time stepping
-=================================
+Time stepping at the subgrid boundary
+=====================================
 
-Split each collar sample's Faraday stencil into contributions from shared
+Split each adjacent magnetic sample's Faraday stencil into contributions from shared
 electric edges and ordinary exterior electric edges. The two sparse maps
 update the same magnetic field. The exterior Ampère circulation and the
 clipped electric and magnetic dual volumes supply the weighted transpose
@@ -139,13 +139,47 @@ consists of three updates,
 One host step applies :math:`m` fast steps, one slow step and another
 :math:`m` fast steps. The slow step publishes the midpoint magnetic
 field for the ordinary Yee electric update. Exterior magnetic samples
-away from the collar use the equivalent staggered leapfrog representation.
+away from the subgrid use the equivalent staggered leapfrog representation.
+
+Limiting aliasing in the Verlet exchange
+----------------------------------------
+
+The slow Faraday updates act as impulses on the fast system. A mode
+near the host sampling frequency can respond to these impulses and
+appear at a much lower frequency in a receiver trace. Increasing the
+number of fine steps leaves the impulse spacing unchanged.
+
+Let :math:`B` map the shared electric edges to their magnetic rates,
+including both the Yee stencil and the DG face lift. Its negative
+mass adjoint :math:`-B^*` returns the corresponding electric rate.
+In the nodal basis the maximum absolute row sum
+:math:`L=\lVert B^*B\rVert_\infty` bounds the squared angular frequencies
+of this shared-edge subsystem. If :math:`L\Delta t^2>\pi^2`, the bound
+exceeds the squared host Nyquist angular frequency. In this case use
+
+.. math::
+
+   P=I-\alpha BB^*, \qquad
+   \alpha=\min\left\{\frac{\Delta t^2}{4\pi^2},\frac{1}{L}\right\}.
+
+Otherwise :math:`P=I`. The first coefficient targets the angular
+frequency :math:`2\pi/\Delta t`. The cap keeps the eigenvalues of
+:math:`P` between zero and one. This criterion estimates the bandwidth
+of the interface alone. Other DG modes can still be under-resolved
+at the host sampling rate.
+
+In the slow step replace :math:`C_s` by :math:`P C_s` in both magnetic
+half steps and use :math:`C_s^T P` for the electric update in
+mass-normalized coordinates. The same substitution applies to the slow
+term in the discrete energy below. Pairing these operators preserves
+the work balance. The fast curl, time steps and receiver interpolation
+remain unchanged.
 
 Constitutive update for Störmer–Verlet
 ======================================
 
 For a diagonal medium the inverse mass for each Cartesian component
-scales its volume curl and face lift together. The Yee collar remains
+scales its volume curl and face lift together. The adjacent Yee layer remains
 lossless, isotropic and nondispersive. Inside the DG mesh, let :math:`F`
 denote the resulting curl and face-lift rate of one field component
 :math:`u`. With conductivity alone, its equation is
@@ -191,8 +225,8 @@ RK4 substeps with native DG sources and walls
 
 The five-stage low-storage RK4 integrator evaluates the electric trace,
 DG volume and face rates, returned magnetic current and the fast part of
-the collar Faraday stencil at each stage. The DG fields, shared electric
-edges and collar magnetic samples share the same fine clock. The two
+the boundary Faraday stencil at each stage. The DG fields, shared electric
+edges and adjacent magnetic samples share the same fine clock. The two
 exterior Faraday half updates still surround the coarse electric update.
 A DG waveform or local plane wave uses the stage time. The RK stages also
 sample the local polarization and port states. Dynamic surface impedance

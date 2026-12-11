@@ -146,7 +146,7 @@ class DGTDConvergence:
 class DGTDSolver:
     """Field degree (P1 through P4) and explicit time integration.
 
-    The default selects Verlet for a magnetic collar and RK4 for a standalone
+    The default selects Verlet for a passive subgrid and RK4 for a standalone
     domain or a subgrid with native sources, ports or impedance walls.
     """
 
@@ -441,15 +441,15 @@ class DGTDDomain(_Region):
     def _time_integrator(self):
         choice = self.solver.time_integrator
         if choice == "verlet":
-            raise ValueError("Verlet integration requires a magnetic collar DGTD subgrid")
+            raise ValueError("Verlet integration requires a DGTD subgrid")
         return "rk4" if choice == "auto" else choice
 
 
 class SubGridDGTD(_Region):
-    """Couple a tetrahedral volume to the main Yee grid with a magnetic collar.
+    """Couple a tetrahedral volume to the main Yee grid.
 
     Boundary electric edges, adjacent exterior magnetic samples and DG fields
-    share the fine clock. Only the exterior Yee collar needs a homogeneous,
+    share the fine clock. The adjacent layer of Yee cells needs a homogeneous,
     lossless, isotropic, nondispersive medium.
     """
 
@@ -460,7 +460,7 @@ class SubGridDGTD(_Region):
 
         choice = self.solver.time_integrator
         if choice not in ("auto", "verlet", "rk4"):
-            raise ValueError("A magnetic collar subgrid supports Verlet or RK4")
+            raise ValueError("A DGTD subgrid supports Verlet or RK4")
         accepted = native_objects()
         devices = (
             *PLANE_WAVES,

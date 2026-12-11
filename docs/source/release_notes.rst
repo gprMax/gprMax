@@ -15,7 +15,7 @@ DGTD and Yee–DGTD subgrids
 * :doc:`DGTD` solves Maxwell's equations on a Gmsh mesh with P1–P4 fields
   (P2 by default) on Cython/OpenMP or CUDA.
 * :doc:`DGTD_subgrid` couples a tetrahedral mesh to a Yee host
-  through a lossless magnetic collar. The DG volume supports conductivity,
+  at the boundary of a rectangular box. The DG volume supports conductivity,
   Cartesian diagonal materials and multipole Debye, Lorentz or Drude
   electric dispersion. Place the box faces on Yee grid planes and the
   exterior PML on the host. The default ``DGTDSolver(time_integrator="auto")``

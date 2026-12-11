@@ -102,7 +102,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--coupled",
         action="store_true",
-        help="Couple the DGTD feed to a Yee host through a magnetic collar",
+        help="Run the feed in a DGTD subgrid inside a Yee grid",
     )
     parser.add_argument(
         "--order", type=int, choices=range(1, 5), help="DG polynomial order (default: 2)"

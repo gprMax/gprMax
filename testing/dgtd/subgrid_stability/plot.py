@@ -11,10 +11,10 @@ import pandas as pd
 
 CASES = {
     "yee": ("yee.json", "Yee reference, vacuum", "#555555", ":"),
-    "vacuum": ("vacuum/collar_p2.json", "Magnetic collar, vacuum", "#006c75", "-"),
-    "loaded": ("loaded/collar_p2.json", "Magnetic collar, dielectric", "#34579c", "--"),
+    "vacuum": ("vacuum/dgtd_subgrid_p2.json", "DGTD subgrid, vacuum", "#006c75", "-"),
+    "loaded": ("loaded/dgtd_subgrid_p2.json", "DGTD subgrid, dielectric", "#34579c", "--"),
 }
-COLLAR = dict(
+SUBGRID = dict(
     order=2,
     interface_flux="alternating",
     interface_time="symmetric",
@@ -30,7 +30,7 @@ def check_case(case, report, path):
     """Reject mismatched source pulses, solver settings and incomplete trajectories."""
     loaded = case == "loaded"
     expected = dict(
-        method="yee" if case == "yee" else "magnetic_collar",
+        method="yee" if case == "yee" else "dgtd_subgrid",
         host_courant=0.5,
         host_spacing_m=0.003,
         host_cells=[20] * 3,
@@ -41,7 +41,7 @@ def check_case(case, report, path):
         source_stop_s=8e-10 if loaded else 4e-10,
     )
     if case != "yee":
-        expected.update(COLLAR)
+        expected.update(SUBGRID)
     if any(report.get(k) != v for k, v in expected.items()):
         raise ValueError(f"{path} does not match the {case} benchmark configuration")
     if (
@@ -53,8 +53,8 @@ def check_case(case, report, path):
         with h5py.File(path.with_suffix(".h5")) as h:
             attrs = h["dgtd"].attrs
             required = dict(
-                COLLAR,
-                coupling=report["method"],
+                SUBGRID,
+                coupling="magnetic_collar",
                 mesh_sha256=report["mesh_hash"],
                 backend=report["backend"],
             )
@@ -169,7 +169,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--runs",
         type=Path,
-        help="Parent directory containing both collar cases and the Yee reference",
+        help="Parent directory containing both DGTD subgrid cases and the Yee reference",
     )
     parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parent)
     args = parser.parse_args()

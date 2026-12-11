@@ -1,12 +1,12 @@
 # Mie scattering by a sphere in a DGTD subgrid
 
-A plane wave illuminates a 16 mm radius PEC sphere inside a 120 mm Yee box. The magnetic-collar subgrid fits the sphere with P2 DG fields on tetrahedra. A separate FDTD reference voxelizes the same sphere on a 3:1 refined Yee grid. Both runs measure the scattered field on the same exterior Yee near-to-far-field surface and compare it with the analytical Mie solution.
+A plane wave illuminates a 16 mm radius PEC sphere inside a 120 mm Yee box. The DGTD subgrid fits the sphere with P2 DG fields on tetrahedra. A separate FDTD reference voxelizes the same sphere on a 3:1 refined Yee grid. Both runs measure the scattered field on the same exterior Yee near-to-far-field surface and compare it with the analytical Mie solution.
 
 ![Angular RCS error from 2 to 5 GHz and the 3.5 GHz H-plane cut](comparison.png)
 
 | Local solver | Host Courant factor | Local discretization | Band RMS error vs Mie |
 |---|---:|---|---:|
-| DGTD magnetic collar | 0.5 | P2, 2,095 tetrahedra | 2.746% |
+| DGTD subgrid | 0.5 | P2, 2,095 tetrahedra | 2.746% |
 | Refined Yee grid | 1.0 | 0.833 mm spacing | 9.121% |
 
 The checked-in data use double-precision CUDA runs on NVIDIA TITAN RTX hardware. For the DGTD sphere the relative norm of the complex far-field difference between CUDA and OpenMP was 5.9 × 10⁻¹⁶.

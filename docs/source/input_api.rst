@@ -2291,7 +2291,7 @@ Subgrid
 
 Use ``SubGridHSG`` for a locally refined Yee grid. For a geometry-first
 tetrahedral region, add ``gprMax.SubGridDGTD(p1=..., p2=...)`` to the main
-scene. The tetrahedra and a magnetic collar of adjacent Yee samples
+scene. The tetrahedra and adjacent Yee field samples
 advance together on the finer time step. See :doc:`DGTD_subgrid` for examples
 and the :ref:`DGTD API reference <dgtd-api-reference>` for the arguments.
 

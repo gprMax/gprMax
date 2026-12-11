@@ -1,4 +1,4 @@
-"""Compare magnetic-collar sphere scattering with PEC or dielectric Mie theory."""
+"""Compare sphere scattering in a DGTD subgrid with PEC or dielectric Mie theory."""
 
 import argparse
 import json
@@ -28,7 +28,7 @@ from testing.validation.mie_dielectric import dielectric_sphere_bistatic_rcs
 from testing.validation.mie_pec import pec_sphere_bistatic_rcs
 
 METHODS = {
-    "magnetic_collar": "DGTD magnetic collar",
+    "dgtd_subgrid": "DGTD subgrid",
     "fdtd_hsg": "Refined Yee grid (3:1)",
 }
 
@@ -92,11 +92,11 @@ def extract(runs, order):
         columns[name] = values.ravel()
     summaries = []
     target = None
-    for method in ("magnetic_collar", "fdtd_hsg"):
+    for method in ("dgtd_subgrid", "fdtd_hsg"):
         # The refined Yee reference voxelizes only the PEC target.
         if method == "fdtd_hsg" and target is not None:
             continue
-        filename = "fdtd_hsg_r3.h5" if method == "fdtd_hsg" else f"collar_p{order}.h5"
+        filename = "fdtd_hsg_r3.h5" if method == "fdtd_hsg" else f"dgtd_subgrid_p{order}.h5"
         with h5py.File(runs / filename) as h:
             if method == "fdtd_hsg":
                 attrs = h["subgrids/sphere"].attrs
