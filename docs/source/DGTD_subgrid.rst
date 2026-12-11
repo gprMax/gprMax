@@ -88,7 +88,7 @@ subgrid. Read the two z components at the host sampling interval.
        print(time_ns.shape, inside.shape, transmitted.shape)
 
 The ``coupling`` and ``time_integrator`` attributes read
-``"magnetic_collar"`` and ``"verlet"``. The attribute ``dt`` on the
+``"dgtd_subgrid"`` and ``"verlet"``. The attribute ``dt`` on the
 file gives the Yee step. The same name on ``/dgtd`` gives the shorter
 DG step. The other interface attributes record
 ``interior_flux="centered"``, ``interface_flux="alternating"``,
@@ -114,7 +114,7 @@ Placing and meshing the box
    Keep Yee sources, modal apertures, conductor surfaces and PMLs clear
    of the box and its exterior layer. The example has five PML cells on each face
    of the 90 mm host, leaving at least seven clear cells on each side.
-#. Declare the object and its material on the DG subgrid. Gmsh labels
+#. Declare the object and its material on the DGTD subgrid. Gmsh labels
    the exterior faces of a native box ``yee``. For imported geometry,
    assign the physical surface name ``yee`` to all six sides or supply
    a ``GmshGeometry(boundaries=...)`` mapping. Enclosed ideal walls
@@ -184,6 +184,14 @@ step. Smaller tetrahedra, a higher polynomial order, port backing or
 faster material response can increase that count. Choose P1 through P4
 with ``field_order``. The default is P2.
 
+Both integrators also check how fast the shared electric edges can
+oscillate. For example, a high-permittivity dielectric can slow waves
+inside the box while the surrounding Yee cells remain in vacuum. In
+that case the edge limit can require extra substeps. The ``/dgtd``
+attribute ``edge_dt_limit`` gives this limit in seconds. The actual
+substep ``dt`` can be shorter to satisfy the other limits and divide
+the Yee half step evenly.
+
 The automatic time integrator selects how the DG fields, shared edges
 and adjacent magnetic samples advance together. Both integrators use the same
 mass-corrected trace and alternating flux on all six box faces.
@@ -208,10 +216,11 @@ the run duration through ``TimeWindow``. For a resolution study, vary
 the material geometry and the exterior Yee spacing separately.
 
 At large host steps, fast oscillations at the interface can appear at
-lower frequencies in the recorded fields. Verlet automatically filters
-both directions of the exchange when the estimated interface bandwidth
-exceeds the host Nyquist frequency. The ``exchange_filter_s2`` attribute
-on ``/dgtd`` records the coefficient in seconds squared. Zero indicates
+lower frequencies in the recorded fields. As the estimated interface
+bandwidth rises above the host Nyquist frequency, Verlet gradually
+increases the filter strength in both directions of the exchange.
+The ``exchange_filter_s2`` attribute on ``/dgtd`` records the
+coefficient in seconds squared. Zero indicates
 that the filter is inactive. See :doc:`DGTD_subgrid_theory` for the
 criterion. Check temporal convergence by reducing the host Courant factor.
 
@@ -294,7 +303,7 @@ the device. Add ``VirtualWaveguide(port=1)`` to the subgrid to generate the
 feed extension and its PML, or supply a physical straight backing using
 ``pml_backing``. Native rational loads also belong to the subgrid. Add
 ``NetworkTerminal`` at the DG gap and select its admittance with
-``network_id``. A model declared on the Yee host is available to its DG subgrid.
+``network_id``. A model declared on the Yee host is available to its DGTD subgrid.
 The source and receiver use the modal fields on the DG triangles. The Yee
 host exchanges fields with the subgrid at the box faces. Read the
 modal datasets under ``dgtd/eigenmode_ports/portN``.

@@ -26,8 +26,8 @@ RK_C = (
 class RK4Stepper:
     """Advance fields, pole histories, wall models and devices on one clock.
 
-    The magnetic collar supplies a boundary trace before Maxwell and three
-    sparse curl/feedback operations afterwards. Its H samples have their
+    The DGTD subgrid supplies a boundary trace before Maxwell and three
+    sparse curl/feedback operations afterwards. Adjacent Yee H samples have their
     own low-storage residual and share every RK stage with the DG volume.
     """
 

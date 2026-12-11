@@ -1,4 +1,4 @@
-"""A dielectric sphere in a DGTD subgrid with a magnetic collar.
+"""A dielectric sphere in a DGTD subgrid illuminated by a Yee dipole.
 
 From the repository root, run python -m examples.features.subgrids.dgtd_sphere --order 2 --output sphere.
 Add --gpu 0 for CUDA or --conductivity 0.005 for a lossy sphere.

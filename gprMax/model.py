@@ -511,7 +511,8 @@ class Model:
                 hi = np.array((sg.i1, sg.j1, sg.k1)) + sg.is_os_sep
                 if np.all(link.lo - 1 <= hi) and np.all(link.hi + 1 >= lo):
                     raise ValueError(
-                        "The DGTD coupling region or its collar overlaps a Yee Huygens subgrid"
+                        "The DGTD subgrid or its one-cell exterior layer overlaps a Yee subgrid "
+                        "(SubGridHSG)"
                     )
         # Check the actual moved sources and the resolved DG mesh bounds.
         if grid.ntff_monitors:

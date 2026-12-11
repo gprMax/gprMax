@@ -125,7 +125,7 @@ def test_scattering_receivers_and_rcs(tmp_path, coupled):
             assert check.attrs["completed_samples"] == check.attrs["requested_samples"]
             assert len(check["time_s"]) > 1
         if coupled:
-            assert h["dgtd"].attrs["coupling"] == "magnetic_collar"
+            assert h["dgtd"].attrs["coupling"] == "dgtd_subgrid"
             assert h["dgtd"].attrs["time_integrator"] == "rk4"
         native = h["dgtd"] if coupled else h
         measured = native["rxs/rx1/Ez"][:]

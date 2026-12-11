@@ -1,4 +1,4 @@
-"""Advance a tetrahedral DGTD subgrid and its subcycled Yee magnetic collar."""
+"""Advance a tetrahedral DGTD subgrid and its adjacent Yee magnetic samples."""
 
 import json
 import logging
@@ -75,9 +75,13 @@ class DGGeometry:
             # ideal walls. Native RK4 port and plane-wave lifts use upwind traces.
             op.wall[:, :, 0][op.plus[:, :, 0] >= -2] = -1
         self.link = YeeCoupling(op, grid, eps0)
-        if self.integrator == "verlet":
-            self.link.prepare_verlet_exchange(op, grid.dt)
-        limit = physical_backing_step_limit(op, region.runtime_children, op.dt_limit)
+        edge_omega = self.link.prepare_exchange(op, grid.dt, self.integrator)
+        # Reserve room for the DG volume curl as well as the shared edges.
+        # Both integrators advance the same edge subsystem on the fine clock.
+        edge_dt_limit = spec.courant / edge_omega
+        limit = physical_backing_step_limit(
+            op, region.runtime_children, min(op.dt_limit, edge_dt_limit)
+        )
         self.steps = max(1, math.ceil(grid.dt / (2 * limit)))
         self.dt = grid.dt / (2 * self.steps)
         op.prepare_walls(self.dt, RK_C)
@@ -114,16 +118,17 @@ class DGGeometry:
             "physical_tetrahedra": op.physical_count,
             "nodes_per_element": op.n,
             "substeps_per_half_step": self.steps,
+            "edge_dt_limit": edge_dt_limit,
             "dt": self.dt,
             "courant": spec.courant,
             "time_integrator": spec.time_integrator,
             "yee_host": "main",
-            "coupling": "magnetic_collar",
+            "coupling": "dgtd_subgrid",
             "interface_flux": "alternating",
             "interface_time": "symmetric",
             "interior_flux": "centered" if self.integrator == "verlet" else "upwind",
             "yee_trace": "mass_corrected",
-            "yee_exchange": "magnetic_collar",
+            "yee_exchange": "dgtd_subgrid",
             "exchange_filter_s2": self.link.filter_weight,
             "magnetic_space": "nodal",
             "match_yee": spec.match_yee,
@@ -293,40 +298,41 @@ class DGTDRuntime:
         self.drive = backend.matrix(link.drive, edges, trace)
         self.return_current = backend.matrix(link.feedback, volume, edge_rhs)
 
-        # The collar owns these magnetic samples between host steps. Publish the
-        # midpoint values for the exterior Yee Ampère update, then keep advancing
-        # the same collar state on the fine clock.
-        self.collar_h = backend.zeros(len(link.h_ids))
-        backend.fields(grid, "H", link.h_ids, self.collar_h, store=False)()
+        # The DGTD subgrid advances the adjacent magnetic samples on the fine
+        # clock and publishes their midpoint values for the exterior Yee update.
+        self.boundary_h = backend.zeros(len(link.h_ids))
+        backend.fields(grid, "H", link.h_ids, self.boundary_h, store=False)()
         outer_e = backend.zeros(len(link.outer_e_ids))
         self.read_outer_e = backend.fields(grid, "E", link.outer_e_ids, outer_e, store=False)
         impulse = backend.zeros(len(link.h_ids))
-        self.slow_faraday = backend.matrix((grid.dt / 2) * link.collar_outer, outer_e, impulse)
-        self.kick_h = backend.add_edge_impulse(self.collar_h, impulse)
-        self.fast_ampere = backend.matrix(link.curl, self.collar_h, edge_rhs, bias=edge_rhs)
+        self.slow_faraday = backend.matrix((grid.dt / 2) * link.faraday_exterior, outer_e, impulse)
+        self.kick_h = backend.add_edge_impulse(self.boundary_h, impulse)
+        self.fast_ampere = backend.matrix(link.curl, self.boundary_h, edge_rhs, bias=edge_rhs)
         # Apply the same mass-self-adjoint filter to the slow Faraday
         # impulse and to the midpoint field seen by the host Ampère step.
         self.filter_kick = self.filter_readout = ()
-        published_h = self.collar_h
+        published_h = self.boundary_h
         if link.filter_weight:
             alpha = link.filter_weight
             self.filter_kick = (
                 backend.matrix(alpha * link.curl, impulse, edge_rhs),
                 backend.matrix(link.magnetic_lift, edge_rhs, volume, bias=volume),
-                backend.matrix(link.collar_inner, edge_rhs, impulse, bias=impulse),
+                backend.matrix(link.faraday_shared, edge_rhs, impulse, bias=impulse),
             )
             published_h = backend.zeros(len(link.h_ids))
             self.filter_readout = (
                 self.return_current,
                 self.fast_ampere,
-                backend.matrix(alpha * link.collar_inner, edge_rhs, published_h, bias=self.collar_h),
+                backend.matrix(
+                    alpha * link.faraday_shared, edge_rhs, published_h, bias=self.boundary_h
+                ),
             )
         self.write_h = backend.fields(grid, "H", link.h_ids, published_h, store=True)
         self.histories = []
         self.rk = None
         if geometry.integrator == "verlet":
             self.shear = backend.verlet_stage(state, rhs, op.size)
-            self.fast_faraday = backend.matrix((self.dt / 2) * link.collar_inner, edges, impulse)
+            self.fast_faraday = backend.matrix((self.dt / 2) * link.faraday_shared, edges, impulse)
             self.electric_material, self.magnetic_material, self.histories = op.bulk.bind_verlet(
                 backend, op, volume, rhs[: op.size], self.dt
             )
@@ -335,8 +341,8 @@ class DGTDRuntime:
             if bulk is not None:
                 self.histories = bulk.polarizations
             stage = backend.integrator(state, backend.zeros(size), rhs)
-            stage_h = backend.integrator(self.collar_h, backend.zeros(len(link.h_ids)), impulse)
-            faraday = backend.matrix(link.collar_inner, edges, impulse)
+            stage_h = backend.integrator(self.boundary_h, backend.zeros(len(link.h_ids)), impulse)
+            faraday = backend.matrix(link.faraday_shared, edges, impulse)
             self.rk = RK4Stepper(
                 self.maxwell,
                 (stage, stage_h),
@@ -355,6 +361,11 @@ class DGTDRuntime:
             self.graph = capture(backend, [self.tick] * self.batch, min_actions=1)
         self.sample = {}
         for field, (ids, matrix) in (("E", link.sample_e), ("H", link.sample_h)):
+            # A one-cell box has no interior Yee samples to interpolate.
+            # Avoid allocating a zero-length buffer on CUDA.
+            if ids.size == 0:
+                self.sample[field] = ()
+                continue
             samples = backend.zeros(len(ids))
             self.sample[field] = (
                 backend.matrix(matrix, volume, samples),
@@ -363,7 +374,7 @@ class DGTDRuntime:
 
     def validate_final_fields(self):
         # Scan on completion, with a bounded host buffer even on a large GPU mesh.
-        for field in (self.state, self.collar_h, *self.histories):
+        for field in (self.state, self.boundary_h, *self.histories):
             if field is None:
                 continue
             for start in range(0, field.size, 1 << 20):
@@ -379,7 +390,7 @@ class DGTDRuntime:
             for _ in range(self.steps):
                 self.tick()
 
-    def _collar_magnetic_half(self):
+    def _fast_magnetic_half(self):
         self.drive()
         self.maxwell()
         for update in self.magnetic_material:
@@ -389,14 +400,14 @@ class DGTDRuntime:
         self.kick_h()
 
     def _verlet_tick(self):
-        self._collar_magnetic_half()
+        self._fast_magnetic_half()
         self.maxwell()
         self.return_current()
         self.fast_ampere()
         for update in self.electric_material:
             update()
         self.shear(0, self.dt)
-        self._collar_magnetic_half()
+        self._fast_magnetic_half()
 
     def _outer_magnetic_half(self):
         self.read_outer_e()

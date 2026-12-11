@@ -208,7 +208,7 @@ def test_coupled_virtual_guide(tmp_path, geometry_only):
         cpu_precision="double",
     )
     with h5py.File(tmp_path / "coupled.h5") as h:
-        assert h["dgtd"].attrs["coupling"] == "magnetic_collar"
+        assert h["dgtd"].attrs["coupling"] == "dgtd_subgrid"
         assert h["dgtd"].attrs["time_integrator"] == "rk4"
         assert h["dgtd/eigenmode_ports/port1"].attrs["Termination"] == "VirtualWaveguide"
         assert np.max(abs(h["dgtd/rxs/rx1/Ey"][:])) > 0

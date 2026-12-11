@@ -107,14 +107,14 @@ class SubgridEnergy:
             op, self.state, self.trace, np.zeros(24 * op.k * op.nf), self.rate
         )
 
-    def measure(self, fields, state, collar_h):
+    def measure(self, fields, state, boundary_h):
         """Return DG, nonoverlapping and time-step-corrected energies in joules."""
         op, link = self.op, self.link
         self.state[:] = state[: op.size]
         u = self.state.reshape(op.k, op.n, 6)
         energy = np.sum(np.einsum("knc,knc->kc", u, op.ref.mass @ u) * self.weights)
         exclusive = _leapfrog_energy(fields, self.fractions, self.dx, self.host_dt) + energy
-        exclusive += self.h_weights @ collar_h**2
+        exclusive += self.h_weights @ boundary_h**2
 
         # Evaluate the fast magnetic shear with the host-side Maxwell curl
         # and the slow shear with the exterior Yee electric stencil.
@@ -125,16 +125,16 @@ class SubgridEnergy:
         squared = np.einsum("knc,knc->kc", rate, op.ref.mass @ rate)
         fast = (
             np.sum(squared * self.weights[:, 3:])
-            + self.h_weights @ (link.collar_inner @ edges) ** 2
+            + self.h_weights @ (link.faraday_shared @ edges) ** 2
         )
         outer_e = np.asarray(fields[:3]).ravel()[link.outer_e_ids]
-        boundary_rate = link.collar_outer @ outer_e
+        boundary_rate = link.faraday_exterior @ outer_e
         slow = 0.0
         if link.filter_weight:
             # Independently evaluate the DG part of the filtered slow curl
             # with the ordinary Maxwell kernel and zero volume fields.
             correction = link.filter_weight * (link.curl @ boundary_rate)
-            boundary_rate += link.collar_inner @ correction
+            boundary_rate += link.faraday_shared @ correction
             self.state.fill(0)
             self.trace[:] = link.drive @ correction
             self.curl()
@@ -294,7 +294,7 @@ def run(
                             )
                         else:
                             state = dg.state if gpu is None else dg.state.get()
-                            h = dg.collar_h if gpu is None else dg.collar_h.get()
+                            h = dg.boundary_h if gpu is None else dg.boundary_h.get()
                             energy, exclusive, modified = monitor.measure(fields, state, h)
                             if n == steps:
                                 u = monitor.state.reshape(op.k, op.n, 6)

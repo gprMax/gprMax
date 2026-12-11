@@ -21,7 +21,9 @@ SUBGRID = dict(
     interior_flux="centered",
     yee_trace="mass_corrected",
     time_integrator="verlet",
-    yee_exchange="magnetic_collar",
+    yee_exchange="dgtd_subgrid",
+    # Both half-Courant P2 cases have an inactive filter in the JSON and HDF5 records.
+    exchange_filter_s2=0.0,
     magnetic_space="nodal",
 )
 
@@ -54,7 +56,7 @@ def check_case(case, report, path):
             attrs = h["dgtd"].attrs
             required = dict(
                 SUBGRID,
-                coupling="magnetic_collar",
+                coupling="dgtd_subgrid",
                 mesh_sha256=report["mesh_hash"],
                 backend=report["backend"],
             )

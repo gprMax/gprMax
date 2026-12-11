@@ -332,7 +332,7 @@ def test_coupled_dispersive_cuda_parity(tmp_path, gpu_device, mixed):
 
 
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
-def test_collar_hard_port_with_mixed_dispersion(tmp_path, monkeypatch):
+def test_dgtd_subgrid_hard_port_with_mixed_dispersion(tmp_path, monkeypatch):
     from gprMax.dgtd.native_ports import NativePorts
     from gprMax.dgtd.rk4 import RK_C
 
@@ -359,7 +359,7 @@ def test_collar_hard_port_with_mixed_dispersion(tmp_path, monkeypatch):
 
 @pytest.mark.gpu
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
-def test_collar_hard_port_with_mixed_dispersion_cuda(tmp_path, gpu_device):
+def test_dgtd_subgrid_hard_port_with_mixed_dispersion_cuda(tmp_path, gpu_device):
     cpu, cpu_mesh = coupled_trace(tmp_path, None, True, terminal=True)
     gpu, gpu_mesh = coupled_trace(tmp_path, [gpu_device], True, terminal=True)
     assert cpu_mesh == gpu_mesh

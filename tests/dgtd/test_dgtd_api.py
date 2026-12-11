@@ -27,14 +27,14 @@ def test_invalid_rcs_floor(value):
         g.DGTDSolver(rcs_incident_floor_db=value)
 
 
-@pytest.mark.parametrize("field", ["state", "collar_h", "polarization"])
+@pytest.mark.parametrize("field", ["state", "boundary_h", "polarization"])
 def test_nonfinite_coupled_state_is_rejected(field):
     from gprMax.dgtd.runtime import DGTDRuntime
 
     state = np.zeros((1 << 20) + 1)
-    fields = {"state": state, "collar_h": np.zeros(3), "polarization": np.zeros(4)}
+    fields = {"state": state, "boundary_h": np.zeros(3), "polarization": np.zeros(4)}
     runtime = SimpleNamespace(
-        state=state, collar_h=fields["collar_h"], histories=[fields["polarization"]]
+        state=state, boundary_h=fields["boundary_h"], histories=[fields["polarization"]]
     )
     DGTDRuntime.validate_final_fields(runtime)
     fields[field][-1] = np.inf
@@ -55,10 +55,10 @@ def test_solver_defaults_are_resolved_by_the_domain():
 
 
 @pytest.mark.parametrize("integrator", ["ab3", "lts-ab3"])
-def test_collar_rejects_standalone_only_integrators(integrator):
+def test_dgtd_subgrid_rejects_standalone_only_integrators(integrator):
     region = g.SubGridDGTD((0.03,) * 3, (0.06,) * 3)
     region.add(g.DGTDMesh(max_frequency=3e9))
-    with pytest.raises(ValueError, match="(?i)collar|subgrid"):
+    with pytest.raises(ValueError, match="DGTD subgrid"):
         region.add(g.DGTDSolver(time_integrator=integrator))
         region.make_spec()
 
@@ -75,7 +75,7 @@ def test_native_voltage_source_selects_rk4():
         region.make_spec()
 
 
-def test_verlet_is_specific_to_the_magnetic_collar():
+def test_verlet_requires_a_dgtd_subgrid():
     bounds = dict(p1=(0.03,) * 3, p2=(0.06,) * 3)
     region = g.SubGridDGTD(**bounds)
     region.add(g.DGTDMesh(max_frequency=3e9))
@@ -97,7 +97,7 @@ def test_verlet_is_specific_to_the_magnetic_collar():
         g.PMLThickness(thickness_m=0.012),
     ],
 )
-def test_collar_rejects_host_only_objects(child):
+def test_dgtd_subgrid_rejects_host_only_objects(child):
     region = g.SubGridDGTD((0.03,) * 3, (0.06,) * 3)
     region.add(g.DGTDMesh(max_frequency=3e9))
     with pytest.raises(ValueError, match=type(child).__name__):
@@ -105,7 +105,7 @@ def test_collar_rejects_host_only_objects(child):
         region.make_spec()
 
 
-def test_collar_has_no_method_selection_or_nesting():
+def test_dgtd_subgrid_rejects_coupling_options_and_nesting():
     bounds = dict(p1=(0.03,) * 3, p2=(0.06,) * 3)
     for option in (
         "coupling",
@@ -127,7 +127,7 @@ def test_collar_has_no_method_selection_or_nesting():
 
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
-def test_collar_rectangular_mesh_roundtrip(tmp_path):
+def test_dgtd_subgrid_rectangular_mesh_roundtrip(tmp_path):
     spacing = np.array([0.002, 0.003, 0.004])
     bounds = np.array([[9, 8, 10], [15, 17, 14]]) * spacing
     for stage in ("build", "import"):
@@ -155,7 +155,7 @@ def test_collar_rectangular_mesh_roundtrip(tmp_path):
         vertices = result["vertices"][:]
         np.testing.assert_allclose([vertices.min(axis=0), vertices.max(axis=0)], bounds)
         assert result.attrs["mesh_mode"] == "imported"
-        assert result.attrs["coupling"] == "magnetic_collar"
+        assert result.attrs["coupling"] == "dgtd_subgrid"
 
 
 def test_nine_presets_and_degree(tmp_path):
@@ -193,7 +193,7 @@ def test_imported_cad_sizing(tmp_path):
 
 
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
-def test_host_ntff_checks_the_imported_collar_without_explicit_bounds(tmp_path):
+def test_host_ntff_checks_imported_dgtd_subgrid_without_explicit_bounds(tmp_path):
     geo = tmp_path / "box.geo"
     geo.write_text(BOX)
     region = g.SubGridDGTD(id="device")
@@ -363,8 +363,8 @@ def _run_coupled(tmp_path, drive, gpu=None, order=2):
     with h5py.File(output.with_suffix(".h5")) as h5:
         group = h5["dgtd"]
         assert group.attrs["id"] == "core"
-        assert group.attrs["coupling"] == "magnetic_collar"
-        assert group.attrs["yee_exchange"] == "magnetic_collar"
+        assert group.attrs["coupling"] == "dgtd_subgrid"
+        assert group.attrs["yee_exchange"] == "dgtd_subgrid"
         assert group.attrs["yee_trace"] == "mass_corrected"
         assert group.attrs["interior_flux"] == ("upwind" if native else "centered")
         assert group.attrs["magnetic_space"] == "nodal"

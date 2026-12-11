@@ -441,16 +441,38 @@ def test_nonmatching_yee_interface_cancels_discrete_power(order):
 
     # Isolate the magnetic lift in the actual DG kernel. Its sparse copy
     # in the slow impulse must use the same face signs and node ordering.
-    link.prepare_verlet_exchange(op, host_dt=1.0)
+    omega = link.prepare_exchange(op, host_dt=1.0, integrator="verlet")
     assert link.filter_weight > 0
     np.testing.assert_allclose(link.magnetic_lift @ edges, rhs - unforced, atol=1e-12)
-    gram = -(link.curl @ link.collar_inner + link.feedback @ link.magnetic_lift)
-    assert link.filter_weight * np.max(abs(gram).sum(axis=1)) <= 1 + 1e-14
-    link.prepare_verlet_exchange(op, host_dt=1e-6)
+    gram = -(link.curl @ link.faraday_shared + link.feedback @ link.magnetic_lift)
+    np.testing.assert_allclose(omega**2, np.max(abs(gram).sum(axis=1)), rtol=1e-14)
+    assert link.filter_weight * omega**2 <= 1 + 1e-14
+    link.prepare_exchange(op, host_dt=1e-6, integrator="verlet")
     assert link.filter_weight == 0 and link.magnetic_lift is None
 
 
-def test_collar_faraday_is_the_yee_curl_and_the_power_adjoint(monkeypatch):
+def test_subgrid_exchange_turns_on_smoothly_at_host_nyquist(monkeypatch):
+    monkeypatch.setattr(gprMax.config, "m0", 1.0)
+    mesh, grid, spec = _nonmatching_box(2)
+    op = DGOperator(mesh, spec, grid.materials, {}, 1.0, 1.0)
+    link = YeeCoupling(op, grid, 1.0)
+    omega = link.prepare_exchange(op, host_dt=1.0, integrator="rk4")
+    assert link.filter_weight == 0 and link.magnetic_lift is None
+
+    def strength(ratio):
+        # Ratio of the squared frequency bound to squared host Nyquist.
+        dt = np.pi * np.sqrt(ratio) / omega
+        assert link.prepare_exchange(op, dt, "verlet") == omega
+        return link.filter_weight * omega**2
+
+    assert strength(1 - 1e-8) == 0
+    assert 0 < strength(1 + 1e-8) < 1e-12
+    assert strength(1.125) == pytest.approx(0.5 * 1.125 / 4)
+    assert strength(1.25) == pytest.approx(1.25 / 4)
+    assert strength(5) == pytest.approx(1)
+
+
+def test_subgrid_faraday_is_the_yee_curl_and_the_power_adjoint(monkeypatch):
     mesh, grid, spec = _nonmatching_box(2)
     monkeypatch.setattr(gprMax.config, "m0", 1.0)
     op = DGOperator(mesh, spec, grid.materials, {}, 1.0, 1.0)
@@ -460,7 +482,7 @@ def test_collar_faraday_is_the_yee_curl_and_the_power_adjoint(monkeypatch):
     h = rng.normal(size=len(link.h_ids))
     inside = e.ravel()[link.edge_ids]
     outside = e.ravel()[link.outer_e_ids]
-    split = link.collar_inner @ inside + link.collar_outer @ outside
+    split = link.faraday_shared @ inside + link.faraday_exterior @ outside
     faraday = np.empty_like(e)
     for c in range(3):
         a, b = (c + 1) % 3, (c + 2) % 3
@@ -470,7 +492,7 @@ def test_collar_faraday_is_the_yee_curl_and_the_power_adjoint(monkeypatch):
 
     me, mh = _exterior_fractions(grid.Ex.shape, link)
     returned = inside @ (np.ravel(me)[link.edge_ids] * (link.curl @ h))
-    supplied = h @ (np.ravel(mh)[link.h_ids] * (link.collar_inner @ inside))
+    supplied = h @ (np.ravel(mh)[link.h_ids] * (link.faraday_shared @ inside))
     assert abs(returned) > 1e-5
     np.testing.assert_allclose(returned, -supplied, rtol=1e-13)
 
@@ -506,7 +528,7 @@ def test_exterior_curl_pairs_with_the_actual_staggered_faraday_stencil():
 
 
 @pytest.mark.parametrize("conductivity", ["se", "sm"])
-def test_collar_requires_a_lossless_yee_background(conductivity):
+def test_subgrid_requires_a_lossless_yee_background(conductivity):
     mesh, grid, spec = _nonmatching_box(2)
     op = DGOperator(mesh, spec, grid.materials, {}, 1.0, 1.0)
     setattr(grid.materials[0], conductivity, 0.01)
@@ -532,7 +554,7 @@ def test_material_check_only_covers_the_yee_coupling_area():
         link.check_ownership(grid)
 
 
-def test_collar_rejects_a_yee_source_on_the_outer_cell():
+def test_subgrid_rejects_a_yee_source_on_the_outer_cell():
     mesh, grid, spec = _nonmatching_box(2)
     op = DGOperator(mesh, spec, grid.materials, {}, 1.0, 1.0)
     grid.hertziandipoles.append(SimpleNamespace(coord=np.array([1, 3, 3])))
@@ -540,7 +562,7 @@ def test_collar_rejects_a_yee_source_on_the_outer_cell():
         YeeCoupling(op, grid, 1.0)
 
 
-def _collar_runtime(monkeypatch, integrator):
+def _subgrid_runtime(monkeypatch, integrator):
     monkeypatch.setattr(gprMax.config, "m0", 1.0)
     mesh, grid, spec = _nonmatching_box(2)
     op = DGOperator(mesh, spec, grid.materials, {}, 1.0, 1.0)
@@ -561,31 +583,31 @@ def _collar_runtime(monkeypatch, integrator):
     return grid, runtime
 
 
-def test_collar_step_is_reversible_under_magnetic_field_reversal(monkeypatch):
+def test_subgrid_step_is_reversible_under_magnetic_field_reversal(monkeypatch):
     # With fixed exterior E, advancing, reversing H and advancing again
     # recovers the initial state up to the sign of each magnetic component.
-    grid, runtime = _collar_runtime(monkeypatch, "verlet")
+    grid, runtime = _subgrid_runtime(monkeypatch, "verlet")
     op = grid.dgtd_geometry.op
     initial = runtime.state.copy()
-    initial_h = runtime.collar_h.copy()
+    initial_h = runtime.boundary_h.copy()
     for _ in range(2):
         runtime.magnetic()
         runtime.electric()
-        assert np.linalg.norm(runtime.collar_h - initial_h) > 1e-4
+        assert np.linalg.norm(runtime.boundary_h - initial_h) > 1e-4
         runtime.state[: op.size].reshape(-1, 6)[:, 3:] *= -1
-        runtime.collar_h *= -1
+        runtime.boundary_h *= -1
     np.testing.assert_allclose(runtime.state, initial, rtol=0, atol=3e-14)
-    np.testing.assert_allclose(runtime.collar_h, initial_h, rtol=0, atol=3e-14)
+    np.testing.assert_allclose(runtime.boundary_h, initial_h, rtol=0, atol=3e-14)
 
 
-def test_rk4_collar_energy_loss_matches_internal_upwind_dissipation(monkeypatch):
+def test_rk4_subgrid_energy_loss_matches_internal_upwind_dissipation(monkeypatch):
     # Isolate the fine subsystem (no exterior kick). The only sink is the
     # upwind penalty on tangential jumps across internal tetrahedron faces.
     from scipy.integrate import simpson
 
     from testing.dgtd.subgrid_stability.run_dgtd import _exterior_fractions
 
-    grid, runtime = _collar_runtime(monkeypatch, "rk4")
+    grid, runtime = _subgrid_runtime(monkeypatch, "rk4")
     op, link = grid.dgtd_geometry.op, grid.dgtd_geometry.link
     me, mh = _exterior_fractions(grid.Ex.shape, link)
     jac = abs(np.linalg.det(op.xyz[:, 1:] - op.xyz[:, :1]))
@@ -595,7 +617,7 @@ def test_rk4_collar_energy_loss_matches_internal_upwind_dissipation(monkeypatch)
     def energy():
         volume = np.einsum("k,kic,ij,kjc->", jac, fields, op.ref.mass, fields)
         electric = np.ravel(me)[link.edge_ids] @ edges**2
-        magnetic = np.ravel(mh)[link.h_ids] @ runtime.collar_h**2
+        magnetic = np.ravel(mh)[link.h_ids] @ runtime.boundary_h**2
         return 0.5 * (volume + electric + magnetic)
 
     k, f = np.where(op.plus[:, :, 0] >= 0)
@@ -648,6 +670,7 @@ def _run(
     *,
     p=2,
     material="free_space",
+    subgrid_er=None,
     gpu=None,
     iterations=85,
     match_yee=False,
@@ -688,7 +711,9 @@ def _run(
         else:
             subgrid.add(gprMax.DGTDMesh(max_frequency=mesh_sizing, match_yee=match_yee))
         subgrid.add(gprMax.DGTDSolver(field_order=p, time_integrator=time_integrator))
-        if material == "lossy_glass":
+        if subgrid_er is not None:
+            subgrid.add(gprMax.Material(er=subgrid_er, se=0, mr=1, sm=0, id=material))
+        elif material == "lossy_glass":
             subgrid.add(gprMax.Material(er=4, se=0.2, mr=1, sm=7100, id="lossy_glass"))
     model.add(gprMax.Material(er=4, se=0, mr=1, sm=0, id="glass"))
     if wall == "copper":
@@ -728,7 +753,7 @@ def _run(
             assert attrs["nodes_per_element"] == (p + 1) * (p + 2) * (p + 3) // 6
             assert attrs["backend"] == ("CUDA" if gpu is not None else "OpenMP")
             assert attrs["match_yee"] == match_yee
-            assert attrs["coupling"] == "magnetic_collar"
+            assert attrs["coupling"] == "dgtd_subgrid"
             rk4 = wall == "copper" or time_integrator == "rk4"
             assert attrs["time_integrator"] == ("rk4" if rk4 else "verlet")
             assert attrs["interior_flux"] == ("upwind" if rk4 else "centered")
@@ -736,7 +761,8 @@ def _run(
             np.testing.assert_allclose(
                 2 * attrs["substeps_per_half_step"] * attrs["dt"], out.attrs["dt"], atol=0
             )
-            assert dgtd["volume_properties"][0, 0] == (1 if material == "free_space" else 4)
+            expected_er = 1 if material == "free_space" else 4
+            assert dgtd["volume_properties"][0, 0] == (subgrid_er or expected_er)
             if material == "lossy_glass":
                 np.testing.assert_allclose(dgtd["volume_properties"][0], [4, 0.2, 1, 7100])
             if wall == "copper":
@@ -747,29 +773,83 @@ def _run(
 
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
-@pytest.mark.parametrize("courant,inner_limit", [(0.5, 0.03), (1.0, 0.20)])
-def test_collar_main_grid_mesh_and_receivers(tmp_path, courant, inner_limit):
+@pytest.mark.parametrize(
+    "courant,inner_limit,seed", [(0.5, 0.03, 1), (1.0, 0.20, 1), (1.0, 0.20, 54)]
+)
+def test_subgrid_main_grid_mesh_and_receivers(tmp_path, courant, inner_limit, seed):
     geo = tmp_path / "box.geo"
-    geo.write_text(BOX)
+    # Seed 54 gives a second tetrahedralization sensitive to aliasing at full Courant.
+    geo.write_text(BOX + f"\nMesh.RandomSeed = {seed};\n")
     mesh = _run(tmp_path / "box", geo, geometry_only=True, match_yee=True)
     assert mesh.is_file()
     # Compare the same physical duration. The interior probe is more sensitive
     # to the coarse time step than the exterior transmitted field.
     options = dict(timestep_factor=courant, iterations=int(85 / courant))
     reference = _run(tmp_path / "yee", None, **options)
-    air = _run(tmp_path / "collar", mesh, match_yee=True, **options)
+    air = _run(tmp_path / "subgrid", mesh, match_yee=True, **options)
     for expected, actual, limit in zip(reference, air, (0.03, inner_limit)):
         assert np.linalg.norm(actual - expected) < limit * np.linalg.norm(expected)
+
+
+def _single_cell_mesh(tmp_path):
+    """Fix the six tetrahedra in one 3 mm Yee cell independently of the Gmsh version."""
+    mesh, _, _ = _nonmatching_box(4)
+    vertices = 42 + (mesh["vertices"] - 2) * 1.5
+    path = tmp_path / "cell.msh"
+    with path.open("w") as f:
+        print("$MeshFormat\n2.2 0 8\n$EndMeshFormat", file=f)
+        print('$PhysicalNames\n2\n2 1 "yee"\n3 2 "core"\n$EndPhysicalNames', file=f)
+        print("$Nodes\n8", file=f)
+        for i, xyz in enumerate(vertices, 1):
+            print(i, *xyz, file=f)
+        print("$EndNodes\n$Elements\n18", file=f)
+        for i, tri in enumerate(mesh["tri"], 1):
+            print(i, 2, 2, 1, 1, *(tri + 1), file=f)
+        for i, tet in enumerate(mesh["tet"], 13):
+            if np.linalg.det(vertices[tet[1:]] - vertices[tet[0]]) < 0:
+                tet[[0, 1]] = tet[[1, 0]]
+            print(i, 4, 2, 2, 2, *(tet + 1), file=f)
+        print("$EndElements", file=f)
+    return path
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
+@pytest.mark.parametrize("integrator", ["auto", "rk4"])
+def test_full_courant_high_permittivity_p4_subgrid(tmp_path, integrator):
+    # The slow dielectric alone allows one substep, which destabilizes Verlet.
+    fields = _run(
+        tmp_path / "high_er",
+        _single_cell_mesh(tmp_path),
+        p=4,
+        material="core",
+        subgrid_er=625,
+        iterations=100,
+        timestep_factor=1.0,
+        time_integrator=integrator,
+    )
+    with h5py.File(tmp_path / "high_er.h5") as out:
+        attrs = out["dgtd"].attrs
+        assert attrs["substeps_per_half_step"] >= 2
+        assert attrs["dt"] <= attrs["edge_dt_limit"]
+    for ez in fields:
+        assert np.max(abs(ez[-20:])) < np.max(abs(ez[:-20])) < 1e3
 
 
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
-def test_full_courant_subgrid_exchange_cpu_cuda(tmp_path, gpu_device):
-    geo = tmp_path / "box.geo"
-    geo.write_text(BOX)
-    mesh = _run(tmp_path / "box", geo, geometry_only=True, match_yee=True)
-    options = dict(timestep_factor=1.0, match_yee=True)
+@pytest.mark.parametrize("single_cell", [False, True], ids=["vacuum", "high_er"])
+def test_full_courant_subgrid_exchange_cpu_cuda(tmp_path, gpu_device, single_cell):
+    options = dict(timestep_factor=1.0)
+    if single_cell:
+        mesh = _single_cell_mesh(tmp_path)
+        options.update(p=4, material="core", subgrid_er=625)
+    else:
+        geo = tmp_path / "box.geo"
+        geo.write_text(BOX)
+        mesh = _run(tmp_path / "box", geo, geometry_only=True, match_yee=True)
+        options.update(match_yee=True)
     cpu = _run(tmp_path / "cpu", mesh, **options)
     cuda = _run(tmp_path / "cuda", mesh, gpu=gpu_device, **options)
     for name in ("cpu", "cuda"):
@@ -782,7 +862,7 @@ def test_full_courant_subgrid_exchange_cpu_cuda(tmp_path, gpu_device):
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
-def test_collar_quartic_vacuum_cpu_cuda(tmp_path, gpu_device):
+def test_subgrid_quartic_vacuum_cpu_cuda(tmp_path, gpu_device):
     geo = tmp_path / "box.geo"
     geo.write_text(BOX)
     options = dict(p=4, iterations=50)
@@ -864,7 +944,7 @@ def test_opaque_pec_hole_in_gmsh_volume(tmp_path):
 @pytest.mark.gpu
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
 @pytest.mark.parametrize("sizing", [None, 15e9], ids=["cad", "physics"])
-def test_p4_collar_subcycling_cpu_cuda(tmp_path, gpu_device, sizing):
+def test_p4_subgrid_subcycling_cpu_cuda(tmp_path, gpu_device, sizing):
     geo = tmp_path / "box.geo"
     geo.write_text(BOX)
     options = dict(p=4, material="glass", iterations=45, mesh_sizing=sizing)
@@ -908,7 +988,7 @@ def test_gmsh_matching_faces_and_geometry_only_roundtrip(tmp_path, sizing):
 
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
-def test_collar_fitted_impedance_sheet_relative_to_pec(tmp_path):
+def test_subgrid_fitted_impedance_sheet_relative_to_pec(tmp_path):
     geo = tmp_path / "sheet.geo"
     geo.write_text(SHEET)
     # Resolve the small copper response against PEC with identical clocks,

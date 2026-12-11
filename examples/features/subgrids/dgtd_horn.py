@@ -1,4 +1,4 @@
-"""A WR-90-fed pyramidal horn on a standalone or embedded tetrahedral DG domain."""
+"""A WR-90-fed pyramidal horn in a standalone DGTD domain or a DGTD subgrid."""
 
 import argparse
 from pathlib import Path
@@ -96,7 +96,9 @@ def build_scene(*, hybrid=False, preset="coarser", duration=3e-9, yee_ntff=None,
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--hybrid", action="store_true")
+    parser.add_argument(
+        "--hybrid", action="store_true", help="Run the horn in a DGTD subgrid on a Yee host"
+    )
     parser.add_argument(
         "--yee-ntff",
         nargs="?",

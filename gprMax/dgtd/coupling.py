@@ -89,10 +89,10 @@ def _field_indices(keys, shape):
 
 
 class YeeCoupling:
-    """Power-paired interface traces and the native staggered magnetic collar."""
+    """Power-paired DGTD subgrid traces and adjacent staggered Yee samples."""
 
     def _background(self, grid):
-        """Read a representative exterior cell for the collar mass matrices."""
+        """Read a representative exterior cell for the Yee mass matrices."""
         self.background_id = grid.solid[tuple(self.lo - 1)]
         medium = next(m for m in grid.materials if m.numID == self.background_id)
         if (
@@ -294,8 +294,8 @@ class YeeCoupling:
         self.sample_e = self._samples(op, grid, magnetic=False)
         self.sample_h = self._samples(op, grid, magnetic=True)
 
-    def prepare_verlet_exchange(self, op, host_dt):
-        """Limit excitation near the first host sampling image by the slow impulses."""
+    def prepare_exchange(self, op, host_dt, integrator):
+        """Configure the slow exchange and return the shared-edge angular frequency bound."""
         # Assemble just the shared-edge contribution to the DG magnetic rate.
         # For a face normal along axis d, the lift acts on -n x E*, using
         # the inverse permeability of the receiving magnetic component.
@@ -321,17 +321,27 @@ class YeeCoupling:
         )
         lift = lift.tocsr() @ self.drive
 
-        # B maps shared E to both magnetic fields; the reverse map is -B*.
-        # Only filter if the edge frequency bound crosses host Nyquist.
-        gram = -(self.curl @ self.collar_inner + self.feedback @ lift)
+        # B maps shared E to both magnetic fields. Its reverse map is -B*.
+        # The edge mass belongs to the exterior medium, so large DG permittivity
+        # can slow the volume waves without reducing these frequencies.
+        gram = -(self.curl @ self.faraday_shared + self.feedback @ lift)
         bound = float(abs(gram).sum(axis=1).max())
+        if not np.isfinite(bound) or bound <= 0:
+            raise ValueError("Invalid DGTD subgrid interface frequency bound")
         self.filter_weight = 0.0
         self.magnetic_lift = None
-        if bound * host_dt**2 > np.pi**2:
+        ratio = bound * host_dt**2 / np.pi**2
+        if integrator == "verlet" and ratio > 1:
+            # Ramp over the first 25% above the squared Nyquist frequency.
+            # Zero endpoint slopes avoid a jump in the response to small
+            # changes in the mesh or host time step.
+            u = min(1.0, 4 * (ratio - 1))
+            ramp = u * u * (3 - 2 * u)
             # I - alpha B B* targets 2*pi/host_dt. Cap alpha so that
             # every eigenvalue of the filter stays in [0, 1].
-            self.filter_weight = min((host_dt / (2 * np.pi)) ** 2, 1 / bound)
+            self.filter_weight = ramp * min((host_dt / (2 * np.pi)) ** 2, 1 / bound)
             self.magnetic_lift = lift
+        return np.sqrt(bound)
 
     def _split_faraday(self, edges, hkeys, grid, permeability):
         """Split the native Yee Faraday stencil by electric-edge ownership."""
@@ -349,8 +359,8 @@ class YeeCoupling:
                         inner.append(row, edge_index[key], value)
                     else:
                         outer.append(row, outer_edges.setdefault(key, len(outer_edges)), value)
-        self.collar_inner = inner.csr((len(hkeys), len(edges)))
-        self.collar_outer = outer.csr((len(hkeys), len(outer_edges)))
+        self.faraday_shared = inner.csr((len(hkeys), len(edges)))
+        self.faraday_exterior = outer.csr((len(hkeys), len(outer_edges)))
         self.outer_e_ids = _field_indices(list(outer_edges), grid.Ex.shape)
 
     def _exterior_curl(self, edges, grid, inv_eps):

@@ -21,7 +21,7 @@ from testing.validation.mie_dielectric import dielectric_sphere_bistatic_rcs
 def test_sphere_rejects_mismatched_integrator(tmp_path):
     with h5py.File(tmp_path / "dgtd_subgrid_p2.h5", "w") as h:
         attrs = h.create_group("dgtd").attrs
-        attrs.update(cavity.SUBGRID, coupling="magnetic_collar")
+        attrs.update(cavity.SUBGRID, coupling="dgtd_subgrid")
         attrs["time_integrator"] = "rk4"
     with pytest.raises(ValueError, match="benchmark configuration"):
         sphere.extract(tmp_path, 2)
@@ -65,7 +65,8 @@ def test_sphere_rejects_nonphysical_debye_pole():
 
 
 @pytest.mark.unit
-def test_cavity_rejects_mismatched_subgrid_settings(tmp_path, monkeypatch):
+@pytest.mark.parametrize("change", [{"yee_trace": "whitney"}, {"exchange_filter_s2": 1e-24}])
+def test_cavity_rejects_mismatched_subgrid_settings(tmp_path, monkeypatch, change):
     monkeypatch.setattr(cavity, "CASES", {"vacuum": ("case.json",)})
     report = dict(
         cavity.SUBGRID,
@@ -78,7 +79,7 @@ def test_cavity_rejects_mismatched_subgrid_settings(tmp_path, monkeypatch):
         source_frequency_hz=8e9,
         source_stop_s=4e-10,
         precision="double",
-        yee_trace="whitney",
+        **change,
     )
     (tmp_path / "case.json").write_text(json.dumps(report))
     with pytest.raises(ValueError, match="benchmark configuration"):
@@ -90,13 +91,18 @@ def test_cavity_rejects_mismatched_subgrid_settings(tmp_path, monkeypatch):
 @pytest.mark.parametrize("loaded", [False, True], ids=["vacuum", "dielectric"])
 @pytest.mark.parametrize("courant", [0.5, 1.0])
 def test_dgtd_subgrid_preserves_source_free_modified_energy(tmp_path, loaded, courant):
-    report = run(tmp_path, order=2, steps=500, interval=10, loaded=loaded, host_courant=courant)
+    run(tmp_path, order=2, steps=500, interval=10, loaded=loaded, host_courant=courant)
+    path = tmp_path / "dgtd_subgrid_p2.json"
+    report = json.loads(path.read_text())
     if courant == 0.5:
+        assert report["exchange_filter_s2"] == 0
         case = "loaded" if loaded else "vacuum"
-        cavity.check_case(case, report, tmp_path / "dgtd_subgrid_p2.json")
+        cavity.check_case(case, report, path)
     else:
         assert report["exchange_filter_s2"] > 0
-    data = np.genfromtxt(tmp_path / "dgtd_subgrid_p2.csv", delimiter=",", names=True)
+        with h5py.File(path.with_suffix(".h5")) as h:
+            assert h["dgtd"].attrs["exchange_filter_s2"] == report["exchange_filter_s2"]
+    data = np.genfromtxt(path.with_suffix(".csv"), delimiter=",", names=True)
     assert data["dg_field_energy_J"].max() > 0
     invariant = data["modified_energy_J"][
         data["time_s"] > report["source_stop_s"] + 2 * report["host_dt_s"]

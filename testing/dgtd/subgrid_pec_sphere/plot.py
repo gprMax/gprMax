@@ -109,14 +109,14 @@ def extract(runs, order):
             else:
                 attrs = h["dgtd"].attrs
                 expected = dict(
-                    coupling="magnetic_collar",
+                    coupling="dgtd_subgrid",
                     order=order,
                     time_integrator="verlet",
                     interface_flux="alternating",
                     interface_time="symmetric",
                     interior_flux="centered",
                     yee_trace="mass_corrected",
-                    yee_exchange="magnetic_collar",
+                    yee_exchange="dgtd_subgrid",
                     magnetic_space="nodal",
                 )
                 if any(attrs.get(k) != v for k, v in expected.items()):

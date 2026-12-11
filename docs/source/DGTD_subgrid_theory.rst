@@ -113,9 +113,31 @@ clipped electric and magnetic dual volumes supply the weighted transpose
 with opposite sign. A magnetic sample on a box face can have half a
 magnetic dual volume.
 
-Let :math:`\Delta t` be the host step and :math:`h_{\rm lim}` the
-smallest DG element step estimate, including conductivity and pole rates. The subgrid
-chooses an integer number of equal substeps per host half step,
+Let :math:`B` map the shared electric edges to magnetic rates in both the
+DG volume and the adjacent Yee samples. The reverse map is its negative
+mass adjoint :math:`-B^*`. The squared angular frequencies of this
+subsystem are eigenvalues of :math:`B^*B`. A bound in the nodal basis
+is the maximum absolute row sum
+
+.. math::
+
+   L_\Gamma = \lVert B^*B\rVert_\infty.
+
+The electric mass of a shared edge depends on the exterior Yee material.
+Increasing the permittivity inside the DG box slows the volume waves
+without necessarily lowering the edge frequencies. For both integrators
+the subgrid therefore limits the fine step using the DG Courant factor
+:math:`\nu` and the shared-edge bound,
+
+.. math::
+
+   h_\Gamma = \frac{\nu}{\sqrt{L_\Gamma}}, \qquad
+   h_{\rm lim} = \min(h_{\rm DG}, h_\Gamma, h_{\rm port}).
+
+Here :math:`h_{\rm DG}` includes the element sizes, field order, wave
+speeds, conductivity and pole rates. The port backing limit
+:math:`h_{\rm port}` applies when a port is present. Given the host step
+:math:`\Delta t`, the subgrid chooses equal substeps per host half step,
 
 .. math::
 
@@ -149,31 +171,31 @@ near the host sampling frequency can respond to these impulses and
 appear at a much lower frequency in a receiver trace. Increasing the
 number of fine steps leaves the impulse spacing unchanged.
 
-Let :math:`B` map the shared electric edges to their magnetic rates,
-including both the Yee stencil and the DG face lift. Its negative
-mass adjoint :math:`-B^*` returns the corresponding electric rate.
-In the nodal basis the maximum absolute row sum
-:math:`L=\lVert B^*B\rVert_\infty` bounds the squared angular frequencies
-of this shared-edge subsystem. If :math:`L\Delta t^2>\pi^2`, the bound
-exceeds the squared host Nyquist angular frequency. In this case use
+Compare the squared edge frequency bound with the squared host Nyquist
+angular frequency. The filter turns on continuously as their ratio
+:math:`r` increases from 1 to 1.25,
 
 .. math::
 
-   P=I-\alpha BB^*, \qquad
-   \alpha=\min\left\{\frac{\Delta t^2}{4\pi^2},\frac{1}{L}\right\}.
+   r &= L_\Gamma\Delta t^2/\pi^2,\qquad
+   u = \min(1,\max(0,4(r-1))),\\
+   \alpha &= u^2(3-2u)
+      \min\left\{\frac{\Delta t^2}{4\pi^2},\frac{1}{L_\Gamma}\right\},
+   \qquad P=I-\alpha BB^*.
 
-Otherwise :math:`P=I`. The first coefficient targets the angular
-frequency :math:`2\pi/\Delta t`. The cap keeps the eigenvalues of
-:math:`P` between zero and one. This criterion estimates the bandwidth
-of the interface alone. Other DG modes can still be under-resolved
-at the host sampling rate.
+The cubic factor has zero slope at both ends. Small changes to the mesh
+or host step near Nyquist therefore produce small changes in the filter
+strength. At full strength the first coefficient targets angular frequency
+:math:`2\pi/\Delta t`. The cap keeps the eigenvalues of :math:`P` between
+zero and one. Other DG modes can still be under-resolved at the host
+sampling rate.
 
 In the slow step replace :math:`C_s` by :math:`P C_s` in both magnetic
 half steps and use :math:`C_s^T P` for the electric update in
 mass-normalized coordinates. The same substitution applies to the slow
 term in the discrete energy below. Pairing these operators preserves
-the work balance. The fast curl, time steps and receiver interpolation
-remain unchanged.
+the work balance. The filter acts only on this slow exchange. The
+shared-edge step limit applies even when the filter is inactive.
 
 Constitutive update for Störmer–Verlet
 ======================================
@@ -246,7 +268,18 @@ preserves
 
 The other electric group stays fixed during an update, so both groups
 preserve the same quadratic. It is positive when
-:math:`s_i\|C_i\|_2<2` for each group. Ordinary field energy can oscillate
+:math:`s_i\|C_i\|_2<2` for each group. For the fast group, write the
+mass-normalized curl as :math:`C_f=[C_{\rm DG}, B]`, ignoring the sign
+of the magnetic rate. Then
+
+.. math::
+
+   h^2\|C_f\|_2^2 \le h^2\|C_{\rm DG}\|_2^2 + h^2 L_\Gamma
+        \le h^2\|C_{\rm DG}\|_2^2 + \nu^2 .
+
+The edge limit reserves at most :math:`\nu^2\le 1` of the squared
+Verlet stability limit of 4 for the edge term. The volume curl still
+requires its own step estimate. Ordinary field energy can oscillate
 while :math:`Q` stays constant. This invariant applies to the centered
 Verlet scheme. Conductivity contributes physical dissipation, dispersive
 poles store material energy, and the RK4 scheme includes upwind

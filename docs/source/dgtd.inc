@@ -94,7 +94,7 @@ value, gprMax takes the largest of the modal-band upper edge, requested NTFF
 frequencies, and four times each built-in waveform's characteristic frequency.
 Set the band explicitly for an impulse or user waveform with no declared band.
 Both solvers default to P2 and support P1 through P4. The automatic time
-integrator selects RK4 for standalone domains. A magnetic-collar subgrid
+integrator selects RK4 for standalone domains. A DGTD subgrid
 uses Störmer–Verlet for host-driven scatterers and RK4 for native DG
 sources, ports, networks and impedance walls. Set the run device with
 the usual ``g.run(..., gpu=[0])`` for CUDA or omit ``gpu`` for
@@ -184,16 +184,16 @@ Setting up a DGTD subgrid
 """""""""""""""""""""""""
 
 A ``SubGridDGTD`` resolves a localized scatterer on a tetrahedral mesh.
-The six box faces share tangential electric edges with the host. The
-magnetic collar advances the exterior Yee magnetic samples that enter the
-curl at these edges on the finer DG time step. The rest of the host
-retains its own time step. See :doc:`DGTD_subgrid_theory` for the
+The six box faces share tangential electric edges with the host.
+The DGTD subgrid advances these edges and the adjacent Yee magnetic
+samples on the finer DG time step. The rest of the host retains its
+own time step. See :doc:`DGTD_subgrid_theory` for the
 mass-corrected projection and the time-discrete energy balance.
 
 Put the exterior PML and background material on the main scene. Keep
-the Yee background homogeneous, lossless, isotropic and
-nondispersive on the shared electric edges and in the one-cell exterior
-magnetic collar. Only the DG mesh defines the material inside the box.
+the Yee background homogeneous, lossless, isotropic and nondispersive
+on the shared electric edges and in the one-cell layer just outside the
+box. Only the DG mesh defines the material inside the box.
 The DG interior supports electric and magnetic conductivity, diagonal
 anisotropy in Cartesian coordinates and multipole Debye, Lorentz or
 Drude electric dispersion. Use one material ID for an isotropic solid or
@@ -254,19 +254,22 @@ imported directly. COMSOL also documents separate
 trace on every intersection between a triangle and a Yee tile.
 A transposed transfer returns the magnetic surface current. The
 :ref:`time integrator <dgtd-subgrid-integrator>` advances the DG fields,
-boundary edges and collar at the same stages. Set
+shared electric edges and adjacent Yee magnetic samples together. Set
 ``TimeStepStabilityFactor(f=0.5)`` on the host for the example.
-The subgrid's ``DGTDSolver(courant=...)`` scales the element step estimate
-(default 0.75). The solver chooses an integer number of equal substeps
-per Yee half step. The element sizes, directional wave speeds, conductivity,
-pole rates and field order determine how many substeps are needed.
+The subgrid's ``DGTDSolver(courant=...)`` scales both the element and
+shared-edge step estimates (default 0.75). The solver chooses an integer
+number of equal substeps per Yee half step that satisfy both estimates
+and any port backing limit.
 
 **Outputs.** A geometry-only run writes ``<output>.dgtd.msh`` in the input
 CAD units. Supply the same scale and origin on reimport. The ``/dgtd``
 HDF5 group contains vertices in global metres, connectivity, physical groups,
-materials, mesh hash and integration settings. The ``coupling`` attribute
-is ``"magnetic_collar"``. The ``dt`` and ``substeps_per_half_step``
-attributes specify the DG substep and its count per host half step.
+materials, mesh hash and integration settings. The ``coupling`` and
+``yee_exchange`` attributes both read ``"dgtd_subgrid"``. The ``dt`` and
+``substeps_per_half_step`` attributes specify the DG substep in seconds
+and its count per host half step. The shared-edge limit in seconds is
+``edge_dt_limit``. The Verlet filter coefficient in seconds squared is
+``exchange_filter_s2``, which is zero when filtering is inactive.
 In the same group, ``mesh_mode`` records how the mesh was obtained.
 For a physics-sized CAD mesh, ``mesh_sizing`` records the sizing
 parameters, each material's phase wavelength and target size, and the
