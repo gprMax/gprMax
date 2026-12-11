@@ -140,6 +140,7 @@ class DGTDSolver:
     courant: float | None = None
     backend: str = "auto"
     convergence: DGTDConvergence | None = None
+    rcs_incident_floor_db: float = -40.0
 
     def __post_init__(self):
         if (
@@ -156,6 +157,9 @@ class DGTDSolver:
             raise ValueError("DGTD time_integrator must be rk4, ab3 or lts-ab3")
         if self.courant is not None and not 0 < self.courant <= 1:
             raise ValueError("DGTD courant must lie in (0, 1]")
+        if (isinstance(self.rcs_incident_floor_db, bool) or not isinstance(self.rcs_incident_floor_db, Real)
+                or not np.isfinite(self.rcs_incident_floor_db) or self.rcs_incident_floor_db > 0):
+            raise ValueError("DGTD rcs_incident_floor_db must be finite and at most zero")
 
 
 def _frequency(objects):

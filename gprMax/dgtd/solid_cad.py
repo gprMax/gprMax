@@ -154,6 +154,7 @@ def build(gmsh, bounds, solids, planes, outer, impedance_walls=()):
         for dim, f in gmsh.model.mesh.getEmbedded(3, tag)
         if dim == 2
     }
+    termination = set()
     for _, face in gmsh.model.getEntities(2):
         owners = gmsh.model.getAdjacencies(2, face)[0]
         if face in sheets and (len(owners) or face in embedded):
@@ -162,6 +163,9 @@ def build(gmsh, bounds, solids, planes, outer, impedance_walls=()):
             occ.remove([(2, face)], recursive=True)
         elif len(owners) == 1:
             groups[2, walls.get(face, outer)].append(face)
+            if face not in walls:
+                termination.add(face)
     occ.synchronize()
     for (dim, name), tags in groups.items():
         gmsh.model.addPhysicalGroup(dim, tags, name=name)
+    return termination

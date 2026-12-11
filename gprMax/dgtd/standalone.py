@@ -136,7 +136,7 @@ def _advance(backend, op, medium, children, pml, h5):
     state, residual, rhs = (backend.zeros(op.size) for _ in range(3))
     waveforms = {wave.ID: wave for wave in medium.waveforms}
     ports = NativePorts(children, op, backend, state, rhs, dt, steps, waveforms, integration_dt=h)
-    ports.assert_outside_pml(op, pml.node_ids)
+    absorber_nodes = ports.assert_outside_pml(op, pml.node_ids)
     incident = bind_plane_waves(
         children,
         op,
@@ -146,9 +146,10 @@ def _advance(backend, op, medium, children, pml, h5):
         h,
         steps * dt,
         ab=plan,
-        pml_nodes=np.concatenate((pml.node_ids, ports.backing_nodes)),
+        pml_nodes=absorber_nodes,
     )
-    ntff = NativeNTFF(op, children, dt, steps, incident)
+    ntff = NativeNTFF(op, children, dt, steps, incident, pml_nodes=absorber_nodes,
+                      other_sources=ports.has_port_source, incident_floor_db=medium.rcs_incident_floor_db)
     pml_stage = pml.bind(backend, state, rhs)
     drive = backend.zeros(1)
     flux = backend.zeros(op.k * 4 * op.nf * 6) if plan or not isinstance(backend, CUDA) else None
@@ -308,6 +309,7 @@ def run_domain(scene, model_config, cached_mesh=None):
     medium = SimpleNamespace(materials=[], surface_impedance_models={}, waveforms=[], title="", dgtd_materials=True)
     create_built_in_materials(medium)
     medium.convergence = region.solver.convergence
+    medium.rcs_incident_floor_db = region.solver.rcs_incident_floor_db
     medium.dt = None  # The mesh and pole frequencies jointly determine the DG step.
     for obj in children:
         if isinstance(obj, (multi.Material, multi.MaterialFromDatabase, multi.SurfaceImpedance)):

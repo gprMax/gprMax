@@ -280,6 +280,12 @@ class DGTDRuntime:
                 integration_dt=self.dt,
                 network_models=getattr(grid, "rationalnetworkmodels", None),
             )
+            absorber_nodes = self.ports.assert_outside_pml(op, geometry.huygens.pml.node_ids if geometry.huygens else ())
+            other_sources = self.ports.has_port_source or any((
+                grid.voltagesources, grid.hertziandipoles, grid.magneticdipoles, grid.transmissionlines,
+                grid.magneticfrillsources, grid.networkexcitation_specs, grid.discreteplanewaves,
+                grid.eigenmodesources, grid.eigenmodeexcitations,
+            ))
             if not self.ports.all:
                 self.ports = None
             elif geometry.ab is not None:
@@ -293,12 +299,11 @@ class DGTDRuntime:
                 self.dt,
                 grid.iterations * grid.dt,
                 ab=geometry.ab,
-                pml_nodes=np.union1d(
-                    self.ports.backing_nodes if self.ports else (),
-                    geometry.huygens.pml.node_ids if geometry.huygens else (),
-                ),
+                pml_nodes=absorber_nodes,
             )
-            self.ntff = NativeNTFF(op, children, grid.dt, grid.iterations, self.incident)
+            self.ntff = NativeNTFF(op, children, grid.dt, grid.iterations, self.incident,
+                                   pml_nodes=absorber_nodes, other_sources=other_sources,
+                                   incident_floor_db=region.solver.rcs_incident_floor_db)
             if any(isinstance(o, (multi.Rx, multi.RxArray, output.Snapshot)) for o in children):
                 directory = config.get_model_config().set_snapshots_dir() / region.id
                 self.field_monitors = FieldMonitors(
@@ -369,6 +374,13 @@ class DGTDRuntime:
                 backend.matrix(matrix, state[: op.size], samples),
                 backend.fields(grid, field, ids, samples, store=True),
             )
+
+    def validate_final_fields(self):
+        # Scan on completion, with a bounded host buffer even on a large GPU mesh.
+        for start in range(0, self.state.size, 1 << 20):
+            block = self.state[start:start + (1 << 20)]
+            if not np.isfinite(block.get() if hasattr(block, "gpudata") else block).all():
+                raise FloatingPointError("Nonfinite field in coupled DGTD solution")
 
     def _half_step(self):
         if self.ab is not None:

@@ -40,6 +40,19 @@ def backing_elements(op, k, f, faces, lo, hi, axis, sign, tol):
     return backing
 
 
+def validate_uniform_backing(op, owners, faces, backing, axis):
+    """A straight extruded material cross section can jump only across longitudinal faces."""
+    laws = op.bulk.law_ids
+    opposite = op.plus[owners, faces, 0] // op.n
+    if np.any(opposite < 0) or np.any(laws[owners] != laws[opposite]):
+        raise ValueError("Port material cross section changes at the reference plane")
+    other = op.plus[backing, :, 0] // op.n
+    internal = (other >= 0) & np.isin(other, backing)
+    jump = laws[backing, None] != laws[np.maximum(other, 0)]
+    if np.any(internal & jump & (np.abs(op.faces[backing, :, axis]) > 1e-8)):
+        raise ValueError("Port backing requires an axially uniform material cross section")
+
+
 def _rim_laws(op, faces, ids, axis):
     """Identify conducting sidewalls longitudinal to the port at each rim edge."""
     pairs = [[0, 1], [1, 2], [2, 0]]
@@ -260,6 +273,9 @@ class VectorPort:
             backing = guide.elements
             width = guide.spacing * guide.pml
             self.launch_offset = guide.spacing * (guide.length - guide.pml - guide.clearance)
+        law_ids = op.bulk.law_ids
+        if guide is None:
+            validate_uniform_backing(op, k, f, backing, axis)
         if width + self.launch_offset >= np.ptp(op.xyz[backing, :, axis]) + tol:
             raise ValueError("Port launch plane must lie between the reference plane and its PML")
         widths = np.zeros((2, 3))
@@ -294,7 +310,7 @@ class VectorPort:
                     op, lo - shift, hi - shift, side * direction, tol, guide.elements if guide is not None else None
                 )
                 evaluate, cells = _interpolator(op, faces, lt, axes)
-                if not np.allclose(op.medium[lk, None], op.medium[k[cells]], rtol=1e-9, atol=0):
+                if np.any(law_ids[lk, None] != law_ids[k[cells]]):
                     raise ValueError("Material cross section differs between mode and launch planes")
                 launches.append((side, lk, lf, evaluate))
                 self.elements = np.union1d(self.elements, lk)

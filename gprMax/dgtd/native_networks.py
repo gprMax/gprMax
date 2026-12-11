@@ -3,7 +3,6 @@
 import numpy as np
 from scipy import sparse
 
-from gprMax.dispersion import complex_relative_permeability, complex_relative_permittivity
 from gprMax.network_ports import RationalNetworkModel
 from gprMax.ntff.interface import validate_identifier
 from gprMax.ports import (
@@ -184,37 +183,6 @@ class NetworkGap:
             self.pending = None
         self.inject(0.0)
 
-    def _mesh_resolution(self, frequency):
-        op = self.op
-        edges = np.maximum.reduce(
-            [np.linalg.norm(op.xyz[:, i] - op.xyz[:, j], axis=1) for i in range(4) for j in range(i)]
-        )
-        cells = np.full_like(frequency, np.inf)
-        for group in np.unique(op.bulk.groups):
-            axes = op.bulk.axes[group]
-            edge = edges[op.bulk.groups == group].max()
-            # Bound the shortest wavelength across principal directions.
-            er = np.maximum.reduce(
-                [
-                    (
-                        abs(complex_relative_permittivity(m, frequency))
-                        if m.se or getattr(m, "poles", 0)
-                        else np.full_like(frequency, m.er)
-                    )
-                    for m in axes
-                ]
-            )
-            mr = np.maximum.reduce(
-                [
-                    abs(complex_relative_permeability(m, frequency)) if m.sm else np.full_like(frequency, m.mr)
-                    for m in axes
-                ]
-            )
-            cells[1:] = np.minimum(
-                cells[1:], 1 / (edge * frequency[1:] * np.sqrt(op.bulk.eps0 * op.bulk.mu0 * er[1:] * mr[1:]))
-            )
-        return cells
-
     def write(self, h5, times):
         if self.output is None:
             return
@@ -223,7 +191,7 @@ class NetworkGap:
         if not np.isfinite([v, current, generator]).all():
             raise ValueError(f"Nonfinite DGTD network port trace at {self.obj.ID!r}")
         f = np.fft.rfftfreq(len(times), self.dt)
-        cells = self._mesh_resolution(f)
+        cells = self.op.bulk.wavelength_resolution(self.op, f)
         full_band = self.output.spectrum_limit == "nyquist"
         mesh_valid = cells >= (10.0 if full_band else self.output.spectrum_limit)
         first_unresolved = np.flatnonzero(~mesh_valid)

@@ -266,11 +266,7 @@ class _Lumped:
         self.last_current_sample = -1
         self.drive_derivatives = np.zeros(iterations)
         self.limit = getattr(obj, "spectrum_limit", 10.0)
-        # Use the largest local edge as a conservative broadband reporting limit.
-        max_edge = np.maximum.reduce(
-            [np.linalg.norm(op.xyz[:, i] - op.xyz[:, j], axis=1) for i in range(4) for j in range(i)]
-        )
-        self.mesh_rate = np.min(np.sqrt(op.medium[:, 0] * op.medium[:, 1]) / max_edge)
+        self.op = op
         if self.R:
             if self.beta * integration_dt / self.R > 2.7:
                 raise ValueError(
@@ -360,6 +356,8 @@ class _Lumped:
             current = self.constraint_current(0, count)
             group["time_current"] = times[:count]
             times, v, generator = times[:count], v[:count], generator[:count]
+        if not np.isfinite(v).all() or not np.isfinite(current).all() or not np.isfinite(generator).all():
+            raise FloatingPointError(f"Nonfinite DGTD port trace at {self.name!r}")
         group["Itotal"] = current
         if self.tl:
             group["Vinc"], group["Iinc"] = generator, generator / self.R
@@ -371,10 +369,8 @@ class _Lumped:
             np.isfinite(b) & np.isfinite(a) & (peak > 0) & (np.abs(a) >= peak * 10 ** (DEFAULT_INCIDENT_FLOOR_DB / 20))
         )
         group.attrs["IncidentFloorDB"] = DEFAULT_INCIDENT_FLOOR_DB
-        mesh_valid = np.ones(freq.shape, dtype=bool)
-        resolution = np.divide(self.mesh_rate, freq, out=np.full_like(freq, np.inf), where=freq > 0)
-        if self.limit != "nyquist":
-            mesh_valid = resolution >= self.limit
+        resolution = self.op.bulk.wavelength_resolution(self.op, freq)
+        mesh_valid = resolution >= (10.0 if self.limit == "nyquist" else self.limit)
         valid = mesh_valid & source_valid
         s11 = _divide(b, a, valid)
         zin = _divide(V, I, np.abs(I) > 0)
@@ -387,6 +383,7 @@ class _Lumped:
             Yin=yin,
             source_valid=source_valid,
             mesh_valid=mesh_valid,
+            polynomial_intervals_per_wavelength=resolution,
             Vtotal_spectrum=V,
             Itotal_spectrum=I,
             Vincident_spectrum=(V + self.ref * I) / 2,
@@ -522,13 +519,21 @@ class NativePorts:
                     raise ValueError("A DG network or hard voltage constraint requires its own gap and polarization")
 
     def assert_outside_pml(self, op, node_ids):
-        if np.intersect1d(self.backing_nodes, node_ids).size:
-            raise ValueError("Domain and port backing PML overlap")
+        """Validate domain/port separation and return the nodes of both absorbers."""
+        node_ids = np.asarray(node_ids, dtype=int)
         if len(node_ids):
             pml_elements = np.unique(node_ids // op.n)
+            if np.intersect1d(self.backing_nodes // op.n, pml_elements).size:
+                raise ValueError("Domain and port backing PML overlap")
             for port in self.all:
                 if np.intersect1d(port.elements, pml_elements).size:
                     raise ValueError("The DG port elements overlap the native PML")
+        return np.union1d(self.backing_nodes, node_ids)
+
+    @property
+    def has_port_source(self):
+        return bool(self.lumped or any(p.drive_id for p in self.networks)
+                    or any(p.waveform is not None for p in self.modal))
 
     def pre_stage(self, time):
         for port in self.hard:

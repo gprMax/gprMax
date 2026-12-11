@@ -14,6 +14,52 @@ from gprMax.dgtd.rk4 import RK_A, RK_B
 from gprMax.materials import DispersiveMaterial
 
 
+def test_modal_material_identity_and_polynomial_resolution():
+    from gprMax.materials import Material
+    from gprMax.dgtd.reference import ReferenceTet
+
+    air, slow = Material(0, "air"), Material(1, "slow")
+    slow.er = 16
+    x, y, alias = (Material(i, name) for i, name in enumerate(("x", "y", "alias"), 2))
+    x.directional_materials = alias.directional_materials = (slow, air, air)
+    y.directional_materials = (air, slow, air)
+    poles = [DispersiveMaterial(i, "debye" + str(i)) for i in (5, 6)]
+    for i, m in enumerate(poles):
+        m.type, m.poles, m.deltaer, m.tau = "debye", 1, [1], [1 + i]
+    media = [x, y, alias, *poles]
+    def make(records):
+        return BulkMedia(dict(tet_names=[m.ID for m in records], tet_group=np.arange(len(records))),
+                         SimpleNamespace(materials={}), records, 1, 1)
+
+    bulk = make(media)
+    np.testing.assert_array_equal(bulk.medium[0], bulk.medium[1])
+    assert bulk.law_ids[0] == bulk.law_ids[2] != bulk.law_ids[1]
+    np.testing.assert_array_equal(bulk.medium[3], bulk.medium[4])
+    assert bulk.law_ids[3] != bulk.law_ids[4]
+    xyz = np.concatenate((np.zeros((1, 3)), np.eye(3)))[None]
+    for order in (1, 2, 4):
+        op = SimpleNamespace(xyz=xyz, ref=ReferenceTet(order))
+        np.testing.assert_allclose(make([x]).wavelength_resolution(op, [0, 1]),
+                                   [np.inf, order / (4 * np.sqrt(2))])
+
+
+def test_modal_backing_rejects_buried_axial_material_jump():
+    from gprMax.dgtd.vector_port import validate_uniform_backing
+    # Four tetrahedra in a chain. The first face is the reference plane.
+    op = SimpleNamespace(bulk=SimpleNamespace(law_ids=np.array([0, 0, 1, 0])), n=1,
+                         plus=np.array([[[1], [-1]], [[0], [2]], [[1], [3]], [[2], [-1]]]),
+                         faces=np.zeros((4, 2, 4)))
+    def check():
+        validate_uniform_backing(op, [0], [0], np.arange(1, 4), 2)
+    check()  # longitudinal interface with a transverse normal
+    op.faces[1, 1, 2] = 1
+    with pytest.raises(ValueError, match="axially uniform"):
+        check()
+    op.bulk.law_ids[0] = 1
+    with pytest.raises(ValueError, match="reference plane"):
+        check()
+
+
 @pytest.mark.parametrize("law", ["debye", "lorentz", "drude"])
 def test_polarization_transfer_matches_continuum(law):
     m = DispersiveMaterial(1, "dielectric")

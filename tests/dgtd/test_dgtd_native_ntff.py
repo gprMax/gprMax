@@ -25,6 +25,7 @@ def cube():
     return SimpleNamespace(
         xyz=xyz,
         physical_count=len(xyz),
+        scatterer_vertices=np.empty((0, 3)),
         ref=ref,
         n=ref.count,
         inverse=np.linalg.inv((xyz[:, 1:] - xyz[:, :1]).transpose(0, 2, 1)),
@@ -83,3 +84,71 @@ def test_modal_antenna_power_counts_external_drives(tmp_path):
         np.testing.assert_array_equal(valid, [False, True])
         np.testing.assert_allclose(inc, 4.0)
         np.testing.assert_allclose(acc, 2.8125)
+
+
+def scattering_objects(frequency):
+    surface = g.NTFFSurface(p1=(0.05,) * 3, p2=(0.95,) * 3, id="box")
+    transform = g.NTFFFrequencyTransform("box", "f", [frequency], plane_wave_index=0)
+    request = g.NTFFFarField(theta=(0, 90), phi=(0, 0), transform_id="f", outputs=("rcs",), id="ff")
+    wave = SimpleNamespace(lo=np.full(3, 0.2), hi=np.full(3, 0.8), origin=np.full(3, 0.5),
+                           speed=1, direction=np.array([0., 1., 0.]), electric=np.array([1., 0., 0.]),
+                           amplitude=lambda t: np.cos(2 * np.pi * t) + 0.005 * np.cos(4 * np.pi * t))
+    return [surface, transform, request], wave
+
+
+@pytest.mark.parametrize("frequency,floor,valid", [(1, -40, True), (2, -40, False), (2, -60, True)])
+def test_single_bin_rcs_uses_full_band_reference(tmp_path, frequency, floor, valid):
+    op = cube()
+    objects, wave = scattering_objects(frequency)
+    trans = NativeNTFF(op, objects, 1/32, 64, [wave], incident_floor_db=floor)
+    rng = np.random.default_rng(12)
+    sample = rng.normal(size=(op.physical_count, op.n, 6))
+    for i in range(64):
+        trans.record(sample * wave.amplitude(i/32), i/32)
+    with h5py.File(tmp_path / "spectrum.h5", "w") as out:
+        trans.write(out)
+        group = out["ntff/box/frequency/f"]
+        assert group["rcs_valid"][0] == valid
+        far = group["far_field/ff"]
+        assert np.isfinite(far["fields/rcs"][:]).all() == valid
+        np.testing.assert_allclose(far["rcs_co"][:] + far["rcs_cross"][:], far["fields/rcs"][:])
+
+
+def test_reject_ambiguous_rcs_pml_and_nonfinite_fields():
+    op = cube()
+    objects, wave = scattering_objects(1)
+    for waves, driven in (([wave, wave], False), ([wave], True)):
+        with pytest.raises(ValueError, match="exactly one"):
+            NativeNTFF(op, objects, 0.1, 5, waves, other_sources=driven)
+    with pytest.raises(ValueError, match="PML"):
+        NativeNTFF(op, objects, 0.1, 5, [wave], pml_nodes=[0])
+    trans = NativeNTFF(op, objects, 0.1, 5, [wave])
+    trans.record(np.full((op.physical_count, op.n, 6), np.nan), 0)
+    with pytest.raises(FloatingPointError, match="Nonfinite"):
+        trans.monitors["f"].currents()
+
+
+def test_closed_enclosure_checks_physical_walls(tmp_path):
+    from gprMax.dgtd.operator import DGOperator
+    from gprMax.impedance_surfaces import SurfaceImpedanceModel
+    from gprMax.materials import Material
+    from tests.dgtd.test_dgtd_coax import native_mesh
+
+    solids = [("Sphere", dict(p1=(x, 0.5, 0.5), r=0.055, material_id="pec")) for x in (0.3, 0.7)]
+    for z, wall in ((0.2, "pec"), (0.8, "pmc"), (0.9, "copper")):
+        solids.append(("Plate", dict(p1=(0.45, 0.45, z), p2=(0.55, 0.55, z), material_id=wall)))
+    mesh = native_mesh(tmp_path, dict(bounds=((0, 0, 0), (1, 1, 1)), outer="pec", solids=solids,
+                                      impedance_walls=["copper"], planes=[]))
+    spec = SimpleNamespace(order=2, materials={}, boundaries={}, courant=0.8)
+    op = DGOperator(mesh, spec, [Material(0, "free_space")], {"copper": SurfaceImpedanceModel("copper", D=2)}, 1, 1)
+    def enclosure(lo, hi):
+        surface = g.NTFFSurface(p1=lo, p2=hi, id="box")
+        return NativeNTFF(op, [surface, g.NTFFFrequencyTransform("box", "f", [1])], 0.1, 10)
+
+    assert enclosure((0.04,) * 3, (0.96,) * 3).active
+    for lo, hi in [((0.04, 0.04, 0.04), (0.6, 0.96, 0.96)),  # second sphere outside
+                   ((0.04, 0.04, 0.25), (0.96, 0.96, 0.96)),  # PEC sheet outside
+                   ((0.04,) * 3, (0.96, 0.96, 0.85)),          # impedance sheet outside
+                   ((0.04,) * 3, (0.96, 0.96, 0.8))]:          # PMC sheet on box
+        with pytest.raises(ValueError, match="strictly enclose"):
+            enclosure(lo, hi)

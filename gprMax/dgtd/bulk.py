@@ -49,7 +49,10 @@ def pole_matrices(material):
             rows.append((0, 0, w, w / material.er, 0, -material.alpha[pole]))
         else:
             raise ValueError(f"Unsupported DGTD susceptibility for material {material.ID!r}")
-    return np.asarray(rows, dtype=float).reshape(-1, 6)
+    coefficients = np.asarray(rows, dtype=float).reshape(-1, 6)
+    if not np.isfinite(coefficients).all():
+        raise ValueError(f"Nonfinite DGTD dispersion coefficients for material {material.ID!r}")
+    return coefficients
 
 
 class BulkMedia:
@@ -106,6 +109,13 @@ class BulkMedia:
         self.medium = np.asarray(rows)[self.groups]
         self.rate = np.asarray(rates)[self.groups]
         self.special = np.asarray(special)[self.groups]
+        # Names may alias the same constitutive law. Include every axis and ADE pole.
+        laws = {}
+        ids = []
+        for axes in self.axes:
+            key = tuple((m.er, m.mr, m.se, m.sm, tuple(pole_matrices(m).ravel())) for m in axes)
+            ids.append(laws.setdefault(key, len(laws)))
+        self.law_ids = np.asarray(ids)[self.groups]
 
     def frequency_tensors(self, elements, frequency):
         """Absolute diagonal (epsilon,mu) with exp(+i omega t) convention."""
@@ -125,6 +135,28 @@ class BulkMedia:
 
     def inverse_mass(self, elements):
         return self.inverse_by_group[self.groups[elements]]
+
+    def wavelength_resolution(self, op, frequencies):
+        """Conservative polynomial intervals per shortest wavelength over the mesh."""
+        frequencies = np.asarray(frequencies, dtype=float)
+        result = np.full(frequencies.shape, np.inf)
+        positive = frequencies > 0
+        f = frequencies[positive]
+        if not f.size:
+            return result
+        edges = np.maximum.reduce([np.linalg.norm(op.xyz[:, i] - op.xyz[:, j], axis=1)
+                                   for i in range(4) for j in range(i)])
+        order = int(op.ref.powers[0].sum())
+        for group in np.unique(self.groups):
+            axes = self.axes[group]
+            er = np.maximum.reduce([abs(complex_relative_permittivity(m, f)) if m.se or getattr(m, "poles", 0)
+                                    else np.full_like(f, m.er) for m in axes])
+            mr = np.maximum.reduce([abs(complex_relative_permeability(m, f)) if m.sm
+                                    else np.full_like(f, m.mr) for m in axes])
+            h = edges[self.groups == group].max()
+            resolution = order / (h * f * np.sqrt(self.eps0 * self.mu0 * er * mr))
+            result[positive] = np.minimum(result[positive], np.where(np.isfinite(resolution), resolution, 0))
+        return result
 
     def material_metadata(self):
         def describe(m):

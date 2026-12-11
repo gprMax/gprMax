@@ -188,6 +188,12 @@ class DGOperator:
         model_offsets = {}
         lookup = {tuple(p): i for i, p in enumerate(ref.powers)}
         face_permutations = {}
+        physical = self.xyz[: self.physical_count]
+        bounds = np.stack((physical.min(axis=(0, 1)), physical.max(axis=(0, 1))))
+        on_plane = abs(self.vertices[:, None, :] - bounds) <= 1e-10 * np.ptp(bounds, axis=0)
+        termination = (set(map(tuple, np.sort(mesh["termination_faces"], axis=1)))
+                       if "termination_faces" in mesh else None)
+        wall_vertices = set()
         for key, sides in owners.items():
             name = tagged.get(key)
             condition = spec.boundaries.get(name, name)
@@ -231,6 +237,12 @@ class DGOperator:
                 continue
             if condition == "yee" and len(sides) != 1:
                 raise ValueError("A Yee interface must be an exterior DGTD face")
+            if condition != "yee" and any(k < self.physical_count for k, _ in sides):
+                # Exterior box caps terminate the computational domain. Interior
+                # sheets and the walls of excluded solids are physical scatterers.
+                cap = key in termination if termination is not None else on_plane[list(key)].all(axis=0).any()
+                if len(sides) != 1 or not cap:
+                    wall_vertices.update(key)
             for k, f in sides:
                 if condition == "yee":
                     start = len(self.yee) * self.nf
@@ -267,6 +279,7 @@ class DGOperator:
                     self.wall[k, f] = model_offsets[key_model], model.order, self.history_size
                     if model.order:
                         self.history_size += 3 * self.nf * (1 + model.order)
+        self.scatterer_vertices = self.vertices[np.array(sorted(wall_vertices), dtype=int)]
         self.wall_coeff = np.array(self.wall_coeff)
         # Twice the insphere radius. The affine face factors are twice area / |J|.
         diameter = 2 / self.faces[:, :, 3].sum(axis=1)

@@ -88,7 +88,8 @@ def _driven(backend, op, scheme, path):
     if scheme != "rk4":
         tiers = np.where(np.arange(op.k) % 2, stride, 1)
         ab = SimpleNamespace(dt=h, steps=stride, strides=tiers, edges_slow=False)
-    medium = SimpleNamespace(dt=stride * h, iterations=1 + 480 // stride, waveforms=[pulse], ab=ab)
+    medium = SimpleNamespace(dt=stride * h, iterations=1 + 480 // stride, waveforms=[pulse], ab=ab,
+                             rcs_incident_floor_db=-40)
     with h5py.File(path, "w") as h5:
         h5.create_group("dgtd")
         _advance(backend, op, medium, [source], pml, h5)

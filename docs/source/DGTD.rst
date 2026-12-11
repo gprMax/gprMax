@@ -361,6 +361,10 @@ layers ahead of the PML. For an imported mesh, put the aperture on existing
 triangular faces. With native solids, the mesher inserts the reference plane.
 On an exterior conducting end face, the aperture opens into the virtual
 guide. Its longitudinal walls retain the conductor law assigned to the rim.
+For a physically drawn backing, extrude the same material cross section
+from the reference plane through the launch plane and absorber. DGTD checks
+all three constitutive axes, conductivities and dispersion poles. Two
+material names can describe the same law.
 The RK step accounts for the peak damping of every port PML, including
 undriven ports. A thinner absorber can shorten the standalone time step
 or increase the number of DG steps per Yee half step.
@@ -458,6 +462,26 @@ interior triangle faces. The native TF/SF source uses RK4 on either backend.
 The output ``ntff/scatter/frequency/band/far_field/cut/fields/rcs`` is
 in square metres. Its normalization uses the incident spectrum evaluated
 at the centre of the TF/SF box with the same window as the surface fields.
+Use one plane-wave excitation per RCS run. The closed NTFF box must strictly
+enclose the physical scatterers, including conducting sheets and the faces
+of excluded PEC, PMC and impedance solids. Keep its integration elements
+clear of the domain absorber and any port backing PML.
+
+Read the Boolean array ``rcs_valid`` in the transform group before plotting.
+The default incident spectral power floor is −40 dB relative to the peak
+over the sampled source record. A request for a single weak frequency uses
+the same full-band reference. Invalid RCS values are NaN. The transform
+also records ``incident_relative_power_db``. Each RCS far-field group holds
+``rcs_co`` and ``rcs_cross`` in square metres. The co-polar axis is the
+incident electric polarization projected into the observation plane. Along
+the incident electric axis, the incident magnetic polarization fixes the
+cross-polar axis. The two components sum to total RCS.
+
+The incident mask measures illumination bandwidth. To measure numerical
+scattering at a deep null, repeat the run with the target replaced by the
+background material and compare both polarizations at the same angles.
+The sphere driver accepts ``--empty`` and records the maximum residual RCS
+in each cut pair for every valid frequency.
 
 The PEC sphere driver uses an axial wave travelling along +x with electric
 polarization along +z. Its 40 mm TF/SF box encloses the 32 mm diameter
@@ -1041,6 +1065,9 @@ Add this command when changing the polynomial representation, time update or bac
    * - ``convergence``
      - ``None``
      - Optional ``DGTDConvergence`` policy for a standalone domain. A coupled DGTD subgrid follows its Yee host through the host time window.
+   * - ``rcs_incident_floor_db``
+     - ``-40``
+     - Finite, nonpositive incident power threshold in dB relative to the full-band peak. Applies to native DGTD RCS.
 
 DGTDConvergence
 ---------------
@@ -1346,6 +1373,11 @@ Under ``ports/feed``, ``Inetwork`` is positive into the circuit. The wave
 decomposition and ``Zin`` use the opposite current direction, into the antenna.
 Voltage and current are sampled at the same time. Use ``valid_S11`` to
 select frequencies for a reflection plot.
+For both lumped and network ports, ``mesh_valid`` uses the longest edge
+in each material and the field degree to count polynomial intervals per
+wavelength. The limiting value across the mesh includes the directional
+permittivity, permeability, conductivity and dispersion at each frequency.
+Requesting the full Nyquist spectrum retains the mesh validity mask.
 
 .. list-table::
    :header-rows: 1
@@ -1586,7 +1618,7 @@ Accumulate the DG traces at the requested frequencies.
      - Store quadrature points, normals, weights and transformed electric and magnetic surface currents.
    * - ``plane_wave_index``
      - ``None``
-     - Select an enclosed TF/SF plane wave by its zero-based declaration index. A unique enclosed source is selected automatically for RCS. See :ref:`dgtd-scattered-plane-wave`.
+     - Select an enclosed TF/SF plane wave by its zero-based declaration index. RCS requires a single excitation in the model. See :ref:`dgtd-scattered-plane-wave`.
 
 NTFFFarField
 ------------

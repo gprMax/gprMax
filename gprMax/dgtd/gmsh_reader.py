@@ -203,6 +203,7 @@ def extract(path, spacing=None, labels=(), export=None, sizing=None, solid_cad=N
     try:
         gmsh.option.setNumber("General.Terminal", 0)
         gmsh.option.setNumber("General.NumThreads", 1)
+        termination = None
         if solid_cad is None:
             gmsh.open(str(path))
         else:
@@ -211,7 +212,7 @@ def extract(path, spacing=None, labels=(), export=None, sizing=None, solid_cad=N
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             gmsh.model.add("DG solids")
-            module.build(gmsh, **solid_cad)
+            termination = module.build(gmsh, **solid_cad)
         sizing_report = None
         if solid_cad is not None or path.suffix.lower() == ".geo":
             if sizing is not None:
@@ -248,12 +249,16 @@ def extract(path, spacing=None, labels=(), export=None, sizing=None, solid_cad=N
                     names.append(name)
                 block = np.searchsorted(ordered_ids, nodes[0]).reshape(-1, width)
                 blocks.append(block)
+                if dim == 2 and termination is not None and entity in termination:
+                    result.setdefault("termination_faces", []).extend(block)
                 labels.append(np.full(len(block), names.index(name), dtype=np.int32))
             if not blocks:
                 raise ValueError(f"Gmsh mesh has no named {key} elements")
             result[key] = np.vstack(blocks)
             result[key + "_group"] = np.concatenate(labels)
             result[key + "_names"] = np.array(names)
+        if termination is not None:
+            result["termination_faces"] = np.asarray(result.get("termination_faces", []), dtype=int).reshape(-1, 3)
         result["gmsh_version"] = np.array(gmsh.__version__)
         if sizing_report is not None:
             result["mesh_sizing"] = np.array(json.dumps(sizing_report, sort_keys=True))

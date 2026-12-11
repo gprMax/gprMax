@@ -22,6 +22,47 @@ Physical Volume("free_space")={1}; Physical Surface("yee")={s()};
 """
 
 
+@pytest.mark.parametrize("value", [1, np.nan, np.inf, -np.inf, None, "off", False])
+def test_invalid_rcs_floor(value):
+    with pytest.raises(ValueError, match="rcs_incident_floor_db"):
+        g.DGTDSolver(rcs_incident_floor_db=value)
+
+
+def test_nonfinite_coupled_state_is_rejected():
+    from gprMax.dgtd.runtime import DGTDRuntime
+
+    state = np.zeros((1 << 20) + 1)
+    runtime = SimpleNamespace(state=state)
+    DGTDRuntime.validate_final_fields(runtime)
+    state[-1] = np.inf
+    with pytest.raises(FloatingPointError, match="coupled DGTD"):
+        DGTDRuntime.validate_final_fields(runtime)
+
+
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
+@pytest.mark.parametrize("object_type", ["terminal", "ntff"])
+def test_huygens_rejects_objects_in_local_absorber(tmp_path, object_type):
+    dx = 0.003
+    scene = g.Scene()
+    for obj in (g.Domain(p1=(20 * dx,) * 3), g.Discretisation(p1=(dx,) * 3),
+                g.PMLThickness(thickness=0), g.TimeWindow(iterations=2), g.OMPThreads(n=1)):
+        scene.add(obj)
+    region = g.SubGridDGTD((9 * dx,) * 3, (11 * dx,) * 3, coupling="huygens", is_os_sep=2, pml_separation_m=dx)
+    region.add(g.PMLThickness(thickness_m=3 * dx))
+    region.add(g.DGTDMesh("coarser", max_frequency=2e9, min_size=dx, max_size=2 * dx))
+    if object_type == "terminal":
+        region.add(g.Waveform(wave_type="sine", amp=1, freq=2e9, id="s"))
+        region.add(g.VoltageSource(p1=(4.5 * dx, 10 * dx, 10 * dx), polarisation="y", resistance=50, waveform_id="s"))
+        message = "port elements overlap"
+    else:
+        region.add(g.NTFFSurface(p1=(4.5 * dx,) * 3, p2=(12 * dx,) * 3, id="box"))
+        region.add(g.NTFFFrequencyTransform("box", "f", [2e9]))
+        message = "NTFF traces overlap"
+    scene.add(region)
+    with pytest.raises(ValueError, match=message):
+        g.run(scenes=[scene], outputfile=tmp_path / "invalid", hide_progress_bars=True, log_level=40)
+
+
 @pytest.mark.parametrize("integrator", ["ab3", "lts-ab3"])
 def test_subgrid_integrator_selection(integrator):
     opts = dict(p1=(0.03,) * 3, p2=(0.06,) * 3)

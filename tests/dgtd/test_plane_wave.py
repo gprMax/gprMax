@@ -1,6 +1,7 @@
 """Plane-wave orientation, closed Huygens injection and its scattered-field trace."""
 
 from types import SimpleNamespace
+from importlib.util import find_spec
 
 import numpy as np
 import pytest
@@ -89,6 +90,7 @@ def test_virtual_copy_is_excluded_and_intersecting_aperture_is_diagnosed(tmp_pat
 
 
 @pytest.mark.parametrize("coupled", [False, True], ids=["standalone", "subgrid"])
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
 def test_scattering_receivers_and_rcs(tmp_path, coupled):
     scene = g.Scene()
     scene.add(g.OMPThreads(2))
@@ -125,8 +127,10 @@ def test_scattering_receivers_and_rcs(tmp_path, coupled):
         assert np.max(abs(measured - expected)) < 0.04
         assert np.max(abs(native["rxs/rx2/Ez"][:])) < 0.025
         xf = native["ntff/scatter/frequency/band"]
+        assert xf["rcs_valid"][0]
         assert abs(xf["incident_electric"][0, 2]) > 0
         rcs = xf["far_field/back/fields/rcs"][0, 0]
+        np.testing.assert_allclose(rcs, xf["far_field/back/rcs_co"][0, 0] + xf["far_field/back/rcs_cross"][0, 0])
         assert 0 <= rcs < 1e-5 * 0.012**2
 
 

@@ -106,9 +106,11 @@ def _surface_rule(op, surface):
 
 class _SurfaceDFT:
 
-    def __init__(self, op, surface, transform, dt, steps, incident=()):
+    def __init__(self, op, surface, transform, dt, steps, incident=(), pml_nodes=()):
         self.xyz, self.normals, self.area, owners, self.basis = _surface_rule(op, surface)
         elements, self.rows = np.unique(owners, return_inverse=True)
+        if np.intersect1d(elements, np.asarray(pml_nodes, dtype=int) // op.n).size:
+            raise ValueError("DGTD NTFF traces overlap a domain or port backing PML element")
         media = op.medium[elements]
         bulk = getattr(op, "bulk", None)
         if bulk is not None and np.any(bulk.special[elements]):
@@ -116,6 +118,9 @@ class _SurfaceDFT:
         if np.any(media[:, 2:4]) or not np.all(media == media[0]):
             raise ValueError("DGTD NTFF surface must be in one lossless medium")
         if not surface.omit_faces:
+            walls = op.scatterer_vertices
+            if np.any((walls <= surface.lower_bound) | (walls >= surface.upper_bound)):
+                raise ValueError("A closed DGTD NTFF surface must strictly enclose all physical PEC, PMC and SIBC faces")
             physical = op.xyz[: op.physical_count]
             outside = np.any((physical < surface.lower_bound) | (physical > surface.upper_bound), axis=(1, 2))
             if not np.all(op.medium[: op.physical_count][outside] == media[0]) or (
@@ -192,6 +197,8 @@ class _SurfaceDFT:
             planes = np.stack([arr.get() for arr in dft])
             dft = planes[:, 0] + 1j * planes[:, 1]
         dft = dft.reshape(len(self.frequencies), -1, self.n, 6)
+        if not np.isfinite(dft).all():
+            raise FloatingPointError("Nonfinite DGTD NTFF field spectrum")
         fields = np.stack([np.einsum("qn,qnc->qc", self.basis, f[self.rows]) for f in dft])
         return EquivalentCurrentPhasors(
             self.xyz,
@@ -266,7 +273,7 @@ def _port_power(root, association, frequencies):
 class NativeNTFF:
     """Collect equivalent-current far fields on the native DG time grid."""
 
-    def __init__(self, op, children, dt, steps, incident=()):
+    def __init__(self, op, children, dt, steps, incident=(), *, pml_nodes=(), other_sources=False, incident_floor_db=-40.0):
         def named(kind):
             result = {}
             for obj in children:
@@ -282,7 +289,7 @@ class NativeNTFF:
         for key, transform in self.transforms.items():
             if transform.surface_id not in surfaces:
                 raise ValueError(f"Unknown DGTD NTFF surface {transform.surface_id}")
-            self.monitors[key] = _SurfaceDFT(op, surfaces[transform.surface_id], transform, dt, steps, incident)
+            self.monitors[key] = _SurfaceDFT(op, surfaces[transform.surface_id], transform, dt, steps, incident, pml_nodes)
             self.requests[key] = []
         self.associations = {}
         for obj in children:
@@ -294,7 +301,13 @@ class NativeNTFF:
                         raise ValueError("Duplicate antenna port association for DGTD NTFF")
                     self.associations[obj.transform_id] = obj
                 else:
+                    if "rcs" in (obj.outputs or ()) and (
+                        len(incident) != 1 or self.monitors[obj.transform_id].incident is None or other_sources
+                    ):
+                        raise ValueError("DGTD RCS requires exactly one enclosed TF/SF source and no other excitation")
                     self.requests[obj.transform_id].append(obj)
+        self.incident_floor_db = incident_floor_db
+        self.single_source = len(incident) == 1 and not other_sources
         self.active = bool(self.monitors)
 
     def record(self, fields, t):
@@ -320,14 +333,27 @@ class NativeNTFF:
                 reference = (wave.hi + wave.lo) / 2
                 delay = (reference - wave.origin) @ wave.direction / wave.speed
                 times = (np.arange(len(monitor.window)) + monitor.offset) * monitor.dt
+                samples = wave.amplitude(times - delay)
                 spectrum = engineering_dft(
-                    wave.amplitude(times - delay),
+                    samples,
                     monitor.frequencies,
                     monitor.dt,
                     window=monitor.window,
                     time_offset=times[0],
                 )
                 incident_power = np.abs(spectrum) ** 2
+                # A weak single requested bin still needs a full-band reference.
+                fft = monitor.dt * np.fft.rfft(samples * monitor.window, n=4 * len(times))
+                peak = max(abs(fft).max() ** 2, incident_power.max())
+                if not np.isfinite(peak) or not np.isfinite(incident_power).all():
+                    raise FloatingPointError("Nonfinite DGTD incident spectrum")
+                with np.errstate(divide="ignore"):
+                    relative_db = 10 * np.log10(incident_power / peak) if peak > 0 else np.full_like(incident_power, -np.inf)
+                valid = (relative_db >= self.incident_floor_db) & self.single_source
+                group["incident_relative_power_db"] = relative_db
+                group["rcs_valid"] = valid
+                group.attrs["rcs_incident_floor_db"] = self.incident_floor_db
+                group.attrs["incident_peak_spectral_power"] = peak
                 group["incident_electric"] = spectrum[:, None] * wave.electric
                 group["incident_electric"].attrs["position"] = reference
             port_power = None
@@ -349,6 +375,8 @@ class NativeNTFF:
                     wave_speed=monitor.speed,
                     impedance=monitor.impedance,
                 )
+                if not np.isfinite(electric).all():
+                    raise FloatingPointError("Nonfinite DGTD far field")
                 return directions, electric
 
             power = None
@@ -366,11 +394,6 @@ class NativeNTFF:
                 fields["radiation_intensity"] = intensity
                 outputs = request.outputs or ("Etheta", "Ephi")
                 if "rcs" in outputs:
-                    if incident_power is None:
-                        raise ValueError(
-                            "DGTD RCS needs an enclosed TF/SF box. Select plane_wave_index for multiple sources"
-                        )
-                    valid = incident_power > np.max(incident_power, initial=0) * 1e-24
                     fields["rcs"] = (
                         8 * np.pi * monitor.impedance * intensity / np.where(valid, incident_power, np.nan)[:, None]
                     )
@@ -378,6 +401,19 @@ class NativeNTFF:
                 far = group.create_group(f"far_field/{ident}")
                 far["theta"], far["phi"], far["directions"] = theta, phi, directions
                 far.attrs["range_normalized"] = True
+                if "rcs" in outputs:
+                    # Project incident E into each observation plane. Along E,
+                    # the incident magnetic polarization fixes the cross axis.
+                    pol = monitor.incident.electric
+                    co = pol - (directions @ pol)[:, None] * directions
+                    parallel = np.linalg.norm(co, axis=1) < 1e-12
+                    co[parallel] = np.cross(np.cross(monitor.incident.direction, pol), directions[parallel])
+                    co /= np.linalg.norm(co, axis=1)[:, None]
+                    cross = np.cross(directions, co)
+                    factor = (4 * np.pi / np.where(valid, incident_power, np.nan))[:, None]
+                    for label, basis in (("co", co), ("cross", cross)):
+                        far["rcs_" + label] = factor * abs(np.einsum("fdc,dc->fd", electric, basis)) ** 2
+                    far["rcs_valid"] = group["rcs_valid"]
                 metrics = {
                     "gain",
                     "gain_dbi",

@@ -146,6 +146,8 @@ class Solver:
             if isinstance(self.updates, CUDAUpdates):
                 self.memused = self.updates.calculate_memory_used(iteration)
 
+        if self.direct_dgtd is not None:
+            self.direct_dgtd.validate_final_fields()
         self.updates.finalise()
         self.solvetime = self.updates.calculate_solve_time()
 

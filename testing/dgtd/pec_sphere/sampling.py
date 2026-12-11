@@ -21,6 +21,8 @@ def run_sphere(build_scene, args, solver):
     scene = build_scene(size)
     prefix = f"dg_p{scene.dgtd_domain.solver.field_order}" if solver == "dg" else solver
     stem = f"{prefix}_{size:g}mm".replace(".", "p")
+    if getattr(args, "empty", False):
+        stem += "_empty"
     args.output.mkdir(parents=True, exist_ok=True)
     result = args.output / (stem + ".h5")
     if result.exists():
@@ -39,6 +41,16 @@ def run_sphere(build_scene, args, solver):
                 mesh_hash=str(attrs["mesh_sha256"]),
                 solve_seconds=float(attrs["time_loop_seconds"]),
             )
+            if getattr(args, "empty", False):
+                band = h["ntff/box/frequency/band"]
+                far = band["far_field/cuts"]
+                valid = band["rcs_valid"][:]
+                meta.update(frequencies_hz=band["frequencies"][:].tolist(), rcs_valid=valid.tolist())
+                for pol in ("co", "cross"):
+                    peak = far["rcs_" + pol][:].max(axis=1)
+                    if not np.isfinite(peak[valid]).all():
+                        raise ValueError("Nonfinite empty-domain RCS in the valid band")
+                    meta[f"max_rcs_{pol}_m2"] = [float(v) if ok else None for v, ok in zip(peak, valid)]
     (args.output / (stem + ".json")).write_text(json.dumps(meta, indent=2))
 
 

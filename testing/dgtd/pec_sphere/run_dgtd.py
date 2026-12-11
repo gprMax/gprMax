@@ -14,14 +14,14 @@ import gprMax as g
 from testing.dgtd.pec_sphere.sampling import run_sphere
 
 
-def build_scene(size, order=2):
+def build_scene(size, order=2, empty=False):
     scene = g.Scene()
     scene.add(g.TimeWindow(time=2.4e-9))
     center = 0.081
     region = g.DGTDDomain(p1=(0.036,) * 3, p2=(0.126,) * 3, id="sphere")
     # Partition the vacuum 5 mm before the PML to keep injection-face elements outside the absorber.
     region.add(g.Box(p1=(center - 0.025,) * 3, p2=(center + 0.025,) * 3, material_id="free_space"))
-    region.add(g.Sphere(p1=(center,) * 3, r=0.016, material_id="pec"))
+    region.add(g.Sphere(p1=(center,) * 3, r=0.016, material_id="free_space" if empty else "pec"))
     # Set both the bulk cap and the PEC surface target in metres.
     region.add(g.DGTDMesh(preset="coarser", max_frequency=6e9,
                           max_size=size * 1e-3, boundary_size=size * 0.5e-3))
@@ -48,5 +48,6 @@ if __name__ == "__main__":
     parser = case_parser(__file__, __doc__)
     parser.add_argument("--size-mm", type=float, default=6, help="DG bulk mesh cap in mm (default: 6)")
     parser.add_argument("--order", type=int, choices=(1, 2), default=2, help="Field order for the P1/P2 comparison (default: 2)")
+    parser.add_argument("--empty", action="store_true", help="Measure residual RCS with the PEC sphere replaced by vacuum")
     args = parser.parse_args()
-    run_sphere(partial(build_scene, order=args.order), args, "dg")
+    run_sphere(partial(build_scene, order=args.order, empty=args.empty), args, "dg")
