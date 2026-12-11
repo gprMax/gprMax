@@ -65,7 +65,8 @@ testing/other_codes/cst/under_test/
 /runs/microstrip_patch/
 /runs/pec_sphere/
 /runs/sphere_sweep/
-/runs/subgrid/
+/runs/subgrid_pec_sphere/
+/runs/subgrid_stability/
 /figures/coaxial_monopole/
 /figures/horn/
 /figures/microstrip_patch/

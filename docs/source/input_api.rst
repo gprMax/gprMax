@@ -2288,6 +2288,13 @@ For example:
 
 Subgrid
 -------
+
+Use ``SubGridHSG`` for a locally refined Yee grid. For a geometry-first
+tetrahedral region, add ``gprMax.SubGridDGTD(p1=..., p2=...)`` to the main
+scene. It uses direct flux by default. Set ``coupling="huygens"`` for the
+experimental two-surface DGTD method. See :doc:`DGTD_subgrid` for examples
+and the :ref:`DGTD API reference <dgtd-api-reference>` for the arguments.
+
 .. autoclass:: gprMax.SubGridHSG
 
 A subgrid is added to the main scene, but its materials and geometry are added

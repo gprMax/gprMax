@@ -51,7 +51,7 @@ def run_sphere(build_scene, args, solver):
                     if not np.isfinite(peak[valid]).all():
                         raise ValueError("Nonfinite empty-domain RCS in the valid band")
                     meta[f"max_rcs_{pol}_m2"] = [float(v) if ok else None for v, ok in zip(peak, valid)]
-    (args.output / (stem + ".json")).write_text(json.dumps(meta, indent=2))
+    (args.output / (stem + ".json")).write_text(json.dumps(meta, indent=2) + "\n")
 
 
 def read_fields(h, prefix=""):
@@ -76,17 +76,20 @@ def read_rcs(h):
 
 def solve_time(folder, case):
     manifest = json.loads((folder / (case + ".json")).read_text())
-    if "solve_seconds" in manifest:
-        return manifest
-    line = re.search(r"Time taken: (.+)", (folder / (case + ".log")).read_text(encoding="utf-8-sig"))
+    if "solve_seconds" not in manifest:
+        manifest["solve_seconds"] = read_solve_seconds(folder / (case + ".log"))
+    return manifest
+
+
+def read_solve_seconds(path):
+    line = re.search(r"Time taken: (.+)", path.read_text(encoding="utf-8-sig"))
     if line is None:
-        raise ValueError(f"Missing solve timer in {case}.log")
+        raise ValueError(f"Missing solve timer in {path}")
     durations = re.findall(r"([\d.]+) (hours?|minutes?|seconds?)", line.group(1))
     if not durations:
         raise ValueError("Missing solve timer")
     seconds = {"hour": 3600, "minute": 60, "second": 1}
-    manifest["solve_seconds"] = sum(float(v) * seconds[unit.rstrip("s")] for v, unit in durations)
-    return manifest
+    return sum(float(v) * seconds[unit.rstrip("s")] for v, unit in durations)
 
 
 def relative_error(test, ref):

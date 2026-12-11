@@ -66,9 +66,9 @@ class DGGeometry:
 
             limit = physical_backing_step_limit(op, region.runtime_children, op.dt_limit)
             rate = (
-                max(1 / limit, link.edge_rate / spec.courant)
+                max(1 / limit, link.decay / spec.courant)
                 if huygens is None
-                else 1 / min(limit, huygens.pml.dt_limit)
+                else 1 / min(limit, huygens.dt_limit)
             )
             self.steps = max(1, math.ceil(grid.dt * 0.5 * rate))
             self.dt = grid.dt / (2 * self.steps)
@@ -76,7 +76,7 @@ class DGGeometry:
             self.ab = ABSchedule(
                 op,
                 grid.dt / 2,
-                spec.courant / link.edge_rate if link.edge_rate else np.inf,
+                spec.courant / link.decay if link.decay else np.inf,
                 spec.time_integrator == "lts-ab3",
             )
             self.steps, self.dt = self.ab.steps, self.ab.dt
@@ -117,8 +117,6 @@ class DGGeometry:
             "dt": self.dt,
             "courant": spec.courant,
             "time_integrator": spec.time_integrator,
-            "interface_flux": spec.interface_flux,
-            "interface_time": spec.interface_time,
             "yee_host": "main",
             "coupling": region.coupling,
             "match_yee": spec.match_yee,
@@ -130,12 +128,16 @@ class DGGeometry:
             "boundaries": json.dumps(wall_ids),
             "impedance_sha256": json.dumps(wall_hashes),
         }
-        if huygens is not None:
-            del self.metadata["interface_time"], self.metadata["interface_flux"]
+        if huygens is None:
+            self.metadata.update(interface_flux="alternating", interface_time="symmetric")
+        else:
             self.metadata.update(
                 inner_bounds_m=[region.p1, region.p2],
                 outer_bounds_m=huygens.outer,
                 is_os_sep=region.is_os_sep,
+                huygens_filter=True,
+                absorber=region.absorber,
+                local_absorber="graded_loss",
                 pml_separation_m=huygens.clearance,
                 pml_thickness_m=huygens.thickness,
             )
@@ -280,7 +282,7 @@ class DGTDRuntime:
                 integration_dt=self.dt,
                 network_models=getattr(grid, "rationalnetworkmodels", None),
             )
-            absorber_nodes = self.ports.assert_outside_pml(op, geometry.huygens.pml.node_ids if geometry.huygens else ())
+            absorber_nodes = self.ports.assert_outside_pml(op, link.absorber_nodes if geometry.huygens else ())
             other_sources = self.ports.has_port_source or any((
                 grid.voltagesources, grid.hertziandipoles, grid.magneticdipoles, grid.transmissionlines,
                 grid.magneticfrillsources, grid.networkexcitation_specs, grid.discreteplanewaves,
@@ -318,7 +320,12 @@ class DGTDRuntime:
         trace = backend.zeros(1 if geometry.huygens is not None else link.drive.shape[0])
         flux = None if isinstance(backend, CUDA) else backend.zeros(op.k * 4 * op.nf * 6)
         wall_storage = [backend.zeros(max(1, op.history_size)) for _ in range(2)]
-        self.maxwell = backend.maxwell(op, state, trace, flux, rhs, wall_storage)
+        curl_op = op
+        if geometry.huygens is not None:
+            curl_op = copy(op)
+            curl_op.medium = op.medium.copy()
+            curl_op.medium[:, 2:4] += link.loss_rate[:, None]
+        self.maxwell = backend.maxwell(curl_op, state, trace, flux, rhs, wall_storage)
         self.stage = backend.integrator(state, residual, rhs)
         self.bulk = op.bulk.bind(backend, op, state, rhs, geometry.ab) if op.bulk.blocks else None
         self.ab = self.rk_graph = self.startup_graph = None
@@ -327,46 +334,40 @@ class DGTDRuntime:
             from .huygens import HuygensTransfer
 
             self.huygens = HuygensTransfer(link, grid, backend, state, rhs)
-            self.pml_stage = link.pml.bind(backend, state, rhs)
+            # With no time-dependent DG sources the same stage fractions and
+            # midpoint return repeat on every host step. Bound the graph size.
+            self.huygens_graph = None
+            if isinstance(backend, CUDA) and not (self.ports or self.incident or self.bulk) and self.steps <= 32:
+                self.huygens_graph = capture(backend, [self._advance_huygens], min_actions=1)
             return
         edges, edge_rhs = state[op.size :], rhs[op.size :]
         exterior_h = backend.zeros(len(link.h_ids))
-        forcing = backend.zeros(edge_count)
         self.read_h = backend.fields(grid, "H", link.h_ids, exterior_h, store=False)
-        self.edge_kick = None
-        if grid.dgtd.interface_time == "symmetric":
-            impulse = backend.zeros(edge_count)
-            self.external_curl = backend.matrix((grid.dt / 2) * link.curl, exterior_h, impulse)
-            self.edge_kick = backend.add_edge_impulse(edges, impulse)
-            # The subcycled DG + boundary-edge block only sees its internal flux.
-        else:
-            self.external_curl = backend.matrix(link.curl, exterior_h, forcing)
+        # Split the exterior circulation equally around the subcycled DG/edge solve.
+        impulse = backend.zeros(edge_count)
+        self.external_curl = backend.matrix((grid.dt / 2) * link.curl, exterior_h, impulse)
+        self.edge_kick = backend.add_edge_impulse(edges, impulse)
         self.write_e = backend.fields(grid, "E", link.edge_ids, edges, store=True)
         self.drive = backend.matrix(link.drive, edges, trace)
-        self.return_current = backend.matrix(link.feedback, state, edge_rhs, forcing)
+        self.return_current = backend.matrix(link.feedback, state, edge_rhs)
         if geometry.ab is not None:
             if isinstance(backend, CUDA) and not self.bulk:
                 self.ab = CudaABStepper(
-                    backend, op, link, geometry.ab, state, rhs, trace, forcing, wall_storage
+                    backend, op, link, geometry.ab, state, rhs, trace, wall_storage
                 )
-                if self.edge_kick is not None:
-                    # Each RK tick already launches all five Maxwell stages.
-                    self.startup_graph = capture(backend, [self._rk_tick], min_actions=1)
+                self.startup_graph = capture(backend, [self._rk_tick], min_actions=1)
             else:
                 if flux is None:
                     flux = backend.zeros(op.k * 4 * op.nf * 6)
                 self.ab = ABStepper(
-                    backend, op, link, geometry.ab, state, rhs, trace, flux, forcing, wall_storage
+                    backend, op, link, geometry.ab, state, rhs, trace, flux, wall_storage
                 )
                 if self.bulk:
                     self.bulk.bind_ab(backend, self.ab, geometry.ab, rhs)
         elif isinstance(backend, CUDA) and self.ports is None and not self.incident:
-            self.rk_batch = min(self.steps, 8)
-            self.rk_graph = capture(backend, [self._rk_tick] * self.rk_batch)
-        if isinstance(self.ab, CudaABStepper) and edge_count:
-            self.read_e = self.ab.edge_reader(grid, link.edge_ids, edges)
-        else:
-            self.read_e = backend.fields(grid, "E", link.edge_ids, edges, store=False)
+            self.rk_batch = max(n for n in range(1, min(self.steps, 8) + 1) if self.steps % n == 0)
+            self.rk_graph = capture(backend, [self._rk_tick] * self.rk_batch, min_actions=1)
+        self.read_e = backend.fields(grid, "E", link.edge_ids, edges, store=False)
         self.sample = {}
         for field, (ids, matrix) in (("E", link.sample_e), ("H", link.sample_h)):
             samples = backend.zeros(len(ids))
@@ -404,7 +405,6 @@ class DGTDRuntime:
             if self.huygens is None:
                 self.return_current()
             else:
-                self.pml_stage(a, b, self.dt)
                 self.huygens.add_stage(host_fraction + RK_C[i] / (2 * self.steps))
             if self.ports is not None:
                 for absorb in self.ports.backing_stages:
@@ -466,34 +466,38 @@ class DGTDRuntime:
         if self.huygens is not None:
             self.huygens.magnetic()
             return
-        if self.edge_kick is not None and self.ab is not None:
+        if self.ab is not None:
             self.ab.restart()
         self.read_e()
         self.read_h()
         self.external_curl()
-        if self.edge_kick is not None:
-            self.edge_kick()
+        self.edge_kick()
         self._half_step()
         if sampling and self.sample_count == self.iterations:
             self._finish_native()
         for action in self.sample["H"]:
             action()
 
+    def _advance_huygens(self):
+        for sub in range(2 * self.steps):
+            if sub == self.steps:
+                self.huygens.transfer(self.huygens.send["E"])
+            self._rk_tick(sub / (2 * self.steps))
+
     def electric(self):
         if self.huygens is not None:
             self.huygens.electric()
-            for sub in range(2 * self.steps):
-                if sub == self.steps:
-                    self.huygens.transfer(self.huygens.send["E"])
-                self._rk_tick(sub / (2 * self.steps))
+            if self.huygens_graph is None:
+                self._advance_huygens()
+            else:
+                self.huygens_graph()
             if (
                 self.ports or self.ntff or self.field_monitors
             ) and self.sample_count == self.iterations:
                 self._finish_native()
             return
         self._half_step()
-        if self.edge_kick is not None:
-            self.edge_kick()
+        self.edge_kick()
         self.write_e()
         for action in self.sample["E"]:
             action()

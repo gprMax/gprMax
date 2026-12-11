@@ -1,0 +1,6 @@
+case,coupling,dielectric_inclusion,host_courant,backend,precision,host_dt_s,requested_steps,last_step,last_time_ns,mesh_hash,tetrahedra,dg_steps_per_host,outcome,late_to_early_energy,interface_flux,interface_time,order,huygens_filter,absorber,local_absorber,is_os_sep
+yee,yee,False,1,OpenMP,double,5.77749960464e-12,100000,100000,577.749960464,,,,completed,1.00188645833,,,,,,,
+direct,direct,False,0.5,CUDA,double,2.88874980232e-12,100000,100000,288.874980232,1b5c639bf6385f9cf9bdf29e6ae055b3a340034def87dacfe939690aec5aa64f,100,16,completed,0.67165467458,alternating,symmetric,2,,,,
+huygens,huygens,False,1,CUDA,double,5.77749960464e-12,100000,100000,577.749960464,7a82eee03459b0b28c3f698caa251628f6b3e20841f78b6fa656266ce5d3b1b7,2452,24,completed,1.11974393052,,,2,True,auto,graded_loss,2
+direct_loaded,direct,True,0.5,CUDA,double,2.88874980232e-12,100000,100000,288.874980232,75e3ae6326c1da1681e619cb382ef4e4a46ab8238ed0dba9041db6ce45165106,168,14,completed,0.569026345952,alternating,symmetric,2,,,,
+huygens_loaded,huygens,True,1,CUDA,double,5.77749960464e-12,100000,100000,577.749960464,0e74f7628cfc0981e89eb542486c9fc4b6dc508ffd7e5d867ab1dffa84886515,2524,28,completed,1.11684103701,,,2,True,auto,graded_loss,2

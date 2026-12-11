@@ -28,7 +28,9 @@ face and cross-mass matrices are
 
 The assembly clips the triangle to each intersecting tile and integrates
 over the intersection polygons. The projection is applied independently
-to each tangential component. On a Yee-matched mesh the same formula
+to each tangential component. This is an :math:`L^2` Galerkin projection.
+The square interpolation matrix in the reference element constructs its
+nodal basis once per order. On a Yee-matched mesh the same formula
 applies with each triangle contained in one tile.
 
 The projected electric trace is :math:`p_f=P_f e`. The DG current
@@ -47,58 +49,35 @@ those locations would change the interface work. For background on
 mass-compatible nonconforming projections in a wave problem, see
 `Kozdon and Wilcox <https://arxiv.org/abs/1410.5746>`_.
 
-Alternating and characteristic fluxes
-=====================================
+Alternating flux at the Yee boundary
+====================================
 
-Let :math:`E_t` be the interior tangential DG electric trace,
-:math:`q=-\mathbf n\times H_D` the interior current with the outward DG
-normal, and :math:`Z_D=\sqrt{\mu_D/\epsilon_D}`. The two implemented
-choices set
+The numerical electric trace comes from the Yee edges. The current comes
+from the interior DG magnetic field, with the normal pointing out of the
+DG box,
 
 .. math::
 
-   E^*=p_f,\qquad
-   q^*=q+\alpha(E_t-p_f)/Z_D,\qquad
-   \alpha=\begin{cases}
-      0 & \text{alternating},\\
-      1 & \text{characteristic}.
-   \end{cases}
+   E^*=p_f,\qquad q^*=-\mathbf n\times\mathbf H_D.
 
-For :math:`\alpha=1` the outgoing DG characteristic satisfies
-:math:`E^*+Z_D q^*=E_t+Z_D q`. Combining the DG work with the
-mass-adjoint Yee load gives the interface contribution to the
-semidiscrete field energy,
+This alternating choice makes the DG work on each face equal and
+opposite to the work on the Yee edges. The contribution of the coupling
+surface to the semidiscrete energy rate is
 
 .. math::
 
    \dot{\mathcal E}_{\Gamma}
-     =-\alpha\sum_f (E_t-p_f)^T\frac{M_f}{Z_D}(E_t-p_f).
+      =\sum_f\left(e^T B_f^T q^* - p_f^T M_f q^*\right)=0 .
 
-For alternating flux the two spatial work terms cancel. For
-characteristic flux the right-hand side is nonpositive, and it vanishes
-for a matching projected electric trace. Material loss, impedance walls,
-PML and interior upwinding have their own energy contributions.
+Upwind fluxes between adjacent DG tetrahedra, material loss, impedance
+walls and absorbing layers each contribute separately to the energy rate.
 
 Host timing and the discrete work
 =================================
 
 Write :math:`b` for the electric edge rate due to the exterior Yee magnetic
 circulation at the host midpoint, and :math:`\Delta t` for the host step.
-In the default held update, the internal DG/edge solve sees :math:`b`
-throughout the step. Its work uses the time integral of :math:`e(t)`.
-The leapfrog exterior uses the trapezoidal mean of the two endpoint edge
-fields. The work discrepancy is proportional to
-
-.. math::
-
-   \left[\int_{t_n}^{t_{n+1}}e(t)\,dt
-        -\frac{\Delta t}{2}(e^n+e^{n+1})\right]^T M_e b .
-
-The sign of this quantity can change with the waveform. A nonpositive
-spatial energy contribution alone therefore does not determine late-time
-amplitude under held timing.
-
-With symmetric timing the exterior first adds
+The symmetric exchange first adds
 :math:`k=\Delta t\,b/2` to the electric edges. The DG and edge fields
 advance together with the internal operator, then the exterior adds
 :math:`k` again. The work of these two increments is exactly
@@ -109,9 +88,9 @@ advance together with the internal operator, then the exterior adds
 
 The exterior leapfrog magnetic energy uses the cross-time product
 :math:`(H^{n-1/2})^T M_h H^{n+1/2}/2` and contributes the opposite work.
-The host CFL condition and the error of the internal time integrator
-still apply. Symmetric timing can introduce appreciable damping even
-with the alternating spatial flux.
+The host CFL condition and the internal time-integration error still
+apply. The measured amplitude decay is documented in
+:ref:`dgtd-subgrid-ringdown`.
 
 Direct-flux subcycling
 ======================
@@ -127,8 +106,10 @@ the element and edge rates. The subgrid divides a host half step into
 Each substep advances the DG field and the boundary electric edges. For
 two-rate AB3 the tiers synchronize at each half step, with elements
 touching the interface and the shared electric edges constrained to a
-compatible rate. Under symmetric timing the solver restarts the AB
-histories with RK after the first edge increment of each host step.
+compatible rate. After the first edge increment of each host step, RK4
+rebuilds the AB histories. This uses two fine steps for uniform AB3 and
+four when a slow tier is present. If the host step contains only these
+startup steps, RK4 advances the full interval.
 
 Two-surface Huygens exchange
 ============================
@@ -157,17 +138,45 @@ evaluated independently at each Yee component. For the Yee curl :math:`C_h`,
 the correction :math:`M C_h U-C_h(MU)` acts only on stencils crossing the
 surface. Evaluate :math:`U` from the DG polynomial at the actual staggered
 positions. The integer-time DG electric field corrects the host magnetic
-update; the half-step magnetic field corrects the electric update. A DG
-Cartesian PML absorbs the outward field beyond the outer surface.
-The energy argument for the single direct-flux interface above does not
-establish a stability bound for this overlapping exchange.
+update. The half-step magnetic field corrects the electric update. Beyond
+the outer surface, outward waves enter the local DG absorbing layer.
+The overlapping fields use different transfer operators on the two
+surfaces. Their late-time behavior is measured in :ref:`dgtd-subgrid-ringdown`.
+
+The inner-surface transfer samples a weighted mean
+of neighboring Yee values before trilinear interpolation. The weights
+:math:`(1/4,1/2,1/4)` act along each coordinate axis, giving the Fourier
+multiplier :math:`\prod_j\cos^2(k_j\Delta x_j/2)`. It preserves a constant
+and suppresses grid-scale waves. It also attenuates physical waves as
+their wavelength approaches the grid spacing. The outer surface still
+uses DG polynomial evaluation at the staggered Yee stencil locations.
+
+The automatic absorbing layer uses a cubic spatial profile in each
+coordinate direction. Within element :math:`K` it takes the nodal mean of the sum
+of the three directional damping rates, :math:`a_K\geq0`, and adds
+:math:`-a_K E` and :math:`-a_K H` to Maxwell's equations. The resulting
+contribution to the semidiscrete element energy is :math:`-2a_K U_K`.
+Electric and magnetic losses preserve the intrinsic impedance. Reflection
+can still occur at oblique incidence or from the finite layer and its cap.
 
 Testing the coupled update
 ==========================
 
-Testing of the coupled update is ongoing. A source-free PEC cavity separates
-energy drift and numerical damping from radiation loss. Track the discrete
-energy above and the amplitude and phase of a resonant mode over successive
-periods. Refine the host time step at fixed geometry to test the temporal
-exchange. A separate transmitted-pulse test measures reflection at the
-interface and phase error after the pulse crosses the subgrid.
+The ``testing/dgtd/subgrid_stability/run_dgtd.py`` case excites a closed PEC cavity
+with a finite pulse and samples the host and subgrid field energies
+throughout the ringdown. The two energies are reported separately. Their
+sum includes the interior Yee samples of the direct subgrid or both
+fields in the Huygens overlap. The ``testing/dgtd/subgrid_pec_sphere``
+benchmark measures angular scattering error against Mie theory over a
+shorter record.
+
+For the role of discrete interface work in three-dimensional Yee
+subgridding, see `Bekmambetova, Zhang and Triverio
+<https://doi.org/10.1109/TAP.2018.2869617>`_. Bérenger examined late-time
+growth and filtering in `Huygens subgridding
+<https://www.sciencedirect.com/science/article/pii/S0021999111002075>`_.
+`Kopriva, Winters and Nordström <https://doi.org/10.1016/j.jcp.2024.113508>`_
+analyzed overset DG grids and tested penalties proportional to the field
+difference in the overlap. Applying that construction to staggered Yee
+fields and tetrahedral DG fields would require a shared overlap energy and
+compatible transfers in space and time.

@@ -25,7 +25,7 @@ def _tier_traces(op, strides):
 class CudaABStepper(ABStartup):
     """Ping-pong interval means; a warp advances all fields on one active tet."""
 
-    def __init__(self, backend, op, link, plan, state, rhs, trace, forcing, wall_storage):
+    def __init__(self, backend, op, link, plan, state, rhs, trace, wall_storage):
         super().__init__(plan)
         bind = backend.ab_kernel
         past1, past2 = (backend.zeros(state.size) for _ in range(2))
@@ -35,7 +35,7 @@ class CudaABStepper(ABStartup):
         cross0, cross1 = (backend.zeros(count) if count else 0 for _ in range(2))
         tables = backend.tile_tables(op)
         neighbors = backend.buffer(cpu_neighbors) if count else tables["plus"]
-        self.seed = self.seed_kernel = bind(
+        self.seed = bind(
             "ab_seed",
             state.size,
             "i" + "P" * 7,
@@ -48,14 +48,11 @@ class CudaABStepper(ABStartup):
             cross0,
             cross1,
         )
+        self.needs_seed = True
         self.bank = 0
         self.backend = backend
         self.sequences = {}
         self.updates = {}
-        self.edges_slow = plan.edges_slow
-        if state.size > op.size:
-            self.edge_history = (past1[op.size :], past2[op.size :])
-            self.edge_means = [mean[op.size :] for mean in means]
         for stride in (1, 2):
             cells = np.flatnonzero(plan.strides == stride).astype(np.int32)
             if not cells.size:
@@ -126,12 +123,12 @@ class CudaABStepper(ABStartup):
                         bind(
                             "ab_yee_edges",
                             edge_count,
-                            "P" * 9 + "d",
+                            "P" * 8 + "d",
                             *feedback,
                             source,
-                            forcing,
                             state[op.size :],
-                            *self.edge_history,
+                            past1[op.size :],
+                            past2[op.size :],
                             target[op.size :],
                             dt,
                         )
@@ -141,26 +138,15 @@ class CudaABStepper(ABStartup):
     def restart(self):
         super().restart()
         self.bank = 0
-        self.seed = self.seed_kernel
-
-    def edge_reader(self, grid, ids, edges):
-        read = self.backend.ab_edge_reader(grid, ids, edges, *self.edge_history)
-
-        def refresh():
-            # Fast elements finish each two-rate cycle in bank zero. Uniform and
-            # slow elements swap banks once per own step. Seeding follows RK startup.
-            bank = self.bank if self.edges_slow or not self.has_slow else 0
-            read(self.edge_means[bank].gpudata if self.seed is None else 0)
-
-        return refresh
+        self.needs_seed = True
 
     def half_step(self, rk_tick):
         remaining = self.startup(rk_tick)
         if not remaining:
             return
-        if self.seed is not None:
+        if self.needs_seed:
             self.seed()
-            self.seed = None
+            self.needs_seed = False
         stride = 2 if self.has_slow else 1
         units = remaining // stride
         while units:

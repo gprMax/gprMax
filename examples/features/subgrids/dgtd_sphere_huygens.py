@@ -27,6 +27,7 @@ def main():
         p2=(0.048,) * 3,
         coupling="huygens",
         is_os_sep=2,
+        absorber="auto",
     )
     dgtd.add(g.Material(id="dielectric", er=3, se=0.005, mr=1, sm=0))
     dgtd.add(g.Sphere(p1=(0.042,) * 3, r=0.003, material_id="dielectric"))

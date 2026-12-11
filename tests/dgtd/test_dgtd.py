@@ -171,7 +171,7 @@ def test_ab3_temporal_order_against_exact_semidiscrete_maxwell(strides, record_t
         state[:] = initial
         h = end / count
         plan = SimpleNamespace(dt=h, steps=2, strides=np.array(strides), edges_slow=False)
-        stepper = ABStepper(backend, op, None, plan, state, rhs, trace, flux, None, wall)
+        stepper = ABStepper(backend, op, None, plan, state, rhs, trace, flux, wall)
         stage = backend.integrator(state, backend.zeros(op.size), rhs)
 
         def rk_tick():
@@ -203,7 +203,6 @@ def test_mixed_rate_face_returns_same_integrated_star_on_both_sides():
         backend.zeros(op.size),
         backend.zeros(1),
         flux,
-        None,
         [backend.zeros(1), backend.zeros(1)],
     )
     # Supply constant prehistory at each tier, then exercise two unequal fine steps.
@@ -245,7 +244,7 @@ def _copper_spectrum(backend, path):
     wall = [backend.zeros(op.history_size) for _ in range(2)]
     plan = SimpleNamespace(dt=h, steps=2, strides=np.array([1, 2]), edges_slow=False)
     stepper = ABStepper(
-        backend, op, None, plan, state, backend.zeros(op.size), trace, flux, None, wall
+        backend, op, None, plan, state, backend.zeros(op.size), trace, flux, wall
     )
     frequencies = np.array([1e9, 5e9, 10e9])
     fitted = model.impedance(frequencies)
@@ -330,7 +329,7 @@ def test_cuda_ab3_copper_impedance_both_tiers(tmp_path, gpu_device, monkeypatch)
 @pytest.mark.gpu
 @pytest.mark.parametrize(
     "p,strides,steps,edges_slow",
-    [(1, (1, 1), 1, False), (2, (1, 2), 6, False), (3, (2, 2), 2, True), (4, (2, 1), 2, True)],
+    [(1, (1, 1), 4, False), (2, (1, 2), 6, False), (3, (2, 2), 6, True), (4, (2, 1), 4, True)],
 )
 def test_cooperative_cuda_ab_matches_all_field_and_wall_states(
     p, strides, steps, edges_slow, gpu_device, monkeypatch
@@ -360,17 +359,17 @@ def test_cooperative_cuda_ab_matches_all_field_and_wall_states(
     def integrate(backend, grid=None):
         state = backend.buffer(initial.copy())
         rhs, residual = (backend.zeros(state.size) for _ in range(2))
-        trace, forcing = backend.zeros(3), backend.zeros(3)
+        trace = backend.zeros(3)
         flux = backend.zeros(4 * op.k * op.nf * 6) if grid is None else None
         storage = [backend.zeros(op.history_size) for _ in range(2)]
         evaluate = backend.maxwell(op, state, trace, flux, rhs, storage)
         update = backend.integrator(state, residual, rhs)
-        edge_rhs = backend.matrix(link.feedback, state, rhs[op.size :], forcing)
+        edge_rhs = backend.matrix(link.feedback, state, rhs[op.size :])
         if grid is not None:
-            step = CudaABStepper(backend, op, link, plan, state, rhs, trace, forcing, storage)
-            read = step.edge_reader(grid, ids, state[op.size :])
+            step = CudaABStepper(backend, op, link, plan, state, rhs, trace, storage)
+            read = backend.fields(grid, "E", ids, state[op.size :], store=False)
         else:
-            step = ABStepper(backend, op, link, plan, state, rhs, trace, flux, forcing, storage)
+            step = ABStepper(backend, op, link, plan, state, rhs, trace, flux, storage)
 
         def rk_tick():
             for i, (a, b) in enumerate(zip(RK_A, RK_B)):
@@ -381,6 +380,7 @@ def test_cooperative_cuda_ab_matches_all_field_and_wall_states(
 
         for half in range(11):
             if half % 2 == 0:
+                step.restart()
                 imported = np.cos(ids + half).astype(np.float32)
                 if grid is None:
                     state[op.size :] = imported
@@ -456,8 +456,9 @@ def _nonmatching_box(order):
     return mesh, grid, spec
 
 
-def test_nonmatching_yee_interface_cancels_discrete_power():
-    mesh, grid, spec = _nonmatching_box(4)
+@pytest.mark.parametrize("order", (1, 2, 3, 4))
+def test_nonmatching_yee_interface_cancels_discrete_power(order):
+    mesh, grid, spec = _nonmatching_box(order)
     op = DGOperator(mesh, spec, grid.materials, {}, 1.0, 1.0)
     link = YeeCoupling(op, grid, 1.0)
     rng = np.random.default_rng(201)
@@ -517,53 +518,9 @@ def test_exterior_curl_pairs_with_the_actual_staggered_faraday_stencil():
     np.testing.assert_allclose(magnetic_work, -edge_work, rtol=1e-13)
 
 
-@pytest.mark.parametrize("order", (1, 2, 3, 4))
-def test_characteristic_port_dissipates_only_projected_electric_jump(order):
-    mesh, grid, spec = _nonmatching_box(order)
-    # Different impedances on adjacent faces also exercise edge/corner assembly.
-    glass = Material(3, "glass")
-    glass.er = 4.0
-    grid.materials.append(glass)
-    mesh["tet_names"] = np.array(["air", "glass"])
-    mesh["tet_group"][1::2] = 1
-    rng = np.random.default_rng(703)
-    powers = []
-    for method in ("alternating", "characteristic"):
-        spec.interface_flux = method
-        op = DGOperator(mesh, spec, grid.materials, {}, 1.0, 1.0)
-        link = YeeCoupling(op, grid, 1.0)
-        if not powers:
-            u = rng.normal(size=(op.k, op.n, 6))
-            e = rng.normal(size=len(link.edge_ids))
-        projected = link.drive @ e
-        rhs = np.zeros(op.size)
-        OpenMP(1).maxwell(op, u.ravel(), projected, np.zeros(op.k * 4 * op.nf * 6), rhs)()
-        jac = abs(np.linalg.det(op.xyz[:, 1:] - op.xyz[:, :1]))
-        medium = np.repeat(1 / op.medium[:, :2], 3, axis=1)
-        dg = np.einsum("k,kc,kic,ij,kjc->", jac, medium, u, op.ref.mass, rhs.reshape(u.shape))
-        axis, *xyz = np.unravel_index(link.edge_ids, (3, *grid.Ex.shape))
-        side = ((np.array(xyz) == 2) | (np.array(xyz) == 4)) & (np.arange(3)[:, None] != axis)
-        mass = 1 - 0.5 ** side.sum(0)
-        powers.append(dg + (mass * e) @ (link.feedback @ np.r_[u.ravel(), e]))
-    loss = 0.0
-    for ix, (k, f) in enumerate(op.yee):
-        n = op.faces[k, f, :3]
-        electric = u[k, op.ref.faces[f], :3]
-        jump = electric - (electric @ n)[:, None] * n - projected.reshape(-1, op.nf, 3)[ix]
-        loss += (
-            jac[k]
-            * op.faces[k, f, 3]
-            * np.sum(jump * (op.ref.triangle.mass @ jump))
-            / op.medium[k, 4]
-        )
-    assert powers[0] <= 0 and loss > 0
-    np.testing.assert_allclose(powers[1] - powers[0], -loss, rtol=3e-12)
-
-
 @pytest.mark.parametrize("method", ("rk4", "lts-ab3"))
 def test_symmetric_exchange_matches_leapfrog_work_per_yee_step(method):
     mesh, grid, spec = _nonmatching_box(2)
-    spec.interface_flux, spec.interface_time = "characteristic", "symmetric"
     op = DGOperator(mesh, spec, grid.materials, {}, 1.0, 1.0)
     link = YeeCoupling(op, grid, 1.0)
     grid.dt = 0.04
@@ -644,8 +601,6 @@ def _run(
     time_integrator="rk4",
     timestep_factor=None,
     mesh_sizing=None,
-    interface_flux="alternating",
-    interface_time="held",
 ):
     model = gprMax.Scene()
     for obj in (
@@ -663,7 +618,7 @@ def _run(
         model.add(gprMax.TimeStepStabilityFactor(f=timestep_factor))
     subgrid = None
     if geometry:
-        subgrid = gprMax.SubGridDGTD(interface_flux=interface_flux, interface_time=interface_time)
+        subgrid = gprMax.SubGridDGTD()
         subgrid.add(gprMax.GmshGeometry(
             geometry, length_scale=0.001, materials={"core": material},
             boundaries={"coating": wall} if wall else {},
@@ -705,8 +660,8 @@ def _run(
         if subgrid:
             dgtd = out["dgtd"]
             attrs = dgtd.attrs
-            assert attrs["interface_flux"] == interface_flux
-            assert attrs["interface_time"] == interface_time
+            assert attrs["interface_flux"] == "alternating"
+            assert attrs["interface_time"] == "symmetric"
             assert attrs["yee_host"] == "main"
             assert attrs["nodes_per_element"] == (p + 1) * (p + 2) * (p + 3) // 6
             assert attrs["backend"] == ("CUDA" if gpu is not None else "OpenMP")
@@ -723,14 +678,13 @@ def _run(
 
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
-def test_direct_characteristic_main_grid_mesh_and_receivers(tmp_path):
+def test_direct_main_grid_mesh_and_receivers(tmp_path):
     geo = tmp_path / "box.geo"
     geo.write_text(BOX)
-    options = dict(interface_flux="characteristic", interface_time="symmetric", match_yee=True)
-    mesh = _run(tmp_path / "box", geo, geometry_only=True, **options)
+    mesh = _run(tmp_path / "box", geo, geometry_only=True, match_yee=True)
     assert mesh.is_file()
     reference = _run(tmp_path / "yee", None)
-    air = _run(tmp_path / "direct", mesh, **options)
+    air = _run(tmp_path / "direct", mesh, match_yee=True)
     for expected, actual in zip(reference, air):
         assert np.linalg.norm(actual - expected) < 0.15 * np.linalg.norm(expected)
 
@@ -739,14 +693,12 @@ def test_direct_characteristic_main_grid_mesh_and_receivers(tmp_path):
 @pytest.mark.gpu
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
 @pytest.mark.parametrize("method", ("rk4", "lts-ab3"))
-def test_direct_characteristic_quartic_cpu_cuda(tmp_path, gpu_device, method):
+def test_direct_quartic_vacuum_cpu_cuda(tmp_path, gpu_device, method):
     geo = tmp_path / "box.geo"
     geo.write_text(BOX)
     options = dict(
         p=4,
         iterations=50,
-        interface_flux="characteristic",
-        interface_time="symmetric",
         time_integrator=method,
     )
     cpu = _run(tmp_path / "cpu", geo, **options)

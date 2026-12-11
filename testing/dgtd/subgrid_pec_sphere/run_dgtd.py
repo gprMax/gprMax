@@ -9,17 +9,21 @@ if not __package__:
 import gprMax as g
 from testing.dgtd.pec_sphere.sampling import RADIUS
 from testing.dgtd.runner import case_parser, run_case
-from testing.dgtd.subgrid.host import CENTER, INNER_HI, INNER_LO, build_host
+from testing.dgtd.subgrid_pec_sphere.host import CENTER, INNER_HI, INNER_LO, build_host
 
 
 def build_scene(coupling, order=2, empty=False):
     scene = build_host()
-    region = g.SubGridDGTD(p1=INNER_LO, p2=INNER_HI, id="sphere", coupling=coupling)
+    if coupling == "direct":
+        scene.add(g.TimeStepStabilityFactor(f=0.5))
+        region = g.SubGridDGTD(INNER_LO, INNER_HI, id="sphere")
+    elif coupling == "huygens":
+        region = g.SubGridDGTD(INNER_LO, INNER_HI, id="sphere", coupling="huygens")
+    else:
+        raise ValueError("Choose direct or huygens coupling")
     region.add(g.Sphere(p1=CENTER, r=RADIUS, material_id="free_space" if empty else "pec"))
     region.add(g.DGTDMesh(preset="coarser", max_frequency=6e9, max_size=0.008, boundary_size=0.004))
     region.add(g.DGTDSolver(field_order=order))
-    if coupling == "huygens":
-        region.add(g.PMLThickness(thickness_m=0.015))
     scene.add(region)
 
     return scene

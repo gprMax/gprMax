@@ -11,7 +11,7 @@ from gprMax.ntff.surfaces import COMPONENT_OFFSETS
 
 from .coupling import YeeRegion
 from .field_monitors import COMPONENTS, FieldLocator
-from .native_pml import NativePML
+from .native_pml import cubic_damping_rates
 from .plane_wave import box_planes, interface_faces
 
 
@@ -38,8 +38,8 @@ class HuygensCoupling(YeeRegion):
         )
         self.thickness = (
             np.tile(6 * dl, 2)
-            if region.local_pml is None
-            else np.asarray(region.local_pml.thickness_m)
+            if region.absorber_thickness_m is None
+            else np.asarray(region.absorber_thickness_m)
         )
         self.outer = np.array([self.lo, self.hi]) * dl
         self.outer_box = SimpleNamespace(kwargs=dict(p1=self.outer[0], p2=self.outer[1]))
@@ -65,7 +65,7 @@ class HuygensCoupling(YeeRegion):
 
     def prepare(self, op, grid, eps, mu):
         if op.yee:
-            raise ValueError("Terminate the DG Huygens mesh beyond its local PML with PEC")
+            raise ValueError("Terminate the DG Huygens mesh beyond its absorbing layer with PEC")
         k, face, sign = interface_faces(op, self.inner, "DGTD Huygens inner surface (IS)")
         interface_faces(op, self.outer_box, "DGTD Huygens outer surface (OS)")
         centres = op.xyz[: op.physical_count].mean(axis=1)
@@ -78,7 +78,7 @@ class HuygensCoupling(YeeRegion):
             or np.any(op.medium[collar, 2:4])
             or np.any(op.bulk.special[collar])
         ):
-            raise ValueError("Keep the DG Huygens surfaces, overlap and local PML in free space")
+            raise ValueError("Keep the DG Huygens surfaces, overlap and absorbing layer in free space")
         # Only the six exterior facets may terminate a tetrahedron in the overlap.
         for f in range(4):
             walls = np.flatnonzero(~inside & (op.plus[: op.physical_count, f, 0] < 0))
@@ -92,9 +92,33 @@ class HuygensCoupling(YeeRegion):
                 raise ValueError(
                     "Place DG conductors and impedance walls inside the Huygens inner surface"
                 )
-        self.pml = NativePML(op, self.thickness)
+        # Constant, equal E and H loss rates per element preserve its impedance
+        # and commute with its DG mass matrix.
+        self.loss_rate = cubic_damping_rates(op, self.thickness).sum(axis=2).mean(axis=1)
+        active = np.flatnonzero(self.loss_rate > 0)
+        self.absorber_nodes = (active[:, None] * op.n + np.arange(op.n)).ravel()
+        self.dt_limit = np.min(1 / (1 / op.dt_limits + self.loss_rate / grid.dgtd.courant))
         self.dofs, self.incident = _inner_maps(op, grid, k, face, sign)
         self.radiated = _outer_maps(op, grid, self.lo, self.hi, eps, mu)
+
+
+def _yee_interpolation(coords, shape):
+    """Sample one staggered component at DG face nodes using filtered trilinear interpolation."""
+    base = np.floor(coords).astype(int)
+    frac = coords - base
+    # Convolve the linear stencil with (1/4,1/2,1/4) on each Yee axis.
+    taps = ((1 - frac) / 4, (2 - frac) / 4, (1 + frac) / 4, frac / 4)
+    base -= 1
+    ids, weights = [], []
+    for step in product(range(len(taps)), repeat=3):
+        ids.append(np.ravel_multi_index((base + step).T, shape))
+        weights.append(taps[step[0]][:, 0] * taps[step[1]][:, 1] * taps[step[2]][:, 2])
+    unique, cols = np.unique(np.concatenate(ids), return_inverse=True)
+    sample = coo_matrix(
+        (np.concatenate(weights), (np.tile(np.arange(len(coords)), len(ids)), cols)),
+        shape=(len(coords), len(unique)),
+    ).tocsr()
+    return unique, sample
 
 
 def _inner_maps(op, grid, cells, faces, signs):
@@ -113,17 +137,7 @@ def _inner_maps(op, grid, cells, faces, signs):
         for component, unit in enumerate(np.eye(3)):
             name = prefix + "xyz"[component]
             coords = points.reshape(-1, 3) / grid.dl - COMPONENT_OFFSETS[name]
-            base = np.floor(coords).astype(int)
-            frac = coords - base
-            ids, weights = [], []
-            for step in product((0, 1), repeat=3):
-                ids.append(np.ravel_multi_index((base + step).T, grid.Ex.shape))
-                weights.append(np.prod(np.where(step, frac, 1 - frac), axis=1))
-            unique, cols = np.unique(np.concatenate(ids), return_inverse=True)
-            sample = coo_matrix(
-                (np.concatenate(weights), (np.tile(np.arange(len(coords)), 8), cols)),
-                shape=(len(coords), len(unique)),
-            ).tocsr()
+            unique, sample = _yee_interpolation(coords, grid.Ex.shape)
             if prefix == "E":
                 delta_q = (unit - normal * normal[:, component, None]) / (2 * impedance)
             else:

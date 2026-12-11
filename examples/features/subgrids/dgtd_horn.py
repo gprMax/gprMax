@@ -22,8 +22,9 @@ def build_scene(*, hybrid=False, preset="coarser", duration=3e-9, yee_ntff=None,
     if hybrid:
         scene.add(g.Domain(p1=(0.128,) * 3))
         scene.add(g.Discretisation(p1=(0.002,) * 3))
+        scene.add(g.TimeStepStabilityFactor(f=0.5))
         scene.add(g.PMLThickness(thickness=5))
-        region = g.SubGridDGTD(**bounds, interface_flux="characteristic", interface_time="symmetric")
+        region = g.SubGridDGTD(**bounds)
     else:
         region = g.DGTDDomain(**bounds)
         region.add(g.PMLThickness(thickness_m=0.012))

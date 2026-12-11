@@ -39,6 +39,18 @@ def test_nonfinite_coupled_state_is_rejected():
         DGTDRuntime.validate_final_fields(runtime)
 
 
+def test_huygens_filter_preserves_linear_fields_and_removes_nyquist_modes():
+    from gprMax.dgtd.huygens import _yee_interpolation
+
+    points = np.array([[2, 3, 4], [2.5, 3.125, 4.8], [3.7, 2.1, 4.]])
+    ids, sample = _yee_interpolation(points, (8, 8, 8))
+    nodes = np.array(np.unravel_index(ids, (8, 8, 8))).T
+    np.testing.assert_allclose(sample @ np.ones(len(ids)), 1)
+    np.testing.assert_allclose(sample @ nodes, points)
+    for coord in nodes.T:
+        np.testing.assert_allclose(sample @ (-1.)**coord, 0, atol=2e-16)
+
+
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
 @pytest.mark.parametrize("object_type", ["terminal", "ntff"])
 def test_huygens_rejects_objects_in_local_absorber(tmp_path, object_type):
@@ -86,15 +98,27 @@ def test_subgrid_integrator_selection(integrator):
 
 def test_method_specific_subgrid_options():
     bounds = dict(p1=(0.03,) * 3, p2=(0.06,) * 3)
-    with pytest.raises(ValueError, match="only to direct"):
-        g.SubGridDGTD(**bounds, coupling="huygens", interface_time="held")
+    direct = g.SubGridDGTD(**bounds)
+    assert direct.coupling == "direct" and direct.is_os_sep is None and direct.absorber is None
+    for option in ({"interface_flux": "characteristic"}, {"interface_time": "held"}, {"filter": False}):
+        with pytest.raises(TypeError, match="unexpected keyword"):
+            g.SubGridDGTD(**bounds, **option)
     with pytest.raises(ValueError, match="require Huygens"):
         g.SubGridDGTD(**bounds, is_os_sep=2)
     with pytest.raises(ValueError, match="inner-surface corners"):
         g.SubGridDGTD(coupling="huygens")
-    with pytest.raises(ValueError, match="positive integer"):
-        g.SubGridDGTD(**bounds, coupling="huygens", is_os_sep=0)
+    for gap in (0, 1, True, 2.5):
+        with pytest.raises(ValueError, match="at least two"):
+            g.SubGridDGTD(**bounds, coupling="huygens", is_os_sep=gap)
+    for absorber in ("upml", "none", "graded_loss"):
+        with pytest.raises(ValueError, match="auto"):
+            g.SubGridDGTD(**bounds, coupling="huygens", absorber=absorber)
+    with pytest.raises(ValueError, match="require Huygens"):
+        g.SubGridDGTD(**bounds, absorber="auto")
     region = g.SubGridDGTD(**bounds, coupling="huygens")
+    assert (region.is_os_sep, region.absorber) == (2, "auto")
+    wider = g.SubGridDGTD(**bounds, coupling="huygens", absorber="auto", is_os_sep=3)
+    assert (wider.is_os_sep, wider.absorber) == (3, "auto")
     region.add(g.PMLThickness(thickness_m=0.012))
     with pytest.raises(ValueError, match="one local PML"):
         region.add(g.PMLThickness(thickness_m=0.010))
@@ -118,9 +142,9 @@ def test_huygens_rectangular_mesh_roundtrip(tmp_path):
         scene.add(g.PMLThickness(thickness=3))
         scene.add(g.OMPThreads(n=2))
         # Keep the imported mesh bounds fixed while moving only one coupling surface.
-        sep = {"missing_os": 1, "missing_is": 3}.get(stage, 2)
+        sep = 3 if stage.startswith("missing") else 2
         corners = inner + np.array([[1], [-1]]) * spacing if stage == "missing_is" else inner
-        pml = thickness + np.tile(spacing, 2) if stage == "missing_os" else thickness
+        pml = thickness - np.tile(spacing, 2) if stage == "missing_os" else thickness
         region = g.SubGridDGTD(*corners, coupling="huygens", is_os_sep=sep, pml_separation_m=0.006)
         region.add(g.PMLThickness(thickness_m=pml))
         if stage == "build":
@@ -245,7 +269,7 @@ def _run_coupled(tmp_path, huygens, gpu=None, order=2):
     ):
         scene.add(obj)
     region = g.SubGridDGTD(
-        p1=(0.036,) * 3, p2=(0.048,) * 3, id="core", coupling="huygens" if huygens else "direct"
+        p1=(0.036,) * 3, p2=(0.048,) * 3, id="core", coupling="huygens" if huygens else "direct",
     )
     if order != 2:
         region.add(g.DGTDSolver(field_order=order))
@@ -274,6 +298,9 @@ def _run_coupled(tmp_path, huygens, gpu=None, order=2):
         assert group.attrs["id"] == "core"
         assert group.attrs["coupling"] == region.coupling
         if huygens:
+            assert group.attrs["huygens_filter"]
+            assert group.attrs["absorber"] == "auto" and group.attrs["local_absorber"] == "graded_loss"
+            assert group.attrs["is_os_sep"] == 2
             np.testing.assert_allclose(group.attrs["inner_bounds_m"], (region.p1, region.p2))
             np.testing.assert_allclose(group.attrs["outer_bounds_m"], [(0.030,) * 3, (0.054,) * 3])
             assert "subgrids" not in h5

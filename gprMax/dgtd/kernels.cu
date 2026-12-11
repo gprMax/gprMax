@@ -421,13 +421,13 @@ __global__ void ab_seed(int count, int bulk, const int *register_id, const doubl
 }
 
 __global__ void ab_yee_edges(int count, const int *ptr, const int *col, const double *val,
-                             const double *mean, const double *forcing, double *state, double *past1,
+                             const double *mean, double *state, double *past1,
                              double *past2, double *next_mean, double dt)
 {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= count)
         return;
-    double rate = forcing[i];
+    double rate = 0;
     for (int j = ptr[i]; j < ptr[i + 1]; ++j)
         rate += val[j] * mean[col[j]];
     const double u = state[i], v = past1[i], next = u + dt * rate;
@@ -437,21 +437,6 @@ __global__ void ab_yee_edges(int count, const int *ptr, const int *col, const do
     next_mean[i] = dg_ab_mean(next, u, v, 0);
 }
 
-__global__ void ab_read_yee(int count, long long stride, const long long *ids, const YEE_REAL *x,
-                            const YEE_REAL *y, const YEE_REAL *z, double *state, const double *past1,
-                            const double *past2, double *mean)
-{
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= count)
-        return;
-    const long long id = ids[i], component = id / stride;
-    const YEE_REAL *field = component == 0 ? x : (component == 1 ? y : z);
-    const double imported = field[id % stride];
-    // A single-precision Yee grid rounds the exported double-precision DG edge.
-    if (mean && imported != state[i])
-        mean[i] = dg_ab_mean(imported, past1[i], past2[i], 0);
-    state[i] = imported;
-}
 __global__ void bulk_rk(int n, int poles, const int* ids, const double* coeff, const double* fields,
                         double* rhs, double* aux, double* residual, double a, double b, double dt)
 {

@@ -189,7 +189,6 @@ class YeeCoupling(YeeRegion):
         self.decay = background.se * inv_eps
 
         edges, drive, feedback = {}, _Triplets(), _Triplets()
-        penalty, trace_ids = _Triplets(), []
         coverage = {}
         basis_vectors = np.eye(3, dtype=int)
         quad = _quadrature(int(op.ref.powers[0].sum()))
@@ -216,8 +215,6 @@ class YeeCoupling(YeeRegion):
             area2 = abs(np.linalg.det((xy[1:] - xy[0]).T)) * dl[a] * dl[b]
             inverse_mass = reference_inverse_mass / area2
             tet_nodes = k * op.n + op.ref.faces[f]
-            if op.characteristic:
-                trace_ids.extend((6 * tet_nodes[:, None] + np.arange(3)).ravel())
             for i, j, area, cross_mass in _cross_masses(xy, op.ref.triangle, dl[a] * dl[b], quad):
                 tile = (axis, side, i, j)
                 coverage[tile] = coverage.get(tile, 0.0) + area
@@ -239,12 +236,6 @@ class YeeCoupling(YeeRegion):
                     h_axis = 3 - axis - component
                     sign = np.cross(normal, basis_vectors[component])[h_axis]
                     feedback.append(edge, 6 * tet_nodes + 3 + h_axis, sign * cross_mass[:, col])
-                    if op.characteristic:
-                        penalty.append(
-                            edge,
-                            3 * (index * op.nf + nodes) + component,
-                            cross_mass[:, col] / op.medium[k, 4],
-                        )
         lengths = self.hi - self.lo
         tile_count = 2 * sum(lengths[a] * lengths[(a + 1) % 3] for a in range(3))
         if len(coverage) != tile_count or not np.allclose(
@@ -261,18 +252,6 @@ class YeeCoupling(YeeRegion):
         inverse_edge_mass = diags(weights / np.prod(dl))
         magnetic = inverse_edge_mass @ feedback.csr((len(edges), op.size))
         self.feedback = hstack((magnetic, -self.decay * eye(len(edges))), format="csr")
-        self.edge_rate = self.decay
-        if op.characteristic:
-            # Return q* = q_D + (E_D,t - P e)/Z_D in the same face mass
-            # used by the DG lift. Even across tiles this gives -||E_D,t-P e||^2/Z_D.
-            weighted_return = inverse_edge_mass @ penalty.csr((len(edges), self.drive.shape[0]))
-            restriction = coo_matrix(
-                (np.ones(len(trace_ids)), (np.arange(len(trace_ids)), trace_ids)),
-                shape=(len(trace_ids), op.size),
-            ).tocsr()
-            damping = weighted_return @ self.drive
-            self.feedback += hstack((weighted_return @ restriction, -damping), format="csr")
-            self.edge_rate += np.asarray(abs(damping).sum(axis=1)).max()
         self.feedback.eliminate_zeros()
         self.h_ids = _field_indices(hkeys, grid.Hx.shape)
         self.sample_e = self._samples(op, grid, magnetic=False)

@@ -327,17 +327,3 @@ class CUDA:
             buffer.gpudata,
             int(store),
         )
-
-    def ab_edge_reader(self, grid, ids, state, past1, past2):
-        arrays = [getattr(grid, "E" + axis + "_dev") for axis in "xyz"]
-        return self.ab_kernel(
-            "ab_read_yee",
-            len(ids),
-            "q" + "P" * 8,
-            int(arrays[0].size),
-            self._upload(ids),
-            *arrays,
-            state,
-            past1,
-            past2,
-        )

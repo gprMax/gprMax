@@ -16,6 +16,36 @@ def axial_step_limit(width, medium):
     return width / (CUBIC_DAMPING * speed)
 
 
+def cubic_damping_rates(op, thickness, elements=None):
+    """Directional nodal damping shared by Cartesian UPML and the Huygens loss layer."""
+    thickness = np.asarray(thickness, dtype=float).reshape(2, 3)
+    cells = slice(0, op.physical_count) if elements is None else elements
+    selected = op.xyz[cells]
+    lower, upper = selected.min(axis=(0, 1)), selected.max(axis=(0, 1))
+    if np.any(thickness.sum(axis=0) >= upper - lower):
+        raise ValueError("Opposite DGTD absorbing layers must leave a positive interior width")
+    if not thickness.any():
+        return None
+    xyz = op.ref.nodes @ op.xyz
+    rates = np.zeros_like(xyz)
+    media = op.medium[cells]
+    speed = np.sqrt(media[:, 0] * media[:, 1]).max()
+    # The integral of each cubic profile is dmax * width / 4.
+    for axis in range(3):
+        for distance, width in (
+            (xyz[:, :, axis] - lower[axis], thickness[0, axis]),
+            (upper[axis] - xyz[:, :, axis], thickness[1, axis]),
+        ):
+            if width:
+                grade = np.clip(1 - distance / width, 0.0, 1.0) ** 3
+                rates[:, :, axis] += CUBIC_DAMPING * speed / width * grade
+    if elements is None:
+        rates[op.physical_count :] = 0
+    else:
+        rates[~np.isin(np.arange(op.k), elements)] = 0
+    return rates
+
+
 class NativePML:
     """Apply the uniaxial constitutive tensor to the complete DG curl, including its lift.
 
@@ -28,34 +58,12 @@ class NativePML:
 
     def __init__(self, op, thickness, elements=None):
         self.thickness = np.asarray(thickness, dtype=float).reshape(2, 3)
-        selected = op.xyz[: op.physical_count] if elements is None else op.xyz[elements]
-        lower, upper = selected.min(axis=(0, 1)), selected.max(axis=(0, 1))
-        if np.any(self.thickness.sum(axis=0) >= upper - lower):
-            raise ValueError("Opposite DGTD PMLs must leave a positive interior width")
         self.dt_limit = np.inf
         self.ab_dt_limits = np.full(op.k, np.inf)
         self.node_ids = np.empty(0, dtype=np.int32)
-        if not self.thickness.any():
+        rates = cubic_damping_rates(op, self.thickness, elements)
+        if rates is None:
             return
-        xyz = op.ref.nodes @ op.xyz
-        rates = np.zeros_like(xyz)
-        # Use a single coordinate stretch across heterogeneous cross sections.
-        media = op.medium[: op.physical_count] if elements is None else op.medium[elements]
-        speed = np.sqrt(media[:, 0] * media[:, 1]).max()
-        # For a normally incident wave the PEC round-trip amplitude target is 1e-6.
-        # Integral_0^L d(x) dx = dmax L/4 for a cubic grade.
-        for axis in range(3):
-            for distance, width in (
-                (xyz[:, :, axis] - lower[axis], self.thickness[0, axis]),
-                (upper[axis] - xyz[:, :, axis], self.thickness[1, axis]),
-            ):
-                if width:
-                    grade = np.clip(1 - distance / width, 0.0, 1.0) ** 3
-                    rates[:, :, axis] += CUBIC_DAMPING * speed / width * grade
-        if elements is not None:
-            rates[~np.isin(np.arange(op.k), elements)] = 0
-        else:
-            rates[op.physical_count :] = 0
         active = np.any(rates > 0, axis=2)
         self.node_ids = np.flatnonzero(active).astype(np.int32)
         if 12 * len(self.node_ids) > np.iinfo(np.int32).max:

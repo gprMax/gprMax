@@ -9,7 +9,7 @@ if not __package__:
 import gprMax as g
 from testing.dgtd.pec_sphere.sampling import RADIUS
 from testing.dgtd.runner import case_parser, run_case
-from testing.dgtd.subgrid.host import CENTER, INNER_HI, INNER_LO, SPACING, build_host
+from testing.dgtd.subgrid_pec_sphere.host import CENTER, INNER_HI, INNER_LO, SPACING, build_host
 
 
 def build_scene(empty=False, geometry_only=False):

@@ -47,6 +47,17 @@ foreach ($h in 1.5,1,0.75) { python testing/dgtd/pec_sphere/run_fdtd.py --size-m
 python testing/dgtd/pec_sphere/plot.py --runs runs/sphere_sweep
 ```
 
+## Empty-domain scattering floor
+
+The empty-domain control uses the same source, NTFF surface and angles with
+vacuum in place of the PEC sphere. Run
+`python testing/dgtd/pec_sphere/run_dgtd.py --empty --order 2 --size-mm 8 --gpu 0`.
+All seven incident spectral bins passed the −40 dB power floor. The largest
+residual RCS over both cuts and the 2–5 GHz band was 1.21e−10 m² co-polarized
+and 1.77e−12 m² cross-polarized. The [frequency-resolved control](dg_p2_8mm_empty.json)
+records the Gmsh mesh hash and the maxima at each frequency. These floors
+depend on the incident waveform, record, observation angle and discretization.
+
 ## Plot the comparison
 
 Redraw the published data, or use `--runs` to read your simulation outputs. Figures are written to `figures/pec_sphere` by default. Use `--output DIRECTORY` to select another destination.

@@ -956,19 +956,20 @@ Add ``g.SubGridDGTD(...)`` to the main Yee scene. The host supplies the grid spa
      - Nonempty region name without path separators.
    * - ``coupling``
      - ``"direct"``
-     - ``"direct"`` exchanges flux on one box. ``"huygens"`` requires the mesh to fit both the inner and outer surfaces on all six sides. Both attach to the main scene.
+     - ``"direct"`` uses alternating flux on one box with symmetric time exchange. Experimental ``"huygens"`` uses filtered transfer on two fitted surfaces and an automatic local absorbing layer.
    * - ``is_os_sep``
      - 2 (Huygens)
-     - Positive integer separation from inner surface to outer surface in main Yee cells.
+     - Integer of at least 2. Counts main Yee cells from the inner to the outer surface on every side.
    * - ``pml_separation_m``
      - Two host cell widths per axis (Huygens)
-     - Positive scalar clearance from the outer surface to the DG PML in metres. Set the local absorber independently with ``region.add(PMLThickness(thickness_m=...))``.
-   * - ``interface_flux``
-     - ``"alternating"``
-     - ``"alternating"`` returns the DG magnetic trace. ``"characteristic"`` adds damping of the tangential electric-field mismatch.
-   * - ``interface_time``
-     - ``"held"``
-     - ``"held"`` uses the exterior circulation during the DG update. ``"symmetric"`` splits the exterior update equally before and after it. Both interface arguments apply only to direct flux.
+     - Positive clearance from the outer surface to the DG absorbing layer in metres. Set its thickness independently with ``region.add(PMLThickness(thickness_m=...))``.
+   * - ``absorber``
+     - ``"auto"`` (Huygens)
+     - Omit or pass ``"auto"``. The subgrid generates one graded layer beyond the outer surface. Its default thickness is six host-cell widths along each axis.
+
+The direct examples set ``scene.add(g.TimeStepStabilityFactor(f=0.5))`` on
+the Yee host. The host Courant factor and the subgrid's ``DGTDSolver(courant=...)``
+control separate time steps.
 
 GmshGeometry
 ------------
@@ -1401,7 +1402,10 @@ Requesting the full Nyquist spectrum retains the mesh validity mask.
 PMLThickness
 ------------
 
-For a standalone DGTD domain this declares Cartesian UPML inside the meshed box. A coupled model uses the host’s exterior PML. A Huygens DGTD subgrid also accepts a local ``PMLThickness(thickness_m=...)`` beyond its outer surface.
+For a standalone DGTD domain this declares Cartesian UPML inside the meshed box.
+A coupled model uses the Yee host's exterior PML. Inside a Huygens DGTD
+subgrid, ``PMLThickness(thickness_m=...)`` optionally overrides the six
+thicknesses of the automatic graded layer.
 
 .. list-table::
    :header-rows: 1

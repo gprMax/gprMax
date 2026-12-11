@@ -6,7 +6,19 @@ Unreleased
 ==========
 
 These changes reduce per-time-step host overhead in the Apple Metal backend
-and correct the modes of eigenmode ports cut by PMC symmetry planes.
+and correct the modes of eigenmode ports cut by PMC symmetry planes. They
+also introduce a tetrahedral time-domain solver for geometry-conforming models.
+
+DGTD and Yee–DGTD subgrids
+--------------------------
+
+* :doc:`DGTD` solves Maxwell's equations on a Gmsh mesh with P1–P4 fields
+  (P2 by default) on Cython/OpenMP or CUDA.
+* :doc:`DGTD_subgrid` couples the tetrahedral mesh to a Yee host. Direct
+  coupling uses alternating flux and symmetric time exchange. Experimental
+  Huygens coupling fits both transfer surfaces, spaces them at least two
+  host cells apart and adds a graded absorber automatically.
+  :ref:`dgtd-subgrid-ringdown` documents the measured drift in closed cavities.
 
 Execution
 ---------

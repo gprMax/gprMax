@@ -11,7 +11,8 @@ def main():
     scene = g.Scene()
     scene.add(g.Domain(p1=(0.090,) * 3))
     scene.add(g.Discretisation(p1=(0.003,) * 3))
-    scene.add(g.TimeWindow(iterations=100))
+    scene.add(g.TimeStepStabilityFactor(f=0.5))
+    scene.add(g.TimeWindow(iterations=200))
     scene.add(g.OMPThreads(n=2))
     scene.add(g.PMLThickness(thickness=5))
 
@@ -25,8 +26,6 @@ def main():
         id="sphere",
         p1=(0.036,) * 3,
         p2=(0.048,) * 3,
-        interface_flux="characteristic",
-        interface_time="symmetric",
     )
     dgtd.add(g.Material(id="dielectric", er=3, se=0.005, mr=1, sm=0))
     dgtd.add(g.Sphere(p1=(0.042,) * 3, r=0.003, material_id="dielectric"))

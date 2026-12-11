@@ -189,7 +189,7 @@ def _advance(backend, op, medium, children, pml, h5):
             plan.strides[port.elements] = 1
             if port.R and port.beta * h / port.R >= 0.5:
                 raise ValueError("The terminal RC response needs a smaller DGTD AB3 Courant factor")
-        stepper = ABStepper(backend, op, None, plan, state, rhs, drive, flux, None, wall_storage)
+        stepper = ABStepper(backend, op, None, plan, state, rhs, drive, flux, wall_storage)
         pml.bind_ab(backend, op, stepper, plan, rhs)
         if op.bulk.blocks:
             bulk = op.bulk.bind(backend, op, state, rhs, plan)

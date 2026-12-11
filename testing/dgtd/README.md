@@ -10,7 +10,7 @@ python testing/dgtd/coaxial_monopole/run_fdtd.py --gpu 0
 python testing/dgtd/coaxial_monopole/plot.py --runs runs/coaxial_monopole
 ```
 
-Omit `--gpu 0` for Cython/OpenMP. Each runner accepts `--output DIRECTORY` and `--geometry-only`. Running a case's plot module without `--runs` redraws the published comparison.
+Omit `--gpu 0` for Cython/OpenMP. Use `--output DIRECTORY` to choose where a runner writes its data. The scattering and antenna cases also accept `--geometry-only`. Running a plotting script without arguments redraws the figure from the supplied data.
 
 | Case | Independent reference | Outputs |
 | --- | --- | --- |
@@ -18,6 +18,7 @@ Omit `--gpu 0` for Cython/OpenMP. Each runner accepts `--output DIRECTORY` and `
 | [Coax through-line and monopole](coaxial_monopole/README.md) | TEM theory for the line, COMSOL and gprMax FDTD for the antenna | Complex S11 and S21 for the line, input reflection and radiation cuts for the antenna |
 | [Microstrip patch](microstrip_patch/README.md) | COMSOL frequency-domain FEM and voxelized Yee FDTD | Feed reflection and principal-plane radiation cuts |
 | [WR-90 horn](horn/README.md) | COMSOL frequency-domain FEM and Yee FDTD | Complex S11, E- and H-plane directivity, and solve times |
-| [PEC sphere in a subgrid](subgrid/README.md) | Analytic PEC Mie series and a 3:1 refined Yee Huygens subgrid | Exterior Yee RCS and solve times for FDTD Huygens, DGTD direct flux and DGTD Huygens |
+| [PEC sphere in a subgrid](subgrid_pec_sphere/README.md) | Analytic PEC Mie series and a 3:1 refined Yee Huygens subgrid | Exterior Yee RCS and solve times for direct and Huygens DGTD subgrids |
+| [Subgrid stability](subgrid_stability/README.md) | Pulsed PEC cavity with a Yee-only reference | Host and DG field energies for vacuum and dielectric-loaded subgrids |
 
 Testing of the Yee–DGTD subgrid is ongoing. The Python regression suite is in [tests/dgtd](../../tests/dgtd).

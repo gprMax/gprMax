@@ -26,7 +26,7 @@ DG_INLINE void dg_pml(int id, const int *nodes, const double *rates, const doubl
 /* One oriented face node. q = -normal x H is the outgoing surface current.
  * E_t + Z q is the outgoing characteristic. The numerical flux preserves it
  * at material jumps and impedance walls. The Yee port prescribes E_t and
- * accepts the star current through the transpose surface integral. */
+ * returns the DG magnetic current through the transpose surface integral. */
 DG_INLINE void dg_face_flux(int id, int np, int nf, const int *local_faces,
     const int *plus, const double *faces, const double *medium,
     const int *walls, const double *coeff, const double *state,
@@ -52,7 +52,7 @@ DG_INLINE void dg_face_flux(int id, int np, int nf, const int *local_faces,
             star = (outgoing - er + zr*qr) / (z + zr);
         } else if (neighbor <= -3) {
             delta_e[c] = yee[3*(-3-neighbor)+c] - et;
-            delta_q[c] = walls[3*face] < 0 ? delta_e[c]/z : 0;
+            delta_q[c] = 0;  /* Alternating trace takes the DG magnetic field. */
             continue;
         } else if (neighbor == -2) {
             star = 0;  /* PMC */

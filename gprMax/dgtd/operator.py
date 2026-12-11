@@ -152,7 +152,6 @@ class DGOperator:
         if max(self.size, 6 * 4 * self.nf * self.k) > index_limit:
             raise ValueError("DGTD field or face-flux array exceeds the kernel index range")
         self.history_size = 0
-        self.characteristic = getattr(spec, "interface_flux", "alternating") == "characteristic"
         self.yee = []
         self.faces = np.empty((self.k, 4, 4))
         self.plus = np.empty((self.k, 4, self.nf), dtype=np.int32)
@@ -247,9 +246,6 @@ class DGOperator:
                 if condition == "yee":
                     start = len(self.yee) * self.nf
                     self.plus[k, f] = -3 - start - np.arange(self.nf)
-                    # A negative wall-law offset marks a characteristic Yee port.
-                    if self.characteristic:
-                        self.wall[k, f, 0] = -1
                     self.yee.append((k, f))
                 elif condition == "pmc":
                     self.plus[k, f] = -2

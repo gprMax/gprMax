@@ -17,13 +17,13 @@ def scene(
     mesh_frequency=18e9,
     *,
     coupling="direct",
-    interface_flux=None,
-    interface_time=None
 ):
     model = gprMax.Scene()
     model.add(gprMax.Domain(p1=(0.09,) * 3))
     model.add(gprMax.Discretisation(p1=(0.003,) * 3))
-    model.add(gprMax.TimeWindow(iterations=100))
+    if coupling == "direct":
+        model.add(gprMax.TimeStepStabilityFactor(f=0.5))
+    model.add(gprMax.TimeWindow(iterations=200 if coupling == "direct" else 100))
     model.add(gprMax.PMLThickness(thickness=5))
     model.add(gprMax.OMPThreads(4))
     model.add(gprMax.Waveform(wave_type="ricker", amp=1, freq=6e9, id="pulse"))
@@ -35,8 +35,6 @@ def scene(
         p1=(0.036,) * 3,
         p2=(0.048,) * 3,
         coupling=coupling,
-        interface_flux=interface_flux,
-        interface_time=interface_time,
     )
     if coupling == "direct":
         subgrid.add(gprMax.GmshGeometry(Path(__file__).with_suffix(".geo"), length_scale=1e-3))
@@ -58,8 +56,6 @@ if __name__ == "__main__":
     parser.add_argument("--order", type=int, choices=range(1, 5), default=2)
     parser.add_argument("--gpu", type=int)
     parser.add_argument("--coupling", choices=("direct", "huygens"), default="direct")
-    parser.add_argument("--interface-flux", choices=("alternating", "characteristic"))
-    parser.add_argument("--interface-time", choices=("held", "symmetric"))
     parser.add_argument("--time-integrator", choices=("rk4", "ab3", "lts-ab3"), default="rk4")
     sizing = parser.add_mutually_exclusive_group()
     sizing.add_argument(
@@ -89,8 +85,6 @@ if __name__ == "__main__":
                 args.time_integrator,
                 args.mesh_frequency,
                 coupling=args.coupling,
-                interface_flux=args.interface_flux,
-                interface_time=args.interface_time,
             )
         ],
         outputfile=args.output,

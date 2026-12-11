@@ -8,7 +8,10 @@ a discrete circulation. In a tetrahedral discontinuous Galerkin time-domain
 The two elements at a face can therefore give different tangential fields.
 A Maxwell Riemann solver supplies the common trace used in both updates.
 This couples neighboring elements while keeping the volume mass matrix
-local. The runnable antenna model is in :doc:`DGTD`.
+local. The runnable antenna model is in :doc:`DGTD`. When the mesh is a
+subgrid, the tetrahedra retain this interior flux. The alternating trace
+at a Yee boundary and the two-surface Huygens exchange are derived in
+:doc:`DGTD_subgrid_theory`.
 
 Maxwell fields on a tetrahedron
 ===============================

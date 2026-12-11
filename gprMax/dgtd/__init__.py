@@ -81,8 +81,6 @@ class _RegionSpec:
     coordinate origin in global metres. order is the field polynomial degree.
     Set match_yee to triangulate rectangular CAD sides on the owning Yee lattice.
     time_integrator selects low-storage RK4, uniform AB3, or two-rate LTS-AB3.
-    The characteristic interface flux damps the tangential electric jump.
-    Symmetric interface timing pairs the two edge impulses with the exterior leapfrog work.
     Supply mesh_sizing to generate a wavelength- and interface-graded mesh from CAD.
     """
 
@@ -95,8 +93,6 @@ class _RegionSpec:
     match_yee: bool = False
     time_integrator: str = "rk4"
     mesh_sizing: _MeshSizing | None = None
-    interface_flux: str = "alternating"
-    interface_time: str = "held"
     bounds: tuple | None = None
     solid_cad: dict | None = None
     origin: tuple[float, float, float] = (0.0, 0.0, 0.0)
@@ -113,10 +109,6 @@ class _RegionSpec:
             raise ValueError("DGTD length_scale must be positive and finite")
         if self.time_integrator not in ("rk4", "ab3", "lts-ab3"):
             raise ValueError("DGTD time_integrator must be rk4, ab3, or lts-ab3")
-        if self.interface_flux not in ("alternating", "characteristic"):
-            raise ValueError("DGTD interface_flux must be alternating or characteristic")
-        if self.interface_time not in ("held", "symmetric"):
-            raise ValueError("DGTD interface_time must be held or symmetric")
         if self.courant is None:
             object.__setattr__(self, "courant", 0.75 if self.time_integrator == "rk4" else 0.25)
         if not 0 < self.courant <= 1:

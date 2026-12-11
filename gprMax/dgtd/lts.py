@@ -59,7 +59,7 @@ class ABStartup:
 class ABStepper(ABStartup):
     """Batch operations on resident buffers. Only shared face traces cross time tiers."""
 
-    def __init__(self, backend, op, link, plan, state, rhs, trace, flux, forcing, wall_storage):
+    def __init__(self, backend, op, link, plan, state, rhs, trace, flux, wall_storage):
         super().__init__(plan)
         self.mean, past1, past2 = (backend.zeros(state.size) for _ in range(3))
         nodes, plus, geometry, medium, wall, diff, lift, inv = map(
@@ -131,7 +131,7 @@ class ABStepper(ABStartup):
             actions = [faces, volume]
             if owns_edges and state.size > op.size:
                 actions.insert(0, backend.matrix(link.drive, self.mean[op.size :], trace))
-                actions.append(backend.matrix(link.feedback, self.mean, rhs[op.size :], forcing))
+                actions.append(backend.matrix(link.feedback, self.mean, rhs[op.size :]))
             advance = bind("ab_advance", len(indices), "PPPPPd", dofs, state, past1, past2, rhs)
             self.groups[stride] = predictor(dofs), actions, advance
             self.save_history[stride] = partial(advance, 0.0)

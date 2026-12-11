@@ -24,14 +24,11 @@ def build_scene(antenna=True, coupled=False, order=None):
     if coupled:
         model.add(g.Domain(p1=(0.096,) * 3))
         model.add(g.Discretisation(p1=(0.002,) * 3))
+        model.add(g.TimeStepStabilityFactor(f=0.5))
         model.add(g.PMLThickness(thickness=6))
     ext = (30, 30, 30) if antenna else (12, 12, 18)
     bounds = dict(p1=point(*(-np.array(ext))), p2=point(*ext), id="feed")
-    region = (
-        g.SubGridDGTD(**bounds, interface_flux="characteristic", interface_time="symmetric")
-        if coupled
-        else g.DGTDDomain(**bounds)
-    )
+    region = g.SubGridDGTD(**bounds) if coupled else g.DGTDDomain(**bounds)
     if order is not None:
         region.add(g.DGTDSolver(field_order=order))
 

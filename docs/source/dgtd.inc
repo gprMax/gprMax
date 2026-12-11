@@ -48,8 +48,8 @@ between the subgrid and the main-grid boundary/PML.
 
 .. code-block:: python
 
-    subgrid = g.SubGridDGTD(id="inclusion", interface_flux="characteristic",
-                          interface_time="symmetric")
+    yee_scene.add(g.TimeStepStabilityFactor(f=0.5))
+    subgrid = g.SubGridDGTD(id="inclusion")
     subgrid.add(g.GmshGeometry("examples/features/subgrids/dgtd_sphere.geo",
                              length_scale=1e-3))
     subgrid.add(g.Material(id="dielectric", er=4, mr=1, se=0, sm=0))
@@ -200,9 +200,10 @@ coordinates are in metres.
     scene.add(subgrid)
     gprMax.run(scenes=[scene], outputfile="sphere")
 
-For two-surface coupling, use ``SubGridDGTD(p1=..., p2=..., coupling="huygens")``
-on the same scene. The corners specify the inner surface. Native Gmsh geometry
-includes the outer surface, clearance and DG absorber. See :doc:`DGTD_subgrid`
+For experimental two-surface coupling, use ``SubGridDGTD(p1=..., p2=..., coupling="huygens")``
+on the same scene. The corners specify the inner surface. Gmsh fits both surfaces,
+separated by at least two host cells, and generates the local graded absorber.
+The default is ``is_os_sep=2, absorber="auto"``. See :doc:`DGTD_subgrid`
 for a complete example and the integrators available with each method.
 
 **Geometry and boundary conditions.** Define each medium as a Gmsh physical
@@ -342,7 +343,8 @@ the sphere uses the following settings.
 
 .. code-block:: python
 
-    subgrid = gprMax.SubGridDGTD(interface_flux="characteristic", interface_time="held")
+    scene.add(gprMax.TimeStepStabilityFactor(f=0.5))
+    subgrid = gprMax.SubGridDGTD()
     subgrid.add(gprMax.GmshGeometry("examples/features/subgrids/dgtd_sphere.geo", length_scale=1e-3))
     subgrid.add(gprMax.DGTDMesh(max_frequency=18e9))
     subgrid.add(gprMax.DGTDSolver(field_order=2, time_integrator="lts-ab3"))
@@ -350,37 +352,20 @@ the sphere uses the following settings.
     scene.add(gprMax.Material(er=3, se=0.005, mr=1, sm=0, id="dielectric"))
 
 The interface shares tangential Yee electric edges. Let :math:`e` denote
-their field values, :math:`p=P e` their facewise :math:`L^2` projection,
-:math:`E_t` the tangential DG electric trace, and
+their field values, :math:`p=P e` their facewise :math:`L^2` projection, and
 :math:`q=-\boldsymbol n\times H_D` the current for the outward DG normal.
-The alternating flux uses :math:`E^*=p,\ q^*=q`. The characteristic flux
-uses the same electric trace and sets
-
-.. math::
-
-   q^* = q + (E_t-p)/Z_D,\qquad Z_D=\sqrt{\mu_D/\epsilon_D}.
-
-This preserves the outgoing DG characteristic :math:`E_t+Z_D q`. On each face
-with mass matrix :math:`M_f`, the Yee edge equation receives
-:math:`P^T M_f q^*`. Its mass includes only the exterior part of the Yee dual
-volume. The combined semidiscrete interface contribution is therefore
+The alternating flux sets :math:`E^*=p,\ q^*=q`. For each DG face with
+mass matrix :math:`M_f`, the Yee edge equation receives :math:`P^T M_f q`.
+The Yee edge mass accounts for the exterior portion of its dual volume.
+The two sides assign equal and opposite work to the interface,
 
 .. math::
 
    \dot{\mathcal E}_\Gamma =
-   -\sum_f (E_t-p)^T (M_f/Z_D)(E_t-p) \leq 0 .
+      \sum_f \left[e^T P^T M_f q-(P e)^T M_f q\right]=0 .
 
-The alternating flux gives zero in this identity. The characteristic flux adds
-damping only to the projected electric jump. Both backends use the same
-face law and preassembled return operator.
-
-**Matching the work in time.** The default ``interface_time="held"`` supplies
-the exterior Yee magnetic circulation throughout each host step. The DG/edge
-solve then pairs that circulation with its time integral of the electric
-edge field. The leapfrog exterior pairs it with the trapezoidal mean of the
-two endpoints. Their difference can add or remove energy.
-With ``interface_time="symmetric"``, let :math:`b` be the boundary electric
-field rate from that circulation at :math:`n+1/2`. Add
+**Matching the work in time.** The exterior Yee magnetic circulation at
+:math:`n+1/2` gives the boundary electric field rate :math:`b`. Add
 :math:`k=\Delta t\,b/2` to the edges, advance the DG fields and edges together
 under their internal operator, and add :math:`k` again. If the exterior edge
 mass is :math:`M_e` and the two complete-step endpoints are

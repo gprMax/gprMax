@@ -539,9 +539,11 @@ Examples are in :ref:`Advanced features <examples-subgrid>`; configuration
 details and restrictions are in :doc:`input_api`.
 
 A main Yee scene can also host a geometry-first tetrahedral Maxwell solver.
-``SubGridDGTD`` supports direct flux on one interface or a two-surface
-Huygens exchange with a local DG absorber. Gmsh fits the materials and
-conductors. Both coupling methods use the CPU or NVIDIA CUDA backend.
+``SubGridDGTD`` uses alternating flux and symmetric time exchange on one
+interface by default. Its experimental Huygens method exchanges fields on
+two fitted surfaces, with filtered incident fields and an automatic graded
+absorber. Gmsh fits the materials and conductors. Both methods run on
+Cython/OpenMP and NVIDIA CUDA.
 See :doc:`DGTD_subgrid` for setup and :doc:`DGTD_subgrid_theory` for the
 surface updates.
 

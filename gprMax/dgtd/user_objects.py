@@ -303,8 +303,6 @@ class _Region:
             courant=self.solver.courant,
             mesh_sizing=sizing,
             match_yee=self.mesh.match_yee,
-            interface_flux=getattr(self, "interface_flux", "alternating"),
-            interface_time=getattr(self, "interface_time", "held"),
             bounds=None if self.p1 is None else (self.p1, self.p2),
         )
 
@@ -351,7 +349,13 @@ class DGTDDomain(_Region):
 
 
 class SubGridDGTD(_Region):
-    """Tetrahedral working volume on the main Yee grid. Huygens bounds locate its inner surface."""
+    """Couple a tetrahedral volume to the main Yee grid.
+
+    Direct coupling uses alternating flux and symmetric time exchange. For
+    experimental Huygens coupling, p1 and p2 locate the inner surface.
+    The fitted outer surface is at least two host cells away. Its automatic
+    termination is a graded electric and magnetic loss layer.
+    """
 
     def __init__(
         self,
@@ -360,29 +364,29 @@ class SubGridDGTD(_Region):
         id="dgtd",
         *,
         coupling="direct",
-        interface_flux=None,
-        interface_time=None,
         is_os_sep=None,
         pml_separation_m=None,
+        absorber=None,
     ):
         super().__init__(p1, p2, id)
         if coupling not in ("direct", "huygens"):
             raise ValueError("DGTD coupling must be 'direct' or 'huygens'")
-        if coupling == "direct" and (is_os_sep is not None or pml_separation_m is not None):
-            raise ValueError("is_os_sep and pml_separation_m require Huygens coupling")
+        if coupling == "direct" and any(value is not None for value in (is_os_sep, pml_separation_m, absorber)):
+            raise ValueError("is_os_sep, pml_separation_m and absorber require Huygens coupling")
         if coupling == "huygens":
             if p1 is None:
                 raise ValueError("DGTD Huygens coupling requires inner-surface corners p1 and p2")
-            if interface_flux is not None or interface_time is not None:
-                raise ValueError(
-                    "interface_flux and interface_time apply only to direct DGTD coupling"
-                )
+            if absorber is not None and (not isinstance(absorber, str) or absorber != "auto"):
+                raise ValueError("The DGTD Huygens absorber must be 'auto'")
+            absorber = "auto"
+            if is_os_sep is None:
+                is_os_sep = 2
         if is_os_sep is not None and (
             isinstance(is_os_sep, bool)
             or not isinstance(is_os_sep, (int, np.integer))
-            or is_os_sep < 1
+            or is_os_sep < 2
         ):
-            raise ValueError("is_os_sep must be a positive integer in main-grid cells")
+            raise ValueError("is_os_sep must be an integer of at least two main-grid cells")
         if pml_separation_m is not None and (
             isinstance(pml_separation_m, bool)
             or not isinstance(pml_separation_m, Real)
@@ -391,21 +395,20 @@ class SubGridDGTD(_Region):
         ):
             raise ValueError("pml_separation_m must be a positive finite length in metres")
         self.coupling = coupling
-        self.is_os_sep = 2 if is_os_sep is None else is_os_sep
+        self.is_os_sep = is_os_sep
+        self.absorber = absorber
         self.pml_separation_m = pml_separation_m
-        self.interface_flux = "alternating" if interface_flux is None else interface_flux
-        self.interface_time = "held" if interface_time is None else interface_time
-        self.local_pml = None
+        self.absorber_thickness_m = None
 
     def add(self, obj):
         from gprMax.user_objects.cmds_singleuse import PMLThickness
 
         if isinstance(obj, PMLThickness):
-            if self.coupling != "huygens" or self.local_pml is not None:
+            if self.coupling != "huygens" or self.absorber_thickness_m is not None:
                 raise ValueError("Specify one local PMLThickness on a Huygens DGTD subgrid")
             if obj.thickness_m is None or np.any(np.asarray(obj.thickness_m) <= 0):
-                raise ValueError("DGTD Huygens PML requires positive thickness_m on all six sides")
-            self.local_pml = obj
+                raise ValueError("The DGTD Huygens absorber requires positive thickness_m on all six sides")
+            self.absorber_thickness_m = obj.thickness_m
         else:
             super().add(obj)
 
