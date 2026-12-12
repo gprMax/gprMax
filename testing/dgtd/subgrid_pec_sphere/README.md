@@ -1,15 +1,15 @@
 # Mie scattering by a sphere in a DGTD subgrid
 
-A plane wave illuminates a 16 mm radius PEC sphere inside a 120 mm Yee box. The DGTD subgrid fits the sphere with P2 DG fields on tetrahedra. A separate FDTD reference voxelizes the same sphere on a 3:1 refined Yee grid. Both runs measure the scattered field on the same exterior Yee near-to-far-field surface and compare it with the analytical Mie solution.
+A plane wave illuminates a 16 mm radius PEC sphere inside a 120 mm Yee box. The DGTD subgrid fits the sphere with P2 DG fields on tetrahedra. A separate FDTD reference voxelizes the same sphere on a 3:1 refined Yee grid. Both runs use the full host Courant factor (1.0) and measure the scattered field on the same exterior Yee near-to-far-field surface and compare it with the analytical Mie solution.
 
 ![Angular RCS error from 2 to 5 GHz and the 3.5 GHz H-plane cut](comparison.png)
 
 | Local solver | Host Courant factor | Local discretization | Band RMS error vs Mie |
 |---|---:|---|---:|
-| DGTD subgrid | 0.5 | P2, 2,095 tetrahedra | 2.746% |
+| DGTD subgrid | 1.0 | P2, 2,095 tetrahedra | 3.593% |
 | Refined Yee grid | 1.0 | 0.833 mm spacing | 9.121% |
 
-The checked-in data use double-precision CUDA runs on NVIDIA TITAN RTX hardware. For the DGTD sphere the relative norm of the complex far-field difference between CUDA and OpenMP was 5.9 × 10⁻¹⁶.
+The DGTD subgrid gave lower angular error at all seven frequencies. Both runs recorded 334 host samples at 4.815 ps intervals. Three double-precision CUDA runs per configuration on the same NVIDIA TITAN RTX produced identical RCS samples within each configuration. Median solver times were 1.41 s for DGTD and 2.51 s for the refined Yee grid. These timings exclude setup and apply to this mesh and hardware.
 
 ## Reproduce the comparison
 
@@ -27,14 +27,26 @@ Running `plot.py` without arguments redraws the figure from the [angular data](c
 
 The host spacing is 2.5 mm. A 3.5 GHz Ricker plane wave travels along +x with a z-polarized electric field. Both cases use a 1.6 ns record and six exterior Yee PML cells per side. The working box extends from 40 to 80 mm in each direction.
 
-- The DGTD subgrid advances its interface electric edges and adjacent Yee magnetic samples together using Störmer–Verlet integration. The host uses a Courant factor of 0.5.
+- The DGTD subgrid advances its interface electric edges and adjacent Yee magnetic samples together using Störmer–Verlet integration. At full Courant the DGTD subgrid takes 18 fine steps per host step.
 - The FDTD reference uses the Yee-only `SubGridHSG` at full host Courant. Its 0.833 mm fine grid contains 48³ working cells and 102³ cells including the surrounding layers.
 
 At seven frequencies from 2 to 5 GHz, the angular error is the relative L2 difference in linear RCS over 61 angles in each of two principal planes. The band error is the RMS of those seven values. Each run uses its own discrete incident spectrum for normalization. The plotting script checks the time step, record length, coupling settings and finite scattering data before comparing results.
 
+## Effect of the host time step
+
+Reducing the DGTD host Courant factor to 0.5 on the same mesh gave **2.746%** band RMS error with 666 host samples and a median solver time of 2.00 s. At full Courant, the interface filter is active and the local DG step changes from 0.241 to 0.267 ps. The comparison includes both effects.
+
+To reproduce the half-step check, keep the refined Yee reference at full Courant. Pass the same DGTD factor to the solver and the plotter.
+
+```console
+python testing/dgtd/subgrid_pec_sphere/run_fdtd.py --gpu 0 --output runs/pec_half
+python testing/dgtd/subgrid_pec_sphere/run_dgtd.py --gpu 0 --host-courant 0.5 --output runs/pec_half
+python testing/dgtd/subgrid_pec_sphere/plot.py --runs runs/pec_half --host-courant 0.5 --output runs/pec_half
+```
+
 ## Conductive and dispersive dielectric spheres
 
-Use `--dielectric` for the high-frequency relative permittivity and `--conductivity` for electric conductivity in S/m. Conductivity defaults to zero. For one Debye pole, pass the permittivity increment and the relaxation time in picoseconds to `--debye`. The two options can be combined. Dielectric cases use a 3.2 ns record. The following commands keep each comparison in its own directory.
+The dielectric cases default to a host Courant factor of 0.5. Use `--dielectric` for the high-frequency relative permittivity and `--conductivity` for electric conductivity in S/m. Conductivity defaults to zero. For one Debye pole, pass the permittivity increment and the relaxation time in picoseconds to `--debye`. The two options can be combined. Dielectric cases use a 3.2 ns record. The following commands keep each comparison in its own directory.
 
 ```console
 python testing/dgtd/subgrid_pec_sphere/run_dgtd.py --gpu 0 --dielectric 4 --conductivity 0.1 --output runs/subgrid_pec_sphere/conductive
@@ -60,11 +72,12 @@ The [closed-cavity benchmark](../subgrid_stability/README.md) measures long-term
 
 Pass `--integrator lts-verlet` to both `run_dgtd.py` and `plot.py` for a two-rate run. Keep its results in a separate directory and use the same Yee reference for the PEC comparison. The uniform Verlet clock remains the default. With a nearly uniform mesh or a small subgrid, the extra updates across time groups can outweigh the savings.
 
-These double-precision CUDA runs used identical meshes and recording windows within each pair. Uniform Verlet used ten fine steps per Yee step. LTS-Verlet used twelve fine steps and six steps in the slower group. The RCS error uses Mie theory as its reference. The last column compares the complex fields directly with uniform Verlet.
+These double-precision CUDA runs used identical meshes and recording windows within each pair. At full Courant the PEC case used 18 fine steps per Yee step with Verlet and 20 with LTS-Verlet. At half Courant the runs used ten and twelve fine steps, respectively. The RCS error uses Mie theory as its reference. The last column compares the complex fields directly with uniform Verlet.
 
 | Target | Tetrahedra at the longer step | Verlet RCS error | LTS-Verlet RCS error | Relative field difference |
 | --- | ---: | ---: | ---: | ---: |
-| PEC | 2,021 / 2,095 | 2.746% | 2.880% | 0.131% |
+| PEC, full Courant | 1,627 / 2,095 | 3.593% | 4.093% | 0.366% |
+| PEC, half Courant | 2,021 / 2,095 | 2.746% | 2.880% | 0.131% |
 | Conductive | 2,887 / 2,960 | 5.584% | 5.862% | 0.142% |
 | Debye | 2,886 / 2,960 | 6.069% | 6.401% | 0.194% |
 

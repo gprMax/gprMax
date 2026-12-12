@@ -431,7 +431,8 @@ as for the :ref:`standalone source <dgtd-scattered-plane-wave>`.
 
 The PEC sphere benchmark compares the DGTD subgrid and a 3:1 refined
 Yee subgrid with Mie theory.
-Both use the same incident wave and observation cuts.
+Both use the full host Courant factor, the same incident wave and
+the same observation cuts.
 
 .. code-block:: console
 
@@ -443,8 +444,9 @@ Both use the same incident wave and observation cuts.
    :alt: Angular scattering errors for a PEC sphere using a tetrahedral subgrid and a refined Yee subgrid.
 
    The 16 mm radius PEC sphere uses a 2.5 mm exterior Yee grid. Across
-   seven frequencies from 2 to 5 GHz the P2 DGTD subgrid gave a
-   band RMS angular RCS error of 2.746% against Mie theory.
+   seven frequencies from 2 to 5 GHz, the band RMS angular RCS error
+   against Mie theory was 3.593% for the P2 DGTD subgrid and 9.121%
+   for the refined Yee subgrid.
 
 For a dielectric Mie comparison, run the DGTD driver with
 ``--dielectric 4 --conductivity 0.1`` for a conductive sphere, or

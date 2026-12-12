@@ -24,6 +24,7 @@ from testing.dgtd.pec_sphere.sampling import (
     relative_error,
     rms,
 )
+from testing.dgtd.subgrid_pec_sphere.host import default_courant
 from testing.validation.mie_dielectric import dielectric_sphere_bistatic_rcs
 from testing.validation.mie_pec import pec_sphere_bistatic_rcs
 
@@ -85,7 +86,7 @@ def mie_cuts(target):
     return np.array(cuts).reshape(len(FREQ), 2, len(ANGLE))
 
 
-def extract(runs, order, integrator="verlet"):
+def extract(runs, order, integrator="verlet", host_courant=None):
     columns = {}
     grid = np.meshgrid(FREQ / 1e9, ["H", "E"], ANGLE, indexing="ij")
     for name, values in zip(("GHz", "plane", "angle_deg"), grid):
@@ -129,9 +130,15 @@ def extract(runs, order, integrator="verlet"):
             dl = h.attrs["dx_dy_dz"]
             cfl = dt * 299792458.0 * np.linalg.norm(1 / dl)
             np.testing.assert_allclose(dl, 0.0025, rtol=1e-12, atol=0)
-            np.testing.assert_allclose(
-                cfl, 1.0 if method == "fdtd_hsg" else 0.5, rtol=1e-10, atol=0
-            )
+            expected_cfl = 1.0
+            if method == "dgtd_subgrid":
+                expected_cfl = host_courant
+                if expected_cfl is None:
+                    expected_cfl = default_courant(dielectric=target is not None)
+            if not np.isclose(cfl, expected_cfl, rtol=1e-10, atol=0):
+                raise ValueError(
+                    f"{filename} has host Courant factor {cfl:g}, expected {expected_cfl:g}"
+                )
             duration = 1.6e-9 if target is None else 3.2e-9
             if h.attrs["Iterations"] != int(np.ceil(duration / dt)) + 1:
                 raise ValueError(f"{filename} does not cover the benchmark time window")
@@ -178,14 +185,17 @@ def plot(data, path):
             for _, group in data.groupby("GHz", sort=True)
         ]
         print(f"{label}: band RMS error {rms(np.array(errors)):.3f}%")
-        left.plot(np.sort(data.GHz.unique()), errors, "o-", label=label)
-        right.plot(cut.angle_deg, 10 * np.log10(cut[name + "_m2"]), label=label)
-    right.plot(cut.angle_deg, 10 * np.log10(cut.Mie_m2), "k--", label="Mie theory")
+        style = "o-" if name == "dgtd_subgrid" else "s--"
+        left.plot(np.sort(data.GHz.unique()), errors, style, label=label)
+        right.plot(cut.angle_deg, 10 * np.log10(cut[name + "_m2"]), style, markevery=6, label=label)
+    right.plot(cut.angle_deg, 10 * np.log10(cut.Mie_m2), "k:", label="Mie theory")
     left.set(xlabel="Frequency (GHz)", ylabel="Relative angular RCS error (%)")
     right.set(xlabel="Scattering angle (degrees)", ylabel="RCS (dBsm)", title="3.5 GHz, H plane")
+    left.set_ylim(bottom=0)
+    right.set_xticks(np.arange(0, 181, 30))
     for axis in (left, right):
         axis.grid(alpha=0.25)
-        axis.legend()
+        axis.legend(loc="upper right" if axis is left else "lower right")
     fig.savefig(path, dpi=150)
     plt.close(fig)
 
@@ -196,13 +206,16 @@ if __name__ == "__main__":
         "--runs", type=Path, help="Directory with the DGTD run and, for PEC, the refined Yee run"
     )
     parser.add_argument("--integrator", choices=("verlet", "lts-verlet"), default="verlet")
+    parser.add_argument(
+        "--host-courant", type=float, help="Expected DGTD host factor (PEC 1.0, dielectric 0.5)"
+    )
     parser.add_argument("--order", type=int, default=2, choices=range(1, 5))
     parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parent)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     csv = args.output / "comparison.csv"
     if args.runs is not None:
-        cuts, summary = extract(args.runs, args.order, args.integrator)
+        cuts, summary = extract(args.runs, args.order, args.integrator, args.host_courant)
         cuts.to_csv(csv, index=False, lineterminator="\n")
         summary.to_csv(
             args.output / "run_summary.csv", index=False, float_format="%.12g", lineterminator="\n"

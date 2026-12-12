@@ -2,13 +2,14 @@
 
 import json
 from importlib.util import find_spec
+from pathlib import Path
 
 import h5py
 import numpy as np
 import pytest
 from scipy.constants import epsilon_0
 
-pytest.importorskip("pandas", reason="validation plot scripts require pandas")
+pd = pytest.importorskip("pandas", reason="validation plot scripts require pandas")
 
 from testing.dgtd import compare_integrators
 from testing.dgtd.subgrid_pec_sphere import plot as sphere
@@ -123,6 +124,47 @@ def test_passive_patch_rejects_growing_mode_with_valid_port_flags():
     )
     with pytest.raises(ValueError, match="passive patch"):
         port_samples(data, "DGTD", 50.0)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "options, expected",
+    [({}, 1.0), ({"dielectric": 4}, 0.5), ({"host_courant": 0.5}, 0.5)],
+)
+def test_sphere_host_courant(options, expected):
+    scene = build_scene(**options)
+    factors = [
+        o.stability_factor for o in scene.single_use_objects if hasattr(o, "stability_factor")
+    ]
+    assert factors == [expected]
+
+
+@pytest.mark.unit
+def test_archived_pec_comparison_uses_same_full_host_step():
+    folder = Path(sphere.__file__).parent
+    summary = pd.read_csv(folder / "run_summary.csv").set_index("method")
+    assert set(summary.index) == {"fdtd_hsg", "dgtd_subgrid"}
+    assert (summary.host_courant == 1).all()
+    assert summary.host_dt_s.nunique() == summary.host_steps.nunique() == 1
+    cuts = pd.read_csv(folder / "comparison.csv")
+    theory = sphere.mie_cuts(None)
+    np.testing.assert_allclose(cuts.Mie_m2, theory.ravel(), atol=1e-15)
+    for method, row in summary.iterrows():
+        values = cuts[method + "_m2"].to_numpy().reshape(theory.shape)
+        error = sphere.rms(sphere.relative_error(values, theory))
+        assert error == pytest.approx(row.band_rms_relative_rcs_error, rel=1e-9)
+
+
+@pytest.mark.unit
+def test_sphere_rejects_half_step_in_full_courant_comparison(tmp_path):
+    with h5py.File(tmp_path / "dgtd_subgrid_p2.h5", "w") as h:
+        dg = h.create_group("dgtd")
+        dg.attrs.update(cavity.SUBGRID, coupling="dgtd_subgrid")
+        dg["tet_names"] = ["free_space"]
+        dg["tri_names"] = ["pec"]
+        h.attrs.update(dx_dy_dz=[0.0025] * 3, dt=2.40729150193e-12)
+    with pytest.raises(ValueError, match="host Courant factor 0.5, expected 1"):
+        sphere.extract(tmp_path, 2)
 
 
 @pytest.mark.unit

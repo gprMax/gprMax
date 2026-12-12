@@ -11,6 +11,11 @@ INNER_LO = (0.040,) * 3
 INNER_HI = (0.080,) * 3
 
 
+def default_courant(*, dielectric):
+    """Match the full-step Yee PEC reference and retain the dielectric benchmark clock."""
+    return 0.5 if dielectric else 1.0
+
+
 def build_host(spacing=SPACING, azimuth=0, polar_angle=90, polarisation=90, duration=1.6e-9):
     scene = g.Scene()
     scene.add(g.Domain(p1=(0.120,) * 3))

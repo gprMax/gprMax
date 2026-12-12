@@ -10,7 +10,14 @@ if not __package__:
 import gprMax as g
 from testing.dgtd.pec_sphere.sampling import RADIUS
 from testing.dgtd.runner import case_parser, run_case
-from testing.dgtd.subgrid_pec_sphere.host import CENTER, INNER_HI, INNER_LO, SPACING, build_host
+from testing.dgtd.subgrid_pec_sphere.host import (
+    CENTER,
+    INNER_HI,
+    INNER_LO,
+    SPACING,
+    build_host,
+    default_courant,
+)
 
 
 def build_scene(
@@ -19,7 +26,7 @@ def build_scene(
     *,
     spacing=SPACING,
     boundary_size=0.004,
-    host_courant=0.5,
+    host_courant=None,
     integrator="verlet",
     match_yee=False,
     azimuth=0,
@@ -44,6 +51,8 @@ def build_scene(
         polarisation,
         duration=1.6e-9 if dielectric is None else 3.2e-9,
     )
+    if host_courant is None:
+        host_courant = default_courant(dielectric=dielectric is not None)
     scene.add(g.TimeStepStabilityFactor(f=host_courant))
     region = g.SubGridDGTD(INNER_LO, INNER_HI, id="sphere")
     material = "free_space" if empty else "pec"
@@ -82,7 +91,9 @@ if __name__ == "__main__":
     parser.add_argument("--empty", action="store_true", help="Fill the sphere with vacuum")
     parser.add_argument("--spacing-mm", type=float, default=2.5)
     parser.add_argument("--boundary-mm", type=float, default=4.0)
-    parser.add_argument("--host-courant", type=float, default=0.5)
+    parser.add_argument(
+        "--host-courant", type=float, help="DGTD host factor (PEC 1.0, dielectric 0.5)"
+    )
     parser.add_argument("--integrator", choices=("verlet", "lts-verlet"), default="verlet")
     parser.add_argument("--match-yee", action="store_true")
     parser.add_argument(
