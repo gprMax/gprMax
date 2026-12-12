@@ -162,7 +162,6 @@ def _mpl_plot_file(file, outputs, fft, show, f):
                     fig, (ax1, ax2) = plt.subplots(
                         nrows=1,
                         ncols=2,
-                        num=figname,
                         figsize=(20, 10),
                         facecolor="w",
                         edgecolor="w",
@@ -207,7 +206,6 @@ def _mpl_plot_file(file, outputs, fft, show, f):
                             xlabel="Time [s]",
                             ylabel=outputtext + " field strength [V/m]",
                         ),
-                        num=figname,
                         figsize=(20, 10),
                         facecolor="w",
                         edgecolor="w",
@@ -231,7 +229,6 @@ def _mpl_plot_file(file, outputs, fft, show, f):
 
                 fig, axs = plt.subplots(
                     subplot_kw=dict(xlabel="Time [s]"),
-                    num=figname,
                     figsize=(20, 10),
                     nrows=3,
                     ncols=plt_cols,
@@ -304,6 +301,8 @@ def _mpl_plot_file(file, outputs, fft, show, f):
             # Show or save this receiver's figure now, rather than after the
             # loop over all receivers/paths - otherwise only the last
             # receiver's figure would ever be shown/saved.
+            fig.set_label(figname)
+            fig.canvas.manager.set_window_title(figname)
             suffix = "_" + rxpath.strip("/").replace("/", "_")
             handle_plot_output(plt, fig, str(file), suffix=suffix, show=show, input_filenames=[file])
 
