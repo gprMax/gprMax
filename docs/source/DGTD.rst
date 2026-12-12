@@ -1,0 +1,1755 @@
+***********************
+Standalone DGTD domains
+***********************
+
+Finite-difference time-domain (FDTD) and discontinuous Galerkin time-domain
+(DGTD) both launch a waveform and advance Maxwell's equations in time. You
+can measure the reflected pulse at an antenna feed and obtain a frequency
+response from a single broadband run with either method. The first choice
+is how to represent the antenna in space.
+For constructor arguments, units and defaults, see :ref:`dgtd-api-reference`.
+
+Choosing between FDTD and DGTD
+==============================
+
+Consider a round coaxial cable. In a **Yee FDTD model**, you choose the
+Cartesian cell sizes with ``Discretisation``. When gprMax builds the model,
+it maps each cylinder onto that existing lattice and assigns materials to
+the field-update locations. The electric and magnetic components occupy
+staggered positions. A straight wall aligned with the grid is easy to
+resolve. A round conductor has a stepped outline. Smaller cells reduce
+those steps. Dielectric averaging can improve the representation of a
+dielectric interface on the lattice.
+
+In a **native DGTD model**, you give the same cylinders physical radii
+and materials. Gmsh first cuts the bore through the conductor and divides
+the geometry into material regions. It then fills the field regions with
+tetrahedra whose triangular faces follow the boundaries. This is what
+*geometry first* means here. The tetrahedra have flat faces, so a circle
+still needs enough facets around its circumference. Inside each
+tetrahedron, a polynomial describes how the field varies. Neighboring
+elements exchange tangential field information through their shared face,
+an operation called a *numerical flux*. See :doc:`DGTD_theory` for the
+equations and :doc:`gprmodelling` for the Yee update.
+
+.. list-table:: Choosing a discretization for an antenna
+   :header-rows: 1
+   :widths: 22 39 39
+
+   * - Model feature
+     - Yee FDTD
+     - Native DGTD
+   * - Large air region or grid-aligned layers
+     - A regular stencil gives inexpensive updates and predictable memory access.
+     - Each tetrahedron carries several field samples and requires face updates. This extra work matters in a simple exterior.
+   * - Curved metal, narrow feed or oblique wall
+     - A fine Cartesian spacing may be needed across much of the grid, or a local Yee subgrid can be introduced.
+     - The mesh can fit the wall and refine locally at the feed. Generating a good tetrahedral mesh adds setup time.
+   * - Time step and accuracy
+     - Cell spacing limits the stable step. Refine the grid to test the effect of staircasing and propagation error.
+     - Small or thin tetrahedra can limit the step for the whole domain. Refine the surface mesh to resolve curvature. Raise the field order to resolve variation within each element.
+
+For a grid-aligned problem with established Yee sources and materials,
+FDTD is a natural starting point. Use standalone DGTD when fitting the
+geometry is important throughout the device. If only the antenna needs a
+fitted mesh and a large exterior can stay Cartesian, see :doc:`DGTD_subgrid`.
+The :download:`PEC sphere comparison <../../testing/dgtd/pec_sphere/comparison.csv>`
+illustrates the trade-off. The 0.75 mm Yee grid took 5.58 s of stepping
+with 10.37% angular scattering error. A P2 DG mesh with an 8 mm bulk
+size cap took 65.52 s with 2.57% error on the same GPU. These
+errors compare the angular radar cross section with the analytical Mie
+solution across 2–5 GHz for a 16 mm radius perfectly conducting sphere.
+
+A first example with a coax-fed monopole
+========================================
+
+The example models a coaxial feed passing through a metal ground disk.
+Its centre conductor extends 12 mm above the disk to form the monopole.
+The two outputs are the reflection at the feed from 3 to 6 GHz and the
+radiation pattern at 3, 4.5 and 6 GHz.
+
+Run these commands from a checkout of this branch in your gprMax Python
+environment. The first command installs the DGTD extra, including the
+Gmsh Python module. The second runs the example on the CPU.
+
+.. code-block:: console
+
+   python -m pip install -e ".[dgtd]"
+   python -m examples.antennas.dgtd_monopole
+
+The output is ``monopole.h5`` in the working directory. To see the mesh
+before running the time steps, use the mesh preview in :ref:`dgtd-first-mesh`.
+The complete script is also available as a
+:download:`Python file <../../examples/antennas/dgtd_monopole.py>`.
+
+Read the script from ``make_scene()``. It sets the recording time and the
+outer box. ``add_monopole(domain)`` puts the conductors, source, measuring
+surface and mesh settings into that box. Finally, ``g.run`` builds the
+mesh and advances the fields. Within ``add_monopole``, ``region`` is the
+domain passed in. All gprMax coordinates are in metres. The helper
+``point(x, y, z)`` accepts drawing coordinates in millimetres measured
+from the centre of the ground disk and translates them into global metres.
+
+.. literalinclude:: ../../examples/antennas/dgtd_monopole.py
+   :language: python
+   :start-at: import numpy
+
+To inspect this run, go to :ref:`dgtd-read-monopole`. To build your own
+model, first define the materials. Draw each solid or sheet and assign
+its material by ID. Add the feed, the absorbing layers and the surfaces
+where you want to record fields. With those features in place,
+``DGTDMesh`` sets the element sizes and ``g.run`` calls Gmsh to mesh the
+geometry before the time integration begins. The sections below follow
+that sequence, using the monopole as the worked example.
+
+.. figure:: ../../images_shared/dgtd_coax_monopole_mesh.png
+   :alt: Axial sections of the straight coax mesh and the finite-ground monopole mesh. Orange segments mark the reference planes.
+
+   Sections through the simulated meshes. In the left panel the annulus
+   carries the wave between two reference planes. In the right panel the
+   annulus opens at the ground disk and the mesh continues into the radiation
+   region. The white conductors contain no field elements.
+
+Materials
+=========
+
+The first step is to define the materials used by the geometry. DGTD uses
+the same ``g.Material`` command as Yee FDTD. Its ``id`` names a set of
+electromagnetic properties. A geometry object refers to that name through
+``material_id``. The monopole uses two built-in IDs, ``free_space`` for
+the bore and surrounding air and ``pec`` for the conductors, so the
+original script can use both names directly.
+
+For a dielectric-filled coax, declare the filling on the DG region before
+adding the cylinders in ``add_monopole``. This example defines a lossless
+material with relative permittivity 2.1.
+
+.. code-block:: python
+
+   region.add(g.Material(id="feed_fill", er=2.1, mr=1, se=0, sm=0))
+
+Then replace the vacuum bore cylinder, the third cylinder in the original
+script, with the following object. Keep the centre pin as the fourth
+cylinder. Gmsh meshes the annulus between the pin and housing, and the
+solver uses the properties of ``feed_fill`` in those tetrahedra. At the
+PEC faces it enforces zero tangential electric field.
+
+.. code-block:: python
+
+   region.add(g.Cylinder(p1=point(0, 0, -14), p2=point(0, 0, 0),
+                         r=4.6e-3, material_id="feed_fill"))
+
+The feed now has a lower wave speed and a different characteristic
+impedance. The plots below use the original vacuum bore. For a lossy
+dielectric, supply electric
+conductivity in S/m. For example, a substrate might use
+``g.Material(id="substrate", er=4.4, mr=1, se=0.005, sm=0)``.
+
+In a ``Material`` declaration, ``er`` and ``mr`` are relative permittivity
+and permeability. ``se`` and ``sm`` are electric and magnetic conductivity.
+Use positive high-frequency permittivity and permeability and finite,
+nonnegative conductivities. To give a dielectric a frequency-dependent
+permittivity, attach poles to its material ID. For example, this Debye
+material has relative permittivity 2.2 at high frequency and 3.4 at
+zero frequency. Its relaxation time is 40 ps.
+
+.. code-block:: python
+
+   region.add(g.Material(id="laminate_xy", er=2.2, mr=1, se=0.002, sm=0))
+   region.add(g.AddDebyeDispersion(poles=1, er_delta=[1.2], tau=[40e-12],
+                                   material_ids=["laminate_xy"]))
+   region.add(g.Material(id="laminate_z", er=3.0, mr=1, se=0, sm=0))
+   region.add(g.Box(p1=(0.011, 0.011, 0.021), p2=(0.021, 0.021, 0.022),
+                    material_ids=["laminate_xy", "laminate_xy", "laminate_z"]))
+
+The three entries in ``material_ids`` specify the diagonal material laws
+along the global x, y and z axes. In this box the in-plane electric field
+drives a Debye polarization, and the normal electric field sees a constant
+relative permittivity of 3.0. Use ``material_id="laminate_xy"`` for an
+isotropic block with the same dispersive response along all axes. An
+imported Gmsh volume accepts the same assignment, for example
+``materials={"board": ("laminate_xy", "laminate_xy", "laminate_z")}``.
+``AddLorentzDispersion`` and ``AddDrudeDispersion`` use the same material
+IDs and pole parameters as in FDTD. The eigenmode port evaluates the
+three material components at each mode-solve frequency.
+
+To include conductor loss without resolving the skin depth,
+assign a registered ``SurfaceImpedance`` ID to an opaque conductor.
+This relates the tangential electric and magnetic fields at the metal
+surface. Its response can vary with frequency. See :doc:`impedance_surfaces`
+for the material parameters and fitting band.
+
+For example, a copper plate elsewhere in an antenna model can use a surface
+impedance fitted over the operating band. The following two declarations
+define the law and assign it to the sheet that carries the current.
+
+.. code-block:: python
+
+   region.add(g.SurfaceImpedance(id="copper_wall", preset="copper",
+                                 fit_frequency_range=(1e9, 10e9), fit_order=3))
+   region.add(g.Plate(p1=(0.031, 0.032, 0.038), p2=(0.043, 0.040, 0.038),
+                      material_id="copper_wall"))
+
+Geometry
+========
+
+With the material IDs available, add the antenna parts to the
+``DGTDDomain``. Its corners ``p1`` and ``p2`` give the physical extent
+of the antenna, surrounding air and absorber in global coordinates, which
+may be negative. Each part has a physical shape and a material ID. Where
+two solids overlap, the later solid supplies the material in the overlap.
+The monopole uses this rule to form its coaxial feed in four operations.
+
+#. Make a solid metal feed housing with a 7 mm outer radius.
+#. Add a wider metal disk to its upper end.
+#. Overwrite the centre of both pieces with a 4.6 mm radius vacuum bore,
+   leaving the bottom of the housing closed.
+#. Fill the centre of the bore with a 2 mm radius metal pin that projects
+   above the disk. The annular space between pin and housing carries the wave.
+
+.. figure:: ../../testing/dgtd/pec_sphere/meshes.png
+   :alt: The same conducting sphere represented by three Yee grids and by three fitted DG surface meshes.
+
+   The same geometry decision is visible on a sphere. The top row shows
+   sections through occupied Yee cells. The bottom row shows the triangular
+   surface of the excluded metal volume. Smaller facets resolve the curvature
+   more closely while the DG field order stays at P2.
+
+.. list-table:: Geometry accepted by a DG region
+   :header-rows: 1
+   :widths: 32 68
+
+   * - Objects
+     - DG representation
+   * - ``Box``, ``Cylinder``, ``Cone``, ``Sphere``, ``Ellipsoid``
+     - Solid regions with one material ID or three directional IDs. PEC, perfect magnetic conductor (PMC) and surface-impedance solids leave opaque boundaries around excluded volumes.
+   * - ``CylindricalSector``, ``Triangle``
+     - A finite thickness gives a volume. A zero thickness gives a sheet to which a PEC, PMC or impedance boundary can be assigned.
+   * - ``Plate``
+     - A rectangular sheet with independent traces on its two sides.
+   * - ``ThinWire``, ``Helix``
+     - ``ThinWire`` resolves its physical radius as a PEC cylinder. ``Helix`` sweeps a circular wire of the specified material around its axis.
+   * - ``GmshGeometry``
+     - An external ``.geo`` model or a labelled ``.msh`` mesh. Physical volumes select materials. Physical surfaces select wall or interface laws. ``length_scale=1e-3`` converts a model drawn in millimetres to metres.
+
+Keep the ordered solids together on the DG region, or together at scene
+level in a standalone run. For imported CAD, use ``GmshGeometry`` as the
+geometry source and supply any material or boundary name mappings there.
+
+For a separate planar antenna model, a dielectric block and a PEC patch
+can share the same top face. With ``substrate`` declared as above, the
+following dimensions give the block a thickness of 1.6 mm. Gmsh meshes
+the dielectric volume and fits the triangular faces to the patch edges.
+
+.. code-block:: python
+
+   region.add(g.Box(p1=(0.030, 0.030, 0.040), p2=(0.062, 0.062, 0.0416),
+                    material_id="substrate"))
+   region.add(g.Plate(p1=(0.034, 0.036, 0.0416), p2=(0.058, 0.056, 0.0416),
+                      material_id="pec"))
+
+Suppose the complete Gmsh model is drawn in millimetres with the feed
+centre at its local origin. To place that feed at (30, 40, 20) mm in the
+simulation, import the geometry on a fresh region as follows. The names
+on the left are Gmsh physical groups. Those on the right belong to gprMax.
+
+.. code-block:: python
+
+   region.add(g.GmshGeometry("patch.geo", length_scale=1e-3,
+                             origin=(0.030, 0.040, 0.020),
+                             materials={"board": "substrate"},
+                             boundaries={"metal": "pec"}))
+
+For example, the CAD point (−5, 0, 2) mm now lies at (25, 40, 22) mm.
+Supply port, source and monitor positions in that global frame. The file
+describes the whole meshed region, including the surrounding field volume.
+If you give the region explicit corners, gprMax checks them against the
+placed mesh. The same placement applies to an imported ``.msh``.
+
+Feed
+====
+
+Once the coax geometry is defined, add an ``EigenmodePort`` across its
+uniform bore, 6 mm below the ground disk. This cross section is the
+**port reference plane**. The excitation launches a wave toward the
+antenna. The port projects the electric and magnetic fields at that plane to
+separate the incident and reflected waves. The reflected amplitude divided
+by the incident amplitude gives :math:`S_{11}`.
+
+The fundamental wave in this feed has electric and magnetic fields
+transverse to the cable axis, hence its name **TEM**. The eigenmode port
+finds this mode from Maxwell's equations on the meshed cross-section.
+For this two-conductor feed it also integrates the electric field from the
+pin to the shield. That voltage and the modal power give the characteristic
+impedance of the line in ohms.
+
+Two lengths locate the termination. The 5 mm ``pml_backing`` absorbs waves in
+the shielded extension. The 2 mm ``launch_offset`` separates the source sheet
+from the plane where the modal amplitudes are measured. Keep enough straight
+guide behind that plane for both lengths. Native CAD inserts the two planes
+before meshing. An imported mesh must already contain the cuts. A standalone
+port can use RK4, AB3 or two-rate AB3. A DGTD subgrid can use either
+Verlet or two-rate Verlet with the same port.
+``VoltageSource`` and ``TransmissionLine`` describe lumped terminals.
+For a mesh-convergence study, give a lumped terminal a named physical gap
+volume so that its dimensions stay fixed during refinement.
+
+Read the following declarations in order. ``EigenmodeBand`` lists the
+frequencies for analysis. ``EigenmodePort`` selects the triangles and points
+toward the antenna along +z. Its aperture extends just beyond the 4.6 mm
+bore radius to include every rim triangle. ``Waveform`` supplies the
+broadband 4.5 GHz Ricker pulse. ``EigenmodeExcitation`` drives mode 1 of
+port 1 with that pulse.
+
+.. literalinclude:: ../../examples/antennas/dgtd_monopole.py
+   :language: python
+   :start-at: frequencies = tuple
+   :end-at: EigenmodeExcitation(
+   :dedent: 4
+
+The band in the script extends to 18 GHz, while the explicit frequency
+list asks for the seven samples used in the 3–6 GHz comparison. The
+mesh is sized for that comparison. To study a higher band, select the
+new frequencies, cover them with the source and mesh, and check that the
+port still reports a valid single mode.
+
+.. _dgtd-eigenmode-port:
+
+The eigenmode port
+------------------
+
+For a coaxial line, rectangular guide or feed with several propagating
+modes, use ``EigenmodePort`` with a backing PML. The port solves
+Maxwell's equations on the triangles cut by the reference plane. Each triangle
+inherits the permittivity, permeability and electric and magnetic conductivities
+of the adjoining volume. Continue the feed's cross section, material
+distribution and conducting sidewalls through the backing. At an
+impedance wall the aperture solver evaluates the surface admittance at
+each frequency. The time-domain guide uses the assigned surface law.
+
+For example, a WR-90 guide has a 22.86 mm by 10.16 mm bore. For a straight
+guide along +z with its reference plane at 30 mm, the following declarations
+measure the first two modes and launch the second. The 15–16 GHz band is above
+the first two modal cutoffs in an air-filled guide. The backing extends toward
+smaller z. Set the DG mesh size to resolve the transverse field variation as
+well as propagation in the guide.
+
+.. code-block:: python
+
+   region.add(g.EigenmodeBand(id="guide", fmin=15e9, fmax=16e9, points=5))
+   region.add(g.EigenmodePort(port=1, direction="+", modes=(1, 2),
+                              p1=(0, 0, 0.030), p2=(0.02286, 0.01016, 0.030),
+                              pml_backing=0.018, launch_offset=0.004))
+   region.add(g.EigenmodeExcitation(port=1, mode=2, waveform="auto"))
+
+To end the device geometry at the reference plane, attach a
+``VirtualWaveguide`` to the port. DGTD extrudes the reference triangles behind
+the port, copies their material assignments and extends the conducting rim.
+Each prism is split into tetrahedra. The extension connects to the device
+only at the aperture. It contains a uniform launch section followed by a
+Cartesian PML. For the same WR-90 port, replace the port declaration above
+with the following two declarations and keep the band and excitation.
+
+.. code-block:: python
+
+   region.add(g.EigenmodePort(port=1, direction="+", modes=(1, 2),
+                              p1=(0, 0, 0.030), p2=(0.02286, 0.01016, 0.030)))
+   region.add(g.VirtualWaveguide(port=1, length_cells=30,
+                                 pml_cells=12, source_clearance_cells=6))
+
+Each axial layer has the median edge length of the triangular aperture.
+The example places the source 12 layers behind the reference plane and six
+layers ahead of the PML. For an imported mesh, put the aperture on existing
+triangular faces. With native solids, the mesher inserts the reference plane.
+On an exterior conducting end face, the aperture opens into the virtual
+guide. Its longitudinal walls retain the conductor law assigned to the rim.
+For a physically drawn backing, extrude the same material cross section
+from the reference plane through the launch plane and absorber. DGTD checks
+all three constitutive axes, conductivities and dispersion poles. Two
+material names can describe the same law.
+The integration step accounts for the peak damping of every port PML, including
+undriven ports. A thinner absorber can shorten the standalone time step
+or increase the number of DG steps per Yee half step.
+
+At the lowest frequency mode 1 has the largest real part of the squared
+propagation constant. The solver follows the field overlap as frequency
+increases. At a repeated eigenvalue it chooses a reproducible basis for the
+whole group. Individual polarizations within an exactly degenerate group are a
+basis convention. For weak overlap the tracker inserts intermediate frequency
+solves. Complex fields drive both electric and magnetic sheet currents through
+in-phase and quadrature waveforms. An undriven port uses the same backing PML.
+
+For a square or circular guide with a repeated pair of modes, set
+``mode_polarizations="y"`` on a z-normal port to label the pair by the
+directions +y and −x of its integrated transverse electric field.
+``degenerate=(1, 2)`` explicitly identifies the expected pair. The check
+uses the propagation constants of the triangular aperture eigenproblem.
+An asymmetric triangulation can split a physical doublet. Let :math:`L`
+be the larger aperture extent and :math:`\beta_i` the complex propagation
+constant. The FEM solver treats a group as repeated when its largest
+separation :math:`L|\beta_i-\beta_j|` is at most
+:math:`\tau\max(1,\max_i L|\beta_i|)`, where :math:`\tau` is the smaller
+of ``cluster_gap`` and ``residual_tolerance``. A resolved pair retains its individual
+eigenvectors during tracking. If a declared pair exceeds this tolerance,
+refine the aperture or use a symmetric triangulation before assigning
+its polarizations.
+
+To inspect the modes on their triangular cross section, add the following
+request and run with ``geometry_only=True``. In ``feed.modes.h5``,
+``ports/1/vertices`` and ``triangles`` define the mesh, and ``barycentric``
+locates the samples within each triangle. Each ``fields/Ex/values`` array
+is indexed by frequency, mode, triangle and local sample. The other
+Cartesian components use the same layout.
+
+.. code-block:: python
+
+   region.add(g.EigenmodeFieldOutput(filename="feed", ports=(1,)))
+
+The HDF5 arrays under ``eigenmode_ports/port1`` have one row per requested
+mode and one column per frequency. In the example, ``S[0]`` measures reflection
+from incident mode 2 into mode 1, and ``S[1]`` measures reflection into mode 2.
+Excite one port and one mode per run to build successive network columns.
+Read ``beta_rad_per_m`` for phase and attenuation, ``tracking_overlap`` for
+branch continuity, and ``coefficient_valid_S`` before interpreting a complex
+ratio. Use ``power_wave_valid_S`` when interpreting its squared magnitude as a
+power fraction. A lossy guide can have a well-defined complex reflection
+coefficient and appreciable reactive modal flux. At those frequencies use
+the complex coefficient for phase and amplitude comparisons. Leave out
+frequencies with a false power flag when reporting reflected power or gain.
+The ``mode_impedance`` array reports the transverse field impedance in ohms.
+For a two-conductor TEM mode, ``line_impedance`` gives the circuit impedance
+used to renormalize coaxial reflection to a specified reference such as 50 Ω.
+
+For an antenna with a short feed gap, a 50 Ω lumped line can replace the
+coaxial port. The example below assumes an imported physical volume named
+``feed_gap`` with its terminals normal to :math:`z`, and a waveform named
+``pulse``. In this case the voltage and current refer to that gap.
+
+.. code-block:: python
+
+   region.add(g.TransmissionLine(p1=(0.040, 0.040, 0.0308), polarisation="z",
+                                 resistance=50.0, waveform_id="pulse", gap="feed_gap"))
+
+.. _dgtd-scattered-plane-wave:
+
+Plane-wave excitation for scattering
+====================================
+
+Place a total-field/scattered-field (TF/SF) box around the object to
+illuminate it from a prescribed direction. Inside the box, the solver
+advances the total electric and magnetic fields. Outside, it advances the
+scattered fields. A closed NTFF surface outside the six injection faces
+therefore measures scattering directly. This example illuminates a target
+centred at (81, 81, 81) mm and records its bistatic radar cross section
+(RCS) at two frequencies. Use a larger domain that leaves room outside
+the NTFF surface for the absorbing layer.
+
+.. code-block:: python
+
+   region.add(g.Waveform(wave_type="ricker", amp=1, freq=3.5e9, id="pulse"))
+   region.add(g.DiscretePlaneWaveAngles(
+       p1=(0.045,) * 3, p2=(0.117,) * 3, theta=70, phi=35, psi=90,
+       waveform_id="pulse"))
+   region.add(g.NTFFSurface(p1=(0.030,) * 3, p2=(0.132,) * 3, id="scatter"))
+   region.add(g.NTFFFrequencyTransform(surface_id="scatter", id="band",
+                                        frequencies=[3e9, 4e9]))
+   region.add(g.NTFFFarField(transform_id="band", id="cut", theta=[40, 70, 100],
+                             phi=[35, 35, 35], outputs=["rcs", "Etheta", "Ephi"]))
+
+The incident electric field follows the selected waveform at the upstream
+corner of the box. At each surface point the solver delays that waveform
+by the propagation time in the surrounding material. Keep both sides of
+each injection face in the same lossless, isotropic, nondispersive medium
+and clear of the PML. Scatterers can use the DG volume and wall materials
+described above. When building native geometry, Gmsh inserts the six
+rectangles before meshing. An imported mesh must already resolve them as
+interior triangle faces. The native TF/SF source works with every
+time integrator available on its region on both CPU and CUDA.
+The output ``ntff/scatter/frequency/band/far_field/cut/fields/rcs`` is
+in square metres. Its normalization uses the incident spectrum evaluated
+at the centre of the TF/SF box with the same window as the surface fields.
+Use one plane-wave excitation per RCS run. The closed NTFF box must strictly
+enclose the physical scatterers, including conducting sheets and the faces
+of excluded PEC, PMC and impedance solids. Keep its integration elements
+clear of the domain absorber and any port backing PML.
+
+Read the Boolean array ``rcs_valid`` in the transform group before plotting.
+The default incident spectral power floor is −40 dB relative to the peak
+over the sampled source record. A request for a single weak frequency uses
+the same full-band reference. Invalid RCS values are NaN. The transform
+also records ``incident_relative_power_db``. Each RCS far-field group holds
+``rcs_co`` and ``rcs_cross`` in square metres. The co-polar axis is the
+incident electric polarization projected into the observation plane. Along
+the incident electric axis, the incident magnetic polarization fixes the
+cross-polar axis. The two components sum to total RCS.
+
+The incident mask measures illumination bandwidth. To measure numerical
+scattering at a deep null, repeat the run with the target replaced by the
+background material and compare both polarizations at the same angles.
+The sphere driver accepts ``--empty`` and records the maximum residual RCS
+in each cut pair for every valid frequency.
+
+The PEC sphere driver uses an axial wave travelling along +x with electric
+polarization along +z. Its 40 mm TF/SF box encloses the 32 mm diameter
+sphere. A concentric 42 mm NTFF box records the scattered field for
+comparison with :ref:`Mie theory <dgtd-mie-reference>`.
+
+From the repository root, the following command runs the P2 sphere case
+on CUDA with an 8 mm bulk mesh cap. It writes ``runs/pec_sphere/dg_p2_8mm.h5``.
+Pass ``--order 1`` to run P1 on the same mesh.
+The :download:`DGTD sphere driver <../../testing/dgtd/pec_sphere/run_dgtd.py>` sets
+up the source and geometry. The :download:`sampling code <../../testing/dgtd/pec_sphere/sampling.py>`
+defines both observation planes and reads the RCS in square metres.
+For a DGTD subgrid inside a Yee host, see :ref:`dgtd-subgrid-plane-wave`.
+
+.. code-block:: console
+
+   python testing/dgtd/pec_sphere/run_dgtd.py --size-mm 8 --gpu 0
+
+Absorbing boundaries
+====================
+
+The next declaration sets the outer boundary of the radiation problem.
+Add ``PMLThickness`` to the standalone domain to place a **perfectly
+matched layer** (PML) around its exterior. Outgoing waves lose amplitude
+as they cross the layer. Its thickness is part of the box dimensions
+specified by ``DGTDDomain``.
+
+The exterior PML occupies the outer 9 mm of the mesh on all six sides. A
+six-entry ``thickness_m`` specifies different depths in the order
+:math:`x_-,y_-,z_-,x_+,y_+,z_+`. The first example uses a 60 mm box, so a
+9 mm layer leaves a physical region extending 21 mm on each side of the
+antenna origin.
+
+.. code-block:: python
+
+   domain.add(g.PMLThickness(thickness_m=0.009))
+
+To give the top layer a depth of 12 mm in a different model, replace the
+scalar with ``(0.009, 0.009, 0.009, 0.009, 0.009, 0.012)`` and check the
+clearance from the sampling surface. Specifying metres keeps the absorber
+depth fixed when refining the mesh. The numerical port's axial backing PML
+occupies a separate part of the model inside the shield.
+
+Far field
+=========
+
+Before meshing, add an ``NTFFSurface`` around the monopole to record
+the fields needed for its radiation pattern. During the run, the
+near-to-far-field (NTFF) transform samples electric and magnetic fields
+on this closed surface. From those samples it computes the far field at
+the requested frequencies and angles.
+
+Place the closed ``NTFFSurface`` in a homogeneous, lossless region between
+the antenna and the exterior absorber. The monopole's box has a half-width
+of 18 mm, leaving 3 mm to the inner PML edge. The example inserts a vacuum
+box of half-width 20 mm before adding the conductors. This partitions the
+mesh so that a tetrahedron crossing the observation surface cannot also
+extend into the absorber.
+``NTFFFrequencyTransform`` samples the surface fields. ``NTFFFarField``
+specifies angular cuts and field components. Here :math:`\phi=0^\circ` and
+:math:`\theta` runs from the positive to the negative antenna axis.
+
+.. literalinclude:: ../../examples/antennas/dgtd_monopole.py
+   :language: python
+   :pyobject: add_radiation_cut
+
+To request a second cut at :math:`\phi=90^\circ` from the same surface
+transform, add a second far-field object with its own ID. Both cuts then
+use the same phase origin and frequency samples.
+
+.. code-block:: python
+
+   theta = np.arange(0, 181, 5)
+   region.add(g.NTFFFarField(id="cut_yz", transform_id="ff", theta=theta,
+                             phi=np.full(theta.shape, 90.0), outputs=("Etheta", "Ephi")))
+
+The CUDA recorder accumulates up to 64 frequencies per kernel launch.
+For each frequency, it stores one complex double for each of six field
+components at every node of each tetrahedron cut by the surface. At P2
+this takes 960 bytes per intersected tetrahedron per frequency. Additional
+angular cuts using the same transform share this storage.
+
+.. _dgtd-first-mesh:
+
+Mesh generation
+===============
+
+After defining the geometry, materials, feed and monitors, add
+``DGTDMesh`` to the region. It specifies how finely Gmsh should divide
+the field volumes into tetrahedra. The faces follow material interfaces
+and metal walls. The monopole uses the ``coarse`` preset, a 7 GHz design
+frequency and 20 points per circle for results up to 6 GHz. For a new model,
+start with ``normal`` and set ``max_frequency`` to cover the analysis band.
+Higher frequencies and slower-wave materials have shorter wavelengths
+and need smaller elements.
+
+Preview the first example from the repository root. The command writes a
+Gmsh mesh without advancing any fields.
+
+.. code-block:: console
+
+   python -c "import gprMax as g; from examples.antennas.dgtd_monopole import make_scene; g.run(scenes=[make_scene()], geometry_only=True, outputfile='monopole_preview')"
+
+Open ``monopole_preview.dgtd.msh`` in Gmsh and take a section through the
+feed axis. Look for a continuous ring of vacuum elements around the pin at
+the port and an opening into the air above the disk, as in the monopole
+mesh figure. A closed opening or a missing ring indicates a geometry or
+material assignment to fix before solving.
+
+The geometry-only MSH contains the physical device and can be reimported
+with the same scale and origin. When a port uses a virtual guide, the solver
+adds the backing tetrahedra after reading this mesh. The HDF5 output includes
+the device and all virtual guides in global metres. To plot the device, use
+the first ``dgtd.attrs["physical_tetrahedra"]`` entries of ``dgtd/tet``.
+To plot one guide, use the zero-based ``first_tetrahedron`` and ``tetrahedra``
+attributes under ``dgtd/virtual_guides/portN`` to slice the same array.
+
+The preset's **elements per wavelength** sets the target size within a
+material. The **interface factor** reduces that size at walls and material
+jumps. **Growth** controls how quickly sizes recover away from them.
+**Points per circle** controls how finely the mesh follows curvature.
+These are sizing targets. A narrow gap can force Gmsh to use smaller elements.
+
+.. list-table:: Physics-controlled presets for the default P2 field
+   :header-rows: 1
+   :widths: 36 18 18 14 14
+
+   * - Preset
+     - Elements per wavelength
+     - Interface factor
+     - Growth
+     - Points per circle
+   * - ``extremely_coarse``
+     - 2
+     - 0.90
+     - 1.85
+     - 8
+   * - ``extra_coarse``
+     - 2.5
+     - 0.85
+     - 1.70
+     - 10
+   * - ``coarser``
+     - 3
+     - 0.80
+     - 1.60
+     - 12
+   * - ``coarse``
+     - 4
+     - 0.70
+     - 1.50
+     - 16
+   * - ``normal`` (default)
+     - 5
+     - 0.60
+     - 1.40
+     - 24
+   * - ``fine``
+     - 6.5
+     - 0.55
+     - 1.35
+     - 28
+   * - ``finer``
+     - 8
+     - 0.50
+     - 1.30
+     - 32
+   * - ``extra_fine``
+     - 10
+     - 0.45
+     - 1.25
+     - 40
+   * - ``extremely_fine``
+     - 12
+     - 0.40
+     - 1.20
+     - 48
+
+``very_fine`` and ``very_coarse`` are aliases for the corresponding ``extra_``
+presets. Override ``elements_per_wavelength``, ``interface_factor``, ``growth_rate``
+or ``curvature_points`` separately. ``min_size``, ``max_size`` and ``boundary_size``
+are in metres. The monopole retains the coarse preset's wavelength target
+and requests 20 points per circle to resolve the feed. Set ``max_frequency``
+to the highest frequency of interest. Omit ``DGTDMesh`` when importing a fixed
+``.msh``.
+
+For a refinement study, replace the mesh declaration in the first example
+with the one below. It limits the target near material jumps and walls
+to 1 mm while allowing the bulk target to follow the local wavelength.
+
+.. code-block:: python
+
+   region.add(g.DGTDMesh(preset="fine", max_frequency=7e9, boundary_size=0.001))
+
+Solve
+=====
+
+With the mesh settings in place, ``g.run`` builds the model and advances
+the electric and magnetic fields. ``TimeWindow(time=1.2e-9)`` records
+1.2 ns of the monopole response. The solver chooses its internal time step from the mesh, material
+properties and field order. Extending the time window gives a longer
+record and more steps. If a changed antenna rings for longer, repeat the
+run with a longer window and check that its spectrum has settled.
+
+For the first run you can leave out the ``DGTDSolver`` declaration. The
+defaults are P2, a quadratic field within each tetrahedron, and RK4, a
+fourth-order Runge–Kutta method for advancing the fields in time.
+Each component has ten field values per tetrahedron at P2. Choose P1
+through P4 with, for example,
+``domain.add(g.DGTDSolver(field_order=3))``. Changing degree leaves the mesh
+target fixed. To test geometric convergence, refine the mesh around the
+aperture and conductor surfaces at fixed degree. To test field convergence,
+reuse the same mesh and vary the degree.
+
+On a mesh with a fine feed and a coarser exterior, try local time stepping
+(LTS) by adding the following solver declaration once.
+
+.. code-block:: python
+
+   domain.add(g.DGTDSolver(time_integrator="lts-ab3"))
+
+The standalone solver advances small tetrahedra at step :math:`h` and
+eligible larger ones at :math:`2h`. Both sides of each TF/SF or modal
+launch sheet, the measurement plane, the active backing PML and all
+terminal gaps use :math:`h`. This applies to physical backings and
+virtual waveguides, hard and resistive voltage sources, transmission
+lines and rational loads. For a uniform AB3 comparison use ``"ab3"``.
+For a Yee host see :ref:`dgtd-subgrid-integrator`.
+
+In the standalone HDF5 file, ``/dgtd`` records the fine step in
+``integration_dt`` and the output interval in ``dt``. In two-rate AB3
+the output interval is :math:`2h`, including when all elements need the
+fine step. ``element_time_stride`` contains one value per tetrahedron in
+mesh order and ``slow_tetrahedra`` counts the entries equal to 2. Compare
+the complex port amplitudes and ``time_loop_seconds`` with the RK4 result
+on the same mesh. A small slow group may save too little work to cover
+the trace and history updates.
+
+Both standalone and subgrid results store the resolved model in
+``/dgtd``. Compare ``mesh_sha256`` and ``order`` first. The
+``constitutive_axes_xyz`` attribute lists the three material laws and
+their poles for each physical volume. The ``boundaries`` attribute maps
+surface names to wall or interface IDs. For an impedance wall,
+``impedance_sha256`` identifies its fitted model and the
+``impedance_models`` dataset contains the coefficients. Changing a fit
+can change the response even when the mesh and wall names are identical.
+The ``testing/dgtd/compare_integrators.py`` script checks these attributes
+and the physical recording window before comparing benchmark outputs.
+
+For a broadband pulse, the standalone solver can check whether a longer
+record still changes the measured spectrum. Set a generous maximum
+``TimeWindow`` and pass a convergence policy to the solver. In this
+monopole example, the eigenmode port supplies its analysis band and the
+NTFF monitor supplies its three radiation frequencies.
+
+.. code-block:: python
+
+   domain.add(g.DGTDSolver(convergence=g.DGTDConvergence(
+       dft_tolerance=1e-3, energy_tolerance=1e-6, consecutive=3)))
+
+The solver checks two quantities. It compares the complex DFT at successive
+checkpoints for each port wave and for the tangential currents on each NTFF
+surface. It also integrates electric and magnetic field energy over the
+tetrahedra and compares it to the highest energy observed at a checkpoint.
+Both ratios must meet their tolerances for the specified number of consecutive
+intervals after the drive has decayed. A requested snapshot delays stopping
+until its output time. The default check interval is one period of the lowest
+positive monitored frequency. A receiver or lumped-terminal model can specify
+its frequencies directly, for example ``frequencies=(3e9, 4.5e9, 6e9)``.
+
+In the HDF5 file, ``Iterations`` gives the number of samples actually recorded.
+``dgtd/convergence`` records the stop reason, requested and completed sample
+counts, checkpoint times, field energy in joules and both convergence ratios.
+Port spectra and receiver histories use the completed record. A tapered NTFF
+window keeps the weights defined by the requested maximum duration. For
+bounded transients, a rectangular window makes the convergence comparison
+particularly easy to interpret.
+
+The following call runs the first example on CUDA with its default P2
+solver. Use the CUDA installation described in :doc:`accelerators` with
+the ``dgtd`` extra. On CPU, omit ``gpu=[0]`` and set ``cpu_precision="double"``. To try
+P3 on the same mesh, add ``domain.add(g.DGTDSolver(field_order=3))``
+inside ``make_scene`` before returning the scene.
+
+.. code-block:: python
+
+   from examples.antennas.dgtd_monopole import make_scene
+
+   g.run(scenes=[make_scene()], outputfile="monopole_cuda",
+         gpu=[0], gpu_precision="double")
+
+Field probes and snapshots
+==========================
+
+To examine the field at a feed, place an ``Rx`` at its physical coordinates in
+metres. DGTD evaluates the element polynomial at that point. A probe on a
+shared face uses the trace from the lower-numbered tetrahedron. To measure a
+field jump across a material interface, put one probe on each side.
+
+.. code-block:: python
+
+   domain.add(g.Rx(p1=(0.002, 0, -0.004), id="feed", outputs=["Ex", "Hy"]))
+   domain.add(g.RxArray(p1=(0.002, 0, -0.004), p2=(0.004, 0, -0.004),
+                        dl=(0.0005, 0, 0)))
+   domain.add(g.Snapshot(p1=(-0.005, -0.005, -0.005), p2=(0.005, 0.005, 0.005),
+                         dl=(0.0005,) * 3, time=0.5e-9, filename="feed_fields",
+                         outputs=["Ex", "Ez"], fileext=".vtkhdf"))
+
+An ``RxArray`` records all six field components at regularly spaced points.
+Receiver histories appear under ``rxs/rx1``, ``rxs/rx2`` and subsequent
+groups in declaration order. Electric and magnetic fields have the same
+sample times. A snapshot samples the centres of the complete output cells
+that fit between its bounds at the requested spacing. Values inside metal cutouts or outside the physical
+mesh are NaN. Open the VTKHDF file from the run's ``_snaps`` directory in
+ParaView, or select ``fileext=".h5"`` to read component arrays with h5py.
+
+Multiport and array studies
+===========================
+
+For a two-feed antenna, define both ``EigenmodePort`` objects on the same
+domain and add one ``EigenmodeExcitation``. Pass that excitation to an
+``EigenmodeStudy``. Each case drives one port and records all outgoing and
+incident waves. At each frequency the study solves :math:`S A=B`, where
+the columns of :math:`A` and :math:`B` contain those measured waves.
+Use a common frequency list for the ports and the far-field transform.
+
+.. code-block:: python
+
+   # The domain already contains ports 1 and 2 and a far-field cut "ff/cut".
+   drive = g.EigenmodeExcitation(port=1, mode=1, waveform="auto")
+   domain.add(drive)
+   cases = [g.StudyCase(f"drive{p}", [g.ObjectState(drive, port=p, mode=1)])
+            for p in (1, 2)]
+   state = g.ArrayState("quadrature", [g.ModalWeight(1, 1),
+                                       g.ModalWeight(2, 1, phase_deg=90)])
+   book = g.ArrayCodebook([state], embedded_far_fields=[g.EmbeddedFarFieldSpec("ff", "cut")])
+   study = g.EigenmodeStudy(cases, codebook=book)
+   g.run(scenes=[scene], study=study, outputfile="array")
+   response = study.result.evaluate_array_state(state)
+   print(response.frequency[response.valid], response.active_reflection[response.valid])
+
+Include one case for each declared port and mode. The aggregate file
+``array_study.h5`` stores the complex matrix as ``S[frequency, output, input]``.
+The power-wave validity masks identify usable bins. The embedded complex
+fields retain their relative phases, so another set of scan weights can be
+evaluated from the same study.
+
+.. _dgtd-read-monopole:
+
+Inspect the output
+==================
+
+The run writes the port response and radiation cuts to ``monopole.h5``.
+For reflection, read the complex :math:`S_{11}` at frequencies where the port
+has a propagating mode and enough incident signal for a meaningful ratio.
+The port stores this check in ``power_wave_valid_S``. For radiation, read
+the two polarization components, combine their magnitudes and scale each
+angular cut to its own peak.
+
+.. code-block:: python
+
+   import h5py
+   import numpy as np
+
+   with h5py.File("monopole.h5") as out:
+       mesh = out["dgtd"]
+       print(mesh.attrs["order"], mesh.attrs["tetrahedra"], mesh.attrs["mesh_sha256"])
+       port = out["eigenmode_ports/port1"]
+       freq = port["frequency"][:]
+       keep = port["power_wave_valid_S"][0, :].astype(bool) & (freq >= 3e9) & (freq <= 6e9)
+       s11 = port["S"][0, :][keep]
+       print(np.column_stack((freq[keep] / 1e9, 20 * np.log10(abs(s11)))))
+       transform = out["ntff/box/frequency/ff"]
+       cut_freq = transform["frequencies"][:]
+       cut = transform["far_field/cut"]
+       theta = cut["theta"][:]
+       field = np.hypot(abs(cut["fields/Etheta"][:]), abs(cut["fields/Ephi"][:]))
+       pattern = field / field.max(axis=1, keepdims=True)
+
+For the supplied settings you should see P2, seven valid reflection
+samples and a ``pattern`` array of shape ``(3, 37)``. At 6 GHz the
+standalone reference run gives about −8.0 dB at its native port impedance.
+That corresponds to roughly 16% of the incident power returning to the
+feed, since the reflected power fraction is :math:`|S_{11}|^2`. The rest
+of the incident power enters the device.
+
+If a requested frequency is missing, inspect its validity flag, the incident
+pulse spectrum and the modal propagation constant in ``beta_rad_per_m``.
+An evanescent mode or weak incident signal can invalidate a power ratio.
+
+To view the pattern from the arrays above, plot one curve per frequency.
+Zero dB marks the strongest direction of each cut. This plot compares
+pattern shape. Absolute gain requires a power normalization.
+
+.. code-block:: python
+
+   import matplotlib.pyplot as plt
+
+   for f, amplitude in zip(cut_freq, pattern):
+       plt.plot(theta, 20 * np.log10(np.maximum(amplitude, 1e-6)), label=f"{f/1e9:g} GHz")
+   plt.xlabel("Polar angle from +z (degrees)")
+   plt.ylabel("Normalized field magnitude (dB)")
+   plt.ylim(-40, 1)
+   plt.legend()
+   plt.show()
+
+The printed reflection uses the numerical port impedance. The comparison
+below uses a common 49.94 Ω reference for all three solvers. COMSOL uses
+quadratic frequency-domain Nédélec elements and a coaxial lumped port.
+gprMax FDTD maps the same conductor dimensions to a 0.5 mm Yee grid.
+Across seven frequencies, the largest differences from COMSOL in
+:math:`|S_{11}|` expressed in dB are 4.46 dB for FDTD and 0.15 dB for
+DGTD. Each radiation cut is normalized to its own maximum. At 3, 4.5
+and 6 GHz the relative :math:`L^2` errors in linear cut amplitude are
+14.50%, 27.36% and 9.54% for FDTD and 0.23%, 1.05% and 2.08% for DGTD.
+
+.. figure:: ../../testing/dgtd/coaxial_monopole/monopole.png
+   :alt: Feed reflection and normalized monopole patterns from COMSOL, gprMax FDTD and gprMax DGTD.
+
+   Reflection at the feed and total electric-field magnitude in the
+   :math:`\phi=0^\circ` plane. The S-parameter panel includes all seven
+   solved COMSOL frequencies.
+
+Inspect the :download:`complex reflection samples <../../testing/dgtd/coaxial_monopole/monopole_s11.csv>`,
+:download:`angular samples <../../testing/dgtd/coaxial_monopole/monopole_patterns.csv>`
+and :download:`exported COMSOL reflection and field samples <../../testing/dgtd/coaxial_monopole/comsol_monopole_cut.csv>`.
+
+A microstrip patch antenna on a finite substrate
+=================================================
+
+The :download:`microstrip model <../../testing/dgtd/microstrip_patch/run_dgtd.py>`
+adds a lossy dielectric substrate between a finite PEC ground plane and a
+rectangular PEC radiator. A coaxial probe connects to the radiator through
+the substrate. COMSOL and gprMax DGTD build the antenna from the same
+:download:`solid dimensions <../../testing/dgtd/microstrip_patch/geometry.json>`.
+gprMax FDTD maps those dimensions to a 0.5 mm Yee grid. The feed
+cross-sections show how the three solvers represent the circular bore.
+Run either gprMax solver from the repository root.
+
+.. code-block:: console
+
+   python testing/dgtd/microstrip_patch/run_dgtd.py --gpu 0
+   python testing/dgtd/microstrip_patch/run_fdtd.py --gpu 0
+
+.. figure:: ../../testing/dgtd/microstrip_patch/mesh.png
+   :alt: Antenna plan and the COMSOL, gprMax FDTD and gprMax DGTD port cross-sections.
+
+   The feed lies at the cross in the top view. The circles in the three
+   port views mark the specified radii of the pin and shield bore.
+
+.. figure:: ../../testing/dgtd/microstrip_patch/reflection.png
+   :alt: Input reflection for COMSOL, gprMax FDTD and gprMax DGTD across 3 to 5.5 GHz.
+
+   The solvers report reflection at the same feed plane and 50 Ω
+   reference impedance. The lowest sampled reflection is −29.43 dB at
+   3.675 GHz in COMSOL, −20.93 dB at 3.700 GHz in gprMax FDTD and
+   −25.94 dB at 3.725 GHz in gprMax DGTD.
+
+.. figure:: ../../testing/dgtd/microstrip_patch/patterns.png
+   :alt: Principal-plane radiation patterns from all three solvers at three frequencies.
+
+   Total far-field magnitude in the xz and yz planes. Each pair of cuts
+   shares a normalization at a given frequency. At 3.75 GHz the relative
+   :math:`L^2` difference from COMSOL over both cuts is 1.88% for gprMax
+   FDTD and 0.43% for gprMax DGTD. The
+   :download:`angular samples <../../testing/dgtd/microstrip_patch/patterns.csv>`
+   contain eleven frequencies. The
+   :download:`complex reflection samples <../../testing/dgtd/microstrip_patch/s11.csv>`
+   include the finer sweep around resonance.
+
+.. _dgtd-api-reference:
+
+DGTD Python API reference
+=========================
+
+Use these tables when writing a standalone domain or a DGTD subgrid. Coordinates and lengths are in metres unless an argument specifies CAD units. Add each declaration to its owning region with ``region.add(...)``. Source positions, port planes and measuring surfaces share the global coordinate system.
+
+DGTDDomain
+----------
+
+Add one ``g.DGTDDomain(...)`` to the scene to use DGTD throughout the simulation.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``p1``, ``p2``
+     - Both ``None``
+     - Lower and upper three-component corners of the entire domain, including PML. Native solids require both. For an imported mesh, omit both to use its extent or supply both to check it after placement. Negative coordinates are valid.
+   * - ``id``
+     - ``"dgtd"``
+     - Nonempty region name without path separators.
+
+SubGridDGTD
+-----------
+
+Add ``g.SubGridDGTD(...)`` to the main Yee scene. The host supplies the grid spacing and exterior absorber. See :doc:`DGTD_subgrid` for interface placement.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``p1``, ``p2``
+     - Both ``None``
+     - Lower and upper corners of the box on Yee grid planes. Native solids require both. An imported mesh can supply its own bounds.
+   * - ``id``
+     - ``"dgtd"``
+     - Nonempty region name without path separators.
+
+The DGTD subgrid advances the boundary electric edges and their adjacent
+Yee magnetic samples on the DG clock. The tetrahedra support isotropic
+or Cartesian diagonal materials, electric and magnetic conductivity, and
+Debye, Lorentz or Drude electric dispersion. Keep the adjacent layer of Yee cells
+homogeneous, isotropic, nondispersive and lossless. Add sources and
+monitors to the grid that owns them. The host supplies the exterior PML.
+See :ref:`dgtd-subgrid-integrator` for the time stepper used with DG
+ports, sources and impedance walls.
+
+The examples set ``scene.add(g.TimeStepStabilityFactor(f=0.5))`` on
+the Yee host. The host Courant factor and the subgrid's ``DGTDSolver(courant=...)``
+control separate time steps.
+
+GmshGeometry
+------------
+
+Import the complete field volume from CAD or a saved mesh. Use ``global_point = origin + length_scale * cad_point`` for each node. Geometry-only previews retain the file’s local coordinates and CAD units. Reimport a preview with the same scale and origin to reproduce its placement. HDF5 vertices are already in global metres.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``path``
+     - Required
+     - Path to a ``.geo`` model with physical groups or a ``.msh`` file containing labelled linear tetrahedra and boundary triangles.
+   * - ``materials``
+     - ``{}``
+     - Map a physical volume name to one material ID or a sequence of three IDs along x, y and z. An unmapped name is its own material ID.
+   * - ``boundaries``
+     - ``{}``
+     - Mapping from physical surface names to wall or interface IDs, such as ``pec``, ``pmc``, ``yee``, ``interface`` or a declared surface-impedance ID.
+   * - ``length_scale``
+     - ``1.0``
+     - Positive metres per CAD unit. Use ``1e-3`` for a drawing in millimetres.
+   * - ``origin``
+     - ``(0, 0, 0)``
+     - Three finite global coordinates in metres. They locate the file’s local zero, which may lie anywhere relative to the mesh.
+
+DGTDMesh
+--------
+
+Use this command for native solids or a ``.geo`` file. A ``.msh`` file already supplies the discretization. Preset sizes stay fixed when you change the field order. For an imported ``.geo`` model with its own Gmsh sizing fields, ``DGTDMesh(preset=None)`` uses the sizes in the CAD file.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``preset``
+     - ``"normal"``
+     - In increasing resolution: ``extremely_coarse``, ``extra_coarse``, ``coarser``, ``coarse``, ``normal``, ``fine``, ``finer``, ``extra_fine``, ``extremely_fine``. ``very_coarse`` and ``very_fine`` are aliases for the corresponding ``extra_`` presets.
+   * - ``max_frequency``
+     - Inferred
+     - Highest frequency to resolve, in Hz. By default gprMax takes the maximum of eigenmode-band limits, NTFF frequencies, explicit ``DGTDConvergence`` frequencies and four times the characteristic frequency of eligible waveforms. Set it explicitly when the model supplies none of these.
+   * - ``elements_per_wavelength``
+     - Preset
+     - Positive target number of bulk edges per material phase wavelength.
+   * - ``interface_factor``
+     - Preset
+     - Multiplier in (0, 1] applied to the smaller adjacent bulk size at a material jump or wall.
+   * - ``growth_rate``
+     - Preset
+     - Size-transition control, at least 1. Values closer to 1 extend the fine mesh farther from a boundary.
+   * - ``curvature_points``
+     - Preset
+     - Integer of at least 3 giving the requested number of points per circle.
+   * - ``min_size``, ``max_size``
+     - Both ``None``
+     - Positive lower and upper limits on the size target in metres. Geometry can still force shorter edges.
+   * - ``boundary_size``
+     - ``None``
+     - Positive upper size target in metres at material jumps and walls.
+   * - ``match_yee``
+     - ``False``
+     - Boolean for a DGTD subgrid. Split each Cartesian face tile into two triangles on the coupling surface.
+
+DGTDSolver
+----------
+
+Add this command when changing the polynomial representation, time update or backend.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``field_order``
+     - ``2``
+     - Integer 1–4. P2 uses a quadratic field in each tetrahedron.
+   * - ``time_integrator``
+     - ``"auto"``
+     - Standalone domains use ``"rk4"`` by default and also accept ``"ab3"`` or ``"lts-ab3"``. DGTD subgrids use ``"verlet"`` by default and also accept ``"lts-verlet"``. Sources, ports, materials and walls retain the selected method.
+   * - ``courant``
+     - Integrator-dependent
+     - Fraction of the DG wave step estimate, in (0, 1]. Defaults to 0.75 for either Verlet method and RK4, and 0.25 for either AB3 method. Absorber, material and AB3 damping limits may further shorten the step.
+   * - ``backend``
+     - ``"auto"``
+     - Use the backend selected by ``g.run``. Explicit choices ``"cython"`` (alias ``"cpu"``) and ``"cuda"`` must agree with the run device.
+   * - ``convergence``
+     - ``None``
+     - Optional ``DGTDConvergence`` policy for a standalone domain. A coupled DGTD subgrid follows its Yee host through the host time window.
+   * - ``rcs_incident_floor_db``
+     - ``-40``
+     - Finite, nonpositive incident power threshold in dB relative to the full-band peak. Applies to native DGTD RCS.
+
+DGTDConvergence
+---------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 23 19 58
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``dft_tolerance``
+     - ``1e-3``
+     - Maximum fractional change of a complex spectral amplitude between checkpoints. NTFF uses the area-weighted norm of each surface-current distribution.
+   * - ``energy_tolerance``
+     - ``1e-6``
+     - Upper bound on the ratio of current field energy to its sampled peak. The integral includes physical and virtual-guide tetrahedra and uses the instantaneous permittivity and permeability tensors. Material, wall and circuit auxiliary-state energies are separate from this diagnostic.
+   * - ``interval``, ``consecutive``
+     - One period / ``3``
+     - Positive interval in seconds between checks and number of successive passing intervals.
+   * - ``min_time``
+     - ``0.0``
+     - Earliest time in seconds at which a qualifying interval may start. Set this to cover the propagation delay or ring-down of interest.
+   * - ``frequencies``
+     - Inferred
+     - Frequencies in Hz for receivers and lumped-terminal traces. Eigenmode and NTFF monitors always use their own frequency lists. A model with only receivers or lumped ports must supply a list.
+
+DiscretePlaneWaveAngles, DiscretePlaneWaveVector and DiscretePlaneWaveAxial
+--------------------------------------------------------------------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 19 57
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``p1``, ``p2``
+     - Required
+     - Lower and upper corners of the interior TF/SF box, in global metres.
+   * - ``theta``, ``phi``
+     - Angles source
+     - Polar angle from +z and azimuth from +x toward +y, in degrees. The DG source uses the specified angles directly.
+   * - ``m_vec``
+     - Vector source
+     - Three signed integers specifying a nonzero Cartesian propagation direction in the global axes.
+   * - ``axis``
+     - Axial source
+     - ``"x"``, ``"y"`` or ``"z"`` for propagation in the positive axis direction.
+   * - ``psi``
+     - Required
+     - Polarization angle in degrees with the Yee convention. For propagation along +x, 0 gives electric polarization along −y and 90 gives +z.
+   * - ``waveform_id``
+     - Required
+     - ID of the incident electric waveform in V/m.
+   * - ``material_id``
+     - ``"free_space"``
+     - Background on the two sides of each injection face for the angles and vector sources. The axial source reads the background from the mesh.
+   * - ``start``, ``stop``
+     - Full record
+     - Optional start and stop times in seconds at the upstream corner. Supply both together.
+
+The DG source precomputes the waveform history. It uses continuous
+propagation angles and requires no auxiliary one-dimensional grid or
+termination settings.
+
+EigenmodePort
+-------------
+
+Use a straight conducting feed with a conformal reference plane. Attach a ``VirtualWaveguide`` to the aperture or supply ``pml_backing`` for a feed extension included in the geometry.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``port``
+     - Required
+     - Unique positive integer port number.
+   * - ``p1``, ``p2``
+     - Required
+     - Opposite corners of the axis-aligned port aperture in global metres. One coordinate is equal at both corners.
+   * - ``direction``
+     - Required
+     - ``"+"`` or ``"-"`` along the aperture-normal coordinate, pointing into the device.
+   * - ``modes``
+     - Required
+     - Positive integer N for modes 1 through N, or an increasing tuple of distinct mode indices.
+   * - ``pml_backing``
+     - Optional
+     - Positive axial PML thickness in metres behind the numerical port. Provide enough straight guide for the launch offset and absorbing layer.
+   * - ``launch_offset``
+     - ``0.4 * pml_backing``
+     - Nonnegative separation in metres from the reference plane toward the backing, for the numerical port.
+   * - ``anchors``
+     - ``"auto"``
+     - Optional additional tracking frequencies in Hz within the band.
+   * - ``tracking_config``
+     - ``None``
+     - Optional numerical tracking controls: ``residual_tolerance``, ``extra_candidates``, ``cluster_gap``, ``tracking_overlap``, ``max_depth``, ``min_relative_step`` and ``max_solves``.
+   * - ``tracking``, ``verification``
+     - Automatic / fast
+     - For the numerical port use automatic tracking and fast verification on the actual FEM aperture.
+   * - ``degenerate``
+     - ``None``
+     - Optional tuple of mode indices, or disjoint tuples, declaring repeated eigenvalues. The numerical aperture must resolve the requested eigenspace.
+   * - ``mode_polarizations``
+     - ``None``
+     - A global transverse axis or real three-vector for the first member of an eligible repeated pair. The positive port normal crossed with this direction gives its partner.
+   * - ``plot_fields``
+     - ``False``
+     - Write a transverse electric and magnetic field plot per mode at the central solved sample for the numerical port.
+
+EigenmodeFieldOutput
+--------------------
+
+Export the positive-normal Cartesian field basis of each selected numerical port on its triangular mesh.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``filename``
+     - ``"port_modes"``
+     - Basename for ``<filename>.modes.h5`` in the output directory.
+   * - ``ports``
+     - All prepared ports
+     - Sequence of distinct positive port numbers.
+
+VirtualWaveguide
+----------------
+
+Attach one virtual guide to each eigenmode port that needs an automatically generated backing.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``port``
+     - Required
+     - Number of the associated eigenmode port. Set the direction there to point into the device.
+   * - ``length_cells``
+     - ``30``
+     - Total axial layers, at least ``pml_cells + source_clearance_cells + 3``.
+   * - ``pml_cells``
+     - ``12``
+     - Positive integer giving the thickness of the absorbing layer.
+   * - ``source_clearance_cells``
+     - ``6``
+     - Positive number of layers between the internal source and the start of the absorber.
+   * - ``pml_profile``
+     - ``None``
+     - Use ``None`` for the native DGTD Cartesian PML.
+
+EigenmodeBand
+-------------
+
+Declare one band for the native eigenmode ports on a region.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``id``
+     - Required
+     - Nonempty band name without whitespace.
+   * - ``fmin``, ``fmax``, ``points``
+     - Required
+     - Positive frequency limits in Hz and the number of samples. The highest frequency must be below Nyquist.
+   * - ``frequencies``
+     - Optional
+     - Additional DFT frequencies in Hz within the band.
+   * - ``spectral_threshold``
+     - ``1e-3``
+     - Spectral threshold between zero and one for excitation bandwidth checks.
+   * - ``transition``
+     - ``"auto"``
+     - Automatic or positive transition width in Hz for the generated pulse.
+
+EigenmodeExcitation
+-------------------
+
+One driven channel yields one S-matrix column. Simultaneously driven DG ports use a common base waveform.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``port``, ``mode``
+     - Required
+     - Port number and one of the modes requested on that port.
+   * - ``waveform``
+     - ``"auto"``
+     - Use the band-generated pulse or name a ``Waveform`` on this region.
+   * - ``power``, ``amplitude``
+     - Unit drive
+     - Supply one of positive power in watts or a nonzero modal amplitude. With neither supplied the power setting is 1 W.
+   * - ``phase_deg``, ``delay_s``
+     - Both ``0``
+     - Drive phase in degrees and time delay in seconds.
+
+VoltageSource
+-------------
+
+The DG terminal measures voltage from the average axial electric field over its physical gap.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``p1``, ``polarisation``
+     - Required
+     - Point inside the gap in global metres and electric-field direction (``x``, ``y`` or ``z``).
+   * - ``waveform_id``
+     - Required
+     - ID of a waveform declared for the region.
+   * - ``gap``
+     - ``None``
+     - Physical volume name in the Gmsh mesh. The named volume defines the gap average. With no name the tetrahedron containing ``p1`` defines it.
+   * - ``start``, ``stop``
+     - Both ``None``
+     - Optional drive interval in seconds. Supply both, with ``0 <= start < stop``.
+   * - ``resistance``
+     - Required
+     - Series resistance in ohms. Zero imposes a hard voltage constraint during the active drive interval.
+   * - ``id``
+     - Automatic
+     - Optional output port ID.
+   * - ``reference_impedance``
+     - ``50`` Ω for a hard source
+     - Positive reporting impedance for a zero-resistance source. A finite-resistance source uses its series resistance.
+   * - ``spectrum_limit``
+     - ``10``
+     - Resolution threshold in elements per wavelength for reporting the spectrum, or ``"nyquist"``.
+
+TransmissionLine
+----------------
+
+The DG line loads the gap with a matched semi-infinite line and records its incident and total voltage and current.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``p1``, ``polarisation``
+     - Required
+     - Point inside the gap in global metres and electric-field direction (``x``, ``y`` or ``z``).
+   * - ``waveform_id``
+     - Required
+     - ID of a waveform declared for the region.
+   * - ``gap``
+     - ``None``
+     - Physical volume name in the Gmsh mesh. The named volume defines the gap average. With no name the tetrahedron containing ``p1`` defines it.
+   * - ``start``, ``stop``
+     - Both ``None``
+     - Optional drive interval in seconds. Supply both, with ``0 <= start < stop``.
+   * - ``resistance``
+     - Required
+     - Positive characteristic resistance in ohms.
+
+Rational network loads
+----------------------
+
+A ``NetworkTerminal`` connects a feed gap to a one-port admittance. For example,
+a 50 Ω resistor in parallel with a 1 pF capacitor can load the physical volume
+``feed_gap``. Add a ``NetworkExcitation`` for a driven terminal. Omit the
+excitation when using the load to terminate a second feed.
+
+.. code-block:: python
+
+   region.add(g.RationalNetwork(id="parallel_rc", conductance=1/50, capacitance=1e-12))
+   region.add(g.NetworkTerminal(p1=(0, 0, 0.001), polarisation="z",
+                                network_id="parallel_rc", id="feed", gap="feed_gap"))
+   region.add(g.Waveform(wave_type="ricker", freq=2e9, amp=1, id="drive"))
+   region.add(g.NetworkExcitation(terminal_id="feed", waveform_id="drive"))
+   region.add(g.NetworkPort(terminal_id="feed", reference_impedance=50))
+
+DGTD averages the electric field over the gap to obtain the terminal voltage.
+The network pole currents advance with the electromagnetic fields.
+Standalone AB3 uses the same interval prediction for the circuit and
+the fields. A subgrid solves the load and the material response at the
+electric midpoint. Keep terminals with the same polarization in separate
+gap volumes.
+For capacitive networks, use a generator voltage continuous across the
+start and stop of its drive window. The current calculation uses the
+waveform derivative within that interval.
+Under ``ports/feed``, ``Inetwork`` is positive into the circuit. The wave
+decomposition and ``Zin`` use the opposite current direction, into the antenna.
+Voltage and current are sampled at the same time. Use ``valid_S11`` to
+select frequencies for a reflection plot.
+For both lumped and network ports, ``mesh_valid`` uses the longest edge
+in each material and the field degree to count polynomial intervals per
+wavelength. The limiting value across the mesh includes the directional
+permittivity, permeability, conductivity and dispersion at each frequency.
+Requesting the full Nyquist spectrum retains the mesh validity mask.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Command
+     - Required arguments
+     - Optional arguments and defaults
+   * - ``RationalNetwork``
+     - ``id``
+     - ``conductance=0`` in S, ``capacitance=0`` in F, ``poles=()`` in 1/s, ``residues=()`` in S/s, ``allow_active=False``. Supply explicit conjugate pairs for complex terms.
+   * - ``NetworkTerminal``
+     - ``p1`` in m, ``polarisation``, ``network_id``, ``id``
+     - ``gap=None`` selects the tetrahedron containing the point. A physical volume name fixes the dimensions of the feed during mesh refinement.
+   * - ``NetworkExcitation``
+     - ``terminal_id``, ``waveform_id``
+     - ``start=None``, ``stop=None`` use the full run. Supply times in seconds for a gated drive.
+   * - ``NetworkPort``
+     - ``terminal_id``
+     - ``reference_impedance=50`` Ω, ``spectrum_limit=10`` elements per wavelength. Use ``"nyquist"`` to retain all frequency bins with validity masks.
+
+PMLThickness
+------------
+
+For a standalone DGTD domain this declares Cartesian UPML inside the meshed box.
+For a DGTD subgrid, declare the exterior PML on the Yee host and leave
+at least one clear Yee cell between the PML and the subgrid.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``thickness_m``
+     - One thickness form required
+     - Physical thickness in metres, scalar or six values in (x−, y−, z−, x+, y+, z+) order. Use zero for a side without absorption.
+   * - ``thickness``
+     - Alternative to ``thickness_m``
+     - Nonnegative integer or six integers in the same order. On a standalone DG mesh each count represents the median tetrahedral edge length.
+
+PMLProps
+--------
+
+Existing scripts can specify the standalone absorber with this count-based command. Use ``PMLThickness(thickness_m=...)`` to keep physical thickness fixed during mesh refinement.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``thickness``
+     - Optional
+     - One nonnegative integer count shared by all six sides.
+   * - ``x0``, ``y0``, ``z0``, ``xmax``, ``ymax``, ``zmax``
+     - Alternative to ``thickness``
+     - Supply all six counts to set the sides independently.
+   * - ``formulation``
+     - ``None``
+     - Leave unset for the native Cartesian UPML.
+
+Material
+--------
+
+A material ID defines one scalar constitutive law. Assign one ID to an isotropic region or choose an ID for each Cartesian axis of a diagonal medium.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``id``
+     - Required
+     - Material name used by geometry or an imported volume mapping.
+   * - ``er``, ``mr``
+     - Required
+     - Positive relative permittivity and permeability.
+   * - ``se``, ``sm``
+     - Required
+     - Finite nonnegative electric conductivity (S/m) and magnetic conductivity (Ω/m).
+
+Electric dispersion
+-------------------
+
+Add poles to a previously declared material ID. In every command, ``material_ids`` lists the material names to update, ``poles`` gives the number of poles and each parameter list contains one value per pole. These inputs are shared with FDTD.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 35 35
+
+   * - Command
+     - Pole arguments
+     - Units and interpretation
+   * - ``AddDebyeDispersion``
+     - ``er_delta``, ``tau``
+     - Relative permittivity increment and relaxation time (s).
+   * - ``AddLorentzDispersion``
+     - ``er_delta``, ``omega``, ``delta``
+     - Relative permittivity increment, resonance frequency (Hz) and damping rate (1/s).
+   * - ``AddDrudeDispersion``
+     - ``omega``, ``alpha``
+     - Plasma frequency (Hz) and collision rate (1/s).
+
+MaterialFromDatabase
+--------------------
+
+Use a database entry whose resolved bulk properties satisfy the DG material law above.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``database``, ``material``
+     - Required
+     - Database name or local database path and the material entry key.
+   * - ``id``
+     - Entry name
+     - Optional local material ID used for geometry assignments.
+
+SurfaceImpedance
+----------------
+
+Assign the law to an opaque conductor or sheet by its ID. Imported meshes apply the same law through the physical surface mapping. See :doc:`impedance_surfaces` for the fitting options.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``id``
+     - Required
+     - Boundary-law identifier.
+   * - ``resistance``, ``preset``, ``conductivity``
+     - Supply one
+     - Constant surface resistance in ohms, a metal preset such as ``"copper"``, or bulk conductivity in S/m for a fitted metal law.
+   * - ``fit_frequency_range``
+     - For a metal fit
+     - Pair of positive frequencies in Hz covering the operating band.
+   * - ``fit_order``, ``fit_tolerance``, ``plot_fit``
+     - ``"auto"`` / ``0.002`` / ``False``
+     - Order and error tolerance for the rational fit, and a boolean to plot it.
+
+Native geometry objects
+-----------------------
+
+These constructors use the same physical dimensions as their FDTD counterparts. DGTD builds their boundaries in Gmsh. For bulk solids, supply ``material_id`` or pass three scalar material IDs in x, y and z order with ``material_ids``. Sheets take one wall ID. All coordinates and radii below are in metres. For overlapping solids, later additions take precedence.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 46 30
+
+   * - Object
+     - Arguments
+     - Interpretation
+   * - ``Box``
+     - ``p1``, ``p2``, ``material_id``
+     - Opposite corners.
+   * - ``Cylinder``
+     - ``p1``, ``p2``, ``r``, ``material_id``
+     - End centres and radius.
+   * - ``Cone``
+     - ``p1``, ``p2``, ``r1``, ``r2``, ``material_id``
+     - End centres and end radii.
+   * - ``Sphere``
+     - ``p1``, ``r``, ``material_id``
+     - Centre and radius.
+   * - ``Ellipsoid``
+     - ``p1``, ``xr``, ``yr``, ``zr``, ``material_id``
+     - Centre and three semiaxes.
+   * - ``CylindricalSector``
+     - ``normal``, ``ctr1``, ``ctr2``, ``extent1``, ``extent2``, ``r``, ``start``, ``end``, ``material_id``
+     - Axis, transverse centre, axial limits, radius, starting angle and angular sweep in degrees.
+   * - ``Helix``
+     - ``p1``, ``p2``, ``coil_radius``, ``wire_radius``, ``pitch``, ``turns``, ``handedness``, ``material_id``
+     - Axis direction from p1 to p2. Handedness is ``"r"`` or ``"l"``.
+   * - ``ThinWire``
+     - ``p1``, ``p2``, ``radius``
+     - PEC cylinder with a resolved physical radius.
+   * - ``Plate``
+     - ``p1``, ``p2``, ``material_id``
+     - Opposite corners of an axis-aligned sheet.
+   * - ``Triangle``
+     - ``p1``, ``p2``, ``p3``, ``thickness``, ``material_id``
+     - Three corners and extrusion thickness. Zero thickness gives a sheet.
+
+NTFFSurface
+-----------
+
+Collect equivalent currents on an axis-aligned box cutting through the tetrahedra. Use a homogeneous, lossless exterior and enclose all material contrasts for a closed surface.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``p1``, ``p2``, ``id``
+     - Required
+     - Lower and upper corners in global metres and the surface name.
+   * - ``origin``
+     - Box centre
+     - Global reference point in metres for far-field phase.
+   * - ``omit_faces``
+     - Empty
+     - Face names to exclude from the integral, chosen from ``x0``, ``xmax``, ``y0``, ``ymax``, ``z0`` and ``zmax``.
+
+NTFFFrequencyTransform
+----------------------
+
+Accumulate the DG traces at the requested frequencies.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``surface_id``, ``id``
+     - Required
+     - Existing surface name and unique transform name.
+   * - ``frequencies``
+     - Required
+     - Distinct frequency samples in Hz between zero and Nyquist.
+   * - ``window``
+     - ``"rectangular"``
+     - Time window for the transform. Port-normalized gain and efficiency require a rectangular window.
+   * - ``save_surface_dft``
+     - ``True``
+     - Store quadrature points, normals, weights and transformed electric and magnetic surface currents.
+   * - ``plane_wave_index``
+     - ``None``
+     - Select an enclosed TF/SF plane wave by its zero-based declaration index. RCS requires a single excitation in the model. See :ref:`dgtd-scattered-plane-wave`.
+
+NTFFFarField
+------------
+
+Sample the complex far field at paired observation angles.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``theta``, ``phi``
+     - Required
+     - Polar angle from +z (0–180°) and azimuth from +x toward +y. Supply scalars or broadcastable arrays in degrees.
+   * - ``transform_id``, ``id``
+     - Required / automatic
+     - Transform name and optional name for the output.
+   * - ``outputs``
+     - ``Etheta``, ``Ephi``
+     - Sequence of field components or derived quantities such as ``directivity_dbi`` or ``realized_gain_dbi``. Gain and efficiency require ``NTFFAntennaPorts``.
+
+NTFFFarFieldArray
+-----------------
+
+Sample a product grid of polar angles and azimuths. This is an array of observation directions.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``theta_start``, ``theta_stop``, ``theta_step``
+     - Required
+     - First and last polar angles (degrees) and positive increment.
+   * - ``phi_start``, ``phi_stop``, ``phi_step``
+     - Required
+     - First and last azimuths (degrees) and positive increment.
+   * - ``transform_id``, ``id``, ``outputs``
+     - As for ``NTFFFarField``
+     - Transform name, optional output name and quantities to record.
+
+NTFFAntennaPorts
+----------------
+
+Use incident and accepted power from the region’s ports to normalize antenna gain and efficiency.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``transform_id``
+     - Required
+     - Name of a rectangular-window frequency transform.
+   * - ``port_ids``
+     - Required
+     - Distinct local output IDs of the antenna ports, e.g. ``('port1',)``. Each transform frequency must be sampled at every associated eigenmode port.
+
+Field sampling arguments
+------------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 19 32 49
+
+   * - Object
+     - Arguments
+     - DGTD interpretation
+   * - ``Rx``
+     - ``p1``, optional ``id`` and ``outputs``
+     - Point in global metres. Select any of Ex, Ey, Ez, Hx, Hy and Hz. The default stores all six.
+   * - ``RxArray``
+     - ``p1``, ``p2``, ``dl``
+     - Lower and upper coordinates and spacing along each axis, in metres. Equal endpoints select one point on that axis.
+   * - ``Snapshot``
+     - ``p1``, ``p2``, ``dl``, ``filename``, ``iterations`` or ``time``, optional ``outputs`` and ``fileext``
+     - Cartesian sampling volume in metres. Select a zero-based iteration or time in seconds. The default file format is ``.vtkhdf``.

@@ -50,7 +50,7 @@ from gprMax.ntff.evaluator import (
 )
 from gprMax.ntff.frequency_domain import (
     HANN_END_FRACTION,
-    WINDOWS,
+    WINDOWS as WINDOWS,
     KSIRFrequencyDomainMonitor,
     _evaluate_component_with_closure,
 )
@@ -747,22 +747,25 @@ def validate_tfsf_subgrid_enclosure(model) -> None:
                 )
 
 
-def _validate_ntff_subgrid_enclosure(model, compiled_surfaces) -> None:
-    """Prevent a main-grid NTFF surface cutting an HSG coupling region."""
+def _check_subgrid_bounds(surface_id, lower, upper, name, outer_lower, outer_upper):
+    if _boxes_overlap(lower, upper, outer_lower, outer_upper) and not (
+        np.all(lower < outer_lower) and np.all(upper > outer_upper)
+    ):
+        raise ValueError(
+            f"NTFF surface {surface_id!r} must strictly enclose the "
+            f"complete outer coupling surface of subgrid {name!r}, "
+            "or be disjoint from it."
+        )
 
+
+def _validate_ntff_subgrid_enclosure(model, compiled_surfaces) -> None:
+    """Keep main-grid NTFF surfaces clear of Yee subgrid coupling boundaries."""
+    boxes = [(sg.name, *_subgrid_outer_bounds(sg, model.G, physical=True)) for sg in model.subgrids]
     for surface_id, compiled in compiled_surfaces.items():
         sample_surface = next(iter(compiled.surfaces.values()))
         lower, upper = _completed_logical_bounds(sample_surface, compiled.closure)
-        for subgrid in model.subgrids:
-            outer_lower, outer_upper = _subgrid_outer_bounds(subgrid, model.G, physical=True)
-            if not _boxes_overlap(lower, upper, outer_lower, outer_upper):
-                continue
-            if not (np.all(lower < outer_lower) and np.all(upper > outer_upper)):
-                raise ValueError(
-                    f"NTFF surface {surface_id!r} must strictly enclose the "
-                    f"complete outer coupling surface of subgrid {subgrid.name!r}, "
-                    "or be disjoint from it."
-                )
+        for box in boxes:
+            _check_subgrid_bounds(surface_id, lower, upper, *box)
 
 
 def validate_ntff_source_enclosure(model, grid) -> None:
@@ -781,15 +784,41 @@ def validate_ntff_source_enclosure(model, grid) -> None:
         ("magneticfrillsources", "E"),
     )
     for monitor in grid.ntff_monitors:
-        open_faces = getattr(monitor, "external_source_faces", ())
-        if getattr(monitor, "allow_external_sources", False) and not open_faces:
-            continue
         surfaces = getattr(monitor, "surfaces", None)
         if not surfaces:
             continue
         surface = next(iter(surfaces.values()))
         closure = monitor.closure
         lower, upper = _completed_logical_bounds(surface, closure)
+        open_faces = getattr(monitor, "external_source_faces", ())
+        external = getattr(monitor, "allow_external_sources", False) and not open_faces
+        # Imported Gmsh volumes need not specify p1/p2. Check the actual
+        # coupling box once the mesh is available, even for scattering runs.
+        if getattr(grid, "dgtd_geometry", None) is not None:
+            link = grid.dgtd_geometry.link
+            region = grid.dgtd_region
+            lo, hi = link.lo * grid.dl, link.hi * grid.dl
+            _check_subgrid_bounds(monitor.name, lower, upper, region.id, lo, hi)
+            # A disjoint closed monitor cannot contain any native DG drive.
+            # These sources never appear in the Yee source lists below.
+            if not external and not open_faces and not _boxes_overlap(lower, upper, lo, hi):
+                from gprMax.dgtd.plane_wave import PLANE_WAVES
+                from gprMax.user_objects import cmds_multiuse as multi
+
+                drives = (
+                    *PLANE_WAVES,
+                    multi.VoltageSource,
+                    multi.TransmissionLine,
+                    multi.NetworkExcitation,
+                    multi.EigenmodeExcitation,
+                )
+                children = getattr(grid, "dgtd_case_children", region.runtime_children)
+                if any(isinstance(obj, drives) for obj in children):
+                    raise ValueError(
+                        f"NTFF monitor {monitor.name!r} must enclose driven DGTD subgrid {region.id!r}."
+                    )
+        if external:
+            continue
         offenders = []
         for source_grid in (model.G, *model.subgrids):
             grid_name = "main grid" if source_grid is model.G else f"subgrid {source_grid.name!r}"

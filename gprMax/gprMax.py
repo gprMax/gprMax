@@ -87,12 +87,13 @@ help_msg = {
     "metal": "(list/bool, opt): Flag to use Apple Metal or list of Apple Metal GPU device ID(s) for specific GPU card(s).",
     "cpu_precision": (
         "(str, opt): Precision (single/double) for the CPU solver. Defaults to single to"
-        " preserve memory - ignored if a GPU solver is used. Refining subgrids force double;"
-        " ratio-one equal-resolution regions inherit this setting."
+        " preserve memory. Ignored if a GPU solver is used. Refining Yee subgrids force"
+        " double. Ratio-one regions and the Yee grid hosting DGTD inherit this setting."
     ),
     "gpu_precision": (
         "(str, opt): Precision (single/double) for the CUDA/OpenCL/Metal solvers. Defaults"
-        " to single. Ignored if the CPU solver is used. Subgridding is currently CPU-only."
+        " to single. Ignored if the CPU solver is used. On CUDA this controls the Yee"
+        " grid precision for DGTD subgrids. The DGTD fields use double precision."
     ),
     "subgrid": "(bool, opt): Flag to use sub-gridding.",
     "autotranslate": (
@@ -208,12 +209,14 @@ def run(
             Metal GPU device ID(s) for specific GPU card(s).
         cpu_precision: optional string, "single" or "double", precision
             for the CPU solver. Defaults to "single" to preserve memory -
-            ignored if a GPU solver is used. Refining subgrids force double;
-            ratio-one equal-resolution regions inherit this setting.
+            ignored if a GPU solver is used. Refining Yee subgrids force
+            double. Ratio-one regions and the Yee grid hosting DGTD inherit
+            this setting.
         gpu_precision: optional string, "single" or "double", precision
             for the CUDA/OpenCL/Metal solvers. Defaults to "single".
-            Ignored if the CPU solver is used. Subgridding is currently
-            CPU-only.
+            Ignored if the CPU solver is used. On CUDA this controls the
+            Yee grid precision for DGTD subgrids. The DGTD fields use
+            double precision.
         subgrid: optional boolean to use sub-gridding.
         autotranslate: optional boolean for sub-gridding to auto
             translate objects with main grid coordinates to their

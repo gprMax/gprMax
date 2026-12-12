@@ -1,0 +1,570 @@
+"""Public declarations, signed CAD and native DG outputs on each Yee host."""
+
+import json
+from importlib.util import find_spec
+from types import SimpleNamespace
+
+import h5py
+import numpy as np
+import pytest
+
+import gprMax as g
+import gprMax.config as config
+from gprMax.dgtd.operator import read_mesh
+from gprMax.materials import Material
+
+BOX = """
+SetFactory("OpenCASCADE");
+Box(1)={36,36,36,12,12,12};
+s()=Boundary{Volume{1};};
+Physical Volume("free_space")={1}; Physical Surface("yee")={s()};
+"""
+
+
+@pytest.mark.parametrize("value", [1, np.nan, np.inf, -np.inf, None, "off", False])
+def test_invalid_rcs_floor(value):
+    with pytest.raises(ValueError, match="rcs_incident_floor_db"):
+        g.DGTDSolver(rcs_incident_floor_db=value)
+
+
+@pytest.mark.parametrize("field", ["state", "boundary_h", "polarization"])
+def test_nonfinite_coupled_state_is_rejected(field):
+    from gprMax.dgtd.runtime import DGTDRuntime
+
+    state = np.zeros((1 << 20) + 1)
+    fields = {"state": state, "boundary_h": np.zeros(3), "polarization": np.zeros(4)}
+    runtime = SimpleNamespace(
+        state=state, boundary_h=fields["boundary_h"], histories=[fields["polarization"]]
+    )
+    DGTDRuntime.validate_final_fields(runtime)
+    fields[field][-1] = np.inf
+    with pytest.raises(FloatingPointError, match="coupled DGTD"):
+        DGTDRuntime.validate_final_fields(runtime)
+
+
+def test_solver_defaults_are_resolved_by_the_domain():
+    bounds = dict(p1=(0.03,) * 3, p2=(0.06,) * 3)
+    solver = g.DGTDSolver(field_order=3)
+    for cls, integrator in ((g.SubGridDGTD, "verlet"), (g.DGTDDomain, "rk4")):
+        region = cls(**bounds)
+        region.add(g.Box(**bounds, material_id="free_space"))
+        region.add(g.DGTDMesh(max_frequency=3e9))
+        region.add(solver)
+        spec = region.make_spec()
+        assert spec.order == 3 and spec.time_integrator == integrator
+        assert spec.courant == 0.75
+
+
+@pytest.mark.parametrize("value", [True, False, 0, 1.1, np.inf, np.nan, "auto"])
+def test_invalid_courant(value):
+    with pytest.raises(ValueError, match="courant"):
+        g.DGTDSolver(courant=value)
+
+
+@pytest.mark.parametrize("method", ["rk4", "ab3", "lts-ab3", "verlet", "lts-verlet"])
+def test_integrator_dependent_courant(method):
+    owner = g.SubGridDGTD if method.endswith("verlet") else g.DGTDDomain
+    for value in (None, 0.32):
+        region = owner((0.03,) * 3, (0.06,) * 3)
+        region.add(g.Box(p1=region.p1, p2=region.p2, material_id="free_space"))
+        region.add(g.DGTDMesh(max_frequency=3e9))
+        region.add(g.DGTDSolver(time_integrator=method, courant=value))
+        default = 0.25 if method.endswith("ab3") else 0.75
+        assert region.make_spec().courant == (default if value is None else value)
+
+
+@pytest.mark.parametrize("integrator", ["rk4", "ab3", "lts-ab3"])
+def test_dgtd_subgrid_rejects_standalone_only_integrators(integrator):
+    region = g.SubGridDGTD((0.03,) * 3, (0.06,) * 3)
+    region.add(g.DGTDMesh(max_frequency=3e9))
+    with pytest.raises(ValueError, match="DGTD subgrid"):
+        region.add(g.DGTDSolver(time_integrator=integrator))
+        region.make_spec()
+
+
+@pytest.fixture
+def short_tet(tmp_path):
+    if find_spec("gmsh") is None:
+        pytest.skip("Reading the .msh fixture requires Gmsh")
+    mesh = tmp_path / "short.msh"
+    mesh.write_text(
+        """$MeshFormat
+2.2 0 8
+$EndMeshFormat
+$PhysicalNames
+2
+2 1 "pec"
+3 2 "free_space"
+$EndPhysicalNames
+$Nodes
+4
+1 0 0 0
+2 10 0 0
+3 0 10 0
+4 0 0 5
+$EndNodes
+$Elements
+5
+1 2 2 1 1 1 2 3
+2 2 2 1 1 1 2 4
+3 2 2 1 1 1 3 4
+4 2 2 1 1 2 3 4
+5 4 2 2 2 1 2 3 4
+$EndElements
+"""
+    )
+    return mesh
+
+
+@pytest.mark.parametrize("method", ["ab3", "lts-ab3"])
+def test_ab3_default_courant_damps_a_short_pec_tet(tmp_path, method, short_tet):
+    """A 2:2:1 P1 PEC tet has a negative mode beyond the old AB3 step."""
+    scene = g.Scene()
+    scene.add(g.TimeWindow(time=4e-10))
+    scene.add(g.OMPThreads(n=1))
+    region = g.DGTDDomain()
+    region.add(g.GmshGeometry(short_tet, length_scale=1e-3))
+    region.add(g.DGTDSolver(field_order=1, time_integrator=method))
+    point = (0.002, 0.002, 0.001)
+    region.add(g.Waveform(wave_type="ricker", amp=1, freq=20e9, id="pulse"))
+    region.add(
+        g.VoltageSource(
+            p1=point, polarisation="x", waveform_id="pulse", resistance=1000, start=0, stop=1.5e-10
+        )
+    )
+    region.add(g.Rx(p1=point, outputs=["Ex"]))
+    scene.add(region)
+    g.run(
+        scenes=[scene],
+        outputfile=tmp_path / "pulse",
+        cpu_precision="double",
+        hide_progress_bars=True,
+        log_level=40,
+    )
+    with h5py.File(tmp_path / "pulse.h5") as h:
+        ex = abs(h["rxs/rx1/Ex"][:])
+        t = np.arange(len(ex)) * h.attrs["dt"]
+        assert ex[t < 1.5e-10].max() > 1
+        assert ex[t >= 3e-10].max() < 1e-5
+
+
+@pytest.mark.parametrize("method", ["rk4", "ab3", "lts-ab3"])
+def test_standalone_output_records_fitted_walls_and_fine_step(tmp_path, method, short_tet):
+    scene = g.Scene()
+    scene.add(g.TimeWindow(iterations=12))
+    scene.add(g.OMPThreads(n=1))
+    region = g.DGTDDomain(id="coated")
+    region.add(g.GmshGeometry(short_tet, length_scale=1e-3, boundaries={"pec": "film"}))
+    region.add(
+        g.SurfaceImpedance(id="film", preset="copper", fit_frequency_range=(1e9, 10e9), fit_order=3)
+    )
+    region.add(g.DGTDSolver(field_order=1, time_integrator=method))
+    region.add(g.Waveform(wave_type="sine", amp=1, freq=4e9, id="tone"))
+    region.add(g.VoltageSource((0.002, 0.002, 0.001), "x", 0, "tone", id="gap"))
+    scene.add(region)
+    g.run(scenes=[scene], outputfile=tmp_path / "wall", hide_progress_bars=True, log_level=40)
+    with h5py.File(tmp_path / "wall.h5") as h:
+        dg = h["dgtd"]
+        assert dg.attrs["id"] == "coated" and dg.attrs["mesh_mode"] == "imported"
+        assert json.loads(dg.attrs["boundaries"]) == {"pec": "film"}
+        assert len(json.loads(dg.attrs["impedance_sha256"])["pec"]) == 64
+        assert len(json.loads(dg["impedance_models"].asstr()[()])["pec"]["A"]) == 3
+        np.testing.assert_array_equal(dg["volume_properties"][0], [1, 0, 1, 0])
+        stride = 2 if method == "lts-ab3" else 1
+        assert dg.attrs["integration_dt"] * stride == h.attrs["dt"]
+        current = h["ports/gap/Itotal"][:]
+        assert np.isfinite(current).all() and current[-1] != 0
+
+
+@pytest.mark.parametrize("integrator", ["auto", "verlet", "lts-verlet"])
+def test_native_voltage_source_preserves_subgrid_integrator(integrator):
+    region = g.SubGridDGTD((0.03,) * 3, (0.06,) * 3)
+    region.add(g.DGTDMesh(max_frequency=3e9))
+    region.add(
+        g.VoltageSource(p1=(0.045,) * 3, polarisation="z", resistance=50, waveform_id="feed")
+    )
+    region.add(g.DGTDSolver(time_integrator=integrator))
+    assert region.make_spec().time_integrator == ("verlet" if integrator == "auto" else integrator)
+
+
+@pytest.mark.parametrize("method", ["verlet", "lts-verlet"])
+def test_verlet_requires_a_dgtd_subgrid(method):
+    bounds = dict(p1=(0.03,) * 3, p2=(0.06,) * 3)
+    region = g.SubGridDGTD(**bounds)
+    region.add(g.DGTDMesh(max_frequency=3e9))
+    region.add(g.DGTDSolver(time_integrator=method))
+    assert region.make_spec().time_integrator == method
+
+    standalone = g.DGTDDomain(**bounds)
+    standalone.add(g.Box(**bounds, material_id="free_space"))
+    standalone.add(g.DGTDMesh(max_frequency=3e9))
+    with pytest.raises(ValueError, match="(?i)verlet"):
+        standalone.add(g.DGTDSolver(time_integrator=method))
+        standalone.make_spec()
+
+
+@pytest.mark.parametrize(
+    "child",
+    [
+        g.HertzianDipole(p1=(0.045,) * 3, polarisation="z", waveform_id="feed"),
+        g.PMLThickness(thickness_m=0.012),
+    ],
+)
+def test_dgtd_subgrid_rejects_host_only_objects(child):
+    region = g.SubGridDGTD((0.03,) * 3, (0.06,) * 3)
+    region.add(g.DGTDMesh(max_frequency=3e9))
+    with pytest.raises(ValueError, match=type(child).__name__):
+        region.add(child)
+        region.make_spec()
+
+
+def test_dgtd_subgrid_rejects_coupling_options_and_nesting():
+    bounds = dict(p1=(0.03,) * 3, p2=(0.06,) * 3)
+    for option in (
+        "coupling",
+        "exchange",
+        "trace",
+        "interior_flux",
+        "is_os_sep",
+        "absorber",
+        "magnetic_space",
+    ):
+        with pytest.raises(TypeError, match="unexpected keyword"):
+            g.SubGridDGTD(**bounds, **{option: None})
+    region = g.SubGridDGTD(**bounds)
+    with pytest.raises(TypeError, match="dgtd"):
+        g.SubGridHSG(**bounds, id="fine", dgtd=region)
+    with pytest.raises(ValueError):
+        g.SubGridHSG(**bounds, id="fine").add(region)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
+def test_dgtd_subgrid_rectangular_mesh_roundtrip(tmp_path):
+    spacing = np.array([0.002, 0.003, 0.004])
+    bounds = np.array([[9, 8, 10], [15, 17, 14]]) * spacing
+    for stage in ("build", "import"):
+        scene = g.Scene()
+        scene.add(g.Domain(p1=tuple(28 * spacing)))
+        scene.add(g.Discretisation(p1=tuple(spacing)))
+        scene.add(g.TimeWindow(iterations=2))
+        scene.add(g.PMLThickness(thickness=3))
+        scene.add(g.OMPThreads(n=2))
+        region = g.SubGridDGTD(*bounds)
+        if stage == "build":
+            region.add(g.DGTDMesh(preset="coarse", max_frequency=2e9, max_size=0.008))
+        else:
+            region.add(g.GmshGeometry(tmp_path / "build.dgtd.msh"))
+        scene.add(region)
+        g.run(
+            scenes=[scene],
+            outputfile=tmp_path / stage,
+            geometry_only=(stage == "build"),
+            cpu_precision="double",
+            hide_progress_bars=True,
+        )
+    with h5py.File(tmp_path / "import.h5") as handle:
+        result = handle["dgtd"]
+        vertices = result["vertices"][:]
+        np.testing.assert_allclose([vertices.min(axis=0), vertices.max(axis=0)], bounds)
+        assert result.attrs["mesh_mode"] == "imported"
+        assert result.attrs["coupling"] == "dgtd_subgrid"
+
+
+def test_nine_presets_and_degree(tmp_path):
+    geo = tmp_path / "box.geo"
+    geo.write_text(BOX)
+    counts = []
+    for preset in g.DGTDMesh.presets:
+        owner = g.DGTDDomain()
+        owner.add(g.GmshGeometry(geo, length_scale=0.001))
+        owner.add(g.DGTDMesh(preset))
+        owner.add(g.EigenmodeBand(id="band", fmin=1e9, fmax=5e9, points=3))
+        spec = owner.make_spec()
+        assert spec.order == 2
+        assert spec.mesh_sizing.max_frequency == 5e9
+        counts.append(spec.mesh_sizing.resolution(spec.order))
+    assert len(counts) == 9 and np.all(np.diff(counts) > 0)
+    fine = g.DGTDMesh("very fine", growth_rate=1.55)
+    assert fine.preset == "extra_fine" and fine.sizing(1e9).growth_rate == 1.55
+    owner.add(g.DGTDSolver(field_order=4))
+    p4 = owner.make_spec()
+    assert p4.order == 4 and p4.mesh_sizing == spec.mesh_sizing
+    assert g.DGTDMesh("very coarse").preset == "extra_coarse"
+
+
+def test_mesh_sizing_includes_receiver_convergence_band(tmp_path):
+    geo = tmp_path / "box.geo"
+    geo.write_text(BOX)
+    owner = g.DGTDDomain()
+    owner.add(g.GmshGeometry(geo, length_scale=0.001))
+    owner.add(g.Rx(p1=(0.001,) * 3, outputs=["Ex"]))
+    owner.add(g.DGTDSolver(convergence=g.DGTDConvergence(frequencies=(1e9, 6e9))))
+    assert owner.make_spec().mesh_sizing.max_frequency == 6e9
+    owner.add(g.Waveform(wave_type="ricker", amp=1, freq=2e9, id="pulse"))
+    assert owner.make_spec().mesh_sizing.max_frequency == 8e9
+    owner.add(g.DGTDMesh(max_frequency=5e9))
+    assert owner.make_spec().mesh_sizing.max_frequency == 5e9
+
+
+def test_imported_cad_sizing(tmp_path):
+    geo = tmp_path / "box.geo"
+    geo.write_text(BOX)
+    owner = g.SubGridDGTD()
+    owner.add(g.GmshGeometry(geo))
+    owner.add(g.DGTDMesh(preset=None, match_yee=True))
+    spec = owner.make_spec()
+    assert spec.mesh_sizing is None and spec.match_yee
+    with pytest.raises(ValueError, match="CAD-only"):
+        g.DGTDMesh(preset=None, max_size=1e-3)
+
+
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
+def test_host_ntff_checks_imported_dgtd_subgrid_without_explicit_bounds(tmp_path):
+    geo = tmp_path / "box.geo"
+    geo.write_text(BOX)
+    region = g.SubGridDGTD(id="device")
+    region.add(g.GmshGeometry(geo, length_scale=0.001))
+    region.add(g.DGTDMesh(preset=None))
+    scene = g.Scene()
+    for obj in (
+        g.Domain(p1=(0.09,) * 3),
+        g.Discretisation(p1=(0.003,) * 3),
+        g.TimeWindow(iterations=8),
+        g.PMLThickness(thickness=4),
+        g.OMPThreads(2),
+        region,
+        g.NTFFSurface(p1=(0.024,) * 3, p2=(0.042,) * 3, id="cut"),
+        g.NTFFFrequencyTransform(surface_id="cut", id="xf", frequencies=[2e9]),
+    ):
+        scene.add(obj)
+    with pytest.raises(ValueError, match="coupling surface of subgrid 'device'"):
+        g.run(scenes=[scene], geometry_only=True, outputfile=tmp_path / "cut", log_level=40)
+
+
+@pytest.mark.parametrize("owner_type", [g.DGTDDomain, g.SubGridDGTD])
+def test_port_requires_termination(tmp_path, owner_type):
+    geo = tmp_path / "box.geo"
+    geo.write_text(BOX if owner_type is g.SubGridDGTD else BOX.replace('"yee"', '"pec"'))
+    owner = owner_type()
+    owner.add(g.GmshGeometry(geo))
+    owner.add(g.DGTDMesh(preset=None))
+    owner.add(g.EigenmodePort(port=1, p1=(36, 36, 36), p2=(48, 48, 36), direction="+", modes=1))
+    with pytest.raises(ValueError, match="VirtualWaveguide or pml_backing"):
+        owner.make_spec()
+    owner.add(g.VirtualWaveguide(port=1, length_cells=10, pml_cells=4, source_clearance_cells=2))
+    owner.make_spec()
+
+
+def test_closed_yee_ntff_requires_the_driven_dg_volume_inside():
+    from gprMax.ntff.closures import ResolvedKSIRClosure
+    from gprMax.ntff.interface import validate_ntff_source_enclosure
+    from gprMax.ntff.surfaces import build_component_surface
+
+    region = g.SubGridDGTD((0.06,) * 3, (0.09,) * 3, id="device")
+    link = SimpleNamespace(lo=np.full(3, 6), hi=np.full(3, 9))
+    grid = SimpleNamespace(
+        dl=(0.01,) * 3, dgtd_region=region, dgtd_geometry=SimpleNamespace(link=link)
+    )
+    model = SimpleNamespace(G=grid, subgrids=[])
+    closure = ResolvedKSIRClosure("closed", (), (), True, True)
+
+    def check(lower, upper):
+        surface = build_component_surface("Ez", (lower,) * 3, (upper,) * 3, grid.dl, (25,) * 3)
+        grid.ntff_monitors = [
+            SimpleNamespace(name="box", surfaces={"Ez": surface}, closure=closure)
+        ]
+        validate_ntff_source_enclosure(model, grid)
+
+    check(12, 18)  # A passive box can be disjoint.
+    region.add(
+        g.VoltageSource(p1=(0.075,) * 3, polarisation="x", resistance=50, waveform_id="feed")
+    )
+    check(3, 12)
+    with pytest.raises(ValueError, match="device"):
+        check(12, 18)
+
+
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
+def test_signed_domain_measured_bounds(tmp_path, monkeypatch):
+    geo = tmp_path / "negative.geo"
+    geo.write_text(BOX.replace("36,36,36", "-6,-6,-6").replace('"yee"', '"pec"'))
+    monkeypatch.setattr(
+        config, "sim_config", SimpleNamespace(em_consts=config.SimulationConfig.em_consts)
+    )
+    origin = (-0.010, 0.020, 0.001)
+    owner = g.DGTDDomain(p1=np.subtract(origin, 0.006), p2=np.add(origin, 0.006))
+    owner.add(g.GmshGeometry(geo, length_scale=0.001, origin=origin))
+    owner.add(g.DGTDMesh(max_frequency=1e9, max_size=0.006, boundary_size=0.003))
+    mesh = read_mesh(owner.make_spec(), materials=[Material(0, "free_space")], export=True)
+    np.testing.assert_allclose(mesh["vertices"].min(axis=0), owner.p1)
+    np.testing.assert_allclose(mesh["vertices"].max(axis=0), owner.p2)
+    preview = tmp_path / "preview.msh"
+    preview.write_bytes(mesh["msh_file"])
+    local = g.DGTDDomain()
+    local.add(g.GmshGeometry(preview, length_scale=0.001))
+    unplaced = read_mesh(local.make_spec())
+    np.testing.assert_allclose(unplaced["vertices"] + origin, mesh["vertices"])
+    saved = g.DGTDDomain(owner.p1, owner.p2)
+    saved.add(g.GmshGeometry(preview, length_scale=0.001, origin=origin))
+    imported = read_mesh(saved.make_spec())
+    for key in ("vertices", "tet", "tri", "tet_group", "tri_group", "tet_names", "tri_names"):
+        np.testing.assert_array_equal(imported[key], mesh[key])
+    assert json.loads(str(mesh["mesh_sizing"]))["boundary_size"] == 0.003
+    wrong = g.DGTDDomain(p1=(0,) * 3, p2=(0.012,) * 3)
+    wrong.add(owner.geometry)
+    wrong.add(owner.mesh)
+    with pytest.raises(ValueError, match="mesh bounds"):
+        read_mesh(wrong.make_spec(), materials=[Material(0, "free_space")])
+
+
+@pytest.mark.parametrize(
+    "origin", [1, (1, 2), (1, 2, 3, 4), (0, np.nan, 0), (np.inf, 0, 0), ("a", "b", "c")]
+)
+def test_invalid_geometry_origin(origin):
+    with pytest.raises(ValueError, match="origin"):
+        g.GmshGeometry("box.geo", origin=origin)
+
+
+def _run_coupled(tmp_path, drive, gpu=None, order=2, method="auto", precision="double"):
+    geo = tmp_path / "dk.geo"
+    geo.write_text(BOX.replace("36,36,36", "-6,-6,-6"))
+    scene = g.Scene()
+    for obj in (
+        g.Domain(p1=(0.09,) * 3),
+        g.Discretisation(p1=(0.003,) * 3),
+        g.TimeWindow(iterations=32),
+        g.TimeStepStabilityFactor(f=0.5),
+        g.PMLThickness(thickness=4),
+        g.OMPThreads(2),
+        g.Rx(p1=(0.057, 0.042, 0.042), outputs=["Ez"]),
+    ):
+        scene.add(obj)
+    region = g.SubGridDGTD((0.036,) * 3, (0.048,) * 3, id="core")
+    if method == "lts-verlet":
+        with geo.open("a") as cad:
+            cad.write("Point(99)={2,2,2}; Point(100)={2.5,2,2}; Point{99,100} In Volume{1};\n")
+    region.add(g.DGTDSolver(field_order=order, time_integrator=method))
+    region.add(g.GmshGeometry(geo, length_scale=0.001, origin=(0.042,) * 3))
+    region.add(g.DGTDMesh("coarse", match_yee=True))
+    waveform = g.Waveform(wave_type="sine", freq=2e9, amp=1, id="drive")
+    native = drive != "host"
+    (region if native else scene).add(waveform)
+    if drive in ("voltage", "hard"):
+        region.add(
+            g.VoltageSource(
+                p1=(0.042,) * 3,
+                polarisation="z",
+                resistance=0 if drive == "hard" else 500,
+                waveform_id="drive",
+                id="feed",
+            )
+        )
+        signal = "ports/feed/Vtotal"
+    elif drive == "line":
+        region.add(
+            g.TransmissionLine(
+                p1=(0.042,) * 3, polarisation="z", resistance=500, waveform_id="drive"
+            )
+        )
+        signal = "tls/tl1/Vtotal"
+    elif drive == "network":
+        region.add(
+            g.RationalNetwork(
+                "load",
+                conductance=0.002,
+                capacitance=1e-14,
+                poles=(-1e10 + 2e10j, -1e10 - 2e10j),
+                residues=(1e7, 1e7),
+            )
+        )
+        region.add(g.NetworkTerminal((0.042,) * 3, "z", "load", "feed"))
+        region.add(g.NetworkExcitation("feed", "drive"))
+        region.add(g.NetworkPort("feed", spectrum_limit="nyquist"))
+        signal = "ports/feed/Vtotal"
+    else:
+        scene.add(g.HertzianDipole(p1=(0.024, 0.042, 0.042), polarisation="z", waveform_id="drive"))
+        region.add(g.Rx(p1=(0.042,) * 3, outputs=["Ez"]))
+        signal = "rxs/rx1/Ez"
+    region.add(g.NTFFSurface(p1=(0.038,) * 3, p2=(0.046,) * 3, id="box"))
+    region.add(g.NTFFFrequencyTransform(surface_id="box", id="xf", frequencies=[2e9]))
+    region.add(g.NTFFFarField(theta=90, phi=0, transform_id="xf", id="broadside"))
+    scene.add(region)
+    output = tmp_path / (("cpu" if gpu is None else "gpu") + "_" + precision)
+    g.run(
+        scenes=[scene],
+        outputfile=output,
+        autotranslate=True,
+        gpu=None if gpu is None else [gpu],
+        cpu_precision=precision,
+        gpu_precision=precision,
+        hide_progress_bars=True,
+        log_level=40,
+    )
+    with h5py.File(output.with_suffix(".h5")) as h5:
+        group = h5["dgtd"]
+        assert group.attrs["id"] == "core"
+        assert group.attrs["coupling"] == "dgtd_subgrid"
+        assert group.attrs["yee_exchange"] == "dgtd_subgrid"
+        assert group.attrs["yee_trace"] == "mass_corrected"
+        assert group.attrs["interior_flux"] == "centered"
+        assert group.attrs["magnetic_space"] == "nodal"
+        assert group.attrs["time_integrator"] == ("verlet" if method == "auto" else method)
+        assert group.attrs["integration_dt"] == group.attrs["dt"]
+        if method == "lts-verlet":
+            assert set(group["element_time_stride"][:]) == {1, 2}
+        np.testing.assert_array_equal(group.attrs["origin"], (0.042,) * 3)
+        np.testing.assert_allclose(group["vertices"][:].min(axis=0), region.p1)
+        assert group.attrs["order"] == order
+        assert json.loads(group.attrs["mesh_sizing"])["preset"] == "coarse"
+        received = group[signal][:]
+        transmitted = h5["rxs/rx1/Ez"][:]
+        assert transmitted.dtype == (np.float32 if precision == "single" else np.float64)
+        far_field = group["ntff/box/frequency/xf/far_field/broadside/fields/Etheta"][:]
+        assert len(received) == 32 and np.isfinite(received).all() and np.max(abs(received)) > 0
+        assert np.isfinite(transmitted).all() and np.max(abs(transmitted)) > 0
+        assert np.isfinite(far_field).all() and np.max(abs(far_field)) > 0
+        traces = [received, transmitted, far_field]
+        if drive == "network":
+            traces.append(group["ports/feed/Inetwork"][:])
+        if drive == "hard":
+            time = np.arange(32) * h5.attrs["dt"]
+            np.testing.assert_allclose(received, np.sin(2 * np.pi * 2e9 * time), atol=1e-14)
+            traces.append(group["ports/feed/Itotal"][:])
+        return traces
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
+@pytest.mark.parametrize("drive", ["host", "voltage", "hard", "line", "network"])
+@pytest.mark.parametrize("method", ["auto", "lts-verlet"])
+def test_coupled_api(tmp_path, drive, method):
+    _run_coupled(tmp_path, drive, method=method)
+
+
+@pytest.mark.gpu
+@pytest.mark.integration
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
+@pytest.mark.parametrize(
+    "drive,order",
+    [("host", 2), ("voltage", 2), ("voltage", 4), ("network", 2), ("hard", 2), ("line", 2)],
+)
+@pytest.mark.parametrize("method", ["verlet", "lts-verlet"])
+def test_coupled_api_cuda(tmp_path, drive, order, gpu_device, method):
+    cpu = _run_coupled(tmp_path, drive, order=order, method=method)
+    gpu = _run_coupled(tmp_path, drive, gpu_device, order, method)
+    for expected, actual in zip(cpu, gpu):
+        np.testing.assert_allclose(actual, expected, rtol=1e-7, atol=np.max(abs(expected)) * 1e-8)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
+@pytest.mark.parametrize("method", ["verlet", "lts-verlet"])
+@pytest.mark.parametrize("backend", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+def test_single_precision_yee_exchange(tmp_path, request, method, backend):
+    """Exercise both directions across a single-precision Yee interface."""
+    gpu = request.getfixturevalue("gpu_device") if backend == "cuda" else None
+    reference = _run_coupled(tmp_path, "network", method=method)
+    mixed = _run_coupled(tmp_path, "network", gpu=gpu, method=method, precision="single")
+    for expected, actual in zip(reference, mixed):
+        np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=np.max(abs(expected)) * 1e-5)

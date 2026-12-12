@@ -1,0 +1,486 @@
+*************************
+Theory of the DGTD solver
+*************************
+
+In a Yee grid, an electric edge and its surrounding magnetic samples enter
+a discrete circulation. In a tetrahedral discontinuous Galerkin time-domain
+(DGTD) mesh, each element carries a polynomial for each field component.
+The two elements at a face can therefore give different tangential fields.
+The standalone solver uses a Maxwell Riemann solver to supply a common
+trace to both elements while keeping the volume mass matrix local.
+The runnable antenna model is in :doc:`DGTD`. A DGTD subgrid uses
+centered interior traces, local damping within port absorbers and an
+alternating trace at the Yee boundary. See :doc:`DGTD_subgrid_theory`
+for the coupled equations.
+
+Maxwell fields on a tetrahedron
+===============================
+
+Let :math:`K` be a straight-sided tetrahedron with constant scalar
+:math:`\epsilon,\mu,\sigma_e,\sigma_m`. In the absence of impressed sources
+the evolution equations are
+
+.. math::
+
+   \epsilon\,\partial_t\mathbf E=\nabla\times\mathbf H-\sigma_e\mathbf E,
+   \qquad
+   \mu\,\partial_t\mathbf H=-\nabla\times\mathbf E-\sigma_m\mathbf H.
+
+The discrete electric field is
+:math:`\mathbf E_h|_K=\sum_{i=1}^{N_p}\mathbf E_i(t)\ell_i`. The magnetic
+field has the same basis. The cardinal polynomials :math:`\ell_i` are
+constructed from a Bernstein basis on equispaced barycentric nodes. There
+are :math:`N_p=(p+1)(p+2)(p+3)/6` nodes per tetrahedron. P1 through P4
+therefore carry 4, 10, 20 and 35 vector samples per field. Face neighbors
+share the geometry of their triangular face and retain separate field
+coefficients there. Increasing :math:`p` raises the field approximation
+order on the existing planar facets.
+
+Write :math:`(\cdot,\cdot)_K` for the element volume integral. Integration
+by parts gives the strong form with a surface correction. For a vector
+test polynomial :math:`\mathbf v` and outward unit normal :math:`\mathbf n`,
+
+.. math::
+
+   (\mathbf v,\epsilon\dot{\mathbf E}_h)_K
+   &= (\mathbf v,\nabla\times\mathbf H_h-\sigma_e\mathbf E_h)_K
+     + \int_{\partial K}\mathbf v\cdot
+       [\mathbf n\times(\mathbf H^*-\mathbf H_h)]\,dA,\\
+   (\mathbf v,\mu\dot{\mathbf H}_h)_K
+   &= (\mathbf v,-\nabla\times\mathbf E_h-\sigma_m\mathbf H_h)_K
+     - \int_{\partial K}\mathbf v\cdot
+       [\mathbf n\times(\mathbf E^*-\mathbf E_h)]\,dA.
+
+Both :math:`M_{K,ij}=(\ell_i,\ell_j)_K` and the face mass :math:`M_f`
+are obtained from polynomial integrals on a reference simplex and an
+affine map. If :math:`R_f` restricts volume values to face nodes, the
+lift :math:`M_K^{-1} R_f^T M_f` distributes the face correction among
+the volume coefficients. The volume curl uses three reference derivative
+matrices and the inverse element Jacobian. This is the nodal Maxwell
+formulation described by
+`Hesthaven and Warburton <https://doi.org/10.1006/jcph.2002.7118>`_.
+
+Directional and dispersive media
+================================
+
+A tetrahedron can carry a different material along each Cartesian axis.
+For component :math:`i`, the electric equation becomes
+
+.. math::
+
+   \epsilon_0\epsilon_{\infty,i}\dot E_i =
+      (\nabla\times\mathbf H)_i-\sigma_{e,i} E_i-\sum_m \dot P_{im}.
+
+Each electric pole contributes a local polarization at every field node.
+With angular resonance or plasma frequency :math:`\omega_m=2\pi f_m`,
+the material commands specify the following equations.
+
+.. math::
+
+   \tau_m \dot P_{im}+P_{im}
+     &=\epsilon_0\Delta\epsilon_{im} E_i
+       &&\text{(Debye)},\\
+   \ddot P_{im}+2\delta_m\dot P_{im}+\omega_m^2 P_{im}
+     &=\epsilon_0\Delta\epsilon_{im}\omega_m^2 E_i
+       &&\text{(Lorentz)},\\
+   \ddot P_{im}+\alpha_m\dot P_{im}
+     &=\epsilon_0\omega_m^2 E_i
+       &&\text{(Drude)}.
+
+The magnetic equation uses the directional permeability and magnetic
+conductivity. Each component's inverse mass scales its volume curl and
+face lift together. The face flux uses a positive scalar impedance
+penalty :math:`Z=\sqrt{\min_i\mu_i/\min_i\epsilon_{\infty,i}^{\rm abs}}`,
+where :math:`\epsilon_{\infty,i}^{\rm abs}=\epsilon_0\epsilon_{\infty,i}`.
+The upwind solver dissipates jumps in tangential fields.
+The Verlet subgrid integrator uses the same positive reference impedance
+to weight its centered averages. The exact anisotropic characteristic impedance
+also depends on face orientation and polarization.
+
+The Verlet subgrid integrator uses the implicit midpoint method for
+the local constitutive system. See :doc:`DGTD_subgrid_theory`. RK4
+advances the poles at the same stages as the fields. AB3
+stores two previous samples of every active pole on its element's time
+tier. Its field and pole updates use averages over the same interval.
+The local time-step estimate includes the fastest directional wave speed,
+the electric and magnetic loss rates and a norm bound on the local
+polarization evolution matrix.
+
+Interior flux and walls
+=======================
+
+Orient :math:`\mathbf n` from the minus element to the plus element. Use
+that same normal for both traces, set
+:math:`\mathbf e=\mathbf E-(\mathbf E\cdot\mathbf n)\mathbf n`,
+:math:`\mathbf q=-\mathbf n\times\mathbf H`, and write
+:math:`Z^\pm=\sqrt{\mu^\pm/\epsilon^\pm}`. Matching the outgoing
+characteristic on each side gives
+
+.. math::
+
+   \mathbf q^* &=
+    \frac{\mathbf e^- -\mathbf e^+ + Z^-\mathbf q^-+Z^+\mathbf q^+}
+         {Z^-+Z^+},\\
+   \mathbf e^* &= \mathbf e^-+Z^-(\mathbf q^- -\mathbf q^*).
+
+These are vector equations in the face plane. A continuous tangential
+trace gives zero lift, including across a jump in material impedance.
+In a lossless mesh, the upwind flux removes discrete energy at jumps in
+the tangential traces.
+
+At a PEC wall :math:`\mathbf e^*=0`. At a PMC wall :math:`\mathbf q^*=0`.
+For a scalar impedance wall in the Laplace domain,
+:math:`\mathbf e^*(s)=Z_s(s)\mathbf q^*(s)`. The outgoing characteristic
+:math:`\mathbf w=\mathbf e^-+Z^-\mathbf q^-` supplies the excitation, so
+:math:`(Z^-+Z_s(s))\mathbf q^*(s)=\mathbf w(s)`. A fitted rational surface
+law introduces local history variables at each wall trace. Their linear
+update uses a matrix exponential. See :doc:`impedance_surfaces_theory` for
+the impedance model.
+
+Explicit time integration
+=========================
+
+The standalone solver's default five-stage, fourth-order low-storage Runge–Kutta method evaluates
+the element curl and face lift at every stage. The element step estimate is
+
+.. math::
+
+   \Delta t_K = C\left[
+       \frac{(p+1)^2 c_K}{d_K}
+       + \max\left(\frac{\sigma_e}{\epsilon},\frac{\sigma_m}{\mu}\right)
+       \right]^{-1},\qquad
+   c_K=\frac{1}{\sqrt{\epsilon\mu}},\qquad
+   d_K=\frac{6 |K|}{|\partial K|}.
+
+Here :math:`d_K` is the insphere diameter. A sliver can control the time step
+even when its longest edge is comparable to those of its neighbors. The
+default Courant factor :math:`C` is 0.75 for RK4 and 0.25 for AB3. Absorber
+rates and synchronization with the output or host grid can impose a
+smaller step. For an explicit terminal or rational load with estimated
+rate :math:`\lambda_K`, the RK step on its elements is further limited
+to :math:`(1/\Delta t_K + \lambda_K/2.5)^{-1}`. This leaves room for
+the wave update while resolving the local circuit dynamics. The
+low-storage coefficients are given by
+`Carpenter and Kennedy <https://ntrs.nasa.gov/citations/19940028444>`_.
+
+For uniform AB3, with the discrete Maxwell right-hand side :math:`F`,
+
+.. math::
+
+   U^{n+1}=U^n+\frac{h}{12}(23F^n-16F^{n-1}+5F^{n-2}).
+
+The negative real stability interval ends at :math:`-6/11`. On a
+flattened tetrahedron the damping from upwind fluxes alone can exceed
+this limit at the wave-based step. The solver therefore also estimates
+the face mass relative to the volume mass. Let :math:`T_f` be the
+reference triangle mass embedded at the volume nodes on face :math:`f`.
+Sort the four factors :math:`s_f=2|f|/|\det J_K|` in decreasing order
+and set :math:`s_5=0`. With reference volume mass :math:`M`, define
+
+.. math::
+
+   b_K = \sum_{i=1}^4(s_i-s_{i+1})
+          \lambda_{\max}\!\left(\sum_{j=1}^{i} T_j,M\right).
+
+This bounds the largest generalized eigenvalue of the weighted trace
+mass because each difference is nonnegative. Permuting the vertices
+leaves the eigenvalues of each subset unchanged, so four reference
+eigenproblems suffice for the whole mesh. For example, the electric
+jump penalty on an interior face satisfies
+
+.. math::
+
+   \frac{\|\mathbf e^- - \mathbf e^+\|^2}{Z^-+Z^+}
+   \le \frac{\|\mathbf e^-\|^2}{Z^-} + \frac{\|\mathbf e^+\|^2}{Z^+}.
+
+The corresponding magnetic inequality uses the reciprocal impedances.
+The local damping estimate starts at :math:`c_K b_K` and adds the
+conductivity and pole rates and the largest directional PML damping
+in the tetrahedron, including physical and virtual port backings.
+Each resistive gap adds :math:`\beta/R`
+to its participating elements, where :math:`\beta` is the voltage
+response rate to a unit terminal current. A rational network contributes
+the largest magnitude of its local gap/load eigenvalues after elimination
+of the direct capacitance. The AB3 step times this sum
+is capped at 0.5 on each tier. Checking the upwind and absorber rates
+separately can admit an unstable sum on the slow tier. The wave and absorber
+constraints still apply, and the complete coupled spectrum also depends
+on the material laws and the time partition.
+
+The two-rate implementation assigns step :math:`h` to fast elements and
+:math:`2h` to eligible slow elements. RK startup fills the histories.
+Let :math:`U_0,U_{-1},U_{-2}` be three consecutive slow traces, spaced
+by :math:`2h`. During the two fast updates, the interval means obtained
+from their quadratic extrapolant are
+
+.. math::
+
+   \overline U_1=(17U_0-7U_{-1}+2U_{-2})/12,\qquad
+   \overline U_2=(29U_0-25U_{-1}+8U_{-2})/12.
+
+The slow update uses the mean of the two fast interval traces. The interior
+flux is linear in the two traces, so the two elements receive opposite
+integrated flux over the common interval. This property concerns flux
+balance. The temporal error still depends on the chosen step. The
+multirate coefficients follow
+`Grote and Mitkova <https://arxiv.org/abs/1109.4480>`_.
+
+The standalone modal port keeps launch and reference tetrahedra and
+the active backing layers on the fine clock. RK startup initializes
+the two auxiliary variables of each PML component. Subsequent AB steps
+use their interval means with the curl on the same tier. The product of
+the local step and peak directional PML damping is limited to 0.35.
+The modal sheet drive is piecewise linear between recorded samples.
+Every fine interval lies in one such segment, so the midpoint gives
+its exact mean. Electric and magnetic modal amplitudes are projected
+at the common output times.
+
+Terminal and plane-wave timing
+-------------------------------
+
+An AB step uses the same extrapolated interval mean for the gap voltage
+and network pole currents. Write :math:`V` for the gap voltage, :math:`S`
+for the generator voltage, :math:`F` for the free voltage rate and
+:math:`I` for current into the load. For a direct conductance :math:`G`,
+capacitance :math:`C` and pole currents :math:`x_j`,
+
+.. math::
+
+   \dot V &= F-\beta I,\\
+   \dot x_j &= p_j x_j + r_j(V-S),\\
+   (1+\beta C)I &= G(V-S)+\sum_j\Re x_j+C(F-\dot S).
+
+The drive uses two-point Gauss quadrature over the fine interval. For
+the capacitor, the mean of :math:`\dot S` is the endpoint difference
+divided by :math:`h`. The solver imposes a hard voltage constraint after
+each fine step, including the intermediate step between output samples.
+At a sample time it evaluates the instantaneous free rate to recover the
+constraint current into the mesh, :math:`(\dot S-F)/\beta`, without
+advancing any pole state.
+
+For a TF/SF sheet the waveform reaches each node at a different time.
+The AB update integrates its delayed, piecewise linear signal over the
+fine interval, clipping to the active drive window and splitting at
+sample knots. Both traces of the sheet use the fine step.
+
+Convergence of a pulsed response
+================================
+
+At a checkpoint the standalone solver integrates the instantaneous field energy
+using the same nodal basis as the Maxwell update. If :math:`u_{K,c}` contains
+the nodal values of field component :math:`c` on tetrahedron :math:`K`, then
+
+.. math::
+
+   W = \tfrac12 \sum_{K,c} |\det J_K|\, m_{K,c}\,
+            u_{K,c}^{T} M_{\mathrm{ref}} u_{K,c}.
+
+Here :math:`M_{\mathrm{ref}}` is the reference tetrahedron mass matrix and
+:math:`m_{K,c}` is the instantaneous directional permittivity or permeability.
+The sum includes the absorber and virtual feed elements. For a dispersive
+material this quantity measures the field contribution to energy.
+
+For a monitored complex spectrum :math:`F_j(f)` at checkpoint :math:`j`,
+the solver compares the norm of :math:`F_j-F_{j-1}` with the larger of the
+two spectral norms at the same frequency. A relative floor of :math:`10^{-12}`
+of the channel's band peak regularizes spectral nulls. Eigenmode ports use
+incident and outgoing waves. NTFF surfaces use the area-weighted spatial
+norm of each tangential equivalent-current distribution. The solver takes
+the largest fractional change over channels and frequencies. A check passes
+when this change and :math:`W_j/\max_{k\le j}W_k` both meet their tolerances.
+A sequence of passing checks terminates the solve after the excitation
+has decayed. See :doc:`DGTD` for the stopping policy and HDF5 diagnostics.
+
+Cartesian PML
+=============
+
+A coordinate stretch :math:`s_i(s)=1+d_i/s` along each Cartesian axis
+gives the inverse constitutive multiplier :math:`s_i/(s_j s_k)` for
+component :math:`i`, where :math:`i,j,k` are cyclic. Let :math:`r` be
+the unattenuated curl including its face lift. Within a tetrahedron,
+the field and the two auxiliary variables use the same polynomial
+basis. For a spatial coefficient :math:`a`, assemble the weighted mass
+and apply the inverse element mass,
+
+.. math::
+
+   (M_a)_{mn} = \int_K \phi_m a \phi_n\,dV,\qquad
+   D_a=M^{-1} M_a.
+
+Write :math:`D_i=D_{d_i}` and :math:`D_{jk}=D_{d_jd_k}`. The
+standalone solver advances
+
+.. math::
+
+   \dot v=r-(D_j+D_k)v-w,\qquad
+   \dot w=D_{jk}v,\qquad r_{\mathrm{PML}}=\dot v+D_i v.
+
+For constant coefficients, eliminating :math:`v,w` gives the specified
+stretch exactly. For varying coefficients the projected multiplication
+satisfies :math:`u^T M D_a u \ge 0` when :math:`a\ge 0`. Multiplying
+independently at interpolation nodes can lose this property because
+the nodal mass is dense. In corners, integrating the product directly
+keeps the equations symmetric under exchange of :math:`j,k`.
+
+Each damping rate rises cubically from the physical region into its
+absorber. The coax backing uses an axial stretch restricted to the shielded
+extension. The exterior PML uses the directional stretches of the outer
+box, including their combinations at edges and corners.
+
+The volume quadrature uses positive weights and integrates polynomial
+terms through degree :math:`2p+6`, including a product of two cubics.
+In elements crossing the start of a layer, the solver evaluates the
+clipped profiles at those same quadrature points. On CUDA each block
+reads one tetrahedron's auxiliary polynomial before updating the
+field rate and histories. Both auxiliary variables use the local
+RK stage or AB interval mean.
+
+The stretched curl enters the ordinary directional constitutive update.
+Thus the background conductivity and polarization poles continue through
+the layer, including at edges and corners where two or three stretches
+overlap. A port backing uses one axial stretch profile shared by all
+materials in the aperture.
+
+Eigenmode port
+==============
+
+Take the guide axis to be :math:`z` and write a forward field as
+:math:`\mathbf E(x,y)\exp(j\omega t-j\beta z)`. Thus attenuation
+corresponds to :math:`\operatorname{Im}\beta<0`. On each aperture
+triangle the solver uses :math:`\epsilon_c=\epsilon-j\sigma_e/\omega`
+and :math:`\mu_c=\mu-j\sigma_m/\omega`. It represents the transverse
+electric field :math:`\mathbf e` by lowest-order Nédélec edge functions
+and :math:`w=E_z/(j\beta)` by continuous linear nodal functions.
+At PEC rims the tangential electric degrees of freedom and the boundary
+values of :math:`w` vanish. With physical transverse coordinates,
+the two weak equations for test fields :math:`\mathbf v,q` are
+
+.. math::
+
+   \omega^2(\epsilon_c\mathbf e,\mathbf v)
+   -(\mu_c^{-1}\nabla_t\times\mathbf e,\nabla_t\times\mathbf v)
+   &=\beta^2\big(\mu_c^{-1}(\mathbf e+\nabla_t w),\mathbf v\big),\\
+   \big(\mu_c^{-1}(\mathbf e+\nabla_t w),\nabla_t q\big)
+   &-\omega^2(\epsilon_c w,q)=0.
+
+Here each inner product integrates over the aperture with the conjugated
+test function. A surface-impedance wall with impedance :math:`Z_s(\omega)`
+retains the electric trace along its edge and the longitudinal electric
+field. On its rim :math:`\Gamma_s` the first left-hand side gains the term
+:math:`-j\omega\int_{\Gamma_s} e_t\overline{v_t}/Z_s\,dl`; the second gains
+:math:`+j\omega\int_{\Gamma_s}w\overline q/Z_s\,dl`. These terms apply the
+wall law to both tangential electric components. The transverse magnetic trace in isotropic media follows from
+:math:`\mathbf h=\beta\,\hat{\mathbf z}\times(\mathbf e+\nabla_t w)/(\omega\mu_c)`.
+The aperture approximation has its own order, independent of the P2
+default for the volume DG fields. A related mixed-element formulation and a
+half-loaded waveguide benchmark appear in the
+`DOLFINx waveguide demo <https://docs.fenicsproject.org/dolfinx/v0.10.0.post0/python/demos/demo_half_loaded_waveguide.html>`_.
+
+The port matches successive electric fields by total overlap. At a repeated
+root the vectors span the same eigenspace after any nonsingular basis change.
+The first frequency uses transverse field moments to choose a basis in
+physical aperture coordinates. At later frequencies a subspace alignment
+preserves the tracked polarization. Neighbouring eigenvalues whose splitting
+exceeds the numerical tolerance retain their own eigenvectors.
+
+For reciprocal materials define the unconjugated reaction matrix
+:math:`G_{mn}=\int_A(\mathbf e_m\times\mathbf h_n)\cdot\hat{\mathbf z}\,dA`.
+For the measured phasors, set
+:math:`x_n=\int_A(\mathbf E\times\mathbf h_n)\cdot\hat{\mathbf z}\,dA`
+and :math:`y_m=\int_A(\mathbf e_m\times\mathbf H)\cdot\hat{\mathbf z}\,dA`.
+Then :math:`V=G^{-T}x`, :math:`I=G^{-1}y`, and the incoming and outgoing
+coefficients are :math:`a=(V+I)/2` and :math:`b=(V-I)/2`.
+Propagating profiles are scaled to unit forward time-average power.
+The power test uses the *conjugated* Poynting integral. It checks whether
+the forward/backward and intermodal interference terms permit the usual
+squared-amplitude power interpretation. For a real time-domain field,
+the positive-frequency sheet spectrum multiplies the complex modal profile
+by the source spectrum. Conjugate negative frequencies supply the
+corresponding in-phase and quadrature time signals.
+
+Port observables and radiation
+==============================
+
+The same aperture eigenproblem yields the TEM mode of a homogeneous
+two-conductor line. Its transverse electric field is curl free, so the
+voltage integral from the inner rim to the outer rim is independent of the
+path. With the positive axis pointing into the device, define
+
+.. math::
+
+   V_0=\int_{\mathrm{inner}}^{\mathrm{outer}} \mathbf e\cdot d\boldsymbol\ell,
+   \qquad F=\int_A(\mathbf e\times\mathbf h^*)\cdot\hat{\mathbf s}\,dA,
+   \qquad Z_0=\frac{|V_0|^2}{F^*}.
+
+DGTD integrates along a connected path of mesh edges and fixes the phase
+so the inner-to-outer voltage is real and positive. The exported
+``line_impedance`` is independent of the eigenvector amplitude.
+
+For peak phasors and real :math:`Z_0`, the power waves are
+:math:`a=(V+Z_0I)/(2\sqrt{2Z_0})` and
+:math:`b=(V-Z_0I)/(2\sqrt{2Z_0})`. Their squared-magnitude difference is
+the mean power into the device. Driving port 1 gives :math:`S_{11}=b_1/a_1`
+and :math:`S_{21}=b_2/a_1`. The vacuum coax check uses radii 2 and 4.6 mm
+and reference-plane separation :math:`L=12` mm. Its TEM reference is
+:math:`Z_0=\eta_0\ln(4.6/2)/(2\pi)`,
+:math:`S_{11}=0` and :math:`S_{21}=\exp(-j2\pi fL/c_0)`.
+
+.. figure:: ../../testing/dgtd/coaxial_monopole/through.png
+   :alt: Measured input reflection, transmission magnitude and phase error of the coax through-line on Cython and CUDA for standalone DGTD.
+
+   The finite input reflection is the numerical residual for a matched
+   line. Zero dB transmission and zero phase error are the analytic
+   references in the middle and right panels. CPU and CUDA curves overlap.
+
+For a radiating device, integrate the Love currents
+:math:`\mathbf J_s=\mathbf n\times\mathbf H` and
+:math:`\mathbf M_s=-\mathbf n\times\mathbf E` on a closed surface in a
+homogeneous, lossless medium. The native NTFF clips the sampling surface
+against the tetrahedra, interpolates the fields at quadrature points and
+Fourier-transforms the currents. The exterior Green function gives the
+transverse far field at each requested angle. The monopole comparison in
+:doc:`DGTD` uses both polarizations.
+
+.. _dgtd-mie-reference:
+
+PEC sphere and the Mie reference
+================================
+
+A separate scattering test replaces the driven feed with an incident plane
+wave and measures the scattered field. For incident amplitude :math:`E_0`,
+the absolute bistatic radar cross section is
+
+.. math::
+
+   \sigma(\hat{\mathbf r})=4\pi\lim_{r\to\infty}
+        r^2\,\frac{|\mathbf E_{\rm scat}(r\hat{\mathbf r})|^2}{|E_0|^2}.
+
+The :ref:`TF/SF source <dgtd-scattered-plane-wave>` adds the incident
+tangential electric and magnetic traces at the faces of the injection box.
+The PEC sphere lies inside the box, where the wall condition enforces
+zero total tangential electric field. Outside the box the unknown is the
+scattered field. The NTFF monitor there supplies the distance-scaled
+far field. At each frequency its RCS uses
+:math:`|E_\theta|^2+|E_\phi|^2` and the incident Fourier amplitude
+computed with the same time window.
+
+The PEC Mie series supplies the reference for a sphere of radius 16 mm in
+vacuum. A pulsed plane wave illuminates the sphere through a 40 mm
+total-field/scattered-field box. A 42 mm NTFF box samples the scattered field.
+Keeping P2 fixed and reducing the bulk mesh cap from 8 to 6 to
+4 mm reduces the band RMS angular RCS error from 2.57% to 1.43% to 0.67%.
+P1 on the same three meshes gives 4.74%, 2.46% and 1.14%, respectively.
+At each frequency this metric is the relative :math:`L^2` error in linear
+RCS over 61 directions in each principal plane. All seven frequencies
+from 2 to 5 GHz carry equal weight. The 0.75 mm Yee control gave 10.37%
+with the same observation surface, physical domain and record length.
+
+.. figure:: ../../images_shared/dgtd_pec_mie_rcs.png
+   :alt: Absolute bistatic RCS in two principal planes for a PEC sphere, comparing Mie theory with P1 and P2 on three tetrahedral meshes and FDTD on three Yee grids.
+
+   The forward direction is zero degrees and backscatter is 180 degrees.
+   The panels use absolute RCS in dB relative to one square metre. This
+   retains amplitude errors that normalization to a pattern peak would hide.
+
+Download the :download:`absolute RCS samples <../../testing/dgtd/pec_sphere/absolute_rcs.csv>`
+and :download:`mesh and timing comparison <../../testing/dgtd/pec_sphere/comparison.csv>`.

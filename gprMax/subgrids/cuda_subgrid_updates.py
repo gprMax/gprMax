@@ -324,7 +324,6 @@ def create_cuda_updates(model, subgrid_hsg_cls):
             precursors = cls(model.G, sg)
 
             sgu = CUDASubgridUpdater(sg, precursors, model.G, shared=updates)
-            # Register immediately so subsequent setup errors clean up this child.
             updates.updaters.append(sgu)
 
             # Both grids' arrays are on the device by now, so the interface and

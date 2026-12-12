@@ -1,0 +1,86 @@
+# Mie scattering by a sphere in a DGTD subgrid
+
+A plane wave illuminates a 16 mm radius PEC sphere inside a 120 mm Yee box. The DGTD subgrid fits the sphere with P2 DG fields on tetrahedra. A separate FDTD reference voxelizes the same sphere on a 3:1 refined Yee grid. Both runs measure the scattered field on the same exterior Yee near-to-far-field surface and compare it with the analytical Mie solution.
+
+![Angular RCS error from 2 to 5 GHz and the 3.5 GHz H-plane cut](comparison.png)
+
+| Local solver | Host Courant factor | Local discretization | Band RMS error vs Mie |
+|---|---:|---|---:|
+| DGTD subgrid | 0.5 | P2, 2,095 tetrahedra | 2.746% |
+| Refined Yee grid | 1.0 | 0.833 mm spacing | 9.121% |
+
+The checked-in data use double-precision CUDA runs on NVIDIA TITAN RTX hardware. For the DGTD sphere the relative norm of the complex far-field difference between CUDA and OpenMP was 5.9 × 10⁻¹⁶.
+
+## Reproduce the comparison
+
+Run the commands from the repository root. Omit `--gpu 0` to use Cython/OpenMP.
+
+```console
+python testing/dgtd/subgrid_pec_sphere/run_fdtd.py --gpu 0
+python testing/dgtd/subgrid_pec_sphere/run_dgtd.py --gpu 0
+python testing/dgtd/subgrid_pec_sphere/plot.py --runs runs/subgrid_pec_sphere --output runs/subgrid_pec_sphere
+```
+
+Running `plot.py` without arguments redraws the figure from the [angular data](comparison.csv). The [run summary](run_summary.csv) records the clocks, DG mesh hash, time in the solver loop and weakest incident spectral power relative to the band peak. Both solvers accept `--empty` for a vacuum control and `--geometry-only` to export their meshes. To compare another DG field order, pass `--order` to the DG run and the plotting script.
+
+## Geometry and sampling
+
+The host spacing is 2.5 mm. A 3.5 GHz Ricker plane wave travels along +x with a z-polarized electric field. Both cases use a 1.6 ns record and six exterior Yee PML cells per side. The working box extends from 40 to 80 mm in each direction.
+
+- The DGTD subgrid advances its interface electric edges and adjacent Yee magnetic samples together using Störmer–Verlet integration. The host uses a Courant factor of 0.5.
+- The FDTD reference uses the Yee-only `SubGridHSG` at full host Courant. Its 0.833 mm fine grid contains 48³ working cells and 102³ cells including the surrounding layers.
+
+At seven frequencies from 2 to 5 GHz, the angular error is the relative L2 difference in linear RCS over 61 angles in each of two principal planes. The band error is the RMS of those seven values. Each run uses its own discrete incident spectrum for normalization. The plotting script checks the time step, record length, coupling settings and finite scattering data before comparing results.
+
+## Conductive and dispersive dielectric spheres
+
+Use `--dielectric` for the high-frequency relative permittivity and `--conductivity` for electric conductivity in S/m. Conductivity defaults to zero. For one Debye pole, pass the permittivity increment and the relaxation time in picoseconds to `--debye`. The two options can be combined. Dielectric cases use a 3.2 ns record. The following commands keep each comparison in its own directory.
+
+```console
+python testing/dgtd/subgrid_pec_sphere/run_dgtd.py --gpu 0 --dielectric 4 --conductivity 0.1 --output runs/subgrid_pec_sphere/conductive
+python testing/dgtd/subgrid_pec_sphere/plot.py --runs runs/subgrid_pec_sphere/conductive --output runs/subgrid_pec_sphere/conductive
+python testing/dgtd/subgrid_pec_sphere/run_dgtd.py --gpu 0 --dielectric 2 --debye 2 40 --output runs/subgrid_pec_sphere/debye
+python testing/dgtd/subgrid_pec_sphere/plot.py --runs runs/subgrid_pec_sphere/debye --output runs/subgrid_pec_sphere/debye
+```
+
+The plotter reads the sphere's constitutive law from the DGTD HDF5 metadata. With the $e^{j\omega t}$ convention, it evaluates the analytical Mie series at each frequency using
+
+$$\epsilon_r^*(f)=\epsilon_\infty+\frac{\sigma}{j\omega\epsilon_0}+\frac{\Delta\epsilon_r}{1+j\omega\tau},\quad\omega=2\pi f.$$
+
+The final term vanishes for the conductivity-only example. Both comparisons use the DGTD result and the corresponding analytical reference. On identical meshes the CUDA and OpenMP complex far fields agreed to within 7.3 × 10⁻¹⁶ in relative norm across these two cases.
+
+| Dielectric sphere | P2 tetrahedra | Band RMS error vs Mie |
+|---|---:|---:|
+| Relative permittivity 4 and conductivity 0.1 S/m | 2,960 | 5.584% |
+| Debye pole with $\epsilon_\infty=2$, $\Delta\epsilon_r=2$ and $\tau=40$ ps | 2,960 | 6.069% |
+
+The [closed-cavity benchmark](../subgrid_stability/README.md) measures long-term energy stability in lossless media.
+
+## Local time stepping
+
+Pass `--integrator lts-verlet` to both `run_dgtd.py` and `plot.py` for a two-rate run. Keep its results in a separate directory and use the same Yee reference for the PEC comparison. The uniform Verlet clock remains the default. With a nearly uniform mesh or a small subgrid, the extra updates across time groups can outweigh the savings.
+
+These double-precision CUDA runs used identical meshes and recording windows within each pair. Uniform Verlet used ten fine steps per Yee step. LTS-Verlet used twelve fine steps and six steps in the slower group. The RCS error uses Mie theory as its reference. The last column compares the complex fields directly with uniform Verlet.
+
+| Target | Tetrahedra at the longer step | Verlet RCS error | LTS-Verlet RCS error | Relative field difference |
+| --- | ---: | ---: | ---: | ---: |
+| PEC | 2,021 / 2,095 | 2.746% | 2.880% | 0.131% |
+| Conductive | 2,887 / 2,960 | 5.584% | 5.862% | 0.142% |
+| Debye | 2,886 / 2,960 | 6.069% | 6.401% | 0.194% |
+
+For example, after the uniform Debye run above, use
+
+```console
+python testing/dgtd/subgrid_pec_sphere/run_dgtd.py --gpu 0 --integrator lts-verlet --dielectric 2 --debye 2 40 --output runs/debye_lts
+python testing/dgtd/compare_integrators.py sphere runs/subgrid_pec_sphere/debye/dgtd_subgrid_p2.h5 runs/debye_lts/dgtd_subgrid_p2.h5
+```
+
+The [gap benchmark](run_gap.py) adds a 1.2 mm PEC cube 0.25 mm above the north pole of the sphere. Only a small part of the mesh needs the step imposed by the gap. The cube changes the scattering problem, so this comparison uses the complex exterior fields of the same geometry with uniform Verlet as its reference.
+
+```console
+python testing/dgtd/subgrid_pec_sphere/run_gap.py --gpu 0 --output runs/subgrid_gap
+```
+
+The runner checks the mesh hashes, host clocks and backends, then writes `comparison.json`. The relative difference is the L2 norm of the complex field difference divided by the uniform-step norm, using both polarizations, all angles and all seven frequencies. The timing ratio uses the solver loop. Choose a fresh directory for each timing repeat.
+
+In a double-precision TITAN RTX run, 19,241 of 19,268 tetrahedra used the longer step. The relative complex field difference was 0.0107%. Uniform Verlet took 40.12 s and two-rate Verlet took 35.46 s. These are single-run times for the same mesh (SHA-256 prefix `2c62f9ea49d8`).

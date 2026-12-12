@@ -2363,7 +2363,10 @@ class EigenmodeStudy(Study):
             return
         from gprMax.user_objects.cmds_multiuse import EigenmodeExcitation, EigenmodePort
 
-        containers = [("main grid", list(scene.grid_objects) + list(scene.output_objects))]
+        root_objects = list(scene.grid_objects) + list(scene.output_objects)
+        if getattr(scene, "dgtd_domain", None) is not None:
+            root_objects.extend(scene.dgtd_domain.children)
+        containers = [("main grid", root_objects)]
         containers.extend(
             (
                 f"subgrid {subgrid.kwargs.get('id', '')!r}",
@@ -2371,6 +2374,9 @@ class EigenmodeStudy(Study):
             )
             for subgrid in scene.subgrid_objects
         )
+        region = getattr(scene, "dgtd_region", None)
+        if region is not None:
+            containers.append((f"DGTD subgrid {region.id!r}", region.runtime_children))
         excitations = [
             (label, objects, item)
             for label, objects in containers
@@ -2495,7 +2501,7 @@ class EigenmodeStudy(Study):
         self._runtime_guides = guides
         self._waveform = waveforms[0]
 
-    def _bind_embedded_ntff(self, grid) -> None:
+    def _bind_embedded_ntff(self, grid, native_transforms=()) -> None:
         self._embedded_bindings.clear()
         if self.codebook is not None:
             for selection in self.codebook.embedded_far_fields:
@@ -2504,6 +2510,10 @@ class EigenmodeStudy(Study):
                     for request_key, request in writer.far_requests.items():
                         if request.transform_id == selection.transform_id and request.output_id == selection.output_id:
                             matches.append((writer, request_key))
+                if selection.transform_id in native_transforms:
+                    if matches:
+                        raise ValueError(f"Ambiguous native and Yee embedded field {selection.key!r}")
+                    continue
                 if len(matches) != 1:
                     raise ValueError(
                         f"Array codebook embedded far field {selection.key!r} matched "
@@ -2516,6 +2526,35 @@ class EigenmodeStudy(Study):
 
         import gprMax.config as config
 
+        host = model.G
+        region = getattr(host, "dgtd_region", None)
+        if region is not None and self._excitation in region.runtime_children:
+            from gprMax.user_objects.cmds_output import NTFFFrequencyTransform
+
+            yee_drives = (
+                "voltagesources",
+                "hertziandipoles",
+                "magneticdipoles",
+                "magneticfrillsources",
+                "transmissionlines",
+                "discreteplanewaves",
+                "networkexcitation_specs",
+                "eigenmodesources",
+            )
+            if any(getattr(grid, name, ()) for grid in (model.G, *model.subgrids) for name in yee_drives):
+                raise ValueError("A native DG port study requires its scheduled modal drive to be the sole excitation")
+            children = self.dgtd_children(
+                config.sim_config.get_scene(),
+                region.runtime_children,
+                config.get_model_config(),
+                config.sim_config.current_model,
+            )
+            host.dgtd_case_children = children
+            self._runtime_grid = host
+            ids = {o.ID for o in children if isinstance(o, NTFFFrequencyTransform)}
+            _recompile_declarative_ntff(model, model.G, "EigenmodeStudy")
+            self._bind_embedded_ntff(model.G, ids)
+            return
         self._bind_runtime(model)
         grid = self._runtime_grid
         case_index = config.sim_config.current_model
@@ -2562,6 +2601,9 @@ class EigenmodeStudy(Study):
         _recompile_declarative_ntff(model, model.G, "EigenmodeStudy")
         self._bind_embedded_ntff(model.G)
 
+        self._record_activation(config.get_model_config(), case_index, port_number, mode_index)
+
+    def _record_activation(self, model_config, case_index, port_number, mode_index):
         case = self.cases[case_index]
         self._current_resolved_case = {
             "case_id": case.id,
@@ -2573,7 +2615,6 @@ class EigenmodeStudy(Study):
             },
         }
         if self._aggregate_output_path is None:
-            model_config = config.get_model_config()
             base = Path(model_config.output_file_path)
             suffix = model_config.appendmodelnumber
             if suffix and base.name.endswith(suffix):
@@ -2582,6 +2623,61 @@ class EigenmodeStudy(Study):
             # an extension and drop the suffix after the last dot.
             self._aggregate_output_path = base.with_name(base.name + "_study.h5")
 
+    def dgtd_children(self, scene, children, model_config, case_index):
+        """Select this solve's drive without changing the user's excitation."""
+        from gprMax.dgtd.plane_wave import PLANE_WAVES
+        from gprMax.user_objects.cmds_multiuse import (
+            EigenmodeExcitation,
+            NetworkExcitation,
+            TransmissionLine,
+            VoltageSource,
+        )
+
+        self.bind_scene(scene)
+        other_drives = (NetworkExcitation, TransmissionLine, VoltageSource, *PLANE_WAVES)
+        if any(isinstance(obj, other_drives) for obj in children):
+            raise ValueError("An eigenmode study requires its scheduled modal drive to be the sole excitation")
+        port, mode = self._case_channels[case_index]
+        self._record_activation(model_config, case_index, port, mode)
+        return [
+            (
+                EigenmodeExcitation(**dict(obj.kwargs, port=port, mode=mode))
+                if isinstance(obj, EigenmodeExcitation)
+                else obj
+            )
+            for obj in children
+        ]
+
+    def collect_dgtd(self, root, case_index, embedded):
+        """Collect the same wave matrices as a Yee study from native DG port outputs."""
+        columns = {}
+        frequency = None
+        keys = {
+            "column": "S",
+            "valid": "power_wave_valid_S",
+            "coefficient_valid": "coefficient_valid_S",
+            "incident": "incident",
+            "outgoing": "outgoing",
+            "wave_valid": "power_wave_valid",
+            "coefficient_wave_valid": "coefficient_valid",
+        }
+        for port, mode in self._channels:
+            group = root[f"eigenmode_ports/port{port}"]
+            measured = group["frequency"][:]
+            if frequency is not None and not np.array_equal(measured, frequency):
+                raise ValueError("DGTD study ports must sample identical frequencies")
+            frequency = measured
+            index = list(group.attrs["ModeIndices"]).index(mode)
+            for name, dataset in keys.items():
+                columns.setdefault(name, []).append(group[dataset][index])
+        data = {name: np.stack(rows, axis=1) for name, rows in columns.items()}
+        for key, pattern in embedded.items():
+            if not np.array_equal(pattern.get("frequency", frequency), frequency):
+                raise ValueError(f"Embedded far field {key!r} and DG study ports must sample identical frequencies")
+        channel = self._case_channels[case_index]
+        data.update(frequency=frequency, case_id=self.cases[case_index].id, input_channel=channel, embedded=embedded)
+        self._columns[channel] = self._current_column = data
+
     def collect_case(self, model) -> None:
         """Collect one excitation run's complete incident/outgoing modal waves."""
 
@@ -2589,6 +2685,15 @@ class EigenmodeStudy(Study):
 
         grid = self._runtime_grid
         input_channel = self._case_channels[config.sim_config.current_model]
+        if getattr(grid, "dgtd_case_children", None) is not None:
+            geometry = grid.dgtd_geometry
+            geometry.native_output.seek(0)
+            with h5py.File(geometry.native_output, "r") as output:
+                frequency = output[f"eigenmode_ports/port{input_channel[0]}/frequency"][:]
+                embedded = dict(geometry.native_embedded)
+                embedded.update(self._yee_embedded_fields(frequency))
+                self.collect_dgtd(output, config.sim_config.current_model, embedded)
+            return
         first = self._runtime_monitors[self._channels[0][0]]
         frequency = np.asarray(first.result.frequency)
         complex_dtype = np.dtype(config.sim_config.dtypes["complex"])
@@ -2617,7 +2722,27 @@ class EigenmodeStudy(Study):
             monitor_coefficient_valid = monitor.result.coefficient_valid
             coefficient_wave_valid[:, output_index] = monitor_coefficient_valid[mode_position]
 
-        embedded: dict[str, dict[str, Any]] = {}
+        embedded = self._yee_embedded_fields(frequency)
+        data = {
+            "case_id": self.cases[config.sim_config.current_model].id,
+            "input_channel": input_channel,
+            "frequency": frequency.copy(),
+            "column": column,
+            "valid": valid,
+            "coefficient_valid": coefficient_valid,
+            "incident": incident,
+            "outgoing": outgoing,
+            "wave_valid": wave_valid,
+            "coefficient_wave_valid": coefficient_wave_valid,
+            "embedded": embedded,
+        }
+        self._columns[input_channel] = self._current_column = data
+
+    def _yee_embedded_fields(self, frequency):
+        import gprMax.config as config
+
+        complex_dtype = np.dtype(config.sim_config.dtypes["complex"])
+        embedded = {}
         for selection_key, (writer, request_key) in self._embedded_bindings.items():
             basis = writer.linear_far_field_basis(request_key)
             if not np.array_equal(basis.frequencies, frequency):
@@ -2654,21 +2779,7 @@ class EigenmodeStudy(Study):
                 "enclosure_radius": basis.enclosure_radius,
             }
 
-        data = {
-            "case_id": self.cases[config.sim_config.current_model].id,
-            "input_channel": input_channel,
-            "frequency": frequency.copy(),
-            "column": column,
-            "valid": valid,
-            "coefficient_valid": coefficient_valid,
-            "incident": incident,
-            "outgoing": outgoing,
-            "wave_valid": wave_valid,
-            "coefficient_wave_valid": coefficient_wave_valid,
-            "embedded": embedded,
-        }
-        self._columns[input_channel] = data
-        self._current_column = data
+        return embedded
 
     def write_hdf5(self, h5file) -> None:
         super().write_hdf5(h5file)

@@ -496,16 +496,42 @@ class Model:
                 prepare_transmission_line_ports(grid)
                 prepare_magnetic_frill_ports(grid)
 
-        # Source stepping is applied immediately above, so enclosure is
-        # checked against the positions actually used by this model run.
-        if self.G.ntff_monitors:
+        grid = self.G
+        if getattr(grid, "dgtd", None) is not None:
+            from gprMax.dgtd.runtime import DGGeometry
+
+            if getattr(grid, "dgtd_geometry", None) is None:
+                grid.dgtd_geometry = DGGeometry(grid)
+            else:
+                # A reused mesh can have moving sources in a new shot.
+                grid.dgtd_geometry.link.check_ownership(grid)
+            link = grid.dgtd_geometry.link
+            for sg in self.subgrids:
+                lo = np.array((sg.i0, sg.j0, sg.k0)) - sg.is_os_sep
+                hi = np.array((sg.i1, sg.j1, sg.k1)) + sg.is_os_sep
+                if np.all(link.lo - 1 <= hi) and np.all(link.hi + 1 >= lo):
+                    raise ValueError(
+                        "The DGTD subgrid or its one-cell exterior layer overlaps a Yee subgrid "
+                        "(SubGridHSG)"
+                    )
+        # Check the actual moved sources and the resolved DG mesh bounds.
+        if grid.ntff_monitors:
             from gprMax.ntff.interface import validate_ntff_source_enclosure
 
-            validate_ntff_source_enclosure(self, self.G)
-
+            validate_ntff_source_enclosure(self, grid)
         self._output_geometry()
 
     def _output_geometry(self):
+        dgtd_output = False
+        if (
+            config.sim_config.args.geometry_only
+            and getattr(self.G, "dgtd_geometry", None) is not None
+        ):
+            output = config.get_model_config().output_file_path
+            path = output.with_name(f"{output.name}.dgtd.msh")
+            self.G.dgtd_geometry.write_mesh(path)
+            logger.info(f"Written DGTD mesh: {path}")
+            dgtd_output = True
         if self.eigenmode_field_outputs:
             from gprMax.eigenmode_field_output import write_eigenmode_fields
             from pathlib import Path
@@ -517,6 +543,7 @@ class Model:
         if (
             not self.geometryviews
             and not self.geometryobjects
+            and not dgtd_output
             and config.sim_config.args.geometry_only
         ):
             logger.warning(
@@ -795,6 +822,7 @@ class Model:
             or self.G.eigenmodeports
             or self.G.sar_monitors
             or any(grid.eigenmodeports for grid in self.subgrids)
+            or getattr(self.G, "dgtd_geometry", None) is not None
         ):
             write_hdf5_outputfile(config.get_model_config().output_file_path_ext, self.title, self)
 
@@ -884,7 +912,7 @@ class Model:
         if config.sim_config.general["solver"] == "cuda":
             mem_str = f" host + ~{humanize.naturalsize(solver.memused)} device"
         elif config.sim_config.general["solver"] == "opencl":
-            mem_str = f" host + unknown for device"
+            mem_str = " host + unknown for device"
 
         host_memory = _process_memory_bytes(self.p)
         host_memory_str = (
@@ -892,6 +920,6 @@ class Model:
         )
         logger.info(f"Memory used (estimated): {host_memory_str}{mem_str}")
         logger.info(
-            f"Time taken: "
+            "Time taken: "
             + f"{humanize.precisedelta(datetime.timedelta(seconds=solver.solvetime), format='%0.4f')}\n"
         )

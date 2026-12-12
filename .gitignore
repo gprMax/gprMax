@@ -59,6 +59,19 @@ eigensource_test_run/
 # CST comparisons that are not ready for review
 testing/other_codes/cst/under_test/
 
+# Local outputs from the DGTD validation scripts
+/runs/coaxial_monopole/
+/runs/horn/
+/runs/microstrip_patch/
+/runs/pec_sphere/
+/runs/sphere_sweep/
+/runs/subgrid_pec_sphere/
+/runs/subgrid_stability/
+/figures/coaxial_monopole/
+/figures/horn/
+/figures/microstrip_patch/
+/figures/pec_sphere/
+
 # Test coverage files
 .pytest_cache/
 .coverage
@@ -71,6 +84,7 @@ cov.xml
 # Agents
 AGENTS.md
 .codex_tmp
+/.worktrees/
 
 # marimo runtime cache
 __marimo__/

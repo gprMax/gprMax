@@ -1,0 +1,118 @@
+"""Export native triangular eigenmode fields in the global Cartesian frame."""
+
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+import h5py
+import numpy as np
+from scipy.constants import c
+
+from gprMax._version import __version__
+from .native_ports import _band
+from .vector_port import VectorPort
+
+
+def _write(path, ports):
+    with NamedTemporaryFile(dir=path.parent, suffix=".h5", delete=False) as stream:
+        tmp = Path(stream.name)
+    try:
+        with h5py.File(tmp, "w") as h:
+            h.attrs.update(
+                schema="gprmax-eigenmode-fields",
+                schema_version=3,
+                discretization="triangular_fem",
+                coordinate_units="m",
+                gprmax_version=__version__,
+                basis_orientation="positive normal",
+                normalization="DG projection basis",
+            )
+            for port in ports:
+                group = h.create_group(f"ports/{port.number}")
+                axis = "xyz".index(port.normal)
+                group.attrs.update(
+                    normal_axis=axis,
+                    transverse_axes=((axis + 1) % 3, (axis + 2) % 3),
+                    direction=port.direction,
+                    plane_m=port.corners[0, axis],
+                    tracking="auto",
+                    verification="fast",
+                    port_id=f"port{port.number}",
+                )
+                points, triangles, bary = port.field_mesh
+                group["vertices"], group["triangles"], group["barycentric"] = points, triangles, bary
+                freq, beta, overlap, power, e, mag = map(np.asarray, zip(*port.field_samples))
+                group["frequencies"], group["mode_indices"] = freq, port.indices
+                group["beta_rad_per_m"], group["neff"] = beta, beta * c / (2 * np.pi * freq[:, None])
+                group["tracking_overlap"], group["power_wave_valid"] = overlap, power
+                for prefix, family in (("E", e), ("H", mag)):
+                    for j, label in enumerate("xyz"):
+                        group.create_dataset(
+                            f"fields/{prefix}{label}/values", data=family[..., j], compression="gzip", shuffle=True
+                        )
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _plot(prefix, port):
+    from matplotlib import pyplot as plt
+    from matplotlib.collections import PolyCollection
+
+    points, cells, bary = port.field_mesh
+    axis = "xyz".index(port.normal)
+    axes = [(axis + 1) % 3, (axis + 2) % 3]
+    triangles = points[cells][:, :, axes]
+    centres = triangles.mean(axis=1)
+    hz, _, _, _, electric, magnetic = port.field_samples[len(port.field_samples) // 2]
+    for i, mode in enumerate(port.indices):
+        fig, panels = plt.subplots(1, 2, figsize=(8, 4), layout="constrained")
+        for panel, name, field in zip(panels, ("E", "H"), (electric, magnetic)):
+            uv = field[i].mean(axis=1)[:, axes]
+            magnitude = np.linalg.norm(uv, axis=1)
+            polygons = PolyCollection(triangles, array=magnitude, linewidth=0)
+            panel.add_collection(polygons)
+            if np.any(magnitude):
+                panel.quiver(*centres.T, *uv.real.T)
+            panel.autoscale()
+            panel.set(
+                aspect="equal",
+                title=f"Transverse {name}",
+                xlabel=f"{'xyz'[axes[0]]} (m)",
+                ylabel=f"{'xyz'[axes[1]]} (m)",
+            )
+            fig.colorbar(polygons, ax=panel, shrink=0.7)
+        fig.suptitle(f"Port {port.number}, mode {mode}, {hz / 1e9:g} GHz")
+        fig.savefig(prefix.with_name(f"{prefix.stem}_Port{port.number}_Mode{mode}.png"), dpi=150)
+        plt.close(fig)
+
+
+def export_port_fields(objects, op, dt, output_prefix):
+    """Prepare only the requested bases; also works before state allocation."""
+    requests = [o for o in objects if type(o).__name__ == "EigenmodeFieldOutput"]
+    ports = {o.kwargs["port"]: o for o in objects if type(o).__name__ == "EigenmodePort"}
+    plotting = {index for index, port in ports.items() if port.kwargs.get("plot_fields")}
+    if not requests and not plotting:
+        return
+    if len({r.filename for r in requests}) != len(requests):
+        raise ValueError("Duplicate DG eigenmode field output filename")
+    selected = set(plotting)
+    for request in requests:
+        selected.update(request.ports or ports)
+    if not selected or not selected.issubset(ports):
+        raise ValueError("EigenmodeFieldOutput requires prepared numerical DG ports")
+    bands = [o for o in objects if type(o).__name__ == "EigenmodeBand"]
+    if len(bands) != 1:
+        raise ValueError("Numerical port field output requires one EigenmodeBand")
+    band = _band(bands[0], dt)
+    solved = {}
+    prefix = Path(output_prefix)
+    prefix.parent.mkdir(parents=True, exist_ok=True)
+    for index in sorted(selected):
+        obj = ports[index]
+        if index not in op.virtual_guides and "pml_backing" not in obj.kwargs:
+            raise ValueError("EigenmodeFieldOutput requires a numerical port with a terminated guide")
+        solved[index] = VectorPort(obj, None, band, op, None, None, None, dt, 0, {}, fields_only=True)
+    for request in requests:
+        _write(prefix.parent / (request.filename + ".modes.h5"), [solved[i] for i in (request.ports or sorted(ports))])
+    for number in sorted(plotting):
+        _plot(prefix, solved[number])

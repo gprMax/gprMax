@@ -42,7 +42,7 @@ from gprMax.materials import ListMaterial as ListMaterialUser
 from gprMax.materials import Material as MaterialUser
 from gprMax.materials import PeplinskiSoil as PeplinskiSoilUser
 from gprMax.materials import RangeMaterial as RangeMaterialUser
-from gprMax.materials import validate_drude_pole, validate_lorentz_pole, validate_user_material_id
+from gprMax.materials import register_fdtd_poles, validate_drude_pole, validate_lorentz_pole, validate_user_material_id
 from gprMax.network_ports import RationalNetworkModel, RationalNetworkTerminal
 from gprMax.pml import CFS, CFSParameter, InternalPMLSpec
 from gprMax.receivers import Rx as RxUser
@@ -927,13 +927,15 @@ class SurfaceImpedance(GridUserObject):
 
 
 class NetworkTerminal(GridUserObject):
-    """Connect a rational network model to one electric Yee edge.
+    """Connect a rational network model to an electric Yee edge or DGTD gap.
 
     Args:
         p1: Physical ``(x, y, z)`` position of the electric edge.
         polarisation: Electric-edge direction, ``x``, ``y``, or ``z``.
         network_id: Identifier of a preceding :class:`RationalNetwork`.
         id: Unique terminal and HDF5 port identifier.
+        gap: Optional DGTD physical volume enclosing the feed gap. Without a
+            named volume DGTD uses the tetrahedron containing the point.
     """
 
     @property
@@ -944,14 +946,17 @@ class NetworkTerminal(GridUserObject):
     def hash(self):
         return "#network_terminal"
 
-    def __init__(self, p1: Tuple[float, float, float], polarisation: str, network_id: str, id: str):
-        super().__init__(polarisation=polarisation, p1=p1, network_id=network_id, id=id)
+    def __init__(self, p1: Tuple[float, float, float], polarisation: str, network_id: str, id: str, gap=None):
+        super().__init__(polarisation=polarisation, p1=p1, network_id=network_id, id=id, gap=gap)
         self.point = p1
+        self.gap = gap
         self.polarisation = polarisation
         self.network_id = network_id
         self.ID = id
 
     def build(self, grid: FDTDGrid):
+        if self.gap is not None:
+            raise ValueError("NetworkTerminal gap names a DGTD mesh volume; omit it on a Yee grid")
         if config.get_model_config().mode != "3D":
             raise ValueError(f"{self.params_str()} currently supports only 3-D models")
         from gprMax.studies import SourceStudy
@@ -1117,6 +1122,7 @@ class VoltageSource(GridUserObject):
         id: Optional[str] = None,
         spectrum_limit=DEFAULT_PORT_SPECTRUM_LIMIT,
         reference_impedance: Optional[float] = None,
+        gap: Optional[str] = None,
     ):
         from gprMax.ports import validate_spectrum_limit
 
@@ -1145,6 +1151,7 @@ class VoltageSource(GridUserObject):
         self.id = id
         self.spectrum_limit = spectrum_limit
         self.reference_impedance = reference_impedance
+        self.gap = gap  # Optional Gmsh physical volume for a DG terminal.
         self._source = None
         self._monitor = None
         self._port_output_id = None
@@ -1371,6 +1378,8 @@ class VoltageSource(GridUserObject):
         # A Scene may be built again against a new grid. Do not carry runtime
         # source/monitor ownership or a previously assigned automatic ID into
         # the new build.
+        if self.gap is not None:
+            raise ValueError("VoltageSource gap names a Gmsh volume and requires a DGTD region")
         self._source = None
         self._monitor = None
         self._port_output_id = None
@@ -1794,6 +1803,7 @@ class TransmissionLine(GridUserObject):
         waveform_id: str,
         start: Optional[float] = None,
         stop: Optional[float] = None,
+        gap: Optional[str] = None,
     ):
         super().__init__(
             polarisation=polarisation,
@@ -1805,6 +1815,7 @@ class TransmissionLine(GridUserObject):
         )
 
         self.point = p1
+        self.gap = gap
         self.polarisation = polarisation
         self.resistance = resistance
         self.waveform_id = waveform_id
@@ -1812,6 +1823,8 @@ class TransmissionLine(GridUserObject):
         self.stop = stop
 
     def build(self, grid: FDTDGrid):
+        if self.gap is not None:
+            raise ValueError("TransmissionLine gap names a Gmsh volume and requires a DGTD region")
         # Check the position of the voltage source
         uip = self._create_uip(grid)
         point = uip.resolve_inf_point(self.point)
@@ -2938,6 +2951,10 @@ class EigenmodePort(GridUserObject):
             :class:`gprMax.EigenmodeTrackingConfig` or a mapping of its field names
             to values; omitted fields keep their defaults (default None, all
             defaults).
+        pml_backing (float): DG-only axial PML thickness in metres behind the reference plane.
+        launch_offset (float): Distance in metres behind the DG reference
+            plane at which the incident wave is launched. Defaults to 0.4 times
+            the backing PML thickness for a separated launch and measurement.
     """
 
     @property
@@ -2954,6 +2971,8 @@ class EigenmodePort(GridUserObject):
             "degenerate",
             "direction",
             "mode_polarizations",
+            "pml_backing",
+            "launch_offset",
             "modes",
             "p1",
             "p2",
@@ -2966,11 +2985,21 @@ class EigenmodePort(GridUserObject):
     )
 
     def __init__(self, **kwargs):
+        if "pml_backing" in kwargs:
+            width = float(kwargs["pml_backing"])
+            if not np.isfinite(width) or width <= 0:
+                raise ValueError("pml_backing must be a positive physical thickness in metres")
+            offset = float(kwargs.get("launch_offset", 0.4 * width))
+            if not np.isfinite(offset) or offset < 0:
+                raise ValueError("launch_offset must be a finite, nonnegative distance in metres")
+            kwargs["launch_offset"] = offset
         super().__init__(**kwargs)
 
     def build(self, grid: FDTDGrid):
         if grid.eigenmodeband is None:
             raise ValueError(f"{self.params_str()} requires one preceding EigenmodeBand.")
+        if {"pml_backing", "launch_offset"} & self.kwargs.keys():
+            raise ValueError("pml_backing and launch_offset are DGTD port options")
         try:
             port = int(self.kwargs["port"])
             p1 = tuple(float(value) for value in self.kwargs["p1"])
@@ -3128,7 +3157,8 @@ class VirtualWaveguide(GridUserObject):
             pml_profile=pml_profile,
         )
 
-    def build(self, grid: FDTDGrid):
+    def specification(self):
+        """Resolve the common Yee/DG guide dimensions before allocating fields."""
         def integer_parameter(name):
             try:
                 value = operator.index(self.kwargs[name])
@@ -3143,10 +3173,6 @@ class VirtualWaveguide(GridUserObject):
         pml_cells = integer_parameter("pml_cells")
         clearance = integer_parameter("source_clearance_cells")
         profile_id = self.kwargs.get("pml_profile")
-        if port not in grid.eigenmodeportdefs:
-            raise ValueError(f"{self.params_str()} references unknown eigenmode port {port}.")
-        if port in grid.virtual_waveguide_specs:
-            raise ValueError(f"Eigenmode port {port} already has a virtual waveguide.")
         if length_cells < 1 or pml_cells < 1 or clearance < 1:
             raise ValueError(f"{self.params_str()} cell counts must all be positive integers.")
         if pml_cells < 2:
@@ -3161,22 +3187,28 @@ class VirtualWaveguide(GridUserObject):
             profile_id = str(profile_id)
             if not profile_id:
                 raise ValueError(f"{self.params_str()} pml_profile must not be empty.")
-            if profile_id not in grid.pmls["profiles"]:
-                raise ValueError(
-                    f"{self.params_str()} refers to unknown PML profile {profile_id!r}."
-                )
-
-        grid.virtual_waveguide_specs[port] = VirtualWaveguideSpec(
+        return VirtualWaveguideSpec(
             port=port,
             length_cells=length_cells,
             pml_cells=pml_cells,
             source_clearance_cells=clearance,
             profile_id=profile_id,
         )
+
+    def build(self, grid: FDTDGrid):
+        spec = self.specification()
+        port, profile_id = spec.port, spec.profile_id
+        if port not in grid.eigenmodeportdefs:
+            raise ValueError(f"{self.params_str()} references unknown eigenmode port {port}.")
+        if port in grid.virtual_waveguide_specs:
+            raise ValueError(f"Eigenmode port {port} already has a virtual waveguide.")
+        if profile_id is not None and profile_id not in grid.pmls["profiles"]:
+            raise ValueError(f"{self.params_str()} refers to unknown PML profile {profile_id!r}.")
+        grid.virtual_waveguide_specs[port] = spec
         logger.info(
             f"{self.grid_name(grid)}Virtual waveguide requested for eigenmode "
-            f"port {port}: length {length_cells}, PML {pml_cells}, source "
-            f"clearance {clearance} cell(s)"
+            f"port {port}: length {spec.length_cells}, PML {spec.pml_cells}, source "
+            f"clearance {spec.source_clearance_cells} cell(s)"
             + (f", PML profile {profile_id!r}." if profile_id else ".")
         )
 
@@ -4668,8 +4700,7 @@ class AddDebyeDispersion(GridUserObject):
                 logger.debug("Not checking if relaxation times are greater than time-step.")
                 disp_material.deltaer.append(er_delta[i])
                 disp_material.tau.append(tau[i])
-            if disp_material.poles > config.get_model_config().materials["maxpoles"]:
-                config.get_model_config().materials["maxpoles"] = disp_material.poles
+            register_fdtd_poles(grid, disp_material.poles)
 
             # Replace original material with newly created DispersiveMaterial
             grid.materials = [
@@ -4778,8 +4809,7 @@ class AddLorentzDispersion(GridUserObject):
                 disp_material.deltaer.append(er_delta[i])
                 disp_material.tau.append(omega[i])
                 disp_material.alpha.append(delta[i])
-            if disp_material.poles > config.get_model_config().materials["maxpoles"]:
-                config.get_model_config().materials["maxpoles"] = disp_material.poles
+            register_fdtd_poles(grid, disp_material.poles)
 
             # Replace original material with newly created DispersiveMaterial
             grid.materials = [
@@ -4877,8 +4907,7 @@ class AddDrudeDispersion(GridUserObject):
                     raise ValueError(f"{self.params_str()}: {exc}") from exc
                 disp_material.tau.append(omega[i])
                 disp_material.alpha.append(alpha[i])
-            if disp_material.poles > config.get_model_config().materials["maxpoles"]:
-                config.get_model_config().materials["maxpoles"] = disp_material.poles
+            register_fdtd_poles(grid, disp_material.poles)
 
             # Replace original material with newly created DispersiveMaterial
             grid.materials = [

@@ -269,6 +269,7 @@ def main():
                 "typing_extensions",
             ],
             extras_require={
+                "dgtd": ["gmsh>=4.11"],
                 "cuda": ["pycuda; sys_platform != 'darwin'"],
                 "opencl": ["pyopencl"],
                 "metal": ["pyobjc-framework-Metal; sys_platform == 'darwin'"],

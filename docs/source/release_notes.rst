@@ -6,7 +6,27 @@ Unreleased
 ==========
 
 These changes reduce per-time-step host overhead in the Apple Metal backend
-and correct the modes of eigenmode ports cut by PMC symmetry planes.
+and correct the modes of eigenmode ports cut by PMC symmetry planes. They
+also introduce a tetrahedral time-domain solver for geometry-conforming models.
+
+DGTD and Yee–DGTD subgrids
+--------------------------
+
+* :doc:`DGTD` solves Maxwell's equations on a Gmsh mesh with P1–P4 fields
+  (P2 by default) on Cython/OpenMP or CUDA. Standalone runs support
+  RK4 (default), AB3 and two-rate AB3. All three work with plane waves,
+  hard and resistive voltage sources, network loads and modal feeds.
+  Domain and port absorbers integrate their damping profiles over the
+  tetrahedra. The mesh reader accepts signed physical group tags returned
+  by Gmsh 4.11 for reversed surfaces.
+* :doc:`DGTD_subgrid` couples a tetrahedral mesh to a Yee host
+  at the boundary of a rectangular box. The DG volume supports conductivity,
+  Cartesian diagonal materials and multipole Debye, Lorentz or Drude
+  electric dispersion. Place the box faces on Yee grid planes and the
+  exterior PML on the host. Select Störmer–Verlet (default) or two-rate
+  Verlet. The same methods support DG sources, ports, network terminals
+  and impedance walls. See
+  :ref:`dgtd-subgrid-ringdown` for closed-cavity energy measurements.
 
 Execution
 ---------
