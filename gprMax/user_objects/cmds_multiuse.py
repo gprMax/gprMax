@@ -2927,7 +2927,8 @@ class EigenmodePort(GridUserObject):
             tracking only: one group of mode indices such as ``(1, 2)``, or
             disjoint groups such as ``((1, 2), (3, 4))``, tracked as subspaces.
             Each group needs at least two distinct modes, all listed in ``modes``.
-            Ignored with automatic tracking (default None, no groups).
+            Ignored with automatic Yee tracking. On DGTD, require each
+            specified group to be repeated or a verified symmetry pair.
         mode_polarizations: optional global transverse E axis or real three-vector
             shared by the first member of every resolved doublet; the second uses
             positive port normal cross that direction. Automatic tracking resolves
@@ -2941,7 +2942,7 @@ class EigenmodePort(GridUserObject):
         tracking (str): The default ``'legacy'`` follows solver ordering and
             uses manually declared ``degenerate`` groups. Use ``'auto'`` to
             match branches across anchors and select a consistent basis
-            within detected degenerate groups.
+            within detected degenerate groups. DGTD always uses automatic tracking.
         verification (str): Quality checks for automatic tracking. The default ``'fast'``
             checks residuals and edge fields on the original mesh. Select
             ``'full'`` to test mesh convergence or to check an open guide on
@@ -2951,6 +2952,12 @@ class EigenmodePort(GridUserObject):
             :class:`gprMax.EigenmodeTrackingConfig` or a mapping of its field names
             to values; omitted fields keep their defaults (default None, all
             defaults).
+        element_order: DGTD aperture order. "auto" uses the smaller of 2 and
+            the volume order. "match" uses the volume order. An integer can
+            select any order from 1 through the volume order.
+        symmetry: DGTD aperture symmetry. "auto" checks the rim and material
+            distribution. Use "C4v", "C8v" etc. to require that symmetry,
+            or None to disable symmetry-assisted pairing.
         pml_backing (float): DG-only axial PML thickness in metres behind the reference plane.
         launch_offset (float): Distance in metres behind the DG reference
             plane at which the incident wave is launched. Defaults to 0.4 times
@@ -2971,6 +2978,8 @@ class EigenmodePort(GridUserObject):
             "degenerate",
             "direction",
             "mode_polarizations",
+            "element_order",
+            "symmetry",
             "pml_backing",
             "launch_offset",
             "modes",
@@ -2998,8 +3007,9 @@ class EigenmodePort(GridUserObject):
     def build(self, grid: FDTDGrid):
         if grid.eigenmodeband is None:
             raise ValueError(f"{self.params_str()} requires one preceding EigenmodeBand.")
-        if {"pml_backing", "launch_offset"} & self.kwargs.keys():
-            raise ValueError("pml_backing and launch_offset are DGTD port options")
+        dg_options = {"pml_backing", "launch_offset", "element_order", "symmetry"} & self.kwargs.keys()
+        if dg_options:
+            raise ValueError(f"{', '.join(sorted(dg_options))} are DGTD port options")
         try:
             port = int(self.kwargs["port"])
             p1 = tuple(float(value) for value in self.kwargs["p1"])

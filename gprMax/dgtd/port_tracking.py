@@ -1,0 +1,299 @@
+"""Continue native roots and choose power-normalized DG port channels."""
+
+import numpy as np
+from scipy.constants import c
+from scipy.optimize import linear_sum_assignment
+
+from gprMax.eigenmode_tracking import (
+    _canonical_subspace_transform,
+    _orthonormal,
+    _persistent_groups,
+    _span_members,
+    normalize_groups,
+    normalize_polarizations,
+)
+
+from .coupling import _quadrature
+
+
+def _features(fem, electric):
+    # Cholesky embeds the exact triangle L2 product into Euclidean coordinates.
+    weighted = np.linalg.cholesky(fem.trace_mass).T @ electric
+    weighted *= np.sqrt(2 * fem.area)[:, None, None]
+    x = weighted.reshape(len(electric), -1).T
+    return x / np.linalg.norm(x, axis=0)
+
+
+def _assign(previous, old, new, margin, threshold):
+    """Reserve persistent spans before assigning individual columns."""
+    score = abs(old.conj().T @ new) ** 2
+    perm = np.full(len(score), -1, int)
+    remaining = set(range(len(score)))
+    spans = {}
+    for group in previous.groups:
+        match = _span_members(old[:, group], new, sorted(remaining), margin)
+        if match is None:
+            continue
+        members, overlap = match
+        if overlap < threshold:
+            continue
+        spans[group] = overlap
+        rows, cols = linear_sum_assignment(-score[np.ix_(group, members)])
+        perm[np.asarray(group)[rows]] = np.asarray(members)[cols]
+        remaining.difference_update(members)
+    ids = np.flatnonzero(perm < 0)
+    available = np.array(sorted(remaining), dtype=int)
+    if len(ids):
+        rows, cols = linear_sum_assignment(-score[np.ix_(ids, available)])
+        perm[ids[rows]] = available[cols]
+    return perm, score[np.arange(len(perm)), perm], spans
+
+
+def _flux(fem, e, h):
+    """Complex power matrix with columns indexing electric field amplitudes."""
+    me = fem.mass @ e
+    return (
+        np.einsum("ifq,jfq->ij", h[..., 1].conj(), me[..., 0])
+        - np.einsum("ifq,jfq->ij", h[..., 0].conj(), me[..., 1])
+    ) / 2
+
+
+def _canonical(fem, electric):
+    """Fix the phase and any unresolved axes using physical field moments."""
+    xy = fem.port_xy
+    length = np.ptp(xy.reshape(-1, 2), axis=0)
+    xy = (xy - xy.min(axis=(0, 1))) / length
+    shapes = fem.mass @ electric
+    moments = []
+    for degree in range(5):
+        for i in range(degree + 1):
+            profile = np.cos(i * np.pi * xy[..., 0]) * np.cos((degree - i) * np.pi * xy[..., 1])
+            moments.extend(np.einsum("fq,mfqd->dm", profile, shapes.conj()))
+    moments = np.asarray(moments).T
+    columns = []
+    scale = np.linalg.norm(moments)
+    for _ in range(len(electric)):
+        norms = np.linalg.norm(moments, axis=0)
+        if norms.max() <= 1e-8 * scale:
+            return _canonical_subspace_transform(_features(fem, electric))
+        pivot = np.flatnonzero(norms > 0.05 * norms.max())[0]
+        column = moments[:, pivot] / norms[pivot]
+        columns.append(column)
+        moments -= column[:, None] * (column.conj() @ moments)
+    return np.column_stack(columns)
+
+
+def _angular_moments(fem, frame, ids, m):
+    """Use cos(m theta) and sin(m theta) moments when the mean E vanishes."""
+    bary, wt = _quadrature(fem.trace.order + m)
+    points = bary @ fem.symmetry.xy[fem.tri]
+    z = (points[..., 0] + 1j * points[..., 1]) ** m
+    tests = np.stack((z.real, z.imag)) * wt * fem.area[:, None]
+    shape = fem.trace.basis(bary) @ fem.to_nodes
+    for field in (frame.longitudinal_h, frame.longitudinal_e):
+        values = (shape @ field[ids])[..., 0]
+        moments = np.einsum("afq,mfq->am", tests, values)
+        if np.linalg.norm(moments) > 1e-5 * np.linalg.norm(tests) * np.linalg.norm(values):
+            return moments
+    return None
+
+
+def _align(fem, frame, ids, harmonic, directions, normal_axis, previous, power, repeated):
+    """A channel is a linear combination, never a replacement eigenvalue."""
+    vals, vecs = np.linalg.eigh((power + power.conj().T) / 2)
+    e = frame.electric[ids]
+    diagonal = np.diag(power)
+    transporting = np.all(diagonal.real > 1e-7 * abs(diagonal))
+    if transporting and vals[0] > max(0.0, vals[-1] * 1e-10):
+        unit = (vecs / np.sqrt(vals)) @ vecs.conj().T
+    elif repeated:
+        # Coefficient-only fields, e.g. a repeated evanescent mode.
+        gram = np.einsum("ifqd,jfqd->ij", e.conj(), fem.mass @ e)
+        vals, vecs = np.linalg.eigh(gram)
+        if vals[0] <= vals[-1] * 1e-10:
+            raise ValueError("Singular aperture eigenspace")
+        unit = (vecs / np.sqrt(vals)) @ vecs.conj().T
+    else:
+        return None
+    labels = [j + 1 for j in ids]
+    explicit = all(j in directions for j in labels)
+    if len(ids) == 2:
+        moments = np.einsum("mfqd->dm", fem.mass @ e)
+        left, s, right = np.linalg.svd(moments @ unit)
+        fields = np.einsum("ifqd,ij->jfqd", e, unit)
+        scale = np.sqrt(np.vdot(fields, fem.mass @ fields).real * fem.mass.sum())
+        if s[-1] > max(1e-4 * s[0], 1e-3 * scale):
+            if explicit:
+                axes = [(normal_axis + 1) % 3, (normal_axis + 2) % 3]
+                target = np.array([directions[j] for j in labels]).T[axes]
+                # The closest unitary orientation preserves the power metric
+                # even when a faceted mesh perturbs the transverse moments.
+                return unit @ right.conj().T @ left.conj().T @ target
+            if previous is None:
+                return unit @ right.conj().T @ left.conj().T
+        elif explicit:
+            raise ValueError(f"Transverse electric moments cannot orient FEM mode pair {labels}")
+        elif harmonic and previous is None:
+            moments = _angular_moments(fem, frame, ids, harmonic)
+            if moments is not None:
+                left, s, right = np.linalg.svd(moments @ unit)
+                if s[-1] > s[0] * 1e-4:
+                    return unit @ right.conj().T @ left.conj().T
+    oriented = np.einsum("ifqd,ij->jfqd", e, unit)
+    if previous is None:
+        return unit @ _canonical(fem, oriented)
+    cross = np.einsum("ifqd,jfqd->ij", oriented.conj(), fem.mass @ previous.electric[ids])
+    left, _, right = np.linalg.svd(cross)
+    return unit @ left @ right
+
+
+def _diagnostics(frame, coefficients):
+    """Best scalar pencil residual and normalized weak divergence of a channel."""
+    lhs, rhs, (ga, gb, sa, sb) = frame.actions
+    a, b = lhs @ coefficients, rhs @ coefficients
+    tiny = np.finfo(float).tiny
+    root = np.sum(b.conj() * a, axis=0) / np.maximum(tiny, np.sum(abs(b) ** 2, axis=0))
+    b *= root
+    residual = np.linalg.norm(a - b, axis=0) / np.maximum(
+        tiny, np.linalg.norm(a, axis=0) + np.linalg.norm(b, axis=0)
+    )
+    scale = sa @ abs(coefficients) + abs(root) * (sb @ abs(coefficients))
+    divergence = np.linalg.norm(ga @ coefficients - (gb @ coefficients) * root, axis=0) / np.maximum(
+        tiny, scale
+    )
+    return residual, divergence
+
+
+def track_modes(
+    fem,
+    frame,
+    previous,
+    gap,
+    min_overlap,
+    *,
+    degenerate=None,
+    mode_polarizations=None,
+    normal_axis=2,
+    requested_modes=None,
+    residual_tolerance=1e-7,
+    subspace_margin=0.02,
+    tracking_overlap=0.8,
+):
+    """Select physical channels while retaining every native propagation constant."""
+    count = len(frame.beta)
+    requested = tuple(range(1, count + 1)) if requested_modes is None else requested_modes
+    declared = normalize_groups(degenerate, requested)
+    if gap is None:
+        gap = 1e-3 if fem.order == 1 else 1e-5
+    perm = np.arange(count)
+    spans = {}
+    frame.individual_overlap = np.ones(count)
+    if previous is not None:
+        old = _features(fem, previous.electric)
+        perm, frame.individual_overlap, spans = _assign(
+            previous, old, _features(fem, frame.electric), subspace_margin, tracking_overlap
+        )
+        frame.beta = frame.beta[perm]
+        frame.residual = frame.residual[perm]
+        for field in frame.fields():
+            field[:] = field[perm]
+    native_flux = np.diag(_flux(fem, frame.electric, frame.magnetic))
+    norms = np.sqrt(np.where(native_flux.real > 1e-7 * abs(native_flux), native_flux.real, abs(native_flux)))
+    if not np.isfinite(norms).all() or np.any(norms == 0):
+        raise ValueError("Singular aperture mode near cutoff")
+    for field in frame.fields():
+        field /= norms[:, None, None, None]
+    # The trial window is in effective index. It never authorizes mixing on
+    # its own. A resolved doublet needs both symmetry and field evidence.
+    neff = frame.beta * c / (2 * np.pi * frame.frequency)
+    groups = {}
+    frame.gap = np.zeros(count)
+    for block in _persistent_groups(neff, gap):
+        if len(block) < 2:
+            continue
+        ids = list(block)
+        values = neff[ids]
+        spread = np.max(abs(values[:, None] - values)) / max(1.0, max(abs(values)))
+        frame.gap[ids] = spread
+        repeated = spread <= 1e-12
+        m = fem.symmetry.harmonic(fem, frame.electric[ids]) if len(ids) == 2 else None
+        if repeated or m is not None:
+            groups[tuple(i + 1 for i in ids)] = (m, repeated)
+    # Near cutoff a small change of frequency can move a verified pair
+    # just beyond its discovery window. Continue only a strongly overlapping
+    # pair that still transforms as a two-dimensional harmonic.
+    occupied = {j - 1 for group in groups for j in group}
+    for block in spans:
+        if len(block) != 2 or occupied.intersection(block):
+            continue
+        ids = list(block)
+        a, b = neff[ids]
+        spread = abs(a - b) / max(1.0, abs(a), abs(b))
+        if gap < spread <= min(10 * gap, 1e-3):
+            m = fem.symmetry.harmonic(fem, frame.electric[ids])
+            if m is not None:
+                frame.gap[ids] = spread
+                groups[tuple(i + 1 for i in ids)] = (m, False)
+    if any(tuple(sorted(g)) not in groups for g in declared):
+        raise ValueError("Declared FEM modes are spectrally resolved without a verified symmetry pair")
+    # A common transverse direction can label the fundamental pair while
+    # higher angular harmonics in the same port use longitudinal moments.
+    pairs = declared or [
+        g for g, (m, _) in groups.items() if len(g) == 2 and m in (None, 1) and set(g).intersection(requested)
+    ]
+    if mode_polarizations is not None and not pairs:
+        raise ValueError(
+            "Requested polarization needs a repeated FEM mode pair; check aperture mesh symmetry"
+        )
+    directions = normalize_polarizations(mode_polarizations, pairs, normal_axis)
+    flux = _flux(fem, frame.electric, frame.magnetic)
+    transform = np.eye(count, dtype=complex)
+    frame.is_eigenmode = np.ones(count, dtype=bool)
+    accepted = []
+    for labels, (m, repeated) in groups.items():
+        ids = [j - 1 for j in labels]
+        change = _align(
+            fem, frame, ids, m, directions, normal_axis, previous, flux[np.ix_(ids, ids)], repeated
+        )
+        if change is None:
+            if any(label in directions for label in labels):
+                raise ValueError("Requested polarization has a singular or indefinite real power overlap")
+            continue
+        if repeated:
+            # A nominally identical root must still solve both discrete equations.
+            cols = np.eye(count)[:, perm[ids]] @ (change / norms[ids, None])
+            res, div = _diagnostics(frame, cols)
+            if np.any(res > residual_tolerance) or np.any(div > residual_tolerance):
+                if any(label in directions for label in labels):
+                    raise ValueError("Rotated aperture modes failed the residual or divergence check")
+                continue
+        transform[np.ix_(ids, ids)] = change
+        frame.is_eigenmode[ids] = repeated
+        accepted.append(tuple(ids))
+    members = {j for group in accepted for j in group}
+    for j in range(count):
+        if j in members:
+            continue
+        if previous is None:
+            transform[j, j] = _canonical(fem, frame.electric[j : j + 1])[0, 0]
+        else:
+            corr = np.vdot(frame.electric[j], fem.mass @ previous.electric[j])
+            if corr:
+                transform[j, j] = corr / abs(corr)
+    frame.groups = tuple(accepted)
+    for field in frame.fields():
+        field[:] = np.einsum("ifqd,ij->jfqd", field, transform)
+    frame.transform = transform
+    cols = np.eye(count)[:, perm] @ (transform / norms[:, None])
+    frame.channel_residual, frame.divergence = _diagnostics(frame, cols)
+    if previous is not None:
+        new = _features(fem, frame.electric)
+        frame.overlap = frame.individual_overlap.copy()
+        for ids in accepted:
+            before = _orthonormal(old[:, ids])
+            after = _orthonormal(new[:, ids])
+            score = np.linalg.svd(before.conj().T @ after, compute_uv=False)[-1] ** 2
+            frame.overlap[list(ids)] = min(1.0, score)
+        if np.any(frame.overlap < min_overlap):
+            raise ValueError("Port mode overlap is too small; add intermediate frequency anchors")
+    return frame

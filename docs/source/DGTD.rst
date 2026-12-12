@@ -327,6 +327,15 @@ distribution and conducting sidewalls through the backing. At an
 impedance wall the aperture solver evaluates the surface admittance at
 each frequency. The time-domain guide uses the assigned surface law.
 
+The port solves a two-dimensional finite element problem before the DGTD
+time loop starts. With the default P2 volume, the transverse field uses
+second-order Nédélec elements and the longitudinal component uses continuous
+P2 elements. The default port order is one for P1 volumes and two for P2,
+P3 and P4. For a port convergence study, keep the volume mesh and order fixed
+and set ``element_order`` on the port. Use ``"match"`` to follow the volume
+order, or an integer from one through the volume order. Increasing the
+port order does not change the flat triangles that represent a curved wall.
+
 For example, a WR-90 guide has a 22.86 mm by 10.16 mm bore. For a straight
 guide along +z with its reference plane at 30 mm, the following declarations
 measure the first two modes and launch the second. The 15–16 GHz band is above
@@ -372,27 +381,51 @@ undriven ports. A thinner absorber can shorten the standalone time step
 or increase the number of DG steps per Yee half step.
 
 At the lowest frequency mode 1 has the largest real part of the squared
-propagation constant. The solver follows the field overlap as frequency
-increases. At a repeated eigenvalue it chooses a reproducible basis for the
-whole group. Individual polarizations within an exactly degenerate group are a
-basis convention. For weak overlap the tracker inserts intermediate frequency
-solves. Complex fields drive both electric and magnetic sheet currents through
-in-phase and quadrature waveforms. An undriven port uses the same backing PML.
+propagation constant. As frequency increases, the solver compares the fields
+on the aperture. It follows the space spanned by a pair of modes before
+matching individual modes. This matters in a circular guide, where two
+different linear combinations of the TE11 pair can describe the same field.
+For weak overlap the tracker inserts intermediate frequency solves.
+An undriven port uses the same backing PML.
 
-For a square or circular guide with a repeated pair of modes, set
+For a square or circular guide with a transverse pair, set
 ``mode_polarizations="y"`` on a z-normal port to label the pair by the
 directions +y and −x of its integrated transverse electric field.
-``degenerate=(1, 2)`` explicitly identifies the expected pair. The check
-uses the propagation constants of the triangular aperture eigenproblem.
-An asymmetric triangulation can split a physical doublet. Let :math:`L`
-be the larger aperture extent and :math:`\beta_i` the complex propagation
-constant. The FEM solver treats a group as repeated when its largest
-separation :math:`L|\beta_i-\beta_j|` is at most
-:math:`\tau\max(1,\max_i L|\beta_i|)`, where :math:`\tau` is the smaller
-of ``cluster_gap`` and ``residual_tolerance``. A resolved pair retains its individual
-eigenvectors during tracking. If a declared pair exceeds this tolerance,
-refine the aperture or use a symmetric triangulation before assigning
-its polarizations.
+For example, on a square air-filled guide with conducting sidewalls,
+the following port uses the full volume order and requires fourfold
+symmetry of the aperture. The two corners enclose the square cross section.
+
+.. code-block:: python
+
+   region.add(g.EigenmodePort(port=1, direction="+", modes=(1, 2),
+                              p1=(0, 0, 0), p2=(0.02286, 0.02286, 0),
+                              element_order="match", symmetry="C4v",
+                              mode_polarizations="y"))
+   region.add(g.VirtualWaveguide(port=1))
+
+The default ``symmetry="auto"`` checks rotations and reflections of the
+conducting rim, wall laws and material tensors at the solved frequencies.
+It checks triangle connectivity separately. For example, a 32-sided rim
+may have a mesh with only eightfold symmetry. The triangulation can then
+give two polarizations slightly different propagation constants. When the
+fields transform as a pair, the solver represents the requested polarization
+as a combination of both modes. Each keeps its own phase and attenuation
+between the launch plane and the reference plane.
+
+The search window uses the relative separation of the effective indices.
+It defaults to ``1e-3`` for first-order ports and ``1e-5`` for higher
+orders. For example, if a mesh check on a symmetric square guide shows
+a relative split of ``3e-5`` that decreases with refinement, add
+``tracking_config={"cluster_gap": 1e-4}`` to the port above. This expands
+the list of candidate pairs. The field symmetry check still applies and
+the eigenpair residual tolerance remains ``1e-7``.
+
+Use ``degenerate=(1, 2)`` to require that the two requested modes form an
+eligible group. If the port rejects the pair, check the cross section,
+material axes and mesh resolution. A real material asymmetry can split
+the modes even when the mesh is symmetric. To follow the split modes
+individually, omit the polarization and group declarations and use
+``symmetry=None``. Exactly repeated roots still use a reproducible basis.
 
 To inspect the modes on their triangular cross section, add the following
 request and run with ``geometry_only=True``. In ``feed.modes.h5``,
@@ -400,6 +433,17 @@ request and run with ``geometry_only=True``. In ``feed.modes.h5``,
 locates the samples within each triangle. Each ``fields/Ex/values`` array
 is indexed by frequency, mode, triangle and local sample. The other
 Cartesian components use the same layout.
+
+Both the field file and the simulation output record ``CrossSectionFEMOrder``
+at the port. The ``modal_basis`` subgroup stores the candidate modes at each
+output frequency, including partners needed for a single requested channel.
+``native_beta_rad_per_m`` contains the propagation constants and
+``native_from_channel`` maps channel amplitudes to native mode amplitudes.
+When ``channel_is_eigenmode`` is false, a channel uses several propagation
+constants. Use this transform and the native roots for phase translation.
+The usual ``beta_rad_per_m`` dataset lists the native roots at the selected
+indices. Check ``span_overlap``, ``individual_overlap``, ``native_residual``
+and the power validity flags before interpreting a closely spaced pair.
 
 .. code-block:: python
 
@@ -1204,6 +1248,12 @@ Use a straight conducting feed with a conformal reference plane. Attach a ``Virt
    * - ``modes``
      - Required
      - Positive integer N for modes 1 through N, or an increasing tuple of distinct mode indices.
+   * - ``element_order``
+     - ``"auto"``
+     - Use the smaller of two and the DG field order, choose ``"match"`` to use the field order, or specify an integer from one through the field order.
+   * - ``symmetry``
+     - ``"auto"``
+     - Detect finite rotational and mirror symmetry. Require a specific group such as ``"C4v"`` or ``"C16v"``, or use ``None`` to disable symmetry-assisted pairing.
    * - ``pml_backing``
      - Optional
      - Positive axial PML thickness in metres behind the numerical port. Provide enough straight guide for the launch offset and absorbing layer.
@@ -1215,16 +1265,16 @@ Use a straight conducting feed with a conformal reference plane. Attach a ``Virt
      - Optional additional tracking frequencies in Hz within the band.
    * - ``tracking_config``
      - ``None``
-     - Optional numerical tracking controls: ``residual_tolerance``, ``extra_candidates``, ``cluster_gap``, ``tracking_overlap``, ``max_depth``, ``min_relative_step`` and ``max_solves``.
+     - A mapping or ``EigenmodeTrackingConfig`` with ``residual_tolerance``, ``extra_candidates``, ``cluster_gap``, ``tracking_overlap``, ``subspace_margin``, ``max_depth``, ``min_relative_step`` and ``max_solves``.
    * - ``tracking``, ``verification``
      - Automatic / fast
      - For the numerical port use automatic tracking and fast verification on the actual FEM aperture.
    * - ``degenerate``
      - ``None``
-     - Optional tuple of mode indices, or disjoint tuples, declaring repeated eigenvalues. The numerical aperture must resolve the requested eigenspace.
+     - Optional tuple of indices, or disjoint tuples, requiring repeated roots or a verified symmetry pair. Include each index in ``modes``.
    * - ``mode_polarizations``
      - ``None``
-     - A global transverse axis or real three-vector for the first member of an eligible repeated pair. The positive port normal crossed with this direction gives its partner.
+     - A global transverse axis or real three-vector for the first member of a pair with independent transverse electric moments. The positive port normal crossed with this direction gives its partner.
    * - ``plot_fields``
      - ``False``
      - Write a transverse electric and magnetic field plot per mode at the central solved sample for the numerical port.

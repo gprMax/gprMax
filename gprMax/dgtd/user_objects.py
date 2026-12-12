@@ -302,7 +302,7 @@ class _Region:
             raise ValueError(
                 "DGTD convergence stopping requires a standalone domain; the Yee host owns the subgrid clock"
             )
-        validate_modal_options(port_objects)
+        validate_modal_options(port_objects, self.solver.field_order)
         geo = self.geometry
         cad = None
         if self.solids and scene_geometry:

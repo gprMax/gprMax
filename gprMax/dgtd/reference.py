@@ -23,6 +23,7 @@ def bernstein(bary, powers):
 
 class Simplex:
     def __init__(self, order, dim):
+        self.order = order
         self.powers = multiindices(order, dim)
         self.nodes = self.powers / order
         self.count = len(self.nodes)

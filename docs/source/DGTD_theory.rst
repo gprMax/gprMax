@@ -349,8 +349,21 @@ Take the guide axis to be :math:`z` and write a forward field as
 corresponds to :math:`\operatorname{Im}\beta<0`. On each aperture
 triangle the solver uses :math:`\epsilon_c=\epsilon-j\sigma_e/\omega`
 and :math:`\mu_c=\mu-j\sigma_m/\omega`. It represents the transverse
-electric field :math:`\mathbf e` by lowest-order Nédélec edge functions
-and :math:`w=E_z/(j\beta)` by continuous linear nodal functions.
+electric field :math:`\mathbf e` by first-kind Nédélec functions of order
+:math:`r` and :math:`w=E_z/(j\beta)` by continuous degree-:math:`r`
+polynomials. Here :math:`1\le r\le p` and :math:`p` is the DG field
+order. On the reference triangle the transverse space is
+
+.. math::
+
+   [\mathcal P_{r-1}]^2 \oplus
+   \{(-y,x)q : q\in\widetilde{\mathcal P}_{r-1}\},
+
+where the tilde denotes homogeneous polynomials. Each edge carries
+:math:`r` tangential controls and the triangle interior carries
+:math:`r(r-1)` controls. Reversing an edge reverses its control order
+and the sign of its tangential basis. The gradient of the longitudinal
+space belongs to the transverse space. Both traces fit on the DG face.
 At PEC rims the tangential electric degrees of freedom and the boundary
 values of :math:`w` vanish. With physical transverse coordinates,
 the two weak equations for test fields :math:`\mathbf v,q` are
@@ -371,17 +384,88 @@ field. On its rim :math:`\Gamma_s` the first left-hand side gains the term
 :math:`+j\omega\int_{\Gamma_s}w\overline q/Z_s\,dl`. These terms apply the
 wall law to both tangential electric components. The transverse magnetic trace in isotropic media follows from
 :math:`\mathbf h=\beta\,\hat{\mathbf z}\times(\mathbf e+\nabla_t w)/(\omega\mu_c)`.
-The aperture approximation has its own order, independent of the P2
-default for the volume DG fields. A related mixed-element formulation and a
+The default is :math:`r=\min(p,2)`. A related mixed-element formulation and a
 half-loaded waveguide benchmark appear in the
 `DOLFINx waveguide demo <https://docs.fenicsproject.org/dolfinx/v0.10.0.post0/python/demos/demo_half_loaded_waveguide.html>`_.
 
-The port matches successive electric fields by total overlap. At a repeated
-root the vectors span the same eigenspace after any nonsingular basis change.
-The first frequency uses transverse field moments to choose a basis in
-physical aperture coordinates. At later frequencies a subspace alignment
-preserves the tracked polarization. Neighbouring eigenvalues whose splitting
-exceeds the numerical tolerance retain their own eigenvectors.
+Matching reference and launch meshes use a permutation of the DG face
+nodes. For independent triangulations, let :math:`\phi_i` and
+:math:`\psi_j` be the target and source basis functions. The launch trace
+is the solution of :math:`M_t u_t=C u_s`, where
+
+.. math::
+
+   (M_t)_{ij}=\int_{K_t}\phi_i\phi_j\,dA,\qquad
+   C_{ij}=\int_{K_t\cap K_s}\phi_i\psi_j\,dA .
+
+The solver integrates each triangle intersection and checks its material
+assignment. This preserves the integral of a discontinuous trace. In a
+two-conductor guide the terminal voltage uses Gauss integration on each
+edge of the path between conductors.
+
+Tracking and polarization
+-------------------------
+
+The initial search compares effective indices :math:`n_i=\beta_i/k_0`
+with the dimensionless separation
+
+.. math::
+
+   \delta_{ij}=\frac{|n_i-n_j|}{\max(1,|n_i|,|n_j|)} .
+
+The default search window is :math:`10^{-3}` at N1 and :math:`10^{-5}`
+at N2 through N4. The eigenpair residual tolerance is independent of
+this window. A nominally repeated group has spread at most
+:math:`10^{-12}`. A rotated eigenvector must also pass the pencil residual
+and weak divergence checks. A pair with a larger separation can define two
+polarization channels when the physical aperture and the computed fields
+support that symmetry.
+
+The symmetry check maps rim vertices within :math:`10^{-9}` of the aperture
+width, verifies wall laws, and checks that rotations and reflections map
+the material tensors to their counterparts. The same operations need a
+vertex permutation preserving every triangle to count as mesh symmetries.
+For a rotation through :math:`2\pi/n`, the two angular harmonics of order
+:math:`m` rotate through :math:`2\pi m/n`. When the latter rotation is
+:math:`\pm I`, it cannot distinguish the two directions. For example,
+fourfold symmetry alone leaves the two TE21 roots free to split.
+
+The tracker reserves the members of a persistent group before assigning
+individual modes. Let :math:`Q_1,Q_2` be the two electric field bases
+orthonormalized using the triangle mass matrices. Their overlap score is
+
+.. math::
+
+   s=\sigma_{\min}^2(Q_1^H Q_2).
+
+The weakest principal direction determines the score, so a rotation
+inside the same span leaves :math:`s=1`. A passing span can continue up
+to ten times the original search window, capped at :math:`10^{-3}` for
+this extension, provided the symmetry check still succeeds. The default
+overlap threshold is 0.8. Low scores trigger additional frequency solves.
+
+For a propagating pair the solver normalizes its Hermitian real-power
+matrix and uses a polar decomposition of transverse electric moments
+to choose the requested axes. When the mean transverse field vanishes,
+angular moments of the longitudinal fields can identify the higher-order
+pair. At successive frequencies the solver aligns the bases by singular
+value decomposition. Write :math:`b=T a` for the conversion from channel
+to native amplitudes. Translation over distance :math:`d` uses
+
+.. math::
+
+   a(z+d)=T^{-1}\operatorname{diag}
+   \big(\exp(-j\beta_i d)\big)T a(z).
+
+The launch compensates the relative phase and attenuation over its offset.
+The incident wave is measured at the reference plane. The two native
+propagation constants remain separate, including when only one channel is
+requested. A channel combining distinct roots can have a nonzero residual
+when fitted to a single propagation constant. The native residuals in
+``modal_basis`` measure the accuracy of the eigenproblem solve.
+
+Projection onto port channels
+-----------------------------
 
 For reciprocal materials define the unconjugated reaction matrix
 :math:`G_{mn}=\int_A(\mathbf e_m\times\mathbf h_n)\cdot\hat{\mathbf z}\,dA`.

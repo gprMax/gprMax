@@ -16,12 +16,15 @@ from gprMax.dgtd.backends import OpenMP
 from gprMax.dgtd.mode_output import export_port_fields
 from gprMax.dgtd.native_ports import NativePorts
 from gprMax.dgtd.operator import DGOperator
+from gprMax.dgtd.reference import Simplex
 from gprMax.dgtd.vector_modes import ApertureFEM
 from gprMax.dgtd.vector_port import _drive_signals, _power_and_duals
 from gprMax.materials import Material
 
 
-def rectangle(nx, ny, *, lossy=False, loaded=False, square=False, resistance=None, tensors=None):
+def rectangle(
+    nx, ny, *, lossy=False, loaded=False, square=False, resistance=None, tensors=None, order=1
+):
     a, b = 0.02286, 0.02286 if square else 0.01016
     points = np.array(
         [(x, y) for x in np.linspace(0, a, nx + 1) for y in np.linspace(0, b, ny + 1)]
@@ -47,8 +50,48 @@ def rectangle(nx, ny, *, lossy=False, loaded=False, square=False, resistance=Non
         )
         walls = {tuple(edge): resistance for edge in edges[counts == 1]}
     return ApertureFEM(
-        points, faces, medium, np.eye(3), wall_impedances=walls, frequency_tensors=tensors
+        points,
+        faces,
+        medium,
+        Simplex(order, 2).nodes,
+        order=order,
+        wall_impedances=walls,
+        frequency_tensors=tensors,
     )
+
+
+@pytest.mark.parametrize("order,tolerance", [(1, 1e-3), (2, 5e-6), (3, 1e-8), (4, 1e-11)])
+def test_fixed_mesh_wr90_order_convergence(order, tolerance):
+    fem = rectangle(6, 3, order=order)
+    frame = fem.solve(10e9, 3)
+    reference = np.sqrt((2 * np.pi * 10e9 / c) ** 2 - (np.pi / 0.02286) ** 2)
+    np.testing.assert_allclose(frame.beta[0], reference, rtol=tolerance)
+    assert np.max(frame.residual) < 1e-7
+
+
+@pytest.mark.parametrize("order", [2, 3, 4])
+def test_impedance_edge_orientation(order):
+    # A local vertex permutation must reverse both tangential sign and
+    # Bernstein control order, including the axial impedance edge.
+    fem = rectangle(4, 2, order=order, resistance=0.02)
+    xy = np.empty((fem.tri.max() + 1, 2))
+    xy[fem.tri] = fem.port_xy[:, np.argmax(fem.bary, axis=0)] * fem.length
+    t = fem.tri.copy()
+    t[::2] = t[::2, ::-1]
+    edges, counts = np.unique(
+        np.sort(t[:, fem.pairs].reshape(-1, 2), axis=1), axis=0, return_counts=True
+    )
+    other = ApertureFEM(
+        xy,
+        t,
+        fem.medium,
+        fem.bary,
+        order=order,
+        wall_impedances={tuple(edge): 0.02 for edge in edges[counts == 1]},
+    )
+    expected = fem.solve(10e9, 2).beta[0]
+    assert expected.imag < 0
+    np.testing.assert_allclose(other.solve(10e9, 2).beta[0], expected, rtol=1e-10)
 
 
 def test_impedance_guide_attenuation_matches_perturbation():
@@ -105,6 +148,7 @@ def test_copper_virtual_guide_exports_attenuating_te10(tmp_path):
     rs = np.sqrt(omega * mu_0 * 1.676e-8 / 2)
     alpha = rs * (width * k0**2 + 2 * height * kc**2) / (width * height * beta * omega * mu_0)
     with h5py.File(tmp_path / "copper.modes.h5") as modes:
+        assert modes["ports/1"].attrs["CrossSectionFEMOrder"] == 2
         measured = modes["ports/1/beta_rad_per_m"][0, 0]
         np.testing.assert_allclose(measured.real, beta, rtol=0.02)
         np.testing.assert_allclose(-measured.imag, alpha, rtol=0.05)
@@ -280,6 +324,11 @@ def test_second_mode_port_reference_and_network_column(tmp_path, virtual):
     )
     with h5py.File(tmp_path / "basis.modes.h5") as h:
         fields = h["ports/1"]
+        assert fields.attrs["CrossSectionFEMOrder"] == 2
+        assert fields.attrs["CrossSectionElement"] == "Nedelec-2 / P2"
+        np.testing.assert_allclose(
+            fields["modal_basis/native_beta_rad_per_m"][0, :2], fields["beta_rad_per_m"][0]
+        )
         np.testing.assert_array_equal(fields["mode_indices"], [1, 2])
         exported = fields["fields/Ey/values"][:]
         assert exported.shape == (1, 2, len(fields["triangles"]), op.nf)
@@ -300,6 +349,9 @@ def test_second_mode_port_reference_and_network_column(tmp_path, virtual):
     with h5py.File(tmp_path / "port.h5", "w") as h5:
         ports.write_hdf5(h5)
         output = h5["eigenmode_ports/port1"]
+        assert output.attrs["CrossSectionFEMOrder"] == 2
+        assert output["modal_basis/native_from_channel"].shape[0] == 1
+        assert np.max(output["modal_basis/native_residual"][:]) < 1e-7
         if virtual:
             assert output.attrs["Termination"] == "VirtualWaveguide"
             spacing = output.attrs["AxialSpacing_m"]

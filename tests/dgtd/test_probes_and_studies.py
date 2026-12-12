@@ -157,16 +157,18 @@ def test_standalone_eigenmode_study_cuda(tmp_path, gpu_device, cpu_study):
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    "method, geometry_only, device",
+    "method, geometry_only, device, order",
     [
-        ("verlet", True, None),
-        ("verlet", False, None),
-        ("lts-verlet", False, None),
-        pytest.param("verlet", False, "cuda", marks=pytest.mark.gpu),
-        pytest.param("lts-verlet", False, "cuda", marks=pytest.mark.gpu),
+        ("verlet", True, None, 1),
+        ("verlet", True, None, 3),
+        ("verlet", False, None, 1),
+        ("lts-verlet", False, None, 1),
+        pytest.param("verlet", False, "cuda", 1, marks=pytest.mark.gpu),
+        pytest.param("verlet", False, "cuda", 2, marks=pytest.mark.gpu),
+        pytest.param("lts-verlet", False, "cuda", 1, marks=pytest.mark.gpu),
     ],
 )
-def test_coupled_virtual_guide(tmp_path, method, geometry_only, device, request):
+def test_coupled_virtual_guide(tmp_path, method, geometry_only, device, order, request):
     if find_spec("gmsh") is None:
         pytest.skip("requires the Gmsh mesher")
     scene = g.Scene()
@@ -183,11 +185,12 @@ def test_coupled_virtual_guide(tmp_path, method, geometry_only, device, request)
     region = g.SubGridDGTD(p1=lo, p2=hi, id="feed")
     region.add(g.Box(p1=lo, p2=hi, material_id="free_space"))
     region.add(g.DGTDMesh("coarse", max_frequency=10e9, min_size=0.003, max_size=0.007))
-    region.add(g.DGTDSolver(field_order=1, time_integrator=method))
+    region.add(g.DGTDSolver(field_order=order, time_integrator=method))
     region.add(g.EigenmodeBand(id="b", fmin=10e9, fmax=10e9, points=1))
     region.add(
         g.EigenmodePort(
-            port=1, modes=(1,), direction="+", p1=(0.036, 0.040, 0.044), p2=(0.060, 0.052, 0.044)
+            port=1, modes=(1,), direction="+", p1=(0.036, 0.040, 0.044), p2=(0.060, 0.052, 0.044),
+            element_order="match" if order == 3 else "auto",
         )
     )
     region.add(g.VirtualWaveguide(port=1, length_cells=10, pml_cells=4, source_clearance_cells=2))
@@ -205,6 +208,7 @@ def test_coupled_virtual_guide(tmp_path, method, geometry_only, device, request)
         assert (tmp_path / "coupled.dgtd.msh").is_file()
         with h5py.File(tmp_path / "feed.modes.h5") as h:
             port = h["ports/1"]
+            assert port.attrs["CrossSectionFEMOrder"] == order
             assert port["beta_rad_per_m"][0, 0].real > 0
             assert np.max(abs(port["fields/Ey/values"][:])) > 0
         return
@@ -227,5 +231,6 @@ def test_coupled_virtual_guide(tmp_path, method, geometry_only, device, request)
         assert h["dgtd"].attrs["coupling"] == "dgtd_subgrid"
         assert h["dgtd"].attrs["time_integrator"] == method
         assert h["dgtd/eigenmode_ports/port1"].attrs["Termination"] == "VirtualWaveguide"
+        assert h["dgtd/eigenmode_ports/port1"].attrs["CrossSectionFEMOrder"] == order
         assert np.max(abs(h["dgtd/rxs/rx1/Ey"][:])) > 0
         assert np.isfinite(h["study/eigenmode_response/S_column"][:]).all()

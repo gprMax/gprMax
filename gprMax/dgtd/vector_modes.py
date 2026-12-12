@@ -1,24 +1,32 @@
-"""Mixed triangular edge/nodal Maxwell eigenproblem on a conducting aperture.
+"""Mixed triangular Nédélec / continuous scalar Maxwell aperture eigenproblem.
 
 Phasors use exp(+i omega t - i beta z). The unknowns are transverse E and
 w = E_longitudinal/(i beta L), with transverse coordinates scaled by L.
 """
 
 from dataclasses import dataclass
+from math import isqrt
 
 import numpy as np
 from scipy import linalg, sparse
 from scipy.constants import c, epsilon_0, mu_0
-from scipy.optimize import linear_sum_assignment
 from scipy.sparse.csgraph import connected_components, dijkstra
 from scipy.sparse.linalg import LinearOperator, eigs, splu
 
-from gprMax.eigenmode_tracking import (
-    _canonical_subspace_transform,
-    _persistent_groups,
-    normalize_groups,
-    normalize_polarizations,
-)
+from .port_symmetry import ApertureSymmetry
+from .reference import Simplex, bernstein, multiindices
+
+
+def port_order(value, field_order):
+    """Nq has polynomial superdegree q and fits exactly on a Pp trace for q <= p."""
+    if isinstance(value, str):
+        if value == "auto":
+            return min(field_order, 2)
+        if value == "match":
+            return field_order
+    if isinstance(value, (int, np.integer)) and not isinstance(value, bool) and 1 <= value <= field_order:
+        return int(value)
+    raise ValueError(f"DGTD element_order must be 'auto', 'match' or an integer from 1 to {field_order}")
 
 
 @dataclass
@@ -29,15 +37,77 @@ class ModeFrame:
     overlap: np.ndarray
     longitudinal_e: np.ndarray
     longitudinal_h: np.ndarray
+    frequency: float
+    residual: np.ndarray
+    symmetry: int
+    mesh_symmetry: int
+    actions: tuple
+    # beta always describes native roots, even in a rotated channel basis.
+    transform: np.ndarray = None
+    groups: tuple = ()
+    individual_overlap: np.ndarray = None
+    channel_residual: np.ndarray = None
+    divergence: np.ndarray = None
+    gap: np.ndarray = None
+    is_eigenmode: np.ndarray = None
+
+    def fields(self):
+        return self.electric, self.magnetic, self.longitudinal_e, self.longitudinal_h
+
+    def propagation(self, distance):
+        """Translate channel amplitudes through a uniform length in metres."""
+        phase = np.exp(-1j * self.beta * distance)
+        if self.transform is None:
+            return np.diag(phase)
+        return np.linalg.solve(self.transform, phase[:, None] * self.transform)
+
+
+def _derivatives(ref):
+    """Derivatives of simplex interpolation functions in barycentric coordinates."""
+    d = np.zeros((3, ref.count, ref.count))
+    for i in range(3):
+        ids = np.flatnonzero(ref.powers[:, i])
+        powers = ref.powers[ids].copy()
+        powers[:, i] -= 1
+        d[i][:, ids] = ref.order * bernstein(ref.nodes, powers)
+    return d @ ref.coeff
+
+
+def _line_mass(order):
+    # Bernstein controls on a unit edge, in increasing order from vertex 0 to 1.
+    x, w = np.polynomial.legendre.leggauss(order + 1)
+    phi = bernstein(np.c_[1 - x, 1 + x] / 2, multiindices(order, 1))
+    return phi.T @ (w[:, None] * phi) / 2
 
 
 class ApertureFEM:
-    """Lowest-order Nédélec transverse and continuous P1 longitudinal fields."""
+    """First-family Nédélec N1–N4 paired with continuous P1–P4 on affine triangles."""
 
     pairs = np.array(((0, 1), (1, 2), (2, 0)))
-    quadrature = np.eye(3) / 2 + 1 / 6
 
-    def __init__(self, points, triangles, medium, bary, *, wall_impedances=None, frequency_tensors=None):
+    def __init__(
+        self,
+        points,
+        triangles,
+        medium,
+        bary,
+        *,
+        order=1,
+        symmetry="auto",
+        wall_impedances=None,
+        frequency_tensors=None,
+    ):
+        p_trace = (isqrt(8 * len(bary) + 1) - 3) // 2
+        if not 1 <= p_trace <= 4 or (p_trace + 1) * (p_trace + 2) // 2 != len(bary):
+            raise ValueError("Aperture samples must span a P1 to P4 triangular trace")
+        self.order = port_order(order, p_trace)
+        self.ref = Simplex(self.order, 2)
+        self.trace = Simplex(p_trace, 2)
+        self.bary = np.asarray(bary)
+        self.to_nodes = np.linalg.inv(self.trace.basis(bary))
+        self.trace_mass = self.to_nodes.T @ self.trace.mass @ self.to_nodes
+        self.frequency_tensors = frequency_tensors
+        self.medium = medium
         self.length = np.max(np.ptp(points, axis=0))
         xy = (points - points.min(axis=0)) / self.length
         t = self.tri = np.asarray(triangles, dtype=int)
@@ -53,32 +123,82 @@ class ApertureFEM:
         self.edge = ids.reshape(t.shape)
         self.sign = np.sign(directed[:, :, 1] - directed[:, :, 0])
         self.nedge = len(edges)
-        # Impedance rims retain both the tangential edge field and axial nodal
-        # field. PEC vertices shared by two different rims remain constrained.
         wall_impedances = wall_impedances or {}
+        self.symmetry = ApertureSymmetry(xy, t, edges, counts, wall_impedances, symmetry)
         self.robin = []
         pec = counts == 1
         for i in np.flatnonzero(pec):
-            pair = edges[i]
-            law = wall_impedances.get(tuple(pair))
+            a, b = edges[i]
+            law = wall_impedances.get((a, b))
             if law is not None:
-                self.robin.append((i, pair, np.linalg.norm(xy[pair[1]] - xy[pair[0]]), law))
+                self.robin.append((i, np.linalg.norm(xy[b] - xy[a]), law))
                 pec[i] = False
-        self.free = np.r_[np.flatnonzero(~pec), self.nedge + np.setdiff1d(np.arange(len(points)), edges[pec])]
-        self.frequency_tensors = frequency_tensors
-        self.ndof = self.nedge + len(points)
-        self.medium = medium
-        self.bary = bary
-        self.basis = self.edge_basis(bary)
-        self.quad = self.edge_basis(self.quadrature)
+        self._number_dofs(len(points), edges, pec, counts == 1)
+        self._build_shapes()
+        self.voltage_path = self._voltage_path(points, edges, counts)
+        self.mass = (2 * self.area * self.length**2)[:, None, None] * self.trace_mass
+        self.port_xy = bary @ xy[t]
+
+    def _number_dofs(self, nv, edges, pec, rim):
+        p, nt = self.order, len(self.tri)
+        # Globally orient edge polynomials by increasing endpoint number. A
+        # reversed Whitney edge needs both the sign and the reversed controls.
+        slots = np.arange(p)
+        edge = p * self.edge[..., None] + np.where(self.sign[..., None] > 0, slots, p - 1 - slots)
+        bubbles = np.arange(nt * p * (p - 1)).reshape(nt, -1)
+        self.et = np.hstack((edge.reshape(nt, -1), p * self.nedge + bubbles))
+        self.ne = p * self.nedge + bubbles.size
+        self.et_line = np.arange(p * self.nedge).reshape(-1, p)
+        interior = np.arange(self.nedge * (p - 1)).reshape(self.nedge, -1) + nv
+        self.ez_line = np.column_stack((edges[:, 0], interior, edges[:, 1]))
+        self.ez = np.empty((nt, self.ref.count), int)
+        next_id = nv + interior.size
+        for k, powers in enumerate(self.ref.powers):
+            active = np.flatnonzero(powers)
+            if len(active) == 1:
+                self.ez[:, k] = self.tri[:, active[0]]
+            elif len(active) == 2:
+                i = next(i for i, pair in enumerate(self.pairs) if set(pair) == set(active))
+                a, b = self.pairs[i]
+                slot = np.where(self.sign[:, i] > 0, powers[b], powers[a])
+                self.ez[:, k] = self.ez_line[self.edge[:, i], slot]
+            else:
+                self.ez[:, k] = next_id + np.arange(nt)
+                next_id += nt
+        self.nv = next_id
+        self.ndof = self.ne + self.nv
+        fixed = np.r_[self.et_line[pec].ravel(), self.ne + self.ez_line[pec].ravel()]
+        self.free = np.setdiff1d(np.arange(self.ndof), fixed)
+        self.interior = np.setdiff1d(np.arange(self.nv), self.ez_line[rim])
+
+    def _build_shapes(self):
+        # Edge Whitney forms times degree p-1 Bernstein polynomials. Two
+        # independent Whitney bubbles per P(p-2) polynomial complete Np.
+        ref, p = self.ref, self.order
         grad = self.grad.transpose(0, 2, 1)
         a, b = self.pairs.T
-        self.curl = 2 * self.sign * (grad[:, a, 0] * grad[:, b, 1] - grad[:, a, 1] * grad[:, b, 0])
-        self.frame_weight = np.sqrt(self.area[:, None, None] / len(bary))
-        self.port_xy = bary @ ((points - points.min(axis=0)) / np.ptp(points, axis=0))[t]
-        self.voltage_path = self._voltage_path(points, edges, counts, bary)
+        w = self.sign[:, None, :, None] * (
+            ref.nodes[None, :, a, None] * grad[:, None, b] - ref.nodes[None, :, b, None] * grad[:, None, a]
+        )
+        shapes = []
+        for i, pair in enumerate(self.pairs):
+            edge = bernstein(ref.nodes[:, pair], multiindices(p - 1, 1))
+            shapes.append(w[:, :, i : i + 1] * edge[None, :, :, None])
+        if p > 1:
+            bubble = bernstein(ref.nodes, multiindices(p - 2, 2))
+            for i in (0, 1):
+                shape = bubble * ref.nodes[:, [(i + 2) % 3]]
+                shapes.append(w[:, :, i : i + 1] * shape[None, :, :, None])
+        self.vector = np.concatenate(shapes, axis=2)
+        self.scalar = bernstein(ref.nodes, ref.powers)
+        D = _derivatives(ref)
+        dx, dy = (np.einsum("fi,ijk->fjk", self.grad[:, k], D) for k in range(2))
+        self.curl = dx @ self.vector[..., 1] - dy @ self.vector[..., 0]
+        self.grad_s = dx @ self.scalar, dy @ self.scalar
+        self.sample = ref.basis(self.bary)
+        self.measure = (2 * self.area)[:, None, None] * ref.mass
 
-    def _voltage_path(self, points, edges, counts, bary):
+    def _voltage_path(self, points, edges, counts):
         """An inner-to-outer integration path for a two-conductor cross section."""
         rim = edges[counts == 1]
         vertices, links = np.unique(rim, return_inverse=True)
@@ -91,7 +211,9 @@ class ApertureFEM:
         inner, outer = sorted(rims, key=lambda ids: np.prod(np.ptp(points[ids], axis=0)))
         weights = np.linalg.norm(points[edges[:, 1]] - points[edges[:, 0]], axis=1)
         graph = sparse.coo_matrix((weights, edges.T), shape=(len(points),) * 2).tocsr()
-        dist, pred, _ = dijkstra(graph, directed=False, indices=inner, min_only=True, return_predecessors=True)
+        dist, pred, _ = dijkstra(
+            graph, directed=False, indices=inner, min_only=True, return_predecessors=True
+        )
         dest = outer[np.argmin(dist[outer])]
         if not np.isfinite(dist[dest]):
             return None
@@ -103,9 +225,16 @@ class ApertureFEM:
         ids = [by_edge[tuple(sorted(pair))] for pair in zip(path[:-1], path[1:])]
         _, first = np.unique(self.edge, return_index=True)
         cells, local = np.divmod(first[ids], 3)
-        # Nedelec-1 is affine on a triangle: its edge midpoint integrates exactly.
-        midpoint = np.eye(3)[self.pairs[local]].mean(axis=1)
-        return cells, midpoint @ np.linalg.pinv(bary), np.diff(points[path], axis=0)
+        # The path follows mesh edges. Integrate each polynomial trace along
+        # its own edge, with the physical tangent carrying the voltage sign.
+        ends = np.eye(3)[self.pairs[local]]
+        x, wt = np.polynomial.legendre.leggauss(self.order + 1)
+        line = (
+            ends[:, 0, None, :] * (1 - x[None, :, None]) / 2
+            + ends[:, 1, None, :] * (1 + x[None, :, None]) / 2
+        )
+        weights = np.einsum("q,fqk->fk", wt / 2, self.trace.basis(line)) @ self.to_nodes
+        return cells, weights, np.diff(points[path], axis=0)
 
     def terminal_voltages(self, frame):
         """Integrate only transverse TEM fields, for which voltage is path independent."""
@@ -120,36 +249,6 @@ class ApertureFEM:
         volts[transverse] = np.einsum("fq,mfqd,fd->m", shape, frame.electric[transverse][:, cells], tangent)
         return volts
 
-    def initial_basis(self, basis):
-        """Orient the aperture basis using spatial moments in physical transverse axes."""
-        q, r = np.linalg.qr(basis)
-        field = q.reshape(*self.port_xy.shape, -1)
-        moments = []
-        for degree in range(5):
-            for i in range(degree + 1):
-                profile = np.cos(i * np.pi * self.port_xy[..., 0]) * np.cos((degree - i) * np.pi * self.port_xy[..., 1])
-                moments.extend(np.einsum("fq,fqdr->dr", profile * self.frame_weight[..., 0], field.conj()))
-        # Choose a repeatable polarization on opposite ports and on independently
-        # meshed cuts. Ignore small leakage into symmetry-forbidden moments.
-        moments = np.array(moments).T
-        chosen = []
-        for _ in range(q.shape[1]):
-            norms = np.linalg.norm(moments, axis=0)
-            if norms.max() < 1e-6:
-                return _canonical_subspace_transform(basis)
-            pivot = np.flatnonzero(norms > 0.05 * norms.max())[0]
-            v = moments[:, pivot] / norms[pivot]
-            chosen.append(v)
-            moments = moments - v[:, None] * (v.conj() @ moments)
-        return np.linalg.solve(r, np.column_stack(chosen))
-
-    def edge_basis(self, bary):
-        a, b = self.pairs.T
-        grad = self.grad.transpose(0, 2, 1)
-        return self.sign[:, None, :, None] * (
-            bary[None, :, a, None] * grad[:, None, b] - bary[None, :, b, None] * grad[:, None, a]
-        )
-
     def matrix(self, local, rows, cols, shape):
         i, j = np.broadcast_arrays(rows[:, :, None], cols[:, None, :])
         return sparse.coo_matrix((local.ravel(), (i.ravel(), j.ravel())), shape=shape).tocsc()
@@ -160,50 +259,56 @@ class ApertureFEM:
             eps = np.repeat(
                 ((1 - 1j * self.medium[:, 2] / omega) / (epsilon_0 * self.medium[:, 0]))[:, None], 3, axis=1
             )
-            mu = np.repeat(((1 - 1j * self.medium[:, 3] / omega) / (mu_0 * self.medium[:, 1]))[:, None], 3, axis=1)
+            mu = np.repeat(
+                ((1 - 1j * self.medium[:, 3] / omega) / (mu_0 * self.medium[:, 1]))[:, None], 3, axis=1
+            )
         else:
             eps, mu = self.frequency_tensors(frequency)
             eps, mu = eps / epsilon_0, mu / mu_0
         k2 = (omega * self.length / c) ** 2
-        area = self.area
-        g = self.grad.transpose(0, 2, 1)
-        inv_rot = 1 / mu[:, [1, 0]]
-        edge_mass = np.einsum("fqid,fqjd->fijd", self.quad, self.quad) / 3
-        mass = np.einsum("fijd,fd->fij", edge_mass, inv_rot)
-        dielectric_mass = np.einsum("fijd,fd->fij", edge_mass, eps[:, :2])
-        cross = np.einsum("fid,fjd,fd->fij", self.quad.mean(axis=1), g, inv_rot)
-        stiffness = np.einsum("fid,fjd,fd->fij", g, g, inv_rot)
-        curl = self.curl[:, :, None] * self.curl[:, None, :]
-        e, n = self.edge, self.tri
-        ne, nv = self.nedge, self.ndof - self.nedge
-        measure = area[:, None, None]
-        A = self.matrix(measure * (k2 * dielectric_mass - curl / mu[:, 2, None, None]), e, e, (ne, ne))
-        M = self.matrix(measure * mass, e, e, (ne, ne))
-        G = self.matrix(measure * cross, e, n, (ne, nv))
-        Q = self.matrix(measure * (stiffness - k2 * eps[:, 2, None, None] * (1 + np.eye(3)) / 12), n, n, (nv, nv))
+        self.symmetry.check(eps, mu)
+        e, n, ne, nv = self.et, self.ez, self.ne, self.nv
+
+        def dot(a, b):
+            return np.swapaxes(a, -1, -2) @ (self.measure @ b)
+
+        dielectric = mass = cross = stiffness = 0
+        inv_rot = (1 / mu[:, [1, 0]])[:, :, None, None]
+        for i in range(2):
+            u, d = self.vector[..., i], self.grad_s[i]
+            base = dot(u, u)
+            dielectric += eps[:, i, None, None] * base
+            mass += inv_rot[:, i] * base
+            cross += inv_rot[:, i] * dot(u, d)
+            stiffness += inv_rot[:, i] * dot(d, d)
+        A = self.matrix(k2 * dielectric - dot(self.curl, self.curl) / mu[:, 2, None, None], e, e, (ne, ne))
+        M = self.matrix(mass, e, e, (ne, ne))
+        G = self.matrix(cross, e, n, (ne, nv))
+        Q = self.matrix(
+            stiffness - k2 * eps[:, 2, None, None] * dot(self.scalar, self.scalar), n, n, (nv, nv)
+        )
         if self.robin:
-            # n x H = -E_t / Z. In the scaled weak curl-curl form this
-            # contributes +i*omega*mu0*L/Z on both tangential components.
-            perimeter = []
-            for index, vertices, length, law in self.robin:
+            coeff = []
+            for index, length, law in self.robin:
                 if hasattr(law, "impedance"):
                     law.require_fit_frequency(frequency, purpose="DGTD eigenmode port")
                     impedance = complex(law.impedance(frequency))
                 else:
                     impedance = complex(law)
-                if impedance == 0:
-                    raise ValueError("Zero impedance on a modal rim must be specified as PEC")
-                perimeter.append(1j * omega * mu_0 * self.length / impedance)
-            coeff = np.asarray(perimeter)
-            edge, verts, length, _ = zip(*self.robin)
-            wall_et = sparse.coo_matrix((coeff / length, (edge, edge)), shape=(ne, ne)).tocsc()
-            wall_ez = (coeff * length)[:, None, None] * (1 + np.eye(2)) / 6
-            A -= wall_et
-            Q += self.matrix(wall_ez, np.asarray(verts), np.asarray(verts), (nv, nv))
+                if impedance == 0 or not np.isfinite(impedance):
+                    raise ValueError("Use PEC for zero impedance and finite impedance on a modal rim")
+                coeff.append(1j * omega * mu_0 * self.length / impedance)
+            edge, lengths, _ = zip(*self.robin)
+            length = np.asarray(lengths)
+            et, ez = self.et_line[list(edge)], self.ez_line[list(edge)]
+            A -= self.matrix((coeff / length)[:, None, None] * _line_mass(self.order - 1), et, et, (ne, ne))
+            Q += self.matrix((coeff * length)[:, None, None] * _line_mass(self.order), ez, ez, (nv, nv))
         # The bottom block enforces the longitudinal equation without introducing
         # a zero-beta eigenspace of arbitrary nodal potentials.
         lhs = sparse.bmat([[A, None], [G.T, Q]], format="csc")[self.free][:, self.free]
-        rhs = sparse.bmat([[M, G], [None, sparse.csc_matrix((nv, nv))]], format="csc")[self.free][:, self.free]
+        rhs = sparse.bmat([[M, G], [None, sparse.csc_matrix((nv, nv))]], format="csc")[self.free][
+            :, self.free
+        ]
         if lhs.shape[0] < count + 1:
             raise ValueError("Refine the port aperture to resolve the requested modes")
         target = k2 * np.max((eps[:, :, None] * mu[:, None, :]).real) * 1.03 + 0.01
@@ -234,93 +339,57 @@ class ApertureFEM:
         fields = np.zeros((self.ndof, count), complex)
         fields[self.free] = vectors[:, order]
         beta = np.sqrt(values[order]) / self.length
-        beta = np.where((beta.real < 0) | ((abs(beta.real) < 1e-10 / self.length) & (beta.imag > 0)), -beta, beta)
+        beta = np.where(
+            (beta.real < 0) | ((abs(beta.real) < 1e-10 / self.length) & (beta.imag > 0)), -beta, beta
+        )
         if np.any(abs(beta) < 1e-12 / self.length):
             raise ValueError("A port frequency coincides with modal cutoff")
-        E = np.einsum("fqid,fim->mfqd", self.basis, fields[e])
-        F = np.einsum("fdi,fim->mfd", self.grad, fields[self.nedge + n])
-        rotated = (E + F[:, :, None, :])[..., ::-1] * [-1, 1]
+        E = np.einsum("fqid,fim->mfqd", self.vector, fields[e])
+        scalar = fields[ne + n]
+        grad = np.stack([np.einsum("fqi,fim->mfq", d, scalar) for d in self.grad_s], axis=-1)
+        rotated = (E + grad)[..., ::-1] * [-1, 1]
         H = rotated * beta[:, None, None, None] / (omega * mu_0 * mu[None, :, None, :2])
-        ez = 1j * beta[:, None, None] * self.length * np.einsum("qi,fim->mfq", self.bary, fields[self.nedge + n])
-        hz = 1j * np.einsum("fi,fim->mf", self.curl, fields[e]) / (omega * mu_0 * self.length * mu[:, 2])
-        return ModeFrame(beta, E, H, np.ones(count), ez[..., None], hz[..., None, None])
+        w = np.einsum("qi,fim->mfq", self.scalar, scalar)
+        ez = 1j * beta[:, None, None] * self.length * w
+        hz = (
+            1j
+            * np.einsum("fqi,fim->mfq", self.curl, fields[e])
+            / (omega * mu_0 * self.length * mu[None, :, 2, None])
+        )
+        # Keep only pencil actions for the residual and weak Gauss checks at
+        # this frequency. Never retain sparse LU factors across anchors.
+        actions = left, rhs @ vectors[:, order], self._gauss(E, w, eps)
+        return ModeFrame(
+            beta,
+            self.sample @ E,
+            self.sample @ H,
+            np.ones(count),
+            self.sample @ ez[..., None],
+            self.sample @ hz[..., None],
+            frequency,
+            residual,
+            self.symmetry.physical,
+            self.symmetry.mesh,
+            actions,
+        )
 
-    def track(
-        self,
-        frame,
-        previous=None,
-        gap=1e-7,
-        min_overlap=0.0,
-        *,
-        degenerate=None,
-        mode_polarizations=None,
-        normal_axis=2,
-        requested_modes=None,
-    ):
-        """Align repeated eigenspaces and fix each phase in the aperture field metric."""
+    def _gauss(self, E, w, eps):
+        """Weak div(epsilon E) on interior scalar test functions, in scaled coordinates."""
 
-        def features(e):
-            mat = (e * self.frame_weight).reshape(len(e), -1).T
-            return mat / np.linalg.norm(mat, axis=0)
+        def assemble(local):
+            out = np.zeros((self.nv, len(E)), complex)
+            np.add.at(out, self.ez, local)
+            return out[self.interior]
 
-        norms = np.linalg.norm((frame.electric * self.frame_weight).reshape(len(frame.beta), -1), axis=1)
-        for x in (frame.electric, frame.magnetic, frame.longitudinal_e, frame.longitudinal_h):
-            x /= norms[:, None, None, None]
-        new = features(frame.electric)
-        old = None if previous is None else features(previous.electric)
-        if old is not None:
-            _, perm = linear_sum_assignment(-abs(old.conj().T @ new) ** 2)
-            frame.beta = frame.beta[perm]
-            for name in ("electric", "magnetic", "longitudinal_e", "longitudinal_h"):
-                setattr(frame, name, getattr(frame, name)[perm])
-            new = new[:, perm]
-        groups = _persistent_groups(frame.beta * self.length, gap)
-        requested_modes = tuple(range(1, len(frame.beta) + 1)) if requested_modes is None else requested_modes
-        declared = normalize_groups(degenerate, requested_modes)
-        clusters = [tuple(i + 1 for i in group) for group in groups if len(group) > 1]
-        for pair in declared:
-            if tuple(sorted(pair)) not in clusters:
-                raise ValueError(
-                    f"Declared FEM modes {pair} are spectrally resolved. Refine or symmetrize the aperture mesh."
-                )
-        pairs = declared or [pair for pair in clusters if len(pair) == 2 and set(pair).intersection(requested_modes)]
-        directions = {}
-        if mode_polarizations is not None:
-            if not pairs:
-                raise ValueError("Requested polarization needs a repeated FEM mode pair; check aperture mesh symmetry")
-            directions = normalize_polarizations(mode_polarizations, pairs, normal_axis)
-        polarized = False
-        for group in groups:
-            idx = list(group)
-            basis = new[:, idx]
-            labels = tuple(i + 1 for i in idx)
-            moment = np.einsum("f,mfqd->dm", self.area / len(self.bary), frame.electric[idx])
-            orient = len(idx) == 2 and all(label in directions for label in labels)
-            if orient and (np.linalg.cond(moment) > 1e6 or np.linalg.norm(moment) < 1e-7 * np.sqrt(self.area.sum())):
-                if declared:
-                    raise ValueError(f"Transverse electric moments cannot orient FEM mode pair {labels}")
-                orient = False
-            if orient:
-                axes = [(normal_axis + 1) % 3, (normal_axis + 2) % 3]
-                targets = np.array([directions[label] for label in labels]).T
-                transform = np.linalg.solve(moment, targets[axes])
-                transform /= np.linalg.norm(basis @ transform, axis=0)
-                polarized = True
-            elif old is None:
-                # A deterministic gauge also fixes the phase of singleton modes.
-                transform = self.initial_basis(basis)
-            else:
-                # A non-Hermitian eigensolver can return a nonorthogonal basis
-                # even at an ordinary repeated eigenvalue.
-                q, r = np.linalg.qr(basis)
-                u, _, vh = np.linalg.svd(q.conj().T @ old[:, idx], full_matrices=False)
-                transform = np.linalg.solve(r, u @ vh)
-            for x in (frame.electric, frame.magnetic, frame.longitudinal_e, frame.longitudinal_h):
-                x[idx] = np.einsum("ifqd,ij->jfqd", x[idx], transform)
-        if directions and not polarized:
-            raise ValueError("No repeated FEM mode pair has independent transverse electric moments")
-        if old is not None:
-            frame.overlap = abs((old.conj() * features(frame.electric)).sum(axis=0)) ** 2
-            if np.any(frame.overlap < min_overlap):
-                raise ValueError("Port mode overlap is too small; add intermediate frequency anchors")
-        return frame
+        a = sum(
+            np.einsum("fqi,mfq->fim", self.measure @ d, E[..., i] * eps[None, :, None, i])
+            for i, d in enumerate(self.grad_s)
+        )
+        b = np.einsum("fqi,mfq->fim", self.measure @ self.scalar, w * eps[None, :, None, 2])
+        # Normalize by uncancelled element contributions, including for TE fields.
+        return assemble(a), assemble(b), np.linalg.norm(a, axis=(0, 1)), np.linalg.norm(b, axis=(0, 1))
+
+    def track(self, frame, previous=None, gap=None, min_overlap=0.0, **options):
+        from .port_tracking import track_modes
+
+        return track_modes(self, frame, previous, gap, min_overlap, **options)

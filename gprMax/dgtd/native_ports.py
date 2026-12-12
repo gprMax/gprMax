@@ -144,9 +144,11 @@ def mode_indices(modes):
     return indices
 
 
-def validate_modal_options(objects):
+def validate_modal_options(objects, field_order=4):
     """Check options even when a geometry-only run stops before constructing a backend."""
     from .virtual_guide import configurations
+    from .vector_modes import port_order
+    from .port_symmetry import symmetry_order
 
     virtual = configurations(objects)
     for obj in objects:
@@ -155,6 +157,8 @@ def validate_modal_options(objects):
             if "launch_offset" in p and "pml_backing" not in p:
                 raise ValueError("launch_offset requires a PML-backed numerical port")
             mode_indices(p["modes"])
+            port_order(p.get("element_order", "auto"), field_order)
+            symmetry_order(p.get("symmetry", "auto"))
             if "pml_backing" not in p and p["port"] not in virtual:
                 raise ValueError("DGTD EigenmodePort requires VirtualWaveguide or pml_backing")
             if p.get("tracking", "auto") != "auto" or p.get("verification", "fast") != "fast":
@@ -736,7 +740,6 @@ class NativePorts:
                 g["line_impedance"] = port.line_impedance
             g.attrs.update(
                 Tracking="auto",
-                CrossSectionElement="Nedelec-1 / P1",
                 Normalization="reciprocal traveling-wave coefficients",
             )
             if port in driven:
@@ -763,7 +766,7 @@ class NativePorts:
                 )
             g.attrs["PMLThickness_m"] = port.pml.thickness.max()
             g.attrs["LaunchOffset_m"] = port.launch_offset
-            g.attrs["CrossSectionFEMOrder"] = 1
+            port.write_diagnostics(g)
             g["electric_coefficient_spectrum"], g["magnetic_coefficient_spectrum"] = v, i
             for key, values in dict(
                 frequency=port.band.dft_frequencies,

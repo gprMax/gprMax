@@ -39,6 +39,7 @@ def _write(path, ports):
                     port_id=f"port{port.number}",
                 )
                 points, triangles, bary = port.field_mesh
+                port.write_diagnostics(group)
                 group["vertices"], group["triangles"], group["barycentric"] = points, triangles, bary
                 freq, beta, overlap, power, e, mag = map(np.asarray, zip(*port.field_samples))
                 group["frequencies"], group["mode_indices"] = freq, port.indices

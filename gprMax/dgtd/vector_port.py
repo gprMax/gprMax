@@ -8,7 +8,8 @@ from gprMax.ntff.conventions import engineering_dft
 
 from .native_pml import NativePML
 from .native_ports import _lift, _modal_waveform, _Projection, _row, mode_indices
-from .vector_modes import ApertureFEM
+from .port_projection import trace_projection
+from .vector_modes import ApertureFEM, port_order
 
 
 def backing_elements(op, k, f, faces, lo, hi, axis, sign, tol):
@@ -253,31 +254,23 @@ def _sheet_lift(op, axes, direction, sign, launches, e, h, size):
     return drive
 
 
-def _interpolator(op, source_faces, target_faces, axes):
-    """Map affine transverse fields between triangulations of a straight guide."""
-    from matplotlib.tri import Triangulation
+def _launch_channel(frame, electric, magnetic, mode, offset):
+    """Back-propagate relative phases to launch a pure channel at the reference cut.
 
-    ids, triangles = np.unique(source_faces, return_inverse=True)
-    triangles = triangles.reshape(-1, 3)
-    points = op.vertices[ids][:, axes]
-    tri = Triangulation(*points.T, triangles=triangles.copy())
-    xy = op.vertices[target_faces][:, :, axes]
-    bary = op.ref.triangle.nodes
-    targets = ((1 - 1e-8) * bary + 1e-8 / 3) @ xy
-    origin = points[triangles[:, 0]]
-    jac = points[triangles[:, 1:]] - origin[:, None, :]
-    cells = tri.get_trifinder()(targets[..., 0], targets[..., 1])
-    if np.any(cells < 0):
-        raise ValueError("Port launch and reference planes must have the same cross section")
-    local = np.einsum("fqi,fqij->fqj", targets - origin[cells], np.linalg.inv(jac)[cells])
-    coordinates = np.concatenate((1 - local.sum(axis=-1, keepdims=True), local), axis=-1)
-    # Both transverse fields of this mixed element are affine on each triangle.
-    weights = coordinates @ np.linalg.pinv(bary)
-
-    def evaluate(field):
-        return np.einsum("fqi,fqid->fqd", weights, field[cells])
-
-    return evaluate, cells
+    The common phase and loss of the reference root are measured with the
+    incident wave. Only compensate differential delay and loss in a mixed block.
+    """
+    group = next((g for g in frame.groups if mode in g), None)
+    if group is None:
+        return electric[mode], magnetic[mode]
+    ids = list(group)
+    transform = frame.transform[np.ix_(ids, ids)]
+    phase = np.exp(1j * (frame.beta[ids] - frame.beta[mode]) * offset)
+    amplitudes = np.linalg.solve(transform, phase * transform[:, ids.index(mode)])
+    return (
+        np.einsum("i,ifqd->fqd", amplitudes, electric[ids]),
+        np.einsum("i,ifqd->fqd", amplitudes, magnetic[ids]),
+    )
 
 
 class VectorPort:
@@ -327,16 +320,19 @@ class VectorPort:
                 eps, mu = bulk.frequency_tensors(k, frequency)
                 return eps[:, [*axes, axis]], mu[:, [*axes, axis]]
 
+        self.element_order = port_order(p.get("element_order", "auto"), op.ref.order)
         fem = ApertureFEM(
             op.vertices[ids][:, axes],
             conn.reshape(-1, 3),
             op.medium[k],
             op.ref.triangle.nodes,
+            order=self.element_order,
+            symmetry=p.get("symmetry", "auto"),
             wall_impedances=wall_laws,
             frequency_tensors=frequency_tensors,
         )
         self.elements = np.unique(k)
-        mass = (2 * fem.area * fem.length**2)[:, None, None] * op.ref.triangle.mass
+        mass = fem.mass
         nodes = 6 * (k[:, None] * op.n + op.ref.faces[f])
         launches = []
         if excitation:
@@ -350,8 +346,8 @@ class VectorPort:
                     tol,
                     guide.elements if guide is not None else None,
                 )
-                evaluate, cells = _interpolator(op, faces, lt, axes)
-                if np.any(law_ids[lk, None] != law_ids[k[cells]]):
+                evaluate, (target, source) = trace_projection(op, faces, lt, axes)
+                if np.any(law_ids[lk[target]] != law_ids[k[source]]):
                     raise ValueError(
                         "Material cross section differs between mode and launch planes"
                     )
@@ -372,6 +368,7 @@ class VectorPort:
             "residual_tolerance",
             "extra_candidates",
             "cluster_gap",
+            "subspace_margin",
             "tracking_overlap",
             "max_depth",
             "min_relative_step",
@@ -390,9 +387,17 @@ class VectorPort:
             if p.get("tracking_config") is None
             else config.max_solves
         )
+        # The shared FDTD config keeps its default. Only the low-order FEM
+        # search window is wider, unless the caller supplies an explicit gap.
+        settings = p.get("tracking_config")
+        gap = config.cluster_gap
+        if self.element_order == 1 and (
+            settings is None or (hasattr(settings, "items") and "cluster_gap" not in settings)
+        ):
+            gap = 1e-3
         selection = np.array(self.indices) - 1
         ntrack = self.indices[-1]
-        count = min(ntrack + config.extra_candidates, len(fem.free) - 1)
+        count = min(ntrack + max(1, config.extra_candidates), len(fem.free) - 1)
         if count < ntrack:
             raise ValueError("Refine the aperture mesh for the requested mode count")
         # Include neighbouring modes before basis selection, even for a one-mode port.
@@ -400,6 +405,7 @@ class VectorPort:
         rows, drives, beta, impedance, overlap, valid = [], [], [], [], [], []
         line_impedances = []
         self.tracking_frequencies = []
+        self.diagnostics = []
         if fields_only:
             self.field_mesh = (op.vertices[ids], conn.reshape(-1, 3), fem.bary)
             self.field_samples = []
@@ -416,7 +422,10 @@ class VectorPort:
             frame = fem.track(
                 fem.solve(hz, count, config.residual_tolerance),
                 last,
-                gap=min(config.cluster_gap, config.residual_tolerance),
+                gap=gap,
+                subspace_margin=config.subspace_margin,
+                tracking_overlap=config.tracking_overlap,
+                residual_tolerance=config.residual_tolerance,
                 degenerate=p.get("degenerate"),
                 mode_polarizations=p.get("mode_polarizations"),
                 normal_axis=axis,
@@ -440,21 +449,38 @@ class VectorPort:
             volts[~calibrated] = np.nan
             phase = np.ones(len(volts), complex)
             phase[calibrated] = volts[calibrated].conj() / abs(volts[calibrated])
-            for field in (
-                frame.electric,
-                frame.magnetic,
-                frame.longitudinal_e,
-                frame.longitudinal_h,
-            ):
+            for field in frame.fields():
                 field *= phase[:, None, None, None]
+            frame.transform *= phase[None, :]
+            # Include an unrequested partner in both the dual projection and
+            # the power test. A one-channel output still needs the full span.
+            width = max([ntrack] + [max(g) + 1 for g in frame.groups if min(g) < ntrack])
             E, H, dual_h, dual_e, z, power = _power_and_duals(
-                frame.electric[:ntrack], frame.magnetic[:ntrack], mass
+                frame.electric[:width], frame.magnetic[:width], mass
             )
+            norm = np.linalg.norm(frame.electric[:width].reshape(width, -1), axis=1)
+            norm /= np.linalg.norm(E.reshape(width, -1), axis=1)
+            frame.transform[:, :width] /= norm[None, :]
+            if fields_only or hz in freq:
+                self.diagnostics.append(
+                    dict(
+                        native_beta_rad_per_m=frame.beta,
+                        native_from_channel=frame.transform,
+                        native_residual=frame.residual,
+                        channel_residual=frame.channel_residual,
+                        channel_divergence=frame.divergence,
+                        individual_overlap=frame.individual_overlap,
+                        span_overlap=frame.overlap,
+                        candidate_gap=frame.gap,
+                        channel_is_eigenmode=frame.is_eigenmode,
+                        aperture_symmetry_order=frame.symmetry,
+                        mesh_symmetry_order=frame.mesh_symmetry,
+                    )
+                )
             if fields_only:
                 # Retain the positive-normal basis, including longitudinal
                 # components, with the same normalization as port projection.
-                norm = np.linalg.norm(frame.electric[selection].reshape(len(selection), -1), axis=1)
-                norm /= np.linalg.norm(E[selection].reshape(len(selection), -1), axis=1)
+                norm = norm[selection]
                 shape = (*E[selection].shape[:-1], 3)
                 e, h = np.zeros(shape, complex), np.zeros(shape, complex)
                 e[..., axes], h[..., axes] = E[selection], H[selection]
@@ -481,9 +507,8 @@ class VectorPort:
                         )
             if excitation:
                 m = self.driven_index - 1
-                drives.append(
-                    _sheet_lift(op, axes, direction, sign, launches, E[m], H[m], rhs.size)
-                )
+                e, h = _launch_channel(frame, E, H, m, self.launch_offset)
+                drives.append(_sheet_lift(op, axes, direction, sign, launches, e, h, rhs.size))
         if fields_only:
             return
         self.beta, self.impedance, self.overlap, self.power_valid = (
@@ -500,6 +525,17 @@ class VectorPort:
             samples = np.array([self.waveform(t) for t in self.time])
             for row, drive_samples in zip(basis, _drive_signals(samples, dt, frequencies, coeff)):
                 self.lifts.append((_lift(backend, rhs, row), drive_samples))
+
+    def write_diagnostics(self, group):
+        group.attrs.update(
+            CrossSectionFEMOrder=self.element_order,
+            CrossSectionElement=f"Nedelec-{self.element_order} / P{self.element_order}",
+        )
+        # All arrays are frequency-first. The full candidate set preserves
+        # native roots even for an output containing only one polarization.
+        diagnostic = group.create_group("modal_basis")
+        for key in self.diagnostics[0]:
+            diagnostic[key] = np.asarray([sample[key] for sample in self.diagnostics])
 
     def stage(self, time):
         for lift, signal in self.lifts:
