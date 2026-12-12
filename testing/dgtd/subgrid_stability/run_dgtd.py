@@ -89,6 +89,7 @@ class SubgridEnergy:
         self.dx = dx
         self.host_dt = grid.dt
         self.dg_dt = geometry.dt
+        self.strides = geometry.strides
         det = np.abs(np.linalg.det(op.xyz[:, 1:] - op.xyz[:, :1]))
         self.weights = 0.5 * det[:, None] / op.bulk.inverse_mass(np.arange(op.k))
 
@@ -119,14 +120,17 @@ class SubgridEnergy:
         # Evaluate the fast magnetic shear with the host-side Maxwell curl
         # and the slow shear with the exterior Yee electric stencil.
         edges = state[op.size :]
-        self.trace[:] = link.drive @ edges
-        self.curl()
         rate = self.rate.reshape(op.k, op.n, 6)[:, :, 3:]
-        squared = np.einsum("knc,knc->kc", rate, op.ref.mass @ rate)
-        fast = (
-            np.sum(squared * self.weights[:, 3:])
-            + self.h_weights @ (link.faraday_shared @ edges) ** 2
-        )
+        fast = self.h_weights @ (link.faraday_shared @ edges) ** 2
+        for stride in (1, 2) if self.strides is not None else (1,):
+            self.state[:] = state[: op.size]
+            if self.strides is not None:
+                u[self.strides != stride, :, :3] = 0
+            self.trace[:] = link.drive @ edges if stride == 1 else 0
+            self.curl()
+            squared = np.einsum("knc,knc->kc", rate, op.ref.mass @ rate)
+            fast += stride**2 * np.sum(squared * self.weights[:, 3:])
+        self.state[:] = state[: op.size]
         outer_e = np.asarray(fields[:3]).ravel()[link.outer_e_ids]
         boundary_rate = link.faraday_exterior @ outer_e
         slow = 0.0
@@ -138,9 +142,7 @@ class SubgridEnergy:
             self.state.fill(0)
             self.trace[:] = link.drive @ correction
             self.curl()
-            slow = np.sum(
-                np.einsum("knc,knc->kc", rate, op.ref.mass @ rate) * self.weights[:, 3:]
-            )
+            slow = np.sum(np.einsum("knc,knc->kc", rate, op.ref.mass @ rate) * self.weights[:, 3:])
             self.state[:] = state[: op.size]
         slow += self.h_weights @ boundary_rate**2
         modified = exclusive - 0.25 * (self.dg_dt**2 * fast + self.host_dt**2 * slow)
@@ -155,6 +157,7 @@ def run(
     gpu=None,
     *,
     host_courant=0.5,
+    integrator="verlet",
     loaded=False,
     pec=False,
     probes=False,
@@ -205,7 +208,7 @@ def run(
                 )
             )
         region.add(g.DGTDMesh("coarser", max_frequency=8e9, min_size=dx, max_size=2 * dx))
-        region.add(g.DGTDSolver(field_order=order))
+        region.add(g.DGTDSolver(field_order=order, time_integrator=integrator))
         scene.add(region)
     output.mkdir(parents=True, exist_ok=True)
     prefix = output / ("yee" if order is None else f"dgtd_subgrid_p{order}")
@@ -243,6 +246,8 @@ def run(
             monitor = SubgridEnergy(grid, dx)
             op = monitor.op
             report.update(tetrahedra=op.k, dg_steps_per_host=2 * dg.steps, mesh_hash=op.mesh_hash)
+            if monitor.strides is not None:
+                report["slow_tetrahedra"] = int(np.count_nonzero(monitor.strides == 2))
             metadata = grid.dgtd_geometry.metadata
             keys = (
                 "interface_flux",
@@ -346,6 +351,7 @@ if __name__ == "__main__":
     parser.add_argument("--interval", type=int, default=50)
     parser.add_argument("--gpu", type=int)
     parser.add_argument("--host-courant", type=float, default=0.5)
+    parser.add_argument("--integrator", choices=("verlet", "lts-verlet"), default="verlet")
     inclusion = parser.add_mutually_exclusive_group()
     inclusion.add_argument(
         "--pec", action="store_true", help="Use an ideal PEC inclusion and the loaded-cavity pulse"
@@ -365,6 +371,7 @@ if __name__ == "__main__":
         args.interval,
         args.gpu,
         host_courant=args.host_courant,
+        integrator=args.integrator,
         loaded=args.loaded,
         pec=args.pec,
         probes=args.probes,

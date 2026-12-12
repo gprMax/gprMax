@@ -1,17 +1,71 @@
 /* maxwell.h is prepended by the existing PyCUDA SourceModule compiler. */
-__global__ void native_pml(int count, const int *nodes, const double *rates,
-    const double *state, double *rhs, double *q, double *residual, double a, double b, double dt)
+// One block per tetrahedron. All 6*n threads read v before updating it.
+__global__ void native_pml(int count, int nodes, const int *cells, const int *elements,
+    const double *loss, const int *offsets, const double *matrices,
+    const double *state, double *rhs, double *q, double *past, double *older,
+    int ab, double a, double b, double dt)
 {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < count) dg_pml(i, nodes, rates, state, rhs, q, residual, a, b, dt);
+#ifdef DG_TILE_NODES
+    const int n = DG_TILE_NODES;
+#else
+    const int n = nodes;
+#endif
+    __shared__ double v[6*35];
+    int i = threadIdx.x, k = cells[blockIdx.x];
+    v[i] = dg_pml_value(12*n*k+i,q,past,older,ab);
+    __syncthreads();
+    dg_pml_node(i,n,k,elements,loss,offsets,matrices,state,rhs,v,q,past,older,ab,a,b,dt);
 }
 
-__global__ void native_ab_pml(int count, const int *ids, const int *nodes, const double *rates,
-    const double *mean, double *rhs, double *q, double *q1, double *q2, double dt)
+__global__ void native_verlet_pml(int count, int n, int axis, const int *elements,
+    const double *loss, const double *d, const double *state, const double *rhs,
+    const double *q, double *y, int magnetic, const double *transverse, double half_step)
 {
-    int i=blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < count) dg_ab_pml(i, ids, nodes, rates, mean, rhs, q, q1, q2, dt);
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) dg_verlet_pml(i, n, axis, elements, loss, d, state, rhs, q, y,
+                                 magnetic, transverse, half_step);
 }
+
+__global__ void native_verlet_pml_apply(int count, int n, int axis, const int *elements,
+    const double *loss, const double *state, double *rhs, double *q, const double *y,
+    int magnetic, double step)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) dg_verlet_pml_apply(i, n, axis, elements, loss, state, rhs, q, y, magnetic, step);
+}
+
+// Only upwind faces in the port absorber use a same-field jump. Evaluate
+// that jump at the predicted midpoint, then restore the original field and
+// conductivity term for the implicit material update.
+__global__ void verlet_backing(int count, int np, const int *elements, const double *loss,
+    double *state, double *rhs, double *saved, int magnetic, double step)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count) return;
+    int k = i / (3 * np);
+    int j = 6 * (elements[k] * np + (i / 3) % np) + 3 * magnetic + i % 3;
+    if (step) {
+        saved[i] = state[j];
+        state[j] += step * rhs[j];
+    } else {
+        rhs[j] += loss[2*k+magnetic] * (state[j] - saved[i]);
+        state[j] = saved[i];
+    }
+}
+
+__global__ void verlet_wall(int count, const int *rows, const double *maps,
+    double *current, double *state, double *scratch, int commit)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) dg_verlet_wall(i, rows, maps, current, state, scratch, commit);
+}
+
+__global__ void add_indexed(int count, const int *indices, const double *values, double *dst)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) dst[indices[i]] += values[i];
+}
+
 __global__ void face_rhs(int count, int np, int nf, const int *nodes, const int *plus,
     const double *geometry, const double *medium, const int *wall, const double *law,
     const double *state, const double *yee, double *flux, double *history, double *scratch, int stage)
@@ -35,6 +89,28 @@ __global__ void verlet_stage(int count, double *state, const double *rhs, int vo
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < count && magnetic == (i < volume_size && i % 6 >= 3))
         state[i] += dt * rhs[i];
+}
+
+/* Keep inactive E columns zero. Supply H locally for magnetic loss. */
+__global__ void verlet_restrict(int count, int width, const int *elements,
+                                const double *state, double *restricted)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) {
+        int j = elements[i / width] * width + i % width;
+        restricted[j] = state[j];
+    }
+}
+
+__global__ void verlet_indexed(int count, int nodes, const int *elements,
+                               double *state, const double *rhs, int offset, double dt)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) {
+        int node = i / 3;
+        int j = 6 * (elements[node / nodes] * nodes + node % nodes) + offset + i % 3;
+        state[j] += dt * rhs[j];
+    }
 }
 
 __global__ void rk_stage(int count, double *state, double *residual, const double *rhs,
@@ -186,12 +262,31 @@ __global__ void native_network_stage(int count, const double *voltage, const dou
     }
 }
 
+__global__ void native_network_midpoint(int count, const double *voltage, const double *free_rate,
+    const double *coeff, double *state, double *current, int poles, double y, double c,
+    double d, double beta, double half_step, double source, double source_rate)
+{
+    if (blockIdx.x || threadIdx.x) return;
+    double u = voltage[0] - source;
+    double memory = 0;
+    for (int k = 0; k < poles; ++k)
+        memory += coeff[4*k]*state[2*k] - coeff[4*k+1]*state[2*k+1];
+    current[0] = (y*u + memory + d*free_rate[0] - c*source_rate) / (1 + d*beta);
+    u += half_step * (free_rate[0] - beta*current[0]);
+    for (int k = 0; k < poles; ++k) {
+        const double *ab = coeff + 4*k;
+        const double x = state[2*k], v = state[2*k+1];
+        state[2*k] = 2 * (ab[0]*x - ab[1]*v + ab[2]*u) - x;
+        state[2*k+1] = 2 * (ab[0]*v + ab[1]*x + ab[3]*u) - v;
+    }
+}
+
 /* Each warp evaluates the Maxwell right-hand side of one tetrahedron. */
-#define DG_TILE_ARGS int count, const int *nodes, const int *plus, \
+#define DG_TILE_ARGS int count, const int *elements, const int *nodes, const int *plus, \
     const double *geometry, const double *weights, const double *medium, const int *walls, \
     const double *coeff, const double *diff, const double *lift, const double *inverse, \
     const double *state, const double *yee, double *rhs, double *history, double *scratch, int stage
-#define DG_TILE_PASS count, nodes, plus, geometry, weights, medium, walls, coeff, \
+#define DG_TILE_PASS count, elements, nodes, plus, geometry, weights, medium, walls, coeff, \
     diff, lift, inverse, state, yee, rhs, history, scratch, stage
 
 extern "C++" {
@@ -219,7 +314,7 @@ template <int N, int F> __device__ __forceinline__ void dg_tile(DG_TILE_ARGS)
     if (tid >= count)
         return; // count is a multiple of the warp size
     const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
-    const int k = tid / 32;
+    const int k = elements ? elements[tid / 32] : tid / 32;
     constexpr int derivative_nodes = N == 10 ? 4 : N;
     __shared__ double fields[4][6 * N], gradients[4][12 * derivative_nodes], fluxes[4][24 * F];
     __shared__ double lift_base[4][N == 10 ? 96 : 1];

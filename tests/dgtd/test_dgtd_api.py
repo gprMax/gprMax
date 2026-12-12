@@ -52,9 +52,28 @@ def test_solver_defaults_are_resolved_by_the_domain():
         region.add(solver)
         spec = region.make_spec()
         assert spec.order == 3 and spec.time_integrator == integrator
+        assert spec.courant == 0.75
 
 
-@pytest.mark.parametrize("integrator", ["ab3", "lts-ab3"])
+@pytest.mark.parametrize("value", [True, False, 0, 1.1, np.inf, np.nan, "auto"])
+def test_invalid_courant(value):
+    with pytest.raises(ValueError, match="courant"):
+        g.DGTDSolver(courant=value)
+
+
+@pytest.mark.parametrize("method", ["rk4", "ab3", "lts-ab3", "verlet", "lts-verlet"])
+def test_integrator_dependent_courant(method):
+    owner = g.SubGridDGTD if method.endswith("verlet") else g.DGTDDomain
+    for value in (None, 0.32):
+        region = owner((0.03,) * 3, (0.06,) * 3)
+        region.add(g.Box(p1=region.p1, p2=region.p2, material_id="free_space"))
+        region.add(g.DGTDMesh(max_frequency=3e9))
+        region.add(g.DGTDSolver(time_integrator=method, courant=value))
+        default = 0.25 if method.endswith("ab3") else 0.75
+        assert region.make_spec().courant == (default if value is None else value)
+
+
+@pytest.mark.parametrize("integrator", ["rk4", "ab3", "lts-ab3"])
 def test_dgtd_subgrid_rejects_standalone_only_integrators(integrator):
     region = g.SubGridDGTD((0.03,) * 3, (0.06,) * 3)
     region.add(g.DGTDMesh(max_frequency=3e9))
@@ -63,30 +82,122 @@ def test_dgtd_subgrid_rejects_standalone_only_integrators(integrator):
         region.make_spec()
 
 
-def test_native_voltage_source_selects_rk4():
+@pytest.fixture
+def short_tet(tmp_path):
+    mesh = tmp_path / "short.msh"
+    mesh.write_text(
+        """$MeshFormat
+2.2 0 8
+$EndMeshFormat
+$PhysicalNames
+2
+2 1 "pec"
+3 2 "free_space"
+$EndPhysicalNames
+$Nodes
+4
+1 0 0 0
+2 10 0 0
+3 0 10 0
+4 0 0 5
+$EndNodes
+$Elements
+5
+1 2 2 1 1 1 2 3
+2 2 2 1 1 1 2 4
+3 2 2 1 1 1 3 4
+4 2 2 1 1 2 3 4
+5 4 2 2 2 1 2 3 4
+$EndElements
+"""
+    )
+    return mesh
+
+
+@pytest.mark.parametrize("method", ["ab3", "lts-ab3"])
+def test_ab3_default_courant_damps_a_short_pec_tet(tmp_path, method, short_tet):
+    """A 2:2:1 P1 PEC tet has a negative mode beyond the old AB3 step."""
+    scene = g.Scene()
+    scene.add(g.TimeWindow(time=4e-10))
+    scene.add(g.OMPThreads(n=1))
+    region = g.DGTDDomain()
+    region.add(g.GmshGeometry(short_tet, length_scale=1e-3))
+    region.add(g.DGTDSolver(field_order=1, time_integrator=method))
+    point = (0.002, 0.002, 0.001)
+    region.add(g.Waveform(wave_type="ricker", amp=1, freq=20e9, id="pulse"))
+    region.add(
+        g.VoltageSource(
+            p1=point, polarisation="x", waveform_id="pulse", resistance=1000, start=0, stop=1.5e-10
+        )
+    )
+    region.add(g.Rx(p1=point, outputs=["Ex"]))
+    scene.add(region)
+    g.run(
+        scenes=[scene],
+        outputfile=tmp_path / "pulse",
+        cpu_precision="double",
+        hide_progress_bars=True,
+        log_level=40,
+    )
+    with h5py.File(tmp_path / "pulse.h5") as h:
+        ex = abs(h["rxs/rx1/Ex"][:])
+        t = np.arange(len(ex)) * h.attrs["dt"]
+        assert ex[t < 1.5e-10].max() > 1
+        assert ex[t >= 3e-10].max() < 1e-5
+
+
+@pytest.mark.parametrize("method", ["rk4", "ab3", "lts-ab3"])
+def test_standalone_output_records_fitted_walls_and_fine_step(tmp_path, method, short_tet):
+    scene = g.Scene()
+    scene.add(g.TimeWindow(iterations=12))
+    scene.add(g.OMPThreads(n=1))
+    region = g.DGTDDomain(id="coated")
+    region.add(g.GmshGeometry(short_tet, length_scale=1e-3, boundaries={"pec": "film"}))
+    region.add(
+        g.SurfaceImpedance(id="film", preset="copper", fit_frequency_range=(1e9, 10e9), fit_order=3)
+    )
+    region.add(g.DGTDSolver(field_order=1, time_integrator=method))
+    region.add(g.Waveform(wave_type="sine", amp=1, freq=4e9, id="tone"))
+    region.add(g.VoltageSource((0.002, 0.002, 0.001), "x", 0, "tone", id="gap"))
+    scene.add(region)
+    g.run(scenes=[scene], outputfile=tmp_path / "wall", hide_progress_bars=True, log_level=40)
+    with h5py.File(tmp_path / "wall.h5") as h:
+        dg = h["dgtd"]
+        assert dg.attrs["id"] == "coated" and dg.attrs["mesh_mode"] == "imported"
+        assert json.loads(dg.attrs["boundaries"]) == {"pec": "film"}
+        assert len(json.loads(dg.attrs["impedance_sha256"])["pec"]) == 64
+        assert len(json.loads(dg["impedance_models"].asstr()[()])["pec"]["A"]) == 3
+        np.testing.assert_array_equal(dg["volume_properties"][0], [1, 0, 1, 0])
+        stride = 2 if method == "lts-ab3" else 1
+        assert dg.attrs["integration_dt"] * stride == h.attrs["dt"]
+        current = h["ports/gap/Itotal"][:]
+        assert np.isfinite(current).all() and current[-1] != 0
+
+
+@pytest.mark.parametrize("integrator", ["auto", "verlet", "lts-verlet"])
+def test_native_voltage_source_preserves_subgrid_integrator(integrator):
     region = g.SubGridDGTD((0.03,) * 3, (0.06,) * 3)
     region.add(g.DGTDMesh(max_frequency=3e9))
     region.add(
         g.VoltageSource(p1=(0.045,) * 3, polarisation="z", resistance=50, waveform_id="feed")
     )
-    assert region.make_spec().time_integrator == "rk4"
-    with pytest.raises(ValueError, match="(?i)rk4"):
-        region.add(g.DGTDSolver(time_integrator="verlet"))
-        region.make_spec()
+    region.add(g.DGTDSolver(time_integrator=integrator))
+    assert region.make_spec().time_integrator == ("verlet" if integrator == "auto" else integrator)
 
 
-def test_verlet_requires_a_dgtd_subgrid():
+@pytest.mark.parametrize("method", ["verlet", "lts-verlet"])
+def test_verlet_requires_a_dgtd_subgrid(method):
     bounds = dict(p1=(0.03,) * 3, p2=(0.06,) * 3)
     region = g.SubGridDGTD(**bounds)
     region.add(g.DGTDMesh(max_frequency=3e9))
-    region.add(g.DGTDSolver(time_integrator="verlet"))
-    assert region.make_spec().time_integrator == "verlet"
+    region.add(g.DGTDSolver(time_integrator=method))
+    assert region.make_spec().time_integrator == method
 
     standalone = g.DGTDDomain(**bounds)
     standalone.add(g.Box(**bounds, material_id="free_space"))
     standalone.add(g.DGTDMesh(max_frequency=3e9))
     with pytest.raises(ValueError, match="(?i)verlet"):
-        standalone.add(g.DGTDSolver(time_integrator="verlet"))
+        standalone.add(g.DGTDSolver(time_integrator=method))
         standalone.make_spec()
 
 
@@ -178,6 +289,20 @@ def test_nine_presets_and_degree(tmp_path):
     p4 = owner.make_spec()
     assert p4.order == 4 and p4.mesh_sizing == spec.mesh_sizing
     assert g.DGTDMesh("very coarse").preset == "extra_coarse"
+
+
+def test_mesh_sizing_includes_receiver_convergence_band(tmp_path):
+    geo = tmp_path / "box.geo"
+    geo.write_text(BOX)
+    owner = g.DGTDDomain()
+    owner.add(g.GmshGeometry(geo, length_scale=0.001))
+    owner.add(g.Rx(p1=(0.001,) * 3, outputs=["Ex"]))
+    owner.add(g.DGTDSolver(convergence=g.DGTDConvergence(frequencies=(1e9, 6e9))))
+    assert owner.make_spec().mesh_sizing.max_frequency == 6e9
+    owner.add(g.Waveform(wave_type="ricker", amp=1, freq=2e9, id="pulse"))
+    assert owner.make_spec().mesh_sizing.max_frequency == 8e9
+    owner.add(g.DGTDMesh(max_frequency=5e9))
+    assert owner.make_spec().mesh_sizing.max_frequency == 5e9
 
 
 def test_imported_cad_sizing(tmp_path):
@@ -299,7 +424,7 @@ def test_invalid_geometry_origin(origin):
         g.GmshGeometry("box.geo", origin=origin)
 
 
-def _run_coupled(tmp_path, drive, gpu=None, order=2):
+def _run_coupled(tmp_path, drive, gpu=None, order=2, method="auto", precision="double"):
     geo = tmp_path / "dk.geo"
     geo.write_text(BOX.replace("36,36,36", "-6,-6,-6"))
     scene = g.Scene()
@@ -314,17 +439,23 @@ def _run_coupled(tmp_path, drive, gpu=None, order=2):
     ):
         scene.add(obj)
     region = g.SubGridDGTD((0.036,) * 3, (0.048,) * 3, id="core")
-    if order != 2:
-        region.add(g.DGTDSolver(field_order=order))
+    if method == "lts-verlet":
+        with geo.open("a") as cad:
+            cad.write("Point(99)={2,2,2}; Point(100)={2.5,2,2}; Point{99,100} In Volume{1};\n")
+    region.add(g.DGTDSolver(field_order=order, time_integrator=method))
     region.add(g.GmshGeometry(geo, length_scale=0.001, origin=(0.042,) * 3))
     region.add(g.DGTDMesh("coarse", match_yee=True))
     waveform = g.Waveform(wave_type="sine", freq=2e9, amp=1, id="drive")
     native = drive != "host"
     (region if native else scene).add(waveform)
-    if drive == "voltage":
+    if drive in ("voltage", "hard"):
         region.add(
             g.VoltageSource(
-                p1=(0.042,) * 3, polarisation="z", resistance=500, waveform_id="drive", id="feed"
+                p1=(0.042,) * 3,
+                polarisation="z",
+                resistance=0 if drive == "hard" else 500,
+                waveform_id="drive",
+                id="feed",
             )
         )
         signal = "ports/feed/Vtotal"
@@ -336,7 +467,15 @@ def _run_coupled(tmp_path, drive, gpu=None, order=2):
         )
         signal = "tls/tl1/Vtotal"
     elif drive == "network":
-        region.add(g.RationalNetwork("load", conductance=0.002))
+        region.add(
+            g.RationalNetwork(
+                "load",
+                conductance=0.002,
+                capacitance=1e-14,
+                poles=(-1e10 + 2e10j, -1e10 - 2e10j),
+                residues=(1e7, 1e7),
+            )
+        )
         region.add(g.NetworkTerminal((0.042,) * 3, "z", "load", "feed"))
         region.add(g.NetworkExcitation("feed", "drive"))
         region.add(g.NetworkPort("feed", spectrum_limit="nyquist"))
@@ -349,14 +488,14 @@ def _run_coupled(tmp_path, drive, gpu=None, order=2):
     region.add(g.NTFFFrequencyTransform(surface_id="box", id="xf", frequencies=[2e9]))
     region.add(g.NTFFFarField(theta=90, phi=0, transform_id="xf", id="broadside"))
     scene.add(region)
-    output = tmp_path / ("cpu" if gpu is None else "gpu")
+    output = tmp_path / (("cpu" if gpu is None else "gpu") + "_" + precision)
     g.run(
         scenes=[scene],
         outputfile=output,
         autotranslate=True,
         gpu=None if gpu is None else [gpu],
-        cpu_precision="double",
-        gpu_precision="double",
+        cpu_precision=precision,
+        gpu_precision=precision,
         hide_progress_bars=True,
         log_level=40,
     )
@@ -366,37 +505,64 @@ def _run_coupled(tmp_path, drive, gpu=None, order=2):
         assert group.attrs["coupling"] == "dgtd_subgrid"
         assert group.attrs["yee_exchange"] == "dgtd_subgrid"
         assert group.attrs["yee_trace"] == "mass_corrected"
-        assert group.attrs["interior_flux"] == ("upwind" if native else "centered")
+        assert group.attrs["interior_flux"] == "centered"
         assert group.attrs["magnetic_space"] == "nodal"
-        assert group.attrs["time_integrator"] == ("rk4" if native else "verlet")
+        assert group.attrs["time_integrator"] == ("verlet" if method == "auto" else method)
+        assert group.attrs["integration_dt"] == group.attrs["dt"]
+        if method == "lts-verlet":
+            assert set(group["element_time_stride"][:]) == {1, 2}
         np.testing.assert_array_equal(group.attrs["origin"], (0.042,) * 3)
         np.testing.assert_allclose(group["vertices"][:].min(axis=0), region.p1)
         assert group.attrs["order"] == order
         assert json.loads(group.attrs["mesh_sizing"])["preset"] == "coarse"
         received = group[signal][:]
         transmitted = h5["rxs/rx1/Ez"][:]
+        assert transmitted.dtype == (np.float32 if precision == "single" else np.float64)
         far_field = group["ntff/box/frequency/xf/far_field/broadside/fields/Etheta"][:]
         assert len(received) == 32 and np.isfinite(received).all() and np.max(abs(received)) > 0
         assert np.isfinite(transmitted).all() and np.max(abs(transmitted)) > 0
         assert np.isfinite(far_field).all() and np.max(abs(far_field)) > 0
-        return received, transmitted, far_field
+        traces = [received, transmitted, far_field]
+        if drive == "network":
+            traces.append(group["ports/feed/Inetwork"][:])
+        if drive == "hard":
+            time = np.arange(32) * h5.attrs["dt"]
+            np.testing.assert_allclose(received, np.sin(2 * np.pi * 2e9 * time), atol=1e-14)
+            traces.append(group["ports/feed/Itotal"][:])
+        return traces
 
 
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
-@pytest.mark.parametrize("drive", ["host", "voltage", "line", "network"])
-def test_coupled_api(tmp_path, drive):
-    _run_coupled(tmp_path, drive)
+@pytest.mark.parametrize("drive", ["host", "voltage", "hard", "line", "network"])
+@pytest.mark.parametrize("method", ["auto", "lts-verlet"])
+def test_coupled_api(tmp_path, drive, method):
+    _run_coupled(tmp_path, drive, method=method)
 
 
 @pytest.mark.gpu
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 @pytest.mark.parametrize(
-    "drive,order", [("host", 2), ("voltage", 2), ("voltage", 4), ("network", 2)]
+    "drive,order",
+    [("host", 2), ("voltage", 2), ("voltage", 4), ("network", 2), ("hard", 2), ("line", 2)],
 )
-def test_coupled_api_cuda(tmp_path, drive, order, gpu_device):
-    cpu = _run_coupled(tmp_path, drive, order=order)
-    gpu = _run_coupled(tmp_path, drive, gpu_device, order)
+@pytest.mark.parametrize("method", ["verlet", "lts-verlet"])
+def test_coupled_api_cuda(tmp_path, drive, order, gpu_device, method):
+    cpu = _run_coupled(tmp_path, drive, order=order, method=method)
+    gpu = _run_coupled(tmp_path, drive, gpu_device, order, method)
     for expected, actual in zip(cpu, gpu):
         np.testing.assert_allclose(actual, expected, rtol=1e-7, atol=np.max(abs(expected)) * 1e-8)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
+@pytest.mark.parametrize("method", ["verlet", "lts-verlet"])
+@pytest.mark.parametrize("backend", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+def test_single_precision_yee_exchange(tmp_path, request, method, backend):
+    """Exercise both directions across a single-precision Yee interface."""
+    gpu = request.getfixturevalue("gpu_device") if backend == "cuda" else None
+    reference = _run_coupled(tmp_path, "network", method=method)
+    mixed = _run_coupled(tmp_path, "network", gpu=gpu, method=method, precision="single")
+    for expected, actual in zip(reference, mixed):
+        np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=np.max(abs(expected)) * 1e-5)

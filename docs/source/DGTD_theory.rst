@@ -8,11 +8,10 @@ a discrete circulation. In a tetrahedral discontinuous Galerkin time-domain
 The two elements at a face can therefore give different tangential fields.
 The standalone solver uses a Maxwell Riemann solver to supply a common
 trace to both elements while keeping the volume mass matrix local.
-The runnable antenna model is in :doc:`DGTD`. In a DGTD subgrid the
-Verlet integrator uses centered interior traces and RK4 uses upwind
-interior traces. Both use the same alternating trace
-at the Yee boundary. See
-:doc:`DGTD_subgrid_theory` for the coupled equations.
+The runnable antenna model is in :doc:`DGTD`. A DGTD subgrid uses
+centered interior traces, local damping within port absorbers and an
+alternating trace at the Yee boundary. See :doc:`DGTD_subgrid_theory`
+for the coupled equations.
 
 Maxwell fields on a tetrahedron
 ===============================
@@ -157,7 +156,11 @@ Here :math:`d_K` is the insphere diameter. A sliver can control the time step
 even when its longest edge is comparable to those of its neighbors. The
 default Courant factor :math:`C` is 0.75 for RK4 and 0.25 for AB3. Absorber
 rates and synchronization with the output or host grid can impose a
-smaller step. The low-storage coefficients are given by
+smaller step. For an explicit terminal or rational load with estimated
+rate :math:`\lambda_K`, the RK step on its elements is further limited
+to :math:`(1/\Delta t_K + \lambda_K/2.5)^{-1}`. This leaves room for
+the wave update while resolving the local circuit dynamics. The
+low-storage coefficients are given by
 `Carpenter and Kennedy <https://ntrs.nasa.gov/citations/19940028444>`_.
 
 For uniform AB3, with the discrete Maxwell right-hand side :math:`F`,
@@ -165,6 +168,44 @@ For uniform AB3, with the discrete Maxwell right-hand side :math:`F`,
 .. math::
 
    U^{n+1}=U^n+\frac{h}{12}(23F^n-16F^{n-1}+5F^{n-2}).
+
+The negative real stability interval ends at :math:`-6/11`. On a
+flattened tetrahedron the damping from upwind fluxes alone can exceed
+this limit at the wave-based step. The solver therefore also estimates
+the face mass relative to the volume mass. Let :math:`T_f` be the
+reference triangle mass embedded at the volume nodes on face :math:`f`.
+Sort the four factors :math:`s_f=2|f|/|\det J_K|` in decreasing order
+and set :math:`s_5=0`. With reference volume mass :math:`M`, define
+
+.. math::
+
+   b_K = \sum_{i=1}^4(s_i-s_{i+1})
+          \lambda_{\max}\!\left(\sum_{j=1}^{i} T_j,M\right).
+
+This bounds the largest generalized eigenvalue of the weighted trace
+mass because each difference is nonnegative. Permuting the vertices
+leaves the eigenvalues of each subset unchanged, so four reference
+eigenproblems suffice for the whole mesh. For example, the electric
+jump penalty on an interior face satisfies
+
+.. math::
+
+   \frac{\|\mathbf e^- - \mathbf e^+\|^2}{Z^-+Z^+}
+   \le \frac{\|\mathbf e^-\|^2}{Z^-} + \frac{\|\mathbf e^+\|^2}{Z^+}.
+
+The corresponding magnetic inequality uses the reciprocal impedances.
+The local damping estimate starts at :math:`c_K b_K` and adds the
+conductivity and pole rates and the largest directional PML damping
+in the tetrahedron, including physical and virtual port backings.
+Each resistive gap adds :math:`\beta/R`
+to its participating elements, where :math:`\beta` is the voltage
+response rate to a unit terminal current. A rational network contributes
+the largest magnitude of its local gap/load eigenvalues after elimination
+of the direct capacitance. The AB3 step times this sum
+is capped at 0.5 on each tier. Checking the upwind and absorber rates
+separately can admit an unstable sum on the slow tier. The wave and absorber
+constraints still apply, and the complete coupled spectrum also depends
+on the material laws and the time partition.
 
 The two-rate implementation assigns step :math:`h` to fast elements and
 :math:`2h` to eligible slow elements. RK startup fills the histories.
@@ -183,7 +224,44 @@ integrated flux over the common interval. This property concerns flux
 balance. The temporal error still depends on the chosen step. The
 multirate coefficients follow
 `Grote and Mitkova <https://arxiv.org/abs/1109.4480>`_.
-The PML-backed eigenmode port uses RK4.
+
+The standalone modal port keeps launch and reference tetrahedra and
+the active backing layers on the fine clock. RK startup initializes
+the two auxiliary variables of each PML component. Subsequent AB steps
+use their interval means with the curl on the same tier. The product of
+the local step and peak directional PML damping is limited to 0.35.
+The modal sheet drive is piecewise linear between recorded samples.
+Every fine interval lies in one such segment, so the midpoint gives
+its exact mean. Electric and magnetic modal amplitudes are projected
+at the common output times.
+
+Terminal and plane-wave timing
+-------------------------------
+
+An AB step uses the same extrapolated interval mean for the gap voltage
+and network pole currents. Write :math:`V` for the gap voltage, :math:`S`
+for the generator voltage, :math:`F` for the free voltage rate and
+:math:`I` for current into the load. For a direct conductance :math:`G`,
+capacitance :math:`C` and pole currents :math:`x_j`,
+
+.. math::
+
+   \dot V &= F-\beta I,\\
+   \dot x_j &= p_j x_j + r_j(V-S),\\
+   (1+\beta C)I &= G(V-S)+\sum_j\Re x_j+C(F-\dot S).
+
+The drive uses two-point Gauss quadrature over the fine interval. For
+the capacitor, the mean of :math:`\dot S` is the endpoint difference
+divided by :math:`h`. The solver imposes a hard voltage constraint after
+each fine step, including the intermediate step between output samples.
+At a sample time it evaluates the instantaneous free rate to recover the
+constraint current into the mesh, :math:`(\dot S-F)/\beta`, without
+advancing any pole state.
+
+For a TF/SF sheet the waveform reaches each node at a different time.
+The AB update integrates its delayed, piecewise linear signal over the
+fine interval, clipping to the active drive window and splitting at
+sample knots. Both traces of the sheet use the fine step.
 
 Convergence of a pulsed response
 ================================
@@ -219,18 +297,43 @@ Cartesian PML
 A coordinate stretch :math:`s_i(s)=1+d_i/s` along each Cartesian axis
 gives the inverse constitutive multiplier :math:`s_i/(s_j s_k)` for
 component :math:`i`, where :math:`i,j,k` are cyclic. Let :math:`r` be
-the unattenuated curl including its face lift. Two first-order filters
-implement this multiplier with local variables :math:`v,w`,
+the unattenuated curl including its face lift. Within a tetrahedron,
+the field and the two auxiliary variables use the same polynomial
+basis. For a spatial coefficient :math:`a`, assemble the weighted mass
+and apply the inverse element mass,
 
 .. math::
 
-   \dot v=r-d_jv,\qquad \dot w=\dot v-d_kw,\qquad
-   r_{\mathrm{PML}}=\dot v+(d_i-d_k)w.
+   (M_a)_{mn} = \int_K \phi_m a \phi_n\,dV,\qquad
+   D_a=M^{-1} M_a.
+
+Write :math:`D_i=D_{d_i}` and :math:`D_{jk}=D_{d_jd_k}`. The
+standalone solver advances
+
+.. math::
+
+   \dot v=r-(D_j+D_k)v-w,\qquad
+   \dot w=D_{jk}v,\qquad r_{\mathrm{PML}}=\dot v+D_i v.
+
+For constant coefficients, eliminating :math:`v,w` gives the specified
+stretch exactly. For varying coefficients the projected multiplication
+satisfies :math:`u^T M D_a u \ge 0` when :math:`a\ge 0`. Multiplying
+independently at interpolation nodes can lose this property because
+the nodal mass is dense. In corners, integrating the product directly
+keeps the equations symmetric under exchange of :math:`j,k`.
 
 Each damping rate rises cubically from the physical region into its
 absorber. The coax backing uses an axial stretch restricted to the shielded
 extension. The exterior PML uses the directional stretches of the outer
 box, including their combinations at edges and corners.
+
+The volume quadrature uses positive weights and integrates polynomial
+terms through degree :math:`2p+6`, including a product of two cubics.
+In elements crossing the start of a layer, the solver evaluates the
+clipped profiles at those same quadrature points. On CUDA each block
+reads one tetrahedron's auxiliary polynomial before updating the
+field rate and histories. Both auxiliary variables use the local
+RK stage or AB interval mean.
 
 The stretched curl enters the ordinary directional constitutive update.
 Thus the background conductivity and polarization poles continue through

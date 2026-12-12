@@ -1,21 +1,21 @@
 """Replot the stored samples or extract a new three-solver patch comparison."""
 
 import argparse
-from itertools import combinations
 import json
-from pathlib import Path
 import sys
+from itertools import combinations
+from pathlib import Path
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 import h5py
 import matplotlib.pyplot as plt
-from matplotlib.colors import ListedColormap
-from matplotlib.collections import PolyCollection
-from matplotlib.patches import Circle, Rectangle
 import numpy as np
 import pandas as pd
+from matplotlib.collections import PolyCollection
+from matplotlib.colors import ListedColormap
+from matplotlib.patches import Circle, Rectangle
 
 from testing.dgtd.coax_impedance import dg_impedance, renormalize, yee_impedance
 
@@ -25,14 +25,21 @@ PATTERN_HZ = np.array(P["frequencies_GHz"]) * 1e9
 S_HZ = np.array(sorted(P["frequencies_GHz"] + P["reflection_detail_GHz"])) * 1e9
 POLAR = np.tile(np.arange(0, 181, 5), 2)
 AZIMUTH = np.repeat([0, 90], 37)
-STYLES = {"COMSOL": ("#27272a", "-", "."), "gprMax FDTD": ("C1", "-.", "x"), "gprMax DGTD": ("C0", "--", "o")}
+STYLES = {
+    "COMSOL": ("#27272a", "-", "."),
+    "gprMax FDTD": ("C1", "-.", "x"),
+    "gprMax DGTD": ("C0", "--", "o"),
+}
 
 
 def port_samples(g, method, z):
     if not (g["coefficient_valid_S"][:].all() and g["power_wave_valid_S"][:].all()):
         raise ValueError(f"Invalid {method} power-wave samples")
     np.testing.assert_allclose(g["frequency"][:], S_HZ)
-    return renormalize(g["S"][0], z, P["reference_ohm"])
+    samples = renormalize(g["S"][0], z, P["reference_ohm"])
+    if not np.isfinite(samples).all() or np.any(abs(samples) > 1.05):
+        raise ValueError(f"Check {method} reflection and late-time stability of the passive patch")
+    return samples
 
 
 def cut_rows(method, fields):
@@ -58,9 +65,14 @@ def comsol_data(paths):
         cuts = pd.read_csv(HERE / "patterns.csv")
         with np.load(HERE / "geometry.npz") as mesh:
             return s[s.method == "COMSOL"], cuts[cuts.method == "COMSOL"], mesh["fem_feed"]
-    reference = pd.concat(pd.read_csv(path) for path in paths).sort_values(["Hz", "phi_deg", "theta_deg"])
+    reference = pd.concat(pd.read_csv(path) for path in paths).sort_values(
+        ["Hz", "phi_deg", "theta_deg"]
+    )
     np.testing.assert_allclose(reference.Hz.unique(), S_HZ)
-    if not np.isfinite(reference.to_numpy()).all() or not (reference.groupby("Hz").size() == 74).all():
+    if (
+        not np.isfinite(reference.to_numpy()).all()
+        or not (reference.groupby("Hz").size() == 74).all()
+    ):
         raise ValueError("Incomplete COMSOL export")
     r = reference.groupby("Hz").first()
     for key in ("S11_re", "S11_im"):
@@ -78,29 +90,48 @@ def comsol_data(paths):
     sampled = reference[reference.Hz.isin(PATTERN_HZ)]
     np.testing.assert_allclose(sampled.theta_deg, np.tile(POLAR, len(PATTERN_HZ)))
     np.testing.assert_allclose(sampled.phi_deg, np.tile(AZIMUTH, len(PATTERN_HZ)))
-    components = [abs(sampled[key + "_re"] + 1j * sampled[key + "_im"]) ** 2 for key in ("Ex", "Ey", "Ez")]
+    components = [
+        abs(sampled[key + "_re"] + 1j * sampled[key + "_im"]) ** 2 for key in ("Ex", "Ey", "Ez")
+    ]
     cuts = cut_rows("COMSOL", np.sqrt(sum(components)).to_numpy().reshape(len(PATTERN_HZ), -1))
     fem_triangles = np.loadtxt(paths[0].with_name("port_mesh.csv"), delimiter=",").reshape(-1, 3, 3)
     np.testing.assert_allclose(fem_triangles[:, :, 2], P["port_z"], atol=1e-6)
     radii = np.linalg.norm(fem_triangles[:, :, :2] - P["feed_axis_xy"], axis=2)
-    np.testing.assert_allclose([radii.min(), radii.max()], [P["pin_radius"], P["bore_radius"]], atol=1e-6)
+    np.testing.assert_allclose(
+        [radii.min(), radii.max()], [P["pin_radius"], P["bore_radius"]], atol=1e-6
+    )
     return reflection, cuts, fem_triangles
+
+
+def read_run(path, method="gprMax DGTD", modes=None):
+    """Read one 50-ohm port spectrum and its two normalized pattern cuts."""
+    with h5py.File(path) as data:
+        port = data["eigenmode_ports/port1"]
+        z = dg_impedance(port) if method == "gprMax DGTD" else yee_impedance(modes, S_HZ, 0.040)
+        s = port_samples(port, method, z)
+        group = data["ntff/box/frequency/ff"]
+        np.testing.assert_allclose(group["frequencies"][:], PATTERN_HZ)
+        ff = group["far_field/cuts"]
+        np.testing.assert_allclose(ff["theta"][:], POLAR)
+        np.testing.assert_allclose(ff["phi"][:], AZIMUTH)
+        fields = np.hypot(abs(ff["fields/Etheta"][:]), abs(ff["fields/Ephi"][:]))
+    return s, z, cut_rows(method, fields)
 
 
 def extract(args):
     spectra, cuts = [], []
     for method, path in (("gprMax DGTD", args.dgtd), ("gprMax FDTD", args.fdtd)):
-        with h5py.File(path) as data:
-            port = data["eigenmode_ports/port1"]
-            z = dg_impedance(port) if method == "gprMax DGTD" else yee_impedance(args.modes, S_HZ, 0.040)
-            s = port_samples(port, method, z)
-            spectra.append(pd.DataFrame(dict(method=method, Hz=S_HZ, S11_re=s.real, S11_im=s.imag, native_Z_ohm=z)))
-            group = data["ntff/box/frequency/ff"]
-            np.testing.assert_allclose(group["frequencies"][:], PATTERN_HZ)
-            ff = group["far_field/cuts"]
-            np.testing.assert_allclose(ff["theta"][:], POLAR)
-            np.testing.assert_allclose(ff["phi"][:], AZIMUTH)
-            cuts.append(cut_rows(method, np.hypot(abs(ff["fields/Etheta"][:]), abs(ff["fields/Ephi"][:]))))
+        if path is None:
+            saved = pd.read_csv(HERE / "s11.csv")
+            spectra.append(saved[saved.method == method])
+            saved = pd.read_csv(HERE / "patterns.csv")
+            cuts.append(saved[saved.method == method])
+            continue
+        s, z, pattern = read_run(path, method, args.modes)
+        spectra.append(
+            pd.DataFrame(dict(method=method, Hz=S_HZ, S11_re=s.real, S11_im=s.imag, native_Z_ohm=z))
+        )
+        cuts.append(pattern)
     fem_s, fem_cut, fem_triangles = comsol_data(args.fem)
     spectra.append(fem_s)
     cuts.append(fem_cut)
@@ -109,7 +140,7 @@ def extract(args):
         raise ValueError("Nonfinite scattering data")
     s.to_csv(args.output / "s11.csv", index=False, float_format="%.12g")
     patterns.to_csv(args.output / "patterns.csv", index=False, float_format="%.10g")
-    with h5py.File(args.dgtd) as h, h5py.File(args.voxels) as vox:
+    with h5py.File(args.dgtd) as h:
         xyz = h["dgtd/vertices"][:] * 1000 - 40
         tets = h["dgtd/tet"][:]
         tris = np.concatenate([tets[:, idx] for idx in combinations(range(4), 3)])
@@ -120,21 +151,27 @@ def extract(args):
         if not len(aperture):
             raise ValueError("DGTD mesh has no triangles on the specified port plane")
         ids, inverse = np.unique(aperture, return_inverse=True)
-        step = vox.attrs["dx_dy_dz"][2] * 1000
-        metal_id = [v.decode().split("_", 2)[-1] for v in vox["material_keys"][:]].index("pec")
-        labels = vox["data"]
+    if args.fdtd is None:
+        with np.load(HERE / "geometry.npz") as mesh:
+            feed, patch = mesh["yee_feed"], mesh["yee_patch"]
+    else:
+        with h5py.File(args.voxels) as vox:
+            step = vox.attrs["dx_dy_dz"][2] * 1000
+            metal_id = [v.decode().split("_", 2)[-1] for v in vox["material_keys"][:]].index("pec")
+            labels = vox["data"]
 
-        def metal_at(z):
-            return labels[:, :, int(np.floor((z + 14) / step))] == metal_id
+            def metal_at(z):
+                return labels[:, :, int(np.floor((z + 14) / step))] == metal_id
 
-        np.savez_compressed(
-            args.output / "geometry.npz",
-            fem_feed=fem_triangles[:, :, :2],
-            points=xyz[ids, :2],
-            tri=inverse.reshape(-1, 3),
-            yee_feed=metal_at(P["port_z"]),
-            yee_patch=metal_at(2.5),
-        )
+            feed, patch = metal_at(P["port_z"]), metal_at(2.5)
+    np.savez_compressed(
+        args.output / "geometry.npz",
+        fem_feed=fem_triangles[:, :, :2],
+        points=xyz[ids, :2],
+        tri=inverse.reshape(-1, 3),
+        yee_feed=feed,
+        yee_patch=patch,
+    )
 
 
 def db(x):
@@ -145,7 +182,9 @@ def plot(data, dest):
     s, cuts = pd.read_csv(data / "s11.csv"), pd.read_csv(data / "patterns.csv")
     for table in (s, cuts):
         if set(table.method) != set(STYLES):
-            raise ValueError(f"Unexpected microstrip solver labels: {sorted(table.method.unique())}")
+            raise ValueError(
+                f"Unexpected microstrip solver labels: {sorted(table.method.unique())}"
+            )
     fig, axes = plt.subplots(1, 2, figsize=(9, 3.4), layout="constrained")
     for name, (color, style, marker) in STYLES.items():
         a = s[s.method == name]
@@ -167,7 +206,9 @@ def plot(data, dest):
     axes[1].set_xlim(3.54, 3.86)
     fig.savefig(dest / "reflection.png", dpi=140)
     plt.close(fig)
-    fig, axes = plt.subplots(2, 3, figsize=(10, 5.6), layout="constrained", sharex=True, sharey=True)
+    fig, axes = plt.subplots(
+        2, 3, figsize=(10, 5.6), layout="constrained", sharex=True, sharey=True
+    )
     for row, phi in enumerate((0, 90)):
         for col, f in enumerate((3.5e9, 3.75e9, 5.5e9)):
             ax = axes[row, col]
@@ -190,14 +231,22 @@ def plot(data, dest):
         fig, axes = plt.subplots(1, 4, figsize=(12.8, 3.4), layout="constrained")
         extent = (-26, 24, -22, 22)
         cmap = ListedColormap(["#edf3f4", "#477994"])
-        axes[0].imshow(geo["yee_patch"].T, origin="lower", extent=extent, cmap=cmap, interpolation="nearest")
+        axes[0].imshow(
+            geo["yee_patch"].T, origin="lower", extent=extent, cmap=cmap, interpolation="nearest"
+        )
         for lo, hi in ((P["board_min"], P["board_max"]), (P["patch_min"], P["patch_max"])):
-            axes[0].add_patch(Rectangle(lo[:2], hi[0] - lo[0], hi[1] - lo[1], fill=False, color="#202934", lw=1))
+            axes[0].add_patch(
+                Rectangle(lo[:2], hi[0] - lo[0], hi[1] - lo[1], fill=False, color="#202934", lw=1)
+            )
         axes[0].plot(0, 0, "+", color="#ffbd4c", ms=10)
         axes[0].set_title("Antenna, top view")
-        axes[1].add_collection(PolyCollection(geo["fem_feed"], facecolors="none", edgecolors="#27272a", linewidths=0.6))
+        axes[1].add_collection(
+            PolyCollection(geo["fem_feed"], facecolors="none", edgecolors="#27272a", linewidths=0.6)
+        )
         axes[1].set_title("COMSOL")
-        axes[2].imshow(geo["yee_feed"].T, origin="lower", extent=extent, cmap=cmap, interpolation="nearest")
+        axes[2].imshow(
+            geo["yee_feed"].T, origin="lower", extent=extent, cmap=cmap, interpolation="nearest"
+        )
         axes[2].set_title("gprMax FDTD")
         cell_mm = (extent[1] - extent[0]) / geo["yee_feed"].shape[0]
         cell_edges = np.arange(-5, 5 + cell_mm, cell_mm)
@@ -217,17 +266,29 @@ def plot(data, dest):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--runs", type=Path, help="Directory containing the two simulations and exported Yee fields and voxels"
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument(
+        "--runs",
+        type=Path,
+        help="Directory containing the two simulations and exported Yee fields and voxels",
     )
-    parser.add_argument("--fem", type=Path, nargs="+", help="Replace the published COMSOL data with local exports")
+    source.add_argument(
+        "--dgtd", type=Path, help="Fresh DGTD result with the archived Yee comparison"
+    )
+    parser.add_argument(
+        "--fem", type=Path, nargs="+", help="Replace the published COMSOL data with local exports"
+    )
     parser.add_argument("--output", type=Path, default=Path("figures/microstrip_patch"))
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    if args.fem and not args.runs:
-        parser.error("--fem requires --runs")
+    if args.fem and not (args.runs or args.dgtd):
+        parser.error("--fem requires --runs or --dgtd")
+    args.fdtd = args.modes = None
     if args.runs:
         args.dgtd, args.fdtd = (args.runs / name for name in ("dgtd.h5", "fdtd.h5"))
-        args.modes, args.voxels = (args.runs / name for name in ("patch_feed.modes.h5", "patch_voxels.h5"))
+        args.modes, args.voxels = (
+            args.runs / name for name in ("patch_feed.modes.h5", "patch_voxels.h5")
+        )
+    if args.dgtd:
         extract(args)
-    plot(args.output if args.runs else HERE, args.output)
+    plot(args.output if args.dgtd else HERE, args.output)

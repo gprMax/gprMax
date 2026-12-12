@@ -43,6 +43,22 @@ vGuide=newv; Volume(vGuide)={s};
 s=newsl; Surface Loop(s)={-throat,flare[],mouth};
 vHorn=newv; Volume(vHorn)={s};
 inner=newsl; Surface Loop(inner)={-feed,guide[],flare[],mouth};
+airVolumes[] = {};
+interfaces[] = {mouth,throat};
+If (offset == 0)
+  // Keep the radiation traces and outer PML in separate elements.
+  a=0.029; b=0.025; z=-0.027;
+  Call Ring;
+  bufferBase=cap; oldpt[]=pt[]; oldedge[]=edge[];
+  z=0.031;
+  Call Ring;
+  Call Sides;
+  bufferLoop=newsl; Surface Loop(bufferLoop)={-bufferBase,side[],cap};
+  bufferVolume=newv; Volume(bufferVolume)={bufferLoop,inner};
+  inner=bufferLoop;
+  airVolumes[] += {bufferVolume};
+  interfaces[] += {bufferBase,side[],cap};
+EndIf
 a=0.044; b=0.040; z=-0.042;
 Call Ring;
 base=cap; oldpt[]=pt[]; oldedge[]=edge[];
@@ -51,8 +67,8 @@ Call Ring;
 Call Sides;
 outer=newsl; Surface Loop(outer)={-base,side[],cap};
 vAir=newv; Volume(vAir)={outer,inner};
-Physical Volume("free_space")={vGuide,vHorn,vAir};
+Physical Volume("free_space")={vGuide,vHorn,vAir,airVolumes[]};
 Physical Surface("feed")={feed};
 Physical Surface("pec")={guide[],flare[]};
 Physical Surface("outer")={base,side[],cap};
-Physical Surface("interface")={mouth,throat};
+Physical Surface("interface")={interfaces[]};

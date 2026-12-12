@@ -11,8 +11,8 @@ import pytest
 
 import gprMax.config as config
 from gprMax.dgtd import _MeshSizing, _RegionSpec
-from gprMax.materials import Material
 from gprMax.dgtd.operator import _sizing_options, read_mesh
+from gprMax.materials import Material
 
 
 @pytest.fixture
@@ -59,6 +59,33 @@ def test_mesh_uses_phase_wavelength_and_field_degree(media):
 def test_invalid_mesh_sizing(setting):
     with pytest.raises(ValueError):
         _MeshSizing(**{"max_frequency": 10e9, **setting})
+
+
+def test_signed_physical_groups_preserve_wall_names_and_sizes(monkeypatch, tmp_path, media):
+    """Reproduce the reversed surface tags returned by Gmsh 4.11 on a box."""
+    gmsh = pytest.importorskip("gmsh")
+    from gprMax.dgtd.gmsh_reader import extract
+
+    geo = tmp_path / "oriented.geo"
+    geo.write_text(
+        'SetFactory("OpenCASCADE"); Box(1)={0,0,0,10,10,10};\n'
+        's()=Boundary{Volume{1};}; Physical Volume("free_space")={1};\n'
+        'Physical Surface("wall")={s()};\n'
+    )
+    spec = _RegionSpec(
+        geo, length_scale=1e-3, boundaries={"wall": "pec"}, mesh_sizing=_MeshSizing(4e9)
+    )
+    lookup = gmsh.model.getPhysicalGroupsForEntity
+
+    def signed_groups(dim, tag):
+        groups = lookup(dim, tag)
+        return -np.abs(groups) if dim == 2 and tag % 2 else groups
+
+    monkeypatch.setattr(gmsh.model, "getPhysicalGroupsForEntity", signed_groups)
+    mesh = extract(geo, sizing=_sizing_options(spec, media))
+    assert json.loads(str(mesh["mesh_sizing"]))["wall_surfaces"] == 6
+    np.testing.assert_array_equal(mesh["tri_names"], ["wall"])
+    assert len(mesh["tri"]) >= 12
 
 
 TWO_BOXES = """

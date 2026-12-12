@@ -12,18 +12,18 @@ from pathlib import Path
 import numpy as np
 from scipy.linalg import expm
 
+import gprMax.config as config
 from gprMax.dispersion import (
-    material_propagation,
-    diagnostic_frequencies,
     complex_relative_permeability,
     complex_relative_permittivity,
+    diagnostic_frequencies,
+    material_propagation,
 )
-import gprMax.config as config
 from gprMax.impedance_surfaces import SurfaceImpedanceModel
 from gprMax.materials import DispersiveMaterial
 
-from .reference import ReferenceTet
 from .bulk import BulkMedia, mapped_materials, register_axes
+from .reference import ReferenceTet
 
 
 def _sizing_options(spec, materials):
@@ -48,7 +48,9 @@ def _sizing_options(spec, materials):
             eps = np.max([abs(complex_relative_permittivity(m, frequency)) for m in axes], axis=0)
             mu = np.max([abs(complex_relative_permeability(m, frequency)) for m in axes], axis=0)
             # Conservative bound over directions for a diagonal constitutive tensor.
-            beta = np.max(2 * np.pi * frequency * np.sqrt(eps * mu)) / config.sim_config.em_consts["c"]
+            beta = (
+                np.max(2 * np.pi * frequency * np.sqrt(eps * mu)) / config.sim_config.em_consts["c"]
+            )
         if np.isfinite(beta) and beta > 0:
             wavelength = float(2 * np.pi / beta)
             media[material.ID] = dict(
@@ -93,7 +95,9 @@ def read_mesh(spec, dl=None, *, materials=(), export=False):
             options.update(spacing=(np.asarray(dl) / spec.length_scale).tolist(), labels=labels)
         if spec.solid_cad is not None:
             options["solid_cad"] = spec.solid_cad
-        if spec.mesh_sizing is not None and (spec.solid_cad is not None or spec.geometry.suffix.lower() == ".geo"):
+        if spec.mesh_sizing is not None and (
+            spec.solid_cad is not None or spec.geometry.suffix.lower() == ".geo"
+        ):
             options["sizing"] = _sizing_options(spec, materials)
         if export:
             options["export"] = str(output.with_suffix(".msh"))
@@ -124,7 +128,9 @@ def read_mesh(spec, dl=None, *, materials=(), export=False):
         bounds = np.array([used.min(axis=0), used.max(axis=0)])
         tolerance = 1e-8 * np.ptp(bounds, axis=0)
         if not np.allclose(bounds, spec.bounds, rtol=0, atol=tolerance):
-            raise ValueError(f"DGTD mesh bounds {bounds.tolist()} differ from declared bounds {spec.bounds}")
+            raise ValueError(
+                f"DGTD mesh bounds {bounds.tolist()} differ from declared bounds {spec.bounds}"
+            )
     return data
 
 
@@ -190,8 +196,11 @@ class DGOperator:
         physical = self.xyz[: self.physical_count]
         bounds = np.stack((physical.min(axis=(0, 1)), physical.max(axis=(0, 1))))
         on_plane = abs(self.vertices[:, None, :] - bounds) <= 1e-10 * np.ptp(bounds, axis=0)
-        termination = (set(map(tuple, np.sort(mesh["termination_faces"], axis=1)))
-                       if "termination_faces" in mesh else None)
+        termination = (
+            set(map(tuple, np.sort(mesh["termination_faces"], axis=1)))
+            if "termination_faces" in mesh
+            else None
+        )
         wall_vertices = set()
         for key, sides in owners.items():
             name = tagged.get(key)
@@ -210,7 +219,9 @@ class DGOperator:
                         or cap.allow_active
                         or cap.is_pmc
                     ):
-                        raise ValueError("A virtual port requires an open cut or an exterior conducting end face")
+                        raise ValueError(
+                            "A virtual port requires an open cut or an exterior conducting end face"
+                        )
                 for k, f in sides:
                     if k not in seam:
                         self.plus[k, f] = -1
@@ -239,7 +250,11 @@ class DGOperator:
             if condition != "yee" and any(k < self.physical_count for k, _ in sides):
                 # Exterior box caps terminate the computational domain. Interior
                 # sheets and the walls of excluded solids are physical scatterers.
-                cap = key in termination if termination is not None else on_plane[list(key)].all(axis=0).any()
+                cap = (
+                    key in termination
+                    if termination is not None
+                    else on_plane[list(key)].all(axis=0).any()
+                )
                 if len(sides) != 1 or not cap:
                     wall_vertices.update(key)
             for k, f in sides:
@@ -282,12 +297,6 @@ class DGOperator:
         speed = np.sqrt(self.medium[:, 0] * self.medium[:, 1])
         rate = (spec.order + 1) ** 2 * speed / diameter + self.medium[:, 2:4].max(axis=1)
         self.dt_limits = spec.courant / (rate + self.bulk.rate)
-        for guide in self.virtual_guides.values():
-            from .native_pml import axial_step_limit
-
-            # Include the strongest cubic axial PML damping in the RK bound.
-            limit = axial_step_limit(guide.pml * guide.spacing, self.medium[guide.elements])
-            self.dt_limits[guide.elements] = np.minimum(self.dt_limits[guide.elements], limit)
         self.dt_limit = self.dt_limits.min()
         if not np.isfinite(self.dt_limit) or self.dt_limit <= 0 or self.history_size > index_limit:
             raise ValueError("DGTD mesh exceeds numeric or device index limits")

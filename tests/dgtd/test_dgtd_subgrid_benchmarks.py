@@ -10,6 +10,7 @@ from scipy.constants import epsilon_0
 
 pytest.importorskip("pandas", reason="validation plot scripts require pandas")
 
+from testing.dgtd import compare_integrators
 from testing.dgtd.subgrid_pec_sphere import plot as sphere
 from testing.dgtd.subgrid_pec_sphere.run_dgtd import build_scene
 from testing.dgtd.subgrid_stability import plot as cavity
@@ -18,11 +19,118 @@ from testing.validation.mie_dielectric import dielectric_sphere_bistatic_rcs
 
 
 @pytest.mark.unit
+def test_clock_comparison_rejects_mismatched_runs(tmp_path, monkeypatch):
+    paths = [tmp_path / f"{name}.h5" for name in ("verlet", "lts-verlet")]
+    for i, path in enumerate(paths):
+        with h5py.File(path, "w") as h:
+            h.attrs.update(Iterations=11, dt=1e-12)
+            dg = h.create_group("dgtd")
+            dg.attrs.update(
+                time_integrator=path.stem,
+                backend="CUDA",
+                mesh_sha256="shared",
+                tetrahedra=2,
+                order=2,
+                coupling="dgtd_subgrid",
+                dt=1.25e-13,
+                substeps_per_half_step=4,
+            )
+            if i:
+                dg.attrs["slow_tetrahedra"] = 1
+                dg["element_time_stride"] = [1, 2]
+
+    def sample(path):
+        s = np.array([[0.01j * paths.index(path)], [0.9]])
+        return s, None, None, None
+
+    monkeypatch.setattr(compare_integrators, "load", sample)
+    data = compare_integrators.compare("line", paths)
+    assert data["runs"][1]["max_complex_s11_difference"] == pytest.approx(0.01)
+    with pytest.raises(ValueError, match="one file per integrator"):
+        compare_integrators.compare("line", paths[:1] * 2)
+    with h5py.File(paths[1], "r+") as h:
+        h["dgtd"].attrs["constitutive_axes_xyz"] = "[1, 2, 3]"
+    with pytest.raises(ValueError, match="constitutive"):
+        compare_integrators.compare("line", paths)
+    with h5py.File(paths[1], "r+") as h:
+        del h["dgtd"].attrs["constitutive_axes_xyz"]
+        h["dgtd"].attrs["impedance_sha256"] = '{"sheet": "different"}'
+    with pytest.raises(ValueError, match="boundary"):
+        compare_integrators.compare("line", paths)
+    with h5py.File(paths[1], "r+") as h:
+        del h["dgtd"].attrs["impedance_sha256"]
+        h["dgtd"].attrs["integration_dt"] = 1e-13
+    with pytest.raises(ValueError, match="integration step"):
+        compare_integrators.compare("line", paths)
+    with h5py.File(paths[1], "r+") as h:
+        del h["dgtd"].attrs["integration_dt"]
+        h["dgtd"].attrs["mesh_sha256"] = "other"
+    with pytest.raises(ValueError, match="different mesh"):
+        compare_integrators.compare("line", paths)
+    with h5py.File(paths[1], "r+") as h:
+        h["dgtd"].attrs["mesh_sha256"] = "shared"
+        h["dgtd/element_time_stride"][:] = [1, 1]
+    with pytest.raises(ValueError, match="time-step metadata"):
+        compare_integrators.compare("line", paths)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("method", ["rk4", "ab3", "lts-ab3", "verlet", "lts-verlet"])
+def test_copper_horn_retains_method_and_exterior(method):
+    from examples.features.subgrids.dgtd_horn import build_scene as horn
+
+    hybrid = method.endswith("verlet")
+    scene = horn(hybrid=hybrid, integrator=method, copper=True)
+    region = scene.dgtd_region if hybrid else scene.dgtd_domain
+    spec = region.make_spec()
+    assert spec.time_integrator == method
+    assert spec.boundaries["outer"] == ("yee" if hybrid else "pec")
+    assert spec.boundaries["pec"] == "copper"
+    assert any(obj.ID == "copper" for obj in region.host_children)
+
+
+@pytest.mark.unit
+def test_horn_comparison_checks_observation_grid(monkeypatch):
+    from testing.dgtd.horn import spectra
+
+    data = dict(
+        port_f=np.linspace(8e9, 12e9, 41),
+        s=np.full(41, 0.1j),
+        power_fraction=np.ones(5),
+        theta=np.repeat(np.arange(0, 181, 5), 72),
+        phi=np.tile(np.arange(0, 360, 5), 37),
+        direction=np.ones((5, 37 * 72)),
+    )
+    monkeypatch.setattr(spectra, "gprmax_results", lambda path: data)
+    result = {}
+    compare_integrators._horn("test.h5", result)
+    assert result["peak_s11_db"] == pytest.approx(-20)
+    data["phi"][0] = 90
+    with pytest.raises(AssertionError):
+        compare_integrators._horn("test.h5", {})
+
+
+@pytest.mark.unit
+def test_passive_patch_rejects_growing_mode_with_valid_port_flags():
+    from testing.dgtd.microstrip_patch.plot import S_HZ, port_samples
+
+    mask = np.ones((1, len(S_HZ)), bool)
+    data = dict(
+        coefficient_valid_S=mask,
+        power_wave_valid_S=mask,
+        frequency=S_HZ,
+        S=np.full_like(mask, 10, dtype=complex),
+    )
+    with pytest.raises(ValueError, match="passive patch"):
+        port_samples(data, "DGTD", 50.0)
+
+
+@pytest.mark.unit
 def test_sphere_rejects_mismatched_integrator(tmp_path):
     with h5py.File(tmp_path / "dgtd_subgrid_p2.h5", "w") as h:
         attrs = h.create_group("dgtd").attrs
-        attrs.update(cavity.SUBGRID, coupling="dgtd_subgrid")
-        attrs["time_integrator"] = "rk4"
+        attrs.update(cavity.SUBGRID, coupling="dgtd_subgrid", exchange_filter_s2=0.0)
+        attrs["time_integrator"] = "lts-verlet"
     with pytest.raises(ValueError, match="benchmark configuration"):
         sphere.extract(tmp_path, 2)
 
@@ -65,7 +173,25 @@ def test_sphere_rejects_nonphysical_debye_pole():
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("change", [{"yee_trace": "whitney"}, {"exchange_filter_s2": 1e-24}])
+def test_archived_cavity_uses_the_selected_trace():
+    uniform, _ = cavity.archived("verlet")
+    local, summary = cavity.archived("lts-verlet")
+    assert len(local) == len(uniform) == 30003
+    assert local[local.case != "loaded"].equals(uniform[uniform.case != "loaded"])
+    assert not local[local.case == "loaded"].equals(uniform[uniform.case == "loaded"])
+    loaded = summary[summary.case == "loaded"].iloc[0]
+    assert loaded.time_integrator == "lts-verlet" and loaded.slow_tetrahedra == 24
+    samples = local[(local.case == "loaded") & (local.time_s >= 2e-9)]
+    energy = samples.modified_energy_J
+    initial = energy[samples.time_s <= 6e-9].median()
+    observed = abs(energy / initial - 1).max()
+    assert observed == pytest.approx(loaded.max_invariant_deviation, rel=1e-12, abs=0)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "change", [{"yee_trace": "whitney"}, {"exchange_filter_s2": 1e-24}, {"host_courant": 1.0}]
+)
 def test_cavity_rejects_mismatched_subgrid_settings(tmp_path, monkeypatch, change):
     monkeypatch.setattr(cavity, "CASES", {"vacuum": ("case.json",)})
     report = dict(
@@ -79,8 +205,9 @@ def test_cavity_rejects_mismatched_subgrid_settings(tmp_path, monkeypatch, chang
         source_frequency_hz=8e9,
         source_stop_s=4e-10,
         precision="double",
-        **change,
+        exchange_filter_s2=0.0,
     )
+    report.update(change)
     (tmp_path / "case.json").write_text(json.dumps(report))
     with pytest.raises(ValueError, match="benchmark configuration"):
         cavity.collect(tmp_path)
@@ -90,18 +217,29 @@ def test_cavity_rejects_mismatched_subgrid_settings(tmp_path, monkeypatch, chang
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 @pytest.mark.parametrize("loaded", [False, True], ids=["vacuum", "dielectric"])
 @pytest.mark.parametrize("courant", [0.5, 1.0])
-def test_dgtd_subgrid_preserves_source_free_modified_energy(tmp_path, loaded, courant):
-    run(tmp_path, order=2, steps=500, interval=10, loaded=loaded, host_courant=courant)
+@pytest.mark.parametrize("integrator", ["verlet", "lts-verlet"])
+def test_dgtd_subgrid_preserves_source_free_modified_energy(tmp_path, loaded, courant, integrator):
+    run(
+        tmp_path,
+        order=2,
+        steps=500,
+        interval=10,
+        loaded=loaded,
+        host_courant=courant,
+        integrator=integrator,
+    )
     path = tmp_path / "dgtd_subgrid_p2.json"
     report = json.loads(path.read_text())
-    if courant == 0.5:
-        assert report["exchange_filter_s2"] == 0
-        case = "loaded" if loaded else "vacuum"
-        cavity.check_case(case, report, path)
-    else:
-        assert report["exchange_filter_s2"] > 0
+    case = "loaded" if loaded else "vacuum"
+    cavity.check_case(case, report, path, integrator)
+    assert (report["exchange_filter_s2"] > 0) == (courant == 1.0)
+    if integrator == "lts-verlet":
         with h5py.File(path.with_suffix(".h5")) as h:
-            assert h["dgtd"].attrs["exchange_filter_s2"] == report["exchange_filter_s2"]
+            slow = np.count_nonzero(h["dgtd/element_time_stride"][:] == 2)
+            assert slow == report["slow_tetrahedra"]
+            if loaded:
+                assert 0 < slow < report["tetrahedra"]
+                assert report["dg_steps_per_host"] % 4 == 0
     data = np.genfromtxt(path.with_suffix(".csv"), delimiter=",", names=True)
     assert data["dg_field_energy_J"].max() > 0
     invariant = data["modified_energy_J"][

@@ -20,8 +20,16 @@ def gprmax_results(path):
         pat = band["far_field/pattern"]
         mask = port["power_wave_valid_S"][:].ravel() & port["coefficient_valid_S"][:].ravel()
         s = port["S"][:].ravel()
-        if not mask.all() or not np.asarray(port["power_wave_valid"]).all() or not np.isfinite(s).all():
+        if (
+            not mask.all()
+            or not np.asarray(port["power_wave_valid"]).all()
+            or not np.isfinite(s).all()
+        ):
             raise ValueError(f"{path} contains invalid modal reflection data")
+        if np.any(abs(s) > 1.05):
+            raise ValueError(
+                f"Check reflection and late-time stability of the passive horn in {path}"
+            )
         np.testing.assert_allclose(band["frequencies"][:], FREQUENCIES, rtol=1e-12)
         d = pat["fields/directivity_dbi"][:]
         if d.shape != (5, len(pat["theta"])) or not np.isfinite(d).all():
@@ -30,8 +38,9 @@ def gprmax_results(path):
         # powers consequently have units W s², which cancel in each ratio.
         radiated = pat["radiated_power"][:]
         if exterior:
-            from gprMax.dgtd.native_ntff import _port_power
             from gprMax import NTFFAntennaPorts
+            from gprMax.dgtd.native_ntff import _port_power
+
             association = NTFFAntennaPorts(transform_id="band", port_ids=("port1",))
             incident, accepted, valid = _port_power(root, association, FREQUENCIES)
         else:
@@ -45,11 +54,15 @@ def gprmax_results(path):
             and np.min([radiated, accepted, incident]) > 0
         ):
             raise ValueError(f"{path} contains invalid radiated, incident or accepted powers")
-        intensity = (abs(pat["fields/Etheta"][:]) ** 2 + abs(pat["fields/Ephi"][:]) ** 2) / (2 * VACUUM_IMPEDANCE)
+        intensity = (abs(pat["fields/Etheta"][:]) ** 2 + abs(pat["fields/Ephi"][:]) ** 2) / (
+            2 * VACUUM_IMPEDANCE
+        )
         np.testing.assert_allclose(d, directivity_from_intensity(intensity, radiated)[1], atol=2e-6)
         if not exterior:
             np.testing.assert_allclose(
-                pat["fields/realized_gain_dbi"][:], directivity_from_intensity(intensity, incident)[1], atol=2e-6
+                pat["fields/realized_gain_dbi"][:],
+                directivity_from_intensity(intensity, incident)[1],
+                atol=2e-6,
             )
             np.testing.assert_allclose(pat["fields/radiation_efficiency"][:], radiated / accepted)
         return dict(

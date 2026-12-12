@@ -36,7 +36,9 @@ the argument tables.
 A Gmsh physical volume selects its gprMax material by name. Physical surface
 names select PEC, PMC or surface impedance, including internal two-sided
 sheets. The ``materials`` and ``boundaries`` dictionaries on ``GmshGeometry``
-remap CAD names to model names. Build shared faces with conformal CAD
+remap CAD names to model names. Reversing a surface in a physical group
+preserves its name. The solver orients each face relative to its
+tetrahedron. Build shared faces with conformal CAD
 operations such as ``BooleanFragments``. A premeshed ``.msh`` can be imported
 by omitting ``DGTDMesh``. Select a ``.geo`` input to change mesh controls.
 
@@ -94,9 +96,9 @@ value, gprMax takes the largest of the modal-band upper edge, requested NTFF
 frequencies, and four times each built-in waveform's characteristic frequency.
 Set the band explicitly for an impulse or user waveform with no declared band.
 Both solvers default to P2 and support P1 through P4. The automatic time
-integrator selects RK4 for standalone domains. A DGTD subgrid
-uses Störmer–Verlet for host-driven scatterers and RK4 for native DG
-sources, ports, networks and impedance walls. Set the run device with
+integrator selects RK4 for standalone domains and Störmer–Verlet for
+DGTD subgrids. Adding a local source, port, network or impedance wall
+keeps that selection. Set the run device with
 the usual ``g.run(..., gpu=[0])`` for CUDA or omit ``gpu`` for
 Cython/OpenMP.
 
@@ -133,13 +135,13 @@ In a coupled model, add each source and monitor to the region that owns
 it. DG-owned port and NTFF results appear in the ``dgtd`` HDF5 group.
 
 Standalone domains support ``time_integrator="rk4"``, ``"ab3"`` or
-``"lts-ab3"`` with finite-resistance terminals. Eigenmode ports and hard
-voltage constraints require RK4. The two-rate solver synchronises both
-tiers at the output interval and records the fine step as ``integration_dt``
-in the HDF5 ``dgtd`` group. ``element_time_stride`` contains one or two per
-tetrahedron. Multi-element lumped terminals share the fast clock. The
-solver integrates applied waveforms over each local step with two-point
-Gaussian quadrature.
+``"lts-ab3"``. A DGTD subgrid supports ``"verlet"`` or ``"lts-verlet"``.
+Each method handles hard and resistive sources, modal ports, rational
+networks, plane-wave injection and impedance walls. With local time
+stepping, the two tiers synchronise at output times. Under ``/dgtd``,
+``element_time_stride`` gives the multiplier 1 or 2 per tetrahedron.
+Read the fine step from ``integration_dt`` for standalone AB3 or ``dt``
+for a subgrid. All elements in one gap advance together on the fast clock.
 
 Standalone ``PMLThickness(thickness_m=...)`` specifies physical absorber depth
 on the six sides in x0, y0, z0, xmax, ymax, zmax order. The standalone UPML

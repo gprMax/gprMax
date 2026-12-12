@@ -22,18 +22,18 @@ SUBGRID = dict(
     yee_trace="mass_corrected",
     time_integrator="verlet",
     yee_exchange="dgtd_subgrid",
-    # Both half-Courant P2 cases have an inactive filter in the JSON and HDF5 records.
-    exchange_filter_s2=0.0,
     magnetic_space="nodal",
 )
 
 
-def check_case(case, report, path):
+def check_case(case, report, path, integrator="verlet"):
     """Reject mismatched source pulses, solver settings and incomplete trajectories."""
     loaded = case == "loaded"
+    courant = report.get("host_courant")
+    if courant not in (0.5, 1.0):
+        raise ValueError(f"Unexpected host Courant factor in {path}")
     expected = dict(
         method="yee" if case == "yee" else "dgtd_subgrid",
-        host_courant=0.5,
         host_spacing_m=0.003,
         host_cells=[20] * 3,
         dielectric_inclusion=loaded,
@@ -43,7 +43,12 @@ def check_case(case, report, path):
         source_stop_s=8e-10 if loaded else 4e-10,
     )
     if case != "yee":
-        expected.update(SUBGRID)
+        expected.update(SUBGRID, time_integrator=integrator)
+        # These P2 meshes exercise both branches of the exchange filter.
+        weight = report.get("exchange_filter_s2", np.nan)
+        active = courant == 1.0
+        if not np.isfinite(weight) or weight < 0 or (weight > 0) != active:
+            raise ValueError(f"Filter does not match the {case} benchmark configuration in {path}")
     if any(report.get(k) != v for k, v in expected.items()):
         raise ValueError(f"{path} does not match the {case} benchmark configuration")
     if (
@@ -53,15 +58,29 @@ def check_case(case, report, path):
         raise ValueError(f"Incomplete cavity run in {path}")
     if case != "yee":
         with h5py.File(path.with_suffix(".h5")) as h:
-            attrs = h["dgtd"].attrs
+            dg = h["dgtd"]
+            attrs = dg.attrs
             required = dict(
                 SUBGRID,
+                time_integrator=integrator,
+                exchange_filter_s2=weight,
                 coupling="dgtd_subgrid",
                 mesh_sha256=report["mesh_hash"],
                 backend=report["backend"],
             )
             if any(attrs.get(k) != v for k, v in required.items()):
                 raise ValueError(f"Conflicting DGTD metadata in {path} and HDF5")
+            if integrator == "lts-verlet":
+                stride = dg["element_time_stride"][:]
+                slow = np.count_nonzero(stride == 2)
+                if (
+                    stride.shape != (report["tetrahedra"],)
+                    or not np.isin(stride, (1, 2)).all()
+                    or slow != report["slow_tetrahedra"]
+                    or slow != attrs["slow_tetrahedra"]
+                    or (slow and report["dg_steps_per_host"] % 4)
+                ):
+                    raise ValueError(f"Conflicting local time steps in {path} and HDF5")
             np.testing.assert_allclose(h.attrs["dt"], report["host_dt_s"], rtol=1e-12, atol=0)
             np.testing.assert_allclose(
                 attrs["dt"] * report["dg_steps_per_host"], report["host_dt_s"], rtol=1e-12, atol=0
@@ -82,15 +101,16 @@ def read_trace(path, report):
     return trace
 
 
-def collect(runs):
+def collect(runs, integrator="verlet"):
     frames, summaries = [], []
     clock = None
     for case, (filename, *_) in CASES.items():
         path = runs / filename
         report = json.loads(path.read_text())
-        check_case(case, report, path)
+        check_case(case, report, path, integrator)
         settings = tuple(
-            report[k] for k in ("host_dt_s", "host_steps_requested", "sample_interval")
+            report[k]
+            for k in ("host_courant", "host_dt_s", "host_steps_requested", "sample_interval")
         )
         if clock is not None and settings != clock:
             raise ValueError(f"Unmatched clocks or sampling intervals in {path}")
@@ -115,6 +135,20 @@ def collect(runs):
         trace.insert(0, "case", case)
         frames.append(trace)
     return pd.concat(frames, ignore_index=True), pd.DataFrame(summaries)
+
+
+def archived(integrator):
+    """The Yee and vacuum traces are identical in the two archived runs."""
+    folder = Path(__file__).resolve().parent
+    options = {"converters": {"modified_energy_J": float}}
+    data = pd.read_csv(folder / "stability.csv.gz", **options)
+    if integrator == "lts-verlet":
+        loaded = pd.read_csv(folder / "stability_lts_loaded.csv.gz", **options)
+        data = pd.concat([data[data.case != "loaded"], loaded], ignore_index=True)
+        summary = pd.read_csv(folder / "stability_lts_summary.csv")
+    else:
+        summary = pd.read_csv(folder / "stability_summary.csv")
+    return data, summary
 
 
 def plot(data, summary, output):
@@ -152,8 +186,12 @@ def plot(data, summary, output):
                 ha="right",
                 color=color,
             )
+    method = " · LTS-Verlet" if "lts-verlet" in summary.time_integrator.values else ""
+    title = "Field energy after the pulse in a closed PEC cavity"
+    if summary.host_courant.iat[0] == 1.0:
+        title = "PEC cavity field energy at full Courant"
     ax.set(
-        title=f"Field energy after the pulse in a closed PEC cavity · {steps:,} host steps",
+        title=f"{title}{method} · {steps:,} host steps",
         xlabel="Time (µs)",
         ylabel="Field energy (nJ)",
         xlim=(0, None),
@@ -173,19 +211,23 @@ if __name__ == "__main__":
         type=Path,
         help="Parent directory containing both DGTD subgrid cases and the Yee reference",
     )
-    parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parent)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--integrator", choices=("verlet", "lts-verlet"), default="verlet")
     args = parser.parse_args()
-    args.output.mkdir(parents=True, exist_ok=True)
-    data_path = args.output / "stability.csv.gz"
-    summary_path = args.output / "stability_summary.csv"
+    output = args.output or args.runs or Path("figures/subgrid_stability") / args.integrator
+    output.mkdir(parents=True, exist_ok=True)
     if args.runs:
-        data, summary = collect(args.runs)
+        data, summary = collect(args.runs, args.integrator)
         # Keep all samples at full precision, including the roundoff-scale invariant changes.
         data.to_csv(
-            data_path, index=False, lineterminator="\n", compression={"method": "gzip", "mtime": 0}
+            output / "stability.csv.gz",
+            index=False,
+            lineterminator="\n",
+            compression={"method": "gzip", "mtime": 0},
         )
-        summary.to_csv(summary_path, index=False, float_format="%.16g", lineterminator="\n")
+        summary.to_csv(
+            output / "stability_summary.csv", index=False, float_format="%.16g", lineterminator="\n"
+        )
     else:
-        data = pd.read_csv(data_path)
-        summary = pd.read_csv(summary_path)
-    plot(data, summary, args.output)
+        data, summary = archived(args.integrator)
+    plot(data, summary, output)

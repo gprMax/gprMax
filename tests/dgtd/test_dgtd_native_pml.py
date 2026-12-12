@@ -9,7 +9,7 @@ import pytest
 
 from gprMax import VoltageSource
 from gprMax.dgtd.backends import OpenMP
-from gprMax.dgtd.native_pml import NativePML
+from gprMax.dgtd.native_pml import NativePML, VerletBacking
 from gprMax.dgtd.operator import DGOperator
 from gprMax.dgtd.rk4 import RK_A, RK_B
 from gprMax.materials import Material
@@ -52,7 +52,7 @@ def _guide():
     )
 
 
-def _return_energy(op, thickness):
+def _return_energy(op, thickness, duration=1.38, include_layer=False):
     backend = OpenMP(1)
     state, rhs, residual = (backend.zeros(op.size) for _ in range(3))
     flux = backend.zeros(24 * op.k * op.nf)
@@ -64,21 +64,104 @@ def _return_energy(op, thickness):
     fields[:, :, 3] = -fields[:, :, 1]
     pml = NativePML(op, (0, 0, 0, 0, 0, thickness))
     update = pml.bind(backend, state, rhs)
-    steps = int(np.ceil(1.38 / min(op.dt_limit, pml.dt_limit)))
-    dt = 1.38 / steps
+    steps = int(np.ceil(duration / min(op.dt_limit, pml.dt_limit)))
+    dt = duration / steps
     for _ in range(steps):
         for i, (a, b) in enumerate(zip(RK_A, RK_B)):
             maxwell(i)
             if update:
                 update(a, b, dt)
             rk(a, b, dt)
-    inside = z.mean(axis=1) < 0.65
+    inside = slice(None) if include_layer else z.mean(axis=1) < 0.65
     return np.einsum("kic,ij,kjc->", fields[inside], op.ref.mass, fields[inside])
 
 
 def test_pml_reduces_returned_tem_pulse_energy():
     op = _guide()
     assert _return_energy(op, 0.25) < 0.005 * _return_energy(op, 0)
+
+
+def test_thin_layer_is_quiet_after_four_transits():
+    # Only 1.2 mesh intervals. Diagonal multiplication at interpolation
+    # nodes gave a growing mode here even when the time step was halved.
+    op = _guide()
+    energy = _return_energy(op, 0.05, duration=4.14, include_layer=True)
+    assert energy < 1e-6
+
+
+def test_stretch_integral_and_combined_ab_limit():
+    from gprMax.dgtd.lts import _trace_bound, ab_step_limits
+    from gprMax.dgtd.native_pml import CUBIC_DAMPING
+
+    op = _guide()
+    layer = NativePML(op, (0, 0, 0, 0, 0, 0.25))
+    _, blocks = layer._operators()
+    jac = abs(np.linalg.det(op.xyz[:, 1:] - op.xyz[:, :1]))
+    volume_integral = jac[layer.elements] @ (op.ref.mass @ blocks).sum(axis=(1, 2))
+    area = np.prod(np.ptp(op.vertices[:, :2], axis=0))
+    np.testing.assert_allclose(volume_integral / area, CUBIC_DAMPING / 4, rtol=1e-13)
+
+    rate = _trace_bound(op.ref, op.faces[:, :, 3])
+    steps = ab_step_limits(op, [], layer)
+    assert np.all(steps * (rate + layer.peak) <= 0.5 + 1e-15)
+    assert steps.min() < min(ab_step_limits(op, []).min(), 0.35 * layer.dt_limit)
+    np.testing.assert_array_equal(steps[layer.peak == 0], ab_step_limits(op, [])[layer.peak == 0])
+
+
+def test_verlet_backing_predictor_restores_only_its_own_field():
+    """A midpoint trial must not advance the field or count Ohmic loss twice."""
+    rng = np.random.default_rng(3)
+    op = SimpleNamespace(k=251, n=10, medium=rng.integers(0, 8, (251, 5)) / 8)
+    group = np.arange(1, op.k, 2, dtype=np.int32)
+    state, rate = rng.integers(-8, 9, (2, op.k, op.n, 2, 3)).astype(float)
+    swap = VerletBacking._swap(OpenMP(2), op, group, state.ravel(), rate.ravel())
+    original = state.copy()
+    for magnetic in (0, 1):
+        key = (group, slice(None), magnetic)
+        trial = original.copy()
+        trial[key] += 0.125 * rate[key]
+        swap(magnetic, 0.125)
+        np.testing.assert_array_equal(state, trial)
+        # Stand in for the curl evaluated at the predicted field.
+        rate[:] = rng.integers(-8, 9, rate.shape)
+        expected = rate.copy()
+        expected[key] += op.medium[group, 2 + magnetic, None, None] * (trial[key] - original[key])
+        swap(magnetic, 0.0)
+        np.testing.assert_array_equal(state, original)
+        np.testing.assert_array_equal(rate, expected)
+
+
+def test_verlet_port_backing_after_tem_pulse():
+    """After the reflected pulse, check the absorber itself for late growth."""
+    op = _guide()
+    op.wall[:, :, 0] = -1
+    cpu = OpenMP(1)
+    state, rhs = cpu.zeros(op.size), cpu.zeros(op.size)
+    flux, trace = cpu.zeros(24 * op.k * op.nf), cpu.zeros(1)
+    fields = state.reshape(op.k, op.n, 6)
+    z = (op.ref.nodes @ op.xyz)[:, :, 2]
+    fields[:, :, 1] = np.exp(-(((z - 0.3) / 0.11) ** 2))
+    fields[:, :, 3] = -fields[:, :, 1]
+
+    def energy():
+        return np.einsum("kic,ij,kjc->", fields, op.ref.mass, fields)
+
+    initial = energy()
+    pml = NativePML(op, (0, 0, 0, 0, 0, 0.25))
+    dt = min(op.dt_limit, pml.dt_limit)
+    layer = VerletBacking(cpu, op, [pml], state, rhs, flux, trace, dt)
+    assert (op.wall[~layer.active, :, 0] == -1).all()
+    evaluate = cpu.maxwell(op, state, trace, flux, rhs)
+    shear = cpu.verlet_stage(state, rhs, op.size)
+    decay = []
+    for _ in range(3):
+        for _ in range(int(np.ceil(1.4 / dt))):
+            for magnetic, step in ((1, dt / 2), (0, dt), (1, dt / 2)):
+                evaluate()
+                layer.apply(magnetic)
+                shear(magnetic, step)
+        decay.append(energy() / initial)
+    assert decay[2] < decay[1] < decay[0] < 5e-6
 
 
 def _driven(backend, op, scheme, path):

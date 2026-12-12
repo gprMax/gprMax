@@ -4,7 +4,7 @@ Theory of the Yee–DGTD interface
 
 Ampère's law on the tangential electric edges of the DG box uses the
 adjacent exterior Yee magnetic samples. Those samples, the shared
-electric edges and the tetrahedral fields advance on the fine clock.
+electric edges and the tetrahedral fields normally advance on the fine clock.
 Each magnetic sample has one evolving value. The rest of the Yee
 grid advances on the host clock. The :doc:`DGTD_subgrid` guide describes
 the geometry and the :doc:`DGTD_theory` chapter defines the nodal
@@ -41,10 +41,10 @@ With these choices, electric rates depend on the magnetic field and
 magnetic rates depend on the electric field, apart from local
 conductivity and polarization terms.
 
-For DG-owned excitation, ports, networks and surface impedances, RK4
-uses the upwind interior and wall fluxes in :doc:`DGTD_theory`. At
-the six outer faces both time integrators exchange fields with the
-same set of Yee samples.
+Local sources and loads enter the appropriate electric or magnetic
+update. The absorber behind a modal port also damps tangential jumps
+within that layer. Neither changes the set of Yee samples used at the
+six outer faces.
 
 Projecting the electric field and returning the magnetic current
 ================================================================
@@ -125,8 +125,8 @@ is the maximum absolute row sum
 
 The electric mass of a shared edge depends on the exterior Yee material.
 Increasing the permittivity inside the DG box slows the volume waves
-without necessarily lowering the edge frequencies. For both integrators
-the subgrid therefore limits the fine step using the DG Courant factor
+without necessarily lowering the edge frequencies. The subgrid
+therefore limits the fine step using the DG Courant factor
 :math:`\nu` and the shared-edge bound,
 
 .. math::
@@ -162,6 +162,39 @@ One host step applies :math:`m` fast steps, one slow step and another
 :math:`m` fast steps. The slow step publishes the midpoint magnetic
 field for the ordinary Yee electric update. Exterior magnetic samples
 away from the subgrid use the equivalent staggered leapfrog representation.
+
+Two local steps inside the subgrid
+-----------------------------------------
+
+With ``"lts-verlet"``, split the fast curl by its electric columns into
+:math:`C_f=[C_1,C_2]`. The first group includes the shared Yee edges and
+the DG elements that need step :math:`h`. The second contains the DG
+elements that admit :math:`2h`. Both groups act on the same magnetic
+field. A group updates the magnetic rows in its own elements and across
+their faces. The shared edge columns also update all boundary magnetic
+rows. The reverse update uses the matching electric rows of the adjoint.
+This includes the flux contribution of an element across a time-tier
+boundary even when the neighboring electric field stays fixed.
+
+Let :math:`V_i(s)` denote the three updates above. An even number
+:math:`m` of fine steps per Yee half step permits :math:`m/2` repetitions
+of the symmetric product
+
+.. math::
+
+   V_1(h)\,V_2(2h)\,V_1(h).
+
+Each repetition advances both electric groups by :math:`2h`. The outer
+Yee update remains at the center of the host step. Each electric
+polarization history uses its element's step. A magnetic conductivity
+term must act only once per unit physical time, so a magnetically lossy
+element and its face neighbors stay in the first group. The same rule
+applies to impedance walls and modal port backings. Both sides of a
+TF/SF sheet and all elements of each terminal gap also use :math:`h`.
+Consecutive magnetic half steps with the same electric fields can
+reuse the curl and the shared edge impulse when there is no magnetic
+loss, impedance wall, modal port or TF/SF source. An electric terminal
+still updates once per fine step, including when the magnetic curl is reused.
 
 Limiting aliasing in the Verlet exchange
 ----------------------------------------
@@ -242,17 +275,111 @@ The magnetic half step supplies :math:`F_i`. Each solve couples the
 poles to the electric field at the same node and axis. The spatial curl
 and interface exchange remain explicit.
 
-RK4 substeps with native DG sources and walls
-=============================================
+Terminals in a dispersive volume
+================================
 
-The five-stage low-storage RK4 integrator evaluates the electric trace,
-DG volume and face rates, returned magnetic current and the fast part of
-the boundary Faraday stencil at each stage. The DG fields, shared electric
-edges and adjacent magnetic samples share the same fine clock. The two
-exterior Faraday half updates still surround the coarse electric update.
-A DG waveform or local plane wave uses the stage time. The RK stages also
-sample the local polarization and port states. Dynamic surface impedance
-uses the wall history update described in :doc:`DGTD_theory`.
+Let :math:`P` measure the terminal voltages and :math:`r` be the
+open-circuit electric rate after the midpoint material solve. Let
+:math:`L` be the reciprocal current lift through that same solve.
+For current :math:`I` directed into the load, the corrected rate is
+:math:`r-LI`. The voltage rate is :math:`F-BI` with :math:`F=P r` and
+:math:`B=P L`. This also changes the electric midpoint by
+:math:`-h L I/2`. The solver applies the resulting correction to every
+polarization state in the gap.
+
+With series resistance :math:`R` and generator voltage :math:`S` at
+the midpoint, the load equation becomes
+
+.. math::
+
+   (R+\tfrac h2 B)I=V^n+\tfrac h2 F-S .
+
+For a matched transmission line use twice the incident voltage for
+:math:`S`. Overlapping resistors are solved together. A hard source
+uses :math:`R=0` and replaces the midpoint by the endpoint, giving
+:math:`h B I=V^n+hF-S^{n+1}` while active.
+
+For a rational network use the gap equations in :doc:`DGTD_theory`.
+Writing :math:`w=h/2`, each midpoint pole current has the form
+
+.. math::
+
+   \bar x_j = a_j x_j^n+b_j(\bar V-\bar S),\qquad
+   a_j=(1-wp_j)^{-1},\qquad b_j=w r_j a_j .
+
+Define :math:`Y=G+\sum_j\Re b_j` and :math:`D=C+wY`. Elimination gives
+
+.. math::
+
+   (1+D B)I=Y(V^n-\bar S)+\sum_j\Re(a_jx_j^n)
+             +D F-C(S^{n+1}-S^n)/h .
+
+Here :math:`\bar S` is the average of the two generator samples.
+Use the solved :math:`\bar V=V^n+w(F-BI)` to advance
+:math:`x_j^{n+1}=2\bar x_j-x_j^n`. Reported currents use the
+instantaneous gap equations at the host sample times.
+
+Impedance walls
+================
+
+Start with a centered PEC magnetic rate :math:`r_H`. In tangential
+coordinates let :math:`P_H H` give the outgoing surface current and
+:math:`-L_H v` the magnetic rate due to wall voltage :math:`v`.
+On a magnetic step of length :math:`\tau=h/2` the trapezoidal wall
+realization is :math:`x'=F_s x+G_s\bar q` and
+:math:`v=L_s x+Z_0\bar q`. With :math:`w=\tau/2`, solve
+
+.. math::
+
+   (Z_0^{-1}+w P_H L_H)v
+      = P_H(H+w r_H)+Z_0^{-1} L_s x .
+
+All impedance faces of one tetrahedron share this small solve. Its
+matrix is fixed during the run. The magnetic rate becomes
+:math:`r_H-L_Hv` and the current driving the wall memory is the
+trace of the corrected magnetic midpoint. The lift includes magnetic
+conductivity and any coordinate stretch in the port absorber.
+
+Plane waves and modal ports
+============================
+
+The electric update uses the incident magnetic jump over the full fine
+step. Each magnetic update uses the incident electric jump over its
+own half step. A TF/SF drive integrates the delayed linear interpolant
+over these intervals. The modal drive samples its launch signal at each
+interval midpoint. An integer counter locates the substeps relative
+to the host sample time.
+
+In a modal backing PML, centered DG traces alone can excite growing
+grid modes. On faces internal to the absorbing layer and its ideal end
+and side walls, add the upwind jump penalty from :doc:`DGTD_theory`.
+This penalty depends on the field being updated. Use a trial rate to
+predict that field at the midpoint and re-evaluate the local flux.
+The explicit midpoint damping estimate limits :math:`h c_K b_K`
+to 1.8 in the feed, using the trace bound in :doc:`DGTD_theory`.
+
+The port has one axial stretch. Let :math:`D` be its projected damping
+operator from :doc:`DGTD_theory`, :math:`r` the corrected curl and
+:math:`u` half the duration of this electric or magnetic update. The
+transverse product of two different profiles vanishes. One auxiliary
+polynomial :math:`v` per field component suffices. For a transverse
+component, the midpoint update uses
+
+.. math::
+
+   y = (I+uD)^{-1}D(v^n+ur),\qquad
+   r_{\mathrm{PML}} = r-y,\qquad v^{n+1} = v^n+2u(r-y).
+
+For the axial component it uses
+
+.. math::
+
+   y=D(v^n+ur),\qquad
+   r_{\mathrm{PML}} = r+y,\qquad v^{n+1} = v^n+2ur.
+
+The trial leaves all histories unchanged. Where an impedance wall meets
+the port absorber, the local wall solve includes the same stretch in its
+magnetic lift and corrects :math:`v^{n+1}` with the final wall current.
 
 Discrete energy in a closed lossless cavity
 ============================================
@@ -266,8 +393,10 @@ preserves
    Q=\tfrac12\|H\|^2+
       \tfrac12\sum_i\left(\|E_i\|^2-\tfrac{s_i^2}{4}\|C_iE_i\|^2\right).
 
-The other electric group stays fixed during an update, so both groups
-preserve the same quadratic. It is positive when
+All other electric groups stay fixed during an update, so each group
+preserves the same quadratic. For two local DG steps the sum includes
+the two local terms with :math:`s_1=h` and :math:`s_2=2h` as well as
+the exterior term with :math:`s_s=\Delta t`. It is positive when
 :math:`s_i\|C_i\|_2<2` for each group. For the fast group, write the
 mass-normalized curl as :math:`C_f=[C_{\rm DG}, B]`, ignoring the sign
 of the magnetic rate. Then
@@ -281,9 +410,8 @@ The edge limit reserves at most :math:`\nu^2\le 1` of the squared
 Verlet stability limit of 4 for the edge term. The volume curl still
 requires its own step estimate. Ordinary field energy can oscillate
 while :math:`Q` stays constant. This invariant applies to the centered
-Verlet scheme. Conductivity contributes physical dissipation, dispersive
-poles store material energy, and the RK4 scheme includes upwind
-dissipation and time-integration error.
+Verlet scheme. Conductivity and passive loads dissipate energy, dispersive
+poles store material energy and modal backings absorb outgoing waves.
 
 The :ref:`closed-cavity benchmark <dgtd-subgrid-ringdown>` counts each
 physical volume once and independently evaluates the modified energy.

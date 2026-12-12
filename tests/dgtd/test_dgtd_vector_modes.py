@@ -13,17 +13,19 @@ from scipy.optimize import root
 
 import gprMax as g
 from gprMax.dgtd.backends import OpenMP
-from gprMax.dgtd.native_ports import NativePorts
 from gprMax.dgtd.mode_output import export_port_fields
+from gprMax.dgtd.native_ports import NativePorts
 from gprMax.dgtd.operator import DGOperator
-from gprMax.materials import Material
 from gprMax.dgtd.vector_modes import ApertureFEM
 from gprMax.dgtd.vector_port import _drive_signals, _power_and_duals
+from gprMax.materials import Material
 
 
 def rectangle(nx, ny, *, lossy=False, loaded=False, square=False, resistance=None, tensors=None):
     a, b = 0.02286, 0.02286 if square else 0.01016
-    points = np.array([(x, y) for x in np.linspace(0, a, nx + 1) for y in np.linspace(0, b, ny + 1)])
+    points = np.array(
+        [(x, y) for x in np.linspace(0, a, nx + 1) for y in np.linspace(0, b, ny + 1)]
+    )
     faces = []
     for i in range(nx):
         for j in range(ny):
@@ -35,14 +37,18 @@ def rectangle(nx, ny, *, lossy=False, loaded=False, square=False, resistance=Non
     faces = np.array(faces)
     eps = epsilon_0 * np.where(loaded & (points[faces, 0].mean(axis=1) < a / 2), 2.45, 1.0)
     se, sm = (0.08, 400.0) if lossy else (0.0, 0.0)
-    medium = np.column_stack(np.broadcast_arrays(1 / eps, 1 / mu_0, se / eps, sm / mu_0, np.sqrt(mu_0 / eps)))
+    medium = np.column_stack(
+        np.broadcast_arrays(1 / eps, 1 / mu_0, se / eps, sm / mu_0, np.sqrt(mu_0 / eps))
+    )
     walls = {}
     if resistance is not None:
         edges, counts = np.unique(
             np.sort(faces[:, ApertureFEM.pairs].reshape(-1, 2), axis=1), axis=0, return_counts=True
         )
         walls = {tuple(edge): resistance for edge in edges[counts == 1]}
-    return ApertureFEM(points, faces, medium, np.eye(3), wall_impedances=walls, frequency_tensors=tensors)
+    return ApertureFEM(
+        points, faces, medium, np.eye(3), wall_impedances=walls, frequency_tensors=tensors
+    )
 
 
 def test_impedance_guide_attenuation_matches_perturbation():
@@ -62,22 +68,36 @@ def test_copper_virtual_guide_exports_attenuating_te10(tmp_path):
     """Fit the conductor, extend its rim, then export the assembled FEM mode."""
     width, height, frequency = 0.02286, 0.01016, 10e9
     geo = tmp_path / "copper.geo"
-    geo.write_text('SetFactory("OpenCASCADE");\nBox(1)={0,0,0,22.86,10.16,12};\n'
-                   's()=Boundary{Volume{1};};\nPhysical Volume("free_space")={1};\n'
-                   'Physical Surface("copper")={s()};\n')
+    geo.write_text(
+        'SetFactory("OpenCASCADE");\nBox(1)={0,0,0,22.86,10.16,12};\n'
+        's()=Boundary{Volume{1};};\nPhysical Volume("free_space")={1};\n'
+        'Physical Surface("copper")={s()};\n'
+    )
     region = g.DGTDDomain()
     region.add(g.GmshGeometry(geo, length_scale=1e-3))
     region.add(g.DGTDMesh("fine", max_frequency=frequency, max_size=0.0024))
-    region.add(g.SurfaceImpedance(id="copper", preset="copper", fit_frequency_range=(8e9, 12e9), fit_order=4))
+    region.add(
+        g.SurfaceImpedance(
+            id="copper", preset="copper", fit_frequency_range=(8e9, 12e9), fit_order=4
+        )
+    )
     region.add(g.EigenmodeBand(id="band", fmin=frequency, fmax=frequency, points=1))
-    region.add(g.EigenmodePort(port=1, direction="+", modes=(1,), p1=(0, 0, 0), p2=(width, height, 0)))
+    region.add(
+        g.EigenmodePort(port=1, direction="+", modes=(1,), p1=(0, 0, 0), p2=(width, height, 0))
+    )
     region.add(g.VirtualWaveguide(port=1, length_cells=10, pml_cells=4, source_clearance_cells=2))
     region.add(g.EigenmodeFieldOutput(filename="copper", ports=(1,)))
     scene = g.Scene()
     scene.add(g.TimeWindow(iterations=4))
     scene.add(region)
-    g.run(scenes=[scene], geometry_only=True, outputfile=tmp_path / "copper", cpu_precision="double",
-          hide_progress_bars=True, log_level=40)
+    g.run(
+        scenes=[scene],
+        geometry_only=True,
+        outputfile=tmp_path / "copper",
+        cpu_precision="double",
+        hide_progress_bars=True,
+        log_level=40,
+    )
     omega = 2 * np.pi * frequency
     k0, kc = omega / c, np.pi / width
     beta = np.sqrt(k0**2 - kc**2)
@@ -166,12 +186,10 @@ def test_quadrature_launch_keeps_signed_complex_phase():
     np.testing.assert_allclose(signals, (profiles.T * envelope * carrier).real, atol=1e-10)
 
 
-@pytest.mark.parametrize("virtual", (False, True))
-def test_second_mode_port_reference_and_network_column(tmp_path, virtual):
+def _second_mode_guide(virtual):
     from gprMax.dgtd.virtual_guide import attach_virtual_guides
-    from gprMax.dgtd.vector_port import physical_backing_step_limit
 
-    a, b, freq = 0.02286, 0.01016, 14.5e9
+    a, b = 0.02286, 0.01016
     axes = [np.linspace(0, a, 9), np.linspace(0, b, 5), [0, 0.02, 0.025, 0.03, 0.05]]
     points = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1)
     ids = np.arange(points.size // 3).reshape(points.shape[:-1])
@@ -182,7 +200,9 @@ def test_second_mode_port_reference_and_network_column(tmp_path, virtual):
         tets.extend(ids[tuple((base[:, None] + path).transpose(2, 0, 1))])
     tets = np.asarray(tets)
     faces, counts = np.unique(
-        np.sort(np.concatenate([np.delete(tets, i, axis=1) for i in range(4)])), axis=0, return_counts=True
+        np.sort(np.concatenate([np.delete(tets, i, axis=1) for i in range(4)])),
+        axis=0,
+        return_counts=True,
     )
     exterior = faces[counts == 1]
     mesh = dict(
@@ -198,12 +218,26 @@ def test_second_mode_port_reference_and_network_column(tmp_path, virtual):
     fill.se = 0.08
     spec = SimpleNamespace(order=2, materials={}, boundaries={}, courant=0.7)
     backing = {} if virtual else dict(pml_backing=0.018, launch_offset=0.005)
-    port = g.EigenmodePort(port=1, direction="+", modes=2, p1=(0, 0, 0.03), p2=(a, b, 0.03), **backing)
+    port = g.EigenmodePort(
+        port=1, direction="+", modes=2, p1=(0, 0, 0.03), p2=(a, b, 0.03), **backing
+    )
     objects = [port]
     if virtual:
-        objects.append(g.VirtualWaveguide(port=1, length_cells=14, pml_cells=7, source_clearance_cells=3))
+        objects.append(
+            g.VirtualWaveguide(port=1, length_cells=14, pml_cells=7, source_clearance_cells=3)
+        )
     attach_virtual_guides(mesh, spec, objects)
     op = DGOperator(mesh, spec, [fill], {}, epsilon_0, mu_0)
+    return op, objects, fill, a, b
+
+
+@pytest.mark.parametrize("virtual", (False, True))
+def test_second_mode_port_reference_and_network_column(tmp_path, virtual):
+    from gprMax.dgtd.lts import ab_step_limits, rk_step_limit
+    from gprMax.dgtd.vector_port import backing_profile
+
+    op, objects, fill, a, b = _second_mode_guide(virtual)
+    port, freq = objects[0], 14.5e9
     if not virtual:
         # Passive, physically drawn backing can set a tighter CFL than the geometry.
         thickness = 1e-5
@@ -216,10 +250,11 @@ def test_second_mode_port_reference_and_network_column(tmp_path, virtual):
             pml_backing=thickness,
             launch_offset=0.005,
         )
-        dt_cap = physical_backing_step_limit(op, [thin], op.dt_limit)
+        dt_cap = rk_step_limit(op, [thin])
         expected = thickness * np.sqrt(epsilon_0 * mu_0) / (-2 * np.log(1e-6))
         assert dt_cap < op.dt_limit
         np.testing.assert_allclose(dt_cap, expected, atol=0)
+        np.testing.assert_allclose(ab_step_limits(op, [thin]).min(), 0.35 * expected, atol=0)
     signal = SimpleNamespace(freq=freq, calculate_value=lambda t, dt: np.cos(2 * np.pi * freq * t))
     band = g.EigenmodeBand(id="test", fmin=freq, fmax=freq, points=1)
     drive = g.EigenmodeExcitation(port=1, mode=2, waveform="tone")
@@ -227,9 +262,22 @@ def test_second_mode_port_reference_and_network_column(tmp_path, virtual):
     state = np.zeros(op.size)
     rhs = np.zeros_like(state)
     ports = NativePorts(
-        [band, *objects, drive], op, OpenMP(1), state, rhs, dt, steps, {"tone": signal}, integration_dt=op.dt_limit
+        [band, *objects, drive],
+        op,
+        OpenMP(1),
+        state,
+        rhs,
+        dt,
+        steps,
+        {"tone": signal},
+        integration_dt=op.dt_limit,
     )
-    export_port_fields([band, port, g.EigenmodeFieldOutput("basis", (1,))], op, dt, tmp_path / "run.h5")
+    peak, fast = backing_profile(op, objects)
+    np.testing.assert_array_equal(peak, ports.modal[0].pml.peak)
+    assert fast[peak > 0].all() and fast[ports.modal[0].elements].all()
+    export_port_fields(
+        [band, port, g.EigenmodeFieldOutput("basis", (1,))], op, dt, tmp_path / "run.h5"
+    )
     with h5py.File(tmp_path / "basis.modes.h5") as h:
         fields = h["ports/1"]
         np.testing.assert_array_equal(fields["mode_indices"], [1, 2])
@@ -262,6 +310,74 @@ def test_second_mode_port_reference_and_network_column(tmp_path, virtual):
         assert not output["power_wave_valid_S"][:].any()
         np.testing.assert_allclose(output["S"][1, 0], reflected, atol=0.035)
         assert abs(output["S"][0, 0]) < 0.03
+
+
+def _modal_transient(backend, path, op, objects, method):
+    """Use the same tone, mesh, and record length for all three clocks."""
+    from gprMax.dgtd.lts import ab_step_limits
+    from gprMax.dgtd.native_pml import NativePML
+    from gprMax.dgtd.standalone import _advance
+
+    freq = 14.5e9
+    h = ab_step_limits(op, objects).min() / 2
+    band = g.EigenmodeBand(id="band", fmin=freq, fmax=freq, points=1)
+    drive = g.EigenmodeExcitation(port=1, mode=2, waveform="tone")
+    signal = SimpleNamespace(
+        ID="tone", freq=freq, calculate_value=lambda t, dt: np.sin(2 * np.pi * freq * t)
+    )
+    stride = 2 if method == "lts-ab3" else 1
+    plan = None
+    if method != "rk4":
+        # Start with all slow elements to exercise the port's tier assignment.
+        plan = SimpleNamespace(dt=h, steps=stride, strides=np.full(op.k, stride, np.uint8))
+    medium = SimpleNamespace(
+        dt=stride * h,
+        iterations=1 + 512 // stride,
+        waveforms=[signal],
+        ab=plan,
+        rcs_incident_floor_db=-40,
+    )
+    with h5py.File(path, "w") as h5:
+        dg = h5.create_group("dgtd")
+        _advance(backend, op, medium, [band, *objects, drive], NativePML(op, np.zeros(6)), h5)
+        if stride == 2:
+            assert set(dg["element_time_stride"][:]) == {1, 2}
+        assert np.isfinite(h5["eigenmode_ports/port1/S"][:]).all()
+        return dg["final_fields"][:]
+
+
+@pytest.mark.parametrize("virtual", [False, True])
+def test_modal_ab_integrates_drive_and_backing(tmp_path, virtual):
+    op, objects, *_ = _second_mode_guide(virtual)
+    reference = _modal_transient(OpenMP(1), tmp_path / "rk.h5", op, objects, "rk4")
+    assert np.linalg.norm(reference) > 0
+    for method in ("ab3", "lts-ab3"):
+        result = _modal_transient(OpenMP(1), tmp_path / (method + ".h5"), op, objects, method)
+        assert np.linalg.norm(result - reference) / np.linalg.norm(reference) < 2e-3
+
+
+@pytest.mark.gpu
+def test_modal_lts_cuda(tmp_path, gpu_device, monkeypatch):
+    from pycuda import driver, gpuarray
+    from pycuda.compiler import SourceModule
+
+    import gprMax.config as config
+    from gprMax.dgtd.backends import CUDA
+
+    op, objects, *_ = _second_mode_guide(True)
+    reference = _modal_transient(OpenMP(1), tmp_path / "cpu.h5", op, objects, "lts-ab3")
+    monkeypatch.setattr(config, "sim_config", SimpleNamespace(devices={"nvcc_opts": ["-w"]}))
+    context = driver.Device(gpu_device).make_context()
+    try:
+        grid = SimpleNamespace(
+            gpuarray=gpuarray, Ex=np.empty(1), dgtd_geometry=SimpleNamespace(op=op)
+        )
+        backend = CUDA(SimpleNamespace(grid=grid, source_module=SourceModule))
+        result = _modal_transient(backend, tmp_path / "gpu.h5", op, objects, "lts-ab3")
+        np.testing.assert_allclose(result, reference, atol=1e-10 * abs(reference).max(), rtol=1e-9)
+    finally:
+        context.pop()
+        context.detach()
 
 
 def test_partially_loaded_guide_and_complex_reciprocal_projection():

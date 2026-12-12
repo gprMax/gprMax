@@ -6,7 +6,14 @@ from pathlib import Path
 
 import numpy as np
 
-from . import _geometry_origin, _MeshSizing, _RegionSpec
+from . import (
+    STANDALONE_INTEGRATORS,
+    SUBGRID_INTEGRATORS,
+    _geometry_origin,
+    _MeshSizing,
+    _RegionSpec,
+    _validate_courant,
+)
 
 # (elements per material wavelength, interface/bulk ratio, growth, points/circle).
 # Preset resolution is calibrated for P2 and is held fixed for polynomial-order studies.
@@ -94,7 +101,7 @@ class DGTDMesh:
         if frequency is None:
             raise ValueError(
                 "DGTD mesh needs max_frequency in Hz, a band-limited Waveform, "
-                "an EigenmodeBand or NTFF analysis frequencies"
+                "an EigenmodeBand, NTFF frequencies or DGTDConvergence frequencies"
             )
         return _MeshSizing(
             max_frequency=frequency,
@@ -146,8 +153,8 @@ class DGTDConvergence:
 class DGTDSolver:
     """Field degree (P1 through P4) and explicit time integration.
 
-    The default selects Verlet for a passive subgrid and RK4 for a standalone
-    domain or a subgrid with native sources, ports or impedance walls.
+    The default selects RK4 for a standalone domain and Verlet for a
+    DGTD subgrid, independently of the objects in the region.
     """
 
     field_order: int = 2
@@ -168,10 +175,12 @@ class DGTDSolver:
             raise TypeError("DGTDSolver convergence requires DGTDConvergence")
         if self.backend not in ("auto", "cpu", "cython", "cuda"):
             raise ValueError("DGTD backend must be auto, cython, cpu or cuda")
-        if self.time_integrator not in ("auto", "rk4", "ab3", "lts-ab3", "verlet"):
-            raise ValueError("DGTD time_integrator must be auto, rk4, ab3, lts-ab3 or verlet")
-        if self.courant is not None and not 0 < self.courant <= 1:
-            raise ValueError("DGTD courant must lie in (0, 1]")
+        if self.time_integrator not in ("auto",) + STANDALONE_INTEGRATORS + SUBGRID_INTEGRATORS:
+            raise ValueError(
+                "DGTD time_integrator must be auto, rk4, ab3, lts-ab3, verlet or lts-verlet"
+            )
+        if self.courant is not None:
+            _validate_courant(self.courant)
         if (
             isinstance(self.rcs_incident_floor_db, bool)
             or not isinstance(self.rcs_incident_floor_db, Real)
@@ -181,11 +190,11 @@ class DGTDSolver:
             raise ValueError("DGTD rcs_incident_floor_db must be finite and at most zero")
 
 
-def _frequency(objects):
+def _frequency(objects, convergence=None):
     from gprMax.user_objects.cmds_multiuse import EigenmodeBand, Waveform
     from gprMax.user_objects.cmds_output import NTFFFrequencyTransform
 
-    candidates = []
+    candidates = list(convergence.frequencies) if convergence is not None else []
     for obj in objects:
         if isinstance(obj, EigenmodeBand):
             candidates.append(obj.kwargs["fmax"])
@@ -349,7 +358,7 @@ class _Region:
             frequency = (
                 None
                 if self.mesh.max_frequency is not None
-                else _frequency((*objects, *self.children))
+                else _frequency((*objects, *self.children), self.solver.convergence)
             )
             sizing = self.mesh.sizing(frequency)
         return _RegionSpec(
@@ -440,7 +449,7 @@ class DGTDDomain(_Region):
 
     def _time_integrator(self):
         choice = self.solver.time_integrator
-        if choice == "verlet":
+        if choice in SUBGRID_INTEGRATORS:
             raise ValueError("Verlet integration requires a DGTD subgrid")
         return "rk4" if choice == "auto" else choice
 
@@ -448,32 +457,17 @@ class DGTDDomain(_Region):
 class SubGridDGTD(_Region):
     """Couple a tetrahedral volume to the main Yee grid.
 
-    Boundary electric edges, adjacent exterior magnetic samples and DG fields
-    share the fine clock. The adjacent layer of Yee cells needs a homogeneous,
+    Boundary electric edges and adjacent exterior magnetic samples share the
+    fine clock. The adjacent layer of Yee cells needs a homogeneous,
     lossless, isotropic, nondispersive medium.
     """
 
     def _time_integrator(self):
-        from gprMax.user_objects import cmds_multiuse as multi
-
-        from .plane_wave import PLANE_WAVES
-
         choice = self.solver.time_integrator
-        if choice not in ("auto", "verlet", "rk4"):
-            raise ValueError("A DGTD subgrid supports Verlet or RK4")
+        if choice not in ("auto",) + SUBGRID_INTEGRATORS:
+            raise ValueError("A DGTD subgrid supports Verlet or LTS-Verlet")
         accepted = native_objects()
-        devices = (
-            *PLANE_WAVES,
-            multi.VoltageSource,
-            multi.TransmissionLine,
-            multi.EigenmodePort,
-            multi.NetworkTerminal,
-        )
         for obj in self.runtime_children:
             if type(obj) not in accepted:
                 raise ValueError(f"Unsupported object in coupled DGTD region: {type(obj).__name__}")
-            if isinstance(obj, devices):
-                if choice == "verlet":
-                    raise ValueError(f"{type(obj).__name__} inside a DGTD subgrid requires RK4")
-                choice = "rk4"
         return "verlet" if choice == "auto" else choice

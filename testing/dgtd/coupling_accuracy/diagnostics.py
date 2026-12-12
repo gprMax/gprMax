@@ -83,7 +83,7 @@ def measure_projection(output):
     write_rows(output / "projection.csv", rows)
 
 
-def measure_reflection(output, gpu):
+def measure_reflection(output, gpu, integrator="verlet"):
     """Local field reflected by the finite empty box, normalized to the native Yee incident trace."""
     rows = []
     for angle in (0, 45):
@@ -93,7 +93,7 @@ def measure_reflection(output, gpu):
                 scene = build_host(azimuth=angle)
                 scene.add(g.TimeStepStabilityFactor(f=0.5))
             else:
-                scene = build_scene(empty=True, azimuth=angle)
+                scene = build_scene(empty=True, azimuth=angle, integrator=integrator)
             location = (0.0325, 0.0325 if angle else 0.060, 0.060)
             scene.add(g.Rx(id="incident_side", p1=location, outputs=("Ez",)))
             stem = output / f"probe_{angle}_{method}"
@@ -133,9 +133,10 @@ if __name__ == "__main__":
         "--output", type=Path, default=Path("runs/subgrid_pec_sphere/research/diagnostics")
     )
     parser.add_argument("--gpu", type=int)
+    parser.add_argument("--integrator", choices=("verlet", "lts-verlet"), default="verlet")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     if args.measurement == "projection":
         measure_projection(args.output)
     else:
-        measure_reflection(args.output, args.gpu)
+        measure_reflection(args.output, args.gpu, args.integrator)

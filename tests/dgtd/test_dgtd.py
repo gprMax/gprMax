@@ -13,7 +13,7 @@ import pytest
 import gprMax
 from gprMax.dgtd.backends import OpenMP
 from gprMax.dgtd.coupling import YeeCoupling
-from gprMax.dgtd.lts import ABStepper
+from gprMax.dgtd.lts import ABStepper, _trace_bound, verlet_strides
 from gprMax.dgtd.operator import DGOperator
 from gprMax.dgtd.reference import ReferenceTet
 from gprMax.dgtd.rk4 import RK_A, RK_B, RK_C
@@ -43,6 +43,23 @@ def test_reference_polynomial_exactness_and_discrete_integration_by_parts(p):
         np.testing.assert_allclose(md + md.T, surface, atol=4e-14)
 
 
+@pytest.mark.parametrize("p", [1, 2, 3, 4])
+def test_ab_trace_bound_covers_unequal_face_masses(p):
+    from scipy.linalg import eigvalsh
+
+    ref = ReferenceTet(p)
+    scales = np.array([[1, 1, 1, 1], [0.1, 50, 0.7, 49], [0, 0, 1, 0]])
+    bounds = _trace_bound(ref, scales)
+    for weights, bound in zip(scales, bounds):
+        trace = np.zeros_like(ref.mass)
+        for weight, nodes in zip(weights, ref.faces):
+            trace[np.ix_(nodes, nodes)] += weight * ref.triangle.mass
+        exact = eigvalsh(trace, ref.mass)[-1]
+        assert exact <= bound * (1 + 1e-12)
+        if len(set(weights)) == 1:
+            np.testing.assert_allclose(bound, exact, rtol=1e-12)
+
+
 def _two_tets(p, wall, eps0=1.0, mu0=1.0):
     tet = np.array([[0, 1, 2, 3], [2, 0, 1, 4]])
     tri = np.array([np.delete(ids, f) for ids in tet for f in (0, 1, 2)])
@@ -59,6 +76,22 @@ def _two_tets(p, wall, eps0=1.0, mu0=1.0):
     )
     spec = SimpleNamespace(order=p, boundaries={"wall": wall}, materials={}, courant=0.75)
     return DGOperator(mesh, spec, [Material(0, "air")], {}, eps0, mu0)
+
+
+@pytest.mark.parametrize("order", [1, 2, 3, 4])
+def test_projected_corner_damping_is_positive_in_the_mass_norm(order):
+    from gprMax.dgtd.native_pml import NativePML
+
+    op = _two_tets(order, "pec")
+    layer = NativePML(op, (0.3, 0.4, 0.7, 0, 0, 0.6))
+    offsets, blocks = layer._operators()
+    assert offsets.shape == (2, 6) and (offsets >= 0).all()
+    weighted = op.ref.mass @ blocks
+    scale = np.linalg.norm(weighted, axis=(1, 2))
+    assert np.all(scale > 0)
+    normalized = weighted / scale[:, None, None]
+    np.testing.assert_allclose(normalized, normalized.transpose(0, 2, 1), atol=1e-14)
+    assert np.linalg.eigvalsh(normalized).min() > -1e-14
 
 
 @pytest.mark.parametrize("wall", ["pec", "pmc", SurfaceImpedanceModel("wall", D=0.25)])
@@ -98,6 +131,112 @@ def test_source_free_upwind_flux_energy_balance(wall):
             else:
                 expected -= (norm2(et) + wall.D * norm2(ht)) / (1 + wall.D)
     np.testing.assert_allclose(rate, expected, rtol=1e-12)
+
+
+@pytest.mark.parametrize("p", [1, 2, 4])
+@pytest.mark.parametrize("pole", [None, 4.0, 3e4])
+def test_verlet_wall_midpoint_power_balance(p, pole):
+    """Three faces per tet share one implicit magnetic update at each corner."""
+    from gprMax.dgtd.verlet_walls import bind_walls
+
+    resistance, gain = 0.25, 0.8
+    law = (
+        SurfaceImpedanceModel("wall", D=resistance)
+        if pole is None
+        else (SurfaceImpedanceModel("wall", A=[[-pole]], B=[1.0], C=[gain], D=resistance))
+    )
+    op = _two_tets(p, law)
+    step = 0.025
+    state = np.random.default_rng(340).normal(size=op.size)
+    rate = np.zeros_like(state)
+    (wall,) = bind_walls(OpenMP(1), op, state, rate, step, None, ())
+    k, f = np.where(op.wall[:, :, 0] > 0)
+    areas = op.faces[k, f, 3]
+    mass = op.ref.triangle.mass
+
+    def norm2(field):
+        return np.einsum("f,fic,ij,fjc->", areas, field, mass, field)
+
+    for _ in range(8):
+        rate.fill(0)
+        old = None if pole is None else wall.history.copy()
+        wall.apply()
+        midpoint = (state + 0.5 * step * rate).reshape(op.k, op.n, 6)
+        change = np.einsum("kic,ij,kjc->", midpoint, op.ref.mass, rate.reshape(midpoint.shape))
+        magnetic = midpoint[k[:, None], op.ref.faces[f], 3:]
+        q = np.cross(magnetic, op.faces[k, f, None, :3])
+        heat = resistance * norm2(q)
+        if pole is not None:
+            before, after = (x.reshape(len(k), op.nf, 2) for x in (old, wall.history))
+            change += 0.5 * gain / step * (norm2(after) - norm2(before))
+            heat += pole * gain * norm2(0.5 * (before + after))
+        assert heat > 0
+        np.testing.assert_allclose(change, -heat, rtol=1e-12)
+        state += step * rate
+
+
+def _check_impedance_in_port_absorber(backend):
+    """The H, wall and axial filter equations must hold at one midpoint."""
+    from gprMax.dgtd.native_pml import NativePML
+    from gprMax.dgtd.verlet_walls import bind_walls
+
+    law = SurfaceImpedanceModel("wall", A=[[-4]], B=[1.0], C=[0.7], D=0.35)
+    op = _two_tets(2, law)
+    step = 0.012
+    layer = NativePML(op, (0, 0, 0, 0, 0, 0.75))
+    np.testing.assert_array_equal(layer.elements, [0])
+    rng = np.random.default_rng(236)
+    initial = rng.standard_normal(op.size)
+    free = rng.standard_normal(op.size)
+    state = backend.buffer(initial.copy())
+    rhs = backend.buffer(free.copy())
+    stretch = layer.bind_verlet(backend, state, rhs, 2 * step)
+    backing = SimpleNamespace(active=layer.peak > 0, trial=[[], []])
+    walls = bind_walls(backend, op, state, rhs, step, backing, [layer])
+    stretch(1, step)
+    for wall in walls:
+        wall.apply()
+    rate = rhs.get() if hasattr(rhs, "get") else rhs
+    q = layer.q.get() if hasattr(layer.q, "get") else layer.q
+    # Start from zero wall history. The trapezoidal law has voltage Z0*I.
+    z = law.discretise(step).Z0
+    midpoint = (initial + step / 2 * rate).reshape(op.k, op.n, 6)
+    r = free.reshape(op.k, op.n, 6)[:, :, 3:].copy()
+    for k, f in zip(*np.nonzero(op.wall[:, :, 0] > 0)):
+        h = midpoint[k, op.ref.faces[f], 3:]
+        normal = op.faces[k, f, :3]
+        tangential = h - np.outer(h @ normal, normal)
+        r[k] -= z * op.faces[k, f, 3] * (op.ref.lift[f] @ tangential)
+    v = q.reshape(6, op.n)[3:].T
+    damped = layer.damping[0] @ (v / 2)
+    r[0, :, :2] -= damped[:, :2]
+    np.testing.assert_allclose(v / step, r[0], rtol=1e-12, atol=1e-12)
+    r[0, :, 2] += damped[:, 2]
+    np.testing.assert_allclose(rate.reshape(op.k, op.n, 6)[:, :, 3:], r, rtol=1e-12, atol=1e-12)
+
+
+def test_verlet_impedance_in_port_absorber():
+    _check_impedance_in_port_absorber(OpenMP(1))
+
+
+@pytest.mark.gpu
+def test_cuda_verlet_impedance_in_port_absorber(gpu_device, monkeypatch):
+    from pycuda import driver, gpuarray
+    from pycuda.compiler import SourceModule
+
+    import gprMax.config as config
+    from gprMax.dgtd.backends import CUDA
+
+    monkeypatch.setattr(config, "sim_config", SimpleNamespace(devices={"nvcc_opts": ["-w"]}))
+    context = driver.Device(gpu_device).make_context()
+    try:
+        grid = SimpleNamespace(gpuarray=gpuarray, Ex=np.empty(1))
+        _check_impedance_in_port_absorber(
+            CUDA(SimpleNamespace(grid=grid, source_module=SourceModule))
+        )
+    finally:
+        context.pop()
+        context.detach()
 
 
 def test_dynamic_wall_recovers_complex_impedance_with_a_stiff_pole():
@@ -312,12 +451,13 @@ def test_cuda_ab3_copper_impedance_both_tiers(tmp_path, gpu_device, monkeypatch)
     [(1, (1, 1), 4), (2, (1, 2), 6), (3, (2, 2), 6), (4, (2, 1), 4)],
 )
 def test_standalone_ab_cpu_cuda_field_and_wall_states(p, strides, steps, gpu_device, monkeypatch):
-    """Check RK startup and uniform and mixed AB tiers on an impedance boundary."""
+    """Check RK startup and AB tiers with fitted walls and overlapping PML directions."""
     from pycuda import driver, gpuarray
     from pycuda.compiler import SourceModule
 
     import gprMax.config as config
     from gprMax.dgtd.backends import CUDA
+    from gprMax.dgtd.native_pml import NativePML
 
     monkeypatch.setattr(config, "sim_config", SimpleNamespace(devices={"nvcc_opts": ["-w"]}))
     wall = SurfaceImpedanceModel("wall", A=[[-4.0]], B=[2.0], C=[0.8], D=0.3)
@@ -335,11 +475,15 @@ def test_standalone_ab_cpu_cuda_field_and_wall_states(p, strides, steps, gpu_dev
         storage = [backend.zeros(op.history_size) for _ in range(2)]
         evaluate = backend.maxwell(op, state, trace, flux, rhs, storage)
         update = backend.integrator(state, residual, rhs)
+        layer = NativePML(op, (0.3, 0.4, 0.7, 0, 0, 0.6))
+        stretch = layer.bind(backend, state, rhs)
         step = ABStepper(backend, op, plan, state, rhs, trace, flux, storage)
+        layer.bind_ab(backend, op, step, plan, rhs)
 
         def rk_tick():
             for i, (a, b) in enumerate(zip(RK_A, RK_B)):
                 evaluate(i)
+                stretch(a, b, plan.dt)
                 update(a, b, plan.dt)
             evaluate(5)
 
@@ -347,13 +491,16 @@ def test_standalone_ab_cpu_cuda_field_and_wall_states(p, strides, steps, gpu_dev
             step.half_step(rk_tick)
         return [
             array.get() if hasattr(array, "gpudata") else array.copy()
-            for array in (state, *storage)
+            for array in (state, layer.q, *storage)
         ]
 
     reference = integrate(OpenMP(1))
+    assert np.any(reference[1].reshape(op.k, 2, -1)[:, 1])
     context = driver.Device(gpu_device).make_context()
     try:
-        grid = SimpleNamespace(gpuarray=gpuarray, Ex=np.empty(1))
+        grid = SimpleNamespace(
+            gpuarray=gpuarray, Ex=np.empty(1), dgtd_geometry=SimpleNamespace(op=op)
+        )
         actual = integrate(CUDA(SimpleNamespace(grid=grid, source_module=SourceModule)))
         for host, device in zip(reference, actual):
             np.testing.assert_allclose(device, host, rtol=2e-11, atol=2e-13)
@@ -441,13 +588,13 @@ def test_nonmatching_yee_interface_cancels_discrete_power(order):
 
     # Isolate the magnetic lift in the actual DG kernel. Its sparse copy
     # in the slow impulse must use the same face signs and node ordering.
-    omega = link.prepare_exchange(op, host_dt=1.0, integrator="verlet")
+    omega = link.prepare_exchange(op, host_dt=1.0)
     assert link.filter_weight > 0
     np.testing.assert_allclose(link.magnetic_lift @ edges, rhs - unforced, atol=1e-12)
     gram = -(link.curl @ link.faraday_shared + link.feedback @ link.magnetic_lift)
     np.testing.assert_allclose(omega**2, np.max(abs(gram).sum(axis=1)), rtol=1e-14)
     assert link.filter_weight * omega**2 <= 1 + 1e-14
-    link.prepare_exchange(op, host_dt=1e-6, integrator="verlet")
+    link.prepare_exchange(op, host_dt=1e-6)
     assert link.filter_weight == 0 and link.magnetic_lift is None
 
 
@@ -456,13 +603,12 @@ def test_subgrid_exchange_turns_on_smoothly_at_host_nyquist(monkeypatch):
     mesh, grid, spec = _nonmatching_box(2)
     op = DGOperator(mesh, spec, grid.materials, {}, 1.0, 1.0)
     link = YeeCoupling(op, grid, 1.0)
-    omega = link.prepare_exchange(op, host_dt=1.0, integrator="rk4")
-    assert link.filter_weight == 0 and link.magnetic_lift is None
+    omega = link.prepare_exchange(op, host_dt=1.0)
 
     def strength(ratio):
         # Ratio of the squared frequency bound to squared host Nyquist.
         dt = np.pi * np.sqrt(ratio) / omega
-        assert link.prepare_exchange(op, dt, "verlet") == omega
+        assert link.prepare_exchange(op, dt) == omega
         return link.filter_weight * omega**2
 
     assert strength(1 - 1e-8) == 0
@@ -562,18 +708,65 @@ def test_subgrid_rejects_a_yee_source_on_the_outer_cell():
         YeeCoupling(op, grid, 1.0)
 
 
+@pytest.mark.parametrize("nodes", [4, 10, 20, 35])
+def test_openmp_verlet_tiers_and_shared_edges(nodes):
+    """Advance disjoint, non-contiguous tiers and compare every DOF to a scalar update."""
+    from gprMax.dgtd.lts import _restrict, _shear
+
+    op = SimpleNamespace(k=537, n=nodes)
+    cpu = OpenMP(2)
+    rng = np.random.default_rng(17)
+    width = op.k * nodes * 6
+    initial, rhs = rng.normal(size=(2, width + 47))
+    full, local, reference = (initial.copy() for _ in range(3))
+    uniform = cpu.verlet_stage(full, rhs, width)
+    edges = cpu.verlet_stage(local[width:], rhs[width:], 0)
+    for magnetic, dt in ((1, 0.125), (0, 0.25)):
+        offset = 3 * magnetic
+        for component in range(offset, offset + 3):
+            reference[component:width:6] += dt * rhs[component:width:6]
+        if not magnetic:
+            reference[width:] += dt * rhs[width:]
+        uniform(magnetic, dt)
+        edges(magnetic, dt)
+        for start in (0, 1):
+            group = np.arange(start, op.k, 2, dtype=np.int32)
+            restricted = cpu.zeros(width)
+            _restrict(cpu, op, group, local[:width], restricted)()
+            rows = restricted.reshape(op.k, -1)
+            np.testing.assert_array_equal(rows[group], local[:width].reshape(op.k, -1)[group])
+            assert not rows[1 - start :: 2].any()
+            _shear(cpu, op, group, local[:width], rhs[:width], offset, dt)()
+        np.testing.assert_array_equal(full, reference)
+        np.testing.assert_array_equal(local, reference)
+
+
+def test_magnetic_damping_belongs_to_only_one_verlet_group():
+    mesh, grid, spec = _nonmatching_box(2)
+    op = DGOperator(mesh, spec, grid.materials, {}, 1.0, 1.0)
+    op.dt_limits[:] = 3.0
+    op.dt_limits[0] = 1.5
+    op.medium[0, 3] = 0.01
+    strides = verlet_strides(op, 1.0)
+    neighbors = op.plus[0, :, 0]
+    expected = {0, *(neighbors[neighbors >= 0] // op.n)}
+    assert set(np.flatnonzero(strides == 1)) == expected
+    assert np.any(strides == 2)
+
+
 def _subgrid_runtime(monkeypatch, integrator):
     monkeypatch.setattr(gprMax.config, "m0", 1.0)
     mesh, grid, spec = _nonmatching_box(2)
     op = DGOperator(mesh, spec, grid.materials, {}, 1.0, 1.0)
-    if integrator == "verlet":
-        op.wall[:, :, 0][op.plus[:, :, 0] >= 0] = -1
+    op.wall[:, :, 0][op.plus[:, :, 0] >= 0] = -1
     link = YeeCoupling(op, grid, 1.0)
     grid.dt = 0.04
     dt = grid.dt / 16
-    op.prepare_walls(dt, RK_C)
     grid.dgtd_region = gprMax.SubGridDGTD()
     grid.dgtd_geometry = SimpleNamespace(op=op, link=link, steps=8, dt=dt, integrator=integrator)
+    if integrator == "lts-verlet":
+        # Both time tiers touch the Yee boundary.
+        grid.dgtd_geometry.strides = np.array([1, 2, 2, 1, 1, 2], dtype=np.uint8)
     rng = np.random.default_rng(19)
     for name in ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz"):
         setattr(grid, name, rng.normal(size=grid.Ex.shape))
@@ -583,10 +776,28 @@ def _subgrid_runtime(monkeypatch, integrator):
     return grid, runtime
 
 
-def test_subgrid_step_is_reversible_under_magnetic_field_reversal(monkeypatch):
+@pytest.mark.parametrize("integrator", ["verlet", "lts-verlet"])
+def test_verlet_reuses_only_identical_magnetic_rates(monkeypatch, integrator):
+    # The reference evaluates both half kicks independently. A batch may
+    # share a curl evaluation, but must still apply both increments.
+    _, batched = _subgrid_runtime(monkeypatch, integrator)
+    _, reference = _subgrid_runtime(monkeypatch, integrator)
+    ticks = reference.steps // 2 if integrator == "lts-verlet" else reference.steps
+    calls = []
+    batched.verlet[0].append(lambda: calls.append(1))
+    batched._half_step()
+    for _ in range(ticks):
+        reference._advance(1)
+    assert len(calls) == ticks + 1
+    np.testing.assert_array_equal(batched.state, reference.state)
+    np.testing.assert_array_equal(batched.boundary_h, reference.boundary_h)
+
+
+@pytest.mark.parametrize("integrator", ["verlet", "lts-verlet"])
+def test_subgrid_step_is_reversible_under_magnetic_field_reversal(monkeypatch, integrator):
     # With fixed exterior E, advancing, reversing H and advancing again
     # recovers the initial state up to the sign of each magnetic component.
-    grid, runtime = _subgrid_runtime(monkeypatch, "verlet")
+    grid, runtime = _subgrid_runtime(monkeypatch, integrator)
     op = grid.dgtd_geometry.op
     initial = runtime.state.copy()
     initial_h = runtime.boundary_h.copy()
@@ -600,14 +811,12 @@ def test_subgrid_step_is_reversible_under_magnetic_field_reversal(monkeypatch):
     np.testing.assert_allclose(runtime.boundary_h, initial_h, rtol=0, atol=3e-14)
 
 
-def test_rk4_subgrid_energy_loss_matches_internal_upwind_dissipation(monkeypatch):
-    # Isolate the fine subsystem (no exterior kick). The only sink is the
-    # upwind penalty on tangential jumps across internal tetrahedron faces.
-    from scipy.integrate import simpson
-
+def test_subgrid_verlet_conserves_staggered_energy(monkeypatch):
+    # With no exterior kick the KDK invariant pairs the two staggered
+    # magnetic states on either side of the integer-time electric field.
     from testing.dgtd.subgrid_stability.run_dgtd import _exterior_fractions
 
-    grid, runtime = _subgrid_runtime(monkeypatch, "rk4")
+    grid, runtime = _subgrid_runtime(monkeypatch, "verlet")
     op, link = grid.dgtd_geometry.op, grid.dgtd_geometry.link
     me, mh = _exterior_fractions(grid.Ex.shape, link)
     jac = abs(np.linalg.det(op.xyz[:, 1:] - op.xyz[:, :1]))
@@ -615,27 +824,21 @@ def test_rk4_subgrid_energy_loss_matches_internal_upwind_dissipation(monkeypatch
     edges = runtime.state[op.size :]
 
     def energy():
-        volume = np.einsum("k,kic,ij,kjc->", jac, fields, op.ref.mass, fields)
+        initial, h = fields.copy(), runtime.boundary_h.copy()
+        rate, kick, _ = runtime.verlet
+        for action in rate + kick:
+            action()
+        volume = np.einsum("k,kic,ij,kjc->", jac, fields, op.ref.mass, 2 * initial - fields)
         electric = np.ravel(me)[link.edge_ids] @ edges**2
-        magnetic = np.ravel(mh)[link.h_ids] @ runtime.boundary_h**2
+        magnetic = np.ravel(mh)[link.h_ids] @ (runtime.boundary_h * (2 * h - runtime.boundary_h))
+        fields[:], runtime.boundary_h[:] = initial, h
         return 0.5 * (volume + electric + magnetic)
 
-    k, f = np.where(op.plus[:, :, 0] >= 0)
-    normal = op.faces[k, f, None, None, :3]
-    area = jac[k] * op.faces[k, f, 3]
-
-    def dissipation():
-        jump = fields[k[:, None], op.ref.faces[f]] - fields.reshape(-1, 6)[op.plus[k, f]]
-        tangent = np.cross(normal, jump.reshape(len(k), op.nf, 2, 3))
-        return 0.25 * np.einsum("f,fiac,ij,fjac->", area, tangent, op.ref.triangle.mass, tangent)
-
     initial = energy()
-    loss = [dissipation()]
-    for _ in range(2 * runtime.steps):
-        runtime.tick()
-        loss.append(dissipation())
-    assert loss[0] > 0
-    np.testing.assert_allclose(initial - energy(), simpson(loss, dx=runtime.dt), rtol=1e-7)
+    assert initial > 0
+    for _ in range(8):
+        runtime._advance(128)
+        np.testing.assert_allclose(energy(), initial, rtol=5e-14)
 
 
 BOX = """
@@ -754,9 +957,10 @@ def _run(
             assert attrs["backend"] == ("CUDA" if gpu is not None else "OpenMP")
             assert attrs["match_yee"] == match_yee
             assert attrs["coupling"] == "dgtd_subgrid"
-            rk4 = wall == "copper" or time_integrator == "rk4"
-            assert attrs["time_integrator"] == ("rk4" if rk4 else "verlet")
-            assert attrs["interior_flux"] == ("upwind" if rk4 else "centered")
+            assert attrs["time_integrator"] == (
+                "verlet" if time_integrator == "auto" else time_integrator
+            )
+            assert attrs["interior_flux"] == "centered"
             assert attrs["substeps_per_half_step"] >= 1
             np.testing.assert_allclose(
                 2 * attrs["substeps_per_half_step"] * attrs["dt"], out.attrs["dt"], atol=0
@@ -815,7 +1019,7 @@ def _single_cell_mesh(tmp_path):
 
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
-@pytest.mark.parametrize("integrator", ["auto", "rk4"])
+@pytest.mark.parametrize("integrator", ["auto", "lts-verlet"])
 def test_full_courant_high_permittivity_p4_subgrid(tmp_path, integrator):
     # The slow dielectric alone allows one substep, which destabilizes Verlet.
     fields = _run(
@@ -988,14 +1192,15 @@ def test_gmsh_matching_faces_and_geometry_only_roundtrip(tmp_path, sizing):
 
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
-def test_subgrid_fitted_impedance_sheet_relative_to_pec(tmp_path):
+@pytest.mark.parametrize("method", ["auto", "lts-verlet"])
+def test_subgrid_fitted_impedance_sheet_relative_to_pec(tmp_path, method):
     geo = tmp_path / "sheet.geo"
     geo.write_text(SHEET)
     # Resolve the small copper response against PEC with identical clocks,
-    # mesh and volume fluxes. The fitted wall selects RK4 automatically.
-    options = dict(iterations=160, timestep_factor=0.5)
+    # mesh and volume fluxes.
+    options = dict(iterations=160, timestep_factor=0.5, time_integrator=method)
     copper = _run(tmp_path / "copper", geo, wall="copper", **options)
-    pec = _run(tmp_path / "pec", geo, wall="pec", time_integrator="rk4", **options)
+    pec = _run(tmp_path / "pec", geo, wall="pec", **options)
     with h5py.File(tmp_path / "copper.h5") as fitted, h5py.File(tmp_path / "pec.h5") as control:
         assert fitted.attrs["dt"] == control.attrs["dt"]
         assert fitted["dgtd"].attrs["dt"] == control["dgtd"].attrs["dt"]
@@ -1007,10 +1212,11 @@ def test_subgrid_fitted_impedance_sheet_relative_to_pec(tmp_path):
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
-def test_two_sided_fitted_copper_cpu_cuda_and_reused_mesh(tmp_path, gpu_device):
+@pytest.mark.parametrize("method", ["verlet", "lts-verlet"])
+def test_two_sided_fitted_copper_cpu_cuda_and_reused_mesh(tmp_path, gpu_device, method):
     geo = tmp_path / "sheet.geo"
     geo.write_text(SHEET)
-    options = dict(wall="copper", iterations=60, p=2)
+    options = dict(wall="copper", iterations=60, p=2, time_integrator=method)
     cpu = _run(tmp_path / "cpu", geo, **options)
     cuda = _run(tmp_path / "cuda", geo, gpu=gpu_device, n=2, **options)
     for expected, actual in zip(cpu, cuda):

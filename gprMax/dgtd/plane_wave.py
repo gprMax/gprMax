@@ -15,7 +15,12 @@ PLANE_WAVES = (DiscretePlaneWaveAngles, DiscretePlaneWaveAxial, DiscretePlaneWav
 
 def box_planes(obj):
     lo, hi = (np.asarray(obj.kwargs[key], dtype=float) for key in ("p1", "p2"))
-    if lo.shape != (3,) or hi.shape != (3,) or not np.all(np.isfinite([lo, hi])) or np.any(hi <= lo):
+    if (
+        lo.shape != (3,)
+        or hi.shape != (3,)
+        or not np.all(np.isfinite([lo, hi]))
+        or np.any(hi <= lo)
+    ):
         raise ValueError("A DGTD TF/SF source requires two strictly ordered 3D corners")
     for axis in range(3):
         for bound in (lo[axis], hi[axis]):
@@ -67,10 +72,14 @@ def interface_faces(op, obj, label="DGTD TF/SF box"):
     inside = np.all((physical >= lo - tol) & (physical <= hi + tol), axis=(1, 2))
     other = op.plus[: op.physical_count, :, 0] // op.n
     physical_neighbor = (other >= 0) & (other < op.physical_count)
-    k, f = np.where(physical_neighbor & (inside[:, None] != inside[np.clip(other, 0, op.physical_count - 1)]))
+    k, f = np.where(
+        physical_neighbor & (inside[:, None] != inside[np.clip(other, 0, op.physical_count - 1)])
+    )
     ids = np.array([np.delete(np.arange(4), i) for i in range(4)])
     triangles = op.xyz[k[:, None], ids[f]]
-    areas = 0.5 * np.linalg.norm(np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0]), axis=1)
+    areas = 0.5 * np.linalg.norm(
+        np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0]), axis=1
+    )
     found = np.zeros(len(k), bool)
     for i, (a, b) in enumerate(planes):
         axis = i // 2
@@ -89,7 +98,9 @@ class PlaneWave:
         p = obj.kwargs
         _validate_dpw_precompute(obj, p.get("precompute", True))
         if any(key in p for key in ("termination", "pml_cells", "pml_order", "pml_r0_db")):
-            raise ValueError("Auxiliary Yee-line termination options do not apply to a retarded DGTD plane wave")
+            raise ValueError(
+                "Auxiliary Yee-line termination options do not apply to a retarded DGTD plane wave"
+            )
         self.lo, self.hi = (np.asarray(p[key]) for key in ("p1", "p2"))
         self.direction, electric = wave_axes(obj)
         self.electric = electric
@@ -102,11 +113,19 @@ class PlaneWave:
             or op.bulk.special[k].any()
             or np.intersect1d(self.elements, np.asarray(pml_nodes, dtype=int) // op.n).size
         ):
-            raise ValueError("DGTD TF/SF faces require a homogeneous, lossless, isotropic background outside PML")
+            raise ValueError(
+                "DGTD TF/SF faces require a homogeneous, lossless, isotropic background outside PML"
+            )
         if not isinstance(obj, DiscretePlaneWaveAxial):
             material = p.get("material_id", "free_space")
-            if any(m.ID != material for group in np.unique(op.bulk.groups[k]) for m in op.bulk.axes[group]):
-                raise ValueError("DGTD TF/SF material_id must match the medium on both sides of its box")
+            if any(
+                m.ID != material
+                for group in np.unique(op.bulk.groups[k])
+                for m in op.bulk.axes[group]
+            ):
+                raise ValueError(
+                    "DGTD TF/SF material_id must match the medium on both sides of its box"
+                )
         self.speed, z = np.sqrt(medium[0] * medium[1]), medium[4]
         self.origin = np.where(self.direction >= 0, self.lo, self.hi)
         if p["waveform_id"] not in waveforms:
@@ -115,11 +134,17 @@ class PlaneWave:
             raise ValueError("Supply both start and stop for a DGTD plane wave")
         self.start = 0.0 if p.get("start") is None else float(p["start"])
         self.stop = duration if p.get("stop") is None else float(p["stop"])
-        if not np.isfinite([self.start, self.stop]).all() or self.start < 0 or self.stop <= self.start:
+        if (
+            not np.isfinite([self.start, self.stop]).all()
+            or self.start < 0
+            or self.stop <= self.start
+        ):
             raise ValueError("DGTD plane-wave start and stop must specify a positive time interval")
         self.dt = dt
         wave = waveforms[p["waveform_id"]]
-        self.table = np.array([wave.calculate_value(i * dt, dt) for i in range(2 + int(np.ceil(duration / dt)))])
+        self.table = np.array(
+            [wave.calculate_value(i * dt, dt) for i in range(2 + int(np.ceil(duration / dt)))]
+        )
         if not np.isfinite(self.table).all():
             raise ValueError("Plane-wave waveform contains nonfinite values")
         face_xyz = op.ref.nodes[op.ref.faces[f]] @ op.xyz[k]
@@ -128,8 +153,13 @@ class PlaneWave:
         et = electric - (normal @ electric)[:, None] * normal
         # Add the incident state to the neighbour on the total-field side.
         # Reverse the correction on the scattered-field side.
-        dq = (et + np.cross(normal, np.cross(self.direction, electric))) / (2 * z)
-        coeff = np.column_stack((medium[0] * dq, -medium[1] * z * np.cross(normal, dq)))
+        # The total/scattered jump uses the same flux as the unforced face.
+        # Centered faces have only the two cross-field terms.
+        penalty = (op.wall[k, f, 0] >= 0)[:, None]
+        nh = np.cross(normal, np.cross(self.direction, electric))
+        dq = (penalty * et + nh) / (2 * z)
+        de = -0.5 * np.cross(normal, et + penalty * nh)
+        coeff = np.column_stack((medium[0] * dq, medium[1] * de))
         coeff *= (sign * op.faces[k, f, 3])[:, None]
         values = op.ref.lift[f][:, :, None, :] * coeff[:, None, :, None]
         ids, local = np.unique(k, return_inverse=True)
@@ -157,24 +187,58 @@ class PlaneWave:
             samples, correction = backend.zeros(len(delay)), backend.zeros(len(dofs))
             project = backend.matrix(matrix, samples, correction)
             sample = ElementwiseKernel(
-                "double *s, const double *delay, const double *table, double t, double dt, double span, int count",
-                "double u=t-delay[i], x=u/dt; int j=(int)floor(x); "
-                "s[i]=(u>=0 && u<=span && j<count-1)?table[j]+(x-j)*(table[j+1]-table[j]):0",
+                "double *s, const double *delay, const double *table, double t, double dt, "
+                "double span, int count, double step",
+                """
+                double u=t-delay[i];
+                double x=fmax(0.,u)/dt;
+                int j=(int)floor(x);
+                double value=0.;
+                if (j<count-1 && u<=span) {
+                    double a=x-j;
+                    if (!step) {
+                        if (u>=0.) value=table[j]+a*(table[j+1]-table[j]);
+                    } else {
+                        double b=fmin(step,span-u);
+                        double w=(b-fmax(0.,-u))/dt;
+                        if (w>0.) {
+                            double v=fmin(w,1.-a);
+                            value=v*(table[j]+(a+0.5*v)*(table[j+1]-table[j]));
+                            if (w>v && j+2<count)
+                                value+=(w-v)*(table[j+1]+0.5*(w-v)*(table[j+2]-table[j+1]));
+                            value*=dt/step;
+                        }
+                    }
+                }
+                s[i]=value;
+                """,
                 "dgtd_incident_trace",
             )
             add = ElementwiseKernel(
-                "const int *ids, const double *v, double *out", "out[ids[i]]+=v[i]", "dgtd_tfsf_lift"
+                "const int *ids, const double *v, double *out",
+                "out[ids[i]]+=v[i]",
+                "dgtd_tfsf_lift",
             )
 
-            def stage(t):
-                sample(samples, delays, table, t - self.start, dt, self.stop - self.start, np.int32(len(self.table)))
+            def stage(t, step=0.0):
+                sample(
+                    samples,
+                    delays,
+                    table,
+                    t - self.start,
+                    dt,
+                    self.stop - self.start,
+                    np.int32(len(self.table)),
+                    float(step),
+                )
                 project()
                 add(indices, correction, rhs)
 
         else:
 
-            def stage(t):
-                rhs[dofs] += matrix @ self.amplitude(t - delay)
+            def stage(t, step=0.0):
+                values = self.mean(t - delay, step) if step else self.amplitude(t - delay)
+                rhs[dofs] += matrix @ values
 
         self.stage = stage
 
@@ -182,21 +246,50 @@ class PlaneWave:
         u = np.asarray(time) - self.start
         x = np.clip(u / self.dt, 0, len(self.table) - 1)
         j = x.astype(np.intp)
-        value = self.table[j] + (x - j) * (self.table[np.minimum(j + 1, len(self.table) - 1)] - self.table[j])
+        value = self.table[j] + (x - j) * (
+            self.table[np.minimum(j + 1, len(self.table) - 1)] - self.table[j]
+        )
         return np.where((u >= 0) & (u <= self.stop - self.start), value, 0.0)
+
+    def mean(self, time, step):
+        """Integrate the clipped retarded signal over at most one table spacing.
+
+        Each face node has a different delay. Split at its next knot and
+        integrate each linear piece at its midpoint, including partial gates.
+        """
+        u = np.asarray(time) - self.start
+        width = np.minimum(step, self.stop - self.start - u) - np.maximum(0.0, -u)
+        width = np.maximum(0.0, width) / self.dt
+        x = np.clip(u / self.dt, 0, len(self.table) - 1)
+        j = x.astype(np.intp)
+        a = x - j
+        first = np.minimum(width, 1.0 - a)
+        last = width - first
+        v0 = self.table[j]
+        v1 = self.table[np.minimum(j + 1, len(self.table) - 1)]
+        v2 = self.table[np.minimum(j + 2, len(self.table) - 1)]
+        integral = first * (v0 + (a + 0.5 * first) * (v1 - v0))
+        integral += last * (v1 + 0.5 * last * (v2 - v1))
+        return integral * (self.dt / step)
 
 
 def bind_plane_waves(children, op, backend, rhs, waveforms, dt, duration, *, ab=None, pml_nodes=()):
     declarations = [obj for obj in children if isinstance(obj, PLANE_WAVES)]
     if not declarations:
         return []
-    if ab is not None:
-        raise ValueError("DGTD TF/SF plane waves require time_integrator='rk4'")
     for port in (o.kwargs for o in children if type(o).__name__ == "EigenmodePort"):
         aperture = np.asarray([port["p1"], port["p2"]])
         lo, hi = aperture.min(axis=0), aperture.max(axis=0)
         for obj in declarations:
             for a, b in box_planes(obj):
                 if np.all(np.maximum(a, lo) <= np.minimum(b, hi)):
-                    raise ValueError(f"Eigenmode port {port['port']} aperture intersects a DGTD TF/SF face")
-    return [PlaneWave(obj, op, backend, rhs, waveforms, dt, duration, pml_nodes) for obj in declarations]
+                    raise ValueError(
+                        f"Eigenmode port {port['port']} aperture intersects a DGTD TF/SF face"
+                    )
+    waves = [
+        PlaneWave(obj, op, backend, rhs, waveforms, dt, duration, pml_nodes) for obj in declarations
+    ]
+    if ab is not None:
+        for wave in waves:
+            ab.strides[wave.elements] = 1
+    return waves

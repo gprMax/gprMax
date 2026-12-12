@@ -8,17 +8,19 @@ import numpy as np
 import pytest
 
 import gprMax
-from gprMax.materials import Material
 from gprMax.dgtd.backends import OpenMP
 from gprMax.dgtd.native_ports import NativePorts
 from gprMax.dgtd.operator import DGOperator
+from gprMax.materials import Material
 
 
 def _box():
     verts = np.array(list(product((0, 2.0), (0, 1.0), (0, 1.0))))
     tets = np.array([[0, a, a + b, 7] for a, b, c in permutations((1, 2, 4))])
     faces, counts = np.unique(
-        np.sort(np.array([np.delete(k, n) for k in tets for n in range(4)])), axis=0, return_counts=True
+        np.sort(np.array([np.delete(k, n) for k in tets for n in range(4)])),
+        axis=0,
+        return_counts=True,
     )
     exterior = faces[counts == 1]
     mesh = dict(
@@ -98,6 +100,7 @@ def test_native_dg_ports_openmp(tmp_path):
 def _check_network(backend, tmp_path):
     """A closed gap driven from a G+C+pole network has a matrix-exponential solution."""
     from scipy.linalg import expm
+
     from gprMax.dgtd.rk4 import RK_A, RK_B, RK_C
 
     op = _box()
@@ -138,7 +141,9 @@ def _check_network(backend, tmp_path):
             init[0] = -1.0
             solution = np.array([expm(m * t) @ init for t in output.result.time])
             expected_v = 1 + solution[:, 0].real
-            expected_i = (g * solution[:, 0].real + solution[:, 1:].real.sum(axis=1)) / (1 + c * beta)
+            expected_i = (g * solution[:, 0].real + solution[:, 1:].real.sum(axis=1)) / (
+                1 + c * beta
+            )
             np.testing.assert_allclose(group["Vtotal"], expected_v, rtol=2e-7, atol=1e-10)
             np.testing.assert_allclose(group["Inetwork"], expected_i, rtol=2e-7, atol=1e-9)
             np.testing.assert_allclose(group["Iterminal_spectrum"], -group["Inetwork_spectrum"][:])
@@ -160,11 +165,172 @@ def test_native_network_openmp(tmp_path):
     _check_network(OpenMP(1), tmp_path)
 
 
+def test_explicit_gap_rates_share_the_wave_step():
+    from gprMax.dgtd.lts import ab_step_limits, rk_step_limit
+
+    op = _box()
+    # Both loads act on the same two-metre gap, with beta = L² / volume = 2.
+    point = (1, 0.5, 0.5)
+    loads = [
+        gprMax.VoltageSource(point, "x", 1e-4, "drive", gap="gap"),
+        gprMax.TransmissionLine(point, "x", 2e-4, "drive", gap="gap"),
+    ]
+    rate = 2 / 1e-4 + 2 / 2e-4
+    assert rk_step_limit(op, []) == op.dt_limit
+    assert rk_step_limit(op, loads) == pytest.approx(1 / (1 / op.dt_limit + rate / 2.5))
+    assert np.all(rate * ab_step_limits(op, loads) < 0.5)
+    hard = gprMax.VoltageSource(point, "x", 0, "drive", gap="gap")
+    np.testing.assert_array_equal(ab_step_limits(op, [hard]), ab_step_limits(op, []))
+
+
+def _check_verlet_network(backend):
+    """Joint midpoint solve against the unsplit gap, Debye and circuit ODE."""
+    from scipy.linalg import expm
+
+    from gprMax.dgtd.bulk import BulkMedia
+    from gprMax.dgtd.verlet import VerletTerminals
+    from gprMax.materials import DispersiveMaterial
+
+    op = _box()
+    air, gap = Material(0, "air"), Material(1, "gap")
+    m = DispersiveMaterial(2, "debye")
+    m.type, m.poles, m.er, m.se, m.deltaer, m.tau = "debye", 1, 2.4, 0.2, [1.1], [0.18]
+    gap.directional_materials = (m, air, air)
+    mesh = dict(tet_names=["gap"], tet_group=np.zeros(op.k, dtype=int))
+    op.bulk = BulkMedia(mesh, SimpleNamespace(materials={}), [gap], 1.0, 1.0)
+    op.medium = op.bulk.medium
+    source = SimpleNamespace(calculate_value=lambda t, dt: t)
+    g, c = 0.3, 0.25
+    poles, residues = (-2 + 1j, -2 - 1j), (0.4 + 0.1j, 0.4 - 0.1j)
+    objects = [
+        gprMax.RationalNetwork("net", conductance=g, capacitance=c, poles=poles, residues=residues),
+        gprMax.NetworkTerminal((1, 0.5, 0.5), "x", "net", "drive", gap="gap"),
+        gprMax.NetworkExcitation("drive", "ramp"),
+        gprMax.NetworkPort("drive", spectrum_limit="nyquist"),
+    ]
+    # State [V, P, x1, x2, S, 1] with V=-2E, P=-2P_physical/epsilon_inf,
+    # S=t, and I=G(V-S)+x1+x2+C(V'-S'). Here V'=-sigma/epsilon*V-P'-beta*I.
+    beta = 2 / m.er
+    a = np.zeros((6, 6), dtype=complex)
+    a[1, :2] = np.array([m.deltaer[0] / m.er, -1]) / m.tau[0]
+    a[2:4, 2:4] = np.diag(poles)
+    a[2:4, 0], a[2:4, 4] = residues, -np.asarray(residues)
+    a[4, 5] = 1
+    a[0, 0] = -m.se / m.er
+    a[0] -= a[1] + beta * np.array([g, 0, 1, 1, -g, -c])
+    a[0] /= 1 + beta * c
+    end = 0.8
+    exact = expm(end * a)[:, -1]
+    errors = []
+    for steps in (16, 32, 64):
+        h = end / steps
+        state, rhs = backend.zeros(op.size), backend.zeros(op.size)
+        ports = NativePorts(
+            objects, op, backend, state, rhs, h, steps + 1, {"ramp": source}, verlet=True
+        )
+        terminals = VerletTerminals(ports, h)
+        electric, _, (history,) = op.bulk.bind_verlet(
+            backend, op, state, rhs, h, terminals=terminals
+        )
+        terminals.bind(backend, state, rhs)
+        shear = backend.verlet_stage(state, rhs, op.size)
+        for i in range(steps):
+            # The scalar Maxwell kernel has already applied its reference loss.
+            rhs[:] = -op.medium[0, 2] * state
+            for solve in electric:
+                solve()
+            terminals.advance(i * h, (i + 1) * h)
+            shear(0, h)
+        port = ports.networks[0]
+        v = state.get() if hasattr(state, "get") else state
+        p = history.get() if hasattr(history, "get") else history
+        x = port.x.get().view(complex) if hasattr(port.x, "get") else port.x
+        solution = np.linalg.solve(np.eye(6) - h * a / 2, np.eye(6) + h * a / 2)
+        target = np.linalg.matrix_power(solution, steps)[:, -1]
+        np.testing.assert_allclose(-2 * v[::6], target[0], rtol=0, atol=2e-14)
+        np.testing.assert_allclose(-2 * p[: op.k * op.n], target[1], rtol=0, atol=2e-14)
+        np.testing.assert_allclose(x, target[2:4], rtol=0, atol=2e-14)
+        errors.append(abs(-2 * v[0] - exact[0]))
+    np.testing.assert_allclose(np.divide(errors[:-1], errors[1:]), 4, rtol=0.02)
+
+
+def test_verlet_network_in_dispersive_gap():
+    _check_verlet_network(OpenMP(1))
+
+
+def _driven_gap(backend, method, file):
+    """Simultaneous orthogonal drives on one tet next to a slow neighbor."""
+    from gprMax.dgtd.native_pml import NativePML
+    from gprMax.dgtd.standalone import _advance
+
+    op = _box()
+    point = (1.1, 0.41, 0.39)
+    pulse = SimpleNamespace(ID="pulse", calculate_value=lambda t, dt: np.sin(5 * t))
+    objects = [
+        gprMax.VoltageSource(point, "x", 0.0, "pulse", id="hard"),
+        gprMax.RationalNetwork(
+            "net",
+            conductance=0.3,
+            capacitance=0.02,
+            poles=(-2 + 1j, -2 - 1j),
+            residues=(0.4 + 0.1j, 0.4 - 0.1j),
+        ),
+        gprMax.NetworkTerminal(point, "y", "net", "load"),
+        gprMax.NetworkExcitation("load", "pulse"),
+        gprMax.NetworkPort("load", spectrum_limit="nyquist"),
+    ]
+    stride = 2 if method == "lts-ab3" else 1
+    h = 0.0005
+    plan = (
+        None
+        if method == "rk4"
+        else SimpleNamespace(dt=h, steps=stride, strides=np.full(op.k, stride, dtype=np.uint8))
+    )
+    medium = SimpleNamespace(
+        dt=h * stride,
+        iterations=400 // stride + 1,
+        ab=plan,
+        waveforms=[pulse],
+        rcs_incident_floor_db=-40,
+    )
+    with h5py.File(file, "w") as h5:
+        h5.create_group("dgtd")
+        _advance(backend, op, medium, objects, NativePML(op, np.zeros(6)), h5)
+        if stride == 2:
+            assert np.count_nonzero(h5["dgtd/element_time_stride"][:] == 1) == 1
+        v = h5["ports/hard/Vtotal"][:]
+        np.testing.assert_allclose(v, np.sin(5 * medium.dt * np.arange(len(v))), atol=1e-14)
+        return [
+            h5[key][:]
+            for key in (
+                "dgtd/final_fields",
+                "ports/hard/Itotal",
+                "ports/load/Vtotal",
+                "ports/load/Inetwork",
+            )
+        ]
+
+
+@pytest.mark.parametrize("method", ["ab3", "lts-ab3"])
+def test_hard_voltage_and_dynamic_network_ab(tmp_path, method):
+    ref = _driven_gap(OpenMP(1), "rk4", tmp_path / "rk.h5")
+    actual = _driven_gap(OpenMP(1), method, tmp_path / "ab.h5")
+    for i, (a, r) in enumerate(zip(actual, ref)):
+        expected = r[::2] if i and method == "lts-ab3" else r
+        np.testing.assert_allclose(a, expected, atol=1e-6 * abs(r).max(), rtol=0)
+
+
 def test_delayed_hard_source_imposes_gap_voltage_at_its_start():
     op = _box()
     state = np.zeros(op.size)
     source = gprMax.VoltageSource(
-        p1=(1, 0.5, 0.5), gap="gap", polarisation="x", waveform_id="src", resistance=0.0, start=0.5, stop=0.8
+        p1=(1, 0.5, 0.5),
+        gap="gap",
+        polarisation="x",
+        waveform_id="src",
+        resistance=0.0,
+        start=0.5,
+        stop=0.8,
     )
     ports = NativePorts(
         [source],
@@ -188,6 +354,7 @@ def test_delayed_hard_source_imposes_gap_voltage_at_its_start():
 def test_native_dg_ports_cuda(tmp_path, gpu_device, monkeypatch):
     from pycuda import driver, gpuarray
     from pycuda.compiler import SourceModule
+
     from gprMax import config
     from gprMax.dgtd.backends import CUDA
 
@@ -198,6 +365,12 @@ def test_native_dg_ports_cuda(tmp_path, gpu_device, monkeypatch):
         backend = CUDA(SimpleNamespace(grid=grid, source_module=SourceModule))
         _check_ports(backend, tmp_path)
         _check_network(backend, tmp_path)
+        _check_verlet_network(backend)
+        for method in ("ab3", "lts-ab3"):
+            ref = _driven_gap(OpenMP(1), method, tmp_path / "cpu.h5")
+            actual = _driven_gap(backend, method, tmp_path / "cuda.h5")
+            for a, r in zip(actual, ref):
+                np.testing.assert_allclose(a, r, rtol=1e-10, atol=1e-12)
     finally:
         with_context.pop()
         with_context.detach()

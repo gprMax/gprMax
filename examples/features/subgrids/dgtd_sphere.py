@@ -10,7 +10,7 @@ from pathlib import Path
 import gprMax
 
 
-def scene(order=2, match_yee=False, mesh_frequency=18e9, *, conductivity=0.0):
+def scene(order=2, match_yee=False, mesh_frequency=18e9, *, conductivity=0.0, integrator="verlet"):
     model = gprMax.Scene()
     model.add(gprMax.Domain(p1=(0.09,) * 3))
     model.add(gprMax.Discretisation(p1=(0.003,) * 3))
@@ -32,7 +32,7 @@ def scene(order=2, match_yee=False, mesh_frequency=18e9, *, conductivity=0.0):
             match_yee=match_yee,
         )
     )
-    subgrid.add(gprMax.DGTDSolver(field_order=order))
+    subgrid.add(gprMax.DGTDSolver(field_order=order, time_integrator=integrator))
     subgrid.add(gprMax.Material(er=3, se=conductivity, mr=1, sm=0, id="dielectric"))
     subgrid.add(gprMax.Rx(p1=(0.042,) * 3, id="inside"))
     model.add(subgrid)
@@ -42,6 +42,7 @@ def scene(order=2, match_yee=False, mesh_frequency=18e9, *, conductivity=0.0):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--order", type=int, choices=range(1, 5), default=2)
+    parser.add_argument("--integrator", choices=("verlet", "lts-verlet"), default="verlet")
     parser.add_argument("--gpu", type=int)
     parser.add_argument(
         "--conductivity", type=float, default=0.0, help="Sphere electric conductivity in S/m"
@@ -69,7 +70,13 @@ if __name__ == "__main__":
     backend = {} if args.gpu is None else {"gpu": [args.gpu]}
     gprMax.run(
         scenes=[
-            scene(args.order, args.match_yee, args.mesh_frequency, conductivity=args.conductivity)
+            scene(
+                args.order,
+                args.match_yee,
+                args.mesh_frequency,
+                conductivity=args.conductivity,
+                integrator=args.integrator,
+            )
         ],
         outputfile=args.output,
         autotranslate=True,

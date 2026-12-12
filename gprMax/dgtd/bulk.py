@@ -224,13 +224,27 @@ class BulkMedia:
 
         return [[describe(m) for m in axes] for axes in self.axes]
 
-    def bind_verlet(self, backend, op, state, rhs, dt):
+    def bind_verlet(
+        self, backend, op, state, rhs, dt, *, active=None, backing=None, terminals=None
+    ):
         """Bind one electric solve and two half-step magnetic solves per fine tick."""
+        if backing is None:
+            return self._bind_shears(backend, op, state, rhs, dt, active, terminals=terminals)
+        mask = backing.active
+        regular = (~mask, ~mask) if active is None else tuple(group & ~mask for group in active)
+        outside = self._bind_shears(backend, op, state, rhs, dt, regular, terminals=terminals)
+        layer = self._bind_shears(backend, op, state, rhs, dt, (mask, mask), backing.trial)
+        return tuple(a + b for a, b in zip(outside, layer))
+
+    def _bind_shears(self, backend, op, state, rhs, dt, active, trial=None, terminals=None):
         from .backends import CUDA
 
         electric, magnetic, histories = [], [], []
         for group, component, ratio, correction, gamma, poles in self.verlet_blocks:
-            elements = np.flatnonzero(self.groups == group)
+            selected = self.groups == group
+            if active is not None:
+                selected &= active[component // 3]
+            elements = np.flatnonzero(selected)
             if not elements.size:
                 continue
             nodes = elements[:, None] * op.n + np.arange(op.n)
@@ -243,15 +257,26 @@ class BulkMedia:
             aux = backend.zeros(max(1, size))
             if size:
                 histories.append(aux)
-            args = (len(poles), backend.buffer(ids), backend.buffer(params), state, rhs, aux, step)
-            if isinstance(backend, CUDA):
-                update = backend.ab_kernel("bulk_verlet", len(ids), "iPPPPPd", *args)
-            else:
+            indices = backend.buffer(ids)
+
+            def bind(coeff):
+                args = (len(poles), indices, backend.buffer(coeff), state, rhs, aux)
+                if isinstance(backend, CUDA):
+                    return backend.ab_kernel("bulk_verlet", len(ids), "iPPPPPd", *args)
                 from gprMax.cython.dgtd_bulk import bulk_verlet
 
-                update = partial(bulk_verlet, backend.threads, *args)
+                return partial(bulk_verlet, backend.threads, *args)
+
+            update = bind(params)
             actions = electric if component < 3 else magnetic
-            actions.append(update)
+            actions.append(partial(update, step))
+            if trial is not None:
+                # A zero increment reads the same midpoint coefficients but
+                # leaves every material history at the beginning of the step.
+                trial[component // 3].append(partial(update, 0.0))
+            if terminals is not None and component < 3:
+                instant = _midpoint_coefficients(ratio, correction, gamma, poles, 0.0)
+                terminals.material(ids, params, aux, partial(bind(instant), 0.0))
         return electric, magnetic, histories
 
     def bind(self, backend, op, state, rhs, plan=None):

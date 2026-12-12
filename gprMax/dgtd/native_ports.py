@@ -18,7 +18,8 @@ from gprMax.ports import DEFAULT_INCIDENT_FLOOR_DB, VoltageSourcePortResult
 
 def _row(indices, values, size):
     row = sparse.coo_matrix(
-        (np.ravel(values), (np.zeros(np.size(indices), dtype=int), np.ravel(indices))), shape=(1, size)
+        (np.ravel(values), (np.zeros(np.size(indices), dtype=int), np.ravel(indices))),
+        shape=(1, size),
     ).tocsr()
     row.eliminate_zeros()
     return row
@@ -34,7 +35,9 @@ class _Projection:
         self.history = backend.zeros(iterations * self.width)
         self.record_kernel = None
         if hasattr(self.history, "gpudata"):
-            self.record_kernel = backend.ab_kernel("native_port_record", self.width, "PPi", self.values, self.history)
+            self.record_kernel = backend.ab_kernel(
+                "native_port_record", self.width, "PPi", self.values, self.history
+            )
 
     def save(self, index):
         offset = index * self.width
@@ -101,7 +104,11 @@ def _band(obj, dt):
     _validate_eigenmode_dft("DG EigenmodeBand", fmin, fmax, points)
     if not isinstance(b["id"], str) or not b["id"] or any(c.isspace() for c in b["id"]):
         raise ValueError("DG EigenmodeBand id must be a nonempty token")
-    extra = np.atleast_1d(b["frequencies"]).astype(float) if b.get("frequencies") is not None else np.empty(0)
+    extra = (
+        np.atleast_1d(b["frequencies"]).astype(float)
+        if b.get("frequencies") is not None
+        else np.empty(0)
+    )
     threshold = float(b.get("spectral_threshold", 1e-3))
     if (
         not 0 < fmin <= fmax < 0.5 / dt
@@ -110,7 +117,9 @@ def _band(obj, dt):
         or np.any((extra < fmin) | (extra > fmax))
         or not np.isfinite(extra).all()
     ):
-        raise ValueError("DG EigenmodeBand requires positive frequencies below Nyquist and a valid threshold")
+        raise ValueError(
+            "DG EigenmodeBand requires positive frequencies below Nyquist and a valid threshold"
+        )
     transition = b.get("transition", "auto")
     if transition != "auto" and (not np.isfinite(float(transition)) or float(transition) <= 0):
         raise ValueError("DG EigenmodeBand transition must be auto or a positive frequency")
@@ -150,7 +159,10 @@ def validate_modal_options(objects):
                 raise ValueError("DGTD EigenmodePort requires VirtualWaveguide or pml_backing")
             if p.get("tracking", "auto") != "auto" or p.get("verification", "fast") != "fast":
                 raise ValueError("DG vector ports use automatic FEM tracking and fast verification")
-        if type(obj).__name__ == "EigenmodeExcitation" and obj.kwargs.get("plot_waveform") not in (None, False):
+        if type(obj).__name__ == "EigenmodeExcitation" and obj.kwargs.get("plot_waveform") not in (
+            None,
+            False,
+        ):
             raise ValueError("Native DG modal ports do not implement plot_waveform=True")
 
 
@@ -185,7 +197,9 @@ def _modal_waveform(excitation, band, dt, iterations, waveforms, modes):
         if name not in waveforms:
             raise ValueError(f"Unknown DG eigenmode drive waveform {name!r}")
         waveform = waveforms[name]
-        band.resolve_spectrum(SimpleNamespace(dt=dt, iterations=iterations), waveform, generated_waveform=False)
+        band.resolve_spectrum(
+            SimpleNamespace(dt=dt, iterations=iterations), waveform, generated_waveform=False
+        )
     time = np.arange(iterations) * dt
     samples = np.array([waveform.calculate_value(t, dt) for t in time], dtype=float)
     if phase:
@@ -228,23 +242,46 @@ def _terminal_rows(op, obj):
     measure = -length / volume * jac[:, None] * op.ref.mass.sum(axis=0)
     inverse = op.bulk.inverse_mass(k)[:, axis] if op.bulk else op.medium[k, 0]
     response = -length / volume * np.broadcast_to(inverse[:, None], ids.shape)
-    return k, length, _row(ids, measure, op.size), _row(ids, response, op.size), np.sum(measure * response)
+    return (
+        k,
+        length,
+        _row(ids, measure, op.size),
+        _row(ids, response, op.size),
+        np.sum(measure * response),
+    )
 
 
 class _Lumped:
-    def __init__(self, obj, number, op, backend, state, rhs, dt, iterations, waveforms, integration_dt):
+    def __init__(
+        self,
+        obj,
+        number,
+        op,
+        backend,
+        state,
+        rhs,
+        dt,
+        iterations,
+        waveforms,
+        integration_dt,
+        verlet,
+    ):
         self.obj = obj
         self.tl = type(obj).__name__ == "TransmissionLine"
         self.name = f"tls/tl{number}" if self.tl else f"ports/{obj.id or 'port'+str(number)}"
         self.R = float(obj.resistance)
         self.ref = getattr(obj, "reference_impedance", None)
         if self.R < 0 or not np.isfinite(self.R) or (self.tl and self.R <= 0):
-            raise ValueError("DG terminal requires positive resistance, or zero for hard VoltageSource")
+            raise ValueError(
+                "DG terminal requires positive resistance, or zero for hard VoltageSource"
+            )
         if self.ref is not None and (self.R != 0 or not np.isfinite(self.ref) or self.ref <= 0):
-            raise ValueError("reference_impedance requires a hard voltage source and a positive value")
+            raise ValueError(
+                "reference_impedance requires a hard voltage source and a positive value"
+            )
         self.ref = self.R or self.ref or 50.0
         self.elements, self.length, V, lift, self.beta = _terminal_rows(op, obj)
-        self.voltage_row = V
+        self.voltage_row, self.lift = V, lift
         self.projection = _Projection(backend, state, [V], iterations)
         if obj.waveform_id not in waveforms:
             raise ValueError(f"Unknown DG terminal drive waveform {obj.waveform_id!r}")
@@ -268,7 +305,7 @@ class _Lumped:
         self.limit = getattr(obj, "spectrum_limit", 10.0)
         self.op = op
         if self.R:
-            if self.beta * integration_dt / self.R > 2.7:
+            if not verlet and self.beta * integration_dt / self.R > 2.7:
                 raise ValueError(
                     "The DG terminal RC time scale is shorter than this RK step; enlarge the gap or reduce Courant"
                 )
@@ -286,7 +323,11 @@ class _Lumped:
             self.constrain(self.voltage(time) / self.beta)
 
     def voltage(self, t):
-        return self.drive.calculate_value(t - self.start, self.integration_dt) if self.start <= t <= self.stop else 0.0
+        return (
+            self.drive.calculate_value(t - self.start, self.integration_dt)
+            if self.start <= t <= self.stop
+            else 0.0
+        )
 
     def sample(self, index, time):
         if self.R == 0:
@@ -308,9 +349,13 @@ class _Lumped:
             if driven:
                 d = min(d, (self.stop - self.start) / 4)
                 if t - d < self.start:
-                    derivative = (-3 * self.voltage(t) + 4 * self.voltage(t + d) - self.voltage(t + 2 * d)) / (2 * d)
+                    derivative = (
+                        -3 * self.voltage(t) + 4 * self.voltage(t + d) - self.voltage(t + 2 * d)
+                    ) / (2 * d)
                 elif t + d > self.stop:
-                    derivative = (3 * self.voltage(t) - 4 * self.voltage(t - d) + self.voltage(t - 2 * d)) / (2 * d)
+                    derivative = (
+                        3 * self.voltage(t) - 4 * self.voltage(t - d) + self.voltage(t - 2 * d)
+                    ) / (2 * d)
                 else:
                     derivative = (self.voltage(t + d) - self.voltage(t - d)) / (2 * d)
                 self.add(derivative / self.beta)
@@ -356,7 +401,11 @@ class _Lumped:
             current = self.constraint_current(0, count)
             group["time_current"] = times[:count]
             times, v, generator = times[:count], v[:count], generator[:count]
-        if not np.isfinite(v).all() or not np.isfinite(current).all() or not np.isfinite(generator).all():
+        if (
+            not np.isfinite(v).all()
+            or not np.isfinite(current).all()
+            or not np.isfinite(generator).all()
+        ):
             raise FloatingPointError(f"Nonfinite DGTD port trace at {self.name!r}")
         group["Itotal"] = current
         if self.tl:
@@ -366,7 +415,10 @@ class _Lumped:
         a, b = _frequency_waves(V, I, self.ref)
         peak = np.max(np.abs(a), initial=0)
         source_valid = (
-            np.isfinite(b) & np.isfinite(a) & (peak > 0) & (np.abs(a) >= peak * 10 ** (DEFAULT_INCIDENT_FLOOR_DB / 20))
+            np.isfinite(b)
+            & np.isfinite(a)
+            & (peak > 0)
+            & (np.abs(a) >= peak * 10 ** (DEFAULT_INCIDENT_FLOOR_DB / 20))
         )
         group.attrs["IncidentFloorDB"] = DEFAULT_INCIDENT_FLOOR_DB
         resolution = self.op.bulk.wavelength_resolution(self.op, freq)
@@ -394,7 +446,11 @@ class _Lumped:
             with np.errstate(divide="ignore", invalid="ignore"):
                 inc_db = 20 * np.log10(np.abs(a) / peak) if peak else np.full(freq.shape, -np.inf)
                 vpeak = np.max(np.abs(v))
-                tail = 20 * np.log10(np.max(np.abs(v[-max(1, len(v) // 20) :])) / vpeak) if vpeak else -np.inf
+                tail = (
+                    20 * np.log10(np.max(np.abs(v[-max(1, len(v) // 20) :])) / vpeak)
+                    if vpeak
+                    else -np.inf
+                )
             self.obj._monitor = SimpleNamespace(
                 result=VoltageSourcePortResult(
                     time=times,
@@ -427,7 +483,19 @@ class NativePorts:
     """Bind existing gprMax user objects to one physical DG region."""
 
     def __init__(
-        self, scene, op, backend, state, rhs, dt, iterations, waveforms, *, integration_dt=None, network_models=None
+        self,
+        scene,
+        op,
+        backend,
+        state,
+        rhs,
+        dt,
+        iterations,
+        waveforms,
+        *,
+        integration_dt=None,
+        network_models=None,
+        verlet=False,
     ):
         objects = getattr(scene, "children", scene)
         validate_modal_options(objects)
@@ -456,7 +524,18 @@ class NativePorts:
                     raise ValueError("DG eigenmode port numbers must be unique and positive")
                 numbers.add(number)
                 self.modal.append(
-                    VectorPort(obj, drives.pop(number, None), band, op, backend, state, rhs, dt, iterations, waveforms)
+                    VectorPort(
+                        obj,
+                        drives.pop(number, None),
+                        band,
+                        op,
+                        backend,
+                        state,
+                        rhs,
+                        dt,
+                        iterations,
+                        waveforms,
+                    )
                 )
             if drives:
                 raise ValueError(f"Unknown excited DG eigenmode ports {sorted(drives)}")
@@ -474,12 +553,34 @@ class NativePorts:
                     if identifier in used:
                         raise ValueError(f"Duplicate DG voltage-source port ID {identifier!r}")
                     used.add(identifier)
-                term = _Lumped(obj, number, op, backend, state, rhs, dt, iterations, waveforms, integration_dt)
+                term = _Lumped(
+                    obj,
+                    number,
+                    op,
+                    backend,
+                    state,
+                    rhs,
+                    dt,
+                    iterations,
+                    waveforms,
+                    integration_dt,
+                    verlet,
+                )
                 self.lumped.append(term)
         from .native_networks import bind_networks
 
         self.networks = bind_networks(
-            by_type, op, backend, state, rhs, waveforms, dt, iterations, integration_dt, network_models
+            by_type,
+            op,
+            backend,
+            state,
+            rhs,
+            waveforms,
+            dt,
+            iterations,
+            integration_dt,
+            network_models,
+            verlet=verlet,
         )
         voltage_ids = {p.name.split("/")[-1] for p in self.lumped if not p.tl}
         if any(p.output and p.obj.ID in voltage_ids for p in self.networks):
@@ -488,27 +589,34 @@ class NativePorts:
         from .plane_wave import PLANE_WAVES
 
         self.additional_drive = bool(
-            self.lumped or any(p.drive_id for p in self.networks) or any(isinstance(o, PLANE_WAVES) for o in objects)
+            self.lumped
+            or any(p.drive_id for p in self.networks)
+            or any(isinstance(o, PLANE_WAVES) for o in objects)
         )
         layers = [p.pml for p in self.modal]
-        self.backing_nodes = np.concatenate([q.node_ids for q in layers]) if layers else np.empty(0, int)
+        self.backing_nodes = (
+            np.concatenate([q.node_ids for q in layers]) if layers else np.empty(0, int)
+        )
         if len(np.unique(self.backing_nodes)) != len(self.backing_nodes):
             raise ValueError("Port backing layers overlap")
         for layer in layers:
             if integration_dt > layer.dt_limit * (1 + 8 * np.finfo(float).eps):
                 raise ValueError(
-                    f"DGTD port backing requires an RK step <= {layer.dt_limit:g} s, "
+                    f"DGTD port backing requires a step <= {layer.dt_limit:g} s, "
                     f"received {integration_dt:g} s. Reduce DGTDSolver(courant=...) "
                     "or increase the backing PML thickness."
                 )
-        self.backing_stages = [q.bind(backend, state, rhs) for q in layers]
+        self.backing_stages = [] if verlet else [q.bind(backend, state, rhs) for q in layers]
         self.hard = [port for port in self.lumped if port.R == 0]
+        self.needs_rate = bool(self.hard) or any(port.output for port in self.networks)
         backing_elements = np.unique(self.backing_nodes // op.n)
         for terminal in self.lumped + self.networks:
             if np.intersect1d(terminal.elements, backing_elements).size:
                 raise ValueError("DG terminal gap overlaps an eigenmode port backing PML")
             if any(np.intersect1d(terminal.elements, mode.elements).size for mode in self.modal):
-                raise ValueError("DG terminal gap overlaps an eigenmode port measurement or launch plane")
+                raise ValueError(
+                    "DG terminal gap overlaps an eigenmode port measurement or launch plane"
+                )
         for port in self.hard + self.networks:
             for other in self.lumped + self.networks:
                 if (
@@ -516,7 +624,9 @@ class NativePorts:
                     and port.obj.polarisation.lower() == other.obj.polarisation.lower()
                     and np.intersect1d(port.elements, other.elements).size
                 ):
-                    raise ValueError("A DG network or hard voltage constraint requires its own gap and polarization")
+                    raise ValueError(
+                        "A DG network or hard voltage constraint requires its own gap and polarization"
+                    )
 
     def assert_outside_pml(self, op, node_ids):
         """Validate domain/port separation and return the nodes of both absorbers."""
@@ -532,8 +642,11 @@ class NativePorts:
 
     @property
     def has_port_source(self):
-        return bool(self.lumped or any(p.drive_id for p in self.networks)
-                    or any(p.waveform is not None for p in self.modal))
+        return bool(
+            self.lumped
+            or any(p.drive_id for p in self.networks)
+            or any(p.waveform is not None for p in self.modal)
+        )
 
     def pre_stage(self, time):
         for port in self.hard:
@@ -545,26 +658,43 @@ class NativePorts:
         for port in self.networks:
             port.stage(time, a, b, dt)
 
+    def assign_fast_elements(self, op, plan):
+        """Synchronize each terminal, both sides of a launch sheet and its PML."""
+        from .native_pml import AB_DAMPING_LIMIT
+
+        for port in self.modal:
+            plan.strides[port.elements] = 1
+            plan.strides[port.pml.node_ids // op.n] = 1
+            if plan.dt > AB_DAMPING_LIMIT * port.pml.dt_limit * (1 + 8 * np.finfo(float).eps):
+                raise ValueError("DGTD port backing exceeds the AB3 damping limit")
+        for port in self.networks:
+            plan.strides[port.elements] = 1
+        for port in self.lumped:
+            plan.strides[port.elements] = 1
+            if port.R and port.beta * plan.dt / port.R >= 6 / 11:
+                raise ValueError("The terminal RC response needs a smaller DGTD AB3 Courant factor")
+
     def bind_interval_fields(self, backend, mean):
         """Bind terminal feedback to the AB predictor's mean over this interval."""
-        if self.backing_stages:
-            raise ValueError("Numerical DG port backing requires RK4")
-        if self.networks:
-            raise ValueError("DG rational network terminals require time_integrator='rk4'")
         for port in self.lumped:
-            if port.R == 0:
-                raise ValueError("A constrained zero-resistance DG voltage source requires RK4")
-            if port.beta * port.integration_dt / port.R >= 6 / 11:
-                raise ValueError(
-                    "DG terminal loading exceeds the AB3 negative-real stability interval; enlarge the gap or reduce Courant"
-                )
-            port.observe_mean = backend.matrix(port.voltage_row, mean, port.projection.values)
+            if port.R:
+                port.observe_mean = backend.matrix(port.voltage_row, mean, port.projection.values)
 
     def interval(self, time, dt):
-        """Integrate the Thevenin drive over an AB step."""
+        """Mean source over a fine interval aligned to the output clock."""
+        # The sheet signal is linear between output samples. An AB interval
+        # spans either one sample spacing or half of one, so its mean is exact.
+        for port in self.modal:
+            port.stage(time + 0.5 * dt)
+        for port in self.networks:
+            port.interval(time, dt)
+        if not self.lumped:
+            return
         offset = np.sqrt(3.0) / 6
         t1, t2 = time + (0.5 - offset) * dt, time + (0.5 + offset) * dt
         for port in self.lumped:
+            if not port.R:
+                continue  # The hard voltage is imposed on the endpoint.
             port.observe_mean()
             mean_drive = 0.5 * (port.voltage(t1) + port.voltage(t2))
             port.add((2 if port.tl else 1) * mean_drive / port.R)
@@ -644,7 +774,9 @@ class NativePorts:
                 power_wave_valid=power,
             ).items():
                 g[key] = values
-            g["incident_valid"] = np.array([_incident_ratio_valid(*vals) for vals in zip(a, physical, power)])
+            g["incident_valid"] = np.array(
+                [_incident_ratio_valid(*vals) for vals in zip(a, physical, power)]
+            )
             single_drive = len(driven) == 1 and not self.additional_drive
             reference = driven[0] if single_drive else port if port in driven else None
             if reference is None:
@@ -663,4 +795,8 @@ class NativePorts:
                     key = f"S{port.number}{reference.number}"
                     g[key], g[f"valid_{key}"] = S[0], valid[0]
             elif port in driven:
-                g["active_S"], g["power_wave_valid_active_S"], g["coefficient_valid_active_S"] = S, power_valid, valid
+                g["active_S"], g["power_wave_valid_active_S"], g["coefficient_valid_active_S"] = (
+                    S,
+                    power_valid,
+                    valid,
+                )

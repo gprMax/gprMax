@@ -1,21 +1,24 @@
 """Run the standalone WR-90 horn on its fitted tetrahedral mesh."""
 
-from pathlib import Path
 import sys
+from pathlib import Path
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from testing.dgtd.runner import case_parser, run_case
-
-import gprMax as g
 import numpy as np
 
+import gprMax as g
+from testing.dgtd.runner import dgtd_parser, run_case
 
-def build_scene(preset="coarse"):
+
+def build_scene(preset="coarse", integrator="auto"):
     scene = g.Scene()
     scene.add(g.TimeWindow(time=3e-9))
     horn = g.DGTDDomain(p1=(-0.044, -0.040, -0.042), p2=(0.044, 0.040, 0.046), id="horn")
+    # Split the vacuum between the radiation box and the outer absorber.
+    # No tetrahedron used for a far-field trace may extend into the PML.
+    horn.add(g.Box(p1=(-0.029, -0.025, -0.027), p2=(0.029, 0.025, 0.031), material_id="free_space"))
 
     # Half-width, half-height and axial position in mm at feed, throat and mouth.
     def ring(a, b, z):
@@ -42,19 +45,35 @@ def build_scene(preset="coarse"):
     horn.add(g.NTFFSurface(p1=(-0.026, -0.021, -0.025), p2=(0.026, 0.021, 0.028), id="surface"))
     horn.add(g.NTFFFrequencyTransform("surface", "band", frequencies, save_surface_dft=False))
     horn.add(g.NTFFAntennaPorts(transform_id="band", port_ids=("port1",)))
-    horn.add(g.NTFFFarFieldArray(theta_start=0, theta_stop=180, theta_step=5,
-                                phi_start=0, phi_stop=355, phi_step=5,
-                                transform_id="band", id="pattern",
-                                outputs=("Etheta", "Ephi", "directivity_dbi",
-                                         "realized_gain_dbi", "radiation_efficiency")))
+    horn.add(
+        g.NTFFFarFieldArray(
+            theta_start=0,
+            theta_stop=180,
+            theta_step=5,
+            phi_start=0,
+            phi_stop=355,
+            phi_step=5,
+            transform_id="band",
+            id="pattern",
+            outputs=(
+                "Etheta",
+                "Ephi",
+                "directivity_dbi",
+                "realized_gain_dbi",
+                "radiation_efficiency",
+            ),
+        )
+    )
     horn.add(g.DGTDMesh(preset=preset, max_frequency=12e9))
-    horn.add(g.DGTDSolver(field_order=2))
+    horn.add(g.DGTDSolver(field_order=2, time_integrator=integrator))
     scene.add(horn)
     return scene
 
 
 if __name__ == "__main__":
-    parser = case_parser(__file__, __doc__)
-    parser.add_argument("--preset", choices=g.DGTDMesh.presets, default="coarse", help="DG mesh preset")
+    parser = dgtd_parser(__file__, __doc__)
+    parser.add_argument(
+        "--preset", choices=g.DGTDMesh.presets, default="coarse", help="DG mesh preset"
+    )
     args = parser.parse_args()
-    run_case(build_scene(preset=args.preset), args, "dgtd")
+    run_case(build_scene(preset=args.preset, integrator=args.integrator), args, "dgtd")

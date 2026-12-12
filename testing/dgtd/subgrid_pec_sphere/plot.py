@@ -85,7 +85,7 @@ def mie_cuts(target):
     return np.array(cuts).reshape(len(FREQ), 2, len(ANGLE))
 
 
-def extract(runs, order):
+def extract(runs, order, integrator="verlet"):
     columns = {}
     grid = np.meshgrid(FREQ / 1e9, ["H", "E"], ANGLE, indexing="ij")
     for name, values in zip(("GHz", "plane", "angle_deg"), grid):
@@ -111,7 +111,7 @@ def extract(runs, order):
                 expected = dict(
                     coupling="dgtd_subgrid",
                     order=order,
-                    time_integrator="verlet",
+                    time_integrator=integrator,
                     interface_flux="alternating",
                     interface_time="symmetric",
                     interior_flux="centered",
@@ -195,13 +195,14 @@ if __name__ == "__main__":
     parser.add_argument(
         "--runs", type=Path, help="Directory with the DGTD run and, for PEC, the refined Yee run"
     )
+    parser.add_argument("--integrator", choices=("verlet", "lts-verlet"), default="verlet")
     parser.add_argument("--order", type=int, default=2, choices=range(1, 5))
     parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parent)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     csv = args.output / "comparison.csv"
     if args.runs is not None:
-        cuts, summary = extract(args.runs, args.order)
+        cuts, summary = extract(args.runs, args.order, args.integrator)
         cuts.to_csv(csv, index=False, lineterminator="\n")
         summary.to_csv(
             args.output / "run_summary.csv", index=False, float_format="%.12g", lineterminator="\n"

@@ -37,6 +37,9 @@ def run_sphere(build_scene, args, solver):
         with h5py.File(result) as h:
             attrs = h["dgtd"].attrs
             meta.update(
+                time_integrator=str(attrs["time_integrator"]),
+                integration_dt=float(attrs.get("integration_dt", h.attrs["dt"])),
+                slow_tetrahedra=int(attrs.get("slow_tetrahedra", 0)),
                 order=int(attrs["order"]),
                 tetrahedra=int(attrs["tetrahedra"]),
                 mesh_hash=str(attrs["mesh_sha256"]),

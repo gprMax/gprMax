@@ -21,11 +21,11 @@ from __future__ import annotations
 
 import importlib
 import importlib.machinery
-from importlib.metadata import distribution
 import os
-import tempfile
 import subprocess
 import sys
+import tempfile
+from importlib.metadata import distribution
 from pathlib import Path
 
 os.environ.setdefault("MPLCONFIGDIR", tempfile.mkdtemp(prefix="gprmax-matplotlib-"))
@@ -35,6 +35,8 @@ from gprMax.examples import copy_examples, list_examples
 from gprMax.toolboxes.STLtoVoxel.convert import convert_file
 
 CYTHON_MODULES = (
+    "dgtd",
+    "dgtd_bulk",
     "eigenmode_dft",
     "eigenmode_source",
     "fields_updates_dispersive",
@@ -77,6 +79,9 @@ def _assert_only_wheel_payload_is_installed() -> None:
     assert not list(cython_dir.glob("*.pyx"))
     assert not list(cython_dir.glob("*.c"))
     assert not list(package.rglob("*.pxd"))
+    # The DGTD CUDA solver compiles both resources at runtime.
+    assert (package / "dgtd" / "maxwell.h").is_file()
+    assert (package / "dgtd" / "kernels.cu").is_file()
     payload = distribution("gprMax")
     assert payload.read_text("top_level.txt").split() == ["gprMax"]
     assert not any(str(path).startswith("toolboxes/") for path in payload.files)
@@ -94,7 +99,11 @@ def _assert_toolbox_namespace_is_private(workspace: Path) -> None:
         "assert load_receiver.__module__ == 'gprMax.toolboxes.SFCW.processing'\n"
     )
     subprocess.run([sys.executable, "-c", script], cwd=workspace, check=True)
-    subprocess.run([sys.executable, "-m", "gprMax.toolboxes.Plotting.plot_port", "--help"], cwd=workspace, check=True)
+    subprocess.run(
+        [sys.executable, "-m", "gprMax.toolboxes.Plotting.plot_port", "--help"],
+        cwd=workspace,
+        check=True,
+    )
 
 
 def _assert_examples_are_available(workspace: Path) -> None:
@@ -104,6 +113,11 @@ def _assert_examples_are_available(workspace: Path) -> None:
 
     copied = copy_examples(workspace)
     assert (copied / "examples" / "gpr" / "basic" / "cylinder_Ascan_2D.in").is_file()
+    subgrids = copied / "examples" / "features" / "subgrids"
+    for model in ("dgtd_horn", "dgtd_sphere"):
+        assert (subgrids / f"{model}.py").is_file()
+        assert (subgrids / f"{model}.geo").is_file()
+    assert (subgrids / "dgtd_horn_hybrid.geo").is_file()
 
 
 def _assert_matlab_utilities_are_available() -> None:
@@ -136,7 +150,9 @@ def _run_tiny_cpu_model(output: Path) -> None:
     scene.add(gprMax.PMLThickness(thickness=0))
     scene.add(gprMax.TimeWindow(iterations=300))
     scene.add(gprMax.Waveform(wave_type="ricker", amp=1, freq=5e9, id="pulse"))
-    scene.add(gprMax.HertzianDipole(p1=(0.005, 0.005, 0.005), polarisation="z", waveform_id="pulse"))
+    scene.add(
+        gprMax.HertzianDipole(p1=(0.005, 0.005, 0.005), polarisation="z", waveform_id="pulse")
+    )
     scene.add(gprMax.Rx(p1=(0.006, 0.005, 0.005), outputs=["Ez"]))
 
     gprMax.run(

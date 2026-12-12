@@ -56,7 +56,7 @@ def test_native_solids_use_p2_by_default(owner):
     )
     spec = domain.make_spec()
     assert spec.order == 2 and spec.solid_cad["solids"][0][0] == "Sphere"
-    assert spec.time_integrator == "rk4"
+    assert spec.time_integrator == ("rk4" if owner is g.DGTDDomain else "verlet")
     assert [a[2] for a, b in spec.solid_cad["planes"]] == [0.0, -0.002]
 
 

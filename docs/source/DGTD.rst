@@ -287,8 +287,10 @@ Two lengths locate the termination. The 5 mm ``pml_backing`` absorbs waves in
 the shielded extension. The 2 mm ``launch_offset`` separates the source sheet
 from the plane where the modal amplitudes are measured. Keep enough straight
 guide behind that plane for both lengths. Native CAD inserts the two planes
-before meshing. An imported mesh must already contain the cuts. Use RK4 for
-this port. ``VoltageSource`` and ``TransmissionLine`` describe lumped terminals.
+before meshing. An imported mesh must already contain the cuts. A standalone
+port can use RK4, AB3 or two-rate AB3. A DGTD subgrid can use either
+Verlet or two-rate Verlet with the same port.
+``VoltageSource`` and ``TransmissionLine`` describe lumped terminals.
 For a mesh-convergence study, give a lumped terminal a named physical gap
 volume so that its dimensions stay fixed during refinement.
 
@@ -365,7 +367,7 @@ For a physically drawn backing, extrude the same material cross section
 from the reference plane through the launch plane and absorber. DGTD checks
 all three constitutive axes, conductivities and dispersion poles. Two
 material names can describe the same law.
-The RK step accounts for the peak damping of every port PML, including
+The integration step accounts for the peak damping of every port PML, including
 undriven ports. A thinner absorber can shorten the standalone time step
 or increase the number of DG steps per Yee half step.
 
@@ -410,7 +412,10 @@ Excite one port and one mode per run to build successive network columns.
 Read ``beta_rad_per_m`` for phase and attenuation, ``tracking_overlap`` for
 branch continuity, and ``coefficient_valid_S`` before interpreting a complex
 ratio. Use ``power_wave_valid_S`` when interpreting its squared magnitude as a
-power fraction.
+power fraction. A lossy guide can have a well-defined complex reflection
+coefficient and appreciable reactive modal flux. At those frequencies use
+the complex coefficient for phase and amplitude comparisons. Leave out
+frequencies with a false power flag when reporting reflected power or gain.
 The ``mode_impedance`` array reports the transverse field impedance in ohms.
 For a two-conductor TEM mode, ``line_impedance`` gives the circuit impedance
 used to renormalize coaxial reflection to a specified reference such as 50 Ω.
@@ -458,7 +463,8 @@ each injection face in the same lossless, isotropic, nondispersive medium
 and clear of the PML. Scatterers can use the DG volume and wall materials
 described above. When building native geometry, Gmsh inserts the six
 rectangles before meshing. An imported mesh must already resolve them as
-interior triangle faces. The native TF/SF source uses RK4 on either backend.
+interior triangle faces. The native TF/SF source works with every
+time integrator available on its region on both CPU and CUDA.
 The output ``ntff/scatter/frequency/band/far_field/cut/fields/rcs`` is
 in square metres. Its normalization uses the incident spectrum evaluated
 at the centre of the TF/SF box with the same window as the surface fields.
@@ -536,16 +542,17 @@ the requested frequencies and angles.
 
 Place the closed ``NTFFSurface`` in a homogeneous, lossless region between
 the antenna and the exterior absorber. The monopole's box has a half-width
-of 18 mm, leaving 3 mm to the inner PML edge.
+of 18 mm, leaving 3 mm to the inner PML edge. The example inserts a vacuum
+box of half-width 20 mm before adding the conductors. This partitions the
+mesh so that a tetrahedron crossing the observation surface cannot also
+extend into the absorber.
 ``NTFFFrequencyTransform`` samples the surface fields. ``NTFFFarField``
 specifies angular cuts and field components. Here :math:`\phi=0^\circ` and
 :math:`\theta` runs from the positive to the negative antenna axis.
 
 .. literalinclude:: ../../examples/antennas/dgtd_monopole.py
    :language: python
-   :start-at: region.add(g.NTFFSurface
-   :end-at: outputs=("directivity_dbi", "Etheta", "Ephi")
-   :dedent: 4
+   :pyobject: add_radiation_cut
 
 To request a second cut at :math:`\phi=90^\circ` from the same surface
 transform, add a second far-field object with its own ID. Both cuts then
@@ -556,6 +563,12 @@ use the same phase origin and frequency samples.
    theta = np.arange(0, 181, 5)
    region.add(g.NTFFFarField(id="cut_yz", transform_id="ff", theta=theta,
                              phi=np.full(theta.shape, 90.0), outputs=("Etheta", "Ephi")))
+
+The CUDA recorder accumulates up to 64 frequencies per kernel launch.
+For each frequency, it stores one complex double for each of six field
+components at every node of each tetrahedron cut by the surface. At P2
+this takes 960 bytes per intersected tetrahedron per frequency. Additional
+angular cuts using the same transform share this storage.
 
 .. _dgtd-first-mesh:
 
@@ -688,6 +701,41 @@ through P4 with, for example,
 target fixed. To test geometric convergence, refine the mesh around the
 aperture and conductor surfaces at fixed degree. To test field convergence,
 reuse the same mesh and vary the degree.
+
+On a mesh with a fine feed and a coarser exterior, try local time stepping
+(LTS) by adding the following solver declaration once.
+
+.. code-block:: python
+
+   domain.add(g.DGTDSolver(time_integrator="lts-ab3"))
+
+The standalone solver advances small tetrahedra at step :math:`h` and
+eligible larger ones at :math:`2h`. Both sides of each TF/SF or modal
+launch sheet, the measurement plane, the active backing PML and all
+terminal gaps use :math:`h`. This applies to physical backings and
+virtual waveguides, hard and resistive voltage sources, transmission
+lines and rational loads. For a uniform AB3 comparison use ``"ab3"``.
+For a Yee host see :ref:`dgtd-subgrid-integrator`.
+
+In the standalone HDF5 file, ``/dgtd`` records the fine step in
+``integration_dt`` and the output interval in ``dt``. In two-rate AB3
+the output interval is :math:`2h`, including when all elements need the
+fine step. ``element_time_stride`` contains one value per tetrahedron in
+mesh order and ``slow_tetrahedra`` counts the entries equal to 2. Compare
+the complex port amplitudes and ``time_loop_seconds`` with the RK4 result
+on the same mesh. A small slow group may save too little work to cover
+the trace and history updates.
+
+Both standalone and subgrid results store the resolved model in
+``/dgtd``. Compare ``mesh_sha256`` and ``order`` first. The
+``constitutive_axes_xyz`` attribute lists the three material laws and
+their poles for each physical volume. The ``boundaries`` attribute maps
+surface names to wall or interface IDs. For an impedance wall,
+``impedance_sha256`` identifies its fitted model and the
+``impedance_models`` dataset contains the coefficients. Changing a fit
+can change the response even when the mesh and wall names are identical.
+The ``testing/dgtd/compare_integrators.py`` script checks these attributes
+and the physical recording window before comparing benchmark outputs.
 
 For a broadband pulse, the standalone solver can check whether a longer
 record still changes the measured spectrum. Set a generous maximum
@@ -896,7 +944,7 @@ Run either gprMax solver from the repository root.
    The solvers report reflection at the same feed plane and 50 Ω
    reference impedance. The lowest sampled reflection is −29.43 dB at
    3.675 GHz in COMSOL, −20.93 dB at 3.700 GHz in gprMax FDTD and
-   −26.28 dB at 3.725 GHz in gprMax DGTD.
+   −25.94 dB at 3.725 GHz in gprMax DGTD.
 
 .. figure:: ../../testing/dgtd/microstrip_patch/patterns.png
    :alt: Principal-plane radiation patterns from all three solvers at three frequencies.
@@ -904,7 +952,7 @@ Run either gprMax solver from the repository root.
    Total far-field magnitude in the xz and yz planes. Each pair of cuts
    shares a normalization at a given frequency. At 3.75 GHz the relative
    :math:`L^2` difference from COMSOL over both cuts is 1.88% for gprMax
-   FDTD and 0.52% for gprMax DGTD. The
+   FDTD and 0.43% for gprMax DGTD. The
    :download:`angular samples <../../testing/dgtd/microstrip_patch/patterns.csv>`
    contain eleven frequencies. The
    :download:`complex reflection samples <../../testing/dgtd/microstrip_patch/s11.csv>`
@@ -1013,7 +1061,7 @@ Use this command for native solids or a ``.geo`` file. A ``.msh`` file already s
      - In increasing resolution: ``extremely_coarse``, ``extra_coarse``, ``coarser``, ``coarse``, ``normal``, ``fine``, ``finer``, ``extra_fine``, ``extremely_fine``. ``very_coarse`` and ``very_fine`` are aliases for the corresponding ``extra_`` presets.
    * - ``max_frequency``
      - Inferred
-     - Highest frequency to resolve, in Hz. By default gprMax takes the maximum of available eigenmode-band limits, NTFF frequencies and four times the characteristic frequency of eligible waveforms. Set it explicitly when the model supplies none of these.
+     - Highest frequency to resolve, in Hz. By default gprMax takes the maximum of eigenmode-band limits, NTFF frequencies, explicit ``DGTDConvergence`` frequencies and four times the characteristic frequency of eligible waveforms. Set it explicitly when the model supplies none of these.
    * - ``elements_per_wavelength``
      - Preset
      - Positive target number of bulk edges per material phase wavelength.
@@ -1053,10 +1101,10 @@ Add this command when changing the polynomial representation, time update or bac
      - Integer 1–4. P2 uses a quadratic field in each tetrahedron.
    * - ``time_integrator``
      - ``"auto"``
-     - A subgrid chooses ``"verlet"`` for a host-driven scatterer or ``"rk4"`` for DG sources, ports, networks and impedance walls. Either can be selected explicitly for compatible models. A standalone domain defaults to ``"rk4"`` and also accepts ``"ab3"`` (uniform) or ``"lts-ab3"`` (two rates).
+     - Standalone domains use ``"rk4"`` by default and also accept ``"ab3"`` or ``"lts-ab3"``. DGTD subgrids use ``"verlet"`` by default and also accept ``"lts-verlet"``. Sources, ports, materials and walls retain the selected method.
    * - ``courant``
      - Integrator-dependent
-     - Fraction of the DG stability estimate, in (0, 1]. Defaults to 0.75 for Verlet and RK4, and 0.25 for either AB3 method.
+     - Fraction of the DG wave step estimate, in (0, 1]. Defaults to 0.75 for either Verlet method and RK4, and 0.25 for either AB3 method. Absorber, material and AB3 damping limits may further shorten the step.
    * - ``backend``
      - ``"auto"``
      - Use the backend selected by ``g.run``. Explicit choices ``"cython"`` (alias ``"cpu"``) and ``"cuda"`` must agree with the run device.
@@ -1305,7 +1353,7 @@ The DG terminal measures voltage from the average axial electric field over its 
      - Optional drive interval in seconds. Supply both, with ``0 <= start < stop``.
    * - ``resistance``
      - Required
-     - Series resistance in ohms. Zero imposes a hard voltage constraint and requires RK4.
+     - Series resistance in ohms. Zero imposes a hard voltage constraint during the active drive interval.
    * - ``id``
      - Automatic
      - Optional output port ID.
@@ -1362,8 +1410,11 @@ excitation when using the load to terminate a second feed.
    region.add(g.NetworkPort(terminal_id="feed", reference_impedance=50))
 
 DGTD averages the electric field over the gap to obtain the terminal voltage.
-The RK4 stages advance the network pole currents with the electromagnetic
-fields. Keep terminals with the same polarization in separate gap volumes.
+The network pole currents advance with the electromagnetic fields.
+Standalone AB3 uses the same interval prediction for the circuit and
+the fields. A subgrid solves the load and the material response at the
+electric midpoint. Keep terminals with the same polarization in separate
+gap volumes.
 For capacitive networks, use a generator voltage continuous across the
 start and stop of its drive window. The current calculation uses the
 waveform derivative within that interval.

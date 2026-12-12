@@ -21,18 +21,61 @@ def pulse_case(path, convergence, gpu=None, method="rk4"):
     box.add(g.DGTDSolver(field_order=1, time_integrator=method, convergence=convergence))
     box.add(g.Waveform(wave_type="ricker", amp=1, freq=4e9, id="pulse"))
     point = (0.009, 0.009, 0.008)
-    box.add(g.VoltageSource(p1=point, polarisation="z", waveform_id="pulse", resistance=500,
-                            start=0.4e-9, stop=1.1e-9))
+    box.add(
+        g.VoltageSource(
+            p1=point,
+            polarisation="z",
+            waveform_id="pulse",
+            resistance=500,
+            start=0.4e-9,
+            stop=1.1e-9,
+        )
+    )
+    box.add(
+        g.VoltageSource(
+            point,
+            "x",
+            0,
+            "pulse",
+            id="hard",
+            start=0.3e-9,
+            stop=1e-9,
+        )
+    )
+    box.add(
+        g.RationalNetwork(
+            "circuit",
+            conductance=0.01,
+            capacitance=1e-14,
+            poles=(-3e10,),
+            residues=(2e7,),
+        )
+    )
+    box.add(g.NetworkTerminal(point, "y", "circuit", "network"))
+    box.add(g.NetworkExcitation("network", "pulse", start=0.45e-9, stop=1.15e-9))
+    box.add(g.NetworkPort("network", spectrum_limit="nyquist"))
     box.add(g.Rx(p1=point, outputs=("Ez",)))
     scene.add(box)
-    g.run(scenes=[scene], outputfile=path, gpu=None if gpu is None else [gpu], hide_progress_bars=True,
-          cpu_precision="double", gpu_precision="double", log_level=40)
+    g.run(
+        scenes=[scene],
+        outputfile=path,
+        gpu=None if gpu is None else [gpu],
+        hide_progress_bars=True,
+        cpu_precision="double",
+        gpu_precision="double",
+        log_level=40,
+    )
     return path.with_suffix(".h5")
 
 
 def policy():
-    return g.DGTDConvergence(frequencies=(3e9, 4e9), interval=0.08e-9, consecutive=2,
-                             dft_tolerance=1e-3, energy_tolerance=1e-6)
+    return g.DGTDConvergence(
+        frequencies=(3e9, 4e9),
+        interval=0.08e-9,
+        consecutive=2,
+        dft_tolerance=1e-3,
+        energy_tolerance=1e-6,
+    )
 
 
 def verify_stopped(h):
@@ -40,24 +83,33 @@ def verify_stopped(h):
     n = h.attrs["Iterations"]
     assert info.attrs["reason"] == "converged"
     assert n == info.attrs["completed_samples"] < info.attrs["requested_samples"]
-    assert (n - 1) * h.attrs["dt"] > 0.7e-9
+    assert (n - 1) * h.attrs["dt"] > 1.15e-9
     assert np.all(info["relative_energy"][-2:] <= policy().energy_tolerance)
     assert np.all(info["relative_dft_change"][-2:] <= policy().dft_tolerance)
     assert h["rxs/rx1/Ez"].shape == h["ports/port1/time"].shape == (n,)
     assert h["ports/port1/S11"].shape == (n // 2 + 1,)
+    for key in ("ports/hard/Itotal", "ports/network/Inetwork"):
+        trace = h[key][:]
+        assert trace.shape == (n,) and np.isfinite(trace).all() and np.any(trace)
+    assert h["ports/network/S11"].shape == (n // 2 + 1,)
 
 
 def test_both_criteria_and_complex_phase_must_hold_for_successive_checks():
     from gprMax.dgtd.convergence import ConvergenceMonitor
 
     # One reference tetrahedron with constant field and a single measured DFT.
-    op = SimpleNamespace(ref=SimpleNamespace(mass=np.ones((1, 1)) / 6),
-                         k=1, xyz=np.eye(4, 3)[None, :, :],
-                         bulk=SimpleNamespace(inverse_mass=lambda elements: np.ones((1, 6))))
+    op = SimpleNamespace(
+        ref=SimpleNamespace(mass=np.ones((1, 1)) / 6),
+        k=1,
+        xyz=np.eye(4, 3)[None, :, :],
+        bulk=SimpleNamespace(inverse_mass=lambda elements: np.ones((1, 6))),
+    )
     ports = SimpleNamespace(modal=[], lumped=[], hard=[], networks=[])
     probes = SimpleNamespace(projection=object(), snapshots={})
     spec = g.DGTDConvergence(frequencies=(1.0,), interval=0.1, consecutive=2)
-    monitor = ConvergenceMonitor(spec, op, None, ports, [], SimpleNamespace(monitors={}), probes, 0.1, 30)
+    monitor = ConvergenceMonitor(
+        spec, op, None, ports, [], SimpleNamespace(monitors={}), probes, 0.1, 30
+    )
     field = np.ones((1, 1, 6))
     spectrum = np.ones((1, 1, 1), complex)
     monitor.spectra = lambda _: [(0, spectrum.copy())]
@@ -76,7 +128,7 @@ def test_both_criteria_and_complex_phase_must_hold_for_successive_checks():
 
 
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
-@pytest.mark.parametrize("method", ("rk4", "lts-ab3"))
+@pytest.mark.parametrize("method", ("rk4", "ab3", "lts-ab3"))
 def test_stopped_and_full_records(tmp_path, method):
     with h5py.File(pulse_case(tmp_path / "stop", policy(), method=method)) as stopped, h5py.File(
         pulse_case(tmp_path / "full", None, method=method)
@@ -84,22 +136,26 @@ def test_stopped_and_full_records(tmp_path, method):
         verify_stopped(stopped)
         trace = stopped["rxs/rx1/Ez"][:]
         reference = full["rxs/rx1/Ez"][:]
-        np.testing.assert_allclose(trace, reference[:len(trace)])
+        np.testing.assert_allclose(trace, reference[: len(trace)])
+        for key in ("ports/hard/Itotal", "ports/network/Inetwork"):
+            np.testing.assert_allclose(stopped[key][:], full[key][: len(trace)])
         for f in policy().frequencies:
             phase = np.exp(-2j * np.pi * f * np.arange(len(reference)) * full.attrs["dt"])
-            np.testing.assert_allclose(phase[:len(trace)] @ trace, phase @ reference, rtol=1e-3)
+            np.testing.assert_allclose(phase[: len(trace)] @ trace, phase @ reference, rtol=1e-3)
 
 
 @pytest.mark.gpu
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
-@pytest.mark.parametrize("method", ("rk4", "lts-ab3"))
+@pytest.mark.parametrize("method", ("rk4", "ab3", "lts-ab3"))
 def test_stopped_cuda_record(tmp_path, gpu_device, method):
-    with h5py.File(pulse_case(tmp_path / "cuda", policy(), gpu_device, method)) as stopped, h5py.File(
-        pulse_case(tmp_path / "cpu", policy(), method=method)
-    ) as reference:
+    with h5py.File(
+        pulse_case(tmp_path / "cuda", policy(), gpu_device, method)
+    ) as stopped, h5py.File(pulse_case(tmp_path / "cpu", policy(), method=method)) as reference:
         verify_stopped(stopped)
         assert stopped.attrs["Iterations"] == reference.attrs["Iterations"]
         for name in ("field_energy_J", "relative_dft_change"):
             actual = stopped[f"dgtd/convergence/{name}"][:]
             expected = reference[f"dgtd/convergence/{name}"][:]
-            np.testing.assert_allclose(actual, expected, rtol=1e-7, atol=1e-12 * max(expected[np.isfinite(expected)]))
+            np.testing.assert_allclose(
+                actual, expected, rtol=1e-7, atol=1e-12 * max(expected[np.isfinite(expected)])
+            )

@@ -6,9 +6,19 @@ from pathlib import Path
 import numpy as np
 
 import gprMax as g
+from gprMax.dgtd import STANDALONE_INTEGRATORS, SUBGRID_INTEGRATORS
 
 
-def build_scene(*, hybrid=False, preset="coarser", duration=3e-9, yee_ntff=None, mesh_file=None):
+def build_scene(
+    *,
+    hybrid=False,
+    preset="coarser",
+    duration=3e-9,
+    yee_ntff=None,
+    mesh_file=None,
+    integrator="auto",
+    copper=False,
+):
     if yee_ntff not in (None, "ramahi", "equivalent-current"):
         raise ValueError("Choose ramahi or equivalent-current for the exterior Yee NTFF")
     if yee_ntff and not hybrid:
@@ -31,15 +41,23 @@ def build_scene(*, hybrid=False, preset="coarser", duration=3e-9, yee_ntff=None,
         region = g.DGTDDomain(**bounds)
         region.add(g.PMLThickness(thickness_m=0.012))
     cad = "dgtd_horn_hybrid.geo" if hybrid else "dgtd_horn.geo"
+    boundaries = {"outer": "yee" if hybrid else "pec", "feed": "pec"}
+    if copper:
+        boundaries["pec"] = "copper"
+        region.add(
+            g.SurfaceImpedance(
+                id="copper", preset="copper", fit_frequency_range=(8e9, 12e9), fit_order=4
+            )
+        )
     region.add(
         g.GmshGeometry(
             mesh_file or Path(__file__).with_name(cad),
-            boundaries={"outer": "yee" if hybrid else "pec", "feed": "pec"},
+            boundaries=boundaries,
         )
     )
     if mesh_file is None:
         region.add(g.DGTDMesh(preset=preset, max_frequency=12e9))
-    region.add(g.DGTDSolver())
+    region.add(g.DGTDSolver(time_integrator=integrator))
     region.add(
         g.EigenmodeBand(
             id="band", fmin=8e9, fmax=12e9, points=41, frequencies=tuple(np.linspace(8e9, 12e9, 9))
@@ -111,6 +129,15 @@ if __name__ == "__main__":
     parser.add_argument("--gpu", type=int, help="CUDA device index (default is Cython/OpenMP)")
     parser.add_argument("--output", type=Path, default=Path("dgtd_horn"))
     parser.add_argument("--preset", choices=g.DGTDMesh.presets, default="coarser")
+    parser.add_argument(
+        "--copper", action="store_true", help="Fit copper impedance on the horn and guide walls"
+    )
+    parser.add_argument(
+        "--integrator",
+        choices=("auto",) + STANDALONE_INTEGRATORS + SUBGRID_INTEGRATORS,
+        default="auto",
+        help="Use verlet or lts-verlet with --hybrid",
+    )
     parser.add_argument("--ns", type=float, default=3.0, help="time window in nanoseconds")
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -120,6 +147,8 @@ if __name__ == "__main__":
         duration=args.ns * 1e-9,
         yee_ntff=args.yee_ntff,
         mesh_file=args.mesh_file,
+        integrator=args.integrator,
+        copper=args.copper,
     )
     options = {} if args.gpu is None else {"gpu": [args.gpu]}
     g.run(
@@ -128,5 +157,5 @@ if __name__ == "__main__":
         cpu_precision="double",
         gpu_precision="double",
         geometry_only=args.geometry_only,
-        **options
+        **options,
     )

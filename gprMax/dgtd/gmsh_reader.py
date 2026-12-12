@@ -8,10 +8,19 @@ from pathlib import Path
 import numpy as np
 
 
+def _physical_name(gmsh, dim, tag):
+    """Gmsh 4.11 can return signed group tags for reversed CAD surfaces.
+
+    The name belongs to the positive tag. Leave element connectivity intact
+    so the DG operator can orient each face relative to its tetrahedron.
+    """
+    return gmsh.model.getPhysicalName(dim, abs(int(tag)))
+
+
 def _match_rectangular_faces(gmsh, spacing, labels):
     """Impose one segment per Yee edge, followed by transfinite triangles."""
     for _, tag in gmsh.model.getPhysicalGroups(2):
-        if gmsh.model.getPhysicalName(2, tag) not in labels:
+        if _physical_name(gmsh, 2, tag) not in labels:
             continue
         for face in gmsh.model.getEntitiesForPhysicalGroup(2, tag):
             curves = gmsh.model.getBoundary([(2, face)], oriented=False)
@@ -43,7 +52,7 @@ def _entity_sizes(gmsh, sizing):
         groups = gmsh.model.getPhysicalGroupsForEntity(3, tag)
         if len(groups) != 1:
             raise ValueError(f"DGTD CAD volume {tag} requires one named physical material group")
-        name = gmsh.model.getPhysicalName(3, groups[0])
+        name = _physical_name(gmsh, 3, groups[0])
         material = sizing["materials"].get(name, name)
         if material not in sizing["media"]:
             raise ValueError(
@@ -51,7 +60,10 @@ def _entity_sizes(gmsh, sizing):
             )
         medium = sizing["media"][material]
         used_media[name] = dict(material=material, **medium)
-        volume_media[tag] = (tuple(medium["properties"]), tuple(medium.get("axis_material_ids", ())))
+        volume_media[tag] = (
+            tuple(medium["properties"]),
+            tuple(medium.get("axis_material_ids", ())),
+        )
         limits[3, tag] = medium["bulk_target_m"] / sizing["length_scale"]
     if not volume_media:
         raise ValueError("DGTD physics sizing requires CAD volumes")
@@ -62,14 +74,16 @@ def _entity_sizes(gmsh, sizing):
                 continue
             if dim == 2:
                 groups = gmsh.model.getPhysicalGroupsForEntity(*entity)
-                label = gmsh.model.getPhysicalName(2, groups[0]) if len(groups) else None
+                label = _physical_name(gmsh, 2, groups[0]) if len(groups) else None
                 condition = sizing["boundaries"].get(label, label)
                 wall = condition not in (None, "yee", "interface")
                 jump = len({volume_media[v] for v in owners[entity]}) > 1
                 if wall or jump:
                     limits[entity] *= sizing["interface_factor"]
                     if sizing.get("boundary_size") is not None:
-                        limits[entity] = min(limits[entity], sizing["boundary_size"] / sizing["length_scale"])
+                        limits[entity] = min(
+                            limits[entity], sizing["boundary_size"] / sizing["length_scale"]
+                        )
                     interface_count += int(jump)
                     wall_count += int(wall)
             boundary = gmsh.model.getBoundary([entity], combined=False, oriented=False)
@@ -92,7 +106,13 @@ def _entity_sizes(gmsh, sizing):
     report.update(
         materials=used_media, material_interface_surfaces=interface_count, wall_surfaces=wall_count
     )
-    report.update({key: sizing[key] for key in ("preset", "min_size", "max_size", "boundary_size") if sizing.get(key) is not None})
+    report.update(
+        {
+            key: sizing[key]
+            for key in ("preset", "min_size", "max_size", "boundary_size")
+            if sizing.get(key) is not None
+        }
+    )
     return limits, report
 
 
@@ -208,7 +228,10 @@ def extract(path, spacing=None, labels=(), export=None, sizing=None, solid_cad=N
             gmsh.open(str(path))
         else:
             import importlib.util
-            spec = importlib.util.spec_from_file_location("solid_cad", Path(__file__).with_name("solid_cad.py"))
+
+            spec = importlib.util.spec_from_file_location(
+                "solid_cad", Path(__file__).with_name("solid_cad.py")
+            )
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             gmsh.model.add("DG solids")
@@ -240,7 +263,7 @@ def extract(path, spacing=None, labels=(), export=None, sizing=None, solid_cad=N
                     raise ValueError(
                         f"Gmsh entity ({dim}, {entity}) needs one named physical group"
                     )
-                name = gmsh.model.getPhysicalName(dim, groups[0])
+                name = _physical_name(gmsh, dim, groups[0])
                 if not name or list(types) != [kind]:
                     raise ValueError(
                         f"DGTD requires named linear tetrahedra and triangles, got {name!r}, {types}"
@@ -258,7 +281,9 @@ def extract(path, spacing=None, labels=(), export=None, sizing=None, solid_cad=N
             result[key + "_group"] = np.concatenate(labels)
             result[key + "_names"] = np.array(names)
         if termination is not None:
-            result["termination_faces"] = np.asarray(result.get("termination_faces", []), dtype=int).reshape(-1, 3)
+            result["termination_faces"] = np.asarray(
+                result.get("termination_faces", []), dtype=int
+            ).reshape(-1, 3)
         result["gmsh_version"] = np.array(gmsh.__version__)
         if sizing_report is not None:
             result["mesh_sizing"] = np.array(json.dumps(sizing_report, sort_keys=True))

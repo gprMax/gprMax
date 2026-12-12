@@ -180,6 +180,19 @@ def run_block(path, method, gpu):
             p1=(0.005,) * 3, polarisation="x", resistance=200, waveform_id="pulse", id="feed"
         )
     )
+    # Exercise all four terminal types at once. The two finite resistances
+    # share x, while the constraint and dynamic load act on independent axes.
+    point = (0.005,) * 3
+    region.add(g.TransmissionLine(point, "x", 500, "pulse"))
+    region.add(g.VoltageSource(point, "y", 0, "pulse", id="hard"))
+    region.add(
+        g.RationalNetwork(
+            "circuit", conductance=0.004, capacitance=1e-14, poles=(-2e10,), residues=(2e7,)
+        )
+    )
+    region.add(g.NetworkTerminal(point, "z", "circuit", "load"))
+    region.add(g.NetworkExcitation("load", "pulse"))
+    region.add(g.NetworkPort("load", spectrum_limit="nyquist"))
     region.add(g.DGTDMesh(max_frequency=2.2e9, max_size=0.004))
     region.add(g.PMLThickness(thickness_m=0.001))
     region.add(g.DGTDSolver(time_integrator=method))
@@ -199,10 +212,27 @@ def run_block(path, method, gpu):
     with h5py.File(path.with_suffix(".h5")) as h:
         field = h["dgtd/final_fields"][:]
         assert np.isfinite(field).all() and np.max(abs(field)) > 0
-        return field
+        traces = [
+            h[name][:]
+            for name in (
+                "ports/feed/Vtotal",
+                "tls/tl1/Vtotal",
+                "ports/hard/Vtotal",
+                "ports/hard/Itotal",
+                "ports/load/Vtotal",
+                "ports/load/Inetwork",
+            )
+        ]
+        for trace in traces:
+            assert trace.shape == (30,) and np.isfinite(trace).all() and np.any(trace)
+        np.testing.assert_array_equal(traces[0], traces[1])
+        t = np.arange(30) * h.attrs["dt"]
+        np.testing.assert_allclose(traces[2], np.sin(2 * np.pi * 1e9 * t), atol=1e-14)
+        assert h["dgtd"].attrs["time_integrator"] == method
+        return [field, *traces]
 
 
-@pytest.mark.parametrize("method", ["rk4", "lts-ab3"])
+@pytest.mark.parametrize("method", ["rk4", "ab3", "lts-ab3"])
 def test_anisotropic_dispersive_solve(tmp_path, method):
     if find_spec("gmsh") is None:
         pytest.skip("requires Gmsh")
@@ -210,16 +240,19 @@ def test_anisotropic_dispersive_solve(tmp_path, method):
 
 
 @pytest.mark.gpu
-@pytest.mark.parametrize("method", ["rk4", "lts-ab3"])
+@pytest.mark.parametrize("method", ["rk4", "ab3", "lts-ab3"])
 def test_anisotropic_dispersive_cuda_parity(tmp_path, method, gpu_device):
     if find_spec("gmsh") is None:
         pytest.skip("requires Gmsh")
     expected = run_block(tmp_path / "cpu", method, None)
     actual = run_block(tmp_path / "gpu", method, [gpu_device])
-    np.testing.assert_allclose(actual, expected, rtol=5e-10, atol=np.max(abs(expected)) * 1e-12)
+    for result, reference in zip(actual, expected):
+        np.testing.assert_allclose(
+            result, reference, rtol=5e-10, atol=np.max(abs(reference)) * 1e-12
+        )
 
 
-def coupled_trace(tmp_path, gpu, mixed, *, dispersive=True, terminal=False):
+def coupled_trace(tmp_path, gpu, mixed, *, dispersive=True, terminal=None, lts=False):
     # Use a tagged CAD volume so the material mapping is exercised independently
     # of standalone solid generation. The main grid stays in vacuum.
     geo = tmp_path / "layer.geo"
@@ -227,6 +260,11 @@ def coupled_trace(tmp_path, gpu, mixed, *, dispersive=True, terminal=False):
         'SetFactory("OpenCASCADE");\nBox(1)={0,0,0,12,12,12};\n'
         's()=Boundary{Volume{1};};\nPhysical Volume("layer")={1};\nPhysical Surface("yee")={s()};\n'
     )
+    local = terminal == "point"
+    if lts or local:
+        # Force a short interior edge, leaving a second time tier in the bulk.
+        with geo.open("a") as cad:
+            cad.write("Point(99)={6,6,6}; Point(100)={6.4,6,6}; Point{99,100} In Volume{1};\n")
     scene = g.Scene()
     for obj in (
         g.Domain(p1=(0.09,) * 3),
@@ -252,18 +290,35 @@ def coupled_trace(tmp_path, gpu, mixed, *, dispersive=True, terminal=False):
     )
     # Keep the tetrahedra fixed when switching the poles on and off.
     region.add(g.DGTDMesh(preset=None, match_yee=True))
+    if lts:
+        region.add(g.DGTDSolver(time_integrator="lts-verlet"))
     scene.add(g.Waveform(wave_type="sine", freq=2e9, amp=1, id="s"))
     if terminal:
+        # Keep the point strictly inside a tetrahedron, away from the short edge.
+        point = (0.04123, 0.04252, 0.04151) if local else (0.042,) * 3
+        gap = None if local else terminal
         region.add(
             g.VoltageSource(
-                p1=(0.042,) * 3,
+                p1=point,
                 polarisation="x",
                 resistance=0,
                 waveform_id="s",
                 id="feed",
-                gap="layer",
+                gap=gap,
             )
         )
+        # A shared finite source/line and a dynamic load exercise the simultaneous
+        # solve in the Lorentz and Drude axes of the same dispersive gap.
+        region.add(g.VoltageSource(point, "y", 200, "s", id="finite", gap=gap))
+        region.add(g.TransmissionLine(point, "y", 500, "s", gap=gap))
+        region.add(
+            g.RationalNetwork(
+                "circuit", conductance=0.004, capacitance=1e-14, poles=(-2e10,), residues=(2e7,)
+            )
+        )
+        region.add(g.NetworkTerminal(point, "z", "circuit", "load", gap=gap))
+        region.add(g.NetworkExcitation("load", "s"))
+        region.add(g.NetworkPort("load", spectrum_limit="nyquist"))
     else:
         scene.add(g.HertzianDipole(p1=(0.042, 0.024, 0.042), polarisation="x", waveform_id="s"))
     # Offset the probe from the symmetry planes to observe all three components.
@@ -283,7 +338,10 @@ def coupled_trace(tmp_path, gpu, mixed, *, dispersive=True, terminal=False):
     )
     with h5py.File(path.with_suffix(".h5")) as h:
         dg = h["dgtd"]
-        assert dg.attrs["time_integrator"] == ("rk4" if terminal else "verlet")
+        assert dg.attrs["time_integrator"] == ("lts-verlet" if lts else "verlet")
+        if lts:
+            # The named gap spans this entire mesh and shares one voltage.
+            assert set(dg["element_time_stride"][:]) == ({1} if terminal == "layer" else {1, 2})
         (materials,) = json.loads(dg.attrs["constitutive_axes_xyz"])
         assert tuple(m["id"] for m in materials) == axes
         if dispersive:
@@ -294,8 +352,8 @@ def coupled_trace(tmp_path, gpu, mixed, *, dispersive=True, terminal=False):
         data = np.stack([dg[f"rxs/rx1/E{axis}"][:] for axis in "xyz"])
         assert np.isfinite(data).all() and np.all(np.max(abs(data), axis=1) > 0)
         if terminal:
-            # The gap is the entire 12 mm cube. At t=0 the field and all
-            # polarizations vanish, so I = epsilon_inf * volume/L^2 * dV/dt.
+            # At t=0 the field and all polarizations vanish, so
+            # I = epsilon_inf * volume/L^2 * dV/dt.
             port = dg["ports/feed"]
             fine_dt = dg.attrs["dt"]
             substeps = 2 * int(dg.attrs["substeps_per_half_step"])
@@ -306,9 +364,29 @@ def coupled_trace(tmp_path, gpu, mixed, *, dispersive=True, terminal=False):
             omega = 2 * np.pi * 2e9
             np.testing.assert_allclose(port["Vtotal"][:], np.sin(omega * time), atol=2e-13)
             current = port["Itotal"][:]
-            np.testing.assert_allclose(current[0], 2 * epsilon_0 * 0.012 * omega, rtol=1e-8)
-            assert np.isfinite(current).all()
-            return current, dg.attrs["mesh_sha256"]
+            scale = 0.012  # Whole 12 mm cube.
+            if local:
+                xyz = dg["vertices"][:][dg["tet"][:]]
+                edges = xyz[:, 1:] - xyz[:, :1]
+                b = np.linalg.solve(edges.transpose(0, 2, 1), (point - xyz[:, 0])[:, :, None])
+                (k,) = np.flatnonzero((b.min(axis=(1, 2)) > 0) & (b.sum(axis=(1, 2)) < 1))
+                if lts:
+                    assert dg["element_time_stride"][k] == 1
+                scale = abs(np.linalg.det(edges[k])) / (6 * np.ptp(xyz[k, :, 0]) ** 2)
+            np.testing.assert_allclose(current[0], 2 * epsilon_0 * scale * omega, rtol=1e-8)
+            np.testing.assert_array_equal(dg["ports/finite/Vtotal"], dg["tls/tl1/Vtotal"])
+            traces = np.column_stack(
+                (
+                    current,
+                    dg["ports/finite/Vtotal"][:],
+                    dg["ports/finite/Itotal"][:],
+                    dg["tls/tl1/Itotal"][:],
+                    dg["ports/load/Vtotal"][:],
+                    dg["ports/load/Inetwork"][:],
+                )
+            )
+            assert np.isfinite(traces).all() and np.all(np.max(abs(traces), axis=0) > 0)
+            return traces, dg.attrs["mesh_sha256"]
         return data, dg.attrs["mesh_sha256"]
 
 
@@ -324,43 +402,60 @@ def test_coupled_dispersive_medium(tmp_path, mixed):
 @pytest.mark.gpu
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 @pytest.mark.parametrize("mixed", [False, True], ids=["debye", "debye-lorentz-drude"])
-def test_coupled_dispersive_cuda_parity(tmp_path, gpu_device, mixed):
-    expected, cpu_mesh = coupled_trace(tmp_path, None, mixed)
-    actual, gpu_mesh = coupled_trace(tmp_path, [gpu_device], mixed)
+@pytest.mark.parametrize("lts", [False, True])
+def test_coupled_dispersive_cuda_parity(tmp_path, gpu_device, mixed, lts):
+    expected, cpu_mesh = coupled_trace(tmp_path, None, mixed, lts=lts)
+    actual, gpu_mesh = coupled_trace(tmp_path, [gpu_device], mixed, lts=lts)
     assert gpu_mesh == cpu_mesh
     np.testing.assert_allclose(actual, expected, rtol=5e-9, atol=1e-11)
 
 
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
-def test_dgtd_subgrid_hard_port_with_mixed_dispersion(tmp_path, monkeypatch):
-    from gprMax.dgtd.native_ports import NativePorts
-    from gprMax.dgtd.rk4 import RK_C
+@pytest.mark.parametrize("lts", [False, True])
+def test_dgtd_subgrid_hard_port_with_mixed_dispersion(tmp_path, monkeypatch, lts):
+    from gprMax.dgtd.verlet import VerletTerminals
 
-    control, control_mesh = coupled_trace(tmp_path, None, True, terminal=True, dispersive=False)
+    control, control_mesh = coupled_trace(
+        tmp_path, None, True, terminal="layer", dispersive=False, lts=lts
+    )
     calls = []
-    stage = NativePorts.stage
+    advance = VerletTerminals.advance
 
-    def record(ports, time, a, b, dt):
-        calls.append((time, dt))
-        stage(ports, time, a, b, dt)
+    def record(ports, start, end):
+        calls.append((start, end))
+        advance(ports, start, end)
 
-    monkeypatch.setattr(NativePorts, "stage", record)
-    current, mesh = coupled_trace(tmp_path, None, True, terminal=True)
+    monkeypatch.setattr(VerletTerminals, "advance", record)
+    traces, mesh = coupled_trace(tmp_path, None, True, terminal="layer", lts=lts)
     assert mesh == control_mesh
-    assert np.linalg.norm(current - control) > 1e-3 * np.linalg.norm(control)
+    change = np.linalg.norm(traces - control, axis=0)
+    assert np.all(change > 1e-3 * np.linalg.norm(control, axis=0))
     with h5py.File(tmp_path / "host_cpu.h5") as h:
         dt = h["dgtd"].attrs["dt"]
         n = 2 * int(h["dgtd"].attrs["substeps_per_half_step"])
-    times, steps = np.asarray(calls).T
-    expected = (np.arange(len(current) * n)[:, None] + RK_C) * dt
-    np.testing.assert_allclose(times, expected.ravel(), rtol=1e-15)
-    np.testing.assert_array_equal(steps, dt)
+    start, end = np.asarray(calls).T
+    expected = np.arange(len(traces) * n + 1) * dt
+    np.testing.assert_allclose(start, expected[:-1], rtol=1e-15)
+    np.testing.assert_allclose(end, expected[1:], rtol=1e-15)
 
 
 @pytest.mark.gpu
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
-def test_dgtd_subgrid_hard_port_with_mixed_dispersion_cuda(tmp_path, gpu_device):
-    cpu, cpu_mesh = coupled_trace(tmp_path, None, True, terminal=True)
-    gpu, gpu_mesh = coupled_trace(tmp_path, [gpu_device], True, terminal=True)
+@pytest.mark.parametrize("lts, gap", [(False, "layer"), (True, "layer"), (True, "point")])
+def test_dgtd_subgrid_hard_port_with_mixed_dispersion_cuda(tmp_path, gpu_device, lts, gap):
+    cpu, cpu_mesh = coupled_trace(tmp_path, None, True, terminal=gap, lts=lts)
+    gpu, gpu_mesh = coupled_trace(tmp_path, [gpu_device], True, terminal=gap, lts=lts)
     assert cpu_mesh == gpu_mesh
     np.testing.assert_allclose(gpu, cpu, rtol=5e-9, atol=1e-11)
+
+
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
+def test_two_rate_dispersive_terminal_traces(tmp_path):
+    """Check all four terminal types next to dispersive elements advancing at 2h."""
+    reference, mesh = coupled_trace(tmp_path, None, True, terminal="point")
+    local, local_mesh = coupled_trace(tmp_path, None, True, terminal="point", lts=True)
+    assert local_mesh == mesh
+    # The larger step changes propagation. Limit the relative L2 error on
+    # each terminal separately so a large voltage cannot mask a current error.
+    error = np.linalg.norm(local - reference, axis=0) / np.linalg.norm(reference, axis=0)
+    assert (error < 0.01).all(), error

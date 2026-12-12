@@ -1,8 +1,8 @@
 """Compare WR-90 horn reflection and directivity. Fresh HDF5 traces can replace archived gprMax curves."""
 
 import argparse
-from pathlib import Path
 import sys
+from pathlib import Path
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -10,7 +10,6 @@ if not __package__:
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-
 
 DATA = Path(__file__).resolve().parent
 STYLES = {"COMSOL": "k.-", "gprMax FDTD": "C1-.", "gprMax DGTD": "C0--"}
@@ -21,44 +20,77 @@ def read_run(path, solver):
 
     run = gprmax_results(path)
     s = run["s"]
-    reflection = pd.DataFrame(dict(frequency_Hz=run["port_f"], solver=solver,
-                                   S11_real=s.real, S11_imag=s.imag, S11_dB=20 * np.log10(abs(s))))
+    reflection = pd.DataFrame(
+        dict(
+            frequency_Hz=run["port_f"],
+            solver=solver,
+            S11_real=s.real,
+            S11_imag=s.imag,
+            S11_dB=20 * np.log10(abs(s)),
+        )
+    )
     cuts = []
     for idx, frequency in enumerate(FREQUENCIES):
         for plane, azimuth in (("E", 90), ("H", 0)):
             angles, values = cut(run, idx, azimuth)
-            cuts.append(pd.DataFrame(dict(frequency_Hz=frequency, solver=solver, plane=plane,
-                                          signed_theta_deg=angles, directivity_dBi=values)))
+            cuts.append(
+                pd.DataFrame(
+                    dict(
+                        frequency_Hz=frequency,
+                        solver=solver,
+                        plane=plane,
+                        signed_theta_deg=angles,
+                        directivity_dBi=values,
+                    )
+                )
+            )
     return reflection, pd.concat(cuts), dict(zip(FREQUENCIES, run["power_fraction"]))
 
 
 def compare(output, runs=()):
-    reflection, cuts = (pd.read_csv(DATA / name, float_precision="round_trip") for name in ("s11.csv", "far_field_cuts.csv"))
-    metrics = pd.read_csv(DATA / "metrics.csv", float_precision="round_trip")
+    # Preserve the archived solver rows exactly when refreshing one set of curves.
+    options = {"float_precision": "round_trip"} if int(pd.__version__.split(".")[0]) < 3 else {}
+    reflection, cuts = (
+        pd.read_csv(DATA / name, **options) for name in ("s11.csv", "far_field_cuts.csv")
+    )
+    metrics = pd.read_csv(DATA / "metrics.csv", **options)
     for solver, path in runs:
         new_s, new_cuts, power_fraction = read_run(path, solver)
         # Use the same angular interval as the archived FEM main-beam comparison.
         for index, row in metrics[metrics.solver == solver].iterrows():
             selection = (cuts.frequency_Hz == row.frequency_Hz) & (cuts.plane == row.plane)
             reference = cuts[selection & (cuts.solver == "COMSOL")].set_index("signed_theta_deg")
-            sample = new_cuts[(new_cuts.frequency_Hz == row.frequency_Hz) &
-                              (new_cuts.plane == row.plane)].set_index("signed_theta_deg")
-            angles = reference.index[reference.index.to_series().between(row.beam_min_deg, row.beam_max_deg)]
+            sample = new_cuts[
+                (new_cuts.frequency_Hz == row.frequency_Hz) & (new_cuts.plane == row.plane)
+            ].set_index("signed_theta_deg")
+            angles = reference.index[
+                reference.index.to_series().between(row.beam_min_deg, row.beam_max_deg)
+            ]
             if len(angles) != row.beam_sample_count:
                 raise ValueError("Incomplete COMSOL main-beam angular cut")
-            error = (
-                sample.loc[angles, "directivity_dBi"] - reference.loc[angles, "directivity_dBi"]
+            error = sample.loc[angles, "directivity_dBi"] - reference.loc[angles, "directivity_dBi"]
+            metrics.loc[
+                index,
+                [
+                    "boresight_dBi",
+                    "main_beam_rms_error_dB",
+                    "main_beam_max_error_dB",
+                    "radiated_to_accepted",
+                ],
+            ] = (
+                sample.at[0, "directivity_dBi"],
+                np.sqrt(np.mean(error**2)),
+                np.max(abs(error)),
+                power_fraction[row.frequency_Hz],
             )
-            metrics.loc[index, ["boresight_dBi", "main_beam_rms_error_dB", "main_beam_max_error_dB",
-                                "radiated_to_accepted"]] = (sample.at[0, "directivity_dBi"],
-                    np.sqrt(np.mean(error**2)), np.max(abs(error)), power_fraction[row.frequency_Hz])
 
         for ref in reflection[reflection.solver == "COMSOL"].itertuples():
             mask = np.isclose(new_s.frequency_Hz, ref.frequency_Hz, atol=1, rtol=0)
             trial = new_s.loc[mask]
             new_s.loc[mask, "S11_dB_minus_FEM_dB"] = trial.S11_dB - ref.S11_dB
             new_s.loc[mask, "abs_complex_S11_minus_FEM"] = np.hypot(
-                trial.S11_real - ref.S11_real, trial.S11_imag - ref.S11_imag)
+                trial.S11_real - ref.S11_real, trial.S11_imag - ref.S11_imag
+            )
         reflection = pd.concat([reflection[reflection.solver != solver], new_s])
         cuts = pd.concat([cuts[cuts.solver != solver], new_cuts])
     for table in (reflection, cuts):
@@ -71,15 +103,19 @@ def compare(output, runs=()):
 
     fig, axes = plt.subplots(2, 5, figsize=(15, 6), sharex=True, sharey=True, layout="constrained")
     for ax_row, plane in zip(axes, ("E", "H")):
-        for ax, (frequency, group) in zip(ax_row, cuts[cuts.plane == plane].groupby("frequency_Hz")):
+        for ax, (frequency, group) in zip(
+            ax_row, cuts[cuts.plane == plane].groupby("frequency_Hz")
+        ):
             for name, style in STYLES.items():
                 rows = group[group.solver == name]
                 ax.plot(rows.signed_theta_deg, rows.directivity_dBi, style, label=name, ms=2)
             ax.set(title=f"{frequency / 1e9:g} GHz · {plane}-plane", xticks=(-180, -90, 0, 90, 180))
-            ax.grid(alpha=.25)
+            ax.grid(alpha=0.25)
     fig.supxlabel("Signed angle from boresight (°)")
     fig.supylabel("Directivity (dBi)")
-    fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="outside lower center", ncol=len(STYLES))
+    fig.legend(
+        *axes[0, 0].get_legend_handles_labels(), loc="outside upper center", ncol=len(STYLES)
+    )
     fig.savefig(output / "patterns.png", dpi=140)
     plt.close(fig)
 
@@ -88,7 +124,7 @@ def compare(output, runs=()):
         rows = reflection[reflection.solver == name]
         ax.plot(rows.frequency_Hz / 1e9, rows.S11_dB, style, label=name)
     ax.set(xlabel="Frequency (GHz)", ylabel="Input reflection (dB)")
-    ax.grid(alpha=.25)
+    ax.grid(alpha=0.25)
     ax.legend()
     fig.savefig(output / "reflection.png", dpi=150)
     plt.close(fig)

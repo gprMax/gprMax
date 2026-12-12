@@ -5,14 +5,36 @@ import logging
 from pathlib import Path
 
 import gprMax as g
+from gprMax.dgtd import STANDALONE_INTEGRATORS, SUBGRID_INTEGRATORS
 
 
 def case_parser(script, description):
     default = Path("runs") / Path(script).resolve().parent.name
     parser = argparse.ArgumentParser(description=description)
-    parser.add_argument("--output", type=Path, default=default, help=f"Output directory (default: {default})")
-    parser.add_argument("--gpu", type=int, metavar="INDEX", help="CUDA device index (default: Cython/OpenMP)")
-    parser.add_argument("--geometry-only", action="store_true", help="Build geometry without time stepping")
+    parser.add_argument(
+        "--output", type=Path, default=default, help=f"Output directory (default: {default})"
+    )
+    parser.add_argument(
+        "--gpu", type=int, metavar="INDEX", help="CUDA device index (default: Cython/OpenMP)"
+    )
+    parser.add_argument(
+        "--geometry-only", action="store_true", help="Build geometry without time stepping"
+    )
+    return parser
+
+
+def dgtd_parser(script, description, *, allow_subgrid=False):
+    parser = case_parser(script, description)
+    choices = ("auto",) + STANDALONE_INTEGRATORS
+    if allow_subgrid:
+        choices += SUBGRID_INTEGRATORS
+    parser.add_argument(
+        "--integrator",
+        choices=choices,
+        default="auto",
+        help="Standalone default is rk4"
+        + (". Use verlet or lts-verlet with --coupled" if allow_subgrid else ""),
+    )
     return parser
 
 

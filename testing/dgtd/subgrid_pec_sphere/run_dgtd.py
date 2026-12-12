@@ -20,6 +20,7 @@ def build_scene(
     spacing=SPACING,
     boundary_size=0.004,
     host_courant=0.5,
+    integrator="verlet",
     match_yee=False,
     azimuth=0,
     polar_angle=90,
@@ -69,7 +70,7 @@ def build_scene(
             match_yee=match_yee,
         )
     )
-    region.add(g.DGTDSolver(field_order=order))
+    region.add(g.DGTDSolver(field_order=order, time_integrator=integrator))
     scene.add(region)
 
     return scene
@@ -82,6 +83,7 @@ if __name__ == "__main__":
     parser.add_argument("--spacing-mm", type=float, default=2.5)
     parser.add_argument("--boundary-mm", type=float, default=4.0)
     parser.add_argument("--host-courant", type=float, default=0.5)
+    parser.add_argument("--integrator", choices=("verlet", "lts-verlet"), default="verlet")
     parser.add_argument("--match-yee", action="store_true")
     parser.add_argument(
         "--azimuth",
@@ -126,6 +128,7 @@ if __name__ == "__main__":
         spacing=1e-3 * args.spacing_mm,
         boundary_size=1e-3 * args.boundary_mm,
         host_courant=args.host_courant,
+        integrator=args.integrator,
         match_yee=args.match_yee,
         azimuth=args.azimuth,
         polar_angle=args.polar_angle,

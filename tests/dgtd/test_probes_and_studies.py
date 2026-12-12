@@ -50,7 +50,7 @@ def test_polynomial_receivers_and_snapshots(tmp_path):
         np.testing.assert_allclose(h["Hx"][:], -polynomial(*coords))
 
 
-def run_study(tmp_path, gpu=None):
+def run_study(tmp_path, method, gpu=None):
     if find_spec("gmsh") is None:
         pytest.skip("requires the Gmsh mesher")
     geo = tmp_path / "guide.geo"
@@ -61,7 +61,7 @@ def run_study(tmp_path, gpu=None):
     region = g.DGTDDomain()
     region.add(g.GmshGeometry(geo, length_scale=1e-3))
     region.add(g.DGTDMesh("coarse", min_size=0.004, max_size=0.006, max_frequency=12e9))
-    region.add(g.DGTDSolver(field_order=1))
+    region.add(g.DGTDSolver(field_order=1, time_integrator=method))
     region.add(g.EigenmodeBand(id="band", fmin=8e9, fmax=12e9, points=3))
     for number, z, direction in ((1, 0, "+"), (2, 0.015, "-")):
         region.add(
@@ -115,6 +115,7 @@ def run_study(tmp_path, gpu=None):
         assert s.shape == (3, 2, 2) and np.isfinite(s).all()
     for i in (1, 2):
         with h5py.File(tmp_path / f"demo{i}.h5") as h:
+            assert h["dgtd"].attrs["time_integrator"] == method
             assert h["study"].attrs["GeometryReused"] == (i == 2)
             assert np.max(abs(h["rxs/rx1/Ey"][:])) > 0
             with h5py.File(tmp_path / f"demo{i}_snaps/probe.h5") as snap:
@@ -134,25 +135,38 @@ def run_study(tmp_path, gpu=None):
     return s
 
 
-@pytest.fixture(scope="module")
-def cpu_study(tmp_path_factory):
-    return run_study(tmp_path_factory.mktemp("cpu_two_port"))
+@pytest.fixture(scope="module", params=["rk4", "ab3", "lts-ab3"])
+def cpu_study(tmp_path_factory, request):
+    return request.param, run_study(tmp_path_factory.mktemp("cpu_two_port"), request.param)
 
 
 @pytest.mark.integration
 def test_standalone_eigenmode_study(cpu_study):
-    assert cpu_study.shape == (3, 2, 2)
+    _, scattering = cpu_study
+    assert scattering.shape == (3, 2, 2)
 
 
 @pytest.mark.integration
 @pytest.mark.gpu
 def test_standalone_eigenmode_study_cuda(tmp_path, gpu_device, cpu_study):
-    np.testing.assert_allclose(cpu_study, run_study(tmp_path, gpu_device), rtol=2e-7, atol=1e-9)
+    method, scattering = cpu_study
+    np.testing.assert_allclose(
+        scattering, run_study(tmp_path, method, gpu_device), rtol=2e-7, atol=1e-9
+    )
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("geometry_only", [True, False], ids=["export", "study"])
-def test_coupled_virtual_guide(tmp_path, geometry_only):
+@pytest.mark.parametrize(
+    "method, geometry_only, device",
+    [
+        ("verlet", True, None),
+        ("verlet", False, None),
+        ("lts-verlet", False, None),
+        pytest.param("verlet", False, "cuda", marks=pytest.mark.gpu),
+        pytest.param("lts-verlet", False, "cuda", marks=pytest.mark.gpu),
+    ],
+)
+def test_coupled_virtual_guide(tmp_path, method, geometry_only, device, request):
     if find_spec("gmsh") is None:
         pytest.skip("requires the Gmsh mesher")
     scene = g.Scene()
@@ -169,7 +183,7 @@ def test_coupled_virtual_guide(tmp_path, geometry_only):
     region = g.SubGridDGTD(p1=lo, p2=hi, id="feed")
     region.add(g.Box(p1=lo, p2=hi, material_id="free_space"))
     region.add(g.DGTDMesh("coarse", max_frequency=10e9, min_size=0.003, max_size=0.007))
-    region.add(g.DGTDSolver(field_order=1))
+    region.add(g.DGTDSolver(field_order=1, time_integrator=method))
     region.add(g.EigenmodeBand(id="b", fmin=10e9, fmax=10e9, points=1))
     region.add(
         g.EigenmodePort(
@@ -206,10 +220,12 @@ def test_coupled_virtual_guide(tmp_path, geometry_only):
         hide_progress_bars=True,
         log_level=40,
         cpu_precision="double",
+        gpu_precision="double",
+        gpu=[request.getfixturevalue("gpu_device")] if device else None,
     )
     with h5py.File(tmp_path / "coupled.h5") as h:
         assert h["dgtd"].attrs["coupling"] == "dgtd_subgrid"
-        assert h["dgtd"].attrs["time_integrator"] == "rk4"
+        assert h["dgtd"].attrs["time_integrator"] == method
         assert h["dgtd/eigenmode_ports/port1"].attrs["Termination"] == "VirtualWaveguide"
         assert np.max(abs(h["dgtd/rxs/rx1/Ey"][:])) > 0
         assert np.isfinite(h["study/eigenmode_response/S_column"][:]).all()

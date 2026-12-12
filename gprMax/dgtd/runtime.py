@@ -1,11 +1,10 @@
 """Advance a tetrahedral DGTD subgrid and its adjacent Yee magnetic samples."""
 
-import json
 import logging
 import math
 import tempfile
 from copy import copy
-from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,13 +12,12 @@ import h5py
 import numpy as np
 
 import gprMax.config as config
-from gprMax.impedance_surfaces import surface_impedance_model_to_geometry_metadata
 
 from .backends import CUDA
 from .coupling import YeeCoupling
 from .cuda_graph import capture
+from .mesh_output import MeshOutput
 from .operator import DGOperator, read_mesh
-from .rk4 import RK_C, RK4Stepper
 
 logger = logging.getLogger(__name__)
 
@@ -55,97 +53,72 @@ class DGGeometry:
             spec, grid.dl, materials=materials, export=config.sim_config.args.geometry_only
         )
         eps0 = config.sim_config.em_consts["e0"]
+        from .lts import backing_jump_limit, verlet_strides
         from .mode_output import export_port_fields
-        from .vector_port import physical_backing_step_limit
+        from .vector_port import backing_profile
         from .virtual_guide import attach_virtual_guides
 
         attach_virtual_guides(mesh, spec, region.runtime_children)
         self.op = op = DGOperator(
             mesh, spec, materials, grid.surface_impedance_models, eps0, config.m0
         )
-        # Imported meshes can refer to a wall model by its physical surface name.
-        # Resolve it once the operator knows which faces have a fitted law.
-        if len(op.wall_coeff) > 1 and spec.time_integrator == "verlet":
-            if region.solver.time_integrator == "verlet":
-                raise ValueError("Impedance walls in a DGTD subgrid require RK4")
-            grid.dgtd = spec = replace(spec, time_integrator="rk4")
         self.integrator = spec.time_integrator
-        if self.integrator == "verlet":
-            # Negative wall indices select centered traces at interior faces and
-            # ideal walls. Native RK4 port and plane-wave lifts use upwind traces.
-            op.wall[:, :, 0][op.plus[:, :, 0] >= -2] = -1
+        # Preserve impedance indices for the aperture solver and the wall
+        # midpoint maps. Interior faces and ideal walls use centered traces.
+        op.wall[:, :, 0][(op.plus[:, :, 0] >= -2) & (op.wall[:, :, 0] == 0)] = -1
         self.link = YeeCoupling(op, grid, eps0)
-        edge_omega = self.link.prepare_exchange(op, grid.dt, self.integrator)
+        edge_omega = self.link.prepare_exchange(op, grid.dt)
         # Reserve room for the DG volume curl as well as the shared edges.
-        # Both integrators advance the same edge subsystem on the fine clock.
+        # All subgrid integrators advance the edge subsystem on the fine clock.
         edge_dt_limit = spec.courant / edge_omega
-        limit = physical_backing_step_limit(
-            op, region.runtime_children, min(op.dt_limit, edge_dt_limit)
-        )
+        peak, fast = backing_profile(op, region.runtime_children)
+        limit = min(op.dt_limit, edge_dt_limit, backing_jump_limit(op, fast))
+        if peak.any():
+            limit = min(limit, 1 / peak.max())
         self.steps = max(1, math.ceil(grid.dt / (2 * limit)))
         self.dt = grid.dt / (2 * self.steps)
-        op.prepare_walls(self.dt, RK_C)
+        self.strides = None
+        if self.integrator == "lts-verlet":
+            # Each pair must finish before the exterior Yee impulse. Keep
+            # the original clock when there are no eligible slow columns.
+            pairs = (self.steps + 1) // 2
+            fine_dt = grid.dt / (4 * pairs)
+            self.strides = verlet_strides(op, fine_dt, fast=fast, objects=region.runtime_children)
+            if np.any(self.strides == 2):
+                self.steps, self.dt = 2 * pairs, fine_dt
         export_port_fields(
             region.runtime_children, op, grid.dt, config.get_model_config().output_file_path
         )
-        wall_names = set(str(s) for s in mesh["tri_names"])
-        boundaries = {s: spec.boundaries.get(s, s) for s in sorted(wall_names)}
-        wall_ids = {name: getattr(val, "ID", val) for name, val in boundaries.items()}
-        wall_hashes = {}
-        self.impedance_models = {}
-        for name, val in boundaries.items():
-            law = grid.surface_impedance_models.get(val) if isinstance(val, str) else val
-            if law is not None:
-                wall_hashes[name] = law.model_hash
-                self.impedance_models[name] = surface_impedance_model_to_geometry_metadata(law)
-        from .bulk import mapped_materials
-
-        mappings = mapped_materials(spec)
-        table = {m.ID: (m.er, m.se, m.mr, m.sm) for m in materials}
-        materials = {str(s): mappings.get(str(s), str(s)) for s in mesh["tet_names"]}
-        self.volume_properties = np.array(
-            [table[materials[str(name)]] for name in mesh["tet_names"]]
+        self.mesh_output = MeshOutput(
+            region.id, mesh, spec, op, materials, grid.surface_impedance_models
         )
-        self.metadata = {
-            "id": region.id,
-            "geometry": str(spec.geometry) if spec.geometry else "native Gmsh solids",
-            "gmsh_version": str(mesh["gmsh_version"]),
-            "mesh_sha256": op.mesh_hash,
-            "length_scale": spec.length_scale,
-            "origin": spec.origin,
-            "order": spec.order,
-            "tetrahedra": op.k,
-            "physical_tetrahedra": op.physical_count,
-            "nodes_per_element": op.n,
-            "substeps_per_half_step": self.steps,
-            "edge_dt_limit": edge_dt_limit,
-            "dt": self.dt,
-            "courant": spec.courant,
-            "time_integrator": spec.time_integrator,
-            "yee_host": "main",
-            "coupling": "dgtd_subgrid",
-            "interface_flux": "alternating",
-            "interface_time": "symmetric",
-            "interior_flux": "centered" if self.integrator == "verlet" else "upwind",
-            "yee_trace": "mass_corrected",
-            "yee_exchange": "dgtd_subgrid",
-            "exchange_filter_s2": self.link.filter_weight,
-            "magnetic_space": "nodal",
-            "match_yee": spec.match_yee,
-            "mesh_mode": "imported"
-            if spec.geometry and spec.geometry.suffix.lower() == ".msh"
-            else "cad",
-            "materials": json.dumps(materials),
-            "constitutive_axes_xyz": json.dumps(op.bulk.material_metadata()),
-            "boundaries": json.dumps(wall_ids),
-            "impedance_sha256": json.dumps(wall_hashes),
-        }
+        self.metadata = self.mesh_output.metadata
+        self.metadata.update(
+            {
+                "substeps_per_half_step": self.steps,
+                "edge_dt_limit": edge_dt_limit,
+                "dt": self.dt,
+                "integration_dt": self.dt,
+                "yee_host": "main",
+                "coupling": "dgtd_subgrid",
+                "interface_flux": "alternating",
+                "interface_time": "symmetric",
+                "interior_flux": "centered",
+                "yee_trace": "mass_corrected",
+                "yee_exchange": "dgtd_subgrid",
+                "exchange_filter_s2": self.link.filter_weight,
+                "magnetic_space": "nodal",
+                "match_yee": spec.match_yee,
+            }
+        )
         self.native_output = None
-        if spec.solid_cad is not None:
-            self.metadata["cad_model"] = json.dumps(spec.solid_cad)
-        if "mesh_sizing" in mesh:
-            self.metadata["mesh_mode"] = "physics"
-            self.metadata["mesh_sizing"] = str(mesh["mesh_sizing"])
+        if self.strides is not None:
+            self.metadata["slow_tetrahedra"] = int(np.count_nonzero(self.strides == 2))
+            logger.info(
+                "DGTD subgrid LTS: %d of %d electric elements use 2h",
+                self.metadata["slow_tetrahedra"],
+                op.k,
+            )
         logger.info(
             "DGTD %s: %d tetrahedra, P%d, %d substeps per Yee half step, dt=%g s",
             grid.name,
@@ -170,25 +143,10 @@ class DGGeometry:
             temporary.unlink(missing_ok=True)
 
     def write_hdf5(self, group, backend):
-        from .virtual_guide import write_guide_ranges
-
-        write_guide_ranges(group, self.op)
-        group.attrs.update(self.metadata)
+        self.mesh_output.write(group)
         group.attrs["backend"] = backend
-        for key in ("vertices", "tet", "tri", "tet_group", "tri_group"):
-            group.create_dataset(key, data=self.mesh[key], compression="gzip", shuffle=True)
-        for key in ("tet_names", "tri_names"):
-            group[key] = [str(name) for name in self.mesh[key]]
-        group["vertices"].attrs["units"] = "m"
-        volume = group.create_dataset("volume_properties", data=self.volume_properties)
-        volume.attrs["columns"] = [
-            "relative_permittivity",
-            "electric_conductivity_S_per_m",
-            "relative_permeability",
-            "magnetic_conductivity_ohm_per_m",
-        ]
-        if self.impedance_models:
-            group["impedance_models"] = json.dumps(self.impedance_models)
+        if self.strides is not None:
+            group.create_dataset("element_time_stride", data=self.strides, compression="gzip")
         if self.native_output is not None:
             self.native_output.seek(0)
             with h5py.File(self.native_output, "r") as results:
@@ -213,7 +171,6 @@ class DGTDRuntime:
         self.ports = self.ntff = None
         self.incident = []
         self.field_monitors = None
-        self.fine_index = 0
         self.host_dt = grid.dt
         region = grid.dgtd_region
         if region.runtime_children:
@@ -225,10 +182,6 @@ class DGTDRuntime:
             from .native_ports import NativePorts
             from .plane_wave import bind_plane_waves
 
-            # Each solve gets its own modal boundary rows, including when a
-            # geometry-fixed sweep reuses the unexcited operator and mesh.
-            op = copy(op)
-            op.wall, op.wall_coeff = op.wall.copy(), op.wall_coeff.copy()
             children = getattr(grid, "dgtd_case_children", region.runtime_children)
             self.ports = NativePorts(
                 children,
@@ -241,6 +194,7 @@ class DGTDRuntime:
                 {w.ID: w for w in grid.waveforms},
                 integration_dt=self.dt,
                 network_models=getattr(grid, "rationalnetworkmodels", None),
+                verlet=True,
             )
             absorber_nodes = self.ports.assert_outside_pml(op, ())
             other_sources = self.ports.has_port_source or any(
@@ -292,7 +246,35 @@ class DGTDRuntime:
 
         trace = backend.zeros(link.drive.shape[0])
         flux = None if isinstance(backend, CUDA) else backend.zeros(op.k * 4 * op.nf * 6)
-        self.maxwell = backend.maxwell(op, state, trace, flux, rhs)
+        self.histories = []
+        self.walls = []
+        self.backing = None
+        layers = [p.pml for p in self.ports.modal] if self.ports else []
+        if layers or len(op.wall_coeff) > 1:
+            # Keep the original modal aperture and wall laws intact when a
+            # study reuses this geometry. The explicit curl sees a centered
+            # PEC base at impedance walls. Their voltage is solved separately.
+            op = copy(op)
+            op.wall = op.wall.copy()
+            op.wall[op.wall[:, :, 0] > 0] = (-2, 0, 0)
+            op.dynamic_laws, op.history_size, op.wall_coeff = {}, 0, np.zeros(1)
+        if self.ports and len(self.ports.backing_nodes):
+            from .native_pml import VerletBacking
+
+            self.backing = VerletBacking(
+                backend, op, layers, volume, rhs[: op.size], flux, trace, self.dt
+            )
+            self.histories.extend(layer.q for layer in layers if len(layer.node_ids))
+        if len(geometry.op.wall_coeff) > 1:
+            from .verlet_walls import bind_walls
+
+            self.walls = bind_walls(
+                backend, geometry.op, volume, rhs[: op.size], self.dt / 2, self.backing, layers
+            )
+            self.histories.extend(w.history for w in self.walls if w.history is not None)
+        nested = geometry.integrator == "lts-verlet" and np.any(geometry.strides == 2)
+        if not nested or (self.ports and self.ports.needs_rate):
+            self.maxwell = backend.maxwell(op, state, trace, flux, rhs)
         self.read_e = backend.fields(grid, "E", link.edge_ids, edges, store=False)
         self.write_e = backend.fields(grid, "E", link.edge_ids, edges, store=True)
         self.drive = backend.matrix(link.drive, edges, trace)
@@ -328,37 +310,77 @@ class DGTDRuntime:
                 ),
             )
         self.write_h = backend.fields(grid, "H", link.h_ids, published_h, store=True)
-        self.histories = []
-        self.rk = None
-        if geometry.integrator == "verlet":
-            self.shear = backend.verlet_stage(state, rhs, op.size)
-            self.fast_faraday = backend.matrix((self.dt / 2) * link.faraday_shared, edges, impulse)
-            self.electric_material, self.magnetic_material, self.histories = op.bulk.bind_verlet(
-                backend, op, volume, rhs[: op.size], self.dt
+        self.sources = None
+        self.terminals = None
+        if self.ports and (self.ports.lumped or self.ports.networks):
+            from .verlet import VerletTerminals
+
+            self.terminals = VerletTerminals(self.ports, self.dt, 2 * self.steps)
+            self.histories.extend(p.x for p in self.ports.networks)
+        if (self.ports and self.ports.modal) or self.incident:
+            from .verlet import VerletSources
+
+            self.sources = VerletSources(self.ports, self.incident, self)
+        self.fast_faraday = backend.matrix((self.dt / 2) * link.faraday_shared, edges, impulse)
+        if nested:
+            from .lts import nested_verlet
+
+            # CUDA kernels below retain pointers into slices of this allocation.
+            self.rhs = rhs
+            self.edge_update = partial(backend.verlet_stage(edges, edge_rhs, 0), 0, self.dt)
+            self.verlet = nested_verlet(
+                backend,
+                op,
+                geometry.strides,
+                volume,
+                rhs[: op.size],
+                trace,
+                flux,
+                self.dt,
+                self,
             )
         else:
-            bulk = op.bulk.bind(backend, op, volume, rhs[: op.size]) if op.bulk.blocks else None
-            if bulk is not None:
-                self.histories = bulk.polarizations
-            stage = backend.integrator(state, backend.zeros(size), rhs)
-            stage_h = backend.integrator(self.boundary_h, backend.zeros(len(link.h_ids)), impulse)
-            faraday = backend.matrix(link.faraday_shared, edges, impulse)
-            self.rk = RK4Stepper(
-                self.maxwell,
-                (stage, stage_h),
-                self.ports,
-                self.incident,
-                bulk,
-                dynamic_wall=bool(op.history_size),
-                drive=self.drive,
-                exchange=(self.return_current, self.fast_ampere, faraday),
+            shear = backend.verlet_stage(state, rhs, op.size)
+            electric, magnetic, histories = op.bulk.bind_verlet(
+                backend,
+                op,
+                volume,
+                rhs[: op.size],
+                self.dt,
+                backing=self.backing,
+                terminals=self.terminals,
             )
+            self.histories.extend(histories)
+            if self.sources:
+                magnetic.insert(0, self.sources.magnetic)
+                electric.insert(0, self.sources.electric)
+            if self.terminals:
+                electric.append(self.terminals.step)
+            magnetic.extend(wall.apply for wall in self.walls)
+            rate = [self.drive, self.maxwell, *magnetic, self.fast_faraday]
+            kick = [partial(shear, 1, self.dt / 2), self.kick_h]
+            center = [
+                self.maxwell,
+                self.return_current,
+                self.fast_ampere,
+                *electric,
+                partial(shear, 0, self.dt),
+            ]
+            self.verlet = rate, kick, center
+        if self.terminals:
+            self.terminals.bind(backend, volume, rhs[: op.size])
+        self.reuse_magnetic_rate = (
+            self.sources is None and not self.walls and not np.any(op.medium[:, 3])
+        )
 
+        count = self.steps // 2 if nested else self.steps
+        # Bound CUDA graph size on meshes with very small elements.
         self.graph = None
+        self.ticks_per_half = count
         if isinstance(backend, CUDA) and not (self.ports or self.incident):
-            # Bound graph size on meshes with very small elements.
-            self.batch = max(n for n in range(1, min(self.steps, 8) + 1) if self.steps % n == 0)
-            self.graph = capture(backend, [self.tick] * self.batch, min_actions=1)
+            batch = max(n for n in range(1, min(count, 8) + 1) if count % n == 0)
+            self.graph = capture(backend, [partial(self._advance, batch)], min_actions=1)
+            self.repeats = count // batch
         self.sample = {}
         for field, (ids, matrix) in (("E", link.sample_e), ("H", link.sample_h)):
             # A one-cell box has no interior Yee samples to interpolate.
@@ -383,31 +405,31 @@ class DGTDRuntime:
                     raise FloatingPointError("Nonfinite field in coupled DGTD solution")
 
     def _half_step(self):
-        if self.graph is not None:
-            for _ in range(self.steps // self.batch):
-                self.graph()
+        if self.graph is None:
+            self._advance(self.ticks_per_half)
         else:
-            for _ in range(self.steps):
-                self.tick()
+            for _ in range(self.repeats):
+                self.graph()
 
-    def _fast_magnetic_half(self):
-        self.drive()
-        self.maxwell()
-        for update in self.magnetic_material:
-            update()
-        self.shear(1, self.dt / 2)
-        self.fast_faraday()
-        self.kick_h()
-
-    def _verlet_tick(self):
-        self._fast_magnetic_half()
-        self.maxwell()
-        self.return_current()
-        self.fast_ampere()
-        for update in self.electric_material:
-            update()
-        self.shear(0, self.dt)
-        self._fast_magnetic_half()
+    def _advance(self, count):
+        # Consecutive magnetic half kicks see identical E. Without magnetic
+        # loss their rates are identical too. Apply both increments in the
+        # original order, reusing the DG curl and the shared-edge impulse.
+        rate, kick, center = self.verlet
+        for action in rate:
+            action()
+        for i in range(count):
+            if i and not self.reuse_magnetic_rate:
+                for action in rate:
+                    action()
+            for action in kick:
+                action()
+            for action in center:
+                action()
+            for action in rate:
+                action()
+            for action in kick:
+                action()
 
     def _outer_magnetic_half(self):
         self.read_outer_e()
@@ -416,24 +438,15 @@ class DGTDRuntime:
             action()
         self.kick_h()
 
-    def tick(self):
-        if self.rk is None:
-            self._verlet_tick()
-            return
-        # Anchor each group of fine stages to the host sample. Repeatedly
-        # adding dt drifts away from hard-source and network sample times.
-        time = 0.0
-        if self.ports is not None or self.incident:
-            host, fine = divmod(self.fine_index, 2 * self.steps)
-            time = host * self.host_dt + fine * self.dt
-            self.fine_index += 1
-        self.rk.step(time, self.dt)
-
     def _sample_native(self):
         index = self.sample_count
         t = index * self.host_dt
         if self.ports is not None:
             self.ports.sample(index, t)
+            if self.terminals and self.ports.needs_rate:
+                self.drive()
+                self.maxwell()
+                self.terminals.sample(t, self.incident)
         if self.ntff is not None:
             self.ntff.record(self.native_fields, t)
         if self.field_monitors is not None:
@@ -441,8 +454,7 @@ class DGTDRuntime:
         self.sample_count += 1
 
     def _finish_native(self):
-        # Finalise on the live device context, after the hard-source current
-        # from stage zero of the final sample has been recorded.
+        # Finalise on the live device context after recording all port currents.
         previous = self.geometry.native_output
         if previous is not None:
             previous.close()
@@ -473,9 +485,9 @@ class DGTDRuntime:
         sampling = (
             self.ports is not None or self.ntff is not None or self.field_monitors is not None
         )
+        self.read_e()
         if sampling:
             self._sample_native()
-        self.read_e()
         self._half_step()
         self._outer_magnetic_half()
         for action in self.filter_readout:

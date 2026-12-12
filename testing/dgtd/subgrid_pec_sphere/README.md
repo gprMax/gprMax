@@ -55,3 +55,32 @@ The final term vanishes for the conductivity-only example. Both comparisons use 
 | Debye pole with $\epsilon_\infty=2$, $\Delta\epsilon_r=2$ and $\tau=40$ ps | 2,960 | 6.069% |
 
 The [closed-cavity benchmark](../subgrid_stability/README.md) measures long-term energy stability in lossless media.
+
+## Local time stepping
+
+Pass `--integrator lts-verlet` to both `run_dgtd.py` and `plot.py` for a two-rate run. Keep its results in a separate directory and use the same Yee reference for the PEC comparison. The uniform Verlet clock remains the default. With a nearly uniform mesh or a small subgrid, the extra updates across time groups can outweigh the savings.
+
+These double-precision CUDA runs used identical meshes and recording windows within each pair. Uniform Verlet used ten fine steps per Yee step. LTS-Verlet used twelve fine steps and six steps in the slower group. The RCS error uses Mie theory as its reference. The last column compares the complex fields directly with uniform Verlet.
+
+| Target | Tetrahedra at the longer step | Verlet RCS error | LTS-Verlet RCS error | Relative field difference |
+| --- | ---: | ---: | ---: | ---: |
+| PEC | 2,021 / 2,095 | 2.746% | 2.880% | 0.131% |
+| Conductive | 2,887 / 2,960 | 5.584% | 5.862% | 0.142% |
+| Debye | 2,886 / 2,960 | 6.069% | 6.401% | 0.194% |
+
+For example, after the uniform Debye run above, use
+
+```console
+python testing/dgtd/subgrid_pec_sphere/run_dgtd.py --gpu 0 --integrator lts-verlet --dielectric 2 --debye 2 40 --output runs/debye_lts
+python testing/dgtd/compare_integrators.py sphere runs/subgrid_pec_sphere/debye/dgtd_subgrid_p2.h5 runs/debye_lts/dgtd_subgrid_p2.h5
+```
+
+The [gap benchmark](run_gap.py) adds a 1.2 mm PEC cube 0.25 mm above the north pole of the sphere. Only a small part of the mesh needs the step imposed by the gap. The cube changes the scattering problem, so this comparison uses the complex exterior fields of the same geometry with uniform Verlet as its reference.
+
+```console
+python testing/dgtd/subgrid_pec_sphere/run_gap.py --gpu 0 --output runs/subgrid_gap
+```
+
+The runner checks the mesh hashes, host clocks and backends, then writes `comparison.json`. The relative difference is the L2 norm of the complex field difference divided by the uniform-step norm, using both polarizations, all angles and all seven frequencies. The timing ratio uses the solver loop. Choose a fresh directory for each timing repeat.
+
+In a double-precision TITAN RTX run, 19,241 of 19,268 tetrahedra used the longer step. The relative complex field difference was 0.0107%. Uniform Verlet took 40.12 s and two-rate Verlet took 35.46 s. These are single-run times for the same mesh (SHA-256 prefix `2c62f9ea49d8`).

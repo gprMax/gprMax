@@ -6,6 +6,14 @@ from pathlib import Path
 
 import numpy as np
 
+STANDALONE_INTEGRATORS = ("rk4", "ab3", "lts-ab3")
+SUBGRID_INTEGRATORS = ("verlet", "lts-verlet")
+
+
+def _validate_courant(value):
+    if isinstance(value, bool) or not isinstance(value, Real) or not 0 < value <= 1:
+        raise ValueError("DGTD courant must lie in (0, 1]")
+
 
 def _geometry_origin(value):
     point = np.asarray(value)
@@ -82,7 +90,7 @@ class _RegionSpec:
     length_scale converts Gmsh coordinates to metres. origin places the Gmsh
     coordinate origin in global metres. order is the field polynomial degree.
     Set match_yee to triangulate rectangular CAD sides on the owning Yee lattice.
-    Subgrids use Verlet or RK4. Standalone domains use RK4, AB3 or two-rate LTS-AB3.
+    Subgrids use Verlet or LTS-Verlet. Standalone domains use RK4, AB3 or LTS-AB3.
     Supply mesh_sizing to generate a wavelength- and interface-graded mesh from CAD.
     """
 
@@ -109,14 +117,13 @@ class _RegionSpec:
             raise ValueError("DGTD order must be an integer from 1 through 4")
         if not np.isfinite(self.length_scale) or self.length_scale <= 0:
             raise ValueError("DGTD length_scale must be positive and finite")
-        if self.time_integrator not in ("rk4", "ab3", "lts-ab3", "verlet"):
-            raise ValueError("DGTD time_integrator must be rk4, ab3, lts-ab3 or verlet")
+        if self.time_integrator not in STANDALONE_INTEGRATORS + SUBGRID_INTEGRATORS:
+            raise ValueError("DGTD time_integrator must be rk4, ab3, lts-ab3, verlet or lts-verlet")
         if self.courant is None:
             object.__setattr__(
-                self, "courant", 0.75 if self.time_integrator in ("rk4", "verlet") else 0.25
+                self, "courant", 0.25 if self.time_integrator in ("ab3", "lts-ab3") else 0.75
             )
-        if not 0 < self.courant <= 1:
-            raise ValueError("DGTD courant must lie in (0, 1]")
+        _validate_courant(self.courant)
         if not isinstance(self.match_yee, bool):
             raise ValueError("DGTD match_yee must be a boolean")
         if self.mesh_sizing is not None and not isinstance(self.mesh_sizing, _MeshSizing):

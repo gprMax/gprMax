@@ -1,8 +1,6 @@
 """Geometry-first DG Maxwell model with no owning Yee grid."""
 
-import json
 import logging
-from functools import partial
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import perf_counter
@@ -19,7 +17,8 @@ from gprMax.user_objects import cmds_singleuse as single
 from gprMax.utilities.host_info import set_omp_threads
 
 from .backends import CUDA, OpenMP
-from .lts import ABStepper
+from .lts import ABStepper, ab_step_limits, rk_step_limit
+from .mesh_output import MeshOutput
 from .native_pml import NativePML
 from .operator import DGOperator, read_mesh
 from .plane_wave import bind_plane_waves
@@ -98,22 +97,6 @@ def _pml_thickness(children, op):
     return np.broadcast_to(counts, (6,)) * length
 
 
-def _write_mesh(group, mesh, op):
-    from .virtual_guide import write_guide_ranges
-
-    write_guide_ranges(group, op)
-    group.attrs["constitutive_axes_xyz"] = json.dumps(op.bulk.material_metadata())
-    group.attrs["mesh_sha256"] = op.mesh_hash
-    group.attrs["gmsh_version"] = str(mesh["gmsh_version"])
-    if "mesh_sizing" in mesh:
-        group.attrs["mesh_sizing"] = str(mesh["mesh_sizing"])
-    for key in ("vertices", "tet", "tri", "tet_group", "tri_group"):
-        group.create_dataset(key, data=mesh[key], compression="gzip", shuffle=True)
-    for key in ("tet_names", "tri_names"):
-        group.create_dataset(key, data=mesh[key].astype(object), dtype=h5py.string_dtype())
-    group["vertices"].attrs["units"] = "m"
-
-
 def _advance(backend, op, medium, children, pml, h5):
     from .field_monitors import FieldMonitors
     from .native_ntff import NativeNTFF
@@ -122,6 +105,7 @@ def _advance(backend, op, medium, children, pml, h5):
     dt, steps = medium.dt, medium.iterations
     plan = medium.ab
     h = dt if plan is None else plan.dt
+    h5["dgtd"].attrs["integration_dt"] = h
     state, residual, rhs = (backend.zeros(op.size) for _ in range(3))
     waveforms = {wave.ID: wave for wave in medium.waveforms}
     ports = NativePorts(children, op, backend, state, rhs, dt, steps, waveforms, integration_dt=h)
@@ -149,7 +133,9 @@ def _advance(backend, op, medium, children, pml, h5):
     )
     pml_stage = pml.bind(backend, state, rhs)
     drive = backend.zeros(1)
-    flux = backend.zeros(op.k * 4 * op.nf * 6) if plan or not isinstance(backend, CUDA) else None
+    # Static-wall CUDA tiers share the warp-local flux storage used by RK.
+    separate_flux = not isinstance(backend, CUDA) or (plan and op.history_size)
+    flux = backend.zeros(op.k * 4 * op.nf * 6) if separate_flux else None
     wall_storage = [backend.zeros(max(1, op.history_size)) for _ in range(2)]
     maxwell = backend.maxwell(
         op, state, drive, None if isinstance(backend, CUDA) else flux, rhs, wall_storage
@@ -163,33 +149,42 @@ def _advance(backend, op, medium, children, pml, h5):
     )
     monitors = FieldMonitors(op, backend, state, children, dt, steps, directory)
     if plan:
-        for port in ports.lumped:
-            # V=-L<E> couples all elements in the same physical terminal gap.
-            plan.strides[port.elements] = 1
-            if port.R and port.beta * h / port.R >= 0.5:
-                raise ValueError("The terminal RC response needs a smaller DGTD AB3 Courant factor")
+        ports.assign_fast_elements(op, plan)
     # Bind material groups only after terminal gaps have been assigned to
     # the fine tier, so polarization and fields always advance together.
     bulk = op.bulk.bind(backend, op, state, rhs, plan) if op.bulk.blocks else None
     if plan:
         stepper = ABStepper(backend, op, plan, state, rhs, drive, flux, wall_storage)
         pml.bind_ab(backend, op, stepper, plan, rhs)
+        for port in ports.modal:
+            port.pml.bind_ab(backend, op, stepper, plan, rhs)
         if bulk is not None:
             bulk.bind_ab(backend, stepper, plan, rhs)
         ports.bind_interval_fields(backend, stepper.mean)
-        tier_time = {}
+        for port in ports.networks:
+            port.bind_ab(backend, stepper)
+        if ports.all or incident:
 
-        def interval(stride):
-            ports.interval(tier_time[stride], stride * h)
-            tier_time[stride] += stride * h
+            def interval():
+                nonlocal rk_time
+                for wave in incident:
+                    wave.stage(rk_time, h)
+                ports.interval(rk_time, h)
+                rk_time += h
 
-        if ports.all:
-            for stride, (_, actions, _) in stepper.groups.items():
-                actions.append(partial(interval, stride))
+            # Both traces of every source sheet and whole gaps are fast.
+            stepper.groups[1][1].append(interval)
+            if ports.hard:
+                # Project the new endpoint before forming the next predictor,
+                # including the unrecorded midpoint of a two-rate output step.
+                stepper.after_fast_step = lambda: ports.pre_stage(rk_time)
         h5["dgtd"].create_dataset("element_time_stride", data=plan.strides, compression="gzip")
-        h5["dgtd"].attrs["integration_dt"] = h
+        slow = int(np.count_nonzero(plan.strides == 2))
+        h5["dgtd"].attrs["slow_tetrahedra"] = slow
+        if plan.steps == 2:
+            logger.info("DGTD LTS: %d of %d tetrahedra use 2h, h=%g s", slow, op.k, h)
     integrator = RK4Stepper(
-        maxwell, (rk,), ports, incident, bulk, dynamic_wall=bool(op.history_size), pml=pml_stage
+        maxwell, rk, ports, incident, bulk, dynamic_wall=bool(op.history_size), pml=pml_stage
     )
 
     def tick():
@@ -214,15 +209,15 @@ def _advance(backend, op, medium, children, pml, h5):
             ntff.record(fields, time)
         if stopping is not None and i and i % stopping.stride == 0:
             converged = stopping.check(i, fields)
-        if converged or i == steps - 1:
-            if ports.hard or ports.networks:
-                # A hard voltage constraint or network capacitance needs the
-                # full unconstrained voltage derivative at the final sample.
-                integrator.rhs(time)
+        last = converged or i == steps - 1
+        if (last or (plan and stepper.started)) and ports.needs_rate:
+            # Sample currents from the instantaneous unconstrained derivative.
+            # A zero-duration evaluation leaves all field and pole states fixed.
+            integrator.rhs(time)
+        if last:
             break
         rk_time = time
         if plan:
-            tier_time.update({stride: time for stride in stepper.groups})
             stepper.half_step(tick)
         else:
             tick()
@@ -238,7 +233,7 @@ def _advance(backend, op, medium, children, pml, h5):
             monitor.window = monitor.window[:count]
     ports.write_hdf5(h5, count)
     monitors.write(h5, count)
-    study = getattr(config.sim_config, "study", None)
+    study = getattr(medium, "study", None)
     selections = (
         study.codebook.embedded_far_fields
         if study is not None and study.codebook is not None
@@ -296,7 +291,12 @@ def run_domain(scene, model_config, cached_mesh=None):
     if backend_name not in (None, "auto", "cython" if solver == "cpu" else "cuda", solver):
         raise ValueError("DGTDSolver backend conflicts with the gprMax.run device selection")
     medium = SimpleNamespace(
-        materials=[], surface_impedance_models={}, waveforms=[], title="", dgtd_materials=True
+        materials=[],
+        surface_impedance_models={},
+        waveforms=[],
+        title="",
+        dgtd_materials=True,
+        study=study,
     )
     create_built_in_materials(medium)
     medium.convergence = region.solver.convergence
@@ -359,13 +359,11 @@ def run_domain(scene, model_config, cached_mesh=None):
             ):
                 raise ValueError(f"{type(obj).__name__} enters the coordinate-stretched DGTD PML")
     ticks = 2 if spec.time_integrator == "lts-ab3" else 1
-    limits = np.minimum(op.dt_limits, pml.ab_dt_limits)
     if spec.time_integrator == "rk4":
-        from .vector_port import physical_backing_step_limit
-
-        medium.dt = physical_backing_step_limit(op, children, min(op.dt_limit, pml.dt_limit))
+        medium.dt = min(rk_step_limit(op, children), pml.dt_limit)
     else:
-        medium.dt = ticks * min(limits)
+        limits = ab_step_limits(op, children, pml)
+        medium.dt = ticks * limits.min()
     window = next((obj for obj in children if isinstance(obj, single.TimeWindow)), None)
     if window is None:
         raise ValueError("Standalone DGTD requires a TimeWindow")
@@ -405,23 +403,15 @@ def run_domain(scene, model_config, cached_mesh=None):
         with h5py.File(temporary, "w") as h5:
             h5.attrs.update(dt=medium.dt, Iterations=medium.iterations, Title=medium.title)
             group = h5.create_group("dgtd")
+            MeshOutput(
+                region.id, mesh, spec, op, medium.materials, medium.surface_impedance_models
+            ).write(group)
             group.attrs.update(
                 backend="OpenMP" if solver == "cpu" else "CUDA",
-                order=spec.order,
-                geometry=str(spec.geometry) if spec.geometry else "native Gmsh solids",
-                length_scale=spec.length_scale,
-                origin=spec.origin,
-                tetrahedra=op.k,
-                physical_tetrahedra=op.physical_count,
-                time_integrator=spec.time_integrator,
-                courant=spec.courant,
                 dt=medium.dt,
                 pml_thickness_m=pml.thickness.ravel(),
                 pml_formulation="Cartesian UPML" if len(pml.node_ids) else "none",
             )
-            if spec.solid_cad is not None:
-                group.attrs["cad_model"] = json.dumps(spec.solid_cad)
-            _write_mesh(group, mesh, op)
             _solve(op, medium, children, pml, h5, model_config, solver)
         temporary.replace(path)
     finally:

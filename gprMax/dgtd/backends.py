@@ -23,7 +23,7 @@ class OpenMP:
     def buffer(array):
         return np.ascontiguousarray(array).ravel()
 
-    def ab_kernel(self, name, count, signature, *fixed):
+    def ab_kernel(self, name, count, signature, *fixed, block_size=128):
         return partial(getattr(self.kernels, name), self.threads, *fixed)
 
     def maxwell(self, op, state, drive, flux, rhs, wall_storage=None):
@@ -70,18 +70,8 @@ class OpenMP:
 
         return update
 
-    @staticmethod
-    def verlet_stage(state, rhs, volume_size):
-        volume = state[:volume_size].reshape(-1, 6)
-        rate = rhs[:volume_size].reshape(-1, 6)
-
-        def update(magnetic, dt):
-            components = slice(3, 6) if magnetic else slice(0, 3)
-            volume[:, components] += dt * rate[:, components]
-            if not magnetic:
-                state[volume_size:] += dt * rhs[volume_size:]
-
-        return update
+    def verlet_stage(self, state, rhs, volume_size):
+        return partial(self.kernels.verlet_stage, self.threads, state, rhs, volume_size)
 
     @staticmethod
     def matrix(matrix, src, dst, bias=None):
@@ -145,7 +135,7 @@ class CUDA:
     def _upload(self, array):
         return self.gpuarray.to_gpu(np.ascontiguousarray(array).ravel()).gpudata
 
-    def _launch(self, name, count, signature, *fixed):
+    def _launch(self, name, count, signature, *fixed, block_size=128):
         if not count:
             return lambda *args: None
         if name not in self.functions:
@@ -153,7 +143,7 @@ class CUDA:
             fun.prepare("i" + signature)
             self.functions[name] = fun
         fun = self.functions[name]
-        block = (128, 1, 1)
+        block = (block_size, 1, 1)
         grid = ((int(count) + block[0] - 1) // block[0], 1, 1)
 
         def run(*args):
@@ -167,8 +157,14 @@ class CUDA:
     def buffer(self, array):
         return self.gpuarray.to_gpu(np.ascontiguousarray(array).ravel())
 
-    def ab_kernel(self, name, count, signature, *fixed):
-        return self._launch(name, count, signature, *(getattr(x, "gpudata", x) for x in fixed))
+    def ab_kernel(self, name, count, signature, *fixed, block_size=128):
+        return self._launch(
+            name,
+            count,
+            signature,
+            *(getattr(x, "gpudata", x) for x in fixed),
+            block_size=block_size,
+        )
 
     def tile_tables(self, op):
         if op not in self._tables:
@@ -192,13 +188,15 @@ class CUDA:
             }
         return self._tables[op]
 
-    def tiled_maxwell(self, op, state, drive, rhs, wall_storage):
+    def tiled_maxwell(self, op, state, drive, rhs, wall_storage, *, elements=None):
+        """One warp per tetrahedron, optionally restricted to a static-wall time tier."""
         tables = self.tile_tables(op)
         coeff = self.buffer(op.wall_coeff)
         tile = self.ab_kernel(
             "maxwell_tile_" + str(op.n),
-            32 * op.k,
-            "P" * 15 + "i",
+            32 * (op.k if elements is None else elements.size),
+            "P" * 16 + "i",
+            0 if elements is None else elements,
             tables["nodes"],
             tables["plus"],
             tables["geometry"],

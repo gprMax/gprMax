@@ -1,4 +1,4 @@
-"""Five-stage, fourth-order Carpenter–Kennedy integration for both DGTD domains."""
+"""Five-stage, fourth-order Carpenter–Kennedy integration for standalone DGTD."""
 
 RK_A = (
     0.0,
@@ -24,45 +24,32 @@ RK_C = (
 
 
 class RK4Stepper:
-    """Advance fields, pole histories, wall models and devices on one clock.
-
-    The DGTD subgrid supplies a boundary trace before Maxwell and three
-    sparse curl/feedback operations afterwards. Adjacent Yee H samples have their
-    own low-storage residual and share every RK stage with the DG volume.
-    """
+    """Advance fields, pole histories, walls and devices, also during AB startup."""
 
     def __init__(
         self,
         maxwell,
-        field_updates,
+        field_update,
         ports,
         incident,
         bulk,
         *,
         dynamic_wall,
         pml=None,
-        drive=None,
-        exchange=(),
     ):
         self.maxwell = maxwell
-        self.field_updates = field_updates
+        self.field_update = field_update
         self.ports = ports
         self.incident = incident
         self.bulk = bulk
         self.dynamic_wall = dynamic_wall
         self.pml = pml
-        self.drive = drive
-        self.exchange = exchange
 
     def rhs(self, time, stage=0, a=0.0, b=0.0, dt=0.0):
         """A zero-duration stage also supplies the final constrained port current."""
         if self.ports is not None:
             self.ports.pre_stage(time)
-        if self.drive is not None:
-            self.drive()
         self.maxwell(stage)
-        for action in self.exchange:
-            action()
         if self.ports is not None:
             for absorb in self.ports.backing_stages:
                 absorb(a, b, dt)
@@ -78,7 +65,6 @@ class RK4Stepper:
     def step(self, time, dt):
         for stage, (a, b, c) in enumerate(zip(RK_A, RK_B, RK_C)):
             self.rhs(time + c * dt, stage, a, b, dt)
-            for update in self.field_updates:
-                update(a, b, dt)
+            self.field_update(a, b, dt)
         if self.dynamic_wall:
             self.maxwell(len(RK_C))

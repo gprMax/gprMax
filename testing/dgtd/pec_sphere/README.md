@@ -10,6 +10,25 @@ A 16 mm radius PEC sphere in vacuum is illuminated along +x with the electric fi
 
 The DGTD script defines the PEC sphere as a solid, illuminates it through a 40 mm TF/SF box and reads absolute RCS on the 42 mm NTFF box. A 50 mm vacuum box partitions the mesh between the injection surface and the PML.
 
+The table and figures below record the original refinement sweep. The current standalone solver integrates the cubic absorber profile over each tetrahedron. For a comparison of the three time integrators, use separate directories at the same mesh cap, order and Gmsh version.
+
+```console
+python testing/dgtd/pec_sphere/run_dgtd.py --integrator rk4 --gpu 0 --output runs/mie_rk4
+python testing/dgtd/pec_sphere/run_dgtd.py --integrator ab3 --gpu 0 --output runs/mie_ab3
+python testing/dgtd/pec_sphere/run_dgtd.py --integrator lts-ab3 --gpu 0 --output runs/mie_lts
+python testing/dgtd/compare_integrators.py sphere runs/mie_rk4/dg_p2_6mm.h5 runs/mie_ab3/dg_p2_6mm.h5 runs/mie_lts/dg_p2_6mm.h5
+```
+
+The comparison checks the mesh hashes, materials and recording intervals. The following double-precision CUDA runs on a TITAN RTX used the same 43,820 P2 tetrahedra (SHA-256 prefix `92c7b7f92baa`) and 2.4 ns record. In the two-rate case both sides of the incident wave sheet stay on the fine clock.
+
+| Integrator | Elements at twice the fine step | Recorded samples | Band RMS error vs Mie | Relative complex field difference from RK4 |
+| --- | ---: | ---: | ---: | ---: |
+| RK4 | 0 | 16,264 | 1.45241% | Reference |
+| AB3 | 0 | 51,605 | 1.45232% | 9.38 × 10⁻⁷ |
+| LTS-AB3 | 36,961 | 25,803 | 1.45232% | 9.35 × 10⁻⁷ |
+
+### Original mesh refinement sweep
+
 | DGTD bulk mesh cap | Tetrahedra | P1 angular RCS error | P1 stepping time | P2 angular RCS error | P2 stepping time |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 8 mm | 22,552 | 4.74% | 13.72 s | 2.57% | 65.52 s |

@@ -6,21 +6,138 @@
 #else
 #define DG_INLINE static inline
 #endif
-DG_INLINE void dg_pml(int id, const int *nodes, const double *rates, const double *state,
-                      double *rhs, double *q, double *residual, double a, double b, double dt)
+DG_INLINE double dg_ab_mean(double u, double past1, double past2, int phase)
 {
-    int node = id / 6, c = id % 3, j = 6*nodes[node] + id%6;
-    const double *d = rates + 5*node;
-    double dy = d[(c+1)%3], dz = d[(c+2)%3];
-    /* Apply s/(s+dy) and (s+dx)/(s+dz) to the unattenuated curl.
-       This realization is regular even when dy == dz or a stretch vanishes. */
-    double first = rhs[j] + d[3 + (id%6)/3]*state[j] - dy*q[2*id];
-    double second = first - dz*q[2*id+1];
-    rhs[j] += -dy*q[2*id] + (d[c]-dz)*q[2*id+1];
-    residual[2*id] = a*residual[2*id] + dt*first;
-    residual[2*id+1] = a*residual[2*id+1] + dt*second;
-    q[2*id] += b*residual[2*id];
-    q[2*id+1] += b*residual[2*id+1];
+    if (phase == 1) return (17*u-7*past1+2*past2)/12;
+    if (phase == 2) return (29*u-25*past1+8*past2)/12;
+    return (23*u-16*past1+5*past2)/12;
+}
+
+/* For RK, past is the low-storage residual. For AB, past and older
+ * hold the preceding two samples on the same time tier as this cell. */
+DG_INLINE double dg_pml_value(int p, const double *q, const double *past,
+                              const double *older, int ab)
+{
+    return ab ? dg_ab_mean(q[p],past[p],older[p],0) : q[p];
+}
+
+DG_INLINE void dg_pml_advance(int p, double rate, double *q, double *past,
+    double *older, int ab, double a, double b, double dt)
+{
+    if (ab) {
+        older[p] = past[p];
+        past[p] = q[p];
+        q[p] += dt*rate;
+    } else if (dt) {
+        past[p] = a*past[p] + dt*rate;
+        q[p] += b*past[p];
+    }
+}
+
+DG_INLINE double dg_pml_product(int n, const double *matrices, int offset,
+                                int i, const double *v)
+{
+    double sum = 0;
+    /* GPU threads for neighboring output nodes read a matrix column.
+       On CPU, store each row contiguously for the inner product. */
+#ifdef __CUDACC__
+    for (int j = 0; j < n; ++j) sum += matrices[offset+n*j+i]*v[6*j];
+#else
+    for (int j = 0; j < n; ++j) sum += matrices[offset+n*i+j]*v[6*j];
+#endif
+    return sum;
+}
+
+/* v' = r - (D_y+D_z)v - w, w' = D_yz v. Only v is shared between
+ * nodes, so one local copy lets us advance both histories in place. */
+DG_INLINE void dg_pml_node(int i, int n, int k, const int *elements,
+    const double *loss, const int *offsets, const double *matrices,
+    const double *state, double *rhs, const double *local_v, double *q,
+    double *past, double *older, int ab, double a, double b, double dt)
+{
+    int c = i%3, node = i/6, j = 6*n*elements[k]+i, p = 12*n*k+i;
+    const int *d = offsets + 6*k;
+    const double *v = local_v + i%6;
+    double gamma = loss[2*k+(i%6)/3]*state[j];
+    double dv = rhs[j] + gamma - dg_pml_value(p+6*n,q,past,older,ab);
+    double axial = 0, dw = 0;
+    for (int l=0; l<3; ++l) {
+        if (d[l] < 0) continue;
+        double term = dg_pml_product(n,matrices,d[l],node,v);
+        if (l == c) axial = term;
+        else dv -= term;
+    }
+    if (d[c+3] >= 0) dw = dg_pml_product(n,matrices,d[c+3],node,v);
+    rhs[j] = dv + axial - gamma;
+    dg_pml_advance(p,dv,q,past,older,ab,a,b,dt);
+    dg_pml_advance(p+6*n,dw,q,past,older,ab,a,b,dt);
+}
+
+#ifndef __CUDACC__
+DG_INLINE void dg_pml_cell(int k, int n, const int *elements,
+    const double *loss, const int *offsets, const double *matrices,
+    const double *state, double *rhs, double *q, double *past, double *older,
+    int ab, double a, double b, double dt)
+{
+    double v[6*35];  /* P1 through P4 */
+    for (int i=0; i<6*n; ++i) v[i] = dg_pml_value(12*n*k+i,q,past,older,ab);
+    for (int i=0; i<6*n; ++i)
+        dg_pml_node(i,n,k,elements,loss,offsets,matrices,state,rhs,v,q,past,older,ab,a,b,dt);
+}
+#endif
+
+/* Solve for y = D v_mid in the axial PML of a modal port. All nodal
+ * curls must remain available for the duration of this matrix product. */
+DG_INLINE void dg_verlet_pml(int id, int n, int axis, const int *elements,
+    const double *loss, const double *d, const double *state, const double *rhs,
+    const double *q, double *y, int magnetic, const double *transverse, double half_step)
+{
+    int i = id%n, c = (id/n)%3, k = id/(3*n), comp = 3*magnetic+c;
+    int j = 6*n*elements[k] + comp, p = n*(6*k+comp);
+    const double *row = (c == axis ? d : transverse) + n*(n*k+i);
+    double gamma = loss[2*k+magnetic], sum = 0;
+    for (int l = 0; l < n; ++l) {
+        double r = rhs[j+6*l] + gamma*state[j+6*l];
+        sum += row[l]*(q[p+l]+half_step*r);
+    }
+    y[id] = sum;
+}
+
+DG_INLINE void dg_verlet_pml_apply(int id, int n, int axis, const int *elements,
+    const double *loss, const double *state, double *rhs, double *q,
+    const double *y, int magnetic, double step)
+{
+    int i = id%n, c = (id/n)%3, k = id/(3*n), comp = 3*magnetic+c;
+    int j = 6*(n*elements[k]+i) + comp, p = n*(6*k+comp)+i;
+    double r = rhs[j] + loss[2*k+magnetic]*state[j];
+    if (c == axis) {
+        rhs[j] += y[id];
+        q[p] += step*r;
+    } else {
+        rhs[j] -= y[id];
+        q[p] += step*(r-y[id]);
+    }
+}
+
+/* One of the two tangential current components at a fitted wall node.
+ * The trial reads L*x/Z0. Commit F*x+G*q only after the field solve. */
+DG_INLINE void dg_verlet_wall(int i, const int *rows, const double *maps,
+    double *current, double *state, double *scratch, int commit)
+{
+    const int j = rows[3*i], k = rows[3*i+2];
+    const double *law = maps + rows[3*i+1];
+    const int n = (int)law[0];
+    if (!commit) {
+        for (int l=0; l<n; ++l) current[j] += law[1+l] * state[k+l];
+        return;
+    }
+    const double *g = law+1+n, *f = g+n;
+    for (int l=0; l<n; ++l) {
+        double x = g[l]*current[j];
+        for (int m=0; m<n; ++m) x += f[l*n+m]*state[k+m];
+        scratch[k+l] = x;
+    }
+    for (int l=0; l<n; ++l) state[k+l] = scratch[k+l];
 }
 
 /* One oriented face node. q = -normal x H is the outgoing surface current.
@@ -146,29 +263,6 @@ DG_INLINE void dg_ab_wall(int id, int np, int nf, const int *local_faces,
 }
 
 /* Mean of the nodal quadratic over a local step, or either half of a slow step. */
-DG_INLINE double dg_ab_mean(double u, double past1, double past2, int phase)
-{
-    if (phase == 1) return (17*u-7*past1+2*past2)/12;
-    if (phase == 2) return (29*u-25*past1+8*past2)/12;
-    return (23*u-16*past1+5*past2)/12;
-}
-
-/* Interval-mean coordinate stretch. Each tetrahedron owns its PML history and
- * advances it at the same rate as its Maxwell fields. */
-DG_INLINE void dg_ab_pml(int i, const int *ids, const int *nodes, const double *rates,
-    const double *mean, double *rhs, double *q, double *q1, double *q2, double dt)
-{
-    int id=ids[i], node=id/6, c=id%3, j=6*nodes[node]+id%6;
-    const double *d=rates+5*node;
-    int v=2*id, w=v+1;
-    double mv=dg_ab_mean(q[v],q1[v],q2[v],0), mw=dg_ab_mean(q[w],q1[w],q2[w],0);
-    double dy=d[(c+1)%3], dz=d[(c+2)%3];
-    double first=rhs[j]+d[3+(id%6)/3]*mean[j]-dy*mv;
-    double second=first-dz*mw;
-    rhs[j] += -dy*mv+(d[c]-dz)*mw;
-    q2[v]=q1[v]; q1[v]=q[v]; q[v]+=dt*first;
-    q2[w]=q1[w]; q1[w]=q[w]; q[w]+=dt*second;
-}
 
 /* One DG volume node. Only reference differentiation and lift matrices are
  * stored. Affine metrics and constitutive coefficients are per tetrahedron. */

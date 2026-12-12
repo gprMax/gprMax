@@ -1,20 +1,20 @@
 """Run PEC sphere scattering with gprMax DGTD."""
 
-from pathlib import Path
-from functools import partial
 import sys
+from functools import partial
+from pathlib import Path
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from testing.dgtd.runner import case_parser
-
 import numpy as np
+
 import gprMax as g
 from testing.dgtd.pec_sphere.sampling import run_sphere
+from testing.dgtd.runner import dgtd_parser
 
 
-def build_scene(size, order=2, empty=False):
+def build_scene(size, order=2, empty=False, integrator="auto"):
     scene = g.Scene()
     scene.add(g.TimeWindow(time=2.4e-9))
     center = 0.081
@@ -23,31 +23,67 @@ def build_scene(size, order=2, empty=False):
     region.add(g.Box(p1=(center - 0.025,) * 3, p2=(center + 0.025,) * 3, material_id="free_space"))
     region.add(g.Sphere(p1=(center,) * 3, r=0.016, material_id="free_space" if empty else "pec"))
     # Set both the bulk cap and the PEC surface target in metres.
-    region.add(g.DGTDMesh(preset="coarser", max_frequency=6e9,
-                          max_size=size * 1e-3, boundary_size=size * 0.5e-3))
-    region.add(g.DGTDSolver(field_order=order))
+    region.add(
+        g.DGTDMesh(
+            preset="coarser", max_frequency=6e9, max_size=size * 1e-3, boundary_size=size * 0.5e-3
+        )
+    )
+    region.add(g.DGTDSolver(field_order=order, time_integrator=integrator))
     region.add(g.PMLThickness(thickness_m=0.015))
     region.add(g.Waveform(wave_type="ricker", freq=3.5e9, amp=1, id="incident"))
-    region.add(g.DiscretePlaneWaveAxial(p1=(center - 0.020,) * 3, p2=(center + 0.020,) * 3,
-                                        axis="x", psi=90, waveform_id="incident"))
+    region.add(
+        g.DiscretePlaneWaveAxial(
+            p1=(center - 0.020,) * 3,
+            p2=(center + 0.020,) * 3,
+            axis="x",
+            psi=90,
+            waveform_id="incident",
+        )
+    )
     # Principal-plane cuts from forward scatter (0 degrees) to backscatter (180).
     angles = np.deg2rad(np.arange(0, 181, 3))
     theta = np.r_[np.full(len(angles), 90.0), np.rad2deg(np.arccos(np.clip(np.sin(angles), -1, 1)))]
     phi = np.r_[np.rad2deg(angles), np.where(angles > np.pi / 2, 180.0, 0.0)]
     frequencies = np.arange(2, 5.01, 0.5) * 1e9
-    region.add(g.NTFFSurface(p1=(center - 0.021,) * 3, p2=(center + 0.021,) * 3,
-                            origin=(center,) * 3, id="box"))
-    region.add(g.NTFFFrequencyTransform("box", "band", frequencies, save_surface_dft=False, plane_wave_index=0))
-    region.add(g.NTFFFarField(theta=theta, phi=phi, transform_id="band", id="cuts",
-                                outputs=("Etheta", "Ephi", "rcs")))
+    region.add(
+        g.NTFFSurface(
+            p1=(center - 0.021,) * 3, p2=(center + 0.021,) * 3, origin=(center,) * 3, id="box"
+        )
+    )
+    region.add(
+        g.NTFFFrequencyTransform(
+            "box", "band", frequencies, save_surface_dft=False, plane_wave_index=0
+        )
+    )
+    region.add(
+        g.NTFFFarField(
+            theta=theta, phi=phi, transform_id="band", id="cuts", outputs=("Etheta", "Ephi", "rcs")
+        )
+    )
     scene.add(region)
     return scene
 
 
 if __name__ == "__main__":
-    parser = case_parser(__file__, __doc__)
-    parser.add_argument("--size-mm", type=float, default=6, help="DG bulk mesh cap in mm (default: 6)")
-    parser.add_argument("--order", type=int, choices=(1, 2), default=2, help="Field order for the P1/P2 comparison (default: 2)")
-    parser.add_argument("--empty", action="store_true", help="Measure residual RCS with the PEC sphere replaced by vacuum")
+    parser = dgtd_parser(__file__, __doc__)
+    parser.add_argument(
+        "--size-mm", type=float, default=6, help="DG bulk mesh cap in mm (default: 6)"
+    )
+    parser.add_argument(
+        "--order",
+        type=int,
+        choices=(1, 2),
+        default=2,
+        help="Field order for the P1/P2 comparison (default: 2)",
+    )
+    parser.add_argument(
+        "--empty",
+        action="store_true",
+        help="Measure residual RCS with the PEC sphere replaced by vacuum",
+    )
     args = parser.parse_args()
-    run_sphere(partial(build_scene, order=args.order, empty=args.empty), args, "dg")
+    run_sphere(
+        partial(build_scene, order=args.order, empty=args.empty, integrator=args.integrator),
+        args,
+        "dg",
+    )

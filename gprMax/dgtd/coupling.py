@@ -121,7 +121,9 @@ class YeeCoupling:
                 face = shell.copy()
                 face[axis] = side
                 if np.any(grid.solid[tuple(face)] != self.background_id):
-                    raise ValueError("The DGTD subgrid requires a homogeneous outer layer of Yee cells")
+                    raise ValueError(
+                        "The DGTD subgrid requires a homogeneous outer layer of Yee cells"
+                    )
         for ids, components in ((self.edge_ids, grid.ID[:3]), (self.h_ids, grid.ID[3:])):
             if np.any(components.ravel()[ids] != self.background_id):
                 raise ValueError(
@@ -294,7 +296,7 @@ class YeeCoupling:
         self.sample_e = self._samples(op, grid, magnetic=False)
         self.sample_h = self._samples(op, grid, magnetic=True)
 
-    def prepare_exchange(self, op, host_dt, integrator):
+    def prepare_exchange(self, op, host_dt):
         """Configure the slow exchange and return the shared-edge angular frequency bound."""
         # Assemble just the shared-edge contribution to the DG magnetic rate.
         # For a face normal along axis d, the lift acts on -n x E*, using
@@ -331,7 +333,7 @@ class YeeCoupling:
         self.filter_weight = 0.0
         self.magnetic_lift = None
         ratio = bound * host_dt**2 / np.pi**2
-        if integrator == "verlet" and ratio > 1:
+        if ratio > 1:
             # Ramp over the first 25% above the squared Nyquist frequency.
             # Zero endpoint slopes avoid a jump in the response to small
             # changes in the mesh or host time step.

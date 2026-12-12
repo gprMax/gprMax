@@ -9,7 +9,8 @@ if not __package__:
 import numpy as np
 
 import gprMax as g
-from testing.dgtd.runner import case_parser, run_case
+from gprMax.dgtd import STANDALONE_INTEGRATORS, SUBGRID_INTEGRATORS
+from testing.dgtd.runner import dgtd_parser, run_case
 
 
 def point(x, y, z):
@@ -17,7 +18,7 @@ def point(x, y, z):
     return tuple(0.048 + 0.001 * v for v in (x, y, z))
 
 
-def build_scene(antenna=True, coupled=False, order=None):
+def build_scene(antenna=True, coupled=False, order=2, integrator="auto"):
     model = g.Scene()
     model.add(g.TimeWindow(time=1.2e-9 if antenna else 0.7e-9))
     model.add(g.OMPThreads(n=4))
@@ -29,8 +30,7 @@ def build_scene(antenna=True, coupled=False, order=None):
     ext = (30, 30, 30) if antenna else (12, 12, 18)
     bounds = dict(p1=point(*(-np.array(ext))), p2=point(*ext), id="feed")
     region = g.SubGridDGTD(**bounds) if coupled else g.DGTDDomain(**bounds)
-    if order is not None:
-        region.add(g.DGTDSolver(field_order=order))
+    region.add(g.DGTDSolver(field_order=order, time_integrator=integrator))
 
     def cylinder(radius, bottom, top, material):
         region.add(
@@ -40,6 +40,12 @@ def build_scene(antenna=True, coupled=False, order=None):
         )
 
     if antenna:
+        if not coupled:
+            # Keep every tetrahedron cut by the 18 mm NTFF box inside the
+            # lossless interior, even when Gmsh makes a long diagonal element.
+            region.add(
+                g.Box(p1=point(-20, -20, -20), p2=point(20, 20, 20), material_id="free_space")
+            )
         # The built-in materials are vacuum and perfect electric conductor.
         cylinder(7, -15, 0, "pec")  # Feed housing
         cylinder(14, -1, 0, "pec")  # Ground disk
@@ -93,7 +99,7 @@ def build_scene(antenna=True, coupled=False, order=None):
 
 
 if __name__ == "__main__":
-    parser = case_parser(__file__, __doc__)
+    parser = dgtd_parser(__file__, __doc__, allow_subgrid=True)
     parser.add_argument(
         "--through",
         action="store_true",
@@ -105,12 +111,15 @@ if __name__ == "__main__":
         help="Run the feed in a DGTD subgrid inside a Yee grid",
     )
     parser.add_argument(
-        "--order", type=int, choices=range(1, 5), help="DG polynomial order (default: 2)"
+        "--order", type=int, default=2, choices=range(1, 5), help="DG polynomial order (default: 2)"
     )
     args = parser.parse_args()
+    choices = SUBGRID_INTEGRATORS if args.coupled else STANDALONE_INTEGRATORS
+    if args.integrator != "auto" and args.integrator not in choices:
+        parser.error("This geometry requires --integrator auto or one of " + ", ".join(choices))
     stem = "dgtd_subgrid" if args.coupled else "dgtd"
     if args.through:
         stem = ("subgrid_" if args.coupled else "") + (
             "through_cpu" if args.gpu is None else "through_cuda"
         )
-    run_case(build_scene(not args.through, args.coupled, args.order), args, stem)
+    run_case(build_scene(not args.through, args.coupled, args.order, args.integrator), args, stem)

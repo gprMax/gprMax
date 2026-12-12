@@ -31,6 +31,11 @@ toolchain. These commands run the supplied Gmsh model with a lossless
 sphere, then with electric conductivity of 0.005 S/m. Append ``--gpu 0``
 to either command for CUDA. The default backend is Cython/OpenMP.
 
+The DGTD fields use double precision. The Yee fields follow
+``cpu_precision`` or ``gpu_precision`` in ``g.run`` and default to single
+precision. Set the corresponding option to ``"double"`` for long energy
+records or close CPU and CUDA comparisons.
+
 .. code-block:: console
 
    python -m examples.features.subgrids.dgtd_sphere --output sphere
@@ -89,8 +94,8 @@ subgrid. Read the two z components at the host sampling interval.
 
 The ``coupling`` and ``time_integrator`` attributes read
 ``"dgtd_subgrid"`` and ``"verlet"``. The attribute ``dt`` on the
-file gives the Yee step. The same name on ``/dgtd`` gives the shorter
-DG step. The other interface attributes record
+file gives the Yee step. On ``/dgtd`` both ``dt`` and ``integration_dt``
+give the fine DG step. The other interface attributes record
 ``interior_flux="centered"``, ``interface_flux="alternating"``,
 ``interface_time="symmetric"`` and ``yee_trace="mass_corrected"``.
 
@@ -179,41 +184,53 @@ Time steps and field order
 
 The example sets the host Courant factor to 0.5. The DG solver has its
 own stability estimate, scaled by ``DGTDSolver(courant=...)`` (default
-0.75). It takes an integer number of equal substeps in each Yee half
+0.75). It takes an integer number of fine substeps in each Yee half
 step. Smaller tetrahedra, a higher polynomial order, port backing or
 faster material response can increase that count. Choose P1 through P4
 with ``field_order``. The default is P2.
 
-Both integrators also check how fast the shared electric edges can
+The solver also checks how fast the shared electric edges can
 oscillate. For example, a high-permittivity dielectric can slow waves
 inside the box while the surrounding Yee cells remain in vacuum. In
 that case the edge limit can require extra substeps. The ``/dgtd``
-attribute ``edge_dt_limit`` gives this limit in seconds. The actual
+attributes ``edge_dt_limit`` and ``element_dt_limit`` give the interface
+and minimum tetrahedral limits in seconds. The actual
 substep ``dt`` can be shorter to satisfy the other limits and divide
 the Yee half step evenly.
 
-The automatic time integrator selects how the DG fields, shared edges
-and adjacent magnetic samples advance together. Both integrators use the same
-mass-corrected trace and alternating flux on all six box faces.
+``DGTDSolver(time_integrator="auto")`` selects Störmer–Verlet
+(``"verlet"``) for every DGTD subgrid. The second option,
+``"lts-verlet"``, permits two local DG step sizes. Both methods support
+the same materials, sources, ports, walls and monitors. Both use the
+mass-corrected trace and alternating flux on all six box faces. The
+interior DG flux is centered, with local jump damping inside a modal
+port's backing PML. The main grid controls the run duration through
+``TimeWindow``.
 
-.. list-table:: Selection with ``DGTDSolver(time_integrator="auto")``
-   :header-rows: 1
-   :widths: 54 21 25
+For a small refined feature such as a feed gap, try
 
-   * - Subgrid configuration
-     - Time integrator
-     - Interior DG flux
-   * - Host excitation, passive field monitors and ideal walls, with or without bulk conductivity, anisotropy or electric dispersion
-     - Störmer–Verlet (``"verlet"``)
-     - Centered
-   * - DG voltage sources, transmission lines, eigenmode ports, network terminals, local plane waves or impedance walls
-     - RK4 (``"rk4"``)
-     - Upwind
+.. code-block:: python
 
-Set ``time_integrator="rk4"`` explicitly to use RK4 for either row.
-An explicit ``"verlet"`` requires the first row. The main grid controls
-the run duration through ``TimeWindow``. For a resolution study, vary
-the material geometry and the exterior Yee spacing separately.
+   region.add(g.DGTDSolver(time_integrator="lts-verlet"))
+
+The shared electric edges and adjacent exterior magnetic samples still
+use the fine clock. Eligible DG electric fields and their polarization
+states use twice the fine step. Magnetic updates include contributions
+from both groups at their shared faces. The host keeps the same output
+times. A terminal, including a hard source or a rational load, keeps
+its whole gap on the fine step. The two sides of a local plane-wave
+sheet also use the fine step. A modal port keeps its backing and
+reference plane on this step. The solver includes the face neighbors
+of magnetic loss, impedance walls and port backings in the fine group
+so each magnetic history advances exactly once per magnetic update.
+
+Check ``/dgtd/element_time_stride`` for the electric step multiplier of each
+tetrahedron. The ``slow_tetrahedra`` attribute counts the entries equal to
+2. With only one group the solver uses ordinary Verlet. When both groups
+are active, the solver rounds the fine step count per Yee half step up
+to an even number. Neighbor updates and this rounding can cost more than
+the larger step saves. Compare field accuracy and elapsed time against
+``"verlet"`` on the same mesh before using LTS for a longer run.
 
 At large host steps, fast oscillations at the interface can appear at
 lower frequencies in the recorded fields. As the estimated interface
@@ -241,11 +258,11 @@ The 500 Ω source uses the tetrahedron containing its centre as the gap.
 For a physical feed with a fixed extent, use ``gap`` to name a meshed
 volume. Read the terminal voltage from ``/dgtd/ports/feed/Vtotal``.
 
-With the default ``time_integrator="auto"`` the terminal selects RK4 and
-upwind interior fluxes for the **entire DG region**. The material poles,
-shared electric edges and adjacent magnetic samples also advance at RK4
-stages. The rest of the Yee grid keeps its original time step. The
-default field order and DG Courant factor remain P2 and 0.75.
+The solver updates the current, conductivity and polarization together
+at the electric midpoint. Set ``resistance=0`` to impose the waveform
+at each active fine-step endpoint. Voltage and current are recorded at
+the same host times, including the final sample. Both subgrid methods
+default to P2 and a DG Courant factor of 0.75.
 
 A driven antenna inside the subgrid
 ===================================
@@ -258,6 +275,10 @@ to the surrounding Yee grid, whose PML absorbs it.
 .. code-block:: console
 
    python testing/dgtd/coaxial_monopole/run_dgtd.py --coupled --output .
+
+Use ``--integrator lts-verlet`` and a separate output directory to
+compare clocks on the same antenna. Add ``--through`` for a two-port
+line with an analytic transmission phase.
 
 The same geometry, feed and monitors can be attached to the subgrid
 using the standalone antenna builder.
@@ -353,6 +374,7 @@ the DG mesh. Add ``--yee-ntff`` for an exterior Yee Ramahi monitor or
 .. code-block:: console
 
    python -m examples.features.subgrids.dgtd_horn --hybrid --gpu 0 --output horn_hybrid
+   python -m examples.features.subgrids.dgtd_horn --hybrid --copper --integrator lts-verlet --gpu 0 --output horn_copper
 
 For finite wall conductivity, register a surface impedance on the
 subgrid and map a physical surface to it. For example, pair
@@ -364,7 +386,13 @@ subgrid and map a physical surface to it. For example, pair
                                   fit_frequency_range=(1e9, 10e9), fit_order=3))
 
 The resulting fitted wall history advances with the DG fields.
-See :doc:`impedance_surfaces` for the fitting controls.
+The horn's ``--copper`` option applies a four-pole fit over 8–12 GHz
+to the flare, the guide and its virtual extension. The six box faces
+retain their Yee coupling. In this lossy guide, read
+``coefficient_valid_S`` for a complex amplitude comparison. Check
+``power_wave_valid_S`` separately before using a squared magnitude
+as a power fraction. See :doc:`impedance_surfaces` for the fitting
+controls.
 
 .. _dgtd-subgrid-plane-wave:
 
@@ -424,8 +452,11 @@ from the HDF5 file. Use a separate directory for each material.
    python testing/dgtd/subgrid_pec_sphere/run_dgtd.py --gpu 0 --dielectric 2 --debye 2 40 --output runs/subgrid_pec_sphere/debye
    python testing/dgtd/subgrid_pec_sphere/plot.py --runs runs/subgrid_pec_sphere/debye --output runs/subgrid_pec_sphere/debye
 
-With P2 fields on 2,960 tetrahedra, the band RMS errors were 5.584%
-for the conductive case and 6.069% for the Debye case.
+With P2 fields on 2,960 tetrahedra, the band RMS errors with uniform
+Verlet were 5.584% for the conductive case and 6.069% for the Debye
+case. With LTS-Verlet on the same meshes, they were 5.862% and
+6.401%, respectively. The relative differences in complex far fields
+between the two time integrators were 0.142% and 0.194%.
 
 .. _dgtd-subgrid-ringdown:
 
@@ -459,3 +490,14 @@ a step-size correction. The maximum sampled relative deviation from the
 :math:`1.78\times 10^{-15}` with the dielectric cube. In the Yee-only
 control it was :math:`1.11\times 10^{-15}`. This check
 applies to closed, lossless, nondispersive models with centered fluxes.
+
+With ``--integrator lts-verlet`` the dielectric case used the longer
+step on 24 of 168 tetrahedra. Its maximum invariant deviation was
+:math:`1.11\times 10^{-15}` at the default host Courant factor of 0.5
+in this benchmark. Repeating all three simulations with
+``--host-courant 1`` activates the exchange filter. The loaded case
+then reached 2.889 µs with maximum deviations of
+:math:`4.88\times 10^{-15}` for Verlet and
+:math:`1.82\times 10^{-14}` for LTS-Verlet. Use a fresh output directory
+for each comparison and pass the same ``--integrator`` to both DGTD
+runs and the plotting script.

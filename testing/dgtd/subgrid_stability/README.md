@@ -33,9 +33,50 @@ python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --loaded
 python testing/dgtd/subgrid_stability/plot.py --runs runs/subgrid_stability --output runs/subgrid_stability
 ```
 
-The default directory contains `yee.csv` with its JSON record and the `vacuum/` and `loaded/` subdirectories with `dgtd_subgrid_p2.csv`, JSON and HDF5 output. Running `plot.py` without arguments redraws the figure from the checked-in tables. For shorter comparisons, pass matching `--steps` and `--interval` values to all three runs and cover at least the 2–6 ns reference window. The separate `--pec` option replaces the dielectric cube with an ideal conductor for an additional diagnostic.
+The default directory contains `yee.csv` with its JSON record and the `vacuum/` and `loaded/` subdirectories with `dgtd_subgrid_p2.csv`, JSON and HDF5 output. For shorter comparisons, pass matching `--steps` and `--interval` values to all three runs and cover at least the 2–6 ns reference window. The separate `--pec` option replaces the dielectric cube with an ideal conductor for an additional diagnostic.
+
+To redraw the archived results without a simulation, run either command below. By default the figures go to `figures/subgrid_stability/<integrator>/stability.png`. Set `--output DIRECTORY` to choose another destination. With `--runs`, the default output directory is the run directory.
+
+```console
+python testing/dgtd/subgrid_stability/plot.py
+python testing/dgtd/subgrid_stability/plot.py --integrator lts-verlet
+```
 
 ## Energy measurements
+
+To test two-rate stepping, add `--integrator lts-verlet` to each DGTD command and to the plotting command. Use a fresh parent directory with the same `yee`, `vacuum` and `loaded` layout. Match `--steps` and `--interval` on all three runs. The JSON record gives the number of electric elements using the longer step. A zero count means the subgrid used one DG rate.
+
+For two rates the monitor evaluates the magnetic curl independently for each group of electric fields. It weights the squared norm of each contribution by that group's squared step. The shared Yee electric edges contribute only to the fast group. Both groups contribute to the same physical magnetic energy.
+
+In a 500,000-step double-precision CUDA repeat with `lts-verlet`, the loaded case assigned 24 of 168 tetrahedra to the slower group. Its final-to-early field-energy ratio was 0.9999744 and the maximum invariant deviation was 1.11 × 10⁻¹⁵. The vacuum mesh had no eligible slow elements and reproduced the uniform result above.
+
+[LTS-Verlet field energy](stability_lts.png) · [Loaded cavity samples](stability_lts_loaded.csv.gz) · [Run summary](stability_lts_summary.csv). The archived plot reuses the identical Yee and vacuum samples from `stability.csv.gz`.
+
+## Full host Courant factor
+
+Setting the host Courant factor to 1 doubles the simulated time to 2.889 µs for the same 500,000 steps and activates the symmetric exchange filter. The vacuum mesh used 30 fine steps per Yee step. The loaded mesh used 28 with 24 of 168 tetrahedra at the longer step.
+
+| Case | Final 4 ns / early field energy | Maximum invariant deviation |
+|---|---:|---:|
+| Yee reference, vacuum | 1.0000000 | 1.55 × 10⁻¹⁵ |
+| LTS-Verlet, vacuum | 1.0004615 | 4.88 × 10⁻¹⁵ |
+| LTS-Verlet, dielectric | 1.0000501 | 1.82 × 10⁻¹⁴ |
+| Verlet, dielectric | 1.0000061 | 4.88 × 10⁻¹⁵ |
+
+[LTS-Verlet field energy at full Courant](stability_lts_full.png) · [Run summary](stability_lts_full_summary.csv)
+
+To regenerate the full-Courant plot and its underlying sample file, run
+
+```console
+python testing/dgtd/subgrid_stability/run_fdtd.py --gpu 0 --host-courant 1 --output runs/cavity_full
+python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --host-courant 1 --integrator lts-verlet --output runs/cavity_full/vacuum
+python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --host-courant 1 --integrator lts-verlet --loaded --output runs/cavity_full/loaded
+python testing/dgtd/subgrid_stability/plot.py --runs runs/cavity_full --integrator lts-verlet
+```
+
+For the uniform-step control in the last row, use a separate output directory and replace `lts-verlet` with `verlet` throughout.
+
+## Energy columns
 
 The driver samples the two grids every 50 host steps. The raw columns `yee_field_energy_J` and `dg_field_energy_J` retain the full stored Yee field norm and the DG polynomial energy. The full Yee arrays contain interpolated samples inside the DG box, so their sum with the DG energy would double-count the interior.
 
