@@ -84,6 +84,8 @@ def test_dgtd_subgrid_rejects_standalone_only_integrators(integrator):
 
 @pytest.fixture
 def short_tet(tmp_path):
+    if find_spec("gmsh") is None:
+        pytest.skip("Reading the .msh fixture requires Gmsh")
     mesh = tmp_path / "short.msh"
     mesh.write_text(
         """$MeshFormat
