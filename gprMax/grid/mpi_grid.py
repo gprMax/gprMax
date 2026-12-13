@@ -1104,12 +1104,13 @@ class MPIGrid(FDTDGrid):
         """Set local properties and objects, then build the grid."""
 
         if any(self.global_size + 1 < self.mpi_tasks):
-            logger.error(
+            message = (
                 f"Too many MPI tasks requested ({self.mpi_tasks}) for grid of size"
                 f" {self.global_size + 1}. Make sure the number of MPI tasks in each dimension is"
                 " less than the size of the grid."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         self.set_halo_map()
 

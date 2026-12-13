@@ -1501,6 +1501,16 @@ database. The syntax of the command is:
       indices but no complete Yee-component arrays. A file containing
       ``/ID``, ``/rigidE``, and ``/rigidH`` records an authoritative component
       mesh, so the optional averaging flag is ignored.
+    * The component arrays are cross-validated on import: the edge-based
+      ``/ID`` array must be exactly one cell larger than the cell-based
+      ``/rigidE``/``/rigidH`` arrays on every spatial axis after placement
+      clipping and any 2D invariant-axis conversion. A file that violates
+      this is rejected with an error naming the command and both shapes,
+      rather than producing undefined behaviour. The rigidity import also
+      evaluates its per-component comparisons on contiguous copies, which
+      avoids an interpreter crash in NumPy 2.0.x and 2.1.x (a strided
+      unsigned array compared against a negative integer; fixed upstream in
+      NumPy 2.2.0). Using NumPy >= 2.2 is recommended regardless.
     * For imported dispersive dielectrics, also enable
       ``#dispersive_averaging: y``. Without that global option, dispersive
       materials remain non-smoothable even if this command requests averaging.
@@ -2109,6 +2119,7 @@ For example, to specify a discrete plane wave in a TFSF box (0.010, 0.010, 0.010
 
 .. note::
 
+    * The active TFSF correction nodes must use the declared background material's electromagnetic properties. The check compares only the properties each corrected component reads: electric parameters and dispersion for E, magnetic parameters for H. A differently named material with equivalent properties for that component is accepted; PEC/PMC on the boundary is rejected. Where equivalence cannot be established reliably, a warning is issued. Use ``#plane_wave_axial`` for layered or half-space models.
     * Plane waves support non-dispersive dielectric backgrounds and multi-pole Debye, Lorentz, and Drude media. They do not currently support ``user``-defined waveforms.
     * The TFSF box must lie strictly inside the model domain: no face may coincide with a domain boundary. Beyond such a face there is no scattered-field region and the auxiliary one-dimensional grid has no cells outside the domain projection, so the corrections there would be ill-defined. Use ``#plane_wave_axial`` for normally incident waves that fill or half-fill the domain; its box may span the domain.
     * The plane-wave command must be defined on the main grid. Its TFSF box may contain a complete subgrid, but must strictly enclose the subgrid's HSG outer coupling surface wherever the two regions overlap.
@@ -2138,6 +2149,7 @@ For example, to specify a discrete plane wave in a TFSF box (0.010, 0.010, 0.010
 
 .. note::
 
+    * The active TFSF correction nodes must use the declared background material's electromagnetic properties. The check compares only the properties each corrected component reads: electric parameters and dispersion for E, magnetic parameters for H. A differently named material with equivalent properties for that component is accepted; PEC/PMC on the boundary is rejected. Where equivalence cannot be established reliably, a warning is issued. Use ``#plane_wave_axial`` for layered or half-space models.
     * Plane waves support non-dispersive dielectric backgrounds and multi-pole Debye, Lorentz, and Drude media. They do not currently support ``user``-defined waveforms.
     * The TFSF box must lie strictly inside the model domain: no face may coincide with a domain boundary. Beyond such a face there is no scattered-field region and the auxiliary one-dimensional grid has no cells outside the domain projection, so the corrections there would be ill-defined. Use ``#plane_wave_axial`` for normally incident waves that fill or half-fill the domain; its box may span the domain.
     * The plane-wave command must be defined on the main grid. Its TFSF box may contain a complete subgrid, but must strictly enclose the subgrid's HSG outer coupling surface wherever the two regions overlap.

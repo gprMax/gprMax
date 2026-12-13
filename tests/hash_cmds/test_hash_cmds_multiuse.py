@@ -94,7 +94,7 @@ class TestWaveform:
     )
     def test_wrong_arity_rejected(self, multicmds_template, payload):
         multicmds_template["#waveform"] = [payload]
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="requires exactly four parameters"):
             process_multicmds(multicmds_template)
 
     def test_multiple_instances_all_dispatched(self, multicmds_template):
@@ -141,12 +141,19 @@ class TestVoltageSource:
         assert objs[0].polarisation == "x"
 
     @pytest.mark.parametrize(
-        "payload",
-        ["x 0 0 0 50 wf1 1e-9", "x 0 0 0 50 wf1 1e-9 5e-9 extra"],
+        "payload,reason",
+        [
+            ("x 0 0 0 50 wf1 1e-9", "requires six, eight, nine, ten, or eleven parameters"),
+            ("x 0 0 0 50 wf1 1e-9 5e-9 extra", "could not convert string to float"),
+            (
+                "x 0 0 0 50 wf1 1e-9 5e-9 0 0 0 extra",
+                "requires six, eight, nine, ten, or eleven parameters",
+            ),
+        ],
     )
-    def test_invalid_arity_rejected(self, multicmds_template, payload):
+    def test_invalid_arity_rejected(self, multicmds_template, payload, reason):
         multicmds_template["#voltage_source"] = [payload]
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=reason):
             process_multicmds(multicmds_template)
 
 
@@ -177,7 +184,9 @@ class TestHertzianDipole:
     )
     def test_invalid_arity_rejected(self, multicmds_template, payload):
         multicmds_template["#hertzian_dipole"] = [payload]
-        with pytest.raises(ValueError):
+        with pytest.raises(
+            ValueError, match="(requires at least five parameters|too many parameters)"
+        ):
             process_multicmds(multicmds_template)
 
 
@@ -205,7 +214,9 @@ class TestMagneticDipole:
     )
     def test_invalid_arity_rejected(self, multicmds_template, payload):
         multicmds_template["#magnetic_dipole"] = [payload]
-        with pytest.raises(ValueError):
+        with pytest.raises(
+            ValueError, match="(requires at least five parameters|too many parameters)"
+        ):
             process_multicmds(multicmds_template)
 
 
@@ -234,7 +245,9 @@ class TestTransmissionLine:
     )
     def test_invalid_arity_rejected(self, multicmds_template, payload):
         multicmds_template["#transmission_line"] = [payload]
-        with pytest.raises(ValueError):
+        with pytest.raises(
+            ValueError, match="(requires at least six parameters|too many parameters)"
+        ):
             process_multicmds(multicmds_template)
 
 
@@ -376,7 +389,7 @@ class TestExcitationFile:
     @pytest.mark.parametrize("payload", ["a b", "a b c d"])
     def test_invalid_arity_rejected(self, multicmds_template, payload):
         multicmds_template["#excitation_file"] = [payload]
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=r"requires either one or three parameter\(s\)"):
             process_multicmds(multicmds_template)
 
 
@@ -407,7 +420,7 @@ class TestRx:
     def test_invalid_arity_rejected(self, multicmds_template, payload):
         # 2 tokens (too few) and 4 tokens (3 < n < 5 is rejected).
         multicmds_template["#rx"] = [payload]
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="has an incorrect number of parameters"):
             process_multicmds(multicmds_template)
 
 
@@ -427,7 +440,7 @@ class TestRxArray:
     )
     def test_invalid_arity_rejected(self, multicmds_template, payload):
         multicmds_template["#rx_array"] = [payload]
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="requires exactly nine parameters"):
             process_multicmds(multicmds_template)
 
 
@@ -460,9 +473,27 @@ class TestSnapshot:
         objs = process_multicmds(multicmds_template)
         assert objs[0].kwargs["fileext"] is None
 
+    @pytest.mark.parametrize("filename", ["snap_t1.5ns", "run.v2", "model.final_state"])
+    def test_dotted_filename_without_format_keeps_name(self, multicmds_template, filename):
+        # A dot in the name is not a file format: the name is kept whole and
+        # the default format applies, matching the Python API.
+        multicmds_template["#snapshot"] = [f"0 0 0 0.1 0.1 0.1 0.01 0.01 0.01 100 {filename}"]
+        objs = process_multicmds(multicmds_template)
+        assert objs[0].kwargs["filename"] == filename
+        assert objs[0].kwargs["fileext"] is None
+
+    @pytest.mark.parametrize(
+        ("filename", "fileext"),
+        [("snap_t1.5ns.h5", ".h5"), ("snap_t1.5ns.vtkhdf", ".vtkhdf"), ("old.vtk", ".vtk")],
+    )
+    def test_format_suffix_after_dotted_name(self, multicmds_template, filename, fileext):
+        multicmds_template["#snapshot"] = [f"0 0 0 0.1 0.1 0.1 0.01 0.01 0.01 100 {filename}"]
+        objs = process_multicmds(multicmds_template)
+        assert objs[0].kwargs["fileext"] == fileext
+
     def test_wrong_arity_rejected(self, multicmds_template):
         multicmds_template["#snapshot"] = ["0 0 0 0.1 0.1 0.1 0.01 0.01 0.01 100"]
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="requires exactly eleven parameters"):
             process_multicmds(multicmds_template)
 
 
@@ -488,7 +519,7 @@ class TestMaterial:
     @pytest.mark.parametrize("payload", ["4.0 0.01 1.0 0.0", "4.0 0.01 1.0 0.0 concrete extra"])
     def test_invalid_arity_rejected(self, multicmds_template, payload):
         multicmds_template["#material"] = [payload]
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="requires exactly five parameters"):
             process_multicmds(multicmds_template)
 
 
@@ -516,7 +547,7 @@ class TestAddDispersionDebye:
 
     def test_below_minimum_arity_rejected(self, multicmds_template):
         multicmds_template["#add_dispersion_debye"] = ["1 5.0 1e-12"]
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="requires a positive pole count"):
             process_multicmds(multicmds_template)
 
 
@@ -535,7 +566,7 @@ class TestAddDispersionLorentz:
 
     def test_below_minimum_arity_rejected(self, multicmds_template):
         multicmds_template["#add_dispersion_lorentz"] = ["1 5.0 1e9 0.1"]
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="requires a positive pole count"):
             process_multicmds(multicmds_template)
 
 
@@ -553,7 +584,7 @@ class TestAddDispersionDrude:
 
     def test_below_minimum_arity_rejected(self, multicmds_template):
         multicmds_template["#add_dispersion_drude"] = ["1 1e9 0.05"]
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="requires a positive pole count"):
             process_multicmds(multicmds_template)
 
 
@@ -579,7 +610,7 @@ class TestSoilPeplinski:
     )
     def test_invalid_arity_rejected(self, multicmds_template, payload):
         multicmds_template["#soil_peplinski"] = [payload]
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="requires at exactly seven parameters"):
             process_multicmds(multicmds_template)
 
 
@@ -595,7 +626,7 @@ class TestMaterialRange:
 
     def test_wrong_arity_rejected(self, multicmds_template):
         multicmds_template["#material_range"] = ["1.0 5.0 0.0 0.1 1.0 1.5 0.5 2.0"]
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="requires at exactly nine parameters"):
             process_multicmds(multicmds_template)
 
 
@@ -618,7 +649,7 @@ class TestMaterialList:
 
     def test_single_token_rejected(self, multicmds_template):
         multicmds_template["#material_list"] = ["solo"]
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="requires at least two parameters"):
             process_multicmds(multicmds_template)
 
 
@@ -670,7 +701,7 @@ class TestGeometryView:
 
     def test_wrong_arity_rejected(self, multicmds_template):
         multicmds_template["#geometry_view"] = ["0 0 0 0.1 0.1 0.1 0.01 0.01 0.01 view1"]
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="requires exactly eleven parameters"):
             process_multicmds(multicmds_template)
 
 
@@ -684,7 +715,7 @@ class TestGeometryObjectsWrite:
 
     def test_wrong_arity_rejected(self, multicmds_template):
         multicmds_template["#geometry_objects_write"] = ["0 0 0 0.1 0.1 0.1"]
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="requires exactly seven parameters"):
             process_multicmds(multicmds_template)
 
 
@@ -707,7 +738,7 @@ class TestPMLCFS:
 
     def test_wrong_arity_rejected(self, multicmds_template):
         multicmds_template["#pml_cfs"] = ["constant forward 0 0"]
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="requires twelve or thirteen parameters"):
             process_multicmds(multicmds_template)
 
 
@@ -729,6 +760,20 @@ class TestMultiFamilyDispatch:
         assert Material in types
         assert types.index(Waveform) < types.index(Rx)
         assert types.index(Rx) < types.index(Material)
+
+
+class TestMultiuseHashErrorLogging:
+    def test_rejections_logged_at_error_level_without_traceback(self, multicmds_template, caplog):
+        multicmds_template["#waveform"] = ["gaussian 1 1e9"]
+        with caplog.at_level("ERROR", logger="gprMax.hash_cmds_multiuse"):
+            with pytest.raises(ValueError, match="requires exactly four parameters"):
+                process_multicmds(multicmds_template)
+
+        assert len(caplog.records) == 1
+        record = caplog.records[0]
+        assert record.levelname == "ERROR"
+        assert record.exc_info is None
+        assert "requires exactly four parameters" in record.message
 
 
 pytestmark = pytest.mark.unit

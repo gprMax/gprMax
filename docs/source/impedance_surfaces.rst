@@ -4,22 +4,17 @@
 Surface impedance and impedance volumes
 ********************************************
 
-A surface-impedance boundary condition (SIBC) models losses in a thick
-conductor without meshing its skin depth. ``SurfaceImpedance`` defines the
-boundary response and its identifier; it does not create geometry. Assign
-that ID to a supported volume primitive, such as a box or sphere, to create
-an **impedance volume**. gprMax excludes fields inside the volume and applies
-the specified response at its voxel boundary. It does not assign the fitted
-bulk conductivity to interior cells and solve the fields inside the metal.
+A surface impedance boundary condition (SIBC) models a conductor thick
+enough to be electrically opaque. Define its surface response with
+``SurfaceImpedance`` and assign the resulting ID to a finite volume. gprMax
+excludes the interior and advances the tangential fields at the exposed
+voxel faces. The mesh must resolve the wall shape and the surrounding
+fields, but it can be much coarser than the conductor skin depth.
 
-This is a **closed, electrically opaque volume**, not a transmissive sheet.
-Choose it for thick conductors with a local scalar surface response. A
-one-cell-thick volume still blocks transmission; it does not become a thin
-film model. The presets describe smooth, non-magnetic bulk metal at 293 K,
-not roughness, plating, temperature dependence, or optical materials.
-
-This guide starts with setup and result checks. The equations and validation
-evidence are in :doc:`impedance_surfaces_theory`.
+Use this model for a thick wall with a local scalar impedance. Even a wall
+drawn one cell thick is opaque. The metal presets describe smooth,
+nonmagnetic bulk metal at 293 K. For the surface-current equations and the
+discrete model used by the port solver, see :doc:`impedance_surfaces_theory`.
 
 The `published HTML guide <https://docs.gprmax.com/en/latest/impedance_surfaces.html>`_
 renders the shared parameter table that GitHub's source preview cannot expand.
@@ -31,13 +26,14 @@ renders the shared parameter table that GitHub's source preview cannot expand.
 First copper model
 ==================
 
-The existing rectangular-waveguide example compares identical PEC and copper
-guides. It is a useful first check for someone accustomed to assigning a
-finite-conductivity wall in a frequency-domain simulator.
+Compare the same rectangular guide with PEC and copper walls. For copper,
+the surface current produces a tangential electric field at the wall and
+attenuates the travelling mode. The PEC case provides a reference for both
+effects.
 
-The following defines the surface model and geometry for that workflow.
-It assumes ``scene`` already contains a domain and mesh, and ``lower``/``upper`` are the
-corners of a finite-thickness wall; the runnable script below supplies them.
+In this fragment, ``scene`` contains the domain and mesh. The coordinates
+``lower`` and ``upper`` are opposite corners of a finite-thickness wall.
+The complete script below supplies the geometry.
 Lengths are in metres, frequencies in Hz, and conductivity in S/m.
 
 .. code-block:: python
@@ -80,15 +76,14 @@ ratios. Expect a small tangential electric field at the copper wall and zero
 at the PEC wall. Copper's passive forward effective index has negative
 imaginary part, corresponding to positive attenuation.
 
-FDTD launches a pulse and records its evolution. This example deliberately
-stops its walls before PML and uses a short record before wall-end reflections
-return. It demonstrates the local wall law, not a matched termination. For a
-longer transmission experiment, use the uniform PML or virtual-guide setup
-in :ref:`sibc-pml`. Independently scaled modal pictures show shape; use the
-receiver ratios and complex effective index for quantitative comparisons.
+The walls end before the PML in this example. Its short time record samples
+the wave before reflections from the ends return. For longer transmission
+measurements, continue the guide into an absorber as described in
+:ref:`sibc-pml`. Compare wall-to-centre ratios and the complex effective
+index quantitatively. The modal pictures are scaled independently.
 
-Choosing a surface model
-========================
+SurfaceImpedance parameters
+===========================
 
 .. include:: _includes/surface_impedance_parameters.rstinc
 
@@ -130,18 +125,13 @@ Use a constant resistance for an idealised boundary experiment:
    scene.add(gprMax.SurfaceImpedance(id="resistive_wall", resistance=50.0))
    scene.add(gprMax.SurfaceImpedance(id="pmc_wall", resistance=float("inf")))
 
-Assign either ID to the same kind of opaque volume geometry as copper. A
-frequency-independent real resistance is not the dispersive surface response
-of a physical metal; gprMax reports that limitation when it is built.
-
-Positive infinite resistance gives exactly zero surface admittance and is
-the PMC boundary at the main-voxel face. It does not approximate infinity
-with a large finite number. Built-in ``pmc`` volume geometry uses legacy H
-constraints that can move a flat wall's effective reflection plane by half
-a cell. Its use, including PMC-equivalent materials, warns once per affected
-grid. Unused declarations, internal TE constraints, and PMC symmetry planes
-do not trigger that geometry warning. See :ref:`impedance-pmc-theory` for
-the exact update and reflection-plane validation.
+Assign either ID to a solid wall, just as for copper. Use a constant
+resistance for a frequency-independent wall. Use a metal preset or
+conductivity when the surface resistance should vary with frequency.
+Infinite resistance places an ideal magnetic wall (PMC) at the voxel face.
+The built-in ``pmc`` volume uses a different field placement and can shift
+the reflection plane by half a cell. See :ref:`impedance-pmc-theory` for
+the derivation and the reflected-wave comparison.
 
 Equivalent hash commands
 ------------------------
@@ -165,14 +155,12 @@ command syntax and :ref:`input-api` for the Python constructor reference.
 Building geometry
 =================
 
-Geometry follows declaration order: later objects overwrite earlier ones.
-Several primitives with the same surface-impedance ID can form a body;
-a later air or dielectric object can cut a cavity. Tags are optional
-metadata, not a way to assign impedance.
-The final voxel geometry determines which faces receive the boundary law.
-Refine curved or oblique walls until both their staircase representation and
-the result of interest converge; avoiding skin-depth cells does not remove
-the need to resolve the surrounding fields and geometry.
+Draw the metal as a solid body and assign it a surface-impedance ID.
+Objects are applied in order. For example, draw a metal box first and an
+air box second to cut out a waveguide bore. Only the exposed faces of the
+finished body carry the surface response. A curved wall becomes a set of
+steps on the grid. Refine the mesh until the mode or scattering result of
+interest stops changing appreciably.
 
 Supported geometry
 ------------------
@@ -199,14 +187,11 @@ Those sheet and line objects have retained fields on both sides and require a
 two-sided sheet transition condition rather than the implemented one-sided
 opaque-volume boundary.
 
-Impedance geometry can be exported and reimported with
-``GeometryObjectsWrite`` and ``GeometryObjectsRead``. The paired JSON
-material database records each model's continuous realization and the
-private marker rows that identify its voxel boundary. Reimport restores
-the model under its original ID, applies the ``SurfaceImpedance``
-time-step margin automatically, and reuses an identical model already
-defined in the destination scene. A destination model with the same ID
-but different coefficients is rejected rather than silently replaced.
+To reuse a wall in another scene, keep the geometry export and its paired
+JSON material database together. ``GeometryObjectsRead`` restores the
+surface model under its original ID. If the destination already defines
+that ID, its coefficients must match. See :ref:`impedance-geometry-theory`
+for how the imported cells identify the wall.
 
 The volume must occupy at least one cell along every non-empty axis and there
 must be at least one retained cell between the complete impedance region and
@@ -217,19 +202,17 @@ outer boundary, subject to the requirements in :ref:`sibc-pml`.
 Voxel-boundary topology
 -----------------------
 
-The final voxel geometry, after all drawing and cutout operations, must have
-an unambiguous boundary. Cells belonging to one body must meet through full
-faces, not only through an edge or corner. Both the opaque body and the
-surrounding retained field region must remain locally connected. Separate
-bodies are allowed; a contact between different surface-impedance IDs is
-still checked as part of the same excluded geometry, with no surface response on an
-internal metal-to-metal face.
+A conductor joined only at a corner or along an edge has an ambiguous
+surface on this grid. Connect neighbouring parts of one body through a
+full cell face. If the parts are separate conductors, leave a gap. The
+cells just outside the conductor must also connect through faces locally.
+These rules apply even when two touching solids use different impedance
+IDs. An internal metal-to-metal face carries no surface response.
 
-When an error identifies a bad edge or vertex, inspect that part of the
-voxel model. Thicken a narrow connection, separate touching bodies, refine
-the mesh, or shift a curved surface relative to the grid. Two individually
-valid primitives can produce an invalid union or cutout. The exact local
-quadrant tests are in :ref:`impedance-geometry-theory`.
+If the build reports an edge or vertex, look at the cells around that
+location in the finished geometry. Thicken a narrow neck, move the bodies
+apart, or refine the mesh and inspect the new shape. The exact tests are
+in :ref:`impedance-geometry-theory`.
 
 Contacts and symmetry
 ---------------------
@@ -269,25 +252,18 @@ of invariant axis; the geometry cannot vary across its synthetic storage
 layers. Those layers do not represent a physical thickness. Modal power in
 2D is reported per metre along the invariant direction.
 
-Running reliably
-================
+Time step and supported solver configurations
+=============================================
 
 .. _impedance-automatic-timestep:
 
 Automatic time-step margin
 --------------------------
 
-FDTD advances fields in small time steps. The mesh imposes a maximum
-Courant--Friedrichs--Lewy (CFL) time step; the usual stability-factor command
-scales that limit. Declaring any ``SurfaceImpedance`` caps the factor at
-**0.99**, preserving a smaller user setting. It does not multiply a factor
-of 0.8 by 0.99: the result remains 0.8.
-
-The cap applies before time windows and sources are built, even for an
-unused surface declaration. If it reduces the requested factor, the build
-log explains the change and reports the effective time step. Geometry reuse
-does not apply the cap twice, and the original Scene objects are unchanged.
-Models without a surface declaration keep their ordinary time-step behaviour.
+Declaring a ``SurfaceImpedance`` limits the FDTD stability factor to
+**0.99**, even if no object ultimately uses the surface. A requested factor
+of 1 becomes 0.99. A smaller value such as 0.8 stays at 0.8. If the cap
+changes the time step, the build log gives the value used by the run.
 
 To request more margin, use the existing command:
 
@@ -301,26 +277,15 @@ specified as an iteration count instead becomes shorter in physical time.
 Use the same explicit factor in comparative PEC runs if samples must share
 the same physical times.
 
-The cap addresses sensitivity near the CFL endpoint; it is not a general
-stability guarantee. In particular, it does not repair the invalid custom
-PML profiles discussed below. See :ref:`impedance-stability-theory` for the
-clipped-circulation analysis and long-run evidence.
-
-Mesh, bandwidth, and recording time
------------------------------------
-
-Check convergence separately in mesh spacing, fit accuracy, modal anchors,
-and recording duration. The pulse must fit within the time window and the
-response must have time to decay. A longer record can reveal a late return
-from a reflecting termination that a short record hides. Extra output
-frequency bins alone do not improve any of these approximations.
+The cap provides a margin at the CFL endpoint. The clipped-circulation
+analysis is in :ref:`impedance-stability-theory`. Custom PML profiles have
+a separate stability condition described in :ref:`pml-higher-order-stability`.
 
 Supported solver configurations
 -------------------------------
 
-The implementation supports three-dimensional and two-dimensional main-grid
-CPU models. All TE and TM invariant-axis orientations are supported.
-The following combinations are deliberately rejected:
+Use the CPU main grid for SIBC walls in 3D or in any 2D TE/TM orientation.
+The following configurations are unsupported.
 
 * CUDA, OpenCL, and Metal field solvers;
 * MPI domain decomposition and subgrids;
@@ -335,220 +300,219 @@ geometry to construct its layered auxiliary line. A homogeneous vector/angle
 discrete plane wave is supported only when the complete impedance boundary is
 strictly inside its total-field/scattered-field box.
 
-A direct :class:`gprMax.EigenmodePort` in 3D or 2D may cross an
-impedance guide. The guide boundary must be invariant along the propagation
-direction through both cells adjacent to the modal plane. Every port window
-has a PEC transverse boundary, whether or not a ``VirtualWaveguide`` is
-attached. Tangential electric fields on the rim are zero. This constraint
-replaces complete SIBC rows on the rim as well as rows whose magnetic stencil
-would extend outside the window, so the modal solve and auxiliary guide use
-the same boundary condition. The build reports when this replaces surface
-rows. To retain a wall's surface impedance and loss, extend the window at
-least one opaque voxel beyond it. The interior rows keep their magnetic
-circulation, bulk mass, surface admittance, and histories; missing samples in
-these rows are still rejected. A guide end cap normal to the propagation
-axis cannot cross the retained solve region.
+.. _sibc-port-aperture:
+.. _choosing-the-port-aperture-for-an-impedance-guide:
 
-The window may cut across a ground plane or another uniformly extruded
-impedance volume. This is an artificial PEC truncation, not an open boundary
-or a continuation of the metal beyond the window. Enlarge the window to
-check convergence of the mode and S-parameters, especially where appreciable
-fields reach its edges. Opaque padding remains useful when the whole guide
-fits within the window.
+Where to place the port and how large to make it
+================================================
 
-Choosing an SIBC eigenmode port window
---------------------------------------
+Place the port across a straight part of the guide. Look along the direction
+the wave travels. The port aperture is the rectangular area in which gprMax
+calculates the mode, shown by the dashed line in the figures. The port cannot
+sit at an end cap or a step where the wall or the material beside it changes
+between the grid cells immediately before and after the port plane.
 
-The drawings below show cross-sections looking along the propagation axis.
-Place the port plane perpendicular to the guide, on a section where both the
-retained medium and SIBC wall continue unchanged on either side. The dashed
-rectangle is the modal window; it is not a change to the physical geometry.
-The examples use propagation along ``z``, but the same rule applies to other
-port normals.
+The artificial edge of the rectangle acts as a perfect electric conductor
+(PEC). A lossy wall exactly on that edge therefore contributes no wall loss
+there in the port calculation. The same happens wherever a wall needs a
+field sample outside the rectangle. gprMax reports this replacement when it builds the model. To include a wall's loss, extend the rectangle
+at least one grid cell into the opaque metal beyond that surface.
 
 .. figure:: ../../images_shared/sibc_eigenmode_microstrip.png
    :alt: Microstrip cross-section with a rectangular modal window cutting across a copper SIBC ground plane.
    :width: 90%
 
-   **Microstrip.** Include the strip, substrate, and significant fringing
-   field. The window can cut the extended SIBC ground plane at its side edges.
-   Those cropped surface rows meet the artificial PEC port boundary; the
-   ground interface and lossy FR-4 within the aperture remain physical. The
-   opaque copper below the ground keeps the ground interface inside the
-   window, preserving its SIBC loss.
+   **Microstrip.** Include the strip, the substrate and the air around the
+   strip where the field spreads out. Extend the rectangle below the top of
+   the ground plane. Its sides can cut through a wide ground plane, but a
+   narrow window omits some ground loss and fringing field. Keep the metal
+   dimensions fixed and widen only the port. Compare the real and imaginary
+   parts of the effective index and the measured reflection and transmission.
 
 .. figure:: ../../images_shared/sibc_eigenmode_rectangular_guide.png
    :alt: Rectangular SIBC waveguide with a modal window extending into opaque metal beyond each wall.
    :width: 80%
 
-   **Rectangular waveguide.** Put the entire air aperture and all four SIBC
-   walls inside the window. Extend the window at least one opaque voxel past
-   every wall to retain its surface impedance in the modal solve and, when
-   attached, the auxiliary PML. If a wall lies exactly on the rim, it becomes
-   PEC in the modal solve and virtual guide, removing that wall's impedance
-   and loss from the modeled continuation.
+   **Rectangular waveguide.** Include the air opening and one cell of metal
+   beyond each of the four inner wall surfaces. If the rectangle ends at
+   the air opening, its PEC edges remove the wall loss from the port mode
+   and from any virtual guide attached to that port.
 
 .. figure:: ../../images_shared/sibc_eigenmode_cylindrical_guide.png
    :alt: Cylindrical SIBC waveguide inside a rectangular modal window with opaque padding around the curved wall.
    :width: 75%
 
-   **Cylindrical waveguide.** Enclose the circular bore and its SIBC wall in
-   the rectangular modal window, with opaque voxels outside the wall to keep
-   it inside the PEC rim. The circle is schematic: the solver sees a voxelized
-   wall. Refine the transverse grid and check the mode and S-parameters for
-   convergence, especially near the curved boundary.
+   **Cylindrical waveguide.** Fit the circular opening inside the rectangle
+   and leave metal between the curved wall and each side of the rectangle.
+   The grid represents the curve as steps. Refine the transverse mesh and
+   compare the mode and S-parameters to see how much those steps matter.
 
 .. _sibc-pml:
+.. _continuing-the-guide-into-an-absorber:
 
-Waveguides and absorbers
-========================
+How to end the guide without a strong reflection
+================================================
 
-A port launches and measures a wave; it does not absorb a returning wave.
-Either extend the physical guide into domain PML or attach a
-:ref:`virtual-waveguide` to its port. The eigenmode guide explains the
-setup, port directions, and active/passive choices. The additional SIBC
-requirements are collected here:
+If the guide ends before the absorbing layer, a pulse can reflect from its
+end and return to the port during the measurement. For a guide
+that should continue beyond the model, choose one of two terminations.
 
-* Keep the wall and the surrounding host medium uniformly extruded along every intersecting
-  PML absorption direction, including neighbouring stencil cells. Wall faces
-  must be tangent to that direction; end caps, steps, and changes of surface
-  model inside the absorber are rejected.
-* At the intersecting edges, retained bulk materials may be heterogeneous,
-  lossy, and electrically dispersive (Debye, Lorentz, Drude, or inclusive
-  mixtures). Each must be isotropic, with positive finite high-frequency
-  permittivity and permeability and finite nonnegative conductivities.
-  Air/substrate junctions are supported. Each constituent must continue
-  unchanged through the absorber and its neighbouring stencil cells.
-  The surface itself may also be dispersive.
-* Both HORIPML and MRIPML support one or two CFS terms for this coupling.
-  For an internal ``PMLSlab``, extend its transverse bounds into the opaque
-  volume to cover the wall's electric and magnetic samples. Ending a bound
-  exactly on the wall can omit required samples and is rejected.
-* A virtual-guide modal window may intersect SIBC walls at its artificial PEC
-  rim. The modal solve and auxiliary guide both clamp tangential electric
-  fields there, including on complete physical SIBC walls at the rim. Use
-  opaque padding beyond a wall to retain its surface impedance. In 2D these
-  constraints apply only along the physical transverse axis, not the
-  synthetic invariant dimension.
-  CPU virtual guides support the same lossy/dispersive retained hosts as
-  domain PML, including independent bulk and surface histories at the
-  aperture and throughout the auxiliary absorber.
-* Keep the existing source clearance and fit-band requirements. SIBC
-  coupling is available on CPU main grids in 3D and all TE/TM orientations,
-  in either propagation direction; it does not support subgrids, MPI, or
-  accelerator solvers.
+* **Domain PML.** Draw the straight guide through the perfectly matched layer (PML)
+  to the outer boundary. Leave no gap at that end. For a microstrip, carry
+  the finite-thickness strip, ground, substrate and air through the layer
+  with the same cross-section. Keep the metal ends clear of any side PML.
+* **Virtual waveguide.** Attach a :ref:`virtual-waveguide` to the port.
+  gprMax uses a copy of the port cross-section for this extension. Draw only
+  the physical guide in the main model. Any wall loss omitted at the port
+  rim is also omitted from the extension.
 
-Boundary PMLs may carry the uniformly extruded volume to the outer domain
-boundary without a retained-cell gap there. The virtual guide copies the
-aperture and its surface model into a separate auxiliary grid; you do not
-draw that continuation in the main geometry.
+The following limits affect how you draw the termination.
 
-Try the executable reduced-mode examples:
+* **Changes inside the PML.** A wall cannot end, turn across the absorption
+  direction, change impedance or meet a step inside the layer. Keep the
+  cross-section unchanged along each direction in which the PML absorbs,
+  including the neighbouring cells used by the field update. Different
+  materials can still sit side by side, as air and substrate do in a
+  microstrip. For a dispersive substrate, use
+  ``DispersiveAveraging(enabled=True)`` to sample the bulk and wall
+  interfaces consistently.
+* **Material limits.** Active impedance walls and anisotropic material at
+  a wall inside the PML are unsupported. In a virtual guide the isotropy
+  requirement applies to the materials in which the fields are calculated. Electric and
+  magnetic conductivities must be finite and nonnegative. High-frequency
+  relative permittivity and permeability must be finite and positive.
+  Ordinary loss and electrical dispersion (Debye, Lorentz, Drude or their
+  mixtures) are allowed under these conditions.
+* **PMC symmetry cuts.** Use a direct port and a domain PML when a perfect
+  magnetic conductor (PMC) symmetry plane cuts through the open part of the port or a wall carrying
+  surface current. A virtual guide cannot handle that cut. Its edge can
+  meet a PMC plane only where every affected electric sample lies in PEC
+  or inside an opaque impedance volume. In 2D apply the port-edge rule
+  along the physical transverse direction.
+* **Internal absorbers.** If you draw a ``PMLSlab`` inside the model,
+  extend it sideways into the metal. A slab that stops exactly at the wall
+  can miss electric or magnetic samples and be rejected.
+
+These terminations use the CPU main grid. Subgrids, MPI domain
+decomposition and GPU solvers are unsupported for this coupling. The usual
+source clearance and surface fit-band limits still apply. For runnable
+2D port examples and a microstrip comparison with a longer line, use
 
 .. code-block:: console
 
    python examples/features/impedance_surface/virtual_waveguide_2d.py --mode TM --wall pmc
    python examples/features/impedance_surface/virtual_waveguide_2d.py --mode TE --wall foster
+   python -m testing.validation.impedance_surface.validate_microstrip_pml --host all
 
-The source and auxiliary surface histories receive the coupled boundary
-correction, including for exact PMC. The update equations and comparisons
-with physical continuations are in :ref:`impedance-pml-theory`.
+.. _custom-pml-errors:
 
-A copper microstrip with air above a lossy or dispersive substrate may
-continue into longitudinal domain PML with the same cross-section. The
-strip and ground must occupy finite-thickness voxels and extend through the
-absorber; keep their transverse end faces clear of transverse PML. For
-dispersive substrates, ``DispersiveAveraging(enabled=True)`` makes the bulk
-interface sampling consistent with the surface solver's retained-area
-integration. A pulse comparison with a causally longer line is available as::
+If a custom PML profile is rejected
+-----------------------------------
 
-    python -m testing.validation.impedance_surface.validate_microstrip_pml --host all
+HORIPML and MRIPML allow one or two CFS terms for this coupling. Some
+two-term HORIPML profiles are unstable. If the build reports an unstable
+profile at an electric or magnetic sample, use one CFS term. Reducing the
+time step cannot fix that profile. For the specific two-term case with unit
+kappa and an unshifted first factor, :ref:`pml-higher-order-stability` gives
+the conditions for setting the second alpha grading to ``1.1 * sigma1``.
+Passing the profile check alone cannot establish stability for every geometry
+and material. Use ``None`` for automatic PML conductivity. An explicit zero
+sets the conductivity to zero. The coupling equations and comparisons with
+physical guide extensions are in :ref:`impedance-pml-theory`.
 
-Custom PML errors
------------------
+.. _checking-the-fit-and-the-measured-response:
 
-The demonstrated unstable second-order HORIPML product profiles are rejected
-during coefficient construction. The error identifies the profile and the
-offending electric or magnetic sample. **Reducing the time step does not
-cure this profile instability.** Use one CFS factor, or apply the specific
-second-alpha repair described in :ref:`pml-higher-order-stability` for the
-investigated unit-kappa, unshifted-first-factor configuration. The repair
-matches the second alpha grading to ``1.1 * sigma1``; it is not a universal
-recipe for arbitrary profiles.
+How to check wall loss, reflection and transmission
+===================================================
 
-Keep explicit zero conductivity distinct from automatic conductivity:
-``None`` requests automatic selection. Passing the profile guard does not
-certify stability for every material and geometry combination.
+1. **Check the wall model before running FDTD.** For a fitted wall such as
+   copper, the fit plot compares the impedance used in the simulation with
+   the target surface impedance. Look for agreement over the frequencies
+   where the pulse carries energy and at every port anchor (a frequency where
+   the port mode is solved). If the build
+   reports a frequency outside the fit band, follow
+   :ref:`impedance-fit-band-help`. The output file records the fitted model,
+   coefficients and time step in :ref:`impedance-output`.
+2. **Check where the loss comes from.** View the port field on the grid
+   geometry. Widen the port with the metal geometry fixed and compare the
+   attenuation. A change can mean the smaller port cut off lossy wall or
+   fringing field. Then refine the mesh with the port size fixed to check
+   the wall shape. To test the fitted impedance or the interpolation of port
+   fields between anchors, tighten the fit tolerance or add anchors in
+   separate runs. Compare each run with the original to see which change affects the loss.
+3. **Check the time record before reading the S-parameters.** Record long
+   enough for the pulse and the guide response to decay. Look for a second
+   pulse returning from the feed end. If it falls inside the measurement
+   window, the reported reflection includes that return. For power-wave
+   reflection and transmission, use only frequencies where the power-validity
+   mask is true and the scattering coefficient is finite. See
+   :ref:`eigenmode-results` for the output fields.
 
-Results and troubleshooting
-===========================
-
-Use the fit plot to check the surface model over its fit band, modal plots to
-check the field pattern, and modal coefficients or receiver traces to check
-the simulated response. These answer different questions. The HDF5 surface
-metadata records the chosen model and discrete-time coefficients; see
-:ref:`impedance-output`. For modal S-parameters, also apply the validity
-masks explained in :ref:`eigenmode-results`.
+Interpreting build and measurement problems
+-------------------------------------------
 
 ``non-passive on the discrete band``
-    The trapezoidal unit-circle response has negative real impedance. This is
-    an internal fit failure for the public passive models and should be
-    reported with the input and fit band.
+    The fitted wall has negative resistance at a frequency checked by the
+    time-domain solver. For a passive model, report this fit failure with
+    the model input and fit band.
 
 .. _impedance-fit-band-help:
 
 ``frequency is outside ... fit band``
-    Expand the preset or conductivity fit band to include every eigenmode anchor frequency and
-    its bilinear-warped frequency. Close to Nyquist the warped frequency can
-    be much higher than the physical anchor. Reducing ``dt`` also reduces the
-    difference.
+    Widen the preset or conductivity fit band to include the reported
+    frequency. Each anchor must fit inside the band both at its physical
+    frequency and at the frequency used by the discrete-time impedance
+    model (the bilinear-warped frequency). Near the Nyquist limit the
+    latter can be much higher. A smaller time step reduces the difference.
 
 ``impedance-volume voxel topology is non-manifold at a Yee edge``
-    The error reports the edge orientation and grid index where two impedance
-    quadrants touch only diagonally. Connect the impedance cells through a
-    full voxel face, or move them apart so they no longer share the reported
-    edge. Refining the mesh, thickening the feature, increasing a curved
+    Two impedance cells touch diagonally at the reported edge. Join them
+    across a full cell face, or move them apart so they no longer share
+    that edge. Refining the mesh, thickening the feature, increasing a curved
     object's radius, or adjusting its position can change the final
     rasterization.
 
 ``impedance-volume voxel topology is non-manifold at grid vertex``
-    The error reports the vertex index and whether the impedance cells,
-    retained cells, or both are not face-connected within its incident
-    ``2 x 2 x 2`` neighbourhood. Reshape the geometry so both sets connect
-    through voxel faces, or separate the impedance regions so they share
-    neither an edge nor a vertex. The check includes contacts between
+    Inspect the ``2 x 2 x 2`` cells around the reported corner. The error
+    identifies which cells meet only at an edge or corner. Reshape the
+    geometry so the impedance cells connect through faces and the cells
+    outside the impedance volume also connect through faces. Separate
+    distinct volumes far enough to eliminate edge-only or corner-only contact. The check includes contacts between
     different surface-impedance IDs.
 
 ``must have at least one retained cell`` or PML intersection
-    Move or shorten the impedance volume. The excluded region can touch only
-    declared PEC or PMC symmetry faces of the domain, or continue uniformly
-    through a longitudinal PML. Check the extrusion, host-material, and slab
-    coverage requirements in :ref:`sibc-pml` for a PML intersection.
+    If the wall reaches an ordinary domain edge, move it inward to leave
+    at least one cell outside the impedance volume. A wall may meet a
+    declared PEC or PMC symmetry face or run straight through an end PML.
+    For a wall inside a PML, check the material and slab limits in
+    :ref:`sibc-pml`.
 
 ``eigenmodes require a propagation-invariant boundary``
-    Move the modal plane into a uniform section, extend the guide through both
-    adjacent normal cells, remove an end cap at the plane, and make the modal
-    window include the complete aperture.
+    Move the port away from the step or end cap. The grid cells on either
+    side of the port plane must show the same wall and surrounding material.
+    Check the size of the port rectangle against :ref:`sibc-port-aperture`.
 
 Unexpected gain or positive ``Im(n_eff)``
-    Check the :math:`e^{+j\omega t}` and :math:`e^{-j\beta w}` conventions,
-    the metal-to-dielectric normal, fit passivity, and forward-mode selection.
-    For the implemented convention, a passive forward mode has
-    :math:`\operatorname{Im}n_{\mathrm{eff}}<0`.
+    For a passive forward mode, wall loss gives a negative imaginary part
+    of the effective index with the :math:`e^{+j\omega t}` and
+    :math:`e^{-j\beta w}` convention. Check that you selected the forward
+    mode and used the same sign convention in your comparison. Also check
+    that the surface impedance is passive and the wall normal points from
+    the metal into the dielectric.
 
 Large source-plane reflection
-    Confirm that source and monitor anchors cover the significant waveform
-    band, the guide is uniform at the source plane, wall-end returns are
-    outside the measurement gate, and the modal window is large enough that
-    its artificial PEC rim does not affect the guided mode. Then refine the
-    Yee grid and repeat. Do not infer boundary failure
-    from a trace contaminated by a nearby open guide end.
+    Look for a pulse returning from the end of the guide. If it reaches
+    the port inside the measurement window, check the termination in
+    :ref:`sibc-pml`. If the reflection persists, check that the source and
+    monitor anchors span the pulse band, the guide is straight and uniform
+    at the port, and the port rectangle leaves room for the wall and field.
+    Refine the mesh and compare again.
 
 Metal result disagrees with measurement
-    Check temperature, purity, alloying, plating thickness, surface roughness,
-    magnetic permeability, and whether several skin depths fit inside the
-    real conductor. The preset is a local semi-infinite good-conductor model,
-    not a universal named-material database.
+    Metal presets assume a smooth, thick conductor. Thin plating and surface
+    roughness are outside that model. Check whether the real conductor is
+    several skin depths thick and whether its temperature, purity, alloy
+    composition and magnetic permeability match the assumed material.
 
 
 .. seealso::

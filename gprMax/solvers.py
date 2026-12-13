@@ -202,8 +202,9 @@ def create_solver(model: Model) -> Solver:
     elif type(grid) is MetalGrid:
         updates = MetalUpdates(grid)
     else:
-        logger.error("Cannot create Solver: Unknown grid type")
-        raise ValueError
+        message = "Cannot create Solver: Unknown grid type"
+        logger.error(message)
+        raise ValueError(message)
 
     solver = Solver(updates)
 
