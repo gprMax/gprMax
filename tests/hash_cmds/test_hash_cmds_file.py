@@ -381,6 +381,33 @@ class TestCheckCmdNames:
         assert isinstance(multi, dict)
         assert isinstance(geometry, list)
 
+    def test_empty_params_without_trailing_newline_accepted(self):
+        single, _, _ = check_cmd_names(["#title:"], checkessential=False)
+        assert single["#title"] == ""
+
+    @pytest.mark.parametrize(
+        ("lines", "checkessential", "expected_substr"),
+        [
+            (["#title:demo\n"], False, "There must be a space between the command name"),
+            (["#not_a_real_command: 1\n"], False, "invalid command: #not_a_real_command"),
+            (
+                ["#title: first\n", "#title: second\n"],
+                False,
+                "single instance of #title",
+            ),
+            (["#domain: 0.1 0.1 0.1\n"], True, "missing essential commands"),
+        ],
+    )
+    def test_syntax_errors_carry_message_without_spurious_traceback(
+        self, caplog, lines, checkessential, expected_substr
+    ):
+        with caplog.at_level("ERROR", logger="gprMax.hash_cmds_file"):
+            with pytest.raises(SyntaxError, match=expected_substr):
+                check_cmd_names(lines, checkessential=checkessential)
+
+        assert caplog.records
+        assert all(rec.exc_info is None for rec in caplog.records)
+
 
 # ---------------------------------------------------------------------------
 # get_user_objects — end-to-end glue across the three dispatchers
