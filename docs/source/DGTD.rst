@@ -628,18 +628,49 @@ start with ``normal`` and set ``max_frequency`` to cover the analysis band.
 Higher frequencies and slower-wave materials have shorter wavelengths
 and need smaller elements.
 
-Preview the first example from the repository root. The command writes a
-Gmsh mesh without advancing any fields.
+Preview the first example from the repository root. The command writes
+the physical mesh for Gmsh and ParaView without advancing any fields.
 
 .. code-block:: console
 
    python -c "import gprMax as g; from examples.antennas.dgtd_monopole import make_scene; g.run(scenes=[make_scene()], geometry_only=True, outputfile='monopole_preview')"
 
-Open ``monopole_preview.dgtd.msh`` in Gmsh and take a section through the
-feed axis. Look for a continuous ring of vacuum elements around the pin at
+Open ``monopole_preview.dgtd.vtkhdf`` in ParaView and click **Apply**.
+Choose **Surface With Edges** and use **Slice** through the feed axis.
+Alternatively, open ``monopole_preview.dgtd.msh`` in Gmsh.
+Look for a continuous ring of vacuum elements around the pin at
 the port and an opening into the air above the disk, as in the monopole
 mesh figure. A closed opening or a missing ring indicates a geometry or
 material assignment to fix before solving.
+
+Both ``DGTDDomain`` and ``SubGridDGTD`` write a VTKHDF unstructured grid
+in global metres with ``geometry_only=True``. To see a PEC object inside
+a PEC enclosure, use **Threshold** on ``CellRole`` with both limits set
+to **1**. This selects the physical surface triangles. A value of **0**
+selects volume tetrahedra and **2** selects the outer computational
+boundary, including the Yee coupling surface of a subgrid. The gprMax
+ParaView macro hides **Outer boundary** by default. Use its eye icon to
+show the enclosure separately.
+
+The macro overlays **DGTD wireframe** on the visible materials. This
+layer extracts every tetrahedral edge from the VTKHDF file, including
+interior edges. Toggle its eye icon to hide the mesh, or select it and
+adjust **Opacity** and **Line Width** in the display properties. The
+initial opacity decreases for denser meshes.
+
+Native geometry retains the distinction between the domain boundary
+and explicitly modelled walls. Imported subgrids use the resolved
+``yee`` boundary assignment. For standalone Gmsh imports the exporter
+recognises a complete axis-aligned box by checking the area covered on
+all six bounding planes. Other imported surfaces remain visible as
+physical surfaces. A wall coincident with a box face cannot be
+distinguished from that face by this geometric check.
+
+``CellDimension`` selects tetrahedra (3) or all labelled triangles (2).
+``Material`` indexes the resolved material or boundary names in
+``material_ids``. ``TagID`` preserves the original physical groups through
+``geometry_tag_ids`` and ``geometry_tag_names``. The gprMax ParaView macro
+creates named filters for these arrays.
 
 The geometry-only MSH contains the physical device and can be reimported
 with the same scale and origin. When a port uses a virtual guide, the solver
@@ -1063,7 +1094,7 @@ control separate time steps.
 GmshGeometry
 ------------
 
-Import the complete field volume from CAD or a saved mesh. Use ``global_point = origin + length_scale * cad_point`` for each node. Geometry-only previews retain the file’s local coordinates and CAD units. Reimport a preview with the same scale and origin to reproduce its placement. HDF5 vertices are already in global metres.
+Import the complete field volume from CAD or a saved mesh. Use ``global_point = origin + length_scale * cad_point`` for each node. The MSH preview retains the file’s local coordinates and CAD units. Reimport it with the same scale and origin to reproduce its placement. VTKHDF previews and HDF5 results use global metres.
 
 .. list-table::
    :header-rows: 1

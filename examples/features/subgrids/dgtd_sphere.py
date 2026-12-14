@@ -63,7 +63,7 @@ if __name__ == "__main__":
         "--match-yee", action="store_true", help="Split each main Yee face into two triangles."
     )
     parser.add_argument(
-        "--geometry-only", action="store_true", help="Write the Gmsh mesh and exit."
+        "--geometry-only", action="store_true", help="Write the Gmsh and VTKHDF meshes and exit."
     )
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)

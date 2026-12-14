@@ -20,6 +20,7 @@ from paraview.simple import (
     AppendDatasets,
     Box,
     ColorBy,
+    ExtractEdges,
     FetchData,
     GetActiveSource,
     GetActiveView,
@@ -28,6 +29,7 @@ from paraview.simple import (
     GetParaViewVersion,
     Hide,
     Plane,
+    ProgrammableFilter,
     RenameSource,
     RenderAllViews,
     SetActiveSource,
@@ -39,9 +41,84 @@ from vtkmodules.vtkCommonCore import vtkStringArray
 
 MATERIAL_SCALARS = ("CELLS", "Material")
 TAG_SCALARS = ("CELLS", "TagID")
+YEE_FIELDS = ("yee_grid_size", "yee_grid_spacing", "yee_subgrid_lower", "yee_subgrid_upper")
+
+# ParaView runs this fixed filter on the data server and saves it with the
+# pipeline. Each lattice line is one segment unless it crosses the DGTD box.
+YEE_WIREFRAME_SCRIPT = """
+import numpy as np
+from vtkmodules.util.numpy_support import numpy_to_vtkIdTypeArray
+from vtkmodules.vtkCommonDataModel import vtkCellArray
+
+fields = inputs[0].FieldData
+size = np.asarray(fields["yee_grid_size"], dtype=np.int64)
+spacing = np.asarray(fields["yee_grid_spacing"])
+lo = np.asarray(fields["yee_subgrid_lower"])
+hi = np.asarray(fields["yee_subgrid_upper"])
+segments = []
+for axis in range(3):
+    cross = [i for i in range(3) if i != axis]
+    uv = np.indices(size[cross] + 1).reshape(2, -1).T
+    lines = np.zeros((len(uv), 2, 3), dtype=np.int64)
+    lines[:, :, cross] = uv[:, None, :]
+    lines[:, 1, axis] = size[axis]
+    # Preserve edges on the interface and remove only its open interior.
+    inside = ((uv > lo[cross]) & (uv < hi[cross])).all(axis=1)
+    far = lines[inside].copy()
+    far[:, 0, axis] = hi[axis]
+    lines[inside, 1, axis] = lo[axis]
+    segments.extend((lines, far))
+
+points = np.concatenate(segments).reshape(-1, 3) * spacing
+output.Points = points
+cells = vtkCellArray()
+cells.SetData(2, numpy_to_vtkIdTypeArray(np.arange(len(points), dtype=np.int64), deep=True))
+output.SetLines(cells)
+"""
 
 
-def threshold_materials(source: SourceProxy, view: Proxy, material_ids: vtkStringArray):
+def separate_dgtd_boundary(source: SourceProxy):
+    """Leave the outer boundary available as a hidden sibling in the pipeline."""
+    scalars = ("CELLS", "CellRole")
+    boundary = Threshold(Input=source, Scalars=scalars, LowerThreshold=2, UpperThreshold=2)
+    RenameSource("Outer boundary", boundary)
+    boundary.UpdatePipeline()
+    physical = Threshold(Input=source, Scalars=scalars, LowerThreshold=0, UpperThreshold=1)
+    RenameSource("Physical mesh", physical)
+    physical.UpdatePipeline()
+    return physical
+
+
+def show_wireframe(edges: SourceProxy, view: Proxy, name, colour, opacity):
+    """Give a line mesh its own visibility toggle and solid colour."""
+    RenameSource(name, edges)
+    display = Show(edges, view)
+    display.ColorArrayName = ["POINTS", ""]
+    display.Representation = "Wireframe"
+    display.AmbientColor = display.DiffuseColor = colour
+    display.LineWidth = 1.0
+    display.Opacity = opacity
+
+
+def show_dgtd_wireframe(source: SourceProxy, view: Proxy, *, coupled=False):
+    """Overlay all tetrahedral edges, including those inside the volume."""
+    # Wireframe on the unstructured grid alone only shows its exterior.
+    edges = ExtractEdges(Input=source)
+    # Keep the structure visible as more edges overlap in projection.
+    count = source.GetDataInformation().GetNumberOfCells()
+    weight = 14.0 if coupled else 7.5
+    opacity = max(0.02, min(0.30, weight / max(count, 1) ** 0.5))
+    show_wireframe(edges, view, "DGTD wireframe", [0.32, 0.73, 1.0], opacity)
+
+
+def show_yee_wireframe(source: SourceProxy, view: Proxy, size):
+    """Build a Cartesian wireframe from the coupled model's host metadata."""
+    lines = ProgrammableFilter(Input=source, OutputDataSetType="vtkPolyData", Script=YEE_WIREFRAME_SCRIPT)
+    opacity = max(0.005, min(0.12, 0.9 / max(size)))
+    show_wireframe(lines, view, "FDTD wireframe", [1.0, 0.78, 0.47], opacity)
+
+
+def threshold_materials(source: SourceProxy, view: Proxy, material_ids: vtkStringArray, *, dgtd=False):
     """Create threshold filter according to Paraview version.
 
     Args:
@@ -49,6 +126,7 @@ def threshold_materials(source: SourceProxy, view: Proxy, material_ids: vtkStrin
         view: The view proxy to show the threshold in.
         material_ids: Array of material ids. A new threshold filter will
             be created for each material.
+        dgtd: Hide the enclosing Yee coupling surface in a DGTD preview.
     """
 
     # Read Paraview version number to set threshold filter method
@@ -72,7 +150,7 @@ def threshold_materials(source: SourceProxy, view: Proxy, material_ids: vtkStrin
         # has developed, and partial/imported geometry views may remap them.
         # The accompanying FieldData provides the authoritative name for
         # every index, so identify the background by that name.
-        if material_name != "free_space":
+        if material_name != "free_space" and not (dgtd and material_name == "yee"):
             Show(threshold, view)
 
         threshold.UpdatePipeline()
@@ -352,7 +430,10 @@ try:
 
     # Check the necessary metadata is attached to the file
     metadata_keys = data.FieldData.keys()
-    compulsory_keys = ["gprMax_version", "nx_ny_nz", "dx_dy_dz", "material_ids"]
+    dgtd = is_valid_key("CellDimension", data.CellData)
+    compulsory_keys = ["gprMax_version", "material_ids"]
+    if not dgtd:
+        compulsory_keys.extend(["nx_ny_nz", "dx_dy_dz"])
     missing_keys = []
     for key in compulsory_keys:
         if key not in metadata_keys:
@@ -366,16 +447,12 @@ try:
             print(f"Found:  \n- {keys}\n")
         raise HaltException("ERROR: Missing gprMax metadata information. Do you have the correct source selected?")
 
-    # gprMax version
-    version = data.FieldData["gprMax_version"].GetValue(0)
-    # Number of voxels
-    nl = data.FieldData["nx_ny_nz"]
-    # Discretisation
-    dl = data.FieldData["dx_dy_dz"]
-
     print("gprMax version:", data.FieldData["gprMax_version"].GetValue(0))
-    print("nx_ny_nz:", nl)
-    print("dx_dy_dz:", dl, end="\n\n")
+    dl = None
+    if not dgtd:
+        dl = data.FieldData["dx_dy_dz"]
+        print("nx_ny_nz:", data.FieldData["nx_ny_nz"])
+        print("dx_dy_dz:", dl, end="\n\n")
 
     ################
     # Display data #
@@ -393,10 +470,21 @@ try:
     # Set scalar colouring
     ColorBy(pv_disp, MATERIAL_SCALARS)
 
+    # Both material and tag filters must exclude the enclosure, even when
+    # the physical object and the enclosure have the same PEC group.
+    mesh_source = pv_source
+    if dgtd and is_valid_key("CellRole", data.CellData):
+        mesh_source = separate_dgtd_boundary(pv_source)
+    if dgtd:
+        coupled = all(is_valid_key(key, data.FieldData) for key in YEE_FIELDS)
+        show_dgtd_wireframe(mesh_source, pv_view, coupled=coupled)
+        if coupled:
+            show_yee_wireframe(pv_source, pv_view, data.FieldData["yee_grid_size"])
+
     # Materials
     print("Loading materials... ", end="\t")
     if is_valid_key("material_ids", data.FieldData):
-        threshold_materials(pv_source, pv_view, data.FieldData["material_ids"])
+        threshold_materials(mesh_source, pv_view, data.FieldData["material_ids"], dgtd=dgtd)
         print("Done.")
     else:
         print("No materials to load.")
@@ -409,7 +497,7 @@ try:
         and is_valid_key("TagID", data.CellData)
     ):
         threshold_geometry_tags(
-            pv_source,
+            mesh_source,
             data.FieldData["geometry_tag_ids"],
             data.FieldData["geometry_tag_names"],
         )

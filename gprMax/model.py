@@ -529,8 +529,15 @@ class Model:
         ):
             output = config.get_model_config().output_file_path
             path = output.with_name(f"{output.name}.dgtd.msh")
-            self.G.dgtd_geometry.write_mesh(path)
-            logger.info(f"Written DGTD mesh: {path}")
+            preview = path.with_suffix(".vtkhdf")
+            for view in self.geometryviews:
+                view.set_filename()
+                if view.filename.resolve() == preview.resolve():
+                    raise ValueError(
+                        f"Choose a distinct GeometryView filename for the Yee grid. {preview} is the DGTD mesh."
+                    )
+            self.G.dgtd_geometry.mesh_output.write_preview(path, yee_grid=self.G)
+            logger.info("Written DGTD geometry: %s and %s", path, preview)
             dgtd_output = True
         if self.eigenmode_field_outputs:
             from gprMax.eigenmode_field_output import write_eigenmode_fields

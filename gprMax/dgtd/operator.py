@@ -120,6 +120,8 @@ def read_mesh(spec, dl=None, *, materials=(), export=False):
             data = dict(archive)
         if export:
             data["msh_file"] = output.with_suffix(".msh").read_bytes()
+            # Virtual port guides may subsequently append nodes, cells and wall names.
+            data["preview_counts"] = tuple(len(data[k]) for k in ("vertices", "tet", "tri", "tri_names"))
     data["vertices"] *= spec.length_scale
     if any(spec.origin):
         data["vertices"] += spec.origin

@@ -116,6 +116,80 @@ $EndElements
     return mesh
 
 
+@pytest.mark.integration
+def test_standalone_geometry_preview_in_global_metres(tmp_path, short_tet):
+    scene = g.Scene()
+    scene.add(g.TimeWindow(iterations=2))
+    scene.add(g.OMPThreads(n=1))
+    region = g.DGTDDomain()
+    origin = (0.02, -0.01, 0.03)
+    source = short_tet.rename(tmp_path / "short.dgtd.msh")
+    original = source.read_bytes()
+    region.add(
+        g.GmshGeometry(source, origin=origin, length_scale=1e-3, boundaries={"pec": "pmc"})
+    )
+    scene.add(region)
+    g.run(scenes=[scene], outputfile=tmp_path / "short", geometry_only=True, log_level=40)
+    assert source.read_bytes() == original
+    assert not (tmp_path / "short.h5").exists()
+    with h5py.File(tmp_path / "short.dgtd.vtkhdf") as h:
+        grid = h["VTKHDF"]
+        assert grid.attrs["Type"] == b"UnstructuredGrid"
+        assert "yee_grid_size" not in grid["FieldData"]
+        np.testing.assert_allclose(grid["Points"][:], origin + np.vstack(([0, 0, 0], np.diag([0.01, 0.01, 0.005]))))
+        np.testing.assert_array_equal(grid["Types"], [10, 5, 5, 5, 5])
+        np.testing.assert_array_equal(grid["Offsets"], [0, 4, 7, 10, 13, 16])
+        np.testing.assert_array_equal(grid["Connectivity"], [0, 1, 2, 3, 0, 1, 2, 0, 1, 3, 0, 2, 3, 1, 2, 3])
+        np.testing.assert_array_equal(grid["CellData/CellDimension"], [3, 2, 2, 2, 2])
+        # Three faces of the imported tetrahedron lie on bounding planes,
+        # but the mesh has no enclosing box.
+        np.testing.assert_array_equal(grid["CellData/CellRole"], [0, 1, 1, 1, 1])
+        np.testing.assert_array_equal(grid["CellData/Material"], [0, 1, 1, 1, 1])
+        np.testing.assert_array_equal(grid["CellData/TagID"], [1, 2, 2, 2, 2])
+        assert grid["FieldData/material_ids"].asstr()[:].tolist() == ["free_space", "pmc"]
+        assert grid["FieldData/geometry_tag_names"].asstr()[:].tolist() == ["free_space", "pec"]
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
+@pytest.mark.parametrize("coupled", [False, True])
+def test_dgtd_preview_separates_object_and_outer_faces(tmp_path, coupled):
+    """Both sides of a PEC sheet and excluded PEC solids belong to the device."""
+    for stage in ("native", "imported"):
+        scene = g.Scene()
+        scene.add(g.TimeWindow(iterations=2))
+        scene.add(g.OMPThreads(n=2))
+        if coupled:
+            scene.add(g.Domain(p1=(0.08,) * 3))
+            scene.add(g.Discretisation(p1=(0.002,) * 3))
+            scene.add(g.PMLThickness(thickness=3))
+        owner = g.SubGridDGTD if coupled else g.DGTDDomain
+        region = owner(p1=(0.03,) * 3, p2=(0.05,) * 3)
+        if stage == "native":
+            region.add(g.Box(p1=(0.037,) * 3, p2=(0.043,) * 3, material_id="pec"))
+            region.add(g.Plate(p1=(0.037, 0.037, 0.045), p2=(0.043, 0.043, 0.045), material_id="pec"))
+            region.add(g.DGTDMesh("coarse", max_frequency=3e9, max_size=0.005))
+        else:
+            region.add(g.GmshGeometry(tmp_path / "native.dgtd.msh"))
+        scene.add(region)
+        g.run(scenes=[scene], outputfile=tmp_path / stage, geometry_only=True, log_level=40)
+        with h5py.File(tmp_path / f"{stage}.dgtd.vtkhdf") as h:
+            grid = h["VTKHDF"]
+            role = grid["CellData/CellRole"][:]
+            assert set(role) == {0, 1, 2}
+            np.testing.assert_array_equal(role == 0, grid["Types"][:] == 10)
+            index = grid["Offsets"][:-1][role != 0, None] + np.arange(3)
+            triangles = grid["Points"][:][grid["Connectivity"][:][index]]
+            device = (abs(triangles - 0.04) < 0.006).all(axis=(1, 2))
+            np.testing.assert_array_equal(role[role != 0] == 1, device)
+            assert np.any(np.isclose(triangles[device, :, 2], 0.045).all(axis=1))
+            assert np.any(np.isclose(triangles[device, :, 2], 0.037).all(axis=1))
+            names = grid["FieldData/material_ids"].asstr()[:]
+            labels = names[grid["CellData/Material"][:]]
+            assert set(labels[role == 1]) == {"pec"}
+            assert set(labels[role == 2]) == {"yee" if coupled else "pec"}
+
+
 @pytest.mark.parametrize("method", ["ab3", "lts-ab3"])
 def test_ab3_default_courant_damps_a_short_pec_tet(tmp_path, method, short_tet):
     """A 2:2:1 P1 PEC tet has a negative mode beyond the old AB3 step."""
@@ -253,6 +327,9 @@ def test_dgtd_subgrid_rectangular_mesh_roundtrip(tmp_path):
         region = g.SubGridDGTD(*bounds)
         if stage == "build":
             region.add(g.DGTDMesh(preset="coarse", max_frequency=2e9, max_size=0.008))
+            scene.add(g.GeometryView(
+                p1=(0, 0, 0), p2=tuple(28 * spacing), dl=tuple(spacing), filename="host", output_type="n"
+            ))
         else:
             region.add(g.GmshGeometry(tmp_path / "build.dgtd.msh"))
         scene.add(region)
@@ -263,12 +340,26 @@ def test_dgtd_subgrid_rectangular_mesh_roundtrip(tmp_path):
             cpu_precision="double",
             hide_progress_bars=True,
         )
+    with h5py.File(tmp_path / "host.vtkhdf") as host:
+        assert host["VTKHDF"].attrs["Type"] == b"ImageData"
     with h5py.File(tmp_path / "import.h5") as handle:
         result = handle["dgtd"]
         vertices = result["vertices"][:]
         np.testing.assert_allclose([vertices.min(axis=0), vertices.max(axis=0)], bounds)
         assert result.attrs["mesh_mode"] == "imported"
         assert result.attrs["coupling"] == "dgtd_subgrid"
+        assert not (tmp_path / "import.dgtd.vtkhdf").exists()
+        with h5py.File(tmp_path / "build.dgtd.vtkhdf") as preview:
+            grid = preview["VTKHDF"]
+            np.testing.assert_array_equal(grid["FieldData/yee_grid_size"], [28, 28, 28])
+            np.testing.assert_allclose(grid["FieldData/yee_grid_spacing"], spacing)
+            np.testing.assert_array_equal(grid["FieldData/yee_subgrid_lower"], [9, 8, 10])
+            np.testing.assert_array_equal(grid["FieldData/yee_subgrid_upper"], [15, 17, 14])
+            np.testing.assert_allclose(grid["Points"][:], vertices)
+            np.testing.assert_array_equal(
+                grid["Connectivity"][:], np.r_[result["tet"][:].ravel(), result["tri"][:].ravel()]
+            )
+            assert grid["FieldData/material_ids"].asstr()[:].tolist() == ["free_space", "yee"]
 
 
 def test_nine_presets_and_degree(tmp_path):

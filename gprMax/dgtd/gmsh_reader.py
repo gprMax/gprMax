@@ -250,6 +250,7 @@ def extract(path, spacing=None, labels=(), export=None, sizing=None, solid_cad=N
         permutation = np.argsort(node_ids)
         ordered_ids = node_ids[permutation]
         result = {"vertices": coordinates.reshape(-1, 3)[permutation]}
+        termination_mask = []
         for dim, kind, width, key in ((3, 4, 4, "tet"), (2, 2, 3, "tri")):
             blocks, labels, names = [], [], []
             for _, entity in gmsh.model.getEntities(dim):
@@ -272,8 +273,8 @@ def extract(path, spacing=None, labels=(), export=None, sizing=None, solid_cad=N
                     names.append(name)
                 block = np.searchsorted(ordered_ids, nodes[0]).reshape(-1, width)
                 blocks.append(block)
-                if dim == 2 and termination is not None and entity in termination:
-                    result.setdefault("termination_faces", []).extend(block)
+                if dim == 2 and termination is not None:
+                    termination_mask.append(np.full(len(block), entity in termination, dtype=bool))
                 labels.append(np.full(len(block), names.index(name), dtype=np.int32))
             if not blocks:
                 raise ValueError(f"Gmsh mesh has no named {key} elements")
@@ -281,9 +282,12 @@ def extract(path, spacing=None, labels=(), export=None, sizing=None, solid_cad=N
             result[key + "_group"] = np.concatenate(labels)
             result[key + "_names"] = np.array(names)
         if termination is not None:
-            result["termination_faces"] = np.asarray(
-                result.get("termination_faces", []), dtype=int
-            ).reshape(-1, 3)
+            # Keep the CAD distinction even when the enclosure and device
+            # share a physical group. The preview excludes virtual guides.
+            mask = np.concatenate(termination_mask)
+            result["termination_faces"] = result["tri"][mask]
+            if export is not None:
+                result["preview_outer"] = mask
         result["gmsh_version"] = np.array(gmsh.__version__)
         if sizing_report is not None:
             result["mesh_sizing"] = np.array(json.dumps(sizing_report, sort_keys=True))

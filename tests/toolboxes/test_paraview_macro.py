@@ -19,6 +19,9 @@
 
 import ast
 from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
 
 
 MACRO = Path(__file__).parents[2] / "gprMax" / "toolboxes" / "Utilities" / "Paraview" / "gprMax.py"
@@ -48,6 +51,99 @@ def _load_function(name, namespace):
     module = ast.Module(body=[function], type_ignores=[])
     exec(compile(module, str(MACRO), "exec"), namespace)
     return namespace[name]
+
+
+def test_dgtd_outer_boundary_is_a_separate_hidden_branch():
+    source = object()
+    branches = {}
+    namespace = {
+        "SourceProxy": object,
+        "Threshold": lambda **kwargs: SimpleNamespace(UpdatePipeline=lambda: None, **kwargs),
+        "RenameSource": lambda name, proxy: branches.update({name: proxy}),
+    }
+    physical = _load_function("separate_dgtd_boundary", namespace)(source)
+    assert physical is branches["Physical mesh"]
+    boundary = branches["Outer boundary"]
+    for branch in (physical, boundary):
+        assert branch.Input is source
+        assert branch.Scalars == ("CELLS", "CellRole")
+    assert (physical.LowerThreshold, physical.UpperThreshold) == (0, 1)
+    assert (boundary.LowerThreshold, boundary.UpperThreshold) == (2, 2)
+
+
+def test_dgtd_wireframe_overlays_all_edges_without_changing_the_solid():
+    view = object()
+    count = 2000
+    mesh = SimpleNamespace(GetDataInformation=lambda: SimpleNamespace(GetNumberOfCells=lambda: count))
+    edges = SimpleNamespace(Input=mesh)
+    displays = []
+    names = []
+
+    def show(proxy, target):
+        assert proxy is edges and target is view
+        displays.append(SimpleNamespace())
+        return displays[-1]
+
+    namespace = {
+        "SourceProxy": object,
+        "Proxy": object,
+        "ExtractEdges": lambda Input: edges if Input is mesh else None,
+        "RenameSource": lambda label, proxy: names.append((label, proxy)),
+        "Show": show,
+    }
+    _load_function("show_wireframe", namespace)
+    overlay = _load_function("show_dgtd_wireframe", namespace)
+    overlay(mesh, view)
+    assert names == [("DGTD wireframe", edges)]
+    assert displays[0].Representation == "Wireframe"
+    assert displays[0].ColorArrayName == ["POINTS", ""]
+    count = 20000
+    overlay(mesh, view)
+    assert 0 < displays[1].Opacity < displays[0].Opacity < 1
+
+
+def test_yee_wireframe_preserves_interface_and_removes_interior(monkeypatch):
+    """Run the ParaView filter with an off-centre cutout on an anisotropic grid."""
+    import sys
+
+    tree = ast.parse(MACRO.read_text(encoding="utf-8"))
+    script = next(
+        node.value.value for node in tree.body
+        if isinstance(node, ast.Assign) and node.targets[0].id == "YEE_WIREFRAME_SCRIPT"
+    )
+    size = np.array([7, 9, 11])
+    spacing = np.array([0.002, 0.003, 0.004])
+    lo = np.array([1, 2, 3])
+    hi = np.array([4, 6, 8])
+    fields = dict(yee_grid_size=size, yee_grid_spacing=spacing, yee_subgrid_lower=lo, yee_subgrid_upper=hi)
+    cells = SimpleNamespace(SetData=lambda width, ids: setattr(cells, "lines", ids.reshape(-1, width)))
+    monkeypatch.setitem(sys.modules, "vtkmodules.util.numpy_support",
+                        SimpleNamespace(numpy_to_vtkIdTypeArray=lambda ids, deep: ids))
+    monkeypatch.setitem(sys.modules, "vtkmodules.vtkCommonDataModel", SimpleNamespace(vtkCellArray=lambda: cells))
+    output = SimpleNamespace(SetLines=lambda array: setattr(output, "cells", array))
+    exec(script, {"inputs": [SimpleNamespace(FieldData=fields)], "output": output})
+    points = output.Points[output.cells.lines] / spacing
+    np.testing.assert_allclose(points, np.rint(points))
+    lines = np.rint(points).astype(int)
+    # Expand the long segments into unit edges to check coverage and duplication.
+    actual = []
+    for start, end in lines:
+        axis, = np.flatnonzero(end != start)
+        for coordinate in range(start[axis], end[axis]):
+            point = start.copy()
+            point[axis] = coordinate
+            actual.append((axis, *point))
+    expected = set()
+    for axis in range(3):
+        shape = size + 1
+        shape[axis] -= 1
+        for index in np.ndindex(*shape):
+            midpoint = np.array(index, dtype=float)
+            midpoint[axis] += 0.5
+            if not np.all((midpoint > lo) & (midpoint < hi)):
+                expected.add((axis, *index))
+    assert len(actual) == len(expected)
+    assert set(actual) == expected
 
 
 def test_free_space_is_hidden_by_name_not_numeric_position():
@@ -84,6 +180,13 @@ def test_free_space_is_hidden_by_name_not_numeric_position():
     assert [name for name, _threshold in renamed] == names.names
     shown_names = [renamed[thresholds.index(threshold)][0] for threshold, _view in shown]
     assert shown_names == ["pec", "pmc", "soil"]
+
+    thresholds.clear()
+    renamed.clear()
+    shown.clear()
+    threshold_materials(object(), view, _MaterialNames(["free_space", "pec", "yee"]), dgtd=True)
+    assert [name for name, _ in renamed] == ["free_space", "pec", "yee"]
+    assert shown == [(thresholds[1], view)]
 
 
 def test_geometry_tags_create_hidden_thresholds_using_catalogue_ids():

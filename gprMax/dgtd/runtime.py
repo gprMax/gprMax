@@ -5,7 +5,6 @@ import math
 import tempfile
 from copy import copy
 from functools import partial
-from pathlib import Path
 from types import SimpleNamespace
 
 import h5py
@@ -127,20 +126,6 @@ class DGGeometry:
             self.steps,
             self.dt,
         )
-
-    def write_mesh(self, path):
-        """Publish the reimportable physical mesh in its original coordinate system."""
-        if path.resolve() == Path(self.metadata["geometry"]):
-            return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        output = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
-        temporary = Path(output.name)
-        try:
-            with output:
-                output.write(self.mesh["msh_file"])
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
 
     def write_hdf5(self, group, backend):
         self.mesh_output.write(group)

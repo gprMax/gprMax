@@ -141,6 +141,12 @@ def test_copper_virtual_guide_exports_attenuating_te10(tmp_path):
         hide_progress_bars=True,
         log_level=40,
     )
+    # The virtual guide extends below z=0 and adds a PEC cap only in the solver.
+    with h5py.File(tmp_path / "copper.dgtd.vtkhdf") as preview:
+        grid = preview["VTKHDF"]
+        assert grid["Points"][:, 2].min() >= -1e-12
+        assert grid["Connectivity"][:].max() < len(grid["Points"])
+        assert grid["FieldData/geometry_tag_names"].asstr()[:].tolist() == ["free_space", "copper"]
     omega = 2 * np.pi * frequency
     k0, kc = omega / c, np.pi / width
     beta = np.sqrt(k0**2 - kc**2)

@@ -131,14 +131,37 @@ Placing and meshing the box
    Each matched coupling surface needs four straight Cartesian edges.
    The interior mesh follows the material geometry in either case.
 
-To inspect the matched mesh before solving, run the following command
-and open ``sphere.dgtd.msh`` in Gmsh.
+To inspect the matched mesh before solving, run the following command.
 
 .. code-block:: console
 
    python -m examples.features.subgrids.dgtd_sphere --match-yee --geometry-only --output sphere
 
-The mesh retains the original CAD units. Reimport it with the same
+Open ``sphere.dgtd.vtkhdf`` in ParaView, click **Apply** and choose
+**Surface With Edges**. Use **Threshold** on ``CellDimension`` with both
+limits set to 3 to isolate the tetrahedra, then use **Clip** to see the
+interior. The subgrid uses global metres and aligns with a separate
+``GeometryView`` of the Yee host.
+
+Select the VTKHDF reader and run the gprMax ParaView macro. The blue
+**DGTD wireframe** shows the tetrahedra. The amber **FDTD wireframe**
+shows the full Cartesian host grid up to the subgrid interface. Toggle
+each layer with its eye icon or adjust its **Opacity** in the display
+properties. **Outer boundary** contains the Yee coupling triangles and
+is hidden initially.
+
+The macro reconstructs the host lattice from ``yee_grid_size``,
+``yee_grid_spacing``, ``yee_subgrid_lower`` and ``yee_subgrid_upper`` in
+the subgrid file. These describe the host cell counts, spacing in metres
+and the two interface corners in Yee grid indices. No MSH file is needed.
+Use a separate host ``GeometryView`` for Yee materials, sources or receivers.
+Older subgrid previews need a new geometry-only export to include the host grid.
+
+To inspect a PEC object directly, use **Threshold**
+on ``CellRole`` with both limits set to 1. Set both limits to 2 to inspect the
+coupling triangles. For a dielectric volume, select its ``Material`` instead.
+
+Open ``sphere.dgtd.msh`` in Gmsh. It retains the original CAD units. Reimport it with the same
 ``length_scale`` and ``origin`` as the CAD model, omitting ``DGTDMesh``.
 In this example one CAD unit is a millimetre. An imported geometry can
 supply the bounds when ``p1`` and ``p2`` are both omitted.

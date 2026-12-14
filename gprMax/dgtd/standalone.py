@@ -384,10 +384,13 @@ def run_domain(scene, model_config, cached_mesh=None):
     export_port_fields(children, op, medium.dt, model_config.output_file_path)
     path = Path(model_config.output_file_path_ext)
     path.parent.mkdir(parents=True, exist_ok=True)
+    mesh_output = MeshOutput(
+        region.id, mesh, spec, op, medium.materials, medium.surface_impedance_models
+    )
     if config.sim_config.geometry_only:
         msh_path = path.with_suffix(".dgtd.msh")
-        if msh_path.resolve() != spec.geometry:
-            msh_path.write_bytes(mesh["msh_file"])
+        mesh_output.write_preview(msh_path)
+        logger.info("Written DGTD geometry: %s and %s", msh_path, msh_path.with_suffix(".vtkhdf"))
         return mesh
     logger.info(
         "Standalone DGTD P%d: %d tetrahedra, %d samples, dt=%g s, %s",
@@ -403,9 +406,7 @@ def run_domain(scene, model_config, cached_mesh=None):
         with h5py.File(temporary, "w") as h5:
             h5.attrs.update(dt=medium.dt, Iterations=medium.iterations, Title=medium.title)
             group = h5.create_group("dgtd")
-            MeshOutput(
-                region.id, mesh, spec, op, medium.materials, medium.surface_impedance_models
-            ).write(group)
+            mesh_output.write(group)
             group.attrs.update(
                 backend="OpenMP" if solver == "cpu" else "CUDA",
                 dt=medium.dt,
