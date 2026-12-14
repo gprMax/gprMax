@@ -110,6 +110,25 @@ class TestTheReturnedDictionary:
         assert get_host_info()["physicalcores"] == 8
 
 
+@pytest.mark.parametrize("host", ["windows_host", "macos_host"])
+@pytest.mark.parametrize("physical", [None, 0, ValueError("unavailable")])
+def test_missing_physical_count_does_not_imply_hyperthreading(request, host, physical, monkeypatch):
+    request.getfixturevalue(host)
+
+    def cpu_count(logical=True):
+        if logical:
+            return 8
+        if isinstance(physical, ValueError):
+            raise physical
+        return physical
+
+    monkeypatch.setattr("psutil.cpu_count", cpu_count)
+    info = get_host_info()
+
+    assert info["physicalcores"] == info["logicalcores"] == 8
+    assert info["hyperthreading"] is False
+
+
 class TestWindowsWithWmic:
     """The Windows branch when ``wmic`` is present and working."""
 
