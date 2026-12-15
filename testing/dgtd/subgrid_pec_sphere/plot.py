@@ -116,7 +116,7 @@ def extract(runs, order, integrator="verlet", host_courant=None):
                     interface_flux="alternating",
                     interface_time="symmetric",
                     interior_flux="centered",
-                    yee_trace="mass_corrected",
+                    yee_trace="whitney",
                     yee_exchange="dgtd_subgrid",
                     magnetic_space="nodal",
                 )

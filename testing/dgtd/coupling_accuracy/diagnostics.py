@@ -58,7 +58,7 @@ def projection_rows(link, op, grid):
                 residual = np.sum(abs(test @ nodes - exact) ** 2, axis=2)
                 norm = np.sum(abs(exact) ** 2, axis=2)
                 yield dict(
-                    trace="mass_corrected",
+                    trace="whitney",
                     azimuth_deg=angle,
                     polarization=label,
                     frequency_GHz=frequency / 1e9,

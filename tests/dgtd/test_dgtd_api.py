@@ -629,14 +629,15 @@ def _run_coupled(tmp_path, drive, gpu=None, order=2, method="auto", precision="d
         assert group.attrs["id"] == "core"
         assert group.attrs["coupling"] == "dgtd_subgrid"
         assert group.attrs["yee_exchange"] == "dgtd_subgrid"
-        assert group.attrs["yee_trace"] == "mass_corrected"
+        assert group.attrs["yee_trace"] == "whitney"
         assert group.attrs["interior_flux"] == "centered"
         assert group.attrs["magnetic_space"] == "nodal"
         assert group.attrs["time_integrator"] == ("verlet" if method == "auto" else method)
         assert group.attrs["integration_dt"] == group.attrs["dt"]
         if method == "lts-verlet":
             strides = group["element_time_stride"][:]
-            assert {1, 2} <= set(strides) <= {1, 2, 4, 8}
+            # A graded mesh may skip an intermediate level.
+            assert {1} < set(strides) <= {1, 2, 4, 8}
             assert group.attrs["lts_levels"] == 4
             assert group.attrs["substeps_per_half_step"] % int(strides.max()) == 0
             assert group.attrs["slow_tetrahedra"] == np.count_nonzero(strides > 1)

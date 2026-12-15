@@ -4,7 +4,7 @@ from itertools import product
 
 import numpy as np
 from numpy.polynomial.legendre import leggauss
-from scipy.sparse import coo_matrix, diags, eye
+from scipy.sparse import coo_matrix, diags
 from scipy.spatial import cKDTree
 
 from gprMax import config
@@ -268,24 +268,6 @@ class YeeCoupling:
         weights, self.curl, hkeys = self._exterior_curl(key_list, grid, inv_eps)
         inverse_edge_mass = diags(weights / np.prod(dl))
         current = feedback.csr((len(edges), op.size))
-        surface_mass = _Triplets()
-        # A Whitney component is constant along an edge and linear across it.
-        # Assemble its consistent surface mass with both incident faces at a crease.
-        for axis, side, i, j in coverage:
-            a, b = [d for d in range(3) if d != axis]
-            cell = np.zeros(3, dtype=int)
-            cell[[axis, a, b]] = side, i, j
-            for c, across in ((a, b), (b, a)):
-                pair = np.array([edges[(c, *cell)], edges[(c, *(cell + basis_vectors[across]))]])
-                surface_mass.append(
-                    pair[:, None], pair, dl[a] * dl[b] / 6 * np.array([[2, 1], [1, 2]])
-                )
-        mass = surface_mass.csr((len(edges), len(edges)))
-        lumped = np.asarray(mass.sum(axis=1)).ravel()
-        # First Taylor correction to (M_lumped^-1 M_consistent)^(-1/2).
-        correction = 1.5 * eye(len(edges)) - 0.5 * diags(1 / lumped) @ mass
-        self.drive = (self.drive @ correction).tocsr()
-        current = correction.T @ current
         self.feedback = (inverse_edge_mass @ current).tocsr()
         self.feedback.eliminate_zeros()
         self.h_ids = _field_indices(hkeys, grid.Hx.shape)

@@ -66,30 +66,19 @@ over the intersection polygons. This permits different face partitions
 on the two meshes. The :math:`L^2` projection of the reconstructed
 component onto the face polynomial has matrix :math:`P_f=M_f^{-1}B_f`.
 
-The electric edge values receive a surface-mass correction before
-projection. With the assembled Whitney mass :math:`G` and its row-sum
-diagonal :math:`L=\operatorname{diag}(G\mathbf 1)`, the correction is
-
-.. math::
-
-   S=I+\tfrac12(I-L^{-1}G).
-
-This first-order approximation to :math:`(L^{-1}G)^{-1/2}` preserves
-constants and compensates for attenuation of short transverse wavelengths.
-At a box edge the mass includes contributions from both adjoining faces.
-
-The alternating trace takes its electric value from the corrected
+The alternating trace takes its electric value from the Whitney
 projection and its current from the DG magnetic field. For an outward
 DG normal, the trace and its corresponding weak load on the Yee grid
 are
 
 .. math::
 
-   E_f^* = P_f S e,\qquad q_f^*=-\mathbf n\times\mathbf H_D,\qquad
-   j_\Gamma=S^T\sum_f B_f^T q_f^* .
+   E_f^* = P_f e,\qquad q_f^*=-\mathbf n\times\mathbf H_D,\qquad
+   j_\Gamma=\sum_f B_f^T q_f^* .
 
-Using the transpose of the correction on the return path makes the net
-semidiscrete interface work vanish,
+An edge shared by two box faces receives current from both faces.
+Since :math:`M_f P_f=B_f`, the transposed cross-mass on the return
+path cancels the semidiscrete interface work,
 
 .. math::
 

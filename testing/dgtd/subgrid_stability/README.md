@@ -20,7 +20,7 @@ The table compares the median energy in the final 4 ns with the median from 2 to
 
 All three runs use a 20 × 20 × 20 Yee grid, 3 mm spacing, a host Courant factor of 0.5 and 500,000 double-precision CUDA steps (1.444 µs). The off-centre Ricker dipole stops at 0.4 ns in the 8 GHz vacuum runs. In the loaded case a 3 mm cube of relative permittivity 4 occupies the centre of the DG box, and a 4 GHz pulse stops at 0.8 ns.
 
-Both DG meshes span the central two host cells in each direction. The DGTD subgrid advances the DG fields, shared electric edges and adjacent Yee magnetic samples on a fine time step. It uses P2 tetrahedra, centered interior fluxes, a mass-corrected Whitney trace and Störmer–Verlet integration. The loaded mesh uses 14 fine steps per Yee step and the vacuum mesh uses 16.
+Both DG meshes span the central two host cells in each direction. The DGTD subgrid advances the DG fields, shared electric edges and adjacent Yee magnetic samples on a fine time step. It uses P2 tetrahedra, centered interior fluxes, a Whitney trace and Störmer–Verlet integration. The loaded mesh uses 14 fine steps per Yee step and the vacuum mesh uses 16.
 
 ## Reproduce the runs
 

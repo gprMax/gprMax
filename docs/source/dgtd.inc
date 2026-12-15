@@ -191,7 +191,7 @@ The six box faces share tangential electric edges with the host.
 The DGTD subgrid advances these edges and the adjacent Yee magnetic
 samples on the finer DG time step. The rest of the host retains its
 own time step. See :doc:`DGTD_subgrid_theory` for the
-mass-corrected projection and the time-discrete energy balance.
+Whitney projection and the time-discrete energy balance.
 
 Put the exterior PML and background material on the main scene. Keep
 the Yee background homogeneous, lossless, isotropic and nondispersive
@@ -258,9 +258,9 @@ imported directly. COMSOL also documents separate
    sizing increases the number of sphere facets from 78 to 454. Both meshes
    have the same 1,728 coupling triangles on the 1 mm Yee lattice.
 
-**Coupling and time step.** The subgrid uses a mass-corrected Whitney
-trace on every intersection between a triangle and a Yee tile.
-A transposed transfer returns the magnetic surface current. The
+**Coupling and time step.** The subgrid projects the Whitney trace
+over each intersection of a DG triangle and a Yee tile.
+The transposed cross-mass returns the magnetic surface current. The
 :ref:`time integrator <dgtd-subgrid-integrator>` advances the DG fields,
 shared electric edges and adjacent Yee magnetic samples together. Set
 ``TimeStepStabilityFactor(f=0.5)`` on the host for the example.

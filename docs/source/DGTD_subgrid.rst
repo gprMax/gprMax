@@ -97,7 +97,7 @@ The ``coupling`` and ``time_integrator`` attributes read
 file gives the Yee step. On ``/dgtd`` both ``dt`` and ``integration_dt``
 give the fine DG step. The other interface attributes record
 ``interior_flux="centered"``, ``interface_flux="alternating"``,
-``interface_time="symmetric"`` and ``yee_trace="mass_corrected"``.
+``interface_time="symmetric"`` and ``yee_trace="whitney"``.
 
 Add ``Rx``, ``RxArray`` or ``Snapshot`` to the subgrid to sample its
 element polynomials. Place probes on either side of a discontinuity to
@@ -237,7 +237,7 @@ the Yee half step evenly.
 (``"verlet"``) for every DGTD subgrid. The second option,
 ``"lts-verlet"``, permits up to four local DG step sizes. Both methods support
 the same materials, sources, ports, walls and monitors. Both use the
-mass-corrected trace and alternating flux on all six box faces. The
+Whitney trace and alternating flux on all six box faces. The
 interior DG flux is centered, with local jump damping inside a modal
 port's backing PML. The main grid controls the run duration through
 ``TimeWindow``.
@@ -488,7 +488,7 @@ the same observation cuts.
 
    The 16 mm radius PEC sphere uses a 2.5 mm exterior Yee grid. Across
    seven frequencies from 2 to 5 GHz, the band RMS angular RCS error
-   against Mie theory was 3.593% for the P2 DGTD subgrid and 9.121%
+   against Mie theory was 3.680% for the P2 DGTD subgrid and 9.121%
    for the refined Yee subgrid.
 
 For a dielectric Mie comparison, run the DGTD driver with
@@ -502,11 +502,11 @@ from the HDF5 file. Use a separate directory for each material.
    python testing/dgtd/subgrid_pec_sphere/run_dgtd.py --gpu 0 --dielectric 2 --debye 2 40 --output runs/subgrid_pec_sphere/debye
    python testing/dgtd/subgrid_pec_sphere/plot.py --runs runs/subgrid_pec_sphere/debye --output runs/subgrid_pec_sphere/debye
 
-With P2 fields on 2,960 tetrahedra, the band RMS errors with uniform
-Verlet were 5.584% for the conductive case and 6.069% for the Debye
-case. With two-level LTS-Verlet on the same meshes, they were 5.862% and
-6.401%, respectively. The relative differences in complex far fields
-between the two time integrators were 0.142% and 0.194%.
+With P2 fields on 2,916 tetrahedra, the band RMS errors with uniform
+Verlet were 5.444% for the conductive case and 5.932% for the Debye
+case. With two-level LTS-Verlet on the same meshes, they were 6.595% and
+7.365%, respectively. The relative differences in complex far fields
+between the two time integrators were 0.557% and 0.754%.
 
 .. _dgtd-subgrid-ringdown:
 

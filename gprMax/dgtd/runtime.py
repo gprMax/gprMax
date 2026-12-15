@@ -142,7 +142,7 @@ class DGGeometry:
                 "interface_flux": "alternating",
                 "interface_time": "symmetric",
                 "interior_flux": "centered",
-                "yee_trace": "mass_corrected",
+                "yee_trace": "whitney",
                 "yee_exchange": "dgtd_subgrid",
                 "exchange_filter_s2": self.link.filter_weight,
                 "magnetic_space": "nodal",

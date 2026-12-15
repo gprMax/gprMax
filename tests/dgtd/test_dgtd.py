@@ -564,6 +564,23 @@ def _nonmatching_box(order):
     return mesh, grid, spec
 
 
+def test_nonmatching_yee_interface_reproduces_whitney_trace():
+    mesh, grid, spec = _nonmatching_box(2)
+    op = DGOperator(mesh, spec, grid.materials, {}, 1.0, 1.0)
+    link = YeeCoupling(op, grid, 1.0)
+
+    # E = (y, z, x) lies in the Whitney space on every tile, including
+    # those at a crease. Each DG face spans more than one Yee tile.
+    axis, *xyz = np.unravel_index(link.edge_ids, (3, *grid.Ex.shape))
+    edges = np.choose((axis + 1) % 3, xyz)
+    tet, face = np.array(op.yee).T
+    points = op.ref.nodes[op.ref.faces[face]] @ op.xyz[tet]
+    tangential = 1 - np.abs(op.faces[tet, face, :3])
+    expected = points[:, :, [1, 2, 0]] * tangential[:, None, :]
+    trace = (link.drive @ edges).reshape(expected.shape)
+    np.testing.assert_allclose(trace, expected, atol=1e-12, rtol=0)
+
+
 @pytest.mark.parametrize("order", (1, 2, 3, 4))
 def test_nonmatching_yee_interface_cancels_discrete_power(order):
     mesh, grid, spec = _nonmatching_box(order)

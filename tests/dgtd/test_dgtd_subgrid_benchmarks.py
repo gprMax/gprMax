@@ -181,6 +181,7 @@ def test_archived_pec_comparison_uses_same_full_host_step():
     folder = Path(sphere.__file__).parent
     summary = pd.read_csv(folder / "run_summary.csv").set_index("method")
     assert set(summary.index) == {"fdtd_hsg", "dgtd_subgrid"}
+    assert summary.loc["dgtd_subgrid", "yee_trace"] == "whitney"
     assert (summary.host_courant == 1).all()
     assert summary.host_dt_s.nunique() == summary.host_steps.nunique() == 1
     cuts = pd.read_csv(folder / "comparison.csv")
@@ -269,7 +270,7 @@ def test_archived_cavity_uses_the_selected_trace():
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    "change", [{"yee_trace": "whitney"}, {"exchange_filter_s2": 1e-24}, {"host_courant": 1.0}]
+    "change", [{"yee_trace": "unknown"}, {"exchange_filter_s2": 1e-24}, {"host_courant": 1.0}]
 )
 def test_cavity_rejects_mismatched_subgrid_settings(tmp_path, monkeypatch, change):
     monkeypatch.setattr(cavity, "CASES", {"vacuum": ("case.json",)})
