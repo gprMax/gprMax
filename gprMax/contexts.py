@@ -239,10 +239,18 @@ class MPIContext(Context):
             logger.debug("Waiting for all ranks to finish.")
             self.comm.Barrier()
             logger.debug("Completed.")
+            self._free_comm()
             return result
         except:
             logger.exception(f"Rank {self.rank} encountered an error. Aborting...")
             self.comm.Abort(1)
+
+    def _free_comm(self) -> None:
+        from mpi4py import MPI
+
+        if self.comm is not None and self.comm not in (MPI.COMM_WORLD, MPI.COMM_NULL):
+            self.comm.Free()
+        self.comm = None
 
     def _run_model(self, model_num: int) -> None:
         """Process for running a single model.
