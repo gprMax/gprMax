@@ -34,7 +34,6 @@ if TYPE_CHECKING:
     from mpi4py import MPI
 
 logger = logging.getLogger(__name__)
-np.seterr(divide="raise")
 
 
 class FractalVolume:

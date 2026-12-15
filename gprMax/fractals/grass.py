@@ -22,8 +22,6 @@ import numpy as np
 from gprMax import config
 from gprMax.utilities.utilities import round_value
 
-np.seterr(divide="raise")
-
 
 class Grass:
     """Geometry information for blades of grass."""
