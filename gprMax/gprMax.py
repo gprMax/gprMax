@@ -20,6 +20,7 @@ from pathlib import Path
 
 import gprMax.config as config
 
+from ._version import __version__, codename
 from .contexts import Context
 from .utilities.logging import logging_config
 
@@ -286,6 +287,12 @@ def cli():
     # Parse command line arguments
     parser = argparse.ArgumentParser(
         prog="gprMax", formatter_class=argparse.ArgumentDefaultsHelpFormatter
+    )
+    parser.add_argument(
+        "-v",
+        "--version",
+        action="version",
+        version=f"gprMax {__version__} ({codename})",
     )
     parser.add_argument("inputfile", type=_existing_input_file, help=help_msg["inputfile"])
     parser.add_argument("-outputfile", "-o", help=help_msg["outputfile"])
