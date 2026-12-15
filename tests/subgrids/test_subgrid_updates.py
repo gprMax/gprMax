@@ -83,11 +83,15 @@ class TestCreateUpdates:
         assert isinstance(updater.precursors, PrecursorNodesEqualResolution)
         assert not isinstance(updater.precursors, PrecursorNodesFiltered)
 
-    def test_non_subgrid_raises(self, make_model):
+    def test_non_subgrid_raises(self, make_model, caplog):
         model, _ = make_model()
         model.subgrids = [object()]
-        with pytest.raises(ValueError):
-            create_updates(model)
+        with caplog.at_level("ERROR", logger="gprMax.subgrids.updates"):
+            with pytest.raises(ValueError, match="is not a subgrid type"):
+                create_updates(model)
+        assert len(caplog.records) == 1
+        assert caplog.records[0].levelname == "ERROR"
+        assert caplog.records[0].exc_info is None
 
     def test_no_subgrids_gives_no_updaters(self, make_model):
         model, _ = make_model()
