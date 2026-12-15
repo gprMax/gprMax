@@ -65,11 +65,11 @@ class UserInput(Generic[GridType]):
             # Incorrect index
             i = p[v.index(err.args[0])]
             if name:
-                s = f"\n'{cmd_str}' {err.args[0]} {name}-coordinate {i * dl:g} is not within the model domain"
+                message = f"'{cmd_str}' {err.args[0]} {name}-coordinate {i * dl:g} is not within the model domain"
             else:
-                s = f"\n'{cmd_str}' {err.args[0]}-coordinate {i * dl:g} is not within the model domain"
-            logger.exception(s)
-            raise
+                message = f"'{cmd_str}' {err.args[0]}-coordinate {i * dl:g} is not within the model domain"
+            logger.error(message)
+            raise ValueError(message) from err
 
     def resolve_inf_point(
         self, point: Tuple[float, float, float], role: Optional[str] = None
