@@ -12,9 +12,9 @@ The table compares the median energy in the final 4 ns with the median from 2 to
 
 | Case | Final 4 ns / early field energy | Maximum invariant deviation |
 |---|---:|---:|
-| Yee reference, vacuum | 1.0000000 | 1.11 × 10⁻¹⁵ |
-| DGTD subgrid, vacuum | 1.0000045 | 1.33 × 10⁻¹⁵ |
-| DGTD subgrid, dielectric | 1.0001312 | 1.78 × 10⁻¹⁵ |
+| Yee reference, vacuum | 1.0000000 | 8.88 × 10⁻¹⁶ |
+| DGTD subgrid, vacuum | 1.0000759 | 1.33 × 10⁻¹⁵ |
+| DGTD subgrid, dielectric | 0.9999847 | 1.33 × 10⁻¹⁵ |
 
 ## Model
 
@@ -48,7 +48,7 @@ To test local stepping, add `--integrator lts-verlet` to each DGTD command and t
 
 The monitor evaluates the magnetic curl independently for each group of electric fields. It weights the squared norm of each contribution by that group's squared step. The shared Yee electric edges contribute only to the fast group. All groups contribute to the same physical magnetic energy.
 
-In a 500,000-step double-precision CUDA repeat with `--integrator lts-verlet --lts-levels 2`, the loaded case assigned 24 of 168 tetrahedra to the slower group. Its final-to-early field-energy ratio was 0.9999744 and the maximum invariant deviation was 1.11 × 10⁻¹⁵. The vacuum mesh had no eligible slow elements and reproduced the uniform result above.
+In a 500,000-step double-precision CUDA repeat with `--integrator lts-verlet --lts-levels 2`, the loaded case assigned 24 of 168 tetrahedra to the slower group. Its final-to-early field-energy ratio was 1.0000319 and the maximum invariant deviation was 2.66 × 10⁻¹⁵. The vacuum mesh had no eligible slow elements and reproduced the uniform result above.
 
 [LTS-Verlet field energy](stability_lts.png) · [Loaded cavity samples](stability_lts_loaded.csv.gz) · [Run summary](stability_lts_summary.csv). The archived plot reuses the identical Yee and vacuum samples from `stability.csv.gz`.
 

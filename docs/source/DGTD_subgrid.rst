@@ -536,14 +536,13 @@ the DG box. The Yee-only vacuum cavity provides a reference.
 The field energy counts the DG volume once and clips the Yee dual
 volumes at the subgrid boundary. The time-discrete invariant includes
 a step-size correction. The maximum sampled relative deviation from the
-2–6 ns median was :math:`1.33\times 10^{-15}` in vacuum and
-:math:`1.78\times 10^{-15}` with the dielectric cube. In the Yee-only
-control it was :math:`1.11\times 10^{-15}`. This check
+2–6 ns median was :math:`1.33\times 10^{-15}` for both subgrid cases.
+In the Yee-only control it was :math:`8.88\times 10^{-16}`. This check
 applies to closed, lossless, nondispersive models with centered fluxes.
 
 With ``--integrator lts-verlet --lts-levels 2`` the dielectric case used the longer
 step on 24 of 168 tetrahedra. Its maximum invariant deviation was
-:math:`1.11\times 10^{-15}` at the default host Courant factor of 0.5
+:math:`2.66\times 10^{-15}` at the default host Courant factor of 0.5
 in this benchmark. Repeating all three simulations with
 ``--host-courant 1`` activates the exchange filter. The loaded case
 then reached 2.889 µs with maximum deviations of
