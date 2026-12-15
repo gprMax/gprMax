@@ -359,9 +359,16 @@ class TestCheckCmdNames:
             check_cmd_names(lines)
         assert all(record.exc_info is None for record in caplog.records)
 
-    def test_empty_command_params_without_newline_accepted(self):
-        single, _, _ = check_cmd_names(["#title:"], checkessential=False)
+    @pytest.mark.parametrize("line", ["#title:", "#title:\n", "#title:\r\n"])
+    def test_empty_command_params_accepted_across_line_endings(self, line):
+        single, _, _ = check_cmd_names([line], checkessential=False)
         assert single["#title"] == ""
+
+    @pytest.mark.parametrize("line", ["#title:demo", "#title:demo\n", "#title:demo\r\n"])
+    def test_missing_space_after_colon_rejected_across_line_endings(self, caplog, line):
+        with pytest.raises(SyntaxError, match="space between the command name"):
+            check_cmd_names([line], checkessential=False)
+        assert all(record.exc_info is None for record in caplog.records)
 
     def test_missing_colon_exits(self):
         # No ``:`` in the line → ``exit(1)`` (raises SystemExit)

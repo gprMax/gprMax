@@ -331,7 +331,7 @@ def check_cmd_names(processedlines, checkessential=True):
         # Check if there is space between command name and parameters, i.e.
         # check first character of parameter string. Ignore case when there
         # are no parameters for a command, e.g. for #taguchi:
-        if cmdparams and " " not in cmdparams[0] and len(cmdparams.strip("\n")) != 0:
+        if cmdparams and " " not in cmdparams[0] and len(cmdparams.strip("\r\n")) != 0:
             message = (
                 "There must be a space between the command name "
                 + "and parameters in "
@@ -362,17 +362,17 @@ def check_cmd_names(processedlines, checkessential=True):
         # Assign command parameters as values to dictionary keys
         if cmdname in singlecmds:
             if singlecmds[cmdname] is None:
-                singlecmds[cmdname] = cmdparams.strip(" \t\n")
+                singlecmds[cmdname] = cmdparams.strip(" \t\r\n")
             else:
                 message = "You can only have a single instance of " + cmdname + " in your model"
                 logger.error(message)
                 raise SyntaxError(message)
 
         elif cmdname in multiplecmds:
-            multiplecmds[cmdname].append(cmdparams.strip(" \t\n"))
+            multiplecmds[cmdname].append(cmdparams.strip(" \t\r\n"))
 
         elif cmdname in geometrycmds:
-            geometry.append(processedlines[lindex].strip(" \t\n"))
+            geometry.append(processedlines[lindex].strip(" \t\r\n"))
 
         lindex += 1
 
