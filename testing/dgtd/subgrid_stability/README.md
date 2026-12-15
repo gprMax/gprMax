@@ -59,9 +59,9 @@ Setting the host Courant factor to 1 doubles the simulated time to 2.889 µs for
 | Case | Final 4 ns / early field energy | Maximum invariant deviation |
 |---|---:|---:|
 | Yee reference, vacuum | 1.0000000 | 1.55 × 10⁻¹⁵ |
-| LTS-Verlet, vacuum | 1.0004615 | 4.88 × 10⁻¹⁵ |
-| LTS-Verlet, dielectric | 1.0000501 | 1.82 × 10⁻¹⁴ |
-| Verlet, dielectric | 1.0000061 | 4.88 × 10⁻¹⁵ |
+| LTS-Verlet, vacuum | 1.0000755 | 1.67 × 10⁻¹⁵ |
+| LTS-Verlet, dielectric | 1.0007792 | 2.55 × 10⁻¹⁴ |
+| Verlet, dielectric | 0.9999713 | 1.67 × 10⁻¹⁵ |
 
 [LTS-Verlet field energy at full Courant](stability_lts_full.png) · [Run summary](stability_lts_full_summary.csv)
 
@@ -91,7 +91,7 @@ With Gmsh 4.15.2 the graded mesh used 6, 9, 354 and 33 electric elements at `h`,
 
 ![Field energy with a graded vacuum DGTD subgrid](stability_graded.png)
 
-In this double-precision CUDA run the graded vacuum case reached 288.875 ns. The final 4 ns median field energy was 1.0002116 times the 2–6 ns median. The maximum relative deviation of the corrected invariant was 4.66 × 10⁻¹⁵. The two vacuum traces overlap at this scale. The dielectric control used two of the four available levels.
+In this double-precision CUDA run the graded vacuum case reached 288.875 ns. The final 4 ns median field energy was 1.0003326 times the 2–6 ns median. The maximum relative deviation of the corrected invariant was 6.44 × 10⁻¹⁵. The two vacuum traces overlap at this scale. The dielectric control used two of the four available levels.
 
 [Energy samples](stability_graded.csv.gz) · [Run summary](stability_graded_summary.csv)
 

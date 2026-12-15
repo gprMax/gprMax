@@ -546,8 +546,8 @@ step on 24 of 168 tetrahedra. Its maximum invariant deviation was
 in this benchmark. Repeating all three simulations with
 ``--host-courant 1`` activates the exchange filter. The loaded case
 then reached 2.889 µs with maximum deviations of
-:math:`4.88\times 10^{-15}` for Verlet and
-:math:`1.82\times 10^{-14}` for LTS-Verlet. Use a fresh output directory
+:math:`1.67\times 10^{-15}` for Verlet and
+:math:`2.55\times 10^{-14}` for LTS-Verlet. Use a fresh output directory
 for each comparison and pass the same ``--integrator`` to both DGTD
 runs and the plotting script.
 
@@ -555,6 +555,6 @@ To exercise all four levels, add ``--graded`` to the vacuum DGTD
 run. In a full-Courant P2 test, 6, 9, 354 and 33 tetrahedra used
 :math:`h,2h,4h,8h` respectively. Each Yee half step contained 112
 fine steps. Over 50,000 Yee steps (288.875 ns), the maximum relative
-deviation of the invariant was :math:`4.66\times 10^{-15}`.
-The median field energy over the final 4 ns was 0.0212% above
+deviation of the invariant was :math:`6.44\times 10^{-15}`.
+The median field energy over the final 4 ns was 0.0333% above
 the 2–6 ns median.

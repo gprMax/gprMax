@@ -253,13 +253,25 @@ def test_sphere_rejects_nonphysical_debye_pole():
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("stem", ["stability", "stability_lts"])
-def test_archived_cavity_interface(stem):
+@pytest.mark.parametrize(
+    "stem,courant",
+    [
+        ("stability", 0.5),
+        ("stability_lts", 0.5),
+        ("stability_lts_full", 1.0),
+        ("stability_graded", 1.0),
+    ],
+)
+def test_archived_cavity_interface(stem, courant):
     summary = pd.read_csv(Path(cavity.__file__).with_name(f"{stem}_summary.csv"))
+    assert (summary.host_courant == courant).all()
     subgrids = summary[summary.case != "yee"]
     assert set(subgrids.case) == {"vacuum", "loaded"}
     assert (subgrids.yee_trace == cavity.SUBGRID["yee_trace"]).all()
-    assert (subgrids.exchange_filter_s2 == 0).all()
+    if courant == 1:
+        assert (subgrids.exchange_filter_s2 > 0).all()
+    else:
+        assert (subgrids.exchange_filter_s2 == 0).all()
 
 
 @pytest.mark.unit
