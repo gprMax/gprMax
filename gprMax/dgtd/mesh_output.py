@@ -67,6 +67,7 @@ class MeshOutput:
             "element_dt_limit": op.dt_limit,
             "courant": spec.courant,
             "time_integrator": spec.time_integrator,
+            "lts_levels": spec.lts_levels if spec.time_integrator.startswith("lts-") else 1,
             "mesh_mode": "imported" if imported else "cad",
             "materials": json.dumps(volumes),
             "constitutive_axes_xyz": json.dumps(op.bulk.material_metadata()),

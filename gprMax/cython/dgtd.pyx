@@ -18,7 +18,7 @@ cdef extern from "../dgtd/maxwell.h" nogil:
                  const int*, const double*, const double*, const double*, double*, double*, double*, int) noexcept
     void dg_volume(int, int, int, const double*, const double*, const double*, const double*,
                    const double*, const double*, double*) noexcept
-    double dg_ab_mean(double, double, double, int) noexcept
+    double dg_ab_mean(double, double, double, int, int) noexcept
     void dg_ab_wall(int, int, int, const int*, const double*, const double*, const int*,
                     const double*, const double*, const double*, const double*, double*, double*) noexcept
 
@@ -173,11 +173,11 @@ def ab_volume(int threads, int np, int nf, const int[::1] elements,
 
 
 def ab_mean(int threads, const int[::1] ids, const double[::1] state, const double[::1] past1,
-            const double[::1] past2, double[::1] mean, int phase):
+            const double[::1] past2, double[::1] mean, int ratio, int phase):
     cdef int i, j
     for i in prange(ids.shape[0], nogil=True, num_threads=threads, use_threads_if=ids.shape[0]>=2048, schedule="static"):
         j = ids[i]
-        mean[j] = dg_ab_mean(state[j], past1[j], past2[j], phase)
+        mean[j] = dg_ab_mean(state[j], past1[j], past2[j], ratio, phase)
 
 
 def ab_advance(int threads, const int[::1] ids, double[::1] state, double[::1] past1,
@@ -191,11 +191,13 @@ def ab_advance(int threads, const int[::1] ids, double[::1] state, double[::1] p
             state[j] += dt*rhs[j]
 
 
-def ab_register(int threads, const int[::1] ids, double[::1] mean, double[::1] saved, int combine):
+def ab_register(int threads, const int[::1] ids, double[::1] mean, double[::1] saved, int ratio, int phase):
     cdef int i, j
     for i in prange(ids.shape[0], nogil=True, num_threads=threads, use_threads_if=ids.shape[0]>=2048, schedule="static"):
         j = ids[i]
-        if combine:
-            mean[j] = 0.5*(saved[i]+mean[j])
-        else:
+        if phase == ratio:
+            mean[j] = saved[i] / ratio
+        elif phase == 0:
             saved[i] = mean[j]
+        else:
+            saved[i] += mean[j]

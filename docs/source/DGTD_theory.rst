@@ -207,23 +207,37 @@ separately can admit an unstable sum on the slow tier. The wave and absorber
 constraints still apply, and the complete coupled spectrum also depends
 on the material laws and the time partition.
 
-The two-rate implementation assigns step :math:`h` to fast elements and
-:math:`2h` to eligible slow elements. RK startup fills the histories.
-Let :math:`U_0,U_{-1},U_{-2}` be three consecutive slow traces, spaced
-by :math:`2h`. During the two fast updates, the interval means obtained
-from their quadratic extrapolant are
+Local AB3 assigns a stride :math:`s\in\{1,2,4,8\}` to each element,
+limited by the requested number of levels and its step estimate. Let
+:math:`S` denote the largest stride actually used. The first :math:`2S`
+fine steps use RK4. Each level saves its own history every :math:`sh`,
+so all levels have three equally spaced field samples when AB3 begins.
+
+Consider a face whose slower trace has samples
+:math:`U_0,U_{-1},U_{-2}` spaced by :math:`sh`. For a step ratio
+:math:`r`, the faster neighbor needs the mean over subinterval
+:math:`j=0,\ldots,r-1`. Integrating the quadratic extrapolant in
+units of the slower step gives
 
 .. math::
 
-   \overline U_1=(17U_0-7U_{-1}+2U_{-2})/12,\qquad
-   \overline U_2=(29U_0-25U_{-1}+8U_{-2})/12.
+   a_j &= \frac{j+1/2}{r},\qquad b_j=\frac{j(j+1)+1/3}{r^2},\\
+   \overline U_j &= U_0 + a_j(U_0-U_{-1})
+       +\tfrac12(b_j+a_j)(U_0-2U_{-1}+U_{-2}).
 
-The slow update uses the mean of the two fast interval traces. The interior
-flux is linear in the two traces, so the two elements receive opposite
-integrated flux over the common interval. This property concerns flux
-balance. The temporal error still depends on the chosen step. The
-multirate coefficients follow
-`Grote and Mitkova <https://arxiv.org/abs/1109.4480>`_.
+For :math:`r=1` this gives the AB3 weights :math:`(23,-16,5)/12`.
+For :math:`r=2` the weights are :math:`(17,-7,2)/12` and
+:math:`(29,-25,8)/12`. The same expression covers direct ratios of
+four and eight, even when intermediate levels are empty.
+
+In the reverse direction the slower element uses the average of the
+:math:`r` fast interval means. Each pair of communicating levels has
+its own accumulator. At a common endpoint, shorter steps finish first,
+so the slower history remains available until the last fast prediction.
+Linearity of the interior flux gives opposite integrated fluxes on the
+two sides over the common interval. The temporal error still depends on
+the chosen steps. See `Grote and Mitkova <https://arxiv.org/abs/1109.4480>`_
+for multirate Adams–Bashforth methods.
 
 The standalone modal port keeps launch and reference tetrahedra and
 the active backing layers on the fine clock. RK startup initializes

@@ -254,7 +254,7 @@ class NetworkGap:
         x = self.x if device else self.x.view(np.float64)
         rate = self.r if device else self.r.view(np.float64)
         old, older, mean = (backend.zeros(count) for _ in range(3))
-        self.predict = backend.ab_kernel("ab_mean", count, "PPPPPi", ids, x, old, older, mean)
+        self.predict = backend.ab_kernel("ab_mean", count, "PPPPPii", ids, x, old, older, mean, 1)
         self.advance = backend.ab_kernel("ab_advance", count, "PPPPPd", ids, x, old, older, rate)
         self.mean = mean if device else mean.view(np.complex128)
         self.mean_kernel = self._device_stage(backend, mean) if device else None

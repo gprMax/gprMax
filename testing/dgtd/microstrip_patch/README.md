@@ -40,10 +40,12 @@ On the same mesh, LTS-AB3 advanced 30,036 tetrahedra at twice the fine step. Bot
 
 From the repository root, run either solver independently. Both commands write to `runs/microstrip_patch` by default. Use `--output DIRECTORY` to change it, omit `--gpu 0` for Cython/OpenMP, or add `--geometry-only` to build the model without time stepping.
 
+The local time stepping results here use `--lts-levels 2`. Omit this option to allow up to four levels.
+
 ```console
 python testing/dgtd/microstrip_patch/run_dgtd.py --gpu 0
 python testing/dgtd/microstrip_patch/run_fdtd.py --gpu 0
-python testing/dgtd/microstrip_patch/run_dgtd.py --gpu 0 --integrator lts-ab3 --output runs/patch_lts
+python testing/dgtd/microstrip_patch/run_dgtd.py --gpu 0 --integrator lts-ab3 --lts-levels 2 --output runs/patch_lts
 python testing/dgtd/compare_integrators.py patch runs/microstrip_patch/dgtd.h5 runs/patch_lts/dgtd.h5
 ```
 

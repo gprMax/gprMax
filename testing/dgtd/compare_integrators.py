@@ -47,22 +47,27 @@ def _metadata(h):
     intervals = np.array([output_dt, result["step_s"]])
     if samples < 2 or not np.isfinite(intervals).all() or np.any(intervals <= 0):
         raise ValueError("Invalid recording window or integration step")
-    if coupled:
-        steps = 2 * int(a["substeps_per_half_step"])
-    else:
-        steps = 2 if result["time_integrator"] == "lts-ab3" else 1
+    local = result["time_integrator"].startswith("lts-")
+    levels = int(a.get("lts_levels", 0)) if local else 1
+    if not 1 <= levels <= 4:
+        raise ValueError("Invalid local time-step metadata")
+    result["lts_levels"] = levels
+    span = 1 << (levels - 1)
+    steps = 2 * int(a["substeps_per_half_step"]) if coupled else span
     if not np.isclose(output_dt, steps * result["step_s"], rtol=1e-12, atol=0):
         raise ValueError("The integration step is inconsistent with the recorded output interval")
-    local = result["time_integrator"].startswith("lts-")
     if "element_time_stride" in dg:
         stride = dg["element_time_stride"][:]
         if (
             stride.shape != (identity["tetrahedra"],)
-            or not np.isin(stride, (1, 2)).all()
-            or (stride == 2).sum() != result["slow_tetrahedra"]
-            or (result["slow_tetrahedra"] and (not local or steps % (4 if coupled else 2)))
+            or not np.isin(stride, (1, 2, 4, 8)[:levels]).all()
+            or (stride > 1).sum() != result["slow_tetrahedra"]
+            or (steps // 2 if coupled else steps) % int(stride.max())
         ):
             raise ValueError("Invalid local time-step metadata")
+        result["stride_counts"] = {
+            str(int(s)): int(n) for s, n in zip(*np.unique(stride, return_counts=True))
+        }
     elif local or result["slow_tetrahedra"]:
         raise ValueError("Missing element time strides")
     if "time_loop_seconds" in a:
@@ -157,8 +162,12 @@ def compare(case, paths):
             raise ValueError(f"{path} has a different mesh, order, backend or recording window")
         elif model != physics:
             raise ValueError(f"{path} has different constitutive or boundary data")
-        if any(old["time_integrator"] == result["time_integrator"] for old in runs):
-            raise ValueError("Supply one file per integrator")
+        if any(
+            old["time_integrator"] == result["time_integrator"]
+            and old["lts_levels"] == result["lts_levels"]
+            for old in runs
+        ):
+            raise ValueError("Supply one file per integrator and level count")
         if case == "sphere":
             value = _sphere(path, result)
         elif case == "horn":

@@ -20,6 +20,41 @@ from testing.validation.mie_dielectric import dielectric_sphere_bistatic_rcs
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("levels", [1, 2, 3, 4])
+def test_clock_metadata_requires_complete_dyadic_blocks(tmp_path, levels):
+    strides = [1, 2, 4, 8][:levels]
+    with h5py.File(tmp_path / "clock.h5", "w") as h:
+        h.attrs.update(Iterations=11, dt=16e-13)
+        dg = h.create_group("dgtd")
+        dg.attrs.update(
+            time_integrator="lts-verlet",
+            lts_levels=levels,
+            backend="CUDA",
+            mesh_sha256="test",
+            tetrahedra=levels,
+            slow_tetrahedra=levels - 1,
+            order=2,
+            coupling="dgtd_subgrid",
+            dt=1e-13,
+            substeps_per_half_step=8,
+        )
+        dg["element_time_stride"] = strides
+        _, _, result = compare_integrators._metadata(h)
+        assert result["lts_levels"] == levels
+        assert result["stride_counts"] == {str(s): 1 for s in strides}
+        if levels > 1:
+            # The host interval still matches, but the exterior impulse
+            # would land in the middle of a local step.
+            dg.attrs["substeps_per_half_step"] = strides[-1] // 2
+            h.attrs["dt"] = strides[-1] * dg.attrs["dt"]
+            with pytest.raises(ValueError, match="time-step metadata"):
+                compare_integrators._metadata(h)
+        dg.attrs["lts_levels"] = 5
+        with pytest.raises(ValueError, match="time-step metadata"):
+            compare_integrators._metadata(h)
+
+
+@pytest.mark.unit
 def test_clock_comparison_rejects_mismatched_runs(tmp_path, monkeypatch):
     paths = [tmp_path / f"{name}.h5" for name in ("verlet", "lts-verlet")]
     for i, path in enumerate(paths):
@@ -37,6 +72,7 @@ def test_clock_comparison_rejects_mismatched_runs(tmp_path, monkeypatch):
                 substeps_per_half_step=4,
             )
             if i:
+                dg.attrs["lts_levels"] = 2
                 dg.attrs["slow_tetrahedra"] = 1
                 dg["element_time_stride"] = [1, 2]
 
@@ -81,10 +117,11 @@ def test_copper_horn_retains_method_and_exterior(method):
     from examples.features.subgrids.dgtd_horn import build_scene as horn
 
     hybrid = method.endswith("verlet")
-    scene = horn(hybrid=hybrid, integrator=method, copper=True)
+    scene = horn(hybrid=hybrid, integrator=method, copper=True, lts_levels=3)
     region = scene.dgtd_region if hybrid else scene.dgtd_domain
     spec = region.make_spec()
     assert spec.time_integrator == method
+    assert spec.lts_levels == 3
     assert spec.boundaries["outer"] == ("yee" if hybrid else "pec")
     assert spec.boundaries["pec"] == "copper"
     assert any(obj.ID == "copper" for obj in region.host_children)
@@ -277,7 +314,7 @@ def test_dgtd_subgrid_preserves_source_free_modified_energy(tmp_path, loaded, co
     assert (report["exchange_filter_s2"] > 0) == (courant == 1.0)
     if integrator == "lts-verlet":
         with h5py.File(path.with_suffix(".h5")) as h:
-            slow = np.count_nonzero(h["dgtd/element_time_stride"][:] == 2)
+            slow = np.count_nonzero(h["dgtd/element_time_stride"][:] > 1)
             assert slow == report["slow_tetrahedra"]
             if loaded:
                 assert 0 < slow < report["tetrahedra"]
@@ -289,6 +326,46 @@ def test_dgtd_subgrid_preserves_source_free_modified_energy(tmp_path, loaded, co
     ]
     assert len(invariant) > 10 and invariant[0] > 0
     np.testing.assert_allclose(invariant / invariant[0], 1, atol=5e-12, rtol=0)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
+@pytest.mark.parametrize("levels", [1, 2, 3, 4])
+def test_graded_subgrid_respects_level_limit(tmp_path, levels):
+    report = run(
+        tmp_path,
+        order=2,
+        steps=4,
+        interval=2,
+        host_courant=1.0,
+        integrator="lts-verlet",
+        lts_levels=levels,
+        graded=True,
+    )
+    path = tmp_path / "dgtd_subgrid_p2.json"
+    cavity.check_case("vacuum", report, path, "lts-verlet")
+    assert report["lts_levels"] == levels
+    # Mesher versions can leave some levels empty. Verify every element
+    # against the vacuum CFL bound, proportional to its insphere radius.
+    with h5py.File(path.with_suffix(".h5")) as h:
+        dg = h["dgtd"]
+        xyz = dg["vertices"][:][dg["tet"][:]]
+        volume6 = abs(np.linalg.det(xyz[:, 1:] - xyz[:, :1]))
+        area2 = np.zeros(len(xyz))
+        for face in range(4):
+            a, b, c = np.delete(xyz, face, axis=1).transpose(1, 0, 2)
+            area2 += np.linalg.norm(np.cross(b - a, c - a), axis=1)
+        radius = volume6 / area2
+        limits = dg.attrs["element_dt_limit"] * radius / radius.min()
+        strides = dg["element_time_stride"][:]
+        assert np.all(strides * dg.attrs["dt"] <= limits * (1 + 1e-12))
+        # The initial split uses an even number of fine steps per half
+        # step. Further rounding can only shorten that provisional step.
+        host_dt = h.attrs["dt"]
+        fine_dt = host_dt / (4 * np.ceil(host_dt / (4 * limits.min())))
+        exponents = np.clip(np.floor(np.log2(limits / fine_dt)), 0, levels - 1)
+        np.testing.assert_array_equal(strides, 2**exponents)
+        assert report["dg_steps_per_host"] % (2 * int(max(strides))) == 0
 
 
 @pytest.mark.integration

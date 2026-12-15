@@ -13,6 +13,7 @@ from . import (
     _MeshSizing,
     _RegionSpec,
     _validate_courant,
+    _validate_lts_levels,
 )
 
 # (elements per material wavelength, interface/bulk ratio, growth, points/circle).
@@ -154,7 +155,9 @@ class DGTDSolver:
     """Field degree (P1 through P4) and explicit time integration.
 
     The default selects RK4 for a standalone domain and Verlet for a
-    DGTD subgrid, independently of the objects in the region.
+    DGTD subgrid, independently of the objects in the region. For lts-ab3
+    and lts-verlet, lts_levels selects up to four dyadic step sizes (1–4).
+    One level gives uniform stepping. Other integrators ignore this option.
     """
 
     field_order: int = 2
@@ -163,6 +166,7 @@ class DGTDSolver:
     backend: str = "auto"
     convergence: DGTDConvergence | None = None
     rcs_incident_floor_db: float = -40.0
+    lts_levels: int = 4
 
     def __post_init__(self):
         if (
@@ -179,6 +183,7 @@ class DGTDSolver:
             raise ValueError(
                 "DGTD time_integrator must be auto, rk4, ab3, lts-ab3, verlet or lts-verlet"
             )
+        _validate_lts_levels(self.lts_levels)
         if self.courant is not None:
             _validate_courant(self.courant)
         if (
@@ -370,6 +375,7 @@ class _Region:
             boundaries=geo.boundaries if geo else {},
             order=self.solver.field_order,
             time_integrator=integrator,
+            lts_levels=int(self.solver.lts_levels),
             courant=self.solver.courant,
             mesh_sizing=sizing,
             match_yee=self.mesh.match_yee,

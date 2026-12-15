@@ -17,6 +17,7 @@ def build_scene(
     yee_ntff=None,
     mesh_file=None,
     integrator="auto",
+    lts_levels=4,
     copper=False,
 ):
     if yee_ntff not in (None, "ramahi", "equivalent-current"):
@@ -57,7 +58,7 @@ def build_scene(
     )
     if mesh_file is None:
         region.add(g.DGTDMesh(preset=preset, max_frequency=12e9))
-    region.add(g.DGTDSolver(time_integrator=integrator))
+    region.add(g.DGTDSolver(time_integrator=integrator, lts_levels=lts_levels))
     region.add(
         g.EigenmodeBand(
             id="band", fmin=8e9, fmax=12e9, points=41, frequencies=tuple(np.linspace(8e9, 12e9, 9))
@@ -139,6 +140,13 @@ if __name__ == "__main__":
         help="Use verlet or lts-verlet with --hybrid",
     )
     parser.add_argument("--ns", type=float, default=3.0, help="time window in nanoseconds")
+    parser.add_argument(
+        "--lts-levels",
+        type=int,
+        choices=range(1, 5),
+        default=4,
+        help="Maximum number of local step sizes for LTS (default 4)",
+    )
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     model = build_scene(
@@ -148,6 +156,7 @@ if __name__ == "__main__":
         yee_ntff=args.yee_ntff,
         mesh_file=args.mesh_file,
         integrator=args.integrator,
+        lts_levels=args.lts_levels,
         copper=args.copper,
     )
     options = {} if args.gpu is None else {"gpu": [args.gpu]}

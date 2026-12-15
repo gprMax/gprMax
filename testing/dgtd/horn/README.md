@@ -16,10 +16,12 @@ On the same mesh and recording window, LTS-AB3 advanced 20,745 tetrahedra at twi
 
 From the repository root, run either solver independently. Both commands write to `runs/horn` by default. Use `--output DIRECTORY` to change it, omit `--gpu 0` for Cython/OpenMP, or add `--geometry-only` to build the model without time stepping.
 
+The local time stepping results here use `--lts-levels 2`. Omit this option to allow up to four levels.
+
 ```console
 python testing/dgtd/horn/run_dgtd.py --gpu 0
 python testing/dgtd/horn/run_fdtd.py --gpu 0
-python testing/dgtd/horn/run_dgtd.py --gpu 0 --integrator lts-ab3 --output runs/horn_lts
+python testing/dgtd/horn/run_dgtd.py --gpu 0 --integrator lts-ab3 --lts-levels 2 --output runs/horn_lts
 python testing/dgtd/compare_integrators.py horn runs/horn/dgtd.h5 runs/horn_lts/dgtd.h5
 ```
 
@@ -31,7 +33,7 @@ The public example uses a different mesh. Run it with both subgrid integrators a
 
 ```console
 python -m examples.features.subgrids.dgtd_horn --hybrid --gpu 0 --output runs/subgrid_horn/regular
-python -m examples.features.subgrids.dgtd_horn --hybrid --integrator lts-verlet --gpu 0 --output runs/subgrid_horn/lts
+python -m examples.features.subgrids.dgtd_horn --hybrid --integrator lts-verlet --lts-levels 2 --gpu 0 --output runs/subgrid_horn/lts
 python testing/dgtd/compare_integrators.py horn runs/subgrid_horn/regular.h5 runs/subgrid_horn/lts.h5
 ```
 
@@ -43,7 +45,7 @@ Add `--copper` to the public example to exercise a four-pole surface impedance o
 
 ```console
 python -m examples.features.subgrids.dgtd_horn --hybrid --copper --gpu 0 --output runs/copper/regular
-python -m examples.features.subgrids.dgtd_horn --hybrid --copper --integrator lts-verlet --gpu 0 --output runs/copper/lts
+python -m examples.features.subgrids.dgtd_horn --hybrid --copper --integrator lts-verlet --lts-levels 2 --gpu 0 --output runs/copper/lts
 ```
 
 The reference horn comparison above requires valid power waves throughout the band. In the lossy guide, appreciable reactive flux can invalidate a power interpretation while the complex mode coefficients remain usable. For this case compare the coefficient ratios directly.

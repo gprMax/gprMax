@@ -12,6 +12,7 @@ import numpy as np
 import gprMax as g
 from gprMax.dgtd.coupling import YeeCoupling, _quadrature
 from testing.dgtd.pec_sphere.sampling import FREQ
+from testing.dgtd.runner import add_lts_levels
 from testing.dgtd.subgrid_pec_sphere.host import build_host
 from testing.dgtd.subgrid_pec_sphere.run_dgtd import build_scene
 
@@ -83,7 +84,7 @@ def measure_projection(output):
     write_rows(output / "projection.csv", rows)
 
 
-def measure_reflection(output, gpu, integrator="verlet"):
+def measure_reflection(output, gpu, integrator="verlet", lts_levels=4):
     """Local field reflected by the finite empty box, normalized to the native Yee incident trace."""
     rows = []
     for angle in (0, 45):
@@ -93,7 +94,13 @@ def measure_reflection(output, gpu, integrator="verlet"):
                 scene = build_host(azimuth=angle)
                 scene.add(g.TimeStepStabilityFactor(f=0.5))
             else:
-                scene = build_scene(empty=True, azimuth=angle, integrator=integrator)
+                scene = build_scene(
+                    empty=True,
+                    azimuth=angle,
+                    host_courant=0.5,
+                    integrator=integrator,
+                    lts_levels=lts_levels,
+                )
             location = (0.0325, 0.0325 if angle else 0.060, 0.060)
             scene.add(g.Rx(id="incident_side", p1=location, outputs=("Ez",)))
             stem = output / f"probe_{angle}_{method}"
@@ -134,9 +141,10 @@ if __name__ == "__main__":
     )
     parser.add_argument("--gpu", type=int)
     parser.add_argument("--integrator", choices=("verlet", "lts-verlet"), default="verlet")
+    add_lts_levels(parser)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     if args.measurement == "projection":
         measure_projection(args.output)
     else:
-        measure_reflection(args.output, args.gpu, args.integrator)
+        measure_reflection(args.output, args.gpu, args.integrator, args.lts_levels)

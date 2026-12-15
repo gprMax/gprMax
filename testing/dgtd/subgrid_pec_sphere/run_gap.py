@@ -12,11 +12,11 @@ if not __package__:
 
 import gprMax as g
 from testing.dgtd.pec_sphere.sampling import RADIUS, read_fields, read_solve_seconds
-from testing.dgtd.runner import case_parser, run_case
+from testing.dgtd.runner import add_lts_levels, case_parser, run_case
 from testing.dgtd.subgrid_pec_sphere.host import CENTER, INNER_HI, INNER_LO, build_host
 
 
-def build_scene(integrator):
+def build_scene(integrator, lts_levels=4):
     scene = build_host()
     scene.add(g.TimeStepStabilityFactor(f=0.5))
     region = g.SubGridDGTD(INNER_LO, INNER_HI, id="sphere")
@@ -31,7 +31,7 @@ def build_scene(integrator):
             curvature_points=60,
         )
     )
-    region.add(g.DGTDSolver(time_integrator=integrator))
+    region.add(g.DGTDSolver(time_integrator=integrator, lts_levels=lts_levels))
     scene.add(region)
     return scene
 
@@ -51,14 +51,22 @@ def compare(folder):
                 raise ValueError("Compare identical meshes, host clocks, windows and backends")
             baseline = run
             fields.append(read_fields(h))
-            if method == "lts-verlet" and not 0 < attrs["slow_tetrahedra"] < attrs["tetrahedra"]:
-                raise ValueError("The gap benchmark requires two active electric time tiers")
+            if attrs["lts_levels"] > 1 and not 0 < attrs["slow_tetrahedra"] < attrs["tetrahedra"]:
+                raise ValueError(
+                    "The gap benchmark requires at least two active electric time levels"
+                )
             report[method] = dict(
                 dt_s=float(attrs["dt"]),
+                lts_levels=int(attrs["lts_levels"]),
                 steps_per_host=2 * int(attrs["substeps_per_half_step"]),
                 slow_tetrahedra=int(attrs.get("slow_tetrahedra", 0)),
                 solve_s=read_solve_seconds(folder / (method + ".log")),
             )
+            if method == "lts-verlet":
+                report[method]["stride_counts"] = {
+                    str(int(s)): int(n)
+                    for s, n in zip(*np.unique(dg["element_time_stride"][:], return_counts=True))
+                }
             report["mesh_sha256"] = str(attrs["mesh_sha256"])
             report["tetrahedra"] = int(attrs["tetrahedra"])
     norm = np.linalg.norm(fields[0])
@@ -74,6 +82,7 @@ def compare(folder):
 if __name__ == "__main__":
     parser = case_parser(__file__, __doc__)
     parser.set_defaults(output=Path("runs/subgrid_gap"))
+    add_lts_levels(parser)
     args = parser.parse_args()
     for method in ("verlet", "lts-verlet"):
         if (args.output / (method + ".log")).exists():
@@ -81,7 +90,7 @@ if __name__ == "__main__":
                 "Choose a fresh --output directory to keep the two timing records together"
             )
     for method in ("verlet", "lts-verlet"):
-        run_case(build_scene(method), args, method)
+        run_case(build_scene(method, args.lts_levels), args, method)
     if not args.geometry_only:
         result = json.dumps(compare(args.output), indent=2)
         (args.output / "comparison.json").write_text(result + "\n")

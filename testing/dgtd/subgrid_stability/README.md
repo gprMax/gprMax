@@ -44,11 +44,11 @@ python testing/dgtd/subgrid_stability/plot.py --integrator lts-verlet
 
 ## Energy measurements
 
-To test two-rate stepping, add `--integrator lts-verlet` to each DGTD command and to the plotting command. Use a fresh parent directory with the same `yee`, `vacuum` and `loaded` layout. Match `--steps` and `--interval` on all three runs. The JSON record gives the number of electric elements using the longer step. A zero count means the subgrid used one DG rate.
+To test local stepping, add `--integrator lts-verlet` to each DGTD command and to the plotting command. The DGTD runner accepts `--lts-levels` from 1 to 4 (default 4). Use the same `yee`, `vacuum` and `loaded` layout in a fresh directory. Match `--steps` and `--interval` on all three runs. The JSON `stride_counts` gives the actual number of electric elements at each step multiplier.
 
-For two rates the monitor evaluates the magnetic curl independently for each group of electric fields. It weights the squared norm of each contribution by that group's squared step. The shared Yee electric edges contribute only to the fast group. Both groups contribute to the same physical magnetic energy.
+The monitor evaluates the magnetic curl independently for each group of electric fields. It weights the squared norm of each contribution by that group's squared step. The shared Yee electric edges contribute only to the fast group. All groups contribute to the same physical magnetic energy.
 
-In a 500,000-step double-precision CUDA repeat with `lts-verlet`, the loaded case assigned 24 of 168 tetrahedra to the slower group. Its final-to-early field-energy ratio was 0.9999744 and the maximum invariant deviation was 1.11 × 10⁻¹⁵. The vacuum mesh had no eligible slow elements and reproduced the uniform result above.
+In a 500,000-step double-precision CUDA repeat with `--integrator lts-verlet --lts-levels 2`, the loaded case assigned 24 of 168 tetrahedra to the slower group. Its final-to-early field-energy ratio was 0.9999744 and the maximum invariant deviation was 1.11 × 10⁻¹⁵. The vacuum mesh had no eligible slow elements and reproduced the uniform result above.
 
 [LTS-Verlet field energy](stability_lts.png) · [Loaded cavity samples](stability_lts_loaded.csv.gz) · [Run summary](stability_lts_summary.csv). The archived plot reuses the identical Yee and vacuum samples from `stability.csv.gz`.
 
@@ -69,12 +69,31 @@ To regenerate the full-Courant plot and its underlying sample file, run
 
 ```console
 python testing/dgtd/subgrid_stability/run_fdtd.py --gpu 0 --host-courant 1 --output runs/cavity_full
-python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --host-courant 1 --integrator lts-verlet --output runs/cavity_full/vacuum
-python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --host-courant 1 --integrator lts-verlet --loaded --output runs/cavity_full/loaded
+python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --host-courant 1 --integrator lts-verlet --lts-levels 2 --output runs/cavity_full/vacuum
+python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --host-courant 1 --integrator lts-verlet --lts-levels 2 --loaded --output runs/cavity_full/loaded
 python testing/dgtd/subgrid_stability/plot.py --runs runs/cavity_full --integrator lts-verlet
 ```
 
-For the uniform-step control in the last row, use a separate output directory and replace `lts-verlet` with `verlet` throughout.
+For the uniform-step control in the last row, use a separate output directory, replace `lts-verlet` with `verlet` throughout and omit `--lts-levels 2`.
+
+## Four local steps in a graded vacuum mesh
+
+The `--graded` case embeds short interior edges in the vacuum box. The following comparison uses the full host Courant factor, the same Yee reference pulse and the standard dielectric control.
+
+```console
+python testing/dgtd/subgrid_stability/run_fdtd.py --gpu 0 --host-courant 1 --steps 50000 --output runs/cavity_graded
+python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --host-courant 1 --steps 50000 --integrator lts-verlet --graded --output runs/cavity_graded/vacuum
+python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --host-courant 1 --steps 50000 --integrator lts-verlet --loaded --output runs/cavity_graded/loaded
+python testing/dgtd/subgrid_stability/plot.py --runs runs/cavity_graded --integrator lts-verlet
+```
+
+With Gmsh 4.15.2 the graded mesh used 6, 9, 354 and 33 electric elements at `h`, `2h`, `4h` and `8h` respectively. Each Yee half step contained 14 complete blocks of eight fine steps. Other Gmsh versions may leave a level empty.
+
+![Field energy with a graded vacuum DGTD subgrid](stability_graded.png)
+
+In this double-precision CUDA run the graded vacuum case reached 288.875 ns. The final 4 ns median field energy was 1.0002116 times the 2–6 ns median. The maximum relative deviation of the corrected invariant was 4.66 × 10⁻¹⁵. The two vacuum traces overlap at this scale. The dielectric control used two of the four available levels.
+
+[Energy samples](stability_graded.csv.gz) · [Run summary](stability_graded_summary.csv)
 
 ## Energy columns
 

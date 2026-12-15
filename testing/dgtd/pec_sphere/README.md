@@ -15,17 +15,23 @@ The table and figures below record the original refinement sweep. The current st
 ```console
 python testing/dgtd/pec_sphere/run_dgtd.py --integrator rk4 --gpu 0 --output runs/mie_rk4
 python testing/dgtd/pec_sphere/run_dgtd.py --integrator ab3 --gpu 0 --output runs/mie_ab3
+python testing/dgtd/pec_sphere/run_dgtd.py --integrator lts-ab3 --lts-levels 2 --gpu 0 --output runs/mie_lts2
 python testing/dgtd/pec_sphere/run_dgtd.py --integrator lts-ab3 --gpu 0 --output runs/mie_lts
-python testing/dgtd/compare_integrators.py sphere runs/mie_rk4/dg_p2_6mm.h5 runs/mie_ab3/dg_p2_6mm.h5 runs/mie_lts/dg_p2_6mm.h5
+python testing/dgtd/compare_integrators.py sphere runs/mie_rk4/dg_p2_6mm.h5 runs/mie_ab3/dg_p2_6mm.h5 runs/mie_lts2/dg_p2_6mm.h5 runs/mie_lts/dg_p2_6mm.h5
 ```
 
-The comparison checks the mesh hashes, materials and recording intervals. The following double-precision CUDA runs on a TITAN RTX used the same 43,820 P2 tetrahedra (SHA-256 prefix `92c7b7f92baa`) and 2.4 ns record. In the two-rate case both sides of the incident wave sheet stay on the fine clock.
+The comparison checks the mesh hashes, materials and recording intervals. The following double-precision CUDA runs on a TITAN RTX used the same 43,820 P2 tetrahedra (SHA-256 prefix `92c7b7f92baa`) and 2.4 ns record. In both LTS runs both sides of the incident wave sheet stay on the fine clock.
 
-| Integrator | Elements at twice the fine step | Recorded samples | Band RMS error vs Mie | Relative complex field difference from RK4 |
+| Integrator | Elements above the fine step | Recorded samples | Band RMS error vs Mie | Relative complex field difference from RK4 |
 | --- | ---: | ---: | ---: | ---: |
 | RK4 | 0 | 16,264 | 1.45241% | Reference |
 | AB3 | 0 | 51,605 | 1.45232% | 9.38 × 10⁻⁷ |
-| LTS-AB3 | 36,961 | 25,803 | 1.45232% | 9.35 × 10⁻⁷ |
+| LTS-AB3, two levels | 36,961 | 25,803 | 1.45232% | 9.35 × 10⁻⁷ |
+| LTS-AB3, four levels allowed | 36,964 | 6,452 | 1.45232% | 9.30 × 10⁻⁷ |
+
+With the four-level default, 6,856 elements used `h`, 25,624 used `2h` and 11,340 used `4h`. None admitted `8h`. The recording interval stayed at `8h`. The fine step differs slightly between runs because an integer number of output intervals must fit 2.4 ns.
+
+In single CUDA runs on this mesh the solver loop took 228.53 s with RK4, 118.46 s with two-level LTS-AB3 and 67.33 s with four levels allowed. These times include sampling, which is less frequent at higher level counts.
 
 ### Original mesh refinement sweep
 

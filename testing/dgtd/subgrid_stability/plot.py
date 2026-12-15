@@ -72,13 +72,20 @@ def check_case(case, report, path, integrator="verlet"):
                 raise ValueError(f"Conflicting DGTD metadata in {path} and HDF5")
             if integrator == "lts-verlet":
                 stride = dg["element_time_stride"][:]
-                slow = np.count_nonzero(stride == 2)
+                slow = np.count_nonzero(stride > 1)
+                levels = report.get("lts_levels", 0)
+                counts = {
+                    str(int(s)): int(n) for s, n in zip(*np.unique(stride, return_counts=True))
+                }
                 if (
                     stride.shape != (report["tetrahedra"],)
-                    or not np.isin(stride, (1, 2)).all()
+                    or levels != attrs.get("lts_levels")
+                    or counts != report.get("stride_counts")
+                    or levels not in range(1, 5)
+                    or not np.isin(stride, (1, 2, 4, 8)[:levels]).all()
                     or slow != report["slow_tetrahedra"]
                     or slow != attrs["slow_tetrahedra"]
-                    or (slow and report["dg_steps_per_host"] % 4)
+                    or report["dg_steps_per_host"] % (2 * int(stride.max()))
                 ):
                     raise ValueError(f"Conflicting local time steps in {path} and HDF5")
             np.testing.assert_allclose(h.attrs["dt"], report["host_dt_s"], rtol=1e-12, atol=0)
@@ -158,6 +165,8 @@ def plot(data, summary, output):
     data = data[data.time_s >= 2e-9]
     for item in summary.itertuples():
         _, label, color, style = CASES[item.case]
+        if item.case == "vacuum" and getattr(item, "graded", False):
+            label = "DGTD subgrid, graded vacuum"
         trace = data[data.case == item.case]
         time = trace.time_s * 1e6
         energy = trace.exclusive_leapfrog_energy_J * 1e9

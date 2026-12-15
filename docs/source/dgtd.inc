@@ -138,8 +138,9 @@ Standalone domains support ``time_integrator="rk4"``, ``"ab3"`` or
 ``"lts-ab3"``. A DGTD subgrid supports ``"verlet"`` or ``"lts-verlet"``.
 Each method handles hard and resistive sources, modal ports, rational
 networks, plane-wave injection and impedance walls. With local time
-stepping, the two tiers synchronise at output times. Under ``/dgtd``,
-``element_time_stride`` gives the multiplier 1 or 2 per tetrahedron.
+stepping, ``lts_levels`` accepts integers from 1 through 4 (default 4).
+All levels synchronize at output times. The ``/dgtd/element_time_stride``
+dataset gives the multiplier 1, 2, 4 or 8 per tetrahedron.
 Read the fine step from ``integration_dt`` for standalone AB3 or ``dt``
 for a subgrid. All elements in one gap advance together on the fast clock.
 

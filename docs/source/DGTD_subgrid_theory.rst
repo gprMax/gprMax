@@ -163,29 +163,33 @@ One host step applies :math:`m` fast steps, one slow step and another
 field for the ordinary Yee electric update. Exterior magnetic samples
 away from the subgrid use the equivalent staggered leapfrog representation.
 
-Two local steps inside the subgrid
------------------------------------------
+Local steps inside the subgrid
+--------------------------------
 
-With ``"lts-verlet"``, split the fast curl by its electric columns into
-:math:`C_f=[C_1,C_2]`. The first group includes the shared Yee edges and
-the DG elements that need step :math:`h`. The second contains the DG
-elements that admit :math:`2h`. Both groups act on the same magnetic
-field. A group updates the magnetic rows in its own elements and across
-their faces. The shared edge columns also update all boundary magnetic
-rows. The reverse update uses the matching electric rows of the adjoint.
-This includes the flux contribution of an element across a time-tier
+With ``"lts-verlet"``, partition the fast curl by its electric columns.
+Group :math:`s\in\{1,2,4,8\}` uses step :math:`sh`. The first group
+includes the shared Yee edges. Each group updates magnetic rows in its
+own elements and across their faces. The shared edge columns also update
+all boundary magnetic rows. The reverse update uses the matching rows
+of the adjoint. This includes the flux contribution across a level
 boundary even when the neighboring electric field stays fixed.
 
-Let :math:`V_i(s)` denote the three updates above. An even number
-:math:`m` of fine steps per Yee half step permits :math:`m/2` repetitions
-of the symmetric product
+Write :math:`V_s(sh)` for one group step using the three updates above.
+Compose the steps symmetrically,
 
 .. math::
 
-   V_1(h)\,V_2(2h)\,V_1(h).
+   B_1=V_1(h),\qquad B_s=B_{s/2}\,V_s(sh)\,B_{s/2}.
 
-Each repetition advances both electric groups by :math:`2h`. The outer
-Yee update remains at the center of the host step. Each electric
+An empty level contributes the identity for :math:`V_s`. For example,
+:math:`B_2=V_1(h)V_2(2h)V_1(h)`. One :math:`B_8` applies eight fine
+steps, four double steps, two quadruple steps and one step of length
+:math:`8h` when all levels are occupied.
+
+For the largest active stride :math:`S`, the number :math:`m` of
+fine steps in a Yee half step is rounded up to a multiple of :math:`S`.
+Then :math:`h=\Delta t/(2m)`. Apply :math:`m/S` copies of :math:`B_S`
+on either side of the exterior Yee update. Each electric
 polarization history uses its element's step. A magnetic conductivity
 term must act only once per unit physical time, so a magnetically lossy
 element and its face neighbors stay in the first group. The same rule
@@ -394,8 +398,8 @@ preserves
       \tfrac12\sum_i\left(\|E_i\|^2-\tfrac{s_i^2}{4}\|C_iE_i\|^2\right).
 
 All other electric groups stay fixed during an update, so each group
-preserves the same quadratic. For two local DG steps the sum includes
-the two local terms with :math:`s_1=h` and :math:`s_2=2h` as well as
+preserves the same quadratic. Include one term per active local step
+size, using the curl of that group's electric columns, as well as
 the exterior term with :math:`s_s=\Delta t`. It is positive when
 :math:`s_i\|C_i\|_2<2` for each group. For the fast group, write the
 mass-normalized curl as :math:`C_f=[C_{\rm DG}, B]`, ignoring the sign

@@ -288,8 +288,8 @@ the shielded extension. The 2 mm ``launch_offset`` separates the source sheet
 from the plane where the modal amplitudes are measured. Keep enough straight
 guide behind that plane for both lengths. Native CAD inserts the two planes
 before meshing. An imported mesh must already contain the cuts. A standalone
-port can use RK4, AB3 or two-rate AB3. A DGTD subgrid can use either
-Verlet or two-rate Verlet with the same port.
+port can use RK4, AB3 or LTS-AB3. A DGTD subgrid can use either
+Verlet or LTS-Verlet with the same port.
 ``VoltageSource`` and ``TransmissionLine`` describe lumped terminals.
 For a mesh-convergence study, give a lumped terminal a named physical gap
 volume so that its dimensions stay fixed during refinement.
@@ -782,24 +782,32 @@ On a mesh with a fine feed and a coarser exterior, try local time stepping
 
 .. code-block:: python
 
-   domain.add(g.DGTDSolver(time_integrator="lts-ab3"))
+   domain.add(g.DGTDSolver(time_integrator="lts-ab3", lts_levels=4))
 
-The standalone solver advances small tetrahedra at step :math:`h` and
-eligible larger ones at :math:`2h`. Both sides of each TF/SF or modal
-launch sheet, the measurement plane, the active backing PML and all
-terminal gaps use :math:`h`. This applies to physical backings and
-virtual waveguides, hard and resistive voltage sources, transmission
-lines and rational loads. For a uniform AB3 comparison use ``"ab3"``.
-For a Yee host see :ref:`dgtd-subgrid-integrator`.
+The standalone solver assigns each tetrahedron the largest allowed step
+from :math:`h,2h,4h,8h`, subject to its local stability limit. With four
+levels (the default for LTS), these are :math:`\Delta t/8,\Delta t/4,\Delta t/2,\Delta t`
+relative to the standalone output interval. A mesh can leave some levels
+empty. Both sides of each TF/SF or modal launch sheet, the measurement
+plane, the active backing PML and all terminal gaps use :math:`h`.
+This applies to physical backings and virtual waveguides, hard and
+resistive voltage sources, transmission lines and rational loads.
+For a uniform AB3 comparison use ``"ab3"``. For a Yee host see
+:ref:`dgtd-subgrid-integrator`.
 
 In the standalone HDF5 file, ``/dgtd`` records the fine step in
-``integration_dt`` and the output interval in ``dt``. In two-rate AB3
-the output interval is :math:`2h`, including when all elements need the
-fine step. ``element_time_stride`` contains one value per tetrahedron in
-mesh order and ``slow_tetrahedra`` counts the entries equal to 2. Compare
-the complex port amplitudes and ``time_loop_seconds`` with the RK4 result
-on the same mesh. A small slow group may save too little work to cover
-the trace and history updates.
+``integration_dt`` and the output interval in ``dt``. With
+``lts_levels=L`` the output interval is :math:`2^{L-1}h` even if all
+elements need the fine step. Set ``TimeWindow(time=...)`` to compare
+the same physical duration across level counts. Reducing the number
+of levels gives more frequent samples for a given fine step.
+
+The ``lts_levels`` attribute records the configured limit for local
+stepping. The ``element_time_stride`` dataset lists the actual step
+multipliers in mesh order and ``slow_tetrahedra`` counts entries greater
+than one. Compare the complex port amplitudes and ``time_loop_seconds``
+with the RK4 result on the same mesh. A small slow group may save too
+little work to cover the trace and history updates.
 
 Both standalone and subgrid results store the resolved model in
 ``/dgtd``. Compare ``mesh_sha256`` and ``order`` first. The
@@ -1177,6 +1185,9 @@ Add this command when changing the polynomial representation, time update or bac
    * - ``time_integrator``
      - ``"auto"``
      - Standalone domains use ``"rk4"`` by default and also accept ``"ab3"`` or ``"lts-ab3"``. DGTD subgrids use ``"verlet"`` by default and also accept ``"lts-verlet"``. Sources, ports, materials and walls retain the selected method.
+   * - ``lts_levels``
+     - ``4``
+     - Integer 1–4. Limits the number of local step sizes for ``"lts-ab3"`` and ``"lts-verlet"``. One level gives uniform stepping. Other integrators ignore this setting.
    * - ``courant``
      - Integrator-dependent
      - Fraction of the DG wave step estimate, in (0, 1]. Defaults to 0.75 for either Verlet method and RK4, and 0.25 for either AB3 method. Absorber, material and AB3 damping limits may further shorten the step.

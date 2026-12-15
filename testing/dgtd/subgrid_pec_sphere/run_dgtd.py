@@ -9,7 +9,7 @@ if not __package__:
 
 import gprMax as g
 from testing.dgtd.pec_sphere.sampling import RADIUS
-from testing.dgtd.runner import case_parser, run_case
+from testing.dgtd.runner import add_lts_levels, case_parser, run_case
 from testing.dgtd.subgrid_pec_sphere.host import (
     CENTER,
     INNER_HI,
@@ -28,6 +28,7 @@ def build_scene(
     boundary_size=0.004,
     host_courant=None,
     integrator="verlet",
+    lts_levels=4,
     match_yee=False,
     azimuth=0,
     polar_angle=90,
@@ -79,7 +80,7 @@ def build_scene(
             match_yee=match_yee,
         )
     )
-    region.add(g.DGTDSolver(field_order=order, time_integrator=integrator))
+    region.add(g.DGTDSolver(field_order=order, time_integrator=integrator, lts_levels=lts_levels))
     scene.add(region)
 
     return scene
@@ -129,6 +130,7 @@ if __name__ == "__main__":
         metavar=("DELTA_ER", "TAU_PS"),
         help="Debye permittivity increment and relaxation time in ps for --dielectric",
     )
+    add_lts_levels(parser)
     args = parser.parse_args()
     name = f"dgtd_subgrid_p{args.order}" + ("_empty" if args.empty else "")
     if not args.geometry_only and (args.output / (name + ".h5")).exists():
@@ -140,6 +142,7 @@ if __name__ == "__main__":
         boundary_size=1e-3 * args.boundary_mm,
         host_courant=args.host_courant,
         integrator=args.integrator,
+        lts_levels=args.lts_levels,
         match_yee=args.match_yee,
         azimuth=args.azimuth,
         polar_angle=args.polar_angle,

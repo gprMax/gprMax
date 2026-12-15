@@ -17,7 +17,7 @@ from gprMax.user_objects import cmds_singleuse as single
 from gprMax.utilities.host_info import set_omp_threads
 
 from .backends import CUDA, OpenMP
-from .lts import ABStepper, ab_step_limits, rk_step_limit
+from .lts import ABStepper, ab_step_limits, dyadic_strides, rk_step_limit
 from .mesh_output import MeshOutput
 from .native_pml import NativePML
 from .operator import DGOperator, read_mesh
@@ -176,13 +176,13 @@ def _advance(backend, op, medium, children, pml, h5):
             stepper.groups[1][1].append(interval)
             if ports.hard:
                 # Project the new endpoint before forming the next predictor,
-                # including the unrecorded midpoint of a two-rate output step.
+                # including every unrecorded fine step between samples.
                 stepper.after_fast_step = lambda: ports.pre_stage(rk_time)
         h5["dgtd"].create_dataset("element_time_stride", data=plan.strides, compression="gzip")
-        slow = int(np.count_nonzero(plan.strides == 2))
+        slow = int(np.count_nonzero(plan.strides > 1))
         h5["dgtd"].attrs["slow_tetrahedra"] = slow
-        if plan.steps == 2:
-            logger.info("DGTD LTS: %d of %d tetrahedra use 2h, h=%g s", slow, op.k, h)
+        if plan.steps > 1:
+            logger.info("DGTD LTS: %d of %d tetrahedra use a step above h=%g s", slow, op.k, h)
     integrator = RK4Stepper(
         maxwell, rk, ports, incident, bulk, dynamic_wall=bool(op.history_size), pml=pml_stage
     )
@@ -358,7 +358,7 @@ def run_domain(scene, model_config, cached_mesh=None):
                 np.asarray(points) > upper + 1e-12
             ):
                 raise ValueError(f"{type(obj).__name__} enters the coordinate-stretched DGTD PML")
-    ticks = 2 if spec.time_integrator == "lts-ab3" else 1
+    ticks = 1 << (spec.lts_levels - 1) if spec.time_integrator == "lts-ab3" else 1
     if spec.time_integrator == "rk4":
         medium.dt = min(rk_step_limit(op, children), pml.dt_limit)
     else:
@@ -373,7 +373,7 @@ def run_domain(scene, model_config, cached_mesh=None):
     medium.ab = None
     if spec.time_integrator != "rk4":
         h = medium.dt / ticks
-        strides = np.where((ticks == 2) & (limits >= 2 * h), 2, 1).astype(np.uint8)
+        strides = dyadic_strides(limits, h, ticks)
         medium.ab = SimpleNamespace(dt=h, steps=ticks, strides=strides)
     for obj in children:
         if isinstance(obj, multi.Waveform):

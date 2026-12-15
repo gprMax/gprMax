@@ -6,11 +6,14 @@
 #else
 #define DG_INLINE static inline
 #endif
-DG_INLINE double dg_ab_mean(double u, double past1, double past2, int phase)
+DG_INLINE double dg_ab_mean(double u, double past1, double past2, int ratio, int phase)
 {
-    if (phase == 1) return (17*u-7*past1+2*past2)/12;
-    if (phase == 2) return (29*u-25*past1+8*past2)/12;
-    return (23*u-16*past1+5*past2)/12;
+    if (ratio == 1) return (23*u-16*past1+5*past2)/12;
+    // Mean of the quadratic through samples at 0, -1 and -2 on
+    // [phase/ratio, (phase+1)/ratio], in units of the donor step.
+    double t = (phase + 0.5) / ratio;
+    double t2 = (phase * (phase + 1) + 1.0/3.0) / (ratio * ratio);
+    return u + t*(u-past1) + 0.5*(t2+t)*(u-2*past1+past2);
 }
 
 /* For RK, past is the low-storage residual. For AB, past and older
@@ -18,7 +21,7 @@ DG_INLINE double dg_ab_mean(double u, double past1, double past2, int phase)
 DG_INLINE double dg_pml_value(int p, const double *q, const double *past,
                               const double *older, int ab)
 {
-    return ab ? dg_ab_mean(q[p],past[p],older[p],0) : q[p];
+    return ab ? dg_ab_mean(q[p],past[p],older[p],1,0) : q[p];
 }
 
 DG_INLINE void dg_pml_advance(int p, double rate, double *q, double *past,

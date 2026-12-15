@@ -13,12 +13,12 @@ import gprMax as g
 from testing.dgtd.runner import dgtd_parser, run_case
 
 
-def build_scene(integrator="auto"):
+def build_scene(integrator="auto", lts_levels=4):
     model = g.Scene()
     model.add(g.TimeWindow(time=5e-9))
     model.add(g.OMPThreads(n=4))
     region = g.DGTDDomain(p1=(0,) * 3, p2=(0.080,) * 3)
-    region.add(g.DGTDSolver(time_integrator=integrator))
+    region.add(g.DGTDSolver(time_integrator=integrator, lts_levels=lts_levels))
     region.add(g.PMLThickness(thickness_m=0.009))
     p = json.loads(Path(__file__).with_name("geometry.json").read_text())
 
@@ -102,4 +102,4 @@ def build_scene(integrator="auto"):
 
 if __name__ == "__main__":
     args = dgtd_parser(__file__, __doc__).parse_args()
-    run_case(build_scene(args.integrator), args, "dgtd")
+    run_case(build_scene(args.integrator, args.lts_levels), args, "dgtd")

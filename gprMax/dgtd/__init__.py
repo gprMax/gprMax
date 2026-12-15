@@ -10,6 +10,11 @@ STANDALONE_INTEGRATORS = ("rk4", "ab3", "lts-ab3")
 SUBGRID_INTEGRATORS = ("verlet", "lts-verlet")
 
 
+def _validate_lts_levels(value):
+    if isinstance(value, bool) or not isinstance(value, Integral) or not 1 <= value <= 4:
+        raise ValueError("DGTD lts_levels must be an integer from 1 through 4")
+
+
 def _validate_courant(value):
     if isinstance(value, bool) or not isinstance(value, Real) or not 0 < value <= 1:
         raise ValueError("DGTD courant must lie in (0, 1]")
@@ -102,6 +107,7 @@ class _RegionSpec:
     courant: float | None = None
     match_yee: bool = False
     time_integrator: str = "rk4"
+    lts_levels: int = 4
     mesh_sizing: _MeshSizing | None = None
     bounds: tuple | None = None
     solid_cad: dict | None = None
@@ -124,6 +130,7 @@ class _RegionSpec:
                 self, "courant", 0.25 if self.time_integrator in ("ab3", "lts-ab3") else 0.75
             )
         _validate_courant(self.courant)
+        _validate_lts_levels(self.lts_levels)
         if not isinstance(self.match_yee, bool):
             raise ValueError("DGTD match_yee must be a boolean")
         if self.mesh_sizing is not None and not isinstance(self.mesh_sizing, _MeshSizing):

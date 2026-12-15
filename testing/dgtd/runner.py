@@ -23,9 +23,20 @@ def case_parser(script, description):
     return parser
 
 
+def add_lts_levels(parser):
+    parser.add_argument(
+        "--lts-levels",
+        type=int,
+        choices=range(1, 5),
+        default=4,
+        help="Maximum number of local step sizes for LTS (default 4, 1 for uniform steps)",
+    )
+
+
 def dgtd_parser(script, description, *, allow_subgrid=False):
     parser = case_parser(script, description)
     choices = ("auto",) + STANDALONE_INTEGRATORS
+    add_lts_levels(parser)
     if allow_subgrid:
         choices += SUBGRID_INTEGRATORS
     parser.add_argument(

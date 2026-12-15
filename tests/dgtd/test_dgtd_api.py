@@ -61,6 +61,23 @@ def test_invalid_courant(value):
         g.DGTDSolver(courant=value)
 
 
+@pytest.mark.parametrize("bad", [0, 5, -2, 2.5, True, False, "4", None])
+def test_invalid_lts_levels(bad):
+    with pytest.raises(ValueError, match="lts_levels"):
+        g.DGTDSolver(lts_levels=bad)
+
+
+@pytest.mark.parametrize("levels", [1, 2, 3, 4])
+@pytest.mark.parametrize("method", ["lts-ab3", "lts-verlet"])
+def test_lts_configuration(method, levels):
+    owner = g.DGTDDomain if method == "lts-ab3" else g.SubGridDGTD
+    region = owner((0,) * 3, (0.03,) * 3)
+    region.add(g.Box(p1=region.p1, p2=region.p2, material_id="free_space"))
+    region.add(g.DGTDMesh(max_frequency=3e9))
+    region.add(g.DGTDSolver(time_integrator=method, lts_levels=np.int64(levels)))
+    assert region.make_spec().lts_levels == levels
+
+
 @pytest.mark.parametrize("method", ["rk4", "ab3", "lts-ab3", "verlet", "lts-verlet"])
 def test_integrator_dependent_courant(method):
     owner = g.SubGridDGTD if method.endswith("verlet") else g.DGTDDomain
@@ -125,9 +142,7 @@ def test_standalone_geometry_preview_in_global_metres(tmp_path, short_tet):
     origin = (0.02, -0.01, 0.03)
     source = short_tet.rename(tmp_path / "short.dgtd.msh")
     original = source.read_bytes()
-    region.add(
-        g.GmshGeometry(source, origin=origin, length_scale=1e-3, boundaries={"pec": "pmc"})
-    )
+    region.add(g.GmshGeometry(source, origin=origin, length_scale=1e-3, boundaries={"pec": "pmc"}))
     scene.add(region)
     g.run(scenes=[scene], outputfile=tmp_path / "short", geometry_only=True, log_level=40)
     assert source.read_bytes() == original
@@ -136,10 +151,14 @@ def test_standalone_geometry_preview_in_global_metres(tmp_path, short_tet):
         grid = h["VTKHDF"]
         assert grid.attrs["Type"] == b"UnstructuredGrid"
         assert "yee_grid_size" not in grid["FieldData"]
-        np.testing.assert_allclose(grid["Points"][:], origin + np.vstack(([0, 0, 0], np.diag([0.01, 0.01, 0.005]))))
+        np.testing.assert_allclose(
+            grid["Points"][:], origin + np.vstack(([0, 0, 0], np.diag([0.01, 0.01, 0.005])))
+        )
         np.testing.assert_array_equal(grid["Types"], [10, 5, 5, 5, 5])
         np.testing.assert_array_equal(grid["Offsets"], [0, 4, 7, 10, 13, 16])
-        np.testing.assert_array_equal(grid["Connectivity"], [0, 1, 2, 3, 0, 1, 2, 0, 1, 3, 0, 2, 3, 1, 2, 3])
+        np.testing.assert_array_equal(
+            grid["Connectivity"], [0, 1, 2, 3, 0, 1, 2, 0, 1, 3, 0, 2, 3, 1, 2, 3]
+        )
         np.testing.assert_array_equal(grid["CellData/CellDimension"], [3, 2, 2, 2, 2])
         # Three faces of the imported tetrahedron lie on bounding planes,
         # but the mesh has no enclosing box.
@@ -167,7 +186,9 @@ def test_dgtd_preview_separates_object_and_outer_faces(tmp_path, coupled):
         region = owner(p1=(0.03,) * 3, p2=(0.05,) * 3)
         if stage == "native":
             region.add(g.Box(p1=(0.037,) * 3, p2=(0.043,) * 3, material_id="pec"))
-            region.add(g.Plate(p1=(0.037, 0.037, 0.045), p2=(0.043, 0.043, 0.045), material_id="pec"))
+            region.add(
+                g.Plate(p1=(0.037, 0.037, 0.045), p2=(0.043, 0.043, 0.045), material_id="pec")
+            )
             region.add(g.DGTDMesh("coarse", max_frequency=3e9, max_size=0.005))
         else:
             region.add(g.GmshGeometry(tmp_path / "native.dgtd.msh"))
@@ -222,8 +243,11 @@ def test_ab3_default_courant_damps_a_short_pec_tet(tmp_path, method, short_tet):
         assert ex[t >= 3e-10].max() < 1e-5
 
 
-@pytest.mark.parametrize("method", ["rk4", "ab3", "lts-ab3"])
-def test_standalone_output_records_fitted_walls_and_fine_step(tmp_path, method, short_tet):
+@pytest.mark.parametrize(
+    "method,levels",
+    [("rk4", 4), ("ab3", 4), ("lts-ab3", 1), ("lts-ab3", 2), ("lts-ab3", 3), ("lts-ab3", 4)],
+)
+def test_standalone_output_records_fitted_walls_and_fine_step(tmp_path, method, levels, short_tet):
     scene = g.Scene()
     scene.add(g.TimeWindow(iterations=12))
     scene.add(g.OMPThreads(n=1))
@@ -232,7 +256,7 @@ def test_standalone_output_records_fitted_walls_and_fine_step(tmp_path, method, 
     region.add(
         g.SurfaceImpedance(id="film", preset="copper", fit_frequency_range=(1e9, 10e9), fit_order=3)
     )
-    region.add(g.DGTDSolver(field_order=1, time_integrator=method))
+    region.add(g.DGTDSolver(field_order=1, time_integrator=method, lts_levels=levels))
     region.add(g.Waveform(wave_type="sine", amp=1, freq=4e9, id="tone"))
     region.add(g.VoltageSource((0.002, 0.002, 0.001), "x", 0, "tone", id="gap"))
     scene.add(region)
@@ -244,7 +268,9 @@ def test_standalone_output_records_fitted_walls_and_fine_step(tmp_path, method, 
         assert len(json.loads(dg.attrs["impedance_sha256"])["pec"]) == 64
         assert len(json.loads(dg["impedance_models"].asstr()[()])["pec"]["A"]) == 3
         np.testing.assert_array_equal(dg["volume_properties"][0], [1, 0, 1, 0])
-        stride = 2 if method == "lts-ab3" else 1
+        expected = levels if method == "lts-ab3" else 1
+        stride = 1 << (expected - 1)
+        assert dg.attrs["lts_levels"] == expected
         assert dg.attrs["integration_dt"] * stride == h.attrs["dt"]
         current = h["ports/gap/Itotal"][:]
         assert np.isfinite(current).all() and current[-1] != 0
@@ -327,9 +353,15 @@ def test_dgtd_subgrid_rectangular_mesh_roundtrip(tmp_path):
         region = g.SubGridDGTD(*bounds)
         if stage == "build":
             region.add(g.DGTDMesh(preset="coarse", max_frequency=2e9, max_size=0.008))
-            scene.add(g.GeometryView(
-                p1=(0, 0, 0), p2=tuple(28 * spacing), dl=tuple(spacing), filename="host", output_type="n"
-            ))
+            scene.add(
+                g.GeometryView(
+                    p1=(0, 0, 0),
+                    p2=tuple(28 * spacing),
+                    dl=tuple(spacing),
+                    filename="host",
+                    output_type="n",
+                )
+            )
         else:
             region.add(g.GmshGeometry(tmp_path / "build.dgtd.msh"))
         scene.add(region)
@@ -603,7 +635,11 @@ def _run_coupled(tmp_path, drive, gpu=None, order=2, method="auto", precision="d
         assert group.attrs["time_integrator"] == ("verlet" if method == "auto" else method)
         assert group.attrs["integration_dt"] == group.attrs["dt"]
         if method == "lts-verlet":
-            assert set(group["element_time_stride"][:]) == {1, 2}
+            strides = group["element_time_stride"][:]
+            assert {1, 2} <= set(strides) <= {1, 2, 4, 8}
+            assert group.attrs["lts_levels"] == 4
+            assert group.attrs["substeps_per_half_step"] % int(strides.max()) == 0
+            assert group.attrs["slow_tetrahedra"] == np.count_nonzero(strides > 1)
         np.testing.assert_array_equal(group.attrs["origin"], (0.042,) * 3)
         np.testing.assert_allclose(group["vertices"][:].min(axis=0), region.p1)
         assert group.attrs["order"] == order

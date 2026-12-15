@@ -16,6 +16,7 @@ import gprMax as g
 from gprMax import config
 from gprMax.dgtd.backends import OpenMP
 from gprMax.solvers import Solver
+from testing.dgtd.runner import add_lts_levels
 
 
 def _exterior_fractions(shape, link):
@@ -90,6 +91,9 @@ class SubgridEnergy:
         self.host_dt = grid.dt
         self.dg_dt = geometry.dt
         self.strides = geometry.strides
+        self.active_strides = (
+            tuple(map(int, np.unique(self.strides))) if self.strides is not None else (1,)
+        )
         det = np.abs(np.linalg.det(op.xyz[:, 1:] - op.xyz[:, :1]))
         self.weights = 0.5 * det[:, None] / op.bulk.inverse_mass(np.arange(op.k))
 
@@ -122,7 +126,7 @@ class SubgridEnergy:
         edges = state[op.size :]
         rate = self.rate.reshape(op.k, op.n, 6)[:, :, 3:]
         fast = self.h_weights @ (link.faraday_shared @ edges) ** 2
-        for stride in (1, 2) if self.strides is not None else (1,):
+        for stride in self.active_strides:
             self.state[:] = state[: op.size]
             if self.strides is not None:
                 u[self.strides != stride, :, :3] = 0
@@ -158,6 +162,8 @@ def run(
     *,
     host_courant=0.5,
     integrator="verlet",
+    lts_levels=4,
+    graded=False,
     loaded=False,
     pec=False,
     probes=False,
@@ -168,6 +174,8 @@ def run(
         raise ValueError("steps and interval must both be positive")
     if loaded and pec:
         raise ValueError("Choose either a dielectric or PEC inclusion")
+    if graded and (order is None or loaded or pec):
+        raise ValueError("The graded mesh requires a vacuum DGTD subgrid")
     if order is None and (loaded or pec):
         raise ValueError("The half-cell inclusion requires a conforming DG mesh")
     method = "yee" if order is None else "dgtd_subgrid"
@@ -207,8 +215,18 @@ def run(
                     material_id="pec" if pec else "dielectric",
                 )
             )
-        region.add(g.DGTDMesh("coarser", max_frequency=8e9, min_size=dx, max_size=2 * dx))
-        region.add(g.DGTDSolver(field_order=order, time_integrator=integrator))
+        if graded:
+            region.add(
+                g.GmshGeometry(
+                    Path(__file__).with_name("graded.geo"), length_scale=1e-3, origin=inner[0]
+                )
+            )
+            region.add(g.DGTDMesh(preset=None))
+        else:
+            region.add(g.DGTDMesh("coarser", max_frequency=8e9, min_size=dx, max_size=2 * dx))
+        region.add(
+            g.DGTDSolver(field_order=order, time_integrator=integrator, lts_levels=lts_levels)
+        )
         scene.add(region)
     output.mkdir(parents=True, exist_ok=True)
     prefix = output / ("yee" if order is None else f"dgtd_subgrid_p{order}")
@@ -224,6 +242,7 @@ def run(
         precision="double",
         host_courant=host_courant,
         dielectric_inclusion=loaded,
+        graded=graded,
         pec_inclusion=pec,
         source_frequency_hz=frequency,
     )
@@ -247,7 +266,11 @@ def run(
             op = monitor.op
             report.update(tetrahedra=op.k, dg_steps_per_host=2 * dg.steps, mesh_hash=op.mesh_hash)
             if monitor.strides is not None:
-                report["slow_tetrahedra"] = int(np.count_nonzero(monitor.strides == 2))
+                report["slow_tetrahedra"] = int(np.count_nonzero(monitor.strides > 1))
+                report["stride_counts"] = {
+                    str(int(s)): int(n)
+                    for s, n in zip(*np.unique(monitor.strides, return_counts=True))
+                }
             metadata = grid.dgtd_geometry.metadata
             keys = (
                 "interface_flux",
@@ -255,6 +278,7 @@ def run(
                 "interior_flux",
                 "yee_trace",
                 "time_integrator",
+                "lts_levels",
                 "yee_exchange",
                 "exchange_filter_s2",
                 "magnetic_space",
@@ -354,6 +378,9 @@ if __name__ == "__main__":
     parser.add_argument("--integrator", choices=("verlet", "lts-verlet"), default="verlet")
     inclusion = parser.add_mutually_exclusive_group()
     inclusion.add_argument(
+        "--graded", action="store_true", help="Use short edges in the vacuum subgrid"
+    )
+    inclusion.add_argument(
         "--pec", action="store_true", help="Use an ideal PEC inclusion and the loaded-cavity pulse"
     )
     inclusion.add_argument(
@@ -362,6 +389,7 @@ if __name__ == "__main__":
         help="Insert a 3 mm lossless cube of relative permittivity 4",
     )
     parser.add_argument("--output", type=Path, help="Defaults to runs/subgrid_stability/<case>")
+    add_lts_levels(parser)
     args = parser.parse_args()
     case = "pec" if args.pec else "loaded" if args.loaded else "vacuum"
     result = run(
@@ -372,6 +400,8 @@ if __name__ == "__main__":
         args.gpu,
         host_courant=args.host_courant,
         integrator=args.integrator,
+        lts_levels=args.lts_levels,
+        graded=args.graded,
         loaded=args.loaded,
         pec=args.pec,
         probes=args.probes,

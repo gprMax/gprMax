@@ -12,7 +12,7 @@ import gprMax as g
 from testing.dgtd.runner import dgtd_parser, run_case
 
 
-def build_scene(preset="coarse", integrator="auto"):
+def build_scene(preset="coarse", integrator="auto", lts_levels=4):
     scene = g.Scene()
     scene.add(g.TimeWindow(time=3e-9))
     horn = g.DGTDDomain(p1=(-0.044, -0.040, -0.042), p2=(0.044, 0.040, 0.046), id="horn")
@@ -65,7 +65,7 @@ def build_scene(preset="coarse", integrator="auto"):
         )
     )
     horn.add(g.DGTDMesh(preset=preset, max_frequency=12e9))
-    horn.add(g.DGTDSolver(field_order=2, time_integrator=integrator))
+    horn.add(g.DGTDSolver(field_order=2, time_integrator=integrator, lts_levels=lts_levels))
     scene.add(horn)
     return scene
 
@@ -76,4 +76,8 @@ if __name__ == "__main__":
         "--preset", choices=g.DGTDMesh.presets, default="coarse", help="DG mesh preset"
     )
     args = parser.parse_args()
-    run_case(build_scene(preset=args.preset, integrator=args.integrator), args, "dgtd")
+    run_case(
+        build_scene(preset=args.preset, integrator=args.integrator, lts_levels=args.lts_levels),
+        args,
+        "dgtd",
+    )

@@ -78,13 +78,21 @@ class DGGeometry:
         self.dt = grid.dt / (2 * self.steps)
         self.strides = None
         if self.integrator == "lts-verlet":
-            # Each pair must finish before the exterior Yee impulse. Keep
-            # the original clock when there are no eligible slow columns.
-            pairs = (self.steps + 1) // 2
-            fine_dt = grid.dt / (4 * pairs)
-            self.strides = verlet_strides(op, fine_dt, fast=fast, objects=region.runtime_children)
-            if np.any(self.strides == 2):
-                self.steps, self.dt = 2 * pairs, fine_dt
+            # Finish whole nested blocks before each exterior Yee impulse.
+            # Test the first split before rounding for deeper levels, so
+            # unused levels do not force extra fine steps.
+            max_stride = 1 << (spec.lts_levels - 1)
+            even_steps = self.steps + self.steps % 2
+            self.strides = verlet_strides(
+                op,
+                grid.dt / (2 * even_steps),
+                fast=fast,
+                objects=region.runtime_children,
+                max_stride=max_stride,
+            )
+            span = int(self.strides.max())
+            self.steps = ((self.steps + span - 1) // span) * span
+            self.dt = grid.dt / (2 * self.steps)
         export_port_fields(
             region.runtime_children, op, grid.dt, config.get_model_config().output_file_path
         )
@@ -112,9 +120,9 @@ class DGGeometry:
         )
         self.native_output = None
         if self.strides is not None:
-            self.metadata["slow_tetrahedra"] = int(np.count_nonzero(self.strides == 2))
+            self.metadata["slow_tetrahedra"] = int(np.count_nonzero(self.strides > 1))
             logger.info(
-                "DGTD subgrid LTS: %d of %d electric elements use 2h",
+                "DGTD subgrid LTS: %d of %d electric elements use a step above h",
                 self.metadata["slow_tetrahedra"],
                 op.k,
             )
@@ -257,7 +265,8 @@ class DGTDRuntime:
                 backend, geometry.op, volume, rhs[: op.size], self.dt / 2, self.backing, layers
             )
             self.histories.extend(w.history for w in self.walls if w.history is not None)
-        nested = geometry.integrator == "lts-verlet" and np.any(geometry.strides == 2)
+        span = int(geometry.strides.max()) if geometry.integrator == "lts-verlet" else 1
+        nested = span > 1
         if not nested or (self.ports and self.ports.needs_rate):
             self.maxwell = backend.maxwell(op, state, trace, flux, rhs)
         self.read_e = backend.fields(grid, "E", link.edge_ids, edges, store=False)
@@ -358,7 +367,7 @@ class DGTDRuntime:
             self.sources is None and not self.walls and not np.any(op.medium[:, 3])
         )
 
-        count = self.steps // 2 if nested else self.steps
+        count = self.steps // span
         # Bound CUDA graph size on meshes with very small elements.
         self.graph = None
         self.ticks_per_half = count

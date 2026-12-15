@@ -146,12 +146,12 @@ __global__ void ab_volume(int count, int np, int nf, const int *elements, const 
 }
 
 __global__ void ab_mean(int count, const int *ids, const double *state, const double *past1,
-    const double *past2, double *mean, int phase)
+    const double *past2, double *mean, int ratio, int phase)
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < count) {
         int j=ids[i];
-        mean[j]=dg_ab_mean(state[j], past1[j], past2[j], phase);
+        mean[j]=dg_ab_mean(state[j], past1[j], past2[j], ratio, phase);
     }
 }
 
@@ -167,13 +167,14 @@ __global__ void ab_advance(int count, const int *ids, double *state, double *pas
     }
 }
 
-__global__ void ab_register(int count, const int *ids, double *mean, double *saved, int combine)
+__global__ void ab_register(int count, const int *ids, double *mean, double *saved, int ratio, int phase)
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < count) {
         int j=ids[i];
-        if (combine) mean[j]=0.5*(saved[i]+mean[j]);
-        else saved[i]=mean[j];
+        if (phase == ratio) mean[j]=saved[i]/ratio;
+        else if (phase == 0) saved[i]=mean[j];
+        else saved[i]+=mean[j];
     }
 }
 

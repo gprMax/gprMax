@@ -285,8 +285,9 @@ class BulkMedia:
 
         bound = copy(self)
         bound.stages, bound.histories, bound.polarizations = [], [], []
+        strides = tuple(map(int, np.unique(plan.strides))) if plan else (1,)
         for group, c, ratio, correction, poles in self.blocks:
-            for stride in (1, 2) if plan else (1,):
+            for stride in strides:
                 elements = self.groups == group
                 if plan:
                     elements &= plan.strides == stride

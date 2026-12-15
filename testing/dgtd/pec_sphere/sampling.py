@@ -40,6 +40,7 @@ def run_sphere(build_scene, args, solver):
                 time_integrator=str(attrs["time_integrator"]),
                 integration_dt=float(attrs.get("integration_dt", h.attrs["dt"])),
                 slow_tetrahedra=int(attrs.get("slow_tetrahedra", 0)),
+                lts_levels=int(attrs["lts_levels"]),
                 order=int(attrs["order"]),
                 tetrahedra=int(attrs["tetrahedra"]),
                 mesh_hash=str(attrs["mesh_sha256"]),

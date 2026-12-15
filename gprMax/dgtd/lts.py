@@ -1,4 +1,4 @@
-"""Two-rate time integration for standalone and Yee-coupled DG Maxwell operators."""
+"""Dyadic local time stepping for standalone and Yee-coupled DG Maxwell operators."""
 
 from functools import partial
 
@@ -148,12 +148,22 @@ def backing_jump_limit(op, fast):
     return 1.8 / (speed * _trace_bound(op.ref, op.faces[fast, :, 3])).max()
 
 
-def verlet_strides(op, dt, *, fast=None, objects=()):
+def dyadic_strides(limits, dt, max_stride):
+    """Choose the largest allowed power-of-two multiple of the fine step."""
+    strides = np.ones(len(limits), dtype=np.uint8)
+    stride = 2
+    while stride <= max_stride:
+        strides[limits >= stride * dt] = stride
+        stride *= 2
+    return strides
+
+
+def verlet_strides(op, dt, *, fast=None, objects=(), max_stride=8):
     """Split electric columns. A lossy magnetic row must belong to just one group."""
     from .native_ports import _terminal_rows
     from .plane_wave import PLANE_WAVES, interface_faces
 
-    strides = np.where(op.dt_limits >= 2 * dt, 2, 1).astype(np.uint8)
+    strides = dyadic_strides(op.dt_limits, dt, max_stride)
     loss = (op.medium[:, 3] > 0) | (op.wall[:, :, 0] > 0).any(axis=1)
     if fast is not None:
         loss |= fast
@@ -167,7 +177,7 @@ def verlet_strides(op, dt, *, fast=None, objects=()):
             strides[_terminal_rows(op, obj)[0]] = 1
         elif isinstance(obj, PLANE_WAVES):
             strides[interface_faces(op, obj)[0]] = 1
-    if np.all(strides == 2):
+    if np.all(strides > 1):
         # Only the Yee edge step is limiting. Avoid creating an empty DG tier.
         strides.fill(1)
     return strides
@@ -201,15 +211,15 @@ def _shear(backend, op, group, state, rhs, offset, dt):
 
 
 def nested_verlet(backend, op, strides, state, rhs, trace, flux, dt, runtime):
-    """Compose F(h) S(2h) F(h) on the same magnetic field.
+    """Recursively sandwich each slower Verlet step between two faster blocks.
 
     Centered Faraday depends only on E and Ampere only on H, apart from
     local material terms. Restricting the electric columns of Faraday and
     the corresponding rows of Ampere preserves their power adjointness.
     """
     curl = TierMaxwell(backend, op, flux, rhs, [backend.zeros(1) for _ in range(2)])
-    steps = []
-    for stride in (1, 2):
+    steps = {}
+    for stride in map(int, np.unique(strides)):
         h = stride * dt
         active = strides == stride
         # The lift from this E group also updates H across every shared face.
@@ -258,14 +268,37 @@ def nested_verlet(backend, op, strides, state, rhs, trace, flux, dt, runtime):
         if stride == 1 and runtime.terminals:
             ampere.append(runtime.terminals.step)
         ampere.append(_shear(backend, op, e_ids, state, rhs, 0, h))
-        steps.append((faraday, kick, ampere))
+        steps[stride] = faraday, kick, ampere
 
-    # Expose the two outer magnetic half kicks for reuse between pairs.
-    rate, kick, electric = steps[0]
-    slow_rate, slow_kick, slow_electric = steps[1]
-    middle = rate + kick + slow_rate + slow_kick
-    reverse = slow_rate + slow_kick + rate + kick
-    return rate, kick, electric + middle + slow_electric + reverse + electric
+    # Keep the outer half kicks separate so adjacent blocks can share a
+    # magnetic rate. Even an empty intermediate level doubles the duration.
+    rate, kick, center = steps[1]
+    outer = rate + kick
+    stride = 2
+    while stride <= max(steps):
+        middle = []
+        if stride in steps:
+            faraday, kick_h, ampere = steps[stride]
+            half = faraday + kick_h
+            middle = half + ampere + half
+        center = center + outer + middle + outer + center
+        stride *= 2
+    return rate, kick, center
+
+
+def _trace_pairs(op, strides, groups):
+    """Yield only the donor field components needed across each pair of levels."""
+    if len(groups) == 1:
+        return
+    for receiver in groups:
+        neighbors = op.plus[strides == receiver].ravel()
+        nodes = neighbors[neighbors >= 0]
+        donor_steps = strides[nodes // op.n]
+        for donor in groups:
+            if donor != receiver:
+                shared = np.unique(nodes[donor_steps == donor])
+                if shared.size:
+                    yield donor, receiver, _components(shared, 6)
 
 
 class ABStepper:
@@ -275,23 +308,25 @@ class ABStepper:
         self.dt = plan.dt
         self.steps = plan.steps
         self.startup_ticks_done = 0
-        self.has_slow = bool(np.any(plan.strides == 2))
-        self.startup_ticks = 4 if self.has_slow else 2
+        self.span = int(plan.strides.max())
+        if self.steps % self.span:
+            raise ValueError("DGTD output interval must contain whole local steps")
+        self.startup_ticks = 2 * self.span
         self.after_fast_step = None
         self.save_history = {}
 
         self.mean, past1, past2 = (backend.zeros(state.size) for _ in range(3))
         bind = backend.ab_kernel
 
-        def predictor(indices):
-            return bind("ab_mean", indices.size, "PPPPPi", indices, state, past1, past2, self.mean)
+        def predictor(indices, ratio=1):
+            return bind(
+                "ab_mean", indices.size, "PPPPPii", indices, state, past1, past2, self.mean, ratio
+            )
 
         maxwell = TierMaxwell(backend, op, flux, rhs, wall_storage)
         self.groups = {}
-        for stride in (1, 2):
+        for stride in map(int, np.unique(plan.strides)):
             group = np.flatnonzero(plan.strides == stride).astype(np.int32)
-            if not group.size:
-                continue
             actions = maxwell.bind(
                 group, self.mean, trace, stride * self.dt, history=(state, past1, past2)
             )
@@ -301,27 +336,44 @@ class ABStepper:
             self.groups[stride] = predictor(dofs), actions, advance
             self.save_history[stride] = partial(advance, 0.0)
 
-        # Predict only slow trace nodes needed by fast neighbors. The inverse set is
-        # the compact register of fine interval means needed by the slow flux.
-        self.slow_trace = self.register = None
-        if len(self.groups) == 2:
-
-            def external_nodes(stride):
-                neighbors = op.plus[plan.strides == stride].ravel()
-                nodes = np.unique(neighbors[neighbors >= 0])
-                return _components(nodes[plan.strides[nodes // op.n] != stride], 6)
-
-            slow_ids = external_nodes(1)
-            if len(slow_ids):
-                self.slow_trace = predictor(backend.buffer(slow_ids))
-                fast_ids = external_nodes(2)
-                self.register = bind(
+        # A trace node may feed several neighbors at different rates.
+        # Give each pair of rates a separate register. Only restore it to
+        # the shared mean buffer when that particular receiver is due.
+        phase_actions = {s: [] for s in self.groups}
+        publish = {s: [] for s in self.groups}
+        for donor, receiver, ids in _trace_pairs(op, plan.strides, self.groups):
+            indices = backend.buffer(ids)
+            if donor > receiver:
+                ratio = donor // receiver
+                phase_actions[receiver].append((ratio, predictor(indices, ratio)))
+            else:
+                ratio = receiver // donor
+                register = bind(
                     "ab_register",
-                    len(fast_ids),
-                    "PPPi",
-                    backend.buffer(fast_ids),
+                    len(ids),
+                    "PPPii",
+                    indices,
                     self.mean,
-                    backend.zeros(len(fast_ids)),
+                    backend.zeros(len(ids)),
+                    ratio,
+                )
+                phase_actions[donor].append((ratio, register))
+                publish[receiver].append(partial(register, ratio))
+
+        # At a shared endpoint finish the shorter intervals first. A
+        # coarse donor then still has its old history during every fine
+        # prediction, and all fine integrals are ready for the coarse RHS.
+        self.schedule = []
+        for tick in range(1, self.span + 1):
+            for stride, (predict, actions, advance) in self.groups.items():
+                if tick % stride:
+                    continue
+                interval = tick // stride - 1
+                prepare = [partial(predict, 0), *publish[stride]]
+                for ratio, action in phase_actions[stride]:
+                    prepare.append(partial(action, interval % ratio))
+                self.schedule.append(
+                    (prepare, actions, partial(advance, stride * self.dt), stride == 1)
                 )
 
     @property
@@ -343,37 +395,12 @@ class ABStepper:
 
     def half_step(self, rk_tick):
         remaining = self.startup(rk_tick)
-        if not remaining:
-            return
-        if not self.has_slow:
-            predict, actions, advance = self.groups[1]
-            for _ in range(remaining):
-                predict(0)
+        for _ in range(remaining // self.span):
+            for prepare, actions, advance, fine in self.schedule:
+                for action in prepare:
+                    action()
                 for action in actions:
                     action()
-                advance(self.dt)
-                if self.after_fast_step:
+                advance()
+                if fine and self.after_fast_step:
                     self.after_fast_step()
-            return
-
-        slow_mean, slow_rhs, slow_advance = self.groups[2]
-        for _ in range(remaining // 2):
-            if 1 in self.groups:
-                fast_mean, fast_rhs, fast_advance = self.groups[1]
-                for phase in (1, 2):
-                    fast_mean(0)
-                    if self.slow_trace:
-                        self.slow_trace(phase)
-                    for action in fast_rhs:
-                        action()
-                    if self.register:
-                        self.register(phase - 1)
-                    fast_advance(self.dt)
-                    if self.after_fast_step:
-                        self.after_fast_step()
-            # Maxwell's interface flux is linear in both traces. The flux from
-            # their interval means is exactly the mean of the two fine fluxes.
-            slow_mean(0)
-            for action in slow_rhs:
-                action()
-            slow_advance(2 * self.dt)

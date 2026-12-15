@@ -258,7 +258,7 @@ def test_verlet_network_in_dispersive_gap():
     _check_verlet_network(OpenMP(1))
 
 
-def _driven_gap(backend, method, file):
+def _driven_gap(backend, method, file, levels=4):
     """Simultaneous orthogonal drives on one tet next to a slow neighbor."""
     from gprMax.dgtd.native_pml import NativePML
     from gprMax.dgtd.standalone import _advance
@@ -279,16 +279,15 @@ def _driven_gap(backend, method, file):
         gprMax.NetworkExcitation("load", "pulse"),
         gprMax.NetworkPort("load", spectrum_limit="nyquist"),
     ]
-    stride = 2 if method == "lts-ab3" else 1
-    h = 0.0005
-    plan = (
-        None
-        if method == "rk4"
-        else SimpleNamespace(dt=h, steps=stride, strides=np.full(op.k, stride, dtype=np.uint8))
-    )
+    stride = 1 << (levels - 1) if method == "lts-ab3" else 1
+    # Keep the longest element step fixed as levels are added. The gap
+    # forces one of the six elements to 1 and shares vertices with all tiers.
+    h = 0.001 / max(2, stride)
+    strides = np.minimum([8, 2, 4, 2, 4, 8], stride).astype(np.uint8)
+    plan = None if method == "rk4" else SimpleNamespace(dt=h, steps=stride, strides=strides)
     medium = SimpleNamespace(
         dt=h * stride,
-        iterations=400 // stride + 1,
+        iterations=round(0.2 / (h * stride)) + 1,
         ab=plan,
         waveforms=[pulse],
         rcs_incident_floor_db=-40,
@@ -296,8 +295,10 @@ def _driven_gap(backend, method, file):
     with h5py.File(file, "w") as h5:
         h5.create_group("dgtd")
         _advance(backend, op, medium, objects, NativePML(op, np.zeros(6)), h5)
-        if stride == 2:
-            assert np.count_nonzero(h5["dgtd/element_time_stride"][:] == 1) == 1
+        if stride > 1:
+            actual = h5["dgtd/element_time_stride"][:]
+            assert np.count_nonzero(actual == 1) == 1
+            assert set(actual) == set(1 << np.arange(levels))
         v = h5["ports/hard/Vtotal"][:]
         np.testing.assert_allclose(v, np.sin(5 * medium.dt * np.arange(len(v))), atol=1e-14)
         return [
@@ -311,10 +312,12 @@ def _driven_gap(backend, method, file):
         ]
 
 
-@pytest.mark.parametrize("method", ["ab3", "lts-ab3"])
-def test_hard_voltage_and_dynamic_network_ab(tmp_path, method):
+@pytest.mark.parametrize(
+    "method, levels", [("ab3", 1), ("lts-ab3", 2), ("lts-ab3", 3), ("lts-ab3", 4)]
+)
+def test_hard_voltage_and_dynamic_network_ab(tmp_path, method, levels):
     ref = _driven_gap(OpenMP(1), "rk4", tmp_path / "rk.h5")
-    actual = _driven_gap(OpenMP(1), method, tmp_path / "ab.h5")
+    actual = _driven_gap(OpenMP(1), method, tmp_path / "ab.h5", levels)
     for i, (a, r) in enumerate(zip(actual, ref)):
         expected = r[::2] if i and method == "lts-ab3" else r
         np.testing.assert_allclose(a, expected, atol=1e-6 * abs(r).max(), rtol=0)

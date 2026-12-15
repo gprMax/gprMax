@@ -265,11 +265,17 @@ def test_dynamic_wall_recovers_complex_impedance_with_a_stiff_pole():
     np.testing.assert_allclose(measured, wall.impedance(1.0), rtol=4e-4)
 
 
-@pytest.mark.parametrize("strides", [(1, 1), (1, 2), (2, 1)])
+@pytest.mark.parametrize("strides", [(1, 1), (1, 2), (2, 1), (1, 4), (8, 1), (1, 8, 4, 2, 1, 4)])
 def test_ab3_temporal_order_against_exact_semidiscrete_maxwell(strides, record_testsuite_property):
     from scipy.linalg import expm
 
-    op = _two_tets(2, "pec")
+    if len(strides) == 2:
+        op = _two_tets(2, "pec")
+    else:
+        # A single trace node feeds neighbors with different strides.
+        mesh, grid, spec = _nonmatching_box(2)
+        spec.boundaries["yee"] = "pec"
+        op = DGOperator(mesh, spec, grid.materials, {}, 1.0, 1.0)
     # A material jump and the reversed shared triangle exercise both upwind traces.
     op.medium[1] = (0.25, 1, 0.03, 0, 0.5)
     backend = OpenMP(1)
@@ -289,10 +295,11 @@ def test_ab3_temporal_order_against_exact_semidiscrete_maxwell(strides, record_t
     end = 0.12
     exact = expm(end * matrix) @ initial
     errors = []
-    for count in (32, 64, 128):
+    span = max(strides)
+    for count in (32 * span, 64 * span, 128 * span):
         state[:] = initial
         h = end / count
-        plan = SimpleNamespace(dt=h, steps=2, strides=np.array(strides))
+        plan = SimpleNamespace(dt=h, steps=span, strides=np.array(strides))
         stepper = ABStepper(backend, op, plan, state, rhs, trace, flux, wall)
         stage = backend.integrator(state, backend.zeros(op.size), rhs)
 
@@ -301,21 +308,22 @@ def test_ab3_temporal_order_against_exact_semidiscrete_maxwell(strides, record_t
                 evaluate(s)
                 stage(a, b, h)
 
-        for _ in range(count // 2):
+        for _ in range(count // span):
             stepper.half_step(rk_tick)
         errors.append(np.linalg.norm(state - exact))
     orders = np.log2(np.array(errors[:-1]) / errors[1:])
-    record_testsuite_property(f"ab3_temporal_orders_{strides[0]}_{strides[1]}", orders.tolist())
+    record_testsuite_property("ab3_temporal_orders_" + "_".join(map(str, strides)), orders.tolist())
     assert np.min(orders) > 2.85, (errors, orders)
 
 
-def test_mixed_rate_face_returns_same_integrated_star_on_both_sides():
+@pytest.mark.parametrize("ratio", (2, 4, 8))
+def test_mixed_rate_face_returns_same_integrated_star_on_both_sides(ratio):
     op = _two_tets(3, "pmc")
     op.medium[1] = (0.25, 1, 0, 0, 0.5)
     backend = OpenMP(1)
     state = np.random.default_rng(932).standard_normal(op.size)
     flux = backend.zeros(4 * op.k * op.nf * 6)
-    plan = SimpleNamespace(dt=0.001, steps=2, strides=np.array([1, 2]))
+    plan = SimpleNamespace(dt=0.001, steps=ratio, strides=np.array([1, ratio]))
     stepper = ABStepper(
         backend,
         op,
@@ -326,7 +334,7 @@ def test_mixed_rate_face_returns_same_integrated_star_on_both_sides():
         flux,
         [backend.zeros(1), backend.zeros(1)],
     )
-    # Supply constant prehistory at each tier, then exercise two unequal fine steps.
+    # Start with constant history on both sides.
     stepper.half_step(lambda: None)
     stepper.half_step(lambda: None)
     stars = {1: [], 2: []}
@@ -341,8 +349,9 @@ def test_mixed_rate_face_returns_same_integrated_star_on_both_sides():
         stars[elem + 1].append(np.column_stack((electric, current)))
 
     stepper.groups[1][1].append(lambda: record(0))
-    stepper.groups[2][1].append(lambda: record(1))
+    stepper.groups[ratio][1].append(lambda: record(1))
     stepper.half_step(lambda: pytest.fail("Unexpected RK startup"))
+    assert len(stars[1]) == ratio and len(stars[2]) == 1
     left = np.mean(stars[1], axis=0)
     # Match barycentric node order and reverse the oriented current on the second tet.
     order = {node: i for i, node in enumerate(op.ref.faces[3])}
@@ -448,7 +457,7 @@ def test_cuda_ab3_copper_impedance_both_tiers(tmp_path, gpu_device, monkeypatch)
 @pytest.mark.gpu
 @pytest.mark.parametrize(
     "p,strides,steps",
-    [(1, (1, 1), 4), (2, (1, 2), 6), (3, (2, 2), 6), (4, (2, 1), 4)],
+    [(1, (1, 1), 4), (2, (1, 2), 6), (3, (2, 2), 6), (4, (2, 1), 4), (2, (1, 8), 8)],
 )
 def test_standalone_ab_cpu_cuda_field_and_wall_states(p, strides, steps, gpu_device, monkeypatch):
     """Check RK startup and AB tiers with fitted walls and overlapping PML directions."""
@@ -754,19 +763,20 @@ def test_magnetic_damping_belongs_to_only_one_verlet_group():
     assert np.any(strides == 2)
 
 
-def _subgrid_runtime(monkeypatch, integrator):
+def _subgrid_runtime(monkeypatch, integrator, strides=(1, 2, 2, 1, 1, 2), steps=8):
     monkeypatch.setattr(gprMax.config, "m0", 1.0)
     mesh, grid, spec = _nonmatching_box(2)
     op = DGOperator(mesh, spec, grid.materials, {}, 1.0, 1.0)
     op.wall[:, :, 0][op.plus[:, :, 0] >= 0] = -1
     link = YeeCoupling(op, grid, 1.0)
     grid.dt = 0.04
-    dt = grid.dt / 16
+    dt = grid.dt / (2 * steps)
     grid.dgtd_region = gprMax.SubGridDGTD()
-    grid.dgtd_geometry = SimpleNamespace(op=op, link=link, steps=8, dt=dt, integrator=integrator)
+    grid.dgtd_geometry = SimpleNamespace(
+        op=op, link=link, steps=steps, dt=dt, integrator=integrator
+    )
     if integrator == "lts-verlet":
-        # Both time tiers touch the Yee boundary.
-        grid.dgtd_geometry.strides = np.array([1, 2, 2, 1, 1, 2], dtype=np.uint8)
+        grid.dgtd_geometry.strides = np.array(strides, dtype=np.uint8)
     rng = np.random.default_rng(19)
     for name in ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz"):
         setattr(grid, name, rng.normal(size=grid.Ex.shape))
@@ -809,6 +819,50 @@ def test_subgrid_step_is_reversible_under_magnetic_field_reversal(monkeypatch, i
         runtime.boundary_h *= -1
     np.testing.assert_allclose(runtime.state, initial, rtol=0, atol=3e-14)
     np.testing.assert_allclose(runtime.boundary_h, initial_h, rtol=0, atol=3e-14)
+
+
+@pytest.mark.parametrize("strides", [(1, 2, 4, 8, 2, 8), (1, 8, 1, 1, 8, 8)])
+def test_multilevel_verlet_energy_and_reversibility(monkeypatch, strides):
+    """All four levels and a direct 8:1 interface with empty middle tiers."""
+    from testing.dgtd.subgrid_stability.run_dgtd import SubgridEnergy
+
+    grid, runtime = _subgrid_runtime(monkeypatch, "lts-verlet", strides)
+    monitor = SubgridEnergy(grid, 1.0)
+    # Isolate the nested block including the shared Yee edges from the
+    # outer Yee impulse. Reversal alone would miss a wrong level duration.
+    fields = np.zeros((6, *grid.Ex.shape))
+    initial = runtime.state.copy()
+    initial_h = runtime.boundary_h.copy()
+    physical = runtime.state[: monitor.op.size].reshape(-1, 6)
+    monkeypatch.setattr(gprMax.config, "e0", 1.0)
+
+    def invariant():
+        # The fast subsystem owns the shared E samples until Yee readout.
+        fields[:3].ravel()[monitor.link.edge_ids] = runtime.state[monitor.op.size :]
+        return monitor.measure(fields, runtime.state, runtime.boundary_h)[2]
+
+    energy = invariant()
+    assert runtime.ticks_per_half == 1
+    for _ in range(2):
+        for _ in range(8):
+            runtime._advance(8)
+            np.testing.assert_allclose(invariant(), energy, rtol=5e-14)
+        physical[:, 3:] *= -1
+        runtime.boundary_h *= -1
+    np.testing.assert_allclose(runtime.state, initial, atol=1e-13, rtol=0)
+    np.testing.assert_allclose(runtime.boundary_h, initial_h, atol=1e-13, rtol=0)
+
+
+def test_four_level_verlet_converges_to_uniform_step(monkeypatch):
+    def solve(method, count):
+        _, runtime = _subgrid_runtime(monkeypatch, method, (1, 2, 4, 8, 2, 8), count)
+        for _ in range(4):
+            runtime._half_step()
+        return np.r_[runtime.state, runtime.boundary_h]
+
+    reference = solve("verlet", 512)
+    errors = [np.linalg.norm(solve("lts-verlet", n) - reference) for n in (8, 16, 32)]
+    assert np.all(np.log2(np.array(errors[:-1]) / errors[1:]) > 1.95), errors
 
 
 def test_subgrid_verlet_conserves_staggered_energy(monkeypatch):

@@ -10,7 +10,15 @@ from pathlib import Path
 import gprMax
 
 
-def scene(order=2, match_yee=False, mesh_frequency=18e9, *, conductivity=0.0, integrator="verlet"):
+def scene(
+    order=2,
+    match_yee=False,
+    mesh_frequency=18e9,
+    *,
+    conductivity=0.0,
+    integrator="verlet",
+    lts_levels=4
+):
     model = gprMax.Scene()
     model.add(gprMax.Domain(p1=(0.09,) * 3))
     model.add(gprMax.Discretisation(p1=(0.003,) * 3))
@@ -32,7 +40,9 @@ def scene(order=2, match_yee=False, mesh_frequency=18e9, *, conductivity=0.0, in
             match_yee=match_yee,
         )
     )
-    subgrid.add(gprMax.DGTDSolver(field_order=order, time_integrator=integrator))
+    subgrid.add(
+        gprMax.DGTDSolver(field_order=order, time_integrator=integrator, lts_levels=lts_levels)
+    )
     subgrid.add(gprMax.Material(er=3, se=conductivity, mr=1, sm=0, id="dielectric"))
     subgrid.add(gprMax.Rx(p1=(0.042,) * 3, id="inside"))
     model.add(subgrid)
@@ -65,6 +75,13 @@ if __name__ == "__main__":
     parser.add_argument(
         "--geometry-only", action="store_true", help="Write the Gmsh and VTKHDF meshes and exit."
     )
+    parser.add_argument(
+        "--lts-levels",
+        type=int,
+        choices=range(1, 5),
+        default=4,
+        help="Maximum number of local step sizes for LTS (default 4)",
+    )
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     backend = {} if args.gpu is None else {"gpu": [args.gpu]}
@@ -76,6 +93,7 @@ if __name__ == "__main__":
                 args.mesh_frequency,
                 conductivity=args.conductivity,
                 integrator=args.integrator,
+                lts_levels=args.lts_levels,
             )
         ],
         outputfile=args.output,

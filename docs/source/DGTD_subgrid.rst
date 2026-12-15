@@ -223,7 +223,7 @@ the Yee half step evenly.
 
 ``DGTDSolver(time_integrator="auto")`` selects Störmer–Verlet
 (``"verlet"``) for every DGTD subgrid. The second option,
-``"lts-verlet"``, permits two local DG step sizes. Both methods support
+``"lts-verlet"``, permits up to four local DG step sizes. Both methods support
 the same materials, sources, ports, walls and monitors. Both use the
 mass-corrected trace and alternating flux on all six box faces. The
 interior DG flux is centered, with local jump damping inside a modal
@@ -234,26 +234,31 @@ For a small refined feature such as a feed gap, try
 
 .. code-block:: python
 
-   region.add(g.DGTDSolver(time_integrator="lts-verlet"))
+   region.add(g.DGTDSolver(time_integrator="lts-verlet", lts_levels=4))
 
-The shared electric edges and adjacent exterior magnetic samples still
-use the fine clock. Eligible DG electric fields and their polarization
-states use twice the fine step. Magnetic updates include contributions
-from both groups at their shared faces. The host keeps the same output
-times. A terminal, including a hard source or a rational load, keeps
-its whole gap on the fine step. The two sides of a local plane-wave
-sheet also use the fine step. A modal port keeps its backing and
-reference plane on this step. The solver includes the face neighbors
-of magnetic loss, impedance walls and port backings in the fine group
-so each magnetic history advances exactly once per magnetic update.
+The default four levels allow DG electric fields and their polarization
+states to advance at :math:`h,2h,4h,8h`. Here :math:`h` is the fine DG
+step. The longest local step must fit inside a **Yee half step**.
+Changing ``lts_levels`` leaves the host step and output times unchanged.
+One level gives uniform Verlet.
 
-Check ``/dgtd/element_time_stride`` for the electric step multiplier of each
-tetrahedron. The ``slow_tetrahedra`` attribute counts the entries equal to
-2. With only one group the solver uses ordinary Verlet. When both groups
-are active, the solver rounds the fine step count per Yee half step up
-to an even number. Neighbor updates and this rounding can cost more than
-the larger step saves. Compare field accuracy and elapsed time against
-``"verlet"`` on the same mesh before using LTS for a longer run.
+The shared electric edges and adjacent exterior magnetic samples use
+the fine clock. Magnetic updates include contributions from all electric
+groups that touch a face. Each terminal, including a hard source or a
+rational load, keeps its whole gap on the fine step. Both sides of a
+local plane-wave sheet also use the fine step. A modal port keeps its
+backing and reference plane on this step. The solver includes the face
+neighbors of magnetic loss, impedance walls and port backings in the
+fine group so each magnetic history advances exactly once per update.
+
+Check ``/dgtd/element_time_stride`` for each tetrahedron's electric
+step multiplier. The ``lts_levels`` attribute gives the configured
+limit and ``slow_tetrahedra`` counts entries greater than one. Some
+levels may be empty. The solver rounds the fine step count per Yee
+half step up to a multiple of the largest active stride. With only
+one group the solver uses ordinary Verlet. Neighbor updates and this
+rounding can cost more than the larger steps save. Compare accuracy
+and elapsed time against ``"verlet"`` on the same mesh.
 
 At large host steps, fast oscillations at the interface can appear at
 lower frequencies in the recorded fields. As the estimated interface
@@ -301,7 +306,10 @@ to the surrounding Yee grid, whose PML absorbs it.
 
 Use ``--integrator lts-verlet`` and a separate output directory to
 compare clocks on the same antenna. Add ``--through`` for a two-port
-line with an analytic transmission phase.
+line with an analytic transmission phase. With the default four levels,
+one P2 run of this line used 8,105, 2,873, 2,065 and 2,630 elements
+at :math:`h,2h,4h,8h` respectively. The maximum transmission phase
+error was 0.0482° compared with 0.0494° for uniform Verlet.
 
 The same geometry, feed and monitors can be attached to the subgrid
 using the standalone antenna builder.
@@ -484,7 +492,7 @@ from the HDF5 file. Use a separate directory for each material.
 
 With P2 fields on 2,960 tetrahedra, the band RMS errors with uniform
 Verlet were 5.584% for the conductive case and 6.069% for the Debye
-case. With LTS-Verlet on the same meshes, they were 5.862% and
+case. With two-level LTS-Verlet on the same meshes, they were 5.862% and
 6.401%, respectively. The relative differences in complex far fields
 between the two time integrators were 0.142% and 0.194%.
 
@@ -521,7 +529,7 @@ a step-size correction. The maximum sampled relative deviation from the
 control it was :math:`1.11\times 10^{-15}`. This check
 applies to closed, lossless, nondispersive models with centered fluxes.
 
-With ``--integrator lts-verlet`` the dielectric case used the longer
+With ``--integrator lts-verlet --lts-levels 2`` the dielectric case used the longer
 step on 24 of 168 tetrahedra. Its maximum invariant deviation was
 :math:`1.11\times 10^{-15}` at the default host Courant factor of 0.5
 in this benchmark. Repeating all three simulations with
@@ -531,3 +539,11 @@ then reached 2.889 µs with maximum deviations of
 :math:`1.82\times 10^{-14}` for LTS-Verlet. Use a fresh output directory
 for each comparison and pass the same ``--integrator`` to both DGTD
 runs and the plotting script.
+
+To exercise all four levels, add ``--graded`` to the vacuum DGTD
+run. In a full-Courant P2 test, 6, 9, 354 and 33 tetrahedra used
+:math:`h,2h,4h,8h` respectively. Each Yee half step contained 112
+fine steps. Over 50,000 Yee steps (288.875 ns), the maximum relative
+deviation of the invariant was :math:`4.66\times 10^{-15}`.
+The median field energy over the final 4 ns was 0.0212% above
+the 2–6 ns median.

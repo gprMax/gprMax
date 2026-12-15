@@ -262,9 +262,12 @@ def coupled_trace(tmp_path, gpu, mixed, *, dispersive=True, terminal=None, lts=F
     )
     local = terminal == "point"
     if lts or local:
-        # Force a short interior edge, leaving a second time tier in the bulk.
+        # Force a short interior edge so the bulk can use larger time steps.
         with geo.open("a") as cad:
-            cad.write("Point(99)={6,6,6}; Point(100)={6.4,6,6}; Point{99,100} In Volume{1};\n")
+            x = "6.2" if local else "6.4"
+            cad.write(
+                "Point(99)={6,6,6}; Point(100)={" + x + ",6,6}; Point{99,100} In Volume{1};\n"
+            )
     scene = g.Scene()
     for obj in (
         g.Domain(p1=(0.09,) * 3),
@@ -341,7 +344,13 @@ def coupled_trace(tmp_path, gpu, mixed, *, dispersive=True, terminal=None, lts=F
         assert dg.attrs["time_integrator"] == ("lts-verlet" if lts else "verlet")
         if lts:
             # The named gap spans this entire mesh and shares one voltage.
-            assert set(dg["element_time_stride"][:]) == ({1} if terminal == "layer" else {1, 2})
+            strides = set(dg["element_time_stride"][:])
+            if terminal == "layer":
+                assert strides == {1}
+            elif local:
+                assert {1, 8} <= strides <= {1, 2, 4, 8}
+            else:
+                assert {1, 2} <= strides <= {1, 2, 4, 8}
         (materials,) = json.loads(dg.attrs["constitutive_axes_xyz"])
         assert tuple(m["id"] for m in materials) == axes
         if dispersive:
@@ -450,8 +459,8 @@ def test_dgtd_subgrid_hard_port_with_mixed_dispersion_cuda(tmp_path, gpu_device,
 
 
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
-def test_two_rate_dispersive_terminal_traces(tmp_path):
-    """Check all four terminal types next to dispersive elements advancing at 2h."""
+def test_multilevel_dispersive_terminal_traces(tmp_path):
+    """Check all four terminal types next to slower dispersive elements."""
     reference, mesh = coupled_trace(tmp_path, None, True, terminal="point")
     local, local_mesh = coupled_trace(tmp_path, None, True, terminal="point", lts=True)
     assert local_mesh == mesh

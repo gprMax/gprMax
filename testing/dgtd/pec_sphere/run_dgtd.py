@@ -14,7 +14,7 @@ from testing.dgtd.pec_sphere.sampling import run_sphere
 from testing.dgtd.runner import dgtd_parser
 
 
-def build_scene(size, order=2, empty=False, integrator="auto"):
+def build_scene(size, order=2, empty=False, integrator="auto", lts_levels=4):
     scene = g.Scene()
     scene.add(g.TimeWindow(time=2.4e-9))
     center = 0.081
@@ -28,7 +28,7 @@ def build_scene(size, order=2, empty=False, integrator="auto"):
             preset="coarser", max_frequency=6e9, max_size=size * 1e-3, boundary_size=size * 0.5e-3
         )
     )
-    region.add(g.DGTDSolver(field_order=order, time_integrator=integrator))
+    region.add(g.DGTDSolver(field_order=order, time_integrator=integrator, lts_levels=lts_levels))
     region.add(g.PMLThickness(thickness_m=0.015))
     region.add(g.Waveform(wave_type="ricker", freq=3.5e9, amp=1, id="incident"))
     region.add(
@@ -83,7 +83,13 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     run_sphere(
-        partial(build_scene, order=args.order, empty=args.empty, integrator=args.integrator),
+        partial(
+            build_scene,
+            order=args.order,
+            empty=args.empty,
+            integrator=args.integrator,
+            lts_levels=args.lts_levels,
+        ),
         args,
         "dg",
     )
