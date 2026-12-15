@@ -170,6 +170,43 @@ def test_plot_ascan_fft_of_impulse_plots_all_nonnegative_bins(tmp_path, samples)
     np.testing.assert_array_equal(freqs, allfreqs[allfreqs >= 0])
 
 
+@pytest.mark.parametrize(
+    ("outputs", "fft", "axes_count"),
+    [(["Ex"], False, 1), (["Ex"], True, 2), (["Ex", "Ey"], False, 6)],
+)
+def test_plot_ascan_keeps_same_named_receivers_in_separate_figures(
+    tmp_path, outputs, fft, axes_count
+):
+    def make_output(stem, peak):
+        filename = tmp_path / (stem + ".h5")
+        with h5py.File(filename, "w") as output:
+            output.attrs["nrx"] = 1
+            output.attrs["dt"] = 1e-10
+            rx = output.create_group("rxs/rx1")
+            rx.attrs["Name"] = "same receiver"
+            for component in ("Ex", "Ey"):
+                rx.create_dataset(component, data=[0.0, peak, 0.0, -peak])
+        return filename
+
+    first = make_output("first", 1.0)
+    second = make_output("second", 2.0)
+    plt.close("all")
+    try:
+        first_fig = mpl_plot(first, outputs, fft=fft, show=False).gcf()
+        second_fig = mpl_plot(second, outputs, fft=fft, show=False).gcf()
+
+        assert first_fig is not second_fig
+        assert len(first_fig.axes) == len(second_fig.axes) == axes_count
+        assert first_fig.get_label() == second_fig.get_label() == "/rxs/rx1/ - same receiver"
+        np.testing.assert_array_equal(first_fig.axes[0].lines[0].get_ydata(), [0, 1, 0, -1])
+        np.testing.assert_array_equal(second_fig.axes[0].lines[0].get_ydata(), [0, 2, 0, -2])
+        for stem in ("first", "second"):
+            png = tmp_path / f"{stem}_rxs_rx1.png"
+            assert png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    finally:
+        plt.close("all")
+
+
 def test_plot_ascan_single_output_missing_reports_correct_receiver(tmp_path):
     filename = tmp_path / "receivers.h5"
     with h5py.File(filename, "w") as output:
