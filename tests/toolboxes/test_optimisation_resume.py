@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -202,34 +203,70 @@ def test_simulation_interrupted_part_way_runs_again_in_a_new_attempt(tmp_path):
     assert json.loads((second / "attempt-0002/result.json").read_text())["status"] == "complete"
 
 
-def _environment():
-    """Let a launched script import this gprMax checkout, as in test_optimisation_simple."""
+_TAG = "GPRMAX_OPTIMISATION_TEST_TAG"
+
+
+def _environment(tag):
+    """Let a launched script import this gprMax checkout; tag marks it and its workers."""
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join(
         str(Path(p).resolve()) for p in env.get("PYTHONPATH", "").split(os.pathsep) if p
     )
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env[_TAG] = tag
     return env
 
 
-def _stop_leftover_workers(folder):
+def _running(pid):
+    """Return whether a process exists and is not a zombie."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] != "Z"
+    except (OSError, IndexError):
+        return False
+
+
+def _stop_leftover_workers(tag):
     """Kill solver workers left running by the killed script, as a user must before resuming.
 
     Workers run in their own process group, so killing the script does not stop
-    them. Each worker's command line contains its request file inside folder.
+    them. Only this user's processes carrying the test's random tag are killed.
     """
+    marker = f"{_TAG}={tag}".encode()
     pids = []
-    for cmdline in Path("/proc").glob("[0-9]*/cmdline"):
+    for environ in Path("/proc").glob("[0-9]*/environ"):
         try:
-            if str(folder).encode() in cmdline.read_bytes():
-                pid = int(cmdline.parent.name)
+            pid = int(environ.parent.name)
+            if pid == os.getpid() or environ.parent.stat().st_uid != os.getuid():
+                continue
+            if marker in environ.read_bytes().split(b"\0"):
                 os.kill(pid, signal.SIGKILL)
                 pids.append(pid)
         except (OSError, ValueError):
             pass
     deadline = time.monotonic() + 30
-    while any(Path(f"/proc/{pid}").exists() for pid in pids) and time.monotonic() < deadline:
+    while any(_running(pid) for pid in pids) and time.monotonic() < deadline:
         time.sleep(0.1)
+
+
+@pytest.mark.skipif(not Path("/proc/self/environ").exists(), reason="needs Linux /proc")
+def test_leftover_worker_cleanup_leaves_unrelated_processes_running(tmp_path):
+    tag = uuid.uuid4().hex
+    sleeper = [sys.executable, "-c", "import time; time.sleep(300)"]
+    # Must survive: one names this test's folder, which the old command-line match
+    # killed; one carries the tag variable with another test's value.
+    unrelated = [
+        subprocess.Popen([*sleeper, str(tmp_path / "request.json")], cwd=tmp_path),
+        subprocess.Popen(sleeper, env=_environment(uuid.uuid4().hex)),
+    ]
+    worker = subprocess.Popen([*sleeper, str(tmp_path / "request.json")], env=_environment(tag))
+    try:
+        _stop_leftover_workers(tag)
+        assert worker.wait(timeout=30) == -signal.SIGKILL
+        assert all(process.poll() is None for process in unrelated)
+    finally:
+        for process in (*unrelated, worker):
+            process.kill()
+            process.wait(timeout=30)
 
 
 @pytest.mark.slow
@@ -244,12 +281,13 @@ def test_documented_restart_command_resumes_a_killed_starter_script(tmp_path):
     for folder in (straight, killed):
         folder.mkdir()
         (folder / "my_model.py").write_text(source)
+    tag = uuid.uuid4().hex
 
     def launch(folder, *arguments):
         return subprocess.run(
             [sys.executable, str(folder / "my_model.py"), *arguments],
             cwd=folder,
-            env=_environment(),
+            env=_environment(tag),
             capture_output=True,
             text=True,
             timeout=300,
@@ -261,7 +299,7 @@ def test_documented_restart_command_resumes_a_killed_starter_script(tmp_path):
     process = subprocess.Popen(
         [sys.executable, str(killed / "my_model.py")],
         cwd=killed,
-        env=_environment(),
+        env=_environment(tag),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -277,7 +315,7 @@ def test_documented_restart_command_resumes_a_killed_starter_script(tmp_path):
         process.kill()
         process.wait(timeout=60)
     assert any(line.startswith("Evaluation 2:") for line in output), "".join(output)
-    _stop_leftover_workers(killed)
+    _stop_leftover_workers(tag)
     results = killed / "peak_field_results"
     assert (results / "optimiser/checkpoint.bin").is_file()
     assert not list(results.rglob(".checkpoint-*.tmp"))
@@ -346,12 +384,12 @@ if __name__ == "__main__":
 """
 
 
-def _launch_and_kill(folder, prefix, *arguments):
+def _launch_and_kill(folder, tag, prefix, *arguments):
     """Run my_script.py and SIGKILL it as soon as it prints a line starting with prefix."""
     process = subprocess.Popen(
         [sys.executable, str(folder / "my_script.py"), *arguments],
         cwd=folder,
-        env=_environment(),
+        env=_environment(tag),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -367,7 +405,7 @@ def _launch_and_kill(folder, prefix, *arguments):
         process.kill()
         process.wait(timeout=60)
     assert any(line.startswith(prefix) for line in output), "".join(output)
-    _stop_leftover_workers(folder)
+    _stop_leftover_workers(tag)
 
 
 @pytest.mark.slow
@@ -384,12 +422,13 @@ def test_raised_total_survives_a_kill_and_a_restart_that_omits_it(tmp_path):
     for folder in (straight, killed):
         folder.mkdir()
         (folder / "my_script.py").write_text(source)
+    tag = uuid.uuid4().hex
 
     def launch(folder, *arguments):
         return subprocess.run(
             [sys.executable, str(folder / "my_script.py"), *arguments],
             cwd=folder,
-            env=_environment(),
+            env=_environment(tag),
             capture_output=True,
             text=True,
             timeout=300,
@@ -401,8 +440,8 @@ def test_raised_total_survives_a_kill_and_a_restart_that_omits_it(tmp_path):
     # Start with a total of 3, then raise it to 5 on resume; both runs are killed.
     # The second kill comes while the fourth evaluation is reported, so the run
     # still needs further simulations and cannot have finished on its own.
-    _launch_and_kill(killed, "Evaluation 2:", "3")
-    _launch_and_kill(killed, "Evaluation 4:", "5", "--resume")
+    _launch_and_kill(killed, tag, "Evaluation 2:", "3")
+    _launch_and_kill(killed, tag, "Evaluation 4:", "5", "--resume")
     results = killed / "results"
     assert json.loads((results / "optimise_settings.json").read_text())["evaluations"] == 5
 
