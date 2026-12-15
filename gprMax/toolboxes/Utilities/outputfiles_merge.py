@@ -762,7 +762,7 @@ def merge_files(outputfiles, merged_outputfile=None, removefiles=False):
 
     if removefiles:
         for outputfile in outputfiles:
-            outputfile.unlink()
+            outputfile.unlink(missing_ok=True)
 
     return merged_outputfile
 
