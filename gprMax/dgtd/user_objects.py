@@ -151,6 +151,51 @@ class DGTDConvergence:
 
 
 @dataclass(frozen=True)
+class DGTDMeshRefinement:
+    """Short P1 pilots for local CAD sizing before the requested DG solve.
+
+    Durations are in seconds and target_size is in metres. Each optional
+    extra pass repeats the pilot with the accepted local size constraints.
+    """
+
+    pilot_preset: str = "extremely_coarse"
+    max_passes: int = 1
+    pilot_duration: float | None = None
+    indicator: str = "auto"
+    fraction: float = 0.01
+    target_size: float | None = None
+    max_work_ratio: float = 2.0
+
+    def __post_init__(self):
+        if not isinstance(self.pilot_preset, str):
+            raise ValueError("DGTD pilot_preset must name a DGTDMesh preset")
+        object.__setattr__(self, "pilot_preset", DGTDMesh(self.pilot_preset).preset)
+        if (
+            isinstance(self.max_passes, bool)
+            or not isinstance(self.max_passes, (int, np.integer))
+            or self.max_passes < 1
+        ):
+            raise ValueError("DGTD max_passes must be a positive integer")
+        if self.indicator not in ("auto", "divergence", "gradient"):
+            raise ValueError("DGTD indicator must be auto, divergence or gradient")
+        for name in ("pilot_duration", "target_size", "fraction", "max_work_ratio"):
+            value = getattr(self, name)
+            if value is None and name in ("pilot_duration", "target_size"):
+                continue
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, Real)
+                or not np.isfinite(value)
+                or value <= 0
+            ):
+                raise ValueError(f"DGTD {name} must be positive and finite")
+        if self.fraction > 1:
+            raise ValueError("DGTD fraction must be at most one")
+        if self.max_work_ratio < 1:
+            raise ValueError("DGTD max_work_ratio must be at least one")
+
+
+@dataclass(frozen=True)
 class DGTDSolver:
     """Field degree (P1 through P4) and explicit time integration.
 
@@ -158,6 +203,8 @@ class DGTDSolver:
     DGTD subgrid, independently of the objects in the region. For lts-ab3
     and lts-verlet, lts_levels selects up to four dyadic step sizes (1–4).
     One level gives uniform stepping. Other integrators ignore this option.
+    Set mesh_refinement=True for a short P1 pilot before solving on a
+    locally refined CAD mesh, or supply DGTDMeshRefinement for control.
     """
 
     field_order: int = 2
@@ -167,6 +214,7 @@ class DGTDSolver:
     convergence: DGTDConvergence | None = None
     rcs_incident_floor_db: float = -40.0
     lts_levels: int = 4
+    mesh_refinement: bool | DGTDMeshRefinement = False
 
     def __post_init__(self):
         if (
@@ -183,6 +231,8 @@ class DGTDSolver:
             raise ValueError(
                 "DGTD time_integrator must be auto, rk4, ab3, lts-ab3, verlet or lts-verlet"
             )
+        if not isinstance(self.mesh_refinement, (bool, DGTDMeshRefinement)):
+            raise TypeError("DGTDSolver mesh_refinement requires a bool or DGTDMeshRefinement")
         _validate_lts_levels(self.lts_levels)
         if self.courant is not None:
             _validate_courant(self.courant)
@@ -350,6 +400,8 @@ class _Region:
         if geo is None and cad is None:
             raise ValueError(f"DGTD region {self.id!r} requires GmshGeometry")
         imported = geo is not None and Path(geo.path).suffix.lower() == ".msh"
+        if self.solver.mesh_refinement and (imported or self.mesh.preset is None):
+            raise ValueError("DGTD mesh_refinement needs native solids or .geo with a mesh preset")
         if imported and "mesh" in self._declarations and self.mesh.preset is not None:
             raise ValueError(
                 "DGTDMesh controls CAD generation; supply .geo to remesh an imported .msh"

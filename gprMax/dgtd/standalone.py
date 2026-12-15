@@ -1,6 +1,8 @@
 """Geometry-first DG Maxwell model with no owning Yee grid."""
 
 import logging
+from copy import copy
+from dataclasses import replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import perf_counter
@@ -105,7 +107,9 @@ def _advance(backend, op, medium, children, pml, h5):
     dt, steps = medium.dt, medium.iterations
     plan = medium.ab
     h = dt if plan is None else plan.dt
-    h5["dgtd"].attrs["integration_dt"] = h
+    pilot = getattr(medium, "pilot", None)
+    if pilot is None:
+        h5["dgtd"].attrs["integration_dt"] = h
     state, residual, rhs = (backend.zeros(op.size) for _ in range(3))
     waveforms = {wave.ID: wave for wave in medium.waveforms}
     ports = NativePorts(children, op, backend, state, rhs, dt, steps, waveforms, integration_dt=h)
@@ -147,7 +151,11 @@ def _advance(backend, op, medium, children, pml, h5):
         if any(isinstance(o, output.Snapshot) for o in children)
         else None
     )
-    monitors = FieldMonitors(op, backend, state, children, dt, steps, directory)
+    monitors = (
+        pilot
+        if pilot is not None
+        else FieldMonitors(op, backend, state, children, dt, steps, directory)
+    )
     if plan:
         ports.assign_fast_elements(op, plan)
     # Bind material groups only after terminal gaps have been assigned to
@@ -224,6 +232,8 @@ def _advance(backend, op, medium, children, pml, h5):
     final = fields.get() if isinstance(backend, CUDA) else fields
     if not np.isfinite(final).all():
         raise FloatingPointError("Nonfinite field in standalone DGTD solution")
+    if pilot is not None:
+        return
     h5["dgtd"].attrs["time_loop_seconds"] = perf_counter() - tic
     count = i + 1
     if stopping is not None:
@@ -271,55 +281,18 @@ def _solve(op, medium, children, pml, h5, model_config, solver):
         context.detach()
 
 
-def run_domain(scene, model_config, cached_mesh=None):
-    """Compile one CAD domain and write its native mesh, port traces and requested outputs."""
-    region = scene.dgtd_domain
-    children = _objects(scene)
-    solver = config.sim_config.general["solver"]
-    if solver not in ("cpu", "cuda"):
-        raise ValueError("Standalone DGTD supports Cython/OpenMP or CUDA")
-    study = config.sim_config.study
-    if study is not None:
-        from gprMax.studies import EigenmodeStudy
-
-        if not isinstance(study, EigenmodeStudy):
-            raise ValueError("Standalone DGTD supports EigenmodeStudy for modal channel activation")
-    spec = region.make_spec(
-        (*scene.grid_objects, *scene.output_objects), scene_geometry=scene.geometry_objects
-    )
-    backend_name = region.solver.backend if region.solver is not None else "auto"
-    if backend_name not in (None, "auto", "cython" if solver == "cpu" else "cuda", solver):
-        raise ValueError("DGTDSolver backend conflicts with the gprMax.run device selection")
-    medium = SimpleNamespace(
-        materials=[],
-        surface_impedance_models={},
-        waveforms=[],
-        title="",
-        dgtd_materials=True,
-        study=study,
-    )
-    create_built_in_materials(medium)
-    medium.convergence = region.solver.convergence
-    medium.rcs_incident_floor_db = region.solver.rcs_incident_floor_db
-    medium.dt = None  # The mesh and pole frequencies jointly determine the DG step.
-    for obj in children:
-        if isinstance(obj, (multi.Material, multi.MaterialFromDatabase, multi.SurfaceImpedance)):
-            obj.build(medium)
-        if isinstance(obj, (single.OutputDir, single.Title, single.OMPThreads)):
-            obj.build(medium)
-    if study is not None:
-        children = study.dgtd_children(
-            scene, children, model_config, config.sim_config.current_model
-        )
-    for obj in children:
-        if isinstance(
-            obj, (multi.AddDebyeDispersion, multi.AddLorentzDispersion, multi.AddDrudeDispersion)
-        ):
-            obj.build(medium)
+def _prepare(spec, materials, children, *, cached_mesh=None, targets=None):
+    """Compile a mesh and its actual integration plan before committing to a solve."""
+    medium = copy(materials)
+    medium.waveforms = []
     mesh = cached_mesh
     if mesh is None:
         mesh = read_mesh(
-            spec, None, materials=medium.materials, export=config.sim_config.geometry_only
+            spec,
+            None,
+            materials=medium.materials,
+            export=config.sim_config.geometry_only,
+            targets=targets,
         )
         from .virtual_guide import attach_virtual_guides
 
@@ -375,10 +348,107 @@ def run_domain(scene, model_config, cached_mesh=None):
         h = medium.dt / ticks
         strides = dyadic_strides(limits, h, ticks)
         medium.ab = SimpleNamespace(dt=h, steps=ticks, strides=strides)
+    return SimpleNamespace(
+        mesh=mesh,
+        op=op,
+        pml=pml,
+        medium=medium,
+        dt=medium.dt / ticks,
+        strides=None if medium.ab is None else medium.ab.strides,
+    )
+
+
+def _refine(region, spec, base, materials, children, model_config, solver):
+    from .refinement import Pilot, pilot_objects, pilot_settings, pilot_steps, refine
+
+    policy, mesh, settings = pilot_settings(region, spec.mesh_sizing.max_frequency)
+    pilot_spec = replace(
+        spec,
+        order=settings.field_order,
+        mesh_sizing=mesh.sizing(None),
+        time_integrator="rk4",
+        courant=settings.courant,
+    )
+
+    def simulate(targets):
+        objects = pilot_objects(children)
+        plan = _prepare(pilot_spec, materials, objects, targets=targets)
+        medium = plan.medium
+        medium.study = medium.convergence = None
+        steps = pilot_steps(policy, objects, plan.op.vertices, plan.dt, medium.iterations)
+        medium.iterations = steps
+        medium.timewindow = (steps - 1) * plan.dt
+        for obj in objects:
+            if isinstance(obj, multi.Waveform):
+                obj.build(medium)
+        plan.op.prepare_walls(plan.dt, RK_C)
+        medium.pilot = Pilot(policy, plan.op, steps, plan.dt, pml=plan.pml)
+        _solve(plan.op, medium, objects, plan.pml, None, model_config, solver)
+        return medium.pilot
+
+    def prepare(targets):
+        return _prepare(spec, materials, children, targets=targets)
+
+    return refine(policy, spec, base, simulate, prepare)
+
+
+def run_domain(scene, model_config, cached_mesh=None):
+    """Compile one CAD domain and write its native mesh, port traces and requested outputs."""
+    region = scene.dgtd_domain
+    children = _objects(scene)
+    solver = config.sim_config.general["solver"]
+    if solver not in ("cpu", "cuda"):
+        raise ValueError("Standalone DGTD supports Cython/OpenMP or CUDA")
+    study = config.sim_config.study
+    if study is not None:
+        from gprMax.studies import EigenmodeStudy
+
+        if not isinstance(study, EigenmodeStudy):
+            raise ValueError("Standalone DGTD supports EigenmodeStudy for modal channel activation")
+    spec = region.make_spec(
+        (*scene.grid_objects, *scene.output_objects), scene_geometry=scene.geometry_objects
+    )
+    backend_name = region.solver.backend if region.solver is not None else "auto"
+    if backend_name not in (None, "auto", "cython" if solver == "cpu" else "cuda", solver):
+        raise ValueError("DGTDSolver backend conflicts with the gprMax.run device selection")
+    medium = SimpleNamespace(
+        materials=[],
+        surface_impedance_models={},
+        waveforms=[],
+        title="",
+        dgtd_materials=True,
+        study=study,
+    )
+    create_built_in_materials(medium)
+    medium.convergence = region.solver.convergence
+    medium.rcs_incident_floor_db = region.solver.rcs_incident_floor_db
+    medium.dt = None  # The mesh and pole frequencies jointly determine the DG step.
+    for obj in children:
+        if isinstance(obj, (multi.Material, multi.MaterialFromDatabase, multi.SurfaceImpedance)):
+            obj.build(medium)
+        if isinstance(obj, (single.OutputDir, single.Title, single.OMPThreads)):
+            obj.build(medium)
+    if study is not None:
+        children = study.dgtd_children(
+            scene, children, model_config, config.sim_config.current_model
+        )
+    for obj in children:
+        if isinstance(
+            obj, (multi.AddDebyeDispersion, multi.AddLorentzDispersion, multi.AddDrudeDispersion)
+        ):
+            obj.build(medium)
+    plan = _prepare(spec, medium, children, cached_mesh=cached_mesh)
+    if (
+        region.solver.mesh_refinement
+        and cached_mesh is None
+        and not config.sim_config.geometry_only
+    ):
+        plan = _refine(region, spec, plan, medium, children, model_config, solver)
+    mesh, op, pml, medium = plan.mesh, plan.op, plan.pml, plan.medium
     for obj in children:
         if isinstance(obj, multi.Waveform):
             obj.build(medium)
-    op.prepare_walls(medium.dt / ticks, RK_C)
+    op.prepare_walls(plan.dt, RK_C)
     from .mode_output import export_port_fields
 
     export_port_fields(children, op, medium.dt, model_config.output_file_path)

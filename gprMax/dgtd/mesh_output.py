@@ -149,6 +149,10 @@ class MeshOutput:
 
     def write(self, group):
         group.attrs.update(self.metadata)
+        if "refinement" in self.mesh:
+            from .refinement import write_report
+
+            write_report(group, self.mesh["refinement"])
         write_guide_ranges(group, self.op)
         for key in ("vertices", "tet", "tri", "tet_group", "tri_group"):
             group.create_dataset(key, data=self.mesh[key], compression="gzip", shuffle=True)

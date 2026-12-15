@@ -77,7 +77,7 @@ def _sizing_options(spec, materials):
     )
 
 
-def read_mesh(spec, dl=None, *, materials=(), export=False):
+def read_mesh(spec, dl=None, *, materials=(), export=False, targets=None):
     register_axes(spec, materials)
     if importlib.util.find_spec("gmsh") is None:
         raise ImportError("Install the DGTD extra with python -m pip install 'gprMax[dgtd]'")
@@ -99,6 +99,15 @@ def read_mesh(spec, dl=None, *, materials=(), export=False):
             spec.solid_cad is not None or spec.geometry.suffix.lower() == ".geo"
         ):
             options["sizing"] = _sizing_options(spec, materials)
+        if targets is not None:
+            # Pass large mark lists outside argv. Coordinates and sizes are in
+            # global metres until this conversion to the original CAD frame.
+            local = targets.copy()
+            local[:, :3] -= spec.origin
+            local /= spec.length_scale
+            path = output.with_name("targets.npy")
+            np.save(path, local, allow_pickle=False)
+            options["targets"] = str(path)
         if export:
             options["export"] = str(output.with_suffix(".msh"))
         result = subprocess.run(
@@ -121,7 +130,9 @@ def read_mesh(spec, dl=None, *, materials=(), export=False):
         if export:
             data["msh_file"] = output.with_suffix(".msh").read_bytes()
             # Virtual port guides may subsequently append nodes, cells and wall names.
-            data["preview_counts"] = tuple(len(data[k]) for k in ("vertices", "tet", "tri", "tri_names"))
+            data["preview_counts"] = tuple(
+                len(data[k]) for k in ("vertices", "tet", "tri", "tri_names")
+            )
     data["vertices"] *= spec.length_scale
     if any(spec.origin):
         data["vertices"] += spec.origin

@@ -242,6 +242,11 @@ triangulations serve as constraints.
 Finer CAD point sizes, curvature settings, and background size fields can
 resolve additional geometric features such as a narrow gap. Physics sizing
 clears the CAD minimum-size floor so that it can resolve shorter wavelengths.
+To run a short P1 pilot before the final solve, set ``mesh_refinement=True``
+on ``DGTDSolver``. The production mesh retains the requested preset and
+size limits. See :ref:`dgtd-mesh-refinement` for the inset example,
+the ``DGTDMeshRefinement`` controls and the HDF5 output.
+
 Use ``DGTDMesh(preset=None)`` to keep the sizes specified in the CAD file. An existing ``.msh`` is always
 imported directly. COMSOL also documents separate
 `curvature, growth and narrow-region controls <https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_ref_mesh.24.85.html>`_.

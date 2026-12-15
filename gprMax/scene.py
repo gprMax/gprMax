@@ -20,11 +20,11 @@ from typing import List, Sequence
 
 import numpy as np
 
+from gprMax.dgtd.user_objects import DGTDDomain, SubGridDGTD
 from gprMax.geometry_tags import GeometryTagMap, GeometryTagRegistry
 from gprMax.grid.fdtd_grid import FDTDGrid
 from gprMax.materials import create_built_in_materials
 from gprMax.model import Model
-from gprMax.dgtd.user_objects import DGTDDomain, SubGridDGTD
 from gprMax.subgrids.grid import SubGridBaseGrid
 from gprMax.subgrids.user_objects import SubGridBase as SubGridUserBase
 from gprMax.subgrids.user_objects import validate_subgrid_id
@@ -398,8 +398,13 @@ class Scene:
                     "cuda",
                 ):
                     raise ValueError("DGTD coupling requires a single CPU or CUDA grid")
+                if self.dgtd_region.solver.mesh_refinement and not config.sim_config.geometry_only:
+                    from gprMax.dgtd.refinement import pilot_template
+
+                    model.G.dgtd_pilot_template = pilot_template(self, config.sim_config.study)
                 self.dgtd_region.attach(
-                    model.G, config.sim_config.general["solver"],
+                    model.G,
+                    config.sim_config.general["solver"],
                     (*self.grid_objects, *self.output_objects),
                 )
 

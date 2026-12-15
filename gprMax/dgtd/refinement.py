@@ -1,0 +1,352 @@
+"""Short forward solves to choose local Gmsh sizes in physical coordinates."""
+
+import json
+import logging
+from copy import copy, deepcopy
+from dataclasses import replace
+from time import perf_counter
+
+import numpy as np
+from scipy.constants import c, physical_constants
+from scipy.spatial import cKDTree
+
+from .user_objects import DGTDMesh, DGTDMeshRefinement
+
+logger = logging.getLogger(__name__)
+Z0 = physical_constants["characteristic impedance of vacuum"][0]
+
+
+def pilot_settings(region, frequency):
+    """Retain the CAD, material band and coupling constraints on the cheap mesh."""
+    policy = region.solver.mesh_refinement
+    if policy is True:
+        policy = DGTDMeshRefinement()
+    mesh = DGTDMesh(policy.pilot_preset, max_frequency=frequency, match_yee=region.mesh.match_yee)
+    solver = replace(
+        region.solver,
+        field_order=1,
+        time_integrator="auto",
+        convergence=None,
+        mesh_refinement=False,
+        courant=min(region.solver.courant or 0.75, 0.75),
+    )
+    return policy, mesh, solver
+
+
+def pilot_objects(children):
+    """Keep excitations and loads, suppress user output and fit ports on P1 traces."""
+    from gprMax.user_objects import cmds_multiuse as multi
+    from gprMax.user_objects.user_objects import OutputUserObject
+
+    result = []
+    for obj in children:
+        if isinstance(obj, (OutputUserObject, multi.Rx, multi.RxArray)):
+            continue
+        if isinstance(obj, multi.EigenmodePort):
+            obj = deepcopy(obj)
+            obj.kwargs["element_order"] = 1
+        result.append(obj)
+    return result
+
+
+def pilot_steps(policy, objects, xyz, dt, steps):
+    """Allow the pulse to reach the device even when the final record is long."""
+    from gprMax.user_objects.cmds_multiuse import EigenmodeBand, Waveform
+
+    if policy.pilot_duration is not None:
+        duration = policy.pilot_duration
+    else:
+        frequencies = []
+        delay = 0.0
+        duration = 0.0
+        for obj in objects:
+            params = obj.kwargs
+            if isinstance(obj, Waveform) and params["wave_type"].lower() not in ("impulse", "user"):
+                if params["freq"] > 0:
+                    frequencies.append(params["freq"])
+            if isinstance(obj, EigenmodeBand):
+                bandwidth = params["fmax"] - params["fmin"]
+                if bandwidth > 0 or params["fmin"] > 0:
+                    duration = max(duration, 10 / (bandwidth or params["fmin"]))
+            delay = max(delay, params.get("delay_s") or 0, params.get("start") or 0)
+        if frequencies:
+            duration = max(duration, 2.5 / min(frequencies))
+        crossing = np.linalg.norm(np.ptp(xyz, axis=0)) / c
+        if not duration:
+            # No carrier or analysis band was supplied, e.g. a user waveform.
+            duration = 0.2 * (steps - 1) * dt
+        duration = delay + max(crossing, duration)
+    if duration >= (steps - 1) * dt:
+        return steps
+    return 1 + int(np.ceil(duration / dt))
+
+
+class Pilot:
+    """Stream P1 derivatives at synchronized samples using one accumulator per cell."""
+
+    def __init__(self, policy, op, steps, dt, *, pml=None):
+        self.op = op
+        self.dt = dt
+        self.steps = steps
+        self.indices = set(np.rint(np.linspace(0, steps - 1, min(steps, 33))).astype(int))
+        self.count = 0
+        self.method = policy.indicator
+        if self.method == "auto":
+            self.method = "gradient" if op.yee else "divergence"
+        # Auxiliary guide cells and any physical cell entering the PML are excluded.
+        active = np.ones(op.physical_count, dtype=bool)
+        if pml is not None:
+            active[pml.elements] = False
+        self.ids = np.flatnonzero(active)
+        self.accumulated = np.zeros(len(self.ids))
+        self.inverse = op.inverse[self.ids].transpose(0, 2, 1)
+
+    def sample(self, fields, index):
+        if index not in self.indices:
+            return
+        # A P1 simplex has the four vertices as its nodal ordering.
+        values = fields[: self.op.physical_count]
+        if hasattr(values, "get"):
+            values = values.get()
+        values = values[self.ids]
+        delta = values[:, 1:] - values[:, :1]
+        delta[..., 3:] *= Z0
+        if self.method == "divergence":
+            self.accumulated += np.trace(self.inverse @ delta[..., 3:], axis1=1, axis2=2) ** 2
+        else:
+            self.accumulated += ((self.inverse @ delta) ** 2).sum(axis=(1, 2))
+        self.count += 1
+
+    def marks(self, fraction):
+        score = np.sqrt(self.accumulated / max(self.count, 1))
+        if not np.isfinite(score).all():
+            raise FloatingPointError("Nonfinite DGTD pilot indicator")
+        if not len(score) or np.ptp(score) <= 1e-10 * score.max():
+            return self.ids[:0], score[:0]
+        count = int(np.ceil(len(score) * fraction))
+        selected = np.argsort(-score, kind="stable")[:count]
+        selected = selected[score[selected] > 0]
+        return self.ids[selected], score[selected]
+
+
+def _pec_triangles(mesh, spec):
+    names = [spec.boundaries.get(str(name), name) == "pec" for name in mesh["tri_names"]]
+    faces = mesh["tri"][np.asarray(names, dtype=bool)[mesh["tri_group"]]]
+    # Exclude native outer termination faces, including enclosing PEC boxes.
+    if "termination_faces" in mesh:
+        outer = set(map(tuple, np.sort(mesh["termination_faces"], axis=1)))
+        faces = faces[[tuple(f) not in outer for f in np.sort(faces, axis=1)]]
+    return faces
+
+
+def edge_samples(vertices, faces, centers, reach, size):
+    """Project nearby marks onto open PEC edges, excluding shared diagonals."""
+    edges = np.vstack([faces[:, [i, (i + 1) % 3]] for i in range(3)])
+    edges, counts = np.unique(np.sort(edges, axis=1), axis=0, return_counts=True)
+    segments = vertices[edges[counts == 1]]
+    if not len(segments):
+        return None
+    start, end = segments.transpose(1, 0, 2)
+    direction = end - start
+    lengths = np.linalg.norm(direction, axis=1)
+    midpoints = cKDTree((start + end) / 2)
+    radius = lengths.max() / 2
+    selected = set()
+    for point, limit in zip(centers, reach):
+        ids = midpoints.query_ball_point(point, limit + radius)
+        if not ids:
+            continue
+        offset = point - start[ids]
+        t = (offset * direction[ids]).sum(axis=1) / lengths[ids] ** 2
+        d = np.linalg.norm(offset - np.clip(t, 0, 1)[:, None] * direction[ids], axis=1)
+        nearest = d.argmin()
+        if d[nearest] <= limit:
+            selected.add(ids[nearest])
+    if not selected:
+        return np.empty((0, 3))
+    return np.vstack(
+        [
+            np.linspace(start[i], end[i], 1 + int(np.ceil(lengths[i] / size)))
+            for i in sorted(selected)
+        ]
+    )
+
+
+def local_targets(policy, spec, base, pilot, ids, number):
+    """Apply a local reduction relative to the requested physical size limits."""
+    mesh = pilot.op.mesh
+    cells = pilot.op.xyz[ids]
+    centers = cells.mean(axis=1)
+    sizes = json.loads(str(base.mesh["mesh_sizing"]))
+    wall = min(
+        sizes["materials"][name]["bulk_target_m"] for name in np.unique(pilot.op.volume_names[ids])
+    )
+    wall *= sizes["interface_factor"]
+    wall = min(wall, sizes.get("max_size", np.inf), sizes.get("boundary_size", np.inf))
+    size = policy.target_size or (0.4 if not pilot.op.yee else 0.6) * wall * 0.8**number
+    size = max(size, sizes.get("min_size", 0.0))
+    kind = "volume"
+    if policy.indicator == "auto":
+        faces = _pec_triangles(mesh, spec)
+        if len(faces):
+            reach = np.linalg.norm(np.ptp(cells, axis=1), axis=1)
+            points = edge_samples(mesh["vertices"], faces, centers, reach, size)
+            if points is not None:
+                centers = points
+                kind = "pec_edges"
+            else:
+                # A closed conductor benefits from resolving its curved surface.
+                # Sample the requested surface inside each marked pilot footprint.
+                # Coarse chord midpoints can lie well inside a curved conductor.
+                triangles = base.mesh["vertices"][_pec_triangles(base.mesh, spec)]
+                tree = cKDTree(triangles.mean(axis=1))
+                nearby = {i for group in tree.query_ball_point(centers, reach) for i in group}
+                if nearby:
+                    patch = triangles[sorted(nearby)]
+                    centers = np.vstack(
+                        (np.unique(patch.reshape(-1, 3), axis=0), patch.mean(axis=1))
+                    )
+                    kind = "pec_surface"
+    return kind, np.column_stack((centers, np.full(len(centers), size)))
+
+
+def cost(mesh_plan):
+    """Relative cell updates per second of simulated time, accounting for LTS."""
+    strides = mesh_plan.strides
+    updates = mesh_plan.op.k if strides is None else (1.0 / strides).sum()
+    return float(updates / mesh_plan.dt)
+
+
+def refine(policy, spec, base, simulate, prepare):
+    """Run each pilot from zero and only accept a candidate within the original budget."""
+    start = perf_counter()
+    selected = base
+    targets = None
+    reports = []
+    initial_cost = cost(base)
+    for number in range(policy.max_passes):
+        report = dict(accepted=False, pilot_preset=policy.pilot_preset)
+        reports.append(report)
+        try:
+            pilot_start = perf_counter()
+            pilot = simulate(targets)
+            report["pilot_seconds"] = perf_counter() - pilot_start
+            ids, scores = pilot.marks(policy.fraction)
+            report.update(
+                pilot_tetrahedra=pilot.op.k,
+                pilot_dt=pilot.dt,
+                pilot_steps=pilot.steps,
+                pilot_mesh_sha256=pilot.op.mesh_hash,
+                samples=pilot.count,
+                eligible=len(pilot.ids),
+                indicator=pilot.method,
+                marked_centers=pilot.op.xyz[ids].mean(axis=1),
+                scores=scores,
+            )
+            if not len(ids):
+                report["reason"] = "no localized signal"
+                break
+            kind, added = local_targets(policy, spec, base, pilot, ids, number)
+            report.update(projection=kind, targets=added)
+            if not len(added):
+                report["reason"] = "no nearby PEC edge"
+                break
+            targets = added if targets is None else np.vstack((targets, added))
+            del pilot
+            candidate = prepare(targets)
+            work = cost(candidate) / initial_cost
+            report.update(
+                candidate_tetrahedra=candidate.op.k,
+                candidate_dt=candidate.dt,
+                work_ratio=work,
+                candidate_mesh_sha256=candidate.op.mesh_hash,
+            )
+            if candidate.op.mesh_hash == selected.op.mesh_hash:
+                report["reason"] = "unchanged mesh"
+                break
+            if (
+                max(work, base.dt / candidate.dt, candidate.op.k / base.op.k)
+                > policy.max_work_ratio
+            ):
+                report["reason"] = "work budget exceeded"
+                break
+            report.update(accepted=True, reason="accepted")
+            selected = candidate
+        except (ValueError, FloatingPointError, np.linalg.LinAlgError) as exc:
+            # A coarse mesh can underresolve an aperture or a short record can
+            # miss a source. The requested mesh was successfully built already.
+            report["reason"] = f"refinement unavailable: {exc}"
+            break
+    selected.mesh["refinement"] = dict(
+        base_tetrahedra=base.op.k,
+        base_dt=base.dt,
+        base_mesh_sha256=base.op.mesh_hash,
+        elapsed_seconds=perf_counter() - start,
+        max_work_ratio=policy.max_work_ratio,
+        passes=reports,
+    )
+    for index, report in enumerate(reports, 1):
+        log = logger.info if report["accepted"] else logger.warning
+        log("DGTD mesh refinement pass %d: %s", index, report["reason"])
+    return selected
+
+
+def write_report(group, summary):
+    root = group.create_group("mesh_refinement")
+    root.attrs.update({k: v for k, v in summary.items() if k != "passes"})
+    for number, report in enumerate(summary["passes"], 1):
+        step = root.create_group(f"pass_{number}")
+        for key, value in report.items():
+            if isinstance(value, np.ndarray):
+                data = step.create_dataset(key, data=value)
+                if key in ("marked_centers", "targets"):
+                    data.attrs["units"] = "m"
+            else:
+                step.attrs[key] = value
+
+
+def pilot_template(scene, study):
+    """Save unbound scene declarations before the host builds stateful sources."""
+    template = copy(scene)
+    template.output_objects = []
+    template.dgtd_region = copy(scene.dgtd_region)
+    template.dgtd_region.children = pilot_objects(scene.dgtd_region.children)
+    return deepcopy((template, study))
+
+
+def subgrid_pilot(policy, mesh, solver, targets, template):
+    """Evolve an isolated Yee host, including its source and PML histories."""
+    import gprMax.config as config
+    from gprMax.model import Model
+    from gprMax.solvers import create_solver
+
+    sim = config.sim_config
+    original = config.get_model_config()
+    source, study = sim.get_scene(), sim.study
+    scene, pilot_study = template if policy.max_passes == 1 else deepcopy(template)
+    region = scene.dgtd_region
+    region.mesh, region.solver = mesh, solver
+    for child in scene.subgrid_objects:
+        child.children_output.clear()
+    # A pilot uses the same material, source and Yee update implementations.
+    # Keep their per-run caches and any study state separate from production.
+    try:
+        sim.set_model_config(config.ModelConfig(original.model_num))
+        sim.set_scene(scene)
+        sim.study = pilot_study
+        model = Model()
+        scene.create_internal_objects(model)
+        grid = model.G
+        grid.dgtd_pilot_targets = targets
+        model.build()
+        op = grid.dgtd_geometry.op
+        objects = [*scene.grid_objects, *region.children]
+        bounds = np.array([np.zeros(3), np.asarray(grid.size) * grid.dl])
+        steps = pilot_steps(policy, objects, bounds, grid.dt, grid.iterations)
+        pilot = grid.dgtd_pilot = Pilot(policy, op, steps, grid.dt)
+        create_solver(model).solve(range(steps))
+        return pilot
+    finally:
+        sim.study = study
+        sim.set_scene(source)
+        sim.set_model_config(original)

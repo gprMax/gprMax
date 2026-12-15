@@ -63,6 +63,7 @@ testing/other_codes/cst/under_test/
 /runs/coaxial_monopole/
 /runs/horn/
 /runs/microstrip_patch/
+/runs/mesh_refinement/
 /runs/pec_sphere/
 /runs/sphere_sweep/
 /runs/subgrid_pec_sphere/
@@ -70,6 +71,7 @@ testing/other_codes/cst/under_test/
 /figures/coaxial_monopole/
 /figures/horn/
 /figures/microstrip_patch/
+/figures/mesh_refinement/
 /figures/pec_sphere/
 
 # Test coverage files

@@ -25,9 +25,18 @@ Electromagnetic wave propagation simulation software.
 """
 
 import gprMax.config as config
-from .eigenmode_config import EigenmodeTrackingConfig
 
 from ._version import __version__
+from .dgtd.user_objects import (
+    DGTDConvergence,
+    DGTDDomain,
+    DGTDMesh,
+    DGTDMeshRefinement,
+    DGTDSolver,
+    GmshGeometry,
+    SubGridDGTD,
+)
+from .eigenmode_config import EigenmodeTrackingConfig
 from .gprMax import run as run
 from .ntff import (
     ExperimentalMask,
@@ -57,7 +66,6 @@ from .studies import (
     combine_embedded_modal_responses,
     modal_array_weights,
 )
-from .dgtd.user_objects import DGTDConvergence, DGTDDomain, DGTDMesh, DGTDSolver, GmshGeometry, SubGridDGTD
 from .subgrids.user_objects import SubGridHSG
 from .user_objects.cmds_geometry.add_grass import AddGrass
 from .user_objects.cmds_geometry.add_surface_roughness import AddSurfaceRoughness
@@ -112,8 +120,8 @@ from .user_objects.cmds_multiuse import (
     Waveform,
 )
 from .user_objects.cmds_output import (
-    EigenmodeFieldOutput,
     SAR,
+    EigenmodeFieldOutput,
     GeometryObjectsWrite,
     GeometryView,
     KSIRAntennaPorts,

@@ -501,7 +501,7 @@ class Model:
             from gprMax.dgtd.runtime import DGGeometry
 
             if getattr(grid, "dgtd_geometry", None) is None:
-                grid.dgtd_geometry = DGGeometry(grid)
+                grid.dgtd_geometry = DGGeometry.prepare(grid)
             else:
                 # A reused mesh can have moving sources in a new shot.
                 grid.dgtd_geometry.link.check_ownership(grid)
@@ -540,8 +540,9 @@ class Model:
             logger.info("Written DGTD geometry: %s and %s", path, preview)
             dgtd_output = True
         if self.eigenmode_field_outputs:
-            from gprMax.eigenmode_field_output import write_eigenmode_fields
             from pathlib import Path
+
+            from gprMax.eigenmode_field_output import write_eigenmode_fields
 
             directory = Path(config.get_model_config().output_file_path).parent
             for filename, ports in self.eigenmode_field_outputs:

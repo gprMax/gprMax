@@ -862,6 +862,85 @@ inside ``make_scene`` before returning the scene.
    g.run(scenes=[make_scene()], outputfile="monopole_cuda",
          gpu=[0], gpu_precision="double")
 
+.. _dgtd-mesh-refinement:
+
+Automatic mesh refinement
+=========================
+
+To concentrate elements around an excited feature, enable
+``mesh_refinement`` on the solver. Keep your chosen mesh preset and
+explicit size controls on the region. For example, the inset antenna uses
+
+.. code-block:: python
+
+   region.add(g.DGTDMesh(preset="fine", max_frequency=10e9))
+   region.add(g.DGTDSolver(time_integrator="lts-ab3", mesh_refinement=True))
+
+During ``g.run``, the solver builds the requested mesh and runs a short
+P1 pilot on the ``extremely_coarse`` preset. It samples up to 33 field
+states, ranks the physical tetrahedra and uses the strongest 1% to
+set local sizes. The pilot uses the same CAD and meshing frequency.
+Virtual guides and the main DG absorbing layers are excluded from ranking.
+A standalone pilot uses RK4. A DGTD subgrid uses Verlet on a separate
+copy of its Yee host, with the same host excitation and time step.
+
+Gmsh regenerates the original CAD with local targets in addition to the
+requested production sizes. The solver checks the resulting element count,
+stable step and estimated work against the original mesh. It keeps the
+last accepted mesh if the pilot has no localized signal, the proposed
+mesh is unchanged or a budget is exceeded. The final simulation starts
+from zero with the requested field order, time integrator, loads and
+monitors. With fixed geometry, subsequent shots reuse that mesh.
+
+.. figure:: ../../testing/dgtd/mesh_refinement/pilot.png
+   :alt: Inset-fed patch, pilot marks and selected open PEC edges
+
+   The pilot found both inner ends of the feed slots. The dashed boxes
+   count hits after the solve.
+
+.. figure:: ../../testing/dgtd/mesh_refinement/mesh.png
+   :alt: Original and automatically refined meshes around the two slots
+
+   The local element count more than tripled while the entire mesh grew
+   by 5.7%. The smallest step decreased from 0.0314 to 0.0186 ps.
+
+To rerun the comparison on CUDA from the repository root, use
+
+.. code-block:: console
+
+   python testing/dgtd/mesh_refinement/run_dgtd.py --gpu 0
+   python testing/dgtd/mesh_refinement/plot.py --runs runs/mesh_refinement
+
+The local scores identify field variation. Check convergence of the
+quantity you need, such as a complex port response or a radiation pattern.
+A short pilot can miss a delayed pulse or an unresolved feature. Increase
+the pilot duration or resolution when needed. Use a named terminal gap
+and a PML thickness in metres to hold these physical dimensions fixed.
+Use a time window in seconds for equal-duration comparisons.
+
+.. code-block:: python
+
+   refinement = g.DGTDMeshRefinement(
+       pilot_preset="coarse", pilot_duration=1e-9, max_passes=2,
+       fraction=0.015, target_size=0.7e-3, max_work_ratio=2.0,
+   )
+   region.add(g.DGTDSolver(mesh_refinement=refinement))
+
+Use this solver declaration in place of the first one. Local refinement
+requires native solids or a ``.geo`` file with a physics sizing preset.
+A fixed ``.msh`` file and CAD-only sizing cannot be refined. Geometry-only
+previews show the requested mesh before the pilot.
+
+In HDF5, ``/dgtd/mesh_refinement`` records the original mesh hash,
+tetrahedron count, smallest integration step, work limit and total
+refinement time. Each ``pass_1``, ``pass_2``, … subgroup gives the
+acceptance decision and reason. A completed pilot records its elapsed
+wall time in ``pilot_seconds`` and stores the marked
+cell centres in ``marked_centers`` and their RMS ``scores``. The
+``targets`` dataset lists the added points as (x, y, z, size), all in
+global metres. The mesh arrays directly under ``/dgtd`` belong to the
+production solve.
+
 Field probes and snapshots
 ==========================
 
@@ -1197,9 +1276,46 @@ Add this command when changing the polynomial representation, time update or bac
    * - ``convergence``
      - ``None``
      - Optional ``DGTDConvergence`` policy for a standalone domain. A coupled DGTD subgrid follows its Yee host through the host time window.
+   * - ``mesh_refinement``
+     - ``False``
+     - ``True`` runs one automatic pilot. Pass a ``DGTDMeshRefinement`` object to change the controls.
    * - ``rcs_incident_floor_db``
      - ``-40``
      - Finite, nonpositive incident power threshold in dB relative to the full-band peak. Applies to native DGTD RCS.
+
+DGTDMeshRefinement
+------------------
+
+Use with ``DGTDSolver(mesh_refinement=...)``. See :ref:`dgtd-mesh-refinement`.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 23 19 58
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``pilot_preset``
+     - ``"extremely_coarse"``
+     - Any named ``DGTDMesh`` preset. The pilot uses its own sizes and keeps the production frequency and Yee matching setting.
+   * - ``max_passes``
+     - ``1``
+     - Positive integer. Each pass runs a fresh pilot and proposes a new mesh. Extra passes include earlier local sizes. The first rejected pass ends refinement.
+   * - ``pilot_duration``
+     - ``None``
+     - Positive seconds. Automatic sizing uses the source timing, frequency or modal bandwidth and a propagation estimate. The pilot stops within its available record.
+   * - ``indicator``
+     - ``"auto"``
+     - Automatic selection uses magnetic divergence for standalone domains and field gradients for subgrids. It maps marks onto nearby open PEC edges or a closed PEC surface where available. Explicit ``"divergence"`` or ``"gradient"`` applies sizes at cell centres.
+   * - ``fraction``
+     - ``0.01``
+     - Fraction of eligible pilot cells to select, in (0, 1].
+   * - ``target_size``
+     - ``None``
+     - Positive local size in metres. Automatic selection uses 40% of the wall target in a standalone domain and 60% in a subgrid. Subsequent automatic targets shrink by 20% per pass. The ``min_size`` floor still applies.
+   * - ``max_work_ratio``
+     - ``2.0``
+     - Factor of at least one. Limits the candidate's element count, inverse fine step and estimated DG element updates per simulated second relative to the original mesh. Each limit applies separately. The estimate accounts for local strides. Meshing, pilot cost and actual elapsed time are outside this estimate.
 
 DGTDConvergence
 ---------------

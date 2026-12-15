@@ -44,16 +44,49 @@ def _local_materials(grid, region):
 class DGGeometry:
     """Mesh and coupling operators shared by geometry-only and time-domain runs."""
 
-    def __init__(self, grid):
+    @classmethod
+    def prepare(cls, grid):
+        """Select the production mesh before exporting modes or binding a backend."""
+        from .mode_output import export_port_fields
+
+        region = grid.dgtd_region
+        if hasattr(grid, "dgtd_pilot_targets"):
+            return cls(grid, targets=grid.dgtd_pilot_targets)
+        geometry = cls(grid)
+        if region.solver.mesh_refinement and not config.sim_config.geometry_only:
+            from .refinement import pilot_settings, refine, subgrid_pilot
+
+            policy, mesh, solver = pilot_settings(region, grid.dgtd.mesh_sizing.max_frequency)
+            template = grid.dgtd_pilot_template
+            del grid.dgtd_pilot_template
+            geometry = refine(
+                policy,
+                grid.dgtd,
+                geometry,
+                lambda targets: subgrid_pilot(policy, mesh, solver, targets, template),
+                lambda targets: cls(grid, targets=targets),
+            )
+        export_port_fields(
+            region.runtime_children,
+            geometry.op,
+            grid.dt,
+            config.get_model_config().output_file_path,
+        )
+        return geometry
+
+    def __init__(self, grid, *, targets=None):
         spec = grid.dgtd
         region = grid.dgtd_region
         materials = _local_materials(grid, region)
         self.mesh = mesh = read_mesh(
-            spec, grid.dl, materials=materials, export=config.sim_config.args.geometry_only
+            spec,
+            grid.dl,
+            materials=materials,
+            export=config.sim_config.args.geometry_only,
+            targets=targets,
         )
         eps0 = config.sim_config.em_consts["e0"]
         from .lts import backing_jump_limit, verlet_strides
-        from .mode_output import export_port_fields
         from .vector_port import backing_profile
         from .virtual_guide import attach_virtual_guides
 
@@ -61,6 +94,7 @@ class DGGeometry:
         self.op = op = DGOperator(
             mesh, spec, materials, grid.surface_impedance_models, eps0, config.m0
         )
+        op.mesh = mesh
         self.integrator = spec.time_integrator
         # Preserve impedance indices for the aperture solver and the wall
         # midpoint maps. Interior faces and ideal walls use centered traces.
@@ -93,9 +127,6 @@ class DGGeometry:
             span = int(self.strides.max())
             self.steps = ((self.steps + span - 1) // span) * span
             self.dt = grid.dt / (2 * self.steps)
-        export_port_fields(
-            region.runtime_children, op, grid.dt, config.get_model_config().output_file_path
-        )
         self.mesh_output = MeshOutput(
             region.id, mesh, spec, op, materials, grid.surface_impedance_models
         )
@@ -163,9 +194,13 @@ class DGTDRuntime:
         edge_rhs = rhs[op.size :]
         self.ports = self.ntff = None
         self.incident = []
-        self.field_monitors = None
+        self.pilot = getattr(grid, "dgtd_pilot", None)
+        self.field_monitors = self.pilot
         self.host_dt = grid.dt
         region = grid.dgtd_region
+        if self.pilot is not None or region.runtime_children:
+            self.sample_count, self.iterations = 0, grid.iterations
+            self.native_fields = volume.reshape((op.k, op.n, 6))
         if region.runtime_children:
             from gprMax.user_objects import cmds_multiuse as multi
             from gprMax.user_objects import cmds_output as output
@@ -234,8 +269,6 @@ class DGTDRuntime:
                 self.ntff = None
             self.geometry = geometry
             self.study = config.sim_config.study if hasattr(grid, "dgtd_case_children") else None
-            self.sample_count, self.iterations = 0, grid.iterations
-            self.native_fields = volume.reshape((op.k, op.n, 6))
 
         trace = backend.zeros(link.drive.shape[0])
         flux = None if isinstance(backend, CUDA) else backend.zeros(op.k * 4 * op.nf * 6)
@@ -487,7 +520,7 @@ class DGTDRuntime:
         for action in self.filter_readout:
             action()
         self.write_h()
-        if sampling and self.sample_count == self.iterations:
+        if sampling and self.pilot is None and self.sample_count == self.iterations:
             self._finish_native()
         for action in self.sample["H"]:
             action()

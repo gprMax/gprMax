@@ -131,6 +131,18 @@ Placing and meshing the box
    Each matched coupling surface needs four straight Cartesian edges.
    The interior mesh follows the material geometry in either case.
 
+For :ref:`dgtd-mesh-refinement`, set ``mesh_refinement=True`` on the
+subgrid solver. A separate Yee model drives a short P1 Verlet pilot,
+including sources outside the DGTD region. The main Yee grid spacing,
+host time step and ``match_yee`` choice stay fixed. The accepted mesh
+has its own DGTD substep count. The production run starts with fresh
+fields and material, port and PML histories. The additional pilot host
+requires memory and setup time, even for a small DGTD region.
+
+.. code-block:: python
+
+   region.add(g.DGTDSolver(time_integrator="lts-verlet", mesh_refinement=True))
+
 To inspect the matched mesh before solving, run the following command.
 
 .. code-block:: console

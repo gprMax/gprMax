@@ -147,7 +147,7 @@ def _boundary_samples(gmsh, dim, maximum, limits):
     return trees
 
 
-def _generate_graded_mesh(gmsh, sizing):
+def _generate_graded_mesh(gmsh, sizing, targets=None):
     limits, report = _entity_sizes(gmsh, sizing)
     # Gmsh applies its global factor after invoking the callback. Work in actual
     # CAD lengths so a coarse global factor cannot override a wavelength cap.
@@ -169,6 +169,12 @@ def _generate_graded_mesh(gmsh, sizing):
     report["curvature_points"] = curvature
     slope = sizing["growth_rate"] - 1
     trees = []
+    if targets is not None:
+        from scipy.spatial import cKDTree
+
+        points = np.load(targets, allow_pickle=False)
+        for size in np.unique(points[:, 3]):
+            trees.append((size, cKDTree(points[points[:, 3] == size, :3])))
 
     def target(dim, tag, x, y, z, cad_size):
         size = min(factor * cad_size, limits.get((dim, tag), maximum), maximum)
@@ -216,7 +222,7 @@ def _generate_graded_mesh(gmsh, sizing):
     return report
 
 
-def extract(path, spacing=None, labels=(), export=None, sizing=None, solid_cad=None):
+def extract(path, spacing=None, labels=(), export=None, sizing=None, solid_cad=None, targets=None):
     import gmsh
 
     gmsh.initialize([], readConfigFiles=False)
@@ -245,7 +251,7 @@ def extract(path, spacing=None, labels=(), export=None, sizing=None, solid_cad=N
             if sizing is None:
                 gmsh.model.mesh.generate(3)
             else:
-                sizing_report = _generate_graded_mesh(gmsh, sizing)
+                sizing_report = _generate_graded_mesh(gmsh, sizing, targets)
         node_ids, coordinates, _ = gmsh.model.mesh.getNodes()
         permutation = np.argsort(node_ids)
         ordered_ids = node_ids[permutation]
