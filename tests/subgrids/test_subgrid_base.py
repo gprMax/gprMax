@@ -134,9 +134,7 @@ class TestPmlThickness:
         assert all(v == 0 for v in sg.pmls["thickness"].values())
 
     def test_equal_resolution_mode_forces_zero_thickness(self, subgrid_kwargs):
-        sg = SubGridHSGGrid(
-            **{**subgrid_kwargs, "ratio": 1, "subgrid_pml_thickness": 10}
-        )
+        sg = SubGridHSGGrid(**{**subgrid_kwargs, "ratio": 1, "subgrid_pml_thickness": 10})
         assert all(v == 0 for v in sg.pmls["thickness"].values())
 
 
@@ -272,6 +270,20 @@ class TestInheritsFdtdGrid:
         sg = make_subgrid()
         sg.calculate_dt()
         assert sg.dt == pytest.approx((DL / 3) / (c * np.sqrt(3)))
+
+
+class TestSubgridValidationErrors:
+    def test_add_unsupported_object_carries_reason_and_logs_error(self, caplog):
+        from gprMax.subgrids.user_objects import SubGridHSG
+
+        subgrid = SubGridHSG()
+        with caplog.at_level("ERROR", logger="gprMax.subgrids.user_objects"):
+            with pytest.raises(ValueError, match="can not be added to a sub grid"):
+                subgrid.add(object())
+
+        assert len(caplog.records) == 1
+        assert caplog.records[0].levelname == "ERROR"
+        assert caplog.records[0].exc_info is None
 
 
 pytestmark = pytest.mark.unit
