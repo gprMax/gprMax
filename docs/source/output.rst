@@ -482,6 +482,11 @@ columns from an existing aggregate file and replaces the newly evaluated
 columns; an incompatible existing file is rejected rather than mixed with new
 results.
 
+Port and eigenmode aggregates record a versioned ``RestartIdentity`` derived
+from the built model and study definition. Resume with the original model and
+case schedule. Run all cases again to replace an aggregate from an older
+version that lacks this identity, or to use changed inputs.
+
 Every eigenmode-study case instead contains
 ``study/eigenmode_response``. ``InputPort`` and ``InputMode`` identify the
 nominal incident modal channel. ``incident`` and ``outgoing`` contain the
