@@ -51,7 +51,7 @@ class TestMainValidation:
             main(["gaussian", "1", "1e9", "6e-9", "0", "-save"])
 
     def test_rejects_a_non_positive_time_window(self):
-        with pytest.raises(ValueError, match="Time window"):
+        with pytest.raises(ValueError, match="Number of iterations must be greater than zero"):
             main(["gaussian", "1", "1e9", "0", "1.926e-12", "-save"])
 
     def test_rejects_an_infinite_time_window(self):
@@ -161,6 +161,17 @@ class TestCheckTimewindow:
     def test_rejects_a_non_positive_time_step(self, dt):
         with pytest.raises(ValueError, match="Time step must be finite and greater than zero"):
             check_timewindow("6e-9", dt)
+
+    @pytest.mark.parametrize("timewindow", ["0", "-5", 0, -5])
+    def test_rejects_a_non_positive_iteration_count(self, timewindow):
+        with pytest.raises(ValueError, match="Number of iterations must be greater than zero"):
+            check_timewindow(timewindow, 1.926e-12)
+
+    def test_zero_seconds_still_reports_the_time_window_error(self):
+        with pytest.raises(
+            ValueError, match="Time window must have a finite value greater than zero"
+        ):
+            check_timewindow("0.0", 1.926e-12)
 
     def test_valid_window_still_accepted(self):
         timewindow, iterations = check_timewindow("6e-9", 1.926e-12)
