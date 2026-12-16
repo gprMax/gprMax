@@ -74,7 +74,126 @@ We use GitHub issues to track bugs and features. Report them by opening a [new i
 
 ## Code review process
 
-The Pull Request reviews are done frequently. Try to explain your PR as much as possible using our template. Also, please make sure you respond to our feedback/questions about the PR.
+Use the [pull request template](.github/pull_request_template.md) to explain the
+problem, the change and its validation. Keep changes focused and prefer a simple,
+readable fix over unrelated refactoring or new dependencies. Discuss substantial
+features, changes to numerical methods or changes to accepted inputs with the
+maintainers before implementing them.
+
+A draft PR is welcome for early discussion. Mark it ready for review when the
+implementation and the available validation are complete, with any remaining
+test or hardware requirements stated explicitly. Respond to review questions and
+update the evidence when the implementation changes.
+
+### Evidence required for a change
+
+Validation must be proportionate to what the change can affect. A documentation
+correction does not require a solver test campaign, but a small change to a
+numerical kernel may do so. For a bug fix, provide:
+
+1. A minimal reproducer and the expected behaviour. Explain why the existing
+   behaviour is incorrect, rather than assuming that an unusual input is invalid.
+2. A regression test that fails before the fix and passes afterwards, plus valid
+   neighbouring cases that must keep working. If an automated reproducer is not
+   practical, explain why and provide a repeatable validation procedure.
+3. Exact test commands, the tested commit, relevant environment and build details,
+   and the observed results. Distinguish tests actually run from proposed tests,
+   skipped tests and results reported by someone else. Rebuild compiled extensions
+   when their sources change; a new checkout alone is not a new binary.
+4. A compatibility assessment: identify changes to accepted inputs, geometry,
+   source and receiver behaviour, numerical results, seeded reproducibility,
+   output files or downstream processing. Document intentional changes and add
+   release notes where appropriate.
+
+For new functionality, provide tests of the intended behaviour and its interaction
+with existing functionality. Do not update reference results or relax tolerances
+merely to make tests pass: explain the physical or numerical reason for any change
+and justify the acceptance criteria.
+
+### Choosing the validation
+
+Test the paths affected by the implementation, including shared code, not only
+the example that originally failed. In particular:
+
+* **Input and geometry changes:** check valid as well as invalid inputs, API and
+  hash commands where applicable, cell placement and rounding, rigid/averaged
+  components, and relevant 2D, 3D and subgrid cases. Do not reject previously valid
+  models without an explicit compatibility decision.
+* **Physics, sources and boundaries:** use an appropriate analytical solution,
+  established physical benchmark or independently justified invariant. Check
+  relevant polarisations, faces, source timing, ports and boundary interactions.
+  Backend agreement alone does not establish physical correctness.
+* **Execution and acceleration:** check affected supported CPU, GPU, MPI and
+  subgrid paths. State precision, device and rank configuration where relevant.
+  Do not require unsupported combinations simply to fill a test matrix.
+* **Outputs and toolboxes:** verify identities, dimensions, units, timing and
+  compatibility with the affected readers or plots, not just successful file
+  creation or a plausible-looking image.
+* **Performance changes:** provide comparable measurements with the same model,
+  hardware and precision, and verify that numerical results and peak memory
+  remain acceptable. Separate build/start-up time from solve time when relevant.
+
+If hardware or other resources are unavailable, provide runnable tests and list
+what has not been run. A maintainer may arrange the missing validation; this is
+not a reason to claim support or correctness without evidence. Before merging,
+the maintainer must assess the remaining coverage gaps and record the rationale
+for any accepted limitation. Unresolved correctness concerns block merging.
+
+Passing CI is necessary but not sufficient. The standard checks do not exercise
+every physical configuration or hardware backend. Review the actual jobs, skips
+and results. Investigate failed or cancelled required checks and rerun them;
+do not remove a check or weaken its assertions merely to obtain a green result.
+
+### Responsibilities and review outcomes
+
+Contributors are responsible for understanding their changes and providing the
+validation evidence, including when using AI-assisted tools. Maintainers review
+the reasoning, compatibility and evidence; submission does not transfer the
+responsibility for completing an untested implementation to the maintainers.
+Automated assistance is not independent human approval.
+
+External contributions require maintainer review before merging. Missing evidence
+normally leads to a request for specific tests or a return to draft status.
+Confirmed regressions must be addressed with suitable regression tests and valid
+controls, rather than successive special cases without a coherent explanation.
+Seek an independent domain review for high-risk numerical or physics changes
+where possible, even when the temporary provision below applies.
+
+Maintainers may close a PR that is out of scope, duplicates another solution, has
+unresolved correctness issues, or remains unvalidated after clear feedback. State
+the reason and what evidence or revised approach would allow reconsideration.
+Early drafts and a contributor's lack of particular hardware are not, by
+themselves, reasons to reject a contribution.
+
+### Temporary maintainer self-merge provision
+
+During the current development period, the main maintainers, Antonis Giannopoulos
+and Craig Warren, may merge their own PRs without a second maintainer's approval.
+This exception applies only to these two maintainers; it is not an automatic
+entitlement of every contributor with write or administrator access. Repository
+administrators must keep the approval-bypass permissions restricted to these two
+maintainers. This provision will be reviewed after the next release.
+
+The exception concerns independent approval only. A PR is still required, all
+required checks must pass, appropriate validation and compatibility evidence must
+be recorded, and substantive correctness concerns must be resolved. It does not
+authorise direct pushes to the default branch or bypassing required checks.
+
+Before self-merging, the responsible maintainer must record a sign-off identifying
+the tested final revision and any remaining validation limitations, for example:
+
+> Maintainer self-merge: reviewed revision `<commit SHA>`. Required CI passed;
+> validation and remaining limitations are recorded above. No known correctness
+> blockers remain.
+
+If the revision changes after sign-off, update the review and affected validation
+before merging. Use of the exception is attributable to the human maintainer;
+it does not grant an automated tool independent authority to merge. The exception
+is not a substitute for maintainer review of someone else's contribution.
+
+These are contribution and review requirements. Enforcement of approvals and
+status checks is configured separately in GitHub repository rules; adding this
+document or filling out the PR template does not activate those rules.
 
 ## Community
 
