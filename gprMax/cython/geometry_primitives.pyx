@@ -22,8 +22,6 @@ cimport cython
 cimport numpy as np
 from libc.math cimport ceil, cos, floor, sin, sqrt
 
-np.seterr(divide='raise')
-
 from gprMax.cython.yee_cell_setget_rigid cimport (
     set_rigid_E,
     set_rigid_Ex,

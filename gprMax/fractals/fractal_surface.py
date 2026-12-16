@@ -33,7 +33,14 @@ if TYPE_CHECKING:
     from mpi4py import MPI
 
 logger = logging.getLogger(__name__)
-np.seterr(divide="raise")
+
+
+def _validate_fractal_range(fractalrange) -> None:
+    """Reject zero or non-finite fractal ranges before normalisation."""
+    if not np.isfinite(fractalrange) or fractalrange == 0:
+        raise ValueError(
+            "Fractal surface generation produced a zero or non-finite range; cannot normalise."
+        )
 
 
 class FractalSurface:
@@ -248,6 +255,7 @@ class FractalSurface:
         fractalmin = np.amin(self.fractalsurface)
         fractalmax = np.amax(self.fractalsurface)
         fractalrange = fractalmax - fractalmin
+        _validate_fractal_range(fractalrange)
         self.fractalsurface = (
             self.fractalsurface * ((self.fractalrange[1] - self.fractalrange[0]) / fractalrange)
             + self.fractalrange[0]
@@ -477,6 +485,7 @@ class MPIFractalSurface(FractalSurface):
 
         # Scale the fractal volume according to requested range
         fractalrange = max_value - min_value
+        _validate_fractal_range(fractalrange)
         A = (
             A * ((self.fractalrange[1] - self.fractalrange[0]) / fractalrange)
             + self.fractalrange[0]
