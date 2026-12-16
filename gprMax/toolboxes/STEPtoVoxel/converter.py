@@ -30,6 +30,7 @@ import numpy as np
 from gprMax.material_database import create_database_document, write_database
 from gprMax.toolboxes.GeometryImport.common import (
     build_tag_volume,
+    load_existing_material_database,
     normalise_tag_name,
     unique_normalised_tags,
     validate_material_assignment_entries,
@@ -421,20 +422,12 @@ def _write_material_database(path: Path, materials: Sequence[_Material]) -> list
         validate_material_assignment_name(material.name)
     keys = [_material_key(index, material.name) for index, material in enumerate(materials)]
     if path.exists():
-        try:
-            existing = json.loads(path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as exc:
-            raise ValueError(
-                f"Existing material database {path} is invalid JSON: {exc.msg}"
-            ) from exc
-        if existing.get("database", {}).get("id") != path.stem:
-            raise ValueError(f"Existing material database {path} has the wrong database ID")
-        existing_materials = existing.get("materials")
-        if not isinstance(existing_materials, dict) or list(existing_materials) != keys:
-            raise ValueError(
-                f"Existing material database {path} has material keys that do not match the "
-                "STEP assignments; move it aside before converting the changed geometry"
-            )
+        existing_materials = load_existing_material_database(
+            path,
+            database_id=path.stem,
+            material_keys=keys,
+            assignment_source="STEP assignments",
+        )
         validate_material_assignment_entries(existing_materials)
         return keys
 
