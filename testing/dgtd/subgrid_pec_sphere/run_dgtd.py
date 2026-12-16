@@ -9,7 +9,7 @@ if not __package__:
 
 import gprMax as g
 from testing.dgtd.pec_sphere.sampling import RADIUS
-from testing.dgtd.runner import add_lts_levels, case_parser, run_case
+from testing.dgtd.runner import add_interface_matching, add_lts_levels, case_parser, run_case
 from testing.dgtd.subgrid_pec_sphere.host import (
     CENTER,
     INNER_HI,
@@ -30,6 +30,7 @@ def build_scene(
     integrator="verlet",
     lts_levels=4,
     match_yee=False,
+    interface_matching="none",
     azimuth=0,
     polar_angle=90,
     polarisation=90,
@@ -55,7 +56,7 @@ def build_scene(
     if host_courant is None:
         host_courant = default_courant(dielectric=dielectric is not None)
     scene.add(g.TimeStepStabilityFactor(f=host_courant))
-    region = g.SubGridDGTD(INNER_LO, INNER_HI, id="sphere")
+    region = g.SubGridDGTD(INNER_LO, INNER_HI, id="sphere", interface_matching=interface_matching)
     material = "free_space" if empty else "pec"
     if dielectric is not None:
         if empty or not math.isfinite(dielectric) or dielectric <= 1:
@@ -131,6 +132,7 @@ if __name__ == "__main__":
         help="Debye permittivity increment and relaxation time in ps for --dielectric",
     )
     add_lts_levels(parser)
+    add_interface_matching(parser)
     args = parser.parse_args()
     name = f"dgtd_subgrid_p{args.order}" + ("_empty" if args.empty else "")
     if not args.geometry_only and (args.output / (name + ".h5")).exists():
@@ -144,6 +146,7 @@ if __name__ == "__main__":
         integrator=args.integrator,
         lts_levels=args.lts_levels,
         match_yee=args.match_yee,
+        interface_matching=args.interface_matching,
         azimuth=args.azimuth,
         polar_angle=args.polar_angle,
         polarisation=args.polarisation,

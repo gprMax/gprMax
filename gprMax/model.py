@@ -49,6 +49,17 @@ from gprMax.utilities.utilities import get_terminal_width
 logger = logging.getLogger(__name__)
 
 
+def _warn_spatial_courant(profile, factor):
+    """Warn about the known reflection regression without changing the host clock."""
+    if profile == "spatial-only" and factor <= 0.5:
+        logger.warning(
+            "DGTD spatial-only matching may increase reflection at half Courant "
+            "or below (time step stability factor %g). Consider full Courant "
+            "(factor 1) if your model permits it.",
+            factor,
+        )
+
+
 def _process_memory_bytes(process):
     """Return the best available host-memory estimate for a process.
 
@@ -500,20 +511,20 @@ class Model:
         if getattr(grid, "dgtd", None) is not None:
             from gprMax.dgtd.runtime import DGGeometry
 
+            _warn_spatial_courant(grid.dgtd.interface_matching, self.dt_mod)
+            # Include the HSG coupling surfaces in the choice of interface width.
+            grid.dgtd_hsg_bounds = [
+                (
+                    np.array((sg.i0, sg.j0, sg.k0)) - sg.is_os_sep,
+                    np.array((sg.i1, sg.j1, sg.k1)) + sg.is_os_sep,
+                )
+                for sg in self.subgrids
+            ]
             if getattr(grid, "dgtd_geometry", None) is None:
                 grid.dgtd_geometry = DGGeometry.prepare(grid)
-            else:
-                # A reused mesh can have moving sources in a new shot.
-                grid.dgtd_geometry.link.check_ownership(grid)
-            link = grid.dgtd_geometry.link
-            for sg in self.subgrids:
-                lo = np.array((sg.i0, sg.j0, sg.k0)) - sg.is_os_sep
-                hi = np.array((sg.i1, sg.j1, sg.k1)) + sg.is_os_sep
-                if np.all(link.lo - 1 <= hi) and np.all(link.hi + 1 >= lo):
-                    raise ValueError(
-                        "The DGTD subgrid or its one-cell exterior layer overlaps a Yee subgrid "
-                        "(SubGridHSG)"
-                    )
+            elif not grid.dgtd_geometry.link.can_reuse(grid):
+                # Moving sources can change the available exterior on a reused mesh.
+                grid.dgtd_geometry.bind_interface(grid)
         # Check the actual moved sources and the resolved DG mesh bounds.
         if grid.ntff_monitors:
             from gprMax.ntff.interface import validate_ntff_source_enclosure

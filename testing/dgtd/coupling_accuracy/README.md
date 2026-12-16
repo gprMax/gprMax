@@ -1,5 +1,12 @@
 # DGTD subgrid accuracy
 
+For a full-Courant comparison, run the reflection command twice with
+`--host-courant 1`, separate `--output` directories and
+`--interface-matching none` or `--interface-matching spatial-only`.
+The benchmark defaults to `none` to reproduce its geometric Whitney reference.
+The reflection CSV records the requested and resolved settings. The projection
+test uses the same Whitney trace for both mass choices.
+
 These checks use the P2 mesh and the 2–5 GHz frequency band of the
 [sphere benchmark](../subgrid_pec_sphere/README.md). Run them from the repository root.
 

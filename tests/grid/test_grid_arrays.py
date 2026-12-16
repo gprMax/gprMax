@@ -195,6 +195,17 @@ class TestResetFields:
 
 
 class TestMemoryEstimates:
+    def test_matched_yee_curl_reserves_private_material_lookup(self, make_grid):
+        from types import SimpleNamespace
+
+        grid = make_grid(nx=12, ny=14, nz=15, pml_thickness=0)
+        ordinary = grid.mem_est_basic()
+        grid.dgtd = SimpleNamespace(interface_matching="none")
+        assert grid.mem_est_basic() == ordinary
+        for profile in ("auto", "spatial-only"):
+            grid.dgtd.interface_matching = profile
+            assert grid.mem_est_basic() == ordinary + grid.ID.nbytes
+
     def test_basic_matches_hand_arithmetic(self, make_grid):
         nx = ny = nz = 4
         g = make_grid(nx=nx, ny=ny, nz=nz, pml_thickness=0)

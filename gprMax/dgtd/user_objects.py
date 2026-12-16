@@ -13,6 +13,7 @@ from . import (
     _MeshSizing,
     _RegionSpec,
     _validate_courant,
+    _validate_interface_matching,
     _validate_lts_levels,
 )
 
@@ -431,6 +432,7 @@ class _Region:
             courant=self.solver.courant,
             mesh_sizing=sizing,
             match_yee=self.mesh.match_yee,
+            interface_matching=getattr(self, "interface_matching", "none"),
             bounds=None if self.p1 is None else (self.p1, self.p2),
         )
 
@@ -518,7 +520,19 @@ class SubGridDGTD(_Region):
     Boundary electric edges and adjacent exterior magnetic samples share the
     fine clock. The adjacent layer of Yee cells needs a homogeneous,
     lossless, isotropic, nondispersive medium.
+
+    interface_matching="auto" uses three rows of matched Yee masses
+    at full Courant with cubic cells, uniform Verlet and sufficient
+    vacuum clearance. Otherwise it uses the one-layer Whitney coupling.
+    "spatial-only" requires the matching stencil and "none" disables it.
+    All settings retain the Whitney trace. DGTDMesh(match_yee=...)
+    controls boundary triangulation independently.
     """
+
+    def __init__(self, p1=None, p2=None, id="dgtd", *, interface_matching="auto"):
+        super().__init__(p1, p2, id)
+        _validate_interface_matching(interface_matching)
+        self.interface_matching = interface_matching
 
     def _time_integrator(self):
         choice = self.solver.time_integrator

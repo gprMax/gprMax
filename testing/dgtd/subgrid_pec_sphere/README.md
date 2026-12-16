@@ -1,5 +1,12 @@
 # Mie scattering by a sphere in a DGTD subgrid
 
+The archived benchmark uses geometric Whitney masses. The benchmark runner
+defaults to `--interface-matching none` to reproduce that reference.
+For a matched run, use `--host-courant 1 --interface-matching spatial-only`
+with uniform Verlet and a separate `--output` directory. The solver default
+`auto` can also be selected explicitly. Check the resolved value in the
+`interface_matching` attribute of `/dgtd` before comparing runs.
+
 A plane wave illuminates a 16 mm radius PEC sphere inside a 120 mm Yee box. The DGTD subgrid fits the sphere with P2 DG fields on tetrahedra. A separate FDTD reference voxelizes the same sphere on a 3:1 refined Yee grid. Both runs use the full host Courant factor (1.0) and measure the scattered field on the same exterior Yee near-to-far-field surface and compare it with the analytical Mie solution.
 
 ![Angular RCS error from 2 to 5 GHz and the 3.5 GHz H-plane cut](comparison.png)

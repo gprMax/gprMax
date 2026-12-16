@@ -8,6 +8,7 @@ import argparse
 from pathlib import Path
 
 import gprMax
+from gprMax.dgtd import INTERFACE_MATCHING
 
 
 def scene(
@@ -17,12 +18,12 @@ def scene(
     *,
     conductivity=0.0,
     integrator="verlet",
-    lts_levels=4
+    lts_levels=4,
+    interface_matching="auto",
 ):
     model = gprMax.Scene()
     model.add(gprMax.Domain(p1=(0.09,) * 3))
     model.add(gprMax.Discretisation(p1=(0.003,) * 3))
-    model.add(gprMax.TimeStepStabilityFactor(f=0.5))
     model.add(gprMax.TimeWindow(iterations=200))
     model.add(gprMax.PMLThickness(thickness=5))
     model.add(gprMax.OMPThreads(4))
@@ -31,7 +32,9 @@ def scene(
         gprMax.HertzianDipole(p1=(0.024, 0.042, 0.042), polarisation="z", waveform_id="pulse")
     )
     model.add(gprMax.Rx(p1=(0.060, 0.042, 0.042), id="transmitted"))
-    subgrid = gprMax.SubGridDGTD(p1=(0.036,) * 3, p2=(0.048,) * 3)
+    subgrid = gprMax.SubGridDGTD(
+        p1=(0.036,) * 3, p2=(0.048,) * 3, interface_matching=interface_matching
+    )
     subgrid.add(gprMax.GmshGeometry(Path(__file__).with_suffix(".geo"), length_scale=1e-3))
     subgrid.add(
         gprMax.DGTDMesh(
@@ -82,6 +85,7 @@ if __name__ == "__main__":
         default=4,
         help="Maximum number of local step sizes for LTS (default 4)",
     )
+    parser.add_argument("--interface-matching", choices=INTERFACE_MATCHING, default="auto")
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     backend = {} if args.gpu is None else {"gpu": [args.gpu]}
@@ -94,6 +98,7 @@ if __name__ == "__main__":
                 conductivity=args.conductivity,
                 integrator=args.integrator,
                 lts_levels=args.lts_levels,
+                interface_matching=args.interface_matching,
             )
         ],
         outputfile=args.output,

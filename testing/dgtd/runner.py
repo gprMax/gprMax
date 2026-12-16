@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 
 import gprMax as g
-from gprMax.dgtd import STANDALONE_INTEGRATORS, SUBGRID_INTEGRATORS
+from gprMax.dgtd import INTERFACE_MATCHING, STANDALONE_INTEGRATORS, SUBGRID_INTEGRATORS
 
 
 def case_parser(script, description):
@@ -21,6 +21,15 @@ def case_parser(script, description):
         "--geometry-only", action="store_true", help="Build geometry without time stepping"
     )
     return parser
+
+
+def add_interface_matching(parser):
+    parser.add_argument(
+        "--interface-matching",
+        choices=INTERFACE_MATCHING,
+        default="none",
+        help="Yee interface matching (benchmark default: none for a fixed Whitney reference)",
+    )
 
 
 def add_lts_levels(parser):

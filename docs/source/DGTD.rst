@@ -269,37 +269,163 @@ placed mesh. The same placement applies to an imported ``.msh``.
 Feed
 ====
 
-Once the coax geometry is defined, add an ``EigenmodePort`` across its
-uniform bore, 6 mm below the ground disk. This cross section is the
-**port reference plane**. The excitation launches a wave toward the
-antenna. The port projects the electric and magnetic fields at that plane to
-separate the incident and reflected waves. The reflected amplitude divided
-by the incident amplitude gives :math:`S_{11}`.
+Choose the feed according to where you want to measure reflection. A
+short antenna gap gives one voltage and one current. A cross section of
+coax or waveguide can carry several modes, each with its own incident
+and reflected waves. Moving the reference from the gap to a plane in
+the feed line also includes propagation along the intervening line.
 
-The fundamental wave in this feed has electric and magnetic fields
-transverse to the cable axis, hence its name **TEM**. The eigenmode port
-finds this mode from Maxwell's equations on the meshed cross-section.
-For this two-conductor feed it also integrates the electric field from the
-pin to the shield. That voltage and the modal power give the characteristic
-impedance of the line in ohms.
+.. list-table::
+   :header-rows: 1
+   :widths: 30 42 28
 
-Two lengths locate the termination. The 5 mm ``pml_backing`` absorbs waves in
-the shielded extension. The 2 mm ``launch_offset`` separates the source sheet
-from the plane where the modal amplitudes are measured. Keep enough straight
-guide behind that plane for both lengths. Native CAD inserts the two planes
-before meshing. An imported mesh must already contain the cuts. A standalone
-port can use RK4, AB3 or LTS-AB3. A DGTD subgrid can use either
-Verlet or LTS-Verlet with the same port.
-``VoltageSource`` and ``TransmissionLine`` describe lumped terminals.
-For a mesh-convergence study, give a lumped terminal a named physical gap
-volume so that its dimensions stay fixed during refinement.
+   * - Feed method
+     - Use it when
+     - Reference
+   * - :ref:`Transmission-line port <dgtd-line-feed>`
+     - You know the line impedance and incident pulse.
+     - Antenna gap
+   * - :ref:`Voltage source <dgtd-voltage-feed>`
+     - You know the generator voltage and series resistance, or want to prescribe the gap voltage.
+     - Antenna gap
+   * - :ref:`Network terminal <dgtd-network-feed>`
+     - A circuit drives or terminates the gap.
+     - Circuit connection
+   * - :ref:`Eigenmode port <dgtd-eigenmode-port>`
+     - You model the feed geometry and need the fields or scattering amplitudes of individual modes.
+     - Guide cross section
 
-Read the following declarations in order. ``EigenmodeBand`` lists the
-frequencies for analysis. ``EigenmodePort`` selects the triangles and points
-toward the antenna along +z. Its aperture extends just beyond the 4.6 mm
-bore radius to include every rim triangle. ``Waveform`` supplies the
-broadband 4.5 GHz Ricker pulse. ``EigenmodeExcitation`` drives mode 1 of
-port 1 with that pulse.
+Add the feed to the ``DGTDDomain`` or ``SubGridDGTD`` that contains
+it. The examples below call that region ``region``. The HDF5 paths below start
+at the file root for a standalone run and at ``/dgtd`` for
+a subgrid. For illumination from outside the antenna, see
+:ref:`dgtd-scattered-plane-wave`.
+
+The first three methods use the same gap definition. Suppose an imported
+mesh labels the air between two conductors ``feed_gap``. The point in the example
+lies inside the gap. The conductors face each other along :math:`z`.
+Define the waveform once, then choose one of the three gap feeds.
+
+.. code-block:: python
+
+   gap = dict(p1=(0.040, 0.040, 0.0308), polarisation="z", gap="feed_gap")
+   region.add(g.Waveform(id="pulse", wave_type="ricker", amp=1, freq=4.5e9))
+
+DGTD computes :math:`V=-L\langle E_z\rangle` from the gap length
+:math:`L` along the polarization axis and the volume average of the field.
+If you omit ``gap``, the tetrahedron containing ``p1`` defines both the
+length and the average. Use a named volume to keep the physical feed
+dimensions fixed when refining the mesh.
+
+.. _dgtd-line-feed:
+
+Transmission-line port
+----------------------
+
+Use ``TransmissionLine`` to connect a matched, semi-infinite line
+directly to the gap. The waveform gives the incident voltage
+:math:`V^+` at the gap. The positive ``resistance`` sets the
+characteristic impedance :math:`Z_0` in ohms.
+
+.. code-block:: python
+
+   region.add(g.TransmissionLine(**gap, resistance=50, waveform_id="pulse"))
+
+The reflected voltage is :math:`V^-=V-V^+`. The current into the antenna
+is :math:`I=(2V^+-V)/Z_0`. For example, a matched 50 Ω load returns no
+wave, so the gap voltage equals the incident pulse.
+
+The first line writes ``Vinc``, ``Iinc``, ``Vtotal`` and ``Itotal``
+under ``tls/tl1``. To read its reflection spectrum from an open HDF5
+file ``out`` for a standalone run, select the frequencies with adequate
+incident signal and mesh resolution.
+
+.. code-block:: python
+
+   line = out["tls/tl1"]
+   valid = line["valid_S11"][:].astype(bool)
+   frequency = line["frequency"][:][valid]
+   s11 = line["S11"][:][valid]
+
+For a subgrid, use ``out["dgtd/tls/tl1"]``. Inspect ``source_valid``
+and ``mesh_valid`` separately to see why a frequency was excluded.
+
+.. _dgtd-voltage-feed:
+
+Voltage source
+--------------
+
+Use ``VoltageSource`` when the specified waveform is the generator’s
+open-circuit voltage :math:`V_g`. With a positive series resistance
+:math:`R`, the current into the antenna is :math:`I=(V_g-V)/R`.
+
+.. code-block:: python
+
+   region.add(g.VoltageSource(**gap, resistance=50, waveform_id="pulse", id="feed"))
+
+A 1 V generator with 50 Ω series resistance delivers 0.5 V to a matched
+50 Ω load. To reproduce the preceding line drive with this source, double
+the waveform amplitude and set :math:`R=Z_0`. This factor of two matters
+when comparing absolute fields from the two feeds.
+
+Set ``resistance=0`` to impose the gap voltage during the drive interval.
+For this hard source, ``reference_impedance`` sets the wave decomposition
+for reporting :math:`S_{11}` and defaults to 50 Ω. A finite-resistance
+source uses its series resistance. Read ``Vgenerator``, ``Vtotal``,
+``Itotal``, ``Zin`` and ``S11`` under ``ports/feed``. Apply ``valid_S11``
+to the reflection spectrum. For a hard source, use ``time_current`` for
+the current samples if the run ends before a final current evaluation.
+
+.. _dgtd-network-feed:
+
+Network terminal
+----------------
+
+Use ``NetworkTerminal`` for a frequency-dependent feed or load. In this
+example the antenna sees a 50 Ω resistor in parallel with a 1 pF
+capacitor. ``RationalNetwork`` defines the admittance and
+``NetworkTerminal`` connects it to the gap.
+
+.. code-block:: python
+
+   region.add(g.RationalNetwork(id="rc", conductance=1 / 50, capacitance=1e-12))
+   region.add(g.NetworkTerminal(**gap, network_id="rc", id="feed"))
+   region.add(g.NetworkExcitation(terminal_id="feed", waveform_id="pulse"))
+   region.add(g.NetworkPort(terminal_id="feed", reference_impedance=50))
+
+Omit ``NetworkExcitation`` to leave a passive termination on a second
+feed. Include ``NetworkPort`` to record voltage, current and spectra
+under ``ports/feed``. Its ``reference_impedance`` sets the reporting
+reference. The resistor and capacitor in ``RationalNetwork`` determine
+the physical load. ``Inetwork`` is positive into the circuit. The solver
+uses the opposite current direction for ``Zin`` and the wave amplitudes
+at the antenna. Check ``valid_S11`` before plotting reflection.
+
+.. _dgtd-eigenmode-port:
+
+Eigenmode port
+--------------
+
+Use ``EigenmodePort`` when the feed itself is part of the geometry.
+The port solves Maxwell's equations on the triangles of a uniform cross
+section and projects the time-domain electric and magnetic fields onto
+the resulting modes. For a single driven mode, the reflected amplitude
+in that mode divided by its incident amplitude gives :math:`S_{11}`.
+
+Coaxial feed in the monopole example
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The worked monopole uses a reference plane 6 mm below the ground disk.
+The fundamental coaxial mode is transverse electromagnetic (TEM). Both
+fields lie in the cross section. Integrating the electric field from pin
+to shield gives the voltage. The voltage and modal power determine the
+characteristic impedance of the line.
+
+The following excerpt uses the monopole script’s ``point`` helper and
+its own waveform. ``EigenmodeBand`` specifies the analysis frequencies.
+The aperture extends just beyond the 4.6 mm bore radius to include every
+rim triangle. ``direction="+"`` points along :math:`+z` toward the
+antenna. ``EigenmodeExcitation`` launches mode 1 of port 1.
 
 .. literalinclude:: ../../examples/antennas/dgtd_monopole.py
    :language: python
@@ -307,21 +433,22 @@ port 1 with that pulse.
    :end-at: EigenmodeExcitation(
    :dedent: 4
 
-The band in the script extends to 18 GHz, while the explicit frequency
-list asks for the seven samples used in the 3–6 GHz comparison. The
-mesh is sized for that comparison. To study a higher band, select the
-new frequencies, cover them with the source and mesh, and check that the
-port still reports a valid single mode.
+The 2 mm ``launch_offset`` separates the source sheet from the
+measurement plane. The 5 mm ``pml_backing`` absorbs waves in the
+shielded extension. Continue the straight line behind the reference
+plane to accommodate both lengths. Native CAD inserts the plane cuts
+before meshing. An imported mesh must already contain them.
 
-.. _dgtd-eigenmode-port:
+The script requests seven output frequencies from 3 to 6 GHz within a
+band that extends to 18 GHz. Its mesh targets the 3–6 GHz comparison.
+For a higher band, check the source spectrum, mesh resolution and the
+number of propagating modes. A standalone eigenmode port supports RK4,
+AB3 and LTS-AB3. A subgrid supports Verlet and LTS-Verlet.
 
-The eigenmode port
-------------------
+Aperture mesh and modal order
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-For a coaxial line, rectangular guide or feed with several propagating
-modes, use ``EigenmodePort`` with a backing PML. The port solves
-Maxwell's equations on the triangles cut by the reference plane. Each triangle
-inherits the permittivity, permeability and electric and magnetic conductivities
+Each triangle in the port aperture inherits the permittivity, permeability and electric and magnetic conductivities
 of the adjoining volume. Continue the feed's cross section, material
 distribution and conducting sidewalls through the backing. At an
 impedance wall the aperture solver evaluates the surface admittance at
@@ -335,6 +462,9 @@ P3 and P4. For a port convergence study, keep the volume mesh and order fixed
 and set ``element_order`` on the port. Use ``"match"`` to follow the volume
 order, or an integer from one through the volume order. Increasing the
 port order does not change the flat triangles that represent a curved wall.
+
+Launching a higher mode in WR-90
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 For example, a WR-90 guide has a 22.86 mm by 10.16 mm bore. For a straight
 guide along +z with its reference plane at 30 mm, the following declarations
@@ -350,6 +480,9 @@ well as propagation in the guide.
                               p1=(0, 0, 0.030), p2=(0.02286, 0.01016, 0.030),
                               pml_backing=0.018, launch_offset=0.004))
    region.add(g.EigenmodeExcitation(port=1, mode=2, waveform="auto"))
+
+Virtual waveguide backing
+^^^^^^^^^^^^^^^^^^^^^^^^^
 
 To end the device geometry at the reference plane, attach a
 ``VirtualWaveguide`` to the port. DGTD extrudes the reference triangles behind
@@ -379,6 +512,9 @@ material names can describe the same law.
 The integration step accounts for the peak damping of every port PML, including
 undriven ports. A thinner absorber can shorten the standalone time step
 or increase the number of DG steps per Yee half step.
+
+Tracking modes and choosing polarizations
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 At the lowest frequency mode 1 has the largest real part of the squared
 propagation constant. As frequency increases, the solver compares the fields
@@ -427,6 +563,9 @@ the modes even when the mesh is symmetric. To follow the split modes
 individually, omit the polarization and group declarations and use
 ``symmetry=None``. Exactly repeated roots still use a reproducible basis.
 
+Reading modal fields and scattering coefficients
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 To inspect the modes on their triangular cross section, add the following
 request and run with ``geometry_only=True``. In ``feed.modes.h5``,
 ``ports/1/vertices`` and ``triangles`` define the mesh, and ``barycentric``
@@ -450,7 +589,7 @@ and the power validity flags before interpreting a closely spaced pair.
    region.add(g.EigenmodeFieldOutput(filename="feed", ports=(1,)))
 
 The HDF5 arrays under ``eigenmode_ports/port1`` have one row per requested
-mode and one column per frequency. In the example, ``S[0]`` measures reflection
+mode and one column per frequency. In the WR-90 example, ``S[0]`` measures reflection
 from incident mode 2 into mode 1, and ``S[1]`` measures reflection into mode 2.
 Excite one port and one mode per run to build successive network columns.
 Read ``beta_rad_per_m`` for phase and attenuation, ``tracking_overlap`` for
@@ -463,16 +602,6 @@ frequencies with a false power flag when reporting reflected power or gain.
 The ``mode_impedance`` array reports the transverse field impedance in ohms.
 For a two-conductor TEM mode, ``line_impedance`` gives the circuit impedance
 used to renormalize coaxial reflection to a specified reference such as 50 Ω.
-
-For an antenna with a short feed gap, a 50 Ω lumped line can replace the
-coaxial port. The example below assumes an imported physical volume named
-``feed_gap`` with its terminals normal to :math:`z`, and a waveform named
-``pulse``. In this case the voltage and current refer to that gap.
-
-.. code-block:: python
-
-   region.add(g.TransmissionLine(p1=(0.040, 0.040, 0.0308), polarisation="z",
-                                 resistance=50.0, waveform_id="pulse", gap="feed_gap"))
 
 .. _dgtd-scattered-plane-wave:
 
@@ -1164,6 +1293,9 @@ Add ``g.SubGridDGTD(...)`` to the main Yee scene. The host supplies the grid spa
    * - ``id``
      - ``"dgtd"``
      - Nonempty region name without path separators.
+   * - ``interface_matching``
+     - ``"auto"``
+     - Keyword only. Selects spatial matching for eligible full-Courant vacuum interfaces. Use ``"spatial-only"`` to require the matched stencil or ``"none"`` for geometric Whitney coupling. See :ref:`interface matching <dgtd-three-row>`.
 
 The DGTD subgrid advances the boundary electric edges and their adjacent
 Yee magnetic samples on the DG clock. The tetrahedra support isotropic
@@ -1603,20 +1735,7 @@ The DG line loads the gap with a matched semi-infinite line and records its inci
 Rational network loads
 ----------------------
 
-A ``NetworkTerminal`` connects a feed gap to a one-port admittance. For example,
-a 50 Ω resistor in parallel with a 1 pF capacitor can load the physical volume
-``feed_gap``. Add a ``NetworkExcitation`` for a driven terminal. Omit the
-excitation when using the load to terminate a second feed.
-
-.. code-block:: python
-
-   region.add(g.RationalNetwork(id="parallel_rc", conductance=1/50, capacitance=1e-12))
-   region.add(g.NetworkTerminal(p1=(0, 0, 0.001), polarisation="z",
-                                network_id="parallel_rc", id="feed", gap="feed_gap"))
-   region.add(g.Waveform(wave_type="ricker", freq=2e9, amp=1, id="drive"))
-   region.add(g.NetworkExcitation(terminal_id="feed", waveform_id="drive"))
-   region.add(g.NetworkPort(terminal_id="feed", reference_impedance=50))
-
+See :ref:`dgtd-network-feed` for a driven parallel RC circuit.
 DGTD averages the electric field over the gap to obtain the terminal voltage.
 The network pole currents advance with the electromagnetic fields.
 Standalone AB3 uses the same interval prediction for the circuit and

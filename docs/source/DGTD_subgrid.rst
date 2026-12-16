@@ -18,7 +18,8 @@ and energy balance.
 A dielectric sphere illuminated by a dipole
 ===========================================
 
-The example places a sphere of radius 3 mm and relative permittivity 3
+The example uses the full Yee Courant step and :ref:`automatic interface
+matching <dgtd-three-row>`. It places a sphere of radius 3 mm and relative permittivity 3
 inside a 12 mm DG box. A z-directed dipole on the main grid radiates
 towards the sphere. One receiver samples the DG field at the sphere
 centre. A second receiver measures the transmitted field on the Yee
@@ -28,8 +29,9 @@ From the repository root, install the DGTD extra with
 ``python -m pip install -e ".[dgtd]"``. For NVIDIA CUDA use
 ``python -m pip install -e ".[cuda,dgtd]"`` with the gprMax CUDA
 toolchain. These commands run the supplied Gmsh model with a lossless
-sphere, then with electric conductivity of 0.005 S/m. Append ``--gpu 0``
-to either command for CUDA. The default backend is Cython/OpenMP.
+sphere using automatic matching and geometric masses, then with an electric
+conductivity of 0.005 S/m. Append ``--gpu 0``
+to any command for CUDA. The default backend is Cython/OpenMP.
 
 The DGTD fields use double precision. The Yee fields follow
 ``cpu_precision`` or ``gpu_precision`` in ``g.run`` and default to single
@@ -39,6 +41,7 @@ records or close CPU and CUDA comparisons.
 .. code-block:: console
 
    python -m examples.features.subgrids.dgtd_sphere --output sphere
+   python -m examples.features.subgrids.dgtd_sphere --interface-matching none --output sphere_unmatched
    python -m examples.features.subgrids.dgtd_sphere --conductivity 0.005 --output sphere_lossy
 
 The example imports the air box and sphere from
@@ -53,7 +56,6 @@ coordinates are global metres.
    scene = g.Scene()
    scene.add(g.Domain(p1=(0.090,) * 3))
    scene.add(g.Discretisation(p1=(0.003,) * 3))
-   scene.add(g.TimeStepStabilityFactor(f=0.5))
    scene.add(g.TimeWindow(iterations=200))
    scene.add(g.PMLThickness(thickness=5))
    scene.add(g.OMPThreads(n=4))
@@ -86,6 +88,7 @@ subgrid. Read the two z components at the host sampling interval.
    with h5py.File("sphere.h5") as out:
        dg = out["dgtd"]
        print(dg.attrs["coupling"], dg.attrs["time_integrator"])
+       print(dg.attrs["interface_matching"], dg.attrs["interface_matching_reason"])
        print(dg.attrs["tetrahedra"], dg.attrs["substeps_per_half_step"])
        inside = dg["rxs/rx1/Ez"][:]
        transmitted = out["rxs/rx1/Ez"][:]
@@ -217,8 +220,8 @@ The lossless background requirement applies to the Yee material there.
 Time steps and field order
 ==========================
 
-The example sets the host Courant factor to 0.5. The DG solver has its
-own stability estimate, scaled by ``DGTDSolver(courant=...)`` (default
+The native sphere example uses the default full host Courant step.
+The DG solver has its own stability estimate, scaled by ``DGTDSolver(courant=...)`` (default
 0.75). It takes an integer number of fine substeps in each Yee half
 step. Smaller tetrahedra, a higher polynomial order, port backing or
 faster material response can increase that count. Choose P1 through P4
@@ -279,7 +282,75 @@ increases the filter strength in both directions of the exchange.
 The ``exchange_filter_s2`` attribute on ``/dgtd`` records the
 coefficient in seconds squared. Zero indicates
 that the filter is inactive. See :doc:`DGTD_subgrid_theory` for the
-criterion. Check temporal convergence by reducing the host Courant factor.
+criterion. Validate at the production step. When investigating a suspected
+time alias, a supplementary time-step comparison can distinguish a folded
+frequency from a physical resonance by changing the sampling frequency.
+
+.. _dgtd-three-row:
+
+Reducing reflection at the interface
+=====================================
+
+Even in vacuum, the same tangential electric field can produce different
+magnetic responses on the two grids. This mismatch reflects part of the
+incident wave. To reduce the return, gprMax adjusts electric and magnetic
+masses in three Yee rows along each face of the DG box. The Whitney trace,
+its adjoint magnetic return and the time-stepping algorithm stay in place.
+``DGTDMesh(match_yee=...)`` controls boundary triangulation independently.
+
+The default ``interface_matching="auto"`` selects ``"spatial-only"`` for a
+cubic Yee grid at the full 3-D Courant step, uniform Verlet subcycling
+and three eligible exterior layers with vacuum properties. Otherwise it
+selects ``"none"``, the original Whitney coupling with a one-cell exterior.
+Both paths require a valid DGTD subgrid. If even the one-cell layer is
+unavailable, model construction fails. A moving source can change the
+selection between shots on a reused mesh.
+
+.. code-block:: python
+
+   region = g.SubGridDGTD(
+       p1=(0.036,) * 3, p2=(0.048,) * 3, interface_matching="auto"
+   )
+   region.add(g.DGTDMesh(max_frequency=8e9, match_yee=False))
+   region.add(g.DGTDSolver(field_order=2, time_integrator="verlet"))
+
+To compare the two settings on the same mesh, set ``interface_matching``
+on ``SubGridDGTD`` explicitly.
+
+* ``"none"`` uses geometric Yee masses and the usual one-cell exterior.
+* ``"spatial-only"`` requires the three-row stencil and reports an error
+  if the geometry, material or integrator prevents matching. Use the full
+  Yee step for this vacuum calibration. A reduced step can increase oblique
+  reflection. At a host stability factor of 0.5 or below the solver warns
+  and keeps the requested step.
+
+Matching requires a cubic, nondispersive Yee host and uniform Verlet
+subcycling. Leave at least three homogeneous, lossless, isotropic cells
+with :math:`\epsilon_r=\mu_r=1` between every box face and the boundary
+or PML. A material with these properties can have any name. A dielectric
+target can sit inside the DG box. Keep Yee sources, ports, TF/SF and NTFF
+surfaces, impedance surfaces, SAR samples and Yee subgrids clear of the
+three layers. The solver checks the surrounding solid cells, staggered
+material IDs and the samples read by the outermost curls.
+
+The CPU and CUDA bulk updates use a private copy of the material index
+array. Physical material IDs remain unchanged. The modified masses enter
+the usual exchange bound, so the exchange coefficient and fine step count
+can change. Matching targets the return from one interface. Interference
+between faces and the target can still increase the error of a finite
+scattering calculation. Place field probes beyond the three rows when
+comparing with an unmodified Yee field. Within those rows the conserved
+magnetic flux uses the local mass weights.
+
+In the HDF5 output, ``/dgtd`` records the requested option in
+``interface_matching_requested``, the actual profile in ``interface_matching``
+and the selection reason in ``interface_matching_reason``. It also records ``host_dt``,
+``dt``, ``substeps_per_half_step``, ``interface_bound_s2_inv`` and
+``exchange_filter_s2``. For a matched interface, the ``/dgtd/yee_storage``
+group contains the three-by-four ``rows`` array and the component-major
+indices, masses and exterior fractions for each field (``E_ids``,
+``E_mass``, ``E_fraction`` and their ``H`` counterparts). See
+:ref:`dgtd-three-row-theory` for their definitions.
 
 Driving the dispersive sphere from a terminal
 =============================================
@@ -294,6 +365,7 @@ source after the sphere declaration and keep both receivers.
    region.add(g.VoltageSource(p1=(0.042,) * 3, polarisation="z",
                               resistance=500, waveform_id="pulse", id="feed"))
 
+See :ref:`dgtd-voltage-feed` for the voltage and current conventions.
 The 500 Ω source uses the tetrahedron containing its centre as the gap.
 For a physical feed with a fixed extent, use ``gap`` to name a meshed
 volume. Read the terminal voltage from ``/dgtd/ports/feed/Vtotal``.

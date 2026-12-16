@@ -16,7 +16,7 @@ import gprMax as g
 from gprMax import config
 from gprMax.dgtd.backends import OpenMP
 from gprMax.solvers import Solver
-from testing.dgtd.runner import add_lts_levels
+from testing.dgtd.runner import add_interface_matching, add_lts_levels
 
 
 def _exterior_fractions(shape, link):
@@ -41,7 +41,7 @@ def _exterior_fractions(shape, link):
     return e, h
 
 
-def _leapfrog_energy(fields, fractions, dx, dt):
+def _leapfrog_energy(fields, fractions, dx, dt, magnetic_volume=None):
     """Post-step E^n and H^(n-1/2) in the lossless closed benchmark cavity."""
     result = 0.0
     for c in range(3):
@@ -52,7 +52,14 @@ def _leapfrog_energy(fields, fractions, dx, dt):
         ) / dx
         h = fields[3 + c]
         result += config.e0 * np.sum(fractions[0][c] * fields[c] ** 2)
-        result += config.m0 * np.sum(fractions[1][c] * h * (h - dt / config.m0 * curl))
+        # The stagger correction contains the geometric incidence, even
+        # when the stored magnetic mass differs from the dual volume.
+        if magnetic_volume is None:
+            result += config.m0 * np.sum(fractions[1][c] * h * (h - dt / config.m0 * curl))
+        else:
+            result += np.sum(
+                config.m0 * fractions[1][c] * h**2 - dt * magnetic_volume[c] * h * curl
+            )
     return 0.5 * dx**3 * result
 
 
@@ -101,6 +108,14 @@ class SubgridEnergy:
         # exactly once, using its synchronised value in place of a host sample.
         electric, magnetic = _exterior_fractions(grid.Ex.shape, link)
         magnetic = np.array(magnetic)
+        self.magnetic_volume = None
+        if link.storage is not None:
+            self.magnetic_volume = magnetic.copy()
+            self.magnetic_volume.ravel()[link.h_ids] = 0
+            electric = np.array(electric)
+            for mass, storage in ((electric, link.storage.e), (magnetic, link.storage.h)):
+                np.testing.assert_array_equal(mass.ravel()[storage.ids], storage.fraction)
+                mass.ravel()[storage.ids] = storage.mass
         self.h_weights = 0.5 * dx**3 * config.m0 * magnetic.ravel()[link.h_ids]
         magnetic.ravel()[link.h_ids] = 0
         self.fractions = electric, magnetic
@@ -118,7 +133,9 @@ class SubgridEnergy:
         self.state[:] = state[: op.size]
         u = self.state.reshape(op.k, op.n, 6)
         energy = np.sum(np.einsum("knc,knc->kc", u, op.ref.mass @ u) * self.weights)
-        exclusive = _leapfrog_energy(fields, self.fractions, self.dx, self.host_dt) + energy
+        exclusive = _leapfrog_energy(
+            fields, self.fractions, self.dx, self.host_dt, self.magnetic_volume
+        ) + energy
         exclusive += self.h_weights @ boundary_h**2
 
         # Evaluate the fast magnetic shear with the host-side Maxwell curl
@@ -161,6 +178,7 @@ def run(
     gpu=None,
     *,
     host_courant=0.5,
+    interface_matching="none",
     integrator="verlet",
     lts_levels=4,
     graded=False,
@@ -170,6 +188,8 @@ def run(
     frequency_ghz=None,
 ):
     """Run the DGTD subgrid case, or the Yee-only vacuum reference when order is None."""
+    if order is None and interface_matching != "none":
+        raise ValueError("Interface matching requires a DGTD subgrid")
     if steps < 1 or interval < 1:
         raise ValueError("steps and interval must both be positive")
     if loaded and pec:
@@ -204,7 +224,7 @@ def run(
         for name, indices in (("west", (5, 8, 10)), ("east", (14, 13, 11))):
             scene.add(g.Rx(id=name, p1=tuple(dx * np.asarray(indices)), outputs=("Ex", "Ey", "Ez")))
     if order is not None:
-        region = g.SubGridDGTD(*inner)
+        region = g.SubGridDGTD(*inner, interface_matching=interface_matching)
         if loaded:
             scene.add(g.Material(id="dielectric", er=4, mr=1, se=0, sm=0))
         if loaded or pec:
@@ -277,6 +297,9 @@ def run(
                 "interface_time",
                 "interior_flux",
                 "yee_trace",
+                "interface_matching",
+                "interface_matching_requested",
+                "interface_matching_reason",
                 "time_integrator",
                 "lts_levels",
                 "yee_exchange",
@@ -390,6 +413,7 @@ if __name__ == "__main__":
     )
     parser.add_argument("--output", type=Path, help="Defaults to runs/subgrid_stability/<case>")
     add_lts_levels(parser)
+    add_interface_matching(parser)
     args = parser.parse_args()
     case = "pec" if args.pec else "loaded" if args.loaded else "vacuum"
     result = run(
@@ -399,6 +423,7 @@ if __name__ == "__main__":
         args.interval,
         args.gpu,
         host_courant=args.host_courant,
+        interface_matching=args.interface_matching,
         integrator=args.integrator,
         lts_levels=args.lts_levels,
         graded=args.graded,

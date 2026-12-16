@@ -8,6 +8,12 @@ import numpy as np
 
 STANDALONE_INTEGRATORS = ("rk4", "ab3", "lts-ab3")
 SUBGRID_INTEGRATORS = ("verlet", "lts-verlet")
+INTERFACE_MATCHING = ("auto", "none", "spatial-only")
+
+
+def _validate_interface_matching(value):
+    if not isinstance(value, str) or value not in INTERFACE_MATCHING:
+        raise ValueError(f"DGTD interface_matching must be one of {INTERFACE_MATCHING}")
 
 
 def _validate_lts_levels(value):
@@ -112,6 +118,7 @@ class _RegionSpec:
     bounds: tuple | None = None
     solid_cad: dict | None = None
     origin: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    interface_matching: str = "none"
 
     def __post_init__(self):
         object.__setattr__(self, "origin", _geometry_origin(self.origin))
@@ -131,6 +138,9 @@ class _RegionSpec:
             )
         _validate_courant(self.courant)
         _validate_lts_levels(self.lts_levels)
+        _validate_interface_matching(self.interface_matching)
+        if self.interface_matching == "spatial-only" and self.time_integrator != "verlet":
+            raise ValueError("Three-row interface matching requires uniform Verlet subcycling")
         if not isinstance(self.match_yee, bool):
             raise ValueError("DGTD match_yee must be a boolean")
         if self.mesh_sizing is not None and not isinstance(self.mesh_sizing, _MeshSizing):

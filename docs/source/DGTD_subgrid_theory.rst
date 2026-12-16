@@ -223,6 +223,112 @@ term in the discrete energy below. Pairing these operators preserves
 the work balance. The filter acts only on this slow exchange. The
 shared-edge step limit applies even when the filter is inactive.
 
+.. _dgtd-three-row-theory:
+
+Matching the exterior Yee masses
+--------------------------------
+
+Use the Yee spacing as length unit and divide each mass by its homogeneous
+full-cell value. At a flat face with exterior :math:`x<0`, the three rows
+have indices :math:`j=0,1,2`. The electric tangential and magnetic normal
+samples lie at :math:`x=-j`. The other two components lie at :math:`x=-j-1/2`.
+Write :math:`f_0=1/2` and :math:`f_1=f_2=1`. In the face interior the mass
+weights are
+
+.. math::
+
+   m_{E_t}=C_j,\quad m_{H_t}=M_j,\quad
+   m_{H_n}=f_j^2/R_j,\quad m_{E_n}=1/B_j .
+
+The normal magnetic coupling has the factor :math:`f_j` on each of the two
+incidence maps. Eliminating that field gives stiffness :math:`f_j^2/m_{H_n}`.
+Eliminating the normal electric field gives :math:`1/m_{E_n}`. Consequently
+the baseline rows :math:`(f_j,1,f_j,1)` reproduce geometric clipping. With
+oriented Faraday incidence :math:`D` including these geometric factors, each
+Yee contribution uses
+
+.. math::
+
+   \mu\,m_H\,\dot H = D E,\qquad
+   \epsilon\,m_E\,\dot E = -D^T H + j_\Gamma .
+
+Here the incidence includes the spatial finite-difference scale and
+:math:`j_\Gamma` is the DG return per unit full-cell volume. Both terms in
+the electric equation use the same revised inverse mass. The normal
+magnetic and tangential magnetic rates use the same magnetic weights
+in both the shared and exterior parts of their stencils.
+
+For a sample shared by several face prisms, count its incident exterior
+cells. Each contributes one quarter of an electric dual volume or one
+half of a magnetic dual volume. Scale the share in each prism by the
+corresponding mass ratio to geometric clipping. Cells outside the box
+in two or more directions keep unit ratio. For example, a tangential
+edge at a box crease has two corrected quarters and one unmodified
+quarter, with total weight :math:`C_0+1/4`. Sum the contributions before
+applying the inverse. A single clock owns each independent sample.
+
+In a source-free Yee cell with all six magnetic faces on the host
+clock, the oriented sum of the six full electric circulations cancels.
+Thus the forward difference of :math:`\mu m_H H` has zero change on
+this clock. The same argument does not generally hold for
+:math:`\mu H` when the six directional weights differ. In cells touching
+the fine clock, synchronize all six magnetic samples before measuring
+the flux and divide the mass by the exterior fraction of each sample.
+Neither the exterior cancellation nor the energy invariant implies
+pointwise zero divergence in the DG elements.
+
+The ``"spatial-only"`` profile uses fixed coefficients calibrated for both
+incident polarizations at full Courant in vacuum. For a cubic host, the
+dimensionless step in a lossless homogeneous background is
+:math:`T=c_0\Delta t/(\Delta x\sqrt{\epsilon_r\mu_r})`.
+The calibration uses :math:`T=1/\sqrt{3}`. A dielectric host changes
+:math:`T` even at the same global step. The current weights are restricted
+to exterior Yee layers with :math:`\epsilon_r=\mu_r=1`.
+At full Courant, the fit uses oblique TE and TM waves on a periodic
+tetrahedral half-space with 10 and 6 Yee cells per wavelength. It
+penalizes reflected power relative to geometric Whitney coupling, loss
+of principal transmission, temporal sidebands and phase error. The rows
+below are rounded in order from the interface outwards.
+
+.. math::
+
+   \begin{pmatrix}
+   C_0 & M_0 & R_0 & B_0 \\
+   C_1 & M_1 & R_1 & B_1 \\
+   C_2 & M_2 & R_2 & B_2
+   \end{pmatrix} \simeq
+   \begin{pmatrix}
+   0.463918 & 1.007471 & 0.386225 & 1.011903 \\
+   1.157248 & 1.022403 & 1.196309 & 1.007181 \\
+   0.931779 & 0.970126 & 0.917466 & 0.980916
+   \end{pmatrix}.
+
+The fit preserves the sums of :math:`M_j`, :math:`R_j` and :math:`B_j` over the three rows and
+allows the sum of the electric weights :math:`C_j` to vary.
+The row sums defining the exchange bound include the revised electric
+and magnetic masses. Apply the original ramp and cap to this bound.
+The coefficients stay fixed throughout integration, with no iteration
+over the fine clock.
+
+For a constant weighted normal flux density
+:math:`\mu (m_{H_n}/f_j)H_{n,j}=\mu H_*` in the middle of a flat face,
+the ordinary field samples obey
+
+.. math::
+
+   \frac{(H_{n,0},H_{n,1},H_{n,2},H_{n,3})}{H_*}
+       = (2R_0,R_1,R_2,1) \simeq (0.7724,1.1963,0.9175,1).
+
+The fourth sample is in the unmodified host. The half-weighted first
+sample and the next two samples have the same sum as in vacuum with
+Whitney coupling. Their individual differences persist under refinement
+because the coefficients are fixed. Place field probes outside the
+three rows when comparing with an unmodified Yee solution.
+
+The full-precision rows are in ``gprMax/dgtd/matching.py``. Positive
+masses define a storage metric. Stability of a finite box also requires
+the slow and fast step bounds for the assembled operators.
+
 Constitutive update for Störmer–Verlet
 ======================================
 

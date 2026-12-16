@@ -38,6 +38,14 @@ class Updates(Generic[GridType], ABC):
         self.grid = G
 
     @cached_property
+    def bulk_coefficients(self):
+        """Use the physical grid everywhere except the matched bulk curl lookup."""
+        geometry = getattr(self.grid, "dgtd_geometry", None)
+        if geometry is not None and geometry.link.storage is not None:
+            return geometry.link.storage.bulk(self.grid, geometry.link)
+        return self.grid
+
+    @cached_property
     def snapshot_shape(self):
         """Per-grid dimensions shared by snapshot allocation and kernel indexing."""
         return tuple(

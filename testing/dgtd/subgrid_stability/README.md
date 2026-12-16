@@ -1,5 +1,11 @@
 # Long-time stability of the DGTD subgrid
 
+The benchmark keeps `--interface-matching none` as its reference, including
+the full-Courant tests. To measure the matched invariant use
+`--host-courant 1 --interface-matching spatial-only` with uniform Verlet
+and a fresh `--output` directory. The energy monitor uses the fitted masses
+for the field energy and geometric volumes for the stagger correction.
+
 A short electric dipole pulse excites a lossless 60 mm PEC cavity. After the source stops, the fields cross the DGTD–FDTD interface repeatedly. The DGTD subgrid contains either vacuum or a dielectric cube. A third run uses a uniform Yee grid in vacuum.
 
 ![Field energy over time in the three closed cavities](stability.png)

@@ -12,7 +12,7 @@ import numpy as np
 import gprMax as g
 from gprMax.dgtd.coupling import YeeCoupling, _quadrature
 from testing.dgtd.pec_sphere.sampling import FREQ
-from testing.dgtd.runner import add_lts_levels
+from testing.dgtd.runner import add_interface_matching, add_lts_levels
 from testing.dgtd.subgrid_pec_sphere.host import build_host
 from testing.dgtd.subgrid_pec_sphere.run_dgtd import build_scene
 
@@ -66,7 +66,7 @@ def projection_rows(link, op, grid):
                 )
 
 
-def measure_projection(output):
+def measure_projection(output, interface_matching="none"):
     rows = []
     original = YeeCoupling.__init__
 
@@ -76,7 +76,7 @@ def measure_projection(output):
 
     with tempfile.TemporaryDirectory() as directory, patch.object(YeeCoupling, "__init__", examine):
         g.run(
-            scenes=[build_scene()],
+            scenes=[build_scene(interface_matching=interface_matching)],
             geometry_only=True,
             outputfile=Path(directory) / "trace",
             log_level=40,
@@ -84,7 +84,9 @@ def measure_projection(output):
     write_rows(output / "projection.csv", rows)
 
 
-def measure_reflection(output, gpu, integrator="verlet", lts_levels=4):
+def measure_reflection(
+    output, gpu, integrator="verlet", lts_levels=4, *, interface_matching="none", host_courant=0.5
+):
     """Local field reflected by the finite empty box, normalized to the native Yee incident trace."""
     rows = []
     for angle in (0, 45):
@@ -92,12 +94,13 @@ def measure_reflection(output, gpu, integrator="verlet", lts_levels=4):
         for method in ("yee", "dgtd_subgrid"):
             if method == "yee":
                 scene = build_host(azimuth=angle)
-                scene.add(g.TimeStepStabilityFactor(f=0.5))
+                scene.add(g.TimeStepStabilityFactor(f=host_courant))
             else:
                 scene = build_scene(
                     empty=True,
                     azimuth=angle,
-                    host_courant=0.5,
+                    host_courant=host_courant,
+                    interface_matching=interface_matching,
                     integrator=integrator,
                     lts_levels=lts_levels,
                 )
@@ -114,6 +117,8 @@ def measure_reflection(output, gpu, integrator="verlet", lts_levels=4):
                 log_level=40,
             )
             with h5py.File(stem.with_suffix(".h5")) as h:
+                if method == "dgtd_subgrid":
+                    resolved = h["dgtd"].attrs["interface_matching"]
                 rx = next(iter(h["rxs"].values()))
                 ez = rx["Ez"][:]
                 t = np.arange(len(ez)) * h.attrs["dt"]
@@ -124,6 +129,9 @@ def measure_reflection(output, gpu, integrator="verlet", lts_levels=4):
         for freq, ratio in zip(FREQ, reflected):
             rows.append(
                 dict(
+                    host_courant=host_courant,
+                    interface_matching_requested=interface_matching,
+                    interface_matching=resolved,
                     azimuth_deg=angle,
                     frequency_GHz=freq / 1e9,
                     relative_amplitude=abs(ratio),
@@ -142,9 +150,18 @@ if __name__ == "__main__":
     parser.add_argument("--gpu", type=int)
     parser.add_argument("--integrator", choices=("verlet", "lts-verlet"), default="verlet")
     add_lts_levels(parser)
+    add_interface_matching(parser)
+    parser.add_argument("--host-courant", type=float, default=0.5)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     if args.measurement == "projection":
-        measure_projection(args.output)
+        measure_projection(args.output, args.interface_matching)
     else:
-        measure_reflection(args.output, args.gpu, args.integrator, args.lts_levels)
+        measure_reflection(
+            args.output,
+            args.gpu,
+            args.integrator,
+            args.lts_levels,
+            interface_matching=args.interface_matching,
+            host_courant=args.host_courant,
+        )
