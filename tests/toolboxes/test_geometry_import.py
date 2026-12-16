@@ -431,3 +431,257 @@ def test_prepare_mesh_assignments_overwrites_with_flag(tmp_path, monkeypatch):
     cli.main()
 
     assert assignments.read_text(encoding="utf-8").startswith("region,include,priority,material_name,geometry_tag\n")
+
+
+@pytest.mark.parametrize(
+    ("subcommand", "extra_args"),
+    [
+        ("inspect", []),
+        ("prepare", ["assignments.csv"]),
+        ("convert", ["assignments.csv", "out_dir"]),
+    ],
+)
+def test_volume_cli_missing_source_reports_clean_parser_error(
+    tmp_path, capsys, subcommand, extra_args
+):
+    missing = tmp_path / "missing.nii"
+    argv = ["volume", subcommand, str(missing)] + [str(tmp_path / arg) for arg in extra_args]
+
+    with pytest.raises(SystemExit) as error:
+        cli.main(argv)
+
+    assert error.value.code == 2
+    stderr = capsys.readouterr().err
+    assert "missing.nii" in stderr
+    assert "Traceback" not in stderr
+
+
+@pytest.mark.parametrize(
+    ("subcommand", "extra_args"),
+    [
+        ("inspect", []),
+        ("prepare", ["assignments.csv"]),
+        ("convert", ["assignments.csv", "out_dir"]),
+    ],
+)
+def test_volume_cli_unsupported_extension_reports_clean_parser_error(
+    tmp_path, capsys, subcommand, extra_args
+):
+    source = tmp_path / "volume.txt"
+    source.touch()
+    argv = ["volume", subcommand, str(source)] + [str(tmp_path / arg) for arg in extra_args]
+
+    with pytest.raises(SystemExit) as error:
+        cli.main(argv)
+
+    assert error.value.code == 2
+    stderr = capsys.readouterr().err
+    assert "Supported label volumes" in stderr
+    assert "Traceback" not in stderr
+
+
+@pytest.mark.parametrize(
+    ("subcommand", "extra_args"),
+    [
+        ("inspect", []),
+        ("prepare", ["assignments.csv"]),
+        ("convert", ["assignments.csv", "out_dir"]),
+    ],
+)
+@pytest.mark.parametrize(
+    ("exc_factory", "expected_msg"),
+    [
+        (lambda src: FileNotFoundError(src), "missing.vtp"),
+        (
+            lambda _src: ValueError("Cell-data region array 'bad' was not found"),
+            "Cell-data region array",
+        ),
+        (
+            lambda _src: RuntimeError("Gmsh and VTK-family mesh import requires PyVista/VTK"),
+            "PyVista/VTK",
+        ),
+    ],
+)
+def test_mesh_cli_loader_errors_report_clean_parser_error(
+    tmp_path, monkeypatch, capsys, subcommand, extra_args, exc_factory, expected_msg
+):
+    source = tmp_path / "missing.vtp"
+
+    def failing_loader(*_args, **_kwargs):
+        raise exc_factory(source)
+
+    monkeypatch.setattr("gprMax.toolboxes.GeometryImport.cli.load_mesh_source", failing_loader)
+    monkeypatch.setattr("gprMax.toolboxes.GeometryImport.mesh.load_mesh_source", failing_loader)
+
+    argv = ["mesh", subcommand, str(source), "--unit", "m"] + [
+        str(tmp_path / arg) for arg in extra_args
+    ]
+    if subcommand == "convert":
+        argv += ["--voxel-size", "0.001"]
+
+    with pytest.raises(SystemExit) as error:
+        cli.main(argv)
+
+    assert error.value.code == 2
+    stderr = capsys.readouterr().err
+    assert expected_msg in stderr
+    assert "Traceback" not in stderr
+
+
+@pytest.mark.parametrize(
+    ("invalid_flags", "expected_msg"),
+    [
+        (
+            ["--voxel-size", "0.001", "0.002"],
+            "voxel size requires one isotropic or three x-y-z values",
+        ),
+        (
+            ["--voxel-size", "0.001", "0.002", "0.003", "0.004"],
+            "voxel size requires one isotropic or three x-y-z values",
+        ),
+        (["--voxel-size", "-0.001"], "voxel_size must contain three positive values in metres"),
+        (["--voxel-size", "0"], "voxel_size must contain three positive values in metres"),
+        (
+            ["--voxel-size", "nan", "0.001", "0.001"],
+            "voxel_size must contain three positive values in metres",
+        ),
+        (["--voxel-size", "0.001", "--pad-cells", "-1"], "pad_cells must be non-negative"),
+        (["--voxel-size", "0.001", "--supersample", "0"], "supersample must be at least one"),
+    ],
+)
+def test_mesh_cli_convert_invalid_grid_options_report_clean_parser_error(
+    tmp_path, capsys, invalid_flags, expected_msg
+):
+    argv = [
+        "mesh",
+        "convert",
+        str(tmp_path / "mesh.vtp"),
+        str(tmp_path / "assignments.csv"),
+        str(tmp_path / "out_dir"),
+        "--unit",
+        "m",
+    ] + invalid_flags
+
+    with pytest.raises(SystemExit) as error:
+        cli.main(argv)
+
+    assert error.value.code == 2
+    stderr = capsys.readouterr().err
+    assert expected_msg in stderr
+    assert "Traceback" not in stderr
+
+
+def test_volume_cli_convert_invalid_assignments_and_output_conflict(tmp_path, monkeypatch, capsys):
+    volume = LabelVolume(
+        np.asarray([[[0, 1]]]),
+        (1e-3, 1e-3, 1e-3),
+        (0, 0, 0),
+        {1: "organ"},
+        "synthetic",
+    )
+    monkeypatch.setattr(
+        "gprMax.toolboxes.GeometryImport.volume.load_label_volume",
+        lambda source, unit="auto": volume,
+    )
+    source = tmp_path / "source.nii"
+    source.touch()
+    missing_csv = tmp_path / "missing.csv"
+
+    with pytest.raises(SystemExit) as error:
+        cli.main(["volume", "convert", str(source), str(missing_csv), str(tmp_path / "out")])
+
+    assert error.value.code == 2
+    stderr = capsys.readouterr().err
+    assert "missing.csv" in stderr
+    assert "Traceback" not in stderr
+
+    valid_csv = tmp_path / "labels.csv"
+    valid_csv.write_text(
+        "label,name,include,material_name,geometry_tag\n"
+        "0,background,n,,\n"
+        "1,organ,y,tissue,organ\n",
+        encoding="utf-8",
+    )
+    output_file_blocker = tmp_path / "existing_file"
+    output_file_blocker.write_text("not a directory", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as error:
+        cli.main(["volume", "convert", str(source), str(valid_csv), str(output_file_blocker)])
+
+    assert error.value.code == 2
+    stderr = capsys.readouterr().err
+    assert "existing_file" in stderr
+    assert "Traceback" not in stderr
+
+
+def test_volume_cli_inspect_and_convert_succeed_and_load_once(tmp_path, monkeypatch, capsys):
+    volume = LabelVolume(
+        np.asarray([[[0, 1]]]),
+        (1e-3, 1e-3, 1e-3),
+        (0.0, 0.0, 0.0),
+        {1: "organ"},
+        "synthetic",
+    )
+    load_calls = 0
+
+    def fake_load(source, unit="auto"):
+        nonlocal load_calls
+        load_calls += 1
+        return volume
+
+    monkeypatch.setattr("gprMax.toolboxes.GeometryImport.cli.load_label_volume", fake_load)
+    monkeypatch.setattr("gprMax.toolboxes.GeometryImport.volume.load_label_volume", fake_load)
+
+    source = tmp_path / "source.nii"
+    source.touch()
+
+    cli.main(["volume", "inspect", str(source)])
+    assert '"format": "synthetic"' in capsys.readouterr().out
+    assert load_calls == 1
+
+    assignments = tmp_path / "labels.csv"
+    assignments.write_text(
+        "label,name,include,material_name,geometry_tag\n"
+        "0,background,n,,\n"
+        "1,organ,y,tissue,organ\n",
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "vol_out"
+    cli.main(["volume", "convert", str(source), str(assignments), str(out_dir)])
+    assert load_calls == 2
+    assert (out_dir / "geometry.h5").is_file()
+
+
+@pytest.mark.parametrize(
+    ("voxel_args", "expected_voxel_size"),
+    [
+        (["0.002"], (0.002, 0.002, 0.002)),
+        (["0.001", "0.002", "0.003"], (0.001, 0.002, 0.003)),
+    ],
+)
+def test_mesh_cli_convert_accepts_isotropic_and_anisotropic_voxel_size(
+    tmp_path, monkeypatch, capsys, voxel_args, expected_voxel_size
+):
+    recorded = {}
+
+    def fake_convert_mesh(source_path, assignments_csv, output_dir, **kwargs):
+        recorded["kwargs"] = kwargs
+        return type("Result", (), {"geometry_file": tmp_path / "out" / "geometry.h5"})()
+
+    monkeypatch.setattr("gprMax.toolboxes.GeometryImport.cli.convert_mesh", fake_convert_mesh)
+    cli.main(
+        [
+            "mesh",
+            "convert",
+            str(tmp_path / "mesh.vtp"),
+            str(tmp_path / "assignments.csv"),
+            str(tmp_path / "out"),
+            "--unit",
+            "m",
+            "--voxel-size",
+            *voxel_args,
+        ]
+    )
+
+    assert recorded["kwargs"]["voxel_size"] == expected_voxel_size
+    assert "geometry.h5" in capsys.readouterr().out
