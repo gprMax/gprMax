@@ -45,6 +45,8 @@ class _Grid:
             self.lower_extent = np.array([0, 0, 0], dtype=np.int32)
             self.upper_extent = np.array(size, dtype=np.int32)
             self.global_size = np.array(size, dtype=np.int32)
+            self.negative_halo_offset = np.zeros(3, dtype=np.int32)
+            self.neighbours = np.full((3, 2), -1, dtype=np.int32)
 
     def global_to_local_coordinate(self, point):
         return np.asarray(point, dtype=np.int32) - self.lower_extent
@@ -140,6 +142,24 @@ def test_thin_wire_records_occupied_count(monkeypatch):
     monkeypatch.setattr("gprMax.config.get_model_config", lambda: type("C", (), {"mode": "3D"})())
     obj.build(grid)
     assert grid.geometry_rasterisation_records == [(4, obj.params_str())]
+    validate_distributed_geometry_rasterisation(grid)
+
+
+def test_thin_wire_requires_transverse_ownership(monkeypatch):
+    obj = ThinWire(p1=(0.002, 0.004, 0.004), p2=(0.006, 0.004, 0.004), radius=1e-4)
+    grid = _Grid(distributed=True, counts=[0, 4])
+    grid.global_size = np.array([16, 16, 16], dtype=np.int32)
+    grid.lower_extent = np.array([0, 8, 0], dtype=np.int32)
+    grid.upper_extent = np.array([16, 16, 16], dtype=np.int32)
+    grid.negative_halo_offset = np.array([0, 1, 0], dtype=np.int32)
+    monkeypatch.setattr(obj, "_create_uip", lambda g: _UIP(within=True))
+    monkeypatch.setattr("gprMax.config.get_model_config", lambda: type("C", (), {"mode": "3D"})())
+
+    obj.build(grid)
+
+    assert grid.geometry_rasterisation_records == [(0, obj.params_str())]
+    np.testing.assert_array_equal(grid.thinwires[0].global_start, [2, 4, 4])
+    np.testing.assert_array_equal(grid.thinwires[0].global_stop, [6, 4, 4])
     validate_distributed_geometry_rasterisation(grid)
 
 

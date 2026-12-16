@@ -166,14 +166,24 @@ class ThinWire(GeometryUserObject):
         self.radius = radius
         grid.thinwires.append(self)
 
+        owned_lower = np.asarray(grid.lower_extent, dtype=np.int32) + np.asarray(
+            grid.negative_halo_offset, dtype=np.int32
+        )
+        owned_upper = np.asarray(grid.upper_extent, dtype=np.int32) + np.asarray(
+            grid.neighbours[:, 1] < 0, dtype=np.int32
+        )
         local_occupied = 0
-        rank_start = grid.lower_extent[axis_index]
-        rank_stop = grid.upper_extent[axis_index]
-        wire_start = int(start[axis_index])
-        wire_stop = int(stop[axis_index])
-        overlap_start = max(wire_start, rank_start)
-        overlap_stop = min(wire_stop, rank_stop)
-        local_occupied = max(0, overlap_stop - overlap_start)
+        if all(
+            owned_lower[index] <= int(start[index]) < owned_upper[index]
+            for index in transverse
+        ):
+            wire_start = int(start[axis_index])
+            wire_stop = int(stop[axis_index])
+            rank_start = int(owned_lower[axis_index])
+            rank_stop = int(owned_upper[axis_index])
+            overlap_start = max(wire_start, rank_start)
+            overlap_stop = min(wire_stop, rank_stop)
+            local_occupied = max(0, overlap_stop - overlap_start)
         validate_geometry_rasterisation(grid, local_occupied, geometry=self.params_str())
 
         if grid.is_coordinator():
