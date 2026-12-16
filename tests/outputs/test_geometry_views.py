@@ -169,6 +169,15 @@ class TestSetFilename:
         view.set_filename()
         assert view.filename.name == "geo.vtkhdf"
 
+    @pytest.mark.parametrize("name", ["geo.vtkhdf", "geo.h5", "geo.vtk", "geo.VTK"])
+    def test_replaces_a_known_output_extension_with_the_model_number(self, make_view_grid, outputs_config, name):
+        """Expects the extension dropped before the model number is appended,
+        so ``geo.vtk`` in model 2 is ``geo2.vtkhdf``, not ``geo.vtk2.vtkhdf``."""
+        outputs_config.model_config.appendmodelnumber = "2"
+        view = _ConcreteView(0, 0, 0, 4, 4, 4, 1, 1, 1, name, make_view_grid())
+        view.set_filename()
+        assert view.filename.name == "geo2.vtkhdf"
+
 
 class TestMetadataBasics:
     def test_records_the_gprmax_version(self, make_metadata):
