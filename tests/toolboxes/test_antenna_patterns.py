@@ -203,7 +203,10 @@ def test_process_pattern_rejects_overwriting_input_file(tmp_path):
     hard_output = tmp_path / "hard_output.npz"
     os.link(outputfile, hard_output)
     link_config = tmp_path / "link_config.npz"
-    link_config.symlink_to(configfile)
+    try:
+        link_config.symlink_to(configfile)
+    except OSError as error:
+        pytest.skip(f"Filesystem does not permit symlink creation: {error}")
 
     with pytest.raises(ValueError, match="must not overwrite an input file"):
         process_pattern(outputfile, configfile, hard_output)
@@ -247,7 +250,10 @@ def test_process_pattern_updates_symlink_to_extensionless_target(tmp_path):
     target = tmp_path / "raw_target"
     target.write_bytes(b"stale")
     link = tmp_path / "pattern.npz"
-    link.symlink_to(target)
+    try:
+        link.symlink_to(target)
+    except OSError as error:
+        pytest.skip(f"Filesystem does not permit symlink creation: {error}")
 
     result = initial_save_main(
         [str(outputfile), "--config", str(configfile), "--output", str(link)]
@@ -380,7 +386,10 @@ def test_plot_pattern_handles_extensionless_uppercase_and_symlink_targets(tmp_pa
     target = tmp_path / "plot_target"
     target.write_bytes(b"stale")
     link = tmp_path / "plot.png"
-    link.symlink_to(target)
+    try:
+        link.symlink_to(target)
+    except OSError as error:
+        pytest.skip(f"Filesystem does not permit symlink creation: {error}")
 
     symlink_result = plot_fields_main([str(patternfile), "--output", str(link)])
     assert symlink_result == link
