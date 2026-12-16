@@ -76,13 +76,22 @@ def _recording_context(calls, model):
 
 def test_mpi_context_retires_geometry_fixed_grid_after_all_runs(monkeypatch):
     calls = []
-    grid = SimpleNamespace(free_halo_maps=lambda: calls.append("free_halo_maps"))
+    grid = SimpleNamespace(
+        free_halo_maps=lambda: calls.append("free_halo_maps"),
+        free_communicators=lambda: calls.append("free_communicators"),
+    )
     context = _recording_context(calls, SimpleNamespace(G=grid))
 
     monkeypatch.setattr(Context, "run", lambda self: calls.append("run_all_models") or {})
 
     assert context.run() == {}
-    assert calls == ["run_all_models", "free_halo_maps", "barrier", "free_comm"]
+    assert calls == [
+        "run_all_models",
+        "free_halo_maps",
+        "free_communicators",
+        "barrier",
+        "free_comm",
+    ]
     assert context.comm is None
 
 
@@ -175,3 +184,74 @@ def test_gathered_output_state_restores_rank_local_geometry_after_error():
     np.testing.assert_array_equal(receiver.coord, (2, 3, 4))
     np.testing.assert_array_equal(source.coord, (5, 6, 7))
     np.testing.assert_array_equal(grid.size, (8, 9, 10))
+
+
+class _RecordingCommunicator:
+    def __init__(self, name, calls):
+        self.name = name
+        self.calls = calls
+
+    def Free(self):
+        self.calls.append(f"free_{self.name}")
+
+    def __eq__(self, other):
+        return self is other
+
+    def __hash__(self):
+        return id(self)
+
+
+def test_communicator_cleanup_is_complete_and_idempotent():
+    calls = []
+    names = (
+        "comm",
+        "x_comm",
+        "y_comm",
+        "z_comm",
+        "x_line_comm",
+        "y_line_comm",
+        "z_line_comm",
+        "pml_comm",
+    )
+    grid = SimpleNamespace(
+        complete_halo_swaps=lambda: calls.append("complete_halo_swaps"),
+        **{name: _RecordingCommunicator(name, calls) for name in names},
+    )
+
+    MPIGrid.free_communicators(grid)
+    MPIGrid.free_communicators(grid)
+
+    # Children are freed before the Cartesian communicator they came from,
+    # and the second call frees nothing again.
+    assert calls == [
+        "complete_halo_swaps",
+        "free_pml_comm",
+        "free_x_line_comm",
+        "free_y_line_comm",
+        "free_z_line_comm",
+        "free_x_comm",
+        "free_y_comm",
+        "free_z_comm",
+        "free_comm",
+        "complete_halo_swaps",
+    ]
+    assert all(getattr(grid, name) == MPI.COMM_NULL for name in names)
+
+
+def test_communicator_cleanup_skips_null_pml_communicator():
+    calls = []
+    grid = SimpleNamespace(
+        complete_halo_swaps=lambda: None,
+        comm=_RecordingCommunicator("comm", calls),
+        x_comm=MPI.COMM_NULL,
+        y_comm=MPI.COMM_NULL,
+        z_comm=MPI.COMM_NULL,
+        x_line_comm=MPI.COMM_NULL,
+        y_line_comm=MPI.COMM_NULL,
+        z_line_comm=MPI.COMM_NULL,
+        pml_comm=MPI.COMM_NULL,
+    )
+
+    MPIGrid.free_communicators(grid)
+
+    assert calls == ["free_comm"]

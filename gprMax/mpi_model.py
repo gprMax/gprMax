@@ -43,8 +43,9 @@ class MPIModel(Model):
 
         self.rank = self.comm.Get_rank()
 
-        self.G = self._create_grid()
-
+        # Model.__init__() calls the overridden _create_grid(), so creating
+        # a grid here as well would leak its communicators: the first grid
+        # was discarded as soon as super().__init__() replaced it.
         super().__init__()
 
     @property
