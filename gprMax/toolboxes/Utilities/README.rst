@@ -348,6 +348,27 @@ subgrid histories use the owning grid's interval. Malformed time axes are
 rejected rather than replaced with a guessed root-grid axis.
 
 
+outputfiles_touchstone.py
+------------------------
+
+Export the corrected S matrix from a completed voltage ``PortStudy``
+aggregate for use in RF and circuit tools. The exporter writes
+`Touchstone 2.0 <https://ibis.org/touchstone_ver2.0/>`_ with frequencies in
+hertz, real and imaginary pairs, and each port's stored reference resistance.
+Port comments identify the ports in the original study order.
+
+.. code-block:: bash
+
+    python -m gprMax.toolboxes.Utilities.outputfiles_touchstone antenna_study.h5
+
+For a two-port study this writes ``antenna_study.s2p``. Pass ``-o antenna.ts``
+to choose a filename and ``--overwrite`` to replace an existing export. The
+export omits frequency points that lack a fully valid, finite S matrix and
+reports how many it skipped. An incomplete study or a file with no valid
+frequency points produces an error. Complete the voltage-port study and use
+its aggregate ``_study.h5`` file for this command.
+
+
 outputfiles_segy.py
 -------------------
 
