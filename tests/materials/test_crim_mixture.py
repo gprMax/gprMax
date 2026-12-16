@@ -282,6 +282,53 @@ class TestCrimMixture:
         with pytest.raises(ValueError, match="passive"):
             crim.calculate_properties(2, G)
 
+    @pytest.mark.parametrize(
+        ("overrides", "match"),
+        [
+            ({"a": 0.0}, "shape factor"),
+            ({"a": -0.5}, "shape factor"),
+            ({"a": float("nan")}, "shape factor"),
+            ({"f_min": 0.0}, "f_min and f_max"),
+            ({"f_min": 3e9, "f_max": 1e6}, "f_min to be less than f_max"),
+            ({"matrix_fraction": -0.1}, "matrix fraction"),
+            ({"matrix_fraction": True}, "matrix fraction"),
+            ({"fraction_lower": 0.3, "fraction_upper": 0.1}, "dispersive volumetric fraction"),
+            ({"fraction_lower": -0.05}, "non-negative lower"),
+            ({"fraction_lower": 0.0, "fraction_upper": 0.0}, "greater than zero"),
+        ],
+    )
+    def test_calculate_properties_rejects_invalid_direct_parameters(
+        self, make_material, make_dispersive, fake_grid, overrides, match
+    ):
+        matrix = make_material(ID="matrix", er=4.0)
+        water = self._water(make_dispersive)
+        G = fake_grid(materials=[matrix, water])
+        params = dict(
+            ID="mix",
+            matrix_id="matrix",
+            matrix_fraction=0.5,
+            dispersive_id="water",
+            fraction_lower=0.1,
+            fraction_upper=0.2,
+            f_min=1e6,
+            f_max=3e9,
+            a=0.5,
+        )
+        params.update(overrides)
+        crim = CrimMixture(**params)
+        with pytest.raises(ValueError, match=match):
+            crim.calculate_properties(2, G)
+
+    def test_calculate_properties_logs_error_without_traceback(self, fake_grid, caplog):
+        G = fake_grid(materials=[])
+        crim = CrimMixture("c", "nope", 0.6, "alsonope", 0.02, 0.35, 1e6, 3e9)
+        with caplog.at_level("ERROR", logger="gprMax.materials"):
+            with pytest.raises(ValueError, match="does not exist"):
+                crim.calculate_properties(1, G)
+        assert len(caplog.records) == 1
+        assert caplog.records[0].levelname == "ERROR"
+        assert caplog.records[0].exc_info is None
+
 
 @pytest.mark.integration
 def test_crim_api_builds_a_fractal_volume(monkeypatch, tmp_path):
