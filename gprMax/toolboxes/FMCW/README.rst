@@ -72,6 +72,10 @@ where :math:`A(f)` is the sweep window and :math:`I(f)` is an optional complex
 instrument transfer function. The fast-time response is its inverse discrete
 Fourier transform. This is the discrete form of (17) in [EID2022FMCW]_.
 
+The default sweep window is Blackman with three or more samples and
+rectangular with two. A taper that gives no positive weight is rejected
+with an explanation so a valid response cannot disappear silently.
+
 The supplied instrument response is deliberately user-defined. The toolbox
 does not claim to contain a RIMFAX calibration. RIMFAX is a gated FMCW radar
 covering 150--1200 MHz [HAM2020RIMFAX]_; a measured or designed response can

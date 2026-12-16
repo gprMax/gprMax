@@ -47,7 +47,10 @@ def build_parser() -> argparse.ArgumentParser:
     process.add_argument("--receiver", help="target receiver path, name:label, or study:id")
     process.add_argument("--component", help="receiver component, e.g. Ez")
     process.add_argument("--background-source", help="background HDF5 source group")
-    process.add_argument("--background-receiver", help="explicit background path/name:label override; otherwise match target identity")
+    process.add_argument(
+        "--background-receiver",
+        help="explicit background path/name:label override; otherwise match target identity",
+    )
     process.add_argument("--background-component", help="background receiver component")
     process.add_argument(
         "--incident-reference",
@@ -62,7 +65,7 @@ def build_parser() -> argparse.ArgumentParser:
     process.add_argument(
         "--window",
         choices=("rectangular", "gaussian", "hann", "hamming", "blackman"),
-        default="blackman",
+        help="sweep window (default: Blackman, or rectangular for two samples)",
     )
     process.add_argument(
         "--receiver-delay-response",
@@ -163,7 +166,9 @@ def main(argv: list[str] | None = None) -> int:
         )
     invalid = int(np.count_nonzero(~channel.source_valid))
     if invalid:
-        raise ValueError(f"the source spectrum is below the requested floor at {invalid} FMCW samples")
+        raise ValueError(
+            f"the source spectrum is below the requested floor at {invalid} FMCW samples"
+        )
     instrument = None
     if args.instrument_response is not None:
         instrument = load_instrument_response(args.instrument_response, chirp.frequency)
