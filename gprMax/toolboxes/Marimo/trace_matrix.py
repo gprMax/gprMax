@@ -26,14 +26,14 @@ from gprMax.toolboxes.Marimo.h5_reader import (
 from gprMax.toolboxes.Utilities.receiver_identity import ReceiverIdentity, match_receiver
 
 ProcessedTrace = dict[str, Any]
-# success: {"ok": True, "component", "receiver", "array", "time_ns", "x",
+# success: {"ok": True, "component", "receiver", "array", "time_ns", "x", "receiver_x",
 #           "known_components"}
 # failure: {"ok": False, "reason", "known_components"}
 
 StackResult = dict[str, Any]
 # {"matrix": np.ndarray | None, "positions_x": list[float],
 #  "time_ns": np.ndarray | None, "component": str | None,
-#  "receiver": str | None, "all_positions_physical": bool,
+#  "receiver": str | None, "position_kind": str, "all_positions_physical": bool,
 #  "warnings": list[str]}
 
 
@@ -55,9 +55,7 @@ def process_trace(
     """
     rxs = list_receivers(file_data)
     receiver_infos = file_data.get("receivers", {})
-    recorded_rxs = [
-        key for key in rxs if receiver_infos.get(key, {}).get("recorded", True)
-    ]
+    recorded_rxs = [key for key in rxs if receiver_infos.get(key, {}).get("recorded", True)]
     if preferred_receiver is not None:
         rx = preferred_receiver
     else:
@@ -93,7 +91,11 @@ def process_trace(
     if not comps:
         return {"ok": False, "reason": "no field components found", "known_components": comps}
     if expected_identity is not None and preferred_component not in comps:
-        return {"ok": False, "reason": f"component {preferred_component!r} is missing", "known_components": comps}
+        return {
+            "ok": False,
+            "reason": f"component {preferred_component!r} is missing",
+            "known_components": comps,
+        }
 
     comp = (
         preferred_component
@@ -119,8 +121,7 @@ def process_trace(
             "known_components": comps,
         }
 
-    sources = file_data.get("sources", {})
-    x = sources["src1"]["position"][0] if "src1" in sources else None
+    source = file_data.get("sources", {}).get("src1", {})
 
     return {
         "ok": True,
@@ -129,31 +130,52 @@ def process_trace(
         "identity": identities.get(f"rxs/{rx}"),
         "array": arr,
         "time_ns": time_ns,
-        "x": x,
+        "x": _x_position(source),
+        "receiver_x": _x_position(receiver_infos[rx]),
         "known_components": comps,
     }
+
+
+def _x_position(info):
+    position = info.get("position")
+    return float(position[0]) if info.get("has_position", True) and position else None
+
+
+def scan_positions(source_x, receiver_x, indices):
+    """Use a complete, distinct physical axis or the supplied trace indices."""
+    for kind, positions in (("source", source_x), ("receiver", receiver_x)):
+        if (
+            positions
+            and all(value is not None and np.isfinite(value) for value in positions)
+            and len(set(positions)) == len(positions)
+        ):
+            return positions, kind
+    return indices, "index"
 
 
 def stack_traces(
     file_datas: list[FileData],
     preferred_component: str | None = None,
     preferred_receiver: str | None = None,
+    *,
+    sort_by_position: bool = False,
 ) -> StackResult:
     """Stack already-loaded single-trace files into a matrix, in the order
-    given. Ordering is the caller's decision — by trace number for a live
-    sequential run, by physical position for a hand-picked file set.
+    given unless sort_by_position is enabled for a hand-picked file set.
+    Retain the first accepted receiver identity when sorting the loaded columns.
 
     Skips traces with no usable component or a sample-count mismatch
     against the first accepted trace, recording why in `warnings` rather
     than raising, since one bad file shouldn't kill the whole assembly.
     """
     cols: list[np.ndarray] = []
-    xpos: list[float] = []
+    source_x: list[float | None] = []
+    receiver_x: list[float | None] = []
+    indices: list[int] = []
     warnings: list[str] = []
     time_ns = None
     component = preferred_component
     receiver = None
-    all_physical = True
     identity = None
 
     for i, fdata in enumerate(file_datas):
@@ -178,12 +200,16 @@ def stack_traces(
         if time_ns is None:
             time_ns = result["time_ns"]
 
-        x = result["x"]
-        if x is None:
-            all_physical = False
-
         cols.append(result["array"])
-        xpos.append(x if x is not None else float(i))
+        source_x.append(result["x"])
+        receiver_x.append(result["receiver_x"])
+        indices.append(i)
+
+    xpos, position_kind = scan_positions(source_x, receiver_x, indices)
+    if sort_by_position and position_kind != "index":
+        order = np.argsort(xpos, kind="stable")
+        cols = [cols[index] for index in order]
+        xpos = [xpos[index] for index in order]
 
     return {
         "matrix": np.column_stack(cols) if cols else None,
@@ -191,6 +217,7 @@ def stack_traces(
         "time_ns": time_ns,
         "component": component,
         "receiver": receiver,
-        "all_positions_physical": all_physical,
+        "position_kind": position_kind,
+        "all_positions_physical": position_kind != "index",
         "warnings": warnings,
     }
