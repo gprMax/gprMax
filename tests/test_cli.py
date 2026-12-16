@@ -9,10 +9,12 @@
 
 """Command-line interface regression tests."""
 
+import subprocess
 import sys
 
 import pytest
 
+from gprMax._version import __version__, codename
 from gprMax.gprMax import _existing_input_file, cli
 
 
@@ -36,3 +38,29 @@ def test_missing_input_file_is_reported_without_traceback(monkeypatch, capsys, t
     error = capsys.readouterr().err
     assert f"input file does not exist: {missing}" in error
     assert "Traceback" not in error
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("flag", ["-v", "--version"])
+def test_version_flag_prints_version_and_exits_zero(monkeypatch, capsys, flag):
+    monkeypatch.setattr(sys, "argv", ["gprMax", flag])
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli()
+
+    assert excinfo.value.code == 0
+    output = capsys.readouterr().out.strip()
+    assert output == f"gprMax {__version__} ({codename})"
+
+
+@pytest.mark.unit
+def test_python_m_gprmax_version_exits_zero():
+    result = subprocess.run(
+        [sys.executable, "-m", "gprMax", "--version"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0
+    assert result.stdout.strip() == f"gprMax {__version__} ({codename})"
