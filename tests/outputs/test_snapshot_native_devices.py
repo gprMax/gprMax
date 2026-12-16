@@ -40,18 +40,18 @@ def test_device_snapshot_native_interpolation_matches_cpu_and_coordinates(
         setattr(grid, name, np.ascontiguousarray(values, dtype=dtype))
     context = None
     if backend == "cuda":
+        index = request.getfixturevalue("gpu_device")
         import pycuda.driver as cuda
         import pycuda.gpuarray as gpuarray
         from pycuda.compiler import SourceModule
 
-        index = request.getfixturevalue("gpu_device")
         context = cuda.Device(index).make_context()
         fields = [gpuarray.to_gpu(getattr(grid, name)) for name in YEE_OFFSETS]
     else:
+        index = request.getfixturevalue("opencl_device")
         import pyopencl as cl
         import pyopencl.array as clarray
 
-        index = request.getfixturevalue("opencl_device")
         devices = [device for platform in cl.get_platforms() for device in platform.get_devices()]
         device = devices[index]
         if dtype == np.float64 and "cl_khr_fp64" not in device.extensions:
