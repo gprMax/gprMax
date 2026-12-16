@@ -26,6 +26,7 @@ where ``outputfile`` is the name of output file including the path.
 There are optional command line arguments:
 
 * ``--outputs`` to specify a subset of the default output components (``Ex``, ``Ey``, ``Ez``, ``Hx``, ``Hy``, ``Hz``, ``Ix``, ``Iy`` or ``Iz``) to plot. By default all electric and magnetic field components are plotted.
+* ``--receiver SELECTOR`` to plot only matching receiver(s); repeat the option to select several. A selector is a main-grid receiver number, ``rxN``/``rxs/rxN``, a complete receiver path (for example ``subgrids/fine/rxs/rx1``), or a unique ``name:LABEL``, ``study:ID``, or ``build:N`` identity. By default all recorded receivers are plotted.
 * ``-fft`` to plot the Fast Fourier Transform (FFT) of a single output component
 * ``-save`` to save a PNG without opening a plot window.
 * ``-o DIR``, ``--output-dir DIR`` to specify a destination directory for saved plots (saving without displaying interactively).

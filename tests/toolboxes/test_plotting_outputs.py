@@ -517,6 +517,31 @@ def _create_ascan_test_file(path):
     return path
 
 
+def _create_ascan_selection_test_file(path):
+    with h5py.File(path, "w") as output:
+        output.attrs["nrx"] = 2
+        output.attrs["dt"] = 1e-10
+        rx1 = output.create_group("rxs/rx1")
+        rx1.attrs["Name"] = "surface"
+        rx1.attrs["StudyID"] = "rx-surface"
+        rx1.create_dataset("Ez", data=[1.0, 2.0, 3.0])
+        rx2 = output.create_group("rxs/rx2")
+        rx2.attrs["Name"] = "buried"
+        rx2.attrs["StudyID"] = "rx-buried"
+        rx2.create_dataset("Ez", data=[4.0, 5.0, 6.0])
+        subgrid = output.create_group("subgrids/fine")
+        subgrid.attrs["nrx"] = 1
+        subgrid.attrs["ReceiverOrderSchemaVersion"] = 1
+        subgrid.attrs["ReceiverOrder"] = "construction"
+        subgrid.attrs["ReceiverLayout"] = "fine"
+        fine_rx = subgrid.create_group("rxs/rx1")
+        fine_rx.attrs["Name"] = "fine"
+        fine_rx.attrs["StudyID"] = "rx-fine"
+        fine_rx.attrs["BuildIndex"] = 0
+        fine_rx.create_dataset("Ez", data=[7.0, 8.0, 9.0])
+    return path
+
+
 def test_plot_ascan_main_accepts_argv_and_saves_to_output_dir(tmp_path):
     input_dir = tmp_path / "models"
     input_dir.mkdir()
@@ -580,6 +605,122 @@ def test_plot_ascan_default_saves_next_to_file_when_save_flag(tmp_path):
 
     assert (tmp_path / "sim_rxs_rx1.png").exists()
     assert (tmp_path / "sim_rxs_rx2.png").exists()
+
+
+def test_plot_ascan_receiver_selector_plots_only_selected_receiver(tmp_path):
+    filename = _create_ascan_selection_test_file(tmp_path / "sim.h5")
+
+    plt.close("all")
+    try:
+        pyplot = mpl_plot(filename, ["Ez"], show=False, receivers="name:buried")
+        figures = [pyplot.figure(number) for number in pyplot.get_fignums()]
+        assert len(figures) == 1
+        assert figures[0].get_label() == "/rxs/rx2/ - buried"
+        np.testing.assert_array_equal(figures[0].axes[0].lines[0].get_ydata(), [4.0, 5.0, 6.0])
+    finally:
+        plt.close("all")
+
+    assert (tmp_path / "sim_rxs_rx2.png").exists()
+    assert not (tmp_path / "sim_rxs_rx1.png").exists()
+    assert not (tmp_path / "sim_subgrids_fine_rxs_rx1.png").exists()
+
+
+@pytest.mark.parametrize(
+    ("selectors", "expected"),
+    [
+        (["2"], ["/rxs/rx2/ - buried"]),
+        (["rx1"], ["/rxs/rx1/ - surface"]),
+        (["rxs/rx2"], ["/rxs/rx2/ - buried"]),
+        (["name:fine"], ["/subgrids/fine/rxs/rx1/ - fine"]),
+        (["subgrids/fine/rxs/rx1"], ["/subgrids/fine/rxs/rx1/ - fine"]),
+        (
+            ["study:rx-surface", "study:rx-buried"],
+            ["/rxs/rx1/ - surface", "/rxs/rx2/ - buried"],
+        ),
+        (["build:0"], ["/subgrids/fine/rxs/rx1/ - fine"]),
+        (["2", "2"], ["/rxs/rx2/ - buried"]),
+    ],
+)
+def test_plot_ascan_receiver_selectors(tmp_path, selectors, expected):
+    filename = _create_ascan_selection_test_file(tmp_path / "sim.h5")
+
+    plt.close("all")
+    try:
+        pyplot = mpl_plot(filename, ["Ez"], show=False, receivers=selectors)
+        labels = [pyplot.figure(number).get_label() for number in pyplot.get_fignums()]
+    finally:
+        plt.close("all")
+
+    assert labels == expected
+
+
+def test_plot_ascan_receiver_selector_rejects_ambiguous_name(tmp_path):
+    filename = tmp_path / "ambiguous.h5"
+    with h5py.File(filename, "w") as output:
+        output.attrs["nrx"] = 1
+        output.attrs["dt"] = 1e-10
+        rx = output.create_group("rxs/rx1")
+        rx.attrs["Name"] = "shared"
+        rx.create_dataset("Ez", data=[1.0, 2.0, 3.0])
+        subgrid = output.create_group("subgrids/fine")
+        subgrid.attrs["nrx"] = 1
+        fine_rx = subgrid.create_group("rxs/rx1")
+        fine_rx.attrs["Name"] = "shared"
+        fine_rx.create_dataset("Ez", data=[4.0, 5.0, 6.0])
+
+    plt.close("all")
+    try:
+        with pytest.raises(ValueError, match="has 2 matches"):
+            mpl_plot(filename, ["Ez"], show=False, receivers="name:shared")
+    finally:
+        plt.close("all")
+    assert not list(tmp_path.glob("*.png"))
+
+
+def test_plot_ascan_receiver_selector_reports_missing_receiver(tmp_path):
+    filename = _create_ascan_selection_test_file(tmp_path / "sim.h5")
+
+    plt.close("all")
+    try:
+        with pytest.raises(ValueError, match="Receiver '9' is not present"):
+            mpl_plot(filename, ["Ez"], show=False, receivers="9")
+    finally:
+        plt.close("all")
+
+
+def test_plot_ascan_main_receiver_options_and_output_dir(tmp_path):
+    filename = _create_ascan_selection_test_file(tmp_path / "sim.h5")
+    out_dir = tmp_path / "plots"
+
+    plt.close("all")
+    try:
+        pyplot = plot_ascan_main(
+            [
+                str(filename),
+                "--outputs",
+                "Ez",
+                "--receiver",
+                "2",
+                "--receiver",
+                "1",
+                "--receiver",
+                "name:fine",
+                "-o",
+                str(out_dir),
+            ]
+        )
+        labels = [pyplot.figure(number).get_label() for number in pyplot.get_fignums()]
+    finally:
+        plt.close("all")
+
+    assert labels == [
+        "/rxs/rx2/ - buried",
+        "/rxs/rx1/ - surface",
+        "/subgrids/fine/rxs/rx1/ - fine",
+    ]
+    assert (out_dir / "sim_rxs_rx2.png").exists()
+    assert (out_dir / "sim_rxs_rx1.png").exists()
+    assert (out_dir / "sim_subgrids_fine_rxs_rx1.png").exists()
 
 
 @pytest.mark.parametrize("ext", [".h5", ".out"])
