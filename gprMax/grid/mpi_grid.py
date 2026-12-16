@@ -185,8 +185,12 @@ class MPIGrid(FDTDGrid):
             # exclusive meaning the last coordinate included in the sub
             # communicator is actually (local_stop - 1).
             stop_grid_coord = self.get_grid_coord_from_local_coordinate(local_stop - 1) + 1
-            comm = comm.Create_cart((stop_grid_coord - start_grid_coord).tolist())
-            return comm
+            cart_comm = comm.Create_cart((stop_grid_coord - start_grid_coord).tolist())
+            # The Cartesian communicator is independent of the split it was
+            # created from; free the intermediate so it does not leak. The
+            # caller owns the returned communicator and must free it.
+            comm.Free()
+            return cart_comm
         else:
             self.comm.Split(MPI.UNDEFINED)
             return None
@@ -644,6 +648,38 @@ class MPIGrid(FDTDGrid):
                         halo_maps[dim][direction] = MPI.DATATYPE_NULL
 
         self._halo_maps_freed = True
+
+    def free_communicators(self) -> None:
+        """Release every communicator this grid created.
+
+        ``MPI_Comm_free`` is collective, so this must be called by every
+        rank in the grid, in the same places ``free_halo_maps()`` is
+        already called: when an ordinary grid is retired, or after the
+        final model of a geometry-fixed series. Without it each model
+        leaks its Cartesian communicator, the six plane/line
+        sub-communicators and the PML communicator, and a long run
+        eventually runs out of communicators.
+
+        Cleanup is idempotent: freed communicators are replaced with
+        ``MPI.COMM_NULL`` so an error-handling path can call this again
+        without risking a second ``MPI_Comm_free``.
+        """
+
+        self.complete_halo_swaps()
+        for name in (
+            "pml_comm",
+            "x_line_comm",
+            "y_line_comm",
+            "z_line_comm",
+            "x_comm",
+            "y_comm",
+            "z_comm",
+            "comm",
+        ):
+            comm = getattr(self, name)
+            if comm != MPI.COMM_NULL:
+                comm.Free()
+                setattr(self, name, MPI.COMM_NULL)
 
     def _prepare_pml(self, pml: MPIPML) -> MPIPML:
         """Attach the communicator associated with the slab normal."""
@@ -1128,6 +1164,11 @@ class MPIGrid(FDTDGrid):
         pmls = [
             PML.boundaryIDs.index(key) for key, value in self.pmls["thickness"].items() if value > 0
         ]
+        # build() runs again for every model of a geometry-fixed series,
+        # so release the previous PML communicator instead of leaking it.
+        if self.pml_comm != MPI.COMM_NULL:
+            self.pml_comm.Free()
+            self.pml_comm = MPI.COMM_NULL
         if len(pmls) > 0:
             # Use PML ID as the key to ensure rank 0 is always the same
             # PML. This is needed to ensure the CFS sigma.max parameter
