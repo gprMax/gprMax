@@ -96,6 +96,48 @@ def test_pattern_processing_and_plotting_workflow(tmp_path):
     np.testing.assert_array_equal(load_pattern_data(patternfile)["patterns"], data["patterns"])
 
 
+def test_process_pattern_orders_unpadded_receiver_names_numerically(tmp_path):
+    outputfile = tmp_path / "pattern.h5"
+    configfile = tmp_path / "pattern_config.json"
+    radii = [1, 2]
+    theta_degrees = np.arange(15, 360, 30)
+
+    with h5py.File(outputfile, "w") as output:
+        output.attrs["Iterations"] = 4
+        output.attrs["dt"] = 1e-10
+        index = 0
+        for radius in radii:
+            for theta in np.deg2rad(theta_degrees):
+                direction = np.array((0, np.sin(theta), np.cos(theta)))
+                theta_basis = (0, np.sign(direction[1]) * direction[2], -abs(direction[1]))
+                receiver = output.create_group(f"rxs/rx{index + 1}")
+                receiver.attrs["Name"] = f"pattern_{index}"
+                receiver.attrs["Position"] = radius * direction
+                for component, value in zip(("Ex", "Ey", "Ez"), theta_basis):
+                    receiver.create_dataset(component, data=np.full(4, (index + 1) * value))
+                index += 1
+
+    configfile.write_text(
+        json.dumps(
+            {
+                "pattern": "E",
+                "radii": radii,
+                "theta_degrees": theta_degrees.tolist(),
+                "origin": [0, 0, 0],
+                "receiver_prefix": "pattern_",
+                "centre_frequency": 1e9,
+                "antenna_dimension": 0.1,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    patternfile = process_pattern(outputfile, configfile, tmp_path / "pattern.npz")
+    patterns = load_pattern_data(patternfile)["patterns"]
+
+    np.testing.assert_allclose(patterns / patterns[0, 0], np.arange(1, 25).reshape(2, 12) ** 2)
+
+
 def _pattern_data():
     return {
         "patterns": np.array([[1.0, 0.5, 0.1]]),
