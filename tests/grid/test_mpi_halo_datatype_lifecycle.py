@@ -64,18 +64,74 @@ def test_halo_datatype_cleanup_is_complete_and_idempotent():
     assert all(datatype == MPI.DATATYPE_NULL for datatype in recv.flat)
 
 
+def _recording_context(calls, model):
+    context = MPIContext.__new__(MPIContext)
+    context.model = model
+    context.rank = 0
+    context.comm = SimpleNamespace(
+        Barrier=lambda: calls.append("barrier"), Free=lambda: calls.append("free_comm")
+    )
+    return context
+
+
 def test_mpi_context_retires_geometry_fixed_grid_after_all_runs(monkeypatch):
     calls = []
     grid = SimpleNamespace(free_halo_maps=lambda: calls.append("free_halo_maps"))
-    context = MPIContext.__new__(MPIContext)
-    context.model = SimpleNamespace(G=grid)
-    context.rank = 0
-    context.comm = SimpleNamespace(Barrier=lambda: calls.append("barrier"))
+    context = _recording_context(calls, SimpleNamespace(G=grid))
 
     monkeypatch.setattr(Context, "run", lambda self: calls.append("run_all_models") or {})
 
     assert context.run() == {}
-    assert calls == ["run_all_models", "free_halo_maps", "barrier"]
+    assert calls == ["run_all_models", "free_halo_maps", "barrier", "free_comm"]
+    assert context.comm is None
+
+
+def test_mpi_context_frees_its_communicator_after_ordinary_runs(monkeypatch):
+    calls = []
+    context = _recording_context(calls, None)
+
+    monkeypatch.setattr(Context, "run", lambda self: calls.append("run_all_models") or {})
+
+    assert context.run() == {}
+    assert calls == ["run_all_models", "barrier", "free_comm"]
+    assert context.comm is None
+
+
+def test_spare_mpi_rank_has_no_communicator_to_free(monkeypatch):
+    context = MPIContext.__new__(MPIContext)
+    context.comm = None
+
+    monkeypatch.setattr(Context, "run", lambda self: pytest.fail("spare rank ran models"))
+
+    assert context.run() == {}
+    context._free_comm()
+    assert context.comm is None
+
+
+@pytest.mark.parametrize("comm", (MPI.COMM_WORLD, MPI.COMM_NULL), ids=("world", "null"))
+def test_mpi_context_never_frees_world_or_null_communicator(comm):
+    context = MPIContext.__new__(MPIContext)
+    context.comm = comm
+
+    context._free_comm()
+
+    assert context.comm is None
+    assert MPI.COMM_WORLD != MPI.COMM_NULL
+    MPI.COMM_WORLD.Barrier()
+
+
+def test_split_communicator_is_released_after_each_run(monkeypatch):
+    monkeypatch.setattr(Context, "run", lambda self: {})
+    for _ in range(3):
+        comm = MPI.COMM_WORLD.Split(color=0, key=MPI.COMM_WORLD.rank)
+        context = MPIContext.__new__(MPIContext)
+        context.model = None
+        context.rank = MPI.COMM_WORLD.rank
+        context.comm = comm
+
+        assert context.run() == {}
+        assert comm == MPI.COMM_NULL
+        assert context.comm is None
 
 
 def test_gathered_output_state_restores_rank_local_geometry_after_error():
