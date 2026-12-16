@@ -78,12 +78,16 @@ class Cursor:
         if not event.dblclick:
             x, y = event.xdata, event.ydata
             if x is not None and y is not None:
-                pixel = _to_uint8(np.asarray(self.im[int(y), int(x)]))
+                rows, columns = self.im.shape[:2]
+                if not (-0.5 <= x < columns - 0.5 and -0.5 <= y < rows - 0.5):
+                    return
+                x, y = int(x + 0.5), int(y + 0.5)
+                pixel = _to_uint8(np.asarray(self.im[y, x]))
                 if not pixel_match(self.materials, pixel):
                     logger.info(
                         "x, y: %d %d px; colour: %s; material index: %d",
-                        int(x),
-                        int(y),
+                        x,
+                        y,
                         tuple(int(value) for value in pixel),
                         len(self.materials),
                     )
