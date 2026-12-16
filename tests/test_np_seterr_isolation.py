@@ -12,6 +12,7 @@
 import subprocess
 import sys
 
+import numpy as np
 import pytest
 
 
@@ -39,3 +40,35 @@ def test_importing_module_preserves_numpy_errstate(module_name):
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("bad_range", [0.0, np.nan, np.inf, -np.inf])
+def test_validate_fractal_range_rejects_zero_or_nonfinite(bad_range):
+    from gprMax.fractals.fractal_surface import _validate_fractal_range
+
+    with pytest.raises(ValueError, match="zero or non-finite range"):
+        _validate_fractal_range(bad_range)
+
+
+def test_fractal_surface_zero_range_raises_value_error(monkeypatch):
+    from types import SimpleNamespace
+
+    import gprMax.config as config
+    import gprMax.fractals.fractal_surface as fs_mod
+    from gprMax.fractals.fractal_surface import FractalSurface
+
+    monkeypatch.setattr(
+        config,
+        "sim_config",
+        SimpleNamespace(
+            dtypes={"float_or_double": np.float32},
+            get_model_config=lambda: SimpleNamespace(mode="3D", ompthreads=1),
+        ),
+    )
+    monkeypatch.setattr(fs_mod, "generate_fractal2D", lambda *args, **kwargs: None)
+    surface = FractalSurface(0, 8, 0, 8, 0, 0, 1.5, seed=1)
+    surface.surfaceID = "zplus"
+    surface.fractalrange = (0.0, 1.0)
+    surface.weighting = np.array([1e20, 1e20])
+    with pytest.raises(ValueError, match="zero or non-finite range"):
+        surface.generate_fractal_surface()
