@@ -100,6 +100,16 @@ logger = logging.getLogger(__name__)
 SNAPSHOT_FILENAME_SUFFIXES = (*SnapshotWriter.fileexts, ".vti", ".vtk")
 
 
+def _source_window_error(command, tokens, required):
+    """Distinguish a lone start time from extra tokens after a complete window."""
+    reason = (
+        "requires both start and stop times"
+        if len(tokens) == required + 1
+        else "too many parameters"
+    )
+    return f"'{command}: {' '.join(tokens)}' {reason}"
+
+
 def process_multicmds(multicmds):
     """Checks the validity of command parameters and creates instances of
         classes of parameters.
@@ -330,7 +340,7 @@ def process_multicmds(multicmds):
                     stop=float(tmp[6]),
                 )
             else:
-                message = "'" + cmdname + ": " + " ".join(tmp) + "'" + " too many parameters"
+                message = _source_window_error(cmdname, tmp, required=5)
                 logger.error(message)
                 raise ValueError(message)
 
@@ -366,7 +376,7 @@ def process_multicmds(multicmds):
                     stop=float(tmp[6]),
                 )
             else:
-                message = "'" + cmdname + ": " + " ".join(tmp) + "'" + " too many parameters"
+                message = _source_window_error(cmdname, tmp, required=5)
                 logger.error(message)
                 raise ValueError(message)
 
@@ -400,7 +410,7 @@ def process_multicmds(multicmds):
                     stop=float(tmp[7]),
                 )
             else:
-                message = "'" + cmdname + ": " + " ".join(tmp) + "'" + " too many parameters"
+                message = _source_window_error(cmdname, tmp, required=6)
                 logger.error(message)
                 raise ValueError(message)
 
