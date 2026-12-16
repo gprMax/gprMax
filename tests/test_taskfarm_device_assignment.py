@@ -103,3 +103,132 @@ def test_cpu_worker_left_untouched(taskfarm_ctx, monkeypatch):
     model_config = taskfarm_ctx._create_model_config(0)
 
     assert model_config.device == "unset"
+
+
+class _FakeTaskfarmComm:
+    def __init__(self, broadcast_result=None):
+        self.broadcast_result = broadcast_result
+        self.bcast_calls = []
+
+    def bcast(self, value, root):
+        self.bcast_calls.append((value, root))
+        return value if self.broadcast_result is None else self.broadcast_result
+
+
+def _make_taskfarm_run_context(monkeypatch, solver, devices, *, rank=0, is_master=True, workers=2):
+    monkeypatch.setattr(config, "sim_config", type("_SC", (), {})())
+    config.sim_config.general = {"solver": solver}
+    config.sim_config.devices = {"devs": devices}
+    config.sim_config.input_file_path = "test.in"
+
+    ctx = TaskfarmContext.__new__(TaskfarmContext)
+    ctx.rank = rank
+    ctx.model_range = range(2)
+    lifecycle = []
+    ctx._start_simulation = lambda: lifecycle.append("start")
+    ctx._end_simulation = lambda: lifecycle.append("end")
+
+    executors = []
+
+    class _FakeExecutor:
+        size = workers + 1
+        master = 0
+
+        def __init__(self, func, comm):
+            self.func = func
+            self.comm = comm
+            self.jobs = None
+            self.results = ("done",)
+            executors.append(self)
+
+        def is_master(self):
+            return is_master
+
+        def run_collective(self, jobs):
+            self.jobs = list(jobs)
+            return self.results
+
+    ctx.TaskfarmExecutor = _FakeExecutor
+    return ctx, executors, lifecycle
+
+
+@pytest.mark.parametrize("solver", ["cuda", "opencl"])
+def test_too_few_worker_devices_raises_before_run_collective(monkeypatch, solver):
+    ctx, executors, lifecycle = _make_taskfarm_run_context(
+        monkeypatch, solver, {0: object()}, rank=0, is_master=True
+    )
+    comm = _FakeTaskfarmComm()
+    ctx.comm = comm
+
+    with pytest.raises(ValueError, match=f"Not enough {solver.upper()} devices"):
+        ctx.run()
+
+    assert len(executors) == 1
+    assert executors[0].jobs is None
+    assert comm.bcast_calls == [
+        (
+            "Not enough "
+            f"{solver.upper()} devices for the number of MPI tasks requested. "
+            "The number of MPI tasks must not exceed the number of available devices + 1.",
+            0,
+        )
+    ]
+    assert lifecycle == ["start"]
+
+
+def test_worker_raises_when_master_broadcasts_device_shortfall(monkeypatch):
+    message = (
+        "Not enough OPENCL devices for the number of MPI tasks requested. "
+        "The number of MPI tasks must not exceed the number of available devices + 1."
+    )
+    ctx, executors, lifecycle = _make_taskfarm_run_context(
+        monkeypatch, "opencl", {0: object()}, rank=1, is_master=False
+    )
+    comm = _FakeTaskfarmComm(broadcast_result=message)
+    ctx.comm = comm
+
+    with pytest.raises(ValueError, match="Not enough OPENCL devices"):
+        ctx.run()
+
+    assert comm.bcast_calls == [(None, 0)]
+    assert executors[0].jobs is None
+    assert lifecycle == []
+
+
+def test_opencl_with_enough_devices_reaches_run_collective(monkeypatch):
+    ctx, executors, lifecycle = _make_taskfarm_run_context(
+        monkeypatch, "opencl", {0: "dev0", 1: "dev1"}
+    )
+    comm = _FakeTaskfarmComm()
+    ctx.comm = comm
+
+    assert ctx.run() == ("done",)
+    assert comm.bcast_calls == [(None, 0)]
+    assert executors[0].jobs == [{"i": 0}, {"i": 1}]
+    assert lifecycle == ["start", "end"]
+
+
+@pytest.mark.parametrize("solver", ["cuda", "opencl"])
+def test_empty_device_map_rejects_a_single_worker(monkeypatch, solver):
+    ctx, executors, lifecycle = _make_taskfarm_run_context(
+        monkeypatch, solver, {}, rank=0, is_master=True, workers=1
+    )
+    comm = _FakeTaskfarmComm()
+    ctx.comm = comm
+
+    with pytest.raises(ValueError, match=f"Not enough {solver.upper()} devices"):
+        ctx.run()
+
+    assert executors[0].jobs is None
+    assert lifecycle == ["start"]
+
+
+def test_cpu_taskfarm_does_not_require_accelerator_devices(monkeypatch):
+    ctx, executors, lifecycle = _make_taskfarm_run_context(monkeypatch, "cpu", {})
+    comm = _FakeTaskfarmComm()
+    ctx.comm = comm
+
+    assert ctx.run() == ("done",)
+    assert comm.bcast_calls == [(None, 0)]
+    assert executors[0].jobs == [{"i": 0}, {"i": 1}]
+    assert lifecycle == ["start", "end"]
