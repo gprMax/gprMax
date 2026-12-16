@@ -271,7 +271,17 @@ def timer():
     return timer_fn()
 
 
-def handle_plot_output(plt, fig, base_filename, suffix="", show=True, *, input_filenames=None):
+def handle_plot_output(
+    plt,
+    fig,
+    base_filename,
+    suffix="",
+    show=True,
+    *,
+    input_filenames=None,
+    image_format="png",
+    dpi=150,
+):
     """Shows a figure interactively, or saves it to disk when that is not
         possible (e.g. a headless/non-interactive matplotlib backend), so
         plotting tools do not crash under a headless backend and do not
@@ -281,7 +291,7 @@ def handle_plot_output(plt, fig, base_filename, suffix="", show=True, *, input_f
         plt: matplotlib.pyplot module (passed in so this can be used from
             tools that manage their own pyplot import).
         fig: matplotlib Figure to show or save.
-        base_filename: string/path used to derive the saved PNG's filename.
+        base_filename: string/path used to derive the saved figure's filename.
         suffix: string appended to the base filename before the extension,
             e.g. to distinguish multiple figures from the same run.
         show: bool, whether the caller wants the figure displayed
@@ -289,15 +299,25 @@ def handle_plot_output(plt, fig, base_filename, suffix="", show=True, *, input_f
             matplotlib backend is not interactive.
         input_filenames: optional collection of input files that the saved
             plot destination must not overwrite.
+        image_format: output image format (``'png'``, ``'pdf'``, or ``'svg'``).
+        dpi: positive integer resolution in dots per inch for saved figures.
     """
+
+    fmt = str(image_format).lower().lstrip(".")
+    if fmt not in {"png", "pdf", "svg"}:
+        plt.close(fig)
+        raise ValueError(f"Unsupported plot format {image_format!r}; expected one of png, pdf, svg")
+    if isinstance(dpi, bool) or not isinstance(dpi, (int, np.integer)) or dpi <= 0:
+        plt.close(fig)
+        raise ValueError(f"Plot DPI must be a positive integer, got {dpi!r}")
 
     is_interactive = plt.get_backend().lower() not in ["agg", "pdf", "svg", "ps", "template"]
     base_path = Path(os.path.abspath(base_filename))
-    if base_path.suffix.lower() in {".h5", ".hdf5", ".out", ".png"}:
+    if base_path.suffix.lower() in {".h5", ".hdf5", ".out", ".png", ".pdf", ".svg"}:
         base_stem = base_path.stem
     else:
         base_stem = base_path.name
-    destination = base_path.with_name(f"{base_stem}{suffix}.png")
+    destination = base_path.with_name(f"{base_stem}{suffix}.{fmt}")
 
     if input_filenames is not None:
         if isinstance(input_filenames, (str, Path)):
@@ -319,7 +339,9 @@ def handle_plot_output(plt, fig, base_filename, suffix="", show=True, *, input_f
                     message="plot destination must not overwrite an input file",
                 )
             with atomic_output_path(destination) as temporary:
-                fig.savefig(temporary, dpi=150, format="png", bbox_inches="tight", pad_inches=0.1)
+                fig.savefig(
+                    temporary, dpi=int(dpi), format=fmt, bbox_inches="tight", pad_inches=0.1
+                )
         except Exception:
             plt.close(fig)
             raise
