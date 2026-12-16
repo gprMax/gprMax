@@ -638,6 +638,62 @@ def test_named_subset_preserves_identity_and_is_readable_by_plot_and_merge(tmp_p
         assert_allclose(stored["rxs/rx2/Ez"][:, 0], values)
 
 
+@pytest.mark.parametrize("grid_path", ["/", "/subgrids/fine"])
+def test_synthesis_preserves_selected_bscan_trace_metadata(tmp_path, grid_path):
+    from gprMax.toolboxes.Utilities.outputfiles_merge import get_output_data, merge_files
+
+    scans = []
+    for index, position in enumerate((0.1, 0.2, 0.45)):
+        path = tmp_path / f"scan{index}.h5"
+        _write_impulse_h5(path)
+        with h5py.File(path, "r+") as output:
+            output.attrs["nrx"] = 0
+            grid = output
+            if grid_path != "/":
+                grid = output.create_group(grid_path)
+                grid.attrs.update(dt=output.attrs["dt"], Iterations=output.attrs["Iterations"])
+                output.move("rxs", f"{grid_path}/rxs")
+            grid.attrs["nrx"] = 2
+            output["srcs/src1"].attrs["Position"] = (position - 0.02, 0, 0)
+            receiver = grid["rxs/rx1"]
+            receiver.attrs["Position"] = (position, 0, 0)
+            other = grid.create_group("rxs/rx2")
+            other.attrs.update(Name="other", Position=(position, 0.02, 0))
+            receiver.copy("Ez", other)
+            if index == 1:
+                receiver.attrs["Recorded"] = False
+                del receiver["Ez"]
+        scans.append(path)
+
+    merged = merge_files(scans, tmp_path / "merged.h5")
+    source = load_source_sampling(scans[0])
+    waveform = sample_builtin_waveform(source, "ricker", 1.0, 300e6, "target")
+    result = synthesise_output(
+        merged,
+        waveform,
+        source_filename=scans[0],
+        receiver_selections=[(grid_path.rstrip("/") + "/rxs/rx1", "Ez")],
+    )
+    generated = write_synthesised_output(tmp_path / "synthesised.h5", result)
+
+    with h5py.File(merged) as before, h5py.File(generated) as after:
+        original = before[grid_path]["trace_metadata"]
+        derived = after[grid_path]["trace_metadata"]
+        assert dict(derived.attrs) == dict(original.attrs)
+        assert list(derived["rxs"]) == ["rx1"]
+        assert_array_equal(derived["InputFiles"][:], original["InputFiles"][:])
+        for key in original["rxs/rx1"]:
+            assert_array_equal(derived[f"rxs/rx1/{key}"][:], original[f"rxs/rx1/{key}"][:])
+        assert_array_equal(
+            after["trace_metadata/srcs/src1/Position"][:],
+            before["trace_metadata/srcs/src1/Position"][:],
+        )
+    values, _ = get_output_data(generated, 1, "Ez", grid_path)
+    assert_allclose(values, result.receivers[0].samples)
+    assert np.isnan(values[:, 1]).all()
+    assert np.isfinite(values[:, [0, 2]]).all()
+
+
 @pytest.fixture
 def separate_impulse_inputs(tmp_path):
     files = {role: tmp_path / f"{role}.h5" for role in ("source", "receiver")}
