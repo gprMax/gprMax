@@ -23,7 +23,7 @@ from typing_extensions import TypeVar
 from gprMax import config
 from gprMax.cython.fields_updates_normal import update_electric as update_electric_cpu
 from gprMax.cython.fields_updates_normal import update_magnetic as update_magnetic_cpu
-from gprMax.fields_outputs import store_outputs as store_outputs_cpu
+from gprMax.fields_outputs import ReceiverOutputs
 from gprMax.symmetry_boundaries import (
     update_symmetry_boundaries_electric_dispersive,
     update_symmetry_boundaries_electric_dispersive_b,
@@ -57,9 +57,13 @@ class CPUUpdates(Updates[GridType]):
             if configure_background is not None:
                 configure_background(self.grid.materials)
 
+        self.receiver_outputs = None
+
     def store_outputs(self, iteration):
         """Stores field component values for every receiver and transmission line."""
-        store_outputs_cpu(self.grid, iteration)
+        if self.receiver_outputs is None:
+            self.receiver_outputs = ReceiverOutputs(self.grid)
+        self.receiver_outputs.store(iteration)
 
     def store_snapshots(self, iteration):
         """Store snapshots at the current electric-field time level.
@@ -407,4 +411,6 @@ class CPUUpdates(Updates[GridType]):
             monitor.finalise()
 
     def cleanup(self):
-        pass
+        receiver_outputs = getattr(self, "receiver_outputs", None)
+        if receiver_outputs is not None:
+            receiver_outputs.flush()

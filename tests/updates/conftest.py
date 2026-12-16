@@ -39,7 +39,7 @@ so a test that wants to intercept a kernel must patch
 ``gprMax.updates.cpu_updates.update_electric_cpu``. Patching
 ``gprMax.cython.fields_updates_normal.update_electric`` has no effect — the
 name was already resolved. The same applies to ``update_magnetic_cpu``,
-``store_outputs_cpu`` and ``timer``.
+``ReceiverOutputs`` and ``timer``.
 
 Two grid fixtures, for two different jobs. ``make_wiring_grid`` is a
 ``SimpleNamespace`` of recorders and is what most tests want: the questions

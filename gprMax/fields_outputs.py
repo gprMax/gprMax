@@ -219,30 +219,115 @@ def _receiver_time_offset(component, dt):
     raise ValueError(f"unknown receiver component {component!r}")
 
 
+def _gather_currents(component, x, y, z, G):
+    """Calculates Ix, Iy or Iz at arrays of receiver positions, exactly as the
+    scalar Ix/Iy/Iz functions do.
+    """
+
+    Hx, Hy, Hz = G.Hx, G.Hy, G.Hz
+    if component == "Ix":
+        current = G.dy * (Hy[x, y, z - 1] - Hy[x, y, z]) + G.dz * (Hz[x, y, z] - Hz[x, y - 1, z])
+        guarded = (y == 0) | (z == 0)
+    elif component == "Iy":
+        current = G.dx * (Hx[x, y, z] - Hx[x, y, z - 1]) + G.dz * (Hz[x - 1, y, z] - Hz[x, y, z])
+        guarded = (x == 0) | (z == 0)
+    else:
+        current = G.dx * (Hx[x, y - 1, z] - Hx[x, y, z]) + G.dy * (Hy[x, y, z] - Hy[x - 1, y, z])
+        guarded = (x == 0) | (y == 0)
+    current[guarded] = 0
+    return current
+
+
+class ReceiverOutputs:
+    """Stores receiver outputs on the CPU with one indexed read per component.
+
+    Values are staged in a block of at most ``STAGING_BYTES``, but never fewer
+    than ``MIN_BLOCK_STEPS`` time steps or more than the run has, and copied
+    into each receiver's output array when the block is full and after the last
+    time step. Create one instance per solve.
+    """
+
+    STAGING_BYTES = 4 * 2**20
+    MIN_BLOCK_STEPS = 16
+    MAX_BLOCK_STEPS = 256
+
+    def __init__(self, G: FDTDGrid):
+        self.grid = G
+        self.last_iteration = int(G.iterations) - 1
+        histories_by_output = {}
+        for rx in G.rxs:
+            for output, history in rx.outputs.items():
+                key = (output, history.dtype)
+                histories_by_output.setdefault(key, []).append((rx, history))
+
+        bytes_per_step = sum(
+            len(histories) * dtype.itemsize for (_, dtype), histories in histories_by_output.items()
+        )
+        self.block_steps = min(
+            self.MAX_BLOCK_STEPS,
+            max(1, int(G.iterations)),
+            max(self.MIN_BLOCK_STEPS, self.STAGING_BYTES // max(bytes_per_step, 1)),
+        )
+        self.groups = []
+        for (output, dtype), entries in histories_by_output.items():
+            positions = np.array([rx.coord for rx, _ in entries], dtype=np.intp)
+            x, y, z = positions.T
+            histories = [history for _, history in entries]
+            staging = np.empty((self.block_steps, len(histories)), dtype=dtype)
+            self.groups.append((output, x, y, z, histories, staging))
+        self.pending = []
+
+    def store(self, iteration: int):
+        """Stores receiver and transmission line values for one time step."""
+
+        G = self.grid
+        # NumPy does not define which value wins for a repeated index in one
+        # assignment, so never stage the same time step twice.
+        if self.pending and iteration <= self.pending[-1]:
+            self.flush()
+        step = len(self.pending)
+        for output, x, y, z, _, staging in self.groups:
+            if output.startswith("I"):
+                staging[step] = _gather_currents(output, x, y, z, G)
+            else:
+                staging[step] = getattr(G, output)[x, y, z]
+        self.pending.append(iteration)
+        if len(self.pending) == self.block_steps or iteration == self.last_iteration:
+            self.flush()
+
+        for tl in G.transmissionlines:
+            tl.Vtotal[iteration] = tl.voltage[tl.antpos]
+            tl.Itotal[iteration] = tl.current[tl.antpos]
+
+    def flush(self):
+        """Copies staged time steps into the receiver output arrays."""
+
+        if not self.pending:
+            return
+        count = len(self.pending)
+        first = self.pending[0]
+        if self.pending[-1] - first == count - 1:
+            steps = slice(first, first + count)
+        else:
+            steps = np.array(self.pending, dtype=np.intp)
+        for _, _, _, _, histories, staging in self.groups:
+            block = staging[:count]
+            for column, history in enumerate(histories):
+                history[steps] = block[:, column]
+        self.pending.clear()
+
+
 def store_outputs(G: FDTDGrid, iteration: int):
     """Stores field component values for every receiver and transmission line.
 
     Args:
         G: FDTDGrid class describing a grid in a model.
+        iteration: int for the time step to store.
     """
 
-    # Assign iteration and fields to local variables
-    Ex, Ey, Ez, Hx, Hy, Hz = G.Ex, G.Ey, G.Ez, G.Hx, G.Hy, G.Hz
-
-    for rx in G.rxs:
-        for output in rx.outputs:
-            # Store electric or magnetic field components
-            if "I" not in output:
-                field = locals()[output]
-                rx.outputs[output][iteration] = field[rx.xcoord, rx.ycoord, rx.zcoord]
-            # Store current component
-            else:
-                func = globals()[output]
-                rx.outputs[output][iteration] = func(rx.xcoord, rx.ycoord, rx.zcoord, Hx, Hy, Hz, G)
-
-    for tl in G.transmissionlines:
-        tl.Vtotal[iteration] = tl.voltage[tl.antpos]
-        tl.Itotal[iteration] = tl.current[tl.antpos]
+    outputs = ReceiverOutputs(G)
+    outputs.store(iteration)
+    outputs.flush()
 
 
 def write_hdf5_outputfile(outputfile: Path, title: str, model: Model):
