@@ -291,5 +291,5 @@ class MPIModel(Model):
                 )
 
     def _create_grid(self) -> MPIGrid:
-        cart_comm = MPI.COMM_WORLD.Create_cart(config.sim_config.mpi)
+        cart_comm = self.comm.Create_cart(config.sim_config.mpi)
         return MPIGrid(cart_comm)
