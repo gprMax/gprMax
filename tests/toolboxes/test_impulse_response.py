@@ -471,6 +471,50 @@ def test_waveform_energy_does_not_double_even_length_nyquist():
     assert waveform_energy_above(samples, 1.0, 0.5) == 0.0
 
 
+@pytest.mark.parametrize(
+    "count, dt, cutoff, expected",
+    [
+        pytest.param(50, 1e-11, 50e9, 0.0, id="rounded-up-bin"),
+        pytest.param(98, 2.0**-36, np.nextafter(2.0**35, 0.0), 1.0, id="rounded-down-bin"),
+        pytest.param(64, 2.0**-36, 2.0**35, 0.0, id="exact-grid-at-nyquist"),
+        pytest.param(
+            64, 2.0**-36, np.nextafter(2.0**35, 0.0), 1.0, id="exact-grid-below-nyquist"
+        ),
+    ],
+)
+def test_waveform_energy_classifies_nyquist_bin(count, dt, cutoff, expected):
+    # For even N, (-1)**n is the DFT basis at k=N/2, so only Nyquist carries energy.
+    samples = (-1.0) ** np.arange(count)
+
+    assert waveform_energy_above(samples, dt, cutoff) == expected
+
+
+@pytest.mark.parametrize(
+    "dt, nyquist, above",
+    [
+        pytest.param(
+            np.float16(2.0**-20), 2.0**19, np.nextafter(2.0**19, np.inf), id="float16"
+        ),
+        pytest.param(
+            np.float32(3 * 2.0**-38), 2.0**37 / 3, np.float32(2.0**37 / 3), id="float32"
+        ),
+        pytest.param(
+            np.array(2.0**-20, dtype=np.float16),
+            2.0**19,
+            np.nextafter(2.0**19, np.inf),
+            id="zero-dimensional-float16",
+        ),
+    ],
+)
+def test_waveform_energy_uses_nyquist_with_narrow_numpy_intervals(dt, nyquist, above):
+    samples = (-1.0) ** np.arange(64)
+
+    assert waveform_energy_above(samples, dt, nyquist) == 0.0
+    assert waveform_energy_above(samples, dt, np.nextafter(nyquist, 0.0)) == 1.0
+    with pytest.raises(ValueError, match="valid maximum frequency"):
+        waveform_energy_above(samples, dt, above)
+
+
 def test_waveform_energy_weights_dc_and_nyquist_equally():
     count = 128
     samples = 1.0 + (-1.0) ** np.arange(count)
@@ -483,6 +527,8 @@ def test_waveform_energy_doubles_last_bin_for_odd_sample_count():
     samples = 1.0 + np.cos(2 * np.pi * (count // 2) * np.arange(count) / count)
 
     assert waveform_energy_above(samples, 1.0, 0.25) == pytest.approx(1 / 3)
+    # The last bin is at 63/127 Hz, below this cutoff and the 0.5 Hz Nyquist limit.
+    assert waveform_energy_above(samples, 1.0, 0.499) == 0.0
 
 
 def test_waveform_energy_excludes_the_cutoff_bin():
@@ -544,9 +590,7 @@ def test_waveform_energy_rejects_invalid_cutoff(frequency):
         waveform_energy_above([1.0, 2.0], 1.0, frequency)
 
 
-def _write_impulse_h5(path: Path, *, second_active_source=False):
-    count = 64
-    dt = 1e-10
+def _write_impulse_h5(path: Path, *, second_active_source=False, count=64, dt=1e-10):
     with h5py.File(path, "w") as output:
         output.attrs["dt"] = dt
         output.attrs["Iterations"] = count
@@ -602,6 +646,35 @@ def test_cli_process_supports_gauspulse(tmp_path, capsys):
     ret = main(["process", str(impulse_file), "--waveform", "gauspulse", "1.0", "300e6", "gp1"])
     assert ret == 0
     assert (tmp_path / "impulse_waveforms" / "impulse_gp1.h5").exists()
+
+
+def test_cli_reports_no_waveform_energy_above_nyquist(tmp_path, capsys):
+    from gprMax.toolboxes.ImpulseResponse.cli import main
+
+    count, dt = 50, 1e-11
+    impulse_file = tmp_path / "impulse.h5"
+    _write_impulse_h5(impulse_file, count=count, dt=dt)
+    waveform_file = tmp_path / "waveforms.csv"
+    samples = (-1.0) ** np.arange(count)
+    source_times = dt * np.arange(count) + 0.5 * dt
+    np.savetxt(
+        waveform_file, np.column_stack((source_times, samples)), delimiter=",", header="time,alt"
+    )
+
+    args = [
+        "process",
+        str(impulse_file),
+        "--waveform-file",
+        str(waveform_file),
+        "--max-frequency",
+        "50e9",
+    ]
+    assert main(args) == 0
+    assert "spectral energy above the stated valid band: 0%" in capsys.readouterr().out
+    with h5py.File(tmp_path / "impulse_waveforms" / "impulse_alt.h5") as output:
+        assert_array_equal(output["srcs/src1/excitation/samples"][:], samples)
+        assert output.attrs["ValidMaximumFrequency"] == 50e9
+        assert output.attrs["WaveformEnergyAboveValidBand"] == 0.0
 
 
 def test_named_subset_preserves_identity_and_is_readable_by_plot_and_merge(tmp_path):
