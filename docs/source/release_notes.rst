@@ -77,6 +77,22 @@ Source and receiver names
   MPI. They previously kept the position from the input. Names given by the
   user are unchanged.
 
+Plane waves
+-----------
+
+* Oblique discrete plane waves (``#plane_wave_angles`` /
+  ``DiscretePlaneWaveAngles``) now launch the requested amplitude when the
+  rational propagation vector ``m`` has components of mixed sign, for example
+  downward incidence with a horizontal component along +x. The auxiliary 1D
+  grid was hard-sourced with retarded times built from ``|m|`` rather than the
+  signed half-cell offsets, which displaced the E and H source samples
+  relative to each other. The injected wave stayed self-consistent (no TF/SF
+  leakage) but was too small, by up to about 7.5% (0.925 of the requested
+  amplitude for ``theta = 165, phi = 0, psi = 90``). Plane waves with all
+  components of ``m`` non-negative, and axial plane waves, are unchanged. All
+  backends are affected equally, since GPU backends use the host-precomputed
+  source values.
+
 The `changes since 4.0.2
 <https://github.com/gprMax/gprMax/compare/v.4.0.2...master>`_ lists revisions
 merged since the last release.
