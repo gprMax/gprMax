@@ -5843,10 +5843,7 @@ class DiscretePlaneWave(Source):
                             G.dt * (iteration + 0.5)
                             - (
                                 r
-                                + (
-                                    np.abs(self.m[(dimension + 1) % 3])
-                                    + np.abs(self.m[(dimension + 2) % 3])
-                                )
+                                + (self.m[(dimension + 1) % 3] + self.m[(dimension + 2) % 3])
                                 * 0.5
                             )
                             * self.ds
@@ -5864,7 +5861,7 @@ class DiscretePlaneWave(Source):
                     for r in range(self.m[3]):
                         time2 = (
                             G.dt * (iteration)
-                            - (r + np.abs(self.m[dimension]) * 0.5) * self.ds / self.speed
+                            - (r + self.m[dimension] * 0.5) * self.ds / self.speed
                         )
                         if time2 >= self.start and time2 <= self.stop:
                             # Electric fields at whole time steps
@@ -6303,12 +6300,7 @@ class DiscretePlaneWave(Source):
                 for r in range(self.m[3]):
                     # Assign source values of magnetic field to first few gridpoints
                     time1 = (iteration + 0.5) * G.dt - (
-                        r
-                        + (
-                            np.abs(self.m[(dimension + 1) % 3])
-                            + np.abs(self.m[(dimension + 2) % 3])
-                        )
-                        * 0.5
+                        r + (self.m[(dimension + 1) % 3] + self.m[(dimension + 2) % 3]) * 0.5
                     ) * self.ds / self.speed
                     if (iteration + 0.5) * G.dt >= self.start and (
                         iteration + 0.5
@@ -6337,7 +6329,7 @@ class DiscretePlaneWave(Source):
                 for r in range(self.m[3]):
                     # Assign source values of magnetic field to first few gridpoints
                     time1 = (iteration + 1) * G.dt - (
-                        r + np.abs(self.m[dimension]) * 0.5
+                        r + self.m[dimension] * 0.5
                     ) * self.ds / self.speed
                     if (iteration + 1) * G.dt >= self.start and (iteration + 1) * G.dt <= (
                         self.stop

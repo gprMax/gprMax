@@ -699,9 +699,9 @@ cdef void initializeMagneticFields(
             H_fields[2, s0 + r] = projections[5] * waveformvalues_halfdt[iteration, 2, r]
     else:
         for r in range(m[3]):      #loop to assign the source values of magnetic field to the first few gridpoints
-            time_x = dt * (iteration + 0.5) - (r+ (abs(m[1])+abs(m[2]))*0.5) * ds/c
-            time_y = dt * (iteration + 0.5) - (r+ (abs(m[2])+abs(m[0]))*0.5) * ds/c
-            time_z = dt * (iteration + 0.5) - (r+ (abs(m[0])+abs(m[1]))*0.5) * ds/c
+            time_x = dt * (iteration + 0.5) - (r + (m[1]+m[2])*0.5) * ds/c
+            time_y = dt * (iteration + 0.5) - (r + (m[2]+m[0])*0.5) * ds/c
+            time_z = dt * (iteration + 0.5) - (r + (m[0]+m[1])*0.5) * ds/c
             if (dt * (iteration + 0.5) >= start and dt * (iteration + 0.5) <= stop):
             # Set the time of the waveform evaluation to account for any delay in the start
                 H_fields[0, s0 + r] = projections[3] * getSource(time_x-start, freq, wavetype, dt)
@@ -762,9 +762,9 @@ cdef void initializeElectricFields(
             E_fields[2, s0 + r] = projections[2] * waveformvalues_wholedt[iteration + 1, 2, r]
     else:
         for r in range(m[3]):      #loop to assign the source values of magnetic field to the first few gridpoints
-            time_x = dt * (iteration + 1) - (r+ abs(m[0])*0.5) * ds/c
-            time_y = dt * (iteration + 1) - (r+ abs(m[1])*0.5) * ds/c
-            time_z = dt * (iteration + 1) - (r+ abs(m[2])*0.5) * ds/c
+            time_x = dt * (iteration + 1) - (r + m[0]*0.5) * ds/c
+            time_y = dt * (iteration + 1) - (r + m[1]*0.5) * ds/c
+            time_z = dt * (iteration + 1) - (r + m[2]*0.5) * ds/c
             if (dt * (iteration + 1) >= start and dt * (iteration + 1) <= stop):
             # Set the time of the waveform evaluation to account for any delay in the start
                 E_fields[0, s0 + r] = projections[0] * getSource(time_x-start, freq, wavetype, dt)
@@ -2490,9 +2490,9 @@ cpdef void calculate1DWaveformValues(
     # non-Cython reference path in DiscretePlaneWave.calculate_waveform_values.
     for iteration in range(iterations + 1):
         for r in range(m[3]):
-            time1_x = dt * iteration - (r + abs(m[0])*0.5) * ds/c
-            time1_y = dt * iteration - (r + abs(m[1])*0.5) * ds/c
-            time1_z = dt * iteration - (r + abs(m[2])*0.5) * ds/c
+            time1_x = dt * iteration - (r + m[0]*0.5) * ds/c
+            time1_y = dt * iteration - (r + m[1]*0.5) * ds/c
+            time1_z = dt * iteration - (r + m[2]*0.5) * ds/c
             # Set the time of the waveform evaluation to account for any delay
             # in the start. Each component has a different spatial delay, so
             # its active-window test must use that component's evaluation time.
@@ -2504,9 +2504,9 @@ cpdef void calculate1DWaveformValues(
                 waveformvalues_wholedt[iteration, 2, r] = getSource(time1_z-start, freq, wavetype, dt)
 
         for r in range(m[3]):
-            time2_x = dt * (iteration + 0.5) - (r + (abs(m[1])+abs(m[2]))*0.5) * ds/c
-            time2_y = dt * (iteration + 0.5) - (r + (abs(m[2])+abs(m[0]))*0.5) * ds/c
-            time2_z = dt * (iteration + 0.5) - (r + (abs(m[0])+abs(m[1]))*0.5) * ds/c
+            time2_x = dt * (iteration + 0.5) - (r + (m[1]+m[2])*0.5) * ds/c
+            time2_y = dt * (iteration + 0.5) - (r + (m[2]+m[0])*0.5) * ds/c
+            time2_z = dt * (iteration + 0.5) - (r + (m[0]+m[1])*0.5) * ds/c
             # As above, gate each spatially delayed component independently.
             if (time2_x >= start and time2_x <= stop):
                 waveformvalues_halfdt[iteration, 0, r] = getSource(time2_x-start, freq, wavetype, dt)
