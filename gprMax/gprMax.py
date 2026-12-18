@@ -50,6 +50,9 @@ args_defaults = {
     "log_level": 20,  # Level DEBUG = 10; INFO = 20; BASIC = 25
     "log_file": False,
     "log_all_ranks": False,
+    "abort_on_divergence": False,
+    "stop_on_decay_db": None,
+    "check_interval": 10,
 }
 
 # Argument help messages (used for CLI argparse)
@@ -378,6 +381,24 @@ def cli():
         action="store_true",
         default=args_defaults["log_all_ranks"],
         help=help_msg["log_all_ranks"],
+    )
+    parser.add_argument(
+        "--abort-on-divergence",
+        action="store_true",
+        default=args_defaults["abort_on_divergence"],
+        help="abort simulation if non-finite (NaN/Inf) field values are detected",
+    )
+    parser.add_argument(
+        "--stop-on-decay-db",
+        type=float,
+        default=args_defaults["stop_on_decay_db"],
+        help="stop early once total EM field energy decays by at least N dB below peak",
+    )
+    parser.add_argument(
+        "--check-interval",
+        type=int,
+        default=args_defaults["check_interval"],
+        help="iteration interval for divergence/early-stopping field checks (default: 10)",
     )
     args = parser.parse_args()
 
