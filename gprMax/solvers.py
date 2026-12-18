@@ -17,6 +17,8 @@
 
 import logging
 
+import numpy as np
+
 import gprMax.config as config
 from gprMax.model import Model
 from gprMax.sources import initialise_hard_source_fields
@@ -72,8 +74,38 @@ class Solver:
         else:
             self.updates.cleanup()
 
+    def _field_energy_and_finite(self):
+        """Return (is_finite, total_energy) across available host E/H field arrays."""
+        grid = getattr(self.updates, "grid", None)
+        if grid is None:
+            return True, 0.0
+        total_energy = 0.0
+        for name in ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz"):
+            arr = getattr(grid, name, None)
+            if arr is None:
+                continue
+            if not np.isfinite(arr).all():
+                return False, float("nan")
+            total_energy += float(np.sum(np.square(arr, dtype=np.float64)))
+        return True, total_energy
+
     def _solve(self, iterator):
         """Run and finalise only successful simulations; solve owns cleanup."""
+        args = getattr(config.sim_config, "args", None)
+        if args is None and config.sim_config is not None:
+            args = getattr(config.get_model_config(), "args", None)
+        abort_on_divergence = bool(getattr(args, "abort_on_divergence", False))
+        stop_on_decay_db = getattr(args, "stop_on_decay_db", None)
+        raw_interval = getattr(args, "check_interval", 10)
+        check_interval = 10 if raw_interval is None else int(raw_interval)
+        if check_interval < 1:
+            raise ValueError(f"check_interval must be >= 1, got {check_interval}")
+        if stop_on_decay_db is not None and stop_on_decay_db <= 0:
+            raise ValueError(f"stop_on_decay_db must be > 0, got {stop_on_decay_db}")
+
+        monitor_fields = abort_on_divergence or stop_on_decay_db is not None
+        peak_energy = 0.0
+
         self.updates.time_start()
 
         for iteration in iterator:
@@ -131,6 +163,26 @@ class Solver:
                 self.updates.halo_swap_electric()
             if isinstance(self.updates, CUDAUpdates):
                 self.memused = self.updates.calculate_memory_used(iteration)
+
+            if monitor_fields and (iteration + 1) % check_interval == 0:
+                is_finite, energy = self._field_energy_and_finite()
+                if not is_finite:
+                    if abort_on_divergence:
+                        self.updates.finalise()
+                        raise RuntimeError(
+                            f"Simulation diverged (non-finite field values) at iteration {iteration}"
+                        )
+                elif stop_on_decay_db is not None:
+                    if energy > peak_energy:
+                        peak_energy = energy
+                    elif peak_energy > 0.0:
+                        threshold = peak_energy * (10.0 ** (-stop_on_decay_db / 10.0))
+                        if energy <= threshold:
+                            logger.info(
+                                f"Field energy decayed by >= {stop_on_decay_db} dB below peak "
+                                f"at iteration {iteration}; stopping early."
+                            )
+                            break
 
         self.updates.finalise()
         self.solvetime = self.updates.calculate_solve_time()
