@@ -209,31 +209,35 @@ class MPIContext(Context):
         from gprMax.mpi_support import require_mpi
 
         MPI = require_mpi("MPI domain decomposition")
-        self.comm = MPI.COMM_WORLD
-        self.rank = self.comm.rank
+        world = MPI.COMM_WORLD
+        self.rank = world.rank
 
-        requested_mpi_size = np.prod(config.sim_config.mpi)
-        if self.comm.size < requested_mpi_size:
-            logger.error(
-                f"MPI_COMM_WORLD size of {self.comm.size} is too small for requested dimensions of"
+        requested_mpi_size = int(np.prod(config.sim_config.mpi))
+        if world.size < requested_mpi_size:
+            raise ValueError(
+                f"MPI_COMM_WORLD size of {world.size} is too small for requested dimensions of"
                 f" {config.sim_config.mpi}. {requested_mpi_size} ranks are required."
             )
-            exit()
 
-        if self.rank >= requested_mpi_size:
+        active = self.rank < requested_mpi_size
+        comm = world.Split(color=0 if active else MPI.UNDEFINED, key=self.rank)
+        self.comm = comm if active else None
+
+        if not active:
             logger.warning(
                 f"Rank {self.rank}: Only {requested_mpi_size} MPI ranks required for the"
                 " dimensions specified. Either increase your MPI dimension size, or request"
                 " fewer MPI tasks."
             )
-            exit()
 
     def _create_model(self) -> MPIModel:
         from gprMax.mpi_model import MPIModel
 
-        return MPIModel()
+        return MPIModel(comm=self.comm)
 
     def run(self) -> Dict:
+        if self.comm is None:
+            return {}
         try:
             result = super().run()
             # A geometry-fixed series retains the same MPIGrid (and its
@@ -245,10 +249,18 @@ class MPIContext(Context):
             logger.debug("Waiting for all ranks to finish.")
             self.comm.Barrier()
             logger.debug("Completed.")
+            self._free_comm()
             return result
         except:
             logger.exception(f"Rank {self.rank} encountered an error. Aborting...")
             self.comm.Abort(1)
+
+    def _free_comm(self) -> None:
+        from mpi4py import MPI
+
+        if self.comm is not None and self.comm not in (MPI.COMM_WORLD, MPI.COMM_NULL):
+            self.comm.Free()
+        self.comm = None
 
     def _run_model(self, model_num: int) -> None:
         """Process for running a single model.
