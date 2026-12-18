@@ -16,6 +16,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  dgtd-tests:
+    name: DGTD CPU tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      OMP_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install DGTD with the Gmsh runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libglu1-mesa
+          python -m pip install -r requirements.txt
+          python -m pip install --editable ".[dgtd]"
+          python -c "import gmsh; gmsh.initialize(); gmsh.finalize()"
+      - name: Run DGTD CPU tests
+        run: python -m pytest -m "not gpu" tests/dgtd
+
   cpu-tests:
     name: CPU tests
     runs-on: ubuntu-latest

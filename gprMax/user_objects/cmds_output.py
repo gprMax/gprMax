@@ -568,6 +568,11 @@ class Snapshot(OutputUserObject):
         return "#snapshot"
 
     @property
+    def requested_iterations(self) -> Optional[int]:
+        """Explicit iteration on the declaration, before resolving a time on a grid."""
+        return self._requested_iterations
+
+    @property
     def iterations(self) -> Optional[int]:
         """The requested count, or the value the last build resolved from a time."""
         if self._resolved_iterations is not None:

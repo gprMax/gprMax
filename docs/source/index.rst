@@ -20,6 +20,10 @@ gprMax User Guide
 
     input_hash_cmds
     input_api
+    DGTD
+    DGTD_subgrid
+    DGTD_theory
+    DGTD_subgrid_theory
     helix
     sources_ports
     studies
