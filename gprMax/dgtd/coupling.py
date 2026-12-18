@@ -8,7 +8,7 @@ from scipy.sparse import coo_matrix, diags
 from scipy.spatial import cKDTree
 
 from gprMax import config
-from .matching import automatic_profile
+from .matching import matching_candidates, transverse_transform
 from .yee_storage import YeeStorage
 
 
@@ -118,12 +118,6 @@ class YeeCoupling:
             raise ValueError(
                 "The DGTD subgrid boundary requires a lossless isotropic nondispersive Yee background"
             )
-        if self.profile == "spatial-only" and (medium.er != 1 or medium.mr != 1):
-            raise ValueError(
-                "DGTD spatial-only matching requires vacuum properties (er = mr = 1) "
-                "in the three exterior Yee layers. Use interface_matching='none' "
-                "for a dielectric or magnetic background."
-            )
         return medium
 
     def check_ownership(self, grid):
@@ -152,21 +146,21 @@ class YeeCoupling:
                 )
         if self.storage is not None:
             if getattr(grid, "maxpoles", 0):
-                raise _InterfaceConflict("Three-row matching requires a nondispersive Yee host")
+                raise _InterfaceConflict("Interface matching requires a nondispersive Yee host")
             for ids, components in (
                 (self.storage.required_e, grid.ID[:3]),
                 (self.storage.required_h, grid.ID[3:]),
             ):
                 if np.any(components.ravel()[ids] != self.background_id):
                     raise _InterfaceConflict(
-                        "Three-row matching requires homogeneous staggered Yee samples"
+                        "Interface matching requires homogeneous staggered Yee samples"
                     )
             for frill in grid.magneticfrillsources:
                 for _, x, y, z, *_ in getattr(frill, "_drive_terms", ()):
                     coord = np.array([x, y, z])
                     if np.all(coord >= self.lo - halo) and np.all(coord <= self.hi + halo):
                         raise _SourceConflict(
-                            "A magnetic frill drive intersects the three-row Yee stencil"
+                            "A magnetic frill drive intersects the matched Yee stencil"
                         )
         for collection in (
             grid.voltagesources,
@@ -240,7 +234,7 @@ class YeeCoupling:
                 )
         for lo, hi in getattr(grid, "dgtd_hsg_bounds", ()):
             if np.all(self.lo - halo <= hi) and np.all(self.hi + halo >= lo):
-                label = "one-cell" if halo == 1 else "three-cell"
+                label = {1: "one-cell", 3: "three-cell", 4: "four-cell"}[halo]
                 raise _InterfaceConflict(
                     f"The DGTD subgrid or its {label} exterior layer overlaps a Yee subgrid "
                     "(SubGridHSG)"
@@ -258,45 +252,66 @@ class YeeCoupling:
             raise
         return True
 
+    @property
+    def profile(self):
+        return self.matching.name
+
     def _resolve_matching(self, grid, background, cubic, start, stop):
+        """Resolve the entire footprint before transforming either exchange map."""
         self.retry_matching = False
-        self.selection_reason = "explicit selection"
-        if self.requested_profile == "auto":
+        factor = None
+        if self.requested_profile != "none":
             factor = grid.dt * config.c * np.sqrt(3) / grid.dl[0]
-            self.profile, self.selection_reason = automatic_profile(
-                grid.dgtd.time_integrator, cubic, factor, background
-            )
-        self.halo = 1 if self.profile == "none" else 3
-        self.storage = None
-        try:
-            if self.halo == 3:
-                if np.any(self.lo - 3 < start) or np.any(self.hi + 3 > stop):
+        candidates, reason = matching_candidates(
+            self.requested_profile,
+            getattr(grid.dgtd, "time_integrator", "verlet"),
+            cubic,
+            factor,
+            background,
+        )
+        reasons = [reason]
+        for candidate in candidates:
+            self.matching = candidate
+            self.halo = candidate.halo
+            self.storage = None
+            try:
+                if candidate.rows is not None:
+                    for axis, left, right in zip("xyz", self.lo - start, stop - self.hi):
+                        for side, gap in (("min", left), ("max", right)):
+                            if gap < self.halo:
+                                width = "three" if self.halo == 3 else "four"
+                                raise _InterfaceConflict(
+                                    f"{width} exterior Yee cells required at {axis}-{side}, "
+                                    f"only {gap} available before the boundary or PML"
+                                )
+                    self.storage = YeeStorage(self, grid)
+                self.check_ownership(grid)
+            except _InterfaceConflict as exc:
+                if candidate.rows is None:
+                    raise
+                if self.requested_profile != "auto":
                     raise _InterfaceConflict(
-                        "Three-row matching needs at least three exterior Yee cells "
-                        "between the DGTD box and every boundary or PML"
-                    )
-                self.storage = YeeStorage(self, grid)
-            self.check_ownership(grid)
-        except _InterfaceConflict as exc:
-            if self.requested_profile != "auto" or self.halo != 3:
-                raise
-            # No operator has been scaled yet. Fall back only for a stencil
-            # conflict and still enforce every one-cell Whitney requirement.
-            self.selection_reason = str(exc)
-            # Static geometry conflicts persist when the mesh is reused.
-            self.retry_matching = isinstance(exc, _SourceConflict)
-            self.profile, self.halo, self.storage = "none", 1, None
-            self.check_ownership(grid)
+                        f"DGTD interface_matching={candidate.name!r}: {exc}. "
+                        "Use 'auto' to allow fallback."
+                    ) from exc
+                # A later shot may qualify for a wider stencil even when this
+                # shot still fits the compact profile.
+                self.retry_matching |= isinstance(exc, _SourceConflict)
+                reasons.append(f"{candidate.name} unavailable: {exc}")
+                continue
+            unit = "cell" if self.halo == 1 else "cells"
+            reasons.append(f"{candidate.name} selected ({self.halo} exterior Yee {unit})")
+            self.selection_reason = "; ".join(reasons)
+            return
 
     def __init__(self, op, grid, eps0):
         if not op.yee:
             raise ValueError("An embedded DGTD subgrid needs six exterior sides tagged 'yee'")
         dl = np.asarray(grid.dl)
         self.requested_profile = getattr(grid.dgtd, "interface_matching", "none")
-        self.profile = self.requested_profile
         cubic = np.allclose(dl, dl[0], atol=0, rtol=1e-12)
-        if self.profile == "spatial-only" and not cubic:
-            raise ValueError("Three-row interface matching requires cubic Yee cells")
+        if not cubic and self.requested_profile not in ("none", "auto"):
+            raise ValueError(f"DGTD interface_matching={self.requested_profile!r} requires cubic Yee cells")
         local = op.vertices / dl
         near_integer = np.abs(local - np.rint(local)) < 1e-8
         local[near_integer] = np.rint(local[near_integer])
@@ -374,13 +389,22 @@ class YeeCoupling:
         weights, self.curl, hkeys = self._exterior_curl(key_list, grid, inv_eps)
         inverse_edge_mass = diags(weights / np.prod(dl))
         current = feedback.csr((len(edges), op.size))
-        self.feedback = (inverse_edge_mass @ current).tocsr()
-        self.feedback.eliminate_zeros()
+        self.trace_type = "whitney"
         self.h_ids = _field_indices(hkeys, grid.Hx.shape)
         self._resolve_matching(grid, background, cubic, start, stop)
+        if self.matching.transverse:
+            # Transform the unweighted dual current. The inverse mass does
+            # not commute with the transpose at box creases.
+            self.trace_type = "transverse-whitney"
+            transform = transverse_transform(
+                edges, coverage, self.lo, self.hi, edge_matching=self.matching.edge_matching
+            )
+            self.drive = (self.drive @ transform).tocsr()
+            current = transform.T @ current
+        self.feedback = (inverse_edge_mass @ current).tocsr()
+        self.feedback.eliminate_zeros()
         self._split_faraday(key_list, hkeys, grid, config.m0 * background.mr)
         if self.storage is not None:
-            # Leave the Whitney trace and oriented incidence matrix intact.
             # Premultiply BOTH dual maps by the revised inverse electric mass.
             self._scale_electric(self.storage.e.rate_scale(self.edge_ids))
             magnetic = diags(self.storage.h.rate_scale(self.h_ids))

@@ -2,6 +2,9 @@
 
 From the repository root, run python -m examples.features.subgrids.dgtd_sphere --order 2 --output sphere.
 Add --gpu 0 for CUDA or --conductivity 0.005 for a lossy sphere.
+The default auto selects broadband for this geometry with uniform Verlet.
+Try --interface-matching broadband-phase to correct near-axial transmission,
+or --interface-matching none for the geometric Whitney reference.
 """
 
 import argparse
@@ -29,9 +32,9 @@ def scene(
     model.add(gprMax.OMPThreads(4))
     model.add(gprMax.Waveform(wave_type="ricker", amp=1, freq=6e9, id="pulse"))
     model.add(
-        gprMax.HertzianDipole(p1=(0.024, 0.042, 0.042), polarisation="z", waveform_id="pulse")
+        gprMax.HertzianDipole(p1=(0.021, 0.042, 0.042), polarisation="z", waveform_id="pulse")
     )
-    model.add(gprMax.Rx(p1=(0.060, 0.042, 0.042), id="transmitted"))
+    model.add(gprMax.Rx(p1=(0.063, 0.042, 0.042), id="transmitted"))
     subgrid = gprMax.SubGridDGTD(
         p1=(0.036,) * 3, p2=(0.048,) * 3, interface_matching=interface_matching
     )
@@ -85,7 +88,10 @@ if __name__ == "__main__":
         default=4,
         help="Maximum number of local step sizes for LTS (default 4)",
     )
-    parser.add_argument("--interface-matching", choices=INTERFACE_MATCHING, default="auto")
+    parser.add_argument(
+        "--interface-matching", choices=INTERFACE_MATCHING, default="auto",
+        help="auto tries broadband, compact, then none. Phase correction requires broadband-phase.",
+    )
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     backend = {} if args.gpu is None else {"gpu": [args.gpu]}

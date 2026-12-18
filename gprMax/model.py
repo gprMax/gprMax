@@ -49,17 +49,6 @@ from gprMax.utilities.utilities import get_terminal_width
 logger = logging.getLogger(__name__)
 
 
-def _warn_spatial_courant(profile, factor):
-    """Warn about the known reflection regression without changing the host clock."""
-    if profile == "spatial-only" and factor <= 0.5:
-        logger.warning(
-            "DGTD spatial-only matching may increase reflection at half Courant "
-            "or below (time step stability factor %g). Consider full Courant "
-            "(factor 1) if your model permits it.",
-            factor,
-        )
-
-
 def _process_memory_bytes(process):
     """Return the best available host-memory estimate for a process.
 
@@ -511,7 +500,6 @@ class Model:
         if getattr(grid, "dgtd", None) is not None:
             from gprMax.dgtd.runtime import DGGeometry
 
-            _warn_spatial_courant(grid.dgtd.interface_matching, self.dt_mod)
             # Include the HSG coupling surfaces in the choice of interface width.
             grid.dgtd_hsg_bounds = [
                 (

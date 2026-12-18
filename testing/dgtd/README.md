@@ -19,9 +19,9 @@ Omit `--gpu 0` for Cython/OpenMP. Use `--output DIRECTORY` to choose where a run
 | [Microstrip patch](microstrip_patch/README.md) | COMSOL frequency-domain FEM and voxelized Yee FDTD | Feed reflection and principal-plane radiation cuts |
 | [Inset patch mesh refinement](mesh_refinement/README.md) | Original fine mesh and a DGTD response with manually refined slots | Pilot marks, conductor edge targets, both production meshes and complex S11 |
 | [WR-90 horn](horn/README.md) | COMSOL frequency-domain FEM and Yee FDTD | Complex S11, E- and H-plane directivity, and solve times |
-| [Sphere in a subgrid](subgrid_pec_sphere/README.md) | Mie series for PEC, conductive and Debye spheres, plus a 3:1 refined `SubGridHSG` reference for PEC | Exterior Yee RCS and angular error for the DGTD subgrid |
-| [Coupling accuracy](coupling_accuracy/README.md) | Manufactured plane-wave traces and a Yee-only incident field | Relative projection error and incident-side field residual for an empty DG box |
-| [Subgrid stability](subgrid_stability/README.md) | Pulsed PEC cavity with a Yee-only reference | Nonoverlapping field energy and the discrete energy invariant in vacuum and with a dielectric inclusion |
+| [Sphere in a subgrid](subgrid_pec_sphere/README.md) | Mie series for PEC, conductive and Debye spheres, plus a 3:1 refined `SubGridHSG` reference for PEC | Exterior Yee RCS and angular error for all five PEC interface settings |
+| [Interface matching](subgrid_interface_matching/README.md) | Unmatched Whitney coupling on the same DG mesh and an all-Yee reference | Incident-side residual, transmission phase and amplitude, plus projection and local stepping checks |
+| [Subgrid stability](subgrid_stability/README.md) | Pulsed PEC cavity with a Yee-only reference | Full-Courant matching sweep and longer Whitney controls in vacuum and with a dielectric inclusion |
 | [Local time stepping in a narrow gap](subgrid_pec_sphere/README.md#local-time-stepping) | Uniform Verlet on the same DGTD subgrid mesh | Complex far-field difference and solver time for a 0.25 mm PEC gap |
 
 ## Comparing time integrators

@@ -10,6 +10,7 @@ import pytest
 
 import gprMax as g
 import gprMax.config as config
+from gprMax.dgtd import BROADBAND_PROFILES
 from gprMax.dgtd.operator import read_mesh
 from gprMax.materials import Material
 
@@ -634,7 +635,8 @@ def _run_coupled(
         assert group.attrs["id"] == "core"
         assert group.attrs["coupling"] == "dgtd_subgrid"
         assert group.attrs["yee_exchange"] == "dgtd_subgrid"
-        assert group.attrs["yee_trace"] == "whitney"
+        trace = "transverse-whitney" if interface_matching in BROADBAND_PROFILES else "whitney"
+        assert group.attrs["yee_trace"] == trace
         assert group.attrs["interface_matching"] == interface_matching
         assert ("yee_storage" in group) == (interface_matching != "none")
         assert group.attrs["interior_flux"] == "centered"
@@ -696,8 +698,11 @@ def test_coupled_api_cuda(tmp_path, drive, order, gpu_device, method):
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 @pytest.mark.parametrize(
     "method,profile",
-    [("verlet", "none"), ("lts-verlet", "none"), ("verlet", "spatial-only")],
-    ids=("verlet", "lts-verlet", "spatial-only"),
+    [
+        ("verlet", "none"), ("lts-verlet", "none"), ("verlet", "compact"),
+        *(("verlet", p) for p in BROADBAND_PROFILES),
+    ],
+    ids=("verlet", "lts-verlet", "compact", *BROADBAND_PROFILES),
 )
 @pytest.mark.parametrize("backend", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
 def test_single_precision_yee_exchange(tmp_path, request, method, profile, backend):

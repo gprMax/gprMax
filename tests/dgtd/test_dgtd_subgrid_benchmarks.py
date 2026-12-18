@@ -12,6 +12,7 @@ from scipy.constants import epsilon_0
 pd = pytest.importorskip("pandas", reason="validation plot scripts require pandas")
 
 from testing.dgtd import compare_integrators
+from testing.dgtd.subgrid_interface_matching import compare as matching
 from testing.dgtd.subgrid_pec_sphere import plot as sphere
 from testing.dgtd.subgrid_pec_sphere.run_dgtd import build_scene
 from testing.dgtd.subgrid_stability import plot as cavity
@@ -180,17 +181,62 @@ def test_sphere_host_courant(options, expected):
 def test_archived_pec_comparison_uses_same_full_host_step():
     folder = Path(sphere.__file__).parent
     summary = pd.read_csv(folder / "run_summary.csv").set_index("method")
-    assert set(summary.index) == {"fdtd_hsg", "dgtd_subgrid"}
-    assert summary.loc["dgtd_subgrid", "yee_trace"] == "whitney"
+    profiles = {"none": 1, "compact": 3, "broadband": 4, "broadband-phase": 4, "auto": 4}
+    assert set(summary.index) == {"fdtd_hsg", *profiles}
+    dg = summary.loc[list(profiles)]
+    assert dg.mesh_hash.nunique() == dg.local_dt_s.nunique() == 1
+    assert (dg.matching_version == 1).all()
+    assert (summary.weakest_incident_db >= -40).all()
+    for name, rows in profiles.items():
+        row = dg.loc[name]
+        assert row.requested == name
+        assert row.resolved == ("broadband" if name == "auto" else name)
+        assert row.matching_rows == rows
+        assert row.yee_trace == ("transverse-whitney" if rows == 4 else "whitney")
+        assert row.phase_correction == ("aperture" if name == "broadband-phase" else "none")
     assert (summary.host_courant == 1).all()
     assert summary.host_dt_s.nunique() == summary.host_steps.nunique() == 1
     cuts = pd.read_csv(folder / "comparison.csv")
+    np.testing.assert_allclose(cuts.auto_m2, cuts.broadband_m2, rtol=1e-9, atol=1e-16)
     theory = sphere.mie_cuts(None)
     np.testing.assert_allclose(cuts.Mie_m2, theory.ravel(), atol=1e-15)
     for method, row in summary.iterrows():
         values = cuts[method + "_m2"].to_numpy().reshape(theory.shape)
+        assert np.isfinite(values).all() and (values >= 0).all()
         error = sphere.rms(sphere.relative_error(values, theory))
         assert error == pytest.approx(row.band_rms_relative_rcs_error, rel=1e-9)
+
+
+@pytest.mark.unit
+def test_archived_matching_gains_use_whitney_at_each_frequency():
+    data = pd.read_csv(Path(matching.__file__).with_name("comparison.csv"))
+    assert set(data.azimuth_deg) == {0, 45}
+    assert len(data) == 2 * 5 * len(matching.N)
+    for _, group in data.groupby(["azimuth_deg", "cells_per_wavelength"]):
+        rows = group.set_index("requested")
+        assert set(rows.index) == {"none", "auto", "compact", "broadband", "broadband-phase"}
+        assert rows.loc["auto", "resolved"] == "broadband"
+        assert rows.loc["auto"].equals(rows.loc["broadband"])
+        expected = 20 * np.log10(rows.loc["none", "upstream_residual"] / rows.upstream_residual)
+        np.testing.assert_allclose(rows.gain_vs_whitney_dB, expected, atol=1e-12)
+
+
+@pytest.mark.unit
+def test_matching_rejects_weak_reference_plane():
+    reference = np.ones((2, 4, 2), complex)
+    reference[0, 1] *= 0.001
+    with pytest.raises(ValueError, match="weak all-Yee reference"):
+        matching.metrics(reference, np.ones_like(reference))
+
+
+@pytest.mark.unit
+def test_sphere_rejects_invalid_spectral_mask(tmp_path):
+    with h5py.File(tmp_path / "scattering.h5", "w") as h:
+        band = h.create_group("ntff/box/frequency/band")
+        band.create_group("far_field/cuts")
+        band["incident_power_valid"] = [True, False]
+        with pytest.raises(ValueError, match="incident_power_valid"):
+            sphere.normalized_rcs(h)
 
 
 @pytest.mark.unit
@@ -272,6 +318,51 @@ def test_archived_cavity_interface(stem, courant):
         assert (subgrids.exchange_filter_s2 > 0).all()
     else:
         assert (subgrids.exchange_filter_s2 == 0).all()
+
+
+@pytest.mark.unit
+def test_archived_matching_cavity_uses_the_full_delay_and_same_clock():
+    folder = Path(cavity.__file__).parent
+    summary = pd.read_csv(folder / "stability_matching_summary.csv", float_precision="round_trip")
+    traces = pd.read_csv(folder / "stability_matching.csv.gz", float_precision="round_trip")
+    assert set(summary.case) == {"none", "compact", "broadband", "broadband-phase", "auto"}
+    assert (summary.box_cells == 8).all() and (summary.host_courant == 1).all()
+    assert (summary.host_steps_requested == 50000).all()
+    assert summary.mesh_hash.nunique() == summary.dg_steps_per_host.nunique() == 1
+    assert summary.host_dt_s.nunique() == 1
+    assert np.isfinite(traces.drop(columns="case")).all().all()
+    for row in summary.itertuples():
+        assert row.case == row.interface_matching_requested
+        assert row.interface_matching == ("broadband" if row.case == "auto" else row.case)
+        assert row.phase_correction == ("aperture" if row.case == "broadband-phase" else "none")
+        data = traces[traces.case == row.case]
+        np.testing.assert_array_equal(data.step, np.r_[1, np.arange(50, 50001, 50)])
+        energy = data.modified_energy_J
+        initial = energy[data.time_s.between(2e-9, 6e-9)].median()
+        observed = abs(energy[data.time_s >= 2e-9] / initial - 1).max()
+        assert observed == pytest.approx(row.max_invariant_deviation, rel=1e-12, abs=0)
+        assert observed < 1e-12
+    values = traces.drop(columns="case")
+    np.testing.assert_allclose(values[traces.case == "auto"], values[traces.case == "broadband"], rtol=1e-11, atol=0)
+
+
+@pytest.mark.integration
+def test_wide_cavity_conserves_energy_with_nonzero_projected_delay(tmp_path, monkeypatch):
+    lattice = matching.mesh(size=np.full(3, 4), spacing=0.006, midpoint=5)
+    monkeypatch.setattr("gprMax.dgtd.runtime.read_mesh", lambda *args, **kwargs: lattice)
+    report = run(
+        tmp_path, 2, 160, 5, wide=True, host_courant=1.0, interface_matching="broadband-phase"
+    )
+    path = tmp_path / "dgtd_subgrid_p2.json"
+    cavity.check_case("vacuum", report, path)
+    with h5py.File(path.with_suffix(".h5")) as h:
+        for field in ("E", "H"):
+            blocks = h[f"dgtd/yee_storage/{field}_additions"][:]
+            assert np.all(np.linalg.norm(blocks, axis=(1, 2)) > 0)
+    samples = pd.read_csv(path.with_suffix(".csv"), float_precision="round_trip")
+    energy = samples.modified_energy_J[samples.time_s > 1.1 * report["source_stop_s"]]
+    assert len(energy) > 10 and energy.iat[0] > 0
+    np.testing.assert_allclose(energy / energy.iat[0], 1, rtol=0, atol=1e-12)
 
 
 @pytest.mark.unit

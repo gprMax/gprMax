@@ -1312,15 +1312,19 @@ def _matched_box(monkeypatch, order=2, *, pad=4, cells=4):
     grid.updatecoeffsH = np.ones((3, 5))
     monkeypatch.setattr(gprMax.config, "m0", 1.0)
     monkeypatch.setattr(gprMax.config, "e0", 1.0)
-    spec.interface_matching = "spatial-only"
+    grid.dt = 1 / (gprMax.config.c * np.sqrt(3))
+    spec.interface_matching = "compact"
     op = DGOperator(mesh, spec, grid.materials, {}, 1.0, 1.0)
     op.wall[:, :, 0][op.plus[:, :, 0] >= 0] = -1
     return grid, op
 
 
+@pytest.mark.parametrize("profile", ["compact", *gprMax.dgtd.BROADBAND_PROFILES])
 @pytest.mark.parametrize("order", (1, 2, 3, 4))
-def test_three_row_power_and_exchange(monkeypatch, order):
+def test_matched_power_and_exchange(monkeypatch, order, profile):
     grid, op = _matched_box(monkeypatch, order)
+    grid.dgtd.interface_matching = profile
+    monkeypatch.setattr(gprMax.config, "c", 1.0)
     dt = 1 / np.sqrt(3)
     grid.dt = dt
     link = YeeCoupling(op, grid, 1.0)
@@ -1357,6 +1361,44 @@ def test_three_row_power_and_exchange(monkeypatch, order):
         np.testing.assert_allclose(link.magnetic_lift @ edges, rate - previous, atol=2e-12)
         gram = -(link.curl @ link.faraday_shared + link.feedback @ link.magnetic_lift)
         np.testing.assert_allclose(omega**2, abs(gram).sum(axis=1).max(), rtol=3e-14)
+
+
+@pytest.mark.parametrize("magnetic", (False, True))
+def test_phase_mass_update_against_direct_solve(monkeypatch, magnetic):
+    """Check signs, scatter addresses and the full line solve on both staggerings."""
+    grid, op = _matched_box(monkeypatch, cells=8)
+    grid.dgtd.interface_matching = "broadband-phase"
+    monkeypatch.setattr(gprMax.config, "c", 1.0)
+    grid.dt = 1 / np.sqrt(3)
+    link = YeeCoupling(op, grid, 1.0)
+    storage = link.storage.h if magnetic else link.storage.e
+    rng = np.random.default_rng(1539)
+    source, target = ("E", "H") if magnetic else ("H", "E")
+    other, field = rng.normal(size=(2, 3, *grid.Ex.shape))
+    for i, axis in enumerate("xyz"):
+        setattr(grid, source + axis, other[i])
+        setattr(grid, target + axis, field[i])
+
+    def difference(values, axis):
+        return values - np.roll(values, -1 if magnetic else 1, axis=axis)
+
+    rate = np.empty_like(field)
+    for i in range(3):
+        a, b = (i + 1) % 3, (i + 2) % 3
+        rate[i] = difference(other[b], a) - difference(other[a], b)
+    ids = storage.lines
+    diagonal = storage.mass[storage.indices(ids.ravel())].reshape(ids.shape)
+    expected = field.copy()
+    for j, block in enumerate(storage.additions):
+        keep = storage.groups == j
+        u = storage.projection[keep]
+        mass = np.diag(diagonal[keep].ravel()) + np.kron(u @ u.T, block)
+        dest = ids[keep].ravel()
+        expected.ravel()[dest] += np.linalg.solve(mass, rate.ravel()[dest])
+    field.ravel()[ids] += rate.ravel()[ids] / diagonal
+    for action in storage.bind_lines(grid, link, OpenMP(1), magnetic):
+        action()
+    np.testing.assert_allclose(field, expected, rtol=1e-13, atol=1e-13)
 
 
 @pytest.mark.parametrize("axis", range(3))
@@ -1468,14 +1510,22 @@ def test_auto_rechecks_moving_sources_and_never_bypasses_whitney_checks(monkeypa
     grid.dgtd.time_integrator = "verlet"
     grid.dt = 1 / (gprMax.config.c * np.sqrt(3))
     link = YeeCoupling(op, grid, 1.0)
-    assert link.profile == "spatial-only" and link.can_reuse(grid)
+    assert link.profile == "broadband" and link.can_reuse(grid)
+    grid.hertziandipoles = [SimpleNamespace(coord=np.array([0, 6, 6]))]
+    assert not link.can_reuse(grid)
+    compact = YeeCoupling(op, grid, 1.0)
+    assert compact.profile == "compact" and compact.trace_type == "whitney"
+    assert "broadband unavailable" in compact.selection_reason
+    grid.hertziandipoles.clear()
+    assert not compact.can_reuse(grid)
+    assert YeeCoupling(op, grid, 1.0).profile == "broadband"
     grid.hertziandipoles = [SimpleNamespace(coord=np.array([2, 6, 6]))]
     assert not link.can_reuse(grid)
     outside = YeeCoupling(op, grid, 1.0)
     assert outside.profile == "none"
     grid.hertziandipoles.clear()
     assert not outside.can_reuse(grid)
-    assert YeeCoupling(op, grid, 1.0).profile == "spatial-only"
+    assert YeeCoupling(op, grid, 1.0).profile == "broadband"
     grid.dgtd_hsg_bounds = [(np.zeros(3), np.full(3, 2))]
     assert YeeCoupling(op, grid, 1.0).profile == "none"
     grid.dgtd_hsg_bounds = [(np.zeros(3), np.full(3, 3))]
@@ -1492,6 +1542,7 @@ def test_auto_uses_available_space_and_host_geometry(monkeypatch):
     grid.dgtd.interface_matching = "auto"
     grid.dgtd.time_integrator = "verlet"
     grid.dt = 1 / (gprMax.config.c * np.sqrt(3))
+    assert YeeCoupling(op, grid, 1.0).profile == "compact"
     grid.pmls["thickness"]["x0"] = 1
     assert YeeCoupling(op, grid, 1.0).profile == "none"
     grid.pmls["thickness"]["x0"] = 0
@@ -1503,6 +1554,11 @@ def test_auto_uses_available_space_and_host_geometry(monkeypatch):
 def test_three_row_clearance_and_cubic_cells(monkeypatch):
     grid, op = _matched_box(monkeypatch, pad=3)
     assert YeeCoupling(op, grid, 1.0).halo == 3
+    dt = grid.dt
+    grid.dt *= 0.9
+    with pytest.raises(ValueError, match="full Courant"):
+        YeeCoupling(op, grid, 1.0)
+    grid.dt = dt
     grid.pmls["thickness"]["x0"] = 1
     with pytest.raises(ValueError, match="three exterior"):
         YeeCoupling(op, grid, 1.0)
@@ -1512,6 +1568,27 @@ def test_three_row_clearance_and_cubic_cells(monkeypatch):
     grid, op = _matched_box(monkeypatch, pad=1)
     grid.dgtd.interface_matching = "none"
     assert YeeCoupling(op, grid, 1.0).halo == 1
+
+
+@pytest.mark.parametrize("profile", gprMax.dgtd.BROADBAND_PROFILES)
+def test_broadband_footprint_and_clock(monkeypatch, profile):
+    grid, op = _matched_box(monkeypatch, pad=4)
+    grid.dgtd.interface_matching = profile
+    monkeypatch.setattr(gprMax.config, "c", 1.0)
+    grid.dt = 1 / np.sqrt(3)
+    link = YeeCoupling(op, grid, 1.0)
+    assert link.halo == 4
+    grid.solid[0, 6, 6] = 0
+    with pytest.raises(ValueError, match="4 cells deep"):
+        YeeCoupling(op, grid, 1.0)
+    grid.solid[0, 6, 6] = link.background_id
+    grid.pmls["thickness"]["x0"] = 1
+    with pytest.raises(ValueError, match="four exterior"):
+        YeeCoupling(op, grid, 1.0)
+    grid.pmls["thickness"]["x0"] = 0
+    grid.dt *= 0.9
+    with pytest.raises(ValueError, match="full Courant"):
+        YeeCoupling(op, grid, 1.0)
 
 
 @pytest.mark.parametrize("name, value", [

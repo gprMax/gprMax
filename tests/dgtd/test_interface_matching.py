@@ -9,24 +9,27 @@ import numpy as np
 import pytest
 
 import gprMax as g
-from gprMax.dgtd.matching import SPATIAL
+from gprMax.dgtd import BROADBAND_PROFILES
+from gprMax.dgtd.matching import (
+    BROADBAND, EDGE, EDGE_TRANSVERSE, PERIMETER, SPATIAL, TRANSVERSE, transverse_transform,
+)
 
 DX = 0.003
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("bad", [True, None, "", "whitney", "three-row", 1])
+@pytest.mark.parametrize("bad", [True, None, "", "whitney", "three-row", "spatial-only", "broadband-edge", "broadband-aperture", 1])
 def test_interface_profile_is_keyword_only(bad):
     parameter = inspect.signature(g.SubGridDGTD).parameters["interface_matching"]
     assert parameter.kind == inspect.Parameter.KEYWORD_ONLY and parameter.default == "auto"
     with pytest.raises(ValueError, match="interface_matching"):
         g.SubGridDGTD(interface_matching=bad)
     with pytest.raises(TypeError):
-        g.DGTDDomain(interface_matching="spatial-only")
+        g.DGTDDomain(interface_matching="compact")
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("matching", ["auto", "none", "spatial-only"])
+@pytest.mark.parametrize("matching", ["auto", "none", "compact", *BROADBAND_PROFILES])
 @pytest.mark.parametrize("aligned", [False, True])
 def test_matching_and_triangulation_are_independent(matching, aligned):
     region = g.SubGridDGTD((0.01,) * 3, (0.02,) * 3, interface_matching=matching)
@@ -64,7 +67,7 @@ def _mesh():
     )
 
 
-def _auto_scene(monkeypatch, factor, er, integrator, options, moving=False):
+def _auto_scene(monkeypatch, factor, er, integrator, options, moving=False, source_x=2):
     monkeypatch.setattr("gprMax.dgtd.runtime.read_mesh", lambda *args, **kwargs: _mesh())
     scene = g.Scene()
     for obj in (
@@ -78,7 +81,7 @@ def _auto_scene(monkeypatch, factor, er, integrator, options, moving=False):
         g.Box(p1=(0.0,) * 3, p2=(14 * DX,) * 3, material_id="background"),
         g.Waveform(id="wave", wave_type="ricker", amp=1, freq=8e9 / np.sqrt(er)),
         g.HertzianDipole(
-            p1=(2 * DX, (4 if moving else 6) * DX, 5 * DX), polarisation="z", waveform_id="wave"
+            p1=(source_x * DX, (4 if moving else 6) * DX, 5 * DX), polarisation="z", waveform_id="wave"
         ),
         g.Rx(id="probe", p1=(10 * DX, 7 * DX, 7 * DX), outputs=("Ez", "Hy")),
     ):
@@ -110,32 +113,33 @@ def test_automatic_matching_rebinds_on_fixed_mesh(tmp_path, monkeypatch):
             dg = h["dgtd"]
             profiles.append(dg.attrs["interface_matching"])
             hashes.add(dg.attrs["mesh_sha256"])
-            matched = profiles[-1] == "spatial-only"
+            matched = profiles[-1] == "compact"
             assert ("yee_storage" in dg) == matched
             assert ("interface_corrected_e" in dg.attrs) == matched
             assert np.isfinite(h["rxs/rx1/Ez"][:]).all()
-    assert profiles == ["spatial-only", "none", "spatial-only"]
+    assert profiles == ["compact", "none", "compact"]
     assert len(hashes) == 1
 
 
 @pytest.mark.integration
 @pytest.mark.parametrize("backend", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
 @pytest.mark.parametrize(
-    "factor,er,integrator,expected",
+    "factor,er,integrator,source_x,expected",
     [
-        (1, 1, "verlet", "spatial-only"),
-        (0.9, 1, "verlet", "none"),
-        (1, 4, "verlet", "none"),
-        (1, 1, "lts-verlet", "none"),
+        (1, 1, "verlet", 1, "broadband"),
+        (1, 1, "verlet", 2, "compact"),
+        (0.9, 1, "verlet", 1, "none"),
+        (1, 4, "verlet", 1, "none"),
+        (1, 1, "lts-verlet", 1, "none"),
     ],
 )
 def test_automatic_matching_matches_explicit_fields(
-    tmp_path, monkeypatch, request, backend, factor, er, integrator, expected
+    tmp_path, monkeypatch, request, backend, factor, er, integrator, source_x, expected
 ):
     gpu = [request.getfixturevalue("gpu_device")] if backend == "cuda" else None
     records = []
     for label, options in (("default", {}), ("explicit", {"interface_matching": expected})):
-        scene = _auto_scene(monkeypatch, factor, er, integrator, options)
+        scene = _auto_scene(monkeypatch, factor, er, integrator, options, source_x=source_x)
         g.run(
             scenes=[scene],
             outputfile=tmp_path / label,
@@ -150,9 +154,13 @@ def test_automatic_matching_matches_explicit_fields(
             assert a["interface_matching_requested"] == options.get("interface_matching", "auto")
             assert a["interface_matching"] == expected
             assert a["interface_matching_reason"]
+            assert a["interface_matching_version"] == 1
+            assert a["interface_matching_rows"] == {"none": 1, "compact": 3, "broadband": 4}[expected]
+            assert a["phase_correction"] == "none"
+            assert a["yee_trace"] == ("transverse-whitney" if expected == "broadband" else "whitney")
             assert ("yee_storage" in dg) == (expected != "none")
             if expected != "none":
-                np.testing.assert_array_equal(dg["yee_storage/rows"][:], SPATIAL)
+                np.testing.assert_array_equal(dg["yee_storage/rows"][:], BROADBAND if expected == "broadband" else SPATIAL)
             records.append(
                 (
                     a["mesh_sha256"],
@@ -167,8 +175,9 @@ def test_automatic_matching_matches_explicit_fields(
 
 
 @pytest.mark.unit
-def test_three_row_rejects_local_clock():
-    region = g.SubGridDGTD((0.01,) * 3, (0.02,) * 3, interface_matching="spatial-only")
+@pytest.mark.parametrize("profile", ["compact", *BROADBAND_PROFILES])
+def test_matched_profile_rejects_local_clock(profile):
+    region = g.SubGridDGTD((0.01,) * 3, (0.02,) * 3, interface_matching=profile)
     region.add(g.DGTDMesh(max_frequency=3e9))
     region.add(g.DGTDSolver(time_integrator="lts-verlet"))
     with pytest.raises(ValueError, match="uniform Verlet"):
@@ -176,18 +185,24 @@ def test_three_row_rejects_local_clock():
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("widths", [(1, 1, 1), (2, 3, 5), (6, 4, 3)])
+@pytest.mark.parametrize(
+    "rows,edge",
+    [(SPATIAL, None), (BROADBAND, None), (BROADBAND, EDGE)],
+    ids=["compact", "perimeter-control", "broadband"],
+)
+@pytest.mark.parametrize("widths", [(1, 1, 1), (2, 3, 5), (6, 4, 3), (8, 9, 6)])
 @pytest.mark.parametrize("magnetic", [False, True])
-def test_exterior_storage_by_incident_cell_quadrature(widths, magnetic):
+def test_exterior_storage_by_incident_cell_quadrature(widths, magnetic, rows, edge):
     """Enumerate every edge and face of exterior cells, including concave dual volumes."""
     from itertools import product
 
     from gprMax.dgtd.yee_storage import Storage
 
-    lo = (3, 4, 3)
+    lo = (4, 5, 4)
     hi = tuple(x + w for x, w in zip(lo, widths))
-    shape = tuple(x + 4 for x in hi)
-    storage = Storage(lo, hi, shape, magnetic)
+    shape = tuple(x + 5 for x in hi)
+    perimeter = PERIMETER if rows is BROADBAND else None
+    storage = Storage(lo, hi, shape, magnetic, rows, perimeter, edge)
     fraction = np.zeros((3, *shape))
     mass = np.zeros_like(fraction)
     part = 0.5 if magnetic else 0.25
@@ -202,6 +217,15 @@ def test_exterior_storage_by_incident_cell_quadrature(widths, magnetic):
         if not outside:
             continue
         d = outside[0]
+        weight, corner = 1.0, 1.0
+        if perimeter is not None and len(outside) == 1:
+            for axis in range(3):
+                if axis != d:
+                    dist = min(cell[axis] - lo[axis], hi[axis] - 1 - cell[axis])
+                    w = (0, 0.25, 0.75, 1)[min(3, dist)]
+                    weight *= w
+                    corner *= 1 - w
+        border = 1 - weight - corner if edge is not None else 0
         for c in range(3):
             for offset in offsets[c]:
                 point = tuple(x + dx for x, dx in zip(cell, offset))
@@ -210,27 +234,65 @@ def test_exterior_storage_by_incident_cell_quadrature(widths, magnetic):
                     # Use half-cell coordinates so that j handles both staggerings.
                     x2 = 2 * point[d] + int((c == d) != magnetic)
                     j = min(abs(x2 - 2 * lo[d]), abs(x2 - 2 * hi[d])) // 2
-                    if j < 3:
-                        ce, mh, rh, be = SPATIAL[j]
+                    if j < len(rows):
                         f = 0.5 if j == 0 else 1.0
-                        if magnetic:
-                            rate = f / rh if c == d else mh
-                        else:
-                            rate = 1 / be if c == d else ce / f
+                        rate = 0.0
+                        for parts, table in (
+                            (weight, rows), (border, edge), (1 - weight - border, perimeter)
+                        ):
+                            if parts:
+                                ce, mh, rh, be = table[j]
+                                if magnetic:
+                                    rate += parts * (f / rh if c == d else mh)
+                                else:
+                                    rate += parts * (1 / be if c == d else ce / f)
                 fraction[(c, *point)] += part
                 mass[(c, *point)] += part * rate
-    np.testing.assert_array_equal(storage.ids, np.flatnonzero(mass != fraction))
+    if perimeter is None:
+        np.testing.assert_array_equal(storage.ids, np.flatnonzero(mass != fraction))
+    else:
+        # Unit entries in the fourth row at a crease still need clearance.
+        assert np.isin(np.flatnonzero(mass != fraction), storage.ids).all()
     np.testing.assert_array_equal(storage.fraction, fraction.ravel()[storage.ids])
     np.testing.assert_allclose(storage.mass, mass.ravel()[storage.ids], rtol=2e-15, atol=0)
 
 
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
-def test_matched_cavity_conserves_modified_energy(tmp_path):
+@pytest.mark.parametrize("profile", ["auto", "compact", *BROADBAND_PROFILES])
+def test_matched_cavity_conserves_modified_energy(tmp_path, profile):
     from testing.dgtd.subgrid_stability.run_dgtd import run
 
-    report = run(tmp_path, 2, 160, 5, host_courant=1.0, interface_matching="auto")
-    assert report["interface_matching"] == "spatial-only"
+    report = run(tmp_path, 2, 160, 5, host_courant=1.0, interface_matching=profile)
+    assert report["interface_matching"] == ("broadband" if profile == "auto" else profile)
+    if report["interface_matching"] in BROADBAND_PROFILES:
+        with h5py.File(tmp_path / "dgtd_subgrid_p2.h5") as h:
+            np.testing.assert_array_equal(h["dgtd/yee_storage/rows"][:], BROADBAND)
+            np.testing.assert_array_equal(h["dgtd/yee_storage/perimeter_rows"][:], PERIMETER)
+            np.testing.assert_array_equal(h["dgtd/yee_storage/aperture"][:], [0, 0.25, 0.75, 1])
+            np.testing.assert_array_equal(h["dgtd/yee_storage/transverse"][:], TRANSVERSE)
+            data = h["dgtd/yee_storage"]
+            np.testing.assert_array_equal(data["edge_rows"][:], EDGE)
+            np.testing.assert_array_equal(data["edge_transverse"][:], EDGE_TRANSVERSE)
+            projected = profile == "broadband-phase"
+            assert h["dgtd"].attrs["phase_correction"] == ("aperture" if projected else "none")
+            assert ("phase_weights" in data) == projected
+            if projected:
+                from gprMax.dgtd.matching import APERTURE_PHASE, APERTURE_SLOPES
+
+                np.testing.assert_array_equal(data["phase_weights"][:], APERTURE_PHASE)
+                np.testing.assert_array_equal(data["aperture_slopes"][:], APERTURE_SLOPES)
+                for prefix in ("E", "H"):
+                    ids = data[prefix + "_lines"][:]
+                    delta = data[prefix + "_additions"][:]
+                    assert ids.shape[1] == 3 and np.unique(ids).size == ids.size > 0
+                    groups = data[prefix + "_groups"][:]
+                    modes = data[prefix + "_projection"][:]
+                    assert modes.shape == ids.shape and len(groups) == len(ids)
+                    assert np.isfinite(modes).all() and np.all(modes[:, 0] > 0)
+                    np.testing.assert_array_equal(np.unique(groups), np.arange(len(delta)))
+                    np.testing.assert_allclose(delta.sum(axis=2), 0, atol=1e-15)
+                    np.testing.assert_array_equal(delta, delta.transpose(0, 2, 1))
     assert report["outcome"] == "completed"
     samples = np.genfromtxt(tmp_path / "dgtd_subgrid_p2.csv", names=True, delimiter=",")
     energy = samples["modified_energy_J"][samples["time_s"] > 1.1 * report["source_stop_s"]]
@@ -239,18 +301,55 @@ def test_matched_cavity_conserves_modified_energy(tmp_path):
 
 
 @pytest.mark.unit
-def test_spatial_courant_warning(monkeypatch):
-    """Exercise the warning boundary without changing any simulation time step."""
-    from unittest.mock import Mock
+@pytest.mark.parametrize("rows", [BROADBAND, PERIMETER, EDGE], ids=["interior", "perimeter", "edge"])
+def test_broadband_planar_mass_and_band_margins(rows):
+    """At q²=8, eliminate the uniform Yee tail at the slow Verlet limit 4/T²=12."""
+    assert np.all(rows > 0)
+    np.testing.assert_allclose(rows[:, 1:].sum(axis=0), [4.0, 3.5, 4.0], atol=1e-14, rtol=0)
+    c, m, r, b = np.vstack([rows, np.ones(4)]).T
+    magnetic = 12 * m - 8 * b - np.r_[1 / c[1:], 1] - np.r_[0, 1 / c[1:]]
+    electric = 12 * c[1:] - 8 * r[1:] - 1 / m[1:] - 1 / m[:-1]
+    for diagonal, off in ((magnetic, 1 / c[1:]), (electric, 1 / m[1:-1])):
+        diagonal[-1] -= 1
+        matrix = np.diag(diagonal) + np.diag(off, 1) + np.diag(off, -1)
+        assert np.linalg.eigvalsh(matrix)[0] > 0.025
 
-    from gprMax import model
 
-    warning = Mock()
-    monkeypatch.setattr(model.logger, "warning", warning)
-    for profile, factor in (("none", 0.5), ("auto", 0.5), ("spatial-only", 1.0)):
-        model._warn_spatial_courant(profile, factor)
-    warning.assert_not_called()
-    model._warn_spatial_courant("spatial-only", 0.5)
-    warning.assert_called_once()
-    text = warning.call_args.args[0]
-    assert "half Courant" in text and "full Courant" in text
+@pytest.mark.unit
+@pytest.mark.parametrize("edge_matching", [False, True])
+def test_transverse_transform_symbol_and_constants(edge_matching):
+    """Probe both edge staggerings, including the sign of polarization mixing."""
+    tiles = [(0, 0, i, j) for i in range(12) for j in range(12)]
+    edges = {
+        (c, 0, i, j): k
+        for k, (c, i, j) in enumerate(
+            (c, i, j) for c in (1, 2) for i in range(12 + (c == 2)) for j in range(12 + (c == 1))
+        )
+    }
+    transform = transverse_transform(edges, tiles, [0, 0, 0], [1, 12, 12], edge_matching=edge_matching)
+    # A pure circulation couples orthogonal edges of the same tile.
+    bottom = edges[1, 0, 6, 0]
+    right = edges[2, 0, 7, 0]
+    assert transform[bottom, right] == pytest.approx(EDGE_TRANSVERSE[2] if edge_matching else 0)
+    assert transform[edges[1, 0, 0, 0], edges[2, 0, 1, 0]] == 0
+    np.testing.assert_allclose(transform.toarray(), transform.T.toarray(), atol=1e-15)
+    a, b, d = TRANSVERSE
+    c, _, i, j = np.array(list(edges)).T
+    basis = np.eye(2)[c - 1]
+    np.testing.assert_allclose(transform @ basis, basis, atol=1e-15)
+    for k in ([0.61, 0.0], [0.42, -0.57], [0.53, 0.53]):
+        phase = np.exp(1j * ((np.stack((i, j), axis=1) + 0.5 * basis) @ k))
+        q = 2 * np.sin(np.asarray(k) / 2)
+        longitudinal = np.outer(q, q)
+        symbol = (
+            np.eye(2) + a * longitudinal + b * (q @ q * np.eye(2) - longitudinal)
+            + d * (q[0] ** 2 - q[1] ** 2) * np.diag([1, -1])
+        )
+        field = phase[:, None] * basis
+        interior = (i == 6) & (j == 6)
+        np.testing.assert_allclose((transform @ field)[interior], field[interior] @ symbol, atol=1e-14)
+
+
+@pytest.mark.unit
+def test_public_profiles():
+    assert g.dgtd.INTERFACE_MATCHING == ("auto", "none", "compact", "broadband", "broadband-phase")

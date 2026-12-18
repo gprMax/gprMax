@@ -43,11 +43,26 @@ def check_case(case, report, path, integrator="verlet"):
         source_stop_s=8e-10 if loaded else 4e-10,
     )
     if case != "yee":
-        expected.update(SUBGRID, time_integrator=integrator)
-        # These P2 meshes exercise both branches of the exchange filter.
+        interface = dict(SUBGRID, time_integrator=integrator)
+        if "interface_matching" in report:
+            profile = report["interface_matching"]
+            rows = {"none": 1, "compact": 3, "broadband": 4, "broadband-phase": 4}
+            if profile not in rows or (profile != "none" and (courant != 1 or integrator != "verlet")):
+                raise ValueError(f"Invalid interface matching in {path}")
+            interface.update(
+                yee_trace="transverse-whitney" if rows[profile] == 4 else "whitney",
+                interface_matching=profile,
+                interface_matching_requested=report["interface_matching_requested"],
+                interface_matching_version=1,
+                interface_matching_rows=rows[profile],
+                phase_correction="aperture" if profile == "broadband-phase" else "none",
+            )
+        expected.update(interface)
+        # The original two-cell cases activate the filter at full Courant.
+        # On the wider box the interface bound depends on the selected masses.
         weight = report.get("exchange_filter_s2", np.nan)
-        active = courant == 1.0
-        if not np.isfinite(weight) or weight < 0 or (weight > 0) != active:
+        wide = report.get("box_cells") == 8
+        if not np.isfinite(weight) or weight < 0 or (not wide and (weight > 0) != (courant == 1.0)):
             raise ValueError(f"Filter does not match the {case} benchmark configuration in {path}")
     if any(report.get(k) != v for k, v in expected.items()):
         raise ValueError(f"{path} does not match the {case} benchmark configuration")
@@ -61,8 +76,7 @@ def check_case(case, report, path, integrator="verlet"):
             dg = h["dgtd"]
             attrs = dg.attrs
             required = dict(
-                SUBGRID,
-                time_integrator=integrator,
+                interface,
                 exchange_filter_s2=weight,
                 coupling="dgtd_subgrid",
                 mesh_sha256=report["mesh_hash"],
@@ -70,6 +84,10 @@ def check_case(case, report, path, integrator="verlet"):
             )
             if any(attrs.get(k) != v for k, v in required.items()):
                 raise ValueError(f"Conflicting DGTD metadata in {path} and HDF5")
+            if wide:
+                bound = attrs["interface_bound_s2_inv"]
+                if not np.isfinite(bound) or (bound * h.attrs["dt"]**2 > np.pi**2) != (weight > 0):
+                    raise ValueError(f"Inconsistent interface filter in {path}")
             if integrator == "lts-verlet":
                 stride = dg["element_time_stride"][:]
                 slow = np.count_nonzero(stride > 1)
@@ -108,6 +126,61 @@ def read_trace(path, report):
     return trace
 
 
+def energy_summary(case, trace, report, path):
+    early = trace.time_s.between(2e-9, 6e-9)
+    late = trace.time_s >= trace.time_s.iat[-1] - 4e-9
+    energy = trace.exclusive_leapfrog_energy_J
+    invariant = trace.modified_energy_J
+    if min(energy[early].median(), invariant[early].median()) <= 0:
+        raise ValueError(f"No measurable post-pulse energy in {path}")
+    deviation = abs(invariant[trace.time_s >= 2e-9] / invariant[early].median() - 1)
+    return dict(
+        case=case,
+        **report,
+        last_time_ns=1e9 * trace.time_s.iat[-1],
+        late_to_early_energy=energy[late].median() / energy[early].median(),
+        max_invariant_deviation=deviation.max(),
+    )
+
+
+def collect_matching(runs):
+    """Validate the common wide vacuum box, including the active phase blocks."""
+    manifest = json.loads((runs / "manifest.json").read_text())
+    profiles = ("none", "compact", "broadband", "broadband-phase", "auto")
+    if manifest["status"] != "complete" or set(manifest["completed"]) != set(profiles):
+        raise ValueError("Incomplete cavity matching sweep")
+    frames, summaries = [], []
+    for profile in profiles:
+        path = runs / profile / "dgtd_subgrid_p2.json"
+        report = json.loads(path.read_text())
+        resolved = "broadband" if profile == "auto" else profile
+        expected = dict(
+            box_cells=8, source_index=[1, 6, 7], host_courant=1.0, tetrahedra=384,
+            mesh_hash=manifest["mesh"], host_dt_s=manifest["host_dt_s"],
+            host_steps_requested=manifest["steps"], sample_interval=manifest["interval"],
+            interface_matching_requested=profile, interface_matching=resolved,
+            backend="OpenMP" if manifest["gpu"] is None else "CUDA",
+        )
+        if any(report.get(key) != value for key, value in expected.items()):
+            raise ValueError(f"Inconsistent wide cavity configuration in {path}")
+        check_case("vacuum", report, path)
+        if profile == "broadband-phase":
+            with h5py.File(path.with_suffix(".h5")) as h:
+                for component in ("E", "H"):
+                    blocks = h[f"dgtd/yee_storage/{component}_additions"][:]
+                    if not np.all(np.linalg.norm(blocks, axis=(1, 2)) > 0):
+                        raise ValueError(f"Inactive phase correction for {component}")
+        trace = read_trace(path, report)
+        if profile == "broadband":
+            reference = trace.copy()
+        if profile == "auto":
+            np.testing.assert_allclose(trace.iloc[:, 1:], reference.iloc[:, 1:], rtol=1e-11, atol=0)
+        summaries.append(energy_summary(profile, trace, report, path))
+        trace.insert(0, "case", profile)
+        frames.append(trace)
+    return pd.concat(frames, ignore_index=True), pd.DataFrame(summaries)
+
+
 def collect(runs, integrator="verlet"):
     frames, summaries = [], []
     clock = None
@@ -123,22 +196,7 @@ def collect(runs, integrator="verlet"):
             raise ValueError(f"Unmatched clocks or sampling intervals in {path}")
         clock = settings
         trace = read_trace(path, report)
-        early = trace.time_s.between(2e-9, 6e-9)
-        late = trace.time_s >= trace.time_s.iat[-1] - 4e-9
-        energy = trace.exclusive_leapfrog_energy_J
-        invariant = trace.modified_energy_J
-        if min(energy[early].median(), invariant[early].median()) <= 0:
-            raise ValueError(f"No measurable post-pulse energy in {path}")
-        deviation = abs(invariant[trace.time_s >= 2e-9] / invariant[early].median() - 1)
-        summaries.append(
-            dict(
-                case=case,
-                **report,
-                last_time_ns=1e9 * trace.time_s.iat[-1],
-                late_to_early_energy=energy[late].median() / energy[early].median(),
-                max_invariant_deviation=deviation.max(),
-            )
-        )
+        summaries.append(energy_summary(case, trace, report, path))
         trace.insert(0, "case", case)
         frames.append(trace)
     return pd.concat(frames, ignore_index=True), pd.DataFrame(summaries)
@@ -213,6 +271,42 @@ def plot(data, summary, output):
     plt.close(fig)
 
 
+def plot_matching(data, summary, output):
+    """Keep the ordinary energy oscillation and invariant deviation on separate scales."""
+    if not __package__:
+        import sys
+
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from testing.dgtd.subgrid_interface_matching.plot import STYLES
+
+    fig, axes = plt.subplots(2, len(STYLES), sharex=True, sharey="row", figsize=(11.4, 4.9))
+    for j, (name, (label, color, _)) in enumerate(STYLES.items()):
+        trace = data[(data.case == name) & (data.time_s >= 2e-9)]
+        time = trace.time_s * 1e9
+        axes[0, j].set_title(label, loc="left", fontsize=11, weight="bold", color=color)
+        for axis, key, scale in zip(
+            axes[:, j], ("exclusive_leapfrog_energy_J", "modified_energy_J"), (100, 1e15)
+        ):
+            values = trace[key]
+            delta = scale * (values / values[time <= 6].median() - 1)
+            axis.axhline(0, lw=0.75, color="#64748b")
+            axis.scatter(time, delta, color=color, alpha=0.55, s=2.4, linewidths=0)
+            axis.grid(axis="y", alpha=0.22)
+            axis.spines[["top", "right"]].set_visible(False)
+            axis.set_xlim(left=0)
+        axes[1, j].set_xlabel("Time (ns)")
+        peak = summary.loc[summary.case == name, "max_invariant_deviation"].item()
+        print(f"{label}: maximum invariant deviation {peak:.3e}")
+    axes[0, 0].set_ylabel("Field energy change (%)")
+    axes[1, 0].set_ylabel("Invariant change (×10⁻¹⁵)")
+    for row in axes:
+        limit = max(abs(np.array(row[0].get_ylim())))
+        row[0].set_ylim(-limit, limit)
+    fig.tight_layout()
+    fig.savefig(output / "stability_matching.png", dpi=170)
+    plt.close(fig)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -221,22 +315,37 @@ if __name__ == "__main__":
         help="Parent directory containing both DGTD subgrid cases and the Yee reference",
     )
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--matching", action="store_true", help="Compare the five wide-box profiles")
     parser.add_argument("--integrator", choices=("verlet", "lts-verlet"), default="verlet")
     args = parser.parse_args()
     output = args.output or args.runs or Path("figures/subgrid_stability") / args.integrator
     output.mkdir(parents=True, exist_ok=True)
+    if args.matching and args.integrator != "verlet":
+        parser.error("The wide matching sweep uses uniform Verlet")
+    stem = "stability_matching" if args.matching else "stability"
     if args.runs:
-        data, summary = collect(args.runs, args.integrator)
+        if args.matching:
+            data, summary = collect_matching(args.runs)
+        else:
+            data, summary = collect(args.runs, args.integrator)
         # Keep all samples at full precision, including the roundoff-scale invariant changes.
         data.to_csv(
-            output / "stability.csv.gz",
+            output / f"{stem}.csv.gz",
             index=False,
             lineterminator="\n",
             compression={"method": "gzip", "mtime": 0},
         )
         summary.to_csv(
-            output / "stability_summary.csv", index=False, float_format="%.16g", lineterminator="\n"
+            output / f"{stem}_summary.csv", index=False,
+            float_format="%.17g" if args.matching else "%.16g", lineterminator="\n"
         )
+    elif args.matching:
+        folder = Path(__file__).resolve().parent
+        data = pd.read_csv(folder / f"{stem}.csv.gz", float_precision="round_trip")
+        summary = pd.read_csv(folder / f"{stem}_summary.csv", float_precision="round_trip")
     else:
         data, summary = archived(args.integrator)
-    plot(data, summary, output)
+    if args.matching:
+        plot_matching(data, summary, output)
+    else:
+        plot(data, summary, output)

@@ -202,7 +202,7 @@ class TestMemoryEstimates:
         ordinary = grid.mem_est_basic()
         grid.dgtd = SimpleNamespace(interface_matching="none")
         assert grid.mem_est_basic() == ordinary
-        for profile in ("auto", "spatial-only"):
+        for profile in ("auto", "compact", "broadband", "broadband-phase"):
             grid.dgtd.interface_matching = profile
             assert grid.mem_est_basic() == ordinary + grid.ID.nbytes
 

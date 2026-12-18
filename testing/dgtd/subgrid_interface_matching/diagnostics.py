@@ -13,7 +13,7 @@ import gprMax as g
 from gprMax.dgtd.coupling import YeeCoupling, _quadrature
 from testing.dgtd.pec_sphere.sampling import FREQ
 from testing.dgtd.runner import add_interface_matching, add_lts_levels
-from testing.dgtd.subgrid_pec_sphere.host import build_host
+from testing.dgtd.subgrid_pec_sphere.host import INNER_LO, SPACING, build_host
 from testing.dgtd.subgrid_pec_sphere.run_dgtd import build_scene
 
 
@@ -58,7 +58,7 @@ def projection_rows(link, op, grid):
                 residual = np.sum(abs(test @ nodes - exact) ** 2, axis=2)
                 norm = np.sum(abs(exact) ** 2, axis=2)
                 yield dict(
-                    trace="whitney",
+                    trace=link.trace_type,
                     azimuth_deg=angle,
                     polarization=label,
                     frequency_GHz=frequency / 1e9,
@@ -76,7 +76,7 @@ def measure_projection(output, interface_matching="none"):
 
     with tempfile.TemporaryDirectory() as directory, patch.object(YeeCoupling, "__init__", examine):
         g.run(
-            scenes=[build_scene(interface_matching=interface_matching)],
+            scenes=[build_scene(interface_matching=interface_matching, host_courant=1.0)],
             geometry_only=True,
             outputfile=Path(directory) / "trace",
             log_level=40,
@@ -85,9 +85,15 @@ def measure_projection(output, interface_matching="none"):
 
 
 def measure_reflection(
-    output, gpu, integrator="verlet", lts_levels=4, *, interface_matching="none", host_courant=0.5
+    output, gpu, integrator="verlet", lts_levels=4, *, interface_matching="none", host_courant=0.5,
+    probe_offset=None,
 ):
     """Local field reflected by the finite empty box, normalized to the native Yee incident trace."""
+    if probe_offset is None:
+        probe_offset = 3 if interface_matching == "none" else 5
+    if interface_matching != "none" and probe_offset < 5:
+        raise ValueError("Use a probe five cells away for matched runs")
+    near = INNER_LO[0] - probe_offset * SPACING
     rows = []
     for angle in (0, 45):
         signals = {}
@@ -104,7 +110,7 @@ def measure_reflection(
                     integrator=integrator,
                     lts_levels=lts_levels,
                 )
-            location = (0.0325, 0.0325 if angle else 0.060, 0.060)
+            location = (near, near if angle else 0.060, 0.060)
             scene.add(g.Rx(id="incident_side", p1=location, outputs=("Ez",)))
             stem = output / f"probe_{angle}_{method}"
             g.run(
@@ -123,6 +129,9 @@ def measure_reflection(
                 ez = rx["Ez"][:]
                 t = np.arange(len(ez)) * h.attrs["dt"]
                 signals[method] = np.exp(-2j * np.pi * FREQ[:, None] * t) @ ez
+        power = np.abs(signals["yee"]) ** 2
+        if not np.isfinite(power).all() or power.min() <= 0 or power.min() < 1e-4 * power.max():
+            raise ValueError("Invalid or weak incident-side reference spectrum")
         reflected = (signals["dgtd_subgrid"] - signals["yee"]) / signals["yee"]
         if not np.isfinite(reflected).all():
             raise ValueError("Invalid incident-side spectrum")
@@ -132,6 +141,7 @@ def measure_reflection(
                     host_courant=host_courant,
                     interface_matching_requested=interface_matching,
                     interface_matching=resolved,
+                    probe_offset_cells=probe_offset,
                     azimuth_deg=angle,
                     frequency_GHz=freq / 1e9,
                     relative_amplitude=abs(ratio),
@@ -145,13 +155,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("measurement", choices=("projection", "reflection"))
     parser.add_argument(
-        "--output", type=Path, default=Path("runs/subgrid_pec_sphere/research/diagnostics")
+        "--output", type=Path, default=Path("runs/subgrid_interface_matching/diagnostics")
     )
     parser.add_argument("--gpu", type=int)
     parser.add_argument("--integrator", choices=("verlet", "lts-verlet"), default="verlet")
     add_lts_levels(parser)
     add_interface_matching(parser)
     parser.add_argument("--host-courant", type=float, default=0.5)
+    parser.add_argument(
+        "--probe-offset", type=int, choices=(3, 5),
+        help="Distance from the box in host cells. Use 5 for all comparisons involving broadband.",
+    )
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     if args.measurement == "projection":
@@ -164,4 +178,5 @@ if __name__ == "__main__":
             args.lts_levels,
             interface_matching=args.interface_matching,
             host_courant=args.host_courant,
+            probe_offset=args.probe_offset,
         )

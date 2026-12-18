@@ -137,6 +137,26 @@ class SubgridEnergy:
             fields, self.fractions, self.dx, self.host_dt, self.magnetic_volume
         ) + energy
         exclusive += self.h_weights @ boundary_h**2
+        if link.storage is not None and link.storage.e.lines is not None:
+            # The field energy includes the full line mass. The stagger
+            # term uses geometric incidence and therefore stays unchanged.
+            for storage, values, scale in (
+                (link.storage.e, fields[:3], config.e0),
+                (link.storage.h, fields[3:], config.m0),
+            ):
+                samples = np.asarray(values).ravel()[storage.lines]
+                if storage.groups is not None:
+                    projected = np.zeros((len(storage.additions), 3, 3))
+                    np.add.at(
+                        projected, storage.groups, storage.projection[:, :, None] * samples[:, None, :]
+                    )
+                    exclusive += 0.5 * self.dx**3 * scale * np.einsum(
+                        "bmi,bij,bmj->", projected, storage.additions, projected
+                    )
+                    continue
+                exclusive += 0.5 * self.dx**3 * scale * np.einsum(
+                    "bi,bij,bj->", samples, storage.additions, samples
+                )
 
         # Evaluate the fast magnetic shear with the host-side Maxwell curl
         # and the slow shear with the exterior Yee electric stencil.
@@ -182,6 +202,7 @@ def run(
     integrator="verlet",
     lts_levels=4,
     graded=False,
+    wide=False,
     loaded=False,
     pec=False,
     probes=False,
@@ -200,7 +221,11 @@ def run(
         raise ValueError("The half-cell inclusion requires a conforming DG mesh")
     method = "yee" if order is None else "dgtd_subgrid"
     dx = 0.003
-    inner = np.array([[9, 9, 9], [11, 11, 11]]) * dx
+    if wide and (order is None or graded or loaded or pec or probes):
+        raise ValueError("The wide box requires an empty DGTD subgrid without probes")
+    half_width = 4 if wide else 1
+    inner = np.array([[10 - half_width] * 3, [10 + half_width] * 3]) * dx
+    source = (1 if wide else 4, 6, 7)
     scene = g.Scene()
     scene.add(g.Domain(p1=(20 * dx,) * 3))
     scene.add(g.Discretisation(p1=(dx,) * 3))
@@ -217,7 +242,7 @@ def run(
     stop = 3.2 / frequency
     scene.add(
         g.HertzianDipole(
-            p1=(4 * dx, 6 * dx, 7 * dx), polarisation="z", waveform_id="pulse", start=0, stop=stop
+            p1=tuple(dx * np.asarray(source)), polarisation="z", waveform_id="pulse", start=0, stop=stop
         )
     )
     if probes:
@@ -256,6 +281,8 @@ def run(
         method=method,
         order=order,
         host_steps_requested=steps,
+        box_cells=2 * half_width if order is not None else None,
+        source_index=source,
         source_stop_s=stop,
         sample_interval=interval,
         backend="OpenMP" if gpu is None else "CUDA",
@@ -300,6 +327,9 @@ def run(
                 "interface_matching",
                 "interface_matching_requested",
                 "interface_matching_reason",
+                "interface_matching_rows",
+                "interface_matching_version",
+                "phase_correction",
                 "time_integrator",
                 "lts_levels",
                 "yee_exchange",

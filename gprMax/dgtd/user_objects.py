@@ -521,12 +521,14 @@ class SubGridDGTD(_Region):
     fine clock. The adjacent layer of Yee cells needs a homogeneous,
     lossless, isotropic, nondispersive medium.
 
-    interface_matching="auto" uses three rows of matched Yee masses
-    at full Courant with cubic cells, uniform Verlet and sufficient
-    vacuum clearance. Otherwise it uses the one-layer Whitney coupling.
-    "spatial-only" requires the matching stencil and "none" disables it.
-    All settings retain the Whitney trace. DGTDMesh(match_yee=...)
-    controls boundary triangulation independently.
+    interface_matching="auto" tries "broadband" (four Yee rows, transverse
+    correction and distinct edge and corner weights), then "compact"
+    (three rows of diagonal masses), then "none" (geometric Whitney).
+    "broadband-phase" adds a projected transmission delay to "broadband"
+    for near-axial propagation through a finite box. It is opt-in.
+    Matched profiles require cubic vacuum clearance, the full Yee Courant
+    step and uniform Verlet. Explicit selections never fall back.
+    DGTDMesh(match_yee=...) controls boundary triangulation independently.
     """
 
     def __init__(self, p1=None, p2=None, id="dgtd", *, interface_matching="auto"):

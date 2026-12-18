@@ -156,11 +156,14 @@ class DGGeometry:
                 "interface_flux": "alternating",
                 "interface_time": "symmetric",
                 "interior_flux": "centered",
-                "yee_trace": "whitney",
+                "yee_trace": self.link.trace_type,
                 "yee_exchange": "dgtd_subgrid",
                 "exchange_filter_s2": self.link.filter_weight,
                 "interface_matching": self.link.profile,
                 "interface_matching_requested": self.link.requested_profile,
+                "interface_matching_version": self.link.matching.version,
+                "interface_matching_rows": self.link.halo,
+                "phase_correction": self.link.matching.phase_correction,
                 "interface_matching_reason": self.link.selection_reason,
                 "interface_bound_s2_inv": edge_omega**2,
                 "host_dt": grid.dt,
@@ -224,6 +227,10 @@ class DGTDRuntime:
         self.pilot = getattr(grid, "dgtd_pilot", None)
         self.field_monitors = self.pilot
         self.host_dt = grid.dt
+        self.line_e = self.line_h = ()
+        if link.matching.phase_correction == "aperture":
+            self.line_e = link.storage.e.bind_lines(grid, link, backend, magnetic=False)
+            self.line_h = link.storage.h.bind_lines(grid, link, backend, magnetic=True)
         region = grid.dgtd_region
         if self.pilot is not None or region.runtime_children:
             self.sample_count, self.iterations = 0, grid.iterations
@@ -536,6 +543,8 @@ class DGTDRuntime:
         self.geometry.native_output = output
 
     def magnetic(self):
+        for action in self.line_h:
+            action()
         sampling = (
             self.ports is not None or self.ntff is not None or self.field_monitors is not None
         )
@@ -553,6 +562,9 @@ class DGTDRuntime:
             action()
 
     def electric(self):
+        # Use the published midpoint H before either slow impulse is advanced.
+        for action in self.line_e:
+            action()
         self._outer_magnetic_half()
         self._half_step()
         self.write_e()

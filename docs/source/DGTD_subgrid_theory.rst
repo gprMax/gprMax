@@ -223,13 +223,13 @@ term in the discrete energy below. Pairing these operators preserves
 the work balance. The filter acts only on this slow exchange. The
 shared-edge step limit applies even when the filter is inactive.
 
-.. _dgtd-three-row-theory:
+.. _dgtd-interface-matching-theory:
 
 Matching the exterior Yee masses
 --------------------------------
 
 Use the Yee spacing as length unit and divide each mass by its homogeneous
-full-cell value. At a flat face with exterior :math:`x<0`, the three rows
+full-cell value. At a flat face with exterior :math:`x<0`, the three compact rows
 have indices :math:`j=0,1,2`. The electric tangential and magnetic normal
 samples lie at :math:`x=-j`. The other two components lie at :math:`x=-j-1/2`.
 Write :math:`f_0=1/2` and :math:`f_1=f_2=1`. In the face interior the mass
@@ -277,7 +277,7 @@ the flux and divide the mass by the exterior fraction of each sample.
 Neither the exterior cancellation nor the energy invariant implies
 pointwise zero divergence in the DG elements.
 
-The ``"spatial-only"`` profile uses fixed coefficients calibrated for both
+The ``"compact"`` profile uses fixed coefficients calibrated for both
 incident polarizations at full Courant in vacuum. For a cubic host, the
 dimensionless step in a lossless homogeneous background is
 :math:`T=c_0\Delta t/(\Delta x\sqrt{\epsilon_r\mu_r})`.
@@ -328,6 +328,212 @@ three rows when comparing with an unmodified Yee solution.
 The full-precision rows are in ``gprMax/dgtd/matching.py``. Positive
 masses define a storage metric. Stability of a finite box also requires
 the slow and fast step bounds for the assembled operators.
+
+Broadband matching and oblique incidence
+----------------------------------------
+
+Both broadband profiles extend the exterior ladder to
+:math:`j=3` and add a transverse operator :math:`S` before Whitney
+interpolation. Both the face-interior and perimeter profiles preserve the
+geometric column sums of :math:`M,R,B`. The coefficients are fixed
+throughout a run and require no time history.
+
+On a flat face normal to :math:`x`, set
+:math:`q=(2\sin(k_y/2),2\sin(k_z/2))^T` with wave numbers in radians
+per Yee cell. In Cartesian tangential coordinates, after removing the
+edge offsets, the interior symbol is
+
+.. math::
+
+   S = I + a q q^T + b \left((q^Tq) I - q q^T\right)
+       + d (q_y^2-q_z^2) \operatorname{diag}(1,-1).
+
+The first two corrections act on the longitudinal (TM) and transverse
+(TE) components. The last distinguishes axial from diagonal propagation
+in the face and can mix polarizations. The operator is the identity at
+normal incidence. On the mesh, use the Gram matrices of differences
+between consecutive collinear edges, differences between opposite edges
+of a tile, and oriented tile circulations. Their coefficients are
+:math:`a+d`, :math:`a-d` and :math:`b-a`, respectively.
+
+For Whitney interpolation :math:`W` and its unweighted current return
+:math:`J`, use :math:`WS` and :math:`S^T J`. The inverse electric mass
+acts **after** the transpose. This order preserves the power pairing
+where adjacent edges have different masses. Recompute the exchange bound
+with both maps. The Yee incidence matrices are unchanged.
+
+Straight edges and corners
+--------------------------
+
+At either end of each face coordinate, the tile weights rise through
+:math:`0,1/4,3/4,1` with distance from the nearer crease. For both
+broadband profiles, let :math:`u,v` be the two raised-cosine
+weights of a tile. Interpolate its mass ratios using three weights
+
+.. math::
+
+    w_f=uv,\qquad w_e=u(1-v)+(1-u)v,\qquad w_c=(1-u)(1-v).
+
+The face interior uses ``rows``, a straight crease uses ``edge_rows``
+and a corner uses ``perimeter_rows``. The weights are nonnegative and
+sum to one. Average over incident tiles before inverting each mass.
+On a two-by-two face the corner weight is one on every tile.
+An elongated narrow face can still have a nonzero straight-edge weight.
+
+Use the same three difference matrices as in the planar construction.
+For each term its coefficient on a tile is :math:`w_f` times the planar
+coefficient plus :math:`w_e` times the corresponding entry of
+``edge_transverse``. The entries apply directly to collinear differences,
+opposite-edge differences and circulations, in that order. For collinear
+differences average the coefficients on the two tiles meeting each
+electric edge, then average the two edge values at the midpoint.
+This correction annihilates constant Cartesian fields and retains the
+transpose pairing, including where two faces share an edge.
+
+Only the collinear term can be negative. Each electric edge belongs to
+at most two collinear pairs, so the unweighted difference Gram matrix
+has norm at most four. The most negative coefficient is approximately
+:math:`-0.04121`, giving a lower eigenvalue bound of 0.835 for the
+transverse map. The slow time-step check below concerns the exterior
+masses and curl.
+
+The calibration used a ten-cell vacuum cube with a P2 tetrahedral mesh.
+The fit used first differences of the complex scattered fields for axial,
+face-diagonal and body-diagonal illumination at 10, 8 and 6 host cells per
+wavelength. It penalized lateral scattering separately from the integrated
+power. The face-interior symbol and the two-cell cube were held fixed.
+
+Transmission phase through a finite box
+---------------------------------------
+
+At axial incidence the full-Courant Yee phase per cell is
+:math:`2\arcsin(\sqrt{3}\sin(\pi/(\sqrt{3}N)))`, where :math:`N` is
+the number of host cells per free-space wavelength. Its excess over
+:math:`2\pi/N` is cubic at low frequency. If the tetrahedral mesh
+propagates close to the vacuum phase, this error accumulates with the
+distance between the two interfaces. A fixed phase adjustment at the
+faces can compensate only part of the error over a range of box lengths.
+
+The ``"broadband-phase"`` option adds a mass correction to the
+``"broadband"`` profile. For each tangential electric and magnetic
+component, take the three slow samples along the face normal in
+rows 1, 2 and 3. Apply the difference matrix
+
+.. math::
+
+   D = \begin{pmatrix}1&-1&0\\0&1&-1\\1/2&0&-1/2\end{pmatrix}.
+
+These differences vanish for a constant field. Their quadratic form
+starts at second order in the normal wavenumber, allowing a cubic
+leading change in phase. The correction acts on three projections
+across a patch of the face. Divide each transverse direction into the
+smallest odd number of equal patches with nominal width at most 16
+cells. Assign the staggered samples symmetrically. A patch contains
+up to 17 samples along an axis, including its endpoints.
+
+For line :math:`i` in a patch let :math:`w_i` be the incident-cell
+average of :math:`(1+u)(1+v)/4`, including the half shares at the
+boundary. With :math:`W=\sum_i w_i`, define the three projections
+
+.. math::
+
+   P_{i0}=\frac{w_i}{\sqrt{W}},\qquad
+   P_{id}=P_{i0}\sqrt{\eta_d}\frac{x_{id}-\bar{x}_d}{s_d},\quad d=1,2 .
+
+The coordinates follow the next two Cartesian axes cyclically after
+the normal. The mean and standard deviation use weights :math:`w_i/W`.
+Set the slope to zero if the variance vanishes. The slope factor is
+0.55 for E parallel to the slope direction or H perpendicular to it,
+and 0.18 otherwise. These columns measure the spatially uniform part
+and the first-order variation of the wave across the patch.
+
+Let :math:`p` be the tangential component's row of ``phase_weights``.
+With :math:`L` the box
+length in cells along the normal, set
+
+.. math::
+
+    B=\min(1,\max(0,(L-2)/6)) D^T\operatorname{diag}(p)D,\qquad
+    \Delta M=(P P^T)\otimes B .
+
+The short-path factor limits overcompensation for thin inserts. Both
+three-by-three blocks are positive semidefinite. Thus adding the
+projected masses preserves the slow-curl bound of the edge profile.
+The normal component and fast exchange are unchanged. The correction
+to field energy is the sum of three quadratic forms in the projected
+line samples. The instantaneous spatial coupling is confined to each
+patch and can scatter a plane wave into other transverse directions.
+There is no single plane-wave reflection coefficient for the finite
+patch. The angular response depends on its size and on polarization.
+
+For a plane wave with transverse samples
+:math:`z_i=\exp(\mathrm{i}\,\mathbf{q}\cdot\mathbf{x}_i)` and the
+same normal profile on every line, the fraction of the corresponding
+line-by-line mass correction retained by the patch is
+
+.. math::
+
+    G(\mathbf{q})=\frac{\|P^T z\|^2}{W}
+    =1-\sum_{d=1}^2 (1-\eta_d)s_d^2 q_d^2
+       +O(\|\mathbf{q}\|^4).
+
+The taper separates along the two coordinates. Consequently the mean
+and centered slopes are mutually orthogonal in the weighted inner
+product before multiplication by the weights. The projection bound
+gives :math:`0\le G\le 1`. A uniform wave retains the entire added
+mass, while the slope terms control the initial decrease with transverse
+wavenumber. This fraction describes the added quadratic energy alone.
+
+Write :math:`U=P\otimes I_3`, :math:`C=I_3\otimes B` and let
+:math:`M_0` be the diagonal base mass. The inverse correction is
+
+.. math::
+
+   -M_0^{-1}U(I_9+C U^T M_0^{-1}U)^{-1}C U^T M_0^{-1}.
+
+Setup solves a nine-by-nine system per patch and retains two sparse
+maps for each field. The CPU and CUDA updates evaluate those maps
+once per host step, without additional field histories.
+
+Slow curl at a finite box
+-------------------------
+
+The slow vacuum curl admits a local check even when the masses vary
+along a face. Partition the exterior into one prism per surface tile,
+as deep as the matched rows, and ordinary single cells elsewhere.
+Use local electric and magnetic mass matrices :math:`D_E,D_H` and
+omit the shared electric edges, which belong to the fast group.
+Let :math:`K` contain the oriented face circulations. Give a face on
+the boundary between two pieces half its circulation and half its
+magnetic mass in each piece. Assign electric masses by the same
+incident-cell fractions used in the exterior assembly.
+
+In units of one Yee spacing and unit wave speed, the squared slow
+frequency limit is :math:`4/T^2=12`. The local test is
+
+.. math::
+
+   \begin{pmatrix}
+      12D_E & K^T \\
+      K & D_H
+   \end{pmatrix} \succeq 0.
+
+The Schur complement gives :math:`K^T D_H^{-1} K \preceq 12D_E`.
+The block matrix is affine in both masses, so checking each endpoint
+profile covers any convex blend in mass. Identifying common degrees of
+freedom and summing the blocks preserves this inequality at edges and
+corners. The shared normal magnetic face has no slow circulation.
+The exchange filter is contractive in mass-normalized coordinates.
+The projected tangential correction is positive semidefinite, so
+adding it to the diagonal base masses preserves the inequality.
+
+The matched prism blocks are positive definite. An ordinary cell
+can reach the bound, but fixing the four electric edges of one face
+to zero reduces its largest squared frequency to 10. Thus a null
+vector of the assembled block must vanish on the matched prisms,
+then on each neighboring ordinary cell in a finite face-connected
+vacuum exterior. This argument does not supply a uniform gap as the
+box grows or certify the fast DG step, material updates or PML.
 
 Constitutive update for Störmer–Verlet
 ======================================
