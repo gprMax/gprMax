@@ -5843,8 +5843,7 @@ class DiscretePlaneWave(Source):
                             G.dt * (iteration + 0.5)
                             - (
                                 r
-                                + (self.m[(dimension + 1) % 3] + self.m[(dimension + 2) % 3])
-                                * 0.5
+                                + (self.m[(dimension + 1) % 3] + self.m[(dimension + 2) % 3]) * 0.5
                             )
                             * self.ds
                             / self.speed

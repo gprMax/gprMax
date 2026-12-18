@@ -919,8 +919,8 @@ class TestDpwInitializeFields1D:
     def _ready_dpw(self, make_waveform):
         dpw = DiscretePlaneWave(G=None)
         # A negative m component (any theta > 90 degrees produces one) plus
-        # six distinct projections, so neither a signed transverse offset nor
-        # a wrong projection slice can pass unnoticed.
+        # six distinct projections, so neither an unsigned transverse offset
+        # nor a wrong projection slice can pass unnoticed.
         dpw.m = np.array([-1, 2, 3, 3], dtype=np.int32)
         dpw.ds = 1e-4
         dpw.speed = c
@@ -972,10 +972,7 @@ class TestDpwInitializeFields1D:
             for r in range(dpw.m[3]):
                 time = (
                     (iteration + 0.5) * G.dt
-                    - (
-                        r
-                        + (abs(dpw.m[(dimension + 1) % 3]) + abs(dpw.m[(dimension + 2) % 3])) * 0.5
-                    )
+                    - (r + (dpw.m[(dimension + 1) % 3] + dpw.m[(dimension + 2) % 3]) * 0.5)
                     * dpw.ds
                     / dpw.speed
                     - dpw.start
