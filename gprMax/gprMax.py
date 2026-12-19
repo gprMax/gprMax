@@ -50,6 +50,8 @@ args_defaults = {
     "log_level": 20,  # Level DEBUG = 10; INFO = 20; BASIC = 25
     "log_file": False,
     "log_all_ranks": False,
+    "dry_run": False,
+    "report_json": None,
 }
 
 # Argument help messages (used for CLI argparse)
@@ -378,6 +380,17 @@ def cli():
         action="store_true",
         default=args_defaults["log_all_ranks"],
         help=help_msg["log_all_ranks"],
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=args_defaults["dry_run"],
+        help="build and validate the model and print a pre-flight summary without running the solver",
+    )
+    parser.add_argument(
+        "--report-json",
+        default=args_defaults["report_json"],
+        help="write a structured pre-flight model report as JSON to the given path",
     )
     args = parser.parse_args()
 
