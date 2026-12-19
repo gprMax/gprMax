@@ -19,8 +19,10 @@ from __future__ import annotations
 
 import datetime
 import gc
+import json
 import logging
 import sys
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 import humanize
@@ -146,7 +148,30 @@ class Context:
 
         self.model.build()
 
-        if not config.sim_config.geometry_only:
+        dry_run = bool(getattr(config.sim_config.args, "dry_run", False))
+        report_json = getattr(config.sim_config.args, "report_json", None)
+        if dry_run or report_json is not None:
+            report = self._build_preflight_report(self.model, model_config)
+            if report_json is not None:
+                report_path = Path(report_json)
+                if not str(report_json).strip():
+                    raise ValueError("report_json path cannot be empty")
+                report_path.parent.mkdir(parents=True, exist_ok=True)
+                report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+                logger.info(f"Written pre-flight report: {report_path}")
+            if dry_run:
+                logger.info(
+                    "Pre-flight summary: mode=%s, cells=%sx%sx%s (%s total), dt=%.6g s, "
+                    "iterations=%s, solver=%s",
+                    report["mode"],
+                    *report["grid_cells"],
+                    report["total_cells"],
+                    report["dt_s"],
+                    report["iterations"],
+                    report["solver"],
+                )
+
+        if not config.sim_config.geometry_only and not dry_run:
             solver = create_solver(self.model)
             self.model.solve(solver)
             del solver
@@ -158,6 +183,25 @@ class Context:
             self.model = None
 
         gc.collect()
+
+    @staticmethod
+    def _build_preflight_report(model, model_config) -> dict:
+        """Build a JSON-serializable pre-flight summary from a built model."""
+        grid = model.G
+        nx, ny, nz = int(grid.nx), int(grid.ny), int(grid.nz)
+        return {
+            "title": getattr(model, "title", None),
+            "mode": getattr(model_config, "mode", None),
+            "solver": config.sim_config.general.get("solver"),
+            "grid_cells": [nx, ny, nz],
+            "total_cells": nx * ny * nz,
+            "dx_dy_dz_m": [float(grid.dx), float(grid.dy), float(grid.dz)],
+            "dt_s": float(grid.dt),
+            "iterations": int(grid.iterations),
+            "time_window_s": float(grid.timewindow),
+            "nsrc": int(len(getattr(grid, "srcs", []))),
+            "nrx": int(len(getattr(grid, "rxs", []))),
+        }
 
     def _create_model_config(self, model_num: int) -> ModelConfig:
         """Create model config and save to global config."""
@@ -283,7 +327,30 @@ class MPIContext(Context):
 
         self.model.build()
 
-        if not config.sim_config.geometry_only:
+        dry_run = bool(getattr(config.sim_config.args, "dry_run", False))
+        report_json = getattr(config.sim_config.args, "report_json", None)
+        if dry_run or report_json is not None:
+            report = self._build_preflight_report(self.model, model_config)
+            if report_json is not None:
+                report_path = Path(report_json)
+                if not str(report_json).strip():
+                    raise ValueError("report_json path cannot be empty")
+                report_path.parent.mkdir(parents=True, exist_ok=True)
+                report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+                logger.info(f"Written pre-flight report: {report_path}")
+            if dry_run:
+                logger.info(
+                    "Pre-flight summary: mode=%s, cells=%sx%sx%s (%s total), dt=%.6g s, "
+                    "iterations=%s, solver=%s",
+                    report["mode"],
+                    *report["grid_cells"],
+                    report["total_cells"],
+                    report["dt_s"],
+                    report["iterations"],
+                    report["solver"],
+                )
+
+        if not config.sim_config.geometry_only and not dry_run:
             solver = create_solver(self.model)
             self.model.solve(solver)
             del solver
@@ -313,6 +380,25 @@ class TaskfarmContext(Context):
         self.comm = MPI.COMM_WORLD
         self.rank = self.comm.rank
         self.TaskfarmExecutor = TaskfarmExecutor
+
+    @staticmethod
+    def _build_preflight_report(model, model_config) -> dict:
+        """Build a JSON-serializable pre-flight summary from a built model."""
+        grid = model.G
+        nx, ny, nz = int(grid.nx), int(grid.ny), int(grid.nz)
+        return {
+            "title": getattr(model, "title", None),
+            "mode": getattr(model_config, "mode", None),
+            "solver": config.sim_config.general.get("solver"),
+            "grid_cells": [nx, ny, nz],
+            "total_cells": nx * ny * nz,
+            "dx_dy_dz_m": [float(grid.dx), float(grid.dy), float(grid.dz)],
+            "dt_s": float(grid.dt),
+            "iterations": int(grid.iterations),
+            "time_window_s": float(grid.timewindow),
+            "nsrc": int(len(getattr(grid, "srcs", []))),
+            "nrx": int(len(getattr(grid, "rxs", []))),
+        }
 
     def _create_model_config(self, model_num: int) -> ModelConfig:
         """Create model config and save to global config.
