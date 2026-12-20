@@ -1881,6 +1881,28 @@ class CUDAUpdates(Updates[CUDAGrid]):
                 grid=(1, 1, 1),
             )
 
+    @staticmethod
+    def _initialise_plane_wave_source(dpw, iteration, magnetic):
+        """Prescribe the three projected bands in one device launch."""
+        if magnetic:
+            target = dpw.H_fields_s_dev if dpw.axial else dpw.H_fields_dev
+            source = dpw.source_h_dev
+            offsets = dpw.source_offsets_h
+        else:
+            target = dpw.E_fields_s_dev if dpw.axial else dpw.E_fields_dev
+            source = dpw.source_e_dev
+            offsets = dpw.source_offsets_e
+        dpw.initialise_1d_source_dev(
+            np.int32(dpw.length),
+            dpw.m[3],
+            *offsets,
+            np.int32(iteration if magnetic else iteration + 1),
+            target,
+            source,
+            block=(256, 1, 1),
+            grid=((3 * dpw.max_m + 255) // 256, 1, 1),
+        )
+
     def update_plane_waves_magnetic(self, iteration):
         """Updates 1D DPW auxiliary grid H fields and applies TF/SF
         corrections to 3D H field arrays at all 6 faces.
@@ -1904,23 +1926,6 @@ class CUDAUpdates(Updates[CUDAGrid]):
 
             bulk_size = int(np.ceil((dpw.length - 2 * dpw.m[3]) / 256))
             pml_size = int(np.ceil(dpw.pml_length / 256))
-
-            # Source injection into the first M samples of the 1D grid. The
-            # projected waveform remains device-resident for the full solve.
-            M_int = int(dpw.m[3])
-            if M_int > 0:
-                target = dpw.H_fields_dev if dpw.axial == 0 else dpw.H_fields_s_dev
-                count = 3 * M_int
-                dpw.initialise_1d_source_dev(
-                    n,
-                    M,
-                    np.int32(0 if dpw.axial == 0 else dpw.source_offset_axial),
-                    np.int32(iteration),
-                    target,
-                    dpw.source_h_dev,
-                    block=(256, 1, 1),
-                    grid=(int(np.ceil(count / 256)), 1, 1),
-                )
 
             if dpw.axial == 0:
                 #  Standard (homogeneous) magnetic 1D update
@@ -2017,10 +2022,12 @@ class CUDAUpdates(Updates[CUDAGrid]):
                         grid=(pml_size, 1, 1),
                     )
 
-                # Standard face corrections
+                # A shifted band can overlap the bulk; prescribe it last.
+                self._initialise_plane_wave_source(dpw, iteration, magnetic=True)
                 self._launch_std_H_face_kernels(dpw)
 
             else:
+                self._initialise_plane_wave_source(dpw, iteration, magnetic=True)
                 # Axial magnetic 1D update (3 sequential launches)
 
                 # Row offsets for axial source grid arrays
@@ -2267,23 +2274,6 @@ class CUDAUpdates(Updates[CUDAGrid]):
             bulk_size = int(np.ceil((dpw.length - 2 * dpw.m[3]) / 256))
             pml_size = int(np.ceil(dpw.pml_length / 256))
 
-            # Source injection into the first M samples of the 1D grid. The
-            # projected waveform remains device-resident for the full solve.
-            M_int = int(dpw.m[3])
-            if M_int > 0:
-                target = dpw.E_fields_dev if dpw.axial == 0 else dpw.E_fields_s_dev
-                count = 3 * M_int
-                dpw.initialise_1d_source_dev(
-                    n,
-                    M,
-                    np.int32(0 if dpw.axial == 0 else dpw.source_offset_axial),
-                    np.int32(iteration + 1),
-                    target,
-                    dpw.source_e_dev,
-                    block=(256, 1, 1),
-                    grid=(int(np.ceil(count / 256)), 1, 1),
-                )
-
             if dpw.axial == 0:
                 #  Standard (homogeneous) electric 1D update
                 mat = self.grid.updatecoeffsE[dpw.material.numID]
@@ -2486,9 +2476,11 @@ class CUDAUpdates(Updates[CUDAGrid]):
                             grid=(bulk_size, 1, 1),
                         )
 
+                self._initialise_plane_wave_source(dpw, iteration, magnetic=False)
                 self._launch_std_E_face_kernels(dpw)
 
             else:
+                self._initialise_plane_wave_source(dpw, iteration, magnetic=False)
                 #  Axial electric 1D update (3 sequential launches)
 
                 # Row offsets for axial electric arrays
