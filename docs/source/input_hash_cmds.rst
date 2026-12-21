@@ -1501,6 +1501,16 @@ database. The syntax of the command is:
       indices but no complete Yee-component arrays. A file containing
       ``/ID``, ``/rigidE``, and ``/rigidH`` records an authoritative component
       mesh, so the optional averaging flag is ignored.
+    * The component arrays are cross-validated on import: the edge-based
+      ``/ID`` array must be exactly one cell larger than the cell-based
+      ``/rigidE``/``/rigidH`` arrays on every spatial axis after placement
+      clipping and any 2D invariant-axis conversion. A file that violates
+      this is rejected with an error naming the command and both shapes,
+      rather than producing undefined behaviour. The rigidity import also
+      evaluates its per-component comparisons on contiguous copies, which
+      avoids an interpreter crash in NumPy 2.0.x and 2.1.x (a strided
+      unsigned array compared against a negative integer; fixed upstream in
+      NumPy 2.2.0). Using NumPy >= 2.2 is recommended regardless.
     * For imported dispersive dielectrics, also enable
       ``#dispersive_averaging: y``. Without that global option, dispersive
       materials remain non-smoothable even if this command requests averaging.
@@ -2091,6 +2101,9 @@ objects (including the waveform) to the same subgrid object.
 
 .. include:: _includes/plane_wave_outputs.rstinc
 
+The launch time is referenced to the incoming model corner, not the TFSF
+box. See :ref:`dpw-launch` for the propagation delay and sign convention.
+
 Allows you to introduce a discrete plane wave source [TAN2010]_. Plane wave sources are a useful tool in multiple different scenarios of electromagnetic simulations, especially when the wave is emitted by a source that is quite far away from the target. The plane wave can originate from any direction and it is assumed that it propagates in a homogeneous background medium. The syntax of the command is:
 
 .. code-block:: none
@@ -2121,6 +2134,9 @@ For example, to specify a discrete plane wave in a TFSF box (0.010, 0.010, 0.010
 -------------------
 
 .. include:: _includes/plane_wave_outputs.rstinc
+
+The launch time is referenced to the incoming model corner, not the TFSF
+box. See :ref:`dpw-launch` for the propagation delay and sign convention.
 
 Allows you to introduce a discrete plane wave source [TAN2010]_. Plane wave sources are a useful tool in multiple different scenarios of electromagnetic simulations, especially when the wave is emitted by a source that is quite far away from the target. The plane wave can originate from any direction and it is assumed that it propagates in a homogeneous background medium. The syntax of the command is:
 
