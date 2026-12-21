@@ -190,6 +190,100 @@ def test_processing_rejects_invalid_units_extrapolation_and_artifact_paths(tmp_p
         context.save_npz("objects.npz", objects=[{}])
 
 
+def test_recover_or_run_validates_incoming_runs(tmp_path, monkeypatch):
+    import importlib
+    import sys
+
+    from gprMax.toolboxes.Optimisation._storage import sha256
+    from gprMax.toolboxes.Optimisation.processing import PreparedEvaluator
+
+    def make_run(folder, scenario_id, payload=b"sim", status="complete", with_output=True):
+        directory = tmp_path / folder
+        directory.mkdir(parents=True, exist_ok=True)
+        record = {"status": status, "artifacts": {}}
+        if with_output:
+            output = directory / "output.h5"
+            output.write_bytes(payload)
+            record["artifacts"]["output"] = {"path": "output.h5", "sha256": sha256(output)}
+        return RunResult("c1", scenario_id, directory, record)
+
+    module_name = "optimisation_recovery_test_eval"
+    (tmp_path / f"{module_name}.py").write_text(
+        "from gprMax.toolboxes.Optimisation.optimisers import ObjectiveResult\n"
+        "CALLS = 0\n"
+        "def evaluate(parameters, runs, context):\n"
+        "    global CALLS\n"
+        "    CALLS += 1\n"
+        "    return ObjectiveResult(float(len(runs)))\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.invalidate_caches()
+    try:
+        evaluator = PreparedEvaluator(Evaluation(f"{module_name}:evaluate"))
+        mod = importlib.import_module(module_name)
+
+        r1 = make_run("s1", "s1", b"one")
+        r1_moved = make_run("s1_moved", "s1", b"one")
+        r2 = make_run("s2", "s2", b"two")
+        r1_fail = make_run("s1_fail", "s1", b"one", status="failed")
+        r1_tampered_dir = tmp_path / "s1_tampered"
+        r1_tampered_dir.mkdir()
+        (r1_tampered_dir / "output.h5").write_bytes(b"corrupted")
+        r1_tampered = RunResult("c1", "s1", r1_tampered_dir, r1.record)
+
+        single_dir = tmp_path / "single" / "processing"
+        assert evaluator.recover_or_run({"x": 1}, {"s1": r1}, single_dir, recover=True).value == 1.0
+        assert mod.CALLS == 1
+
+        # Same scenario key and content hash at a new path should hit the cache.
+        assert (
+            evaluator.recover_or_run({"x": 1}, {"s1": r1_moved}, single_dir, recover=True).value
+            == 1.0
+        )
+        assert mod.CALLS == 1
+        assert not single_dir.with_name("processing-0002").exists()
+
+        # Adding a scenario must recompute into processing-0002.
+        assert (
+            evaluator.recover_or_run({"x": 1}, {"s1": r1, "s2": r2}, single_dir, recover=True).value
+            == 2.0
+        )
+        assert mod.CALLS == 2
+        assert single_dir.with_name("processing-0002").exists()
+
+        # Failed and tampered runs must raise before creating another recovery directory.
+        with pytest.raises(ValueError, match="unsuccessful scenario s1"):
+            evaluator.recover_or_run({"x": 1}, {"s1": r1_fail}, single_dir, recover=True)
+        with pytest.raises(ValueError, match="integrity failure: s1"):
+            evaluator.recover_or_run({"x": 1}, {"s1": r1_tampered}, single_dir, recover=True)
+        assert mod.CALLS == 2
+        assert not single_dir.with_name("processing-0003").exists()
+
+        # Removing a scenario must also miss the cache and recompute.
+        two_dir = tmp_path / "two" / "processing"
+        assert (
+            evaluator.recover_or_run({"x": 1}, {"s1": r1, "s2": r2}, two_dir, recover=True).value
+            == 2.0
+        )
+        assert evaluator.recover_or_run({"x": 1}, {"s1": r1}, two_dir, recover=True).value == 1.0
+        assert two_dir.with_name("processing-0002").exists()
+
+        # An empty recorded inputs map must not match incoming runs that have outputs.
+        empty_dir = tmp_path / "empty" / "processing"
+        r0_none = make_run("s0", "s0", with_output=False)
+        assert (
+            evaluator.recover_or_run({"x": 1}, {"s0": r0_none}, empty_dir, recover=True).value
+            == 1.0
+        )
+        assert (
+            evaluator.recover_or_run({"x": 1}, {"s1": r1, "s2": r2}, empty_dir, recover=True).value
+            == 2.0
+        )
+        assert empty_dir.with_name("processing-0002").exists()
+    finally:
+        sys.modules.pop(module_name, None)
+
+
 @pytest.mark.parametrize("name", ["rf", "tpe"])
 def test_surrogate_batches_preserve_pending_correspondence(name):
     pytest.importorskip("skopt" if name == "rf" else "optuna")
