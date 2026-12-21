@@ -2101,6 +2101,9 @@ objects (including the waveform) to the same subgrid object.
 
 .. include:: _includes/plane_wave_outputs.rstinc
 
+The launch time is referenced to the incoming model corner, not the TFSF
+box. See :ref:`dpw-launch` for the propagation delay and sign convention.
+
 Allows you to introduce a discrete plane wave source [TAN2010]_. Plane wave sources are a useful tool in multiple different scenarios of electromagnetic simulations, especially when the wave is emitted by a source that is quite far away from the target. The plane wave can originate from any direction and it is assumed that it propagates in a homogeneous background medium. The syntax of the command is:
 
 .. code-block:: none
@@ -2131,6 +2134,9 @@ For example, to specify a discrete plane wave in a TFSF box (0.010, 0.010, 0.010
 -------------------
 
 .. include:: _includes/plane_wave_outputs.rstinc
+
+The launch time is referenced to the incoming model corner, not the TFSF
+box. See :ref:`dpw-launch` for the propagation delay and sign convention.
 
 Allows you to introduce a discrete plane wave source [TAN2010]_. Plane wave sources are a useful tool in multiple different scenarios of electromagnetic simulations, especially when the wave is emitted by a source that is quite far away from the target. The plane wave can originate from any direction and it is assumed that it propagates in a homogeneous background medium. The syntax of the command is:
 
