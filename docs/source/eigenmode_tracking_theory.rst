@@ -1283,6 +1283,14 @@ are separate from the adaptive budget. Setting ``midpoint_refinement=False``
 skips that subdivision and retains the tracked anchors with a warning on
 exceedance. The ``MidpointRefinementEnabled`` attribute records this choice.
 
+Near cutoff a mode may propagate over only part of the band. If a finite
+residual remains above tolerance at a refinement limit, automatic anchors
+retain the tracked profiles and issue a warning. A single centre profile
+could lose the propagating part of that mode. Check the flagged intervals
+before interpreting scattering data. With multiple explicit anchors, an
+unresolved interpolation still raises an error. Nonfinite residuals and
+ambiguous mode assignments still follow the tracking failure policy.
+
 7. Assess confinement and source eligibility
 ============================================
 

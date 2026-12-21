@@ -18,7 +18,7 @@ from gprMax.eigenmode_tracking import (
     track_solver_bank,
     write_diagnostics,
 )
-from gprMax.sources import EigenmodeReceiver, EigenmodeSource
+from gprMax.sources import EigenmodeAnchorMismatchError, EigenmodeReceiver, EigenmodeSource
 
 
 def _solver(order=(0, 1), phase=(1.0, 1.0)):
@@ -310,10 +310,19 @@ def test_midpoint_residual_marks_untested_intervals():
 
 
 @pytest.mark.parametrize(
-    "refine,midpoint_limit,initial_residual",
-    [(False, 0.002, 0.003), (False, 0.002, 0.002), (True, 0.001, 0.003)],
+    "refine,midpoint_limit,initial_residual,depth,policy",
+    [
+        (False, 0.002, 0.003, 8, "auto"),
+        (False, 0.002, 0.002, 8, "auto"),
+        (True, 0.001, 0.003, 8, "auto"),
+        (True, 0.001, 0.003, 0, "auto"),
+        (True, 0.001, 0.003, 0, "explicit"),
+        (True, 0.001, np.inf, 0, "auto"),
+    ],
 )
-def test_passive_receiver_builds_automatic_tracking_bank(monkeypatch, caplog, refine, midpoint_limit, initial_residual):
+def test_passive_receiver_builds_automatic_tracking_bank(
+    monkeypatch, caplog, refine, midpoint_limit, initial_residual, depth, policy
+):
     """A receive-only second port must track before extracting its public bank."""
     receiver = object.__new__(EigenmodeReceiver)
     receiver.frequencies = (1.0, 2.0)
@@ -321,8 +330,10 @@ def test_passive_receiver_builds_automatic_tracking_bank(monkeypatch, caplog, re
     receiver.fallback_frequency = 1.5
     receiver.degenerate = ()
     receiver.tracking = "auto"
+    receiver.requested_anchor_policy = receiver.anchor_policy = policy
     receiver.tracking_config = EigenmodeTrackingConfig(
-        extra_candidates=0, midpoint_refinement=refine, midpoint_tolerance=midpoint_limit
+        extra_candidates=0, midpoint_refinement=refine, midpoint_tolerance=midpoint_limit,
+        max_depth=depth,
     )
     receiver.mode_indices = (1, 2)
     receiver.mode_count = 2
@@ -389,6 +400,11 @@ def test_passive_receiver_builds_automatic_tracking_bank(monkeypatch, caplog, re
     monkeypatch.setattr(port_module, "EigenmodePortMonitor", DummyMonitor)
     grid = SimpleNamespace(dl=np.ones(3), eigenmodeports=[])
 
+    if depth == 0 and (policy == "explicit" or not np.isfinite(initial_residual)):
+        with pytest.raises(EigenmodeAnchorMismatchError, match="interpolation.*unresolved"):
+            receiver.grid_init(grid)
+        return
+
     receiver.grid_init(grid)
 
     assert prepared == {
@@ -397,7 +413,8 @@ def test_passive_receiver_builds_automatic_tracking_bank(monkeypatch, caplog, re
         "monitor_prepared": True,
     }
     assert receiver.tracking_diagnostics["requested_frequencies"].tolist() == [1.0, 2.0]
-    if not refine:
+    if not refine or depth == 0:
+        assert ("Refinement limit reached" in caplog.text) == (depth == 0)
         assert checked == [(1.0, 2.0)]
         np.testing.assert_array_equal(receiver.tracking_diagnostics["midpoint_residuals"], [initial_residual])
         assert ("at 1.5 Hz" in caplog.text) == (initial_residual > midpoint_limit)

@@ -726,8 +726,9 @@ to change the window, the frequency sampling or the underlying solve.
    * - High midpoint Maxwell residual
      - The interpolated fields satisfy the discrete equations poorly at an
        interval midpoint.
-     - Check the refinement budget and the final interval tolerances.
-       Add anchors in that interval and compare the scattering results.
+     - At a refinement limit, automatic anchors keep the tracked profiles
+       and warn for finite residuals. Check the final interval tolerances,
+       add anchors in that interval and compare the scattering results.
    * - Failed numerical solution
      - Fields that fail the equation checks, contain nonfinite values, or
        cannot be reconstructed or aligned reliably cannot supply a profile.
