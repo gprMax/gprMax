@@ -45,6 +45,7 @@ def build_scene(mode=1):
                 modes=(1, 2),
                 anchors="auto",
                 plot_fields=True,
+                tracking="legacy",
                 # These two arguments give both ports the same physical basis
                 # at EVERY frequency anchor, despite raw eigensolver rotations.
                 degenerate=(1, 2),

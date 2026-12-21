@@ -1,4 +1,4 @@
-"""Opt-in automatic tracking preserves legacy defaults and physical branches."""
+"""Automatic tracking defaults, policy overrides and physical branches."""
 
 from types import SimpleNamespace
 from collections import defaultdict
@@ -108,15 +108,15 @@ def test_tracker_restores_swapped_candidate_order_and_phase():
     assert np.all(owner.tracking_diagnostics["numerical_valid"])
 
 
-def test_tracking_configuration_defaults_are_opt_in_safe():
+def test_tracking_configuration_defaults_enable_bounded_refinement():
     config = EigenmodeTrackingConfig()
 
     assert config.residual_tolerance == 1e-7
     assert config.verification_overlap == 0.999
     assert config.max_depth == 8
     assert config.max_solves == 200
-    assert config.midpoint_refinement is False
-    assert config.midpoint_tolerance == 1e-3
+    assert config.midpoint_refinement is True
+    assert config.midpoint_tolerance == 3e-4
 
 
 def test_midpoint_refinement_requires_a_boolean():
@@ -140,7 +140,7 @@ def test_tracking_selection_does_not_warn_at_port_setup(monkeypatch, caplog, int
     if interface == "python":
         options = {} if tracking is None else {"tracking": tracking}
         if tracking == "auto":
-            options["tracking_config"] = {"midpoint_refinement": True, "midpoint_tolerance": 0.002}
+            options["tracking_config"] = {"midpoint_refinement": False, "midpoint_tolerance": 0.002}
         port = EigenmodePort(
             port=1, p1=(0, 0, 0.02), p2=(0.05, 0.05, 0.02),
             direction="+", modes=(1, 2), anchors="auto", **options,
@@ -151,7 +151,7 @@ def test_tracking_selection_does_not_warn_at_port_setup(monkeypatch, caplog, int
         commands["#eigenmode_excitation"] = ["1 1 auto n"]
         tail = "" if tracking is None else f" tracking={tracking}"
         if tracking == "auto":
-            tail += " midpoint_refinement=true midpoint_tolerance=0.002"
+            tail += " midpoint_refinement=false midpoint_tolerance=0.002"
         commands["#eigenmode_port"] = [
             "1 0 0 0.02 0.05 0.05 0.02 + 1,2 auto" + tail
         ]
@@ -165,12 +165,12 @@ def test_tracking_selection_does_not_warn_at_port_setup(monkeypatch, caplog, int
         record for record in caplog.records
         if record.name == "gprMax.user_objects.cmds_multiuse" and record.levelno >= 30
     ]
-    assert grid.eigenmodeportdefs[1].tracking == (tracking or "legacy")
+    assert grid.eigenmodeportdefs[1].tracking == (tracking or "auto")
     assert grid.eigenmodeportdefs[1].anchors == "auto"
     assert grid.eigenmodeportdefs[1].verification == "fast"
     tracking_config = grid.eigenmodeportdefs[1].tracking_config
-    assert tracking_config.midpoint_refinement is (tracking == "auto")
-    assert tracking_config.midpoint_tolerance == (0.002 if tracking == "auto" else 1e-3)
+    assert tracking_config.midpoint_refinement is (tracking != "auto")
+    assert tracking_config.midpoint_tolerance == (0.002 if tracking == "auto" else 3e-4)
 
 
 @pytest.mark.parametrize("phase", (1.0, 1j))
@@ -260,6 +260,7 @@ def test_tracking_diagnostics_are_versioned_and_persisted(tmp_path, refine):
         requested_frequencies=np.asarray((1.0, 2.0)),
         adaptive_frequencies=np.asarray((1.5,)),
         midpoint_residuals=np.asarray((0.003, np.nan)),
+        midpoint_tolerances=np.asarray((0.002, 0.02)),
         verification_solve_count=0,
         unresolved_intervals=((1.25, 1.5, (2,)),),
         quality=(
@@ -287,6 +288,7 @@ def test_tracking_diagnostics_are_versioned_and_persisted(tmp_path, refine):
         assert tracking.attrs["GroupAssignmentPolicy"] == "projected_subgroups_v2"
         np.testing.assert_allclose(tracking["adaptive_frequencies"], (1.5,))
         np.testing.assert_allclose(tracking["midpoint_residuals"], (0.003, np.nan))
+        np.testing.assert_allclose(tracking["midpoint_tolerances"], (0.002, 0.02))
         assert tracking.attrs["MidpointResidualTolerance"] == 0.002
         assert tracking.attrs["MidpointRefinementEnabled"] == refine
         assert "combined_residuals" in tracking

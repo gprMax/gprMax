@@ -10,11 +10,9 @@ Eigenmode ports
 The nine numbered examples under ``examples/features/eigenmode_ports`` progress
 from straight and curved guides to a closed-surface horn, a complete modal
 matrix study, a phase-steered array, a guide crossing cutoff, and physically
-aligned degenerate circular TE11 modes. Examples 8 and 9 demonstrate the
-experimental automatic tracker on an automatically detected TE11 pair and
-a true crossing of two polarized branches in an anisotropic waveguide.
-Automatic tracking requires further testing and should be used at the user's
-discretion; legacy tracking remains the default.
+aligned degenerate circular TE11 modes. Example 7 uses explicit legacy
+groups. Examples 8 and 9 show how the default tracker detects a TE11 pair
+and follows two polarized branches through a crossing in an anisotropic guide.
 :doc:`eigenmode_port` provides a step-by-step tutorial for users who primarily
 want S-parameters and far fields.
 

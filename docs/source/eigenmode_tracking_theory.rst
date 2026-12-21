@@ -1264,11 +1264,24 @@ The scalar residual is evaluated on free scalar rows. With
 The port saves the largest residual over eligible channels in
 ``mode_tracking/midpoint_residuals``, one value per final interval. NaN means
 that no channel was eligible or the operator index was unavailable.
-``MidpointResidualTolerance`` and ``MidpointRefinementEnabled`` record the
-policy used. By default an exceedance of ``midpoint_tolerance=1e-3`` warns
-and keeps the anchors. With ``midpoint_refinement=True``, gprMax solves at
-the flagged midpoints, rebuilds the bank and repeats the test within the
-same depth, spacing and solve limits used for ambiguous associations.
+The ``MidpointResidualTolerance`` attribute records the in-band limit
+(``3e-4`` by default). The array ``mode_tracking/midpoint_tolerances``
+records the limit for each interval. An interval that overlaps any part of
+the measurement band uses the in-band limit. An interval entirely below
+or above the band serves the pulse tails and uses ten times that limit.
+This concentrates solves where errors in the modal reference affect the
+reported scattering parameters. The residual measures consistency with
+the discrete equations. It does not bound the error in S11.
+
+By default gprMax solves at flagged midpoints, rebuilds the bank and
+repeats the test within the same depth, spacing and solve limits used for
+ambiguous associations. With automatic anchors, it also subdivides each
+initial in-band interval geometrically before testing, targeting
+:math:`2(b-a)/(a+b) \leq 0.10` for consecutive frequencies :math:`a,b`,
+with at most eight pieces per original interval. These primary solves
+are separate from the adaptive budget. Setting ``midpoint_refinement=False``
+skips that subdivision and retains the tracked anchors with a warning on
+exceedance. The ``MidpointRefinementEnabled`` attribute records this choice.
 
 7. Assess confinement and source eligibility
 ============================================
@@ -1557,7 +1570,7 @@ field export.
      - Use ``numerical_valid`` and residuals to assess solved fields. Check ``unresolved_interval_*`` for intervals whose mode assignment remains uncertain.
    * - ``mode_tracking/midpoint_residuals``
      - Maximum staggered Maxwell residual across eligible channels in each interval between final anchors.
-     - Compare to the group's ``MidpointResidualTolerance`` attribute. NaN marks an untested interval. See :ref:`tracking-midpoint-theory`.
+     - Compare with ``mode_tracking/midpoint_tolerances`` element by element. NaN marks an untested interval. See :ref:`tracking-midpoint-theory`.
    * - ``mode_tracking/anchor_quality``
      - Mode/frequency rows with confinement, artifact, edge-fraction, validity, and reason fields.
      - Inspect ``confinement``, ``artifact``, and ``reasons`` for aperture or box-mode warnings, even when the numerical solve is valid.

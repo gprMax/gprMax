@@ -1697,6 +1697,17 @@ class EigenmodeSource(Source):
                 setattr(self, name, value)
         return errors
 
+    def _midpoint_tolerances(self, frequencies):
+        """Keep the tighter residual target wherever an interval covers the DFT band."""
+        f = np.asarray(frequencies, dtype=float)
+        limits = np.full(len(f) - 1, self.tracking_config.midpoint_tolerance)
+        if self.dft_start is not None and self.dft_stop is not None:
+            # Outlying anchors still support broadband pulse synthesis. A
+            # relaxed residual there leaves more solves for the measured band.
+            guards = (f[1:] <= self.dft_start) | (f[:-1] >= self.dft_stop)
+            limits[guards] *= 10
+        return limits
+
     def _solve_and_prepare_anchor_bank(self, G, requested, mode_indices):
         """Build and validate the aligned bank with one refinement budget."""
         frequencies = list(requested)
@@ -1732,15 +1743,16 @@ class EigenmodeSource(Source):
                 self._prepare_port_anchor_bank(tuple(frequencies), tracked, mode_indices)
                 errors = self._midpoint_discrepancies(G, frequencies)
                 self.tracking_diagnostics["midpoint_residuals"] = errors
-                limit = config.midpoint_tolerance
-                failed = np.flatnonzero(errors > limit)
+                limits = self._midpoint_tolerances(frequencies)
+                self.tracking_diagnostics["midpoint_tolerances"] = limits
+                failed = np.flatnonzero(errors > limits)
                 if failed.size and not config.midpoint_refinement and self.mpi_coordinator:
                     worst = failed[np.argmax(errors[failed])]
                     midpoint = (frequencies[worst] + frequencies[worst + 1]) / 2
                     logger.warning(
-                        f"Eigenmode port {self.port_index}: midpoint Maxwell residual exceeds {limit:g} "
+                        f"Eigenmode port {self.port_index}: midpoint Maxwell residual exceeds its limit "
                         f"in {failed.size} interval(s), with a maximum of {errors[worst]:.4g} "
-                        f"at {midpoint:g} Hz. Keeping the tracked anchors. Set "
+                        f"at {midpoint:g} Hz (limit {limits[worst]:g}). Keeping the tracked anchors. Set "
                         "midpoint_refinement=true to refine flagged intervals."
                     )
                 if not failed.size or not config.midpoint_refinement:
@@ -1757,7 +1769,7 @@ class EigenmodeSource(Source):
                 failure = EigenmodeAnchorMismatchError(
                     f"Eigenmode interpolation for port {self.port_index} is unresolved between "
                     f"{low:g} and {high:g} Hz. The midpoint Maxwell residual "
-                    f"{errors[failed[0]]:.3g} exceeds {limit:.3g}.",
+                    f"{errors[failed[0]]:.3g} exceeds {limits[failed[0]]:.3g}.",
                     first_frequency=low,
                     second_frequency=high,
                     mode_index=mode_indices,
