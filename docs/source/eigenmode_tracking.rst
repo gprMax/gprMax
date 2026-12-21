@@ -34,7 +34,7 @@ geometry and frequency band of the runnable example below.
        scene.add(gprMax.EigenmodePort(
            port=port, p1=(0.001, 0.001, z), p2=(0.015, 0.015, z),
            direction=direction, modes=(1, 2), anchors=anchors,
-           tracking="auto", verification="fast", plot_fields=True,
+           verification="fast", plot_fields=True,
        ))
 
 Run the example from the repository root to inspect the fields before
@@ -80,10 +80,10 @@ table lists every ``EigenmodeTrackingConfig`` control.
      - Public channel indices, or a positive integer count. With automatic tracking these labels refer to the anchor nearest the band center, then follow the matched fields. Internal partners do not add public channels.
    * - ``anchors``
      - ``"auto"``
-     - Frequencies in Hz at which to solve the port. Accepts a positive frequency, an increasing sequence, or automatic selection. Ambiguous assignments trigger midpoint solves. Interpolation warnings can also trigger solves when midpoint refinement is enabled.
+     - Initial solve frequencies in Hz. One positive frequency fixes the basis. With an increasing sequence or automatic selection, the tracker can insert solves to resolve ambiguous assignments or interpolation errors.
    * - ``tracking``
-     - ``"legacy"``
-     - ``"auto"`` follows fields through rank changes, detects degenerate groups and refines ambiguous intervals. ``"legacy"`` uses solver ordering and manually declared groups.
+     - ``"auto"``
+     - Follow fields through rank changes, detect degenerate groups and refine ambiguous intervals. Use ``"legacy"`` for solver ordering and manual groups. A ``degenerate`` declaration with no tracking option retains legacy behaviour.
    * - ``verification``
      - ``"fast"``
      - With automatic tracking, ``"full"`` requests finer-grid and open-window comparisons where available; ``"fast"`` checks residuals and edge fields without those extra solves.
@@ -154,11 +154,11 @@ Thresholds must be finite and in ``(0, 1]``; ``extra_candidates`` and
      - ``4``
      - Additional internal eigenpairs requested per solve, subject to solver size, to find competing branches or missing partners.
    * - ``midpoint_refinement``
-     - ``False``
-     - When true, solve at midpoints that exceed ``midpoint_tolerance`` and repeat tracking within the shared budget. When false, report exceedances and retain the accepted anchors. Failed overlap matches can still request additional solves.
+     - ``True``
+     - Subdivide wide automatic anchor intervals in the measurement band and refine intervals that fail the midpoint test. When false, skip the initial subdivision and only warn about interpolation errors. Ambiguous matches can still trigger solves.
    * - ``midpoint_tolerance``
-     - ``1e-3``
-     - Midpoint Maxwell residual threshold for warnings and refinement. Automatic tracking checks channels eligible for excitation at both ends of the interval.
+     - ``3e-4``
+     - Maxwell residual threshold for intervals overlapping the measurement band. Intervals wholly outside the band use ten times this threshold. Only channels eligible for excitation at both ends enter the test.
    * - ``max_depth``
      - ``8``
      - Maximum adaptive refinement steps for resolving identity or interpolation; ``0`` disables these extra frequency solves.
@@ -169,13 +169,13 @@ Thresholds must be finite and in ``(0, 1]``; ``extra_candidates`` and
      - ``200``
      - Budget for additional adaptive and verification solves per port. Required primary anchors are retained independently of this budget.
 
-Enable midpoint refinement with the default tolerance through the port's
-``tracking_config`` argument:
+To check interpolation without adding solves for high residuals, pass the
+following configuration to the port.
 
 .. code-block:: python
 
-   tracking_config = gprMax.EigenmodeTrackingConfig(midpoint_refinement=True)
-   # Pass tracking="auto", tracking_config=tracking_config to EigenmodePort.
+   tracking_config = gprMax.EigenmodeTrackingConfig(midpoint_refinement=False)
+   # Pass tracking_config=tracking_config to EigenmodePort.
 
 Set ``midpoint_tolerance`` to override the threshold for both warnings and
 refinement.
@@ -192,7 +192,7 @@ The equivalent hash options use the field names directly, without a
 
 .. code-block:: none
 
-   #eigenmode_port: 1 0.02 0.005 0 0.02 0.075 inf + 1,2 auto y tracking=auto verification=full midpoint_refinement=true midpoint_tolerance=1e-3
+   #eigenmode_port: 1 0.02 0.005 0 0.02 0.075 inf + 1,2 auto y midpoint_refinement=false
 
 Following a channel across the band
 ===================================
@@ -219,9 +219,8 @@ first follows the pair as a whole and then chooses fields for its channels.
 
 If neighbouring anchors give competing matches, the tracker can solve
 halfway between them and try again. Even a correctly matched channel can
-change shape too rapidly for interpolation. By default the port warns when
-the midpoint Maxwell residual exceeds ``0.001``. Set
-``midpoint_refinement=True`` to request extra solves for those intervals.
+change shape too rapidly for interpolation. By default the port solves at
+the midpoint if the interpolated fields exceed the Maxwell residual limit.
 Both kinds of refinement draw on the same solve budget. See
 :ref:`tracking-midpoint-theory` for the residual and stopping rules.
 
@@ -726,9 +725,10 @@ to change the window, the frequency sampling or the underlying solve.
        anchor-selection message before trusting the broadband result.
    * - High midpoint Maxwell residual
      - The interpolated fields satisfy the discrete equations poorly at an
-       interval midpoint. The default policy warns and keeps the anchors.
-     - Add primary anchors in that interval or enable ``midpoint_refinement``
-       to request an extra solve. Compare the scattering result after refinement.
+       interval midpoint.
+     - At a refinement limit, automatic anchors keep the tracked profiles
+       and warn for finite residuals. Check the final interval tolerances,
+       add anchors in that interval and compare the scattering results.
    * - Failed numerical solution
      - Fields that fail the equation checks, contain nonfinite values, or
        cannot be reconstructed or aligned reliably cannot supply a profile.
@@ -780,8 +780,8 @@ polarization direction can rotate those axes. Requesting only ``modes=(1,)``
 still solves its missing partner internally.
 
 1. **Configure the guide and ports.** Define the 20–24 GHz eigenmode band,
-   place matching source and receiving apertures, and set ``tracking="auto"``
-   on both ports. Use the same mode request and polarization convention at
+   place matching source and receiving apertures, and keep the default
+   ``tracking="auto"``. Use the same mode request and polarization convention at
    each end. Explicit anchors cover the band and pulse spectral guards.
    The bore uses ``averaging="y"`` to preserve shared PEC wall samples; see
    :ref:`eigenmode-pec-wall-sampling`.

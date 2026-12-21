@@ -25,8 +25,8 @@
      - ``None``
      - ``True`` forces modal-field PNGs, ``False`` suppresses them. ``None`` enables them only in geometry-only runs.
    * - ``tracking``
-     - ``"legacy"``
-     - Use ``"auto"`` for degenerate modes, anisotropic materials or open cross-sections. It matches branches, selects fields within degenerate groups and checks confinement. ``"legacy"`` preserves ordering, solve counts, and manual grouping and skips symmetry selection. See :doc:`eigenmode_tracking` for tracking setup and examples.
+     - ``"auto"``
+     - Match branches, select fields within degenerate groups, check confinement and refine interpolation. Use ``"legacy"`` for the previous solver ordering and anchor policy. Declaring ``degenerate`` without a tracking option selects ``"legacy"`` for compatibility. See :doc:`eigenmode_tracking`.
    * - ``verification``
      - ``"fast"``
      - With automatic tracking, ``"fast"`` checks residuals and edge fields on the original cross-section. Select ``"full"`` for an open guide or to test mesh convergence. It compares modes on a finer mesh and, for open guides, on larger windows.

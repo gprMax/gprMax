@@ -117,6 +117,15 @@ def run_study(tmp_path, method, gpu=None):
         with h5py.File(tmp_path / f"demo{i}.h5") as h:
             assert h["dgtd"].attrs["time_integrator"] == method
             assert h["study"].attrs["GeometryReused"] == (i == 2)
+            for p in (1, 2):
+                port = h[f"eigenmode_ports/port{p}"]
+                assert port.attrs["Tracking"] == "auto"
+                np.testing.assert_array_equal(port["frequency"], [8e9, 10e9, 12e9])
+                assert np.all(np.isin(port["frequency"][:], port["tracking_frequency"][:]))
+                threshold = g.EigenmodeTrackingConfig().tracking_overlap
+                assert np.all(port["tracking_overlap"][:] >= threshold)
+                assert np.all(port["power_wave_valid_S"][:])
+                assert np.all(np.isfinite(port["S"][:]))
             assert np.max(abs(h["rxs/rx1/Ey"][:])) > 0
             with h5py.File(tmp_path / f"demo{i}_snaps/probe.h5") as snap:
                 np.testing.assert_allclose(

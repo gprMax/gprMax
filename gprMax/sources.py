@@ -1697,6 +1697,17 @@ class EigenmodeSource(Source):
                 setattr(self, name, value)
         return errors
 
+    def _midpoint_tolerances(self, frequencies):
+        """Keep the tighter residual target wherever an interval covers the DFT band."""
+        f = np.asarray(frequencies, dtype=float)
+        limits = np.full(len(f) - 1, self.tracking_config.midpoint_tolerance)
+        if self.dft_start is not None and self.dft_stop is not None:
+            # Outlying anchors still support broadband pulse synthesis. A
+            # relaxed residual there leaves more solves for the measured band.
+            guards = (f[1:] <= self.dft_start) | (f[:-1] >= self.dft_stop)
+            limits[guards] *= 10
+        return limits
+
     def _solve_and_prepare_anchor_bank(self, G, requested, mode_indices):
         """Build and validate the aligned bank with one refinement budget."""
         frequencies = list(requested)
@@ -1729,40 +1740,16 @@ class EigenmodeSource(Source):
                 failure = exc
                 intervals = [(exc.first_frequency, exc.second_frequency)]
             else:
+                failure = None
                 self._prepare_port_anchor_bank(tuple(frequencies), tracked, mode_indices)
                 errors = self._midpoint_discrepancies(G, frequencies)
                 self.tracking_diagnostics["midpoint_residuals"] = errors
-                limit = config.midpoint_tolerance
-                failed = np.flatnonzero(errors > limit)
-                if failed.size and not config.midpoint_refinement and self.mpi_coordinator:
-                    worst = failed[np.argmax(errors[failed])]
-                    midpoint = (frequencies[worst] + frequencies[worst + 1]) / 2
-                    logger.warning(
-                        f"Eigenmode port {self.port_index}: midpoint Maxwell residual exceeds {limit:g} "
-                        f"in {failed.size} interval(s), with a maximum of {errors[worst]:.4g} "
-                        f"at {midpoint:g} Hz. Keeping the tracked anchors. Set "
-                        "midpoint_refinement=true to refine flagged intervals."
-                    )
+                limits = self._midpoint_tolerances(frequencies)
+                self.tracking_diagnostics["midpoint_tolerances"] = limits
+                failed = np.flatnonzero(errors > limits)
                 if not failed.size or not config.midpoint_refinement:
-                    self.tracking_diagnostics["adaptive_frequencies"] = np.asarray(
-                        adaptive, dtype=float
-                    )
-                    self.tracking_diagnostics["requested_frequencies"] = np.asarray(
-                        requested, dtype=float
-                    )
-                    self._tracking_extra_solves = len(adaptive)
-                    return tuple(frequencies), tracked
+                    break
                 intervals = [(frequencies[i], frequencies[i + 1]) for i in failed]
-                low, high = intervals[0]
-                failure = EigenmodeAnchorMismatchError(
-                    f"Eigenmode interpolation for port {self.port_index} is unresolved between "
-                    f"{low:g} and {high:g} Hz. The midpoint Maxwell residual "
-                    f"{errors[failed[0]]:.3g} exceeds {limit:.3g}.",
-                    first_frequency=low,
-                    second_frequency=high,
-                    mode_index=mode_indices,
-                    context=f"Eigenmode port {self.port_index} interpolation",
-                )
             if depth == config.max_depth or len(adaptive) + len(intervals) > config.max_solves:
                 break
             midpoints = []
@@ -1781,13 +1768,48 @@ class EigenmodeSource(Source):
                 solvers.insert(index, solve_anchor(midpoint))
                 adaptive.append(midpoint)
 
-        self.degenerate, self.mode_polarizations = declared_groups, declared_polarizations
-        self.tracking_diagnostics = {
-            "requested_frequencies": np.asarray(requested, dtype=float),
-            "adaptive_frequencies": np.asarray(adaptive, dtype=float),
-        }
+        if failure is None and failed.size:
+            # A finite interpolation error can persist near cutoff even when
+            # every mode has been identified. Replacing the entire bank with a
+            # centre-frequency profile can lose modes that propagate only at
+            # the upper end of the band.
+            worst = failed[np.argmax(errors[failed] / limits[failed])]
+            low, high = frequencies[worst : worst + 2]
+            detail = (
+                f"midpoint Maxwell residual {errors[worst]:.4g} at {(low + high) / 2:g} Hz "
+                f"exceeds {limits[worst]:g}"
+            )
+            if config.midpoint_refinement and (
+                not np.isfinite(errors[worst]) or not self._automatic_anchor_policy()
+            ):
+                failure = EigenmodeAnchorMismatchError(
+                    f"Eigenmode interpolation for port {self.port_index} is unresolved between "
+                    f"{low:g} and {high:g} Hz. The {detail}.",
+                    first_frequency=low,
+                    second_frequency=high,
+                    mode_index=mode_indices,
+                    context=f"Eigenmode port {self.port_index} interpolation",
+                )
+            elif self.mpi_coordinator:
+                advice = (
+                    "Refinement limit reached. Inspect the flagged intervals or add anchors."
+                    if config.midpoint_refinement
+                    else "Set midpoint_refinement=true to refine flagged intervals."
+                )
+                logger.warning(
+                    f"Eigenmode port {self.port_index}: {detail}. Keeping the tracked anchors "
+                    f"with {failed.size} interval(s) above tolerance. {advice}"
+                )
+
+        if failure is not None:
+            self.degenerate, self.mode_polarizations = declared_groups, declared_polarizations
+            self.tracking_diagnostics = {}
+        self.tracking_diagnostics["requested_frequencies"] = np.asarray(requested, dtype=float)
+        self.tracking_diagnostics["adaptive_frequencies"] = np.asarray(adaptive, dtype=float)
         self._tracking_extra_solves = len(adaptive)
-        raise failure
+        if failure is not None:
+            raise failure
+        return tuple(frequencies), tracked
 
     def _solve_broadband_eigenmode(self, G, frequencies):
         """Solve candidate anchors, resolve each mode, and synthesize the source."""

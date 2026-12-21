@@ -1,7 +1,6 @@
-"""Example 8 - opt-in automatic tracking of the degenerate circular TE11 pair.
+"""Example 8 - automatic tracking of the degenerate circular TE11 pair.
 
-Automatic mode tracking is experimental; use it at your discretion. Inspect
-the geometry-only dispersion and field plots before using the tracked
+Inspect the geometry-only dispersion and field plots before using the tracked
 profiles in a simulation.
 """
 
@@ -52,7 +51,6 @@ def build_scene(mode=1):
                 direction=direction,
                 modes=(1, 2),
                 anchors=ANCHORS,
-                tracking="auto",
                 verification="fast",
                 plot_fields=True,
                 # Both degenerate and mode_polarizations are intentionally

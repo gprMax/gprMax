@@ -66,6 +66,17 @@ Execution
 Eigenmode ports
 ---------------
 
+* Driven and receiving Yee eigenmode ports now use ``tracking="auto"`` and
+  midpoint refinement by default. Additional cross-section solves can
+  increase setup time and change the modal basis and S-parameters. The
+  measurement frequencies stay fixed. Set ``tracking="legacy"`` to reproduce
+  the previous default. Existing manual ``degenerate`` groups retain legacy
+  tracking unless explicitly overridden.
+* Automatic Yee tracking uses an in-band midpoint residual limit of ``3e-4``
+  and ten times that limit outside the band. The per-interval limits are
+  saved in ``mode_tracking/midpoint_tolerances``. Set
+  ``tracking_config={"midpoint_refinement": False}`` to warn about
+  interpolation errors without refining them. See :doc:`eigenmode_tracking`.
 * Automatic mode tracking now defaults to ``verification="fast"``. Set
   ``verification="full"`` to retain the finer-mesh comparison and, for open
   waveguide ports, the larger-window checks.

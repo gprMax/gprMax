@@ -516,12 +516,19 @@ or increase the number of DG steps per Yee half step.
 Tracking modes and choosing polarizations
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Both Yee and native DGTD ports default to ``tracking="auto"``. Native
+DGTD ports require automatic tracking and solve the finite-element problem
+at every measurement frequency. They insert intermediate solves when the
+overlap drops below ``tracking_overlap``. The Yee midpoint residual test
+checks interpolation between solves, so its ``midpoint_refinement`` and
+``midpoint_tolerance`` controls apply only to Yee ports.
+
 At the lowest frequency mode 1 has the largest real part of the squared
 propagation constant. As frequency increases, the solver compares the fields
 on the aperture. It follows the space spanned by a pair of modes before
 matching individual modes. This matters in a circular guide, where two
 different linear combinations of the TE11 pair can describe the same field.
-For weak overlap the tracker inserts intermediate frequency solves.
+The HDF5 array ``tracking_frequency`` includes any intermediate solves.
 An undriven port uses the same backing PML.
 
 For a square or circular guide with a transverse pair, set
@@ -1557,8 +1564,8 @@ Use a straight conducting feed with a conformal reference plane. Attach a ``Virt
      - ``None``
      - A mapping or ``EigenmodeTrackingConfig`` with ``residual_tolerance``, ``extra_candidates``, ``cluster_gap``, ``tracking_overlap``, ``subspace_margin``, ``max_depth``, ``min_relative_step`` and ``max_solves``.
    * - ``tracking``, ``verification``
-     - Automatic / fast
-     - For the numerical port use automatic tracking and fast verification on the actual FEM aperture.
+     - ``"auto"``, ``"fast"``
+     - The numerical port requires automatic tracking and fast verification on the actual FEM aperture.
    * - ``degenerate``
      - ``None``
      - Optional tuple of indices, or disjoint tuples, requiring repeated roots or a verified symmetry pair. Include each index in ``modes``.

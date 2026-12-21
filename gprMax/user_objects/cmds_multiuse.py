@@ -2939,10 +2939,12 @@ class EigenmodePort(GridUserObject):
             valid nonorthogonal directions.
             None preserves the current assignment. Physical selection requires a
             3D cross-section and independent transverse directions.
-        tracking (str): The default ``'legacy'`` follows solver ordering and
-            uses manually declared ``degenerate`` groups. Use ``'auto'`` to
-            match branches across anchors and select a consistent basis
-            within detected degenerate groups. DGTD always uses automatic tracking.
+        tracking (str): The default ``'auto'`` follows field patterns across
+            anchors, detects degenerate groups and refines the frequency grid.
+            On Yee ports, use ``'legacy'`` for solver ordering. Declaring
+            ``degenerate`` without specifying tracking preserves manual
+            grouping on Yee ports. Native DGTD ports always use ``'auto'``
+            and solve at every measurement frequency.
         verification (str): Quality checks for automatic tracking. The default ``'fast'``
             checks residuals and edge fields on the original mesh. Select
             ``'full'`` to test mesh convergence or to check an open guide on
@@ -3072,7 +3074,10 @@ class EigenmodePort(GridUserObject):
         from gprMax.eigenmode_config import EigenmodeTrackingConfig
         from gprMax.eigenmode_tracking import normalize_groups, normalize_polarizations
 
-        tracking = str(self.kwargs.get("tracking", "legacy")).lower()
+        # Preserve the meaning of existing manual group declarations. An
+        # explicit tracking="auto" continues to override those declarations.
+        default_tracking = "legacy" if self.kwargs.get("degenerate") is not None else "auto"
+        tracking = str(self.kwargs.get("tracking", default_tracking)).lower()
         verification = str(self.kwargs.get("verification", "fast")).lower()
         if tracking not in ("legacy", "auto"):
             raise ValueError(f"{self.params_str()} tracking must be legacy or auto.")

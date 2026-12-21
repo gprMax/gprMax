@@ -1275,7 +1275,7 @@ def _two_virtual_port_scene(active_port=1):
     return scene, excitation
 
 
-def _two_virtual_port_broadband_scene(active_port=1, *, simultaneous=False):
+def _two_virtual_port_broadband_scene(active_port=1, *, simultaneous=False, legacy=False):
     """Matched, lossless TE10 guide used for analytical multi-drive validation."""
 
     scene, excitation = _two_virtual_port_scene(active_port)
@@ -1287,6 +1287,8 @@ def _two_virtual_port_broadband_scene(active_port=1, *, simultaneous=False):
     band.kwargs.update(fmin=20e9, fmax=24e9, points=17)
     for port in (item for item in scene.grid_objects if isinstance(item, gprMax.EigenmodePort)):
         port.kwargs["anchors"] = (16.9e9, 22e9, 27e9)
+        if legacy:
+            port.kwargs["tracking"] = "legacy"
     excitation.kwargs["waveform"] = "auto"
     if simultaneous:
         scene.add(
@@ -1304,7 +1306,8 @@ def _two_virtual_port_broadband_scene(active_port=1, *, simultaneous=False):
 
 
 @pytest.mark.integration
-def test_simultaneous_drives_match_lossless_rectangular_waveguide_solution(tmp_path):
+@pytest.mark.parametrize("legacy", [False, True], ids=["default", "legacy"])
+def test_simultaneous_drives_match_lossless_rectangular_waveguide_solution(tmp_path, legacy):
     """Validate driven modal waves against b=S*a and analytical TE10 propagation.
 
     Two independent excitations measure the complete incident and outgoing
@@ -1320,7 +1323,7 @@ def test_simultaneous_drives_match_lossless_rectangular_waveguide_solution(tmp_p
 
     single_paths = []
     for active_port in (1, 2):
-        scene, _ = _two_virtual_port_broadband_scene(active_port)
+        scene, _ = _two_virtual_port_broadband_scene(active_port, legacy=legacy)
         output = tmp_path / f"rectangular_guide_port{active_port}"
         gprMax.run(
             scenes=[scene],
@@ -1331,7 +1334,7 @@ def test_simultaneous_drives_match_lossless_rectangular_waveguide_solution(tmp_p
         )
         single_paths.append(output.with_suffix(".h5"))
 
-    simultaneous_scene, _ = _two_virtual_port_broadband_scene(1, simultaneous=True)
+    simultaneous_scene, _ = _two_virtual_port_broadband_scene(1, simultaneous=True, legacy=legacy)
     simultaneous_path = tmp_path / "rectangular_guide_simultaneous"
     gprMax.run(
         scenes=[simultaneous_scene],
@@ -1372,6 +1375,8 @@ def test_simultaneous_drives_match_lossless_rectangular_waveguide_solution(tmp_p
     )
 
     with h5py.File(simultaneous_path.with_suffix(".h5")) as output:
+        dt = output.attrs["dt"]
+        dx, _, dz = output.attrs["dx_dy_dz"]
         simultaneous_incident = np.stack(
             [output[f"eigenmode_ports/port{port}/incident"][0] for port in (1, 2)],
             axis=-1,
@@ -1411,7 +1416,16 @@ def test_simultaneous_drives_match_lossless_rectangular_waveguide_solution(tmp_p
     measured_transmission = scattering[:, 1, 0]
     assert np.max(np.abs(np.abs(measured_transmission) - 1)) < 2.5e-3
     phase_error = np.angle(measured_transmission / analytical_transmission)
-    assert np.max(np.abs(phase_error)) < np.deg2rad(1.5)
+    if legacy:
+        assert np.max(np.abs(phase_error)) < np.deg2rad(1.5)
+    else:
+        # The Yee grid alone predicts 1.51 degrees of phase lag at 24 GHz.
+        # Resolve the much smaller port error against its discrete TE10 wave.
+        k = 2 * np.sin(np.pi * frequency * dt) / (wave_speed * dt)
+        kt = 2 * np.sin(np.pi * dz / (2 * broad_wall)) / dz
+        beta = 2 * np.arcsin(dx * np.sqrt(k**2 - kt**2) / 2) / dx
+        yee_lag = (beta - propagation_constant) * reference_plane_spacing
+        assert np.max(np.abs(phase_error + yee_lag)) < np.deg2rad(0.02)
 
 
 def _two_port_broadband_scene(active_port=1):

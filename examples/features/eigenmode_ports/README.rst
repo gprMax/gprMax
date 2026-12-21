@@ -39,7 +39,7 @@ These nine numbered Python examples form the tutorial in
     excitation's mode number, with a virtual-guide source and receiving port.
 
 ``example_8_auto_degenerate_te11``
-    Opt into automatic tracking, omit the manual degenerate group, and inspect
+    Use the default tracker, omit the manual degenerate group, and inspect
     automatic TE11 pair detection plus default deterministic x/y labels at two
     ports of a straight guide. Compare co- and cross-polarized S11 and S21.
 

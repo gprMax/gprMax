@@ -13,6 +13,61 @@ from gprMax.sources import EigenmodeSource
 
 
 @pytest.mark.integration
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "options,limit_db",
+    [
+        pytest.param({"tracking": "legacy"}, -30, id="legacy"),
+        pytest.param({"tracking_config": {"midpoint_refinement": False}}, -30, id="warn"),
+        pytest.param({}, -60, id="default"),
+    ],
+)
+def test_wr90_broadband_reference(tmp_path, options, limit_db, record_property):
+    """A uniform WR-90 through line has no physical interface reflection."""
+    d = 0.635e-3
+    scene = gprMax.Scene()
+    scene.add(gprMax.Domain(p1=(88 * d, 36 * d, 16 * d)))
+    scene.add(gprMax.Discretisation(p1=(d,) * 3))
+    scene.add(gprMax.TimeWindow(time=24e-9))
+    scene.add(gprMax.OMPThreads(n=2))
+    scene.add(gprMax.PMLThickness(thickness=0))
+    scene.add(gprMax.EigenmodeBand(id="wr90", fmin=8.2e9, fmax=12.4e9, points=85))
+    for port, plane, direction in ((1, 4, "+"), (2, 84, "-")):
+        scene.add(gprMax.EigenmodePort(
+            port=port, p1=(plane * d, 0, 0), p2=(plane * d, 36 * d, 16 * d),
+            direction=direction, modes=(1,), plot_fields=False, **options,
+        ))
+        scene.add(gprMax.VirtualWaveguide(port=port))
+    scene.add(gprMax.EigenmodeExcitation(port=1, mode=1, waveform="auto", plot_waveform=False))
+    stem = tmp_path / "wr90"
+    gprMax.run(scenes=[scene], outputfile=stem, cpu_precision="double",
+               hide_progress_bars=True, log_level=30)
+    with h5py.File(stem.with_suffix(".h5")) as output:
+        source, receiver = (output[f"eigenmode_ports/port{i}"] for i in (1, 2))
+        for port in (source, receiver):
+            np.testing.assert_array_equal(port["frequency"], np.linspace(8.2e9, 12.4e9, 85))
+            for name in ("power_wave_valid_S", "coefficient_valid_S", "power_wave_valid"):
+                assert np.all(port[name][:])
+            for name in ("incident", "outgoing", "S"):
+                assert np.all(np.isfinite(port[name][:]))
+            if not options:
+                diagnostics = port["mode_tracking"]
+                assert diagnostics["adaptive_frequencies"].size > 0
+                assert diagnostics["unresolved_interval_modes"].size == 0
+                assert np.all(diagnostics["numerical_valid"][:])
+                residuals = diagnostics["midpoint_residuals"][:]
+                # A guard below cutoff has no power-normalized interpolation.
+                tested = ~np.isnan(residuals)
+                assert tested.any()
+                assert np.all(residuals[tested] <= diagnostics["midpoint_tolerances"][:][tested])
+        reflection = 20 * np.log10(np.max(np.abs(source["S"][0])))
+        record_property("maximum_s11_db", float(reflection))
+        record_property("anchors", len(source.attrs["CandidateAnchorFrequencies"]))
+        assert reflection < limit_db
+        assert np.max(np.abs(20 * np.log10(np.abs(receiver["S"][0])))) < 0.005
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize("mode", (1, 2))
 @pytest.mark.parametrize(
     "example,reflection_limit,averaging,tracking,polarizations",
@@ -79,7 +134,14 @@ def test_tracking_example_straight_guide(
                 assert np.all(port["mode_tracking/numerical_valid"])
                 assert port["mode_tracking/unresolved_interval_modes"].size == 0
                 if hasattr(module, "ANCHORS"):
-                    assert len(port.attrs["AnchorFrequencies"]) == len(module.ANCHORS)
+                    diagnostics = port["mode_tracking"]
+                    np.testing.assert_array_equal(diagnostics["requested_frequencies"], module.ANCHORS)
+                    inserted = diagnostics["adaptive_frequencies"][:]
+                    np.testing.assert_array_equal(
+                        port.attrs["AnchorFrequencies"], np.union1d(module.ANCHORS, inserted)
+                    )
+                    residuals = diagnostics["midpoint_residuals"][:]
+                    assert np.all(residuals <= diagnostics["midpoint_tolerances"][:])
         reflection_db = 20 * np.log10(np.abs(source["S"][mode - 1]))
         transmission_db = 20 * np.log10(np.abs(destination["S"][mode - 1]))
         record_property("maximum_s11_db", float(np.max(reflection_db)))
