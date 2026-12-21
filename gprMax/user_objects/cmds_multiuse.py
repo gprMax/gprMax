@@ -2414,7 +2414,7 @@ class DiscretePlaneWaveAngles(GridUserObject):
         logger.info(
             f"{self.grid_name(grid)}Discrete Plane Wave has been initialized "
             + f"with field projections (Ex, Ey, Ez, Hx, Hy, Hz) = ({DPW.projections[0]:.4f}, {DPW.projections[1]:.4f}, {DPW.projections[2]:.4f}, {DPW.projections[3]:.4f}, {DPW.projections[4]:.4f}, {DPW.projections[5]:.4f})"
-            + f" , grid origin = ({DPW.origin[0]}, {DPW.origin[1]}, {DPW.origin[2]})"
+            + f", incoming corner = {DPW.incoming_corner}, first evolved row = {DPW.max_m}"
             + f" and 1D vector length = {DPW.length} cells."
         )
 
@@ -2606,7 +2606,7 @@ class DiscretePlaneWaveVector(GridUserObject):
         logger.info(
             f"{self.grid_name(grid)}Discrete Plane Wave has been initialized "
             + f"with field projections (Ex, Ey, Ez, Hx, Hy, Hz) = ({DPW.projections[0]:.4f}, {DPW.projections[1]:.4f}, {DPW.projections[2]:.4f}, {DPW.projections[3]:.4f}, {DPW.projections[4]:.4f}, {DPW.projections[5]:.4f})"
-            + f" , grid origin = ({DPW.origin[0]}, {DPW.origin[1]}, {DPW.origin[2]})"
+            + f", incoming corner = {DPW.incoming_corner}, first evolved row = {DPW.max_m}"
             + f" and 1D vector length = {DPW.length} cells."
         )
 
