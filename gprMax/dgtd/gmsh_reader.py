@@ -1,8 +1,9 @@
-"""Extract labelled affine elements using an isolated Gmsh session."""
+"""Extract labelled linear, quadratic or cubic simplices in an isolated Gmsh session."""
 
 import json
 import sys
 from collections import defaultdict
+from itertools import combinations_with_replacement
 from pathlib import Path
 
 import numpy as np
@@ -222,7 +223,50 @@ def _generate_graded_mesh(gmsh, sizing, targets=None):
     return report
 
 
-def extract(path, spacing=None, labels=(), export=None, sizing=None, solid_cad=None, targets=None):
+def _geometry_permutation(gmsh, kind, dim, degree):
+    """Map Gmsh's edge ordering into the barycentric ordering in reference.py."""
+    _, _, _, width, coords, _ = gmsh.model.mesh.getElementProperties(kind)
+    local = coords.reshape(width, dim)
+    bary = np.column_stack((1 - local.sum(axis=1), local))
+    tuples = list(combinations_with_replacement(range(dim + 1), degree))
+    target = np.eye(dim + 1)[tuples].mean(axis=1)
+    matches = np.max(abs(target[:, None] - bary), axis=2) < 1e-12
+    if not np.all(matches.sum(axis=1) == 1):
+        raise ValueError("Invalid Gmsh high-order simplex node ordering")
+    return matches.argmax(axis=1)
+
+
+def _validate_geometry_nodes(mesh, degree):
+    """Require coincident traces, including edges and face-interior nodes.
+
+    A cubic node with barycentric weights (2/3, 1/3, 0, 0) has the key
+    (a, a, b). Sorting global corner IDs gives a winding-independent key.
+    Each key must correspond to exactly one node ID and vice versa.
+    """
+    records = []
+    for key, dim in (("tet", 3), ("tri", 2)):
+        tuples = list(combinations_with_replacement(range(dim + 1), degree))
+        idx = mesh[f"{key}{len(tuples)}"].ravel()
+        corners = mesh[key][:, tuples].reshape(-1, degree)
+        corners.sort(axis=1)
+        records.append(np.column_stack((corners, idx)))
+    distinct = np.unique(np.concatenate(records), axis=0)
+    if np.any((distinct[1:, :-1] == distinct[:-1, :-1]).all(axis=1)) or (
+        len(np.unique(distinct[:, -1])) != len(distinct)
+    ):
+        raise ValueError("Nonconforming high-order mesh: inconsistent shared edge or face nodes")
+
+
+def extract(
+    path,
+    spacing=None,
+    labels=(),
+    export=None,
+    sizing=None,
+    solid_cad=None,
+    targets=None,
+    geometry_order="auto",
+):
     import gmsh
 
     gmsh.initialize([], readConfigFiles=False)
@@ -243,7 +287,11 @@ def extract(path, spacing=None, labels=(), export=None, sizing=None, solid_cad=N
             gmsh.model.add("DG solids")
             termination = module.build(gmsh, **solid_cad)
         sizing_report = None
-        if solid_cad is not None or path.suffix.lower() == ".geo":
+        generated = solid_cad is not None or path.suffix.lower() == ".geo"
+        if generated:
+            # Boundary size sampling and Netgen optimization require linear
+            # elements. Elevate only after all dimensions have been meshed.
+            gmsh.option.setNumber("Mesh.ElementOrder", 1)
             if sizing is not None:
                 gmsh.model.mesh.clear()  # A .geo can itself contain a Mesh command.
             if spacing is not None:
@@ -252,12 +300,53 @@ def extract(path, spacing=None, labels=(), export=None, sizing=None, solid_cad=N
                 gmsh.model.mesh.generate(3)
             else:
                 sizing_report = _generate_graded_mesh(gmsh, sizing, targets)
+            if geometry_order in (2, 3):
+                gmsh.option.setNumber("Mesh.SecondOrderLinear", 0)
+                gmsh.option.setNumber("Mesh.SecondOrderIncomplete", 0)
+                gmsh.model.mesh.setOrder(geometry_order)
+        # Gmsh types for complete Lagrange simplices (tetrahedron, triangle).
+        types_by_order = {1: (4, 2), 2: (11, 9), 3: (29, 21)}
+        kinds = list(gmsh.model.mesh.getElementTypes(3))
+        degree = next((q for q, (kind, _) in types_by_order.items() if kinds == [kind]), None)
+        if degree is None:
+            raise ValueError("DGTD requires uniform linear, quadratic or cubic tetrahedra")
+        if geometry_order not in ("auto", degree):
+            raise ValueError(
+                f"geometry_order={geometry_order} does not match element order {degree}. "
+                "Supply a CAD source to remesh the geometry."
+            )
+        if degree > 1:
+            # Sampled quality at corners or a quadrature rule can miss a fold
+            # between points. Gmsh bounds the determinant adaptively.
+            elements, _ = gmsh.model.mesh.getElementsByType(kinds[0])
+            minimum = gmsh.model.mesh.getElementQualities(elements, "minDetJac")
+            invalid = np.flatnonzero(~np.isfinite(minimum) | (minimum <= 0))
+            if len(invalid) and generated:
+                # Curving thin cells can fold the volume map. Preserve CAD
+                # boundary nodes (including all Yee traces) during untangling.
+                gmsh.option.setNumber("Mesh.HighOrderFixBoundaryNodes", 1)
+                gmsh.model.mesh.optimize("HighOrder", niter=3)
+                if sizing_report is not None:
+                    sizing_report["volume_optimizers"].append("HighOrder")
+                elements, _ = gmsh.model.mesh.getElementsByType(kinds[0])
+                minimum = gmsh.model.mesh.getElementQualities(elements, "minDetJac")
+                invalid = np.flatnonzero(~np.isfinite(minimum) | (minimum <= 0))
+            if len(invalid):
+                tag = int(elements[invalid[0]])
+                raise ValueError(
+                    f"Nonpositive or nonfinite geometry Jacobian in tetrahedron {tag}. "
+                    "Refine the CAD surface or optimize the high-order mesh."
+                )
         node_ids, coordinates, _ = gmsh.model.mesh.getNodes()
+        if not np.isfinite(coordinates).all():
+            raise ValueError("Nonfinite Gmsh mesh coordinates")
         permutation = np.argsort(node_ids)
         ordered_ids = node_ids[permutation]
         result = {"vertices": coordinates.reshape(-1, 3)[permutation]}
         termination_mask = []
-        for dim, kind, width, key in ((3, 4, 4, "tet"), (2, 2, 3, "tri")):
+        for (dim, key), kind in zip(((3, "tet"), (2, "tri")), types_by_order[degree]):
+            perm = _geometry_permutation(gmsh, kind, dim, degree) if degree > 1 else None
+            width = len(perm) if degree > 1 else dim + 1
             blocks, labels, names = [], [], []
             for _, entity in gmsh.model.getEntities(dim):
                 types, _, nodes = gmsh.model.mesh.getElements(dim, entity)
@@ -273,20 +362,29 @@ def extract(path, spacing=None, labels=(), export=None, sizing=None, solid_cad=N
                 name = _physical_name(gmsh, dim, groups[0])
                 if not name or list(types) != [kind]:
                     raise ValueError(
-                        f"DGTD requires named linear tetrahedra and triangles, got {name!r}, {types}"
+                        f"DGTD requires named tetrahedra and triangles of the same order, got {name!r}, {types}"
                     )
                 if name not in names:
                     names.append(name)
                 block = np.searchsorted(ordered_ids, nodes[0]).reshape(-1, width)
+                if np.any(block >= len(ordered_ids)) or not np.array_equal(
+                    ordered_ids[block.ravel()], nodes[0]
+                ):
+                    raise ValueError(f"Unknown Gmsh node on entity ({dim}, {entity})")
                 blocks.append(block)
                 if dim == 2 and termination is not None:
                     termination_mask.append(np.full(len(block), entity in termination, dtype=bool))
                 labels.append(np.full(len(block), names.index(name), dtype=np.int32))
             if not blocks:
                 raise ValueError(f"Gmsh mesh has no named {key} elements")
-            result[key] = np.vstack(blocks)
+            cells = np.vstack(blocks)
+            result[key] = np.ascontiguousarray(cells[:, : dim + 1])
+            if degree > 1:
+                result[f"{key}{width}"] = np.ascontiguousarray(cells[:, perm])
             result[key + "_group"] = np.concatenate(labels)
             result[key + "_names"] = np.array(names)
+        if degree > 1:
+            _validate_geometry_nodes(result, degree)
         if termination is not None:
             # Keep the CAD distinction even when the enclosure and device
             # share a physical group. The preview excludes virtual guides.

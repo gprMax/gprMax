@@ -29,6 +29,13 @@ def _validate_courant(value):
         raise ValueError("DGTD courant must lie in (0, 1]")
 
 
+def _validate_geometry_order(value):
+    if isinstance(value, str) and value == "auto":
+        return
+    if isinstance(value, bool) or not isinstance(value, Integral) or value not in (1, 2, 3):
+        raise ValueError("DGTD geometry_order must be 'auto', 1, 2 or 3")
+
+
 def _geometry_origin(value):
     point = np.asarray(value)
     if point.shape != (3,) or point.dtype.kind not in "iuf" or not np.isfinite(point).all():
@@ -103,6 +110,7 @@ class _RegionSpec:
     'yee', or mapped through boundaries to one of those names or a SurfaceImpedanceModel.
     length_scale converts Gmsh coordinates to metres. origin places the Gmsh
     coordinate origin in global metres. order is the field polynomial degree.
+    geometry_order specifies the degree of the generated Gmsh coordinate map.
     Set match_yee to triangulate rectangular CAD sides on the owning Yee lattice.
     Subgrids use Verlet or LTS-Verlet. Standalone domains use RK4, AB3 or LTS-AB3.
     Supply mesh_sizing to generate a wavelength- and interface-graded mesh from CAD.
@@ -122,15 +130,20 @@ class _RegionSpec:
     solid_cad: dict | None = None
     origin: tuple[float, float, float] = (0.0, 0.0, 0.0)
     interface_matching: str = "none"
+    geometry_order: str | int = "auto"
 
     def __post_init__(self):
         object.__setattr__(self, "origin", _geometry_origin(self.origin))
+        _validate_geometry_order(self.geometry_order)
         if (
             isinstance(self.order, bool)
             or not isinstance(self.order, Integral)
             or not 1 <= self.order <= 4
         ):
             raise ValueError("DGTD order must be an integer from 1 through 4")
+        imported = self.geometry is not None and Path(self.geometry).suffix.lower() == ".msh"
+        if self.geometry_order == "auto" and not imported:
+            object.__setattr__(self, "geometry_order", min(self.order, 3))
         if not np.isfinite(self.length_scale) or self.length_scale <= 0:
             raise ValueError("DGTD length_scale must be positive and finite")
         if self.time_integrator not in STANDALONE_INTEGRATORS + SUBGRID_INTEGRATORS:
@@ -142,8 +155,11 @@ class _RegionSpec:
         _validate_courant(self.courant)
         _validate_lts_levels(self.lts_levels)
         _validate_interface_matching(self.interface_matching)
-        if self.interface_matching not in ("none", "auto") and self.time_integrator != "verlet":
-            raise ValueError("Interface matching requires uniform Verlet subcycling")
+        if (
+            self.interface_matching not in ("none", "auto")
+            and self.time_integrator not in SUBGRID_INTEGRATORS
+        ):
+            raise ValueError("Interface matching requires a Verlet subgrid")
         if not isinstance(self.match_yee, bool):
             raise ValueError("DGTD match_yee must be a boolean")
         if self.mesh_sizing is not None and not isinstance(self.mesh_sizing, _MeshSizing):

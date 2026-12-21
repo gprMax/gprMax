@@ -6,6 +6,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from .coupling import _quadrature
+from .port_projection import triangle_locations, triangle_map
 
 
 def symmetry_order(value):
@@ -37,7 +38,9 @@ class ApertureSymmetry:
 
     tolerance = 1e-9
 
-    def __init__(self, xy, triangles, edges, counts, walls, requested):
+    def __init__(
+        self, xy, triangles, edges, counts, walls, requested, edge_nodes=None, centres=None
+    ):
         self.required = symmetry_order(requested)
         self.physical = self.mesh = 0
         self.triangles = triangles
@@ -47,8 +50,13 @@ class ApertureSymmetry:
             return
         rim = edges[counts == 1]
         ids = np.unique(rim)
-        self.xy = xy - xy[ids].mean(axis=0)
+        self.center = xy[ids].mean(axis=0)
+        self.xy = xy - self.center
         self.tree = cKDTree(self.xy)
+        self.mids = None
+        if edge_nodes is not None:
+            self.mids = {tuple(edge): mid - self.center for edge, mid in zip(edges, edge_nodes)}
+            self.mids.update({(b, a): nodes[::-1] for (a, b), nodes in self.mids.items()})
         boundary = {}
         for edge in map(tuple, rim):
             law = walls.get(edge)
@@ -66,12 +74,31 @@ class ApertureSymmetry:
                 other = tuple(sorted((perm[a], perm[b])))
                 if other not in boundary or boundary[other] != boundary[a, b]:
                     return None
+                if (
+                    self.mids is not None
+                    and np.linalg.norm(self.mids[a, b] @ matrix.T - self.mids[perm[a], perm[b]])
+                    > self.tolerance
+                ):
+                    return None
             mapped = None
             if dist.max() <= self.tolerance and len(np.unique(perm)) == len(xy):
                 rows = np.sort(perm[triangles], axis=1)
                 indices = np.array([cells.get(tuple(row), -1) for row in rows])
                 if indices.min() >= 0:
                     mapped = indices
+                    if self.mids is not None and not self._map_edges(matrix, edges, perm[edges]):
+                        mapped = None
+                    if (
+                        centres is not None
+                        and np.max(
+                            abs(
+                                (centres - self.center) @ matrix.T
+                                - (centres[indices] - self.center)
+                            )
+                        )
+                        > self.tolerance
+                    ):
+                        mapped = None
             return matrix, mapped
 
         # A nonzero vertex has an orbit of length n. Enumerating divisors also
@@ -89,6 +116,11 @@ class ApertureSymmetry:
                 self.groups.append((n, turn, mirrors))
         if self.required and not any(n == self.required for n, *_ in self.groups):
             raise ValueError(f"Port outline and wall laws do not support C{self.required}v symmetry")
+
+    def _map_edges(self, matrix, edges, perm):
+        left = np.array([self.mids[pair] for pair in map(tuple, edges)])
+        right = np.array([self.mids[pair] for pair in map(tuple, perm)])
+        return np.max(abs(left @ matrix.T - right)) <= self.tolerance
 
     def _interfaces(self, eps, mu):
         """Oriented sides of each material jump, including all conducting rims."""
@@ -111,10 +143,13 @@ class ApertureSymmetry:
         dist, perm = self.tree.query(self.xy[endpoints] @ matrix.T)
         if dist.max() > self.tolerance:
             return None
+        rotated = perm
         if np.linalg.det(matrix) < 0:
             perm = perm[:, ::-1]
         target = np.array([sides.get(tuple(pair), -1) for pair in perm])
         if target.min() < 0:
+            return None
+        if self.mids is not None and not self._map_edges(matrix, endpoints, rotated):
             return None
         return np.array(list(sides.values())), target
 
@@ -169,23 +204,34 @@ class ApertureSymmetry:
                 f"Port material tensors or triangulation do not support C{self.required}v symmetry"
             )
 
+    def samples(self, fem, degree):
+        """Physical points centred on the symmetry axis and integration weights."""
+        bary, wt = _quadrature(degree)
+        if fem.geometry is None:
+            return bary, bary @ self.xy[self.triangles], fem.area[:, None] * wt
+        points, jac = triangle_map(fem.geometry - self.center, bary)
+        return bary, points, np.abs(np.linalg.det(jac)) * wt / 2
+
     def _rotation_samples(self, fem):
         """Sample E(x) and R E(R^-1 x) strictly inside the reference triangles."""
         from matplotlib.tri import Triangulation
 
         rot = _rotation(2 * np.pi / self.physical)
-        points, wt = _quadrature(2 * fem.order)
-        tri = self.xy[self.triangles]
-        inverse = np.linalg.inv(tri[:, 1:] - tri[:, :1])
-        query = (points @ tri) @ rot
-        finder = Triangulation(*self.xy.T, triangles=self.triangles.copy()).get_trifinder()
-        cells = finder(*query.transpose(2, 0, 1))
+        points, xy, wt = self.samples(fem, 2 * fem.order)
+        query = xy @ rot
+        if fem.geometry is None:
+            tri = self.xy[self.triangles]
+            inverse = np.linalg.inv(tri[:, 1:] - tri[:, :1])
+            finder = Triangulation(*self.xy.T, triangles=self.triangles.copy()).get_trifinder()
+            cells = finder(*query.transpose(2, 0, 1))
+            uv = np.einsum("fqi,fqij->fqj", query - tri[cells, 0], inverse[cells])
+            bary = np.concatenate([1 - uv.sum(-1, keepdims=True), uv], -1)
+        else:
+            cells, bary = triangle_locations(fem.geometry - self.center, query)
         if np.any(cells < 0):
             return None
-        uv = np.einsum("fqi,fqij->fqj", query - tri[cells, 0], inverse[cells])
-        bary = np.concatenate([1 - uv.sum(-1, keepdims=True), uv], -1)
         shape = fem.trace.basis(bary) @ fem.to_nodes
-        weight = np.sqrt(fem.area[:, None] * wt)[..., None]
+        weight = np.sqrt(wt)[..., None]
         return rot, cells, fem.trace.basis(points) @ fem.to_nodes, shape, weight
 
     def harmonic(self, fem, electric):

@@ -13,12 +13,14 @@ from scipy.constants import c, epsilon_0, mu_0
 from scipy.sparse.csgraph import connected_components, dijkstra
 from scipy.sparse.linalg import LinearOperator, eigs, splu
 
+from .coupling import _quadrature
+from .port_projection import _TRACES, _derivatives, curved_nodes, triangle_map
 from .port_symmetry import ApertureSymmetry
 from .reference import Simplex, bernstein, multiindices
 
 
 def port_order(value, field_order):
-    """Nq has polynomial superdegree q and fits exactly on a Pp trace for q <= p."""
+    """Nq has polynomial superdegree q on the reference triangle and needs at least a Pq trace."""
     if isinstance(value, str):
         if value == "auto":
             return min(field_order, 2)
@@ -62,17 +64,6 @@ class ModeFrame:
         return np.linalg.solve(self.transform, phase[:, None] * self.transform)
 
 
-def _derivatives(ref):
-    """Derivatives of simplex interpolation functions in barycentric coordinates."""
-    d = np.zeros((3, ref.count, ref.count))
-    for i in range(3):
-        ids = np.flatnonzero(ref.powers[:, i])
-        powers = ref.powers[ids].copy()
-        powers[:, i] -= 1
-        d[i][:, ids] = ref.order * bernstein(ref.nodes, powers)
-    return d @ ref.coeff
-
-
 def _line_mass(order):
     # Bernstein controls on a unit edge, in increasing order from vertex 0 to 1.
     x, w = np.polynomial.legendre.leggauss(order + 1)
@@ -81,7 +72,7 @@ def _line_mass(order):
 
 
 class ApertureFEM:
-    """First-family Nédélec N1–N4 paired with continuous P1–P4 on affine triangles."""
+    """First-family Nédélec N1–N4 paired with continuous P1–P4 on a planar aperture."""
 
     pairs = np.array(((0, 1), (1, 2), (2, 0)))
 
@@ -96,6 +87,7 @@ class ApertureFEM:
         symmetry="auto",
         wall_impedances=None,
         frequency_tensors=None,
+        geometry=None,
     ):
         p_trace = (isqrt(8 * len(bary) + 1) - 3) // 2
         if not 1 <= p_trace <= 4 or (p_trace + 1) * (p_trace + 2) // 2 != len(bary):
@@ -111,6 +103,9 @@ class ApertureFEM:
         self.length = np.max(np.ptp(points, axis=0))
         xy = (points - points.min(axis=0)) / self.length
         t = self.tri = np.asarray(triangles, dtype=int)
+        self.geometry = curved_nodes(points[t], geometry)
+        if self.geometry is not None:
+            self.geometry = (geometry - points.min(axis=0)) / self.length
         jac = xy[t[:, 1:]] - xy[t[:, :1]]
         self.area = abs(np.linalg.det(jac)) / 2
         self.grad = np.linalg.inv(jac) @ np.array([[-1, 1, 0], [-1, 0, 1]])
@@ -124,7 +119,29 @@ class ApertureFEM:
         self.sign = np.sign(directed[:, :, 1] - directed[:, :, 0])
         self.nedge = len(edges)
         wall_impedances = wall_impedances or {}
-        self.symmetry = ApertureSymmetry(xy, t, edges, counts, wall_impedances, symmetry)
+        edge_nodes = centres = None
+        if self.geometry is not None:
+            ref = _TRACES[self.geometry.shape[1]]
+            edge_ids = []
+            for a, b in self.pairs:
+                ids = np.flatnonzero(
+                    (ref.powers[:, a] > 0)
+                    & (ref.powers[:, b] > 0)
+                    & (ref.powers[:, a] + ref.powers[:, b] == ref.order)
+                )
+                edge_ids.append(ids[np.argsort(ref.powers[ids, b])])
+            edge_ids = np.asarray(edge_ids)
+            slots = np.where(self.sign[..., None] > 0, edge_ids, edge_ids[:, ::-1])
+            local = self.geometry[np.arange(len(t))[:, None, None], slots]
+            _, first = np.unique(self.edge, return_index=True)
+            edge_nodes = local.reshape(-1, ref.order - 1, 2)[first]
+            if np.max(abs(edge_nodes[self.edge] - local)) > 1e-10:
+                raise ValueError("Nonconforming curved edges on the DGTD port")
+            if ref.order == 3:
+                centres = self.geometry[:, np.flatnonzero((ref.powers > 0).all(axis=1))[0]]
+        self.symmetry = ApertureSymmetry(
+            xy, t, edges, counts, wall_impedances, symmetry, edge_nodes, centres
+        )
         self.robin = []
         pec = counts == 1
         for i in np.flatnonzero(pec):
@@ -135,9 +152,66 @@ class ApertureFEM:
                 pec[i] = False
         self._number_dofs(len(points), edges, pec, counts == 1)
         self._build_shapes()
-        self.voltage_path = self._voltage_path(points, edges, counts)
         self.mass = (2 * self.area * self.length**2)[:, None, None] * self.trace_mass
         self.port_xy = bary @ xy[t]
+        if self.geometry is not None:
+            self._map_shapes(jac)
+            if self.robin:
+                selected = [i for i, _, _ in self.robin]
+                self._rim_mass(xy[edges[selected]], edge_nodes[selected])
+        self.voltage_path = self._voltage_path(points, edges, counts)
+
+    def _map_shapes(self, affine):
+        # Affine shapes are exact polynomials. Transform these evaluations by
+        # the covariant Piola map to preserve tangential line integrals. The
+        # scalar curl acquires the signed inverse determinant. A curved shape
+        # is generally rational, so its DG trace is a physical L2 projection.
+        q, wt = _quadrature(2 * self.trace.order + 6)
+        _, jac = triangle_map(self.geometry, q)
+        det = np.linalg.det(jac)
+        original = np.linalg.det(affine)
+        if np.any(original[:, None] * det <= 0):
+            raise ValueError("Degenerate or inverted curved aperture triangle")
+        piola = np.linalg.solve(jac, affine[:, None])
+        basis = self.ref.basis(q)
+
+        def transform(values):
+            components = np.stack([basis @ values[..., d] for d in range(2)], axis=-1)
+            return components @ piola.swapaxes(-2, -1)
+
+        self.vector = transform(self.vector)
+        gradient = transform(np.stack(self.grad_s, axis=-1))
+        self.grad_s = gradient[..., 0], gradient[..., 1]
+        self.curl = (basis @ self.curl) * (original[:, None] / det)[..., None]
+        self.scalar = basis @ self.scalar
+        self.weights = abs(det) * wt
+        self.area = self.weights.sum(axis=1)
+        trace = self.trace.basis(q) @ self.to_nodes
+        weighted = trace.T * self.weights[:, None]
+        gram = weighted @ trace
+        self.sample = np.linalg.solve(gram, weighted)
+        self.mass = gram * self.length**2
+        self.port_xy, _ = triangle_map(self.geometry, self.bary)
+
+    def _weighted(self, values):
+        if self.geometry is None:
+            return self.measure @ values
+        return self.weights[..., None] * values
+
+    def _rim_mass(self, ends, mids):
+        # A longitudinal scalar uses arc length. The two tangential covariant
+        # test/trial factors together replace it by reciprocal arc length.
+        x, wt = np.polynomial.legendre.leggauss(self.order + 5)
+        line = np.c_[1 - x, 1 + x] / 2
+        nodes = np.concatenate((ends[:, :1], mids, ends[:, 1:]), axis=1)
+        degree = nodes.shape[1] - 1
+        controls = Simplex(degree, 1).coeff @ nodes
+        tangents = degree * bernstein(line, multiindices(degree - 1, 1)) @ np.diff(controls, axis=1)
+        speed = np.linalg.norm(tangents, axis=-1)
+        et = bernstein(line, multiindices(self.order - 1, 1))
+        ez = bernstein(line, multiindices(self.order, 1))
+        self.et_mass = (et.T * (wt / speed / 2)[:, None]) @ et
+        self.ez_mass = (ez.T * (wt * speed / 2)[:, None]) @ ez
 
     def _number_dofs(self, nv, edges, pec, rim):
         p, nt = self.order, len(self.tri)
@@ -228,13 +302,22 @@ class ApertureFEM:
         # The path follows mesh edges. Integrate each polynomial trace along
         # its own edge, with the physical tangent carrying the voltage sign.
         ends = np.eye(3)[self.pairs[local]]
-        x, wt = np.polynomial.legendre.leggauss(self.order + 1)
+        q = 1 if self.geometry is None else _TRACES[self.geometry.shape[1]].order
+        # Trace times mapped tangent has degree P + Q - 1, even for N2 modes.
+        points_needed = (self.trace.order + q + 1) // 2
+        x, wt = np.polynomial.legendre.leggauss(max(self.order + 1, points_needed))
         line = (
             ends[:, 0, None, :] * (1 - x[None, :, None]) / 2
             + ends[:, 1, None, :] * (1 + x[None, :, None]) / 2
         )
-        weights = np.einsum("q,fqk->fk", wt / 2, self.trace.basis(line)) @ self.to_nodes
-        return cells, weights, np.diff(points[path], axis=0)
+        shape = self.trace.basis(line) @ self.to_nodes
+        tangent = np.diff(points[path], axis=0)[:, None, :]
+        if self.geometry is not None:
+            _, jac = triangle_map(self.geometry[cells], line)
+            orient = np.where(self.tri[cells, self.pairs[local, 0]] == path[:-1], 1, -1)
+            db = ends[:, 1, 1:] - ends[:, 0, 1:]
+            tangent = np.einsum("fi,fqid->fqd", db, jac) * (self.length * orient)[:, None, None]
+        return cells, np.einsum("q,fqi,fqd->fid", wt / 2, shape, tangent)
 
     def terminal_voltages(self, frame):
         """Integrate only transverse TEM fields, for which voltage is path independent."""
@@ -245,8 +328,8 @@ class ApertureFEM:
         for axial, field in ((frame.longitudinal_e, frame.electric), (frame.longitudinal_h, frame.magnetic)):
             axial_scale = np.max(abs(axial), axis=(1, 2, 3))
             transverse &= axial_scale < 1e-7 * np.max(abs(field), axis=(1, 2, 3))
-        cells, shape, tangent = self.voltage_path
-        volts[transverse] = np.einsum("fq,mfqd,fd->m", shape, frame.electric[transverse][:, cells], tangent)
+        cells, line = self.voltage_path
+        volts[transverse] = np.einsum("fqd,mfqd->m", line, frame.electric[transverse][:, cells])
         return volts
 
     def matrix(self, local, rows, cols, shape):
@@ -270,7 +353,7 @@ class ApertureFEM:
         e, n, ne, nv = self.et, self.ez, self.ne, self.nv
 
         def dot(a, b):
-            return np.swapaxes(a, -1, -2) @ (self.measure @ b)
+            return np.swapaxes(a, -1, -2) @ self._weighted(b)
 
         dielectric = mass = cross = stiffness = 0
         inv_rot = (1 / mu[:, [1, 0]])[:, :, None, None]
@@ -301,8 +384,14 @@ class ApertureFEM:
             edge, lengths, _ = zip(*self.robin)
             length = np.asarray(lengths)
             et, ez = self.et_line[list(edge)], self.ez_line[list(edge)]
-            A -= self.matrix((coeff / length)[:, None, None] * _line_mass(self.order - 1), et, et, (ne, ne))
-            Q += self.matrix((coeff * length)[:, None, None] * _line_mass(self.order), ez, ez, (nv, nv))
+            if self.geometry is None:
+                transverse = _line_mass(self.order - 1) / length[:, None, None]
+                axial = _line_mass(self.order) * length[:, None, None]
+            else:
+                transverse, axial = self.et_mass, self.ez_mass
+            coeff = np.asarray(coeff)[:, None, None]
+            A -= self.matrix(coeff * transverse, et, et, (ne, ne))
+            Q += self.matrix(coeff * axial, ez, ez, (nv, nv))
         # The bottom block enforces the longitudinal equation without introducing
         # a zero-beta eigenspace of arbitrary nodal potentials.
         lhs = sparse.bmat([[A, None], [G.T, Q]], format="csc")[self.free][:, self.free]
@@ -382,10 +471,10 @@ class ApertureFEM:
             return out[self.interior]
 
         a = sum(
-            np.einsum("fqi,mfq->fim", self.measure @ d, E[..., i] * eps[None, :, None, i])
+            np.einsum("fqi,mfq->fim", self._weighted(d), E[..., i] * eps[None, :, None, i])
             for i, d in enumerate(self.grad_s)
         )
-        b = np.einsum("fqi,mfq->fim", self.measure @ self.scalar, w * eps[None, :, None, 2])
+        b = np.einsum("fqi,mfq->fim", self._weighted(self.scalar), w * eps[None, :, None, 2])
         # Normalize by uncancelled element contributions, including for TE fields.
         return assemble(a), assemble(b), np.linalg.norm(a, axis=(0, 1)), np.linalg.norm(b, axis=(0, 1))
 

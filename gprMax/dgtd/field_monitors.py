@@ -11,6 +11,8 @@ from gprMax._version import __version__
 from gprMax.user_objects.cmds_multiuse import Rx, RxArray
 from gprMax.user_objects.cmds_output import Snapshot
 from gprMax.vtkhdf_filehandlers.vtk_image_data import VtkImageData
+
+from .geometry import control_points, reference_points
 from .native_ports import _Projection, _row
 
 COMPONENTS = ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz")
@@ -21,27 +23,47 @@ class FieldLocator:
 
     def __init__(self, op):
         self.op = op
-        xyz = op.xyz[: op.physical_count]
+        # A curved edge can leave both the corner hull and the hull of its
+        # interpolation nodes. The Bernstein hull bounds the map.
+        xyz = control_points(op, slice(op.physical_count))
         centres = xyz.mean(axis=1)
         self.tree = cKDTree(centres)
         self.radius = np.linalg.norm(xyz - centres[:, None], axis=2).max() * (1 + 1e-10)
+        self.lower, self.upper = xyz.min(axis=1), xyz.max(axis=1)
 
     def locate(self, points):
+        cells, bary = self.coordinates(points)
+        return cells, self.op.ref.basis(bary)
+
+    def coordinates(self, points):
+        """Find containing cells and reference coordinates in bounded batches."""
         op = self.op
         if points.ndim != 2 or points.shape[1] != 3 or not np.isfinite(points).all():
             raise ValueError("Field sampling requires finite three-dimensional coordinates in metres")
         cells = np.full(len(points), -1)
         bary = np.zeros((len(points), 4))
-        for i, (pt, near) in enumerate(
-            zip(points, self.tree.query_ball_point(points, self.radius, return_sorted=True))
-        ):
-            local = np.einsum("kij,kj->ki", op.inverse[near], pt - op.xyz[near, 0])
-            weights = np.column_stack((1 - local.sum(axis=1), local))
-            hit = np.flatnonzero((weights >= -1e-10).all(axis=1))
-            if hit.size:
-                cells[i] = near[hit[0]]
-                bary[i] = weights[hit[0]]
-        return cells, op.ref.basis(bary)
+        for first in range(0, len(points), 512):
+            block = points[first : first + 512]
+            near = self.tree.query_ball_point(block, self.radius, return_sorted=True)
+            idx = np.repeat(np.arange(len(block)), [len(row) for row in near])
+            if not idx.size:
+                continue
+            candidates = np.concatenate(near).astype(np.intp, copy=False)
+            keep = np.all(
+                (block[idx] >= self.lower[candidates] - 1e-10 * self.radius)
+                & (block[idx] <= self.upper[candidates] + 1e-10 * self.radius),
+                axis=1,
+            )
+            idx, candidates = idx[keep], candidates[keep]
+            if not idx.size:
+                continue
+            coords = reference_points(op, candidates, block[idx])
+            valid = np.flatnonzero((coords >= -1e-10).all(axis=1))
+            # KD-tree candidates are sorted, so shared traces have a consistent owner.
+            rows, hits = np.unique(idx[valid], return_index=True)
+            cells[first + rows] = candidates[valid[hits]]
+            bary[first + rows] = coords[valid[hits]]
+        return cells, bary
 
 
 def components(outputs):

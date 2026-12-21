@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from .cuda_graph import GraphDriver
+from .mapped import mapped_maxwell
 
 
 class OpenMP:
@@ -13,6 +14,7 @@ class OpenMP:
         from gprMax.cython import dgtd
 
         self.kernels = dgtd
+        self._mapped = {}
         self.threads = threads
 
     @staticmethod
@@ -29,6 +31,8 @@ class OpenMP:
     def maxwell(self, op, state, drive, flux, rhs, wall_storage=None):
         if wall_storage is None:
             wall_storage = [self.zeros(max(1, op.history_size)) for _ in range(2)]
+        if op.curved is not None:
+            return mapped_maxwell(self, op, state, drive, rhs, flux, wall_storage)
         faces = (
             self.threads,
             op.n,
@@ -125,6 +129,7 @@ class CUDA:
         )
         self.functions = {}
         self._tables = {}
+        self._mapped = {}
         self._csr = {}
         self.capture_stream = None
         self.graph_driver = GraphDriver.available()
@@ -244,6 +249,8 @@ class CUDA:
     def maxwell(self, op, state, drive, flux, rhs, wall_storage=None):
         if wall_storage is None:
             wall_storage = [self.zeros(max(1, op.history_size)) for _ in range(2)]
+        if op.curved is not None:
+            return mapped_maxwell(self, op, state, drive, rhs, flux, wall_storage)
         if flux is None:
             return self.tiled_maxwell(op, state, drive, rhs, wall_storage)
         medium = self._upload(op.medium)

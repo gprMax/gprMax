@@ -69,17 +69,31 @@ def interface_faces(op, obj, label="DGTD TF/SF box"):
     lo, hi = (np.asarray(obj.kwargs[key]) for key in ("p1", "p2"))
     tol = max(np.max(hi - lo) * 1e-9, np.max(np.abs([lo, hi])) * 1e-14)
     physical = op.xyz[: op.physical_count]
+    mapped = getattr(op, "curved", None) is not None
+    if mapped:
+        physical = op.geometry_nodes[: op.physical_count]
     inside = np.all((physical >= lo - tol) & (physical <= hi + tol), axis=(1, 2))
     other = op.plus[: op.physical_count, :, 0] // op.n
     physical_neighbor = (other >= 0) & (other < op.physical_count)
     k, f = np.where(
         physical_neighbor & (inside[:, None] != inside[np.clip(other, 0, op.physical_count - 1)])
     )
-    ids = np.array([np.delete(np.arange(4), i) for i in range(4)])
-    triangles = op.xyz[k[:, None], ids[f]]
-    areas = 0.5 * np.linalg.norm(
-        np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0]), axis=1
-    )
+    if mapped:
+        from .geometry import face_geometry, geometry_basis, quadrature
+
+        # Check every geometry node for coplanarity. Even a planar face
+        # may have a nonuniform map and need a variable area weight.
+        q = op.geometry_order
+        triangles = physical[k[:, None], geometry_basis(q).faces[f]]
+        bary, weights = quadrature(2, 2 * (q - 1))
+        _, _, jac = face_geometry(op, k, f, bary)
+        areas = jac @ weights
+    else:
+        ids = np.array([np.delete(np.arange(4), i) for i in range(4)])
+        triangles = op.xyz[k[:, None], ids[f]]
+        areas = 0.5 * np.linalg.norm(
+            np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0]), axis=1
+        )
     found = np.zeros(len(k), bool)
     for i, (a, b) in enumerate(planes):
         axis = i // 2
@@ -147,7 +161,14 @@ class PlaneWave:
         )
         if not np.isfinite(self.table).all():
             raise ValueError("Plane-wave waveform contains nonfinite values")
-        face_xyz = op.ref.nodes[op.ref.faces[f]] @ op.xyz[k]
+        if getattr(op, "curved", None) is None:
+            face_xyz = op.ref.nodes[op.ref.faces[f]] @ op.xyz[k]
+            lift = op.ref.lift[f] * op.faces[k, f, 3, None, None]
+        else:
+            from .geometry import face_geometry, face_lifts
+
+            face_xyz, _, _ = face_geometry(op, k, f, op.ref.triangle.nodes)
+            lift = face_lifts(op, k, f)
         delay = ((face_xyz - self.origin) @ self.direction / self.speed).ravel()
         normal = op.faces[k, f, :3]
         et = electric - (normal @ electric)[:, None] * normal
@@ -160,8 +181,8 @@ class PlaneWave:
         dq = (penalty * et + nh) / (2 * z)
         de = -0.5 * np.cross(normal, et + penalty * nh)
         coeff = np.column_stack((medium[0] * dq, medium[1] * de))
-        coeff *= (sign * op.faces[k, f, 3])[:, None]
-        values = op.ref.lift[f][:, :, None, :] * coeff[:, None, :, None]
+        coeff *= sign[:, None]
+        values = lift[:, :, None, :] * coeff[:, None, :, None]
         ids, local = np.unique(k, return_inverse=True)
         rows = local[:, None, None] * op.n * 6 + np.arange(op.n * 6).reshape(1, op.n, 6)
         cols = np.arange(len(delay)).reshape(len(k), 1, 1, op.nf)

@@ -123,6 +123,43 @@ __global__ void rk_stage(int count, double *state, double *residual, const doubl
     }
 }
 
+__global__ void mapped_face(int count, int np, int nf, int nq, const int *rows,
+    const int *cells, const int *nodes, const int *plus, const double *basis,
+    const double *normal, const double *medium, const int *walls, const double *coeff,
+    const double *mean, const double *yee, double *flux, double *history,
+    double *scratch, const double *state, const double *past1, const double *past2,
+    int stage)
+{
+    int i=blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count)
+        dg_mapped_face(i, np, nf, nq, rows, cells, nodes, plus,
+                       basis, normal, medium, walls, coeff, mean, yee,
+                       flux, history, scratch, state, past1, past2, stage);
+}
+
+__global__ void mapped_volume(int count, int np, int nf, int nq, const int *rows,
+    const int *cells, const int *nodes, const int *plus, const double *gradient,
+    const double *lift, const double *medium, const double *state, const double *yee,
+    const double *flux, double *rhs)
+{
+    int i=blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count)
+        dg_mapped_volume(i, np, nf, nq, rows, cells, nodes, plus,
+                       gradient, lift, medium, state, yee, flux, rhs);
+}
+
+__global__ void indexed_faces(int count, int np, int nf, const int *elements, const int *nodes,
+    const int *plus, const double *geometry, const double *medium, const int *walls,
+    const double *coeff, const double *state, const double *yee, double *flux,
+    double *history, double *scratch, int stage)
+{
+    int i=blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count)
+        dg_face(elements[i/(4*nf)]*4*nf+i%(4*nf), np, nf, nodes, plus, geometry, medium,
+                       walls, coeff, state, yee, flux, history, scratch,
+                       stage);
+}
+
 __global__ void ab_faces(int count, int np, int nf, const int *elements, const int *nodes,
     const int *plus, const double *geometry, const double *medium, const int *walls,
     const double *coeff, const double *mean, const double *yee, double *flux, double *history,
@@ -208,12 +245,13 @@ __global__ void add_edge_impulse(int count, double *edge, const double *impulse)
 }
 
 // One quadratic form per tetrahedron and Cartesian field component.
-__global__ void dg_field_energy(int count, int nodes, const double *mass, const double *weights,
-                                double *terms, const double *fields)
+__global__ void dg_field_energy(int count, int nodes, const int *mass_index, const double *mass,
+                                const double *weights, double *terms, const double *fields)
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= count) return;
     const double *field = fields + (i / 6) * nodes * 6 + i % 6;
+    mass += (size_t)mass_index[i / 6] * nodes * nodes;
     double value = 0.0;
     for (int a = 0; a < nodes; ++a) {
         double product = 0.0;

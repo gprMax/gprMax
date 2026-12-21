@@ -23,6 +23,7 @@ from gprMax.impedance_surfaces import SurfaceImpedanceModel
 from gprMax.materials import DispersiveMaterial
 
 from .bulk import BulkMedia, mapped_materials, register_axes
+from .geometry import CurvedElements, geometry_basis
 from .reference import ReferenceTet
 
 
@@ -89,6 +90,8 @@ def read_mesh(spec, dl=None, *, materials=(), export=False, targets=None):
         if spec.boundaries.get("yee", "yee") == "yee":
             labels.append("yee")
         options = {}
+        if spec.geometry_order != "auto":
+            options["geometry_order"] = int(spec.geometry_order)
         if spec.match_yee:
             if dl is None:
                 raise ValueError("match_yee requires a Yee grid spacing")
@@ -137,7 +140,8 @@ def read_mesh(spec, dl=None, *, materials=(), export=False, targets=None):
     if any(spec.origin):
         data["vertices"] += spec.origin
     if spec.bounds is not None:
-        used = data["vertices"][np.unique(data["tet"])]
+        geometry = data.get("tet20", data.get("tet10", data["tet"]))
+        used = data["vertices"][np.unique(geometry)]
         bounds = np.array([used.min(axis=0), used.max(axis=0)])
         tolerance = 1e-8 * np.ptp(bounds, axis=0)
         if not np.allclose(bounds, spec.bounds, rtol=0, atol=tolerance):
@@ -201,12 +205,14 @@ class DGOperator:
                 owners[tuple(sorted(face))].append((element, f))
         if tagged.keys() - owners.keys():
             raise ValueError("A physical triangle does not match any tetrahedron face")
+        self.curved = CurvedElements.build(self, mesh)
 
         self.dynamic_laws = {}
         model_offsets = {}
         lookup = {tuple(p): i for i, p in enumerate(ref.powers)}
         face_permutations = {}
-        physical = self.xyz[: self.physical_count]
+        physical = self.xyz if self.curved is None else self.geometry_nodes
+        physical = physical[: self.physical_count]
         bounds = np.stack((physical.min(axis=(0, 1)), physical.max(axis=(0, 1))))
         on_plane = abs(self.vertices[:, None, :] - bounds) <= 1e-10 * np.ptp(bounds, axis=0)
         termination = (
@@ -215,6 +221,7 @@ class DGOperator:
             else None
         )
         wall_vertices = set()
+        wall_faces = []
         for key, sides in owners.items():
             name = tagged.get(key)
             condition = spec.boundaries.get(name, name)
@@ -263,15 +270,35 @@ class DGOperator:
             if condition != "yee" and any(k < self.physical_count for k, _ in sides):
                 # Exterior box caps terminate the computational domain. Interior
                 # sheets and the walls of excluded solids are physical scatterers.
-                cap = (
-                    key in termination
-                    if termination is not None
-                    else on_plane[list(key)].all(axis=0).any()
-                )
+                if termination is not None:
+                    cap = key in termination
+                else:
+                    # A bowed wall can have all three corners in a box plane.
+                    # A polynomial face is planar there iff all its nodes are.
+                    k, f = sides[0]
+                    if self.curved is not None and self.curved.lookup[k] >= 0:
+                        basis = geometry_basis(self.geometry_order)
+                        ids = mesh[f"tet{basis.count}"][k, basis.faces[f]]
+                    else:
+                        ids = list(key)
+                    cap = on_plane[ids].all(axis=0).any()
                 if len(sides) != 1 or not cap:
                     wall_vertices.update(key)
+                    wall_faces.append(sides[0])
             for k, f in sides:
                 if condition == "yee":
+                    if self.curved is not None and self.curved.lookup[k] >= 0:
+                        basis = geometry_basis(self.geometry_order)
+
+                        points = self.geometry_nodes[k, basis.faces[f]]
+                        corners = self.vertices[np.delete(self.tets[k], f)]
+                        if not np.allclose(
+                            points,
+                            basis.triangle.nodes @ corners,
+                            rtol=0,
+                            atol=1e-10 * np.ptp(corners, axis=0).max(),
+                        ):
+                            raise ValueError("A DGTD Yee coupling triangle must be affine")
                     start = len(self.yee) * self.nf
                     self.plus[k, f] = -3 - start - np.arange(self.nf)
                     self.yee.append((k, f))
@@ -302,13 +329,27 @@ class DGOperator:
                         raise ValueError("DGTD wall storage exceeds the kernel index range")
                     self.wall[k, f] = model_offsets[key_model], model.order, self.history_size
                     if model.order:
-                        self.history_size += 3 * self.nf * (1 + model.order)
+                        samples = (
+                            self.curved.nq
+                            if self.curved is not None and self.curved.lookup[k] >= 0
+                            else self.nf
+                        )
+                        self.history_size += 3 * samples * (1 + model.order)
         self.scatterer_vertices = self.vertices[np.array(sorted(wall_vertices), dtype=int)]
+        if wall_faces and self.curved is not None:
+            basis = geometry_basis(self.geometry_order)
+
+            cells, faces = np.array(wall_faces).T
+            control = basis.triangle.coeff @ self.geometry_nodes[cells[:, None], basis.faces[faces]]
+            self.scatterer_vertices = control.reshape(-1, 3)
         self.wall_coeff = np.array(self.wall_coeff)
         # Twice the insphere radius. The affine face factors are twice area / |J|.
         diameter = 2 / self.faces[:, :, 3].sum(axis=1)
         speed = np.sqrt(self.medium[:, 0] * self.medium[:, 1])
-        rate = (spec.order + 1) ** 2 * speed / diameter + self.medium[:, 2:4].max(axis=1)
+        rate = (spec.order + 1) ** 2 * speed / diameter
+        if self.curved is not None:
+            rate[self.curved.ids] *= self.curved.rate_scale
+        rate += self.medium[:, 2:4].max(axis=1)
         self.dt_limits = spec.courant / (rate + self.bulk.rate)
         self.dt_limit = self.dt_limits.min()
         if not np.isfinite(self.dt_limit) or self.dt_limit <= 0 or self.history_size > index_limit:
@@ -316,6 +357,9 @@ class DGOperator:
         digest = hashlib.sha256()
         for name in ("vertices", "tet", "tet_group", "tet_names", "tri", "tri_group", "tri_names"):
             digest.update(np.ascontiguousarray(mesh[name]).tobytes())
+        for name in ("tet10", "tri6", "tet20", "tri10"):
+            if name in mesh:
+                digest.update(np.ascontiguousarray(mesh[name]).tobytes())
         self.mesh_hash = digest.hexdigest()
 
     def prepare_walls(self, dt, abscissae):

@@ -61,15 +61,35 @@ class ConvergenceMonitor:
                             _drive_end(ports, waves, times, 0.1 * min(spec.dft_tolerance, np.sqrt(spec.energy_tolerance))))
         self.mass = op.ref.mass
         det = np.abs(np.linalg.det(op.xyz[:, 1:] - op.xyz[:, :1]))
+        self.curved = getattr(op, "curved", None)
+        if self.curved is not None:
+            # Affine cells share M_ref and put |J| in the weight. On a curved
+            # cell the volume metric is already integrated into its own mass.
+            self.physical_mass = self.curved.mass
+            det[self.curved.ids] = 1
         self.weights = 0.5 * det[:, None] / op.bulk.inverse_mass(np.arange(op.k))
         self.device_energy = None
         if hasattr(backend, "gpuarray"):
+            # Table 0 is the common reference mass, 1 ... nc are mapped blocks.
+            if self.curved is None:
+                lookup = np.zeros(op.k, np.int32)
+            else:
+                self.mass = np.concatenate((self.mass[None], self.physical_mass))
+                lookup = np.asarray(self.curved.lookup + 1, np.int32)
             self.mass = backend.buffer(self.mass)
             self.weights = backend.buffer(self.weights)
             self.terms = backend.zeros(op.k * 6)
             self.device_sum = backend.gpuarray.sum
-            self.device_energy = backend.ab_kernel("dg_field_energy", op.k * 6, "iPPPP",
-                                                   op.n, self.mass, self.weights, self.terms)
+            self.device_energy = backend.ab_kernel(
+                "dg_field_energy",
+                op.k * 6,
+                "iPPPPP",
+                op.n,
+                backend.buffer(lookup),
+                self.mass,
+                self.weights,
+                self.terms,
+            )
         self.peak_energy = 0.0
         self.previous = {}
         self.accumulated = {}
@@ -82,6 +102,8 @@ class ConvergenceMonitor:
             self.device_energy(fields.gpudata)
             return self.device_sum(self.terms).get().item()
         product = self.mass @ fields
+        if self.curved is not None:
+            product[self.curved.ids] = self.physical_mass @ fields[self.curved.ids]
         return float(np.sum(np.einsum("knc,knc->kc", fields, product) * self.weights))
 
     def spectra(self, stop):

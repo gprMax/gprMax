@@ -293,8 +293,8 @@ def coupled_trace(tmp_path, gpu, mixed, *, dispersive=True, terminal=None, lts=F
     )
     # Keep the tetrahedra fixed when switching the poles on and off.
     region.add(g.DGTDMesh(preset=None, match_yee=True))
-    if lts:
-        region.add(g.DGTDSolver(time_integrator="lts-verlet"))
+    if not lts:
+        region.add(g.DGTDSolver(time_integrator="verlet"))
     scene.add(g.Waveform(wave_type="sine", freq=2e9, amp=1, id="s"))
     if terminal:
         # Keep the point strictly inside a tetrahedron, away from the short edge.

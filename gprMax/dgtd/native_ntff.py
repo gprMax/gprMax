@@ -1,5 +1,6 @@
-"""Frequency-domain Love currents on a box cutting an affine tetrahedral DG mesh."""
+"""Frequency-domain Love currents on a box cutting a tetrahedral DG mesh."""
 
+from functools import lru_cache
 from itertools import combinations
 
 import numpy as np
@@ -21,6 +22,63 @@ from gprMax.user_objects.cmds_output import (
     NTFFFrequencyTransform,
     NTFFSurface,
 )
+
+from .geometry import control_points, reference_points
+
+
+@lru_cache(None)
+def _subtets(order):
+    """Tessellate a Lagrange lattice with identical splits on both sides of each face."""
+    from .reference import multiindices
+
+    lattice = multiindices(order, 3)[:, 1:]
+    indices = {tuple(p): i for i, p in enumerate(lattice)}
+    pieces = []
+    for p in lattice:
+        depth = order - p.sum()
+        if not depth:
+            continue
+        a, b, c = p + np.eye(3, dtype=int)
+        pieces.append((p, a, b, c))
+        if depth >= 2:
+            # The interior diagonal of this octahedron does not affect its faces.
+            bc, ac, ab = p + (1 - np.eye(3, dtype=int))
+            ring = [b, c, ac, ab, b]
+            pieces.extend((a, bc, i, j) for i, j in zip(ring, ring[1:]))
+            if depth >= 3:
+                pieces.append((p + 1, bc, ac, ab))
+    return np.array([[indices[tuple(x)] for x in tet] for tet in pieces])
+
+
+def _partition(op, possible):
+    """Partition the physical integration plane only, without flattening the field map."""
+    curved = getattr(op, "curved", None)
+    for k in np.flatnonzero(possible):
+        if curved is None or curved.lookup[k] < 0:
+            yield k, op.xyz[k]
+        else:
+            for piece in op.geometry_nodes[k, _subtets(op.geometry_order)]:
+                yield k, piece
+
+
+def _trace_basis(op, owners, xyz):
+    """Use the exact inverse map and correct ownership near a curved cell boundary."""
+    bary = np.empty((len(owners), 4))
+    for start in range(0, len(owners), 4096):
+        indices = slice(start, start + 4096)
+        bary[indices] = reference_points(op, owners[indices], xyz[indices])
+    curved = getattr(op, "curved", None)
+    if curved is not None:
+        from .field_monitors import FieldLocator
+
+        # A physical quadrature point can lie across the true curved face
+        # from its partition triangle. Never extrapolate the neighboring DG field.
+        outside = np.flatnonzero(~(bary >= -1e-10).all(axis=1))
+        if len(outside):
+            owners[outside], bary[outside] = FieldLocator(op).coordinates(xyz[outside])
+            if np.any(owners[outside] < 0):
+                raise ValueError("The NTFF surface leaves the curved DGTD field volume")
+    return op.ref.basis(bary)
 
 
 def _clip(polygon, axis, bound, sign):
@@ -47,7 +105,7 @@ def _surface_rule(op, surface):
     ):
         raise ValueError("Invalid DGTD NTFF box bounds or omitted faces")
     eps = 64 * np.finfo(float).eps * max(np.abs(op.xyz).max(), (upper - lower).max())
-    physical = op.xyz[: op.physical_count]
+    physical = control_points(op, slice(op.physical_count))
     lo, hi = physical.min(axis=1), physical.max(axis=1)
     # A Duffy product rule integrates the P4 trace times a smooth far-zone phase.
     points, weights = np.polynomial.legendre.leggauss(max(3, int(op.ref.powers[0].sum())))
@@ -69,8 +127,7 @@ def _surface_rule(op, surface):
                 & (lo[:, v] < upper[v])
             )
             start = len(areas)
-            for k in np.flatnonzero(possible):
-                tet = op.xyz[k]
+            for k, tet in _partition(op, possible):
                 d = tet[:, axis] - plane
                 d[np.abs(d) < eps] = 0.0
                 # At a conforming face take the interior trace exactly once.
@@ -110,8 +167,7 @@ def _surface_rule(op, surface):
                     f"DGTD mesh covers {covered:g} of {expected:g} m² on NTFF face {'xyz'[axis]}{suffix}"
                 )
     xyz, owners = np.concatenate(positions), np.concatenate(elements)
-    refxyz = np.einsum("qij,qj->qi", op.inverse[owners], xyz - op.xyz[owners, 0])
-    basis = op.ref.basis(np.column_stack((1 - refxyz.sum(axis=1), refxyz)))
+    basis = _trace_basis(op, owners, xyz)
     return xyz, np.concatenate(normals), np.concatenate(areas), owners, basis
 
 
@@ -186,7 +242,7 @@ class _SurfaceDFT:
                 raise ValueError(
                     "A closed DGTD NTFF surface must strictly enclose all physical PEC, PMC and SIBC faces"
                 )
-            physical = op.xyz[: op.physical_count]
+            physical = control_points(op, slice(op.physical_count))
             outside = np.any(
                 (physical < surface.lower_bound) | (physical > surface.upper_bound), axis=(1, 2)
             )

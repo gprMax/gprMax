@@ -49,19 +49,29 @@ class NativePML:
         self.node_ids = self.elements = np.empty(0, dtype=np.int32)
         if not self.thickness.any():
             return
+        self.op = op
         cells = np.arange(op.physical_count) if elements is None else np.asarray(elements)
         xyz = op.xyz[cells]
-        lower, upper = xyz.min(axis=(0, 1)), xyz.max(axis=(0, 1))
+        curved = getattr(op, "curved", None)
+        enclosure = op.geometry_nodes[cells] if curved is not None else xyz
+        lower, upper = enclosure.min(axis=(0, 1)), enclosure.max(axis=(0, 1))
         if np.any(self.thickness.sum(axis=0) >= upper - lower):
             raise ValueError("Opposite DGTD absorbing layers must leave a positive interior width")
         medium = op.medium[cells]
         self.scale = CUBIC_DAMPING * np.sqrt(medium[:, 0] * medium[:, 1]).max()
         self.bounds = (lower, upper)
-        # The extremum of each clipped cubic on an affine tet is at a vertex.
+        # Vertex extrema are exact on affine cells. The Bernstein hull gives
+        # an upper bound for the two clipped cubic profiles on curved cells.
         peak = self._rates(xyz).max(axis=1)
+        if curved is not None:
+            from .geometry import control_points
+
+            rows = np.flatnonzero(curved.lookup[cells] >= 0)
+            peak[rows] = self._rates(control_points(op, cells[rows])).max(axis=1)
         active = peak.any(axis=1)
         self.peak[cells] = peak.max(axis=1)
-        self.dt_limit = 1 / self.peak.max()
+        if self.peak.any():
+            self.dt_limit = 1 / self.peak.max()
         self.elements = cells[active].astype(np.int32)
         self.ref, self.n = op.ref, op.n
         self.xyz = xyz[active]
@@ -91,18 +101,46 @@ class NativePML:
         offsets = np.full((len(active), 6), -1, np.int32)
         offsets[k, c] = np.arange(len(k)) * self.n**2
         blocks = np.empty((len(k), self.n**2))
-        points, project = _cubature(self.ref)
         # Evaluate the profile once per cell, including in corners where
         # all three directions and their products are needed.
-        for first in range(0, len(active), 256):
-            part = slice(first, first + 256)
-            rates = self._rates(points @ self.xyz[part])
-            rows, axis = np.nonzero(offsets[part] >= 0)
-            values = rates[rows, :, axis % 3]
-            pair = axis >= 3
-            i, j = rows[pair], axis[pair]
-            values[pair] = rates[i, :, (j + 1) % 3] * rates[i, :, (j + 2) % 3]
-            blocks[offsets[part][rows, axis] // self.n**2] = values @ project
+        curved = getattr(self.op, "curved", None)
+        mapped = np.zeros(len(active), bool)
+        if curved is not None:
+            mapped = curved.lookup[self.elements] >= 0
+        for use_map in (False, True):
+            subset = np.flatnonzero(mapped == use_map)
+            if not len(subset):
+                continue
+            if use_map:
+                from .geometry import jacobians, map_points, mass_matrices, quadrature
+
+                # d_j d_k has degree 6q after composition with the map of
+                # degree q. The determinant adds at most 3(q-1) powers.
+                q = self.op.geometry_order
+                points, weights = quadrature(3, 2 * self.ref.order + 6 * q + 3 * (q - 1))
+                basis = self.ref.basis(points)
+                project = (basis[:, :, None] * basis[:, None, :]).reshape(len(points), -1)
+            else:
+                points, project = _cubature(self.ref)
+            batch = max(1, min(256, 65536 // len(points)))
+            for first in range(0, len(subset), batch):
+                part = subset[first : first + batch]
+                elements = self.elements[part]
+                xyz = map_points(self.op, elements, points) if use_map else points @ self.xyz[part]
+                rates = self._rates(xyz)
+                rows, axis = np.nonzero(offsets[part] >= 0)
+                values = rates[rows, :, axis % 3]
+                pair = axis >= 3
+                i, j = rows[pair], axis[pair]
+                values[pair] = rates[i, :, (j + 1) % 3] * rates[i, :, (j + 2) % 3]
+                if use_map:
+                    det = abs(np.linalg.det(jacobians(self.op, elements, points)))
+                    integrals = (values * weights * det[rows]) @ project
+                    mass = mass_matrices(self.op, elements)
+                    matrices = np.linalg.solve(mass[rows], integrals.reshape(-1, self.n, self.n))
+                    blocks[offsets[part][rows, axis] // self.n**2] = matrices.reshape(len(rows), -1)
+                else:
+                    blocks[offsets[part][rows, axis] // self.n**2] = values @ project
         return offsets, blocks.reshape(-1, self.n, self.n)
 
     def _curl(self, backend, cells, state, rhs, past, older=None):
@@ -234,6 +272,7 @@ class VerletBacking:
         correct = local.bind(group, state, trace, dt)
         swap = self._swap(backend, op, group, state, rhs)
         self.trial = [[], []]
+        self.wall_trial = None
         self.steps = [[], []]
         for magnetic, step in enumerate((dt, dt / 2)):
             self.trial[magnetic].extend(partial(f, magnetic, 0.0) for f in filters)
@@ -262,5 +301,9 @@ class VerletBacking:
     def apply(self, magnetic):
         for action in self.trial[magnetic]:
             action()
+        # Apply the wall after the stretch and material solves, as in the
+        # corrected shear. The wall lift already contains both inverses.
+        if magnetic and self.wall_trial is not None:
+            self.wall_trial.apply(commit=False)
         for action in self.steps[magnetic]:
             action()

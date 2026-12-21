@@ -230,8 +230,10 @@ def matching_candidates(requested, integrator, cubic, courant, medium):
     if requested == "none":
         return (WHITNEY,), "explicit selection"
     reason = None
-    if integrator != "verlet":
-        reason = "uniform Verlet subcycling"
+    # Both Verlet schedules advance the shared Yee E columns and the
+    # adjacent H samples on every fine tick. Local tiers split DG E only.
+    if integrator not in ("verlet", "lts-verlet"):
+        reason = "a Verlet subgrid"
     elif not cubic:
         reason = "cubic Yee cells"
     elif not np.isclose(courant, 1.0, rtol=1e-12, atol=0):

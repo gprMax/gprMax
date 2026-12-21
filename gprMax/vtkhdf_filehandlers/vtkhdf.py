@@ -613,3 +613,9 @@ class VtkCellType(np.uint8, Enum):
     PYRAMID = 14
     PENTAGONAL_PRISM = 15
     HEXAGONAL_PRISM = 16
+
+    # Quadratic simplices
+    QUADRATIC_TRIANGLE = 22
+    QUADRATIC_TETRA = 24
+    LAGRANGE_TRIANGLE = 69
+    LAGRANGE_TETRAHEDRON = 71

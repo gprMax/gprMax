@@ -8,6 +8,7 @@ import numpy as np
 from scipy.constants import c
 
 from gprMax._version import __version__
+
 from .native_ports import _band
 from .vector_port import VectorPort
 
@@ -41,6 +42,13 @@ def _write(path, ports):
                 points, triangles, bary = port.field_mesh
                 port.write_diagnostics(group)
                 group["vertices"], group["triangles"], group["barycentric"] = points, triangles, bary
+                if port.field_geometry is not None:
+                    from .geometry import geometry_basis
+
+                    group["geometry_nodes"] = port.field_geometry
+                    triangle = geometry_basis(port.geometry_order).triangle
+                    group["geometry_barycentric"] = triangle.nodes
+                    group["sample_coordinates"] = triangle.basis(bary) @ port.field_geometry
                 freq, beta, overlap, power, e, mag = map(np.asarray, zip(*port.field_samples))
                 group["frequencies"], group["mode_indices"] = freq, port.indices
                 group["beta_rad_per_m"], group["neff"] = beta, beta * c / (2 * np.pi * freq[:, None])
@@ -63,6 +71,10 @@ def _plot(prefix, port):
     axis = "xyz".index(port.normal)
     axes = [(axis + 1) % 3, (axis + 2) % 3]
     triangles = points[cells][:, :, axes]
+    if port.field_geometry is not None:
+        # Trace all geometric nodes around the rim of each triangle.
+        rim = [0, 1, 3, 4, 5, 2] if port.geometry_order == 2 else [0, 1, 3, 6, 7, 8, 9, 5, 2]
+        triangles = port.field_geometry[:, rim][:, :, axes]
     centres = triangles.mean(axis=1)
     hz, _, _, _, electric, magnetic = port.field_samples[len(port.field_samples) // 2]
     for i, mode in enumerate(port.indices):

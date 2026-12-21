@@ -7,6 +7,36 @@ import numpy as np
 
 from gprMax.dispersion import complex_relative_permeability, complex_relative_permittivity
 
+from .geometry import geometry_basis
+
+
+def _element_lengths(op):
+    """Bound the physical length of a unit interval along any simplex edge direction."""
+    pairs = [(i, j) for i in range(4) for j in range(i)]
+    lengths = np.maximum.reduce(
+        [np.linalg.norm(op.xyz[:, i] - op.xyz[:, j], axis=1) for i, j in pairs]
+    )
+    if getattr(op, "curved", None) is None:
+        return lengths
+
+    # D_(i-j) X has Bernstein coefficients q*(C[a+e_i] - C[a+e_j]).
+    # Their convex hull bounds the stretch throughout the tetrahedron,
+    # including faces where a cubic map can bow between straight edges.
+    # Removing one copy of i preserves the reference multi-index order.
+    q = op.geometry_order
+    basis = geometry_basis(q)
+    indices = [np.flatnonzero(powers) for powers in basis.powers.T]
+    ids = op.curved.ids
+    for first in range(0, len(ids), 1024):
+        cells = ids[first : first + 1024]
+        control = basis.coeff @ (op.geometry_nodes[cells] - op.xyz[cells, :1])
+        bound = lengths[cells]
+        for i, j in pairs:
+            delta = control[:, indices[i]] - control[:, indices[j]]
+            bound = np.maximum(bound, q * np.linalg.norm(delta, axis=2).max(axis=1))
+        lengths[cells] = bound
+    return lengths
+
 
 def axis_ids(ids):
     if (
@@ -182,13 +212,7 @@ class BulkMedia:
         f = frequencies[positive]
         if not f.size:
             return result
-        edges = np.maximum.reduce(
-            [
-                np.linalg.norm(op.xyz[:, i] - op.xyz[:, j], axis=1)
-                for i in range(4)
-                for j in range(i)
-            ]
-        )
+        lengths = _element_lengths(op)
         order = int(op.ref.powers[0].sum())
         for group in np.unique(self.groups):
             axes = self.axes[group]
@@ -206,7 +230,7 @@ class BulkMedia:
                     for m in axes
                 ]
             )
-            h = edges[self.groups == group].max()
+            h = lengths[self.groups == group].max()
             resolution = order / (h * f * np.sqrt(self.eps0 * self.mu0 * er * mr))
             result[positive] = np.minimum(
                 result[positive], np.where(np.isfinite(resolution), resolution, 0)

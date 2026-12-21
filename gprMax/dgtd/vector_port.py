@@ -6,6 +6,7 @@ from scipy import linalg, sparse
 from gprMax.eigenmode_config import EigenmodeTrackingConfig
 from gprMax.ntff.conventions import engineering_dft
 
+from .geometry import face_lifts, geometry_basis
 from .native_pml import NativePML
 from .native_ports import _lift, _modal_waveform, _Projection, _row, mode_indices
 from .port_projection import trace_projection
@@ -29,7 +30,7 @@ def backing_elements(op, k, f, faces, lo, hi, axis, sign, tol):
     backing = np.array(sorted(seen))
     if not len(backing):
         raise ValueError("The port cut has no backing volume")
-    back_xyz = op.xyz[backing]
+    back_xyz = (op.xyz if op.geometry_nodes is None else op.geometry_nodes)[backing]
     backing_faces = op.plus[backing, :, 0]
     exterior = backing_faces < 0
     if np.any(backing_faces[exterior] != -1):
@@ -50,7 +51,18 @@ def validate_uniform_backing(op, owners, faces, backing, axis):
     other = op.plus[backing, :, 0] // op.n
     internal = (other >= 0) & np.isin(other, backing)
     jump = laws[backing, None] != laws[np.maximum(other, 0)]
-    if np.any(internal & jump & (np.abs(op.faces[backing, :, axis]) > 1e-8)):
+    rows, faces = np.nonzero(internal & jump)
+    cells = np.asarray(backing)[rows]
+    axial = np.abs(op.faces[cells, faces, axis])
+    curved = getattr(op, "curved", None)
+    if curved is not None:
+        # A face can bow along the guide even when its three corners lie
+        # in a longitudinal plane.
+        ids = curved.lookup[cells]
+        mask = ids >= 0
+        normals = curved.normals[ids[mask], faces[mask], :, axis]
+        axial[mask] = np.maximum(axial[mask], np.abs(normals).max(axis=1))
+    if np.any(axial > 1e-8):
         raise ValueError("Port backing requires an axially uniform material cross section")
 
 
@@ -105,6 +117,15 @@ def _trace(op, lo, hi, direction, tol, elements=None):
     if not np.any(inside):
         raise ValueError("Vector FEM port requires a conformal interior plane through the guide")
     return k[inside], f[inside], triangles[inside]
+
+
+def _face_nodes(op, elements, faces, axis, plane, tol):
+    if op.geometry_nodes is None:
+        return None
+    nodes = op.geometry_nodes[elements[:, None], geometry_basis(op.geometry_order).faces[faces]]
+    if np.max(abs(nodes[..., axis] - plane)) > tol:
+        raise ValueError("The entire curved DG port cross section must lie in the port plane")
+    return nodes
 
 
 class _PortGeometry:
@@ -247,7 +268,7 @@ def _sheet_lift(op, axes, direction, sign, launches, e, h, size):
         # after the sheet has been added to the scalar Maxwell rate.
         if getattr(op, "bulk", None) is not None and not np.any(centered):
             profiles = op.bulk.inverse_mass(k)[:, None, :] * np.concatenate((dq, de), axis=-1)
-        lifted = (op.ref.lift[f] * op.faces[k, f, 3, None, None]) @ profiles
+        lifted = face_lifts(op, k, f) @ profiles
         dest = 6 * (k[:, None] * op.n + np.arange(op.n))
         row = _row(dest[:, :, None] + np.arange(6), lifted, size)
         drive = row if drive is None else drive + row
@@ -321,6 +342,8 @@ class VectorPort:
                 return eps[:, [*axes, axis]], mu[:, [*axes, axis]]
 
         self.element_order = port_order(p.get("element_order", "auto"), op.ref.order)
+        nodes_xyz = _face_nodes(op, k, f, axis, lo[axis], tol)
+        cut = None if nodes_xyz is None else nodes_xyz[..., axes]
         fem = ApertureFEM(
             op.vertices[ids][:, axes],
             conn.reshape(-1, 3),
@@ -330,8 +353,13 @@ class VectorPort:
             symmetry=p.get("symmetry", "auto"),
             wall_impedances=wall_laws,
             frequency_tensors=frequency_tensors,
+            geometry=cut,
         )
+        self.geometry_order = op.geometry_order
         self.elements = np.unique(k)
+        # The backing includes every potential launch face and its PML, even
+        # for a passive port whose launch sheet need not be explicitly meshed.
+        self.backing_elements = layout.elements
         mass = fem.mass
         nodes = 6 * (k[:, None] * op.n + op.ref.faces[f])
         launches = []
@@ -346,7 +374,10 @@ class VectorPort:
                     tol,
                     guide.elements if guide is not None else None,
                 )
-                evaluate, (target, source) = trace_projection(op, faces, lt, axes)
+                launch = _face_nodes(op, lk, lf, axis, lo[axis] - shift[axis], tol)
+                evaluate, (target, source) = trace_projection(
+                    op, faces, lt, axes, cut, None if launch is None else launch[..., axes]
+                )
                 if np.any(law_ids[lk[target]] != law_ids[k[source]]):
                     raise ValueError(
                         "Material cross section differs between mode and launch planes"
@@ -408,6 +439,7 @@ class VectorPort:
         self.diagnostics = []
         if fields_only:
             self.field_mesh = (op.vertices[ids], conn.reshape(-1, 3), fem.bary)
+            self.field_geometry = nodes_xyz
             self.field_samples = []
 
         solves = 0
@@ -529,6 +561,7 @@ class VectorPort:
     def write_diagnostics(self, group):
         group.attrs.update(
             CrossSectionFEMOrder=self.element_order,
+            CrossSectionGeometryOrder=self.geometry_order,
             CrossSectionElement=f"Nedelec-{self.element_order} / P{self.element_order}",
         )
         # All arrays are frequency-first. The full candidate set preserves

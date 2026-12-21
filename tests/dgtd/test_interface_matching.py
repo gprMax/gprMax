@@ -11,7 +11,13 @@ import pytest
 import gprMax as g
 from gprMax.dgtd import BROADBAND_PROFILES
 from gprMax.dgtd.matching import (
-    BROADBAND, EDGE, EDGE_TRANSVERSE, PERIMETER, SPATIAL, TRANSVERSE, transverse_transform,
+    BROADBAND,
+    EDGE,
+    EDGE_TRANSVERSE,
+    PERIMETER,
+    SPATIAL,
+    TRANSVERSE,
+    transverse_transform,
 )
 
 DX = 0.003
@@ -130,7 +136,8 @@ def test_automatic_matching_rebinds_on_fixed_mesh(tmp_path, monkeypatch):
         (1, 1, "verlet", 2, "compact"),
         (0.9, 1, "verlet", 1, "none"),
         (1, 4, "verlet", 1, "none"),
-        (1, 1, "lts-verlet", 1, "none"),
+        (1, 1, "lts-verlet", 1, "broadband"),
+        (1, 1, "lts-verlet", 2, "compact"),
     ],
 )
 def test_automatic_matching_matches_explicit_fields(
@@ -176,12 +183,13 @@ def test_automatic_matching_matches_explicit_fields(
 
 @pytest.mark.unit
 @pytest.mark.parametrize("profile", ["compact", *BROADBAND_PROFILES])
-def test_matched_profile_rejects_local_clock(profile):
+def test_matched_profile_preserves_local_clock(profile):
     region = g.SubGridDGTD((0.01,) * 3, (0.02,) * 3, interface_matching=profile)
     region.add(g.DGTDMesh(max_frequency=3e9))
     region.add(g.DGTDSolver(time_integrator="lts-verlet"))
-    with pytest.raises(ValueError, match="uniform Verlet"):
-        region.make_spec()
+    spec = region.make_spec()
+    assert spec.time_integrator == "lts-verlet" and spec.lts_levels == 4
+    assert spec.interface_matching == profile
 
 
 @pytest.mark.unit
