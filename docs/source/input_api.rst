@@ -1473,6 +1473,36 @@ profile is assembled once from the distributed grid's actual update
 coefficients, including multi-pole dispersive coefficients; no additional
 plane-wave communication occurs during timestepping.
 
+.. _dpw-launch:
+
+Where does a homogeneous plane wave start?
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+For angle and vector sources, the direction determines the incoming corner
+of the **model**, not the TFSF box. On each axis with a negative integer
+stride :math:`m_i`, the corner is the high-side node :math:`N_i`
+of a grid with :math:`N_i` cells. Otherwise it is node zero. Angle inputs
+are approximated in the first octant before restoring the direction signs,
+so mirrored directions use the same absolute integer strides. For example,
+:math:`(-2,3,-5)` enters at :math:`(N_x,0,N_z)`.
+
+The auxiliary grid reserves :math:`M = \max_i |m_i|` rows to launch
+the wave. A field at Yee base index :math:`r` uses row
+:math:`M + m \cdot (r - O)`, where :math:`O` is the incoming corner.
+The prescribed rows are staggered for each component so the physical grid
+samples only fields that have undergone a normal field update. Reflecting a
+model requires reflecting the polarisation and the **physical** receiver
+positions, including each component's half-cell displacement.
+
+The source start time refers to the launch waveform. The nominal propagation
+time to the incoming corner is :math:`M\,\Delta s/v`, where
+:math:`\Delta s = 1/\sqrt{\sum_i (m_i/\Delta_i)^2}` and
+:math:`v` is the reference speed in the background. Opposite signs give
+the same delay for the same absolute strides. Different incidence angles
+need not arrive in phase at a given point; account for each path when
+superposing waves. The layered axial command uses a separate source grid
+and is not subject to this launch convention.
+
 .. _dpw-termination:
 
 Termination of the auxiliary 1D grid
