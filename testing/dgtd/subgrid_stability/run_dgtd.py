@@ -15,6 +15,7 @@ import numpy as np
 import gprMax as g
 from gprMax import config
 from gprMax.dgtd.backends import OpenMP
+from gprMax.dgtd.geometry import face_geometry, jacobians, mass_matrices, quadrature
 from gprMax.solvers import Solver
 from testing.dgtd.runner import add_interface_matching, add_lts_levels
 
@@ -67,6 +68,8 @@ def _magnetic_divergence(op, u, dx):
     """Dimensionless element-interior div(B) and normal jumps on two-sided DG faces."""
     permeability = 1 / op.bulk.inverse_mass(np.arange(op.k))[:, 3:]
     b = u[:, :, 3:] * permeability[:, None, :]
+    if op.curved is not None:
+        return _mapped_divergence(op, b, dx)
     div = np.einsum("krc,rij,kjc->ki", op.inverse, op.ref.derivative, b, optimize=True)
     volume = np.abs(np.linalg.det(op.xyz[:, 1:] - op.xyz[:, :1]))
     div2 = volume @ np.sum(div * (div @ op.ref.mass), axis=1)
@@ -87,6 +90,35 @@ def _magnetic_divergence(op, u, dx):
     return {}
 
 
+def _mapped_divergence(op, b, dx):
+    """Evaluate physical div(B) and normal jumps without projecting either to nodes."""
+    bary, w = quadrature(3, 2 * op.ref.order + 3 * op.geometry_order)
+    v = op.ref.basis(bary)
+    grad = v @ op.ref.derivative
+    b2 = div2 = 0.0
+    for start in range(0, op.k, 128):
+        ids = np.arange(start, min(op.k, start + 128))
+        j = jacobians(op, ids, bary)
+        weights = w * abs(np.linalg.det(j))
+        div = np.einsum("kqrc,rqn,knc->kq", np.linalg.inv(j), grad, b[ids], optimize=True)
+        b2 += np.sum(weights[..., None] * (v @ b[ids]) ** 2)
+        div2 += np.sum(weights * div**2)
+    k, f = np.where(op.plus[:, :, 0] >= 0)
+    c = op.curved
+    _, normals, areas = face_geometry(op, k, f, c.bary)
+    local = c.trace @ b[k[:, None], op.ref.faces[f]]
+    other = c.trace @ b.reshape(-1, 3)[op.plus[k, f]]
+    jump = np.sum(normals * (local - other), axis=-1)
+    trace2 = np.sum((c.weights * areas)[..., None] * local**2)
+    jump2 = np.sum(c.weights * areas * jump**2)
+    if min(b2, trace2) > 0:
+        return dict(
+            dg_broken_div_b=float(dx * np.sqrt(div2 / b2)),
+            dg_normal_b_jump=float(np.sqrt(jump2 / trace2)),
+        )
+    return {}
+
+
 class SubgridEnergy:
     """Evaluate the subgrid invariant independently of the integration kernels."""
 
@@ -101,8 +133,8 @@ class SubgridEnergy:
         self.active_strides = (
             tuple(map(int, np.unique(self.strides))) if self.strides is not None else (1,)
         )
-        det = np.abs(np.linalg.det(op.xyz[:, 1:] - op.xyz[:, :1]))
-        self.weights = 0.5 * det[:, None] / op.bulk.inverse_mass(np.arange(op.k))
+        self.mass = mass_matrices(op, np.arange(op.k))
+        self.weights = 0.5 / op.bulk.inverse_mass(np.arange(op.k))
 
         # The adjacent Yee H samples advance on the fine clock. Count each
         # exactly once, using its synchronised value in place of a host sample.
@@ -132,7 +164,7 @@ class SubgridEnergy:
         op, link = self.op, self.link
         self.state[:] = state[: op.size]
         u = self.state.reshape(op.k, op.n, 6)
-        energy = np.sum(np.einsum("knc,knc->kc", u, op.ref.mass @ u) * self.weights)
+        energy = np.sum(np.einsum("knc,knc->kc", u, self.mass @ u) * self.weights)
         exclusive = _leapfrog_energy(
             fields, self.fractions, self.dx, self.host_dt, self.magnetic_volume
         ) + energy
@@ -169,7 +201,7 @@ class SubgridEnergy:
                 u[self.strides != stride, :, :3] = 0
             self.trace[:] = link.drive @ edges if stride == 1 else 0
             self.curl()
-            squared = np.einsum("knc,knc->kc", rate, op.ref.mass @ rate)
+            squared = np.einsum("knc,knc->kc", rate, self.mass @ rate)
             fast += stride**2 * np.sum(squared * self.weights[:, 3:])
         self.state[:] = state[: op.size]
         outer_e = np.asarray(fields[:3]).ravel()[link.outer_e_ids]
@@ -183,7 +215,7 @@ class SubgridEnergy:
             self.state.fill(0)
             self.trace[:] = link.drive @ correction
             self.curl()
-            slow = np.sum(np.einsum("knc,knc->kc", rate, op.ref.mass @ rate) * self.weights[:, 3:])
+            slow = np.sum(np.einsum("knc,knc->kc", rate, self.mass @ rate) * self.weights[:, 3:])
             self.state[:] = state[: op.size]
         slow += self.h_weights @ boundary_rate**2
         modified = exclusive - 0.25 * (self.dg_dt**2 * fast + self.host_dt**2 * slow)
@@ -199,12 +231,15 @@ def run(
     *,
     host_courant=0.5,
     interface_matching="none",
-    integrator="verlet",
+    integrator="lts-verlet",
     lts_levels=4,
     graded=False,
     wide=False,
     loaded=False,
     pec=False,
+    sphere=False,
+    geometry_order="auto",
+    mesh_refinement=False,
     probes=False,
     frequency_ghz=None,
 ):
@@ -213,6 +248,8 @@ def run(
         raise ValueError("Interface matching requires a DGTD subgrid")
     if steps < 1 or interval < 1:
         raise ValueError("steps and interval must both be positive")
+    if sphere and (loaded or pec or graded or order is None):
+        raise ValueError("The PEC sphere requires a dedicated DGTD inclusion case")
     if loaded and pec:
         raise ValueError("Choose either a dielectric or PEC inclusion")
     if graded and (order is None or loaded or pec):
@@ -222,7 +259,7 @@ def run(
     method = "yee" if order is None else "dgtd_subgrid"
     dx = 0.003
     if wide and (order is None or graded or loaded or pec or probes):
-        raise ValueError("The wide box requires an empty DGTD subgrid without probes")
+        raise ValueError("The wide box requires vacuum or the centered sphere without probes")
     half_width = 4 if wide else 1
     inner = np.array([[10 - half_width] * 3, [10 + half_width] * 3]) * dx
     source = (1 if wide else 4, 6, 7)
@@ -233,7 +270,7 @@ def run(
     scene.add(g.OMPThreads(n=1))
     scene.add(g.PMLThickness(thickness=0))
     scene.add(g.TimeWindow(iterations=steps))
-    frequency = 4e9 if loaded or pec else 8e9
+    frequency = 4e9 if loaded or pec or sphere else 8e9
     if frequency_ghz is not None:
         if not np.isfinite(frequency_ghz) or frequency_ghz <= 0:
             raise ValueError("Source frequency must be finite and positive")
@@ -250,6 +287,8 @@ def run(
             scene.add(g.Rx(id=name, p1=tuple(dx * np.asarray(indices)), outputs=("Ex", "Ey", "Ez")))
     if order is not None:
         region = g.SubGridDGTD(*inner, interface_matching=interface_matching)
+        if sphere:
+            region.add(g.Sphere(p1=(10 * dx,) * 3, r=0.5 * half_width * dx, material_id="pec"))
         if loaded:
             scene.add(g.Material(id="dielectric", er=4, mr=1, se=0, sm=0))
         if loaded or pec:
@@ -260,17 +299,32 @@ def run(
                     material_id="pec" if pec else "dielectric",
                 )
             )
-        if graded:
+        if sphere:
+            region.add(g.DGTDMesh("coarse", max_frequency=8e9, geometry_order=geometry_order))
+        elif graded:
             region.add(
                 g.GmshGeometry(
                     Path(__file__).with_name("graded.geo"), length_scale=1e-3, origin=inner[0]
                 )
             )
-            region.add(g.DGTDMesh(preset=None))
+            region.add(g.DGTDMesh(preset=None, geometry_order=geometry_order))
         else:
-            region.add(g.DGTDMesh("coarser", max_frequency=8e9, min_size=dx, max_size=2 * dx))
+            region.add(
+                g.DGTDMesh(
+                    "coarser",
+                    max_frequency=8e9,
+                    min_size=dx,
+                    max_size=2 * dx,
+                    geometry_order=geometry_order,
+                )
+            )
         region.add(
-            g.DGTDSolver(field_order=order, time_integrator=integrator, lts_levels=lts_levels)
+            g.DGTDSolver(
+                field_order=order,
+                time_integrator=integrator,
+                lts_levels=lts_levels,
+                mesh_refinement=mesh_refinement,
+            )
         )
         scene.add(region)
     output.mkdir(parents=True, exist_ok=True)
@@ -291,6 +345,8 @@ def run(
         dielectric_inclusion=loaded,
         graded=graded,
         pec_inclusion=pec,
+        pec_sphere=sphere,
+        sphere_radius_m=0.5 * half_width * dx if sphere else None,
         source_frequency_hz=frequency,
     )
     original = Solver._solve
@@ -300,6 +356,8 @@ def run(
 
     def measured(solver, iterator):
         grid = solver.updates.grid
+        if hasattr(grid, "dgtd_pilot"):
+            return original(solver, iterator)
         dg = solver.dgtd
         report.update(
             host_dt_s=grid.dt,
@@ -312,6 +370,16 @@ def run(
             monitor = SubgridEnergy(grid, dx)
             op = monitor.op
             report.update(tetrahedra=op.k, dg_steps_per_host=2 * dg.steps, mesh_hash=op.mesh_hash)
+            report.update(
+                geometry_order=op.geometry_order,
+                curved_tetrahedra=0 if op.curved is None else len(op.curved.ids),
+            )
+            if "refinement" in op.mesh:
+                refinement = op.mesh["refinement"]
+                report.update(
+                    base_tetrahedra=refinement["base_tetrahedra"],
+                    refinement=refinement["passes"][0]["reason"],
+                )
             if monitor.strides is not None:
                 report["slow_tetrahedra"] = int(np.count_nonzero(monitor.strides > 1))
                 report["stride_counts"] = {
@@ -418,6 +486,7 @@ def run(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--order", type=int, default=2, choices=range(1, 5))
+    parser.add_argument("--geometry-order", choices=("auto", "1", "2", "3"), default="auto")
     parser.add_argument("--steps", type=int, default=500000)
     parser.add_argument(
         "--probes", action="store_true", help="Record two exterior Yee probes at every host step"
@@ -428,8 +497,19 @@ if __name__ == "__main__":
     parser.add_argument("--interval", type=int, default=50)
     parser.add_argument("--gpu", type=int)
     parser.add_argument("--host-courant", type=float, default=0.5)
-    parser.add_argument("--integrator", choices=("verlet", "lts-verlet"), default="verlet")
+    parser.add_argument("--integrator", choices=("verlet", "lts-verlet"), default="lts-verlet")
+    parser.add_argument(
+        "--mesh-refinement",
+        action=argparse.BooleanOptionalAction,
+        help="Run the default refinement pilot (enabled for the sphere)",
+    )
     inclusion = parser.add_mutually_exclusive_group()
+    inclusion.add_argument(
+        "--sphere",
+        action="store_true",
+        help="Insert a PEC sphere of radius one quarter the box side",
+    )
+    parser.add_argument("--wide", action="store_true", help="Use the eight-cell box")
     inclusion.add_argument(
         "--graded", action="store_true", help="Use short edges in the vacuum subgrid"
     )
@@ -445,7 +525,7 @@ if __name__ == "__main__":
     add_lts_levels(parser)
     add_interface_matching(parser)
     args = parser.parse_args()
-    case = "pec" if args.pec else "loaded" if args.loaded else "vacuum"
+    case = "sphere" if args.sphere else "pec" if args.pec else "loaded" if args.loaded else "vacuum"
     result = run(
         args.output or Path("runs/subgrid_stability") / case,
         args.order,
@@ -459,6 +539,10 @@ if __name__ == "__main__":
         graded=args.graded,
         loaded=args.loaded,
         pec=args.pec,
+        sphere=args.sphere,
+        mesh_refinement=args.sphere if args.mesh_refinement is None else args.mesh_refinement,
+        wide=args.wide,
+        geometry_order="auto" if args.geometry_order == "auto" else int(args.geometry_order),
         probes=args.probes,
         frequency_ghz=args.frequency_ghz,
     )

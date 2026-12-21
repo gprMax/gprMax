@@ -10,39 +10,57 @@ python testing/dgtd/coaxial_monopole/run_fdtd.py --gpu 0
 python testing/dgtd/coaxial_monopole/plot.py --runs runs/coaxial_monopole
 ```
 
-Omit `--gpu 0` for Cython/OpenMP. Use `--output DIRECTORY` to choose where a runner writes its data. The scattering and antenna cases also accept `--geometry-only`. Running a plotting script without arguments redraws the figure from the supplied data.
+The PEC sphere, horn, patch and coaxial DGTD drivers start with coarse sizing and run the default mesh refinement pilot. Use `--no-mesh-refinement` to keep the starting mesh. The fixed-mesh interface tests and dedicated refinement controls specify their own settings. Older antenna plots retain their original run metadata. Omit `--gpu 0` for Cython/OpenMP. Use `--output DIRECTORY` to choose where a runner writes its data. The scattering and antenna cases also accept `--geometry-only`. Running a plotting script without arguments redraws the figure from the supplied data.
 
 | Case | Reference | Outputs |
 | --- | --- | --- |
-| [PEC sphere](pec_sphere/README.md) | Analytic PEC Mie series and three Yee FDTD spacings | Absolute bistatic RCS and CUDA stepping time for P1 and P2 on three matched meshes |
+| [PEC sphere](pec_sphere/README.md) | Analytic PEC Mie series | LTS-AB3 with a coarse mesh, automatic refinement and matched P1–P4 geometry |
 | [Coax through-line and monopole](coaxial_monopole/README.md) | TEM theory for the line, COMSOL and gprMax FDTD for the antenna | Complex S11 and S21 for the line, input reflection and radiation cuts for the antenna |
 | [Microstrip patch](microstrip_patch/README.md) | COMSOL frequency-domain FEM and voxelized Yee FDTD | Feed reflection and principal-plane radiation cuts |
 | [Inset patch mesh refinement](mesh_refinement/README.md) | Original fine mesh and a DGTD response with manually refined slots | Pilot marks, conductor edge targets, both production meshes and complex S11 |
 | [WR-90 horn](horn/README.md) | COMSOL frequency-domain FEM and Yee FDTD | Complex S11, E- and H-plane directivity, and solve times |
-| [Sphere in a subgrid](subgrid_pec_sphere/README.md) | Mie series for PEC, conductive and Debye spheres, plus a 3:1 refined `SubGridHSG` reference for PEC | Exterior Yee RCS and angular error for all five PEC interface settings |
+| [Sphere in a subgrid](subgrid_pec_sphere/README.md) | Mie series for PEC, conductive and Debye spheres, plus a 3:1 refined `SubGridHSG` reference for PEC | LTS-Verlet RCS, P1–P4 accuracy and CPU/CUDA comparisons |
 | [Interface matching](subgrid_interface_matching/README.md) | Unmatched Whitney coupling on the same DG mesh and an all-Yee reference | Incident-side residual, transmission phase and amplitude, plus projection and local stepping checks |
-| [Subgrid stability](subgrid_stability/README.md) | Pulsed PEC cavity with a Yee-only reference | Full-Courant matching sweep and longer Whitney controls in vacuum and with a dielectric inclusion |
+| [Subgrid stability](subgrid_stability/README.md) | Pulsed PEC cavity with a Yee-only reference | Curved PEC sphere with broadband matching and LTS-Verlet, plus long-time Whitney controls |
 | [Local time stepping in a narrow gap](subgrid_pec_sphere/README.md#local-time-stepping) | Uniform Verlet on the same DGTD subgrid mesh | Complex far-field difference and solver time for a 0.25 mm PEC gap |
 
-## Comparing time integrators
+## PEC sphere plots
 
-| Region | Default | Other `--integrator` choices |
-| --- | --- | --- |
-| Standalone `DGTDDomain` | `rk4` | `ab3`, `lts-ab3` |
-| `SubGridDGTD` in a Yee grid | `verlet` | `lts-verlet` |
+Both sweeps use seven frequencies from 2 to 5 GHz. Each entry is the band RMS of the relative angular RCS errors against Mie theory. Click a solver name for the frequency curves and the number of tetrahedra on each time step.
 
-Sources, ports, wall models and materials use the selected integrator. The subgrid sphere and cavity have a Yee source. The coaxial case also exercises a source and an absorbing port inside the DGTD subgrid.
+| Solver | P1/Q1 | P2/Q2 | P3/Q3 | P4/Q3 |
+|---|---:|---:|---:|---:|
+| [Standalone LTS-AB3](pec_sphere/orders.png) | 5.479% | 0.296% | 0.152% | **0.054%** |
+| [Subgrid LTS-Verlet](subgrid_pec_sphere/orders.png) | 4.550% | **0.879%** | 1.001% | 1.026% |
+
+The [geometry comparison](subgrid_pec_sphere/geometry.png) pairs the error with CPU and CUDA solve times. The [interface comparison](subgrid_pec_sphere/comparison.png) holds the P2/Q2 mesh fixed across matching profiles. A [closed-cavity test](subgrid_stability/sphere_energy.png) tracks the energy after the source switches off.
+
+## Field order, geometry and automatic refinement
+
+The sphere study starts each run from `DGTDMesh("coarse", max_frequency=6e9)` and enables `mesh_refinement=True`. The default geometry follows the field order up to cubic. A P1 pilot estimates where to refine. Each run records the initial and final element counts, the pilot decision, the actual local step sizes and the error against Mie theory. Since the pilot can make different decisions for each geometry, these results compare complete solver configurations.
 
 ```console
-python testing/dgtd/coaxial_monopole/run_dgtd.py --gpu 0 --coupled --integrator verlet --output runs/monopole_uniform
-python testing/dgtd/coaxial_monopole/run_dgtd.py --gpu 0 --coupled --integrator lts-verlet --output runs/monopole_lts
+python -m testing.dgtd.pec_sphere.run_orders --gpu 0 --output runs/sphere_orders
+python -m testing.dgtd.pec_sphere.plot_orders --mode standalone --runs runs/sphere_orders --output runs/sphere_orders/standalone
+python -m testing.dgtd.pec_sphere.plot_orders --mode subgrid --runs runs/sphere_orders --output runs/sphere_orders/subgrid
+```
+
+## Local time stepping
+
+The default is `lts-ab3` in a standalone `DGTDDomain` and `lts-verlet` for `SubGridDGTD` in a Yee grid.
+
+Sources, ports, wall models and materials use the selected integrator. The subgrid sphere and cavity have a Yee source. The coaxial case also exercises a source and an absorbing port inside the DGTD subgrid. For the following timing control, both runs use the same unrefined mesh. Changing the level limit can affect the refinement pilot.
+
+```console
+python testing/dgtd/coaxial_monopole/run_dgtd.py --no-mesh-refinement --gpu 0 --coupled --lts-levels 1 --output runs/monopole_uniform
+python testing/dgtd/coaxial_monopole/run_dgtd.py --no-mesh-refinement --gpu 0 --coupled --integrator lts-verlet --output runs/monopole_lts
 ```
 
 For either LTS method, `--lts-levels` accepts 1 through 4 and defaults to 4. A level count of 4 allows local steps of `h`, `2h`, `4h` and `8h`. Each mesh uses only the levels its stability limits and sources permit. A level count of 1 gives a uniform step. In a standalone domain the output interval is `2**(lts_levels - 1) * h`. A subgrid completes whole blocks inside each Yee half step and keeps the host output interval.
 
 Use a separate output directory for each run. Under `/dgtd`, inspect `lts_levels`, the actual step multipliers in `element_time_stride` and the count of multipliers above one in `slow_tetrahedra`. A nearly uniform mesh may offer little benefit from local stepping. Compare spectra at the same frequencies over the same physical time window. You can compare two runs of the same LTS method with different level counts.
 
-[Compare integrators](compare_integrators.py) checks the mesh, backend, order, material and boundary metadata, and recording window. Use the same physical model and excitation for each run. The first file supplies the reference complex samples. The `sphere` option uses Mie theory for standalone PEC spheres and for PEC, conductive or Debye spheres in a DGTD subgrid. The `line`, `monopole` and `horn` options work in either region. The `patch` option compares the 50 Ω reflection and normalized pattern cuts of the standalone patch. For the two runs above use
+[Compare integrators](compare_integrators.py) checks the mesh, backend, order, material, boundary and interface matching metadata, and recording window. Use the same physical model and excitation for each run. The first file supplies the reference complex samples. The `sphere` option uses Mie theory for standalone PEC spheres and for PEC, conductive or Debye spheres in a DGTD subgrid. The `line`, `monopole` and `horn` options work in either region. The `patch` option compares the 50 Ω reflection and normalized pattern cuts of the standalone patch. For the two runs above use
 
 ```console
 python testing/dgtd/compare_integrators.py monopole runs/monopole_uniform/dgtd_subgrid.h5 runs/monopole_lts/dgtd_subgrid.h5

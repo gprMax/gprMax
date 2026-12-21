@@ -76,7 +76,15 @@ def measure_projection(output, interface_matching="none"):
 
     with tempfile.TemporaryDirectory() as directory, patch.object(YeeCoupling, "__init__", examine):
         g.run(
-            scenes=[build_scene(interface_matching=interface_matching, host_courant=1.0)],
+            scenes=[
+                build_scene(
+                    interface_matching=interface_matching,
+                    host_courant=1.0,
+                    boundary_size=0.004,
+                    mesh_refinement=False,
+                    integrator="verlet",
+                )
+            ],
             geometry_only=True,
             outputfile=Path(directory) / "trace",
             log_level=40,
@@ -104,6 +112,8 @@ def measure_reflection(
             else:
                 scene = build_scene(
                     empty=True,
+                    boundary_size=0.004,
+                    mesh_refinement=False,
                     azimuth=angle,
                     host_courant=host_courant,
                     interface_matching=interface_matching,

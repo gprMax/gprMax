@@ -72,8 +72,9 @@ interference between faces and cannot isolate one interface.
 The manufactured projection check uses the full host step and includes
 the transverse trace correction for both broadband options.
 
-These checks use the P2 mesh and the 2–5 GHz frequency band of the
-[sphere benchmark](../subgrid_pec_sphere/README.md). Run them from the repository root.
+These checks share the Yee host and 2–5 GHz band of the
+[sphere benchmark](../subgrid_pec_sphere/README.md). They use a fixed P2 mesh
+in an empty box with a 4 mm boundary size cap. Run them from the repository root.
 
 ```console
 python -m testing.dgtd.subgrid_interface_matching.diagnostics projection

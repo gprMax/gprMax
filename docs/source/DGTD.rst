@@ -25,8 +25,8 @@ In a **native DGTD model**, you give the same cylinders physical radii
 and materials. Gmsh first cuts the bore through the conductor and divides
 the geometry into material regions. It then fills the field regions with
 tetrahedra whose triangular faces follow the boundaries. This is what
-*geometry first* means here. The tetrahedra have flat faces, so a circle
-still needs enough facets around its circumference. Inside each
+*geometry first* means here. A quadratic or cubic geometry map lets the
+edges of each triangle follow the circular cross section. Inside each
 tetrahedron, a polynomial describes how the field varies. Neighboring
 elements exchange tangential field information through their shared face,
 an operation called a *numerical flux*. See :doc:`DGTD_theory` for the
@@ -47,18 +47,21 @@ equations and :doc:`gprmodelling` for the Yee update.
      - The mesh can fit the wall and refine locally at the feed. Generating a good tetrahedral mesh adds setup time.
    * - Time step and accuracy
      - Cell spacing limits the stable step. Refine the grid to test the effect of staircasing and propagation error.
-     - Small or thin tetrahedra can limit the step for the whole domain. Refine the surface mesh to resolve curvature. Raise the field order to resolve variation within each element.
+     - Small or thin tetrahedra can limit the step for the whole domain. Set the geometry order to fit the wall and the field order to resolve variation within each element.
 
 For a grid-aligned problem with established Yee sources and materials,
 FDTD is a natural starting point. Use standalone DGTD when fitting the
 geometry is important throughout the device. If only the antenna needs a
 fitted mesh and a large exterior can stay Cartesian, see :doc:`DGTD_subgrid`.
-The :download:`PEC sphere comparison <../../testing/dgtd/pec_sphere/comparison.csv>`
-illustrates the trade-off. The 0.75 mm Yee grid took 5.58 s of stepping
+The archived :download:`PEC sphere comparison <../../testing/dgtd/pec_sphere/comparison.csv>`
+used linear geometry and the earlier standalone solver settings.
+The 0.75 mm Yee grid took 5.58 s of stepping
 with 10.37% angular scattering error. A P2 DG mesh with an 8 mm bulk
 size cap took 65.52 s with 2.57% error on the same GPU. These
 errors compare the angular radar cross section with the analytical Mie
 solution across 2–5 GHz for a 16 mm radius perfectly conducting sphere.
+For a comparison with the current geometry and time-stepping defaults,
+see :ref:`dgtd-sphere-orders`.
 
 A first example with a coax-fed monopole
 ========================================
@@ -212,8 +215,8 @@ The monopole uses this rule to form its coaxial feed in four operations.
 
    The same geometry decision is visible on a sphere. The top row shows
    sections through occupied Yee cells. The bottom row shows the triangular
-   surface of the excluded metal volume. Smaller facets resolve the curvature
-   more closely while the DG field order stays at P2.
+   surface of the excluded metal volume. The panels show the effect of
+   changing the surface resolution with the DG field order fixed at P2.
 
 .. list-table:: Geometry accepted by a DG region
    :header-rows: 1
@@ -460,8 +463,21 @@ second-order Nédélec elements and the longitudinal component uses continuous
 P2 elements. The default port order is one for P1 volumes and two for P2,
 P3 and P4. For a port convergence study, keep the volume mesh and order fixed
 and set ``element_order`` on the port. Use ``"match"`` to follow the volume
-order, or an integer from one through the volume order. Increasing the
-port order does not change the flat triangles that represent a curved wall.
+order, or an integer from one through the volume order.
+
+The port inherits its geometry from the volume mesh. Keep the aperture
+in a single plane, including all its edge and face nodes. Its outline can
+follow a curved wall. For example, a P3 volume with the default generated
+geometry gives a cubic representation of a coaxial rim and a second-order
+modal field. To vary the shape approximation independently, set
+``geometry_order`` on ``DGTDMesh``.
+
+On curved triangles the solver maps the transverse Nédélec functions
+with the covariant Piola transformation, which preserves tangential line
+integrals. It projects the resulting fields onto the DG trace using the
+physical area element. The port also uses this area element to compute
+modal power and tracking overlap. Impedance walls use the arc length
+along the mapped rim.
 
 Launching a higher mode in WR-90
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -499,7 +515,9 @@ with the following two declarations and keep the band and excitation.
    region.add(g.VirtualWaveguide(port=1, length_cells=30,
                                  pml_cells=12, source_clearance_cells=6))
 
-Each axial layer has the median edge length of the triangular aperture.
+Each axial layer has the median corner-to-corner edge length of the
+triangular aperture. The extrusion repeats all geometry nodes, so the
+launch and reference cuts have identical transverse maps.
 The example places the source 12 layers behind the reference plane and six
 layers ahead of the PML. For an imported mesh, put the aperture on existing
 triangular faces. With native solids, the mesher inserts the reference plane.
@@ -508,7 +526,11 @@ guide. Its longitudinal walls retain the conductor law assigned to the rim.
 For a physically drawn backing, extrude the same material cross section
 from the reference plane through the launch plane and absorber. DGTD checks
 all three constitutive axes, conductivities and dispersion poles. Two
-material names can describe the same law.
+material names can describe the same law. If the two cuts have different
+triangulations, DGTD projects the reference fields onto the launch cut.
+Their areas and coverage must agree. Use a virtual guide if independent
+meshing gives the cuts different approximations of a curved rim.
+
 The integration step accounts for the peak damping of every port PML, including
 undriven ports. A thinner absorber can shorten the standalone time step
 or increase the number of DG steps per Yee half step.
@@ -548,7 +570,8 @@ symmetry of the aperture. The two corners enclose the square cross section.
 
 The default ``symmetry="auto"`` checks rotations and reflections of the
 conducting rim, wall laws and material tensors at the solved frequencies.
-It checks triangle connectivity separately. For example, a 32-sided rim
+It checks triangle connectivity and high-order geometry nodes separately.
+For example, a rim with 32 identical segments
 may have a mesh with only eightfold symmetry. The triangulation can then
 give two polarizations slightly different propagation constants. When the
 fields transform as a pair, the solver represents the requested polarization
@@ -575,13 +598,18 @@ Reading modal fields and scattering coefficients
 
 To inspect the modes on their triangular cross section, add the following
 request and run with ``geometry_only=True``. In ``feed.modes.h5``,
-``ports/1/vertices`` and ``triangles`` define the mesh, and ``barycentric``
-locates the samples within each triangle. Each ``fields/Ex/values`` array
+``ports/1/vertices`` and ``triangles`` define the corner mesh, and ``barycentric``
+locates the samples on the reference triangle. For quadratic and cubic
+geometry, ``sample_coordinates`` gives the mapped Cartesian locations in
+metres, indexed by triangle, local sample and coordinate. The arrays
+``geometry_nodes`` and ``geometry_barycentric`` record the physical geometry
+nodes and their reference positions. Each ``fields/Ex/values`` array
 is indexed by frequency, mode, triangle and local sample. The other
 Cartesian components use the same layout.
 
 Both the field file and the simulation output record ``CrossSectionFEMOrder``
-at the port. The ``modal_basis`` subgroup stores the candidate modes at each
+and ``CrossSectionGeometryOrder`` at the port. The ``modal_basis`` subgroup
+stores the candidate modes at each
 output frequency, including partners needed for a single requested channel.
 ``native_beta_rad_per_m`` contains the propagation constants and
 ``native_from_channel`` maps channel amplitudes to native mode amplitudes.
@@ -674,9 +702,16 @@ polarization along +z. Its 40 mm TF/SF box encloses the 32 mm diameter
 sphere. A concentric 42 mm NTFF box records the scattered field for
 comparison with :ref:`Mie theory <dgtd-mie-reference>`.
 
-From the repository root, the following command runs the P2 sphere case
-on CUDA with an 8 mm bulk mesh cap. It writes ``runs/pec_sphere/dg_p2_8mm.h5``.
-Pass ``--order 1`` to run P1 on the same mesh.
+.. _dgtd-sphere-orders:
+
+Comparing field and geometry orders
+-----------------------------------
+
+From the repository root, the following command runs P2 fields on
+quadratic geometry with an 8 mm bulk mesh cap and writes
+``runs/pec_sphere/dg_p2_8mm.h5``. Pass ``--geometry-order 1`` with a new
+``--output`` directory for a straight-sided control. To vary only the field
+order, keep ``--geometry-order`` fixed for both runs.
 The :download:`DGTD sphere driver <../../testing/dgtd/pec_sphere/run_dgtd.py>` sets
 up the source and geometry. The :download:`sampling code <../../testing/dgtd/pec_sphere/sampling.py>`
 defines both observation planes and reads the RCS in square metres.
@@ -685,6 +720,30 @@ For a DGTD subgrid inside a Yee host, see :ref:`dgtd-subgrid-plane-wave`.
 .. code-block:: console
 
    python testing/dgtd/pec_sphere/run_dgtd.py --size-mm 8 --gpu 0
+
+The order study in ``testing/dgtd/pec_sphere`` starts from the coarse mesh
+preset and runs P1 through P4. Each run uses the default refinement pilot
+and LTS-AB3 with up to four levels. Add ``--linear-controls`` for Q1 controls
+and ``--no-refinement`` to hold the corner mesh fixed. Use a fresh output
+directory for each study and omit ``--gpu 0`` for OpenMP.
+
+.. code-block:: console
+
+   python -m testing.dgtd.pec_sphere.run_orders --modes standalone --gpu 0 --output runs/pec_sphere/orders
+   python -m testing.dgtd.pec_sphere.plot_orders --mode standalone --runs runs/pec_sphere/orders --output runs/pec_sphere/figures
+
+Check ``manifest.json`` for completed cases, field and geometry orders,
+the number of curved cells, local step counts, solve time and RCS error
+against Mie theory. The companion study in ``testing/dgtd/subgrid_pec_sphere``
+compares the same geometry choices in a Yee host.
+
+.. figure:: ../../testing/dgtd/pec_sphere/orders.png
+   :alt: Angular RCS errors and local step populations for field orders one through four
+
+   Standalone sphere with LTS-AB3. The band RMS error fell from 5.479% at
+   P1/Q1 to 0.296% at P2/Q2. On the same 7,094-element cubic mesh, P3/Q3
+   gave 0.152% and P4/Q3 gave 0.054%. The right panel counts tetrahedra
+   at each occupied step size.
 
 Absorbing boundaries
 ====================
@@ -764,6 +823,110 @@ start with ``normal`` and set ``max_frequency`` to cover the analysis band.
 Higher frequencies and slower-wave materials have shorter wavelengths
 and need smaller elements.
 
+.. _dgtd-geometry-order:
+
+Geometry and field order
+------------------------
+
+The mesh size controls the spacing of the corners. The **geometry order**
+controls how the edges and faces between those corners fit the CAD. For
+example, a linear element spans a circular wall with a chord. A quadratic
+element places a third node on the arc and bends the edge through that
+node. The **field order** controls how many values of each field component
+the solver advances inside a tetrahedron.
+
+For native solids and ``.geo`` models, ``geometry_order="auto"`` follows
+the field degree up to cubic. Both standalone domains and Yee subgrids
+use this rule.
+
+.. list-table:: Automatic geometry order for generated meshes
+   :header-rows: 1
+   :widths: 20 26 27 27
+
+   * - Field order
+     - Geometry
+     - Nodes per tetrahedron
+     - Nodes per triangle
+   * - P1
+     - Linear
+     - 4
+     - 3
+   * - P2
+     - Quadratic
+     - 10
+     - 6
+   * - P3 or P4
+     - Cubic
+     - 20
+     - 10
+
+To study field convergence on a fixed quadratic geometry, keep
+``geometry_order=2`` and vary ``field_order``. The following choice
+uses ten geometry nodes and twenty values per field component in each
+tetrahedron.
+
+.. code-block:: python
+
+   region.add(g.DGTDMesh(max_frequency=7e9, geometry_order=2))
+   region.add(g.DGTDSolver(field_order=3))
+
+Gmsh sizes and optimizes the corner mesh before placing the extra nodes
+on the CAD. Straight elements retain the affine update. Curved elements
+use the mapped volume and surface integrals and can require a shorter
+time step. The coupling triangles on the six sides of a Yee subgrid
+must stay affine. Check the mesh if a narrow gap or a tight bend produces
+a folded tetrahedron. For generated meshes the mesher first tries to
+restore a positive Jacobian with the boundary nodes fixed. A remaining
+invalid element stops the build. Reduce the local size target or raise
+``curvature_points`` to resolve the bend.
+
+For a fixed ``.msh`` file, omit ``DGTDMesh``. The file determines the
+geometry order at every field order. Each volume and its labelled surfaces
+must use the same degree, and neighboring elements must share all nodes
+along their common edges and faces. To require a particular file order,
+use, for example, ``DGTDMesh(preset=None, geometry_order=2)``. A mismatch
+raises an error. Use the original CAD to change the geometry order.
+
+.. _dgtd-curved-cfl:
+
+Mapped elements and the wave step
+---------------------------------
+
+On both OpenMP and CUDA, a tetrahedron whose geometry nodes lie at
+their affine positions uses the straight-element kernel, even in a
+high-order mesh. For the remaining cells, gprMax integrates the volume
+mass and derivatives with the local Jacobian of the map. The face
+integrals use the physical surface area and outward normal at each
+quadrature point. Applying the inverse volume mass to a face integral
+distributes that flux over the receiving tetrahedron. These mapped
+operators take additional memory and work on each curved cell.
+
+Curvature can also shorten the stable step. Consider a curved element
+:math:`K` and the straight tetrahedron :math:`A` with the same corners.
+A narrow part of :math:`K` can produce a stronger boundary response or a larger field
+gradient than the corner geometry suggests. For each shape, gprMax
+computes two bounds over the scalar field space of degree :math:`p` on the
+reference tetrahedron. The trace bound measures the field on all four
+faces relative to the volume. The gradient bound measures its spatial
+variation. In physical coordinates these are
+
+.. math::
+
+   T_K = \max_{u\ne 0}
+     \frac{\int_{\partial K}|u|^2\,dS}{\int_K |u|^2\,dV},
+   \qquad
+   G_K = \max_{u\ne 0}
+     \left(\frac{\int_K|\nabla u|^2\,dV}{\int_K |u|^2\,dV}\right)^{1/2}.
+
+The empirical Courant estimate divides the straight-element wave step
+by :math:`\max(1,T_K/T_A,G_K/G_A)`. The correction can only shorten
+that estimate. Material loss, dispersion, absorbers, terminal loads and
+the time integrator can impose further limits. Check convergence with
+a smaller ``courant`` for strongly curved or poorly shaped cells.
+
+Preview and mesh data
+---------------------
+
 Preview the first example from the repository root. The command writes
 the physical mesh for Gmsh and ParaView without advancing any fields.
 
@@ -808,6 +971,11 @@ distinguished from that face by this geometric check.
 ``geometry_tag_ids`` and ``geometry_tag_names``. The gprMax ParaView macro
 creates named filters for these arrays.
 
+The VTKHDF preview retains all geometry nodes. Quadratic meshes use VTK
+quadratic tetrahedra and triangles, and cubic meshes use VTK Lagrange
+cells. In ParaView, increase **Nonlinear Subdivision Level** to display
+finer subdivisions of curved faces.
+
 The geometry-only MSH contains the physical device and can be reimported
 with the same scale and origin. When a port uses a virtual guide, the solver
 adds the backing tetrahedra after reading this mesh. The HDF5 output includes
@@ -815,6 +983,19 @@ the device and all virtual guides in global metres. To plot the device, use
 the first ``dgtd.attrs["physical_tetrahedra"]`` entries of ``dgtd/tet``.
 To plot one guide, use the zero-based ``first_tetrahedron`` and ``tetrahedra``
 attributes under ``dgtd/virtual_guides/portN`` to slice the same array.
+
+In the HDF5 group ``/dgtd``, the attributes ``order`` and
+``geometry_order`` record the field and geometry degrees. The attribute
+``curved_tetrahedra`` counts the cells that need the mapped update.
+``vertices`` contains every geometry node. ``tet`` and ``tri`` always
+index the corner nodes. To reconstruct a curved element use ``tet10`` and
+``tri6`` for quadratic geometry or ``tet20`` and ``tri10`` for cubic
+geometry. Each row gives the zero-based indices into ``vertices`` for
+one cell. The dataset attribute ``barycentric_nodes`` gives the reference
+coordinates in the same order as the columns.
+
+Mesh sizing presets
+-------------------
 
 The preset's **elements per wavelength** sets the target size within a
 material. The **interface factor** reduces that size at walls and material
@@ -903,22 +1084,20 @@ properties and field order. Extending the time window gives a longer
 record and more steps. If a changed antenna rings for longer, repeat the
 run with a longer window and check that its spectrum has settled.
 
-For the first run you can leave out the ``DGTDSolver`` declaration. The
-defaults are P2, a quadratic field within each tetrahedron, and RK4, a
-fourth-order Runge–Kutta method for advancing the fields in time.
-Each component has ten field values per tetrahedron at P2. Choose P1
-through P4 with, for example,
-``domain.add(g.DGTDSolver(field_order=3))``. Changing degree leaves the mesh
-target fixed. To test geometric convergence, refine the mesh around the
-aperture and conductor surfaces at fixed degree. To test field convergence,
-reuse the same mesh and vary the degree.
+For a first run, you can omit ``DGTDSolver``. A standalone domain uses
+P2 fields, with ten values per component and tetrahedron. On generated
+meshes the default :ref:`geometry order <dgtd-geometry-order>` is then
+quadratic. For a field convergence study, reuse a fixed ``.msh`` file
+and vary ``field_order`` from 1 to 4.
 
-On a mesh with a fine feed and a coarser exterior, try local time stepping
-(LTS) by adding the following solver declaration once.
+The default ``time_integrator="auto"`` selects third-order Adams–Bashforth
+with local time stepping (``"lts-ab3"``). A fine feed gap can then take
+several steps while a larger tetrahedron in the surrounding air takes
+one. The following declaration makes the standalone defaults explicit.
 
 .. code-block:: python
 
-   domain.add(g.DGTDSolver(time_integrator="lts-ab3", lts_levels=4))
+   domain.add(g.DGTDSolver(field_order=2, time_integrator="lts-ab3", lts_levels=4))
 
 The standalone solver assigns each tetrahedron the largest allowed step
 from :math:`h,2h,4h,8h`, subject to its local stability limit. With four
@@ -928,8 +1107,11 @@ empty. Both sides of each TF/SF or modal launch sheet, the measurement
 plane, the active backing PML and all terminal gaps use :math:`h`.
 This applies to physical backings and virtual waveguides, hard and
 resistive voltage sources, transmission lines and rational loads.
-For a uniform AB3 comparison use ``"ab3"``. For a Yee host see
-:ref:`dgtd-subgrid-integrator`.
+Set ``lts_levels`` from 1 to 4. One level gives uniform AB3. You can
+also select ``time_integrator="ab3"`` or fourth-order Runge–Kutta
+(``"rk4"``) for a uniform step. The default DG Courant factor is 0.25
+for both AB3 methods and 0.75 for RK4. See :ref:`dgtd-curved-cfl` for
+the geometric limit and :ref:`dgtd-subgrid-integrator` for a Yee host.
 
 In the standalone HDF5 file, ``/dgtd`` records the fine step in
 ``integration_dt`` and the output interval in ``dt``. With
@@ -946,7 +1128,8 @@ with the RK4 result on the same mesh. A small slow group may save too
 little work to cover the trace and history updates.
 
 Both standalone and subgrid results store the resolved model in
-``/dgtd``. Compare ``mesh_sha256`` and ``order`` first. The
+``/dgtd``. Compare ``mesh_sha256``, ``order``, ``geometry_order`` and
+``time_integrator`` first. The
 ``constitutive_axes_xyz`` attribute lists the three material laws and
 their poles for each physical volume. The ``boundaries`` attribute maps
 surface names to wall or interface IDs. For an impedance wall,
@@ -988,8 +1171,10 @@ particularly easy to interpret.
 The following call runs the first example on CUDA with its default P2
 solver. Use the CUDA installation described in :doc:`accelerators` with
 the ``dgtd`` extra. On CPU, omit ``gpu=[0]`` and set ``cpu_precision="double"``. To try
-P3 on the same mesh, add ``domain.add(g.DGTDSolver(field_order=3))``
-inside ``make_scene`` before returning the scene.
+P3 on the same quadratic geometry, set ``geometry_order=2`` in the
+existing ``DGTDMesh`` declaration and add
+``domain.add(g.DGTDSolver(field_order=3))`` inside ``make_scene`` before
+returning the scene.
 
 .. code-block:: python
 
@@ -1010,14 +1195,18 @@ explicit size controls on the region. For example, the inset antenna uses
 .. code-block:: python
 
    region.add(g.DGTDMesh(preset="fine", max_frequency=10e9))
-   region.add(g.DGTDSolver(time_integrator="lts-ab3", mesh_refinement=True))
+   region.add(g.DGTDSolver(mesh_refinement=True))
 
 During ``g.run``, the solver builds the requested mesh and runs a short
 P1 pilot on the ``extremely_coarse`` preset. It samples up to 33 field
 states, ranks the physical tetrahedra and uses the strongest 1% to
-set local sizes. The pilot uses the same CAD and meshing frequency.
+set local sizes. The pilot keeps the production geometry order, CAD and
+meshing frequency, even when the production fields have higher degree.
+On a curved cell, the score uses physical volume weights for the mapped
+derivatives. Marks for a curved PEC edge or surface use the geometry
+nodes to follow the wall.
 Virtual guides and the main DG absorbing layers are excluded from ranking.
-A standalone pilot uses RK4. A DGTD subgrid uses Verlet on a separate
+A standalone pilot uses RK4. A DGTD subgrid uses LTS-Verlet on a separate
 copy of its Yee host, with the same host excitation and time step.
 
 Gmsh regenerates the original CAD with local targets in addition to the
@@ -1037,8 +1226,9 @@ monitors. With fixed geometry, subsequent shots reuse that mesh.
 .. figure:: ../../testing/dgtd/mesh_refinement/mesh.png
    :alt: Original and automatically refined meshes around the two slots
 
-   The local element count more than tripled while the entire mesh grew
-   by 5.7%. The smallest step decreased from 0.0314 to 0.0186 ps.
+   In this archived example the local element count more than tripled.
+   The entire mesh grew by 5.7% and the smallest step decreased from
+   0.0314 to 0.0186 ps.
 
 To rerun the comparison on CUDA from the repository root, use
 
@@ -1152,7 +1342,8 @@ angular cut to its own peak.
 
    with h5py.File("monopole.h5") as out:
        mesh = out["dgtd"]
-       print(mesh.attrs["order"], mesh.attrs["tetrahedra"], mesh.attrs["mesh_sha256"])
+       print(mesh.attrs["order"], mesh.attrs["geometry_order"], mesh.attrs["time_integrator"])
+       print(mesh.attrs["tetrahedra"], mesh.attrs["curved_tetrahedra"], mesh.attrs["mesh_sha256"])
        port = out["eigenmode_ports/port1"]
        freq = port["frequency"][:]
        keep = port["power_wave_valid_S"][0, :].astype(bool) & (freq >= 3e9) & (freq <= 6e9)
@@ -1165,9 +1356,9 @@ angular cut to its own peak.
        field = np.hypot(abs(cut["fields/Etheta"][:]), abs(cut["fields/Ephi"][:]))
        pattern = field / field.max(axis=1, keepdims=True)
 
-For the supplied settings you should see P2, seven valid reflection
-samples and a ``pattern`` array of shape ``(3, 37)``. At 6 GHz the
-standalone reference run gives about −8.0 dB at its native port impedance.
+The supplied example requests seven reflection samples and a ``pattern``
+array of shape ``(3, 37)``. In the archived standalone reference run
+the reflection at 6 GHz was about −8.0 dB at the native port impedance.
 That corresponds to roughly 16% of the incident power returning to the
 feed, since the reflected power fraction is :math:`|S_{11}|^2`. The rest
 of the incident power enters the device.
@@ -1192,8 +1383,8 @@ pattern shape. Absolute gain requires a power normalization.
    plt.legend()
    plt.show()
 
-The printed reflection uses the numerical port impedance. The comparison
-below uses a common 49.94 Ω reference for all three solvers. COMSOL uses
+The printed reflection uses the numerical port impedance. The archived
+comparison below uses a common 49.94 Ω reference for all three solvers. COMSOL uses
 quadratic frequency-domain Nédélec elements and a coaxial lumped port.
 gprMax FDTD maps the same conductor dimensions to a 0.5 mm Yee grid.
 Across seven frequencies, the largest differences from COMSOL in
@@ -1216,6 +1407,7 @@ and :download:`exported COMSOL reflection and field samples <../../testing/dgtd/
 A microstrip patch antenna on a finite substrate
 =================================================
 
+The plots and values below come from the archived microstrip comparison.
 The :download:`microstrip model <../../testing/dgtd/microstrip_patch/run_dgtd.py>`
 adds a lossy dielectric substrate between a finite PEC ground plane and a
 rectangular PEC radiator. A coaxial probe connects to the radiator through
@@ -1305,7 +1497,8 @@ Add ``g.SubGridDGTD(...)`` to the main Yee scene. The host supplies the grid spa
      - Keyword only. ``"auto"`` tries ``"broadband"``, ``"compact"`` and ``"none"`` in that order. Select ``"broadband-phase"`` explicitly for transmission phase correction. See :ref:`interface matching <dgtd-interface-matching>`.
 
 The DGTD subgrid advances the boundary electric edges and their adjacent
-Yee magnetic samples on the DG clock. The tetrahedra support isotropic
+Yee magnetic samples on the finest DG clock. All matching profiles
+support both uniform Verlet and LTS-Verlet. The tetrahedra support isotropic
 or Cartesian diagonal materials, electric and magnetic conductivity, and
 Debye, Lorentz or Drude electric dispersion. Keep the adjacent layer of Yee cells
 homogeneous, isotropic, nondispersive and lossless. Add sources and
@@ -1313,9 +1506,11 @@ monitors to the grid that owns them. The host supplies the exterior PML.
 See :ref:`dgtd-subgrid-integrator` for the time stepper used with DG
 ports, sources and impedance walls.
 
-The examples set ``scene.add(g.TimeStepStabilityFactor(f=0.5))`` on
-the Yee host. The host Courant factor and the subgrid's ``DGTDSolver(courant=...)``
-control separate time steps.
+The host Courant factor and the subgrid's ``DGTDSolver(courant=...)``
+control separate time steps. A reduced host step, for example
+``scene.add(g.TimeStepStabilityFactor(f=0.5))``, makes automatic matching
+select ``"none"``. See :ref:`dgtd-interface-matching` for the required
+host spacing, step and clearance.
 
 GmshGeometry
 ------------
@@ -1331,7 +1526,7 @@ Import the complete field volume from CAD or a saved mesh. Use ``global_point = 
      - Expected input
    * - ``path``
      - Required
-     - Path to a ``.geo`` model with physical groups or a ``.msh`` file containing labelled linear tetrahedra and boundary triangles.
+     - Path to a ``.geo`` model with physical groups or a ``.msh`` file containing labelled tetrahedra and triangles of uniform linear, quadratic or cubic order.
    * - ``materials``
      - ``{}``
      - Map a physical volume name to one material ID or a sequence of three IDs along x, y and z. An unmapped name is its own material ID.
@@ -1384,6 +1579,9 @@ Use this command for native solids or a ``.geo`` file. A ``.msh`` file already s
    * - ``match_yee``
      - ``False``
      - Boolean for a DGTD subgrid. Split each Cartesian face tile into two triangles on the coupling surface.
+   * - ``geometry_order``
+     - ``"auto"``
+     - Use 1, 2 or 3 for linear, quadratic or cubic geometry. The default follows ``field_order`` up to 3 on generated meshes and preserves the order of an imported ``.msh`` file.
 
 DGTDSolver
 ----------
@@ -1402,7 +1600,7 @@ Add this command when changing the polynomial representation, time update or bac
      - Integer 1–4. P2 uses a quadratic field in each tetrahedron.
    * - ``time_integrator``
      - ``"auto"``
-     - Standalone domains use ``"rk4"`` by default and also accept ``"ab3"`` or ``"lts-ab3"``. DGTD subgrids use ``"verlet"`` by default and also accept ``"lts-verlet"``. Sources, ports, materials and walls retain the selected method.
+     - ``"auto"`` selects ``"lts-ab3"`` in standalone domains and ``"lts-verlet"`` in DGTD subgrids. For uniform stepping, choose ``"rk4"`` or ``"ab3"`` in a standalone domain or ``"verlet"`` in a subgrid. Sources, ports, materials and walls retain the selected method.
    * - ``lts_levels``
      - ``4``
      - Integer 1–4. Limits the number of local step sizes for ``"lts-ab3"`` and ``"lts-verlet"``. One level gives uniform stepping. Other integrators ignore this setting.
@@ -1756,11 +1954,18 @@ Under ``ports/feed``, ``Inetwork`` is positive into the circuit. The wave
 decomposition and ``Zin`` use the opposite current direction, into the antenna.
 Voltage and current are sampled at the same time. Use ``valid_S11`` to
 select frequencies for a reflection plot.
-For both lumped and network ports, ``mesh_valid`` uses the longest edge
-in each material and the field degree to count polynomial intervals per
-wavelength. The limiting value across the mesh includes the directional
-permittivity, permeability, conductivity and dispersion at each frequency.
-Requesting the full Nyquist spectrum retains the mesh validity mask.
+For both lumped and network ports, ``mesh_valid`` checks the minimum
+number of polynomial intervals per wavelength across all materials.
+For field degree :math:`p`, wavelength :math:`\lambda` and element
+length :math:`\ell`, this count is :math:`p\lambda/\ell`. An affine
+cell uses its longest edge. On curved cells, the solver bounds the
+stretch of the geometry map along the six reference edge directions
+throughout the cell. It uses the largest norm of the Bernstein
+coefficients of those directional derivatives. This accounts for
+variations between the corners, including a curved face with straight
+edges. The wavelength estimate includes directional permittivity,
+permeability, conductivity and dispersion at each frequency. Requesting
+the full Nyquist spectrum retains the mesh validity mask.
 
 .. list-table::
    :header-rows: 1

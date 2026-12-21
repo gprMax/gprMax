@@ -32,9 +32,9 @@ The [angular samples](patterns.csv) contain the total far-field magnitude every 
 
 The last column gives the range over the eleven radiation frequencies. At each frequency, the relative L2 error is the norm of the difference between the two solvers' 74 linear field magnitudes divided by the norm of the COMSOL magnitudes. gprMax FDTD placed the reflection minimum closer to the COMSOL frequency. The gprMax DGTD minimum was 3.49 dB shallower than the COMSOL minimum.
 
-COMSOL 6.4 build 293 used 73,965 tetrahedra. Both gprMax runs used double precision. FDTD took 5,194 steps on a 160³ grid on an RTX 4070 Laptop GPU. DGTD recorded 171,417 RK4 samples on an NVIDIA TITAN RTX. Gmsh 4.15.2 generated 32,362 tetrahedra (SHA-256 prefix `d316b0e38199`).
+COMSOL 6.4 build 293 used 73,965 tetrahedra. Both gprMax runs used double precision. FDTD took 5,194 steps on a 160³ grid on an RTX 4070 Laptop GPU. The archived fixed-step DGTD run recorded 171,417 samples on an NVIDIA TITAN RTX. Gmsh 4.15.2 generated 32,362 tetrahedra (SHA-256 prefix `d316b0e38199`).
 
-On the same mesh, LTS-AB3 advanced 30,036 tetrahedra at twice the fine step. Both methods placed the minimum at 3.725 GHz. The largest absolute differences were 9.52 × 10⁻⁸ in complex S11 and 2.03 × 10⁻⁷ in the normalized field magnitude.
+On the same mesh, LTS-AB3 advanced 30,036 tetrahedra at twice the fine step. The LTS-AB3 result placed the minimum at 3.725 GHz.
 
 ## Run the solvers
 
@@ -49,7 +49,7 @@ python testing/dgtd/microstrip_patch/run_dgtd.py --gpu 0 --integrator lts-ab3 --
 python testing/dgtd/compare_integrators.py patch runs/microstrip_patch/dgtd.h5 runs/patch_lts/dgtd.h5
 ```
 
-The standalone DGTD runner accepts `--integrator rk4` (default), `--integrator ab3` and `--integrator lts-ab3`. The feed has an explicit, shielded backing PML. The vacuum partition keeps elements on the radiation surface clear of the exterior PML. Use separate output directories for timing comparisons and check the mesh hashes.
+The current standalone driver starts from coarse Q2 geometry, runs the default refinement pilot and uses LTS-AB3 with up to four levels. The figures above retain the original straight-sided mesh and timings. The feed has an explicit, shielded backing PML. The vacuum partition keeps elements on the radiation surface clear of the exterior PML. Use separate output directories for timing comparisons and check the mesh hashes.
 
 ## Plot the comparison
 

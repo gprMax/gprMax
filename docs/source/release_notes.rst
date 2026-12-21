@@ -15,20 +15,37 @@ DGTD and Yee–DGTD subgrids
 
 * :doc:`DGTD` solves Maxwell's equations on a Gmsh mesh with P1–P4 fields
   (P2 by default) on Cython/OpenMP or CUDA. Standalone runs support
-  RK4 (default), AB3 and LTS-AB3. All three work with plane waves,
+  LTS-AB3 (default), AB3 and RK4. All three work with plane waves,
   hard and resistive voltage sources, network loads and modal feeds.
   Domain and port absorbers integrate their damping profiles over the
   tetrahedra. The mesh reader accepts signed physical group tags returned
   by Gmsh 4.11 for reversed surfaces.
+* ``DGTDMesh(geometry_order="auto")`` fits generated geometry with linear
+  elements for P1 fields, quadratic elements for P2 and cubic elements
+  for P3 or P4. Select 1, 2 or 3 to set the geometry order independently.
+  Imported ``.msh`` files keep their stored order. Both backends use
+  separate affine and mapped kernels. On curved cells the solver
+  integrates the physical volume and surface operators, adjusts the
+  empirical :ref:`wave step estimate <dgtd-curved-cfl>` for changes in
+  the trace and gradient bounds, and accounts for geometry stretch in
+  the port ``mesh_valid`` check. See the :ref:`PEC sphere order study
+  <dgtd-sphere-orders>` for the standalone and subgrid comparisons.
 * :doc:`DGTD_subgrid` couples a tetrahedral mesh to a Yee host
   at the boundary of a rectangular box. The DG volume supports conductivity,
   Cartesian diagonal materials and multipole Debye, Lorentz or Drude
   electric dispersion. Place the box faces on Yee grid planes and the
-  exterior PML on the host. Select Störmer–Verlet (default) or LTS-Verlet.
-  Both LTS methods accept ``lts_levels`` from 1 to 4, with four levels
-  by default. Both subgrid methods support DG sources, ports, network terminals
-  and impedance walls. See
+  exterior PML on the host. LTS-Verlet (default) and uniform Verlet
+  support all :ref:`interface matching profiles <dgtd-interface-matching>`.
+  Shared electric edges and adjacent Yee magnetic samples advance on
+  the finest DG step. Both methods support DG sources, ports, network
+  terminals and impedance walls. See
   :ref:`dgtd-subgrid-ringdown` for closed-cavity energy measurements.
+* ``DGTDSolver(time_integrator="auto")`` selects the local method for
+  each domain. Both LTS methods accept ``lts_levels`` from 1 to 4 and
+  allow up to four step sizes by default. A standalone model records
+  one output interval per eight fine steps at four levels. Subgrid
+  output remains synchronized to the Yee host. Use ``TimeWindow(time=...)``
+  to compare runs of equal physical duration.
 
 Discrete plane waves
 --------------------

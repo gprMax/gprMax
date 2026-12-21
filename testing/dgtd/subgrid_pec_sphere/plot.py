@@ -170,6 +170,10 @@ def extract(runs, order, integrator="verlet", host_courant=None, *, yee_runs=Non
                     host_dt_s=dt,
                     host_steps=h.attrs["Iterations"],
                     order=attrs.get("order"),
+                    geometry_order=attrs.get("geometry_order"),
+                    curved_tetrahedra=attrs.get("curved_tetrahedra"),
+                    slow_tetrahedra=attrs.get("slow_tetrahedra"),
+                    lts_levels=attrs.get("lts_levels"),
                     tetrahedra=attrs.get("tetrahedra"),
                     mesh_hash=attrs.get("mesh_sha256"),
                     local_dt_s=attrs["dt"],
@@ -197,9 +201,26 @@ def extract_matching(runs):
     if manifest["status"] != "complete" or set(manifest["completed"]) != {"fdtd_hsg", *profiles}:
         raise ValueError("Incomplete PEC matching sweep")
     summaries = []
+    strides = None
     for profile in profiles:
-        data, summary = extract(runs / profile, 2, yee_runs=runs)
+        data, summary = extract(
+            runs / profile, 2, manifest.get("integrator", "verlet"), yee_runs=runs
+        )
         row = summary.iloc[0].copy()
+        if row.integrator == "lts-verlet":
+            with h5py.File(runs / profile / "dgtd_subgrid_p2.h5") as h:
+                current = h["dgtd/element_time_stride"][:]
+                if (
+                    row.geometry_order != 2
+                    or row.lts_levels != 4
+                    or current.shape != (int(row.tetrahedra),)
+                    or not np.isin(current, (1, 2, 4, 8)).all()
+                    or np.count_nonzero(current > 1) != row.slow_tetrahedra
+                ):
+                    raise ValueError(f"Invalid P2/Q2 time tiers for {profile}")
+                if strides is None:
+                    strides = current
+                np.testing.assert_array_equal(current, strides)
         expected = "broadband" if profile == "auto" else profile
         if (
             row.target != "pec" or row.requested != profile or row.resolved != expected
@@ -257,7 +278,11 @@ def plot_matching(data, path):
     rcs.plot(angles, theory, "k:", lw=1.7, label="Mie theory")
     residual.axhline(0, color="#64748b", lw=0.8)
     frequency.set(xlabel="Frequency (GHz)", ylabel="Relative angular RCS error (%)", yscale="log")
-    ticks = [1, 1.5, 2, 3, 4, 6, 10, 15]
+    ticks = [
+        v
+        for v in (0.1, 0.2, 0.3, 0.5, 0.7, 1, 1.5, 2, 3, 4, 6, 10, 15, 20)
+        if frequency.get_ylim()[0] <= v <= frequency.get_ylim()[1]
+    ]
     frequency.set_yticks(ticks, labels=[str(t) for t in ticks])
     band.set_yticks(range(len(styles)), labels=[v[0] for v in styles.values()])
     band.invert_yaxis()
@@ -314,7 +339,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--runs", type=Path, help="Directory with the DGTD run and, for PEC, the refined Yee run"
     )
-    parser.add_argument("--integrator", choices=("verlet", "lts-verlet"), default="verlet")
+    parser.add_argument("--integrator", choices=("verlet", "lts-verlet"), default="lts-verlet")
     parser.add_argument(
         "--host-courant", type=float, help="Expected DGTD host factor (PEC 1.0, dielectric 0.5)"
     )

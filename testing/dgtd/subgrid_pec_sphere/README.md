@@ -1,55 +1,82 @@
-# Mie scattering by a sphere in a DGTD subgrid
+# PEC sphere in a DGTD subgrid
 
-A plane wave illuminates a 16 mm radius PEC sphere inside a 120 mm Yee box. We compare all five `interface_matching` settings on the same P2 mesh of 2,058 tetrahedra. A separate 3:1 refined Yee grid voxelizes the sphere. All six runs use the full host Courant step, the same incident wave and the same exterior Yee near-to-far-field surface.
+**P2/Q2 gave the lowest band RMS RCS error, 0.879%, in this LTS-Verlet order sweep.** A z-polarized Ricker plane wave centered at 3.5 GHz travels along +x and illuminates a 16 mm radius PEC sphere in vacuum. A 2.5 mm Yee grid surrounds a 40 mm DGTD cube in a 120 mm box. The host advances at the full Courant step for 334 samples over 1.6 ns. The scattered field crosses the interface before it reaches the exterior Yee near-to-far-field surface. Automatic matching selected the four-row broadband network in each order run.
 
-![Angular RCS errors and band RMS errors against Mie theory, with the H-plane cut and its difference from Mie at 3.5 GHz](comparison.png)
+![Frequency-dependent angular RCS error and actual local time steps](orders.png)
 
-| Requested setting or reference | Resolved interface | Exterior Yee rows | Band RMS RCS error vs Mie |
+| Field / geometry | Tetrahedra | Curved | Counts at h / 2h / 4h / 8h | RMS error | Refinement (s) | Solve (s) | Total (s) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| P1/Q1 | 1,315 | 0 | 114 / 1,201 / 0 / 0 | 4.550% | 42.43 | 4.99 | 69.62 |
+| P2/Q2 | 1,372 | 489 | 404 / 968 / 0 / 0 | **0.879%** | 41.55 | 9.72 | 70.09 |
+| P3/Q3 | 1,386 | 516 | 208 / 1,178 / 0 / 0 | 1.001% | 77.99 | 32.55 | 147.91 |
+| P4/Q3 | 1,386 | 516 | 248 / 1,138 / 0 / 0 | 1.026% | 95.95 | 150.17 | 298.00 |
+
+P3 and P4 used the same cubic mesh. Both took longer to solve and gave slightly higher band errors than P2/Q2. These errors include propagation in the Yee host and transmission across the interface. For the isolated DGTD calculation, see the [standalone sphere](../pec_sphere/README.md).
+
+## What changed between runs
+
+The starting mesh uses `DGTDMesh("coarse", max_frequency=6e9)` with 1,261 tetrahedra. The default `geometry_order="auto"` sets the polynomial map degree Q to the field degree P up to cubic. Higher-order nodes can lie on a straight element. Only elements whose geometry departs from the affine map count as curved.
+
+With `mesh_refinement=True`, one short P1 pilot locates regions for local refinement. The solver checks the proposed work against the default budget, then starts the production fields from zero. All four proposals were accepted. The pilot retains the requested map degree, so different Q values can lead to different final meshes. The four-level limit allows steps h, 2h, 4h and 8h. Each tetrahedron uses a step permitted by the stability and source constraints.
+
+For each of seven frequencies from 2 to 5 GHz, the error is the relative L2 norm of the difference in linear RCS against PEC Mie theory over 61 angles in each of the two principal planes. The table gives the RMS of those seven errors. The extractor checks incident power, finite scattering samples, mesh identity across repeats and the complete time record.
+
+Each row is one double-precision CUDA run on an NVIDIA GeForce RTX 4070 Laptop GPU with Gmsh 4.15.2. Refinement includes the pilot and candidate mesh evaluation. Solve measures the production time loop. Total includes setup, refinement, stepping and output. Other checks shared the machine, so the timings are indicative and should be repeated on an idle device for performance measurements.
+
+[Run data, tier counts and mesh hashes](orders.csv) · [Linear RCS cuts and Mie reference](orders_rcs.csv)
+
+## Straight and curved geometry
+
+At P2, automatic geometry reduced the band RMS error by 83.1% compared with Q1. The CPU solve time rose by 23.4%. Each run started from the same coarse sizing prescription. The Q1 pilots selected 1,315 tetrahedra at every field order, while Q2 and Q3 led to different meshes. The comparison therefore includes the effect of refinement. P1 uses the same Q1 run in both columns.
+
+![RCS accuracy and production solve times for straight and automatically selected geometry](geometry.png)
+
+| Field | Auto | Q1 error | Auto error | CPU Q1 (s) | CPU auto (s) | CUDA auto (s) |
+|---|---|---:|---:|---:|---:|---:|
+| P1 | Q1 | 4.550% | 4.550% | 9.60 | 9.60 | 4.99 |
+| P2 | Q2 | 5.216% | 0.879% | 65.32 | 80.62 | 9.72 |
+| P3 | Q3 | 5.187% | 1.001% | 249.60 | 323.84 | 32.55 |
+| P4 | Q3 | 5.127% | 1.026% | 638.09 | 717.56 | 150.17 |
+
+The CPU runs used four OpenMP threads on an Intel Core i9-13900H. For each automatic geometry order, the CPU and CUDA runs had identical mesh hashes. The largest relative L2 difference in their complex far fields across all four orders was 5.56 × 10⁻¹⁶. The CPU-only straight-sided controls at P2–P4 have no paired CUDA run in this study.
+
+## Reproduce the order study
+
+Run from the repository root in fresh directories. Omit `--gpu 0` for OpenMP. Add `--no-refinement` to the runner for a separate fixed-mesh control. The order plotter expects adaptive runs. Without `--runs`, it redraws the checked-in data.
+
+```console
+python -m testing.dgtd.pec_sphere.run_orders --modes subgrid --gpu 0 --output runs/subgrid_pec_sphere/orders
+python -m testing.dgtd.pec_sphere.run_orders --modes subgrid --linear-controls --output runs/subgrid_pec_sphere/cpu
+python -m testing.dgtd.pec_sphere.plot_orders --mode subgrid --runs runs/subgrid_pec_sphere/orders runs/subgrid_pec_sphere/cpu --output runs/subgrid_pec_sphere/figures
+```
+
+For a single case, run `python -m testing.dgtd.subgrid_pec_sphere.run_dgtd --order 2 --gpu 0`. Use `--geometry-order 1` for straight tetrahedra, `--no-mesh-refinement` to disable the pilot or `--empty` for a vacuum control. Use a separate output directory for each case.
+
+## Interface matching at P2/Q2
+
+The five pilots independently selected the same mesh and the same time levels. The 404 electric elements at h and 968 at 2h advanced on identical schedules. The shared Yee edges and adjacent magnetic samples stayed on the fine clock, with 16 fine steps per host step. A separate 3:1 refined Yee subgrid voxelized the sphere. All six runs used the same host time step, excitation and exterior observation surface.
+
+![Angular RCS errors, band RMS and H-plane cuts against Mie theory](comparison.png)
+
+| Requested setting or reference | Resolved interface | Exterior Yee rows | Band RMS error |
 |---|---|---:|---:|
-| `none` | Whitney | 1 | 3.680% |
-| `compact` | `compact` | 3 | 2.848% |
-| `broadband` | `broadband` | 4 | 2.101% |
-| `broadband-phase` | `broadband-phase` | 4 | **2.017%** |
-| `auto` | `broadband` | 4 | 2.101% |
+| `none` | Whitney | 1 | 2.162% |
+| `compact` | Compact | 3 | 1.170% |
+| `broadband` | Broadband | 4 | 0.879% |
+| `broadband-phase` | Broadband with phase correction | 4 | **0.843%** |
+| `auto` | Broadband | 4 | 0.879% |
 | Refined Yee grid (3:1) | HSG | — | 9.121% |
 
-For this sphere, `broadband-phase` had the lowest angular error at all seven frequencies. It reduced the band RMS error by 45.2% relative to unmatched Whitney coupling and by 4.0% relative to `broadband`. The separate `auto` and `broadband` runs gave identical RCS samples and share one curve. The lower right panel shows the signed difference in dB where the H-plane curves nearly coincide. For the effect of incidence angle alone, see the [empty subgrid comparison](../subgrid_interface_matching/README.md).
+Broadband matching reduced the band RMS error by 59.3% relative to the Whitney interface. The optional phase correction reduced it by a further 4.1% for this axial illumination. The `auto` and `broadband` samples were identical at all angles and frequencies. To compare oblique plane waves in an empty box, see [interface matching](../subgrid_interface_matching/README.md).
 
-All six runs recorded 334 host samples at 4.815 ps intervals in double precision on an NVIDIA GeForce RTX 4070 Laptop GPU. The DG runs used the same mesh hash and 16 uniform Verlet substeps per host step. Mesh sizes and time steps can vary with the Gmsh version.
-
-## Reproduce the comparison
-
-Run from the repository root with a new output directory. Omit `--gpu 0` to use Cython/OpenMP.
+[Angular samples](comparison.csv) · [Run metadata](run_summary.csv)
 
 ```console
 python -m testing.dgtd.subgrid_pec_sphere.run_matching --gpu 0 --output runs/subgrid_pec_sphere/matching
 python -m testing.dgtd.subgrid_pec_sphere.plot --runs runs/subgrid_pec_sphere/matching --output runs/subgrid_pec_sphere/matching
 ```
 
-The runner writes a manifest and one HDF5 file per run. The plotter checks completion, requested and resolved profiles, mesh hashes, clocks and agreement between `auto` and `broadband`. Running the plotter without arguments redraws the figure from the [angular data](comparison.csv). The [run summary](run_summary.csv) records the interface settings, time steps, mesh hash, solver time and weakest incident spectral power relative to the band peak.
-
-For a single comparison, run `run_fdtd.py` and `run_dgtd.py` in the same output directory and pass it to the plotter with `--runs` and `--output`. The standalone benchmark driver defaults to `--interface-matching none` for the Whitney reference. The public `SubGridDGTD` default is `auto`. Pass `--order` to both the DG driver and plotter to change field order. Both solvers accept `--empty` for a vacuum control and `--geometry-only` to export their meshes.
-
-## Geometry and sampling
-
-The host spacing is 2.5 mm. A 3.5 GHz Ricker plane wave travels along +x with a z-polarized electric field. Both cases use a 1.6 ns record and six exterior Yee PML cells per side. The working box extends from 40 to 80 mm in each direction.
-
-- The DGTD subgrid advances its interface electric edges and adjacent Yee magnetic samples together using Störmer–Verlet integration. At full Courant the DGTD subgrid takes 16 fine steps per host step.
-- The FDTD reference uses the Yee-only `SubGridHSG` at full host Courant. Its 0.833 mm fine grid contains 48³ working cells and 102³ cells including the surrounding layers.
-
-At seven frequencies from 2 to 5 GHz, the angular error is the relative L2 difference in linear RCS over 61 angles in each of two principal planes. The band error is the RMS of those seven values. Each run uses its own discrete incident spectrum for normalization. The plotting script checks the time step, record length, coupling settings and finite scattering data before comparing results.
-
-## Effect of the host time step
-
-With unmatched Whitney coupling, reducing the DGTD host Courant factor to 0.5 on the same mesh gave **2.817%** band RMS error with 666 host samples. The local DG step stayed at 0.301 ps. The slow magnetic exchange filter was active at full Courant and inactive at half Courant.
-
-To reproduce the half-step check, keep the refined Yee reference at full Courant. Pass the same DGTD factor to the solver and the plotter.
-
-```console
-python testing/dgtd/subgrid_pec_sphere/run_fdtd.py --gpu 0 --output runs/pec_half
-python testing/dgtd/subgrid_pec_sphere/run_dgtd.py --gpu 0 --host-courant 0.5 --output runs/pec_half
-python testing/dgtd/subgrid_pec_sphere/plot.py --runs runs/pec_half --host-courant 0.5 --output runs/pec_half
-```
+The runner checks the mesh hash after each solve. If pilot decisions differ on another system, run again in a new directory with `--no-refinement` to hold the starting mesh fixed.
 
 ## Conductive and dispersive dielectric spheres
 
@@ -68,32 +95,9 @@ $$\epsilon_r^*(f)=\epsilon_\infty+\frac{\sigma}{j\omega\epsilon_0}+\frac{\Delta\
 
 The final term vanishes for the conductivity-only example. Both comparisons use the DGTD result and the corresponding analytical reference.
 
-| Dielectric sphere | P2 tetrahedra | Band RMS error vs Mie |
-|---|---:|---:|
-| Relative permittivity 4 and conductivity 0.1 S/m | 2,916 | 5.444% |
-| Debye pole with $\epsilon_\infty=2$, $\Delta\epsilon_r=2$ and $\tau=40$ ps | 2,916 | 5.932% |
-
 The [closed-cavity benchmark](../subgrid_stability/README.md) measures long-term energy stability in lossless media.
 
 ## Local time stepping
-
-Pass `--integrator lts-verlet` to both `run_dgtd.py` and `plot.py` for local stepping. The runner accepts `--lts-levels 1` through `--lts-levels 4` (default). Keep its results in a separate directory and use the same Yee reference for the PEC comparison. The uniform Verlet clock remains the default. With a nearly uniform mesh or a small subgrid, the extra updates across time groups can outweigh the savings.
-
-The following two-level CUDA runs with unmatched Whitney coupling (`--lts-levels 2`, double precision) used identical meshes and recording windows within each pair. Both integrators used 16 fine steps per Yee step for the full-Courant PEC case and eight at half Courant. The RCS error uses Mie theory as its reference. The last column compares the complex fields directly with uniform Verlet.
-
-| Target | Tetrahedra at the longer step | Verlet RCS error | LTS-Verlet RCS error | Relative field difference |
-| --- | ---: | ---: | ---: | ---: |
-| PEC, full Courant | 841 / 2,058 | 3.680% | 4.469% | 0.545% |
-| PEC, half Courant | 841 / 2,058 | 2.817% | 3.606% | 0.544% |
-| Conductive | 1,699 / 2,916 | 5.444% | 6.595% | 0.557% |
-| Debye | 1,419 / 2,916 | 5.932% | 7.365% | 0.754% |
-
-For example, after the uniform Debye run above, use
-
-```console
-python testing/dgtd/subgrid_pec_sphere/run_dgtd.py --gpu 0 --integrator lts-verlet --lts-levels 2 --dielectric 2 --debye 2 40 --output runs/debye_lts
-python testing/dgtd/compare_integrators.py sphere runs/subgrid_pec_sphere/debye/dgtd_subgrid_p2.h5 runs/debye_lts/dgtd_subgrid_p2.h5
-```
 
 The [gap benchmark](run_gap.py) adds a 1.2 mm PEC cube 0.25 mm above the north pole of the sphere. Only a small part of the mesh needs the step imposed by the gap. The cube changes the scattering problem, so this comparison uses the complex exterior fields of the same geometry with uniform Verlet as its reference.
 
@@ -104,13 +108,3 @@ python testing/dgtd/subgrid_pec_sphere/run_gap.py --gpu 0 --output runs/subgrid_
 ```
 
 The runner checks the mesh hashes, host clocks and backends, then writes `comparison.json`. The relative difference is the L2 norm of the complex field difference divided by the uniform-step norm, using both polarizations, all angles and all seven frequencies. The timing ratio uses the solver loop. Choose a fresh directory for each timing repeat.
-
-All three double-precision TITAN RTX comparisons used 19,268 tetrahedra (SHA-256 prefix `2c62f9ea49d8`). Each timing pair includes a separate uniform Verlet control. Compare the timings within each pair.
-
-| LTS levels | Elements at `h` / `2h` / `4h` / `8h` | Fine steps per host step | Uniform | LTS | Relative field difference |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 2 | 27 / 19,241 / 0 / 0 | 52 | 40.91 s | 37.82 s | 0.0107% |
-| 3 | 27 / 1,574 / 17,667 / 0 | 56 | 43.84 s | 30.16 s | 0.0826% |
-| 4 | 27 / 1,574 / 16,082 / 1,585 | 64 | 33.64 s | 28.61 s | 0.2123% |
-
-Three levels saved the most time relative to the corresponding control. Two levels gave the closest agreement with uniform Verlet. At four levels, rounding the number of fine steps to fit complete blocks added work.

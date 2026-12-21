@@ -23,12 +23,12 @@ def case_parser(script, description):
     return parser
 
 
-def add_interface_matching(parser):
+def add_interface_matching(parser, default="none"):
     parser.add_argument(
         "--interface-matching",
         choices=INTERFACE_MATCHING,
-        default="none",
-        help="Yee interface matching (benchmark default: none for a fixed Whitney reference)",
+        default=default,
+        help="Yee interface matching (default: %(default)s)",
     )
 
 
@@ -46,14 +46,20 @@ def dgtd_parser(script, description, *, allow_subgrid=False):
     parser = case_parser(script, description)
     choices = ("auto",) + STANDALONE_INTEGRATORS
     add_lts_levels(parser)
+    parser.add_argument(
+        "--mesh-refinement",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Run the default mesh refinement pilot before the main solve",
+    )
     if allow_subgrid:
         choices += SUBGRID_INTEGRATORS
     parser.add_argument(
         "--integrator",
         choices=choices,
         default="auto",
-        help="Standalone default is rk4"
-        + (". Use verlet or lts-verlet with --coupled" if allow_subgrid else ""),
+        help="Standalone default is lts-ab3"
+        + (". Coupled default is lts-verlet" if allow_subgrid else ""),
     )
     return parser
 
