@@ -5,9 +5,9 @@ Using a DGTD subgrid
 Use a ``SubGridDGTD`` to fit a tetrahedral mesh around a localized object
 while keeping the rest of the scene on the Cartesian Yee grid. The
 tetrahedra exchange tangential fields with the Yee grid at the six faces
-of a rectangular box. The subgrid advances its tetrahedral fields,
-the electric edges on the box and the adjacent Yee magnetic samples
-together on the finer DG time step.
+of a rectangular box. The electric edges on the box and their adjacent
+Yee magnetic samples share the finest DG time step. By default,
+tetrahedra with a less restrictive stability limit can use longer steps.
 
 The Yee scene supplies the exterior absorbing boundary. A source can
 illuminate the object from the main grid or excite it at a feed in the
@@ -30,9 +30,9 @@ rows used by the automatically selected ``"broadband"`` profile.
 From the repository root, install the DGTD extra with
 ``python -m pip install -e ".[dgtd]"``. For NVIDIA CUDA use
 ``python -m pip install -e ".[cuda,dgtd]"`` with the gprMax CUDA
-toolchain. These commands run the supplied Gmsh model with a lossless
-sphere with automatic matching, geometric masses and phase correction,
-then a sphere with electric conductivity of 0.005 S/m. Append ``--gpu 0``
+toolchain. The following LTS-Verlet examples run a lossless sphere with automatic matching,
+geometric masses and phase correction, then a sphere with electric
+conductivity of 0.005 S/m. Append ``--gpu 0``
 to any command for CUDA. The default backend is Cython/OpenMP.
 
 The DGTD fields use double precision. The Yee fields follow
@@ -42,10 +42,10 @@ records or close CPU and CUDA comparisons.
 
 .. code-block:: console
 
-   python -m examples.features.subgrids.dgtd_sphere --output sphere
-   python -m examples.features.subgrids.dgtd_sphere --interface-matching none --output sphere_unmatched
-   python -m examples.features.subgrids.dgtd_sphere --interface-matching broadband-phase --output sphere_phase
-   python -m examples.features.subgrids.dgtd_sphere --conductivity 0.005 --output sphere_lossy
+   python -m examples.features.subgrids.dgtd_sphere --integrator lts-verlet --output sphere
+   python -m examples.features.subgrids.dgtd_sphere --integrator lts-verlet --interface-matching none --output sphere_unmatched
+   python -m examples.features.subgrids.dgtd_sphere --integrator lts-verlet --interface-matching broadband-phase --output sphere_phase
+   python -m examples.features.subgrids.dgtd_sphere --integrator lts-verlet --conductivity 0.005 --output sphere_lossy
 
 The example imports the air box and sphere from
 ``examples/features/subgrids/dgtd_sphere.geo``. The Python version below
@@ -91,6 +91,8 @@ subgrid. Read the two z components at the host sampling interval.
    with h5py.File("sphere.h5") as out:
        dg = out["dgtd"]
        print(dg.attrs["coupling"], dg.attrs["time_integrator"])
+       print(dg.attrs["order"], dg.attrs["geometry_order"], dg.attrs["curved_tetrahedra"])
+       print(np.unique(dg["element_time_stride"][:], return_counts=True))
        print(dg.attrs["interface_matching"], dg.attrs["interface_matching_reason"])
        print(dg.attrs["interface_matching_rows"], dg.attrs["phase_correction"])
        print(dg.attrs["tetrahedra"], dg.attrs["substeps_per_half_step"])
@@ -100,7 +102,7 @@ subgrid. Read the two z components at the host sampling interval.
        print(time_ns.shape, inside.shape, transmitted.shape)
 
 The ``coupling`` and ``time_integrator`` attributes read
-``"dgtd_subgrid"`` and ``"verlet"``. The attribute ``dt`` on the
+``"dgtd_subgrid"`` and ``"lts-verlet"``. The attribute ``dt`` on the
 file gives the Yee step. On ``/dgtd`` both ``dt`` and ``integration_dt``
 give the fine DG step. The other interface attributes record
 ``interior_flux="centered"``, ``interface_flux="alternating"``,
@@ -139,17 +141,26 @@ Placing and meshing the box
    Each matched coupling surface needs four straight Cartesian edges.
    The interior mesh follows the material geometry in either case.
 
+For the sphere above, ``DGTDMesh(geometry_order="auto")`` gives
+quadratic geometry with P2 fields. On generated meshes P1 uses linear
+geometry and P3 or P4 uses cubic geometry. Choose ``geometry_order=1``,
+``2`` or ``3`` to control the fit independently of the field order. A saved
+``.msh`` keeps its own order. The object can have curved faces while every
+triangle touching the Yee host must retain its affine map. This keeps
+the electric projection and magnetic return on the same planar
+triangles. See :ref:`dgtd-geometry-order` for import and validation.
+
 For :ref:`dgtd-mesh-refinement`, set ``mesh_refinement=True`` on the
-subgrid solver. A separate Yee model drives a short P1 Verlet pilot,
+subgrid solver. A separate Yee model drives a short P1 LTS-Verlet pilot,
 including sources outside the DGTD region. The main Yee grid spacing,
-host time step and ``match_yee`` choice stay fixed. The accepted mesh
+host time step, geometry order and ``match_yee`` choice stay fixed. The accepted mesh
 has its own DGTD substep count. The production run starts with fresh
 fields and material, port and PML histories. The additional pilot host
 requires memory and setup time, even for a small DGTD region.
 
 .. code-block:: python
 
-   region.add(g.DGTDSolver(time_integrator="lts-verlet", mesh_refinement=True))
+   region.add(g.DGTDSolver(mesh_refinement=True))
 
 To inspect the matched mesh before solving, run the following command.
 
@@ -229,7 +240,9 @@ The native sphere example uses the default full host Courant step.
 The DG solver has its own stability estimate, scaled by ``DGTDSolver(courant=...)`` (default
 0.75). It takes an integer number of fine substeps in each Yee half
 step. Smaller tetrahedra, a higher polynomial order, port backing or
-faster material response can increase that count. Choose P1 through P4
+faster material response can increase that count. On curved tetrahedra
+the empirical :ref:`wave step estimate <dgtd-curved-cfl>` also accounts
+for increases in the trace and gradient bounds. Choose P1 through P4
 with ``field_order``. The default is P2.
 
 The solver also checks how fast the shared electric edges can
@@ -241,26 +254,26 @@ and minimum tetrahedral limits in seconds. The actual
 substep ``dt`` can be shorter to satisfy the other limits and divide
 the Yee half step evenly.
 
-``DGTDSolver(time_integrator="auto")`` selects Störmer–Verlet
-(``"verlet"``) for every DGTD subgrid. The second option,
-``"lts-verlet"``, permits up to four local DG step sizes. Both methods support
-the same materials, sources, ports, walls and monitors. Both use the
+``DGTDSolver(time_integrator="auto")`` selects local time stepping with
+Störmer–Verlet (``"lts-verlet"``) for every DGTD subgrid. For a uniform
+DG step, select ``"verlet"``. Both methods support all interface matching
+profiles and the same materials, sources, ports, walls and monitors. Both use the
 Whitney trace and alternating flux on all six box faces. The
 interior DG flux is centered, with local jump damping inside a modal
 port's backing PML. The main grid controls the run duration through
 ``TimeWindow``.
 
-For a small refined feature such as a feed gap, try
+The following declaration makes the subgrid defaults explicit.
 
 .. code-block:: python
 
-   region.add(g.DGTDSolver(time_integrator="lts-verlet", lts_levels=4))
+   region.add(g.DGTDSolver(field_order=2, time_integrator="lts-verlet", lts_levels=4))
 
 The default four levels allow DG electric fields and their polarization
 states to advance at :math:`h,2h,4h,8h`. Here :math:`h` is the fine DG
 step. The longest local step must fit inside a **Yee half step**.
-Changing ``lts_levels`` leaves the host step and output times unchanged.
-One level gives uniform Verlet.
+Choose ``lts_levels`` from 1 to 4. Changing it leaves the host step
+and output times unchanged. One level gives uniform Verlet.
 
 The shared electric edges and adjacent exterior magnetic samples use
 the fine clock. Magnetic updates include contributions from all electric
@@ -356,7 +369,7 @@ The solver then reports an error if that profile cannot be used.
        p1=(0.036,) * 3, p2=(0.048,) * 3, interface_matching="broadband"
    )
    region.add(g.DGTDMesh(max_frequency=8e9, match_yee=False))
-   region.add(g.DGTDSolver(field_order=2, time_integrator="verlet"))
+   region.add(g.DGTDSolver(field_order=2))
 
 * Use ``"none"`` for the geometric Whitney reference. Even this option
   requires one eligible exterior layer.
@@ -375,9 +388,17 @@ The solver then reports an error if that profile cannot be used.
   or backscatter, compare with ``"broadband"`` on the same mesh. The
   phase correction can increase the error and is never automatic.
 
+The matching network works with both Verlet methods. Under LTS-Verlet,
+the shared electric edges and adjoining magnetic samples still exchange
+fields at every fine step. The remaining exterior rows keep the host
+step. A slower tetrahedron inside the box does not change the matching
+profile. The two automatic choices are independent. ``time_integrator``
+selects the DG stepping method and ``interface_matching`` selects the
+profile allowed by the Yee host.
+
 Matching requires a cubic, nondispersive Yee host at the full 3-D
-Courant step and uniform Verlet subcycling. For a reduced host step or
-``"lts-verlet"``, ``"auto"`` selects ``"none"``. Leave the indicated number
+Courant step. For a reduced host step, ``"auto"`` selects ``"none"``.
+Leave the indicated number
 of homogeneous, lossless, isotropic cells with :math:`\epsilon_r=\mu_r=1`
 between every box face and the boundary or PML for matched profiles.
 A material with these properties can have any name. A dielectric target
@@ -419,7 +440,8 @@ See :ref:`dgtd-interface-matching-theory` for their definitions.
 Choosing a profile for a finite box
 -----------------------------------
 
-The empty subgrid test compares the complex electric field with a
+The archived empty subgrid test used uniform Verlet. It compares
+the complex electric field with a
 uniform Yee run at seven frequencies spanning 6–10 cells per wavelength.
 Two upstream planes measure the relative field difference. It includes
 returns from the far face, edges and corners. Two downstream planes
@@ -480,10 +502,10 @@ to the surrounding Yee grid, whose PML absorbs it.
 
    python testing/dgtd/coaxial_monopole/run_dgtd.py --coupled --output .
 
-Use ``--integrator lts-verlet`` and a separate output directory to
-compare clocks on the same antenna. Add ``--through`` for a two-port
-line with an analytic transmission phase. With the default four levels,
-one P2 run of this line used 8,105, 2,873, 2,065 and 2,630 elements
+Use ``--integrator verlet`` and a separate output directory to compare
+uniform stepping with the LTS-Verlet default on the same antenna. Add
+``--through`` for a two-port line with an analytic transmission phase.
+In an archived four-level P2 run, this line used 8,105, 2,873, 2,065 and 2,630 elements
 at :math:`h,2h,4h,8h` respectively. The maximum transmission phase
 error was 0.0482° compared with 0.0494° for uniform Verlet.
 
@@ -636,7 +658,41 @@ box and the coupling boundary can record ``outputs=["rcs"]`` directly.
 The angles, polarization, material and meshing requirements are the same
 as for the :ref:`standalone source <dgtd-scattered-plane-wave>`.
 
-The PEC sphere benchmark compares all five matching settings and a
+The order study compares P1 through P4 against Mie theory. LTS-Verlet
+keeps the shared electric edges on the fine clock. Each run starts from
+the coarse preset and requests one automatic refinement pass. The
+selected meshes can differ between runs. The driver records the pilot
+decision, curved element count, time tiers, RCS errors and timing in
+``manifest.json``. Use a new output directory for each comparison.
+
+.. code-block:: console
+
+   python -m testing.dgtd.pec_sphere.run_orders --modes subgrid --gpu 0 --output runs/subgrid_pec_sphere/orders
+   python -m testing.dgtd.pec_sphere.run_orders --modes subgrid --linear-controls --output runs/subgrid_pec_sphere/cpu
+   python -m testing.dgtd.pec_sphere.plot_orders --mode subgrid --runs runs/subgrid_pec_sphere/orders runs/subgrid_pec_sphere/cpu --output runs/subgrid_pec_sphere/figures
+
+.. figure:: ../../testing/dgtd/subgrid_pec_sphere/orders.png
+   :alt: Error against Mie theory and the distribution of local steps for the DGTD subgrid
+
+   P2/Q2 achieved the lowest band RMS error (0.879%) in the subgrid
+   sweep. The subgrid results include propagation on the Yee grid
+   and transmission through the interface. Each run allowed four
+   levels, and the meshes used two.
+
+.. figure:: ../../testing/dgtd/subgrid_pec_sphere/geometry.png
+   :alt: Error and production solve times for linear and automatic geometry
+
+   With P2 fields, switching from Q1 to automatic geometry reduced the
+   error from 5.216% to 0.879%. The refinement pilot chose different
+   meshes for the two geometries. CPU and CUDA timings come from single
+   runs on a shared machine.
+
+For the :ref:`standalone order study <dgtd-sphere-orders>` in
+``testing/dgtd/pec_sphere``, use ``--modes standalone subgrid`` to
+exercise both domains with automatic local time stepping. Omit
+``--gpu 0`` in either study to use OpenMP.
+
+The separate PEC sphere matching benchmark compares all five settings and a
 3:1 refined Yee subgrid against Mie theory. All six runs use a 2.5 mm
 Yee host at full Courant, the same plane wave and the same observation
 cuts. Run the sweep in a fresh directory. Omit ``--gpu 0`` to use the CPU.
@@ -649,13 +705,16 @@ cuts. Run the sweep in a fresh directory. Omit ``--gpu 0`` to use the CPU.
 .. figure:: ../../testing/dgtd/subgrid_pec_sphere/comparison.png
    :alt: Angular and band RMS errors for each matching setting, with H-plane RCS and its difference from Mie theory.
 
-   Scattering by a 16 mm radius PEC sphere. Each frequency uses 61
+   LTS-Verlet comparison for a 16 mm radius PEC sphere.
+   Each frequency uses 61
    angles in each of two planes. The relative error uses linear RCS.
    The lower panels show the H-plane cut and its error in dB.
 
-On the same P2 mesh of 2,058 tetrahedra, the RMS of the seven angular
-errors from 2 to 5 GHz fell from 3.680% with ``"none"`` to 2.848% with
-``"compact"``, 2.101% with ``"broadband"`` and 2.017% with
+All five pilots selected the same P2/Q2 mesh. Of its 1,372 tetrahedra,
+489 were curved. LTS-Verlet advanced 404 electric elements at the fine
+step and 968 at twice that step. The RMS of the seven angular
+errors from 2 to 5 GHz fell from 2.162% with ``"none"`` to 1.170% with
+``"compact"``, 0.879% with ``"broadband"`` and 0.843% with
 ``"broadband-phase"``. The separate ``"auto"`` run selected
 ``"broadband"`` and reproduced its RCS at every sampled angle and
 frequency. The 3:1 refined Yee subgrid gave 9.121% RMS error.
@@ -671,7 +730,8 @@ from the HDF5 file. Use a separate directory for each material.
    python testing/dgtd/subgrid_pec_sphere/run_dgtd.py --gpu 0 --dielectric 2 --debye 2 40 --output runs/subgrid_pec_sphere/debye
    python testing/dgtd/subgrid_pec_sphere/plot.py --runs runs/subgrid_pec_sphere/debye --output runs/subgrid_pec_sphere/debye
 
-With P2 fields on 2,916 tetrahedra, the band RMS errors with uniform
+In the archived dielectric tests with P2 fields on 2,916 straight-sided
+tetrahedra, the band RMS errors with uniform
 Verlet were 5.444% for the conductive case and 5.932% for the Debye
 case. With two-level LTS-Verlet on the same meshes, they were 6.595% and
 7.365%, respectively. The relative differences in complex far fields
@@ -684,7 +744,28 @@ Field energy after the source switches off
 
 A short pulse excites a 60 mm closed PEC cavity. After the source
 switches off, the fields repeatedly cross the subgrid boundary.
-The following test compares all five interface settings at full
+A sphere of radius 6 mm inside a 24 mm DGTD box exercises the curved
+operators and broadband interface. The default refinement pilot retained
+the coarse mesh of 1,674 P2/Q2 tetrahedra. Of these, 367 were
+curved. LTS-Verlet used 40 fine steps per full-Courant Yee step.
+
+.. code-block:: console
+
+   python -m testing.dgtd.subgrid_stability.run_orders --gpu 0 --orders 2 --steps 50000 --interval 100 --output runs/cavity_sphere
+   python -m testing.dgtd.subgrid_stability.plot_orders --runs runs/cavity_sphere --output runs/cavity_sphere
+
+.. figure:: ../../testing/dgtd/subgrid_stability/sphere_energy.png
+   :alt: Field energy and discrete invariant in the cavity with a curved sphere
+
+   The field energy oscillates after the pulse. The peak sampled
+   relative deviation of the corrected invariant from the 2–6 ns median
+   was :math:`8.99\times 10^{-15}` over 50,000 host steps.
+   Each panel uses its own median and vertical scale.
+
+Vacuum cavity with different interface settings
+-----------------------------------------------
+
+The archived cavity study compares all five interface settings at full
 Courant on the same mesh of 384 P2 tetrahedra. The vacuum box spans
 eight host cells along each axis, so the phase correction acts at
 full strength. Each run checks the field energy and the time-discrete
@@ -713,19 +794,20 @@ lossless cavity over the recorded interval.
 Longer runs with Whitney coupling
 ---------------------------------
 
-The original two-cell box uses ``--interface-matching none``. At
+The archived long runs use the original two-cell box with
+``--interface-matching none``. At
 this width the phase correction would vanish. The first run uses
 vacuum, the second places a 3 mm lossless cube of relative permittivity
 4 inside the DG box, and the third uses a uniform Yee grid in vacuum.
 
 .. code-block:: console
 
-   python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0
-   python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --loaded
+   python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --lts-levels 2
+   python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --lts-levels 2 --loaded
    python testing/dgtd/subgrid_stability/run_fdtd.py --gpu 0
    python testing/dgtd/subgrid_stability/plot.py --runs runs/subgrid_stability --output runs/subgrid_stability
 
-.. figure:: ../../testing/dgtd/subgrid_stability/stability.png
+.. figure:: ../../testing/dgtd/subgrid_stability/stability_lts.png
    :alt: Ringdown energy histories for the vacuum and dielectric-loaded cavities.
 
    The vacuum traces overlap near 0.278 nJ. Circles mark the Yee
@@ -736,14 +818,13 @@ vacuum, the second places a 3 mm lossless cube of relative permittivity
 The field energy counts the DG volume once and clips the Yee dual
 volumes at the subgrid boundary. The maximum sampled relative
 deviation of the invariant from the
-2–6 ns median was :math:`1.33\times 10^{-15}` for both subgrid cases.
+2–6 ns median was :math:`1.33\times 10^{-15}` in vacuum and
+:math:`2.66\times 10^{-15}` with the dielectric.
 In the Yee-only control it was :math:`8.88\times 10^{-16}`. This check
 applies to closed, lossless, nondispersive models with centered fluxes.
 
-With ``--integrator lts-verlet --lts-levels 2`` the dielectric case used the longer
-step on 24 of 168 tetrahedra. Its maximum invariant deviation was
-:math:`2.66\times 10^{-15}` at the default host Courant factor of 0.5
-in this benchmark. On these two-cell meshes,
+The two-level LTS-Verlet run used the longer step on 24 of 168
+tetrahedra in the dielectric case. On these two-cell meshes,
 ``--host-courant 1`` activates the exchange filter. The loaded case
 then reached 2.889 µs with maximum deviations of
 :math:`1.67\times 10^{-15}` for Verlet and

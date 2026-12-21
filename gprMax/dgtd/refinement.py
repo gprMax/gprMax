@@ -10,6 +10,8 @@ import numpy as np
 from scipy.constants import c, physical_constants
 from scipy.spatial import cKDTree
 
+from .geometry import control_points, map_points
+from .reference import Simplex
 from .user_objects import DGTDMesh, DGTDMeshRefinement
 
 logger = logging.getLogger(__name__)
@@ -21,7 +23,13 @@ def pilot_settings(region, frequency):
     policy = region.solver.mesh_refinement
     if policy is True:
         policy = DGTDMeshRefinement()
-    mesh = DGTDMesh(policy.pilot_preset, max_frequency=frequency, match_yee=region.mesh.match_yee)
+    degree = region.mesh.geometry_order
+    mesh = DGTDMesh(
+        policy.pilot_preset,
+        max_frequency=frequency,
+        match_yee=region.mesh.match_yee,
+        geometry_order=min(region.solver.field_order, 3) if degree == "auto" else degree,
+    )
     solver = replace(
         region.solver,
         field_order=1,
@@ -100,6 +108,13 @@ class Pilot:
         self.ids = np.flatnonzero(active)
         self.accumulated = np.zeros(len(self.ids))
         self.inverse = op.inverse[self.ids].transpose(0, 2, 1)
+        self.curved = getattr(op, "curved", None)
+        if self.curved is not None:
+            rows = self.curved.lookup[self.ids]
+            self.mapped = np.flatnonzero(rows >= 0)
+            mass = self.curved.mass[rows[self.mapped]]
+            self.weights = mass / mass.sum(axis=(1, 2), keepdims=True)
+            self.gradient = self.curved.derivative[rows[self.mapped], :, :, 1:]
 
     def sample(self, fields, index):
         if index not in self.indices:
@@ -112,9 +127,19 @@ class Pilot:
         delta = values[:, 1:] - values[:, :1]
         delta[..., 3:] *= Z0
         if self.method == "divergence":
-            self.accumulated += np.trace(self.inverse @ delta[..., 3:], axis1=1, axis2=2) ** 2
+            indicator = np.trace(self.inverse @ delta[..., 3:], axis1=1, axis2=2) ** 2
         else:
-            self.accumulated += ((self.inverse @ delta) ** 2).sum(axis=(1, 2))
+            indicator = ((self.inverse @ delta) ** 2).sum(axis=(1, 2))
+        if self.curved is not None and len(self.mapped):
+            # Use the physical mean square of the projected derivative on
+            # mapped elements. Its value varies even for P1 reference fields.
+            grad = self.gradient @ delta[self.mapped, None]
+            if self.method == "divergence":
+                signal = np.trace(grad[..., 3:], axis1=1, axis2=3)[..., None]
+            else:
+                signal = grad.swapaxes(1, 2).reshape(len(self.mapped), 4, -1)
+            indicator[self.mapped] = (signal * (self.weights @ signal)).sum(axis=(1, 2))
+        self.accumulated += indicator
         self.count += 1
 
     def marks(self, fraction):
@@ -131,26 +156,61 @@ class Pilot:
 
 def _pec_triangles(mesh, spec):
     names = [spec.boundaries.get(str(name), name) == "pec" for name in mesh["tri_names"]]
-    faces = mesh["tri"][np.asarray(names, dtype=bool)[mesh["tri_group"]]]
+    ids = np.flatnonzero(np.asarray(names, dtype=bool)[mesh["tri_group"]])
     # Exclude native outer termination faces, including enclosing PEC boxes.
     if "termination_faces" in mesh:
         outer = set(map(tuple, np.sort(mesh["termination_faces"], axis=1)))
-        faces = faces[[tuple(f) not in outer for f in np.sort(faces, axis=1)]]
-    return faces
+        keys = np.sort(mesh["tri"][ids], axis=1)
+        ids = ids[[tuple(f) not in outer for f in keys]]
+    if "tri10" in mesh:
+        return mesh["tri10"][ids][:, [0, 6, 9, 1, 3, 7, 8, 5, 2, 4]]
+    if "tri6" in mesh:
+        # Three corners, then the nodes on edges 01, 12 and 20.
+        return mesh["tri6"][ids][:, [0, 3, 5, 1, 4, 2]]
+    return mesh["tri"][ids]
+
+
+def _centers(op, ids):
+    return map_points(op, ids, np.full((1, 4), 0.25))[:, 0]
 
 
 def edge_samples(vertices, faces, centers, reach, size):
     """Project nearby marks onto open PEC edges, excluding shared diagonals."""
     edges = np.vstack([faces[:, [i, (i + 1) % 3]] for i in range(3)])
-    edges, counts = np.unique(np.sort(edges, axis=1), axis=0, return_counts=True)
+    edges, first, counts = np.unique(
+        np.sort(edges, axis=1), axis=0, return_index=True, return_counts=True
+    )
     segments = vertices[edges[counts == 1]]
     if not len(segments):
         return None
     start, end = segments.transpose(1, 0, 2)
+    deviation = np.zeros(len(segments))
+    if faces.shape[1] > 3:
+        # Keep the local edge orientation for the two cubic interior nodes.
+        degree = 2 if faces.shape[1] == 6 else 3
+        ordered = np.vstack(
+            [
+                faces[:, [i, *range(3 + i * (degree - 1), 3 + (i + 1) * (degree - 1)), (i + 1) % 3]]
+                for i in range(3)
+            ]
+        )
+        nodes = vertices[ordered[first[counts == 1]]]
+        basis = Simplex(degree, 1)
+        control = basis.coeff @ (nodes - nodes[:, :1])
+        velocity = degree * np.diff(control, axis=1)
+        speed = np.linalg.norm(velocity, axis=2).max(axis=1)
+        # For an interval of width 1/q the chord error is at most
+        # max |X''| / (8 q^2). Keep marks close to a bow between nodes.
+        acceleration = (degree - 1) * np.diff(velocity, axis=1)
+        error = np.linalg.norm(acceleration, axis=2).max(axis=1) / (8 * degree**2)
+        deviation = np.repeat(error, degree)
+        # Use the short chords to locate marks, then sample the complete arc.
+        start = nodes[:, :-1].reshape(-1, 3)
+        end = nodes[:, 1:].reshape(-1, 3)
     direction = end - start
     lengths = np.linalg.norm(direction, axis=1)
     midpoints = cKDTree((start + end) / 2)
-    radius = lengths.max() / 2
+    radius = (lengths / 2 + deviation).max()
     selected = set()
     for point, limit in zip(centers, reach):
         ids = midpoints.query_ball_point(point, limit + radius)
@@ -159,11 +219,18 @@ def edge_samples(vertices, faces, centers, reach, size):
         offset = point - start[ids]
         t = (offset * direction[ids]).sum(axis=1) / lengths[ids] ** 2
         d = np.linalg.norm(offset - np.clip(t, 0, 1)[:, None] * direction[ids], axis=1)
+        d[d - deviation[ids] > limit] = np.inf
         nearest = d.argmin()
-        if d[nearest] <= limit:
+        if np.isfinite(d[nearest]):
             selected.add(ids[nearest])
     if not selected:
         return np.empty((0, 3))
+    if faces.shape[1] > 3:
+        samples = []
+        for i in sorted({j // degree for j in selected}):
+            t = np.linspace(0, 1, 1 + max(degree, int(np.ceil(speed[i] / size))))
+            samples.append(basis.basis(np.column_stack((1 - t, t))) @ nodes[i])
+        return np.vstack(samples)
     return np.vstack(
         [
             np.linspace(start[i], end[i], 1 + int(np.ceil(lengths[i] / size)))
@@ -175,8 +242,8 @@ def edge_samples(vertices, faces, centers, reach, size):
 def local_targets(policy, spec, base, pilot, ids, number):
     """Apply a local reduction relative to the requested physical size limits."""
     mesh = pilot.op.mesh
-    cells = pilot.op.xyz[ids]
-    centers = cells.mean(axis=1)
+    cells = control_points(pilot.op, ids)
+    centers = _centers(pilot.op, ids)
     sizes = json.loads(str(base.mesh["mesh_sizing"]))
     wall = min(
         sizes["materials"][name]["bulk_target_m"] for name in np.unique(pilot.op.volume_names[ids])
@@ -199,12 +266,18 @@ def local_targets(policy, spec, base, pilot, ids, number):
                 # Sample the requested surface inside each marked pilot footprint.
                 # Coarse chord midpoints can lie well inside a curved conductor.
                 triangles = base.mesh["vertices"][_pec_triangles(base.mesh, spec)]
-                tree = cKDTree(triangles.mean(axis=1))
+                if triangles.shape[1] == 10:
+                    centroid = triangles[:, -1]
+                elif triangles.shape[1] == 6:
+                    centroid = (-triangles[:, :3].sum(1) + 4 * triangles[:, 3:].sum(1)) / 9
+                else:
+                    centroid = triangles.mean(axis=1)
+                tree = cKDTree(centroid)
                 nearby = {i for group in tree.query_ball_point(centers, reach) for i in group}
                 if nearby:
                     patch = triangles[sorted(nearby)]
                     centers = np.vstack(
-                        (np.unique(patch.reshape(-1, 3), axis=0), patch.mean(axis=1))
+                        (np.unique(patch.reshape(-1, 3), axis=0), centroid[sorted(nearby)])
                     )
                     kind = "pec_surface"
     return kind, np.column_stack((centers, np.full(len(centers), size)))
@@ -240,7 +313,7 @@ def refine(policy, spec, base, simulate, prepare):
                 samples=pilot.count,
                 eligible=len(pilot.ids),
                 indicator=pilot.method,
-                marked_centers=pilot.op.xyz[ids].mean(axis=1),
+                marked_centers=_centers(pilot.op, ids),
                 scores=scores,
             )
             if not len(ids):

@@ -1029,7 +1029,7 @@ def _run(
             assert attrs["match_yee"] == match_yee
             assert attrs["coupling"] == "dgtd_subgrid"
             assert attrs["time_integrator"] == (
-                "verlet" if time_integrator == "auto" else time_integrator
+                "lts-verlet" if time_integrator == "auto" else time_integrator
             )
             assert attrs["interior_flux"] == "centered"
             assert attrs["substeps_per_half_step"] >= 1
@@ -1090,7 +1090,7 @@ def _single_cell_mesh(tmp_path):
 
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
-@pytest.mark.parametrize("integrator", ["auto", "lts-verlet"])
+@pytest.mark.parametrize("integrator", ["auto", "verlet"])
 def test_full_courant_high_permittivity_p4_subgrid(tmp_path, integrator):
     # The slow dielectric alone allows one substep, which destabilizes Verlet.
     fields = _run(
@@ -1263,7 +1263,7 @@ def test_gmsh_matching_faces_and_geometry_only_roundtrip(tmp_path, sizing):
 
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
-@pytest.mark.parametrize("method", ["auto", "lts-verlet"])
+@pytest.mark.parametrize("method", ["auto", "verlet"])
 def test_subgrid_fitted_impedance_sheet_relative_to_pec(tmp_path, method):
     geo = tmp_path / "sheet.geo"
     geo.write_text(SHEET)

@@ -18,7 +18,9 @@ def point(x, y, z):
     return tuple(0.048 + 0.001 * v for v in (x, y, z))
 
 
-def build_scene(antenna=True, coupled=False, order=2, integrator="auto", lts_levels=4):
+def build_scene(
+    antenna=True, coupled=False, order=2, integrator="auto", lts_levels=4, mesh_refinement=True
+):
     model = g.Scene()
     model.add(g.TimeWindow(time=1.2e-9 if antenna else 0.7e-9))
     model.add(g.OMPThreads(n=4))
@@ -30,7 +32,14 @@ def build_scene(antenna=True, coupled=False, order=2, integrator="auto", lts_lev
     ext = (30, 30, 30) if antenna else (12, 12, 18)
     bounds = dict(p1=point(*(-np.array(ext))), p2=point(*ext), id="feed")
     region = g.SubGridDGTD(**bounds) if coupled else g.DGTDDomain(**bounds)
-    region.add(g.DGTDSolver(field_order=order, time_integrator=integrator, lts_levels=lts_levels))
+    region.add(
+        g.DGTDSolver(
+            field_order=order,
+            time_integrator=integrator,
+            lts_levels=lts_levels,
+            mesh_refinement=mesh_refinement,
+        )
+    )
 
     def cylinder(radius, bottom, top, material):
         region.add(
@@ -123,7 +132,14 @@ if __name__ == "__main__":
             "through_cpu" if args.gpu is None else "through_cuda"
         )
     run_case(
-        build_scene(not args.through, args.coupled, args.order, args.integrator, args.lts_levels),
+        build_scene(
+            not args.through,
+            args.coupled,
+            args.order,
+            args.integrator,
+            args.lts_levels,
+            args.mesh_refinement,
+        ),
         args,
         stem,
     )

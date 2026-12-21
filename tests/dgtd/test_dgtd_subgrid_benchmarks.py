@@ -86,6 +86,13 @@ def test_clock_comparison_rejects_mismatched_runs(tmp_path, monkeypatch):
     assert data["runs"][1]["max_complex_s11_difference"] == pytest.approx(0.01)
     with pytest.raises(ValueError, match="one file per integrator"):
         compare_integrators.compare("line", paths[:1] * 2)
+    for key in ("interface_matching", "interface_matching_version", "phase_correction"):
+        with h5py.File(paths[1], "r+") as h:
+            h["dgtd"].attrs[key] = "other"
+        with pytest.raises(ValueError, match="interface"):
+            compare_integrators.compare("line", paths)
+        with h5py.File(paths[1], "r+") as h:
+            del h["dgtd"].attrs[key]
     with h5py.File(paths[1], "r+") as h:
         h["dgtd"].attrs["constitutive_axes_xyz"] = "[1, 2, 3]"
     with pytest.raises(ValueError, match="constitutive"):
@@ -184,6 +191,9 @@ def test_archived_pec_comparison_uses_same_full_host_step():
     profiles = {"none": 1, "compact": 3, "broadband": 4, "broadband-phase": 4, "auto": 4}
     assert set(summary.index) == {"fdtd_hsg", *profiles}
     dg = summary.loc[list(profiles)]
+    assert (dg.integrator == "lts-verlet").all() and (dg.lts_levels == 4).all()
+    assert (dg.geometry_order == 2).all() and (dg.curved_tetrahedra > 0).all()
+    assert dg.slow_tetrahedra.nunique() == 1 and (dg.slow_tetrahedra > 0).all()
     assert dg.mesh_hash.nunique() == dg.local_dt_s.nunique() == 1
     assert (dg.matching_version == 1).all()
     assert (summary.weakest_incident_db >= -40).all()
@@ -403,7 +413,7 @@ def test_cavity_rejects_mismatched_subgrid_settings(tmp_path, monkeypatch, chang
     report.update(change)
     (tmp_path / "case.json").write_text(json.dumps(report))
     with pytest.raises(ValueError, match="benchmark configuration"):
-        cavity.collect(tmp_path)
+        cavity.collect(tmp_path, "verlet")
 
 
 @pytest.mark.integration

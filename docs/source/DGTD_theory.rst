@@ -33,8 +33,9 @@ constructed from a Bernstein basis on equispaced barycentric nodes. There
 are :math:`N_p=(p+1)(p+2)(p+3)/6` nodes per tetrahedron. P1 through P4
 therefore carry 4, 10, 20 and 35 vector samples per field. Face neighbors
 share the geometry of their triangular face and retain separate field
-coefficients there. Increasing :math:`p` raises the field approximation
-order on the existing planar facets.
+coefficients there. The field order :math:`p` sets the accuracy of the
+reference polynomial. A separate order :math:`q` describes the map
+from the reference tetrahedron to the physical element.
 
 Write :math:`(\cdot,\cdot)_K` for the element volume integral. Integration
 by parts gives the strong form with a surface correction. For a vector
@@ -51,7 +52,7 @@ test polynomial :math:`\mathbf v` and outward unit normal :math:`\mathbf n`,
      - \int_{\partial K}\mathbf v\cdot
        [\mathbf n\times(\mathbf E^*-\mathbf E_h)]\,dA.
 
-Both :math:`M_{K,ij}=(\ell_i,\ell_j)_K` and the face mass :math:`M_f`
+For a straight element, both :math:`M_{K,ij}=(\ell_i,\ell_j)_K` and the face mass :math:`M_f`
 are obtained from polynomial integrals on a reference simplex and an
 affine map. If :math:`R_f` restricts volume values to face nodes, the
 lift :math:`M_K^{-1} R_f^T M_f` distributes the face correction among
@@ -59,6 +60,40 @@ the volume coefficients. The volume curl uses three reference derivative
 matrices and the inverse element Jacobian. This is the nodal Maxwell
 formulation described by
 `Hesthaven and Warburton <https://doi.org/10.1006/jcph.2002.7118>`_.
+
+Curved elements
+---------------
+
+Let :math:`\mathbf x=\Phi_K(\boldsymbol\xi)` be the degree-:math:`q` map
+through the geometry nodes. Write :math:`J=\partial\Phi_K/\partial\boldsymbol\xi`
+and :math:`w=|\det J|`. The solver interpolates Cartesian field
+components on the reference tetrahedron. The physical mass and derivative
+matrices for direction :math:`a` are
+
+.. math::
+
+   M_{ij} &= \int_{\widehat K}\ell_i\ell_j\,w\,d\boldsymbol\xi,\\
+   S_{a,ij} &= \int_{\widehat K}\ell_i
+     \sum_b (J^{-1})_{ba}\,\partial_b\ell_j\,w\,d\boldsymbol\xi,
+   \qquad D_a=M^{-1}S_a.
+
+The integrands have degree at most :math:`2p+3(q-1)` for the mass
+and :math:`2p-1+2(q-1)` for the derivative form. The volume rule
+integrates both. For a face, the cross product of its two map tangents
+gives the oriented area vector. The centered solver integrates this
+vector against the trace basis products during assembly. In particular,
+
+.. math::
+
+   S_a+S_a^T=\sum_f R_f^T\left[\int_f
+      \ell_i^f\ell_j^f n_a\,dA\right]_{ij}R_f .
+
+This identity connects the volume curl to the power exchanged at a face.
+An upwind penalty depends on the unit normal as well as the area vector.
+The solver evaluates it at common physical quadrature points on both
+sides of an interior face. Surface impedance histories use the quadrature
+points on the wall. Affine elements retain the reference operators even
+when other elements in the same mesh are curved.
 
 Directional and dispersive media
 ================================

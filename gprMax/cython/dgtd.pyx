@@ -5,6 +5,14 @@ from cython.parallel cimport prange
 
 
 cdef extern from "../dgtd/maxwell.h" nogil:
+    void dg_mapped_face(int, int, int, int, const int *, const int *,
+                        const int *, const int *, const double *, const double *, const double *,
+                        const int *, const double *, const double *, const double *, double *,
+                        double *, double *, const double *, const double *, const double *,
+                        int) noexcept
+    void dg_mapped_volume(int, int, int, int, const int *, const int *,
+                        const int *, const int *, const double *, const double *, const double *,
+                        const double *, const double *, const double *, double *) noexcept
     void dg_pml_cell(int, int, const int*, const double*, const int*, const double*,
                      const double*, double*, double*, double*, double*, int, double,
                      double, double) noexcept
@@ -145,6 +153,47 @@ def verlet_indexed(int threads, int nodes, const int[::1] elements,
             j = 6*(elements[i]*nodes + node) + offset
             for c in range(3):
                 state[j+c] += dt*rhs[j+c]
+
+
+# Node and neighbour maps here are packed by curved row and face.
+def mapped_face(int threads, int np, int nf, int nq,
+                  const int[::1] rows, const int[::1] cells, const int[::1] nodes,
+                  const int[::1] plus, const double[::1] basis, const double[::1] normal,
+                  const double[::1] medium, const int[::1] walls, const double[::1] coeff,
+                  const double[::1] mean, const double[::1] yee, double[::1] flux,
+                  double[::1] history, double[::1] scratch, const double[::1] state,
+                  const double[::1] past1, const double[::1] past2, int stage):
+    cdef int i, count = rows.shape[0]*4*nq
+    for i in prange(count, nogil=True, num_threads=threads, use_threads_if=count>=128, schedule="static"):
+        dg_mapped_face(i, np, nf, nq, &rows[0], &cells[0],
+                        &nodes[0], &plus[0], &basis[0], &normal[0], &medium[0],
+                        &walls[0], &coeff[0], &mean[0], &yee[0], &flux[0],
+                        &history[0], &scratch[0], &state[0], &past1[0], &past2[0],
+                        stage)
+
+
+def mapped_volume(int threads, int np, int nf, int nq,
+                  const int[::1] rows, const int[::1] cells, const int[::1] nodes,
+                  const int[::1] plus, const double[::1] gradient, const double[::1] lift,
+                  const double[::1] medium, const double[::1] state, const double[::1] yee,
+                  const double[::1] flux, double[::1] rhs):
+    cdef int i, count = rows.shape[0]*np
+    for i in prange(count, nogil=True, num_threads=threads, use_threads_if=count>=128, schedule="static"):
+        dg_mapped_volume(i, np, nf, nq, &rows[0], &cells[0],
+                        &nodes[0], &plus[0], &gradient[0], &lift[0], &medium[0],
+                        &state[0], &yee[0], &flux[0], &rhs[0])
+
+
+def indexed_faces(int threads, int np, int nf, const int[::1] elements,
+                  const int[::1] nodes, const int[::1] plus, const double[::1] geometry,
+                  const double[::1] medium, const int[::1] walls, const double[::1] coeff,
+                  const double[::1] state, const double[::1] yee, double[::1] flux,
+                  double[::1] history, double[::1] scratch, int stage):
+    cdef int i, count = elements.shape[0]*4*nf
+    for i in prange(count, nogil=True, num_threads=threads, use_threads_if=count>=128, schedule="static"):
+        dg_face(elements[i//(4*nf)]*4*nf+i%(4*nf), np, nf, &nodes[0], &plus[0],
+                        &geometry[0], &medium[0], &walls[0], &coeff[0], &state[0],
+                        &yee[0], &flux[0], &history[0], &scratch[0], stage)
 
 
 def ab_faces(int threads, int np, int nf, const int[::1] elements,

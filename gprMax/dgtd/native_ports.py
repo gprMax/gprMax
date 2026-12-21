@@ -146,9 +146,9 @@ def mode_indices(modes):
 
 def validate_modal_options(objects, field_order=4):
     """Check options even when a geometry-only run stops before constructing a backend."""
-    from .virtual_guide import configurations
-    from .vector_modes import port_order
     from .port_symmetry import symmetry_order
+    from .vector_modes import port_order
+    from .virtual_guide import configurations
 
     virtual = configurations(objects)
     for obj in objects:
@@ -213,37 +213,45 @@ def _modal_waveform(excitation, band, dt, iterations, waveforms, modes):
 
 
 def _gap(op, obj, axis):
+    from .geometry import control_points, mass_matrices, reference_points
+
     point = np.asarray(obj.point, dtype=float)
     if point.shape != (3,) or not np.all(np.isfinite(point)):
         raise ValueError("DG lumped terminal needs a finite 3D position")
-    local = np.einsum("kij,kj->ki", op.inverse, point - op.xyz[:, 0])
-    bary = np.column_stack((1 - local.sum(axis=1), local))
+    cells = np.arange(op.physical_count)
+    if obj.gap is not None:
+        cells = cells[op.volume_names[cells] == obj.gap]
+    hull = control_points(op, cells)
+    tol = 1e-8 * np.ptp(hull, axis=1)
+    candidates = cells[
+        np.all((point >= hull.min(axis=1) - tol) & (point <= hull.max(axis=1) + tol), axis=1)
+    ]
+    bary = reference_points(op, candidates, point)
     inside = np.all(bary >= -1e-8, axis=1)
-    inside[op.physical_count :] = False
     if obj.gap is None:
         # The input gives one point. Choose the element whose interior most
         # strongly contains it (at a tie the Gmsh element index breaks ties).
         if not inside.any():
             raise ValueError("DG lumped terminal p1 is outside the mesh")
-        k = np.array([np.argmax(bary[: op.physical_count].min(axis=1))])
+        k = candidates[inside][[np.argmax(bary[inside].min(axis=1))]]
     else:
-        k = np.flatnonzero(op.volume_names[: op.physical_count] == obj.gap)
-        if not k.size or not inside[k].any():
+        k = cells
+        if not inside.any():
             raise ValueError(f"DG lumped terminal point must lie in physical volume {obj.gap!r}")
-    length = np.ptp(op.xyz[k, :, axis])
-    jac = np.abs(np.linalg.det(op.xyz[k, 1:] - op.xyz[k, :1]))
-    return k, length, jac
+    geometry = getattr(op, "geometry_nodes", None)
+    length = np.ptp((op.xyz if geometry is None else geometry)[k, :, axis])
+    return k, length, mass_matrices(op, k).sum(axis=1)
 
 
 def _terminal_rows(op, obj):
     if obj.polarisation.lower() not in ("x", "y", "z"):
         raise ValueError("DG terminal polarisation must be x, y or z")
     axis = "xyz".index(obj.polarisation.lower())
-    k, length, jac = _gap(op, obj, axis)
-    volume = jac.sum() / 6
+    k, length, integrals = _gap(op, obj, axis)
+    volume = integrals.sum()
     ids = 6 * (k[:, None] * op.n + np.arange(op.n)) + axis
     # V = -L <E_axis>. The reciprocal current lift does work V * I into the mesh.
-    measure = -length / volume * jac[:, None] * op.ref.mass.sum(axis=0)
+    measure = -length / volume * integrals
     inverse = op.bulk.inverse_mass(k)[:, axis] if op.bulk else op.medium[k, 0]
     response = -length / volume * np.broadcast_to(inverse[:, None], ids.shape)
     return (
@@ -663,12 +671,14 @@ class NativePorts:
             port.stage(time, a, b, dt)
 
     def assign_fast_elements(self, op, plan):
-        """Synchronize each terminal, both sides of a launch sheet and its PML."""
+        """Keep terminals and all modal feeds on the fine clock across study cases."""
         from .native_pml import AB_DAMPING_LIMIT
 
         for port in self.modal:
             plan.strides[port.elements] = 1
-            plan.strides[port.pml.node_ids // op.n] = 1
+            # Only the driven port adds its launch sheet to port.elements.
+            # Pin every backing so moving the drive leaves the tiers unchanged.
+            plan.strides[port.backing_elements] = 1
             if plan.dt > AB_DAMPING_LIMIT * port.pml.dt_limit * (1 + 8 * np.finfo(float).eps):
                 raise ValueError("DGTD port backing exceeds the AB3 damping limit")
         for port in self.networks:

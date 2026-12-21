@@ -26,9 +26,10 @@ SUBGRID = dict(
 )
 
 
-def check_case(case, report, path, integrator="verlet"):
+def check_case(case, report, path, integrator="lts-verlet"):
     """Reject mismatched source pulses, solver settings and incomplete trajectories."""
     loaded = case == "loaded"
+    sphere = case == "sphere"
     courant = report.get("host_courant")
     if courant not in (0.5, 1.0):
         raise ValueError(f"Unexpected host Courant factor in {path}")
@@ -39,15 +40,24 @@ def check_case(case, report, path, integrator="verlet"):
         dielectric_inclusion=loaded,
         pec_inclusion=False,
         precision="double",
-        source_frequency_hz=4e9 if loaded else 8e9,
-        source_stop_s=8e-10 if loaded else 4e-10,
+        source_frequency_hz=4e9 if loaded or sphere else 8e9,
+        source_stop_s=8e-10 if loaded or sphere else 4e-10,
     )
     if case != "yee":
         interface = dict(SUBGRID, time_integrator=integrator)
+        if sphere:
+            expected.update(
+                pec_sphere=True, sphere_radius_m=0.006, box_cells=8, source_index=[1, 6, 7]
+            )
+            interface.update(
+                order=report["order"],
+                geometry_order=report["geometry_order"],
+                curved_tetrahedra=report["curved_tetrahedra"],
+            )
         if "interface_matching" in report:
             profile = report["interface_matching"]
             rows = {"none": 1, "compact": 3, "broadband": 4, "broadband-phase": 4}
-            if profile not in rows or (profile != "none" and (courant != 1 or integrator != "verlet")):
+            if profile not in rows or (profile != "none" and courant != 1):
                 raise ValueError(f"Invalid interface matching in {path}")
             interface.update(
                 yee_trace="transverse-whitney" if rows[profile] == 4 else "whitney",
@@ -163,7 +173,7 @@ def collect_matching(runs):
         )
         if any(report.get(key) != value for key, value in expected.items()):
             raise ValueError(f"Inconsistent wide cavity configuration in {path}")
-        check_case("vacuum", report, path)
+        check_case("vacuum", report, path, "verlet")
         if profile == "broadband-phase":
             with h5py.File(path.with_suffix(".h5")) as h:
                 for component in ("E", "H"):
@@ -181,7 +191,7 @@ def collect_matching(runs):
     return pd.concat(frames, ignore_index=True), pd.DataFrame(summaries)
 
 
-def collect(runs, integrator="verlet"):
+def collect(runs, integrator="lts-verlet"):
     frames, summaries = [], []
     clock = None
     for case, (filename, *_) in CASES.items():
@@ -316,8 +326,10 @@ if __name__ == "__main__":
     )
     parser.add_argument("--output", type=Path)
     parser.add_argument("--matching", action="store_true", help="Compare the five wide-box profiles")
-    parser.add_argument("--integrator", choices=("verlet", "lts-verlet"), default="verlet")
+    parser.add_argument("--integrator", choices=("verlet", "lts-verlet"))
     args = parser.parse_args()
+    if args.integrator is None:
+        args.integrator = "verlet" if args.matching else "lts-verlet"
     output = args.output or args.runs or Path("figures/subgrid_stability") / args.integrator
     output.mkdir(parents=True, exist_ok=True)
     if args.matching and args.integrator != "verlet":

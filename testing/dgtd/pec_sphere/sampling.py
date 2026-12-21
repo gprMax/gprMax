@@ -17,11 +17,11 @@ RADIUS = 0.016
 
 def run_sphere(build_scene, args, solver):
     size = args.size_mm
-    if not np.isfinite(size) or size <= 0:
+    if size is not None and (not np.isfinite(size) or size <= 0):
         raise ValueError("--size-mm must be positive and finite")
     scene = build_scene(size)
     prefix = f"dg_p{scene.dgtd_domain.solver.field_order}" if solver == "dg" else solver
-    stem = f"{prefix}_{size:g}mm".replace(".", "p")
+    stem = f"{prefix}_coarse" if size is None else f"{prefix}_{size:g}mm".replace(".", "p")
     if getattr(args, "empty", False):
         stem += "_empty"
     args.output.mkdir(parents=True, exist_ok=True)
@@ -42,6 +42,8 @@ def run_sphere(build_scene, args, solver):
                 slow_tetrahedra=int(attrs.get("slow_tetrahedra", 0)),
                 lts_levels=int(attrs["lts_levels"]),
                 order=int(attrs["order"]),
+                geometry_order=int(attrs["geometry_order"]),
+                curved_tetrahedra=int(attrs["curved_tetrahedra"]),
                 tetrahedra=int(attrs["tetrahedra"]),
                 mesh_hash=str(attrs["mesh_sha256"]),
                 solve_seconds=float(attrs["time_loop_seconds"]),

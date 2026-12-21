@@ -1,5 +1,6 @@
 """PEC or dielectric sphere in a DGTD subgrid."""
 
+import argparse
 import math
 import sys
 from pathlib import Path
@@ -25,12 +26,14 @@ def build_scene(
     empty=False,
     *,
     spacing=SPACING,
-    boundary_size=0.004,
+    boundary_size=None,
+    mesh_refinement=True,
+    geometry_order="auto",
     host_courant=None,
-    integrator="verlet",
+    integrator="auto",
     lts_levels=4,
     match_yee=False,
-    interface_matching="none",
+    interface_matching="auto",
     azimuth=0,
     polar_angle=90,
     polarisation=90,
@@ -72,16 +75,27 @@ def build_scene(
                 )
             )
     region.add(g.Sphere(p1=CENTER, r=RADIUS, material_id=material))
+    sizing = (
+        dict(preset="coarse")
+        if boundary_size is None
+        else dict(preset="coarser", max_size=0.008, boundary_size=boundary_size)
+    )
     region.add(
         g.DGTDMesh(
-            preset="coarser",
+            **sizing,
             max_frequency=6e9,
-            max_size=0.008,
-            boundary_size=boundary_size,
+            geometry_order=geometry_order,
             match_yee=match_yee,
         )
     )
-    region.add(g.DGTDSolver(field_order=order, time_integrator=integrator, lts_levels=lts_levels))
+    region.add(
+        g.DGTDSolver(
+            field_order=order,
+            time_integrator=integrator,
+            lts_levels=lts_levels,
+            mesh_refinement=mesh_refinement,
+        )
+    )
     scene.add(region)
 
     return scene
@@ -90,14 +104,20 @@ def build_scene(
 if __name__ == "__main__":
     parser = case_parser(__file__, __doc__)
     parser.add_argument("--order", type=int, choices=range(1, 5), default=2)
+    parser.add_argument("--geometry-order", choices=("auto", "1", "2", "3"), default="auto")
     parser.add_argument("--empty", action="store_true", help="Fill the sphere with vacuum")
     parser.add_argument("--spacing-mm", type=float, default=2.5)
-    parser.add_argument("--boundary-mm", type=float, default=4.0)
+    parser.add_argument(
+        "--boundary-mm",
+        type=float,
+        help="Override the coarse preset with an 8 mm bulk cap and this wall size",
+    )
     parser.add_argument(
         "--host-courant", type=float, help="DGTD host factor (PEC 1.0, dielectric 0.5)"
     )
-    parser.add_argument("--integrator", choices=("verlet", "lts-verlet"), default="verlet")
+    parser.add_argument("--integrator", choices=("auto", "verlet", "lts-verlet"), default="auto")
     parser.add_argument("--match-yee", action="store_true")
+    parser.add_argument("--mesh-refinement", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument(
         "--azimuth",
         type=float,
@@ -132,7 +152,7 @@ if __name__ == "__main__":
         help="Debye permittivity increment and relaxation time in ps for --dielectric",
     )
     add_lts_levels(parser)
-    add_interface_matching(parser)
+    add_interface_matching(parser, default="auto")
     args = parser.parse_args()
     name = f"dgtd_subgrid_p{args.order}" + ("_empty" if args.empty else "")
     if not args.geometry_only and (args.output / (name + ".h5")).exists():
@@ -141,11 +161,13 @@ if __name__ == "__main__":
         args.order,
         args.empty,
         spacing=1e-3 * args.spacing_mm,
-        boundary_size=1e-3 * args.boundary_mm,
+        boundary_size=None if args.boundary_mm is None else 1e-3 * args.boundary_mm,
+        geometry_order="auto" if args.geometry_order == "auto" else int(args.geometry_order),
         host_courant=args.host_courant,
         integrator=args.integrator,
         lts_levels=args.lts_levels,
         match_yee=args.match_yee,
+        mesh_refinement=args.mesh_refinement,
         interface_matching=args.interface_matching,
         azimuth=args.azimuth,
         polar_angle=args.polar_angle,

@@ -46,14 +46,17 @@ def test_nonfinite_coupled_state_is_rejected(field):
 def test_solver_defaults_are_resolved_by_the_domain():
     bounds = dict(p1=(0.03,) * 3, p2=(0.06,) * 3)
     solver = g.DGTDSolver(field_order=3)
-    for cls, integrator in ((g.SubGridDGTD, "verlet"), (g.DGTDDomain, "rk4")):
+    for cls, integrator, courant in (
+        (g.SubGridDGTD, "lts-verlet", 0.75),
+        (g.DGTDDomain, "lts-ab3", 0.25),
+    ):
         region = cls(**bounds)
         region.add(g.Box(**bounds, material_id="free_space"))
         region.add(g.DGTDMesh(max_frequency=3e9))
         region.add(solver)
         spec = region.make_spec()
         assert spec.order == 3 and spec.time_integrator == integrator
-        assert spec.courant == 0.75
+        assert spec.courant == courant and spec.lts_levels == 4
 
 
 @pytest.mark.parametrize("value", [True, False, 0, 1.1, np.inf, np.nan, "auto"])
@@ -199,7 +202,8 @@ def test_dgtd_preview_separates_object_and_outer_faces(tmp_path, coupled):
             grid = h["VTKHDF"]
             role = grid["CellData/CellRole"][:]
             assert set(role) == {0, 1, 2}
-            np.testing.assert_array_equal(role == 0, grid["Types"][:] == 10)
+            np.testing.assert_array_equal(role == 0, grid["Types"][:] == 24)
+            np.testing.assert_array_equal(role != 0, grid["Types"][:] == 22)
             index = grid["Offsets"][:-1][role != 0, None] + np.arange(3)
             triangles = grid["Points"][:][grid["Connectivity"][:][index]]
             device = (abs(triangles - 0.04) < 0.006).all(axis=(1, 2))
@@ -246,7 +250,7 @@ def test_ab3_default_courant_damps_a_short_pec_tet(tmp_path, method, short_tet):
 
 @pytest.mark.parametrize(
     "method,levels",
-    [("rk4", 4), ("ab3", 4), ("lts-ab3", 1), ("lts-ab3", 2), ("lts-ab3", 3), ("lts-ab3", 4)],
+    [("rk4", 4), ("ab3", 4), ("lts-ab3", 1), ("lts-ab3", 2), ("lts-ab3", 3), ("auto", 4)],
 )
 def test_standalone_output_records_fitted_walls_and_fine_step(tmp_path, method, levels, short_tet):
     scene = g.Scene()
@@ -269,7 +273,9 @@ def test_standalone_output_records_fitted_walls_and_fine_step(tmp_path, method, 
         assert len(json.loads(dg.attrs["impedance_sha256"])["pec"]) == 64
         assert len(json.loads(dg["impedance_models"].asstr()[()])["pec"]["A"]) == 3
         np.testing.assert_array_equal(dg["volume_properties"][0], [1, 0, 1, 0])
-        expected = levels if method == "lts-ab3" else 1
+        resolved = "lts-ab3" if method == "auto" else method
+        assert dg.attrs["time_integrator"] == resolved
+        expected = levels if resolved == "lts-ab3" else 1
         stride = 1 << (expected - 1)
         assert dg.attrs["lts_levels"] == expected
         assert dg.attrs["integration_dt"] * stride == h.attrs["dt"]
@@ -285,7 +291,8 @@ def test_native_voltage_source_preserves_subgrid_integrator(integrator):
         g.VoltageSource(p1=(0.045,) * 3, polarisation="z", resistance=50, waveform_id="feed")
     )
     region.add(g.DGTDSolver(time_integrator=integrator))
-    assert region.make_spec().time_integrator == ("verlet" if integrator == "auto" else integrator)
+    resolved = "lts-verlet" if integrator == "auto" else integrator
+    assert region.make_spec().time_integrator == resolved
 
 
 @pytest.mark.parametrize("method", ["verlet", "lts-verlet"])
@@ -353,7 +360,9 @@ def test_dgtd_subgrid_rectangular_mesh_roundtrip(tmp_path):
         scene.add(g.OMPThreads(n=2))
         region = g.SubGridDGTD(*bounds)
         if stage == "build":
-            region.add(g.DGTDMesh(preset="coarse", max_frequency=2e9, max_size=0.008))
+            region.add(
+                g.DGTDMesh(preset="coarse", max_frequency=2e9, max_size=0.008, geometry_order=1)
+            )
             scene.add(
                 g.GeometryView(
                     p1=(0, 0, 0),
@@ -570,7 +579,8 @@ def _run_coupled(
     region = g.SubGridDGTD(
         (0.036,) * 3, (0.048,) * 3, id="core", interface_matching=interface_matching
     )
-    if method == "lts-verlet":
+    resolved = "lts-verlet" if method == "auto" else method
+    if resolved == "lts-verlet":
         with geo.open("a") as cad:
             cad.write("Point(99)={2,2,2}; Point(100)={2.5,2,2}; Point{99,100} In Volume{1};\n")
     region.add(g.DGTDSolver(field_order=order, time_integrator=method))
@@ -641,9 +651,9 @@ def _run_coupled(
         assert ("yee_storage" in group) == (interface_matching != "none")
         assert group.attrs["interior_flux"] == "centered"
         assert group.attrs["magnetic_space"] == "nodal"
-        assert group.attrs["time_integrator"] == ("verlet" if method == "auto" else method)
+        assert group.attrs["time_integrator"] == resolved
         assert group.attrs["integration_dt"] == group.attrs["dt"]
-        if method == "lts-verlet":
+        if resolved == "lts-verlet":
             strides = group["element_time_stride"][:]
             # A graded mesh may skip an intermediate level.
             assert {1} < set(strides) <= {1, 2, 4, 8}
@@ -674,7 +684,7 @@ def _run_coupled(
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 @pytest.mark.parametrize("drive", ["host", "voltage", "hard", "line", "network"])
-@pytest.mark.parametrize("method", ["auto", "lts-verlet"])
+@pytest.mark.parametrize("method", ["auto", "verlet"])
 def test_coupled_api(tmp_path, drive, method):
     _run_coupled(tmp_path, drive, method=method)
 
@@ -696,14 +706,8 @@ def test_coupled_api_cuda(tmp_path, drive, order, gpu_device, method):
 
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
-@pytest.mark.parametrize(
-    "method,profile",
-    [
-        ("verlet", "none"), ("lts-verlet", "none"), ("verlet", "compact"),
-        *(("verlet", p) for p in BROADBAND_PROFILES),
-    ],
-    ids=("verlet", "lts-verlet", "compact", *BROADBAND_PROFILES),
-)
+@pytest.mark.parametrize("method", ["verlet", "lts-verlet"])
+@pytest.mark.parametrize("profile", ["none", "compact", *BROADBAND_PROFILES])
 @pytest.mark.parametrize("backend", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
 def test_single_precision_yee_exchange(tmp_path, request, method, profile, backend):
     """Exercise both directions across a single-precision Yee interface."""

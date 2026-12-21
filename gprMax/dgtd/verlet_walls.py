@@ -3,6 +3,8 @@
 import numpy as np
 from scipy import sparse
 
+from .geometry import face_geometry, mass_matrices
+
 
 def bind_walls(backend, op, state, rhs, step, backing, layers):
     """Bind the implicit magnetic part separately from the centered PEC trace."""
@@ -17,7 +19,7 @@ def bind_walls(backend, op, state, rhs, step, backing, layers):
             layer = VerletWalls(backend, op, state, rhs, step, overlap, layers)
             # Include the wall prediction in the upwind jump inside the
             # backing. Commit its history only after the corrected curl.
-            backing.trial[1].append(lambda: layer.apply(commit=False))
+            backing.wall_trial = layer
             walls.append(layer)
             mask &= ~overlap
     if mask.any():
@@ -140,6 +142,54 @@ def _local_response(op, count, faces, axes, scale, mass, impedance, half):
     return sparse.bsr_matrix((blocks, idx[:-1], idx), shape=(n * len(mass), m * len(mass)))
 
 
+def _mapped_response(op, elements, faces, counts, mass, z, half):
+    """Pair every physical wall quadrature sample with its mass-adjoint lift.
+
+    Eliminate the wall variables in the volume space. This keeps the dense
+    factorization at 3*n even on tetrahedra with several curved wall faces.
+    """
+    c = op.curved
+    owners = np.repeat(elements, counts[elements])
+    _, normal, area = face_geometry(op, owners, faces, c.bary)
+    axes = _tangents(normal)
+    weights = area * c.weights
+    indices = 6 * (owners[:, None] * op.n + op.ref.faces[faces])[:, :, None] + 3 + np.arange(3)
+    values = np.einsum("qj,kqac->kqajc", c.trace, axes)
+    columns = np.broadcast_to(indices[:, None, None], values.shape)
+    trace = sparse.csr_matrix(
+        (values.ravel(), columns.ravel(), np.arange(0, values.size + 1, 3 * op.nf)),
+        shape=(len(z), op.size),
+    )
+    trace.eliminate_zeros()
+    blocks = []
+    start = 0
+    for count in np.unique(counts[elements]):
+        select = np.flatnonzero(counts[elements] == count)
+        n, m = 3 * op.n, count * c.nq * 2
+        output = np.empty((len(select), n, m))
+        for first in range(0, len(select), 32):
+            ids = select[first : first + 32]
+            sl = slice(start, start + count * len(ids))
+            nodes = np.eye(op.n)[op.ref.faces[faces[sl]]]
+            basis = c.trace @ nodes
+            p = np.einsum("kqj,kqac->kqajc", basis, axes[sl]).reshape(-1, m, n)
+            weighted = p * (weights[sl][..., None] * z.reshape(-1, c.nq, 2)[sl]).reshape(-1, m, 1)
+            inv = np.linalg.inv(mass_matrices(op, elements[ids]))
+            lift = np.einsum("kij,kmjc->kicm", inv, weighted.reshape(-1, m, op.n, 3))
+            if mass.ndim == 2:
+                lift *= mass[ids, None, :, None]
+            else:
+                lift = np.einsum("kcij,kjcm->kicm", mass[ids], lift)
+            lift = lift.reshape(-1, n, m)
+            output[first : first + len(ids)] = -np.linalg.solve(np.eye(n) + half * (lift @ p), lift)
+            start = sl.stop
+        idx = np.arange(len(select) + 1, dtype=np.int32)
+        blocks.append(
+            sparse.bsr_matrix((output, idx[:-1], idx), shape=(n * len(select), m * len(select)))
+        )
+    return sparse.block_diag(blocks, format="csr"), trace
+
+
 class VerletWalls:
     """A magnetic shear with a passive, possibly dynamic, wall voltage."""
 
@@ -149,12 +199,36 @@ class VerletWalls:
         elements = elements[np.argsort(counts[elements], kind="stable")]
         local, faces = np.nonzero(mask[elements])
         owners = elements[local]
-        geometry = op.faces[owners, faces]
-        axes = _tangents(geometry[:, :3])
-        offsets = np.repeat(op.wall[owners, faces, 0], 2 * op.nf)
+        mapped = op.curved is not None and np.any(op.curved.lookup[elements] >= 0)
+        offsets = np.repeat(op.wall[owners, faces, 0], 2 * (op.curved.nq if mapped else op.nf))
         z, rows, maps, size = _wall_maps(op, offsets, step)
         half = 0.5 * step
         mass, corrections = _magnetic_response(op, elements, half, layers)
+        if mapped:
+            response, trace = _mapped_response(op, elements, faces, counts, mass, z, half)
+        else:
+            response, trace = self._affine_response(op, elements, faces, counts, mass, z, half)
+        self._bind(
+            backend,
+            op,
+            state,
+            rhs,
+            elements,
+            z,
+            half,
+            response,
+            trace,
+            corrections,
+            rows,
+            maps,
+            size,
+        )
+
+    @staticmethod
+    def _affine_response(op, elements, faces, counts, mass, z, half):
+        owners = np.repeat(elements, counts[elements])
+        geometry = op.faces[owners, faces]
+        axes = _tangents(geometry[:, :3])
         blocks = []
         for count in np.unique(counts[elements]):
             selected = counts[owners] == count
@@ -184,6 +258,24 @@ class VerletWalls:
             shape=(len(z), op.size),
         )
         trace.eliminate_zeros()
+        return response, trace
+
+    def _bind(
+        self,
+        backend,
+        op,
+        state,
+        rhs,
+        elements,
+        z,
+        half,
+        response,
+        trace,
+        corrections,
+        rows,
+        maps,
+        size,
+    ):
         current, delta = backend.zeros(len(z)), backend.zeros(response.shape[0])
         self.observe = backend.matrix(trace, state, current)
         self.increment = backend.matrix(half * trace, rhs, current, bias=current)

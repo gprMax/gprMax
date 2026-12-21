@@ -153,6 +153,9 @@ def compare(case, paths):
                     "pml_thickness_m",
                     "impedance_sha256",
                     "boundaries",
+                    "interface_matching",
+                    "interface_matching_version",
+                    "phase_correction",
                 )
             )
         if not runs:
@@ -161,7 +164,7 @@ def compare(case, paths):
         elif config != identity or not np.isclose(duration, window, rtol=1e-12, atol=0):
             raise ValueError(f"{path} has a different mesh, order, backend or recording window")
         elif model != physics:
-            raise ValueError(f"{path} has different constitutive or boundary data")
+            raise ValueError(f"{path} has different constitutive, boundary or interface data")
         if any(
             old["time_integrator"] == result["time_integrator"]
             and old["lts_levels"] == result["lts_levels"]

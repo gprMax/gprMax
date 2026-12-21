@@ -13,6 +13,7 @@ from . import (
     _MeshSizing,
     _RegionSpec,
     _validate_courant,
+    _validate_geometry_order,
     _validate_interface_matching,
     _validate_lts_levels,
 )
@@ -38,6 +39,7 @@ class GmshGeometry:
 
     Physical volume names select materials. Physical surface names select PEC,
     PMC, SIBC, interior interfaces or Yee coupling. Maps override these names.
+    An imported .msh retains the linear, quadratic or cubic map stored in the file.
     length_scale converts CAD coordinates to metres. origin places the CAD
     origin in global metres: global_point = origin + length_scale * cad_point.
     """
@@ -61,6 +63,8 @@ class DGTDMesh:
     Explicit controls override the corresponding preset component. max_frequency
     is in Hz and defaults to the highest source/analysis band declared on the owner.
     min_size floors the requested target; Gmsh may make smaller elements to fit CAD.
+    geometry_order="auto" fits the CAD with the field degree up to cubic.
+    Supply 1, 2 or 3 to choose the geometry independently of the field order.
     """
 
     preset: str | None = "normal"
@@ -73,16 +77,18 @@ class DGTDMesh:
     max_size: float | None = None
     boundary_size: float | None = None
     match_yee: bool = False
+    geometry_order: str | int = "auto"
     presets = tuple(_PRESETS)
 
     def __post_init__(self):
+        _validate_geometry_order(self.geometry_order)
         if not isinstance(self.match_yee, bool):
             raise ValueError("DGTD match_yee must be a boolean")
         if self.preset is None:
             if any(
                 value is not None
                 for key, value in vars(self).items()
-                if key not in ("preset", "match_yee")
+                if key not in ("preset", "match_yee", "geometry_order")
             ):
                 raise ValueError(
                     "CAD-only mesh sizing cannot be combined with physics sizing overrides"
@@ -200,7 +206,7 @@ class DGTDMeshRefinement:
 class DGTDSolver:
     """Field degree (P1 through P4) and explicit time integration.
 
-    The default selects RK4 for a standalone domain and Verlet for a
+    The default selects LTS-AB3 for a standalone domain and LTS-Verlet for a
     DGTD subgrid, independently of the objects in the region. For lts-ab3
     and lts-verlet, lts_levels selects up to four dyadic step sizes (1–4).
     One level gives uniform stepping. Other integrators ignore this option.
@@ -432,6 +438,7 @@ class _Region:
             courant=self.solver.courant,
             mesh_sizing=sizing,
             match_yee=self.mesh.match_yee,
+            geometry_order=self.mesh.geometry_order,
             interface_matching=getattr(self, "interface_matching", "none"),
             bounds=None if self.p1 is None else (self.p1, self.p2),
         )
@@ -511,7 +518,7 @@ class DGTDDomain(_Region):
         choice = self.solver.time_integrator
         if choice in SUBGRID_INTEGRATORS:
             raise ValueError("Verlet integration requires a DGTD subgrid")
-        return "rk4" if choice == "auto" else choice
+        return "lts-ab3" if choice == "auto" else choice
 
 
 class SubGridDGTD(_Region):
@@ -527,7 +534,8 @@ class SubGridDGTD(_Region):
     "broadband-phase" adds a projected transmission delay to "broadband"
     for near-axial propagation through a finite box. It is opt-in.
     Matched profiles require cubic vacuum clearance, the full Yee Courant
-    step and uniform Verlet. Explicit selections never fall back.
+    step and a Verlet integrator. The matching rows remain on their usual
+    host and interface clocks under LTS. Explicit selections never fall back.
     DGTDMesh(match_yee=...) controls boundary triangulation independently.
     """
 
@@ -544,4 +552,4 @@ class SubGridDGTD(_Region):
         for obj in self.runtime_children:
             if type(obj) not in accepted:
                 raise ValueError(f"Unsupported object in coupled DGTD region: {type(obj).__name__}")
-        return "verlet" if choice == "auto" else choice
+        return "lts-verlet" if choice == "auto" else choice

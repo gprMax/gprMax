@@ -13,16 +13,17 @@ from gprMax.vtkhdf_filehandlers.vtk_unstructured_grid import VtkUnstructuredGrid
 from gprMax.vtkhdf_filehandlers.vtkhdf import VtkCellType
 
 from .bulk import mapped_materials
+from .reference import Simplex
 from .virtual_guide import write_guide_ranges
 
 
-def _box_boundary(points, triangles, bounds):
+def _box_boundary(points, triangles, bounds, geometry_nodes=None):
     """Recognise a complete Cartesian enclosure when native CAD labels are absent."""
     # Imported meshes lack the native CAD ancestry. A face on a bounding
     # plane alone is insufficient (e.g. the end of a cylindrical device).
     span = bounds[1] - bounds[0]
     on_plane = np.abs(points[:, None, :] - bounds) <= 1e-10 * span
-    faces = on_plane[triangles].all(axis=1)
+    faces = on_plane[triangles if geometry_nodes is None else geometry_nodes].all(axis=1)
     outer = faces.any(axis=(1, 2))
     a, b, c = points[triangles[outer]].transpose(1, 0, 2)
     area = np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2
@@ -61,6 +62,8 @@ class MeshOutput:
             "length_scale": spec.length_scale,
             "origin": spec.origin,
             "order": spec.order,
+            "geometry_order": op.geometry_order,
+            "curved_tetrahedra": 0 if op.curved is None else len(op.curved.ids),
             "tetrahedra": op.k,
             "physical_tetrahedra": op.physical_count,
             "nodes_per_element": op.n,
@@ -101,24 +104,42 @@ class MeshOutput:
             # Imported coupling groups can be renamed by GmshGeometry.boundaries.
             coupling = np.array([self.walls[name] == "yee" for name in self.mesh["tri_names"]])
             return coupling[self.mesh["tri_group"][: len(triangles)]]
-        physical = self.op.xyz[: self.op.physical_count]
+        physical = self.op.xyz if self.op.geometry_nodes is None else self.op.geometry_nodes
+        physical = physical[: self.op.physical_count]
         bounds = np.stack((physical.min(axis=(0, 1)), physical.max(axis=(0, 1))))
-        return _box_boundary(self.mesh["vertices"], triangles, bounds)
+        nodes = self.mesh.get("tri10", self.mesh.get("tri6"))
+        if nodes is not None:
+            nodes = nodes[: len(triangles)]
+        return _box_boundary(self.mesh["vertices"], triangles, bounds, nodes)
 
     def _write_vtkhdf(self, path, yee_grid):
         mesh = self.mesh
         npoints, ntet, ntri, nwalls = mesh["preview_counts"]
         counts = (ntet, ntri)
-        types = np.repeat(np.array([VtkCellType.TETRA, VtkCellType.TRIANGLE], np.uint8), counts)
         dimensions = np.repeat(np.array([3, 2], np.uint8), counts)
         triangles = mesh["tri"][:ntri]
         roles = np.zeros(ntet + ntri, dtype=np.uint8)
         roles[ntet:] = np.where(self._outer_triangles(triangles), 2, 1)
-        connectivity = np.concatenate((mesh["tet"][:ntet].ravel(), triangles.ravel()))
+        # VTK orders the corner, oriented edge and face nodes separately.
+        if "tet20" in mesh:
+            cells = mesh["tet20"][
+                :ntet, [0, 10, 16, 19, 1, 4, 11, 13, 7, 2, 3, 9, 12, 15, 17, 18, 6, 14, 8, 5]
+            ]
+            triangles = mesh["tri10"][:ntri, [0, 6, 9, 1, 3, 7, 8, 5, 2, 4]]
+            kinds = (VtkCellType.LAGRANGE_TETRAHEDRON, VtkCellType.LAGRANGE_TRIANGLE)
+        elif "tet10" in mesh:
+            cells = mesh["tet10"][:ntet, [0, 4, 7, 9, 1, 5, 2, 3, 6, 8]]
+            triangles = mesh["tri6"][:ntri, [0, 3, 5, 1, 4, 2]]
+            kinds = (VtkCellType.QUADRATIC_TETRA, VtkCellType.QUADRATIC_TRIANGLE)
+        else:
+            cells = mesh["tet"][:ntet]
+            kinds = (VtkCellType.TETRA, VtkCellType.TRIANGLE)
+        types = np.repeat(np.array(kinds, np.uint8), counts)
+        connectivity = np.concatenate((cells.ravel(), triangles.ravel()))
         offsets = np.empty(len(types) + 1, dtype=np.int64)
         offsets[0] = 0
-        # A linear simplex of dimension d has d + 1 vertices.
-        np.cumsum(dimensions + 1, dtype=np.int64, out=offsets[1:])
+        widths = np.repeat([cells.shape[1], triangles.shape[1]], counts)
+        np.cumsum(widths, dtype=np.int64, out=offsets[1:])
 
         # Keep physical groups distinct even when several map to the same material.
         volumes, walls = mesh["tet_names"], mesh["tri_names"][:nwalls]
@@ -135,6 +156,7 @@ class MeshOutput:
             vtk.add_cell_data("Material", material_ids[groups])
             vtk.add_cell_data("TagID", groups + 1)
             vtk.add_field_data("gprMax_version", __version__)
+            vtk.add_field_data("geometry_order", self.metadata["geometry_order"])
             vtk.add_field_data("material_ids", list(materials))
             vtk.add_field_data("geometry_tag_ids", np.arange(1, len(labels) + 1, dtype=np.int32))
             vtk.add_field_data("geometry_tag_names", [*volumes, *walls])
@@ -156,6 +178,12 @@ class MeshOutput:
         write_guide_ranges(group, self.op)
         for key in ("vertices", "tet", "tri", "tet_group", "tri_group"):
             group.create_dataset(key, data=self.mesh[key], compression="gzip", shuffle=True)
+        for key, dim in (("tet10", 3), ("tri6", 2), ("tet20", 3), ("tri10", 2)):
+            if key in self.mesh:
+                nodes = group.create_dataset(
+                    key, data=self.mesh[key], compression="gzip", shuffle=True
+                )
+                nodes.attrs["barycentric_nodes"] = Simplex(self.op.geometry_order, dim).nodes
         for key in ("tet_names", "tri_names"):
             group.create_dataset(key, data=self.mesh[key].astype(object), dtype=h5py.string_dtype())
         group["vertices"].attrs["units"] = "m"

@@ -113,10 +113,13 @@ def run_study(tmp_path, method, gpu=None):
     with h5py.File(tmp_path / "demo_study.h5") as agg:
         s = agg["S"][:]
         assert s.shape == (3, 2, 2) and np.isfinite(s).all()
+    tiers = []
     for i in (1, 2):
         with h5py.File(tmp_path / f"demo{i}.h5") as h:
             assert h["dgtd"].attrs["time_integrator"] == method
             assert h["study"].attrs["GeometryReused"] == (i == 2)
+            if method == "lts-ab3":
+                tiers.append(h["dgtd/element_time_stride"][:])
             for p in (1, 2):
                 port = h[f"eigenmode_ports/port{p}"]
                 assert port.attrs["Tracking"] == "auto"
@@ -141,6 +144,10 @@ def run_study(tmp_path, method, gpu=None):
                 rtol=1e-7,
                 atol=1e-22,
             )
+    if tiers:
+        # Driving the other port changes the excitation, leaving the
+        # discrete operator used for the two scattering columns unchanged.
+        np.testing.assert_array_equal(tiers[0], tiers[1])
     return s
 
 

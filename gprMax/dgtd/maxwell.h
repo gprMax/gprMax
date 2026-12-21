@@ -147,17 +147,12 @@ DG_INLINE void dg_verlet_wall(int i, const int *rows, const double *maps,
  * E_t + Z q is the outgoing characteristic. The numerical flux preserves it
  * at material jumps and impedance walls. The Yee port prescribes E_t and
  * returns the DG magnetic current through the transpose surface integral. */
-DG_INLINE void dg_face_flux(int id, int np, int nf, const int *local_faces,
-    const int *plus, const double *faces, const double *medium,
-    const int *walls, const double *coeff, const double *state,
-    const double *yee, double *out, double *history, double *scratch, int stage)
+DG_INLINE void dg_point_flux(int np, int face, int j, int neighbor, const double *n,
+    const double *medium, const int *walls, const double *coeff, const double *u,
+    const double *v, double *out, double *history, double *scratch, int stage)
 {
-    int face = id / nf, elem = face / 4, j = id % nf;
-    int node = elem * np + local_faces[(face % 4) * nf + j];
-    const double *u = state + 6 * node, *n = faces + 4 * face;
-    double z = medium[5 * elem + 4], delta_e[3], delta_q[3];
+    double z = medium[5 * (face / 4) + 4], delta_e[3], delta_q[3];
     double en = n[0]*u[0] + n[1]*u[1] + n[2]*u[2];
-    int neighbor = plus[id];
     if (stage == 5 && (neighbor != -1 || walls[3*face+1] == 0)) return;
     for (int c = 0; c < 3; ++c) {
         int a = (c+1)%3, b = (c+2)%3;
@@ -165,7 +160,6 @@ DG_INLINE void dg_face_flux(int id, int np, int nf, const int *local_faces,
         double qm = n[b]*u[3+a] - n[a]*u[3+b];
         double outgoing = et + z*qm, star;
         if (neighbor >= 0) {
-            const double *v = state + 6*neighbor;
             double zr = medium[5*(neighbor/np)+4];
             double er = v[c] - n[c]*(n[0]*v[0]+n[1]*v[1]+n[2]*v[2]);
             double qr = n[b]*v[3+a] - n[a]*v[3+b];
@@ -176,7 +170,7 @@ DG_INLINE void dg_face_flux(int id, int np, int nf, const int *local_faces,
             }
             star = (outgoing - er + zr*qr) / (z + zr);
         } else if (neighbor <= -3) {
-            delta_e[c] = yee[3*(-3-neighbor)+c] - et;
+            delta_e[c] = v[c] - et;
             delta_q[c] = 0;  /* Alternating trace takes the DG magnetic field. */
             continue;
         } else if (walls[3*face] < 0) {
@@ -220,6 +214,19 @@ DG_INLINE void dg_face_flux(int id, int np, int nf, const int *local_faces,
     }
 }
 
+DG_INLINE void dg_face_flux(int id, int np, int nf, const int *local_faces,
+    const int *plus, const double *faces, const double *medium,
+    const int *walls, const double *coeff, const double *state,
+    const double *yee, double *out, double *history, double *scratch, int stage)
+{
+    int face = id / nf, j = id % nf, neighbor = plus[id];
+    int node = face / 4 * np + local_faces[(face % 4) * nf + j];
+    const double *v = neighbor >= 0 ? state + 6*neighbor :
+                      (neighbor <= -3 ? yee + 3*(-3-neighbor) : state);
+    dg_point_flux(np, face, j, neighbor, faces+4*face, medium, walls, coeff,
+                  state+6*node, v, out, history, scratch, stage);
+}
+
 DG_INLINE void dg_face(int id, int np, int nf, const int *local_faces,
     const int *plus, const double *faces, const double *medium,
     const int *walls, const double *coeff, const double *state,
@@ -231,18 +238,16 @@ DG_INLINE void dg_face(int id, int np, int nf, const int *local_faces,
 
 /* Exact ADE memory and endpoint, driven by a quadratic in the outgoing trace.
  * Each thread owns this oriented wall node, including on two-sided sheets. */
-DG_INLINE void dg_ab_wall(int id, int np, int nf, const int *local_faces,
-    const double *faces, const double *medium, const int *walls, const double *coeff,
-    const double *state, const double *past1, const double *past2,
-    double *history, double *scratch)
+DG_INLINE void dg_ab_point(int face, int j, const double *n, const double *medium,
+    const int *walls, const double *coeff, const double *state, const double *past1,
+    const double *past2, double *history, double *scratch)
 {
-    int face = id/nf, elem = face/4, j = id%nf;
+    int elem = face/4;
     const int *wall = walls + 3*face;
     int order = wall[1];
     if (!order) return;
-    int i = 6*(elem*np + local_faces[(face%4)*nf+j]);
-    const double *u[3] = {state+i, past1+i, past2+i};
-    const double *n = faces+4*face, *mean = coeff+wall[0]+1;
+    const double *u[3] = {state, past1, past2};
+    const double *mean = coeff+wall[0]+1;
     const double *transition = mean+order+3, *input = transition+order*order;
     for (int c=0; c<3; ++c) {
         int a=(c+1)%3, b=(c+2)%3, first=wall[2]+3*j*(order+1)+c;
@@ -265,7 +270,103 @@ DG_INLINE void dg_ab_wall(int id, int np, int nf, const int *local_faces,
     }
 }
 
-/* Mean of the nodal quadratic over a local step, or either half of a slow step. */
+DG_INLINE void dg_ab_wall(int id, int np, int nf, const int *local_faces,
+    const double *faces, const double *medium, const int *walls, const double *coeff,
+    const double *state, const double *past1, const double *past2,
+    double *history, double *scratch)
+{
+    int face = id/nf, j = id%nf;
+    int i = 6*(face/4*np + local_faces[(face%4)*nf+j]);
+    dg_ab_point(face, j, faces+4*face, medium, walls, coeff, state+i,
+                past1+i, past2+i, history, scratch);
+}
+
+/* A curved face is sampled in physical quadrature space. The shared Riemann
+ * solver and the wall ADE see the true normal and own one state per point. */
+DG_INLINE void dg_mapped_face(int id, int np, int nf, int nq, const int *rows,
+    const int *cells, const int *nodes, const int *plus, const double *basis,
+    const double *normal, const double *medium, const int *walls, const double *coeff,
+    const double *mean, const double *yee, double *flux, double *history, double *scratch,
+    const double *state, const double *past1, const double *past2, int stage)
+{
+    int r=rows[id/(4*nq)], f=(id/nq)%4, q=id%nq, k=cells[r], face=4*k+f;
+    int packed=4*r+f, pos=packed*nq+q;
+    int nb=plus[packed*nf];
+    int dynamic = walls[3*face+1] != 0;
+    if (stage==5 && !dynamic) return;
+    const double *n=normal+4*pos;
+    double u[6]={0}, v[6]={0}, h[3][6]={{0}};
+    for (int j=0; j<nf; ++j) {
+        int i=6*(k*np+nodes[packed*nf+j]), neighbor=plus[packed*nf+j];
+        double w=basis[q*nf+j];
+        for (int c=0; c<6; ++c) {
+            u[c]+=w*mean[i+c];
+            if (nb>=0) v[c]+=w*mean[6*neighbor+c];
+            else if (nb<=-3 && c<3) v[c]+=w*yee[3*(-3-neighbor)+c];
+            if (dynamic && stage==6) {
+                h[0][c]+=w*state[i+c];
+                h[1][c]+=w*past1[i+c];
+                h[2][c]+=w*past2[i+c];
+            }
+        }
+    }
+    if (dynamic && stage==6)
+        dg_ab_point(face,q,n,medium,walls,coeff,h[0],h[1],h[2],history,scratch);
+    dg_point_flux(np,face,q,nb,n,medium,walls,coeff,u,v,flux+6*pos,history,scratch,stage);
+}
+
+/* Derivatives contain M_K^{-1} S_K. The general lift acts on quadrature
+ * fluxes. For centered traces, integrate the oriented normal times the
+ * polynomial jump once during assembly and apply a cross product below. */
+DG_INLINE void dg_mapped_volume(int id, int np, int nf, int nq, const int *rows,
+    const int *cells, const int *nodes, const int *plus, const double *gradient,
+    const double *lift, const double *medium, const double *state, const double *yee,
+    const double *flux, double *rhs)
+{
+    int r=rows[id/np], i=id%np, k=cells[r];
+    const double *mat=medium+5*k, *field=state+6*k*np;
+    double val[6]={0};
+    for (int j=0; j<np; ++j) {
+        const double *g=gradient+3*((r*np+j)*np+i), *u=field+6*j;
+        for (int c=0; c<3; ++c) {
+            int a=(c+1)%3,b=(c+2)%3;
+            val[c]+=g[a]*u[3+b]-g[b]*u[3+a];
+            val[3+c]+=g[b]*u[a]-g[a]*u[b];
+        }
+    }
+    if (nq) {
+        for (int j=0; j<4*nq; ++j) {
+            double w=lift[(4*nq*r+j)*np+i];
+            for (int c=0; c<6; ++c) val[c]+=w*flux[6*(4*nq*r+j)+c];
+        }
+    } else {
+        for (int j=0; j<4*nf; ++j) {
+            const double *g=lift+3*((4*nf*r+j)*np+i), *u=field+6*nodes[j];
+            int other=plus[k*4*nf+j];
+            double de[3], dh[3];
+            if (other>=0) {
+                const double *v=state+6*other;
+                double z=mat[4], zr=medium[5*(other/np)+4];
+                for (int c=0;c<3;++c) {
+                    dh[c]=zr/(z+zr)*(v[c+3]-u[c+3]);
+                    de[c]=z/(z+zr)*(u[c]-v[c]);
+                }
+            } else {
+                for (int c=0;c<3;++c) {
+                    dh[c]=other==-2 ? -u[c+3] : 0;
+                    de[c]=other==-2 ? 0 : u[c]-(other<=-3 ? yee[3*(-3-other)+c] : 0);
+                }
+            }
+            for (int c=0; c<3; ++c) {
+                int a=(c+1)%3,b=(c+2)%3;
+                val[c]+=g[a]*dh[b]-g[b]*dh[a];
+                val[3+c]+=g[a]*de[b]-g[b]*de[a];
+            }
+        }
+    }
+    for (int c=0;c<6;++c)
+        rhs[6*(k*np+i)+c]=mat[c/3]*val[c]-mat[2+c/3]*field[6*i+c];
+}
 
 /* One DG volume node. Only reference differentiation and lift matrices are
  * stored. Affine metrics and constitutive coefficients are per tetrahedron. */

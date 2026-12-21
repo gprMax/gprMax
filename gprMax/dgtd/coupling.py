@@ -8,6 +8,7 @@ from scipy.sparse import coo_matrix, diags
 from scipy.spatial import cKDTree
 
 from gprMax import config
+
 from .matching import matching_candidates, transverse_transform
 from .yee_storage import YeeStorage
 
@@ -422,13 +423,16 @@ class YeeCoupling:
 
     def prepare_exchange(self, op, host_dt):
         """Configure the slow exchange and return the shared-edge angular frequency bound."""
+        from .geometry import face_lifts
+
         # Assemble just the shared-edge contribution to the DG magnetic rate.
         # For a face normal along axis d, the lift acts on -n x E*, using
         # the inverse permeability of the receiving magnetic component.
         tet, face = np.asarray(op.yee).T
         metric = op.faces[tet, face]
         axis = np.argmax(abs(metric[:, :3]), axis=1)
-        scale = metric[:, 3] * metric[np.arange(len(tet)), axis]
+        scale = metric[np.arange(len(tet)), axis]
+        physical_lift = face_lifts(op, tet, face)
         inv_mu = op.bulk.inverse_mass(tet)[:, 3:]
         nodes = tet[:, None] * op.n + np.arange(op.n)
         trace = np.arange(len(tet) * op.nf).reshape(-1, op.nf)
@@ -441,7 +445,7 @@ class YeeCoupling:
             factor = sign * scale * inv_mu[np.arange(len(tet)), h]
             rows[i] = (6 * nodes + 3 + h[:, None])[:, :, None]
             cols[i] = (3 * trace + e[:, None])[:, None, :]
-            values[i] = op.ref.lift[face] * factor[:, None, None]
+            values[i] = physical_lift * factor[:, None, None]
         lift = coo_matrix(
             (values.ravel(), (rows.ravel(), cols.ravel())), shape=(op.size, self.drive.shape[0])
         )
@@ -523,6 +527,8 @@ class YeeCoupling:
 
     def _samples(self, op, grid, magnetic):
         """Evaluate DG at interior Yee output locations; samples inside opaque holes are zero."""
+        from .geometry import control_points, reference_points
+
         keys, points = [], []
         for c in range(3):
             offset = np.eye(3)[c] / 2
@@ -539,13 +545,14 @@ class YeeCoupling:
             components = np.asarray(keys)[:, 0] + 3 * int(magnetic)
             tree = cKDTree(pts)
             assigned = np.zeros(len(pts), dtype=bool)
-            for k, xyz in enumerate(op.xyz[: op.physical_count]):
+            for k, xyz in enumerate(control_points(op, slice(op.physical_count))):
                 center = xyz.mean(0)
                 radius = np.linalg.norm(xyz - center, axis=1).max() * (1 + 1e-10)
                 rows = np.array(tree.query_ball_point(center, radius), dtype=int)
                 rows = rows[~assigned[rows]]
-                rst = (pts[rows] - xyz[0]) @ op.inverse[k].T
-                bary = np.column_stack((1 - rst.sum(1), rst))
+                if not len(rows):
+                    continue
+                bary = reference_points(op, np.full(len(rows), k), pts[rows])
                 inside = np.all(bary >= -1e-9, axis=1)
                 rows = rows[inside]
                 if len(rows):

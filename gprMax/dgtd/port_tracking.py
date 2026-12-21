@@ -13,13 +13,14 @@ from gprMax.eigenmode_tracking import (
     normalize_polarizations,
 )
 
-from .coupling import _quadrature
-
 
 def _features(fem, electric):
     # Cholesky embeds the exact triangle L2 product into Euclidean coordinates.
-    weighted = np.linalg.cholesky(fem.trace_mass).T @ electric
-    weighted *= np.sqrt(2 * fem.area)[:, None, None]
+    if fem.geometry is None:
+        weighted = np.linalg.cholesky(fem.trace_mass).T @ electric
+        weighted *= np.sqrt(2 * fem.area)[:, None, None]
+    else:
+        weighted = np.linalg.cholesky(fem.mass).swapaxes(-1, -2) @ electric
     x = weighted.reshape(len(electric), -1).T
     return x / np.linalg.norm(x, axis=0)
 
@@ -85,10 +86,9 @@ def _canonical(fem, electric):
 
 def _angular_moments(fem, frame, ids, m):
     """Use cos(m theta) and sin(m theta) moments when the mean E vanishes."""
-    bary, wt = _quadrature(fem.trace.order + m)
-    points = bary @ fem.symmetry.xy[fem.tri]
+    bary, points, wt = fem.symmetry.samples(fem, fem.trace.order + m)
     z = (points[..., 0] + 1j * points[..., 1]) ** m
-    tests = np.stack((z.real, z.imag)) * wt * fem.area[:, None]
+    tests = np.stack((z.real, z.imag)) * wt
     shape = fem.trace.basis(bary) @ fem.to_nodes
     for field in (frame.longitudinal_h, frame.longitudinal_e):
         values = (shape @ field[ids])[..., 0]

@@ -23,30 +23,29 @@ python testing/dgtd/coaxial_monopole/run_dgtd.py --gpu 0
 python testing/dgtd/coaxial_monopole/run_fdtd.py --gpu 0
 ```
 
-The default DGTD model uses a standalone domain. Add `--coupled` to run the same driven eigenmode port inside a DGTD subgrid with a half-Courant Yee host. The host PML surrounds the tetrahedral domain. The port retains its own local backing. The coupled run uses Verlet by default and writes `dgtd_subgrid.h5`. The standalone run uses RK4 by default and writes `dgtd.h5`.
+The default DGTD model uses a standalone domain. Add `--coupled` to run the same driven eigenmode port inside a DGTD subgrid with a half-Courant Yee host. The host PML surrounds the tetrahedral domain. The port retains its own local backing. The coupled run uses LTS-Verlet by default and writes `dgtd_subgrid.h5`. The standalone run uses LTS-AB3 by default and writes `dgtd.h5`.
 
-The standalone monopole partitions the vacuum at a half-width of 20 mm. This keeps tetrahedra that cross the 18 mm radiation surface clear of the PML starting at 21 mm. The checked-in comparison records its own mesh hashes. Use matching hashes for a time-integration comparison.
+The standalone monopole partitions the vacuum at a half-width of 20 mm. This keeps tetrahedra that cross the 18 mm radiation surface clear of the PML starting at 21 mm. The archived antenna results use fixed meshes with straight sides. The current P2 driver starts with a coarse Q2 mesh and runs the default refinement pilot. The integration controls below disable the pilot on both runs so each pair can use the same mesh. Check the mesh hashes before comparing.
 
 ### Compare local time stepping
 
 Run the standalone through-line in separate output directories. Omit `--through` for the radiating antenna.
 
 ```console
-python testing/dgtd/coaxial_monopole/run_dgtd.py --through --integrator rk4 --gpu 0 --output runs/line_rk4
-python testing/dgtd/coaxial_monopole/run_dgtd.py --through --integrator ab3 --gpu 0 --output runs/line_ab3
-python testing/dgtd/coaxial_monopole/run_dgtd.py --through --integrator lts-ab3 --gpu 0 --output runs/line_lts
-python testing/dgtd/compare_integrators.py line runs/line_rk4/through_cuda.h5 runs/line_ab3/through_cuda.h5 runs/line_lts/through_cuda.h5
+python testing/dgtd/coaxial_monopole/run_dgtd.py --no-mesh-refinement --through --lts-levels 1 --gpu 0 --output runs/line_one
+python testing/dgtd/coaxial_monopole/run_dgtd.py --no-mesh-refinement --through --integrator lts-ab3 --gpu 0 --output runs/line_lts
+python testing/dgtd/compare_integrators.py line runs/line_one/through_cuda.h5 runs/line_lts/through_cuda.h5
 ```
 
 Read `through_cuda.h5` from each directory with `spectra.load`. Compare the complex S11 and S21 arrays and the `time_loop_seconds` attribute on `/dgtd`. The local run also records `integration_dt`, `lts_levels`, `slow_tetrahedra` and the `element_time_stride` dataset. The launch, measurement and absorbing elements use the fine step. The standalone integrator options apply to both modeled and virtual port backings.
 
-The RK4 and four-level LTS-AB3 CUDA runs used the same 15,673-element P2 mesh (SHA-256 prefix `b8475e9ddadc`). Both gave a peak S11 of −64.19 dB and a maximum transmission phase error of 0.0230°. The largest absolute difference in complex S21 was 1.07 × 10⁻⁹. The local run assigned 5,765, 5,028, 2,194 and 2,686 elements to `h`, `2h`, `4h` and `8h` respectively.
+The archived four-level LTS-AB3 CUDA run on the 15,673-element P2 mesh (SHA-256 prefix `b8475e9ddadc`) gave a peak S11 of −64.19 dB and a maximum transmission phase error of 0.0230°. The solver assigned 5,765, 5,028, 2,194 and 2,686 elements to `h`, `2h`, `4h` and `8h` respectively.
 
 For the same test in a DGTD subgrid, use the two runs below. The port, its backing and the adjacent elements advance on the fine clock. Both runs record the port coefficients at the Yee time step.
 
 ```console
-python testing/dgtd/coaxial_monopole/run_dgtd.py --coupled --through --integrator verlet --gpu 0 --output runs/subgrid_line
-python testing/dgtd/coaxial_monopole/run_dgtd.py --coupled --through --integrator lts-verlet --gpu 0 --output runs/subgrid_line_lts
+python testing/dgtd/coaxial_monopole/run_dgtd.py --no-mesh-refinement --coupled --through --integrator verlet --gpu 0 --output runs/subgrid_line
+python testing/dgtd/coaxial_monopole/run_dgtd.py --no-mesh-refinement --coupled --through --integrator lts-verlet --gpu 0 --output runs/subgrid_line_lts
 python testing/dgtd/compare_integrators.py line runs/subgrid_line/subgrid_through_cuda.h5 runs/subgrid_line_lts/subgrid_through_cuda.h5
 ```
 
@@ -62,8 +61,8 @@ On the 15,673-element P2 subgrid mesh (SHA-256 prefix `a88afa345f13`), both meth
 For the radiating monopole comparison below (`--lts-levels 2`), both CUDA runs used 21,906 P2 tetrahedra (SHA-256 prefix `f50014a68182`) and 625 Yee samples. LTS-Verlet advanced 17,502 tetrahedra at twice the fine step. Relative to uniform Verlet, the largest absolute differences were 0.000369 in complex S11 and 0.0000102 in the normalized radiation cut.
 
 ```console
-python testing/dgtd/coaxial_monopole/run_dgtd.py --coupled --integrator verlet --gpu 0 --output runs/monopole_uniform
-python testing/dgtd/coaxial_monopole/run_dgtd.py --coupled --integrator lts-verlet --lts-levels 2 --gpu 0 --output runs/monopole_lts
+python testing/dgtd/coaxial_monopole/run_dgtd.py --no-mesh-refinement --coupled --integrator verlet --gpu 0 --output runs/monopole_uniform
+python testing/dgtd/coaxial_monopole/run_dgtd.py --no-mesh-refinement --coupled --integrator lts-verlet --lts-levels 2 --gpu 0 --output runs/monopole_lts
 python testing/dgtd/compare_integrators.py monopole runs/monopole_uniform/dgtd_subgrid.h5 runs/monopole_lts/dgtd_subgrid.h5
 ```
 

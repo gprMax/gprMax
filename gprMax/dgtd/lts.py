@@ -45,6 +45,14 @@ def terminal_rates(op, children):
     return rate
 
 
+def _physical_trace_bound(op):
+    peak = _trace_bound(op.ref, op.faces[:, :, 3])
+    if getattr(op, "curved", None) is not None:
+        cells = op.curved.ids
+        peak[cells] = np.maximum(peak[cells], op.curved.trace_peak)
+    return peak
+
+
 def rk_step_limit(op, children):
     """Share the RK stability allowance between the wave and the local load."""
     from .vector_port import backing_profile
@@ -67,7 +75,7 @@ def ab_step_limits(op, children, pml=None):
     if pml is not None:
         peak += pml.peak
     speed = np.sqrt(op.medium[:, 0] * op.medium[:, 1])
-    rate = speed * _trace_bound(op.ref, op.faces[:, :, 3])
+    rate = speed * _physical_trace_bound(op)
     rate += op.medium[:, 2:4].max(axis=1) + op.bulk.rate
     rate += terminal_rates(op, children) + peak
     # AB3 reaches -6/11 on the negative real axis. A slow tetrahedron
@@ -88,7 +96,7 @@ class TierMaxwell:
     def __init__(self, backend, op, flux, rhs, wall_storage):
         self.backend, self.op = backend, op
         self.flux, self.rhs, self.wall_storage = flux, rhs, wall_storage
-        if flux is not None:
+        if flux is not None and op.curved is None:
             self.faces = tuple(map(backend.buffer, (op.ref.faces, op.plus, op.faces)))
             self.medium = backend.buffer(op.medium)
             self.wall = backend.buffer(op.wall)
@@ -96,6 +104,23 @@ class TierMaxwell:
 
     def bind(self, group, fields, trace, dt, history=None):
         backend, op = self.backend, self.op
+        if op.curved is not None:
+            from .mapped import mapped_maxwell
+
+            return [
+                mapped_maxwell(
+                    backend,
+                    op,
+                    fields,
+                    trace,
+                    self.rhs,
+                    self.flux,
+                    self.wall_storage,
+                    group,
+                    dt,
+                    history,
+                )
+            ]
         elem = backend.buffer(group)
         if self.flux is None:
             return [
@@ -145,7 +170,7 @@ def backing_jump_limit(op, fast):
     speed = np.sqrt(op.medium[fast, 0] * op.medium[fast, 1])
     # Explicit midpoint reaches -2 on the real axis. Leave a margin for
     # the simultaneous curl and coordinate stretch on thin P1 elements.
-    return 1.8 / (speed * _trace_bound(op.ref, op.faces[fast, :, 3])).max()
+    return 1.8 / (speed * _physical_trace_bound(op)[fast]).max()
 
 
 def dyadic_strides(limits, dt, max_stride):

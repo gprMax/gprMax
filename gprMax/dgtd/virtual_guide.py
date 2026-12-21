@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from dataclasses import dataclass
+from itertools import combinations_with_replacement
 
 import numpy as np
 
@@ -69,6 +70,61 @@ def _aperture(mesh, physical_count, port):
     faces = np.argmin(on[owner], axis=1)
     triangles = tet[owner][on[owner]].reshape(-1, 3)
     return owner, faces, triangles, axis, sign, lo, hi, tol
+
+
+def _extrude_geometry(mesh, owners, faces, ids, layers, offset, lo, hi, tol):
+    """Extend the full aperture map through each conformal prism split.
+
+    Project each Lagrange node onto the aperture using the corner columns.
+    Oblique edges and internal triangular faces follow the same transverse
+    geometry as the aperture, including the nodes along curved conductors.
+    """
+    from .geometry import geometry_basis
+
+    degree = 3 if "tet20" in mesh else 2
+    ref = geometry_basis(degree)
+    tet = mesh[f"tet{ref.count}"]
+    xyz = mesh["vertices"]
+    base = np.unique(tet[owners[:, None], ref.faces[faces]])
+    if np.any((xyz[base] < lo - tol) | (xyz[base] > hi + tol)):
+        raise ValueError("High-order virtual port nodes must lie in the planar aperture")
+
+    # Represent a barycentric node by a sorted tuple of corner IDs with
+    # repetitions. For example, (a, a, b) is one third of the way from a to b.
+    def keys(points):
+        ordered = np.sort(np.ascontiguousarray(points), axis=-1)
+        return ordered.view(np.dtype((np.void, degree * ordered.dtype.itemsize)))[..., 0]
+
+    levels = np.vstack((ids, layers))
+    column = np.empty(len(xyz), dtype=int)
+    height = np.empty(len(xyz), dtype=int)
+    column[levels] = ids
+    height[levels] = np.arange(len(levels))[:, None]
+    positions = np.array(list(combinations_with_replacement(range(4), degree)))
+    columns = mesh["tet"][owners[:, None, None], positions[ref.faces[faces]]]
+    codes = keys(columns)
+    key_map = np.empty(len(xyz), dtype=codes.dtype)
+    key_map[tet[owners[:, None], ref.faces[faces]]] = codes
+    base = base[np.argsort(key_map[base])]
+    lookup = key_map[base]
+
+    # At integer levels reuse corner nodes previously appended by the
+    # linear extrusion. Supply all other nodes once per fractional level.
+    nodes = np.full((degree * len(layers) + 1, len(base)), -1, dtype=int)
+    nodes[0] = base
+    nodes[degree::degree, np.searchsorted(lookup, key_map[ids])] = layers
+    h, c = np.nonzero(nodes < 0)
+    nodes[h, c] = len(xyz) + np.arange(len(h))
+    new_xyz = xyz[base[c]] + (h[:, None] / degree) * offset
+    mesh["vertices"] = np.concatenate((xyz, new_xyz))
+    for key_in, basis in (("tet", ref), ("tri", ref.triangle)):
+        key_out = f"{key_in}{basis.count}"
+        cells = mesh[key_in][len(mesh[key_out]) :]
+        tuples = list(combinations_with_replacement(range(cells.shape[1]), degree))
+        corners = cells[:, tuples]
+        pos = np.searchsorted(lookup, keys(column[corners]))
+        extended = nodes[height[corners].sum(axis=2), pos]
+        mesh[key_out] = np.concatenate((mesh[key_out], extended))
 
 
 def attach_virtual_guides(mesh, spec, objects):
@@ -145,6 +201,8 @@ def attach_virtual_guides(mesh, spec, objects):
         mesh["tri_group"] = np.concatenate([mesh["tri_group"], *groups])
         mesh["tet"] = np.concatenate([mesh["tet"], *tets])
         mesh["tet_group"] = np.r_[mesh["tet_group"], np.tile(mesh["tet_group"][owners], 3 * length)]
+        if "tet10" in mesh or "tet20" in mesh:
+            _extrude_geometry(mesh, owners, faces, ids, layers, offset, lo, hi, tol)
         for i, (face, k) in enumerate(zip(base, owners)):
             key = tuple(face)
             if key in seams:

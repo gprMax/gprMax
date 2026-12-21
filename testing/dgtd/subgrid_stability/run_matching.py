@@ -36,7 +36,7 @@ def sweep(output, gpu, steps, interval):
             with patch("gprMax.dgtd.runtime.read_mesh", return_value=lattice):
                 report = run(
                     output / name, 2, steps, interval, gpu, host_courant=1.0,
-                    interface_matching=name, wide=True,
+                    interface_matching=name, wide=True, integrator="verlet",
                 )
             resolved = "broadband" if name == "auto" else name
             if (
