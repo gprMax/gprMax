@@ -496,19 +496,52 @@ class Model:
                 prepare_transmission_line_ports(grid)
                 prepare_magnetic_frill_ports(grid)
 
-        # Source stepping is applied immediately above, so enclosure is
-        # checked against the positions actually used by this model run.
-        if self.G.ntff_monitors:
+        grid = self.G
+        if getattr(grid, "dgtd", None) is not None:
+            from gprMax.dgtd.runtime import DGGeometry
+
+            # Include the HSG coupling surfaces in the choice of interface width.
+            grid.dgtd_hsg_bounds = [
+                (
+                    np.array((sg.i0, sg.j0, sg.k0)) - sg.is_os_sep,
+                    np.array((sg.i1, sg.j1, sg.k1)) + sg.is_os_sep,
+                )
+                for sg in self.subgrids
+            ]
+            if getattr(grid, "dgtd_geometry", None) is None:
+                grid.dgtd_geometry = DGGeometry.prepare(grid)
+            elif not grid.dgtd_geometry.link.can_reuse(grid):
+                # Moving sources can change the available exterior on a reused mesh.
+                grid.dgtd_geometry.bind_interface(grid)
+        # Check the actual moved sources and the resolved DG mesh bounds.
+        if grid.ntff_monitors:
             from gprMax.ntff.interface import validate_ntff_source_enclosure
 
-            validate_ntff_source_enclosure(self, self.G)
-
+            validate_ntff_source_enclosure(self, grid)
         self._output_geometry()
 
     def _output_geometry(self):
+        dgtd_output = False
+        if (
+            config.sim_config.args.geometry_only
+            and getattr(self.G, "dgtd_geometry", None) is not None
+        ):
+            output = config.get_model_config().output_file_path
+            path = output.with_name(f"{output.name}.dgtd.msh")
+            preview = path.with_suffix(".vtkhdf")
+            for view in self.geometryviews:
+                view.set_filename()
+                if view.filename.resolve() == preview.resolve():
+                    raise ValueError(
+                        f"Choose a distinct GeometryView filename for the Yee grid. {preview} is the DGTD mesh."
+                    )
+            self.G.dgtd_geometry.mesh_output.write_preview(path, yee_grid=self.G)
+            logger.info("Written DGTD geometry: %s and %s", path, preview)
+            dgtd_output = True
         if self.eigenmode_field_outputs:
-            from gprMax.eigenmode_field_output import write_eigenmode_fields
             from pathlib import Path
+
+            from gprMax.eigenmode_field_output import write_eigenmode_fields
 
             directory = Path(config.get_model_config().output_file_path).parent
             for filename, ports in self.eigenmode_field_outputs:
@@ -517,6 +550,7 @@ class Model:
         if (
             not self.geometryviews
             and not self.geometryobjects
+            and not dgtd_output
             and config.sim_config.args.geometry_only
         ):
             logger.warning(
@@ -795,6 +829,7 @@ class Model:
             or self.G.eigenmodeports
             or self.G.sar_monitors
             or any(grid.eigenmodeports for grid in self.subgrids)
+            or getattr(self.G, "dgtd_geometry", None) is not None
         ):
             write_hdf5_outputfile(config.get_model_config().output_file_path_ext, self.title, self)
 
@@ -884,7 +919,7 @@ class Model:
         if config.sim_config.general["solver"] == "cuda":
             mem_str = f" host + ~{humanize.naturalsize(solver.memused)} device"
         elif config.sim_config.general["solver"] == "opencl":
-            mem_str = f" host + unknown for device"
+            mem_str = " host + unknown for device"
 
         host_memory = _process_memory_bytes(self.p)
         host_memory_str = (
@@ -892,6 +927,6 @@ class Model:
         )
         logger.info(f"Memory used (estimated): {host_memory_str}{mem_str}")
         logger.info(
-            f"Time taken: "
+            "Time taken: "
             + f"{humanize.precisedelta(datetime.timedelta(seconds=solver.solvetime), format='%0.4f')}\n"
         )

@@ -1277,6 +1277,11 @@ class RationalNetworkPortOutput:
         group.create_dataset(
             "residues", data=np.asarray(self.terminal.model.residues, dtype=complex_dtype)
         )
+        self.write_datasets(group, result)
+
+    @staticmethod
+    def write_datasets(group, result):
+        """Write the common DGTD and FDTD network terminal result arrays."""
         datasets = {
             "time": result.time,
             "Vgenerator": result.generator_voltage,

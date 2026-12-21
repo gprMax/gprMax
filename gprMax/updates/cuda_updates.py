@@ -213,8 +213,8 @@ class CUDAUpdates(Updates[CUDAGrid]):
         self.knl_common = self.env.get_template("knl_common_cuda.tmpl").render(
             REAL=config.sim_config.dtypes["C_float_or_double"],
             DRUDELORENTZ=self.grid.drudelorentz,
-            N_updatecoeffsE=self.grid.updatecoeffsE.size,
-            N_updatecoeffsH=self.grid.updatecoeffsH.size,
+            N_updatecoeffsE=self.bulk_coefficients.updatecoeffsE.size,
+            N_updatecoeffsH=self.bulk_coefficients.updatecoeffsH.size,
             NY_MATCOEFFS=self.grid.updatecoeffsE.shape[1],
             NY_MATDISPCOEFFS=NY_MATDISPCOEFFS,
             NX_FIELDS=self.grid.nx + 1,
@@ -293,6 +293,8 @@ class CUDAUpdates(Updates[CUDAGrid]):
         # Set blocks per grid and initialise field arrays on GPU
         self.grid.set_blocks_per_grid()
         self.grid.htod_geometry_arrays()
+        if self.bulk_coefficients is not self.grid:
+            self.bulk_coefficients.ID_dev = self.grid.gpuarray.to_gpu(self.bulk_coefficients.ID)
         self.grid.htod_field_arrays()
         if self.grid.maxpoles > 0:
             self.grid.htod_dispersive_arrays()
@@ -1279,8 +1281,9 @@ class CUDAUpdates(Updates[CUDAGrid]):
         """
 
         # Check if coefficient arrays will fit on constant memory of GPU
+        coeff = self.bulk_coefficients
         if (
-            self.grid.updatecoeffsE.nbytes + self.grid.updatecoeffsH.nbytes
+            coeff.updatecoeffsE.nbytes + coeff.updatecoeffsH.nbytes
             > config.get_model_config().device["dev"].total_constant_memory
         ):
             device = config.get_model_config().device["dev"]
@@ -1293,8 +1296,8 @@ class CUDAUpdates(Updates[CUDAGrid]):
 
         updatecoeffsE = knlE.get_global("updatecoeffsE")[0]
         updatecoeffsH = knlH.get_global("updatecoeffsH")[0]
-        self.drv.memcpy_htod(updatecoeffsE, self.grid.updatecoeffsE)
-        self.drv.memcpy_htod(updatecoeffsH, self.grid.updatecoeffsH)
+        self.drv.memcpy_htod(updatecoeffsE, coeff.updatecoeffsE)
+        self.drv.memcpy_htod(updatecoeffsH, coeff.updatecoeffsH)
 
     def store_outputs(self, iteration):
         """Stores field component values for every receiver."""
@@ -1392,7 +1395,7 @@ class CUDAUpdates(Updates[CUDAGrid]):
             np.int32(self.grid.nx),
             np.int32(self.grid.ny),
             np.int32(self.grid.nz),
-            self.grid.ID_dev.gpudata,
+            self.bulk_coefficients.ID_dev.gpudata,
             self.grid.Hx_dev.gpudata,
             self.grid.Hy_dev.gpudata,
             self.grid.Hz_dev.gpudata,
@@ -1708,7 +1711,7 @@ class CUDAUpdates(Updates[CUDAGrid]):
                 np.int32(self.grid.nx),
                 np.int32(self.grid.ny),
                 np.int32(self.grid.nz),
-                self.grid.ID_dev.gpudata,
+                self.bulk_coefficients.ID_dev.gpudata,
                 self.grid.Ex_dev.gpudata,
                 self.grid.Ey_dev.gpudata,
                 self.grid.Ez_dev.gpudata,

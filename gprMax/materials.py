@@ -25,7 +25,14 @@ import gprMax.config as config
 logger = logging.getLogger(__name__)
 
 
-def validate_lorentz_pole(frequency_hz: float, damping_per_s: float, dt: float) -> None:
+def register_fdtd_poles(grid, poles):
+    """Size Yee recurrence arrays only for definitions owned by a Yee material table."""
+    if not getattr(grid, "dgtd_materials", False):
+        settings = config.get_model_config().materials
+        settings["maxpoles"] = max(settings["maxpoles"], poles)
+
+
+def validate_lorentz_pole(frequency_hz: float, damping_per_s: float, dt: float | None) -> None:
     """Validate a Lorentz pole for the recursive material formulation.
 
     Lorentz resonance frequencies are supplied in hertz, whereas the
@@ -42,9 +49,9 @@ def validate_lorentz_pole(frequency_hz: float, damping_per_s: float, dt: float) 
         raise ValueError("Lorentz resonance frequency must be positive")
     if damping_per_s < 0:
         raise ValueError("Lorentz damping coefficient must be non-negative")
-    if frequency_hz >= 1.0 / dt:
+    if dt is not None and frequency_hz >= 1.0 / dt:
         raise ValueError("Lorentz resonance frequency must be below 1 / dt")
-    if damping_per_s >= 1.0 / dt:
+    if dt is not None and damping_per_s >= 1.0 / dt:
         raise ValueError("Lorentz damping coefficient must be below 1 / dt")
 
     angular_frequency = 2.0 * np.pi * frequency_hz
@@ -57,7 +64,7 @@ def validate_lorentz_pole(frequency_hz: float, damping_per_s: float, dt: float) 
         raise ValueError("Lorentz damping coefficient must be below 2 * pi * resonance frequency")
 
 
-def validate_drude_pole(frequency_hz: float, collision_per_s: float, dt: float) -> None:
+def validate_drude_pole(frequency_hz: float, collision_per_s: float, dt: float | None) -> None:
     """Validate a Drude pole for the recursive material formulation."""
 
     if not np.isfinite(frequency_hz):
@@ -68,9 +75,9 @@ def validate_drude_pole(frequency_hz: float, collision_per_s: float, dt: float) 
         raise ValueError("Drude plasma frequency must be positive")
     if collision_per_s <= 0:
         raise ValueError("Drude collision frequency must be positive")
-    if frequency_hz >= 1.0 / dt:
+    if dt is not None and frequency_hz >= 1.0 / dt:
         raise ValueError("Drude plasma frequency must be below 1 / dt")
-    if collision_per_s >= 1.0 / dt:
+    if dt is not None and collision_per_s >= 1.0 / dt:
         raise ValueError("Drude collision frequency must be below 1 / dt")
 
 

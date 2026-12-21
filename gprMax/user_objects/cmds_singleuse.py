@@ -715,17 +715,33 @@ class PMLThickness(ModelUserObject):
     def hash(self):
         return "#pml_cells"
 
-    def __init__(self, thickness: Union[int, Tuple[int, int, int, int, int, int]]):
+    def __init__(self, thickness: Union[int, Tuple[int, int, int, int, int, int], None] = None, *, thickness_m=None):
         """Create a PMLThickness user object.
 
         Args:
             thickness: Thickness of the PML on all 6 sides or individual
                 sides of the model domain.
+            thickness_m: Physical thickness in metres, scalar or (x0, y0, z0,
+                xmax, ymax, zmax). On a Yee grid each thickness must align with a cell face.
         """
-        super().__init__(thickness=thickness)
+        if (thickness is None) == (thickness_m is None):
+            raise ValueError("Specify exactly one of thickness (cell count) and thickness_m (metres)")
+        if thickness_m is not None:
+            values = np.atleast_1d(thickness_m)
+            if (values.shape not in ((1,), (6,)) or values.dtype.kind not in "iuf"
+                    or not np.all(np.isfinite(values)) or np.any(values < 0)):
+                raise ValueError("thickness_m requires one or six finite non-negative lengths")
+            thickness_m = tuple(np.broadcast_to(values.astype(float), (6,)))
+        super().__init__(**({"thickness": thickness} if thickness_m is None else {"thickness_m": thickness_m}))
         self.thickness = thickness
+        self.thickness_m = thickness_m
 
     def build(self, model: Model):
+        if self.thickness_m is not None:
+            counts = np.asarray(self.thickness_m) / np.tile(model.G.dl, 2)
+            if not np.allclose(counts, np.rint(counts), rtol=0, atol=1e-7):
+                raise ValueError("Metric PML thickness must align with the Yee-cell faces")
+            return PMLThickness(tuple(np.rint(counts).astype(int))).build(model)
         if isinstance(self.thickness, (bool, str, bytes)):
             raise ValueError(f"{self} requires integer PML cell counts")
         if isinstance(self.thickness, Integral):
