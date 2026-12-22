@@ -132,6 +132,7 @@ class CUDA:
         self.module = updater.source_module(
             source.replace("YEE_REAL", real), options=config.sim_config.devices["nvcc_opts"]
         )
+        self.observation_module = None
         self.functions = {}
         self._tables = {}
         self._mapped = {}
@@ -149,7 +150,16 @@ class CUDA:
         if not count:
             return lambda *args: None
         if name not in self.functions:
-            fun = self.module.get_function(name)
+            module = self.module
+            if name.startswith("observe_"):
+                if self.observation_module is None:
+                    from pycuda.compiler import SourceModule
+
+                    self.observation_module = SourceModule(
+                        Path(__file__).with_name("observations.cu").read_text()
+                    )
+                module = self.observation_module
+            fun = module.get_function(name)
             fun.prepare("i" + signature)
             self.functions[name] = fun
         fun = self.functions[name]

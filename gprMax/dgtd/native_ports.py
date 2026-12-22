@@ -30,6 +30,7 @@ class _History:
     """Record resident scalars without transferring them at every sample."""
 
     def __init__(self, backend, values, iterations):
+        self.backend = backend
         self.width = values.size
         self.values = values
         self.history = backend.zeros(iterations * self.width)
@@ -57,6 +58,11 @@ class _History:
 
     def spectrum(self, frequencies, dt, start=0, stop=None):
         """Transform completed samples without losing the original time origin."""
+        if hasattr(self.history, "gpudata"):
+            from .cuda_observations import trace_dft
+
+            stop = self.history.size // self.width if stop is None else stop
+            return trace_dft(self.backend, self.history, self.width, frequencies, dt, start, stop)
         if hasattr(self.history, "trace_dft"):
             stop = self.history.size // self.width if stop is None else stop
             return self.history.trace_dft(self.width, frequencies, dt, start, stop)

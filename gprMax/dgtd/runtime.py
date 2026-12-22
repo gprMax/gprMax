@@ -226,7 +226,8 @@ class DGTDRuntime:
         self.ports = self.ntff = None
         self.incident = []
         self.pilot = getattr(grid, "dgtd_pilot", None)
-        self.field_monitors = self.pilot
+        self.cuda = backend if isinstance(backend, CUDA) else None
+        self.field_monitors = self.pilot.bind(backend) if self.pilot is not None else None
         self.host_dt = grid.dt
         self.line_e = self.line_h = ()
         if link.matching.phase_correction == "aperture":
@@ -468,6 +469,12 @@ class DGTDRuntime:
             )
 
     def validate_final_fields(self):
+        if self.cuda is not None:
+            from .cuda_observations import finite
+
+            if not finite(self.cuda, [self.state, self.boundary_h, *self.histories]):
+                raise FloatingPointError("Nonfinite field in coupled DGTD solution")
+            return
         # Scan on completion, with a bounded host buffer even on a large GPU mesh.
         for field in (self.state, self.boundary_h, *self.histories):
             if field is None:

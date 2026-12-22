@@ -153,7 +153,7 @@ def _advance(backend, op, medium, children, pml, h5):
         else None
     )
     monitors = (
-        pilot
+        pilot.bind(backend)
         if pilot is not None
         else FieldMonitors(op, backend, state, children, dt, steps, directory)
     )
@@ -235,6 +235,12 @@ def _advance(backend, op, medium, children, pml, h5):
             tick()
         if submit is not None and (i + 1) % 8 == 0:
             submit()
+    if pilot is not None and isinstance(backend, CUDA):
+        from .cuda_observations import finite
+
+        if not finite(backend, [fields]):
+            raise FloatingPointError("Nonfinite field in standalone DGTD solution")
+        return
     final = fields.get() if hasattr(fields, "get") else fields
     if not np.isfinite(final).all():
         raise FloatingPointError("Nonfinite field in standalone DGTD solution")

@@ -117,6 +117,22 @@ class Pilot:
             self.weights = mass / mass.sum(axis=(1, 2), keepdims=True)
             self.gradient = self.curved.derivative[rows[self.mapped], :, :, 1:]
 
+    def bind(self, backend):
+        """Keep the CUDA closure on the live solver, never on the returned pilot."""
+        if not hasattr(backend, "gpuarray"):
+            return self
+        from types import SimpleNamespace
+        from .cuda_observations import bind_pilot
+
+        accumulate = bind_pilot(backend, self, Z0)
+
+        def sample(fields, index):
+            if index in self.indices:
+                accumulate(fields)
+                self.count += 1
+
+        return SimpleNamespace(sample=sample)
+
     def sample(self, fields, index):
         if index not in self.indices:
             return

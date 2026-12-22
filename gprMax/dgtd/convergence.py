@@ -129,17 +129,22 @@ class ConvergenceMonitor:
             self.accumulated[key] = self.accumulated.get(key, 0) + block
             yield key, self.accumulated[key][..., None]
         if self.lumped:
-            t = np.arange(self.start, stop) * self.dt
-            phase = self.dt * np.exp(-2j * np.pi * self.trace_frequencies[:, None] * t)
             for i, port in enumerate(self.lumped):
-                voltage = port.projection.read(self.start, stop)[0]
-                if port.R:
-                    drive = np.array([port.voltage(ti) for ti in t])
-                    current = port.terminal_current(drive, voltage)
-                else:
-                    current = port.constraint_current(self.start, stop)
                 key = ("terminal", i)
-                block = phase @ np.column_stack((voltage, current))
+                if hasattr(port.projection.history, "gpudata"):
+                    from .cuda_observations import terminal_spectrum
+
+                    block = terminal_spectrum(port, self.trace_frequencies, self.dt, self.start, stop)
+                else:
+                    t = np.arange(self.start, stop) * self.dt
+                    phase = self.dt * np.exp(-2j * np.pi * self.trace_frequencies[:, None] * t)
+                    voltage = port.projection.read(self.start, stop)[0]
+                    if port.R:
+                        drive = np.array([port.voltage(ti) for ti in t])
+                        current = port.terminal_current(drive, voltage)
+                    else:
+                        current = port.constraint_current(self.start, stop)
+                    block = phase @ np.column_stack((voltage, current))
                 self.accumulated[key] = self.accumulated.get(key, 0) + block
                 yield key, self.accumulated[key][..., None]
         for i, surface in enumerate(self.surfaces):
