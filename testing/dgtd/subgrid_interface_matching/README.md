@@ -112,3 +112,125 @@ to half Courant and Whitney coupling. To compare matching profiles instead,
 use `--host-courant 1 --probe-offset 5` for every profile, including
 `none`. Select each profile with `--interface-matching` and a fresh output
 directory. The five-cell offset keeps the probe outside the matched rows.
+
+## Homogeneous conductive background
+
+[lossy.py](lossy.py) sends a 3 GHz Ricker pulse through a 12 mm cube
+filled with the same material as the host (εᵣ = 4, μᵣ = 1). The 64³ host
+uses 3 mm Yee cells at the full Courant step of 5.7775 ps. The insert
+uses P2 LTS-Verlet and geometric Whitney coupling. The measured mesh had
+448 tetrahedra. The dipole and receiver are 81 mm apart along x.
+
+For each material, the reference is an all-Yee solution. The table gives
+the relative L² difference of the transmitted Ez over the first 210
+samples. The last column omits conductivity only on shared electric edges
+and adjacent magnetic samples, keeping both bulk materials and the mesh
+fixed. This diagnostic control is internal to the script. OpenMP and CUDA
+double precision agreed to the figures shown.
+
+| Electric conductivity (S/m) | Magnetic conductivity (Ω/m) | With interface loss | Interface loss omitted |
+| ---: | ---: | ---: | ---: |
+| 0 | 0 | 1.024% | — |
+| 0.05 | 0 | 1.011% | 1.237% |
+| 0.20 | 0 | 0.964% | 2.774% |
+| 0 | 1000 | 0.973% | 1.364% |
+| 0.05 | 1000 | 0.960% | 1.846% |
+
+These differences include the effects of the finite box and the DG
+discretisation. The test measures a single transmitted waveform. It does
+not isolate the interface reflection coefficient or establish long-time
+stability. Run from the repository root to print the error ratios.
+
+```console
+python -m testing.dgtd.subgrid_interface_matching.lossy
+python -m testing.dgtd.subgrid_interface_matching.lossy --gpu 0
+```
+
+## Homogeneous dispersive background
+
+[dispersive.py](dispersive.py) compares an empty, 12 mm P2 LTS-Verlet
+insert to an all-Yee run with the same dispersive material. The host
+uses the full 3-D Courant step, 5.7775 ps at 3 mm. The pulse runs use
+`interface_matching="auto"`, which selects geometric Whitney coupling.
+The edge polarization advances once per fine electric step. All six
+faces see the same material on both sides. The spatial fits for conductive
+media do not apply to media with poles.
+
+The [pulse data](results/dispersive_pulse.csv) give relative L² errors
+over the complete Ez traces, with no time shift or amplitude rescaling.
+A z-directed 1.5 GHz Ricker dipole sits 48 mm upstream of the centre.
+The probes sit 21 mm either side of the centre along x. The run length
+is 512 host steps at 3 mm, 1024 at 1.5 mm and 1536 at 1 mm. The physical
+geometry and PML thickness stay fixed. Native Gmsh meshes have 358,
+1521 and 3501 tetrahedra respectively. For each control (`omit`), the
+diagnostic removes only the polarization from the shared electric solve,
+keeping the Ohmic loss, both bulk laws, mesh and time steps fixed. This
+intentionally inconsistent control is available only in the diagnostic.
+
+| Material | 3 mm transmission error | 3 mm control | 1.5 mm transmission error | 1.5 mm control |
+| --- | ---: | ---: | ---: | ---: |
+| Peplinski soil, 10% water | 0.2609% | 2.0284% | 0.0921% | 0.9256% |
+| Debye, one pole | 0.1218% | 1.1665% | 0.0628% | 0.5479% |
+| Debye, two poles | 0.1334% | 1.1915% | 0.0661% | 0.5600% |
+| Lorentz | 0.1040% | 0.7516% | 0.0560% | 0.3553% |
+| Drude, 0.75 GHz | 0.1438% | 0.0920% | 0.0736% | 0.0449% |
+| Drude, 1.5 GHz | 0.1486% | 0.3472% | 0.0771% | 0.1576% |
+
+The soil row uses the properties of one homogeneous bin from
+`PeplinskiSoil("soil", 0.5, 0.15, 1.6, 2.66, (0.09, 0.11))` with
+`calculate_properties(1, grid)`. The frozen parameters are ε∞ ≈ 5.774,
+σ = 0.03244 S/m, Δε ≈ 2.037 and τ ≈ 8.099 ps. This exercises a short
+relaxation time on the full host step. A spatially varying mixture on a
+coupling face remains unsupported.
+
+The other five media have ε∞ = 4 and σ = 0.01 S/m. The Debye poles use
+(Δε, τ) of (2, 80 ps) or (1.2, 30 ps) and (0.8, 200 ps). The Lorentz
+pole has Δε = 0.6, resonance 2.5 GHz and damping 4 × 10⁹ s⁻¹. The Drude
+poles have the plasma frequencies shown and collision rate 5 × 10⁹ s⁻¹.
+All cases have μᵣ = 1 and zero magnetic conductivity. These are numerical
+comparisons of the two discretisations. The finite box, near field and
+DG volume also contribute to the errors. The upstream residual includes
+all six faces and cannot isolate a planar reflection coefficient.
+
+For the 0.75 GHz Drude case the control has smaller transmission error
+at all three resolutions, including 0.0265% versus 0.0448% at 1 mm. At
+3 mm let `a = dgtd - yee` and `b = omit - dgtd` be downstream trace
+differences. Their normalised dot product is −0.770 and ‖b‖/‖a‖ = 0.728.
+The change partially cancels the residual. At 1.5 GHz plasma frequency
+the dot product is −0.769 and the ratio is 3.016, so the change more
+than offsets the original residual. This comparison does not identify
+the source of the residual. All cases retain the physical polarization
+regardless of the matching setting.
+
+The table uses double-precision CUDA. At 3 mm the largest relative L²
+difference between OpenMP and CUDA over both probes, all six materials
+and all three runs per material was below 8 × 10⁻¹⁵. The
+[regression tests](../../../tests/dgtd/test_dispersive_interface.py)
+also check the default single-precision host with double-precision DGTD,
+the midpoint work balance and the independence of shared fields from
+the host's provisional polarization histories.
+
+The [cavity data](results/dispersive_cavity.csv) cover 12 double-precision
+CUDA runs of 50,000 full host steps at 3 mm. The 16³ PEC cavity contains
+a four-cell-wide insert of 48 P2 tetrahedra with geometric Whitney
+coupling. Each material runs with its listed conductivity and again
+with σ = 0. The source stops at 3.2 periods. Every 50 steps and at
+release and completion, the diagnostic samples the electric and magnetic
+field norm weighted by the high-frequency material masses, counting
+each volume once. The largest ratio of peak squared norm in the final
+tenth of the source-free interval to that in the first tenth was
+3.20 × 10⁻⁸. This check excludes stored polarization energy. Observed
+decay in these cavities does not establish stability for arbitrary
+materials, meshes or run lengths.
+
+Run from the repository root with fresh output directories. The cavity
+driver also saves sampled field norms. Use `--law soil` to run only the
+homogeneous soil example.
+
+```console
+python -m testing.dgtd.subgrid_interface_matching.dispersive --omit --output runs/disp_cpu
+python -m testing.dgtd.subgrid_interface_matching.dispersive --gpu 0 --omit --output runs/disp_cuda
+python -m testing.dgtd.subgrid_interface_matching.dispersive --gpu 0 --omit --refinement 2 --output runs/disp_fine
+python -m testing.dgtd.subgrid_interface_matching.dispersive --gpu 0 --omit --refinement 3 --law drude --output runs/disp_drude
+python -m testing.dgtd.subgrid_interface_matching.dispersive --gpu 0 --cavity --output runs/disp_cavity
+```
