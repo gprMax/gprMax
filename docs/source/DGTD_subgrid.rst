@@ -136,7 +136,10 @@ file gives the Yee step. On ``/dgtd`` both ``dt`` and ``integration_dt``
 give the fine DG step. The other interface attributes record
 ``interior_flux="centered"``, ``interface_flux="alternating"``,
 ``interface_time="symmetric"`` and ``yee_trace="transverse-whitney"`` for
-the default example.
+the default example. The ``/dgtd`` attributes ``yee_electric_loss_rate`` and
+``yee_magnetic_loss_rate`` give the interface damping rates in inverse seconds.
+``yee_electric_poles`` counts the electric polarization poles per shared
+edge. The material parameters appear in ``constitutive_axes_xyz``.
 
 Add ``Rx``, ``RxArray`` or ``Snapshot`` to the subgrid to sample its
 element polynomials. Place probes on either side of a discontinuity to
@@ -151,9 +154,12 @@ Placing and meshing the box
 #. Place a single DGTD subgrid on the main Yee scene. Align every box
    face with a host grid plane. In the sphere example the faces at
    36 and 48 mm lie on host planes 12 and 16.
-#. Keep the Yee background homogeneous, isotropic, lossless and
-   nondispersive on the shared electric edges and in the one-cell
-   exterior layer. Inside the box the DG mesh supplies the material.
+#. Keep the Yee background homogeneous and isotropic
+   on the shared electric edges and in the one-cell
+   exterior layer. Electric and magnetic conductivities must be finite
+   and nonnegative. For a dispersive background use the same material
+   law on all DG elements touching a coupling face. Inside the box
+   the DG mesh supplies the material.
    A Yee solid inside the box cannot define a DG scatterer.
    Keep Yee sources, modal apertures, conductor surfaces and PMLs clear
    of the box and its exterior layer. The example has five PML cells on each face
@@ -258,7 +264,50 @@ For the CAD version pass
 ``materials={"dielectric": ("transverse", "transverse", "axial")}``
 to ``GmshGeometry``. The :ref:`material argument tables <dgtd-api-reference>`
 list the pole parameters. A DG material can extend to a coupling face.
-The lossless background requirement applies to the Yee material there.
+
+For a homogeneous conductive medium, assign the same material to both
+grids. In the native sphere example, set the Ricker frequency to
+``freq=3e9`` to resolve the shorter wavelength at the same Yee spacing.
+Replace the region's material and sphere declarations with the following
+lines to test an empty box in a conductive dielectric.
+
+.. code-block:: python
+
+   scene.add(g.Material(id="soil", er=4, mr=1, se=0.05, sm=0))
+   scene.add(g.Box(p1=(0.0,) * 3, p2=(0.090,) * 3, material_id="soil"))
+   region.add(g.Box(p1=(0.036,) * 3, p2=(0.048,) * 3, material_id="soil"))
+
+The subgrid can use a material ID from the main scene. In this example
+``"auto"`` can select a conductive profile. Set ``interface_matching="none"``
+to keep geometric Whitney coupling with the same physical loss.
+
+To make the same soil dispersive, add the following declaration after
+the main scene's ``Material`` declaration. The two boxes can still refer
+to ``"soil"`` by name. Here ``er=4`` is the high-frequency relative
+permittivity and the static relative permittivity from the poles is 6.
+
+.. code-block:: python
+
+   scene.add(g.AddDebyeDispersion(poles=2, er_delta=[1.2, 0.8],
+                                  tau=[30e-12, 200e-12], material_ids=["soil"]))
+
+To bury a target in this soil, put the original ``region.add(g.Material(...))``
+and ``region.add(g.Sphere(...))`` declarations after the subgrid's soil box.
+The 3 mm radius sphere leaves 3 mm of soil between the target and each
+coupling face. The centre receiver now samples the target.
+
+Experimental support covers one family of Debye, Lorentz or Drude
+electric poles per homogeneous background. The high-frequency permittivity,
+permeability, conductivities and all pole parameters must agree across
+every face. A scatterer wholly inside the DG volume can have a different
+law. Keep material transitions and averaged Yee samples off the interface.
+For a dispersive background both ``"auto"`` and ``"none"`` retain geometric
+Whitney coupling and advance polarization on each shared electric edge.
+The fitted spatial profiles exclude dispersive media, even when ``er``
+and ``se`` coincide with a conductive calibration.
+
+The lossless-medium requirements for TF/SF injection and near-to-far-field
+surfaces still apply.
 
 .. _dgtd-subgrid-integrator:
 
@@ -386,7 +435,7 @@ on ``SubGridDGTD`` to choose the correction. The separate
      - ✓
      - ✓
 
-The default ``"auto"`` tries ``"broadband"`` first, then ``"compact"``,
+In vacuum the default ``"auto"`` tries ``"broadband"`` first, then ``"compact"``,
 then ``"none"``. It checks all six faces and uses one profile for the
 whole box. A moving source can change the selection between shots on
 a reused mesh. For a controlled comparison, request a profile explicitly.
@@ -427,14 +476,28 @@ profile allowed by the Yee host.
 
 Matching requires a cubic, nondispersive Yee host at the full 3-D
 Courant step. For a reduced host step, ``"auto"`` selects ``"none"``.
-Leave the indicated number
+For the explicit matched profiles, leave the indicated number
 of homogeneous, lossless, isotropic cells with :math:`\epsilon_r=\mu_r=1`
-between every box face and the boundary or PML for matched profiles.
+between every box face and the boundary or PML.
 A material with these properties can have any name. A dielectric target
 can sit inside the DG box. Keep Yee sources, ports, TF/SF and NTFF
 surfaces, impedance surfaces, SAR samples and Yee subgrids clear of
 the matched layers. The solver checks the surrounding solid cells,
 staggered material IDs and the samples read by the outermost curls.
+
+For electric conductivity, ``"auto"`` looks up a spatial calibration in
+``gprMax/dgtd/material_matching.py``. The keys are relative permittivity,
+conductivity times cell width in siemens, and the cube width in cells.
+The experimental entries apply to P2 cubes four or six cells wide with
+:math:`\mu_r=1`, zero magnetic conductivity and the same medium touching
+the interface on both sides. For example, 0.01 S/m at 3 mm has the same
+key as 0.015 S/m at 2 mm. The selection tries an eligible four-row fit,
+then an eligible three-row fit, subject to the same clearance checks.
+Missing entries, failed calibration comparisons and insufficient clearance
+give geometric Whitney coupling. There is no interpolation or runtime
+optimisation. The one-cell exterior must still be valid. The calibration
+uses homogeneous inserts. Accuracy with other meshes, targets and sources
+can differ from the measured results.
 
 The CPU, CUDA and Metal bulk updates use a private copy of the material index
 array. Physical material IDs remain unchanged. The modified masses enter
@@ -458,6 +521,9 @@ fractions for each field (``E_ids``, ``E_mass``, ``E_fraction`` and their
 ``H`` counterparts). Both broadband options use
 ``yee_trace="transverse-whitney"`` and also record ``perimeter_rows``,
 ``edge_rows``, ``aperture``, ``transverse`` and ``edge_transverse``.
+Conductive profiles are reported as ``"material-3"`` or ``"material-4"``.
+They use the same trace type and record ``aperture`` and ``transverse``.
+These names are output labels. Select them through ``"auto"``.
 
 For ``"broadband-phase"``, the diagonal masses give the base term.
 Each line in ``E_lines`` has a zero-based patch index in ``E_groups``

@@ -113,6 +113,46 @@ def _midpoint_coefficients(ratio, correction, gamma, poles, dt):
     return np.r_[ratio, correction, 1 / denominator, maps.ravel()]
 
 
+def _bind_midpoint(backend, poles, indices, coeff, state, rhs, aux):
+    from .backends import OpenMP
+
+    args = (poles, indices, backend.buffer(coeff), state, rhs, aux)
+    if not isinstance(backend, OpenMP):
+        return backend.ab_kernel("bulk_verlet", indices.size, "iPPPPPd", *args)
+    from gprMax.cython.dgtd_bulk import bulk_verlet
+
+    return partial(bulk_verlet, backend.threads, *args)
+
+
+def bind_yee_material(backend, evaluate, field, rhs, gamma, step, *, poles=None, impulse=False):
+    """Bind a fine Yee shear and return its persistent polarization history.
+
+    Ampere supplies a rate including the DG current. Faraday supplies a
+    time-integrated kick and supports Ohmic loss only. Electric poles use
+    the same normalized P and U variables as the DG volume.
+    """
+    if poles is None:
+        poles = np.empty((0, 6))
+    if not gamma and not len(poles):
+        return evaluate, None
+    if impulse and len(poles):
+        raise ValueError("Electric polarization requires an Ampere rate")
+    size = 2 * len(poles) * field.size
+    if size > np.iinfo(np.int32).max:
+        raise ValueError("DGTD interface polarization history exceeds the kernel index range")
+    correction = -gamma * (step if impulse else 1.0)
+    coeff = _midpoint_coefficients(1.0, correction, gamma, poles, step)
+    ids = backend.buffer(np.arange(field.size, dtype=np.int32))
+    aux = backend.zeros(max(1, size))
+    solve = _bind_midpoint(backend, len(poles), ids, coeff, field, rhs, aux)
+
+    def update():
+        evaluate()
+        solve(step)
+
+    return update, aux if size else None
+
+
 class BulkMedia:
     """The face solver uses a positive scalar impedance penalty. The volume
     update applies the exact diagonal mass inverse to the curl and face lift.
@@ -261,8 +301,6 @@ class BulkMedia:
         return tuple(a + b for a, b in zip(outside, layer))
 
     def _bind_shears(self, backend, op, state, rhs, dt, active, trial=None, terminals=None):
-        from .backends import OpenMP
-
         electric, magnetic, histories = [], [], []
         for group, component, ratio, correction, gamma, poles in self.verlet_blocks:
             selected = self.groups == group
@@ -281,16 +319,9 @@ class BulkMedia:
             aux = backend.zeros(max(1, size))
             if size:
                 histories.append(aux)
-            indices = backend.buffer(ids)
-
-            def bind(coeff):
-                args = (len(poles), indices, backend.buffer(coeff), state, rhs, aux)
-                if not isinstance(backend, OpenMP):
-                    return backend.ab_kernel("bulk_verlet", len(ids), "iPPPPPd", *args)
-                from gprMax.cython.dgtd_bulk import bulk_verlet
-
-                return partial(bulk_verlet, backend.threads, *args)
-
+            bind = partial(
+                _bind_midpoint, backend, len(poles), backend.buffer(ids), state=state, rhs=rhs, aux=aux
+            )
             update = bind(params)
             actions = electric if component < 3 else magnetic
             actions.append(partial(update, step))

@@ -528,15 +528,20 @@ class SubGridDGTD(_Region):
 
     Boundary electric edges and adjacent exterior magnetic samples share the
     fine clock. The adjacent layer of Yee cells needs a homogeneous,
-    lossless, isotropic, nondispersive medium.
+    isotropic medium with finite, nonnegative conductivities. For a Debye,
+    Lorentz or Drude background, repeat the same constitutive law on every
+    DG coupling face. Both "auto" and "none" use geometric Whitney coupling
+    with the full electric polarization response in that case.
 
-    interface_matching="auto" tries "broadband" (four Yee rows, transverse
+    In vacuum interface_matching="auto" tries "broadband" (four Yee rows, transverse
     correction and distinct edge and corner weights), then "compact"
     (three rows of diagonal masses), then "none" (geometric Whitney).
     "broadband-phase" adds a projected transmission delay to "broadband"
     for near-axial propagation through a finite box. It is opt-in.
-    Matched profiles require cubic vacuum clearance, the full Yee Courant
-    step and a Verlet integrator. The matching rows remain on their usual
+    For nondispersive conductive P2 cubes, "auto" tries four- and three-row
+    profiles for the medium and size, falling back to "none". Explicit
+    matched profiles require vacuum. All fits require cubic cells, the
+    full Yee Courant step and a Verlet integrator. The rows remain on their usual
     host and interface clocks under LTS. Explicit selections never fall back.
     DGTDMesh(match_yee=...) controls boundary triangulation independently.
     """

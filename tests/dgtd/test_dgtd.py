@@ -726,11 +726,12 @@ def test_exterior_curl_pairs_with_the_actual_staggered_faraday_stencil():
 
 
 @pytest.mark.parametrize("conductivity", ["se", "sm"])
-def test_subgrid_requires_a_lossless_yee_background(conductivity):
+@pytest.mark.parametrize("value", [-0.01, np.inf, np.nan])
+def test_subgrid_requires_a_passive_yee_background(conductivity, value):
     mesh, grid, spec = _nonmatching_box(2)
     op = DGOperator(mesh, spec, grid.materials, {}, 1.0, 1.0)
-    setattr(grid.materials[0], conductivity, 0.01)
-    with pytest.raises(ValueError, match="lossless"):
+    setattr(grid.materials[0], conductivity, value)
+    with pytest.raises(ValueError, match="passive"):
         YeeCoupling(op, grid, 1.0)
 
 
@@ -806,13 +807,22 @@ def test_magnetic_damping_belongs_to_only_one_verlet_group():
     assert np.any(strides == 2)
 
 
-def _subgrid_runtime(monkeypatch, integrator, strides=(1, 2, 2, 1, 1, 2), steps=8, order=2):
+def _subgrid_runtime(
+    monkeypatch, integrator, strides=(1, 2, 2, 1, 1, 2), steps=8, order=2, *, edge_decay=False
+):
     monkeypatch.setattr(gprMax.config, "m0", 1.0)
     mesh, grid, spec = _nonmatching_box(order)
     op = DGOperator(mesh, spec, grid.materials, {}, 1.0, 1.0)
     op.wall[:, :, 0][op.plus[:, :, 0] >= 0] = -1
+    if edge_decay:
+        grid.materials[0].er, grid.materials[0].mr = 4.0, 2.0
+        grid.materials[0].se, grid.materials[0].sm = 80.0, 60.0
     link = YeeCoupling(op, grid, 1.0)
-    grid.dt = 0.04
+    if edge_decay:
+        # Isolate the interface diagonal without changing the time schedule.
+        for matrix in (link.curl, link.feedback, link.faraday_shared):
+            matrix.data.fill(0)
+    grid.dt = 1 / np.sqrt(3) if edge_decay else 0.04
     dt = grid.dt / (2 * steps)
     grid.dgtd_region = gprMax.SubGridDGTD()
     grid.dgtd_geometry = SimpleNamespace(
@@ -827,6 +837,22 @@ def _subgrid_runtime(monkeypatch, integrator, strides=(1, 2, 2, 1, 1, 2), steps=
     runtime.state[: op.size] = rng.normal(size=op.size)
     runtime.state[op.size :] = np.stack([grid.Ex, grid.Ey, grid.Ez]).ravel()[link.edge_ids]
     return grid, runtime
+
+
+@pytest.mark.parametrize("integrator", ["verlet", "lts-verlet"])
+def test_shared_yee_loss_is_applied_once_per_shear(monkeypatch, integrator):
+    grid, runtime = _subgrid_runtime(monkeypatch, integrator, edge_decay=True)
+    edges = runtime.state[grid.dgtd_geometry.op.size :]
+    e, h = edges.copy(), runtime.boundary_h.copy()
+    runtime._half_step()
+    # Every clipped edge has the same sigma/epsilon. Each fine tick
+    # contains one electric drift and two magnetic half kicks.
+    for field, initial, rate, count in (
+        (edges, e, 80 / 4, runtime.steps),
+        (runtime.boundary_h, h, 60 / 2, 2 * runtime.steps),
+    ):
+        x = rate * grid.dt / (4 * count)
+        np.testing.assert_allclose(field, initial * ((1 - x) / (1 + x)) ** count, rtol=2e-14)
 
 
 @pytest.mark.parametrize("integrator", ["verlet", "lts-verlet"])
@@ -1709,12 +1735,23 @@ def test_broadband_footprint_and_clock(monkeypatch, profile):
 
 @pytest.mark.parametrize("name, value", [
     ("maxpoles", 1), ("poles", 1), ("directional_materials", [2, 3, 4]),
-    ("er", 0), ("mr", -1), ("se", 1e-5), ("sm", 1e-5), ("er", np.nan),
+    ("er", 0), ("mr", -1), ("er", np.nan),
 ])
 def test_three_row_rejects_unsupported_background(monkeypatch, name, value):
     grid, op = _matched_box(monkeypatch)
     setattr(grid if name == "maxpoles" else grid.materials[0], name, value)
-    with pytest.raises(ValueError, match="nondispersive"):
+    reason = "nondispersive" if name in ("maxpoles", "poles") else "passive isotropic"
+    with pytest.raises(ValueError, match=reason):
+        YeeCoupling(op, grid, 1.0)
+
+
+@pytest.mark.parametrize("profile", ["compact", *gprMax.dgtd.BROADBAND_PROFILES])
+@pytest.mark.parametrize("conductivity", ["se", "sm"])
+def test_explicit_matching_requires_lossless_exterior(monkeypatch, profile, conductivity):
+    grid, op = _matched_box(monkeypatch)
+    grid.dgtd.interface_matching = profile
+    setattr(grid.materials[0], conductivity, 1e-5)
+    with pytest.raises(ValueError, match="lossless exterior"):
         YeeCoupling(op, grid, 1.0)
 
 

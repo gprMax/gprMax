@@ -1569,14 +1569,17 @@ Add ``g.SubGridDGTD(...)`` to the main Yee scene. The host supplies the grid spa
      - Nonempty region name without path separators.
    * - ``interface_matching``
      - ``"auto"``
-     - Keyword only. ``"auto"`` tries ``"broadband"``, ``"compact"`` and ``"none"`` in that order. Select ``"broadband-phase"`` explicitly for transmission phase correction. See :ref:`interface matching <dgtd-interface-matching>`.
+     - Keyword only. In vacuum ``"auto"`` tries ``"broadband"``, ``"compact"`` and ``"none"`` in that order. Select ``"broadband-phase"`` explicitly for transmission phase correction. See :ref:`interface matching <dgtd-interface-matching>`.
 
 The DGTD subgrid advances the boundary electric edges and their adjacent
 Yee magnetic samples on the finest DG clock. All matching profiles
 support both uniform Verlet and LTS-Verlet. The tetrahedra support isotropic
 or Cartesian diagonal materials, electric and magnetic conductivity, and
 Debye, Lorentz or Drude electric dispersion. Keep the adjacent layer of Yee cells
-homogeneous, isotropic, nondispersive and lossless. Add sources and
+homogeneous and isotropic. For a dispersive background the material
+properties and electric poles must agree across all six faces. Use
+:ref:`automatic matching <dgtd-interface-matching>` or select ``"none"``.
+Both keep geometric Whitney coupling for dispersive backgrounds. Add sources and
 monitors to the grid that owns them. The host supplies the exterior PML.
 See :ref:`dgtd-subgrid-integrator` for the time stepper used with DG
 ports, sources and impedance walls.

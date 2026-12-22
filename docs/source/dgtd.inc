@@ -201,9 +201,16 @@ own time step. See :doc:`DGTD_subgrid_theory` for the
 Whitney projection and the time-discrete energy balance.
 
 Put the exterior PML and background material on the main scene. Keep
-the Yee background homogeneous, lossless, isotropic and nondispersive
+the Yee background homogeneous and isotropic
 on the shared electric edges and in the one-cell layer just outside the
-box. Only the DG mesh defines the material inside the box.
+box. Geometric Whitney coupling supports finite, nonnegative electric and
+magnetic conductivities there. A Debye, Lorentz or Drude background
+requires the same material properties and poles on both sides of every
+coupling face. Shared electric edges advance that polarization on the
+fine clock. For a calibrated nondispersive conductive medium,
+:ref:`automatic matching <dgtd-interface-matching>` can also adjust the
+electric storage and the tangential trace. Only the DG mesh defines the
+material inside the box.
 The DG interior supports electric and magnetic conductivity, diagonal
 anisotropy in Cartesian coordinates and multipole Debye, Lorentz or
 Drude electric dispersion. Use one material ID for an isotropic solid or
