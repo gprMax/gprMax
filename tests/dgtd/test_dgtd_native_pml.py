@@ -164,6 +164,37 @@ def test_verlet_port_backing_after_tem_pulse():
     assert decay[2] < decay[1] < decay[0] < 5e-6
 
 
+@pytest.mark.gpu
+def test_metal_verlet_port_backing(metal_dgtd_device):
+    """Check both midpoint predictions and committed stretch histories."""
+    from gprMax.dgtd.metal import Metal
+
+    op = _guide()
+    initial = np.random.default_rng(538).normal(size=op.size)
+
+    def advance(backend):
+        op.wall[:, :, 0] = -1
+        state, rhs = backend.buffer(initial.copy()), backend.zeros(op.size)
+        flux, trace = backend.zeros(24 * op.k * op.nf), backend.zeros(1)
+        pml = NativePML(op, (0, 0, 0, 0, 0, 0.25))
+        dt = min(op.dt_limit, pml.dt_limit)
+        backing = VerletBacking(backend, op, [pml], state, rhs, flux, trace, dt)
+        evaluate = backend.maxwell(op, state, trace, flux, rhs)
+        shear = backend.verlet_stage(state, rhs, op.size)
+        for _ in range(3):
+            for magnetic, step in ((1, dt / 2), (0, dt), (1, dt / 2)):
+                evaluate()
+                backing.apply(magnetic)
+                shear(magnetic, step)
+        return np.asarray(state).copy(), np.asarray(pml.q).copy()
+
+    reference = advance(OpenMP(1))
+    actual = advance(Metal.standalone(op, metal_dgtd_device))
+    for target, values in zip(reference, actual):
+        assert np.linalg.norm(target) > 0
+        np.testing.assert_allclose(values, target, atol=3e-6 * np.max(abs(target)), rtol=3e-6)
+
+
 def _driven(backend, op, scheme, path):
     from gprMax.dgtd.standalone import _advance
 
@@ -198,6 +229,21 @@ def test_ab_with_native_source_and_pml(tmp_path, scheme):
     actual = _driven(OpenMP(1), op, scheme, tmp_path / "ab.h5")
     assert np.linalg.norm(ref) > 0
     assert np.linalg.norm(actual - ref) / np.linalg.norm(ref) < 2e-4
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("scheme", ["rk4", "lts-ab3"])
+def test_metal_native_source_and_pml(tmp_path, metal_dgtd_device, scheme):
+    from gprMax.dgtd.metal import Metal
+
+    op = _guide()
+    reference = _driven(OpenMP(1), op, scheme, tmp_path / "cpu.h5")
+    backend = Metal.standalone(op, metal_dgtd_device)
+    actual = _driven(backend, op, scheme, tmp_path / "metal.h5")
+    assert np.linalg.norm(reference) > 0
+    # Both the field and the stretch history round to single precision
+    # at each of the 480 fine steps, including the RK stages of AB startup.
+    assert np.linalg.norm(actual - reference) < 2e-5 * np.linalg.norm(reference)
 
 
 @pytest.mark.gpu

@@ -96,7 +96,8 @@ class TierMaxwell:
     def __init__(self, backend, op, flux, rhs, wall_storage):
         self.backend, self.op = backend, op
         self.flux, self.rhs, self.wall_storage = flux, rhs, wall_storage
-        if flux is not None and op.curved is None:
+        self.mapped = op.curved is not None or getattr(backend, "mapped_affine", False)
+        if flux is not None and not self.mapped:
             self.faces = tuple(map(backend.buffer, (op.ref.faces, op.plus, op.faces)))
             self.medium = backend.buffer(op.medium)
             self.wall = backend.buffer(op.wall)
@@ -104,7 +105,7 @@ class TierMaxwell:
 
     def bind(self, group, fields, trace, dt, history=None):
         backend, op = self.backend, self.op
-        if op.curved is not None:
+        if self.mapped:
             from .mapped import mapped_maxwell
 
             return [
@@ -242,7 +243,7 @@ def nested_verlet(backend, op, strides, state, rhs, trace, flux, dt, runtime):
     local material terms. Restricting the electric columns of Faraday and
     the corresponding rows of Ampere preserves their power adjointness.
     """
-    split_curl = getattr(backend, "verlet_curl", None)
+    split_curl = None if runtime.backing else getattr(backend, "verlet_curl", None)
     if split_curl:
         curl = split_curl(op, state, trace, rhs, strides)
     else:
@@ -365,10 +366,13 @@ class ABStepper:
             actions = maxwell.bind(
                 group, self.mean, trace, stride * self.dt, history=(state, past1, past2)
             )
-            indices = _components(group, 6 * op.n)
-            dofs = backend.buffer(indices)
-            advance = bind("ab_advance", len(indices), "PPPPPd", dofs, state, past1, past2, rhs)
-            self.groups[stride] = predictor(dofs), actions, advance
+            if hasattr(backend, "ab_tier"):
+                predict, advance = backend.ab_tier(op, group, state, past1, past2, self.mean, rhs)
+            else:
+                dofs = backend.buffer(_components(group, 6 * op.n))
+                predict = predictor(dofs)
+                advance = bind("ab_advance", dofs.size, "PPPPPd", dofs, state, past1, past2, rhs)
+            self.groups[stride] = predict, actions, advance
             self.save_history[stride] = partial(advance, 0.0)
 
         # A trace node may feed several neighbors at different rates.

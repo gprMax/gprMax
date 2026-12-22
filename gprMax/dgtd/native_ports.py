@@ -12,6 +12,7 @@ from scipy.signal import hilbert
 
 from gprMax.eigenmode_config import EigenmodeBandpassWaveform, EigenmodeBandSpec
 from gprMax.eigenmode_ports import INCIDENT_FLOOR_DB, _incident_ratio_valid
+from gprMax.ntff.conventions import engineering_dft
 from gprMax.ntff.interface import validate_identifier
 from gprMax.ports import DEFAULT_INCIDENT_FLOOR_DB, VoltageSourcePortResult
 
@@ -25,13 +26,12 @@ def _row(indices, values, size):
     return row
 
 
-class _Projection:
-    """Project resident fields on the backend; copy recorded scalars at output."""
+class _History:
+    """Record resident scalars without transferring them at every sample."""
 
-    def __init__(self, backend, source, rows, iterations):
-        self.width = len(rows)
-        self.values = backend.zeros(self.width)
-        self.project = backend.matrix(sparse.vstack(rows, format="csr"), source, self.values)
+    def __init__(self, backend, values, iterations):
+        self.width = values.size
+        self.values = values
         self.history = backend.zeros(iterations * self.width)
         self.record_kernel = None
         if not isinstance(self.history, np.ndarray):
@@ -46,21 +46,43 @@ class _Projection:
         else:
             self.record_kernel(offset)
 
+    def read(self, start=0, stop=None):
+        h = self.history[start * self.width : None if stop is None else stop * self.width]
+        if hasattr(h, "get"):
+            h = h.get()
+            if not h.flags.owndata:
+                # Metal exposes shared storage. Port results can outlive the solver.
+                h = h.copy()
+        return h.reshape(-1, self.width).T
+
+    def spectrum(self, frequencies, dt, start=0, stop=None):
+        """Transform completed samples without losing the original time origin."""
+        if hasattr(self.history, "trace_dft"):
+            stop = self.history.size // self.width if stop is None else stop
+            return self.history.trace_dft(self.width, frequencies, dt, start, stop)
+        return engineering_dft(self.read(start, stop).T, frequencies, dt, time_offset=start * dt)
+
+
+class _Projection(_History):
+    """Project fields onto port or receiver rows before recording."""
+
+    def __init__(self, backend, source, rows, iterations):
+        super().__init__(backend, backend.zeros(len(rows)), iterations)
+        self.project = backend.matrix(sparse.vstack(rows, format="csr"), source, self.values)
+
     def sample(self, index):
         self.project()
         self.save(index)
-
-    def read(self, start=0, stop=None):
-        h = self.history[start * self.width : None if stop is None else stop * self.width]
-        h = h.get() if hasattr(h, "get") else h
-        return h.reshape(-1, self.width).T
 
 
 def _lift(backend, rhs, vector, feedback=None, gain=0.0):
     ids = np.ascontiguousarray(vector.indices, dtype=np.int32)
     weights = np.ascontiguousarray(vector.data, dtype=np.float64)
-    if hasattr(rhs, "gpudata"):
+    if not isinstance(rhs, np.ndarray):
         device_ids, device_weights = backend.buffer(ids), backend.buffer(weights)
+        # Metal requires a valid buffer even for a prescribed sheet with zero gain.
+        if feedback is None:
+            feedback, gain = device_weights, 0.0
         kernel = backend.ab_kernel(
             "native_port_lift",
             len(ids),
@@ -68,7 +90,7 @@ def _lift(backend, rhs, vector, feedback=None, gain=0.0):
             device_ids,
             device_weights,
             rhs,
-            feedback if feedback is not None else 0,
+            feedback,
         )
 
         def add(amplitude):

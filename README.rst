@@ -874,7 +874,7 @@ Optional command line arguments
       - The CPU solver uses ``single`` (default) or ``double`` precision. This option is ignored when a GPU solver is used. Refining HSG subgrids require double precision. A Yee grid hosting a DGTD subgrid inherits the selected precision.
     * - ``-gpu_precision``
       - string
-      - CUDA and OpenCL use ``single`` (default) or ``double`` precision. Apple Metal requires single precision, including both grids in a DGTD subgrid model. CPU and CUDA use double precision for the tetrahedral fields. The CPU solver ignores this option.
+      - CUDA and OpenCL use ``single`` (default) or ``double`` precision for Yee fields. Apple Metal requires single precision for Yee fields, standalone DGTD domains and DGTD subgrids. CPU and CUDA use double precision for the tetrahedral fields. The CPU solver ignores this option.
     * - ``--geometry-only``
       - flag
       - Build a model and produce any geometry views but do not run the simulation, e.g. to check

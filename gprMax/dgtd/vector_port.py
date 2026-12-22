@@ -4,7 +4,6 @@ import numpy as np
 from scipy import linalg, sparse
 
 from gprMax.eigenmode_config import EigenmodeTrackingConfig
-from gprMax.ntff.conventions import engineering_dft
 
 from .geometry import face_lifts, geometry_basis
 from .native_pml import NativePML
@@ -575,8 +574,6 @@ class VectorPort:
             lift(np.interp(time, self.time, signal, left=0, right=0))
 
     def spectra(self, dt, count=None):
-        measured = engineering_dft(
-            self.projection.read(stop=count).T, self.band.dft_frequencies, dt
-        )
+        measured = self.projection.spectrum(self.band.dft_frequencies, dt, stop=count)
         v, i = np.einsum("fmvr,fr->vmf", self.coeff, measured)
         return v, i, (v + i) / 2, (v - i) / 2, np.isfinite(v) & np.isfinite(i), self.impedance

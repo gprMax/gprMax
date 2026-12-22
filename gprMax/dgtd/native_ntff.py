@@ -318,6 +318,8 @@ class _SurfaceDFT:
     def currents(self):
         if self.total is None:
             raise ValueError("DGTD NTFF transform has no field samples")
+        if hasattr(self.total, "currents"):
+            return self.total.currents(self)
         dft = self.total.get() if self.kernel is not None else self.total
         dft = dft.reshape(len(self.frequencies), -1, self.n, 6)
         if not np.isfinite(dft).all():
@@ -478,7 +480,9 @@ class NativeNTFF:
             group.attrs["solver"] = "DGTD"
             group.attrs["wave_speed"] = monitor.speed
             group.attrs["impedance"] = monitor.impedance
-            currents = monitor.currents()
+            device_evaluate = getattr(monitor.total, "evaluate", None)
+            if device_evaluate is None or transform.save_surface_dft:
+                currents = monitor.currents()
             incident_power = None
             if monitor.incident is not None:
                 wave = monitor.incident
@@ -531,14 +535,17 @@ class NativeNTFF:
 
             def evaluate(theta, phi):
                 directions = spherical_directions(theta, phi, degrees=True)
-                electric = evaluate_love_currents(
-                    currents,
-                    monitor.frequencies,
-                    directions,
-                    origin=monitor.origin,
-                    wave_speed=monitor.speed,
-                    impedance=monitor.impedance,
-                )
+                if device_evaluate is not None:
+                    electric = device_evaluate(monitor, directions)
+                else:
+                    electric = evaluate_love_currents(
+                        currents,
+                        monitor.frequencies,
+                        directions,
+                        origin=monitor.origin,
+                        wave_speed=monitor.speed,
+                        impedance=monitor.impedance,
+                    )
                 if not np.isfinite(electric).all():
                     raise FloatingPointError("Nonfinite DGTD far field")
                 return directions, electric
@@ -599,7 +606,7 @@ class NativeNTFF:
                     outputs
                 ):
                     if power is None:
-                        radius = np.max(np.linalg.norm(currents.positions - monitor.origin, axis=1))
+                        radius = np.max(np.linalg.norm(monitor.xyz - monitor.origin, axis=1))
                         quad = spherical_quadrature(
                             radius, 2 * np.pi * max(monitor.frequencies) / monitor.speed, float
                         )

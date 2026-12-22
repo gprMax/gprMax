@@ -175,7 +175,7 @@ def test_verlet_wall_midpoint_power_balance(p, pole):
         state += step * rate
 
 
-def _check_impedance_in_port_absorber(backend):
+def _check_impedance_in_port_absorber(backend, *, tolerance=1e-12):
     """The H, wall and axial filter equations must hold at one midpoint."""
     from gprMax.dgtd.native_pml import NativePML
     from gprMax.dgtd.verlet_walls import bind_walls
@@ -210,13 +210,24 @@ def _check_impedance_in_port_absorber(backend):
     v = q.reshape(6, op.n)[3:].T
     damped = layer.damping[0] @ (v / 2)
     r[0, :, :2] -= damped[:, :2]
-    np.testing.assert_allclose(v / step, r[0], rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(v / step, r[0], rtol=tolerance, atol=tolerance)
     r[0, :, 2] += damped[:, 2]
-    np.testing.assert_allclose(rate.reshape(op.k, op.n, 6)[:, :, 3:], r, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(
+        rate.reshape(op.k, op.n, 6)[:, :, 3:], r, rtol=tolerance, atol=tolerance
+    )
 
 
 def test_verlet_impedance_in_port_absorber():
     _check_impedance_in_port_absorber(OpenMP(1))
+
+
+@pytest.mark.gpu
+def test_metal_verlet_impedance_in_port_absorber(metal_dgtd_device):
+    from gprMax.dgtd.metal import Metal
+
+    # The Metal library specializes its kernels to this P2 nodal layout.
+    backend = Metal.standalone(_two_tets(2, "pec"), metal_dgtd_device)
+    _check_impedance_in_port_absorber(backend, tolerance=32 * np.finfo(np.float32).eps)
 
 
 @pytest.mark.gpu
@@ -1010,6 +1021,7 @@ def _run(
     material="free_space",
     subgrid_er=None,
     gpu=None,
+    metal=None,
     iterations=85,
     match_yee=False,
     wall=None,
@@ -1073,7 +1085,8 @@ def _run(
         hide_progress_bars=True,
         log_level=40,
         cpu_precision="double",
-        gpu_precision="double",
+        gpu_precision="single" if metal else "double",
+        metal=metal,
         **({} if gpu is None else {"gpu": [gpu]}),
     )
     if geometry_only:
@@ -1089,7 +1102,7 @@ def _run(
             assert attrs["interface_time"] == "symmetric"
             assert attrs["yee_host"] == "main"
             assert attrs["nodes_per_element"] == (p + 1) * (p + 2) * (p + 3) // 6
-            assert attrs["backend"] == ("CUDA" if gpu is not None else "OpenMP")
+            assert attrs["backend"] == ("Metal" if metal else "CUDA" if gpu is not None else "OpenMP")
             assert attrs["match_yee"] == match_yee
             assert attrs["coupling"] == "dgtd_subgrid"
             assert attrs["time_integrator"] == (
@@ -1361,6 +1374,30 @@ def test_two_sided_fitted_copper_cpu_cuda_and_reused_mesh(tmp_path, gpu_device, 
         )
     with h5py.File(tmp_path / "cuda1.h5") as first, h5py.File(tmp_path / "cuda2.h5") as second:
         np.testing.assert_array_equal(first["rxs/rx2/Ez"][:], second["rxs/rx2/Ez"][:])
+
+
+@pytest.mark.integration
+@pytest.mark.gpu
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
+@pytest.mark.parametrize("method", ["verlet", "lts-verlet"])
+def test_two_sided_fitted_copper_metal(tmp_path, metal_dgtd_device, method):
+    geo = tmp_path / "sheet.geo"
+    # A short interior edge creates a real tier split away from the copper,
+    # whose adjacent tetrahedra stay on the fine clock.
+    refinement = "Point(99)={38,38,38}; Point(100)={38.5,38,38}; Point{99,100} In Volume{1};\n"
+    geo.write_text(SHEET + (refinement if method == "lts-verlet" else ""))
+    options = dict(wall="copper", iterations=100, time_integrator=method)
+    cpu = _run(tmp_path / "cpu", geo, **options)
+    metal = _run(tmp_path / "metal", geo, metal=True, **options)
+    with h5py.File(tmp_path / "cpu.h5") as host, h5py.File(tmp_path / "metal.h5") as h5:
+        assert h5["dgtd"].attrs["mesh_sha256"] == host["dgtd"].attrs["mesh_sha256"]
+        if method == "lts-verlet":
+            strides = h5["dgtd/element_time_stride"][:]
+            assert np.max(strides) > 1
+            np.testing.assert_array_equal(strides, host["dgtd/element_time_stride"][:])
+    for expected, actual in zip(cpu, metal):
+        assert np.max(abs(expected)) > 1e-6
+        np.testing.assert_allclose(actual, expected, rtol=2e-5, atol=2e-5 * np.max(abs(expected)))
 
 
 def _matched_box(monkeypatch, order=2, *, pad=4, cells=4):

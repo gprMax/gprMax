@@ -197,12 +197,3 @@ kernel void native_port_record(device const float *values, device float *history
 {
     history[offset + gid] = values[gid];
 }
-
-kernel void surface_dft(device const int *ids, device float2 *total, constant int &width,
-                        device const float *fields, constant int &first, constant int &count,
-                        constant float2 *weights, uint gid [[thread_position_in_grid]])
-{
-    float sample = fields[ids[gid]];
-    for (int bin = 0; bin < count; ++bin)
-        total[ulong(first + bin) * width + gid] += sample * weights[bin];
-}

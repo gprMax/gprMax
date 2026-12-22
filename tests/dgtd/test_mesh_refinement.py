@@ -130,13 +130,14 @@ def scene_for(policy, *, coupled=False, method="auto", drive=True):
     return scene
 
 
-def run(scene, path, *, gpu=None, preview=False):
+def run(scene, path, *, gpu=None, preview=False, metal=None):
     g.run(
         scenes=[scene],
         outputfile=path,
         geometry_only=preview,
         cpu_precision="double",
-        gpu_precision="double",
+        gpu_precision="single" if metal else "double",
+        metal=metal,
         gpu=gpu,
         hide_progress_bars=True,
         log_level=40,
@@ -371,3 +372,24 @@ def test_inset_refinement_improves_complex_reflection_against_both_references():
             original = np.linalg.norm(plotted["base_s11"] - trace)
             refined = np.linalg.norm(plotted["refined_s11"] - trace)
             assert refined < original
+
+@requires_gmsh
+@pytest.mark.gpu
+@pytest.mark.integration
+@pytest.mark.usefixtures("metal_dgtd_device")
+@pytest.mark.parametrize("method", ["lts-ab3", "lts-verlet"])
+def test_refinement_metal_parity(tmp_path, method):
+    """Compare physical gradient marks, the resulting mesh and an independent signal."""
+    coupled = method == "lts-verlet"
+    policy = g.DGTDMeshRefinement(indicator="gradient", target_size=0.0017, max_work_ratio=12)
+    key = ("dgtd/" if coupled else "") + "ports/feed/Vtotal"
+    results = []
+    for device, stem in [(None, "cpu"), (True, "metal")]:
+        scene = scene_for(policy, coupled=coupled, method=method)
+        with h5py.File(run(scene, tmp_path / stem, metal=device)) as h:
+            step = h["dgtd/mesh_refinement/pass_1"]
+            assert step.attrs["accepted"]
+            results.append((h["dgtd"].attrs["mesh_sha256"], step["scores"][:], h[key][:]))
+    assert results[0][0] == results[1][0]
+    for expected, actual in zip(results[0][1:], results[1][1:]):
+        np.testing.assert_allclose(actual, expected, rtol=3e-5, atol=3e-5 * np.max(abs(expected)))

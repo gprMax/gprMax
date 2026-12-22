@@ -99,10 +99,7 @@ def test_virtual_copy_is_excluded_and_intersecting_aperture_is_diagnosed(tmp_pat
         bind_plane_waves([port, obj], op, None, None, {}, 0.1, 1.0)
 
 
-@pytest.mark.parametrize("method", ["rk4", "ab3", "lts-ab3", "verlet", "lts-verlet"])
-@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
-@pytest.mark.parametrize("device", [None, pytest.param("cuda", marks=pytest.mark.gpu)])
-def test_scattering_receivers_and_rcs(tmp_path, method, device, request):
+def _scattering_scene(method, *, dielectric=False):
     coupled = method.endswith("verlet")
     scene = g.Scene()
     scene.add(g.OMPThreads(2))
@@ -119,6 +116,9 @@ def test_scattering_receivers_and_rcs(tmp_path, method, device, request):
     region.add(g.DGTDMesh("coarse", min_size=0.003, max_size=0.005))
     region.add(g.MaterialFromDatabase(database="fundamental", material="vacuum", id="background"))
     region.add(g.Box(p1=region.p1, p2=region.p2, material_id="background"))
+    if dielectric:
+        region.add(g.Material(id="target", er=4, mr=1, se=0, sm=0))
+        region.add(g.Box(p1=(0.042,) * 3, p2=(0.048,) * 3, material_id="target"))
     region.add(g.Waveform(wave_type="sine", amp=1, freq=2e9, id="pulse"))
     region.add(
         g.DiscretePlaneWaveAxial(
@@ -156,15 +156,31 @@ def test_scattering_receivers_and_rcs(tmp_path, method, device, request):
         )
     )
     scene.add(region)
-    gpu = [request.getfixturevalue("gpu_device")] if device else None
+    return scene, region
+
+
+@pytest.mark.parametrize("method", ["rk4", "ab3", "lts-ab3", "verlet", "lts-verlet"])
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
+@pytest.mark.parametrize(
+    "device",
+    [None, pytest.param("cuda", marks=pytest.mark.gpu), pytest.param("metal", marks=pytest.mark.gpu)],
+)
+def test_scattering_receivers_and_rcs(tmp_path, method, device, request):
+    metal = device == "metal"
+    if metal:
+        request.getfixturevalue("metal_dgtd_device")
+    coupled = method.endswith("verlet")
+    scene, region = _scattering_scene(method)
+    gpu = [request.getfixturevalue("gpu_device")] if device == "cuda" else None
     g.run(
         scenes=[scene],
         outputfile=tmp_path / "scatter",
         hide_progress_bars=True,
         log_level=40,
         cpu_precision="double",
-        gpu_precision="double",
+        gpu_precision="single" if metal else "double",
         gpu=gpu,
+        metal=True if metal else None,
     )
     with h5py.File(tmp_path / "scatter.h5") as h:
         if not coupled:
@@ -173,6 +189,9 @@ def test_scattering_receivers_and_rcs(tmp_path, method, device, request):
             assert check.attrs["completed_samples"] == check.attrs["requested_samples"]
             assert len(check["time_s"]) > 1
         assert h["dgtd"].attrs["time_integrator"] == method
+        if metal:
+            assert h["dgtd"].attrs["backend"] == "Metal"
+            assert h["dgtd"].attrs["field_precision"] == "single"
         if coupled:
             assert h["dgtd"].attrs["coupling"] == "dgtd_subgrid"
         native = h["dgtd"] if coupled else h
@@ -189,7 +208,7 @@ def test_scattering_receivers_and_rcs(tmp_path, method, device, request):
                 native[f"rxs/rx{i}/Ez"][:],
                 native[f"rxs/rx{i + 2}/Ez"][:],
                 rtol=0,
-                atol=8 * np.finfo(float).eps,
+                atol=8 * np.finfo(measured.dtype).eps,
             )
         folder = tmp_path / "scatter_snaps"
         if coupled:
@@ -200,7 +219,7 @@ def test_scattering_receivers_and_rcs(tmp_path, method, device, request):
                 np.testing.assert_allclose(
                     snap[component][0, 0, 0],
                     native[f"rxs/rx3/{component}"][index],
-                    rtol=1e-10,
+                    rtol=2e-6 if metal else 1e-10,
                     atol=1e-13,
                 )
         xf = native["ntff/scatter/frequency/band"]
@@ -214,6 +233,34 @@ def test_scattering_receivers_and_rcs(tmp_path, method, device, request):
         grid = xf["far_field/array"]
         assert grid["fields/rcs"].shape == (1, 6)
         np.testing.assert_allclose(grid["fields/rcs"][0, -1], rcs, rtol=1e-10)
+
+
+@pytest.mark.gpu
+@pytest.mark.integration
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
+@pytest.mark.usefixtures("metal_dgtd_device")
+def test_metal_dielectric_rcs(tmp_path):
+    """Compare a nonzero angular scattering pattern with the double-precision solve."""
+    patterns = []
+    for backend, metal in (("OpenMP", None), ("Metal", True)):
+        scene, _ = _scattering_scene("rk4", dielectric=True)
+        g.run(
+            scenes=[scene],
+            outputfile=tmp_path / backend,
+            hide_progress_bars=True,
+            log_level=40,
+            cpu_precision="double",
+            gpu_precision="single",
+            metal=metal,
+        )
+        with h5py.File(tmp_path / f"{backend}.h5") as h:
+            assert h["dgtd"].attrs["backend"] == backend
+            far = h["ntff/scatter/frequency/band/far_field/array"]
+            assert far["rcs_valid"][0]
+            patterns.append(far["fields/rcs"][:])
+    expected, actual = patterns
+    assert np.max(expected) > 1e-5 * 0.012**2  # Above the empty-box leakage bound.
+    np.testing.assert_allclose(actual, expected, rtol=2e-5, atol=2e-5 * np.max(expected))
 
 
 @pytest.mark.gpu

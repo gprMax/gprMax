@@ -99,8 +99,8 @@ Both solvers default to P2 and support P1 through P4. The automatic time
 integrator selects LTS-AB3 for standalone domains and LTS-Verlet for
 DGTD subgrids. Use ``g.run(..., gpu=[0])`` for CUDA or omit accelerator
 options for Cython/OpenMP. On Apple Silicon, ``g.run(..., metal=True)``
-runs a single-precision DGTD subgrid driven from the Yee grid.
-See :ref:`dgtd-subgrid-metal` for the supported features.
+runs :ref:`standalone domains <dgtd-domain-metal>` and
+:ref:`DGTD subgrids <dgtd-subgrid-metal>` in single precision.
 
 Excitation and time stepping
 """"""""""""""""""""""""""""
@@ -168,6 +168,13 @@ store complex feed reflection from 8 to 12 GHz and full-sphere patterns at
     python testing/dgtd/horn/run_dgtd.py --gpu 0 --output runs/horn
     python -m examples.features.subgrids.dgtd_horn --gpu 0 --hybrid --output horn_five_band_hybrid
     python testing/dgtd/horn/run_fdtd.py --gpu 0 --output runs/horn
+
+On Apple Silicon, run the standalone and embedded DGTD horns with Metal.
+
+.. code-block:: console
+
+    python -m examples.features.subgrids.dgtd_horn --metal --output horn_metal
+    python -m examples.features.subgrids.dgtd_horn --hybrid --metal --output horn_hybrid_metal
 
 The standalone and embedded models fit the PEC walls with Gmsh triangles.
 The embedded model couples the DG air box to a 2 mm Yee host. The full Yee

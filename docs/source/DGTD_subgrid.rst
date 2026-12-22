@@ -97,13 +97,13 @@ Leave ``DGTDSolver(backend="auto")`` at its default or specify
 The ``/dgtd`` group in ``sphere_metal.h5`` records ``backend="Metal"``
 and ``field_precision="single"``.
 
-Place the excitation on the Yee grid. Metal supports straight and curved
-tetrahedra, ideal PEC and PMC walls, conductive and dispersive bulk
+The GPU advances both grids in single precision and transfers fields
+across the interface. Place the source on the grid that contains it.
+The sphere uses a Yee source. The :ref:`horn example <dgtd-subgrid-horn>`
+drives an eigenmode port inside the DG region. Metal supports straight
+and curved tetrahedra, impedance walls, conductive and dispersive bulk
 materials, and all interface matching profiles with Verlet or LTS-Verlet.
-Inside the DG region, use ``Rx``, ``RxArray``, ``Snapshot`` or a frequency-domain
-near-to-far-field monitor. Metal rejects sources, ports, networks and
-impedance walls inside the DG region. Use CPU or CUDA for those models
-and for standalone ``DGTDDomain`` simulations.
+For a standalone tetrahedral model, see :ref:`dgtd-domain-metal`.
 
 Reading the result
 ------------------
@@ -498,10 +498,9 @@ raised the upstream residual slightly to 3.261%. At 45°,
 Driving the dispersive sphere from a terminal
 =============================================
 
-This example requires CPU or CUDA. To drive the anisotropic Debye sphere
-from its centre, remove the ``Waveform`` and ``HertzianDipole`` on the main
-scene. Add this voltage source after the sphere declaration and keep
-both receivers.
+To drive the anisotropic Debye sphere from its centre, remove the
+``Waveform`` and ``HertzianDipole`` on the main scene. Add this voltage
+source after the sphere declaration and keep both receivers.
 
 .. code-block:: python
 
@@ -631,6 +630,8 @@ exterior layer and the PML. A closed host surface measuring radiation
 from a DG source must enclose the entire subgrid, including when Gmsh
 supplies the box bounds.
 
+.. _dgtd-subgrid-horn:
+
 The WR-90 horn example uses a virtual guide and records radiation on
 the DG mesh. Add ``--yee-ntff`` for an exterior Yee Ramahi monitor or
 ``--yee-ntff equivalent-current`` for the Yee equivalent-current transform.
@@ -638,6 +639,7 @@ the DG mesh. Add ``--yee-ntff`` for an exterior Yee Ramahi monitor or
 .. code-block:: console
 
    python -m examples.features.subgrids.dgtd_horn --hybrid --gpu 0 --output horn_hybrid
+   python -m examples.features.subgrids.dgtd_horn --hybrid --metal --output horn_hybrid_metal
    python -m examples.features.subgrids.dgtd_horn --hybrid --copper --integrator lts-verlet --gpu 0 --output horn_copper
 
 For finite wall conductivity, register a surface impedance on the
@@ -655,8 +657,10 @@ to the flare, the guide and its virtual extension. The six box faces
 retain their Yee coupling. In this lossy guide, read
 ``coefficient_valid_S`` for a complex amplitude comparison. Check
 ``power_wave_valid_S`` separately before using a squared magnitude
-as a power fraction. See :doc:`impedance_surfaces` for the fitting
-controls.
+as a power fraction. At frequencies where the guide fails this check,
+gain and efficiency are stored as ``NaN``. The radiation pattern and
+directivity remain available. See :doc:`impedance_surfaces` for the
+fitting controls.
 
 .. _dgtd-subgrid-plane-wave:
 
@@ -679,7 +683,7 @@ A Yee monitor outside the total-field/scattered-field box can sample the
 scattered field directly. Normalize the radar cross section (RCS) with
 the incident plane-wave spectrum.
 
-On CPU or CUDA, you can also place a TF/SF source inside the DG region with
+You can also place a TF/SF source inside the DG region with
 ``subgrid.add(g.DiscretePlaneWaveAngles(...))``. Set the injection box
 inside the coupling boundary. The DG elements inside this box then carry
 the total field. Its scattered field propagates outward through the DG

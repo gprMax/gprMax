@@ -307,8 +307,10 @@ class DGTDRuntime:
             self.study = config.sim_config.study if hasattr(grid, "dgtd_case_children") else None
 
         trace = backend.zeros(link.drive.shape[0])
-        # A split curl owns its three-component face scratch across all tiers.
-        split_curl = getattr(backend, "verlet_curl", None)
+        # The split curl owns three-component scratch. A backing also needs
+        # same-field upwind penalties, so share full flux scratch across tiers.
+        has_backing = self.ports and len(self.ports.backing_nodes)
+        split_curl = None if has_backing else getattr(backend, "verlet_curl", None)
         flux = None if split_curl or isinstance(backend, CUDA) else backend.zeros(op.k * 4 * op.nf * 6)
         self.histories = []
         self.walls = []
@@ -322,7 +324,7 @@ class DGTDRuntime:
             op.wall = op.wall.copy()
             op.wall[op.wall[:, :, 0] > 0] = (-2, 0, 0)
             op.dynamic_laws, op.history_size, op.wall_coeff = {}, 0, np.zeros(1)
-        if self.ports and len(self.ports.backing_nodes):
+        if has_backing:
             from .native_pml import VerletBacking
 
             self.backing = VerletBacking(
@@ -338,12 +340,14 @@ class DGTDRuntime:
             self.histories.extend(w.history for w in self.walls if w.history is not None)
         span = int(geometry.strides.max()) if geometry.integrator == "lts-verlet" else 1
         nested = span > 1
+        # Hard terminals need the unconstrained rate even on a nested clock.
+        if (not nested and not split_curl) or (self.ports and self.ports.needs_rate):
+            self.maxwell = backend.maxwell(op, state, trace, flux, rhs)
         if not nested and split_curl:
             curl = split_curl(op, volume, trace, rhs[: op.size], None)
             elements = np.arange(op.k, dtype=np.int32)
             faraday, ampere = curl.bind(elements, elements, 1)
-        elif not nested or (self.ports and self.ports.needs_rate):
-            self.maxwell = backend.maxwell(op, state, trace, flux, rhs)
+        elif not nested:
             faraday = ampere = [self.maxwell]
         self.read_e = backend.fields(grid, "E", link.edge_ids, edges, store=False)
         self.write_e = backend.fields(grid, "E", link.edge_ids, edges, store=True)

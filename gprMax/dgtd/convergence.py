@@ -69,27 +69,30 @@ class ConvergenceMonitor:
             det[self.curved.ids] = 1
         self.weights = 0.5 * det[:, None] / op.bulk.inverse_mass(np.arange(op.k))
         self.device_energy = None
-        if hasattr(backend, "gpuarray"):
+        if hasattr(backend, "gpuarray") or hasattr(backend, "bind_energy"):
             # Table 0 is the common reference mass, 1 ... nc are mapped blocks.
             if self.curved is None:
                 lookup = np.zeros(op.k, np.int32)
             else:
                 self.mass = np.concatenate((self.mass[None], self.physical_mass))
                 lookup = np.asarray(self.curved.lookup + 1, np.int32)
-            self.mass = backend.buffer(self.mass)
-            self.weights = backend.buffer(self.weights)
-            self.terms = backend.zeros(op.k * 6)
-            self.device_sum = backend.gpuarray.sum
-            self.device_energy = backend.ab_kernel(
-                "dg_field_energy",
-                op.k * 6,
-                "iPPPPP",
-                op.n,
-                backend.buffer(lookup),
-                self.mass,
-                self.weights,
-                self.terms,
-            )
+            if hasattr(backend, "bind_energy"):
+                self.device_energy = backend.bind_energy(lookup, self.mass, self.weights)
+            else:
+                self.mass = backend.buffer(self.mass)
+                self.weights = backend.buffer(self.weights)
+                self.terms = backend.zeros(op.k * 6)
+                self.device_sum = backend.gpuarray.sum
+                self.device_energy = backend.ab_kernel(
+                    "dg_field_energy",
+                    op.k * 6,
+                    "iPPPPP",
+                    op.n,
+                    backend.buffer(lookup),
+                    self.mass,
+                    self.weights,
+                    self.terms,
+                )
         self.peak_energy = 0.0
         self.previous = {}
         self.accumulated = {}
@@ -99,6 +102,8 @@ class ConvergenceMonitor:
 
     def energy(self, fields):
         if self.device_energy:
+            if not hasattr(fields, "gpudata"):
+                return self.device_energy(fields)
             self.device_energy(fields.gpudata)
             return self.device_sum(self.terms).get().item()
         product = self.mass @ fields
@@ -109,24 +114,23 @@ class ConvergenceMonitor:
     def spectra(self, stop):
         # Use complete samples through stop-1. A network current for sample
         # stop is first available when the Maxwell RHS has been evaluated.
-        t = np.arange(self.start, stop) * self.dt
         for i, p in enumerate(self.modal):
             f = p.band.dft_frequencies
-            phase = self.dt * np.exp(-2j * np.pi * f[:, None] * t)
-            block = phase @ p.projection.read(self.start, stop).T
+            block = p.projection.spectrum(f, self.dt, self.start, stop)
             vi = np.einsum("fmvr,fr->fmv", p.coeff, block)
             for name, increment in (("a", (vi[:, :, 0] + vi[:, :, 1]) / 2),
                                     ("b", (vi[:, :, 0] - vi[:, :, 1]) / 2)):
                 key = ("port", i, name)
                 self.accumulated[key] = self.accumulated.get(key, 0) + increment
                 yield key, self.accumulated[key][..., None]
-        if self.traces or self.lumped:
+        for i, projection in enumerate(self.traces):
+            key = ("trace", i)
+            block = projection.spectrum(self.trace_frequencies, self.dt, self.start, stop)
+            self.accumulated[key] = self.accumulated.get(key, 0) + block
+            yield key, self.accumulated[key][..., None]
+        if self.lumped:
+            t = np.arange(self.start, stop) * self.dt
             phase = self.dt * np.exp(-2j * np.pi * self.trace_frequencies[:, None] * t)
-            for i, projection in enumerate(self.traces):
-                key = ("trace", i)
-                block = phase @ projection.read(self.start, stop).T
-                self.accumulated[key] = self.accumulated.get(key, 0) + block
-                yield key, self.accumulated[key][..., None]
             for i, port in enumerate(self.lumped):
                 voltage = port.projection.read(self.start, stop)[0]
                 if port.R:

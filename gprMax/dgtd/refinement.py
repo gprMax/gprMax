@@ -98,6 +98,7 @@ class Pilot:
         self.steps = steps
         self.indices = set(np.rint(np.linspace(0, steps - 1, min(steps, 33))).astype(int))
         self.count = 0
+        self.device_sample = None
         self.method = policy.indicator
         if self.method == "auto":
             self.method = "gradient" if op.yee else "divergence"
@@ -118,6 +119,12 @@ class Pilot:
 
     def sample(self, fields, index):
         if index not in self.indices:
+            return
+        if hasattr(fields, "bind_pilot"):
+            if self.device_sample is None:
+                self.device_sums, self.device_sample = fields.bind_pilot(self, Z0)
+            self.device_sample(fields)
+            self.count += 1
             return
         # A P1 simplex has the four vertices as its nodal ordering.
         values = fields[: self.op.physical_count]
@@ -143,10 +150,16 @@ class Pilot:
         self.count += 1
 
     def marks(self, fraction):
+        tolerance = 1e-10
+        if self.device_sample is not None:
+            self.accumulated[:] = self.device_sums.get()
+            # A uniform physical gradient on unequal elements incurs rounding
+            # in the uploaded inverse Jacobians and in the device reduction.
+            tolerance = max(tolerance, 8 * np.finfo(self.device_sums.dtype).eps)
         score = np.sqrt(self.accumulated / max(self.count, 1))
         if not np.isfinite(score).all():
             raise FloatingPointError("Nonfinite DGTD pilot indicator")
-        if not len(score) or np.ptp(score) <= 1e-10 * score.max():
+        if not len(score) or np.ptp(score) <= tolerance * score.max():
             return self.ids[:0], score[:0]
         count = int(np.ceil(len(score) * fraction))
         selected = np.argsort(-score, kind="stable")[:count]

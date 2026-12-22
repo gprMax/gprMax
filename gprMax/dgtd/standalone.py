@@ -137,8 +137,9 @@ def _advance(backend, op, medium, children, pml, h5):
     )
     pml_stage = pml.bind(backend, state, rhs)
     drive = backend.zeros(1)
-    # Static-wall CUDA tiers share the warp-local flux storage used by RK.
-    separate_flux = not isinstance(backend, CUDA) or (plan and op.history_size)
+    # CUDA can use warp-local fluxes and Metal allocates shared scratch only
+    # for meshes that need the general, two-dispatch operator.
+    separate_flux = isinstance(backend, OpenMP) or (isinstance(backend, CUDA) and plan and op.history_size)
     flux = backend.zeros(op.k * 4 * op.nf * 6) if separate_flux else None
     wall_storage = [backend.zeros(max(1, op.history_size)) for _ in range(2)]
     maxwell = backend.maxwell(
@@ -208,6 +209,9 @@ def _advance(backend, op, medium, children, pml, h5):
         stopping = ConvergenceMonitor(
             medium.convergence, op, backend, ports, incident, ntff, monitors, dt, steps
         )
+    # Keep small command buffers in flight. Snapshot and convergence reads
+    # synchronise only when they need the shared device arrays.
+    submit = getattr(backend, "submit", None)
     tic = perf_counter()
     for i in range(steps):
         time = i * dt
@@ -229,7 +233,9 @@ def _advance(backend, op, medium, children, pml, h5):
             stepper.half_step(tick)
         else:
             tick()
-    final = fields.get() if isinstance(backend, CUDA) else fields
+        if submit is not None and (i + 1) % 8 == 0:
+            submit()
+    final = fields.get() if hasattr(fields, "get") else fields
     if not np.isfinite(final).all():
         raise FloatingPointError("Nonfinite field in standalone DGTD solution")
     if pilot is not None:
@@ -260,6 +266,16 @@ def _solve(op, medium, children, pml, h5, model_config, solver):
     if solver == "cpu":
         threads = model_config.ompthreads or set_omp_threads()
         _advance(OpenMP(threads), op, medium, children, pml, h5)
+        return
+    if solver == "metal":
+        from .metal import Metal
+
+        backend = Metal.standalone(op, model_config.device["dev"])
+        try:
+            _advance(backend, op, medium, children, pml, h5)
+        finally:
+            backend.queue.drain()
+            backend._mapped.clear()
         return
     from pycuda import gpuarray
     from pycuda.compiler import SourceModule
@@ -397,8 +413,8 @@ def run_domain(scene, model_config, cached_mesh=None):
     region = scene.dgtd_domain
     children = _objects(scene)
     solver = config.sim_config.general["solver"]
-    if solver not in ("cpu", "cuda"):
-        raise ValueError("Standalone DGTD supports Cython/OpenMP or CUDA")
+    if solver not in ("cpu", "cuda", "metal"):
+        raise ValueError("Standalone DGTD supports Cython/OpenMP, CUDA or Metal")
     study = config.sim_config.study
     if study is not None:
         from gprMax.studies import EigenmodeStudy
@@ -409,7 +425,9 @@ def run_domain(scene, model_config, cached_mesh=None):
         (*scene.grid_objects, *scene.output_objects), scene_geometry=scene.geometry_objects
     )
     backend_name = region.solver.backend if region.solver is not None else "auto"
-    if backend_name not in (None, "auto", "cython" if solver == "cpu" else "cuda", solver):
+    if backend_name == "cython":
+        backend_name = "cpu"
+    if backend_name not in (None, "auto", solver):
         raise ValueError("DGTDSolver backend conflicts with the gprMax.run device selection")
     medium = SimpleNamespace(
         materials=[],
@@ -477,8 +495,10 @@ def run_domain(scene, model_config, cached_mesh=None):
             h5.attrs.update(dt=medium.dt, Iterations=medium.iterations, Title=medium.title)
             group = h5.create_group("dgtd")
             mesh_output.write(group)
+            if solver == "metal":
+                group.attrs["field_precision"] = "single"
             group.attrs.update(
-                backend="OpenMP" if solver == "cpu" else "CUDA",
+                backend={"cpu": "OpenMP", "cuda": "CUDA", "metal": "Metal"}[solver],
                 dt=medium.dt,
                 pml_thickness_m=pml.thickness.ravel(),
                 pml_formulation="Cartesian UPML" if len(pml.node_ids) else "none",

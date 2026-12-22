@@ -99,9 +99,9 @@ option is ignored for a CPU solve.
     * Apple Metal supports single precision only. Requesting double precision
       with Metal is rejected before kernel compilation because the Metal
       Shading Language has no native ``double`` type.
-    * ``SubGridDGTD`` uses single precision for both the Yee and tetrahedral
-      fields on Metal. On CPU and CUDA the tetrahedral fields use double
-      precision and the Yee fields follow the selected solver precision.
+    * ``DGTDDomain`` and ``SubGridDGTD`` use single precision for tetrahedral
+      fields on Metal and double precision on CPU and CUDA. Any surrounding
+      Yee grid follows the selected solver precision.
     * Refining HSG subgrids require double precision and override a requested
       single precision. A ``ratio=1`` equal-resolution embedded region inherits
       the main grid's selected CPU or CUDA precision. HSG subgrids support
@@ -346,8 +346,8 @@ Run one of the test models:
 Apple Metal
 ===========
 
-Apple Metal runs the Yee solver and supported DGTD subgrids on the GPU
-of an Apple Silicon Mac.
+Apple Metal runs the Yee solver, standalone DGTD domains and Yee models
+with a DGTD subgrid on the GPU of an Apple Silicon Mac.
 
 System requirements
 -------------------
@@ -386,17 +386,19 @@ Run one of the test models with Metal acceleration:
 
     $ python -m gprMax examples/gpr/basic/cylinder_Ascan_2D.in -metal
 
-To run the DGTD sphere example from a checkout, install the Gmsh and
-Metal bindings together, then select ``--metal`` in the example.
+To run the standalone DGTD horn and the coupled sphere examples from
+a checkout, install the Gmsh and Metal bindings together.
 
 .. code-block:: console
 
     $ python -m pip install -e ".[metal,dgtd]"
+    $ python -m examples.features.subgrids.dgtd_horn --metal --output horn_metal
     $ python -m examples.features.subgrids.dgtd_sphere --metal --output sphere_metal
 
-In Python, use ``gprMax.run(..., metal=True)`` with ``SubGridDGTD`` and
-place the source on the main Yee grid. See :ref:`dgtd-subgrid-metal`
-for supported materials and outputs.
+In Python, use ``gprMax.run(..., metal=True)`` for a
+:ref:`standalone domain <dgtd-domain-metal>` or a
+:ref:`DGTD subgrid <dgtd-subgrid-metal>`. Add ``--hybrid`` to the horn
+command to embed the antenna in a Yee grid.
 
 .. note::
 

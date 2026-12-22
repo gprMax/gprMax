@@ -305,7 +305,7 @@ class BulkMedia:
 
     def bind(self, backend, op, state, rhs, plan=None):
         """Bind each active material component, split by its local clock."""
-        from .backends import CUDA
+        from .backends import OpenMP
 
         bound = copy(self)
         bound.stages, bound.histories, bound.polarizations = [], [], []
@@ -327,7 +327,7 @@ class BulkMedia:
                 aux, res = backend.zeros(size), backend.zeros(size)
                 params = backend.buffer(np.r_[ratio, correction, poles.ravel()])
                 indices = backend.buffer(ids)
-                if isinstance(backend, CUDA):
+                if not isinstance(backend, OpenMP):
                     stage = backend.ab_kernel(
                         "bulk_rk",
                         len(ids),
@@ -358,11 +358,11 @@ class BulkMedia:
             fn(a, b, dt)
 
     def bind_ab(self, backend, stepper, plan, rhs):
-        from .backends import CUDA
+        from .backends import OpenMP
 
         for stride, ids, indices, poles, params, aux in self.histories:
             old, older = backend.zeros(aux.size), backend.zeros(aux.size)
-            if isinstance(backend, CUDA):
+            if not isinstance(backend, OpenMP):
                 correct = backend.ab_kernel(
                     "bulk_ab",
                     len(ids),

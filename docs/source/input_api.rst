@@ -2324,8 +2324,8 @@ Use ``SubGridHSG`` for a locally refined Yee grid. For a geometry-first
 tetrahedral region, add ``gprMax.SubGridDGTD(p1=..., p2=...)`` to the main
 scene. The tetrahedra and adjacent Yee field samples
 advance together on the finer time step. For a DGTD subgrid alone, omit
-``subgrid=True``. Use ``metal=True`` on Apple Silicon for
-:ref:`supported DGTD models <dgtd-subgrid-metal>`. See :doc:`DGTD_subgrid` for examples
+``subgrid=True``. On Apple Silicon, use ``metal=True`` to run both grids in
+:ref:`single precision <dgtd-subgrid-metal>`. See :doc:`DGTD_subgrid` for examples
 and the :ref:`DGTD API reference <dgtd-api-reference>` for the arguments.
 
 .. autoclass:: gprMax.SubGridHSG

@@ -110,21 +110,11 @@ def test_cuda_surface_dft_partial_frequency_batch(gpu_device):
 @pytest.mark.gpu
 def test_metal_surface_dft_partial_frequency_batch(metal_dgtd_device, monkeypatch):
     """Accumulate more than one tile of complex weights without a field readback."""
-    import Metal as metal
-
     from gprMax.dgtd.metal import Metal
-    from gprMax.updates.metal_updates import MetalCommandQueue
 
     op = cube()
     op.k, op.nf = op.physical_count, op.ref.faces.shape[1]
-    grid = SimpleNamespace(
-        storage=metal.MTLResourceStorageModeShared, dgtd_geometry=SimpleNamespace(op=op)
-    )
-    device = metal_dgtd_device
-    backend = Metal(SimpleNamespace(
-        grid=grid, metal=metal, dev=device, opts=metal.MTLCompileOptions.new(),
-        cmdqueue=MetalCommandQueue(device.newCommandQueue()),
-    ))
+    backend = Metal.standalone(op, metal_dgtd_device)
     objects = [
         g.NTFFSurface(p1=(0.05,) * 3, p2=(0.95,) * 3, id="box"),
         g.NTFFFrequencyTransform("box", "f", np.linspace(0.1, 42.0, 67)),

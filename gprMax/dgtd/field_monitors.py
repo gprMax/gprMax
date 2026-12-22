@@ -120,7 +120,7 @@ class FieldMonitors:
         if self.projection:
             self.projection.sample(index)
         if index in self.snapshots:
-            data = fields.get() if hasattr(fields, "get") else fields
+            data = fields.get() if hasattr(fields, "gpudata") else fields
             for snap in self.snapshots[index]:
                 snap.write(data)
 
@@ -167,7 +167,14 @@ class FieldSnapshot:
     def write(self, data):
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
+        sampled = None
+        if hasattr(data, "interpolate_snapshot"):
+            components = [COMPONENTS.index(field) for field in self.fields]
+            sampled = data.interpolate_snapshot(self.cells, self.weights, components)
+
         def interpolate(field):
+            if sampled is not None:
+                return sampled[self.fields.index(field)].reshape(self.shape)
             values = np.einsum("ij,ij->i", data[self.cells, :, COMPONENTS.index(field)], self.weights)
             values[self.cells < 0] = np.nan
             return values.reshape(self.shape)

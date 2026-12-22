@@ -90,11 +90,12 @@ help_msg = {
         "(str, opt): Precision (single/double) for the CPU solver. Defaults to single to"
         " preserve memory. Ignored if a GPU solver is used. Refining Yee subgrids force"
         " double. Ratio-one regions and the Yee grid hosting DGTD inherit this setting."
+        " CPU DGTD fields always use double precision."
     ),
     "gpu_precision": (
         "(str, opt): GPU precision (single by default). CUDA and OpenCL also support"
-        " double. With a DGTD subgrid, CUDA uses this setting for the Yee grid and"
-        " double for DGTD. Metal requires single for both grids. Ignored on CPU."
+        " double for Yee fields. CUDA DGTD fields always use double precision."
+        " Metal requires single precision for Yee and DGTD fields. Ignored on CPU."
     ),
     "subgrid": "(bool, opt): Enable HSG subgrids. Omit for a DGTD subgrid alone.",
     "autotranslate": (
@@ -212,11 +213,11 @@ def run(
             for the CPU solver. Defaults to "single" to preserve memory -
             ignored if a GPU solver is used. Refining Yee subgrids force
             double. Ratio-one regions and the Yee grid hosting DGTD inherit
-            this setting.
+            this setting. CPU DGTD fields always use double precision.
         gpu_precision: optional GPU precision, "single" by default.
-            CUDA and OpenCL also support "double". With a DGTD subgrid,
-            CUDA uses this setting for the Yee grid and double precision
-            for DGTD. Metal requires single precision for both grids.
+            CUDA and OpenCL also support "double" for Yee fields.
+            CUDA DGTD fields always use double precision. Metal requires
+            single precision for Yee and DGTD fields.
             Ignored if the CPU solver is used.
         subgrid: optional boolean to enable HSG subgrids. Omit for a
             DGTD subgrid alone.

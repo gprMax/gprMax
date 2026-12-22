@@ -1,7 +1,8 @@
 """Rational one-port admittances coupled to power-conjugate DGTD volume gaps."""
 
+from types import SimpleNamespace
+
 import numpy as np
-from scipy import sparse
 
 from gprMax.network_ports import RationalNetworkModel
 from gprMax.ntff.interface import validate_identifier
@@ -12,7 +13,7 @@ from gprMax.ports import (
     _safe_complex_divide,
 )
 
-from .native_ports import _lift, _Projection, _terminal_rows
+from .native_ports import _History, _lift, _Projection, _terminal_rows
 from .rk4 import RK_A, RK_B
 
 
@@ -153,7 +154,7 @@ class NetworkGap:
         if output:
             if not np.isfinite(output.reference_impedance) or output.reference_impedance <= 0:
                 raise ValueError("NetworkPort reference_impedance must be finite and positive")
-            output._monitor = self
+            output._monitor = None
         model.validate_passivity(np.fft.rfftfreq(steps, dt), tolerance=1e-12)
         if verlet:
             if 1 + self.beta * model.capacitance <= 0:
@@ -166,17 +167,17 @@ class NetworkGap:
         self.current = backend.zeros(1)
         self.inject = _lift(backend, rhs, lift, self.current, 1.0)
         if output:
-            self.record = _Projection(backend, self.current, [sparse.eye(1, format="csr")], steps)
+            self.record = _History(backend, self.current, steps)
             self.op = op
         self.poles = np.array(model.poles, dtype=complex)
         self.residues = np.array(model.residues, dtype=complex)
         self.kernel = None
-        if hasattr(state, "gpudata"):
+        if not isinstance(state, np.ndarray):
             coeff = np.column_stack(
                 (self.poles.real, self.poles.imag, self.residues.real, self.residues.imag)
             )
-            self.coeff = backend.buffer(coeff if coeff.size else np.zeros(1))
-            self.x, self.r = (backend.zeros(max(1, 2 * len(self.poles))) for _ in range(2))
+            self.coeff = backend.buffer(coeff if coeff.size else np.zeros(4))
+            self.x, self.r = (backend.zeros(2 * max(1, len(self.poles))) for _ in range(2))
             self.kernel = self._device_stage(backend, self.x)
         else:
             self.x = np.zeros_like(self.poles)
@@ -194,8 +195,8 @@ class NetworkGap:
             self.r,
             self.current,
             np.int32(len(self.poles)),
-            self.model.conductance,
-            self.model.capacitance,
+            float(self.model.conductance),
+            float(self.model.capacitance),
             self.beta,
         )
 
@@ -220,7 +221,7 @@ class NetworkGap:
 
     def _evaluate(self, x, kernel, source, rate, a, b, h):
         if kernel is not None:
-            kernel(float(source), float(rate), a, b, h)
+            kernel(float(source), float(rate), float(a), float(b), float(h))
         else:
             u = self.voltage.values[0] - source
             c = self.model.capacitance
@@ -238,7 +239,7 @@ class NetworkGap:
         self._evaluate(self.x, self.kernel, self.source(t), self.source_rate(t), a, b, h)
         if self.pending is not None:
             self.voltage.save(self.pending)
-            self.record.sample(self.pending)
+            self.record.save(self.pending)
             self.pending = None
         self.inject(0.0)
 
@@ -289,12 +290,12 @@ class NetworkGap:
                 "PPPPPi" + "d" * 7,
                 self.voltage.values,
                 self.free,
-                backend.buffer(coeff if coeff.size else np.zeros(1)),
+                backend.buffer(coeff if coeff.size else np.zeros(4)),
                 self.x,
                 self.current,
                 np.int32(len(a)),
                 y,
-                c,
+                float(c),
                 d,
                 beta,
                 half,
@@ -416,3 +417,5 @@ class NetworkGap:
         )
         group["poles"], group["residues"] = self.poles, self.residues
         RationalNetworkPortOutput.write_datasets(group, self.result)
+        # A scene may outlive its device queue and all of the integration buffers.
+        self.output._monitor = SimpleNamespace(result=self.result)

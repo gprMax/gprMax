@@ -50,7 +50,7 @@ def test_polynomial_receivers_and_snapshots(tmp_path):
         np.testing.assert_allclose(h["Hx"][:], -polynomial(*coords))
 
 
-def run_study(tmp_path, method, gpu=None):
+def run_study(tmp_path, method, gpu=None, *, metal=None):
     if find_spec("gmsh") is None:
         pytest.skip("requires the Gmsh mesher")
     geo = tmp_path / "guide.geo"
@@ -106,8 +106,9 @@ def run_study(tmp_path, method, gpu=None):
         hide_progress_bars=True,
         log_level=40,
         cpu_precision="double",
-        gpu_precision="double",
+        gpu_precision="single" if metal else "double",
         gpu=None if gpu is None else [gpu],
+        metal=metal,
     )
     bank = study.result.embedded_far_fields["ff/cut"]
     with h5py.File(tmp_path / "demo_study.h5") as agg:
@@ -117,6 +118,9 @@ def run_study(tmp_path, method, gpu=None):
     for i in (1, 2):
         with h5py.File(tmp_path / f"demo{i}.h5") as h:
             assert h["dgtd"].attrs["time_integrator"] == method
+            if metal:
+                assert h["dgtd"].attrs["backend"] == "Metal"
+                assert h["dgtd"].attrs["field_precision"] == "single"
             assert h["study"].attrs["GeometryReused"] == (i == 2)
             if method == "lts-ab3":
                 tiers.append(h["dgtd/element_time_stride"][:])
@@ -134,7 +138,7 @@ def run_study(tmp_path, method, gpu=None):
                 np.testing.assert_allclose(
                     snap["Ey"][0, 0, 0],
                     h["rxs/rx1/Ey"][snap.attrs["iteration"]],
-                    rtol=1e-9,
+                    rtol=2e-5 if metal else 1e-9,
                     atol=1e-14,
                 )
             a = np.stack([h[f"eigenmode_ports/port{p}/incident"][0] for p in (1, 2)], axis=-1)
@@ -172,6 +176,18 @@ def test_standalone_eigenmode_study_cuda(tmp_path, gpu_device, cpu_study):
 
 
 @pytest.mark.integration
+@pytest.mark.gpu
+@pytest.mark.slow
+@pytest.mark.skipif(find_spec("Metal") is None, reason="requires Metal")
+@pytest.mark.usefixtures("metal_dgtd_device")
+def test_standalone_eigenmode_study_metal(tmp_path, cpu_study):
+    method, scattering = cpu_study
+    observed = run_study(tmp_path, method, metal=True)
+    # The reflected waves are close to zero after up to 22,000 float32 steps.
+    np.testing.assert_allclose(observed, scattering, rtol=5e-5, atol=1e-5)
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize(
     "method, geometry_only, device, order",
     [
@@ -185,13 +201,18 @@ def test_standalone_eigenmode_study_cuda(tmp_path, gpu_device, cpu_study):
     ],
 )
 def test_coupled_virtual_guide(tmp_path, method, geometry_only, device, order, request):
+    gpu = request.getfixturevalue("gpu_device") if device else None
+    _coupled_guide(tmp_path, method, geometry_only, order, gpu=gpu)
+
+
+def _coupled_guide(tmp_path, method, geometry_only, order, *, gpu=None, metal=None, pair=False):
     if find_spec("gmsh") is None:
         pytest.skip("requires the Gmsh mesher")
     scene = g.Scene()
     for obj in (
         g.Domain(p1=(0.10,) * 3),
         g.Discretisation(p1=(0.002,) * 3),
-        g.TimeWindow(iterations=100),
+        g.TimeWindow(iterations=64 if pair else 100),
         g.TimeStepStabilityFactor(f=0.5),
         g.PMLThickness(thickness=3),
         g.OMPThreads(2),
@@ -203,13 +224,23 @@ def test_coupled_virtual_guide(tmp_path, method, geometry_only, device, order, r
     region.add(g.DGTDMesh("coarse", max_frequency=10e9, min_size=0.003, max_size=0.007))
     region.add(g.DGTDSolver(field_order=order, time_integrator=method))
     region.add(g.EigenmodeBand(id="b", fmin=10e9, fmax=10e9, points=1))
-    region.add(
-        g.EigenmodePort(
-            port=1, modes=(1,), direction="+", p1=(0.036, 0.040, 0.044), p2=(0.060, 0.052, 0.044),
-            element_order="match" if order == 3 else "auto",
+    guides = [(1, 0.044, "+")]
+    if pair:
+        guides.append((2, 0.056, "-"))
+    for number, z, direction in guides:
+        region.add(
+            g.EigenmodePort(
+                port=number,
+                modes=(1,),
+                direction=direction,
+                p1=(0.036, 0.040, z),
+                p2=(0.060, 0.052, z),
+                element_order="match" if order == 3 else "auto",
+            )
         )
-    )
-    region.add(g.VirtualWaveguide(port=1, length_cells=10, pml_cells=4, source_clearance_cells=2))
+        region.add(
+            g.VirtualWaveguide(port=number, length_cells=10, pml_cells=4, source_clearance_cells=2)
+        )
     scene.add(region)
     if geometry_only:
         region.add(g.EigenmodeFieldOutput(filename="feed", ports=(1,)))
@@ -232,7 +263,10 @@ def test_coupled_virtual_guide(tmp_path, method, geometry_only, device, order, r
     excitation = g.EigenmodeExcitation(port=1, mode=1, waveform="tone")
     region.add(excitation)
     region.add(g.Rx(p1=(0.0475, 0.0475, 0.0505), outputs=("Ey",)))
-    study = g.EigenmodeStudy((g.StudyCase("drive", (g.ObjectState(excitation, port=1, mode=1),)),))
+    cases = [
+        g.StudyCase(f"p{i}", (g.ObjectState(excitation, port=i, mode=1),)) for i, _, _ in guides
+    ]
+    study = g.EigenmodeStudy(cases)
     g.run(
         scenes=[scene],
         study=study,
@@ -240,13 +274,41 @@ def test_coupled_virtual_guide(tmp_path, method, geometry_only, device, order, r
         hide_progress_bars=True,
         log_level=40,
         cpu_precision="double",
-        gpu_precision="double",
-        gpu=[request.getfixturevalue("gpu_device")] if device else None,
+        gpu_precision="single" if metal else "double",
+        gpu=[gpu] if gpu is not None else None,
+        metal=metal,
     )
-    with h5py.File(tmp_path / "coupled.h5") as h:
-        assert h["dgtd"].attrs["coupling"] == "dgtd_subgrid"
-        assert h["dgtd"].attrs["time_integrator"] == method
-        assert h["dgtd/eigenmode_ports/port1"].attrs["Termination"] == "VirtualWaveguide"
-        assert h["dgtd/eigenmode_ports/port1"].attrs["CrossSectionFEMOrder"] == order
-        assert np.max(abs(h["dgtd/rxs/rx1/Ey"][:])) > 0
-        assert np.isfinite(h["study/eigenmode_response/S_column"][:]).all()
+    result = []
+    for number, _, _ in guides:
+        path = tmp_path / (f"coupled{number}.h5" if pair else "coupled.h5")
+        with h5py.File(path) as h:
+            dg = h["dgtd"]
+            assert dg.attrs["coupling"] == "dgtd_subgrid"
+            assert dg.attrs["time_integrator"] == method
+            if metal:
+                assert dg.attrs["backend"] == "Metal"
+            assert h["study"].attrs["GeometryReused"] == (number == 2)
+            for i, _, _ in guides:
+                port = dg[f"eigenmode_ports/port{i}"]
+                assert port.attrs["Termination"] == "VirtualWaveguide"
+                assert port.attrs["CrossSectionFEMOrder"] == order
+                assert port.attrs["IsSource"] == (i == number)
+            field = dg["rxs/rx1/Ey"][:]
+            column = h["study/eigenmode_response/S_column"][:]
+            assert np.max(abs(field)) > 0
+            assert np.isfinite(column).all()
+            result.extend((field, column))
+    return result
+
+
+@pytest.mark.integration
+@pytest.mark.gpu
+@pytest.mark.slow
+@pytest.mark.usefixtures("metal_dgtd_device")
+def test_coupled_eigenmode_study_metal(tmp_path):
+    """Switch the active guide on the reused Yee and tetrahedral meshes."""
+    options = dict(method="lts-verlet", geometry_only=False, order=1, pair=True)
+    expected = _coupled_guide(tmp_path, **options)
+    actual = _coupled_guide(tmp_path, metal=True, **options)
+    for observed, reference in zip(actual, expected):
+        np.testing.assert_allclose(observed, reference, rtol=5e-5, atol=5e-5 * np.max(abs(reference)))

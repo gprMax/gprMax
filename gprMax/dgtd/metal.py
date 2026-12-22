@@ -1,17 +1,36 @@
-"""Single-precision DGTD subgrids on the Metal queue of the owning Yee grid."""
+"""Single-precision Metal execution for standalone and Yee-coupled DGTD."""
 
+import re
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 
 from gprMax.grid.metal_grid import MetalBufferView
 
-from .mapped import _lifts
+from .mapped import _lifts, mapped_maxwell
 from .runtime import DGTDRuntime
 
 # On small meshes PyObjC dispatch dominates. Above this many volume nodes,
 # ordinary serial encoding avoids the extra indirect-command barriers.
 _INDIRECT_NODE_LIMIT = 8192
+
+# (tetrahedra, threads) per threadgroup for the affine flux + lift.
+# Keep most lanes active during both the 4*nf face and np volume sweeps.
+_AFFINE_TILES = {4: (8, 32), 10: (3, 32), 20: (3, 64), 35: (5, 192)}
+
+
+@lru_cache(maxsize=1)
+def _shader_sources():
+    """Index packaged kernels so unused shader libraries need no compilation."""
+    sources = {}
+    for path in Path(__file__).parent.glob("*.metal"):
+        source = path.read_text(encoding="utf-8")
+        for name in re.findall(r"\bkernel\s+void\s+(\w+)\s*\(", source):
+            if name in sources:
+                raise ValueError(f"Duplicate DGTD Metal kernel {name}")
+            sources[name] = path.name, source
+    return sources
 
 
 def _sliced_rows(matrix):
@@ -44,55 +63,62 @@ def _sliced_rows(matrix):
 
 
 class _Field(MetalBufferView):
-    """Contiguous float32 state or a first-axis slice of one shared Metal buffer."""
+    """Contiguous device array or a first-axis slice of one shared Metal buffer."""
 
-    def __init__(self, backend, buffer, shape, offset=0):
+    def __init__(self, backend, buffer, shape, offset=0, dtype=np.float32):
         super().__init__(buffer, offset)
         self.backend, self.shape = backend, shape
         self.size = int(np.prod(shape))
+        self.dtype = np.dtype(dtype)
 
     def __getitem__(self, key):
         start, stop, step = key.indices(self.shape[0])
         if step != 1:
             raise ValueError("DGTD device views require a contiguous slice")
-        offset = self.offset + 4 * start * int(np.prod(self.shape[1:]))
-        return _Field(self.backend, self.buffer, (stop - start, *self.shape[1:]), offset)
+        offset = self.offset + self.dtype.itemsize * start * int(np.prod(self.shape[1:]))
+        return _Field(self.backend, self.buffer, (max(0, stop - start), *self.shape[1:]), offset, self.dtype)
 
     def reshape(self, shape):
         if np.prod(shape) != self.size:
             raise ValueError("Inconsistent DGTD field dimensions")
-        return _Field(self.backend, self.buffer, shape, self.offset)
+        return _Field(self.backend, self.buffer, shape, self.offset, self.dtype)
 
     def get(self):
         """Synchronise and return a live view. Copy before submitting more GPU work."""
         self.backend.submit()
         self.backend.queue.synchronise()
-        data = self.buffer.contents().as_buffer(self.offset + self.size * 4)
-        return np.frombuffer(data, np.float32, self.size, self.offset).reshape(self.shape)
+        if not self.size:
+            return np.empty(self.shape, self.dtype)
+        data = self.buffer.contents().as_buffer(self.offset + self.size * self.dtype.itemsize)
+        return np.frombuffer(data, self.dtype, self.size, self.offset).reshape(self.shape)
+
+    def set(self, values):
+        """Replace a completed device array from the host."""
+        self.get()[...] = np.asarray(values).reshape(self.shape)
 
     def __array__(self, dtype=None, copy=None):
         values = self.get()
         return values.astype(dtype or values.dtype, copy=bool(copy))
 
+    def interpolate_snapshot(self, cells, weights, components):
+        from .metal_observations import snapshot
+
+        return snapshot(self, cells, weights, components)
+
+    def bind_pilot(self, pilot, impedance):
+        from .metal_observations import pilot_indicator
+
+        return pilot_indicator(self.backend, pilot, impedance)
+
     def bind_surface_dft(self, indices, frequencies):
-        return _SurfaceSpectrum(self.backend, indices, frequencies)
+        from .metal_observations import SurfaceSpectrum
 
+        return SurfaceSpectrum(self.backend, indices, frequencies)
 
-class _SurfaceSpectrum:
-    """Gather only the surface nodes and keep complex DFT sums on the device."""
+    def trace_dft(self, width, frequencies, dt, start, stop):
+        from .metal_observations import trace_dft
 
-    def __init__(self, backend, indices, frequencies):
-        self.sums = backend.zeros(2 * indices.size * frequencies)
-        self.accumulate = backend.kernel("surface_dft", indices.size, backend.buffer(indices), self.sums, indices.size)
-
-    def record(self, fields, coeff):
-        # Pass a tile of complex weights by value, well within setBytes' 4 KiB limit.
-        for first in range(0, len(coeff), 64):
-            weights = coeff[first : first + 64].astype(np.complex64)
-            self.accumulate(fields, first, len(weights), weights.tobytes())
-
-    def get(self):
-        return self.sums.get().view(np.complex64)
+        return trace_dft(self, width, frequencies, dt, start, stop)
 
 
 class _CenteredCurl:
@@ -165,23 +191,51 @@ class _CenteredCurl:
 
 
 class Metal:
-    """Keep the mesh, coupling operators and every Verlet tier resident on the GPU."""
+    """Keep mesh tables, integration tiers and coupling operators resident on the GPU."""
 
-    def __init__(self, updates):
-        self.device, self.queue = updates.dev, updates.cmdqueue
-        self.metal, self.storage = updates.metal, updates.grid.storage
-        op = updates.grid.dgtd_geometry.op
+    # Share the indexed Maxwell tables between RK startup and every AB or
+    # backing tier, including meshes with no curvilinear elements.
+    mapped_affine = True
+
+    def __init__(self, op, device, queue, storage, options):
+        import Metal as metal
+
+        self.device, self.queue = device, queue
+        self.metal, self.storage = metal, storage
         self.indirect = op.k * op.n <= _INDIRECT_NODE_LIMIT
-        # Each run has a single polynomial degree. Constant dimensions let Metal
-        # simplify the node indexing and unroll the small reference operators.
-        source = f"constant int np = {op.n}, nf = {op.nf};\n"
-        source += Path(__file__).with_name("subgrid.metal").read_text(encoding="utf-8")
-        self.library, error = self.device.newLibraryWithSource_options_error_(source, updates.opts, None)
-        if self.library is None:
-            raise RuntimeError(f"Failed to compile Metal DGTD kernels: {error}")
-        self.pipelines = {}
-        self.encoder = None
-        self.recording = None
+        self.options = options
+        self.tile_cells, self.tile_threads = _AFFINE_TILES[op.n]
+        self.constants = (
+            f"constant int np = {op.n}, nf = {op.nf};\n"
+            f"constant int tile_cells = {self.tile_cells}, tile_threads = {self.tile_threads};\n"
+        )
+        self.libraries, self.pipelines, self._mapped = {}, {}, {}
+        self.encoder = self.recording = None
+
+    @classmethod
+    def standalone(cls, op, device):
+        """Create a queue owned by a standalone solve, including refinement pilots."""
+        import Metal as metal
+
+        from gprMax.updates.metal_updates import MetalCommandQueue
+
+        queue = MetalCommandQueue(device.newCommandQueue())
+        return cls(op, device, queue, metal.MTLResourceStorageModeShared, metal.MTLCompileOptions.new())
+
+    def _function(self, name):
+        filename, source = _shader_sources()[name]
+        if filename not in self.libraries:
+            options = self.options
+            if filename == "spectrum.metal":
+                # Compensated summation requires the two rounding operations
+                # in (sum - previous) - increment to remain distinct.
+                options = self.metal.MTLCompileOptions.new()
+                options.setFastMathEnabled_(False)
+            library, error = self.device.newLibraryWithSource_options_error_(self.constants + source, options, None)
+            if library is None:
+                raise RuntimeError(f"Failed to compile DGTD {filename}: {error}")
+            self.libraries[filename] = library
+        return self.libraries[filename].newFunctionWithName_(name)
 
     def zeros(self, size):
         # Metal zero-initialises new allocations. Empty CSR/edge sets need a
@@ -198,12 +252,13 @@ class Metal:
             dtype = np.uint64
         with np.errstate(over="raise"):
             values = np.ascontiguousarray(array, dtype=dtype).ravel()
+        size = values.size
         if not values.size:
             values = np.zeros(1, dtype=dtype)
         buf = self.device.newBufferWithBytes_length_options_(values, values.nbytes, self.storage)
         if buf is None:
             raise MemoryError(f"Cannot upload {values.nbytes} bytes for a Metal DGTD table")
-        return MetalBufferView(buf)
+        return _Field(self, buf, (size,), dtype=dtype)
 
     def submit(self):
         """Publish a complete half-step before the next Yee command on the same queue."""
@@ -268,13 +323,11 @@ class Metal:
 
         return replay
 
-    def kernel(self, name, count, *fixed):
-        """Prepare immutable buffer bindings and dispatch exactly the active rows."""
-        if not count:
-            return lambda *args: None
+    def pipeline(self, name):
+        """Build each specialised pipeline once per device and solve."""
         if name not in self.pipelines:
             descriptor = self.metal.MTLComputePipelineDescriptor.new()
-            descriptor.setComputeFunction_(self.library.newFunctionWithName_(name))
+            descriptor.setComputeFunction_(self._function(name))
             descriptor.setSupportIndirectCommandBuffers_(self.indirect)
             pipeline, *_, error = self.device.newComputePipelineStateWithDescriptor_options_reflection_error_(
                 descriptor, 0, None, None
@@ -282,11 +335,20 @@ class Metal:
             if pipeline is None:
                 raise RuntimeError(f"Failed to build Metal DGTD {name}: {error}")
             self.pipelines[name] = pipeline
-        pipeline = self.pipelines[name]
+        return self.pipelines[name]
+
+    def kernel(self, name, count, *fixed, block_size=None):
+        """Prepare immutable buffer bindings and dispatch exactly the active rows."""
+        if not count:
+            return lambda *args: None
+        pipeline = self.pipeline(name)
         if name == "csr_long":
             count *= pipeline.threadExecutionWidth()
         extent = self.metal.MTLSizeMake(int(count), 1, 1)
-        threads = self.metal.MTLSizeMake(min(64, pipeline.maxTotalThreadsPerThreadgroup()), 1, 1)
+        maximum = pipeline.maxTotalThreadsPerThreadgroup()
+        if block_size is not None and (block_size > maximum or count % block_size):
+            raise ValueError(f"Invalid Metal thread group size {block_size} for {name} ({count} threads)")
+        threads = self.metal.MTLSizeMake(int(block_size or min(64, maximum)), 1, 1)
         buffers, scalars = [], []
         for i, arg in enumerate(fixed):
             if isinstance(arg, MetalBufferView):
@@ -314,17 +376,73 @@ class Metal:
 
         return run
 
-    def ab_kernel(self, name, count, signature, *fixed):
+    def ab_kernel(self, name, count, signature, *fixed, block_size=None):
         # Material histories are pole-major, so their stride is the active count.
-        if name == "bulk_verlet":
+        if name in ("bulk_verlet", "bulk_rk", "bulk_ab"):
             fixed = (count, *fixed)
-        elif name == "verlet_indexed":
+        elif name in ("indexed_faces", "ab_faces", "ab_volume", "mapped_face", "mapped_volume"):
+            # The node counts are specialised at shader compile time.
+            fixed = fixed[2:]
+        elif name in ("verlet_indexed", "verlet_backing"):
             # One packed triple per node. The node count is a shader constant.
             count, fixed = count // 3, fixed[1:]
         elif name == "native_port_record":
             record = self.kernel(name, count, *fixed)
             return lambda offset: record(np.uint64(offset))
-        return self.kernel(name, count, *fixed)
+        return self.kernel(name, count, *fixed, block_size=block_size)
+
+    def maxwell(self, op, state, drive, flux, rhs, wall_storage=None):
+        if wall_storage is None:
+            wall_storage = [self.zeros(max(1, op.history_size)) for _ in range(2)]
+        return mapped_maxwell(self, op, state, drive, rhs, flux, wall_storage)
+
+    def fused_affine(self, op):
+        """Bind upwind interior, PEC and PMC faces without a global flux array."""
+        if op.history_size or np.any(op.wall[..., 0]) or np.any(op.plus < -2):
+            return None
+        face = tuple(map(self.buffer, (op.ref.faces, op.plus, op.faces, op.medium)))
+        volume = tuple(
+            map(self.buffer, (op.ref.derivative.transpose(0, 2, 1), op.ref.lift.transpose(0, 2, 1), op.inverse))
+        )
+
+        def bind(group, fields, rhs):
+            groups = (len(group) + self.tile_cells - 1) // self.tile_cells
+            evaluate = self.kernel(
+                "affine_upwind",
+                groups * self.tile_threads,
+                self.buffer(group),
+                *face,
+                fields,
+                *volume,
+                rhs,
+                len(group),
+                block_size=self.tile_threads,
+            )
+
+            def stage(index=0):
+                if index != 5:  # This path has no dynamic wall histories to commit.
+                    evaluate()
+
+            return stage
+
+        return bind
+
+    def ab_tier(self, op, group, state, past1, past2, mean, rhs):
+        """Store just one index per element and update E or H as a triple."""
+        size = 2 * op.n * len(group)
+        args = (self.buffer(group), state, past1, past2)
+        predict = self.kernel("ab_tier_mean", size, *args, mean)
+        advance = self.kernel("ab_tier_advance", size, *args, rhs)
+        # Local predictions always cover a complete interval (ratio one).
+        return lambda phase: predict(), advance
+
+    def bind_energy(self, lookup, mass, weights):
+        from .metal_observations import field_energy
+
+        return field_energy(self, lookup, mass, weights)
+
+    def integrator(self, state, residual, rhs):
+        return self.kernel("rk_stage", state.size, state, residual, rhs)
 
     def verlet_curl(self, op, state, trace, rhs, strides):
         return _CenteredCurl(self, op, state, trace, rhs, strides)
@@ -385,31 +503,14 @@ class MetalRuntime(DGTDRuntime):
     """Encode one ordered batch per Yee half-step, sharing the host's command queue."""
 
     def __init__(self, updates):
-        from gprMax.user_objects import cmds_multiuse as multi
-        from gprMax.user_objects import cmds_output as output
-
         grid = updates.grid
-        supported = (
-            multi.Rx,
-            multi.RxArray,
-            output.Snapshot,
-            output.NTFFSurface,
-            output.NTFFFrequencyTransform,
-            output.NTFFFarField,
-            output.NTFFFarFieldArray,
-        )
-        for obj in getattr(grid, "dgtd_case_children", grid.dgtd_region.runtime_children):
-            if not isinstance(obj, supported):
-                raise ValueError(
-                    f"Metal DGTD does not support {type(obj).__name__} inside the subgrid. "
-                    "Place sources on the Yee grid or use CPU or CUDA."
-                )
-        if len(grid.dgtd_geometry.op.wall_coeff) > 1:
-            raise ValueError("Metal DGTD supports PEC and PMC walls. Use CPU or CUDA for impedance walls.")
-        self.backend = Metal(updates)
+        self.backend = Metal(grid.dgtd_geometry.op, updates.dev, updates.cmdqueue, grid.storage, updates.opts)
         super().__init__(grid, self.backend)
+        # All tiers now own their bindings. Release the table cache's references.
+        self.backend._mapped.clear()
         self.backend.submit()  # Gather initial H before the first Yee update.
-        if self.backend.indirect:
+        # Prescribed waveforms and circuit inputs change at every fine step.
+        if self.backend.indirect and not (self.ports or self.incident):
             # Bound command storage on fine meshes and never split a nested block.
             ticks = self.ticks_per_half
             batch = max(n for n in range(1, min(ticks, 16) + 1) if ticks % n == 0)

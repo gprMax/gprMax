@@ -210,8 +210,8 @@ class DGTDSolver:
     DGTD subgrid, independently of the objects in the region. For lts-ab3
     and lts-verlet, lts_levels selects up to four dyadic step sizes (1–4).
     One level gives uniform stepping. Other integrators ignore this option.
-    The backend follows the run device. Metal supports single-precision
-    subgrids driven from the Yee grid with either Verlet integrator.
+    The backend follows the run device. Standalone and subgrid DGTD fields
+    use double precision on CPU and CUDA and single precision on Apple Metal.
     Set mesh_refinement=True for a short P1 pilot before solving on a
     locally refined CAD mesh, or supply DGTDMeshRefinement for control.
     """
