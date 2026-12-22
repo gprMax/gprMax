@@ -15,6 +15,8 @@
 # You should have received a copy of the GNU General Public License
 # along with gprMax. If not, see <https://www.gnu.org/licenses/>.
 
+import argparse
+import json
 import logging
 
 import humanize
@@ -33,8 +35,57 @@ from gprMax.utilities.utilities import get_terminal_width
 logger = logging.getLogger(__name__)
 
 
-def main():
+def _serialize_value(value):
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    if isinstance(value, dict):
+        return {str(k): _serialize_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_serialize_value(v) for v in value]
+    if hasattr(value, "__dict__"):
+        return {k: _serialize_value(v) for k, v in vars(value).items() if not k.startswith("_")}
+    return str(value)
+
+
+def collect_host_spec() -> dict:
+    """Collect host, CPU, memory, OpenMP, and accelerator information as a dict."""
+    hostinfo = get_host_info()
+    return {
+        "host": {
+            "hostname": hostinfo["hostname"],
+            "machineID": hostinfo["machineID"],
+            "sockets": hostinfo["sockets"],
+            "cpuID": hostinfo["cpuID"],
+            "physicalcores": hostinfo["physicalcores"],
+            "logicalcores": hostinfo["logicalcores"],
+            "hyperthreading": hostinfo["hyperthreading"],
+            "ram": hostinfo["ram"],
+            "osversion": hostinfo["osversion"],
+        },
+        "openmp": {"threads": hostinfo["physicalcores"]},
+        "cuda": [_serialize_value(d) for d in (detect_cuda_gpus() or [])],
+        "opencl": [_serialize_value(d) for d in (detect_opencl() or [])],
+        "metal": [_serialize_value(d) for d in (detect_metal() or [])],
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
     """Print host, CPU, memory, and available accelerator information."""
+    parser = argparse.ArgumentParser(
+        description="Print host, CPU, memory, and available accelerator information.",
+        usage="python -m gprMax.toolboxes.Utilities.get_host_spec",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="output host and accelerator capabilities as JSON",
+    )
+    args = parser.parse_args(argv)
+
+    if args.json:
+        print(json.dumps(collect_host_spec(), indent=2))
+        return 0
+
     logging.basicConfig(format="%(message)s", level=logging.INFO)
 
     hostinfo = get_host_info()
@@ -73,7 +124,8 @@ def main():
     print_metal_info(devices) if devices else logger.info("Nothing detected.")
 
     logger.info("\n%s\n", "=" * max(0, get_terminal_width() - 1))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
