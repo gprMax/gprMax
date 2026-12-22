@@ -25,15 +25,11 @@ import pytest
 from matplotlib.figure import Figure
 
 from gprMax.toolboxes.AntennaPatterns import initial_save, plot_fields
-from gprMax.toolboxes.AntennaPatterns.initial_save import (
-    main as initial_save_main,
-    process_pattern,
-)
-from gprMax.toolboxes.AntennaPatterns.plot_fields import (
-    load_pattern_data,
-    main as plot_fields_main,
-    plot_pattern,
-)
+from gprMax.toolboxes.AntennaPatterns.initial_save import main as initial_save_main
+from gprMax.toolboxes.AntennaPatterns.initial_save import process_pattern
+from gprMax.toolboxes.AntennaPatterns.plot_fields import load_pattern_data
+from gprMax.toolboxes.AntennaPatterns.plot_fields import main as plot_fields_main
+from gprMax.toolboxes.AntennaPatterns.plot_fields import plot_pattern
 
 
 def test_pattern_processing_and_plotting_workflow(tmp_path):
@@ -405,3 +401,141 @@ def test_plot_pattern_preserves_destination_on_partial_write_failure(tmp_path, m
         plot_pattern(_pattern_data(), destination)
 
     assert destination.read_bytes() == sentinel
+
+
+def test_plot_pattern_cli_default_format_is_pdf(tmp_path):
+    outputfile, configfile = _setup_pattern_case(tmp_path)
+    patternfile = tmp_path / "pattern.npz"
+    process_pattern(outputfile, configfile, patternfile)
+
+    result = plot_fields_main([str(patternfile)])
+    assert result == patternfile.with_suffix(".pdf")
+    assert result.is_file()
+    assert result.read_bytes().startswith(b"%PDF")
+
+
+@pytest.mark.parametrize(
+    ("image_format", "magic"),
+    [
+        ("png", b"\x89PNG"),
+        ("pdf", b"%PDF"),
+        ("svg", b"<?xml"),
+    ],
+)
+def test_plot_pattern_cli_supports_explicit_format_and_dpi(
+    tmp_path, monkeypatch, image_format, magic
+):
+    outputfile, configfile = _setup_pattern_case(tmp_path)
+    patternfile = tmp_path / "pattern.npz"
+    process_pattern(outputfile, configfile, patternfile)
+
+    captured_kwargs = {}
+    original_savefig = Figure.savefig
+
+    def recording_savefig(self, fname, *args, **kwargs):
+        captured_kwargs.update(kwargs)
+        return original_savefig(self, fname, *args, **kwargs)
+
+    monkeypatch.setattr(Figure, "savefig", recording_savefig)
+
+    output_base = tmp_path / f"out_{image_format}"
+    result = plot_fields_main(
+        [str(patternfile), "--output", str(output_base), "--format", image_format, "--dpi", "300"]
+    )
+    assert result == output_base.with_suffix(f".{image_format}")
+    assert result.is_file()
+    assert result.read_bytes().lstrip().startswith(magic)
+    assert captured_kwargs["format"] == image_format
+    assert captured_kwargs["dpi"] == 300
+
+
+def test_plot_pattern_cli_format_without_output_uses_pattern_stem(tmp_path):
+    outputfile, configfile = _setup_pattern_case(tmp_path)
+    patternfile = tmp_path / "pattern.npz"
+    process_pattern(outputfile, configfile, patternfile)
+
+    result = plot_fields_main([str(patternfile), "--format", "svg"])
+    assert result == patternfile.with_suffix(".svg")
+    assert result.is_file()
+    assert result.read_bytes().lstrip().startswith(b"<?xml")
+
+
+@pytest.mark.parametrize("bad_format", ["jpg", "bmp", ""])
+def test_plot_pattern_rejects_invalid_format(tmp_path, bad_format):
+    with pytest.raises(ValueError, match="Unsupported plot format"):
+        plot_pattern(_pattern_data(), tmp_path / "out", image_format=bad_format)
+
+
+@pytest.mark.parametrize("bad_dpi", [0, -100, True, 150.5])
+def test_plot_pattern_rejects_invalid_dpi(tmp_path, bad_dpi):
+    with pytest.raises(ValueError, match="Plot DPI must be a positive integer"):
+        plot_pattern(_pattern_data(), tmp_path / "out.png", dpi=bad_dpi)
+
+
+def test_plot_pattern_cli_default_format_is_pdf(tmp_path):
+    outputfile, configfile = _setup_pattern_case(tmp_path)
+    patternfile = tmp_path / "pattern.npz"
+    process_pattern(outputfile, configfile, patternfile)
+
+    result = plot_fields_main([str(patternfile)])
+    assert result == patternfile.with_suffix(".pdf")
+    assert result.is_file()
+    assert result.read_bytes().startswith(b"%PDF")
+
+
+@pytest.mark.parametrize(
+    ("image_format", "magic"),
+    [
+        ("png", b"\x89PNG"),
+        ("pdf", b"%PDF"),
+        ("svg", b"<?xml"),
+    ],
+)
+def test_plot_pattern_cli_supports_explicit_format_and_dpi(
+    tmp_path, monkeypatch, image_format, magic
+):
+    outputfile, configfile = _setup_pattern_case(tmp_path)
+    patternfile = tmp_path / "pattern.npz"
+    process_pattern(outputfile, configfile, patternfile)
+
+    captured_kwargs = {}
+    original_savefig = Figure.savefig
+
+    def recording_savefig(self, fname, *args, **kwargs):
+        captured_kwargs.update(kwargs)
+        return original_savefig(self, fname, *args, **kwargs)
+
+    monkeypatch.setattr(Figure, "savefig", recording_savefig)
+
+    output_base = tmp_path / f"out_{image_format}"
+    result = plot_fields_main(
+        [str(patternfile), "--output", str(output_base), "--format", image_format, "--dpi", "300"]
+    )
+    assert result == output_base.with_suffix(f".{image_format}")
+    assert result.is_file()
+    assert result.read_bytes().lstrip().startswith(magic)
+    assert captured_kwargs["format"] == image_format
+    assert captured_kwargs["dpi"] == 300
+
+
+def test_plot_pattern_cli_format_without_output_uses_pattern_stem(tmp_path):
+    outputfile, configfile = _setup_pattern_case(tmp_path)
+    patternfile = tmp_path / "pattern.npz"
+    process_pattern(outputfile, configfile, patternfile)
+
+    result = plot_fields_main([str(patternfile), "--format", "svg"])
+    assert result == patternfile.with_suffix(".svg")
+    assert result.is_file()
+    assert result.read_bytes().lstrip().startswith(b"<?xml")
+
+
+@pytest.mark.parametrize("bad_format", ["jpg", "bmp", ""])
+def test_plot_pattern_rejects_invalid_format(tmp_path, bad_format):
+    with pytest.raises(ValueError, match="Unsupported plot format"):
+        plot_pattern(_pattern_data(), tmp_path / "out", image_format=bad_format)
+
+
+@pytest.mark.parametrize("bad_dpi", [0, -100, True, 150.5])
+def test_plot_pattern_rejects_invalid_dpi(tmp_path, bad_dpi):
+    with pytest.raises(ValueError, match="Plot DPI must be a positive integer"):
+        plot_pattern(_pattern_data(), tmp_path / "out.png", dpi=bad_dpi)
