@@ -73,7 +73,9 @@ def _mesh():
     )
 
 
-def _auto_scene(monkeypatch, factor, er, integrator, options, moving=False, source_x=2):
+def _auto_scene(
+    monkeypatch, factor, er, integrator, options, moving=False, source_x=2, *, se=0, sm=0
+):
     monkeypatch.setattr("gprMax.dgtd.runtime.read_mesh", lambda *args, **kwargs: _mesh())
     scene = g.Scene()
     for obj in (
@@ -83,7 +85,7 @@ def _auto_scene(monkeypatch, factor, er, integrator, options, moving=False, sour
         g.OMPThreads(n=1),
         g.PMLThickness(thickness=0),
         g.TimeWindow(iterations=64),
-        g.Material(id="background", er=er, mr=1, se=0, sm=0),
+        g.Material(id="background", er=er, mr=1, se=se, sm=sm),
         g.Box(p1=(0.0,) * 3, p2=(14 * DX,) * 3, material_id="background"),
         g.Waveform(id="wave", wave_type="ricker", amp=1, freq=8e9 / np.sqrt(er)),
         g.HertzianDipole(
@@ -99,6 +101,50 @@ def _auto_scene(monkeypatch, factor, er, integrator, options, moving=False, sour
     if moving:
         scene.add(g.SrcSteps(p1=(5 * DX, 0, 0)))
     return scene
+
+
+def _lossy_trace(tmp_path, monkeypatch, integrator, er, se, sm, gpu=None):
+    scene = _auto_scene(monkeypatch, 1, er, integrator, {}, se=se, sm=sm)
+    name = "cuda" if gpu else "cpu"
+    g.run(
+        scenes=[scene],
+        outputfile=tmp_path / name,
+        cpu_precision="double",
+        gpu_precision="double",
+        gpu=gpu,
+        hide_progress_bars=True,
+    )
+    with h5py.File(tmp_path / (name + ".h5")) as h:
+        a = h["dgtd"].attrs
+        assert h.attrs["dt"] == pytest.approx(DX / (np.sqrt(3) * g.config.c), abs=0, rel=1e-12)
+        assert a["interface_matching"] == "none"
+        assert "No validated conductive profile" in a["interface_matching_reason"]
+        assert a["yee_electric_loss_rate"] == pytest.approx(se / (g.config.e0 * er))
+        assert a["yee_magnetic_loss_rate"] == pytest.approx(sm / g.config.m0)
+        np.testing.assert_allclose(h["dgtd/volume_properties"][0], [er, se, 1, sm])
+        traces = np.stack([h["rxs/rx1/" + name][:] for name in ("Ez", "Hy")])
+        assert np.isfinite(traces).all() and np.all(np.linalg.norm(traces, axis=1) > 0)
+        return traces
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "integrator,er,se,sm",
+    [("verlet", 1, 0.02, 0), ("lts-verlet", 4, 0, 1000), ("lts-verlet", 4, 0.05, 1000)],
+)
+def test_homogeneous_lossy_subgrid(tmp_path, monkeypatch, integrator, er, se, sm):
+    _lossy_trace(tmp_path, monkeypatch, integrator, er, se, sm)
+
+
+@pytest.mark.integration
+@pytest.mark.gpu
+@pytest.mark.parametrize("integrator,sm", [("verlet", 0), ("lts-verlet", 1000)])
+def test_homogeneous_lossy_subgrid_cuda(tmp_path, monkeypatch, gpu_device, integrator, sm):
+    args = (tmp_path, monkeypatch, integrator, 4, 0.05, sm)
+    cpu = _lossy_trace(*args)
+    cuda = _lossy_trace(*args, gpu=[gpu_device])
+    for actual, expected in zip(cuda, cpu):
+        np.testing.assert_allclose(actual, expected, rtol=1e-9, atol=1e-11 * np.max(abs(expected)))
 
 
 @pytest.mark.integration

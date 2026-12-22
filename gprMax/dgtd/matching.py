@@ -1,4 +1,4 @@
-"""Spatial matching for a cubic Yee host at full Courant in vacuum."""
+"""Spatial matching for a cubic Yee host at full Courant."""
 
 from dataclasses import dataclass
 
@@ -28,6 +28,9 @@ BROADBAND = np.array(
 )
 BROADBAND.setflags(write=False)
 
+# Isotropic TM and TE terms and the Cartesian anisotropy, in that order.
+TRANSVERSE = (0.002854785342717127, 0.04607867189843488, -0.03391039882109011)
+
 
 @dataclass(frozen=True, eq=False)
 class MatchingProfile:
@@ -35,7 +38,7 @@ class MatchingProfile:
 
     name: str
     rows: np.ndarray | None = None
-    transverse: bool = False
+    transverse: tuple[float, float, float] | None = None
     edge_matching: bool = False
     phase_correction: str = "none"
     version: int = 1
@@ -47,9 +50,9 @@ class MatchingProfile:
 
 WHITNEY = MatchingProfile("none")
 COMPACT = MatchingProfile("compact", SPATIAL)
-WIDEBAND = MatchingProfile("broadband", BROADBAND, transverse=True, edge_matching=True)
+WIDEBAND = MatchingProfile("broadband", BROADBAND, transverse=TRANSVERSE, edge_matching=True)
 WIDEBAND_PHASE = MatchingProfile(
-    "broadband-phase", BROADBAND, transverse=True, edge_matching=True, phase_correction="aperture"
+    "broadband-phase", BROADBAND, transverse=TRANSVERSE, edge_matching=True, phase_correction="aperture"
 )
 PROFILES = {p.name: p for p in (WHITNEY, COMPACT, WIDEBAND, WIDEBAND_PHASE)}
 
@@ -121,9 +124,6 @@ def aperture_modes(x, y, dimensions, weights, along_x, magnetic):
     return group, np.column_stack(modes)
 
 
-# Isotropic TM and TE terms and the Cartesian anisotropy, in that order.
-TRANSVERSE = (0.002854785342717127, 0.04607867189843488, -0.03391039882109011)
-
 # The translationally invariant load no longer applies at a crease. Use a
 # local three-section termination there (unit fourth row), calibrated on
 # an axial pulse through a two-cell cube. Blend in mass, before inversion.
@@ -159,7 +159,7 @@ def aperture(width):
     return np.asarray(APERTURE)[np.minimum(distance, len(APERTURE) - 1)]
 
 
-def transverse_transform(edges, tiles, lo, hi, *, edge_matching=False):
+def transverse_transform(edges, tiles, lo, hi, *, edge_matching=False, weights=TRANSVERSE):
     """Map shared E edges to Whitney inputs, with open stencils at box creases.
 
     Each complete tile gives two transverse differences and one circulation.
@@ -173,7 +173,7 @@ def transverse_transform(edges, tiles, lo, hi, *, edge_matching=False):
     tile_weights, along_weights = [], []
     interior = np.zeros(len(edges))
     crease = np.zeros(len(edges))
-    tm, te, anisotropy = TRANSVERSE
+    tm, te, anisotropy = weights
     parallel, opposite, circulation = EDGE_TRANSVERSE
     for axis, side, i, j in tiles:
         a, b = [d for d in range(3) if d != axis]
@@ -225,7 +225,9 @@ def transverse_transform(edges, tiles, lo, hi, *, edge_matching=False):
     ).tocsr()
 
 
-def matching_candidates(requested, integrator, cubic, courant, medium):
+def matching_candidates(
+    requested, integrator, cubic, courant, medium, *, dx, widths, order
+):
     """Return the eligible profiles in priority order, before clearance checks."""
     if requested == "none":
         return (WHITNEY,), "explicit selection"
@@ -238,6 +240,19 @@ def matching_candidates(requested, integrator, cubic, courant, medium):
         reason = "cubic Yee cells"
     elif not np.isclose(courant, 1.0, rtol=1e-12, atol=0):
         reason = "the full Courant step"
+    elif getattr(medium, "poles", 0):
+        reason = "a nondispersive exterior Yee medium"
+    elif medium.se or medium.sm:
+        if requested == "auto":
+            from .material_matching import profiles
+
+            candidates = profiles(medium, dx, widths, order)
+            if candidates:
+                return (*candidates, WHITNEY), (
+                    f"conductive calibration er={medium.er:g}, sigma*dx={medium.se * dx:g} S"
+                )
+            return (WHITNEY,), "No validated conductive profile for this material and box"
+        reason = "a lossless exterior Yee medium (se = sm = 0)"
     elif medium.er != 1 or medium.mr != 1:
         reason = "vacuum properties (er = mr = 1) in the exterior Yee layers"
     if reason:
