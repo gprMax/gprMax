@@ -100,7 +100,7 @@ def _angular_moments(fem, frame, ids, m):
     return None
 
 
-def _align(fem, frame, ids, harmonic, directions, normal_axis, previous, power, repeated):
+def _align(fem, frame, ids, harmonic, target, previous, power, repeated):
     """A channel is a linear combination, never a replacement eigenvalue."""
     vals, vecs = np.linalg.eigh((power + power.conj().T) / 2)
     e = frame.electric[ids]
@@ -117,30 +117,27 @@ def _align(fem, frame, ids, harmonic, directions, normal_axis, previous, power, 
         unit = (vecs / np.sqrt(vals)) @ vecs.conj().T
     else:
         return None
-    labels = [j + 1 for j in ids]
-    explicit = all(j in directions for j in labels)
-    if len(ids) == 2:
+    if harmonic == 1:
         moments = np.einsum("mfqd->dm", fem.mass @ e)
         left, s, right = np.linalg.svd(moments @ unit)
         fields = np.einsum("ifqd,ij->jfqd", e, unit)
         scale = np.sqrt(np.vdot(fields, fem.mass @ fields).real * fem.mass.sum())
         if s[-1] > max(1e-4 * s[0], 1e-3 * scale):
-            if explicit:
-                axes = [(normal_axis + 1) % 3, (normal_axis + 2) % 3]
-                target = np.array([directions[j] for j in labels]).T[axes]
+            if target is not None:
                 # The closest unitary orientation preserves the power metric
                 # even when a faceted mesh perturbs the transverse moments.
                 return unit @ right.conj().T @ left.conj().T @ target
             if previous is None:
                 return unit @ right.conj().T @ left.conj().T
-        elif explicit:
+        elif target is not None:
+            labels = [j + 1 for j in ids]
             raise ValueError(f"Transverse electric moments cannot orient FEM mode pair {labels}")
-        elif harmonic and previous is None:
-            moments = _angular_moments(fem, frame, ids, harmonic)
-            if moments is not None:
-                left, s, right = np.linalg.svd(moments @ unit)
-                if s[-1] > s[0] * 1e-4:
-                    return unit @ right.conj().T @ left.conj().T
+    if harmonic and previous is None:
+        moments = _angular_moments(fem, frame, ids, harmonic)
+        if moments is not None:
+            left, s, right = np.linalg.svd(moments @ unit)
+            if s[-1] > s[0] * 1e-4:
+                return unit @ right.conj().T @ left.conj().T
     oriented = np.einsum("ifqd,ij->jfqd", e, unit)
     if previous is None:
         return unit @ _canonical(fem, oriented)
@@ -164,6 +161,76 @@ def _diagnostics(frame, coefficients):
         tiny, scale
     )
     return residual, divergence
+
+
+def _candidate_groups(fem, frame, gap, spans):
+    """Check rotation characters on each candidate, including nested exact pairs."""
+    # The trial window is in effective index. It never authorizes mixing on
+    # its own. A resolved doublet needs both symmetry and field evidence.
+    neff = frame.beta * c / (2 * np.pi * frame.frequency)
+    groups = {}
+    frame.gap = np.zeros(len(neff))
+
+    def consider(ids, repeated):
+        m = None
+        if len(ids) == 2:
+            m = fem.symmetry.harmonic(
+                fem, frame.electric[ids], frame.aperture_group, repeated=repeated
+            )
+        if repeated or m is not None:
+            groups[tuple(i + 1 for i in ids)] = (m, repeated)
+
+    for block in _persistent_groups(neff, gap):
+        if len(block) < 2:
+            continue
+        ids = list(block)
+        values = neff[ids]
+        spread = np.max(abs(values[:, None] - values)) / max(1.0, max(abs(values)))
+        frame.gap[ids] = spread
+        repeated = spread <= 1e-12
+        if repeated or len(ids) == 2:
+            consider(ids, repeated)
+        else:
+            # A broad search window may also contain a distinct neighbouring
+            # root. Keep exact subspaces inside it for character decomposition.
+            for subset in _persistent_groups(values, 1e-12):
+                if len(subset) > 1:
+                    consider([ids[i] for i in subset], repeated=True)
+    # Near cutoff a small change of frequency can move a verified pair
+    # just beyond its discovery window. Continue only a strongly overlapping
+    # pair that still transforms as a two-dimensional harmonic.
+    occupied = {j - 1 for group in groups for j in group}
+    for block in spans:
+        if len(block) != 2 or occupied.intersection(block):
+            continue
+        ids = list(block)
+        a, b = neff[ids]
+        spread = abs(a - b) / max(1.0, abs(a), abs(b))
+        if gap < spread <= min(10 * gap, 1e-3):
+            frame.gap[ids] = spread
+            consider(ids, repeated=False)
+    return groups
+
+
+def _polarization_targets(value, groups, declared, requested, normal_axis, group_name):
+    """Restrict explicit and automatic direction requests to vector doublets."""
+    if value is None:
+        return {}
+    eligible = [
+        pair for pair, (m, _) in groups.items() if m == 1 and set(pair).intersection(requested)
+    ]
+    if not eligible or any(tuple(sorted(pair)) not in eligible for pair in declared):
+        raise ValueError(
+            "DGTD mode_polarizations requires a verified Cnv E1 doublet or a repeated "
+            f"Cn pair with m = ±1 (n >= 3). Check the requested modes and aperture group {group_name}."
+        )
+    directions = normalize_polarizations(value, declared or eligible, normal_axis)
+    axes = [(normal_axis + 1) % 3, (normal_axis + 2) % 3]
+    return {
+        pair: np.array([directions[j] for j in pair]).T[axes]
+        for pair in eligible
+        if pair[0] in directions
+    }
 
 
 def track_modes(
@@ -205,58 +272,12 @@ def track_modes(
         raise ValueError("Singular aperture mode near cutoff")
     for field in frame.fields():
         field /= norms[:, None, None, None]
-    # The trial window is in effective index. It never authorizes mixing on
-    # its own. A resolved doublet needs both symmetry and field evidence.
-    neff = frame.beta * c / (2 * np.pi * frame.frequency)
-    groups = {}
-    frame.gap = np.zeros(count)
-    for block in _persistent_groups(neff, gap):
-        if len(block) < 2:
-            continue
-        ids = list(block)
-        values = neff[ids]
-        spread = np.max(abs(values[:, None] - values)) / max(1.0, max(abs(values)))
-        frame.gap[ids] = spread
-        repeated = spread <= 1e-12
-        m = None
-        if len(ids) == 2:
-            m = fem.symmetry.harmonic(fem, frame.electric[ids], frame.aperture_group)
-        if repeated or m is not None:
-            groups[tuple(i + 1 for i in ids)] = (m, repeated)
-        elif len(ids) > 2:
-            # A broad search window may also contain a distinct neighbouring
-            # root. Keep exact subspaces inside it for character decomposition.
-            for subset in _persistent_groups(values, 1e-12):
-                if len(subset) > 1:
-                    labels = tuple(ids[i] + 1 for i in subset)
-                    groups[labels] = (None, True)
-    # Near cutoff a small change of frequency can move a verified pair
-    # just beyond its discovery window. Continue only a strongly overlapping
-    # pair that still transforms as a two-dimensional harmonic.
-    occupied = {j - 1 for group in groups for j in group}
-    for block in spans:
-        if len(block) != 2 or occupied.intersection(block):
-            continue
-        ids = list(block)
-        a, b = neff[ids]
-        spread = abs(a - b) / max(1.0, abs(a), abs(b))
-        if gap < spread <= min(10 * gap, 1e-3):
-            m = fem.symmetry.harmonic(fem, frame.electric[ids], frame.aperture_group)
-            if m is not None:
-                frame.gap[ids] = spread
-                groups[tuple(i + 1 for i in ids)] = (m, False)
+    groups = _candidate_groups(fem, frame, gap, spans)
     if any(tuple(sorted(g)) not in groups for g in declared):
         raise ValueError("Declared FEM modes are spectrally resolved without a verified symmetry pair")
-    # A common transverse direction can label the fundamental pair while
-    # higher angular harmonics in the same port use longitudinal moments.
-    pairs = declared or [
-        g for g, (m, _) in groups.items() if len(g) == 2 and m in (None, 1) and set(g).intersection(requested)
-    ]
-    if mode_polarizations is not None and not pairs:
-        raise ValueError(
-            "Requested polarization needs a repeated FEM mode pair; check aperture mesh symmetry"
-        )
-    directions = normalize_polarizations(mode_polarizations, pairs, normal_axis)
+    targets = _polarization_targets(
+        mode_polarizations, groups, declared, requested, normal_axis, frame.aperture_group.name
+    )
     flux = _flux(fem, frame.electric, frame.magnetic)
     transform = np.eye(count, dtype=complex)
     frame.is_eigenmode = np.ones(count, dtype=bool)
@@ -265,16 +286,16 @@ def track_modes(
     accepted = []
     for labels, (m, repeated) in groups.items():
         ids = [j - 1 for j in labels]
-        change = _align(
-            fem, frame, ids, m, directions, normal_axis, previous, flux[np.ix_(ids, ids)], repeated
-        )
+        target = targets.get(labels)
+        change = _align(fem, frame, ids, m, target, previous, flux[np.ix_(ids, ids)], repeated)
         if change is None:
-            if any(label in directions for label in labels):
+            if target is not None:
                 raise ValueError("Requested polarization has a singular or indefinite real power overlap")
             continue
         change, angular, parity = channel_characters(
             fem, frame, ids, change,
-            orient=repeated and not any(label in directions for label in labels),
+            orient=repeated and target is None,
+            polarization=target,
             continuing=previous is not None,
             tolerance=residual_tolerance,
         )
@@ -283,7 +304,7 @@ def track_modes(
             cols = np.eye(count)[:, perm[ids]] @ (change / norms[ids, None])
             res, div = _diagnostics(frame, cols)
             if np.any(res > residual_tolerance) or np.any(div > residual_tolerance):
-                if any(label in directions for label in labels):
+                if target is not None:
                     raise ValueError("Rotated aperture modes failed the residual or divergence check")
                 continue
         frame.angular_index[ids], frame.mirror_parity[ids] = angular, parity

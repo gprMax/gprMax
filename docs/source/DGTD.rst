@@ -607,6 +607,19 @@ symmetry of the aperture. The two corners enclose the square cross section.
                               mode_polarizations="y"))
    region.add(g.VirtualWaveguide(port=1))
 
+DGTD accepts ``mode_polarizations`` for a transverse-vector doublet of
+an aperture with rotational order :math:`n \geq 3`. For Cnv this is
+the E1 representation (called E in C3v and C4v). For Cn the two modes
+must share a repeated root and have conjugate rotation characters
+:math:`m=+1,-1`. The integrated transverse electric fields must span two
+independent directions. The solver also checks how all six field components
+transform under the aperture rotation and any selected mirror.
+
+For example, a circular guide can carry both TE11 and TE21. A shared
+polarization direction selects the TE11 axes while TE21 keeps its angular
+basis. A request targeting only TE21 raises a polarization error. Declaring
+a pair with ``degenerate`` still requires the same polarization checks.
+
 The default ``symmetry="auto"`` checks rotations and reflections of the
 conducting rim, wall laws and material tensors at the solved frequencies.
 It checks triangle connectivity and high-order geometry nodes separately.
@@ -623,7 +636,9 @@ tests its action on the full electric and magnetic fields. Within a repeated
 root it selects even and odd channels when both parities are present. A mirror
 can also give two modes the same parity. A mirror alone does not imply equal
 propagation constants. Modes with distinct roots keep their individual
-eigenfields under Cs.
+eigenfields under Cs. For Cs, C1, C2 and C2v, omit ``mode_polarizations``
+and select the desired channel by its mode index. Setting ``symmetry=None``
+also disables polarization selection.
 
 For rotation-only symmetry, specify, for example, ``symmetry="C3"``.
 The allowed finite planar groups are C1, Cs, Cn and Cnv for integer n ≥ 2.
@@ -1875,7 +1890,7 @@ Use a straight conducting feed with a conformal reference plane. Attach a ``Virt
      - Optional tuple of indices, or disjoint tuples, requiring repeated roots or a verified symmetry pair. Include each index in ``modes``.
    * - ``mode_polarizations``
      - ``None``
-     - A global transverse axis or real three-vector for the first member of a pair with independent transverse electric moments. The positive port normal crossed with this direction gives its partner.
+     - A global transverse axis or real three-vector for a Cnv E1 doublet or a repeated Cn pair with m = ±1, n ≥ 3 and independent transverse electric moments. The positive port normal crossed with this direction gives its partner.
    * - ``plot_fields``
      - ``False``
      - Write a transverse electric and magnetic field plot per mode at the central solved sample for the numerical port.

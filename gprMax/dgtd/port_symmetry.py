@@ -49,6 +49,10 @@ class PlanarGroup:
         matrix = self.mirror[0]
         return np.arctan2(matrix[1, 0], matrix[0, 0]) / 2
 
+    def harmonic_tolerance(self, m):
+        """Bound leakage on a nonmatching mesh by the rotation character separation."""
+        return min(0.2, 0.5 * abs(np.sin(2 * np.pi * m / self.order)))
+
 
 def _rotation(theta):
     c, s = np.cos(theta), np.sin(theta)
@@ -328,11 +332,12 @@ class ApertureSymmetry:
             weight * (fem.trace.basis(bary) @ fem.to_nodes),
         )
 
-    def harmonic(self, fem, electric, group=None):
-        """Return m only for a verified two-dimensional action of the generator."""
-        group = self.aperture if group is None else group
+    def harmonic(self, fem, electric, group, *, repeated):
+        """Identify conjugate rotation characters on a two-mode electric span."""
         n = group.order
-        if n < 3 or group.mirror is None:
+        # Only a dihedral doublet justifies grouping mesh-split roots. A
+        # cyclic group can supply conjugate characters within a repeated root.
+        if n < 3 or (group.mirror is None and not repeated):
             return None
         sampled = self.sample_fields(fem, group.turn, electric)
         if sampled is None:
@@ -350,6 +355,6 @@ class ApertureSymmetry:
         m = round(angles[-1] / theta)
         if m <= 0 or 2 * m >= n or np.max(abs(angles - [-m * theta, m * theta])) > 0.2 * theta:
             return None
-        if np.linalg.norm(r - q @ action, ord=2) > min(0.2, 0.5 * abs(np.sin(m * theta))):
+        if np.linalg.norm(r - q @ action, ord=2) > group.harmonic_tolerance(m):
             return None
         return m

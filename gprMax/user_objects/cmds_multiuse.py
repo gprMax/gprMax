@@ -2938,7 +2938,9 @@ class EigenmodePort(GridUserObject):
             be removed in gprMax 5.0. Explicit pairs retain both signs and
             valid nonorthogonal directions.
             None preserves the current assignment. Physical selection requires a
-            3D cross-section and independent transverse directions.
+            3D cross-section and independent transverse directions. DGTD
+            requires a verified Cnv E1 doublet or a repeated Cn pair with
+            m = ±1, n >= 3 and independent integrated transverse E fields.
         tracking (str): The default ``'auto'`` follows field patterns across
             anchors, detects degenerate groups and refines the frequency grid.
             On Yee ports, use ``'legacy'`` for solver ordering. Declaring

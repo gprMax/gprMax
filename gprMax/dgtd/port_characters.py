@@ -5,7 +5,7 @@ from scipy.linalg import schur
 from scipy.optimize import linear_sum_assignment
 
 
-def _field_action(fem, frame, ids, change, generator, tolerance):
+def _field_action(fem, frame, ids, change, generator, tolerance, polarization):
     """Fit a generator on the channel span and verify full-vector closure.
 
     Electric fields are polar vectors. Magnetic fields are axial vectors, so
@@ -20,6 +20,8 @@ def _field_action(fem, frame, ids, change, generator, tolerance):
         field = np.concatenate((transverse[ids], axial[ids]), axis=-1)
         sampled = fem.symmetry.sample_fields(fem, generator, field)
         if sampled is None:
+            if polarization is not None:
+                raise ValueError("DGTD mode_polarizations could not sample the transformed fields")
             return None
         original, moved = sampled
         original = original.reshape(len(ids), -1).T @ change
@@ -30,6 +32,22 @@ def _field_action(fem, frame, ids, change, generator, tolerance):
             originals.append(original / scale)
             images.append(moved / scale)
     source, target = np.vstack(originals), np.vstack(images)
+    if polarization is not None:
+        # In the requested basis P, the full Maxwell fields must transform
+        # by P^-1 R P for each generator R of the transverse vector action.
+        expected = np.linalg.solve(polarization, matrix @ polarization)
+        limit = tolerance
+        group = frame.aperture_group
+        if group.mirror is not None and generator[1] is None:
+            # A physical Cnv doublet may be split by a nonmatching mesh.
+            # Use the harmonic search's angular separation bound here too.
+            limit = group.harmonic_tolerance(1)
+        if np.linalg.norm(target - source @ expected) > limit:
+            labels = [j + 1 for j in ids]
+            raise ValueError(
+                f"DGTD mode_polarizations requires the electric and magnetic fields of "
+                f"modes {labels} to transform as a transverse vector under {group.name}"
+            )
     action, _, rank, _ = np.linalg.lstsq(source, target, rcond=1e-10)
     if rank != len(ids) or np.linalg.norm(target - source @ action) > tolerance:
         return None
@@ -53,13 +71,13 @@ def _rotation_sectors(action, n, with_mirror, size, tolerance):
     return [(-1, identity)]
 
 
-def _sectors(fem, frame, ids, change, tolerance):
+def _sectors(fem, frame, ids, change, tolerance, polarization):
     group = frame.aperture_group
     mirror = rotation = None
     if group.mirror is not None:
-        mirror = _field_action(fem, frame, ids, change, group.mirror, tolerance)
+        mirror = _field_action(fem, frame, ids, change, group.mirror, tolerance, polarization)
     if group.turn is not None:
-        rotation = _field_action(fem, frame, ids, change, group.turn, tolerance)
+        rotation = _field_action(fem, frame, ids, change, group.turn, tolerance, polarization)
     for index, block in _rotation_sectors(
         rotation, group.order, group.mirror is not None, len(ids), tolerance
     ):
@@ -76,7 +94,7 @@ def _sectors(fem, frame, ids, change, tolerance):
         yield index, 0, block
 
 
-def channel_characters(fem, frame, ids, change, *, orient, continuing, tolerance):
+def channel_characters(fem, frame, ids, change, *, orient, continuing, tolerance, polarization=None):
     """Certify angular index and mirror parity, optionally orienting a repeated root.
 
     The input basis already fixes power, phase and continuity. Project it into
@@ -88,7 +106,7 @@ def channel_characters(fem, frame, ids, change, *, orient, continuing, tolerance
     if frame.aperture_group.name in ("none", "C1"):
         return change, angular, parity
     tolerance = min(tolerance, 1e-7)
-    sectors = list(_sectors(fem, frame, ids, change, tolerance))
+    sectors = list(_sectors(fem, frame, ids, change, tolerance, polarization))
     if not orient:
         # A superposition of opposite parities can still have a definite
         # angular index. Verify each label independently for every channel.

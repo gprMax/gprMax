@@ -86,6 +86,18 @@ def test_one_oblique_mirror_separates_accidentally_repeated_te_modes(requested):
         assert frame.channel_residual[:2].max() < 1e-10
         assert frame.divergence[:2].max() < 1e-10
         previous = frame
+    # Both integrated E directions exist here, but they belong to two Cs singlets.
+    with pytest.raises(ValueError, match="mode_polarizations.*Cs"):
+        fem.track(fem.solve(12e9, 4), mode_polarizations="x")
+
+
+@pytest.mark.parametrize("symmetry", [None, "C1", "Cs", "C2", "C2v"])
+def test_declaring_an_accidental_pair_cannot_enable_polarization(symmetry):
+    fem = port(*fan(8), 1.0, symmetry)
+    raw = fem.solve(14e9, 3)
+    np.testing.assert_allclose(raw.beta[0], raw.beta[1], rtol=1e-12)
+    with pytest.raises(ValueError, match="mode_polarizations"):
+        fem.track(raw, degenerate=(1, 2), mode_polarizations="x")
 
 
 @pytest.mark.parametrize("n", [2, 3, 4, 5, 6, 7, 12])
@@ -123,6 +135,43 @@ def test_cyclic_doublet_has_conjugate_rotation_characters():
             atol=1e-12 * np.max(abs(frame.electric[:2])),
         )
     assert frame.channel_residual[:2].max() < 1e-10
+
+
+@pytest.mark.parametrize("gap", [1e-5, 2.0])
+@pytest.mark.parametrize("cyclic", [True, False])
+def test_transverse_vector_pair_can_be_oriented_in_a_wide_or_narrow_window(gap, cyclic):
+    eps = np.tile([1.0, 1.2, 1.4], 5) if cyclic else 1.0
+    fem = port(*fan(15), eps)
+    frame = fem.track(
+        fem.solve(14e9, 3), gap=gap, mode_polarizations=(3, 4, 0), requested_modes=(1,)
+    )
+    assert frame.aperture_group.name == ("C5" if cyclic else "C15v")
+    moments = (fem.mass @ frame.electric[:2]).sum(axis=(1, 2))
+    moments /= np.linalg.norm(moments, axis=1, keepdims=True)
+    np.testing.assert_allclose(moments, [[0.6, 0.8], [-0.8, 0.6]], atol=1e-11)
+    assert frame.channel_residual[:2].max() < 1e-10
+
+
+@pytest.mark.parametrize("cyclic", [True, False])
+def test_polarization_requires_symmetric_magnetic_fields_too(cyclic):
+    eps = np.tile([1.0, 1.2, 1.4], 5) if cyclic else 1.0
+    fem = port(*fan(15), eps)
+    raw = fem.solve(14e9, 3)
+    # Transverse E passes both the harmonic and moment checks. Break the
+    # rotation action on the longitudinal H samples in just one triangle.
+    raw.longitudinal_h[0, 0] *= -1
+    with pytest.raises(ValueError, match="mode_polarizations.*field"):
+        fem.track(raw, mode_polarizations="y")
+
+
+def test_polarization_distinguishes_higher_harmonics_and_zero_mean_vector_pairs():
+    fem = port(*fan(7), 1.0)
+    frame = fem.track(fem.solve(26e9, 9))
+    np.testing.assert_array_equal(frame.angular_index[[3, 4, 6, 7]], [2, 2, 1, 1])
+    with pytest.raises(ValueError, match="mode_polarizations.*E1"):
+        fem.track(fem.solve(26e9, 9), degenerate=(4, 5), mode_polarizations="x")
+    with pytest.raises(ValueError, match="electric moments"):
+        fem.track(fem.solve(26e9, 9), requested_modes=(7, 8), mode_polarizations="x")
 
 
 @pytest.mark.parametrize("q,p", [(2, 1), (3, 2), (3, 4)])
