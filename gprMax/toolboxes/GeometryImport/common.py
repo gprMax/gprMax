@@ -59,6 +59,55 @@ def validate_material_assignment_entries(entries: dict) -> None:
                 validate_material_assignment_name(original_id)
 
 
+def load_existing_material_database(
+    path: str | PathLike[str],
+    *,
+    database_id: str,
+    material_keys: Sequence[str],
+    assignment_source: str,
+) -> dict:
+    """Read a converter-owned database without trusting its JSON shape.
+
+    Existing databases are preserved so user-entered constitutive values are
+    not discarded. A malformed file must therefore fail with a clear error
+    instead of an ``AttributeError`` from calling ``get`` on a list, string or
+    null. The returned mapping is the ordered ``materials`` object.
+    """
+
+    target = Path(path)
+    try:
+        document = json.loads(target.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Existing material database {target} is invalid JSON: {exc.msg}") from exc
+    if not isinstance(document, dict):
+        raise ValueError(
+            f"Existing material database {target} must contain a JSON object at its root"
+        )
+    database = document.get("database")
+    if not isinstance(database, dict):
+        raise ValueError(
+            f"Existing material database {target} is missing its 'database' metadata object"
+        )
+    recorded_id = database.get("id")
+    if recorded_id != database_id:
+        raise ValueError(
+            f"Existing material database {target} has database ID {recorded_id!r}, "
+            f"expected {database_id!r}"
+        )
+    materials = document.get("materials")
+    if not isinstance(materials, dict):
+        raise ValueError(
+            f"Existing material database {target} is missing its 'materials' mapping"
+        )
+    expected_keys = list(material_keys)
+    if list(materials) != expected_keys:
+        raise ValueError(
+            f"Existing material database {target} has material keys that do not match "
+            f"the {assignment_source}; move it aside before converting the changed geometry"
+        )
+    return materials
+
+
 def normalise_tag_name(name: str, *, fallback: str = "region") -> str:
     """Return a valid geometry tag derived from an external object name.
 
@@ -128,17 +177,12 @@ def write_null_material_database(
         raise ValueError("metadata must have one entry per material")
 
     if target.exists():
-        try:
-            existing = json.loads(target.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"Existing material database {target} is invalid JSON") from exc
-        recorded = existing.get("materials")
-        if existing.get("database", {}).get("id") != database_id or not isinstance(recorded, dict):
-            raise ValueError(f"Existing material database {target} is not compatible")
-        if tuple(recorded) != keys:
-            raise ValueError(
-                f"Existing material database {target} has keys which do not match this import"
-            )
+        load_existing_material_database(
+            target,
+            database_id=database_id,
+            material_keys=keys,
+            assignment_source="import",
+        )
         return keys
 
     entries = {}
