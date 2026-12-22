@@ -1,6 +1,7 @@
 """Compare WR-90 horn reflection and directivity. Fresh HDF5 traces can replace archived gprMax curves."""
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -11,8 +12,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-DATA = Path(__file__).resolve().parent
-STYLES = {"COMSOL": "k.-", "gprMax FDTD": "C1-.", "gprMax DGTD": "C0--"}
+from testing.dgtd.antenna import STYLES, run_metadata, style_axes, write_summary
+
+DATA = Path(__file__).resolve().parent / "results"
 
 
 def read_run(path, solver):
@@ -97,24 +99,40 @@ def compare(output, runs=()):
         if set(table.solver) != set(STYLES):
             raise ValueError(f"Unexpected horn solver labels: {sorted(table.solver.unique())}")
     if runs:
+        summary = json.loads((DATA / "summary.json").read_text(encoding="utf-8"))
+        for solver, path in runs:
+            if solver == "gprMax DGTD":
+                summary["dgtd"] = run_metadata(path, np.linspace(8e9, 12e9, 41))
+        write_summary(output, summary)
         reflection.to_csv(output / "s11.csv", index=False, lineterminator="\n")
         cuts.to_csv(output / "far_field_cuts.csv", index=False, lineterminator="\n")
         metrics.to_csv(output / "metrics.csv", index=False, lineterminator="\n")
 
-    fig, axes = plt.subplots(2, 5, figsize=(15, 6), sharex=True, sharey=True, layout="constrained")
+    fig, axes = plt.subplots(
+        2, 5, figsize=(14, 5.8), sharex=True, sharey=True, layout="constrained"
+    )
     for ax_row, plane in zip(axes, ("E", "H")):
         for ax, (frequency, group) in zip(
             ax_row, cuts[cuts.plane == plane].groupby("frequency_Hz")
         ):
             for name, style in STYLES.items():
                 rows = group[group.solver == name]
-                ax.plot(rows.signed_theta_deg, rows.directivity_dBi, style, label=name, ms=2)
+                ax.plot(
+                    rows.signed_theta_deg,
+                    rows.directivity_dBi,
+                    label=name,
+                    **{**style, "lw": 1.25, "ms": 3},
+                    markevery=4,
+                )
             ax.set(title=f"{frequency / 1e9:g} GHz · {plane}-plane", xticks=(-180, -90, 0, 90, 180))
-            ax.grid(alpha=0.25)
+    style_axes(axes)
     fig.supxlabel("Signed angle from boresight (°)")
     fig.supylabel("Directivity (dBi)")
     fig.legend(
-        *axes[0, 0].get_legend_handles_labels(), loc="outside upper center", ncol=len(STYLES)
+        *axes[0, 0].get_legend_handles_labels(),
+        loc="outside upper center",
+        ncol=len(STYLES),
+        frameon=False,
     )
     fig.savefig(output / "patterns.png", dpi=140)
     plt.close(fig)
@@ -122,17 +140,19 @@ def compare(output, runs=()):
     fig, ax = plt.subplots(figsize=(6, 4), layout="constrained")
     for name, style in STYLES.items():
         rows = reflection[reflection.solver == name]
-        ax.plot(rows.frequency_Hz / 1e9, rows.S11_dB, style, label=name)
+        if name == "COMSOL":
+            style = dict(style, ls="none")
+        ax.plot(rows.frequency_Hz / 1e9, rows.S11_dB, **style, label=name)
     ax.set(xlabel="Frequency (GHz)", ylabel="Input reflection (dB)")
-    ax.grid(alpha=0.25)
-    ax.legend()
+    style_axes(ax)
+    ax.legend(frameon=False)
     fig.savefig(output / "reflection.png", dpi=150)
     plt.close(fig)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=Path("figures/horn"))
+    parser.add_argument("--output", type=Path, help="Override the output directory")
     parser.add_argument("--runs", type=Path, help="Directory containing dgtd.h5 and fdtd.h5")
     parser.add_argument("--dgtd", type=Path, help="Fresh standalone DGTD result")
     parser.add_argument("--fdtd", type=Path, help="Fresh standalone Yee result")
@@ -141,6 +161,9 @@ if __name__ == "__main__":
         if args.dgtd or args.fdtd:
             parser.error("Use --runs or individual solver paths")
         args.dgtd, args.fdtd = args.runs / "dgtd.h5", args.runs / "fdtd.h5"
+    if args.output is None:
+        source_dir = (args.dgtd or args.fdtd).parent if args.dgtd or args.fdtd else None
+        args.output = source_dir / "comparison" if source_dir else Path("figures/horn")
     args.output.mkdir(exist_ok=True, parents=True)
     runs = (("gprMax DGTD", args.dgtd), ("gprMax FDTD", args.fdtd))
     compare(args.output, [(name, path) for name, path in runs if path is not None])

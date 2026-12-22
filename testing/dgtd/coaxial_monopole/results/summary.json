@@ -1,0 +1,326 @@
+{
+  "through_cpu": {
+    "order": 2,
+    "geometry_order": 2,
+    "backend": "OpenMP",
+    "precision": "float64",
+    "gmsh_version": "4.15.2",
+    "preset": "coarse",
+    "mesh_hash": "299d58b33f81fba02678ae9528ec90c4cbf9f5e3e5ce4332849ef59b00be02db",
+    "tetrahedra": 15742,
+    "physical_tetrahedra": 15742,
+    "curved_tetrahedra": 7338,
+    "time_integrator": "lts-ab3",
+    "lts_levels": 4,
+    "stride_counts": {
+      "1": 8070,
+      "2": 2951,
+      "4": 2122,
+      "8": 2599
+    },
+    "integration_dt_s": 1.0484064222381978e-14,
+    "output_dt_s": 8.387251377905583e-14,
+    "recorded_steps": 8347,
+    "solve_seconds": 1358.9842855000024,
+    "ports": {
+      "port1": {
+        "valid_bins": 7,
+        "invalid_out_of_band_hz": [
+          18000000000.0
+        ]
+      },
+      "port2": {
+        "valid_bins": 7,
+        "invalid_out_of_band_hz": [
+          18000000000.0
+        ]
+      }
+    },
+    "refinement": {
+      "base_tetrahedra": 15742,
+      "pilot_tetrahedra": 2846,
+      "accepted": false,
+      "reason": "unchanged mesh",
+      "elapsed_seconds": 160.34274729999743
+    },
+    "line_impedance_ohm": [
+      49.93073468132216,
+      49.930734681322825,
+      49.93073468132228,
+      49.93073468132234,
+      49.93073468132243,
+      49.93073468132371,
+      49.93073468132293
+    ],
+    "max_S11_dB": -109.2923044449138,
+    "max_abs_S21_error_dB": 1.622165150049902e-05,
+    "max_phase_error_deg": 0.0004538071056844993
+  },
+  "through_cuda": {
+    "order": 2,
+    "geometry_order": 2,
+    "backend": "CUDA",
+    "precision": "float64",
+    "gmsh_version": "4.15.2",
+    "preset": "coarse",
+    "mesh_hash": "299d58b33f81fba02678ae9528ec90c4cbf9f5e3e5ce4332849ef59b00be02db",
+    "tetrahedra": 15742,
+    "physical_tetrahedra": 15742,
+    "curved_tetrahedra": 7338,
+    "time_integrator": "lts-ab3",
+    "lts_levels": 4,
+    "stride_counts": {
+      "1": 8070,
+      "2": 2951,
+      "4": 2122,
+      "8": 2599
+    },
+    "integration_dt_s": 1.0484064222381978e-14,
+    "output_dt_s": 8.387251377905583e-14,
+    "recorded_steps": 8347,
+    "solve_seconds": 165.6972547999976,
+    "ports": {
+      "port1": {
+        "valid_bins": 7,
+        "invalid_out_of_band_hz": [
+          18000000000.0
+        ]
+      },
+      "port2": {
+        "valid_bins": 7,
+        "invalid_out_of_band_hz": [
+          18000000000.0
+        ]
+      }
+    },
+    "refinement": {
+      "base_tetrahedra": 15742,
+      "pilot_tetrahedra": 2846,
+      "accepted": false,
+      "reason": "unchanged mesh",
+      "elapsed_seconds": 18.588729199997033
+    },
+    "line_impedance_ohm": [
+      49.93073468132216,
+      49.930734681322825,
+      49.93073468132228,
+      49.93073468132234,
+      49.93073468132243,
+      49.93073468132371,
+      49.93073468132293
+    ],
+    "max_S11_dB": -109.29230444481334,
+    "max_abs_S21_error_dB": 1.622165150049902e-05,
+    "max_phase_error_deg": 0.0004538071056888642
+  },
+  "through_backend_max_complex_delta": 2.482534153247273e-16,
+  "fdtd": {
+    "output_dt_s": 9.62916600773235e-13,
+    "recorded_steps": 1248,
+    "cells": [
+      120,
+      120,
+      120
+    ],
+    "spacing_m": [
+      0.0005,
+      0.0005,
+      0.0005
+    ],
+    "line_impedance_ohm": [
+      46.22518088065262,
+      46.22518088151125,
+      46.22518088236987,
+      46.22518088322849,
+      46.225180884087116,
+      46.22518088485251,
+      46.225180884953524
+    ],
+    "max_complex_S11_error": 0.16110725368979936,
+    "max_abs_S11_error_dB": 4.547105355675125,
+    "relative_cut_amplitude_errors": [
+      0.1458991105303399,
+      0.27143407626780086,
+      0.09305246919924674
+    ]
+  },
+  "dgtd": {
+    "output_dt_s": 8.361786635077695e-14,
+    "recorded_steps": 14352,
+    "order": 2,
+    "mesh_hash": "53ee1a4658dd64e7179f1e89083b68989a77116f64a643f9a7104ceaca001c8e",
+    "tetrahedra": 23671,
+    "gmsh_version": "4.15.2",
+    "backend": "CUDA",
+    "time_integrator": "lts-ab3",
+    "line_impedance_ohm": [
+      49.93115538573381,
+      49.93115538573528,
+      49.93115538573457,
+      49.931155385735366,
+      49.93115538573507,
+      49.931155385736545,
+      49.93115538573555
+    ],
+    "geometry_order": 2,
+    "precision": "float64",
+    "preset": "coarse",
+    "physical_tetrahedra": 23671,
+    "curved_tetrahedra": 5668,
+    "lts_levels": 4,
+    "stride_counts": {
+      "1": 4657,
+      "2": 4592,
+      "4": 2464,
+      "8": 11958
+    },
+    "integration_dt_s": 1.045223329384712e-14,
+    "solve_seconds": 205.86337400000048,
+    "ports": {
+      "port1": {
+        "valid_bins": 7,
+        "invalid_out_of_band_hz": [
+          18000000000.0
+        ]
+      }
+    },
+    "refinement": {
+      "base_tetrahedra": 23773,
+      "pilot_tetrahedra": 3845,
+      "accepted": true,
+      "reason": "accepted",
+      "elapsed_seconds": 16.632281199999852
+    },
+    "max_complex_S11_error": 0.005866599337967872,
+    "max_abs_S11_error_dB": 0.049965753420565306,
+    "relative_cut_amplitude_errors": [
+      0.001349411771228652,
+      0.0017467508154275818,
+      0.0024096098291695304
+    ]
+  },
+  "comsol": {
+    "version": "6.4.0.293",
+    "field_order": 2,
+    "geometry_shape": "cubic Lagrange",
+    "method": "Longest-edge bisection, combined electric and magnetic field indicator",
+    "marked_fraction": 0.02,
+    "indicator_radius_mm": 40,
+    "seed_size_mm": {
+      "hmax": 3.9,
+      "hmin": 0.3,
+      "pin_hmax": 0.45,
+      "pin_hmin": 0.15
+    },
+    "linearized_elements": 0,
+    "levels": [
+      {
+        "level": 0,
+        "tetrahedra": 134911,
+        "min_relative_jacobian": 0.79228917,
+        "min_curved_skewness": 0.21144716,
+        "adaptation_frequency_Hz": 6000000000,
+        "adaptation_dofs": 1104776
+      },
+      {
+        "level": 1,
+        "tetrahedra": 166077,
+        "min_relative_jacobian": 0.67230616,
+        "min_curved_skewness": 0.12383303,
+        "adaptation_frequency_Hz": 6000000000,
+        "adaptation_dofs": 1310414
+      },
+      {
+        "level": 2,
+        "tetrahedra": 200104,
+        "min_relative_jacobian": 0.67230616,
+        "min_curved_skewness": 0.07196592,
+        "adaptation_frequency_Hz": 6000000000,
+        "adaptation_dofs": 1530802,
+        "boundary_dofs": 2824,
+        "sweep_dofs": 1530803,
+        "mode_frequency_Hz": 6000000000,
+        "effective_index_re": 1.0000000000000075,
+        "effective_index_im": 1.7072759591591708e-18,
+        "max_LinErr": 0.0096,
+        "max_LinRes": 2.4e-05
+      },
+      {
+        "level": 3,
+        "tetrahedra": 241611,
+        "min_relative_jacobian": 0.67230616,
+        "min_curved_skewness": 0.0496897,
+        "adaptation_frequency_Hz": 6000000000,
+        "adaptation_dofs": 1800238,
+        "boundary_dofs": 2824,
+        "sweep_dofs": 1800239,
+        "mode_frequency_Hz": 6000000000,
+        "effective_index_re": 1.0000000000000677,
+        "effective_index_im": 1.707275959139228e-18,
+        "max_LinErr": 0.0097,
+        "max_LinRes": 2.4e-05
+      }
+    ],
+    "sweep_level": 3,
+    "sweep_mesh": "adaptmesh3",
+    "sweep_frequencies": 7,
+    "sweep_cores": 8,
+    "verification_cores": 8,
+    "adaptation_cores": 4,
+    "adaptation_batch_seconds": 223,
+    "sweep_batch_seconds": 307,
+    "verification_batch_seconds": 152,
+    "mesh_source": "RF adaptation with a coaxial lumped feed. Both meshes were then solved with a Numeric waveguide port for the reported comparison.",
+    "port": {
+      "type": "Numeric",
+      "mode": "fundamental coaxial TEM",
+      "analysis": "Boundary Mode Analysis",
+      "incident_power_W": 1.0,
+      "mode_frequency_Hz": 6000000000,
+      "feed_z_mm": -6.0,
+      "pin_radius_mm": 2.0,
+      "bore_radius_mm": 4.6,
+      "line_impedance_ohm": 49.93997464447012,
+      "reference_ohm": 50.0
+    },
+    "verification": {
+      "levels": [
+        2,
+        3
+      ],
+      "field_metric": "Relative L2 change in normalized total field, percent",
+      "rows": [
+        {
+          "Hz": 3000000000,
+          "sweep_S11_re": -0.2854219148333498,
+          "sweep_S11_im": -0.8528989201436746,
+          "comparison_S11_re": -0.285472803151694,
+          "comparison_S11_im": -0.8528599006566574,
+          "abs_complex_change": 6.41259800002293e-05,
+          "field_change": 0.00043684029040470487
+        },
+        {
+          "Hz": 4500000000,
+          "sweep_S11_re": -0.686389619080239,
+          "sweep_S11_im": -0.08219241562811187,
+          "comparison_S11_re": -0.6863443980760445,
+          "comparison_S11_im": -0.08209642789180409,
+          "abs_complex_change": 0.00010610647832177034,
+          "field_change": 0.0007542943613295252
+        },
+        {
+          "Hz": 6000000000,
+          "sweep_S11_re": 0.25998161570649453,
+          "sweep_S11_im": 0.2888866246316677,
+          "comparison_S11_re": 0.260091060496354,
+          "comparison_S11_im": 0.2887374356663312,
+          "abs_complex_change": 0.00018502840161866717,
+          "field_change": 0.0011982622097987947
+        }
+      ]
+    },
+    "max_LinErr": 0.0097,
+    "max_LinRes": 2.4e-05
+  },
+  "reference_ohm": 50.0
+}

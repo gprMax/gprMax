@@ -22,7 +22,7 @@ from gprMax.impedance_surfaces import SurfaceImpedanceModel
 from gprMax.materials import Material
 
 
-def _mesh(p, q, wall="pec", centered=False, host=None):
+def _mesh(p, q, wall="pec", centered=False, host=None, copies=1):
     # A material jump across a curved common face. The third cell is
     # affine, exercising mixed launches and a flat face of a curved cell.
     xyz = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0]], float)
@@ -49,6 +49,12 @@ def _mesh(p, q, wall="pec", centered=False, host=None):
         tri_group=np.zeros(len(tri), int),
     )
     mesh[f"tet{ref.count}"] = geom
+    if copies > 1:
+        mesh["vertices"] = np.vstack([vertices + [2 * n, 0, 0] for n in range(copies)])
+        for key in ("tet", "tri", f"tet{ref.count}"):
+            mesh[key] = np.vstack([mesh[key] + n * len(vertices) for n in range(copies)])
+        for key in ("tet_group", "tri_group"):
+            mesh[key] = np.tile(mesh[key], copies)
     spec = SimpleNamespace(order=p, boundaries={"wall": wall}, materials={}, courant=0.75)
     glass = Material(1, "glass")
     glass.er = 3.4
@@ -126,7 +132,7 @@ def _trajectory(backend, op):
     drive = backend.zeros(1)
     action = backend.maxwell(op, state, drive, flux, rhs, storage)
     advance = backend.integrator(state, residual, rhs)
-    plan = SimpleNamespace(dt=dt, steps=4, strides=np.array([1, 2, 1]))
+    plan = SimpleNamespace(dt=dt, steps=4, strides=np.tile([1, 2, 1], op.k // 3))
     steps = ABStepper(backend, op, plan, state, rhs, drive, flux, storage)
 
     def rk():
@@ -139,6 +145,18 @@ def _trajectory(backend, op):
     for _ in range(4):
         steps.half_step(rk)
     return [v.get() if hasattr(v, "gpudata") else v for v in (state, *storage)]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("p", [1, 2])
+def test_mixed_parallel_time_steps_match_serial(p):
+    # With 32 affine cells even the P1 volume has 128 nodes, enough to
+    # activate the OpenMP loops in both the RK startup and the AB steps.
+    op = _mesh(p, 2, copies=32)
+    assert (op.k - len(op.curved.ids)) * op.n >= 128
+    reference = _trajectory(OpenMP(1), op)[0]
+    for _ in range(3):
+        np.testing.assert_array_equal(_trajectory(OpenMP(4), op)[0], reference)
 
 
 def _wall():

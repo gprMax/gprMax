@@ -177,11 +177,11 @@ also clears the feed-width column behind the port. In the DG and FEM models
 the finite feed has a PEC back and exterior air behind it. These differences
 matter when comparing a deep reflection minimum or a rear radiation null.
 
-The COMSOL RF reference solves the
-frequency-domain electric-field equation with quadratic Nédélec edge elements
-and a spherical PML. Five-degree cuts, complex reflection and solve times for the three
-standalone solvers are in ``testing/dgtd/horn``.
-The comparison uses absolute directivity and the common feed reference plane.
+The COMSOL RF reference uses quadratic Nédélec fields, cubic geometry
+and a spherical PML. Adaptive refinement at 8.4 GHz sets the mesh for
+the ten-frequency sweep. The comparison uses absolute directivity and
+the common feed reference plane. See ``testing/dgtd/horn`` for the 5°
+cuts, complex reflection, mesh checks and solve times.
 
 Setting up a DGTD subgrid
 """""""""""""""""""""""""

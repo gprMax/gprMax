@@ -53,7 +53,7 @@ For a grid-aligned problem with established Yee sources and materials,
 FDTD is a natural starting point. Use standalone DGTD when fitting the
 geometry is important throughout the device. If only the antenna needs a
 fitted mesh and a large exterior can stay Cartesian, see :doc:`DGTD_subgrid`.
-The archived :download:`PEC sphere comparison <../../testing/dgtd/pec_sphere/comparison.csv>`
+The archived :download:`PEC sphere comparison <../../testing/dgtd/pec_sphere/results/comparison.csv>`
 used linear geometry and the earlier standalone solver settings.
 The 0.75 mm Yee grid took 5.58 s of stepping
 with 10.37% angular scattering error. A P2 DG mesh with an 8 mm bulk
@@ -210,7 +210,7 @@ The monopole uses this rule to form its coaxial feed in four operations.
 #. Fill the centre of the bore with a 2 mm radius metal pin that projects
    above the disk. The annular space between pin and housing carries the wave.
 
-.. figure:: ../../testing/dgtd/pec_sphere/meshes.png
+.. figure:: ../../testing/dgtd/pec_sphere/figures/meshes.png
    :alt: The same conducting sphere represented by three Yee grids and by three fitted DG surface meshes.
 
    The same geometry decision is visible on a sphere. The top row shows
@@ -737,7 +737,7 @@ the number of curved cells, local step counts, solve time and RCS error
 against Mie theory. The companion study in ``testing/dgtd/subgrid_pec_sphere``
 compares the same geometry choices in a Yee host.
 
-.. figure:: ../../testing/dgtd/pec_sphere/orders.png
+.. figure:: ../../testing/dgtd/pec_sphere/figures/orders.png
    :alt: Angular RCS errors and local step populations for field orders one through four
 
    Standalone sphere with LTS-AB3. The band RMS error fell from 5.479% at
@@ -1217,13 +1217,13 @@ mesh is unchanged or a budget is exceeded. The final simulation starts
 from zero with the requested field order, time integrator, loads and
 monitors. With fixed geometry, subsequent shots reuse that mesh.
 
-.. figure:: ../../testing/dgtd/mesh_refinement/pilot.png
+.. figure:: ../../testing/dgtd/mesh_refinement/figures/pilot.png
    :alt: Inset-fed patch, pilot marks and selected open PEC edges
 
    The pilot found both inner ends of the feed slots. The dashed boxes
    count hits after the solve.
 
-.. figure:: ../../testing/dgtd/mesh_refinement/mesh.png
+.. figure:: ../../testing/dgtd/mesh_refinement/figures/mesh.png
    :alt: Original and automatically refined meshes around the two slots
 
    In this archived example the local element count more than tripled.
@@ -1331,7 +1331,7 @@ Inspect the output
 The run writes the port response and radiation cuts to ``monopole.h5``.
 For reflection, read the complex :math:`S_{11}` at frequencies where the port
 has a propagating mode and enough incident signal for a meaningful ratio.
-The port stores this check in ``power_wave_valid_S``. For radiation, read
+Check both ``power_wave_valid_S`` and ``coefficient_valid_S``. For radiation, read
 the two polarization components, combine their magnitudes and scale each
 angular cut to its own peak.
 
@@ -1346,7 +1346,10 @@ angular cut to its own peak.
        print(mesh.attrs["tetrahedra"], mesh.attrs["curved_tetrahedra"], mesh.attrs["mesh_sha256"])
        port = out["eigenmode_ports/port1"]
        freq = port["frequency"][:]
-       keep = port["power_wave_valid_S"][0, :].astype(bool) & (freq >= 3e9) & (freq <= 6e9)
+       keep = (freq >= 3e9) & (freq <= 6e9)
+       keep &= port["power_wave_valid_S"][0, :].astype(bool)
+       keep &= port["coefficient_valid_S"][0, :].astype(bool)
+       keep &= np.isfinite(port["S"][0, :])
        s11 = port["S"][0, :][keep]
        print(np.column_stack((freq[keep] / 1e9, 20 * np.log10(abs(s11)))))
        transform = out["ntff/box/frequency/ff"]
@@ -1357,15 +1360,21 @@ angular cut to its own peak.
        pattern = field / field.max(axis=1, keepdims=True)
 
 The supplied example requests seven reflection samples and a ``pattern``
-array of shape ``(3, 37)``. In the archived standalone reference run
-the reflection at 6 GHz was about −8.0 dB at the native port impedance.
-That corresponds to roughly 16% of the incident power returning to the
+array of shape ``(3, 37)``. The standalone
+:download:`monopole benchmark <../../testing/dgtd/coaxial_monopole/run_dgtd.py>`
+starts with coarse sizing, runs the refinement pilot and advances P2/Q2
+elements with up to four LTS-AB3 levels. The pilot accepted a mesh of
+23,671 tetrahedra. At 6 GHz the native port reflection was −8.15 dB.
+That corresponds to 15.3% of the incident power returning to the
 feed, since the reflected power fraction is :math:`|S_{11}|^2`. The rest
 of the incident power enters the device.
 
 If a requested frequency is missing, inspect its validity flag, the incident
 pulse spectrum and the modal propagation constant in ``beta_rad_per_m``.
 An evanescent mode or weak incident signal can invalidate a power ratio.
+Mode tracking can add samples outside the measurement band. For example,
+the 18 GHz sample in this benchmark fails the power check. All seven
+requested frequencies from 3 to 6 GHz pass both masks.
 
 To view the pattern from the arrays above, plot one curve per frequency.
 Zero dB marks the strongest direction of each cut. This plot compares
@@ -1384,30 +1393,39 @@ pattern shape. Absolute gain requires a power normalization.
    plt.show()
 
 The printed reflection uses the numerical port impedance. The archived
-comparison below uses a common 49.94 Ω reference for all three solvers. COMSOL uses
-quadratic frequency-domain Nédélec elements and a coaxial lumped port.
+comparison below uses a common 50 Ω reference for all three solvers. COMSOL uses
+quadratic Nédélec fields and cubic geometry. A boundary mode analysis
+at 6 GHz supplies the fundamental TEM mode of the coax to its Numeric
+waveguide port. The gprMax solvers compute their own port modes.
 gprMax FDTD maps the same conductor dimensions to a 0.5 mm Yee grid.
 Across seven frequencies, the largest differences from COMSOL in
-:math:`|S_{11}|` expressed in dB are 4.46 dB for FDTD and 0.15 dB for
+:math:`|S_{11}|` expressed in dB are 4.55 dB for FDTD and 0.050 dB for
 DGTD. Each radiation cut is normalized to its own maximum. At 3, 4.5
 and 6 GHz the relative :math:`L^2` errors in linear cut amplitude are
-14.50%, 27.36% and 9.54% for FDTD and 0.23%, 1.05% and 2.08% for DGTD.
+14.59%, 27.14% and 9.31% for FDTD and 0.135%, 0.175% and 0.241% for DGTD.
+The :download:`mesh comparison <../../testing/dgtd/coaxial_monopole/results/summary.json>`
+records three adaptive refinements at 6 GHz and checks at all three
+radiation frequencies.
 
-.. figure:: ../../testing/dgtd/coaxial_monopole/monopole.png
-   :alt: Feed reflection and normalized monopole patterns from COMSOL, gprMax FDTD and gprMax DGTD.
+.. figure:: ../../testing/dgtd/coaxial_monopole/figures/monopole_s11.png
+   :alt: Magnitude and unwrapped phase of monopole S11 from 3 to 6 GHz.
 
-   Reflection at the feed and total electric-field magnitude in the
-   :math:`\phi=0^\circ` plane. The S-parameter panel includes all seven
-   solved COMSOL frequencies.
+   Monopole :math:`S_{11}` at the 50 Ω feed plane. The seven frequencies
+   are identical for COMSOL, gprMax FDTD and gprMax DGTD.
 
-Inspect the :download:`complex reflection samples <../../testing/dgtd/coaxial_monopole/monopole_s11.csv>`,
-:download:`angular samples <../../testing/dgtd/coaxial_monopole/monopole_patterns.csv>`
-and :download:`exported COMSOL reflection and field samples <../../testing/dgtd/coaxial_monopole/comsol_monopole_cut.csv>`.
+.. figure:: ../../testing/dgtd/coaxial_monopole/figures/monopole.png
+   :alt: Normalized monopole patterns from COMSOL, gprMax FDTD and gprMax DGTD.
+
+   Normalized electric-field magnitude in the :math:`\phi=0^\circ`
+   plane at 3, 4.5 and 6 GHz.
+
+Inspect the :download:`complex reflection samples <../../testing/dgtd/coaxial_monopole/results/monopole_s11.csv>`,
+:download:`angular samples <../../testing/dgtd/coaxial_monopole/results/monopole_patterns.csv>`
+and :download:`exported COMSOL reflection and field samples <../../testing/dgtd/coaxial_monopole/results/comsol_monopole_cut.csv>`.
 
 A microstrip patch antenna on a finite substrate
 =================================================
 
-The plots and values below come from the archived microstrip comparison.
 The :download:`microstrip model <../../testing/dgtd/microstrip_patch/run_dgtd.py>`
 adds a lossy dielectric substrate between a finite PEC ground plane and a
 rectangular PEC radiator. A coaxial probe connects to the radiator through
@@ -1415,37 +1433,53 @@ the substrate. COMSOL and gprMax DGTD build the antenna from the same
 :download:`solid dimensions <../../testing/dgtd/microstrip_patch/geometry.json>`.
 gprMax FDTD maps those dimensions to a 0.5 mm Yee grid. The feed
 cross-sections show how the three solvers represent the circular bore.
-Run either gprMax solver from the repository root.
+All three solvers excite the fundamental coaxial mode. COMSOL uses
+a Numeric waveguide port with a boundary mode analysis at 3.7 GHz.
+We convert the reflected wave ratios to a common 50 Ω reference.
+The pilot refined the P2/Q2 model from 32,267 to 34,054 tetrahedra,
+including 3,872 curved elements. The LTS-AB3 solve used four local
+step sizes over 5 ns. Run either gprMax solver from the repository root.
 
 .. code-block:: console
 
    python testing/dgtd/microstrip_patch/run_dgtd.py --gpu 0
    python testing/dgtd/microstrip_patch/run_fdtd.py --gpu 0
 
-.. figure:: ../../testing/dgtd/microstrip_patch/mesh.png
+.. figure:: ../../testing/dgtd/microstrip_patch/figures/mesh.png
    :alt: Antenna plan and the COMSOL, gprMax FDTD and gprMax DGTD port cross-sections.
 
    The feed lies at the cross in the top view. The circles in the three
    port views mark the specified radii of the pin and shield bore.
+   The COMSOL view joins the corner vertices of the cubic mesh.
+   The DGTD view traces the quadratic edges of the solved mesh.
 
-.. figure:: ../../testing/dgtd/microstrip_patch/reflection.png
+.. figure:: ../../testing/dgtd/microstrip_patch/figures/reflection.png
    :alt: Input reflection for COMSOL, gprMax FDTD and gprMax DGTD across 3 to 5.5 GHz.
 
    The solvers report reflection at the same feed plane and 50 Ω
-   reference impedance. The lowest sampled reflection is −29.43 dB at
-   3.675 GHz in COMSOL, −20.93 dB at 3.700 GHz in gprMax FDTD and
-   −25.94 dB at 3.725 GHz in gprMax DGTD.
+   reference impedance. The lowest sampled reflection is −35.36 dB at
+   3.700 GHz in COMSOL, −20.93 dB at 3.700 GHz in gprMax FDTD and
+   −38.48 dB at 3.725 GHz in gprMax DGTD. Over all 23 frequencies
+   the RMS difference in complex reflection from COMSOL is 0.0761
+   for gprMax FDTD and 0.0768 for gprMax DGTD.
 
-.. figure:: ../../testing/dgtd/microstrip_patch/patterns.png
+COMSOL used 145,023 tetrahedra after three refinements at 3.7 GHz.
+Repeating six samples on the preceding mesh gave a maximum change
+in complex :math:`S_{11}` of 0.00084 near the minimum and a change of
+0.01170 at 5.5 GHz.
+The :download:`mesh comparison <../../testing/dgtd/microstrip_patch/results/summary.json>`
+lists each check.
+
+.. figure:: ../../testing/dgtd/microstrip_patch/figures/patterns.png
    :alt: Principal-plane radiation patterns from all three solvers at three frequencies.
 
    Total far-field magnitude in the xz and yz planes. Each pair of cuts
    shares a normalization at a given frequency. At 3.75 GHz the relative
-   :math:`L^2` difference from COMSOL over both cuts is 1.88% for gprMax
-   FDTD and 0.43% for gprMax DGTD. The
-   :download:`angular samples <../../testing/dgtd/microstrip_patch/patterns.csv>`
+   :math:`L^2` difference from COMSOL over both cuts is 1.69% for gprMax
+   FDTD and 0.39% for gprMax DGTD. The
+   :download:`angular samples <../../testing/dgtd/microstrip_patch/results/patterns.csv>`
    contain eleven frequencies. The
-   :download:`complex reflection samples <../../testing/dgtd/microstrip_patch/s11.csv>`
+   :download:`complex reflection samples <../../testing/dgtd/microstrip_patch/results/s11.csv>`
    include the finer sweep around resonance.
 
 .. _dgtd-api-reference:

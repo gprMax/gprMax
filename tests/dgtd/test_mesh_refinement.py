@@ -348,13 +348,13 @@ def test_inset_port_reflection():
 
 def test_inset_baseline_and_refined_share_physical_model():
     from testing.dgtd.mesh_refinement.inset import build_scene
-    from testing.dgtd.mesh_refinement.plot import HERE, near_slots
+    from testing.dgtd.mesh_refinement.plot import RESULTS, near_slots
 
     base = build_scene().dgtd_domain
     refined = build_scene(mesh_refinement=True).dgtd_domain
     assert base.make_spec() == refined.make_spec()
     assert base.solver.mesh_refinement is False and refined.solver.mesh_refinement is True
-    with np.load(HERE / "comparison.npz") as plotted:
+    with np.load(RESULTS / "comparison.npz") as plotted:
         marks = plotted["marks"]
         hits = near_slots(marks)
         assert hits.sum() > len(marks) // 2
@@ -364,9 +364,9 @@ def test_inset_baseline_and_refined_share_physical_model():
 
 
 def test_inset_refinement_improves_complex_reflection_against_both_references():
-    from testing.dgtd.mesh_refinement.plot import HERE, reference_traces
+    from testing.dgtd.mesh_refinement.plot import RESULTS, reference_traces
 
-    with np.load(HERE / "comparison.npz") as plotted:
+    with np.load(RESULTS / "comparison.npz") as plotted:
         for trace in reference_traces():
             original = np.linalg.norm(plotted["base_s11"] - trace)
             refined = np.linalg.norm(plotted["refined_s11"] - trace)

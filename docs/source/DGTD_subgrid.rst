@@ -15,8 +15,8 @@ DG mesh. Use the :ref:`DGTD argument tables <dgtd-api-reference>` for
 the constructors and :doc:`DGTD_subgrid_theory` for the field exchange
 and energy balance.
 
-A dielectric sphere illuminated by a dipole
-===========================================
+A first example with a dielectric sphere illuminated by a dipole
+================================================================
 
 The example uses the full Yee Courant step and :ref:`automatic interface
 matching <dgtd-interface-matching>`. It places a sphere of radius 3 mm and relative permittivity 3
@@ -77,7 +77,7 @@ coordinates are global metres.
    g.run(scenes=[scene], outputfile="sphere_native", cpu_precision="double")
 
 Reading the result
-==================
+------------------
 
 The command-line example writes ``sphere.h5``. Its ``/dgtd`` group
 contains the mesh, integration settings and measurements owned by the
@@ -447,7 +447,7 @@ Two upstream planes measure the relative field difference. It includes
 returns from the far face, edges and corners. Two downstream planes
 measure the transmission phase relative to the Yee field.
 
-.. figure:: ../../testing/dgtd/subgrid_interface_matching/comparison.png
+.. figure:: ../../testing/dgtd/subgrid_interface_matching/figures/comparison.png
    :alt: Upstream field residuals and transmission phase errors at normal and 45 degree incidence for each matching profile.
 
    The vacuum insert spans 8 by 10 by 10 Yee cells and contains 4,800
@@ -671,7 +671,7 @@ decision, curved element count, time tiers, RCS errors and timing in
    python -m testing.dgtd.pec_sphere.run_orders --modes subgrid --linear-controls --output runs/subgrid_pec_sphere/cpu
    python -m testing.dgtd.pec_sphere.plot_orders --mode subgrid --runs runs/subgrid_pec_sphere/orders runs/subgrid_pec_sphere/cpu --output runs/subgrid_pec_sphere/figures
 
-.. figure:: ../../testing/dgtd/subgrid_pec_sphere/orders.png
+.. figure:: ../../testing/dgtd/subgrid_pec_sphere/figures/orders.png
    :alt: Error against Mie theory and the distribution of local steps for the DGTD subgrid
 
    P2/Q2 achieved the lowest band RMS error (0.879%) in the subgrid
@@ -679,7 +679,7 @@ decision, curved element count, time tiers, RCS errors and timing in
    and transmission through the interface. Each run allowed four
    levels, and the meshes used two.
 
-.. figure:: ../../testing/dgtd/subgrid_pec_sphere/geometry.png
+.. figure:: ../../testing/dgtd/subgrid_pec_sphere/figures/geometry.png
    :alt: Error and production solve times for linear and automatic geometry
 
    With P2 fields, switching from Q1 to automatic geometry reduced the
@@ -702,7 +702,7 @@ cuts. Run the sweep in a fresh directory. Omit ``--gpu 0`` to use the CPU.
    python -m testing.dgtd.subgrid_pec_sphere.run_matching --gpu 0 --output runs/subgrid_pec_sphere/matching
    python -m testing.dgtd.subgrid_pec_sphere.plot --runs runs/subgrid_pec_sphere/matching --output runs/subgrid_pec_sphere/matching
 
-.. figure:: ../../testing/dgtd/subgrid_pec_sphere/comparison.png
+.. figure:: ../../testing/dgtd/subgrid_pec_sphere/figures/comparison.png
    :alt: Angular and band RMS errors for each matching setting, with H-plane RCS and its difference from Mie theory.
 
    LTS-Verlet comparison for a 16 mm radius PEC sphere.
@@ -754,7 +754,7 @@ curved. LTS-Verlet used 40 fine steps per full-Courant Yee step.
    python -m testing.dgtd.subgrid_stability.run_orders --gpu 0 --orders 2 --steps 50000 --interval 100 --output runs/cavity_sphere
    python -m testing.dgtd.subgrid_stability.plot_orders --runs runs/cavity_sphere --output runs/cavity_sphere
 
-.. figure:: ../../testing/dgtd/subgrid_stability/sphere_energy.png
+.. figure:: ../../testing/dgtd/subgrid_stability/figures/sphere_energy.png
    :alt: Field energy and discrete invariant in the cavity with a curved sphere
 
    The field energy oscillates after the pulse. The peak sampled
@@ -776,7 +776,7 @@ invariant. The invariant includes the step-size correction.
    python -m testing.dgtd.subgrid_stability.run_matching --gpu 0 --output runs/subgrid_stability/matching
    python -m testing.dgtd.subgrid_stability.plot --matching --runs runs/subgrid_stability/matching --output runs/subgrid_stability/matching
 
-.. figure:: ../../testing/dgtd/subgrid_stability/stability_matching.png
+.. figure:: ../../testing/dgtd/subgrid_stability/figures/stability_matching.png
    :alt: Changes in field energy and the discrete invariant in a full-Courant vacuum cavity for each matching profile.
 
    Each profile ran for 50,000 host steps (288.875 ns) in double
@@ -807,7 +807,7 @@ vacuum, the second places a 3 mm lossless cube of relative permittivity
    python testing/dgtd/subgrid_stability/run_fdtd.py --gpu 0
    python testing/dgtd/subgrid_stability/plot.py --runs runs/subgrid_stability --output runs/subgrid_stability
 
-.. figure:: ../../testing/dgtd/subgrid_stability/stability_lts.png
+.. figure:: ../../testing/dgtd/subgrid_stability/figures/stability_lts.png
    :alt: Ringdown energy histories for the vacuum and dielectric-loaded cavities.
 
    The vacuum traces overlap near 0.278 nJ. Circles mark the Yee

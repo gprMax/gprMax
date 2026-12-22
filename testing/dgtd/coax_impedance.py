@@ -2,6 +2,13 @@
 
 import h5py
 import numpy as np
+from scipy.constants import physical_constants
+
+
+def vacuum_coax_impedance(pin_radius, bore_radius):
+    """Line impedance of the fundamental TEM mode in a circular vacuum coax."""
+    eta0 = physical_constants["characteristic impedance of vacuum"][0]
+    return eta0 * np.log(bore_radius / pin_radius) / (2 * np.pi)
 
 
 def dg_impedance(port):

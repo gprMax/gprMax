@@ -13,23 +13,25 @@ import h5py
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from matplotlib.collections import PolyCollection
+from matplotlib.collections import LineCollection, PolyCollection
 from matplotlib.colors import ListedColormap
 from matplotlib.patches import Circle, Rectangle
 
-from testing.dgtd.coax_impedance import dg_impedance, renormalize, yee_impedance
+from testing.dgtd.antenna import STYLES, run_metadata, style_axes, write_summary
+from testing.dgtd.coax_impedance import (
+    dg_impedance,
+    renormalize,
+    vacuum_coax_impedance,
+    yee_impedance,
+)
 
 HERE = Path(__file__).parent
+DATA = HERE / "results"
 P = json.loads((HERE / "geometry.json").read_text())
 PATTERN_HZ = np.array(P["frequencies_GHz"]) * 1e9
 S_HZ = np.array(sorted(P["frequencies_GHz"] + P["reflection_detail_GHz"])) * 1e9
 POLAR = np.tile(np.arange(0, 181, 5), 2)
 AZIMUTH = np.repeat([0, 90], 37)
-STYLES = {
-    "COMSOL": ("#27272a", "-", "."),
-    "gprMax FDTD": ("C1", "-.", "x"),
-    "gprMax DGTD": ("C0", "--", "o"),
-}
 
 
 def port_samples(g, method, z):
@@ -61,9 +63,9 @@ def cut_rows(method, fields):
 
 def comsol_data(paths):
     if not paths:
-        s = pd.read_csv(HERE / "s11.csv")
-        cuts = pd.read_csv(HERE / "patterns.csv")
-        with np.load(HERE / "geometry.npz") as mesh:
+        s = pd.read_csv(DATA / "s11.csv", float_precision="round_trip")
+        cuts = pd.read_csv(DATA / "patterns.csv", float_precision="round_trip")
+        with np.load(DATA / "geometry.npz") as mesh:
             return s[s.method == "COMSOL"], cuts[cuts.method == "COMSOL"], mesh["fem_feed"]
     reference = pd.concat(pd.read_csv(path) for path in paths).sort_values(
         ["Hz", "phi_deg", "theta_deg"]
@@ -78,14 +80,11 @@ def comsol_data(paths):
     for key in ("S11_re", "S11_im"):
         if reference.groupby("Hz")[key].std().max() > 1e-10:
             raise ValueError("COMSOL port reflection varies across angular samples")
+    # The Numeric port exports a modal wave ratio at the annular feed plane.
+    z = vacuum_coax_impedance(P["pin_radius"], P["bore_radius"])
+    s = renormalize(r.S11_re.values + 1j * r.S11_im.values, z, P["reference_ohm"])
     reflection = pd.DataFrame(
-        dict(
-            method="COMSOL",
-            Hz=S_HZ,
-            S11_re=r.S11_re.values,
-            S11_im=r.S11_im.values,
-            native_Z_ohm=P["reference_ohm"],
-        )
+        dict(method="COMSOL", Hz=S_HZ, S11_re=s.real, S11_im=s.imag, native_Z_ohm=z)
     )
     sampled = reference[reference.Hz.isin(PATTERN_HZ)]
     np.testing.assert_allclose(sampled.theta_deg, np.tile(POLAR, len(PATTERN_HZ)))
@@ -118,13 +117,44 @@ def read_run(path, method="gprMax DGTD", modes=None):
     return s, z, cut_rows(method, fields)
 
 
+def port_edges(mesh):
+    """Extract the nodal coordinates of each edge on the coax aperture, in mm."""
+    xyz = mesh["vertices"][:] * 1000 - 40
+    on_port = np.isclose(xyz[:, 2], P["port_z"])
+    on_port &= np.linalg.norm(xyz[:, :2] - P["feed_axis_xy"], axis=1) <= P["bore_radius"] + 1e-6
+    corners = on_port[mesh["tet"][:]]
+    faces = corners.sum(axis=1) == 3
+    if not faces.any():
+        raise ValueError("DGTD mesh has no triangles on the specified port plane")
+    key = {1: "tet", 2: "tet10", 3: "tet20"}[mesh.attrs["geometry_order"]]
+    nodes = mesh[key][:][faces]
+    bary = np.asarray(mesh[key].attrs.get("barycentric_nodes", np.eye(4)))
+    edges = []
+    for i, j in combinations(range(4), 2):
+        on_edge = np.isclose(bary[:, i] + bary[:, j], 1)
+        ordered = np.argsort(bary[on_edge, j])
+        ids = nodes[corners[faces, i] & corners[faces, j]][:, on_edge][:, ordered]
+        reverse = ids[:, 0] > ids[:, -1]
+        ids[reverse] = ids[reverse, ::-1]
+        edges.append(ids)
+    return xyz[np.unique(np.vstack(edges), axis=0), :2]
+
+
+def edge_curves(edges):
+    """Evaluate the equispaced Lagrange nodes along each edge for display."""
+    knots = np.linspace(0, 1, edges.shape[1])
+    t = np.linspace(0, 1, 13)
+    weights = [np.prod([(t - y) / (x - y) for y in knots if x != y], axis=0) for x in knots]
+    return np.asarray(weights).T @ edges
+
+
 def extract(args):
     spectra, cuts = [], []
     for method, path in (("gprMax DGTD", args.dgtd), ("gprMax FDTD", args.fdtd)):
         if path is None:
-            saved = pd.read_csv(HERE / "s11.csv")
+            saved = pd.read_csv(DATA / "s11.csv", float_precision="round_trip")
             spectra.append(saved[saved.method == method])
-            saved = pd.read_csv(HERE / "patterns.csv")
+            saved = pd.read_csv(DATA / "patterns.csv", float_precision="round_trip")
             cuts.append(saved[saved.method == method])
             continue
         s, z, pattern = read_run(path, method, args.modes)
@@ -138,21 +168,16 @@ def extract(args):
     s, patterns = pd.concat(spectra), pd.concat(cuts)
     if not np.isfinite(s.select_dtypes("number")).all().all():
         raise ValueError("Nonfinite scattering data")
-    s.to_csv(args.output / "s11.csv", index=False, float_format="%.12g")
-    patterns.to_csv(args.output / "patterns.csv", index=False, float_format="%.10g")
+    s.to_csv(args.output / "s11.csv", index=False, lineterminator="\n")
+    patterns.to_csv(args.output / "patterns.csv", index=False, lineterminator="\n")
     with h5py.File(args.dgtd) as h:
-        xyz = h["dgtd/vertices"][:] * 1000 - 40
-        tets = h["dgtd/tet"][:]
-        tris = np.concatenate([tets[:, idx] for idx in combinations(range(4), 3)])
-        pts = xyz[tris]
-        plane = np.isclose(pts[:, :, 2], P["port_z"]).all(axis=1)
-        bore = (np.linalg.norm(pts[:, :, :2], axis=2) <= P["bore_radius"] + 1e-6).all(axis=1)
-        aperture = np.unique(np.sort(tris[plane & bore]), axis=0)
-        if not len(aperture):
-            raise ValueError("DGTD mesh has no triangles on the specified port plane")
-        ids, inverse = np.unique(aperture, return_inverse=True)
+        edges = port_edges(h["dgtd"])
+    summary = {"dgtd": run_metadata(args.dgtd, S_HZ)}
+    if not args.fem:
+        summary["comsol"] = json.loads((DATA / "summary.json").read_text(encoding="utf-8"))["comsol"]
+    write_summary(args.output, summary)
     if args.fdtd is None:
-        with np.load(HERE / "geometry.npz") as mesh:
+        with np.load(DATA / "geometry.npz") as mesh:
             feed, patch = mesh["yee_feed"], mesh["yee_patch"]
     else:
         with h5py.File(args.voxels) as vox:
@@ -167,8 +192,7 @@ def extract(args):
     np.savez_compressed(
         args.output / "geometry.npz",
         fem_feed=fem_triangles[:, :, :2],
-        points=xyz[ids, :2],
-        tri=inverse.reshape(-1, 3),
+        dgtd_edges=edges,
         yee_feed=feed,
         yee_patch=patch,
     )
@@ -186,22 +210,18 @@ def plot(data, dest):
                 f"Unexpected microstrip solver labels: {sorted(table.method.unique())}"
             )
     fig, axes = plt.subplots(1, 2, figsize=(9, 3.4), layout="constrained")
-    for name, (color, style, marker) in STYLES.items():
+    for name, style in STYLES.items():
         a = s[s.method == name]
         for ax in axes:
             ax.plot(
                 a.Hz / 1e9,
                 db(a.S11_re + 1j * a.S11_im),
-                style,
-                color=color,
-                marker=marker,
-                ms=4,
-                markerfacecolor="none",
+                **style,
                 label=name,
             )
     for ax, title in zip(axes, ("Sweep", "Near the reflection minimum")):
         ax.set(xlabel="Frequency (GHz)", ylabel=r"$|S_{11}|$ (dB, 50 Ω)", title=title)
-        ax.grid(alpha=0.25)
+    style_axes(axes)
     axes[0].legend(fontsize=8)
     axes[1].set_xlim(3.54, 3.86)
     fig.savefig(dest / "reflection.png", dpi=140)
@@ -212,16 +232,16 @@ def plot(data, dest):
     for row, phi in enumerate((0, 90)):
         for col, f in enumerate((3.5e9, 3.75e9, 5.5e9)):
             ax = axes[row, col]
-            for name, (color, style, marker) in STYLES.items():
+            for name, style in STYLES.items():
                 group = cuts[(cuts.method == name) & (cuts.Hz == f) & (cuts.phi_deg == phi)]
-                ax.plot(group.theta_deg, db(group.normalized_E), style, color=color, label=name)
+                ax.plot(group.theta_deg, db(group.normalized_E), markevery=4, label=name, **style)
             ax.set(
                 title=f"{f/1e9:g} GHz · φ = {phi}°",
                 xticks=np.arange(0, 181, 45),
                 yticks=np.arange(-40, 1, 10),
                 ylim=(-41, 1),
             )
-            ax.grid(alpha=0.25)
+    style_axes(axes)
     axes[0, 0].legend(fontsize=8)
     fig.supxlabel("Polar angle from +z (degrees)")
     fig.supylabel("Normalized total field (dB)")
@@ -252,7 +272,11 @@ def plot(data, dest):
         cell_edges = np.arange(-5, 5 + cell_mm, cell_mm)
         axes[2].vlines(cell_edges, -5.4, 5.4, color="white", lw=0.35)
         axes[2].hlines(cell_edges, -5.4, 5.4, color="white", lw=0.35)
-        axes[3].triplot(*geo["points"].T, geo["tri"], lw=0.6, color="C0")
+        axes[3].add_collection(
+            LineCollection(
+                edge_curves(geo["dgtd_edges"]), lw=0.65, color=STYLES["gprMax DGTD"]["color"]
+            )
+        )
         axes[3].set_title("gprMax DGTD")
         for ax in axes[1:]:
             for radius in (P["bore_radius"], P["pin_radius"]):
@@ -276,10 +300,13 @@ if __name__ == "__main__":
         "--dgtd", type=Path, help="Fresh DGTD result with the archived Yee comparison"
     )
     parser.add_argument(
-        "--fem", type=Path, nargs="+", help="Replace the published COMSOL data with local exports"
+        "--fem", type=Path, nargs="+", help="Use raw COMSOL Numeric port exports at the coax TEM impedance"
     )
-    parser.add_argument("--output", type=Path, default=Path("figures/microstrip_patch"))
+    parser.add_argument("--output", type=Path, help="Override the output directory")
     args = parser.parse_args()
+    if args.output is None:
+        source_dir = args.runs or (args.dgtd.parent if args.dgtd else None)
+        args.output = source_dir / "comparison" if source_dir else Path("figures/microstrip_patch")
     args.output.mkdir(parents=True, exist_ok=True)
     if args.fem and not (args.runs or args.dgtd):
         parser.error("--fem requires --runs or --dgtd")
@@ -291,4 +318,4 @@ if __name__ == "__main__":
         )
     if args.dgtd:
         extract(args)
-    plot(args.output if args.dgtd else HERE, args.output)
+    plot(args.output if args.dgtd else DATA, args.output)

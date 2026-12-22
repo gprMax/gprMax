@@ -1,0 +1,131 @@
+{
+  "archived_reference_timings": [
+    {
+      "solver": "gprMax FDTD",
+      "frequency_GHz": "8\u201312",
+      "scope": "one broadband time loop",
+      "solve_seconds": "28.3095",
+      "run_seconds": "56.7418",
+      "source": "five_fdtd.log",
+      "separate_far_field_export_s": "0"
+    }
+  ],
+  "dgtd": {
+    "order": 2,
+    "geometry_order": 2,
+    "backend": "CUDA",
+    "precision": "float64",
+    "gmsh_version": "4.15.2",
+    "preset": "coarse",
+    "mesh_hash": "810aff0ef50a5604f91333472a58f975345294c6982c01df90197cc4d24f9b40",
+    "tetrahedra": 25064,
+    "physical_tetrahedra": 21896,
+    "curved_tetrahedra": 0,
+    "time_integrator": "lts-ab3",
+    "lts_levels": 4,
+    "stride_counts": {
+      "1": 5004,
+      "2": 17437,
+      "4": 2623
+    },
+    "integration_dt_s": 6.247917360879706e-14,
+    "output_dt_s": 4.998333888703765e-13,
+    "recorded_steps": 6003,
+    "solve_seconds": 54.32072469999548,
+    "ports": {
+      "port1": {
+        "valid_bins": 41,
+        "invalid_out_of_band_hz": []
+      }
+    },
+    "refinement": {
+      "base_tetrahedra": 25064,
+      "pilot_tetrahedra": 3607,
+      "accepted": false,
+      "reason": "no nearby PEC edge",
+      "elapsed_seconds": 4.044909399999597
+    }
+  },
+  "comsol": {
+    "version": "6.4.0.293",
+    "field_order": 2,
+    "geometry_shape": "cubic Lagrange",
+    "method": "Longest-edge bisection, combined electric and magnetic field indicator",
+    "marked_fraction": 0.02,
+    "indicator_radius_mm": 50,
+    "seed_size_mm": {
+      "hmax": 5.0,
+      "hmin": 1.5
+    },
+    "linearized_elements": 0,
+    "levels": [
+      {
+        "level": 0,
+        "tetrahedra": 70386,
+        "min_relative_jacobian": 0.9627144,
+        "min_curved_skewness": 0.21270437,
+        "S11_re": 0.0031791687230546886,
+        "S11_im": -0.010204067770660302,
+        "adaptation_dofs": 678511,
+        "adaptation_frequency_Hz": 8400000000
+      },
+      {
+        "level": 1,
+        "tetrahedra": 84341,
+        "min_relative_jacobian": 0.9627144,
+        "min_curved_skewness": 0.12660477,
+        "S11_re": 0.0033338155418290404,
+        "S11_im": -0.010267343088043697,
+        "adaptation_dofs": 767651,
+        "adaptation_frequency_Hz": 8400000000
+      },
+      {
+        "level": 2,
+        "tetrahedra": 102250,
+        "min_relative_jacobian": 0.9627144,
+        "min_curved_skewness": 0.07360644,
+        "S11_re": 0.0033813368844383086,
+        "S11_im": -0.010356824088462186,
+        "adaptation_dofs": 882249,
+        "adaptation_frequency_Hz": 8400000000
+      }
+    ],
+    "sweep_level": 1,
+    "sweep_mesh": "adaptmesh1",
+    "sweep_frequencies": 10,
+    "sweep_cores": 8,
+    "adaptation_cores": 4,
+    "verification_cores": 4,
+    "adaptation_batch_seconds": 177,
+    "sweep_batch_seconds": 253,
+    "verification_batch_seconds": 11,
+    "verification": {
+      "levels": [
+        1,
+        2
+      ],
+      "method": "Complex S11 at 8.4 GHz from the fixed level 1 sweep and the saved level 2 adaptive solution. The saved level 1 solution checks repeatability on the sweep mesh.",
+      "rows": [
+        {
+          "Hz": 8400000000,
+          "sweep_S11_re": 0.003334866384509984,
+          "sweep_S11_im": -0.010266585303004377,
+          "abs_complex_change": 0.00010150145695746918,
+          "pilot_S11_re": 0.0033338155418290404,
+          "pilot_S11_im": -0.010267343088043697,
+          "abs_sweep_minus_pilot": 1.295572655589261e-06,
+          "comparison_S11_re": 0.0033813368844383086,
+          "comparison_S11_im": -0.010356824088462186
+        }
+      ]
+    },
+    "max_LinErr": 0.0067,
+    "max_LinRes": 1.7e-05,
+    "port": {
+      "type": "Rectangular",
+      "mode": "TE10",
+      "incident_power_W": 1.0,
+      "feed_z_mm": -20
+    }
+  }
+}

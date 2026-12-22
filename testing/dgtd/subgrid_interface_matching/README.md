@@ -6,9 +6,9 @@ reference. All four other settings use the same vacuum insert, probes and
 excitation as Whitney. `auto` selects `broadband` in both directions here.
 The driver runs it separately and checks the complex spectra for agreement.
 
-![Upstream residual and transmission phase at axial and diagonal incidence](comparison.png)
+![Upstream residual and transmission phase at axial and diagonal incidence](figures/comparison.png)
 
-The [comparison data](comparison.csv) contain seven frequency samples per
+The [comparison data](results/comparison.csv) contain seven frequency samples per
 direction and profile. Each table entry is an RMS over those samples.
 
 | Requested | Upstream residual, 0° | Upstream residual, 45° | Phase error, 0° | Phase error, 45° | Amplitude error, 0° | Amplitude error, 45° |
@@ -31,7 +31,8 @@ at 7.5 cells per wavelength at normal incidence.
 
 Run from the repository root. Omit `--gpu 0` for OpenMP. Choose an unused
 output directory for the solver. Running the plotter without arguments
-redraws the checked-in data.
+redraws the figure in `figures/` from `results/`. With `--runs`, the plotter
+writes beside the run unless you specify `--output`.
 
 ```console
 python -m testing.dgtd.subgrid_interface_matching.compare --gpu 0 --output runs/subgrid_interface_matching/comparison
@@ -40,8 +41,8 @@ python -m testing.dgtd.subgrid_interface_matching.plot --runs runs/subgrid_inter
 
 A 6 GHz Ricker pulse illuminates an 8 × 10 × 10 cell insert in a 64³ host
 with 5 mm cells, eight PML cells per side and 310 full Courant steps.
-The driver supplies a fixed mesh of 4,800 P2 Kuhn tetrahedra in place of
-the mesh generator. All other updates use the production solver. The
+To isolate the matching profile, all five cases use uniform Verlet on
+a fixed lattice of 4,800 straight-sided P2 Kuhn tetrahedra. The
 double-precision CUDA sweep used 18 substeps per host step and mesh hash
 `dc663bff68ec6cbe8674a8c68e4d41616d65587b7f79aa6199971b46586909c9`.
 The run manifest records the requested and resolved settings and clocks.
@@ -61,76 +62,53 @@ For target scattering see the [PEC sphere comparison](../subgrid_pec_sphere/READ
 
 ## Projection and incident-side probe checks
 
-The separate diagnostics command defaults to `--interface-matching none` for a geometric
-Whitney reference. Compare `none`, `compact`, `broadband` and
-`broadband-phase` at `--host-courant 1` using separate output directories.
-Use `--probe-offset 5` for every run so the receiver stays outside the
-matched rows and at the same location. The reflection CSV records both
-the requested and resolved settings. The finite-box residual includes
-interference between faces and cannot isolate one interface.
+These controls share the 2.5 mm Yee host and 2–5 GHz band of the
+[sphere benchmark](../subgrid_pec_sphere/README.md). Their fixed P2/Q1 meshes
+use a 4 mm boundary size cap with refinement disabled. The projection check
+uses the outer faces of the PEC sphere model. The reflection check fills
+the sphere with vacuum and compares the empty box with uniform Yee.
 
-The manufactured projection check uses the full host step and includes
-the transverse trace correction for both broadband options.
+### Tangential field projection
 
-These checks share the Yee host and 2–5 GHz band of the
-[sphere benchmark](../subgrid_pec_sphere/README.md). They use a fixed P2 mesh
-in an empty box with a 4 mm boundary size cap. Run them from the repository root.
+A manufactured unit plane wave supplies analytic averages along the Yee
+edges. Independent quadrature on the six faces compares the Whitney
+projection with the exact tangential field. The [56 measurements](results/projection.csv)
+span four azimuths, two polarizations and seven frequencies. The relative
+L² error ranges from 0.046% to 1.751%. The check uses geometry only. With
+either broadband profile it also includes the transverse trace correction.
 
 ```console
-python -m testing.dgtd.subgrid_interface_matching.diagnostics projection
-python -m testing.dgtd.subgrid_interface_matching.diagnostics reflection --gpu 0 --host-courant 1 --probe-offset 5 --interface-matching none --output runs/probe_none
-python -m testing.dgtd.subgrid_interface_matching.diagnostics reflection --gpu 0 --host-courant 1 --probe-offset 5 --interface-matching compact --output runs/probe_compact
-python -m testing.dgtd.subgrid_interface_matching.diagnostics reflection --gpu 0 --host-courant 1 --probe-offset 5 --interface-matching broadband --output runs/probe_broadband
-python -m testing.dgtd.subgrid_interface_matching.diagnostics reflection --gpu 0 --host-courant 1 --probe-offset 5 --interface-matching broadband-phase --output runs/probe_phase
-python -m testing.dgtd.subgrid_interface_matching.diagnostics reflection --gpu 0 --integrator lts-verlet --lts-levels 2 --output runs/reflection_lts
-python -m testing.dgtd.subgrid_interface_matching.diagnostics reflection --gpu 0 --integrator lts-verlet --output runs/reflection_lts4
+python -m testing.dgtd.subgrid_interface_matching.diagnostics projection --interface-matching none --output runs/projection
 ```
 
-Results go to `runs/subgrid_interface_matching/diagnostics` by default.
-Use `--output DIRECTORY` to change it. Omit `--gpu 0` for OpenMP.
-The reflection run defaults to `--integrator verlet`. Repeat it with
-`--integrator lts-verlet` in a separate output directory for a local
-stepping comparison. The default host Courant factor for reflection is 0.5.
-The manufactured projection check is independent of time stepping.
+### Local time stepping in an empty box
 
-## Full-step comparison five cells from the box
+The [probe data](results/reflection.csv) compare three step schedules at
+half Courant on the same 1,477 straight-sided P2 tetrahedra (mesh hash
+prefix `cfb7701860bc`). All three CUDA runs used double precision and the
+Whitney trace. These records predate the named matching options, so
+`interface_matching_requested` is blank. The equivalent setting today is
+`interface_matching="none"`.
 
-The archived full-step measurements below include a perimeter-only
-control from before the edge fit. All three columns use the same seven frequencies, P2
-mesh and probe locations. The following values are the RMS of
-`relative_amplitude` across frequency, expressed as a percentage.
-
-| Azimuth | Compact | Perimeter-only research control | Broadband |
-|---|---:|---:|---:|
-| 0° | 0.1692% | 0.1835% | 0.1814% |
-| 45° | 0.1171% | 0.0706% | 0.0821% |
-
-These measurements span roughly 24–60 host cells per wavelength, well
-above the 6–10 cells per wavelength used to design the four-row profile.
-
-## Tangential field projection
-
-The manufactured field is a unit plane wave. Its analytic averages along
-the Yee edges are passed through the same Whitney map as
-in a simulation. Independent quadrature on the six box faces compares
-the projected field with the exact tangential field in the relative
-L² norm. The [56 measurements](projection.csv) range from 0.046% to
-1.751% over four azimuths, two polarizations and seven frequencies.
-
-## Scattering by an empty box
-
-Replace the sphere with vacuum and run both the coupled box and a
-uniform Yee reference at half Courant. At one incident-side probe, the
-complex residual is the difference between the two electric field
-spectra divided by the Yee spectrum. All three double-precision CUDA runs used
-the same 1,477 P2 tetrahedra (SHA-256 prefix `cfb7701860bc`). The table
-gives the maximum residual amplitude across the seven frequencies.
+A probe three Yee cells from the box measures the difference between the
+coupled and uniform Yee electric field spectra, divided by the uniform
+Yee spectrum. The table gives the maximum residual amplitude over the
+seven frequencies. The signal includes scattering from edges and corners.
 
 | Subgrid method | Elements at `h` / `2h` / `4h` / `8h` | Axial | 45° |
 | --- | ---: | ---: | ---: |
-| [Verlet](reflection.csv) | 1,477 / 0 / 0 / 0 | 0.306% | 0.191% |
-| [LTS-Verlet, two levels](reflection_lts.csv) | 375 / 1,102 / 0 / 0 | 0.325% | 0.212% |
-| [LTS-Verlet, four levels allowed](reflection_lts4.csv) | 375 / 1,094 / 8 / 0 | 0.285% | 0.187% |
+| Verlet | 1,477 / 0 / 0 / 0 | 0.306% | 0.191% |
+| LTS-Verlet, two levels | 375 / 1,102 / 0 / 0 | 0.325% | 0.212% |
+| LTS-Verlet, four levels allowed | 375 / 1,094 / 8 / 0 | 0.285% | 0.187% |
 
-This includes scattering by the box edges and corners. A single probe
-cannot isolate the reflection coefficient of an infinite planar interface.
+```console
+python -m testing.dgtd.subgrid_interface_matching.diagnostics reflection --gpu 0 --integrator verlet --output runs/reflection
+python -m testing.dgtd.subgrid_interface_matching.diagnostics reflection --gpu 0 --integrator lts-verlet --lts-levels 2 --output runs/reflection_lts
+python -m testing.dgtd.subgrid_interface_matching.diagnostics reflection --gpu 0 --integrator lts-verlet --lts-levels 4 --output runs/reflection_lts4
+```
+
+Each command writes a separate `reflection.csv`. The diagnostic defaults
+to half Courant and Whitney coupling. To compare matching profiles instead,
+use `--host-courant 1 --probe-offset 5` for every profile, including
+`none`. Select each profile with `--interface-matching` and a fresh output
+directory. The five-cell offset keeps the probe outside the matched rows.

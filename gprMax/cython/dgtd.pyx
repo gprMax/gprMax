@@ -1,6 +1,7 @@
 # cython: language_level=3, boundscheck=False, wraparound=False
 """OpenMP entry points for validated, contiguous DGTD operator buffers."""
 
+cimport cython
 from cython.parallel cimport prange
 
 
@@ -184,18 +185,24 @@ def mapped_volume(int threads, int np, int nf, int nq,
                         &state[0], &yee[0], &flux[0], &rhs[0])
 
 
+# Validate divisors before prange. Python division checks otherwise make each
+# OpenMP worker acquire the GIL on every launch, even with nogil=True.
+@cython.cdivision(True)
 def indexed_faces(int threads, int np, int nf, const int[::1] elements,
                   const int[::1] nodes, const int[::1] plus, const double[::1] geometry,
                   const double[::1] medium, const int[::1] walls, const double[::1] coeff,
                   const double[::1] state, const double[::1] yee, double[::1] flux,
                   double[::1] history, double[::1] scratch, int stage):
     cdef int i, count = elements.shape[0]*4*nf
+    if nf <= 0:
+        raise ValueError("Expected a positive face node count")
     for i in prange(count, nogil=True, num_threads=threads, use_threads_if=count>=128, schedule="static"):
         dg_face(elements[i//(4*nf)]*4*nf+i%(4*nf), np, nf, &nodes[0], &plus[0],
                         &geometry[0], &medium[0], &walls[0], &coeff[0], &state[0],
                         &yee[0], &flux[0], &history[0], &scratch[0], stage)
 
 
+@cython.cdivision(True)
 def ab_faces(int threads, int np, int nf, const int[::1] elements,
              const int[::1] nodes, const int[::1] plus, const double[::1] geometry,
              const double[::1] medium, const int[::1] walls, const double[::1] coeff,
@@ -203,6 +210,8 @@ def ab_faces(int threads, int np, int nf, const int[::1] elements,
              double[::1] history, double[::1] scratch, const double[::1] state,
              const double[::1] past1, const double[::1] past2):
     cdef int i, j, stride = 4*nf, count = elements.shape[0]*stride
+    if nf <= 0:
+        raise ValueError("Expected a positive face node count")
     for i in prange(count, nogil=True, num_threads=threads, use_threads_if=count>=256, schedule="static"):
         j = elements[i//stride]*stride + i%stride
         if walls[3*(j//nf)+1]:
@@ -212,10 +221,13 @@ def ab_faces(int threads, int np, int nf, const int[::1] elements,
                 &coeff[0], &mean[0], &yee[0], &flux[0], &history[0], &scratch[0], 6)
 
 
+@cython.cdivision(True)
 def ab_volume(int threads, int np, int nf, const int[::1] elements,
               const double[::1] diff, const double[::1] lift, const double[::1] inverse,
               const double[::1] medium, const double[::1] mean, const double[::1] flux, double[::1] rhs):
     cdef int i, j, count = elements.shape[0]*np
+    if np <= 0:
+        raise ValueError("Expected a positive volume node count")
     for i in prange(count, nogil=True, num_threads=threads, use_threads_if=count>=128, schedule="static"):
         j = elements[i//np]*np + i%np
         dg_volume(j, np, nf, &diff[0], &lift[0], &inverse[0], &medium[0], &mean[0], &flux[0], &rhs[0])
@@ -240,8 +252,11 @@ def ab_advance(int threads, const int[::1] ids, double[::1] state, double[::1] p
             state[j] += dt*rhs[j]
 
 
+@cython.cdivision(True)
 def ab_register(int threads, const int[::1] ids, double[::1] mean, double[::1] saved, int ratio, int phase):
     cdef int i, j
+    if ratio <= 0:
+        raise ValueError("Expected a positive time-step ratio")
     for i in prange(ids.shape[0], nogil=True, num_threads=threads, use_threads_if=ids.shape[0]>=2048, schedule="static"):
         j = ids[i]
         if phase == ratio:

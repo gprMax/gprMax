@@ -92,7 +92,7 @@ def mie_cuts(target):
     return np.array(cuts).reshape(len(FREQ), 2, len(ANGLE))
 
 
-def extract(runs, order, integrator="verlet", host_courant=None, *, yee_runs=None):
+def extract(runs, order, integrator="lts-verlet", host_courant=None, *, yee_runs=None):
     columns = {}
     grid = np.meshgrid(FREQ / 1e9, ["H", "E"], ANGLE, indexing="ij")
     for name, values in zip(("GHz", "plane", "angle_deg"), grid):
@@ -204,7 +204,7 @@ def extract_matching(runs):
     strides = None
     for profile in profiles:
         data, summary = extract(
-            runs / profile, 2, manifest.get("integrator", "verlet"), yee_runs=runs
+            runs / profile, 2, manifest.get("integrator", "lts-verlet"), yee_runs=runs
         )
         row = summary.iloc[0].copy()
         if row.integrator == "lts-verlet":
@@ -344,10 +344,12 @@ if __name__ == "__main__":
         "--host-courant", type=float, help="Expected DGTD host factor (PEC 1.0, dielectric 0.5)"
     )
     parser.add_argument("--order", type=int, default=2, choices=range(1, 5))
-    parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parent)
+    parser.add_argument("--output", type=Path, help="Defaults to --runs or the case figures directory")
     args = parser.parse_args()
-    args.output.mkdir(parents=True, exist_ok=True)
-    csv = args.output / "comparison.csv"
+    case = Path(__file__).resolve().parent
+    output = args.output or args.runs or case / "figures"
+    output.mkdir(parents=True, exist_ok=True)
+    csv = (output if args.runs else case / "results") / "comparison.csv"
     if args.runs is not None:
         if (args.runs / "manifest.json").is_file():
             cuts, summary = extract_matching(args.runs)
@@ -355,6 +357,6 @@ if __name__ == "__main__":
             cuts, summary = extract(args.runs, args.order, args.integrator, args.host_courant)
         cuts.to_csv(csv, index=False, lineterminator="\n")
         summary.to_csv(
-            args.output / "run_summary.csv", index=False, float_format="%.12g", lineterminator="\n"
+            output / "run_summary.csv", index=False, float_format="%.12g", lineterminator="\n"
         )
-    plot(pd.read_csv(csv), args.output / "comparison.png")
+    plot(pd.read_csv(csv), output / "comparison.png")

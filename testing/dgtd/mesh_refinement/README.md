@@ -1,6 +1,6 @@
 # Automatic mesh refinement on an inset-fed patch
 
-The same microstrip-fed antenna runs twice. Both runs request a fine mesh at 10 GHz, P2 fields and four-level LTS-AB3. The second run enables one automatic pilot on the solver.
+The same microstrip-fed antenna runs twice. Both runs request a fine mesh at 10 GHz, P2 fields and four-level LTS-AB3. The second run enables one automatic pilot on the solver. This controlled refinement study used linear geometry on planar surfaces. The current driver requests Q2 for the same planar model with automatic geometry.
 
 ```python
 region.add(g.DGTDMesh(preset="fine", max_frequency=10e9))
@@ -11,7 +11,7 @@ The [model](inset.py) has a 24 × 19.5 mm PEC patch on a 40 × 44 × 1.6 mm boar
 
 ## Where the pilot placed the marks
 
-![Plan view of the antenna, strongest magnetic divergence marks and selected edge points](pilot.png)
+![Plan view of the antenna, strongest magnetic divergence marks and selected edge points](figures/pilot.png)
 
 The 0.50 ns P1 pilot used 2,556 tetrahedra and sampled 33 field states. Of the 1,279 cells outside the absorber, the strongest 1% gave 13 marks. Ten fell near the slots and five near their inner ends. The solver mapped the marks to nearby open PEC edges and requested 0.684 mm spacing there. It used the field and the triangulated geometry without any slot-specific refinement instructions.
 
@@ -19,7 +19,7 @@ The dashed boxes in the middle panel define a count for this plot. Each box exte
 
 ## Original and refined meshes
 
-![Two surface meshes at the inset, with the same axes and slot outlines](mesh.png)
+![Two surface meshes at the inset, with the same axes and slot outlines](figures/mesh.png)
 
 The count near the slots more than tripled while the total mesh grew by 5.7%. The smallest integration step fell by 41%. LTS allows other cells to advance less frequently. The estimated DG updates per unit of simulated time rose by 13%.
 
@@ -36,9 +36,9 @@ On one NVIDIA TITAN RTX rerun, the pilot took 1.94 s of the 22.74 s spent on mes
 
 ## Reflection
 
-![Reflection magnitude and complex difference from a manually refined calculation](reflection.png)
+![Reflection magnitude and complex difference from a manually refined calculation](figures/reflection.png)
 
-The left panel shows the 50 Ω terminal response. The right shows the magnitude of the complex difference to a separate calculation with a 0.4 mm target along the slots. The overall RMS difference dropped by 63%, with most of the benefit above resonance. Below about 4.8 GHz the original mesh was often closer. Both [reference traces](reference_s11.csv) come from separate 4 ns P2 LTS-AB3 runs on the same antenna. They used the coarse preset at 6.5 GHz with a 5 mm bulk limit and a 2.4 mm wall limit. The slot edges were sized manually at 0.4 mm for the reference and 0.6 mm for the check. Their complex S11 values differ by 0.0379 RMS, so the numerical reference still has some mesh uncertainty.
+The left panel shows the 50 Ω terminal response. The right shows the magnitude of the complex difference to a separate calculation with a 0.4 mm target along the slots. The overall RMS difference dropped by 63%, with most of the benefit above resonance. Below about 4.8 GHz the original mesh was often closer. Both [reference traces](results/reference_s11.csv) come from separate 4 ns P2 LTS-AB3 runs on the same antenna. They used the coarse preset at 6.5 GHz with a 5 mm bulk limit and a 2.4 mm wall limit. The slot edges were sized manually at 0.4 mm for the reference and 0.6 mm for the check. Their complex S11 values differ by 0.0379 RMS, so the numerical reference still has some mesh uncertainty.
 
 The original and automatically refined runs also span 4 ns. The calculation evaluates (V − 50 I)/(V + 50 I) at 120 common frequencies from 4.20 to 5.39 GHz. These samples interpolate a finite record and pass the port amplitude and resolution checks. A finer sampling interval does not increase independent spectral resolution.
 
@@ -53,6 +53,6 @@ python testing/dgtd/mesh_refinement/plot.py --runs runs/mesh_refinement
 
 Omit `--gpu 0` to run on CPU. On separate GPUs run the same command twice with `--case base` and `--case refined`, selecting a different GPU each time. The two files are `base.h5` and `refined.h5`. Use a fresh output folder to repeat a run. A geometry-only preview shows the requested mesh before the pilot.
 
-Run `python testing/dgtd/mesh_refinement/plot.py` to redraw all three figures from the included [plot data](comparison.npz) and [reference samples](reference_s11.csv). The script writes to `figures/mesh_refinement` by default. The saved comparison used double precision, Gmsh 4.15.2 and NVIDIA TITAN RTX GPUs. The script checks that both runs started from the same mesh hash. If the candidate was rejected it reports the reason from `/dgtd/mesh_refinement/pass_1`.
+Run `python testing/dgtd/mesh_refinement/plot.py` to redraw all three figures from the included [plot data](results/comparison.npz) and [reference samples](results/reference_s11.csv). A redraw goes to `figures/mesh_refinement`. With `--runs`, the script writes a `comparison` folder beside the HDF5 files. Use `--output` to override either destination. The saved comparison used double precision, Gmsh 4.15.2 and NVIDIA TITAN RTX GPUs. The script checks that both runs started from the same mesh hash. If the candidate was rejected it reports the reason from `/dgtd/mesh_refinement/pass_1`.
 
 [DGTD solver and controls](../../../docs/source/DGTD.rst)

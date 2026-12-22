@@ -9,6 +9,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+FOLDER = Path(__file__).resolve().parent
+RESULTS = FOLDER / "results"
 CASES = {
     "yee": ("yee.json", "Yee reference, vacuum", "#555555", ":"),
     "vacuum": ("vacuum/dgtd_subgrid_p2.json", "DGTD subgrid, vacuum", "#006c75", "-"),
@@ -212,21 +214,26 @@ def collect(runs, integrator="lts-verlet"):
     return pd.concat(frames, ignore_index=True), pd.DataFrame(summaries)
 
 
+def whitney_summary(study):
+    """Select one set of Yee, vacuum and loaded records from the Whitney controls."""
+    table = pd.read_csv(RESULTS / "whitney_summary.csv", float_precision="round_trip")
+    rows = table[table.study == study]
+    if len(rows) != len(CASES) or set(rows.case) != set(CASES):
+        raise ValueError(f"Missing or duplicate cavity records for {study}")
+    return rows.reset_index(drop=True)
+
+
 def archived(integrator):
-    """The Yee and vacuum traces are identical in the two archived runs."""
-    folder = Path(__file__).resolve().parent
-    options = {"converters": {"modified_energy_J": float}}
-    data = pd.read_csv(folder / "stability.csv.gz", **options)
+    """The Yee and vacuum traces are identical in the two half-Courant runs."""
+    data = pd.read_csv(RESULTS / "stability.csv.gz", float_precision="round_trip")
     if integrator == "lts-verlet":
-        loaded = pd.read_csv(folder / "stability_lts_loaded.csv.gz", **options)
+        loaded = pd.read_csv(RESULTS / "stability_lts_loaded.csv.gz", float_precision="round_trip")
         data = pd.concat([data[data.case != "loaded"], loaded], ignore_index=True)
-        summary = pd.read_csv(folder / "stability_lts_summary.csv")
-    else:
-        summary = pd.read_csv(folder / "stability_summary.csv")
-    return data, summary
+    study = {"verlet": "half_verlet", "lts-verlet": "half_lts"}[integrator]
+    return data, whitney_summary(study)
 
 
-def plot(data, summary, output):
+def plot(data, summary, output, filename="stability.png"):
     """Show the energy of the combined physical domain after the pulse."""
     fig, ax = plt.subplots(figsize=(9, 4.3), layout="constrained")
     steps = int(summary.host_steps_requested.iat[0])
@@ -277,7 +284,7 @@ def plot(data, summary, output):
     ax.grid(axis="y", alpha=0.25)
     ax.spines[["top", "right"]].set_visible(False)
     ax.legend(loc="lower center", ncol=3, frameon=False, fontsize=9)
-    fig.savefig(output / "stability.png", dpi=170)
+    fig.savefig(output / filename, dpi=170)
     plt.close(fig)
 
 
@@ -330,7 +337,13 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.integrator is None:
         args.integrator = "verlet" if args.matching else "lts-verlet"
-    output = args.output or args.runs or Path("figures/subgrid_stability") / args.integrator
+    output = args.output or args.runs or FOLDER / "figures"
+    filename = "stability.png"
+    if not args.runs and not args.output and not args.matching:
+        if args.integrator == "lts-verlet":
+            filename = "stability_lts.png"
+        else:
+            output = Path("figures/subgrid_stability/verlet")
     output.mkdir(parents=True, exist_ok=True)
     if args.matching and args.integrator != "verlet":
         parser.error("The wide matching sweep uses uniform Verlet")
@@ -352,12 +365,11 @@ if __name__ == "__main__":
             float_format="%.17g" if args.matching else "%.16g", lineterminator="\n"
         )
     elif args.matching:
-        folder = Path(__file__).resolve().parent
-        data = pd.read_csv(folder / f"{stem}.csv.gz", float_precision="round_trip")
-        summary = pd.read_csv(folder / f"{stem}_summary.csv", float_precision="round_trip")
+        data = pd.read_csv(RESULTS / f"{stem}.csv.gz", float_precision="round_trip")
+        summary = pd.read_csv(RESULTS / f"{stem}_summary.csv", float_precision="round_trip")
     else:
         data, summary = archived(args.integrator)
     if args.matching:
         plot_matching(data, summary, output)
     else:
-        plot(data, summary, output)
+        plot(data, summary, output, filename)
