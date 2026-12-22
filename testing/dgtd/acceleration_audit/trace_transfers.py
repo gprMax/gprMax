@@ -4,6 +4,7 @@ Run as a separate script with PyCUDA, NVCC, a working host compiler and Gmsh.
 The case uses device zero. All simulation outputs live in a temporary directory.
 """
 
+import argparse
 import sys
 import tempfile
 from collections import Counter
@@ -19,11 +20,12 @@ if not __package__:
 
 import gprMax as g
 from gprMax.dgtd import standalone
-from gprMax.dgtd.backends import CUDA
+from gprMax.dgtd.backends import CUDAKernels
+from gprMax.dgtd.cuda_graph import GraphLaunch
 from tests.dgtd.test_mesh_refinement import run, scene_for
 
 
-def standalone_case():
+def standalone_case(*, save_surface_dft=True):
     """Build the same observation and refinement case for either GPU or the CPU."""
     s = scene_for(
         g.DGTDMeshRefinement(indicator="gradient", target_size=0.0017, max_work_ratio=12),
@@ -45,7 +47,7 @@ def standalone_case():
         )
     )
     d.add(g.NTFFSurface(p1=(0.0363,) * 3, p2=(0.0477,) * 3, id="surface"))
-    d.add(g.NTFFFrequencyTransform("surface", "ff", (1e9, 2e9)))
+    d.add(g.NTFFFrequencyTransform("surface", "ff", (1e9, 2e9), save_surface_dft=save_surface_dft))
     d.add(g.NTFFFarField(theta=(0, 90), phi=(0, 0), transform_id="ff", id="cut"))
     return s
 
@@ -53,8 +55,18 @@ def standalone_case():
 def main():
     from pycuda import gpuarray
 
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--no-save-surface", action="store_true")
+    args = parser.parse_args()
+    replay0 = GraphLaunch.__call__
+    replays = Counter()
+
+    def replay(graph):
+        replays[phase] += 1
+        return replay0(graph)
+
     get0 = gpuarray.GPUArray.get
-    launch0 = CUDA._launch
+    launch0 = CUDAKernels._launch
     advance0 = standalone._advance
     copies = Counter()
     kernels = Counter()
@@ -73,7 +85,7 @@ def main():
 
         def invoke(*params):
             if count:
-                kernels[phase, name] += 1
+                kernels[phase, self.capture_stream is not None, name] += 1
             return bound(*params)
 
         return invoke
@@ -98,12 +110,13 @@ def main():
 
     with (
         patch.object(gpuarray.GPUArray, "get", observe_get),
-        patch.object(CUDA, "_launch", observe_launch),
+        patch.object(GraphLaunch, "__call__", replay),
+        patch.object(CUDAKernels, "_launch", observe_launch),
         patch.object(standalone, "_advance", observe_advance),
         tempfile.TemporaryDirectory(prefix="dgtd_transfer_check_") as work,
     ):
         work = Path(work)
-        s = standalone_case()
+        s = standalone_case(save_surface_dft=not args.no_save_surface)
         with (
             h5py.File(run(s, work / "example", gpu=[0])) as h,
             h5py.File(work / "example_snaps" / "point.h5") as sn,
@@ -122,13 +135,16 @@ def main():
     for key, count in copies.items():
         print(count, "x", key)
     for key in ("pilot", "production"):
-        print(
-            key,
-            "counts of DGTD backend kernel calls",
-            {name: n for (p, name), n in kernels.items() if p == key},
-            "sum",
-            sum(n for (p, name), n in kernels.items() if p == key),
-        )
+        for captured in (False, True):
+            calls = {name: n for (p, c, name), n in kernels.items() if p == key and captured == c}
+            print(
+                key,
+                "captured nodes" if captured else "direct calls",
+                calls,
+                "sum",
+                sum(calls.values()),
+            )
+        print(key, "graph launches", replays[key])
 
 
 if __name__ == "__main__":
