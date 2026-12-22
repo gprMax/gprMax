@@ -2958,7 +2958,7 @@ class EigenmodePort(GridUserObject):
             the volume order. "match" uses the volume order. An integer can
             select any order from 1 through the volume order.
         symmetry: DGTD aperture symmetry. "auto" checks the rim and material
-            distribution. Use "C4v", "C8v" etc. to require that symmetry,
+            distribution. Require "C1", "Cs", "Cn" or "Cnv" with integer n >= 2,
             or None to disable symmetry-assisted pairing.
         pml_backing (float): DG-only axial PML thickness in metres behind the reference plane.
         launch_offset (float): Distance in metres behind the DG reference

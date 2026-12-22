@@ -506,6 +506,15 @@ class VectorPort:
                         channel_is_eigenmode=frame.is_eigenmode,
                         aperture_symmetry_order=frame.symmetry,
                         mesh_symmetry_order=frame.mesh_symmetry,
+                        aperture_symmetry_group=frame.aperture_group.name.encode("ascii"),
+                        mesh_symmetry_group=frame.mesh_group.name.encode("ascii"),
+                        mirror_angle_rad=frame.aperture_group.mirror_angle,
+                        mirror_point_m=(
+                            op.vertices[ids][:, axes].min(axis=0) + fem.length * fem.symmetry.center
+                            if frame.aperture_group.mirror is not None else np.full(2, np.nan)
+                        ),
+                        mirror_parity=frame.mirror_parity,
+                        angular_index=frame.angular_index,
                     )
                 )
             if fields_only:

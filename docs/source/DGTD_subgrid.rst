@@ -587,7 +587,8 @@ The source and receiver use the modal fields on the DG triangles. With
 ``element_order="auto"`` the aperture order is one on a P1 subgrid and two
 on P2 through P4 subgrids. Set ``element_order="match"`` on the port to
 follow the subgrid order. The same ``symmetry`` and ``mode_polarizations``
-options apply as in a standalone DGTD domain. The Yee host exchanges fields
+options apply as in a standalone DGTD domain. A port inherits the full
+DG face geometry at every field order. The Yee host exchanges fields
 with the subgrid at the box faces. Read the modal datasets under
 ``dgtd/eigenmode_ports/portN`` and the tracking diagnostics under
 ``dgtd/eigenmode_ports/portN/modal_basis``.

@@ -13,6 +13,8 @@ from gprMax.eigenmode_tracking import (
     normalize_polarizations,
 )
 
+from .port_characters import channel_characters
+
 
 def _features(fem, electric):
     # Cholesky embeds the exact triangle L2 product into Euclidean coordinates.
@@ -216,9 +218,18 @@ def track_modes(
         spread = np.max(abs(values[:, None] - values)) / max(1.0, max(abs(values)))
         frame.gap[ids] = spread
         repeated = spread <= 1e-12
-        m = fem.symmetry.harmonic(fem, frame.electric[ids]) if len(ids) == 2 else None
+        m = None
+        if len(ids) == 2:
+            m = fem.symmetry.harmonic(fem, frame.electric[ids], frame.aperture_group)
         if repeated or m is not None:
             groups[tuple(i + 1 for i in ids)] = (m, repeated)
+        elif len(ids) > 2:
+            # A broad search window may also contain a distinct neighbouring
+            # root. Keep exact subspaces inside it for character decomposition.
+            for subset in _persistent_groups(values, 1e-12):
+                if len(subset) > 1:
+                    labels = tuple(ids[i] + 1 for i in subset)
+                    groups[labels] = (None, True)
     # Near cutoff a small change of frequency can move a verified pair
     # just beyond its discovery window. Continue only a strongly overlapping
     # pair that still transforms as a two-dimensional harmonic.
@@ -230,7 +241,7 @@ def track_modes(
         a, b = neff[ids]
         spread = abs(a - b) / max(1.0, abs(a), abs(b))
         if gap < spread <= min(10 * gap, 1e-3):
-            m = fem.symmetry.harmonic(fem, frame.electric[ids])
+            m = fem.symmetry.harmonic(fem, frame.electric[ids], frame.aperture_group)
             if m is not None:
                 frame.gap[ids] = spread
                 groups[tuple(i + 1 for i in ids)] = (m, False)
@@ -249,6 +260,8 @@ def track_modes(
     flux = _flux(fem, frame.electric, frame.magnetic)
     transform = np.eye(count, dtype=complex)
     frame.is_eigenmode = np.ones(count, dtype=bool)
+    frame.angular_index = np.full(count, -1)
+    frame.mirror_parity = np.zeros(count, dtype=np.int8)
     accepted = []
     for labels, (m, repeated) in groups.items():
         ids = [j - 1 for j in labels]
@@ -259,6 +272,12 @@ def track_modes(
             if any(label in directions for label in labels):
                 raise ValueError("Requested polarization has a singular or indefinite real power overlap")
             continue
+        change, angular, parity = channel_characters(
+            fem, frame, ids, change,
+            orient=repeated and not any(label in directions for label in labels),
+            continuing=previous is not None,
+            tolerance=residual_tolerance,
+        )
         if repeated:
             # A nominally identical root must still solve both discrete equations.
             cols = np.eye(count)[:, perm[ids]] @ (change / norms[ids, None])
@@ -267,6 +286,7 @@ def track_modes(
                 if any(label in directions for label in labels):
                     raise ValueError("Rotated aperture modes failed the residual or divergence check")
                 continue
+        frame.angular_index[ids], frame.mirror_parity[ids] = angular, parity
         transform[np.ix_(ids, ids)] = change
         frame.is_eigenmode[ids] = repeated
         accepted.append(tuple(ids))
@@ -274,6 +294,11 @@ def track_modes(
     for j in range(count):
         if j in members:
             continue
+        _, angular, parity = channel_characters(
+            fem, frame, [j], np.eye(1), orient=False,
+            continuing=False, tolerance=residual_tolerance,
+        )
+        frame.angular_index[j], frame.mirror_parity[j] = angular[0], parity[0]
         if previous is None:
             transform[j, j] = _canonical(fem, frame.electric[j : j + 1])[0, 0]
         else:

@@ -83,6 +83,12 @@ Execution
 Eigenmode ports
 ---------------
 
+* DGTD eigenmode ports detect single mirrors and finite cyclic and dihedral
+  groups of the aperture and mesh. The default basis for a repeated root
+  can change to even/odd or angular channels. Both the field export and
+  the simulation output record the verified labels in ``modal_basis``.
+  See :doc:`DGTD` for the angle and rotation conventions.
+
 * Driven and receiving Yee eigenmode ports now use ``tracking="auto"`` and
   midpoint refinement by default. Additional cross-section solves can
   increase setup time and change the modal basis and S-parameters. The

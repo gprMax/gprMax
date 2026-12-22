@@ -617,6 +617,24 @@ fields transform as a pair, the solver represents the requested polarization
 as a combination of both modes. Each keeps its own phase and attenuation
 between the launch plane and the reference plane.
 
+For a single mirror, use automatic detection or require ``symmetry="Cs"``.
+The mirror can be at any angle in the port plane. At each frequency the solver
+tests its action on the full electric and magnetic fields. Within a repeated
+root it selects even and odd channels when both parities are present. A mirror
+can also give two modes the same parity. A mirror alone does not imply equal
+propagation constants. Modes with distinct roots keep their individual
+eigenfields under Cs.
+
+For rotation-only symmetry, specify, for example, ``symmetry="C3"``.
+The allowed finite planar groups are C1, Cs, Cn and Cnv for integer n ≥ 2.
+An explicit group selects that subgroup of the aperture. Automatic detection
+counts the vertices at maximum radius about the rim-vertex centroid and tests
+only rotation orders dividing that count. Each possible mirror maps a chosen outer
+vertex to a vertex in that same set, including itself.
+The detector checks the DG face geometry at its original order, independently
+of the FEM field order. A rim represented by a regular polygon has finite
+rotational symmetry.
+
 The search window uses the relative separation of the effective indices.
 It defaults to ``1e-3`` for first-order ports and ``1e-5`` for higher
 orders. For example, if a mesh check on a symmetric square guide shows
@@ -654,6 +672,19 @@ output frequency, including partners needed for a single requested channel.
 ``native_from_channel`` maps channel amplitudes to native mode amplitudes.
 When ``channel_is_eigenmode`` is false, a channel uses several propagation
 constants. Use this transform and the native roots for phase translation.
+The datasets ``aperture_symmetry_group`` and ``mesh_symmetry_group``
+give the finite group at each frequency. ``mirror_point_m`` and
+``mirror_angle_rad`` specify the selected line in the transverse coordinates
+(y,z), (z,x) or (x,y) for an x-, y- or z-normal port. The angle is measured
+from the first axis towards the second. The point and angle are NaN when
+the group has no mirror. For each channel, ``mirror_parity`` is +1 for even,
+−1 for odd, and 0 for an unverified or inapplicable label.
+For Cn, ``angular_index`` gives :math:`m` in the eigenvalue
+:math:`\exp(2\pi i m/n)` of the positive rotation acting on a field. For Cnv
+it gives the smaller of :math:`m` and :math:`n-m`. A value of −1 denotes an unverified or inapplicable rotational label.
+Explicit ``mode_polarizations`` retain their requested orientation and may
+combine channels of opposite parity.
+
 The usual ``beta_rad_per_m`` dataset lists the native roots at the selected
 indices. Check ``span_overlap``, ``individual_overlap``, ``native_residual``
 and the power validity flags before interpreting a closely spaced pair.
@@ -1823,7 +1854,7 @@ Use a straight conducting feed with a conformal reference plane. Attach a ``Virt
      - Use the smaller of two and the DG field order, choose ``"match"`` to use the field order, or specify an integer from one through the field order.
    * - ``symmetry``
      - ``"auto"``
-     - Detect finite rotational and mirror symmetry. Require a specific group such as ``"C4v"`` or ``"C16v"``, or use ``None`` to disable symmetry-assisted pairing.
+     - Detect finite planar symmetry. Require ``"C1"``, ``"Cs"``, ``"Cn"`` or ``"Cnv"`` (replace n by an integer ≥ 2), or use ``None`` to disable symmetry-assisted pairing.
    * - ``pml_backing``
      - Optional
      - Positive axial PML thickness in metres behind the numerical port. Provide enough straight guide for the launch offset and absorbing layer.

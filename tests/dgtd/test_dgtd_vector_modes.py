@@ -356,7 +356,12 @@ def test_second_mode_port_reference_and_network_column(tmp_path, virtual):
         ports.write_hdf5(h5)
         output = h5["eigenmode_ports/port1"]
         assert output.attrs["CrossSectionFEMOrder"] == 2
-        assert output["modal_basis/native_from_channel"].shape[0] == 1
+        basis = output["modal_basis"]
+        assert basis["aperture_symmetry_group"].asstr()[0] == "C2v"
+        assert basis["mesh_symmetry_group"].asstr()[0] == "C2"
+        assert basis["mirror_parity"].shape == basis["angular_index"].shape == basis["native_residual"].shape
+        np.testing.assert_allclose(basis["mirror_point_m"][0], [a / 2, b / 2])
+        assert basis["native_from_channel"].shape[0] == 1
         assert np.max(output["modal_basis/native_residual"][:]) < 1e-7
         if virtual:
             assert output.attrs["Termination"] == "VirtualWaveguide"

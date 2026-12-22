@@ -1,24 +1,53 @@
-"""Determine rotational symmetry of a DG port independently of its modal gaps."""
+"""Finite planar point groups of a DG aperture and its triangular mesh."""
 
 import re
+from dataclasses import dataclass
+from math import gcd, isqrt
 
 import numpy as np
 from scipy.spatial import cKDTree
 
 from .coupling import _quadrature
-from .port_projection import triangle_locations, triangle_map
+from .port_projection import _TRACES, triangle_locations, triangle_map
 
 
 def symmetry_order(value):
+    """Validate a finite planar group and return its rotational order."""
     if value is None:
         return 0
     if isinstance(value, str):
         if value == "auto":
             return None
-        match = re.fullmatch(r"C([1-9][0-9]*)v", value)
+        if value in ("C1", "Cs"):
+            return 1
+        match = re.fullmatch(r"C([1-9][0-9]*)v?", value)
         if match and int(match[1]) >= 2:
             return int(match[1])
-    raise ValueError("DGTD symmetry must be 'auto', None or a finite group such as 'C4v' or 'C16v'")
+    raise ValueError("DGTD symmetry must be 'auto', None, 'C1', 'Cs', 'Cn' or 'Cnv' (n >= 2)")
+
+
+@dataclass(frozen=True, eq=False)
+class PlanarGroup:
+    """Generators contain a physical matrix and an optional triangle permutation."""
+
+    order: int = 1
+    turn: tuple | None = None
+    mirror: tuple | None = None
+
+    @property
+    def name(self):
+        if self.order == 0:
+            return "none"
+        if self.order == 1 and self.mirror is not None:
+            return "Cs"
+        return f"C{self.order}" + ("v" if self.mirror is not None else "")
+
+    @property
+    def mirror_angle(self):
+        if self.mirror is None:
+            return np.nan
+        matrix = self.mirror[0]
+        return np.arctan2(matrix[1, 0], matrix[0, 0]) / 2
 
 
 def _rotation(theta):
@@ -29,7 +58,7 @@ def _rotation(theta):
 
 
 class ApertureSymmetry:
-    """Test the generators of Cnv on the conducting outline and on the mesh.
+    """Test rotations and reflections on the conducting outline and on the mesh.
 
     Coordinates are already scaled by the aperture extent. Only a bijection of
     the vertices and connectivity counts as discrete mesh symmetry. An exact
@@ -42,10 +71,12 @@ class ApertureSymmetry:
         self, xy, triangles, edges, counts, walls, requested, edge_nodes=None, centres=None
     ):
         self.required = symmetry_order(requested)
-        self.physical = self.mesh = 0
+        self.requested = requested
+        self.aperture = self.mesh_group = PlanarGroup(0)
         self.triangles = triangles
         self._samples = {}
-        self.groups = []
+        self.turns = []
+        self.mirrors = []
         if self.required == 0:
             return
         rim = edges[counts == 1]
@@ -66,21 +97,25 @@ class ApertureSymmetry:
         outer = ids[radius.max() - radius <= self.tolerance]
         angles = np.arctan2(*self.xy[outer].T[::-1])
 
+        rim_tree = cKDTree(self.xy[ids])
+
         def mapping(matrix):
-            dist, perm = self.tree.query(self.xy @ matrix.T)
-            if dist[ids].max() > self.tolerance or len(np.unique(perm[ids])) != len(ids):
+            dist, nearest = rim_tree.query(self.xy[ids] @ matrix.T)
+            if dist.max() > self.tolerance or len(np.unique(nearest)) != len(ids):
                 return None
-            for a, b in boundary:
-                other = tuple(sorted((perm[a], perm[b])))
-                if other not in boundary or boundary[other] != boundary[a, b]:
+            rim_map = dict(zip(ids, ids[nearest]))
+            for (a, b), law in boundary.items():
+                other = tuple(sorted((rim_map[a], rim_map[b])))
+                if other not in boundary or boundary[other] != law:
                     return None
                 if (
                     self.mids is not None
-                    and np.linalg.norm(self.mids[a, b] @ matrix.T - self.mids[perm[a], perm[b]])
+                    and np.linalg.norm(self.mids[a, b] @ matrix.T - self.mids[rim_map[a], rim_map[b]])
                     > self.tolerance
                 ):
                     return None
             mapped = None
+            dist, perm = self.tree.query(self.xy @ matrix.T)
             if dist.max() <= self.tolerance and len(np.unique(perm)) == len(xy):
                 rows = np.sort(perm[triangles], axis=1)
                 indices = np.array([cells.get(tuple(row), -1) for row in rows])
@@ -103,19 +138,42 @@ class ApertureSymmetry:
 
         # A nonzero vertex has an orbit of length n. Enumerating divisors also
         # finds subgroups when a mesh or material breaks a higher rim symmetry.
-        mirrors = []
-        for angle in angles:
+        # Prefer a mesh-preserving mirror closest to the local u axis.
+        # Sorting by line angle also makes this independent of rim numbering.
+        angles = np.sort(angles)
+        test_mirrors = requested in ("auto", "Cs") or requested.endswith("v")
+        for angle in (angles if test_mirrors else ()):
             match = mapping(_rotation(angle + angles[0]) @ np.diag([1.0, -1.0]))
             if match is not None:
-                mirrors.append(match)
-        for n in range(len(outer), 1, -1):
-            if len(outer) % n or (self.required and self.required % n):
-                continue
+                self.mirrors.append(match)
+
+        def mirror_priority(entry):
+            angle = np.arctan2(entry[0][1, 0], entry[0][0, 0]) / 2
+            return entry[1] is None, round(abs(angle), 12), -angle
+
+        self.mirrors.sort(key=mirror_priority)
+        orbit = len(outer) if self.required is None else gcd(len(outer), self.required)
+        divisors = set()
+        for i in range(1, isqrt(orbit) + 1):
+            if orbit % i == 0:
+                divisors.update((i, orbit // i))
+        for n in sorted(divisors - {1}, reverse=True):
             turn = mapping(_rotation(2 * np.pi / n))
-            if turn is not None and mirrors:
-                self.groups.append((n, turn, mirrors))
-        if self.required and not any(n == self.required for n, *_ in self.groups):
-            raise ValueError(f"Port outline and wall laws do not support C{self.required}v symmetry")
+            if turn is not None:
+                self.turns.append((n, turn))
+        if self.required is not None:
+            has_turn = self.required == 1 or any(n == self.required for n, _ in self.turns)
+            needs_mirror = requested == "Cs" or requested.endswith("v")
+            if not has_turn or (needs_mirror and not self.mirrors):
+                raise ValueError(f"Port outline and wall laws do not support {requested} symmetry")
+
+    @property
+    def physical(self):
+        return self.aperture.order
+
+    @property
+    def mesh(self):
+        return self.mesh_group.order
 
     def _map_edges(self, matrix, edges, perm):
         left = np.array([self.mids[pair] for pair in map(tuple, edges)])
@@ -160,7 +218,7 @@ class ApertureSymmetry:
         uniform = all(np.all(x == x[:1]) for x in (eps, mu))
         sides = None
 
-        def compatible(entry):
+        def matches_materials(entry):
             nonlocal sides
             matrix, perm = entry
             if uniform:
@@ -185,24 +243,27 @@ class ApertureSymmetry:
                     return False
             return True
 
-        self.physical = self.mesh = 1
-        for n, turn, mirrors in self.groups:
-            if not compatible(turn):
-                continue
-            for mirror in mirrors:
-                if self.physical >= n and (turn[1] is None or mirror[1] is None):
-                    continue
-                if compatible(mirror):
-                    self.physical = max(n, self.physical)
-                    if turn[1] is not None and mirror[1] is not None:
-                        self.mesh = n
-                        break
-            if self.mesh > 1:
-                break
-        if self.required and self.physical != self.required:
-            raise ValueError(
-                f"Port material tensors or triangulation do not support C{self.required}v symmetry"
-            )
+        # A material can preserve just a mirror, just a rotation, or both.
+        # Choose generators independently for the physical and discrete groups.
+        results = {}
+
+        def select(mesh_only):
+            def allowed(op):
+                if mesh_only and op[1] is None:
+                    return False
+                key = tuple(op[0].flat)
+                if key not in results:
+                    results[key] = matches_materials(op)
+                return results[key]
+
+            order, turn = next(((n, op) for n, op in self.turns if allowed(op)), (1, None))
+            mirror = next((op for op in self.mirrors if allowed(op)), None)
+            return PlanarGroup(order, turn, mirror)
+
+        self.aperture = select(False)
+        self.mesh_group = select(True)
+        if self.required and self.aperture.name != self.requested:
+            raise ValueError(f"Port material tensors do not support {self.requested} symmetry")
 
     def samples(self, fem, degree):
         """Physical points centred on the symmetry axis and integration weights."""
@@ -212,15 +273,45 @@ class ApertureSymmetry:
         points, jac = triangle_map(fem.geometry - self.center, bary)
         return bary, points, np.abs(np.linalg.det(jac)) * wt / 2
 
-    def _rotation_samples(self, fem):
-        """Sample E(x) and R E(R^-1 x) strictly inside the reference triangles."""
-        from matplotlib.tri import Triangulation
+    def sample_fields(self, fem, generator, fields):
+        """Evaluate F(x) and F(G^-1 x) in the same physical L2 metric."""
+        matrix, _ = generator
+        key = tuple(matrix.flat)
+        if key not in self._samples:
+            self._samples[key] = self._action_samples(fem, generator)
+        data = self._samples[key]
+        if data is None:
+            return None
+        cells, base, shape = data
+        if cells.ndim == 1:
+            return base @ fields, shape @ fields[:, cells]
+        moved = np.einsum("fqi,mfqid->mfqd", shape, fields[:, cells])
+        return base @ fields, moved
 
-        rot = _rotation(2 * np.pi / self.physical)
-        points, xy, wt = self.samples(fem, 2 * fem.order)
-        query = xy @ rot
+    def _action_samples(self, fem, generator):
+        matrix, perm = generator
+        tri = self.xy[self.triangles]
+        if perm is not None:
+            # Pull the trace nodes back by their local vertex permutation.
+            # The physical mass includes the exact DG face geometry.
+            cells = np.argsort(perm)
+            distance = np.linalg.norm((tri @ matrix)[:, :, None] - tri[cells, None, :], axis=-1)
+            orders, lookup = np.unique(distance.argmin(axis=1), axis=0, return_inverse=True)
+            bary = fem.bary[:, orders].transpose(1, 0, 2)
+            pullback = fem.trace.basis(bary) @ fem.to_nodes
+            root_mass = np.linalg.cholesky(fem.mass).swapaxes(-1, -2)
+            return cells, root_mass, root_mass @ pullback[lookup.reshape(-1)]
+
+        # On a nonmatching mesh, integrate at points inside the triangles so
+        # a discontinuous DG trace is sampled from the correct element.
+        degree = 2 * fem.trace.order
+        if fem.geometry is not None:
+            degree += 2 * (_TRACES[fem.geometry.shape[1]].order - 1)
+        points, xy, wt = self.samples(fem, degree)
+        query = xy @ matrix
         if fem.geometry is None:
-            tri = self.xy[self.triangles]
+            from matplotlib.tri import Triangulation
+
             inverse = np.linalg.inv(tri[:, 1:] - tri[:, :1])
             finder = Triangulation(*self.xy.T, triangles=self.triangles.copy()).get_trifinder()
             cells = finder(*query.transpose(2, 0, 1))
@@ -230,24 +321,25 @@ class ApertureSymmetry:
             cells, bary = triangle_locations(fem.geometry - self.center, query)
         if np.any(cells < 0):
             return None
-        shape = fem.trace.basis(bary) @ fem.to_nodes
         weight = np.sqrt(wt)[..., None]
-        return rot, cells, fem.trace.basis(points) @ fem.to_nodes, shape, weight
+        return (
+            cells,
+            weight * (fem.trace.basis(points) @ fem.to_nodes),
+            weight * (fem.trace.basis(bary) @ fem.to_nodes),
+        )
 
-    def harmonic(self, fem, electric):
+    def harmonic(self, fem, electric, group=None):
         """Return m only for a verified two-dimensional action of the generator."""
-        n = self.physical
-        if n < 3:
+        group = self.aperture if group is None else group
+        n = group.order
+        if n < 3 or group.mirror is None:
             return None
-        if n not in self._samples:
-            self._samples[n] = self._rotation_samples(fem)
-        data = self._samples[n]
-        if data is None:
+        sampled = self.sample_fields(fem, group.turn, electric)
+        if sampled is None:
             return None
-        rot, cells, base, shape, weight = data
-        e = (weight * (base @ electric)).reshape(2, -1).T
-        transformed = np.einsum("fqi,mfqid->mfqd", shape, electric[:, cells]) @ rot.T
-        r = (weight * transformed).reshape(2, -1).T
+        original, moved = sampled
+        e = original.reshape(2, -1).T
+        r = (moved @ group.turn[0].T).reshape(2, -1).T
         q, upper = np.linalg.qr(e)
         if np.linalg.cond(upper) > 1e8:
             return None
@@ -255,7 +347,7 @@ class ApertureSymmetry:
         action = q.conj().T @ r
         angles = np.sort(np.angle(np.linalg.eigvals(action)))
         theta = 2 * np.pi / n
-        m = int(round(angles[-1] / theta))
+        m = round(angles[-1] / theta)
         if m <= 0 or 2 * m >= n or np.max(abs(angles - [-m * theta, m * theta])) > 0.2 * theta:
             return None
         if np.linalg.norm(r - q @ action, ord=2) > min(0.2, 0.5 * abs(np.sin(m * theta))):
