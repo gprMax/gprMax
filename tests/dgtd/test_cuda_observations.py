@@ -283,3 +283,39 @@ def test_partial_drive_table(cuda):
         graph()
     graph.close()
     assert dst.get()[0] == sum(range(267))
+
+
+@pytest.mark.gpu
+def test_sparse_projections_and_full_tiers(cuda):
+    from scipy.sparse import csr_matrix
+    from gprMax.dgtd.lts import _components
+
+    rng = np.random.default_rng(31)
+    for rows, width in [(1, 12), (75, 160), (109, 9)]:
+        lengths = rng.integers(0, 2 * width, rows)
+        lengths[0] = 0 if rows > 1 else width
+        ptr = np.r_[0, lengths.cumsum()]
+        matrix = csr_matrix(
+            (rng.normal(size=ptr[-1]), rng.integers(0, 500, ptr[-1]), ptr), shape=(rows, 500)
+        )
+        x, bias = rng.normal(size=500), rng.normal(size=rows)
+        src, dst = cuda.buffer(x), cuda.zeros(rows)
+        for add in (False, True):
+            dst.set(bias)
+            cuda.matrix(matrix, src, dst, dst if add else None)()
+            np.testing.assert_allclose(dst.get(), matrix @ x + (bias if add else 0), atol=1e-12)
+    assert "csr_warp" in cuda.functions
+    group = np.arange(0, 3200, 2, dtype=np.int32)
+    ids = cuda.buffer(_components(group, 60))
+    state = [rng.normal(size=3200 * 60) for _ in range(5)]
+    a, b = [[cuda.buffer(v) for v in state] for _ in range(2)]
+    mean, advance = cuda.ab_tier(SimpleNamespace(n=10), group, *a)
+    ref = cuda.ab_kernel("ab_mean", ids.size, "PPPPPii", ids, *b[:4], 1, 0)
+    step = cuda.ab_kernel("ab_advance", ids.size, "PPPPPd", ids, *b[:3], b[4])
+    for dt in [0.0, 1e-4, 2e-4]:
+        mean(0)
+        ref()
+        advance(dt)
+        step(dt)
+        for u, v in zip(a, b, strict=True):
+            np.testing.assert_array_equal(u.get(), v.get())

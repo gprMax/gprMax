@@ -526,3 +526,37 @@ __global__ void dg_next_drive(int count, int *cursor, int width, int capacity)
 {
     if (!threadIdx.x) *cursor = (*cursor + width) % capacity;
 }
+
+__global__ void csr_warp(int count, const int *ptr, const int *col, const double *val,
+    const double *src, double *dst, const double *bias)
+{
+    int t = blockIdx.x*blockDim.x+threadIdx.x;
+    if (t >= count) return;
+    int i=t/32, lane=t%32;
+    double sum=0;
+    for (long long j=(long long)ptr[i]+lane; j<ptr[i+1]; j+=32)
+        sum += val[j]*src[col[j]];
+    for (int shift=16; shift; shift/=2)
+        sum += __shfl_down_sync(0xffffffff,sum,shift);
+    if (!lane) dst[i]=sum+(bias?bias[i]:0);
+}
+
+__global__ void tier_mean(int count, const int *elements, int width, const double *state,
+    const double *past1, const double *past2, double *mean)
+{
+    int t=blockIdx.x*blockDim.x+threadIdx.x;
+    if (t>=count) return;
+    int j=elements[t/width]*width+t%width;
+    mean[j]=dg_ab_mean(state[j],past1[j],past2[j],1,0);
+}
+
+__global__ void tier_step(int count, const int *elements, int width, double *state,
+    double *past1, double *past2, const double *rhs, double dt)
+{
+    int t=blockIdx.x*blockDim.x+threadIdx.x;
+    if (t>=count) return;
+    int j=elements[t/width]*width+t%width;
+    past2[j]=past1[j];
+    past1[j]=state[j];
+    if (dt!=0) state[j]+=dt*rhs[j];
+}

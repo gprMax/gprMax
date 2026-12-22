@@ -310,13 +310,22 @@ class BulkMedia:
         bound = copy(self)
         bound.stages, bound.histories, bound.polarizations = [], [], []
         strides = tuple(map(int, np.unique(plan.strides))) if plan else (1,)
+        # Only combine independent components with identical constitutive
+        # laws. The separate Verlet midpoint/terminal solves do not use this.
+        blocks = {}
         for group, c, ratio, correction, poles in self.blocks:
+            join = getattr(backend, "group_bulk_components", False)
+            if join and 2 * len(poles) * len(self.groups) * op.n * 6 > np.iinfo(np.int32).max:
+                join = False  # Retain separate 32-bit auxiliary index spaces.
+            key = (group, ratio, correction, poles.tobytes(), None if join else c)
+            blocks.setdefault(key, (poles, []))[1].append(c)
+        for (group, ratio, correction, _, _), (poles, components) in blocks.items():
             for stride in strides:
                 elements = self.groups == group
                 if plan:
                     elements &= plan.strides == stride
                 nodes = np.flatnonzero(elements)[:, None] * op.n + np.arange(op.n)
-                ids = (6 * nodes.ravel() + c).astype(np.int32)
+                ids = (6 * nodes.reshape(-1, 1) + components).astype(np.int32).ravel()
                 if not len(ids):
                     continue
                 count = len(poles)

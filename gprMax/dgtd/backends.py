@@ -180,6 +180,27 @@ class CUDAKernels:
 
 
 class CUDA(CUDAKernels):
+    group_bulk_components = True
+
+    def ab_tier(self, op, group, state, past1, past2, mean, rhs):
+        width = 6 * op.n
+        size = width * len(group)
+        if size < 65536:
+            from .lts import _components
+
+            args = self.buffer(_components(group, width)), state, past1, past2
+            return (
+                self.ab_kernel("ab_mean", size, "PPPPPii", *args, mean, 1),
+                self.ab_kernel("ab_advance", size, "PPPPPd", *args, rhs),
+            )
+
+        # Full-tier predictions always span one local step. Cross-tier
+        # predictions and registers still use their individual DOF lists.
+        args = self.buffer(group), width, state, past1, past2
+        predict = self.ab_kernel("tier_mean", size, "PiPPPP", *args, mean)
+        advance = self.ab_kernel("tier_step", size, "PiPPPPd", *args, rhs)
+        return lambda phase: predict(), advance
+
     def __init__(self, updater):
         import gprMax.config as config
 
@@ -332,7 +353,7 @@ class CUDA(CUDAKernels):
     def csr_buffers(self, matrix):
         key = id(matrix)
         if key not in self._csr:
-            if matrix.nnz > np.iinfo(np.int32).max:
+            if max(matrix.nnz, *matrix.shape) > np.iinfo(np.int32).max:
                 raise ValueError("DGTD coupling matrix exceeds CUDA index range")
             buffers = (
                 self._upload(matrix.indptr.astype(np.int32, copy=False)),
@@ -348,9 +369,13 @@ class CUDA(CUDAKernels):
         )
 
     def matrix(self, matrix, src, dst, bias=None):
+        rows = matrix.shape[0]
+        # Long reductions pay for the warp shuffle. Keep small projections
+        # and the single-row port path in their original summation order.
+        warp = 32 <= rows <= np.iinfo(np.int32).max // 32 and matrix.nnz >= 64 * rows
         return self._launch(
-            "csr",
-            matrix.shape[0],
+            "csr_warp" if warp else "csr",
+            rows * 32 if warp else rows,
             "PPPPPP",
             *self.csr_buffers(matrix),
             src.gpudata,
