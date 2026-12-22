@@ -1,5 +1,7 @@
 # DGTD acceleration audit for Cython/OpenMP, CUDA and Metal
 
+For the implemented CUDA paths, validation and timing data, see [CUDA results](CUDA_RESULTS.md). The audit below describes the earlier baseline.
+
 Use the [CUDA implementation plan](CUDA_IMPLEMENTATION.md) for the NVIDIA server. The audit covers `DGTD_subgrid` at `8e2eb63cdd92d3da987215c121f531f5e62bc7a2`. Measurements were made on CPU and CUDA. Metal coverage is based on source inspection, host-side checks and review of the Apple GPU tests.
 
 The Maxwell field updates and time integrators already run on both GPUs. The main CUDA gaps are avoidable host transfers and CPU work for diagnostics. Kernel dispatch and CPU temporaries are additional candidates for profiling. Transfer and launch counts alone cannot predict the speedup of a complete model.
