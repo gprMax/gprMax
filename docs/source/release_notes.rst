@@ -6,11 +6,30 @@ Unreleased
 ==========
 
 These changes reduce per-time-step host overhead in the Apple Metal backend
-and correct the modes of eigenmode ports cut by PMC symmetry planes.
+and correct both homogeneous plane-wave launch and eigenmode ports cut by
+PMC symmetry planes.
+
+Discrete plane waves
+--------------------
+
+* Angle and vector sources now launch equivalent waves from reflected model
+  corners, including impulses starting at zero. Previously a negative stride
+  could change the pulse shape, amplitude and arrival time. Reflected angles
+  now use the same integer approximation. This can change the reported vector
+  and auxiliary grid size, particularly for unequal cell sizes. The correction
+  changes absolute timing even for positive strides: the incoming corner is
+  now one launch band beyond the source, a nominal delay of
+  :math:`M\,\Delta s/v`. Recheck time gates, phase references and superposed
+  waves. See :ref:`dpw-launch`. The two-line layered axial source is unchanged.
 
 Execution
 ---------
 
+* In 2D models with MPI domain decomposition, ``inf`` now resolves to the
+  global domain face on a partitioned in-plane axis. Previously, the local
+  grid size could truncate geometry or output regions and misplace sources
+  or receivers. Rerun affected models. Models using ``inf`` only on the
+  invariant axis are unaffected.
 * Metal far-field (KSIR and equivalent-current) frequency-domain collection no
   longer spends most of its time in Python: whether each kernel argument is a
   buffer view is now cached per type, instead of being tested with ``hasattr``
