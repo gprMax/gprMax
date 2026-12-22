@@ -100,12 +100,6 @@ def get_host_info():
         except command_errors:
             pass
 
-        # Hyperthreading
-        if psutil.cpu_count(logical=False) != psutil.cpu_count(logical=True):
-            hyperthreading = True
-        else:
-            hyperthreading = False
-
         # OS version
         if platform.machine().endswith("64"):
             osbit = " (64-bit)"
@@ -151,12 +145,6 @@ def get_host_info():
             cpuID = " ".join(cpuID.split())
         except command_errors:
             pass
-
-        # Hyperthreading
-        if psutil.cpu_count(logical=False) != psutil.cpu_count(logical=True):
-            hyperthreading = True
-        else:
-            hyperthreading = False
 
         # OS version
         osversion = "macOS (" + platform.mac_ver()[0] + ")"
@@ -238,6 +226,13 @@ def get_host_info():
     # Handle case where cpu_count returns None on some machines
     if not hostinfo["physicalcores"]:
         hostinfo["physicalcores"] = hostinfo["logicalcores"]
+
+    # A failed physical core probe is not evidence of hyperthreading.
+    if sys.platform in ("win32", "darwin"):
+        hostinfo["hyperthreading"] = (
+            hostinfo["logicalcores"] is not None
+            and hostinfo["logicalcores"] > hostinfo["physicalcores"]
+        )
 
     hostinfo["ram"] = psutil.virtual_memory().total
 
