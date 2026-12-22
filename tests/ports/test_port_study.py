@@ -276,6 +276,67 @@ def test_port_study_restart_preserves_compatible_completed_columns(tmp_path):
         np.testing.assert_array_equal(complete["S_source"][...], original)
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize("change", ["geometry", "case", "legacy"])
+def test_port_study_rejects_unverified_restart_before_overwriting_outputs(tmp_path, change):
+    output = tmp_path / "restart"
+    options = dict(outputfile=output, hide_progress_bars=True, log_level=30)
+    scene, sources = _two_port_scene()
+    gprMax.run(scenes=[scene], study=_two_port_study(sources), **options)
+    aggregate = tmp_path / "restart_study.h5"
+    case_two = tmp_path / "restart2.h5"
+
+    restart_scene, restart_sources = _two_port_scene()
+    restarted = _two_port_study(restart_sources)
+    if change == "geometry":
+        restart_scene.add(
+            gprMax.Box(p1=(0.008, 0.008, 0.016), p2=(0.016, 0.016, 0.018), material_id="pec")
+        )
+    elif change == "case":
+        restarted.cases[0].states[0].parameters["scale"] = 0.5
+    else:
+        with h5py.File(aggregate, "r+") as old_output:
+            del old_output.attrs["RestartIdentity"]
+    before = {path: path.read_bytes() for path in (aggregate, case_two)}
+
+    with pytest.raises(ValueError, match="not compatible with this restarted study"):
+        gprMax.run(scenes=[restart_scene], study=restarted, i=2, **options)
+
+    assert {path: path.read_bytes() for path in before} == before
+
+
+@pytest.mark.integration
+def test_port_study_restart_detects_modified_geometry_file(tmp_path):
+    from gprMax.toolboxes.MaterialDatabase import convert_geometry
+
+    original = tmp_path / "sample.h5"
+    materials = tmp_path / "sample.txt"
+    with h5py.File(original, "w") as geometry:
+        geometry.attrs["dx_dy_dz"] = (0.002, 0.002, 0.002)
+        geometry.create_dataset("data", data=np.zeros((2, 2, 2), dtype=np.int16))
+    materials.write_text("#material: 2 0 1 0 dielectric1\n#material: 4 0 1 0 dielectric2\n")
+    geometry, database = convert_geometry(original, materials)
+
+    def make_study():
+        scene, sources = _two_port_scene()
+        scene.add(
+            gprMax.GeometryObjectsRead(
+                p1=(0.008, 0.008, 0.016), geofile=geometry, material_database=database.stem
+            )
+        )
+        return scene, _two_port_study(sources)
+
+    options = dict(outputfile=tmp_path / "restart", hide_progress_bars=True, log_level=30)
+    scene, study = make_study()
+    gprMax.run(scenes=[scene], study=study, **options)
+    with h5py.File(geometry, "r+") as changed:
+        changed["data"][:] = 1
+
+    scene, study = make_study()
+    with pytest.raises(ValueError, match="not compatible with this restarted study"):
+        gprMax.run(scenes=[scene], study=study, i=2, **options)
+
+
 def test_port_study_csv_factory(tmp_path):
     cases = tmp_path / "ports.csv"
     cases.write_text(
