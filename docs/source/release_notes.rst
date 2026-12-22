@@ -6,7 +6,21 @@ Unreleased
 ==========
 
 These changes reduce per-time-step host overhead in the Apple Metal backend
-and correct the modes of eigenmode ports cut by PMC symmetry planes.
+and correct both homogeneous plane-wave launch and eigenmode ports cut by
+PMC symmetry planes.
+
+Discrete plane waves
+--------------------
+
+* Angle and vector sources now launch equivalent waves from reflected model
+  corners, including impulses starting at zero. Previously a negative stride
+  could change the pulse shape, amplitude and arrival time. Reflected angles
+  now use the same integer approximation. This can change the reported vector
+  and auxiliary grid size, particularly for unequal cell sizes. The correction
+  changes absolute timing even for positive strides: the incoming corner is
+  now one launch band beyond the source, a nominal delay of
+  :math:`M\,\Delta s/v`. Recheck time gates, phase references and superposed
+  waves. See :ref:`dpw-launch`. The two-line layered axial source is unchanged.
 
 Execution
 ---------
