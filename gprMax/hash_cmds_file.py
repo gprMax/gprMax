@@ -331,13 +331,14 @@ def check_cmd_names(processedlines, checkessential=True):
         # Check if there is space between command name and parameters, i.e.
         # check first character of parameter string. Ignore case when there
         # are no parameters for a command, e.g. for #taguchi:
-        if " " not in cmdparams[0] and len(cmdparams.strip("\n")) != 0:
-            logger.exception(
+        if cmdparams and " " not in cmdparams[0] and len(cmdparams.strip("\r\n")) != 0:
+            message = (
                 "There must be a space between the command name "
                 + "and parameters in "
                 + processedlines[lindex]
             )
-            raise SyntaxError
+            logger.error(message)
+            raise SyntaxError(message)
 
         # Check if command name is valid
         if cmdname in retired_commands:
@@ -350,8 +351,9 @@ def check_cmd_names(processedlines, checkessential=True):
             and cmdname not in multiplecmds
             and cmdname not in geometrycmds
         ):
-            logger.exception("Your input file contains an invalid command: " + cmdname)
-            raise SyntaxError
+            message = "Your input file contains an invalid command: " + cmdname
+            logger.error(message)
+            raise SyntaxError(message)
 
         # Count essential commands
         if cmdname in essentialcmds:
@@ -360,28 +362,28 @@ def check_cmd_names(processedlines, checkessential=True):
         # Assign command parameters as values to dictionary keys
         if cmdname in singlecmds:
             if singlecmds[cmdname] is None:
-                singlecmds[cmdname] = cmdparams.strip(" \t\n")
+                singlecmds[cmdname] = cmdparams.strip(" \t\r\n")
             else:
-                logger.exception(
-                    "You can only have a single instance of " + cmdname + " in your model"
-                )
-                raise SyntaxError
+                message = "You can only have a single instance of " + cmdname + " in your model"
+                logger.error(message)
+                raise SyntaxError(message)
 
         elif cmdname in multiplecmds:
-            multiplecmds[cmdname].append(cmdparams.strip(" \t\n"))
+            multiplecmds[cmdname].append(cmdparams.strip(" \t\r\n"))
 
         elif cmdname in geometrycmds:
-            geometry.append(processedlines[lindex].strip(" \t\n"))
+            geometry.append(processedlines[lindex].strip(" \t\r\n"))
 
         lindex += 1
 
     if checkessential and countessentialcmds < len(essentialcmds):
-        logger.exception(
+        message = (
             "Your input file is missing essential commands "
             + "required to run a model. Essential commands are: "
             + ", ".join(essentialcmds)
         )
-        raise SyntaxError
+        logger.error(message)
+        raise SyntaxError(message)
 
     return singlecmds, multiplecmds, geometry
 

@@ -1535,6 +1535,30 @@ class FDTDGrid:
             logger.error(message)
             raise ValueError(message) from e
 
+    def refresh_stepped_labels(self) -> None:
+        """Rename auto-named stepped sources and receivers to match their position.
+
+        Generated names such as ``Rx(12,10,10)`` use global grid indices, so
+        under MPI the rank offset is added to the local coordinate. Names given
+        by the user are kept. Call this once positions are final for the run,
+        i.e. after stepping and MPI migration.
+        """
+
+        items = []
+        if any(self.srcsteps != 0):
+            items += self.hertziandipoles + self.magneticdipoles
+        if any(self.rxsteps != 0):
+            items += [rx for rx in self.rxs if not getattr(rx, "source_bound", False)]
+
+        for item in items:
+            # Sources have no name_kind as they cannot be named by the user
+            if getattr(item, "name_kind", "generated") != "generated":
+                continue
+            coord = item.coord
+            if self.is_distributed:
+                coord = self.local_to_global_coordinate(coord)
+            item.ID = f"{type(item).__name__}({coord[0]},{coord[1]},{coord[2]})"
+
     def validate_point_source_position(self, source, point) -> None:
         """Reject conventional point sources outside their physical Yee component.
 

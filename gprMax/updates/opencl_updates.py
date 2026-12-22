@@ -1005,7 +1005,7 @@ class OpenCLUpdates(Updates[OpenCLGrid]):
             3 * m,
             np.int32(dpw.length),
             np.int32(m),
-            np.int32(0 if dpw.axial == 0 else dpw.source_offset_axial),
+            *(dpw.source_offsets_h if magnetic else dpw.source_offsets_e),
             np.int32(timestep),
             target,
             source,
@@ -1016,8 +1016,8 @@ class OpenCLUpdates(Updates[OpenCLGrid]):
 
         real = config.sim_config.dtypes["float_or_double"]
         for dpw in self.grid.discreteplanewaves:
-            self._initialise_plane_wave_source(dpw, iteration, magnetic=True)
             if dpw.axial != 0:
+                self._initialise_plane_wave_source(dpw, iteration, magnetic=True)
                 self._update_axial_plane_wave_magnetic(dpw)
                 continue
 
@@ -1083,6 +1083,7 @@ class OpenCLUpdates(Updates[OpenCLGrid]):
                 *[dpw.pml_rhy_dev[index] for index in range(4)],
                 *[dpw.pml_rhz_dev[index] for index in range(4)],
             )
+            self._initialise_plane_wave_source(dpw, iteration, magnetic=True)
             self._launch_standard_plane_wave_faces(dpw, magnetic=True)
 
     def _update_axial_plane_wave_magnetic(self, dpw):
@@ -1250,8 +1251,8 @@ class OpenCLUpdates(Updates[OpenCLGrid]):
 
         real = config.sim_config.dtypes["float_or_double"]
         for dpw in self.grid.discreteplanewaves:
-            self._initialise_plane_wave_source(dpw, iteration, magnetic=False)
             if dpw.axial != 0:
+                self._initialise_plane_wave_source(dpw, iteration, magnetic=False)
                 self._update_axial_plane_wave_electric(dpw)
                 continue
 
@@ -1364,6 +1365,7 @@ class OpenCLUpdates(Updates[OpenCLGrid]):
                     ey,
                     ez,
                 )
+            self._initialise_plane_wave_source(dpw, iteration, magnetic=False)
             self._launch_standard_plane_wave_faces(dpw, magnetic=False)
 
     def _update_axial_plane_wave_electric(self, dpw):
