@@ -487,7 +487,7 @@ def test_standalone_ab_cpu_cuda_field_and_wall_states(p, strides, steps, gpu_dev
     op.prepare_walls(plan.dt, RK_C)
     initial = np.random.default_rng(912).uniform(-1, 1, op.size)
 
-    def integrate(backend):
+    def integrate(backend, replay=False):
         state = backend.buffer(initial.copy())
         rhs, residual = (backend.zeros(state.size) for _ in range(2))
         trace = backend.zeros(1)
@@ -507,8 +507,19 @@ def test_standalone_ab_cpu_cuda_field_and_wall_states(p, strides, steps, gpu_dev
                 update(a, b, plan.dt)
             evaluate(5)
 
+        graph = None
         for _ in range(11):
-            step.half_step(rk_tick)
+            if replay and step.started and graph is None:
+                from gprMax.dgtd.cuda_graph import capture
+
+                graph = capture(backend, [lambda: step.half_step(rk_tick)], min_actions=1)
+                assert graph is not None
+            if graph is None:
+                step.half_step(rk_tick)
+            else:
+                graph()
+        if replay:
+            graph.close()
         return [
             array.get() if hasattr(array, "gpudata") else array.copy()
             for array in (state, layer.q, *storage)
@@ -521,9 +532,13 @@ def test_standalone_ab_cpu_cuda_field_and_wall_states(p, strides, steps, gpu_dev
         grid = SimpleNamespace(
             gpuarray=gpuarray, Ex=np.empty(1), dgtd_geometry=SimpleNamespace(op=op)
         )
-        actual = integrate(CUDA(SimpleNamespace(grid=grid, source_module=SourceModule)))
+        backend = CUDA(SimpleNamespace(grid=grid, source_module=SourceModule))
+        actual = integrate(backend)
         for host, device in zip(reference, actual):
             np.testing.assert_allclose(device, host, rtol=2e-11, atol=2e-13)
+        if backend.graph_driver is not None:
+            for a, b in zip(actual, integrate(backend, replay=True), strict=True):
+                np.testing.assert_array_equal(a, b)
     finally:
         context.pop()
         context.detach()

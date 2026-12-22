@@ -131,6 +131,10 @@ class CUDAKernels:
         return self.gpuarray.to_gpu(np.ascontiguousarray(array).ravel()).gpudata
 
     def _launch(self, name, count, signature, *fixed, block_size=128):
+        # The leading work count is an int even when a pointer offset or
+        # recording length is 64-bit. Larger data sets must use tiled calls.
+        if not 0 <= count <= 2**31 - 1:
+            raise ValueError(f"DGTD CUDA launch count out of range for {name}: {count}")
         if not count:
             return lambda *args: None
         drive_slots = {"native_port_lift": 1, "native_network_midpoint": 2}.get(name, 0)
@@ -155,7 +159,8 @@ class CUDAKernels:
 
         def run(*args):
             if drive_slots:
-                args += self.drive_table.bind(drive_slots) if self.drive_table is not None else (0, 0, 0)
+                table = self.drive_table
+                args += table.bind(drive_slots) if table is not None else (0, 0, 0)
             if self.capture_stream is None:
                 fun.prepared_call(grid, block, int(count), *fixed, *args)
             else:

@@ -31,9 +31,10 @@ class _History:
 
     def __init__(self, backend, values, iterations):
         self.backend = backend
-        self.width = values.size
+        self.width = int(values.size)
         self.values = values
-        self.history = backend.zeros(iterations * self.width)
+        self.iterations = int(iterations)
+        self.history = backend.zeros(self.iterations * self.width)
         self.record_kernel = None
         if not isinstance(self.history, np.ndarray):
             self.record_kernel = backend.ab_kernel(
@@ -41,7 +42,9 @@ class _History:
             )
 
     def save(self, index):
-        offset = int(index) * int(self.width)
+        if not 0 <= index < self.iterations:
+            raise IndexError("DGTD history sample outside the recording")
+        offset = int(index) * self.width
         if self.record_kernel is None:
             self.history[offset : offset + self.width] = self.values
         else:

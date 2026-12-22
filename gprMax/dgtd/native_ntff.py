@@ -176,8 +176,10 @@ def _cuda_surface_dft(indices, frequencies):
     import pycuda.gpuarray as ga
     from pycuda.compiler import SourceModule
 
-    ids = ga.to_gpu(indices)
     width = int(indices.size)
+    if max(width, frequencies) > np.iinfo(np.int32).max:
+        raise ValueError("DGTD surface DFT exceeds the CUDA index range")
+    ids = ga.to_gpu(indices)
     total = ga.zeros((frequencies, width), np.complex128)
     # Pass the weights by value in kernel argument memory. Each block reads
     # one complex weight, with no synchronous copy or per-bin allocation.
@@ -427,6 +429,7 @@ class NativeNTFF:
         nthreads=1,
     ):
         self.nthreads = nthreads
+
         def named(kind):
             result = {}
             for obj in children:

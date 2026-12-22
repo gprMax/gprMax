@@ -20,13 +20,23 @@ def test_wide_recording_offset():
     for i in (2**31 // 3, 2**31 // 3 + 1):
         history.save(np.int32(i))
     assert calls == [2**31 - 2, 2**31 + 1]
+    for invalid in [-1, 2**31]:
+        with pytest.raises(IndexError):
+            history.save(invalid)
+
+    from gprMax.dgtd.backends import CUDAKernels
+
+    for count in [-1, 2**31]:
+        with pytest.raises(ValueError, match="launch count"):
+            CUDAKernels(None).ab_kernel("native_port_record", count, "PPQ")
 
 
 @pytest.fixture
 def cuda(gpu_device, monkeypatch):
     from pycuda import driver, gpuarray
     from pycuda.compiler import SourceModule
-    import gprMax.config as config
+
+    from gprMax import config
     from gprMax.dgtd.backends import CUDA
 
     monkeypatch.setattr(config, "sim_config", SimpleNamespace(devices={"nvcc_opts": ["-w"]}))
@@ -60,7 +70,7 @@ def test_pilot(cuda, indicator):
 
 @pytest.mark.gpu
 def test_selected_interpolation_and_validation(cuda):
-    from gprMax.dgtd.cuda_observations import snapshot, finite
+    from gprMax.dgtd.cuda_observations import finite, snapshot
 
     rng = np.random.default_rng(4)
     for n in (4, 10, 20, 35):
@@ -79,8 +89,8 @@ def test_selected_interpolation_and_validation(cuda):
 
 @pytest.mark.gpu
 def test_resident_history(cuda, monkeypatch):
-    from gprMax.ntff.conventions import engineering_dft
     from gprMax.dgtd.cuda_observations import terminal_spectrum
+    from gprMax.ntff.conventions import engineering_dft
 
     rng = np.random.default_rng(27)
     x = rng.normal(size=(1151, 17))
@@ -127,8 +137,8 @@ def test_resident_history(cuda, monkeypatch):
 def test_surface(cuda, bins, monkeypatch):
     import gprMax as g
     from gprMax.dgtd.native_ntff import NativeNTFF
-    from tests.dgtd.test_dgtd_native_ntff import cube
     from gprMax.ntff.equivalent_currents import evaluate_love_currents
+    from tests.dgtd.test_dgtd_native_ntff import cube
 
     op = cube()
     objects = [
@@ -188,7 +198,7 @@ def test_surface(cuda, bins, monkeypatch):
 def test_coupled_eigenmode_study_cuda(tmp_path, gpu_device):
     from tests.dgtd.test_probes_and_studies import _coupled_guide
 
-    opts = dict(method="lts-verlet", geometry_only=False, order=1, pair=True)
+    opts = {"method": "lts-verlet", "geometry_only": False, "order": 1, "pair": True}
     expected = _coupled_guide(tmp_path, **opts)
     actual = _coupled_guide(tmp_path, gpu=gpu_device, **opts)
     for observed, reference in zip(actual, expected, strict=True):
@@ -211,15 +221,38 @@ def test_capture_unsupported():
 @pytest.mark.parametrize("method", ["rk4", "ab3", "lts-ab3", "network", "voltage"])
 def test_replay_matches_direct(method, tmp_path, gpu_device, monkeypatch):
     import h5py
+
     from gprMax.dgtd import cuda_graph
+    from gprMax.dgtd.bulk import BulkMedia
+    from gprMax.dgtd.native_ports import _Lumped
     from gprMax.dgtd.runtime import DGTDRuntime
     from tests.dgtd.test_dgtd_api import _run_coupled
-    from tests.dgtd.test_mesh_refinement import scene_for, run
+    from tests.dgtd.test_mesh_refinement import run, scene_for
 
+    if cuda_graph.GraphDriver.available() is None:
+        pytest.skip("CUDA driver does not provide graph replay")
     calls = []
     original = cuda_graph.GraphLaunch.__call__
     validate = DGTDRuntime.validate_final_fields
     states = []
+    # Read the terminal material states before the standalone context is freed.
+    bound = []
+    bind = BulkMedia.bind
+
+    def track(self, *args, **kwargs):
+        media = bind(self, *args, **kwargs)
+        bound.extend(media.polarizations)
+        return media
+
+    write = _Lumped.write
+
+    def export(port, *args, **kwargs):
+        states.extend(aux.get() for aux in bound)
+        bound.clear()
+        return write(port, *args, **kwargs)
+
+    monkeypatch.setattr(BulkMedia, "bind", track)
+    monkeypatch.setattr(_Lumped, "write", export)
 
     def observe(self):
         calls.append(1)
@@ -241,9 +274,13 @@ def test_replay_matches_direct(method, tmp_path, gpu_device, monkeypatch):
         path = tmp_path / name
         if method in ("network", "voltage"):
             path.mkdir()
-            return [*_run_coupled(path, method, gpu=gpu_device, method="lts-verlet"), *states]
+            traces = _run_coupled(
+                path, method, gpu=gpu_device, method="lts-verlet", host_courant=1.0
+            )
+            return [*traces, *states]
         with h5py.File(run(scene_for(False, method=method), path, gpu=[gpu_device])) as h:
-            return [
+            assert states and not bound
+            return states + [
                 h[key][:]
                 for key in (
                     "dgtd/final_fields",
@@ -267,6 +304,8 @@ def test_replay_matches_direct(method, tmp_path, gpu_device, monkeypatch):
 def test_partial_drive_table(cuda):
     from gprMax.dgtd.cuda_graph import driven
 
+    if cuda.graph_driver is None:
+        pytest.skip("CUDA driver does not provide graph replay")
     dst = cuda.zeros(1)
     launch = cuda.ab_kernel(
         "native_port_lift",
@@ -288,6 +327,7 @@ def test_partial_drive_table(cuda):
 @pytest.mark.gpu
 def test_sparse_projections_and_full_tiers(cuda):
     from scipy.sparse import csr_matrix
+
     from gprMax.dgtd.lts import _components
 
     rng = np.random.default_rng(31)
@@ -319,3 +359,146 @@ def test_sparse_projections_and_full_tiers(cuda):
         step(dt)
         for u, v in zip(a, b, strict=True):
             np.testing.assert_array_equal(u.get(), v.get())
+
+
+def test_cpu_only_imports():
+    import subprocess
+    import sys
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """import sys
+sys.modules.update(pycuda=None, Metal=None)
+from gprMax.dgtd import standalone, runtime, cuda_observations
+from gprMax.dgtd.backends import field_precision
+assert [field_precision(b) for b in ("OpenMP", "CUDA", "Metal")] == ["double", "double", "single"]
+""",
+        ],
+        check=True,
+    )
+
+
+@pytest.mark.gpu
+def test_compact_readback_only(cuda, monkeypatch):
+    """Catch direct PyCUDA copies as well as GPUArray.get on arbitrary views."""
+    from pycuda import driver, gpuarray
+
+    from gprMax.dgtd.cuda_observations import finite, snapshot, trace_dft
+
+    values = cuda.buffer(np.arange(60000, dtype=float))
+    fields = values[60:].reshape((999, 10, 6))
+    get = gpuarray.GPUArray.get
+
+    def guard_get(array, *args, **kwargs):
+        assert array.nbytes <= 32
+        return get(array, *args, **kwargs)
+
+    def guard_copy(fn):
+        def checked(dest, *args, **kwargs):
+            assert memoryview(dest).nbytes <= 32
+            return fn(dest, *args, **kwargs)
+
+        return checked
+
+    monkeypatch.setattr(gpuarray.GPUArray, "get", guard_get)
+    for name in ("memcpy_dtoh", "memcpy_dtoh_async"):
+        monkeypatch.setattr(driver, name, guard_copy(getattr(driver, name)))
+    assert finite(cuda, [fields])
+    np.testing.assert_array_equal(snapshot(cuda, fields, [0], np.eye(1, 10), [2, 1]), [[62], [61]])
+    result = trace_dft(cuda, values, 2, [0], 1.0, 7, 30000)
+    np.testing.assert_array_equal(result[0], np.arange(14, 60000).reshape(-1, 2).sum(0))
+
+
+@pytest.mark.gpu
+def test_pilot_uniform_and_excluded(cuda):
+    from gprMax.dgtd.refinement import Pilot
+
+    op = SimpleNamespace(physical_count=3, inverse=np.tile(np.eye(3), (4, 1, 1)), yee=[1])
+    data = np.zeros((4, 4, 6))
+    data[:, 1, 0] = [1, 1, 500, 900]
+    for ignored in ([2], [0, 1, 2]):
+        pilot = Pilot(
+            SimpleNamespace(indicator="auto"),
+            op,
+            3,
+            1.0,
+            pml=SimpleNamespace(elements=np.array(ignored)),
+        )
+        monitor = pilot.bind(cuda)
+        for index in range(3):
+            monitor.sample(cuda.buffer(data), index)
+        assert pilot.count == 3 and pilot.method == "gradient"
+        assert not len(pilot.marks(1.0)[0])
+        np.testing.assert_allclose(pilot.accumulated, np.full(3 - len(ignored), 3.0))
+
+
+@pytest.mark.gpu
+@pytest.mark.integration
+@pytest.mark.parametrize("coupled", [False, True])
+def test_cuda_snapshot_and_refinement_lifetime(tmp_path, gpu_device, coupled):
+    import h5py
+
+    import gprMax as g
+    from tests.dgtd.test_mesh_refinement import run, scene_for
+
+    if coupled:
+        policy = g.DGTDMeshRefinement(target_size=0.0011, max_work_ratio=1.0, indicator="gradient")
+    else:
+        policy = g.DGTDMeshRefinement(
+            pilot_preset="coarse", max_passes=2, indicator="gradient", max_work_ratio=16
+        )
+
+    def solve(stem, device):
+        folder = tmp_path / stem
+        folder.mkdir()
+        scene = scene_for(policy, coupled=coupled)
+        if coupled:
+            scene.single_use_objects = [
+                obj
+                for obj in scene.single_use_objects
+                if not isinstance(obj, g.TimeStepStabilityFactor)
+            ]
+        region = scene.dgtd_region if coupled else scene.dgtd_domain
+        for name, ext in [("snap", ".h5"), ("view", ".vtkhdf")]:
+            region.add(
+                g.Snapshot(
+                    p1=(0.0405,) * 3,
+                    p2=(0.0415,) * 3,
+                    dl=(0.001,) * 3,
+                    iterations=15,
+                    filename=name,
+                    outputs=("Hy", "Ez"),
+                    fileext=ext,
+                )
+            )
+        with h5py.File(run(scene, folder / "model", gpu=device)) as h:
+            dg = h["dgtd"]
+            trace = (dg if coupled else h)["rxs/rx1/Ez"][:]
+            passes = dg["mesh_refinement"]
+            assert len(passes) == (1 if coupled else 2)
+            assert bool(passes["pass_1"].attrs["accepted"]) == (not coupled)
+            result = [trace]
+            for p in passes.values():
+                assert p.attrs["samples"] == 33
+                for key in ("scores", "marked_centers"):
+                    result.append(p[key][:])
+            mesh = dg.attrs["mesh_sha256"]
+        with (
+            h5py.File(next(folder.rglob("snap.h5"))) as snap,
+            h5py.File(next(folder.rglob("view.vtkhdf"))) as vtk,
+        ):
+            assert snap.attrs["iteration"] == 15
+            np.testing.assert_allclose(snap["Ez"][0, 0, 0], trace[15], atol=1e-13, rtol=1e-9)
+            for key in ("Hy", "Ez"):
+                value = snap[key][:]
+                np.testing.assert_allclose(vtk["VTKHDF/CellData/" + key][:].ravel(), value.ravel())
+                result.append(value)
+        return mesh, result
+
+    base, expected = solve("cpu", None)
+    mesh, actual = solve("cuda", [gpu_device])
+    assert base == mesh
+    for a, b in zip(actual, expected, strict=True):
+        np.testing.assert_allclose(a, b, atol=1e-11, rtol=5e-9)

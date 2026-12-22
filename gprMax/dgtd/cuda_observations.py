@@ -129,6 +129,7 @@ class SurfaceSpectrum:
 
     def __init__(self, indices, frequencies):
         from pycuda import gpuarray
+
         from .backends import CUDAKernels
         from .native_ntff import _cuda_surface_dft
 
