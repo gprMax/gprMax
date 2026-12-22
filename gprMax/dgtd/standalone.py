@@ -18,7 +18,7 @@ from gprMax.user_objects import cmds_output as output
 from gprMax.user_objects import cmds_singleuse as single
 from gprMax.utilities.host_info import set_omp_threads
 
-from .backends import CUDA, OpenMP
+from .backends import field_precision, CUDA, OpenMP
 from .lts import ABStepper, ab_step_limits, dyadic_strides, rk_step_limit
 from .mesh_output import MeshOutput
 from .native_pml import NativePML
@@ -495,10 +495,10 @@ def run_domain(scene, model_config, cached_mesh=None):
             h5.attrs.update(dt=medium.dt, Iterations=medium.iterations, Title=medium.title)
             group = h5.create_group("dgtd")
             mesh_output.write(group)
-            if solver == "metal":
-                group.attrs["field_precision"] = "single"
+            backend = {"cpu": "OpenMP", "cuda": "CUDA", "metal": "Metal"}[solver]
             group.attrs.update(
-                backend={"cpu": "OpenMP", "cuda": "CUDA", "metal": "Metal"}[solver],
+                field_precision=field_precision(backend),
+                backend=backend,
                 dt=medium.dt,
                 pml_thickness_m=pml.thickness.ravel(),
                 pml_formulation="Cartesian UPML" if len(pml.node_ids) else "none",

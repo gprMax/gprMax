@@ -12,7 +12,7 @@ import numpy as np
 
 import gprMax.config as config
 
-from .backends import CUDA
+from .backends import field_precision, CUDA
 from .coupling import YeeCoupling
 from .cuda_graph import capture
 from .mesh_output import MeshOutput
@@ -197,8 +197,7 @@ class DGGeometry:
     def write_hdf5(self, group, backend):
         self.mesh_output.write(group)
         group.attrs["backend"] = backend
-        if backend == "Metal":
-            group.attrs["field_precision"] = "single"
+        group.attrs["field_precision"] = field_precision(backend)
         if self.link.storage is not None:
             self.link.storage.write(group)
         if self.strides is not None:

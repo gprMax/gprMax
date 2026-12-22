@@ -676,6 +676,9 @@ def _run_coupled(
             assert group.attrs["backend"] == "Metal"
             assert group.attrs["field_precision"] == "single"
             assert received.dtype == np.float32
+        else:
+            assert group.attrs["field_precision"] == "double"
+            assert received.dtype == np.float64
         assert transmitted.dtype == (np.float32 if precision == "single" else np.float64)
         far_field = group["ntff/box/frequency/xf/far_field/broadside/fields/Etheta"][:]
         assert len(received) == 32 and np.isfinite(received).all() and np.max(abs(received)) > 0

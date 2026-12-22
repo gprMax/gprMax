@@ -9,6 +9,11 @@ from .cuda_graph import GraphDriver
 from .mapped import mapped_maxwell
 
 
+def field_precision(backend):
+    """DG field precision is independent of the Yee storage type."""
+    return "single" if backend == "Metal" else "double"
+
+
 class OpenMP:
     def __init__(self, threads):
         from gprMax.cython import dgtd

@@ -271,7 +271,7 @@ __global__ void native_port_lift(int count, const int *ids, const double *lift,
     if (i < count) rhs[ids[i]] += lift[i] * (drive - (feedback ? gain * feedback[0] : 0));
 }
 
-__global__ void native_port_record(int count, const double *value, double *history, int offset)
+__global__ void native_port_record(int count, const double *value, double *history, unsigned long long offset)
 {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < count) history[offset+i] = value[i];

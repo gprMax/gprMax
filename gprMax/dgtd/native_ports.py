@@ -36,11 +36,11 @@ class _History:
         self.record_kernel = None
         if not isinstance(self.history, np.ndarray):
             self.record_kernel = backend.ab_kernel(
-                "native_port_record", self.width, "PPi", self.values, self.history
+                "native_port_record", self.width, "PPQ", self.values, self.history
             )
 
     def save(self, index):
-        offset = index * self.width
+        offset = int(index) * int(self.width)
         if self.record_kernel is None:
             self.history[offset : offset + self.width] = self.values
         else:
