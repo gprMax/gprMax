@@ -1069,3 +1069,102 @@ def test_convert_step_writes_manifests_atomically_and_preserves_existing_on_fail
 
     assert result.manifest_file.read_bytes() == sentinel
     assert not list(out_dir.glob(".conversion.json.*"))
+
+
+def test_write_material_template_expands_tilde_before_alias_validation(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    step_file = tmp_path / "probe.stp"
+    step_file.write_text("step", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="must not overwrite an input file"):
+        write_material_template("~/probe.stp", str(step_file), overwrite=True)
+
+    assert step_file.read_text(encoding="utf-8") == "step"
+
+
+def test_convert_step_rejects_planned_outputs_aliasing_each_other(tmp_path, monkeypatch):
+    _stub_step_conversion(monkeypatch)
+    step_file = tmp_path / "model.stp"
+    step_file.write_text("step", encoding="utf-8")
+    csv_file = tmp_path / "materials.csv"
+    csv_file.write_text(
+        "part_name,include,priority,material_name,relative_permittivity,conductivity,"
+        "relative_permeability,magnetic_loss\n"
+        "patch,y,1,copper,1,1e7,1,0\n",
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    materials_file = out_dir / "materials.json"
+    sentinel = '{"user_edited": true}\n'
+    materials_file.write_text(sentinel, encoding="utf-8")
+    markers_file = out_dir / "markers.json"
+    try:
+        markers_file.symlink_to(materials_file)
+    except OSError as error:
+        pytest.skip(f"Filesystem does not permit symlink: {error}")
+
+    with pytest.raises(ValueError, match="must not alias one another"):
+        convert_step(
+            step_file,
+            csv_file,
+            out_dir,
+            ConversionConfig(voxel_size=(0.5, 0.5, 0.5), pad_cells=0),
+            write_vtk=False,
+        )
+
+    assert materials_file.read_text(encoding="utf-8") == sentinel
+    assert not (out_dir / "geometry.h5").exists()
+
+
+def test_write_material_template_preserves_readonly_csv(tmp_path, monkeypatch):
+    import stat
+
+    monkeypatch.setattr(converter_mod, "inspect_step", lambda step_file, config=None: [])
+    step_file = tmp_path / "model.stp"
+    step_file.write_text("step", encoding="utf-8")
+    csv_file = tmp_path / "materials.csv"
+    sentinel = "readonly-csv"
+    csv_file.write_text(sentinel, encoding="utf-8")
+    csv_file.chmod(stat.S_IREAD)
+    try:
+        with pytest.raises(PermissionError):
+            write_material_template(step_file, csv_file, overwrite=True)
+        assert csv_file.read_text(encoding="utf-8") == sentinel
+    finally:
+        csv_file.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+@pytest.mark.parametrize("filename", ["markers.json", "conversion.json"])
+def test_convert_step_preserves_readonly_json_outputs(tmp_path, monkeypatch, filename):
+    import stat
+
+    _stub_step_conversion(monkeypatch)
+    step_file = tmp_path / "model.stp"
+    step_file.write_text("step", encoding="utf-8")
+    csv_file = tmp_path / "materials.csv"
+    csv_file.write_text(
+        "part_name,include,priority,material_name,relative_permittivity,conductivity,"
+        "relative_permeability,magnetic_loss\n"
+        "patch,y,1,copper,1,1e7,1,0\n",
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    target = out_dir / filename
+    sentinel = '{"readonly": true}\n'
+    target.write_text(sentinel, encoding="utf-8")
+    target.chmod(stat.S_IREAD)
+    try:
+        with pytest.raises(PermissionError):
+            convert_step(
+                step_file,
+                csv_file,
+                out_dir,
+                ConversionConfig(voxel_size=(0.5, 0.5, 0.5), pad_cells=0),
+                write_vtk=False,
+            )
+        assert target.read_text(encoding="utf-8") == sentinel
+    finally:
+        target.chmod(stat.S_IREAD | stat.S_IWRITE)

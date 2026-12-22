@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -232,6 +233,12 @@ def _component_records(parts: Sequence[Any]) -> list[dict[str, Any]]:
     return records
 
 
+def _check_writable(path: Path) -> None:
+    target = path.resolve()
+    if target.exists() and not os.access(target, os.W_OK):
+        raise PermissionError(f"Permission denied: {path}")
+
+
 def write_material_template(
     step_file: str | Path,
     csv_file: str | Path,
@@ -240,17 +247,19 @@ def write_material_template(
     overwrite: bool = False,
 ) -> Path:
     """Create an editable part-to-material CSV for a STEP assembly."""
-    csv_file = Path(csv_file)
+    step_path = Path(step_file).expanduser().resolve()
+    csv_file = Path(csv_file).expanduser()
     validate_output_path(
         csv_file,
-        [step_file],
+        [step_path],
         message="material template destination must not overwrite an input file",
     )
     if (csv_file.exists() or csv_file.is_symlink()) and not overwrite:
         raise FileExistsError(csv_file)
+    _check_writable(csv_file)
 
     config = config or ConversionConfig()
-    parts = inspect_step(step_file, config)
+    parts = inspect_step(step_path, config)
     part_by_name = {str(part.name): part for part in parts}
     groups = suggest_material_groups(
         parts,
@@ -472,6 +481,7 @@ def _write_material_database(path: Path, materials: Sequence[_Material]) -> list
                 "source": "STEPtoVoxel material assignment CSV",
             },
         }
+    _check_writable(path)
     path.resolve().parent.mkdir(parents=True, exist_ok=True)
     with atomic_output_path(path) as temporary:
         write_database(
@@ -502,6 +512,8 @@ def convert_step(
     Open/zero-volume reference geometry and named markers are not painted
     as solids. Output grid shape is x, y, z; origin is the CAD-space lower
     corner and spacing is in metres for the normal metre-import workflow.
+    Each generated file is written atomically on its own rather than as a
+    single multi-file transaction.
     """
     config = config or ConversionConfig()
     step_file = Path(step_file).expanduser().resolve()
@@ -623,20 +635,31 @@ def convert_step(
     reference_geometry_cad_file = (
         output_dir / "reference_geometry_cad.vtp" if write_vtk and reference_geometry else None
     )
-    for target in (
-        geometry_file,
-        materials_file,
-        manifest_file,
-        markers_file,
-        vtk_file,
-        reference_geometry_cad_file,
-    ):
-        if target is not None:
-            validate_output_path(
-                target,
-                (step_file, materials_csv),
-                message="conversion output must not overwrite an input file",
-            )
+    targets = tuple(
+        target
+        for target in (
+            geometry_file,
+            materials_file,
+            manifest_file,
+            markers_file,
+            vtk_file,
+            reference_geometry_cad_file,
+        )
+        if target is not None
+    )
+    for index, target in enumerate(targets):
+        validate_output_path(
+            target,
+            (step_file, materials_csv),
+            message="conversion output must not overwrite an input file",
+        )
+        validate_output_path(
+            target,
+            targets[:index],
+            message="conversion outputs must not alias one another",
+        )
+    _check_writable(markers_file)
+    _check_writable(manifest_file)
     material_keys = _write_material_database(materials_file, materials)
     write_geometry_hdf5(
         geometry_file,
