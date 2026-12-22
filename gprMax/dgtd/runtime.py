@@ -12,7 +12,8 @@ import numpy as np
 
 import gprMax.config as config
 
-from .backends import field_precision, CUDA
+from .backends import CUDA, field_precision
+from .bulk import bind_yee_material
 from .coupling import YeeCoupling
 from .cuda_graph import capture
 from .mesh_output import MeshOutput
@@ -152,6 +153,9 @@ class DGGeometry:
                 "dt": self.dt,
                 "integration_dt": self.dt,
                 "yee_host": "main",
+                "yee_electric_loss_rate": self.link.electric_loss,
+                "yee_magnetic_loss_rate": self.link.magnetic_loss,
+                "yee_electric_poles": len(self.link.electric_poles),
                 "coupling": "dgtd_subgrid",
                 "interface_flux": "alternating",
                 "interface_time": "symmetric",
@@ -364,7 +368,7 @@ class DGTDRuntime:
         impulse = backend.zeros(len(link.h_ids))
         self.slow_faraday = backend.matrix((grid.dt / 2) * link.faraday_exterior, outer_e, impulse)
         self.kick_h = backend.add_edge_impulse(self.boundary_h, impulse)
-        self.fast_ampere = backend.matrix(link.curl, self.boundary_h, edge_rhs, bias=edge_rhs)
+        ampere_curl = backend.matrix(link.curl, self.boundary_h, edge_rhs, bias=edge_rhs)
         # Apply the same mass-self-adjoint filter to the slow Faraday
         # impulse and to the midpoint field seen by the host Ampère step.
         self.filter_kick = self.filter_readout = ()
@@ -379,7 +383,7 @@ class DGTDRuntime:
             published_h = backend.zeros(len(link.h_ids))
             self.filter_readout = (
                 self.return_current,
-                self.fast_ampere,
+                ampere_curl,
                 backend.matrix(
                     alpha * link.faraday_shared, edge_rhs, published_h, bias=self.boundary_h
                 ),
@@ -396,7 +400,29 @@ class DGTDRuntime:
             from .verlet import VerletSources
 
             self.sources = VerletSources(self.ports, self.incident, self)
-        self.fast_faraday = backend.matrix((self.dt / 2) * link.faraday_shared, edges, impulse)
+        # Only the fine clock advances time for the owned Yee samples.
+        # Keep the slow exchange impulses and their adjoint readout loss-free.
+        self.fast_ampere, edge_history = bind_yee_material(
+            backend,
+            ampere_curl,
+            edges,
+            edge_rhs,
+            link.electric_loss,
+            self.dt,
+            poles=link.electric_poles,
+        )
+        if edge_history is not None:
+            self.histories.append(edge_history)
+        faraday_kick = backend.matrix((self.dt / 2) * link.faraday_shared, edges, impulse)
+        self.fast_faraday, _ = bind_yee_material(
+            backend,
+            faraday_kick,
+            self.boundary_h,
+            impulse,
+            link.magnetic_loss,
+            self.dt / 2,
+            impulse=True,
+        )
         if nested:
             from .lts import nested_verlet
 
@@ -445,7 +471,10 @@ class DGTDRuntime:
         if self.terminals:
             self.terminals.bind(backend, volume, rhs[: op.size])
         self.reuse_magnetic_rate = (
-            self.sources is None and not self.walls and not np.any(op.medium[:, 3])
+            self.sources is None
+            and not self.walls
+            and not link.magnetic_loss
+            and not np.any(op.medium[:, 3])
         )
 
         count = self.steps // span
@@ -606,6 +635,8 @@ class DGTDRuntime:
             action()
         self._outer_magnetic_half()
         self._half_step()
+        # Replace provisional host E before the second dispersive Yee pass.
+        # Host histories at these slots never drive the shared-edge update.
         self.write_e()
         for action in self.sample["E"]:
             action()

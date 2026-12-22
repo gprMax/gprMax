@@ -7,7 +7,7 @@ from scipy.sparse import bsr_matrix, coo_matrix
 
 from .matching import (
     APERTURE, APERTURE_PHASE, APERTURE_SLOPES, EDGE, EDGE_TRANSVERSE, PERIMETER,
-    PHASE, SPATIAL, TRANSVERSE, aperture, aperture_modes, phase_blocks,
+    PHASE, SPATIAL, aperture, aperture_modes, phase_blocks,
 )
 
 
@@ -253,7 +253,7 @@ class YeeStorage:
         args = (link.lo, link.hi, grid.Ex.shape)
         self.matching = link.matching
         self.rows = self.matching.rows
-        perimeter = PERIMETER if self.matching.transverse else None
+        perimeter = PERIMETER if self.matching.edge_matching else None
         edge = EDGE if self.matching.edge_matching else None
         coherent = self.matching.phase_correction == "aperture"
         self.e = Storage(*args, False, self.rows, perimeter, edge, coherent=coherent)
@@ -287,12 +287,12 @@ class YeeStorage:
         data.attrs["columns"] = "C M R B"
         data.attrs["indexing"] = "component-major C order (3, nx+1, ny+1, nz+1)"
         data.create_dataset("rows", data=self.rows)
-        if self.matching.transverse:
-            data.create_dataset("perimeter_rows", data=PERIMETER)
+        if self.matching.transverse is not None:
             data.create_dataset("aperture", data=APERTURE)
-            weights = data.create_dataset("transverse", data=TRANSVERSE)
+            weights = data.create_dataset("transverse", data=self.matching.transverse)
             weights.attrs["columns"] = "TM TE anisotropy"
             if self.matching.edge_matching:
+                data.create_dataset("perimeter_rows", data=PERIMETER)
                 data.create_dataset("edge_rows", data=EDGE)
                 edge = data.create_dataset("edge_transverse", data=EDGE_TRANSVERSE)
                 edge.attrs["columns"] = "collinear opposite circulation"

@@ -539,8 +539,7 @@ Constitutive update for Störmer–Verlet
 ======================================
 
 For a diagonal medium the inverse mass for each Cartesian component
-scales its volume curl and face lift together. The adjacent Yee layer remains
-lossless, isotropic and nondispersive. Inside the DG mesh, let :math:`F`
+scales its volume curl and face lift together. Let :math:`F`
 denote the resulting curl and face-lift rate of one field component
 :math:`u`. With conductivity alone, its equation is
 :math:`\dot u=F-r u`, where :math:`r=\sigma_{e,i}/\epsilon_i` for
@@ -557,7 +556,26 @@ value :math:`\bar u=(u_{\rm old}+u_{\rm new})/2` gives the local
 dissipative contribution :math:`-r\tau\bar u^2` to the change in
 :math:`u^2/2`.
 
-For dispersive electric components, use the Debye, Lorentz or Drude
+At the interface the exterior Yee medium is homogeneous and isotropic.
+The same fraction of each dual volume multiplies the high-frequency
+storage, conductivity and polarization current. The rates above therefore
+apply to clipped electric edges, including those at box creases. On every
+fine tick, center electric loss on the sum of the exterior curl and DG
+return current. Center
+magnetic loss on each fine Faraday half kick. The two slow exterior impulses
+and the filtered midpoint readout add no further damping. This local
+dissipation identity does not establish stability of the full coupled scheme.
+
+For a conductive matching profile the fitted electric storage multiplies
+the conductivity by the same factor. The slow Yee update scales the curl
+coefficient and leaves the field decay coefficient unchanged. The
+magnetic masses stay geometric. The fitted tangential map acts on the
+shared electric trace and its transpose acts on the dual current before
+the inverse mass. This pairing preserves the exchange of work across the
+face. The fitting procedure and comparisons are in
+``testing/dgtd/lossy_matching``.
+
+For dispersive electric components in the DG mesh, use the Debye, Lorentz or Drude
 equations in :doc:`DGTD_theory`. At a single node on axis :math:`i`,
 normalize each polarization by the absolute high-frequency permittivity,
 :math:`p_m=P_{im}/\epsilon_i`. For Lorentz and Drude poles introduce
@@ -579,6 +597,73 @@ Writing :math:`y` for the electric component and its pole variables and
 The magnetic half step supplies :math:`F_i`. Each solve couples the
 poles to the electric field at the same node and axis. The spatial curl
 and interface exchange remain explicit.
+
+For a homogeneous dispersive background, apply the same local solve to
+each shared electric edge. With :math:`F` the sum of the exterior curl and
+DG return current divided by the clipped high-frequency electric mass,
+the edge update satisfies
+
+.. math::
+
+   \frac{E^{n+1}-E^n}{h}
+   + \frac{\sigma_e}{\epsilon_0\epsilon_\infty}
+     \frac{E^{n+1}+E^n}{2}
+   + \sum_m\frac{p_m^{n+1}-p_m^n}{h} = F .
+
+Here :math:`p_m=P_m/(\epsilon_0\epsilon_\infty)` and
+:math:`\epsilon_\infty` is relative. The implementation stores two real
+values per pole per shared edge, with the second slot inactive for Debye.
+The pole states advance once per fine electric step in both Verlet
+schedules. Requiring the same material law on the DG faces includes
+the pole rates in the existing DG step estimate.
+
+The host Yee recurrence still updates the ordinary exterior samples.
+At shared edges the fine solution replaces the provisional Yee electric
+field before the second host dispersion pass. The host pole histories
+at those slots never enter the fine solve. Only the physical conductivity
+enters the local loss term, including for Drude media. The filtered
+magnetic readout uses the spatial operators alone and leaves polarization
+unchanged. These two discretisations of the same material law can have
+different finite-step phase and amplitude errors.
+
+Local material work
+-------------------
+
+Write :math:`\Delta x=x^{n+1}-x^n` and let a bar denote a midpoint.
+Multiplying the edge equation by :math:`h\bar E` gives the work per
+unit high-frequency electric mass,
+
+.. math::
+
+   \Delta\left(\frac{E^2}{2}+\sum_m W_m\right)
+   =h\bar E F-h\frac{\sigma_e}{\epsilon_0\epsilon_\infty}\bar E^2
+    -\sum_m Q_m .
+
+For one Debye pole, put :math:`a=\Delta\epsilon_r/\epsilon_\infty`.
+The midpoint relation :math:`a\bar E=\bar p+\tau\Delta p/h` gives
+
+.. math::
+
+   W=\frac{p^2}{2a},\qquad Q=\frac{\tau(\Delta p)^2}{ha}.
+
+For a Lorentz pole use the same :math:`a`, the scaled rate
+:math:`v=\dot p/\omega` and damping :math:`\delta`. For a Drude
+pole use :math:`a=1/\epsilon_\infty`, the plasma angular frequency
+in :math:`v` and collision rate :math:`\alpha`. Their midpoint
+equations give
+
+.. math::
+
+   W_{\rm Lorentz}=\frac{p^2+v^2}{2a},\qquad
+   Q_{\rm Lorentz}=\frac{2h\delta}{a}\bar v^2,\qquad
+   W_{\rm Drude}=\frac{v^2}{2a},\qquad
+   Q_{\rm Drude}=\frac{h\alpha}{a}\bar v^2 .
+
+All :math:`Q_m` are nonnegative for passive poles. Multiplication by
+the positive clipped mass preserves this sign at faces and creases.
+The identity concerns a single material update. A stability analysis
+of the full algorithm must also account for the exterior Yee recurrence,
+subcycling and the interface exchange.
 
 Terminals in a dispersive volume
 ================================

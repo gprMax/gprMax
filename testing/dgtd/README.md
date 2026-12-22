@@ -23,6 +23,7 @@ The PEC sphere, horn, patch and coaxial DGTD drivers start with coarse sizing an
 | [WR-90 horn](horn/README.md) | COMSOL frequency-domain FEM and Yee FDTD | Complex S11, E- and H-plane directivity, and solve times |
 | [Sphere in a subgrid](subgrid_pec_sphere/README.md) | Mie series for PEC, conductive and Debye spheres, plus a 3:1 refined `SubGridHSG` reference for PEC | LTS-Verlet RCS, P1–P4 accuracy and CPU/CUDA comparisons |
 | [Interface matching](subgrid_interface_matching/README.md) | Unmatched Whitney coupling on the same DG mesh and an all-Yee reference | Incident-side residual, transmission phase and amplitude, plus projection and local stepping checks |
+| [Conductive interface matching](lossy_matching/README.md) | Geometric Whitney coupling with the same physical loss | Analytic spatial fit, modal reflection, pulse errors, cavity decay and automatic profile selection |
 | [Subgrid stability](subgrid_stability/README.md) | Pulsed PEC cavity with a Yee-only reference | Curved PEC sphere with broadband matching and LTS-Verlet, plus long-time Whitney controls |
 | [Local time stepping in a narrow gap](subgrid_pec_sphere/README.md#local-time-stepping) | Uniform Verlet on the same DGTD subgrid mesh | Complex far-field difference and solver time for a 0.25 mm PEC gap |
 
@@ -97,4 +98,4 @@ python testing/dgtd/compare_integrators.py monopole runs/monopole_uniform/dgtd_s
 
 The command prints a JSON report. For subgrid timings, keep the matching log beside each HDF5 file. Compare solve times on an otherwise idle device.
 
-The DG interior can include conductivity, Cartesian diagonal anisotropy and electric dispersion. Keep the shared electric edges and adjacent Yee magnetic samples homogeneous, isotropic, lossless and nondispersive. [Subgrid guide](../../docs/source/DGTD_subgrid.rst) · [Python regression suite](../../tests/dgtd)
+The DG interior can include conductivity, Cartesian diagonal anisotropy and electric dispersion. Keep the shared electric edges and adjacent Yee magnetic samples homogeneous and isotropic. Geometric Whitney coupling supports [conductive backgrounds](subgrid_interface_matching/README.md#homogeneous-conductive-background) and experimental [dispersive backgrounds](subgrid_interface_matching/README.md#homogeneous-dispersive-background) with identical material laws across the coupling faces. [Subgrid guide](../../docs/source/DGTD_subgrid.rst) · [Python regression suite](../../tests/dgtd)

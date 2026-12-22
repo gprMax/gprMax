@@ -58,7 +58,12 @@ def test_aperture_order_controls(p):
 
 @pytest.mark.parametrize("owner", [g.DGTDDomain, g.SubGridDGTD])
 @pytest.mark.parametrize(
-    "control,error", [({"element_order": 3}, "element_order"), ({"symmetry": "C∞v"}, "symmetry")]
+    "control,error",
+    [
+        ({"element_order": 3}, "element_order"),
+        ({"symmetry": "C∞v"}, "symmetry"),
+        ({"symmetry": "Cs", "mode_polarizations": "y"}, "mode_polarizations"),
+    ],
 )
 def test_geometry_only_checks_port_controls(owner, control, error):
     domain = owner(p1=(-0.01,) * 3, p2=(0.01,) * 3)
@@ -159,6 +164,15 @@ def test_perturbed_mesh_preserves_split_roots_and_launch_phase():
     assert (0, 1) not in fresh.groups
     continued = fem.track(fem.solve(15e9, 4), frame, gap=gap)
     assert (0, 1) in continued.groups
+
+
+def test_rotation_only_group_cannot_authorize_polarization_of_split_roots():
+    fem = _port(*_rings(8, jitter=0.00023), symmetry="C16")
+    raw = fem.solve(14e9, 4)
+    assert raw.aperture_group.name == "C16"
+    assert abs(raw.beta[0] - raw.beta[1]) > 1e-7
+    with pytest.raises(ValueError, match="mode_polarizations.*C16"):
+        fem.track(raw, mode_polarizations="y", requested_modes=(1,))
 
 
 def test_small_anisotropy_and_one_impedance_edge_break_symmetry():

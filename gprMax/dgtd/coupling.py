@@ -9,7 +9,8 @@ from scipy.spatial import cKDTree
 
 from gprMax import config
 
-from .matching import matching_candidates, transverse_transform
+from .bulk import pole_matrices
+from .matching import WHITNEY, matching_candidates, transverse_transform
 from .yee_storage import YeeStorage
 
 
@@ -107,18 +108,18 @@ class YeeCoupling:
         self.background_id = grid.solid[tuple(self.lo - 1)]
         medium = next(m for m in grid.materials if m.numID == self.background_id)
         if (
-            getattr(medium, "poles", 0)
-            or medium.directional_materials is not None
+            medium.directional_materials is not None
             or medium.is_pec
             or medium.is_pmc
             or not np.isfinite([medium.er, medium.mr, medium.se, medium.sm]).all()
             or min(medium.er, medium.mr) <= 0
-            or medium.se != 0
-            or medium.sm != 0
+            or min(medium.se, medium.sm) < 0
         ):
             raise ValueError(
-                "The DGTD subgrid boundary requires a lossless isotropic nondispersive Yee background"
+                "The DGTD subgrid boundary requires a passive isotropic Yee background"
             )
+        if getattr(medium, "inclusive_w", None):
+            raise ValueError("The DGTD boundary needs a single homogeneous dispersion law")
         return medium
 
     def check_ownership(self, grid):
@@ -257,7 +258,20 @@ class YeeCoupling:
     def profile(self):
         return self.matching.name
 
-    def _resolve_matching(self, grid, background, cubic, start, stop):
+    def _same_face_medium(self, op, background):
+        """Compare all three axes by constitutive law, independent of ID and pole order."""
+        groups = np.unique(op.bulk.groups[np.asarray(op.yee)[:, 0]])
+        properties = background.er, background.se, background.mr, background.sm
+        poles = sorted(map(tuple, self.electric_poles))
+        return all(
+            not getattr(m, "inclusive_w", None)
+            and (m.er, m.se, m.mr, m.sm) == properties
+            and sorted(map(tuple, pole_matrices(m))) == poles
+            for group in groups
+            for m in op.bulk.axes[group]
+        )
+
+    def _resolve_matching(self, grid, op, background, cubic, start, stop):
         """Resolve the entire footprint before transforming either exchange map."""
         self.retry_matching = False
         factor = None
@@ -269,7 +283,24 @@ class YeeCoupling:
             cubic,
             factor,
             background,
+            dx=grid.dl[0],
+            widths=self.hi - self.lo,
+            order=grid.dgtd.order,
         )
+        # The clipped volume multiplies both polarization and storage. Use
+        # the same P/(epsilon_0 epsilon_inf) on face and crease edges.
+        self.electric_poles = pole_matrices(background)
+        conductive_fit = background.se and candidates[0].rows is not None
+        if (len(self.electric_poles) or conductive_fit) and not self._same_face_medium(op, background):
+            # Requiring identical poles on the boundary also includes their
+            # rates in the DG clock bound. Interior targets may have other laws.
+            if len(self.electric_poles):
+                raise ValueError(
+                    "A dispersive Yee background requires the same material properties "
+                    "and electric poles on both sides of every DGTD coupling face"
+                )
+            candidates = (WHITNEY,)
+            reason = "DG and Yee materials differ at the interface"
         reasons = [reason]
         for candidate in candidates:
             self.matching = candidate
@@ -329,6 +360,10 @@ class YeeCoupling:
             )
         background = self._background(grid)
         inv_eps = 1 / (eps0 * background.er)
+        # The exterior fraction multiplies both conductivity and storage,
+        # so the loss rate is unchanged on clipped faces and creases.
+        self.electric_loss = background.se * inv_eps
+        self.magnetic_loss = background.sm / (config.m0 * background.mr)
 
         edges, drive, feedback = {}, _Triplets(), _Triplets()
         coverage = {}
@@ -392,13 +427,14 @@ class YeeCoupling:
         current = feedback.csr((len(edges), op.size))
         self.trace_type = "whitney"
         self.h_ids = _field_indices(hkeys, grid.Hx.shape)
-        self._resolve_matching(grid, background, cubic, start, stop)
-        if self.matching.transverse:
+        self._resolve_matching(grid, op, background, cubic, start, stop)
+        if self.matching.transverse is not None:
             # Transform the unweighted dual current. The inverse mass does
             # not commute with the transpose at box creases.
             self.trace_type = "transverse-whitney"
             transform = transverse_transform(
-                edges, coverage, self.lo, self.hi, edge_matching=self.matching.edge_matching
+                edges, coverage, self.lo, self.hi, edge_matching=self.matching.edge_matching,
+                weights=self.matching.transverse,
             )
             self.drive = (self.drive @ transform).tocsr()
             current = transform.T @ current

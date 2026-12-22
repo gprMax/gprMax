@@ -189,7 +189,12 @@ def validate_modal_options(objects, field_order=4):
                 raise ValueError("launch_offset requires a PML-backed numerical port")
             mode_indices(p["modes"])
             port_order(p.get("element_order", "auto"), field_order)
-            symmetry_order(p.get("symmetry", "auto"))
+            order = symmetry_order(p.get("symmetry", "auto"))
+            if p.get("mode_polarizations") is not None and order is not None and order < 3:
+                raise ValueError(
+                    "DGTD mode_polarizations requires automatic symmetry detection or "
+                    "a Cnv or Cn aperture with n >= 3"
+                )
             if "pml_backing" not in p and p["port"] not in virtual:
                 raise ValueError("DGTD EigenmodePort requires VirtualWaveguide or pml_backing")
             if p.get("tracking", "auto") != "auto" or p.get("verification", "fast") != "fast":
