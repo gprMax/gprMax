@@ -43,3 +43,41 @@ def test_merged_tl_matrices_are_never_trimmed(tmp_path):
         group = f.create_group("tls/tl1")
         group["Vinc"] = np.zeros((6, 3))
         assert read_time_history(group["Vinc"], allow_matrix=True).samples.shape == (6, 3)
+
+
+@pytest.mark.parametrize(
+    "path,component,axis",
+    [("tls/tl1", "Vinc", "time_voltage"), ("frills/frill1", "Itot", "time")],
+)
+@pytest.mark.parametrize("kind", ["scalar", "group", "null"])
+def test_invalid_time_axis_without_iterations_reports_dataset(
+    tmp_path, path, component, axis, kind
+):
+    with h5py.File(tmp_path / "bad_axis.h5", "w") as f:
+        f.attrs["dt"] = 0.1
+        group = f.create_group(path)
+        group[component] = np.arange(4)
+        if kind == "scalar":
+            group[axis] = 0.0
+        elif kind == "group":
+            group.create_group(axis)
+        else:
+            group.create_dataset(axis, dtype="f8")
+
+        with pytest.raises(
+            ValueError, match=rf"Invalid time axis /{path}/{axis} for /{path}/{component}"
+        ):
+            read_time_history(group[component])
+
+
+def test_voltage_axis_supplies_length_and_offset_without_iterations(tmp_path):
+    with h5py.File(tmp_path / "tl.h5", "w") as f:
+        f.attrs["dt"] = 0.1
+        group = f.create_group("tls/tl1")
+        group["Vinc"] = [2.0, 4.0, 6.0, 99.0]
+        group["time_voltage"] = [0.05, 0.15, 0.25]
+
+        history = read_time_history(group["Vinc"])
+
+        np.testing.assert_array_equal(history.samples, [2.0, 4.0, 6.0])
+        np.testing.assert_allclose(history.time, group["time_voltage"][:])
