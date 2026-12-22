@@ -10,7 +10,7 @@ import pytest
 import gprMax as g
 
 
-def pulse_case(path, convergence, gpu=None, method="rk4"):
+def pulse_case(path, convergence, gpu=None, method="rk4", *, metal=None):
     scene = g.Scene()
     scene.add(g.OMPThreads(n=1))
     scene.add(g.TimeWindow(time=2e-9))
@@ -62,7 +62,8 @@ def pulse_case(path, convergence, gpu=None, method="rk4"):
         gpu=None if gpu is None else [gpu],
         hide_progress_bars=True,
         cpu_precision="double",
-        gpu_precision="double",
+        gpu_precision="single" if metal else "double",
+        metal=metal,
         log_level=40,
     )
     return path.with_suffix(".h5")
@@ -159,3 +160,19 @@ def test_stopped_cuda_record(tmp_path, gpu_device, method):
             np.testing.assert_allclose(
                 actual, expected, rtol=1e-7, atol=1e-12 * max(expected[np.isfinite(expected)])
             )
+
+@pytest.mark.gpu
+@pytest.mark.integration
+@pytest.mark.usefixtures("metal_dgtd_device")
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
+@pytest.mark.parametrize("method", ["rk4", "lts-ab3"])
+def test_stopped_metal_record(tmp_path, method):
+    """The device energy reduction must stop at the same sample as the CPU."""
+    cpu = pulse_case(tmp_path / "cpu", policy(), method=method)
+    gpu = pulse_case(tmp_path / "metal", policy(), method=method, metal=True)
+    with h5py.File(cpu) as reference, h5py.File(gpu) as stopped:
+        verify_stopped(stopped)
+        assert stopped.attrs["Iterations"] == reference.attrs["Iterations"]
+        energy = "dgtd/convergence/field_energy_J"
+        expected = reference[energy][:]
+        np.testing.assert_allclose(stopped[energy][:], expected, rtol=2e-4, atol=expected.max()*1e-9)

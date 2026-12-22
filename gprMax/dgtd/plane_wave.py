@@ -255,6 +255,30 @@ class PlaneWave:
                 project()
                 add(indices, correction, rhs)
 
+        elif not isinstance(rhs, np.ndarray):
+            # Store whole and fractional sample delays separately so the Metal
+            # interpolation keeps substep resolution even late in a long run.
+            units = delay / dt
+            whole = np.floor(units)
+            delays = backend.buffer(np.column_stack((whole, units - whole)))
+            samples, correction = backend.zeros(len(delay)), backend.zeros(len(dofs))
+            sample = backend.kernel(
+                "dgtd_incident_trace",
+                len(delay),
+                delays,
+                backend.buffer(self.table.astype(float, copy=False)),
+                samples,
+                len(self.table),
+                *divmod((self.stop - self.start) / dt, 1.0),
+            )
+            project = backend.matrix(matrix, samples, correction)
+            add = backend.kernel("dgtd_tfsf_lift", len(dofs), backend.buffer(dofs), correction, rhs)
+
+            def stage(t, step=0.0):
+                sample(*divmod((t - self.start) / dt, 1.0), step / dt)
+                project()
+                add()
+
         else:
 
             def stage(t, step=0.0):

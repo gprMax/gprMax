@@ -1932,12 +1932,13 @@ coordinate:
 This declaration does not build the corresponding substrate or PEC geometry.
 Only directions in the open hemisphere may be requested.
 
-NTFF definitions are main-grid objects, but their notional closed integration
+Yee NTFF definitions are main-grid objects, but their notional closed integration
 surface may enclose complete HSG subgrids. A surface must not touch or cut an
 HSG outer coupling surface: overlapping regions require the NTFF surface to
 strictly enclose that outer surface. Sources and scatterers inside the subgrid
 then contribute through the normal HSG field exchange. A disjoint subgrid is
-permitted. NTFF surfaces cannot be defined inside a subgrid.
+permitted. HSG subgrids cannot own NTFF surfaces. A :doc:`DGTD subgrid
+<DGTD_subgrid>` can own a frequency-domain NTFF monitor.
 
 The same interface is available with MPI domain decomposition. Surface patches
 are distributed between ranks and use the existing field halos, while the
@@ -2322,18 +2323,20 @@ Subgrid
 Use ``SubGridHSG`` for a locally refined Yee grid. For a geometry-first
 tetrahedral region, add ``gprMax.SubGridDGTD(p1=..., p2=...)`` to the main
 scene. The tetrahedra and adjacent Yee field samples
-advance together on the finer time step. See :doc:`DGTD_subgrid` for examples
+advance together on the finer time step. For a DGTD subgrid alone, omit
+``subgrid=True``. On Apple Silicon, use ``metal=True`` to run both grids in
+:ref:`single precision <dgtd-subgrid-metal>`. See :doc:`DGTD_subgrid` for examples
 and the :ref:`DGTD API reference <dgtd-api-reference>` for the arguments.
 
 .. autoclass:: gprMax.SubGridHSG
 
 A subgrid is added to the main scene, but its materials and geometry are added
 to the subgrid object. With ``autotranslate=True`` these objects can use main
-grid coordinates. Refining subgrids support the double-precision CPU and CUDA
-solvers. OpenCL, Metal, and distributed MPI subgrid execution are not supported.
+grid coordinates. Refining HSG subgrids support the double-precision CPU and CUDA
+solvers. HSG does not support OpenCL, Metal or distributed MPI execution.
 
-Pass ``subgrid=True`` even for a geometry-only preview; a Scene containing
-subgrids without that flag is rejected before model construction. Every subgrid
+Set ``subgrid=True`` for any Scene containing an HSG subgrid, including
+geometry-only previews. Every HSG subgrid
 must have a nonempty ``id`` unique within its Scene. IDs cannot contain path
 separators or NUL, or be ``.`` or ``..``, because they identify HDF5 groups.
 

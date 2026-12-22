@@ -492,7 +492,7 @@ Write :math:`U=P\otimes I_3`, :math:`C=I_3\otimes B` and let
    -M_0^{-1}U(I_9+C U^T M_0^{-1}U)^{-1}C U^T M_0^{-1}.
 
 Setup solves a nine-by-nine system per patch and retains two sparse
-maps for each field. The CPU and CUDA updates evaluate those maps
+maps for each field. The CPU, CUDA and Metal updates evaluate those maps
 once per host step, without additional field histories.
 
 Slow curl at a finite box

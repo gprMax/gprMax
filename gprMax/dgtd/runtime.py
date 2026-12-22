@@ -12,7 +12,7 @@ import numpy as np
 
 import gprMax.config as config
 
-from .backends import CUDA
+from .backends import field_precision, CUDA
 from .coupling import YeeCoupling
 from .cuda_graph import capture
 from .mesh_output import MeshOutput
@@ -197,6 +197,7 @@ class DGGeometry:
     def write_hdf5(self, group, backend):
         self.mesh_output.write(group)
         group.attrs["backend"] = backend
+        group.attrs["field_precision"] = field_precision(backend)
         if self.link.storage is not None:
             self.link.storage.write(group)
         if self.strides is not None:
@@ -225,7 +226,8 @@ class DGTDRuntime:
         self.ports = self.ntff = None
         self.incident = []
         self.pilot = getattr(grid, "dgtd_pilot", None)
-        self.field_monitors = self.pilot
+        self.cuda = backend if isinstance(backend, CUDA) else None
+        self.field_monitors = self.pilot.bind(backend) if self.pilot is not None else None
         self.host_dt = grid.dt
         self.line_e = self.line_h = ()
         if link.matching.phase_correction == "aperture":
@@ -293,6 +295,7 @@ class DGTDRuntime:
                 pml_nodes=absorber_nodes,
                 other_sources=other_sources,
                 incident_floor_db=region.solver.rcs_incident_floor_db,
+                nthreads=getattr(backend, "threads", 1),
             )
             if any(isinstance(o, (multi.Rx, multi.RxArray, output.Snapshot)) for o in children):
                 directory = config.get_model_config().set_snapshots_dir() / region.id
@@ -305,7 +308,11 @@ class DGTDRuntime:
             self.study = config.sim_config.study if hasattr(grid, "dgtd_case_children") else None
 
         trace = backend.zeros(link.drive.shape[0])
-        flux = None if isinstance(backend, CUDA) else backend.zeros(op.k * 4 * op.nf * 6)
+        # The split curl owns three-component scratch. A backing also needs
+        # same-field upwind penalties, so share full flux scratch across tiers.
+        has_backing = self.ports and len(self.ports.backing_nodes)
+        split_curl = None if has_backing else getattr(backend, "verlet_curl", None)
+        flux = None if split_curl or isinstance(backend, CUDA) else backend.zeros(op.k * 4 * op.nf * 6)
         self.histories = []
         self.walls = []
         self.backing = None
@@ -318,7 +325,7 @@ class DGTDRuntime:
             op.wall = op.wall.copy()
             op.wall[op.wall[:, :, 0] > 0] = (-2, 0, 0)
             op.dynamic_laws, op.history_size, op.wall_coeff = {}, 0, np.zeros(1)
-        if self.ports and len(self.ports.backing_nodes):
+        if has_backing:
             from .native_pml import VerletBacking
 
             self.backing = VerletBacking(
@@ -334,8 +341,15 @@ class DGTDRuntime:
             self.histories.extend(w.history for w in self.walls if w.history is not None)
         span = int(geometry.strides.max()) if geometry.integrator == "lts-verlet" else 1
         nested = span > 1
-        if not nested or (self.ports and self.ports.needs_rate):
+        # Hard terminals need the unconstrained rate even on a nested clock.
+        if (not nested and not split_curl) or (self.ports and self.ports.needs_rate):
             self.maxwell = backend.maxwell(op, state, trace, flux, rhs)
+        if not nested and split_curl:
+            curl = split_curl(op, volume, trace, rhs[: op.size], None)
+            elements = np.arange(op.k, dtype=np.int32)
+            faraday, ampere = curl.bind(elements, elements, 1)
+        elif not nested:
+            faraday = ampere = [self.maxwell]
         self.read_e = backend.fields(grid, "E", link.edge_ids, edges, store=False)
         self.write_e = backend.fields(grid, "E", link.edge_ids, edges, store=True)
         self.drive = backend.matrix(link.drive, edges, trace)
@@ -418,10 +432,10 @@ class DGTDRuntime:
             if self.terminals:
                 electric.append(self.terminals.step)
             magnetic.extend(wall.apply for wall in self.walls)
-            rate = [self.drive, self.maxwell, *magnetic, self.fast_faraday]
+            rate = [self.drive, *faraday, *magnetic, self.fast_faraday]
             kick = [partial(shear, 1, self.dt / 2), self.kick_h]
             center = [
-                self.maxwell,
+                *ampere,
                 self.return_current,
                 self.fast_ampere,
                 *electric,
@@ -438,10 +452,24 @@ class DGTDRuntime:
         # Bound CUDA graph size on meshes with very small elements.
         self.graph = None
         self.ticks_per_half = count
-        if isinstance(backend, CUDA) and not (self.ports or self.incident):
+        if isinstance(backend, CUDA) and self.sources is None:
             batch = max(n for n in range(1, min(count, 8) + 1) if count % n == 0)
-            self.graph = capture(backend, [partial(self._advance, batch)], min_actions=1)
             self.repeats = count // batch
+            if not self.ports:
+                self.graph = capture(backend, [partial(self._advance, batch)], min_actions=1)
+            elif self.terminals and not self.ports.hard:
+                from .cuda_graph import driven
+
+                terminal = self.terminals
+                ticks = batch * span
+                try:
+                    self.graph = driven(
+                        backend, partial(self._advance, batch),
+                        lambda i: terminal.replay_drives(i*ticks, ticks),
+                        2 * self.repeats * self.iterations,
+                    )
+                finally:
+                    terminal.index, terminal.time = 0, 0.0
         self.sample = {}
         for field, (ids, matrix) in (("E", link.sample_e), ("H", link.sample_h)):
             # A one-cell box has no interior Yee samples to interpolate.
@@ -456,6 +484,14 @@ class DGTDRuntime:
             )
 
     def validate_final_fields(self):
+        if getattr(self, "cuda", None) is not None:
+            from .cuda_observations import finite
+
+            if self.graph is not None:
+                self.graph.close()
+            if not finite(self.cuda, [self.state, self.boundary_h, *self.histories]):
+                raise FloatingPointError("Nonfinite field in coupled DGTD solution")
+            return
         # Scan on completion, with a bounded host buffer even on a large GPU mesh.
         for field in (self.state, self.boundary_h, *self.histories):
             if field is None:
@@ -471,6 +507,9 @@ class DGTDRuntime:
         else:
             for _ in range(self.repeats):
                 self.graph()
+            if self.terminals:
+                self.terminals.index += self.steps
+                self.terminals.time = self.terminals.clock(self.terminals.index)
 
     def _advance(self, count):
         # Consecutive magnetic half kicks see identical E. Without magnetic

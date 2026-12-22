@@ -30,15 +30,18 @@ rows used by the automatically selected ``"broadband"`` profile.
 From the repository root, install the DGTD extra with
 ``python -m pip install -e ".[dgtd]"``. For NVIDIA CUDA use
 ``python -m pip install -e ".[cuda,dgtd]"`` with the gprMax CUDA
-toolchain. The following LTS-Verlet examples run a lossless sphere with automatic matching,
+toolchain. On an Apple Silicon Mac, install both extras with
+``python -m pip install -e ".[metal,dgtd]"``.
+The following LTS-Verlet examples run a lossless sphere with automatic matching,
 geometric masses and phase correction, then a sphere with electric
-conductivity of 0.005 S/m. Append ``--gpu 0``
-to any command for CUDA. The default backend is Cython/OpenMP.
+conductivity of 0.005 S/m. The default backend is Cython/OpenMP.
+Append ``--gpu 0`` for CUDA or ``--metal`` for Apple Metal.
 
-The DGTD fields use double precision. The Yee fields follow
-``cpu_precision`` or ``gpu_precision`` in ``g.run`` and default to single
-precision. Set the corresponding option to ``"double"`` for long energy
-records or close CPU and CUDA comparisons.
+On CPU and CUDA the DGTD fields use double precision. The Yee fields
+follow ``cpu_precision`` or ``gpu_precision`` in ``g.run`` and default to
+single precision. The sphere example selects double precision on both
+grids for CPU and CUDA comparisons. Metal uses single precision on both
+grids.
 
 .. code-block:: console
 
@@ -75,6 +78,32 @@ coordinates are global metres.
    region.add(g.Rx(p1=(0.042,) * 3, id="inside"))
    scene.add(region)
    g.run(scenes=[scene], outputfile="sphere_native", cpu_precision="double")
+
+.. _dgtd-subgrid-metal:
+
+Running on Apple Silicon
+------------------------
+
+From the repository root, run the sphere example on the Apple GPU.
+
+.. code-block:: console
+
+   python -m examples.features.subgrids.dgtd_sphere --metal --output sphere_metal
+
+For the Python example above, replace the final call with
+``g.run(scenes=[scene], outputfile="sphere_metal", metal=True)``.
+Leave ``DGTDSolver(backend="auto")`` at its default or specify
+``backend="metal"``. Omit ``subgrid=True``, which enables HSG subgrids.
+The ``/dgtd`` group in ``sphere_metal.h5`` records ``backend="Metal"``
+and ``field_precision="single"``.
+
+The GPU advances both grids in single precision and transfers fields
+across the interface. Place the source on the grid that contains it.
+The sphere uses a Yee source. The :ref:`horn example <dgtd-subgrid-horn>`
+drives an eigenmode port inside the DG region. Metal supports straight
+and curved tetrahedra, impedance walls, conductive and dispersive bulk
+materials, and all interface matching profiles with Verlet or LTS-Verlet.
+For a standalone tetrahedral model, see :ref:`dgtd-domain-metal`.
 
 Reading the result
 ------------------
@@ -407,7 +436,7 @@ surfaces, impedance surfaces, SAR samples and Yee subgrids clear of
 the matched layers. The solver checks the surrounding solid cells,
 staggered material IDs and the samples read by the outermost curls.
 
-The CPU and CUDA bulk updates use a private copy of the material index
+The CPU, CUDA and Metal bulk updates use a private copy of the material index
 array. Physical material IDs remain unchanged. The modified masses enter
 the usual exchange bound, so the exchange coefficient and fine step count
 can change. Interference between faces and the target can still increase the error of a finite
@@ -601,6 +630,8 @@ exterior layer and the PML. A closed host surface measuring radiation
 from a DG source must enclose the entire subgrid, including when Gmsh
 supplies the box bounds.
 
+.. _dgtd-subgrid-horn:
+
 The WR-90 horn example uses a virtual guide and records radiation on
 the DG mesh. Add ``--yee-ntff`` for an exterior Yee Ramahi monitor or
 ``--yee-ntff equivalent-current`` for the Yee equivalent-current transform.
@@ -608,6 +639,7 @@ the DG mesh. Add ``--yee-ntff`` for an exterior Yee Ramahi monitor or
 .. code-block:: console
 
    python -m examples.features.subgrids.dgtd_horn --hybrid --gpu 0 --output horn_hybrid
+   python -m examples.features.subgrids.dgtd_horn --hybrid --metal --output horn_hybrid_metal
    python -m examples.features.subgrids.dgtd_horn --hybrid --copper --integrator lts-verlet --gpu 0 --output horn_copper
 
 For finite wall conductivity, register a surface impedance on the
@@ -625,8 +657,10 @@ to the flare, the guide and its virtual extension. The six box faces
 retain their Yee coupling. In this lossy guide, read
 ``coefficient_valid_S`` for a complex amplitude comparison. Check
 ``power_wave_valid_S`` separately before using a squared magnitude
-as a power fraction. See :doc:`impedance_surfaces` for the fitting
-controls.
+as a power fraction. At frequencies where the guide fails this check,
+gain and efficiency are stored as ``NaN``. The radiation pattern and
+directivity remain available. See :doc:`impedance_surfaces` for the
+fitting controls.
 
 .. _dgtd-subgrid-plane-wave:
 
@@ -649,7 +683,7 @@ A Yee monitor outside the total-field/scattered-field box can sample the
 scattered field directly. Normalize the radar cross section (RCS) with
 the incident plane-wave spectrum.
 
-Alternatively, place a TF/SF source inside the DG region with
+You can also place a TF/SF source inside the DG region with
 ``subgrid.add(g.DiscretePlaneWaveAngles(...))``. Set the injection box
 inside the coupling boundary. The DG elements inside this box then carry
 the total field. Its scattered field propagates outward through the DG

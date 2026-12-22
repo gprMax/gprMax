@@ -30,6 +30,13 @@ def _drive_end(ports, waves, times, tolerance):
     return end
 
 
+def _relative_change(norm, previous_norm, difference):
+    # Each channel has its own floor at spectral nulls.
+    scale = np.maximum(norm, previous_norm)
+    floor = np.maximum(1e-12 * scale.max(axis=0), np.finfo(float).tiny)
+    return float(np.max(difference / np.maximum(scale, floor)))
+
+
 class ConvergenceMonitor:
     def __init__(self, spec, op, backend, ports, waves, ntff, probes, dt, steps):
         self.spec, self.dt = spec, dt
@@ -69,27 +76,30 @@ class ConvergenceMonitor:
             det[self.curved.ids] = 1
         self.weights = 0.5 * det[:, None] / op.bulk.inverse_mass(np.arange(op.k))
         self.device_energy = None
-        if hasattr(backend, "gpuarray"):
+        if hasattr(backend, "gpuarray") or hasattr(backend, "bind_energy"):
             # Table 0 is the common reference mass, 1 ... nc are mapped blocks.
             if self.curved is None:
                 lookup = np.zeros(op.k, np.int32)
             else:
                 self.mass = np.concatenate((self.mass[None], self.physical_mass))
                 lookup = np.asarray(self.curved.lookup + 1, np.int32)
-            self.mass = backend.buffer(self.mass)
-            self.weights = backend.buffer(self.weights)
-            self.terms = backend.zeros(op.k * 6)
-            self.device_sum = backend.gpuarray.sum
-            self.device_energy = backend.ab_kernel(
-                "dg_field_energy",
-                op.k * 6,
-                "iPPPPP",
-                op.n,
-                backend.buffer(lookup),
-                self.mass,
-                self.weights,
-                self.terms,
-            )
+            if hasattr(backend, "bind_energy"):
+                self.device_energy = backend.bind_energy(lookup, self.mass, self.weights)
+            else:
+                self.mass = backend.buffer(self.mass)
+                self.weights = backend.buffer(self.weights)
+                self.terms = backend.zeros(op.k * 6)
+                self.device_sum = backend.gpuarray.sum
+                self.device_energy = backend.ab_kernel(
+                    "dg_field_energy",
+                    op.k * 6,
+                    "iPPPPP",
+                    op.n,
+                    backend.buffer(lookup),
+                    self.mass,
+                    self.weights,
+                    self.terms,
+                )
         self.peak_energy = 0.0
         self.previous = {}
         self.accumulated = {}
@@ -99,6 +109,8 @@ class ConvergenceMonitor:
 
     def energy(self, fields):
         if self.device_energy:
+            if not hasattr(fields, "gpudata"):
+                return self.device_energy(fields)
             self.device_energy(fields.gpudata)
             return self.device_sum(self.terms).get().item()
         product = self.mass @ fields
@@ -109,36 +121,42 @@ class ConvergenceMonitor:
     def spectra(self, stop):
         # Use complete samples through stop-1. A network current for sample
         # stop is first available when the Maxwell RHS has been evaluated.
-        t = np.arange(self.start, stop) * self.dt
         for i, p in enumerate(self.modal):
             f = p.band.dft_frequencies
-            phase = self.dt * np.exp(-2j * np.pi * f[:, None] * t)
-            block = phase @ p.projection.read(self.start, stop).T
+            block = p.projection.spectrum(f, self.dt, self.start, stop)
             vi = np.einsum("fmvr,fr->fmv", p.coeff, block)
             for name, increment in (("a", (vi[:, :, 0] + vi[:, :, 1]) / 2),
                                     ("b", (vi[:, :, 0] - vi[:, :, 1]) / 2)):
                 key = ("port", i, name)
                 self.accumulated[key] = self.accumulated.get(key, 0) + increment
                 yield key, self.accumulated[key][..., None]
-        if self.traces or self.lumped:
-            phase = self.dt * np.exp(-2j * np.pi * self.trace_frequencies[:, None] * t)
-            for i, projection in enumerate(self.traces):
-                key = ("trace", i)
-                block = phase @ projection.read(self.start, stop).T
-                self.accumulated[key] = self.accumulated.get(key, 0) + block
-                yield key, self.accumulated[key][..., None]
+        for i, projection in enumerate(self.traces):
+            key = ("trace", i)
+            block = projection.spectrum(self.trace_frequencies, self.dt, self.start, stop)
+            self.accumulated[key] = self.accumulated.get(key, 0) + block
+            yield key, self.accumulated[key][..., None]
+        if self.lumped:
             for i, port in enumerate(self.lumped):
-                voltage = port.projection.read(self.start, stop)[0]
-                if port.R:
-                    drive = np.array([port.voltage(ti) for ti in t])
-                    current = port.terminal_current(drive, voltage)
-                else:
-                    current = port.constraint_current(self.start, stop)
                 key = ("terminal", i)
-                block = phase @ np.column_stack((voltage, current))
+                if hasattr(port.projection.history, "gpudata"):
+                    from .cuda_observations import terminal_spectrum
+
+                    block = terminal_spectrum(port, self.trace_frequencies, self.dt, self.start, stop)
+                else:
+                    t = np.arange(self.start, stop) * self.dt
+                    phase = self.dt * np.exp(-2j * np.pi * self.trace_frequencies[:, None] * t)
+                    voltage = port.projection.read(self.start, stop)[0]
+                    if port.R:
+                        drive = np.array([port.voltage(ti) for ti in t])
+                        current = port.terminal_current(drive, voltage)
+                    else:
+                        current = port.constraint_current(self.start, stop)
+                    block = phase @ np.column_stack((voltage, current))
                 self.accumulated[key] = self.accumulated.get(key, 0) + block
                 yield key, self.accumulated[key][..., None]
         for i, surface in enumerate(self.surfaces):
+            if hasattr(getattr(surface, "total", None), "norms"):
+                continue
             currents = surface.currents()
             w = np.sqrt(currents.area_weights)[:, None]
             for name, values in (("J", currents.electric_current), ("M", currents.magnetic_current)):
@@ -157,13 +175,21 @@ class ConvergenceMonitor:
                 change = np.inf
             else:
                 delta = np.linalg.norm(current - old, axis=-1)
-                # Use a channel's band peak as a roundoff floor at spectral nulls.
-                scale = np.maximum(norm, np.linalg.norm(old, axis=-1))
-                floor = np.maximum(1e-12 * scale.max(axis=0), np.finfo(float).tiny)
-                change = max(change, float(np.max(delta / np.maximum(scale, floor))))
+                change = max(change, _relative_change(norm, np.linalg.norm(old, axis=-1), delta))
             if not np.isfinite(current).all() or not np.isfinite(energy):
                 raise FloatingPointError("Nonfinite DGTD field or spectrum during convergence check")
             self.previous[key] = current
+        for surface in self.surfaces:
+            if hasattr(getattr(surface, "total", None), "norms"):
+                norms, first = surface.total.norms(surface)
+                norm, old_norm, delta = norms.transpose(2, 0, 1)
+                excited |= bool(norm.any())
+                if first:
+                    change = np.inf
+                else:
+                    change = max(change, _relative_change(norm, old_norm, delta))
+        if not np.isfinite(energy):
+            raise FloatingPointError("Nonfinite DGTD field or spectrum during convergence check")
         passed = (self.start * self.dt >= self.eligible and excited and self.peak_energy > 0
                   and residual <= self.spec.energy_tolerance and change <= self.spec.dft_tolerance)
         self.streak = self.streak + 1 if passed else 0

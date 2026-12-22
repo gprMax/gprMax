@@ -127,7 +127,9 @@ if __name__ == "__main__":
     )
     parser.add_argument("--mesh-file", type=Path, help="Reuse an existing physical-group Gmsh mesh")
     parser.add_argument("--geometry-only", action="store_true")
-    parser.add_argument("--gpu", type=int, help="CUDA device index (default is Cython/OpenMP)")
+    device = parser.add_mutually_exclusive_group()
+    device.add_argument("--gpu", type=int, help="CUDA device index (default is Cython/OpenMP)")
+    device.add_argument("--metal", action="store_true", help="Run on Apple Metal in single precision")
     parser.add_argument("--output", type=Path, default=Path("dgtd_horn"))
     parser.add_argument("--preset", choices=g.DGTDMesh.presets, default="coarser")
     parser.add_argument(
@@ -159,12 +161,16 @@ if __name__ == "__main__":
         lts_levels=args.lts_levels,
         copper=args.copper,
     )
-    options = {} if args.gpu is None else {"gpu": [args.gpu]}
+    options = {}
+    if args.metal:
+        options["metal"] = True
+    elif args.gpu is not None:
+        options["gpu"] = [args.gpu]
     g.run(
         scenes=[model],
         outputfile=args.output,
         cpu_precision="double",
-        gpu_precision="double",
+        gpu_precision="single" if args.metal else "double",
         geometry_only=args.geometry_only,
         **options,
     )

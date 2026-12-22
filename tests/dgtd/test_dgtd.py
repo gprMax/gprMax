@@ -175,7 +175,7 @@ def test_verlet_wall_midpoint_power_balance(p, pole):
         state += step * rate
 
 
-def _check_impedance_in_port_absorber(backend):
+def _check_impedance_in_port_absorber(backend, *, tolerance=1e-12):
     """The H, wall and axial filter equations must hold at one midpoint."""
     from gprMax.dgtd.native_pml import NativePML
     from gprMax.dgtd.verlet_walls import bind_walls
@@ -210,13 +210,24 @@ def _check_impedance_in_port_absorber(backend):
     v = q.reshape(6, op.n)[3:].T
     damped = layer.damping[0] @ (v / 2)
     r[0, :, :2] -= damped[:, :2]
-    np.testing.assert_allclose(v / step, r[0], rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(v / step, r[0], rtol=tolerance, atol=tolerance)
     r[0, :, 2] += damped[:, 2]
-    np.testing.assert_allclose(rate.reshape(op.k, op.n, 6)[:, :, 3:], r, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(
+        rate.reshape(op.k, op.n, 6)[:, :, 3:], r, rtol=tolerance, atol=tolerance
+    )
 
 
 def test_verlet_impedance_in_port_absorber():
     _check_impedance_in_port_absorber(OpenMP(1))
+
+
+@pytest.mark.gpu
+def test_metal_verlet_impedance_in_port_absorber(metal_dgtd_device):
+    from gprMax.dgtd.metal import Metal
+
+    # The Metal library specializes its kernels to this P2 nodal layout.
+    backend = Metal.standalone(_two_tets(2, "pec"), metal_dgtd_device)
+    _check_impedance_in_port_absorber(backend, tolerance=32 * np.finfo(np.float32).eps)
 
 
 @pytest.mark.gpu
@@ -476,7 +487,7 @@ def test_standalone_ab_cpu_cuda_field_and_wall_states(p, strides, steps, gpu_dev
     op.prepare_walls(plan.dt, RK_C)
     initial = np.random.default_rng(912).uniform(-1, 1, op.size)
 
-    def integrate(backend):
+    def integrate(backend, replay=False):
         state = backend.buffer(initial.copy())
         rhs, residual = (backend.zeros(state.size) for _ in range(2))
         trace = backend.zeros(1)
@@ -496,8 +507,19 @@ def test_standalone_ab_cpu_cuda_field_and_wall_states(p, strides, steps, gpu_dev
                 update(a, b, plan.dt)
             evaluate(5)
 
+        graph = None
         for _ in range(11):
-            step.half_step(rk_tick)
+            if replay and step.started and graph is None:
+                from gprMax.dgtd.cuda_graph import capture
+
+                graph = capture(backend, [lambda: step.half_step(rk_tick)], min_actions=1)
+                assert graph is not None
+            if graph is None:
+                step.half_step(rk_tick)
+            else:
+                graph()
+        if replay:
+            graph.close()
         return [
             array.get() if hasattr(array, "gpudata") else array.copy()
             for array in (state, layer.q, *storage)
@@ -510,9 +532,13 @@ def test_standalone_ab_cpu_cuda_field_and_wall_states(p, strides, steps, gpu_dev
         grid = SimpleNamespace(
             gpuarray=gpuarray, Ex=np.empty(1), dgtd_geometry=SimpleNamespace(op=op)
         )
-        actual = integrate(CUDA(SimpleNamespace(grid=grid, source_module=SourceModule)))
+        backend = CUDA(SimpleNamespace(grid=grid, source_module=SourceModule))
+        actual = integrate(backend)
         for host, device in zip(reference, actual):
             np.testing.assert_allclose(device, host, rtol=2e-11, atol=2e-13)
+        if backend.graph_driver is not None:
+            for a, b in zip(actual, integrate(backend, replay=True), strict=True):
+                np.testing.assert_array_equal(a, b)
     finally:
         context.pop()
         context.detach()
@@ -780,9 +806,9 @@ def test_magnetic_damping_belongs_to_only_one_verlet_group():
     assert np.any(strides == 2)
 
 
-def _subgrid_runtime(monkeypatch, integrator, strides=(1, 2, 2, 1, 1, 2), steps=8):
+def _subgrid_runtime(monkeypatch, integrator, strides=(1, 2, 2, 1, 1, 2), steps=8, order=2):
     monkeypatch.setattr(gprMax.config, "m0", 1.0)
-    mesh, grid, spec = _nonmatching_box(2)
+    mesh, grid, spec = _nonmatching_box(order)
     op = DGOperator(mesh, spec, grid.materials, {}, 1.0, 1.0)
     op.wall[:, :, 0][op.plus[:, :, 0] >= 0] = -1
     link = YeeCoupling(op, grid, 1.0)
@@ -836,6 +862,70 @@ def test_subgrid_step_is_reversible_under_magnetic_field_reversal(monkeypatch, i
         runtime.boundary_h *= -1
     np.testing.assert_allclose(runtime.state, initial, rtol=0, atol=3e-14)
     np.testing.assert_allclose(runtime.boundary_h, initial_h, rtol=0, atol=3e-14)
+
+
+def test_metal_sliced_projection_preserves_rows():
+    """Include empty rows, repeated lengths and an incomplete final SIMD group."""
+    from scipy.sparse import csr_matrix
+
+    from gprMax.dgtd.metal import _sliced_rows
+
+    rng = np.random.default_rng(11)
+    dense = rng.normal(size=(71, 19)).astype(np.float32)
+    dense[rng.random(dense.shape) < 0.6] = 0
+    dense[::7] = 0
+    matrix = csr_matrix(dense)
+    rows, indices, values = _sliced_rows(matrix)
+    np.testing.assert_array_equal(np.sort(rows[:, 0]), np.arange(len(dense)))
+    for row, begin, end in rows:
+        start, stop = matrix.indptr[row : row + 2]
+        np.testing.assert_array_equal(indices[begin:end:32], matrix.indices[start:stop])
+        np.testing.assert_array_equal(values[begin:end:32], matrix.data[start:stop])
+
+
+@pytest.mark.gpu
+@pytest.mark.integration
+@pytest.mark.parametrize("order", [2, 3, 4])
+def test_metal_multilevel_verlet_reversal(monkeypatch, metal_dgtd_device, order):
+    """A nonmatching 8:1 interface must reverse even when both middle tiers are empty."""
+    import Metal as metal
+
+    from gprMax.dgtd.metal import MetalRuntime
+    from gprMax.grid.metal_grid import MetalGrid
+    from gprMax.updates.metal_updates import MetalCommandQueue
+
+    device = metal_dgtd_device
+    grid, cpu = _subgrid_runtime(monkeypatch, "lts-verlet", (1, 8, 1, 1, 8, 8), order=order)
+    gpu_grid = SimpleNamespace(**vars(grid), storage=metal.MTLResourceStorageModeShared)
+    for name in ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz"):
+        setattr(gpu_grid, name, getattr(grid, name).astype(np.float32))
+    MetalGrid.htod_field_arrays(gpu_grid, device)
+    updates = SimpleNamespace(
+        grid=gpu_grid, metal=metal, dev=device, opts=metal.MTLCompileOptions.new(),
+        cmdqueue=MetalCommandQueue(device.newCommandQueue()),
+    )
+    runtime = MetalRuntime(updates)
+    initial, initial_h = cpu.state.copy(), cpu.boundary_h.copy()
+    runtime.state.get()[:] = initial
+    np.testing.assert_array_equal(runtime.boundary_h.get(), initial_h.astype(np.float32))
+    cpu.magnetic()
+    cpu.electric()
+
+    # Compare every DOF after one step, then check reversal independently
+    # of OpenMP. The seeded fields have unit scale and round on every shear.
+    tolerance = 32 * np.finfo(np.float32).eps
+    for step in range(2):
+        runtime.magnetic()
+        runtime.electric()
+        state, boundary_h = runtime.state.get(), runtime.boundary_h.get()
+        if step == 0:
+            assert np.linalg.norm(boundary_h - initial_h) > 1e-4
+            np.testing.assert_allclose(state, cpu.state, rtol=0, atol=tolerance)
+            np.testing.assert_allclose(boundary_h, cpu.boundary_h, rtol=0, atol=tolerance)
+        state[: grid.dgtd_geometry.op.size].reshape(-1, 6)[:, 3:] *= -1
+        boundary_h *= -1
+    np.testing.assert_allclose(state, initial, rtol=0, atol=tolerance)
+    np.testing.assert_allclose(boundary_h, initial_h, rtol=0, atol=tolerance)
 
 
 @pytest.mark.parametrize("strides", [(1, 2, 4, 8, 2, 8), (1, 8, 1, 1, 8, 8)])
@@ -946,6 +1036,7 @@ def _run(
     material="free_space",
     subgrid_er=None,
     gpu=None,
+    metal=None,
     iterations=85,
     match_yee=False,
     wall=None,
@@ -1009,7 +1100,8 @@ def _run(
         hide_progress_bars=True,
         log_level=40,
         cpu_precision="double",
-        gpu_precision="double",
+        gpu_precision="single" if metal else "double",
+        metal=metal,
         **({} if gpu is None else {"gpu": [gpu]}),
     )
     if geometry_only:
@@ -1025,7 +1117,7 @@ def _run(
             assert attrs["interface_time"] == "symmetric"
             assert attrs["yee_host"] == "main"
             assert attrs["nodes_per_element"] == (p + 1) * (p + 2) * (p + 3) // 6
-            assert attrs["backend"] == ("CUDA" if gpu is not None else "OpenMP")
+            assert attrs["backend"] == ("Metal" if metal else "CUDA" if gpu is not None else "OpenMP")
             assert attrs["match_yee"] == match_yee
             assert attrs["coupling"] == "dgtd_subgrid"
             assert attrs["time_integrator"] == (
@@ -1297,6 +1389,30 @@ def test_two_sided_fitted_copper_cpu_cuda_and_reused_mesh(tmp_path, gpu_device, 
         )
     with h5py.File(tmp_path / "cuda1.h5") as first, h5py.File(tmp_path / "cuda2.h5") as second:
         np.testing.assert_array_equal(first["rxs/rx2/Ez"][:], second["rxs/rx2/Ez"][:])
+
+
+@pytest.mark.integration
+@pytest.mark.gpu
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
+@pytest.mark.parametrize("method", ["verlet", "lts-verlet"])
+def test_two_sided_fitted_copper_metal(tmp_path, metal_dgtd_device, method):
+    geo = tmp_path / "sheet.geo"
+    # A short interior edge creates a real tier split away from the copper,
+    # whose adjacent tetrahedra stay on the fine clock.
+    refinement = "Point(99)={38,38,38}; Point(100)={38.5,38,38}; Point{99,100} In Volume{1};\n"
+    geo.write_text(SHEET + (refinement if method == "lts-verlet" else ""))
+    options = dict(wall="copper", iterations=100, time_integrator=method)
+    cpu = _run(tmp_path / "cpu", geo, **options)
+    metal = _run(tmp_path / "metal", geo, metal=True, **options)
+    with h5py.File(tmp_path / "cpu.h5") as host, h5py.File(tmp_path / "metal.h5") as h5:
+        assert h5["dgtd"].attrs["mesh_sha256"] == host["dgtd"].attrs["mesh_sha256"]
+        if method == "lts-verlet":
+            strides = h5["dgtd/element_time_stride"][:]
+            assert np.max(strides) > 1
+            np.testing.assert_array_equal(strides, host["dgtd/element_time_stride"][:])
+    for expected, actual in zip(cpu, metal):
+        assert np.max(abs(expected)) > 1e-6
+        np.testing.assert_allclose(actual, expected, rtol=2e-5, atol=2e-5 * np.max(abs(expected)))
 
 
 def _matched_box(monkeypatch, order=2, *, pad=4, cells=4):

@@ -53,6 +53,9 @@ class GraphLaunch:
         _check(self.api.launch(self.handle, None), "launch")
 
     def __del__(self):
+        self.close()
+
+    def close(self):
         # A standalone user may already have detached their PyCUDA context.
         # CUDA destroys that context's graphs; the old handle is then invalid.
         current = ctypes.c_void_p()
@@ -62,6 +65,7 @@ class GraphLaunch:
             and current.value == self.context.value
         ):
             self.api.destroy_exec(self.handle)
+            self.handle = None
 
 
 def _capture_supported(backend, status, operation):
@@ -85,6 +89,7 @@ def capture(backend, actions, *, min_actions=2):
         return None
     graph = ctypes.c_void_p()
     try:
+        backend.capture_count = 0
         backend.capture_stream = stream
         try:
             for action in actions:
@@ -93,6 +98,8 @@ def capture(backend, actions, *, min_actions=2):
             backend.capture_stream = None
             status = api.end(stream.handle, ctypes.byref(graph))
         if not _capture_supported(backend, status, "end capture"):
+            return None
+        if backend.capture_count > 8192:
             return None
         handle, context = ctypes.c_void_p(), ctypes.c_void_p()
         _check(api.current(ctypes.byref(context)), "context lookup")
@@ -104,3 +111,67 @@ def capture(backend, actions, *, min_actions=2):
     finally:
         if graph:
             api.destroy(graph)
+
+
+class DriveTable:
+    """Stream bounded rows of prescribed scalars, one row per graph launch.
+
+    Only the two converted CUDA kernels consume slots. The cursor advances
+    on the capture stream after all uses, never during graph construction.
+    """
+
+    def __init__(self, backend, values, total):
+        import numpy as np
+
+        self.values = values
+        self.total = total
+        self.width = len(values(0))
+        self.capacity = min(total, 256, (1 << 18) // self.width)
+        self.data = backend.zeros(self.capacity * self.width)
+        self.cursor = backend.buffer(np.zeros(1, np.int32))
+        self.next_row = backend.ab_kernel(
+            "dg_next_drive", 1, "Pii", self.cursor, self.width, self.data.size
+        )
+        self.slots = self.index = 0
+
+    def bind(self, count):
+        position = self.slots
+        self.slots += count
+        return self.data.gpudata, self.cursor.gpudata, position
+
+    def refill(self):
+        import numpy as np
+
+        if self.index % self.capacity == 0:
+            stop = min(self.index + self.capacity, self.total)
+            block = np.array([self.values(i) for i in range(self.index, stop)], dtype=np.float64)
+            self.data[: block.size].set(block.ravel())
+        self.index += 1
+
+
+def driven(backend, action, values, total):
+    """Capture a fixed schedule with changing drive values, or return None."""
+    if backend.graph_driver is None or total < 2:
+        return None
+    if values is None:
+        return capture(backend, [action], min_actions=1)
+    if not 0 < len(values(0)) <= 16384:
+        return None
+    table = DriveTable(backend, values, total)
+    backend.drive_table = table
+    try:
+        graph = capture(backend, [action, table.next_row])
+    finally:
+        backend.drive_table = None
+    if graph is None:
+        return None
+    if table.slots != table.width:
+        graph.close()
+        raise RuntimeError("Inconsistent number of DGTD CUDA graph drive parameters")
+
+    def replay():
+        table.refill()
+        graph()
+
+    replay.close = graph.close
+    return replay

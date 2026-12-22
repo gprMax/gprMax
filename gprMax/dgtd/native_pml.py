@@ -5,7 +5,7 @@ from functools import partial
 import numpy as np
 from scipy.special import roots_jacobi
 
-from .backends import CUDA
+from .backends import OpenMP
 
 CUBIC_DAMPING = -2 * np.log(1e-6)
 AB_DAMPING_LIMIT = 0.35
@@ -166,7 +166,7 @@ class NativePML:
         if not len(self.elements):
             return None
         offsets, matrices = self._operators()
-        if isinstance(backend, CUDA):
+        if not isinstance(backend, OpenMP):
             matrices = matrices.transpose(0, 2, 1)
         self.tables = tuple(map(backend.buffer, (self.elements, self.loss, offsets, matrices)))
         self.q = backend.zeros(12 * len(self.node_ids))
@@ -198,6 +198,8 @@ class NativePML:
 
     def bind_verlet(self, backend, state, rhs, dt):
         """A port has one axial stretch. Eliminate its midpoint filter locally."""
+        from .metal import Metal
+
         (self.axis,) = np.flatnonzero(self.thickness.any(axis=0))
         _, damping = self._operators()
         self.damping = damping
@@ -205,12 +207,42 @@ class NativePML:
         # Both use r_eff = r +/- y. Only the corrected shear commits v.
         self.q = backend.zeros(6 * len(self.node_ids))
         size = 3 * len(self.node_ids)
+        common = (int(self.axis), backend.buffer(self.elements), backend.buffer(self.loss))
+        fused = isinstance(backend, Metal)
+        maps = []
+        for step in (dt, dt / 2):
+            inverse = np.linalg.inv(np.eye(self.n) + 0.5 * step * damping)
+            matrix = inverse @ damping
+            if fused:
+                matrix = matrix.transpose(0, 2, 1)
+            maps.append(backend.buffer(matrix))
+        self.transverse = inverse
+        if fused:
+            # Stage the entire cell in threadgroup memory before changing rhs.
+            # This combines the midpoint solve and history update in one pass.
+            stretch = backend.kernel(
+                "native_verlet_pml",
+                size,
+                *common,
+                backend.buffer(damping.transpose(0, 2, 1)),
+                state,
+                rhs,
+                self.q,
+                block_size=3 * self.n,
+            )
+
+            def update_metal(magnetic, step):
+                half = dt / (4 if magnetic else 2)
+                stretch(magnetic, maps[magnetic], half, step)
+
+            return update_metal
+
         scratch = backend.zeros(size)
-        common = (self.n, int(self.axis), backend.buffer(self.elements), backend.buffer(self.loss))
         solve = backend.ab_kernel(
             "native_verlet_pml",
             size,
             "ii" + "P" * 7 + "iPd",
+            self.n,
             *common,
             backend.buffer(damping),
             state,
@@ -222,17 +254,13 @@ class NativePML:
             "native_verlet_pml_apply",
             size,
             "ii" + "P" * 6 + "id",
+            self.n,
             *common,
             state,
             rhs,
             self.q,
             scratch,
         )
-        maps = []
-        for step in (dt, dt / 2):
-            inverse = np.linalg.inv(np.eye(self.n) + 0.5 * step * damping)
-            maps.append(backend.buffer(inverse @ damping))
-        self.transverse = inverse
 
         def update(magnetic, step):
             half = dt / (4 if magnetic else 2)

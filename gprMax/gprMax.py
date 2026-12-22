@@ -90,13 +90,14 @@ help_msg = {
         "(str, opt): Precision (single/double) for the CPU solver. Defaults to single to"
         " preserve memory. Ignored if a GPU solver is used. Refining Yee subgrids force"
         " double. Ratio-one regions and the Yee grid hosting DGTD inherit this setting."
+        " CPU DGTD fields always use double precision."
     ),
     "gpu_precision": (
-        "(str, opt): Precision (single/double) for the CUDA/OpenCL/Metal solvers. Defaults"
-        " to single. Ignored if the CPU solver is used. On CUDA this controls the Yee"
-        " grid precision for DGTD subgrids. The DGTD fields use double precision."
+        "(str, opt): GPU precision (single by default). CUDA and OpenCL also support"
+        " double for Yee fields. CUDA DGTD fields always use double precision."
+        " Metal requires single precision for Yee and DGTD fields. Ignored on CPU."
     ),
-    "subgrid": "(bool, opt): Flag to use sub-gridding.",
+    "subgrid": "(bool, opt): Enable HSG subgrids. Omit for a DGTD subgrid alone.",
     "autotranslate": (
         "(bool, opt): For sub-gridding - auto translate objects with main grid coordinates to their"
         " equivalent local grid coordinate within the subgrid. If this option is off users must"
@@ -212,13 +213,14 @@ def run(
             for the CPU solver. Defaults to "single" to preserve memory -
             ignored if a GPU solver is used. Refining Yee subgrids force
             double. Ratio-one regions and the Yee grid hosting DGTD inherit
-            this setting.
-        gpu_precision: optional string, "single" or "double", precision
-            for the CUDA/OpenCL/Metal solvers. Defaults to "single".
-            Ignored if the CPU solver is used. On CUDA this controls the
-            Yee grid precision for DGTD subgrids. The DGTD fields use
-            double precision.
-        subgrid: optional boolean to use sub-gridding.
+            this setting. CPU DGTD fields always use double precision.
+        gpu_precision: optional GPU precision, "single" by default.
+            CUDA and OpenCL also support "double" for Yee fields.
+            CUDA DGTD fields always use double precision. Metal requires
+            single precision for Yee and DGTD fields.
+            Ignored if the CPU solver is used.
+        subgrid: optional boolean to enable HSG subgrids. Omit for a
+            DGTD subgrid alone.
         autotranslate: optional boolean for sub-gridding to auto
             translate objects with main grid coordinates to their
             equivalent local grid coordinate within the subgrid. If this

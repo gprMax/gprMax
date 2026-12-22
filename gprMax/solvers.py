@@ -226,6 +226,10 @@ def create_solver(model: Model) -> Solver:
         from .dgtd.runtime import DGTDRuntime
 
         try:
+            if isinstance(updates, MetalUpdates):
+                from .dgtd.metal import MetalRuntime
+
+                return Solver(updates, MetalRuntime(updates))
             backend = (
                 CUDA(updates)
                 if isinstance(updates, CUDAUpdates)

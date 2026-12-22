@@ -210,6 +210,8 @@ class DGTDSolver:
     DGTD subgrid, independently of the objects in the region. For lts-ab3
     and lts-verlet, lts_levels selects up to four dyadic step sizes (1–4).
     One level gives uniform stepping. Other integrators ignore this option.
+    The backend follows the run device. Standalone and subgrid DGTD fields
+    use double precision on CPU and CUDA and single precision on Apple Metal.
     Set mesh_refinement=True for a short P1 pilot before solving on a
     locally refined CAD mesh, or supply DGTDMeshRefinement for control.
     """
@@ -232,8 +234,8 @@ class DGTDSolver:
             raise ValueError("DGTD field_order must be an integer from 1 through 4")
         if self.convergence is not None and not isinstance(self.convergence, DGTDConvergence):
             raise TypeError("DGTDSolver convergence requires DGTDConvergence")
-        if self.backend not in ("auto", "cpu", "cython", "cuda"):
-            raise ValueError("DGTD backend must be auto, cython, cpu or cuda")
+        if self.backend not in ("auto", "cpu", "cython", "cuda", "metal"):
+            raise ValueError("DGTD backend must be auto, cython, cpu, cuda or metal")
         if self.time_integrator not in ("auto",) + STANDALONE_INTEGRATORS + SUBGRID_INTEGRATORS:
             raise ValueError(
                 "DGTD time_integrator must be auto, rk4, ab3, lts-ab3, verlet or lts-verlet"

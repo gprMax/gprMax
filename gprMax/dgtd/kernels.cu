@@ -265,13 +265,15 @@ __global__ void dg_field_energy(int count, int nodes, const int *mass_index, con
 /* The lift has one entry per DISTINCT field index, including at a corner
  * shared by several port triangles. No atomic write or full-grid transfer. */
 __global__ void native_port_lift(int count, const int *ids, const double *lift,
-    double *rhs, const double *feedback, double drive, double gain)
+    double *rhs, const double *feedback, double drive, double gain,
+    const double *series, const int *cursor, int slot)
 {
+    if (series) drive = series[*cursor + slot];
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < count) rhs[ids[i]] += lift[i] * (drive - (feedback ? gain * feedback[0] : 0));
 }
 
-__global__ void native_port_record(int count, const double *value, double *history, int offset)
+__global__ void native_port_record(int count, const double *value, double *history, unsigned long long offset)
 {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < count) history[offset+i] = value[i];
@@ -303,9 +305,14 @@ __global__ void native_network_stage(int count, const double *voltage, const dou
 
 __global__ void native_network_midpoint(int count, const double *voltage, const double *free_rate,
     const double *coeff, double *state, double *current, int poles, double y, double c,
-    double d, double beta, double half_step, double source, double source_rate)
+    double d, double beta, double half_step, double source, double source_rate,
+    const double *series, const int *cursor, int slot)
 {
     if (blockIdx.x || threadIdx.x) return;
+    if (series) {
+        source = series[*cursor + slot];
+        source_rate = series[*cursor + slot + 1];
+    }
     double u = voltage[0] - source;
     double memory = 0;
     for (int k = 0; k < poles; ++k)
@@ -513,4 +520,43 @@ __global__ void bulk_ab(int n, int poles, const int* ids, const double* coeff, c
 {
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if (i<n) dg_bulk_ab(i,n,poles,ids,coeff,mean,rhs,aux,old,older,dt);
+}
+
+__global__ void dg_next_drive(int count, int *cursor, int width, int capacity)
+{
+    if (!threadIdx.x) *cursor = (*cursor + width) % capacity;
+}
+
+__global__ void csr_warp(int count, const int *ptr, const int *col, const double *val,
+    const double *src, double *dst, const double *bias)
+{
+    int t = blockIdx.x*blockDim.x+threadIdx.x;
+    if (t >= count) return;
+    int i=t/32, lane=t%32;
+    double sum=0;
+    for (long long j=(long long)ptr[i]+lane; j<ptr[i+1]; j+=32)
+        sum += val[j]*src[col[j]];
+    for (int shift=16; shift; shift/=2)
+        sum += __shfl_down_sync(0xffffffff,sum,shift);
+    if (!lane) dst[i]=sum+(bias?bias[i]:0);
+}
+
+__global__ void tier_mean(int count, const int *elements, int width, const double *state,
+    const double *past1, const double *past2, double *mean)
+{
+    int t=blockIdx.x*blockDim.x+threadIdx.x;
+    if (t>=count) return;
+    int j=elements[t/width]*width+t%width;
+    mean[j]=dg_ab_mean(state[j],past1[j],past2[j],1,0);
+}
+
+__global__ void tier_step(int count, const int *elements, int width, double *state,
+    double *past1, double *past2, const double *rhs, double dt)
+{
+    int t=blockIdx.x*blockDim.x+threadIdx.x;
+    if (t>=count) return;
+    int j=elements[t/width]*width+t%width;
+    past2[j]=past1[j];
+    past1[j]=state[j];
+    if (dt!=0) state[j]+=dt*rhs[j];
 }

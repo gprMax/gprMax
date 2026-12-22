@@ -73,6 +73,16 @@ class MappedMaxwell:
         self.backend, self.op = backend, op
         c = op.curved
         upload = backend.buffer
+        self.reference = self.affine_flux = None
+        if c is None:
+            # Metal uses the same indexed dispatches for a wholly affine mesh.
+            self.fused = backend.fused_affine(op)
+            if self.fused:
+                return
+            self.nodes, self.plus, self.medium, self.wall, self.faces, self.inverse = map(
+                upload, (op.ref.faces, op.plus, op.medium, op.wall, op.faces, op.inverse)
+            )
+            return
         self.centered = np.all((op.wall[c.ids, :, 0] < 0) | (op.plus[c.ids, :, 0] <= -3))
         self.nq = 0 if self.centered else c.nq
         if max(24 * len(c.ids) * self.nq, 3 * len(c.ids) * op.n**2) > np.iinfo(np.int32).max:
@@ -102,20 +112,33 @@ class MappedMaxwell:
         backend, op = self.backend, self.op
         if group is None:
             group = np.arange(op.k, dtype=np.int32)
-        rows = op.curved.lookup[group]
-        affine = group[rows < 0].astype(np.int32, copy=False)
-        rows = rows[rows >= 0]
+        if op.curved is None:
+            if self.fused:
+                return self.fused(group, fields, rhs)
+            affine, rows = group, ()
+        else:
+            rows = op.curved.lookup[group]
+            affine = group[rows < 0].astype(np.int32, copy=False)
+            rows = rows[rows >= 0]
         kernel, upload = backend.ab_kernel, backend.buffer
         params = upload(op.ab_wall_coefficients(dt) if dt is not None else op.wall_coeff)
         past = history if history is not None else (fields,) * 3
         faces, volumes = [], []
         if len(affine):
             ids = upload(affine)
-            if flux is None and not op.history_size:
+            if flux is None and not op.history_size and hasattr(backend, "tiled_maxwell"):
                 faces.append(backend.tiled_maxwell(op, fields, trace, rhs, storage, elements=ids))
             else:
                 if flux is None:
-                    flux = backend.zeros(24 * op.k * op.nf)
+                    if self.affine_flux is None:
+                        self.affine_flux = backend.zeros(24 * op.k * op.nf)
+                    flux = self.affine_flux
+                if self.reference is None:
+                    derivative, lift = op.ref.derivative, op.ref.lift
+                    if getattr(backend, "mapped_affine", False):
+                        # Adjacent Metal lanes read adjacent receiving nodes.
+                        derivative, lift = derivative.transpose(0, 2, 1), lift.transpose(0, 2, 1)
+                    self.reference = upload(derivative), upload(lift)
                 prefix = (
                     op.n,
                     op.nf,
@@ -150,8 +173,7 @@ class MappedMaxwell:
                         op.n,
                         op.nf,
                         ids,
-                        upload(op.ref.derivative),
-                        upload(op.ref.lift),
+                        *self.reference,
                         self.inverse,
                         self.medium,
                         fields,

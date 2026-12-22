@@ -298,15 +298,18 @@ class MetalUpdates(Updates[MetalGrid]):
             NY_T = 1
             NZ_T = 1
 
+        # DGTD matching appends curl coefficients after the physical rows.
+        # Only the bulk field kernels receive IDs that select the extra rows.
+        bulk = self.bulk_coefficients
         self.knl_common = self.env.get_template("knl_common_metal.tmpl").render(
             REAL=config.sim_config.dtypes["C_float_or_double"],
             DRUDELORENTZ=self.grid.drudelorentz,
-            N_updatecoeffsE=self.grid.updatecoeffsE.size,
-            N_updatecoeffsH=self.grid.updatecoeffsH.size,
-            NY_MATCOEFFS=self.grid.updatecoeffsE.shape[1],
+            N_updatecoeffsE=bulk.updatecoeffsE.size,
+            N_updatecoeffsH=bulk.updatecoeffsH.size,
+            NY_MATCOEFFS=bulk.updatecoeffsE.shape[1],
             NY_MATDISPCOEFFS=NY_MATDISPCOEFFS,
-            updatecoeffsE=self.grid.updatecoeffsE.flatten(),
-            updatecoeffsH=self.grid.updatecoeffsH.flatten(),
+            updatecoeffsE=bulk.updatecoeffsE.flatten(),
+            updatecoeffsH=bulk.updatecoeffsH.flatten(),
             NX_FIELDS=self.grid.nx + 1,
             NY_FIELDS=self.grid.ny + 1,
             NZ_FIELDS=self.grid.nz + 1,
@@ -412,6 +415,13 @@ class MetalUpdates(Updates[MetalGrid]):
         # run, silently resuming from that run's final GPU field values
         # instead of the freshly-reset host arrays.
         self.grid.htod_geometry_arrays(self.dev)
+        bulk = self.bulk_coefficients
+        if bulk is not self.grid:
+            bulk.ID_dev = self.dev.newBufferWithBytes_length_options_(
+                bulk.ID, bulk.ID.nbytes, self.grid.storage
+            )
+            if bulk.ID_dev is None:
+                raise MemoryError("Cannot allocate the Metal DGTD interface material IDs")
         self.grid.htod_field_arrays(self.dev)
         self.grid.htod_material_arrays(self.dev)
 
@@ -1211,7 +1221,7 @@ class MetalUpdates(Updates[MetalGrid]):
         self.cmpencoderH.setBytes_length_atIndex_(nz_value.tobytes(), 4, 2)
 
         # Set buffer arguments for magnetic field update kernel
-        self.cmpencoderH.setBuffer_offset_atIndex_(self.grid.ID_dev, 0, 3)
+        self.cmpencoderH.setBuffer_offset_atIndex_(self.bulk_coefficients.ID_dev, 0, 3)
         self.cmpencoderH.setBuffer_offset_atIndex_(self.grid.Hx_dev, 0, 4)
         self.cmpencoderH.setBuffer_offset_atIndex_(self.grid.Hy_dev, 0, 5)
         self.cmpencoderH.setBuffer_offset_atIndex_(self.grid.Hz_dev, 0, 6)
@@ -1429,7 +1439,7 @@ class MetalUpdates(Updates[MetalGrid]):
             self.cmpencoderE.setBytes_length_atIndex_(nz_value.tobytes(), 4, 2)
 
             # Set buffer arguments for electric field update kernel
-            self.cmpencoderE.setBuffer_offset_atIndex_(self.grid.ID_dev, 0, 3)
+            self.cmpencoderE.setBuffer_offset_atIndex_(self.bulk_coefficients.ID_dev, 0, 3)
             self.cmpencoderE.setBuffer_offset_atIndex_(self.grid.Ex_dev, 0, 4)
             self.cmpencoderE.setBuffer_offset_atIndex_(self.grid.Ey_dev, 0, 5)
             self.cmpencoderE.setBuffer_offset_atIndex_(self.grid.Ez_dev, 0, 6)

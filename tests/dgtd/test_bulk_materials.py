@@ -169,7 +169,7 @@ def add_axes(region, *, dispersive=True):
     region.add(g.AddDrudeDispersion(poles=1, omega=[1e9], alpha=[3e8], material_ids=["axis2"]))
 
 
-def run_block(path, method, gpu):
+def run_block(path, method, gpu, *, metal=None):
     dims = (0.01,) * 3
     region = g.DGTDDomain((0,) * 3, dims)
     add_axes(region)
@@ -204,13 +204,18 @@ def run_block(path, method, gpu):
         scenes=[scene],
         outputfile=path,
         gpu=gpu,
+        metal=metal,
         cpu_precision="double",
-        gpu_precision="double",
+        gpu_precision="single" if metal else "double",
         hide_progress_bars=True,
         log_level=40,
     )
     with h5py.File(path.with_suffix(".h5")) as h:
         field = h["dgtd/final_fields"][:]
+        if metal:
+            assert h["dgtd"].attrs["backend"] == "Metal"
+            assert h["dgtd"].attrs["field_precision"] == "single"
+            assert field.dtype == np.float32
         assert np.isfinite(field).all() and np.max(abs(field)) > 0
         traces = [
             h[name][:]
@@ -227,7 +232,7 @@ def run_block(path, method, gpu):
             assert trace.shape == (30,) and np.isfinite(trace).all() and np.any(trace)
         np.testing.assert_array_equal(traces[0], traces[1])
         t = np.arange(30) * h.attrs["dt"]
-        np.testing.assert_allclose(traces[2], np.sin(2 * np.pi * 1e9 * t), atol=1e-14)
+        np.testing.assert_allclose(traces[2], np.sin(2 * np.pi * 1e9 * t), atol=1e-6 if metal else 1e-14)
         assert h["dgtd"].attrs["time_integrator"] == method
         return [field, *traces]
 
@@ -252,7 +257,20 @@ def test_anisotropic_dispersive_cuda_parity(tmp_path, method, gpu_device):
         )
 
 
-def coupled_trace(tmp_path, gpu, mixed, *, dispersive=True, terminal=None, lts=False):
+@pytest.mark.gpu
+@pytest.mark.integration
+@pytest.mark.usefixtures("metal_dgtd_device")
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
+@pytest.mark.parametrize("method", ["rk4", "ab3", "lts-ab3"])
+def test_metal_standalone_dispersive_ports(tmp_path, method):
+    """Exercise three polarization laws, a PML, and four interacting terminal types."""
+    expected = run_block(tmp_path / "cpu", method, None)
+    actual = run_block(tmp_path / "metal", method, None, metal=True)
+    for result, reference in zip(actual, expected):
+        np.testing.assert_allclose(result, reference, rtol=2e-5, atol=2e-5 * np.max(abs(reference)))
+
+
+def coupled_trace(tmp_path, gpu, mixed, *, dispersive=True, terminal=None, lts=False, metal=None):
     # Use a tagged CAD volume so the material mapping is exercised independently
     # of standalone solid generation. The main grid stays in vacuum.
     geo = tmp_path / "layer.geo"
@@ -327,15 +345,16 @@ def coupled_trace(tmp_path, gpu, mixed, *, dispersive=True, terminal=None, lts=F
     # Offset the probe from the symmetry planes to observe all three components.
     region.add(g.Rx(p1=(0.043, 0.042, 0.044), id="inside", outputs=["Ex", "Ey", "Ez"]))
     scene.add(region)
-    path = tmp_path / ("host_cpu" if gpu is None else "host_gpu")
+    path = tmp_path / ("host_metal" if metal else "host_cpu" if gpu is None else "host_gpu")
     if not dispersive:
         path = tmp_path / "no_poles"
     g.run(
         scenes=[scene],
         outputfile=path,
         gpu=gpu,
+        metal=metal,
         cpu_precision="double",
-        gpu_precision="double",
+        gpu_precision="single" if metal else "double",
         hide_progress_bars=True,
         log_level=40,
     )
@@ -417,6 +436,21 @@ def test_coupled_dispersive_cuda_parity(tmp_path, gpu_device, mixed, lts):
     actual, gpu_mesh = coupled_trace(tmp_path, [gpu_device], mixed, lts=lts)
     assert gpu_mesh == cpu_mesh
     np.testing.assert_allclose(actual, expected, rtol=5e-9, atol=1e-11)
+
+
+@pytest.mark.gpu
+@pytest.mark.integration
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
+@pytest.mark.usefixtures("metal_dgtd_device")
+def test_coupled_dispersive_metal_parity(tmp_path):
+    """Each axis follows a different material law on a multilevel mesh."""
+    expected, cpu_mesh = coupled_trace(tmp_path, None, True, lts=True)
+    actual, metal_mesh = coupled_trace(tmp_path, None, True, lts=True, metal=True)
+    assert metal_mesh == cpu_mesh
+    # A single-precision Yee host introduces similar absolute errors on all
+    # axes. Ez is nearly a null here, so compare the full E vector at each step.
+    peak = np.linalg.norm(expected, axis=0).max()
+    assert np.linalg.norm(actual - expected, axis=0).max() < 1e-5 * peak
 
 
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")

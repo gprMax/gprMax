@@ -1,7 +1,8 @@
 """A dielectric sphere in a DGTD subgrid illuminated by a Yee dipole.
 
 From the repository root, run python -m examples.features.subgrids.dgtd_sphere --order 2 --output sphere.
-Add --gpu 0 for CUDA or --conductivity 0.005 for a lossy sphere.
+Add --gpu 0 for CUDA or --metal for Apple Silicon (single precision).
+Use --conductivity 0.005 for a lossy sphere.
 The defaults select broadband matching and LTS-Verlet on this geometry.
 Try --interface-matching broadband-phase to correct near-axial transmission,
 or --interface-matching none for the geometric Whitney reference.
@@ -62,7 +63,9 @@ if __name__ == "__main__":
     parser.add_argument("--order", type=int, choices=range(1, 5), default=2)
     parser.add_argument("--integrator", choices=("auto", "verlet", "lts-verlet"), default="auto")
     parser.add_argument("--geometry-order", choices=("auto", "1", "2", "3"), default="auto")
-    parser.add_argument("--gpu", type=int)
+    device = parser.add_mutually_exclusive_group()
+    device.add_argument("--gpu", type=int, help="CUDA device ID")
+    device.add_argument("--metal", action="store_true", help="Use Apple Metal in single precision")
     parser.add_argument(
         "--conductivity", type=float, default=0.0, help="Sphere electric conductivity in S/m"
     )
@@ -97,7 +100,11 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    backend = {} if args.gpu is None else {"gpu": [args.gpu]}
+    backend = {}
+    if args.metal:
+        backend["metal"] = True
+    elif args.gpu is not None:
+        backend["gpu"] = [args.gpu]
     gprMax.run(
         scenes=[
             scene(
@@ -116,7 +123,7 @@ if __name__ == "__main__":
         outputfile=args.output,
         autotranslate=True,
         cpu_precision="double",
-        gpu_precision="double",
+        gpu_precision="single" if args.metal else "double",
         geometry_only=args.geometry_only,
         **backend,
     )

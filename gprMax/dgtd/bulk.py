@@ -261,7 +261,7 @@ class BulkMedia:
         return tuple(a + b for a, b in zip(outside, layer))
 
     def _bind_shears(self, backend, op, state, rhs, dt, active, trial=None, terminals=None):
-        from .backends import CUDA
+        from .backends import OpenMP
 
         electric, magnetic, histories = [], [], []
         for group, component, ratio, correction, gamma, poles in self.verlet_blocks:
@@ -285,7 +285,7 @@ class BulkMedia:
 
             def bind(coeff):
                 args = (len(poles), indices, backend.buffer(coeff), state, rhs, aux)
-                if isinstance(backend, CUDA):
+                if not isinstance(backend, OpenMP):
                     return backend.ab_kernel("bulk_verlet", len(ids), "iPPPPPd", *args)
                 from gprMax.cython.dgtd_bulk import bulk_verlet
 
@@ -305,18 +305,27 @@ class BulkMedia:
 
     def bind(self, backend, op, state, rhs, plan=None):
         """Bind each active material component, split by its local clock."""
-        from .backends import CUDA
+        from .backends import OpenMP
 
         bound = copy(self)
         bound.stages, bound.histories, bound.polarizations = [], [], []
         strides = tuple(map(int, np.unique(plan.strides))) if plan else (1,)
+        # Only combine independent components with identical constitutive
+        # laws. The separate Verlet midpoint/terminal solves do not use this.
+        blocks = {}
         for group, c, ratio, correction, poles in self.blocks:
+            join = getattr(backend, "group_bulk_components", False)
+            if join and 2 * len(poles) * len(self.groups) * op.n * 6 > np.iinfo(np.int32).max:
+                join = False  # Retain separate 32-bit auxiliary index spaces.
+            key = (group, ratio, correction, poles.tobytes(), None if join else c)
+            blocks.setdefault(key, (poles, []))[1].append(c)
+        for (group, ratio, correction, _, _), (poles, components) in blocks.items():
             for stride in strides:
                 elements = self.groups == group
                 if plan:
                     elements &= plan.strides == stride
                 nodes = np.flatnonzero(elements)[:, None] * op.n + np.arange(op.n)
-                ids = (6 * nodes.ravel() + c).astype(np.int32)
+                ids = (6 * nodes.reshape(-1, 1) + components).astype(np.int32).ravel()
                 if not len(ids):
                     continue
                 count = len(poles)
@@ -327,7 +336,7 @@ class BulkMedia:
                 aux, res = backend.zeros(size), backend.zeros(size)
                 params = backend.buffer(np.r_[ratio, correction, poles.ravel()])
                 indices = backend.buffer(ids)
-                if isinstance(backend, CUDA):
+                if not isinstance(backend, OpenMP):
                     stage = backend.ab_kernel(
                         "bulk_rk",
                         len(ids),
@@ -358,11 +367,11 @@ class BulkMedia:
             fn(a, b, dt)
 
     def bind_ab(self, backend, stepper, plan, rhs):
-        from .backends import CUDA
+        from .backends import OpenMP
 
         for stride, ids, indices, poles, params, aux in self.histories:
             old, older = backend.zeros(aux.size), backend.zeros(aux.size)
-            if isinstance(backend, CUDA):
+            if not isinstance(backend, OpenMP):
                 correct = backend.ab_kernel(
                     "bulk_ab",
                     len(ids),

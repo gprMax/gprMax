@@ -18,7 +18,7 @@ from gprMax.user_objects import cmds_output as output
 from gprMax.user_objects import cmds_singleuse as single
 from gprMax.utilities.host_info import set_omp_threads
 
-from .backends import CUDA, OpenMP
+from .backends import field_precision, CUDA, OpenMP
 from .lts import ABStepper, ab_step_limits, dyadic_strides, rk_step_limit
 from .mesh_output import MeshOutput
 from .native_pml import NativePML
@@ -134,11 +134,13 @@ def _advance(backend, op, medium, children, pml, h5):
         pml_nodes=absorber_nodes,
         other_sources=ports.has_port_source,
         incident_floor_db=medium.rcs_incident_floor_db,
+        nthreads=getattr(backend, "threads", 1),
     )
     pml_stage = pml.bind(backend, state, rhs)
     drive = backend.zeros(1)
-    # Static-wall CUDA tiers share the warp-local flux storage used by RK.
-    separate_flux = not isinstance(backend, CUDA) or (plan and op.history_size)
+    # CUDA can use warp-local fluxes and Metal allocates shared scratch only
+    # for meshes that need the general, two-dispatch operator.
+    separate_flux = isinstance(backend, OpenMP) or (isinstance(backend, CUDA) and plan and op.history_size)
     flux = backend.zeros(op.k * 4 * op.nf * 6) if separate_flux else None
     wall_storage = [backend.zeros(max(1, op.history_size)) for _ in range(2)]
     maxwell = backend.maxwell(
@@ -152,7 +154,7 @@ def _advance(backend, op, medium, children, pml, h5):
         else None
     )
     monitors = (
-        pilot
+        pilot.bind(backend)
         if pilot is not None
         else FieldMonitors(op, backend, state, children, dt, steps, directory)
     )
@@ -208,6 +210,33 @@ def _advance(backend, op, medium, children, pml, h5):
         stopping = ConvergenceMonitor(
             medium.convergence, op, backend, ports, incident, ntff, monitors, dt, steps
         )
+    # Keep small command buffers in flight. Snapshot and convergence reads
+    # synchronise only when they need the shared device arrays.
+    submit = getattr(backend, "submit", None)
+    graph = None
+    # Recording a sample can set a pending current. Keep hard constraints,
+    # networks, time-dependent sheets and TF/SF on direct dispatch here.
+    try_graph = (isinstance(backend, CUDA) and backend.graph_driver is not None
+                 and not (ports.modal or ports.networks or ports.hard or incident)
+                 and (not plan or plan.steps <= 64))
+
+    def advance():
+        if plan:
+            stepper.half_step(tick)
+        else:
+            tick()
+
+    def drives(index):
+        start = (first + index) * dt
+        if plan:
+            row = []
+            for _ in range(plan.steps):
+                row.extend(port.interval_drive(start, h) for port in ports.lumped)
+                start += h
+            return row
+        from .rk4 import RK_C
+        return [port.stage_drive(start + c*h) for c in RK_C for port in ports.lumped]
+
     tic = perf_counter()
     for i in range(steps):
         time = i * dt
@@ -225,11 +254,28 @@ def _advance(backend, op, medium, children, pml, h5):
         if last:
             break
         rk_time = time
-        if plan:
-            stepper.half_step(tick)
+        if try_graph and (not plan or stepper.started):
+            from .cuda_graph import driven
+
+            try_graph = False
+            first = i
+            graph = driven(backend, advance, drives if ports.lumped else None, steps-1-i)
+            rk_time = time
+        if graph is None:
+            advance()
         else:
-            tick()
-    final = fields.get() if isinstance(backend, CUDA) else fields
+            graph()
+        if submit is not None and (i + 1) % 8 == 0:
+            submit()
+    if graph is not None:
+        graph.close()
+    if pilot is not None and isinstance(backend, CUDA):
+        from .cuda_observations import finite
+
+        if not finite(backend, [fields]):
+            raise FloatingPointError("Nonfinite field in standalone DGTD solution")
+        return
+    final = fields.get() if hasattr(fields, "get") else fields
     if not np.isfinite(final).all():
         raise FloatingPointError("Nonfinite field in standalone DGTD solution")
     if pilot is not None:
@@ -260,6 +306,16 @@ def _solve(op, medium, children, pml, h5, model_config, solver):
     if solver == "cpu":
         threads = model_config.ompthreads or set_omp_threads()
         _advance(OpenMP(threads), op, medium, children, pml, h5)
+        return
+    if solver == "metal":
+        from .metal import Metal
+
+        backend = Metal.standalone(op, model_config.device["dev"])
+        try:
+            _advance(backend, op, medium, children, pml, h5)
+        finally:
+            backend.queue.drain()
+            backend._mapped.clear()
         return
     from pycuda import gpuarray
     from pycuda.compiler import SourceModule
@@ -397,8 +453,8 @@ def run_domain(scene, model_config, cached_mesh=None):
     region = scene.dgtd_domain
     children = _objects(scene)
     solver = config.sim_config.general["solver"]
-    if solver not in ("cpu", "cuda"):
-        raise ValueError("Standalone DGTD supports Cython/OpenMP or CUDA")
+    if solver not in ("cpu", "cuda", "metal"):
+        raise ValueError("Standalone DGTD supports Cython/OpenMP, CUDA or Metal")
     study = config.sim_config.study
     if study is not None:
         from gprMax.studies import EigenmodeStudy
@@ -409,7 +465,9 @@ def run_domain(scene, model_config, cached_mesh=None):
         (*scene.grid_objects, *scene.output_objects), scene_geometry=scene.geometry_objects
     )
     backend_name = region.solver.backend if region.solver is not None else "auto"
-    if backend_name not in (None, "auto", "cython" if solver == "cpu" else "cuda", solver):
+    if backend_name == "cython":
+        backend_name = "cpu"
+    if backend_name not in (None, "auto", solver):
         raise ValueError("DGTDSolver backend conflicts with the gprMax.run device selection")
     medium = SimpleNamespace(
         materials=[],
@@ -477,8 +535,10 @@ def run_domain(scene, model_config, cached_mesh=None):
             h5.attrs.update(dt=medium.dt, Iterations=medium.iterations, Title=medium.title)
             group = h5.create_group("dgtd")
             mesh_output.write(group)
+            backend = {"cpu": "OpenMP", "cuda": "CUDA", "metal": "Metal"}[solver]
             group.attrs.update(
-                backend="OpenMP" if solver == "cpu" else "CUDA",
+                field_precision=field_precision(backend),
+                backend=backend,
                 dt=medium.dt,
                 pml_thickness_m=pml.thickness.ravel(),
                 pml_formulation="Cartesian UPML" if len(pml.node_ids) else "none",

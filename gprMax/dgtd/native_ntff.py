@@ -176,8 +176,10 @@ def _cuda_surface_dft(indices, frequencies):
     import pycuda.gpuarray as ga
     from pycuda.compiler import SourceModule
 
-    ids = ga.to_gpu(indices)
     width = int(indices.size)
+    if max(width, frequencies) > np.iinfo(np.int32).max:
+        raise ValueError("DGTD surface DFT exceeds the CUDA index range")
+    ids = ga.to_gpu(indices)
     total = ga.zeros((frequencies, width), np.complex128)
     # Pass the weights by value in kernel argument memory. Each block reads
     # one complex weight, with no synchronous copy or per-bin allocation.
@@ -290,16 +292,21 @@ class _SurfaceDFT:
         self.incident = incident[index] if index is not None else None
         self.dt, self.window = dt, _window(transform.window, steps, np.float64)
         self.total = None
-        self.device = False
+        self.kernel = None
 
     def record(self, fields, time):
         index = int(round(time / self.dt))
         # Accept samples at 0 ... (N-1)dt or dt ... Ndt, per caller.
         if self.total is None:
             self.offset = index
-            self.device = hasattr(fields, "gpudata")
-            if self.device:
-                self.total, self.kernel = _cuda_surface_dft(self.indices, len(self.frequencies))
+            if hasattr(fields, "bind_surface_dft"):
+                self.total = fields.bind_surface_dft(self.indices, len(self.frequencies))
+                self.kernel = self.total.record
+            elif hasattr(fields, "gpudata"):
+                from .cuda_observations import SurfaceSpectrum
+
+                self.total = SurfaceSpectrum(self.indices, len(self.frequencies))
+                self.kernel = self.total.record
             else:
                 self.total = np.zeros((len(self.frequencies), self.indices.size), complex)
         coeff = (
@@ -307,7 +314,7 @@ class _SurfaceDFT:
             * self.window[index - self.offset]
             * np.exp(-2j * np.pi * self.frequencies * time)
         )
-        if self.device:
+        if self.kernel is not None:
             self.kernel(fields, coeff)
         else:
             sampled = np.asarray(fields).reshape(-1)[self.indices]
@@ -316,7 +323,9 @@ class _SurfaceDFT:
     def currents(self):
         if self.total is None:
             raise ValueError("DGTD NTFF transform has no field samples")
-        dft = self.total.get() if self.device else self.total
+        if hasattr(self.total, "currents"):
+            return self.total.currents(self)
+        dft = self.total.get() if self.kernel is not None else self.total
         dft = dft.reshape(len(self.frequencies), -1, self.n, 6)
         if not np.isfinite(dft).all():
             raise FloatingPointError("Nonfinite DGTD NTFF field spectrum")
@@ -417,7 +426,10 @@ class NativeNTFF:
         pml_nodes=(),
         other_sources=False,
         incident_floor_db=-40.0,
+        nthreads=1,
     ):
+        self.nthreads = nthreads
+
         def named(kind):
             result = {}
             for obj in children:
@@ -476,7 +488,11 @@ class NativeNTFF:
             group.attrs["solver"] = "DGTD"
             group.attrs["wave_speed"] = monitor.speed
             group.attrs["impedance"] = monitor.impedance
-            currents = monitor.currents()
+            if hasattr(monitor.total, "validate"):
+                monitor.total.validate()
+            device_evaluate = getattr(monitor.total, "evaluate", None)
+            if device_evaluate is None or transform.save_surface_dft:
+                currents = monitor.currents()
             incident_power = None
             if monitor.incident is not None:
                 wave = monitor.incident
@@ -529,14 +545,18 @@ class NativeNTFF:
 
             def evaluate(theta, phi):
                 directions = spherical_directions(theta, phi, degrees=True)
-                electric = evaluate_love_currents(
-                    currents,
-                    monitor.frequencies,
-                    directions,
-                    origin=monitor.origin,
-                    wave_speed=monitor.speed,
-                    impedance=monitor.impedance,
-                )
+                if device_evaluate is not None:
+                    electric = device_evaluate(monitor, directions)
+                else:
+                    electric = evaluate_love_currents(
+                        currents,
+                        monitor.frequencies,
+                        directions,
+                        origin=monitor.origin,
+                        wave_speed=monitor.speed,
+                        impedance=monitor.impedance,
+                        nthreads=self.nthreads,
+                    )
                 if not np.isfinite(electric).all():
                     raise FloatingPointError("Nonfinite DGTD far field")
                 return directions, electric
@@ -597,7 +617,7 @@ class NativeNTFF:
                     outputs
                 ):
                     if power is None:
-                        radius = np.max(np.linalg.norm(currents.positions - monitor.origin, axis=1))
+                        radius = np.max(np.linalg.norm(monitor.xyz - monitor.origin, axis=1))
                         quad = spherical_quadrature(
                             radius, 2 * np.pi * max(monitor.frequencies) / monitor.speed, float
                         )

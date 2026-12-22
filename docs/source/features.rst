@@ -542,8 +542,9 @@ A main Yee scene can also host a geometry-first tetrahedral Maxwell solver.
 ``SubGridDGTD`` advances the tetrahedra, boundary electric edges and
 adjacent Yee magnetic samples together. The rest of the Yee grid
 keeps its coarser time step. Gmsh fits the interfaces
-of dielectric materials and ideal conductors. The solver runs on Cython/OpenMP
-and NVIDIA CUDA.
+of dielectric materials and ideal conductors. Both standalone and coupled
+DGTD solvers advance tetrahedral fields in double precision on Cython/OpenMP
+and NVIDIA CUDA and in single precision on :ref:`Apple Metal <dgtd-subgrid-metal>`.
 See :doc:`DGTD_subgrid` for setup and :doc:`DGTD_subgrid_theory` for the
 surface updates.
 

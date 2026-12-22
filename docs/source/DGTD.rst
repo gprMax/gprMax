@@ -113,6 +113,45 @@ that sequence, using the monopole as the worked example.
    annulus opens at the ground disk and the mesh continues into the radiation
    region. The white conductors contain no field elements.
 
+.. _dgtd-domain-metal:
+
+Running on Apple Silicon
+------------------------
+
+Install the Metal and DGTD extras together. From the repository root,
+run the standalone horn example on the Apple GPU.
+
+.. code-block:: console
+
+   python -m pip install -e ".[metal,dgtd]"
+   python -m examples.features.subgrids.dgtd_horn --metal --output horn_metal
+
+To run the monopole above, pass ``metal=True`` to ``g.run``.
+Leave ``DGTDSolver(backend="auto")`` at its default or set ``backend="metal"``.
+
+.. code-block:: python
+
+   import gprMax as g
+   from examples.antennas.dgtd_monopole import make_scene
+
+   g.run(scenes=[make_scene()], outputfile="monopole_metal", metal=True)
+
+Metal advances the DGTD fields in single precision with RK4, AB3 or
+LTS-AB3. It supports P1 through P4 on straight and curved tetrahedra,
+including dispersive materials, impedance walls, Cartesian PML, plane
+waves, lumped terminals, rational networks and modal waveguide ports.
+The GPU also computes refinement indicators, snapshot interpolation,
+field energy, modal spectra and near-to-far-field integrals.
+
+The CPU handles geometry, Gmsh meshing, port eigenmode construction,
+waveform generation, final port and study calculations and HDF5 output.
+Metal sums the modal spectra and radiation integrals in blocks. The CPU
+combines those blocks in double precision to limit rounding error.
+Check ``backend="Metal"`` and ``field_precision="single"`` in the
+``/dgtd`` group of the output file. For a double-precision comparison,
+run the same mesh on CPU or CUDA. Metal rejects ``gpu_precision="double"``.
+See :ref:`dgtd-subgrid-metal` for a DG region inside a Yee grid.
+
 Materials
 =========
 
@@ -672,7 +711,7 @@ and clear of the PML. Scatterers can use the DG volume and wall materials
 described above. When building native geometry, Gmsh inserts the six
 rectangles before meshing. An imported mesh must already resolve them as
 interior triangle faces. The native TF/SF source works with every
-time integrator available on its region on both CPU and CUDA.
+time integrator available on its region on CPU, CUDA and Metal.
 The output ``ntff/scatter/frequency/band/far_field/cut/fields/rcs`` is
 in square metres. Its normalization uses the incident spectrum evaluated
 at the centre of the TF/SF box with the same window as the surface fields.
@@ -803,11 +842,13 @@ use the same phase origin and frequency samples.
    region.add(g.NTFFFarField(id="cut_yz", transform_id="ff", theta=theta,
                              phi=np.full(theta.shape, 90.0), outputs=("Etheta", "Ephi")))
 
-The CUDA recorder accumulates up to 64 frequencies per kernel launch.
-For each frequency, it stores one complex double for each of six field
-components at every node of each tetrahedron cut by the surface. At P2
-this takes 960 bytes per intersected tetrahedron per frequency. Additional
-angular cuts using the same transform share this storage.
+The CUDA and Metal recorders accumulate up to 64 frequencies per kernel
+launch. For each frequency, they track six field components at every node
+of each tetrahedron cut by the surface. CUDA uses a complex double for
+each sum. Metal uses two complex single-precision values, one for the sum
+and one to compensate for rounding error. At P2 the accumulators take
+960 bytes per intersected tetrahedron per frequency on either GPU.
+Additional angular cuts using the same transform share this storage.
 
 .. _dgtd-first-mesh:
 
@@ -892,7 +933,7 @@ raises an error. Use the original CAD to change the geometry order.
 Mapped elements and the wave step
 ---------------------------------
 
-On both OpenMP and CUDA, a tetrahedron whose geometry nodes lie at
+A tetrahedron whose geometry nodes lie at
 their affine positions uses the straight-element kernel, even in a
 high-order mesh. For the remaining cells, gprMax integrates the volume
 mass and derivatives with the local Jacobian of the map. The face
@@ -1643,7 +1684,7 @@ Add this command when changing the polynomial representation, time update or bac
      - Fraction of the DG wave step estimate, in (0, 1]. Defaults to 0.75 for either Verlet method and RK4, and 0.25 for either AB3 method. Absorber, material and AB3 damping limits may further shorten the step.
    * - ``backend``
      - ``"auto"``
-     - Use the backend selected by ``g.run``. Explicit choices ``"cython"`` (alias ``"cpu"``) and ``"cuda"`` must agree with the run device.
+     - Use the backend selected by ``g.run``. Explicit choices ``"cython"`` (alias ``"cpu"``), ``"cuda"`` and ``"metal"`` must agree with the run device. Metal uses single precision for :ref:`standalone domains <dgtd-domain-metal>` and :ref:`DGTD subgrids <dgtd-subgrid-metal>`.
    * - ``convergence``
      - ``None``
      - Optional ``DGTDConvergence`` policy for a standalone domain. A coupled DGTD subgrid follows its Yee host through the host time window.

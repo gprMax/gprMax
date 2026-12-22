@@ -96,7 +96,8 @@ class TierMaxwell:
     def __init__(self, backend, op, flux, rhs, wall_storage):
         self.backend, self.op = backend, op
         self.flux, self.rhs, self.wall_storage = flux, rhs, wall_storage
-        if flux is not None and op.curved is None:
+        self.mapped = op.curved is not None or getattr(backend, "mapped_affine", False)
+        if flux is not None and not self.mapped:
             self.faces = tuple(map(backend.buffer, (op.ref.faces, op.plus, op.faces)))
             self.medium = backend.buffer(op.medium)
             self.wall = backend.buffer(op.wall)
@@ -104,7 +105,7 @@ class TierMaxwell:
 
     def bind(self, group, fields, trace, dt, history=None):
         backend, op = self.backend, self.op
-        if op.curved is not None:
+        if self.mapped:
             from .mapped import mapped_maxwell
 
             return [
@@ -242,7 +243,11 @@ def nested_verlet(backend, op, strides, state, rhs, trace, flux, dt, runtime):
     local material terms. Restricting the electric columns of Faraday and
     the corresponding rows of Ampere preserves their power adjointness.
     """
-    curl = TierMaxwell(backend, op, flux, rhs, [backend.zeros(1) for _ in range(2)])
+    split_curl = None if runtime.backing else getattr(backend, "verlet_curl", None)
+    if split_curl:
+        curl = split_curl(op, state, trace, rhs, strides)
+    else:
+        curl = TierMaxwell(backend, op, flux, rhs, [backend.zeros(1) for _ in range(2)])
     steps = {}
     for stride in map(int, np.unique(strides)):
         h = stride * dt
@@ -268,21 +273,27 @@ def nested_verlet(backend, op, strides, state, rhs, trace, flux, dt, runtime):
             terminals=runtime.terminals if stride == 1 else None,
         )
         runtime.histories.extend(histories)
-        restricted = backend.zeros(op.size)
-        # A slow lift can touch a boundary tet from inside, but the Yee
-        # electric trace belongs exclusively to the fast group.
-        boundary = trace if stride == 1 else backend.zeros(trace.size)
-        faraday = [_restrict(backend, op, e_ids, state, restricted)]
+        faraday = []
+        if not split_curl:
+            restricted = backend.zeros(op.size)
+            # A slow lift can touch a boundary tet from inside, but the Yee
+            # electric trace belongs exclusively to the fast group.
+            boundary = trace if stride == 1 else backend.zeros(trace.size)
+            faraday.append(_restrict(backend, op, e_ids, state, restricted))
         if stride == 1:
             faraday.append(runtime.drive)
-        faraday.extend(curl.bind(h_ids, restricted, boundary, h))
+        if split_curl:
+            magnetic_curl, ampere = curl.bind(e_ids, h_ids, stride)
+            faraday.extend(magnetic_curl)
+        else:
+            faraday.extend(curl.bind(h_ids, restricted, boundary, h))
+            ampere = curl.bind(e_ids, state, boundary, h)
         if stride == 1 and runtime.sources:
             faraday.append(runtime.sources.magnetic)
         faraday.extend(magnetic)
         if stride == 1:
             faraday.extend(wall.apply for wall in runtime.walls)
         kick = [_shear(backend, op, h_ids, state, rhs, 3, h / 2)]
-        ampere = curl.bind(e_ids, state, boundary, h)
         if stride == 1:
             faraday.append(runtime.fast_faraday)
             kick.append(runtime.kick_h)
@@ -355,10 +366,13 @@ class ABStepper:
             actions = maxwell.bind(
                 group, self.mean, trace, stride * self.dt, history=(state, past1, past2)
             )
-            indices = _components(group, 6 * op.n)
-            dofs = backend.buffer(indices)
-            advance = bind("ab_advance", len(indices), "PPPPPd", dofs, state, past1, past2, rhs)
-            self.groups[stride] = predictor(dofs), actions, advance
+            if hasattr(backend, "ab_tier"):
+                predict, advance = backend.ab_tier(op, group, state, past1, past2, self.mean, rhs)
+            else:
+                dofs = backend.buffer(_components(group, 6 * op.n))
+                predict = predictor(dofs)
+                advance = bind("ab_advance", dofs.size, "PPPPPd", dofs, state, past1, past2, rhs)
+            self.groups[stride] = predict, actions, advance
             self.save_history[stride] = partial(advance, 0.0)
 
         # A trace node may feed several neighbors at different rates.

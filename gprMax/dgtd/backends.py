@@ -9,6 +9,11 @@ from .cuda_graph import GraphDriver
 from .mapped import mapped_maxwell
 
 
+def field_precision(backend):
+    """DG field precision is independent of the Yee storage type."""
+    return "single" if backend == "Metal" else "double"
+
+
 class OpenMP:
     def __init__(self, threads):
         from gprMax.cython import dgtd
@@ -109,30 +114,15 @@ class OpenMP:
         return transfer
 
 
-class CUDA:
-    def __init__(self, updater):
-        import gprMax.config as config
+class CUDAKernels:
+    """Prepared launches and storage shared by the solver and standalone monitors."""
 
-        self.gpuarray = updater.grid.gpuarray
-        here = Path(__file__).parent
-        source = (
-            (here / "maxwell.h").read_text(encoding="utf-8")
-            + "\n"
-            + (here / "kernels.cu").read_text()
-        )
-        real = "float" if updater.grid.Ex.dtype == np.float32 else "double"
-        geometry = getattr(updater.grid, "dgtd_geometry", None)
-        if geometry is not None:
-            source = f"#define DG_TILE_NODES {geometry.op.n}\n" + source
-        self.module = updater.source_module(
-            source.replace("YEE_REAL", real), options=config.sim_config.devices["nvcc_opts"]
-        )
+    def __init__(self, gpuarray):
+        self.gpuarray = gpuarray
+        self.module = self.observation_module = None
         self.functions = {}
-        self._tables = {}
-        self._mapped = {}
-        self._csr = {}
         self.capture_stream = None
-        self.graph_driver = GraphDriver.available()
+        self.drive_table = None
 
     def zeros(self, size):
         return self.gpuarray.zeros(size, dtype=np.float64)
@@ -141,10 +131,26 @@ class CUDA:
         return self.gpuarray.to_gpu(np.ascontiguousarray(array).ravel()).gpudata
 
     def _launch(self, name, count, signature, *fixed, block_size=128):
+        # The leading work count is an int even when a pointer offset or
+        # recording length is 64-bit. Larger data sets must use tiled calls.
+        if not 0 <= count <= 2**31 - 1:
+            raise ValueError(f"DGTD CUDA launch count out of range for {name}: {count}")
         if not count:
             return lambda *args: None
+        drive_slots = {"native_port_lift": 1, "native_network_midpoint": 2}.get(name, 0)
+        if drive_slots:
+            signature += "PPi"
         if name not in self.functions:
-            fun = self.module.get_function(name)
+            module = self.module
+            if name.startswith("observe_"):
+                if self.observation_module is None:
+                    from pycuda.compiler import SourceModule
+
+                    self.observation_module = SourceModule(
+                        Path(__file__).with_name("observations.cu").read_text()
+                    )
+                module = self.observation_module
+            fun = module.get_function(name)
             fun.prepare("i" + signature)
             self.functions[name] = fun
         fun = self.functions[name]
@@ -152,9 +158,15 @@ class CUDA:
         grid = ((int(count) + block[0] - 1) // block[0], 1, 1)
 
         def run(*args):
+            if drive_slots:
+                table = self.drive_table
+                args += table.bind(drive_slots) if table is not None else (0, 0, 0)
             if self.capture_stream is None:
                 fun.prepared_call(grid, block, int(count), *fixed, *args)
             else:
+                self.capture_count += 1
+                if self.capture_count > 8192:
+                    return  # The incomplete graph is discarded before instantiation.
                 fun.prepared_async_call(grid, block, self.capture_stream, int(count), *fixed, *args)
 
         return run
@@ -170,6 +182,51 @@ class CUDA:
             *(getattr(x, "gpudata", x) for x in fixed),
             block_size=block_size,
         )
+
+
+class CUDA(CUDAKernels):
+    group_bulk_components = True
+
+    def ab_tier(self, op, group, state, past1, past2, mean, rhs):
+        width = 6 * op.n
+        size = width * len(group)
+        if size < 65536:
+            from .lts import _components
+
+            args = self.buffer(_components(group, width)), state, past1, past2
+            return (
+                self.ab_kernel("ab_mean", size, "PPPPPii", *args, mean, 1),
+                self.ab_kernel("ab_advance", size, "PPPPPd", *args, rhs),
+            )
+
+        # Full-tier predictions always span one local step. Cross-tier
+        # predictions and registers still use their individual DOF lists.
+        args = self.buffer(group), width, state, past1, past2
+        predict = self.ab_kernel("tier_mean", size, "PiPPPP", *args, mean)
+        advance = self.ab_kernel("tier_step", size, "PiPPPPd", *args, rhs)
+        return lambda phase: predict(), advance
+
+    def __init__(self, updater):
+        import gprMax.config as config
+
+        super().__init__(updater.grid.gpuarray)
+        here = Path(__file__).parent
+        source = (
+            (here / "maxwell.h").read_text(encoding="utf-8")
+            + "\n"
+            + (here / "kernels.cu").read_text()
+        )
+        real = "float" if updater.grid.Ex.dtype == np.float32 else "double"
+        geometry = getattr(updater.grid, "dgtd_geometry", None)
+        if geometry is not None:
+            source = f"#define DG_TILE_NODES {geometry.op.n}\n" + source
+        self.module = updater.source_module(
+            source.replace("YEE_REAL", real), options=config.sim_config.devices["nvcc_opts"]
+        )
+        self._tables = {}
+        self._mapped = {}
+        self._csr = {}
+        self.graph_driver = GraphDriver.available()
 
     def tile_tables(self, op):
         if op not in self._tables:
@@ -301,7 +358,7 @@ class CUDA:
     def csr_buffers(self, matrix):
         key = id(matrix)
         if key not in self._csr:
-            if matrix.nnz > np.iinfo(np.int32).max:
+            if max(matrix.nnz, *matrix.shape) > np.iinfo(np.int32).max:
                 raise ValueError("DGTD coupling matrix exceeds CUDA index range")
             buffers = (
                 self._upload(matrix.indptr.astype(np.int32, copy=False)),
@@ -317,9 +374,13 @@ class CUDA:
         )
 
     def matrix(self, matrix, src, dst, bias=None):
+        rows = matrix.shape[0]
+        # Long reductions pay for the warp shuffle. Keep small projections
+        # and the single-row port path in their original summation order.
+        warp = 32 <= rows <= np.iinfo(np.int32).max // 32 and matrix.nnz >= 64 * rows
         return self._launch(
-            "csr",
-            matrix.shape[0],
+            "csr_warp" if warp else "csr",
+            rows * 32 if warp else rows,
             "PPPPPP",
             *self.csr_buffers(matrix),
             src.gpudata,

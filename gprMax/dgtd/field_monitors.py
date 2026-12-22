@@ -86,6 +86,7 @@ def array_points(obj):
 
 class FieldMonitors:
     def __init__(self, op, backend, state, objects, dt, steps, directory):
+        self.backend = backend
         self.dt = dt
         self.receivers = []
         self.snapshots = {}
@@ -120,9 +121,8 @@ class FieldMonitors:
         if self.projection:
             self.projection.sample(index)
         if index in self.snapshots:
-            data = fields.get() if hasattr(fields, "get") else fields
             for snap in self.snapshots[index]:
-                snap.write(data)
+                snap.write(fields, self.backend)
 
     def write(self, root, count=None):
         root.attrs["nrx"] = len(self.receivers)
@@ -164,10 +164,21 @@ class FieldSnapshot:
         path = Path(directory) / obj.filename
         self.path = path.with_suffix(ext) if path.suffix in (".h5", ".vtkhdf") else path.with_name(path.name + ext)
 
-    def write(self, data):
+    def write(self, data, backend=None):
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
+        sampled = None
+        components = [COMPONENTS.index(field) for field in self.fields]
+        if hasattr(data, "gpudata"):
+            from .cuda_observations import snapshot
+
+            sampled = snapshot(backend, data, self.cells, self.weights, components)
+        elif hasattr(data, "interpolate_snapshot"):
+            sampled = data.interpolate_snapshot(self.cells, self.weights, components)
+
         def interpolate(field):
+            if sampled is not None:
+                return sampled[self.fields.index(field)].reshape(self.shape)
             values = np.einsum("ij,ij->i", data[self.cells, :, COMPONENTS.index(field)], self.weights)
             values[self.cells < 0] = np.nan
             return values.reshape(self.shape)
