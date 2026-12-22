@@ -315,10 +315,11 @@ class AddGrass(GeometryUserObject):
         # Locate the random numbers in the bins created by the 1D vector of
         # probability values, and convert the 1D index back into a x, y index
         # for the original surface.
-        bladesindex = np.unravel_index(
-            np.digitize(A, probability1D),
-            (density.shape[0], density.shape[1]),
-        )
+        # The cumulative sum is rounded to the model precision, so its last
+        # entry can fall just short of one. A draw above that entry belongs to
+        # the final cell rather than to a cell beyond the end of the surface.
+        bladecells = np.minimum(np.digitize(A, probability1D), probability1D.size - 1)
+        bladesindex = np.unravel_index(bladecells, (density.shape[0], density.shape[1]))
 
         # Set the fractal range to minimum and maximum heights of the grass blades
         surface.fractalrange = fractalrange
