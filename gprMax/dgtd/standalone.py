@@ -134,6 +134,7 @@ def _advance(backend, op, medium, children, pml, h5):
         pml_nodes=absorber_nodes,
         other_sources=ports.has_port_source,
         incident_floor_db=medium.rcs_incident_floor_db,
+        nthreads=getattr(backend, "threads", 1),
     )
     pml_stage = pml.bind(backend, state, rhs)
     drive = backend.zeros(1)

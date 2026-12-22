@@ -295,6 +295,7 @@ class DGTDRuntime:
                 pml_nodes=absorber_nodes,
                 other_sources=other_sources,
                 incident_floor_db=region.solver.rcs_incident_floor_db,
+                nthreads=getattr(backend, "threads", 1),
             )
             if any(isinstance(o, (multi.Rx, multi.RxArray, output.Snapshot)) for o in children):
                 directory = config.get_model_config().set_snapshots_dir() / region.id

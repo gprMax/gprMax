@@ -301,7 +301,10 @@ class _SurfaceDFT:
                 self.total = fields.bind_surface_dft(self.indices, len(self.frequencies))
                 self.kernel = self.total.record
             elif hasattr(fields, "gpudata"):
-                self.total, self.kernel = _cuda_surface_dft(self.indices, len(self.frequencies))
+                from .cuda_observations import SurfaceSpectrum
+
+                self.total = SurfaceSpectrum(self.indices, len(self.frequencies))
+                self.kernel = self.total.record
             else:
                 self.total = np.zeros((len(self.frequencies), self.indices.size), complex)
         coeff = (
@@ -421,7 +424,9 @@ class NativeNTFF:
         pml_nodes=(),
         other_sources=False,
         incident_floor_db=-40.0,
+        nthreads=1,
     ):
+        self.nthreads = nthreads
         def named(kind):
             result = {}
             for obj in children:
@@ -480,6 +485,8 @@ class NativeNTFF:
             group.attrs["solver"] = "DGTD"
             group.attrs["wave_speed"] = monitor.speed
             group.attrs["impedance"] = monitor.impedance
+            if hasattr(monitor.total, "validate"):
+                monitor.total.validate()
             device_evaluate = getattr(monitor.total, "evaluate", None)
             if device_evaluate is None or transform.save_surface_dft:
                 currents = monitor.currents()
@@ -545,6 +552,7 @@ class NativeNTFF:
                         origin=monitor.origin,
                         wave_speed=monitor.speed,
                         impedance=monitor.impedance,
+                        nthreads=self.nthreads,
                     )
                 if not np.isfinite(electric).all():
                     raise FloatingPointError("Nonfinite DGTD far field")

@@ -120,3 +120,78 @@ def test_resident_history(cuda, monkeypatch):
             np.column_stack((x[:, 0], current))[10:1150], f, dt, time_offset=10 * dt
         )
         np.testing.assert_allclose(got, expected, atol=3e-20, rtol=1e-12)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("bins", [1, 64, 65, 67])
+def test_surface(cuda, bins, monkeypatch):
+    import gprMax as g
+    from gprMax.dgtd.native_ntff import NativeNTFF
+    from tests.dgtd.test_dgtd_native_ntff import cube
+    from gprMax.ntff.equivalent_currents import evaluate_love_currents
+
+    op = cube()
+    objects = [
+        g.NTFFSurface(p1=(0.11, 0.18, 0.07), p2=(0.91, 0.89, 0.87), id="box"),
+        g.NTFFFrequencyTransform("box", "s", np.linspace(0, 8.3, bins), save_surface_dft=False),
+    ]
+    cpu, gpu = (NativeNTFF(op, objects, 0.02, 6) for _ in range(2))
+    mon = gpu.monitors["s"]
+    rng = np.random.default_rng(33)
+    for key in ("xyz", "normals", "area", "basis", "rows"):
+        setattr(mon, key, np.repeat(getattr(mon, key), 2, axis=0))
+    mon.area *= 0.5
+    assert len(mon.xyz) > 1024
+    rays = rng.normal(size=(13, 3))
+    rays /= np.linalg.norm(rays, axis=1, keepdims=True)
+    old = None
+    for i, scale in enumerate([0.0, 1.0, -0.5, 1.0e-8]):
+        u = scale * rng.normal(size=op.physical_count * op.n * 6)
+        cpu.record(u, 0.02 * i)
+        gpu.record(cuda.buffer(u), 0.02 * i)
+        if i == 0:
+            monkeypatch.setattr(
+                mon.total.sums, "get", lambda *a, **k: pytest.fail("nodal transfer")
+            )
+            if bins == 65:
+                mon.total.capacity = 1024
+        ref = cpu.monitors["s"].currents()
+        stats, first = mon.total.norms(mon)
+        assert first == (i == 0)
+        for j, key in enumerate(("electric_current", "magnetic_current")):
+            x = getattr(ref, key)
+            y = getattr(old, key) if old is not None else x
+            for k, z in enumerate([x, y, x - y]):
+                norm = np.linalg.norm(
+                    (z * np.sqrt(ref.area_weights)[:, None]).reshape(bins, -1), axis=1
+                )
+                np.testing.assert_allclose(stats[:, j, k], norm, atol=3e-15, rtol=1e-12)
+        old = ref
+    expected = evaluate_love_currents(
+        ref, mon.frequencies, rays, origin=mon.origin, wave_speed=mon.speed, impedance=mon.impedance
+    )
+    actual = mon.total.evaluate(mon, rays)
+    np.testing.assert_allclose(actual, expected, atol=1e-12 * np.max(np.abs(expected)), rtol=1e-11)
+    result = mon.currents()
+    for key in ("electric_current", "magnetic_current"):
+        np.testing.assert_allclose(
+            getattr(result, key), np.repeat(getattr(ref, key), 2, axis=1), atol=2e-15
+        )
+    gpu.record(cuda.buffer(np.full_like(u, np.nan)), 0.08)
+    with pytest.raises(FloatingPointError):
+        mon.total.evaluate(mon, rays)
+
+
+@pytest.mark.integration
+@pytest.mark.gpu
+@pytest.mark.slow
+def test_coupled_eigenmode_study_cuda(tmp_path, gpu_device):
+    from tests.dgtd.test_probes_and_studies import _coupled_guide
+
+    opts = dict(method="lts-verlet", geometry_only=False, order=1, pair=True)
+    expected = _coupled_guide(tmp_path, **opts)
+    actual = _coupled_guide(tmp_path, gpu=gpu_device, **opts)
+    for observed, reference in zip(actual, expected, strict=True):
+        np.testing.assert_allclose(
+            observed, reference, rtol=1e-8, atol=1e-10 * np.max(abs(reference))
+        )

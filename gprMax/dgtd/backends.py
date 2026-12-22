@@ -114,31 +114,14 @@ class OpenMP:
         return transfer
 
 
-class CUDA:
-    def __init__(self, updater):
-        import gprMax.config as config
+class CUDAKernels:
+    """Prepared launches and storage shared by the solver and standalone monitors."""
 
-        self.gpuarray = updater.grid.gpuarray
-        here = Path(__file__).parent
-        source = (
-            (here / "maxwell.h").read_text(encoding="utf-8")
-            + "\n"
-            + (here / "kernels.cu").read_text()
-        )
-        real = "float" if updater.grid.Ex.dtype == np.float32 else "double"
-        geometry = getattr(updater.grid, "dgtd_geometry", None)
-        if geometry is not None:
-            source = f"#define DG_TILE_NODES {geometry.op.n}\n" + source
-        self.module = updater.source_module(
-            source.replace("YEE_REAL", real), options=config.sim_config.devices["nvcc_opts"]
-        )
-        self.observation_module = None
+    def __init__(self, gpuarray):
+        self.gpuarray = gpuarray
+        self.module = self.observation_module = None
         self.functions = {}
-        self._tables = {}
-        self._mapped = {}
-        self._csr = {}
         self.capture_stream = None
-        self.graph_driver = GraphDriver.available()
 
     def zeros(self, size):
         return self.gpuarray.zeros(size, dtype=np.float64)
@@ -185,6 +168,30 @@ class CUDA:
             *(getattr(x, "gpudata", x) for x in fixed),
             block_size=block_size,
         )
+
+
+class CUDA(CUDAKernels):
+    def __init__(self, updater):
+        import gprMax.config as config
+
+        super().__init__(updater.grid.gpuarray)
+        here = Path(__file__).parent
+        source = (
+            (here / "maxwell.h").read_text(encoding="utf-8")
+            + "\n"
+            + (here / "kernels.cu").read_text()
+        )
+        real = "float" if updater.grid.Ex.dtype == np.float32 else "double"
+        geometry = getattr(updater.grid, "dgtd_geometry", None)
+        if geometry is not None:
+            source = f"#define DG_TILE_NODES {geometry.op.n}\n" + source
+        self.module = updater.source_module(
+            source.replace("YEE_REAL", real), options=config.sim_config.devices["nvcc_opts"]
+        )
+        self._tables = {}
+        self._mapped = {}
+        self._csr = {}
+        self.graph_driver = GraphDriver.available()
 
     def tile_tables(self, op):
         if op not in self._tables:

@@ -30,6 +30,13 @@ def _drive_end(ports, waves, times, tolerance):
     return end
 
 
+def _relative_change(norm, previous_norm, difference):
+    # Each channel has its own floor at spectral nulls.
+    scale = np.maximum(norm, previous_norm)
+    floor = np.maximum(1e-12 * scale.max(axis=0), np.finfo(float).tiny)
+    return float(np.max(difference / np.maximum(scale, floor)))
+
+
 class ConvergenceMonitor:
     def __init__(self, spec, op, backend, ports, waves, ntff, probes, dt, steps):
         self.spec, self.dt = spec, dt
@@ -148,6 +155,8 @@ class ConvergenceMonitor:
                 self.accumulated[key] = self.accumulated.get(key, 0) + block
                 yield key, self.accumulated[key][..., None]
         for i, surface in enumerate(self.surfaces):
+            if hasattr(getattr(surface, "total", None), "norms"):
+                continue
             currents = surface.currents()
             w = np.sqrt(currents.area_weights)[:, None]
             for name, values in (("J", currents.electric_current), ("M", currents.magnetic_current)):
@@ -166,13 +175,21 @@ class ConvergenceMonitor:
                 change = np.inf
             else:
                 delta = np.linalg.norm(current - old, axis=-1)
-                # Use a channel's band peak as a roundoff floor at spectral nulls.
-                scale = np.maximum(norm, np.linalg.norm(old, axis=-1))
-                floor = np.maximum(1e-12 * scale.max(axis=0), np.finfo(float).tiny)
-                change = max(change, float(np.max(delta / np.maximum(scale, floor))))
+                change = max(change, _relative_change(norm, np.linalg.norm(old, axis=-1), delta))
             if not np.isfinite(current).all() or not np.isfinite(energy):
                 raise FloatingPointError("Nonfinite DGTD field or spectrum during convergence check")
             self.previous[key] = current
+        for surface in self.surfaces:
+            if hasattr(getattr(surface, "total", None), "norms"):
+                norms, first = surface.total.norms(surface)
+                norm, old_norm, delta = norms.transpose(2, 0, 1)
+                excited |= bool(norm.any())
+                if first:
+                    change = np.inf
+                else:
+                    change = max(change, _relative_change(norm, old_norm, delta))
+        if not np.isfinite(energy):
+            raise FloatingPointError("Nonfinite DGTD field or spectrum during convergence check")
         passed = (self.start * self.dt >= self.eligible and excited and self.peak_energy > 0
                   and residual <= self.spec.energy_tolerance and change <= self.spec.dft_tolerance)
         self.streak = self.streak + 1 if passed else 0

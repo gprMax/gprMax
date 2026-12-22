@@ -83,3 +83,110 @@ __global__ void observe_trace(int count, const double *x, const double *freq,
     re=warp_sum(re); im=warp_sum(im);
     if (!lane) out[row] = make_double2(dt*re, dt*im);
 }
+
+__global__ void observe_love(int count, const double2 *nodal, const int *rows,
+    const double *basis, const double *normal, double2 *currents,
+    int n, int width, int points, int first)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count) return;
+    int p = first + i%points;
+    const double2 *u = nodal + size_t(i/points)*width + rows[p]*n*6;
+    double2 field[6] = {};
+    for (int a = 0; a < n; ++a) {
+        double b = basis[size_t(p)*n + a];
+        #pragma unroll
+        for (int c = 0; c < 6; ++c) {
+            field[c].x += b*u[a*6+c].x;
+            field[c].y += b*u[a*6+c].y;
+        }
+    }
+    #pragma unroll
+    for (int c=0; c<6; ++c) {
+        int a=(c+1)%3, b=(c+2)%3, k=c<3 ? 3 : 0;
+        double sign=c<3 ? 1.0 : -1.0;
+        double s=sign*normal[3*p+a], t=sign*normal[3*p+b];
+        currents[6*i+c]=make_double2(s*field[k+b].x-t*field[k+a].x,
+                                     s*field[k+b].y-t*field[k+a].y);
+    }
+}
+
+// Reduce six real components in a fixed order without FP64 atomics.
+// Each block has 128 threads. Only its first thread consumes the result.
+__device__ void reduce_six(double *v)
+{
+    __shared__ double part[6][4];
+    int lane=threadIdx.x%32, warp=threadIdx.x/32;
+    #pragma unroll
+    for (int j=0; j<6; ++j) {
+        double s=warp_sum(v[j]);
+        if (!lane) part[j][warp]=s;
+    }
+    __syncthreads();
+    if (!warp) {
+        #pragma unroll
+        for (int j=0; j<6; ++j)
+            v[j]=warp_sum(lane<4 ? part[j][lane] : 0.);
+    }
+}
+
+struct DGPoint { double x,y,z,w; };
+__global__ void observe_radiation(int count, const double2 *values, const DGPoint *xyz,
+    const double *wave, const double *direction, double2 *out, double impedance,
+    int points, int rays)
+{
+    int f=blockIdx.x/rays;
+    const double *d=direction+3*(blockIdx.x%rays);
+    double k=wave[f], v[6]={};
+    for (int p=threadIdx.x; p<points; p+=blockDim.x) {
+        DGPoint x=xyz[p];
+        double s,c;
+        sincos(k*(x.x*d[0]+x.y*d[1]+x.z*d[2]), &s, &c);
+        const double2 *a=values+6*(f*points+p);
+        // r exp(+ikr) E = -ik/(4 pi) [Z J_transverse - d cross M]
+        #pragma unroll
+        for (int h=0; h<2; ++h) {
+            double j[3],m[3];
+            #pragma unroll
+            for (int i=0; i<3; ++i) {
+                j[i]=h ? a[i].y : a[i].x;
+                m[i]=h ? a[i+3].y : a[i+3].x;
+            }
+            double dot=j[0]*d[0]+j[1]*d[1]+j[2]*d[2];
+            #pragma unroll
+            for (int i=0; i<3; ++i) {
+                int b=(i+1)%3, e=(i+2)%3;
+                double w=x.w*(impedance*(j[i]-dot*d[i])-d[b]*m[e]+d[e]*m[b]);
+                v[2*i] += (h ? c : s)*w;
+                v[2*i+1] += (h ? s : -c)*w;
+            }
+        }
+    }
+    reduce_six(v);
+    if (!threadIdx.x) {
+        double scale=k/12.56637061435917295385;
+        for (int i=0; i<3; ++i)
+            out[3*blockIdx.x+i]=make_double2(scale*v[2*i],scale*v[2*i+1]);
+    }
+}
+
+__global__ void observe_norms(int count, const double2 *now, const double2 *old,
+    const DGPoint *xyz, double *result, int points)
+{
+    double v[6] = {};
+    for (int p=threadIdx.x; p<points; p+=blockDim.x) {
+        int base=6*(blockIdx.x*points+p);
+        #pragma unroll
+        for (int c=0;c<6;++c) {
+            double2 a=now[base+c], b=old[base+c];
+            double x=a.x-b.x, y=a.y-b.y, w=xyz[p].w;
+            int j=c<3 ? 0 : 3;
+            v[j]   += w*(a.x*a.x+a.y*a.y);
+            v[j+1] += w*(b.x*b.x+b.y*b.y);
+            v[j+2] += w*(x*x+y*y);
+        }
+    }
+    reduce_six(v);
+    if (!threadIdx.x)
+        for (int i=0;i<6;++i) result[6*blockIdx.x+i]=v[i];
+}
