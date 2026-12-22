@@ -148,6 +148,7 @@ def _gpr_resample(records: list[TraceRecord], dt: float) -> tuple[list[TraceReco
             source_position=record.source_position,
             receiver_position=record.receiver_position,
             filename=record.filename,
+            receiver_number=record.receiver_number,
         )
         for record in records
     ]
@@ -448,6 +449,8 @@ def export_segy(
         source_path=source_path,
         trace_group=trace_group,
     )
+    if records[0].receiver_number is not None:
+        rxnumber = records[0].receiver_number
     destination = write_segy(
         records,
         destination,

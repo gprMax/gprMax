@@ -248,6 +248,8 @@ def export_seg2(
         source_path=source_path,
         trace_group=trace_group,
     )
+    if records[0].receiver_number is not None:
+        rxnumber = records[0].receiver_number
     destination = write_seg2(
         records,
         destination,

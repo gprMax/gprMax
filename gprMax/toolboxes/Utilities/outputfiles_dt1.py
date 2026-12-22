@@ -383,6 +383,8 @@ def export_dt1(
         source_path=source_path,
         trace_group=trace_group,
     )
+    if records[0].receiver_number is not None:
+        rxnumber = records[0].receiver_number
     dt1_destination, hd_destination, count_scale = write_dt1(
         records,
         dt1_outputfile,
