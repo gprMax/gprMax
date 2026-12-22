@@ -157,10 +157,15 @@ def permittivity_from_apex(
     accounted for.
     """
     depth = float(depth)
+    radius = float(radius)
     if depth <= 0:
         raise ValueError(f"depth must be positive, got {depth}")
+    if radius < 0:
+        raise ValueError(f"radius cannot be negative, got {radius}")
+    if radius >= depth:
+        raise ValueError(f"radius {radius} reaches the surface at depth {depth}")
 
-    path = 2.0 * np.hypot(float(offset) / 2.0, depth) - 2.0 * float(radius)
+    path = 2.0 * np.hypot(float(offset) / 2.0, depth) - 2.0 * radius
     elapsed = float(t_apex_ns) - float(delay_ns)
 
     if elapsed <= 0:
