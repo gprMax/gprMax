@@ -1,6 +1,6 @@
 # WR-90 pyramidal horn
 
-A 22.86 × 10.16 mm vacuum guide feeds a 30 mm PEC flare with a 42 × 32 mm aperture. The common TE10 reference plane lies 12 mm behind the throat. The E-plane is yz, the H-plane is xz and boresight is +z. The Yee model uses 0.635 × 0.635 × 1 mm cells with staircased walls. COMSOL uses quadratic Nédélec elements and a spherical PML.
+A 22.86 × 10.16 mm vacuum guide feeds a 30 mm PEC flare with a 42 × 32 mm aperture. The common TE10 reference plane lies 12 mm behind the throat. The E-plane is yz, the H-plane is xz and boresight is +z. The Yee model uses 0.635 × 0.635 × 1 mm cells with staircased walls. COMSOL uses quadratic Nédélec fields, cubic geometry and a spherical PML.
 
 The standalone DGTD run uses P2 fields, automatic Q2 geometry and LTS-AB3 over 3 ns. The coarse mesh has 21,896 physical tetrahedra and 3,168 in the virtual feed. The walls are planar, so all 25,064 elements are affine. The pilot found no nearby PEC edge to refine. The four-level limit allowed the solver to use 5,004 elements at h, 17,437 at 2h and 2,623 at 4h.
 
@@ -8,15 +8,17 @@ The standalone DGTD run uses P2 fields, automatic Q2 geometry and LTS-AB3 over 3
 
 | Solver | Lowest sampled S11 | Frequency | Largest absolute complex S11 difference from COMSOL | Largest main-beam RMS error |
 | --- | ---: | ---: | ---: | ---: |
-| COMSOL | −39.42 dB | 8.4 GHz | Reference | Reference |
-| gprMax FDTD | −55.30 dB | 8.3 GHz | 0.02127 | 0.142 dB |
-| gprMax DGTD | −39.68 dB | 8.4 GHz | 0.00582 | 0.102 dB |
+| COMSOL | −39.34 dB | 8.4 GHz | Reference | Reference |
+| gprMax FDTD | −55.30 dB | 8.3 GHz | 0.02145 | 0.142 dB |
+| gprMax DGTD | −39.68 dB | 8.4 GHz | 0.00594 | 0.103 dB |
+
+COMSOL excites the rectangular TE10 mode with 1 W. Both gprMax solvers use the fundamental eigenmode. COMSOL refined the mesh at 8.4 GHz from 70,386 to 84,341 tetrahedra. The ten-frequency sweep used that mesh. A further check with 102,250 tetrahedra changed complex S11 by 0.00010 at 8.4 GHz.
 
 The [reflection table](results/s11.csv) contains 41 frequencies per gprMax solver and ten COMSOL samples. The complex error uses only the ten shared frequencies. The circles show individual COMSOL solutions. The minima are taken from each solver's sampled sweep.
 
 ![Directivity in the principal planes from 8 to 12 GHz](figures/patterns.png)
 
-The [angular samples](results/far_field_cuts.csv) give directivity every 5°. For each plane and frequency, the [beam and power table](results/metrics.csv) specifies the angular interval used for the RMS error in dB. The last column above gives the largest of these ten errors. DGTD radiated 97.68–99.10% of the accepted power across the five pattern frequencies. The [run summary](results/summary.json) records the DGTD mesh, step counts and timing alongside the original Yee and COMSOL timings. Those timings cover different machines and solve scopes.
+The [angular samples](results/far_field_cuts.csv) give directivity every 5°. For each plane and frequency, the [beam and power table](results/metrics.csv) specifies the angular interval used for the RMS error in dB. The last column above gives the largest of these ten errors. Integrated radiation was 97.68–99.10% of the accepted power in DGTD and 101.39–103.41% in COMSOL across the five pattern frequencies. The excess above 100% in the lossless model is a numerical power balance error. The [run summary](results/summary.json) separates the COMSOL adaptation, frequency sweep and mesh check times. The Yee and DGTD timings cover different machines and solve scopes.
 
 ## Reproduce the comparison
 

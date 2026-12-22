@@ -18,7 +18,12 @@ from matplotlib.colors import ListedColormap
 from matplotlib.patches import Circle, Rectangle
 
 from testing.dgtd.antenna import STYLES, run_metadata, style_axes, write_summary
-from testing.dgtd.coax_impedance import dg_impedance, renormalize, yee_impedance
+from testing.dgtd.coax_impedance import (
+    dg_impedance,
+    renormalize,
+    vacuum_coax_impedance,
+    yee_impedance,
+)
 
 HERE = Path(__file__).parent
 DATA = HERE / "results"
@@ -75,14 +80,11 @@ def comsol_data(paths):
     for key in ("S11_re", "S11_im"):
         if reference.groupby("Hz")[key].std().max() > 1e-10:
             raise ValueError("COMSOL port reflection varies across angular samples")
+    # The Numeric port exports a modal wave ratio at the annular feed plane.
+    z = vacuum_coax_impedance(P["pin_radius"], P["bore_radius"])
+    s = renormalize(r.S11_re.values + 1j * r.S11_im.values, z, P["reference_ohm"])
     reflection = pd.DataFrame(
-        dict(
-            method="COMSOL",
-            Hz=S_HZ,
-            S11_re=r.S11_re.values,
-            S11_im=r.S11_im.values,
-            native_Z_ohm=P["reference_ohm"],
-        )
+        dict(method="COMSOL", Hz=S_HZ, S11_re=s.real, S11_im=s.imag, native_Z_ohm=z)
     )
     sampled = reference[reference.Hz.isin(PATTERN_HZ)]
     np.testing.assert_allclose(sampled.theta_deg, np.tile(POLAR, len(PATTERN_HZ)))
@@ -170,7 +172,10 @@ def extract(args):
     patterns.to_csv(args.output / "patterns.csv", index=False, lineterminator="\n")
     with h5py.File(args.dgtd) as h:
         edges = port_edges(h["dgtd"])
-    write_summary(args.output, {"dgtd": run_metadata(args.dgtd, S_HZ)})
+    summary = {"dgtd": run_metadata(args.dgtd, S_HZ)}
+    if not args.fem:
+        summary["comsol"] = json.loads((DATA / "summary.json").read_text(encoding="utf-8"))["comsol"]
+    write_summary(args.output, summary)
     if args.fdtd is None:
         with np.load(DATA / "geometry.npz") as mesh:
             feed, patch = mesh["yee_feed"], mesh["yee_patch"]
@@ -295,7 +300,7 @@ if __name__ == "__main__":
         "--dgtd", type=Path, help="Fresh DGTD result with the archived Yee comparison"
     )
     parser.add_argument(
-        "--fem", type=Path, nargs="+", help="Replace the published COMSOL data with local exports"
+        "--fem", type=Path, nargs="+", help="Use raw COMSOL Numeric port exports at the coax TEM impedance"
     )
     parser.add_argument("--output", type=Path, help="Override the output directory")
     args = parser.parse_args()

@@ -33,13 +33,25 @@ The four benchmarks below use the current driver defaults. A P1 pilot evaluates 
 | Benchmark | Final tetrahedra | Curved | Pilot decision | Result |
 | --- | ---: | ---: | --- | --- |
 | [Coax through-line](coaxial_monopole/figures/through.png) | 15,742 | 7,338 | Unchanged mesh | Peak S11 of −109.29 dB and maximum phase error of 0.000454° over 3–6 GHz |
-| [Monopole](coaxial_monopole/figures/monopole.png) | 23,671 | 5,668 | Accepted | Relative field error against COMSOL of 0.047%, 0.582% and 0.274% at 3, 4.5 and 6 GHz |
-| [WR-90 horn](horn/figures/reflection.png) | 25,064 | 0 | No nearby PEC edge | Sampled S11 minimum at 8.4 GHz for DGTD (−39.68 dB) and COMSOL (−39.42 dB) |
-| [Microstrip patch](microstrip_patch/figures/reflection.png) | 34,054 | 3,872 | Accepted | Normalized pattern errors of 0.37–3.00% against COMSOL, with a 50 MHz shift in the sampled S11 minimum |
+| [Monopole](coaxial_monopole/figures/monopole_s11.png) | 23,671 | 5,668 | Accepted | Maximum S11 differences of 0.050 dB and 0.67° from COMSOL. [Pattern errors](coaxial_monopole/figures/monopole.png) of 0.135%, 0.175% and 0.241% at 3, 4.5 and 6 GHz |
+| [WR-90 horn](horn/figures/reflection.png) | 25,064 | 0 | No nearby PEC edge | Sampled S11 minimum at 8.4 GHz for DGTD (−39.68 dB) and COMSOL (−39.34 dB) |
+| [Microstrip patch](microstrip_patch/figures/reflection.png) | 34,054 | 3,872 | Accepted | Normalized pattern errors of 0.32–1.52% against COMSOL, with a 25 MHz shift in the sampled S11 minimum |
 
-The DGTD runs use double precision and Gmsh 4.15.2. All four ran on CUDA and the through-line also ran on OpenMP. The [coaxial](coaxial_monopole/results/summary.json), [horn](horn/results/summary.json) and [patch](microstrip_patch/results/summary.json) summaries give the actual step populations and valid port samples. The CPU and CUDA jobs shared the machine, so the loop times describe these runs only. The independent COMSOL and Yee reference samples are unchanged.
+The DGTD runs use double precision and Gmsh 4.15.2. All four ran on CUDA and the through-line also ran on OpenMP. The [coaxial](coaxial_monopole/results/summary.json), [horn](horn/results/summary.json) and [patch](microstrip_patch/results/summary.json) summaries give the actual step populations and valid port samples. The CPU and CUDA jobs shared the machine, so the loop times describe these runs only. The Yee samples come from the original FDTD runs.
 
 The fixed-spacing sphere, inset refinement, interface and stability controls retain their own configurations for comparisons across parameters. See the case guides for the reproduction flags.
+
+## COMSOL antenna comparisons
+
+COMSOL RF 6.4 uses cubic geometry and quadratic Nédélec fields. The monopole and patch use a [Numeric waveguide port](https://doc.comsol.com/6.4/doc/com.comsol.help.rf/rf_ug_radio_frequency.07.020.html). A boundary mode analysis supplies the fundamental coaxial TEM mode. Both gprMax solvers and COMSOL report S11 at the same plane and **50 Ω** for these antennas. The horn uses the rectangular TE10 mode.
+
+| Antenna | Sweep tetrahedra | Frequencies | Comparison tetrahedra | Largest change in complex S11 |
+| --- | ---: | ---: | ---: | ---: |
+| [Monopole](coaxial_monopole/results/summary.json) | 241,611 | 7 | 200,104 | 0.00019 over three checks |
+| [Patch](microstrip_patch/results/summary.json) | 145,023 | 23 | 113,730 | 0.01170 over six checks |
+| [Horn](horn/results/summary.json) | 84,341 | 10 | 102,250 | 0.00010 at 8.4 GHz |
+
+Each sweep uses a single mesh. We used longest-edge bisection guided by the electric and magnetic fields outside the PML. For each coaxial antenna we solved both adapted meshes again with the Numeric port. The table shows the largest absolute difference between the two complex reflection coefficients at the checked frequencies. The linked summaries record mesh quality, solver residuals and timings.
 
 ## PEC sphere plots
 

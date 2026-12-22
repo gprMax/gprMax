@@ -2,7 +2,7 @@
 
 Both standalone benchmarks start from coarse sizing, use P2 fields with automatic Q2 geometry and run a refinement pilot. LTS-AB3 permits four step sizes. The [run summary](results/summary.json) records the mesh hashes, steps, port checks and timing for each solver.
 
-## Matched through-line
+## Matched through-line S11 and S21
 
 The straight vacuum coax has a 2 mm inner radius and a 4.6 mm bore radius. Its eigenmode ports are 12 mm apart and terminate in 5 mm of axial PML. At the native line impedance, TEM theory gives S11 = 0 and S21 = exp(−j2πfL/c). The 0.7 ns runs use the [same seven frequencies](results/through.csv) from 3 to 6 GHz. The largest reflection is −109.29 dB and the maximum phase error is 0.000454°. The largest departure from 0 dB transmission is 0.0000162 dB.
 
@@ -12,17 +12,42 @@ The pilot kept the 15,742-element mesh, including 7,338 curved tetrahedra. The s
 
 ## Radiating monopole
 
-The monopole extends the pin 12 mm above a 1 mm thick PEC ground disk of radius 14 mm. All three solvers use vacuum and the same feed plane 6 mm below the ground. COMSOL RF 6.4 uses quadratic Nédélec elements and a coaxial lumped port. gprMax FDTD voxelizes the conductors on a 0.5 mm Yee grid and terminates the feed with a virtual waveguide. gprMax DGTD meshes the conductors and uses an eigenmode port backed by PML. The comparison uses a common 49.94 Ω reference. Each φ = 0° field cut is normalized to its peak amplitude. The pilot recommended local refinement. The 1.2 ns DGTD run used the accepted mesh of 23,671 tetrahedra, including 5,668 curved elements.
+The monopole extends the pin 12 mm above a 1 mm thick PEC ground disk of radius 14 mm. All three solvers use vacuum and the same feed plane 6 mm below the ground. COMSOL RF 6.4 uses quadratic Nédélec fields and cubic geometry. A boundary eigenmode analysis at 6 GHz supplies the fundamental TEM mode for its Numeric waveguide port. gprMax FDTD voxelizes the conductors on a 0.5 mm Yee grid and terminates the feed with a virtual waveguide. gprMax DGTD meshes the conductors and uses an eigenmode port backed by PML. The pilot recommended local refinement. The 1.2 ns DGTD run used the accepted mesh of 23,671 tetrahedra, including 5,668 curved elements.
 
-| Solver | S11 at 6 GHz | Relative field error vs COMSOL at 3 / 4.5 / 6 GHz |
-| --- | ---: | ---: |
-| COMSOL | −8.28 dB | Reference |
-| gprMax FDTD | −12.74 dB | 14.50% / 27.36% / 9.54% |
-| gprMax DGTD | −8.15 dB | 0.047% / 0.582% / 0.274% |
+### Monopole S11 at 50 Ω
 
-![Monopole reflection and three normalized radiation cuts against COMSOL](figures/monopole.png)
+The monopole has one port. Its [complex S11](results/monopole_s11.csv) gives the reflection at the feed. The plots show magnitude and unwrapped phase at all seven frequencies.
 
-The field error is the relative L2 norm of the difference in normalized linear amplitudes over 37 angles. Across the seven frequencies, the largest difference in S11 magnitude from COMSOL is 0.127 dB for DGTD and 4.463 dB for FDTD. See the [complex reflection](results/monopole_s11.csv), [angular samples](results/monopole_patterns.csv) and [COMSOL export](results/comsol_monopole_cut.csv).
+![Monopole S11 magnitude and unwrapped phase from 3 to 6 GHz](figures/monopole_s11.png)
+
+| Frequency (GHz) | COMSOL (dB) | gprMax DGTD (dB) | gprMax FDTD (dB) |
+| ---: | ---: | ---: | ---: |
+| 3.0 | −0.921 | −0.936 | −0.665 |
+| 3.5 | −1.821 | −1.810 | −1.086 |
+| 4.0 | −2.704 | −2.711 | −1.825 |
+| 4.5 | −3.207 | −3.206 | −3.128 |
+| 5.0 | −3.898 | −3.932 | −5.367 |
+| 5.5 | −5.698 | −5.746 | −8.906 |
+| 6.0 | −8.209 | −8.159 | −12.756 |
+
+Across the band, gprMax DGTD differs from COMSOL by at most 0.050 dB in magnitude and 0.67° in phase. The maximum magnitude difference for gprMax FDTD is 4.547 dB.
+
+### Radiation patterns
+
+![Normalized monopole radiation patterns at three frequencies](figures/monopole.png)
+
+Each φ = 0° cut is normalized to its own peak. The relative field error compares the normalized linear amplitudes with COMSOL over 37 angles.
+
+| Solver | 3 GHz | 4.5 GHz | 6 GHz |
+| --- | ---: | ---: | ---: |
+| gprMax DGTD | 0.135% | 0.175% | 0.241% |
+| gprMax FDTD | 14.59% | 27.14% | 9.31% |
+
+See the [angular samples](results/monopole_patterns.csv) and [raw COMSOL modal coefficients and fields](results/comsol_monopole_cut.csv).
+
+### Mesh and port checks
+
+Three adaptive refinements at 6 GHz increased the COMSOL mesh from 134,911 to 241,611 tetrahedra. We repeated the three radiation frequencies on the preceding mesh of 200,104 tetrahedra. The largest changes were 0.00019 in complex S11 and 0.0012% in normalized cut amplitude. The [run summary](results/summary.json) gives the mesh quality and results at each check.
 
 Both benchmarks require finite scattering coefficients and valid power waves on every port at all seven requested frequencies. The DGTD HDF5 files also contain frequencies used to track the port mode. The 18 GHz sample lies outside the measurement band and fails the power check. It is flagged in the summary and excluded from every comparison.
 

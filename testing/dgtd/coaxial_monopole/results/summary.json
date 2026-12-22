@@ -136,12 +136,12 @@
       46.22518088485251,
       46.225180884953524
     ],
-    "max_complex_S11_error": 0.15826141583884848,
-    "max_abs_S11_error_dB": 4.46262214367734,
+    "max_complex_S11_error": 0.16110725368979936,
+    "max_abs_S11_error_dB": 4.547105355675125,
     "relative_cut_amplitude_errors": [
-      0.1450408400572696,
-      0.2735563254297105,
-      0.09539283756549781
+      0.1458991105303399,
+      0.27143407626780086,
+      0.09305246919924674
     ]
   },
   "dgtd": {
@@ -191,12 +191,136 @@
       "reason": "accepted",
       "elapsed_seconds": 16.632281199999852
     },
-    "max_complex_S11_error": 0.01007285108127969,
-    "max_abs_S11_error_dB": 0.12721197575682908,
+    "max_complex_S11_error": 0.005866599337967872,
+    "max_abs_S11_error_dB": 0.049965753420565306,
     "relative_cut_amplitude_errors": [
-      0.0004722832694428622,
-      0.005818204809866154,
-      0.002735857382746038
+      0.001349411771228652,
+      0.0017467508154275818,
+      0.0024096098291695304
     ]
-  }
+  },
+  "comsol": {
+    "version": "6.4.0.293",
+    "field_order": 2,
+    "geometry_shape": "cubic Lagrange",
+    "method": "Longest-edge bisection, combined electric and magnetic field indicator",
+    "marked_fraction": 0.02,
+    "indicator_radius_mm": 40,
+    "seed_size_mm": {
+      "hmax": 3.9,
+      "hmin": 0.3,
+      "pin_hmax": 0.45,
+      "pin_hmin": 0.15
+    },
+    "linearized_elements": 0,
+    "levels": [
+      {
+        "level": 0,
+        "tetrahedra": 134911,
+        "min_relative_jacobian": 0.79228917,
+        "min_curved_skewness": 0.21144716,
+        "adaptation_frequency_Hz": 6000000000,
+        "adaptation_dofs": 1104776
+      },
+      {
+        "level": 1,
+        "tetrahedra": 166077,
+        "min_relative_jacobian": 0.67230616,
+        "min_curved_skewness": 0.12383303,
+        "adaptation_frequency_Hz": 6000000000,
+        "adaptation_dofs": 1310414
+      },
+      {
+        "level": 2,
+        "tetrahedra": 200104,
+        "min_relative_jacobian": 0.67230616,
+        "min_curved_skewness": 0.07196592,
+        "adaptation_frequency_Hz": 6000000000,
+        "adaptation_dofs": 1530802,
+        "boundary_dofs": 2824,
+        "sweep_dofs": 1530803,
+        "mode_frequency_Hz": 6000000000,
+        "effective_index_re": 1.0000000000000075,
+        "effective_index_im": 1.7072759591591708e-18,
+        "max_LinErr": 0.0096,
+        "max_LinRes": 2.4e-05
+      },
+      {
+        "level": 3,
+        "tetrahedra": 241611,
+        "min_relative_jacobian": 0.67230616,
+        "min_curved_skewness": 0.0496897,
+        "adaptation_frequency_Hz": 6000000000,
+        "adaptation_dofs": 1800238,
+        "boundary_dofs": 2824,
+        "sweep_dofs": 1800239,
+        "mode_frequency_Hz": 6000000000,
+        "effective_index_re": 1.0000000000000677,
+        "effective_index_im": 1.707275959139228e-18,
+        "max_LinErr": 0.0097,
+        "max_LinRes": 2.4e-05
+      }
+    ],
+    "sweep_level": 3,
+    "sweep_mesh": "adaptmesh3",
+    "sweep_frequencies": 7,
+    "sweep_cores": 8,
+    "verification_cores": 8,
+    "adaptation_cores": 4,
+    "adaptation_batch_seconds": 223,
+    "sweep_batch_seconds": 307,
+    "verification_batch_seconds": 152,
+    "mesh_source": "RF adaptation with a coaxial lumped feed. Both meshes were then solved with a Numeric waveguide port for the reported comparison.",
+    "port": {
+      "type": "Numeric",
+      "mode": "fundamental coaxial TEM",
+      "analysis": "Boundary Mode Analysis",
+      "incident_power_W": 1.0,
+      "mode_frequency_Hz": 6000000000,
+      "feed_z_mm": -6.0,
+      "pin_radius_mm": 2.0,
+      "bore_radius_mm": 4.6,
+      "line_impedance_ohm": 49.93997464447012,
+      "reference_ohm": 50.0
+    },
+    "verification": {
+      "levels": [
+        2,
+        3
+      ],
+      "field_metric": "Relative L2 change in normalized total field, percent",
+      "rows": [
+        {
+          "Hz": 3000000000,
+          "sweep_S11_re": -0.2854219148333498,
+          "sweep_S11_im": -0.8528989201436746,
+          "comparison_S11_re": -0.285472803151694,
+          "comparison_S11_im": -0.8528599006566574,
+          "abs_complex_change": 6.41259800002293e-05,
+          "field_change": 0.00043684029040470487
+        },
+        {
+          "Hz": 4500000000,
+          "sweep_S11_re": -0.686389619080239,
+          "sweep_S11_im": -0.08219241562811187,
+          "comparison_S11_re": -0.6863443980760445,
+          "comparison_S11_im": -0.08209642789180409,
+          "abs_complex_change": 0.00010610647832177034,
+          "field_change": 0.0007542943613295252
+        },
+        {
+          "Hz": 6000000000,
+          "sweep_S11_re": 0.25998161570649453,
+          "sweep_S11_im": 0.2888866246316677,
+          "comparison_S11_re": 0.260091060496354,
+          "comparison_S11_im": 0.2887374356663312,
+          "abs_complex_change": 0.00018502840161866717,
+          "field_change": 0.0011982622097987947
+        }
+      ]
+    },
+    "max_LinErr": 0.0097,
+    "max_LinRes": 2.4e-05
+  },
+  "reference_ohm": 50.0
 }

@@ -1393,21 +1393,31 @@ pattern shape. Absolute gain requires a power normalization.
    plt.show()
 
 The printed reflection uses the numerical port impedance. The archived
-comparison below uses a common 49.94 Ω reference for all three solvers. COMSOL uses
-quadratic frequency-domain Nédélec elements and a coaxial lumped port.
+comparison below uses a common 50 Ω reference for all three solvers. COMSOL uses
+quadratic Nédélec fields and cubic geometry. A boundary mode analysis
+at 6 GHz supplies the fundamental TEM mode of the coax to its Numeric
+waveguide port. The gprMax solvers compute their own port modes.
 gprMax FDTD maps the same conductor dimensions to a 0.5 mm Yee grid.
 Across seven frequencies, the largest differences from COMSOL in
-:math:`|S_{11}|` expressed in dB are 4.46 dB for FDTD and 0.13 dB for
+:math:`|S_{11}|` expressed in dB are 4.55 dB for FDTD and 0.050 dB for
 DGTD. Each radiation cut is normalized to its own maximum. At 3, 4.5
 and 6 GHz the relative :math:`L^2` errors in linear cut amplitude are
-14.50%, 27.36% and 9.54% for FDTD and 0.047%, 0.582% and 0.274% for DGTD.
+14.59%, 27.14% and 9.31% for FDTD and 0.135%, 0.175% and 0.241% for DGTD.
+The :download:`mesh comparison <../../testing/dgtd/coaxial_monopole/results/summary.json>`
+records three adaptive refinements at 6 GHz and checks at all three
+radiation frequencies.
+
+.. figure:: ../../testing/dgtd/coaxial_monopole/figures/monopole_s11.png
+   :alt: Magnitude and unwrapped phase of monopole S11 from 3 to 6 GHz.
+
+   Monopole :math:`S_{11}` at the 50 Ω feed plane. The seven frequencies
+   are identical for COMSOL, gprMax FDTD and gprMax DGTD.
 
 .. figure:: ../../testing/dgtd/coaxial_monopole/figures/monopole.png
-   :alt: Feed reflection and normalized monopole patterns from COMSOL, gprMax FDTD and gprMax DGTD.
+   :alt: Normalized monopole patterns from COMSOL, gprMax FDTD and gprMax DGTD.
 
-   Reflection at the feed and total electric-field magnitude in the
-   :math:`\phi=0^\circ` plane. The S-parameter panel includes all seven
-   solved COMSOL frequencies.
+   Normalized electric-field magnitude in the :math:`\phi=0^\circ`
+   plane at 3, 4.5 and 6 GHz.
 
 Inspect the :download:`complex reflection samples <../../testing/dgtd/coaxial_monopole/results/monopole_s11.csv>`,
 :download:`angular samples <../../testing/dgtd/coaxial_monopole/results/monopole_patterns.csv>`
@@ -1423,6 +1433,9 @@ the substrate. COMSOL and gprMax DGTD build the antenna from the same
 :download:`solid dimensions <../../testing/dgtd/microstrip_patch/geometry.json>`.
 gprMax FDTD maps those dimensions to a 0.5 mm Yee grid. The feed
 cross-sections show how the three solvers represent the circular bore.
+All three solvers excite the fundamental coaxial mode. COMSOL uses
+a Numeric waveguide port with a boundary mode analysis at 3.7 GHz.
+We convert the reflected wave ratios to a common 50 Ω reference.
 The pilot refined the P2/Q2 model from 32,267 to 34,054 tetrahedra,
 including 3,872 curved elements. The LTS-AB3 solve used four local
 step sizes over 5 ns. Run either gprMax solver from the repository root.
@@ -1437,25 +1450,33 @@ step sizes over 5 ns. Run either gprMax solver from the repository root.
 
    The feed lies at the cross in the top view. The circles in the three
    port views mark the specified radii of the pin and shield bore.
+   The COMSOL view joins the corner vertices of the cubic mesh.
    The DGTD view traces the quadratic edges of the solved mesh.
 
 .. figure:: ../../testing/dgtd/microstrip_patch/figures/reflection.png
    :alt: Input reflection for COMSOL, gprMax FDTD and gprMax DGTD across 3 to 5.5 GHz.
 
    The solvers report reflection at the same feed plane and 50 Ω
-   reference impedance. The lowest sampled reflection is −29.43 dB at
-   3.675 GHz in COMSOL, −20.93 dB at 3.700 GHz in gprMax FDTD and
+   reference impedance. The lowest sampled reflection is −35.36 dB at
+   3.700 GHz in COMSOL, −20.93 dB at 3.700 GHz in gprMax FDTD and
    −38.48 dB at 3.725 GHz in gprMax DGTD. Over all 23 frequencies
-   the RMS difference in complex reflection from COMSOL is 0.1103
-   for gprMax FDTD and 0.1363 for gprMax DGTD.
+   the RMS difference in complex reflection from COMSOL is 0.0761
+   for gprMax FDTD and 0.0768 for gprMax DGTD.
+
+COMSOL used 145,023 tetrahedra after three refinements at 3.7 GHz.
+Repeating six samples on the preceding mesh gave a maximum change
+in complex :math:`S_{11}` of 0.00084 near the minimum and a change of
+0.01170 at 5.5 GHz.
+The :download:`mesh comparison <../../testing/dgtd/microstrip_patch/results/summary.json>`
+lists each check.
 
 .. figure:: ../../testing/dgtd/microstrip_patch/figures/patterns.png
    :alt: Principal-plane radiation patterns from all three solvers at three frequencies.
 
    Total far-field magnitude in the xz and yz planes. Each pair of cuts
    shares a normalization at a given frequency. At 3.75 GHz the relative
-   :math:`L^2` difference from COMSOL over both cuts is 1.88% for gprMax
-   FDTD and 0.54% for gprMax DGTD. The
+   :math:`L^2` difference from COMSOL over both cuts is 1.69% for gprMax
+   FDTD and 0.39% for gprMax DGTD. The
    :download:`angular samples <../../testing/dgtd/microstrip_patch/results/patterns.csv>`
    contain eleven frequencies. The
    :download:`complex reflection samples <../../testing/dgtd/microstrip_patch/results/s11.csv>`

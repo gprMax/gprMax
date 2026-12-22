@@ -196,6 +196,73 @@ def test_coax_fed_antenna_samples(case, prefix, nfreq, ncuts, nangles):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    "case,filename",
+    [("microstrip_patch", "s11.csv"), ("coaxial_monopole", "monopole_s11.csv"), ("horn", "s11.csv")],
+)
+def test_comsol_reference_matches_checked_mesh(case, filename):
+    fem = antenna_summary(case)["comsol"]
+    assert fem["field_order"] == 2 and fem["geometry_shape"] == "cubic Lagrange"
+    assert fem["linearized_elements"] == 0
+    levels = pd.DataFrame(fem["levels"])
+    assert len(levels) >= 3 and (np.diff(levels.tetrahedra) > 0).all()
+    assert (np.diff(levels.adaptation_dofs) > 0).all()
+    assert (levels.min_relative_jacobian > 0).all() and (levels.min_curved_skewness > 0).all()
+    check = fem["verification"]
+    assert check["levels"] == [len(levels) - 2, len(levels) - 1]
+    assert fem["sweep_level"] in check["levels"]
+    data = pd.read_csv(ROOT / case / "results" / filename).rename(
+        columns={
+            "solver": "method",
+            "frequency_Hz": "Hz",
+            "S11_real": "S11_re",
+            "S11_imag": "S11_im",
+        }
+    )
+    reference = data[data.method == "COMSOL"].set_index("Hz")
+    assert len(reference) == fem["sweep_frequencies"]
+    assert 0 <= fem["max_LinErr"] <= 0.01 and 0 <= fem["max_LinRes"] < 0.001
+    verification = pd.DataFrame(check["rows"]).set_index("Hz")
+    assert verification.index.is_unique
+    reflection = reference.S11_re + 1j * reference.S11_im
+    measured = verification.sweep_S11_re + 1j * verification.sweep_S11_im
+    control = verification.comparison_S11_re + 1j * verification.comparison_S11_im
+    np.testing.assert_allclose(reflection.loc[measured.index], measured, atol=1e-13, rtol=0)
+    np.testing.assert_allclose(abs(measured - control), verification.abs_complex_change, atol=1e-13)
+    if case == "horn":
+        assert fem["port"]["mode"] == "TE10" and 8.4e9 in verification.index
+        assert verification.abs_sweep_minus_pilot.max() < 1e-5
+    else:
+        assert fem["port"]["type"] == "Numeric" and fem["port"]["reference_ohm"] == 50.0
+        assert fem["port"]["mode_frequency_Hz"] in verification.index
+        assert len(verification) >= 3 and np.isfinite(verification.field_change).all()
+        assert (verification.field_change >= 0).all()
+        modes = levels.loc[check["levels"]]
+        assert (modes.boundary_dofs > 0).all()
+        index = modes.effective_index_re + 1j * modes.effective_index_im
+        np.testing.assert_allclose(index, 1, atol=1e-3)
+
+
+@pytest.mark.unit
+def test_coaxial_waveguide_references():
+    from testing.dgtd.coax_impedance import renormalize, vacuum_coax_impedance
+
+    z = vacuum_coax_impedance(2.0, 4.6)
+    assert z == pytest.approx(50.0, rel=0.002)
+    patch = pd.read_csv(ROOT / "microstrip_patch/results/s11.csv")
+    np.testing.assert_allclose(patch[patch.method == "COMSOL"].native_Z_ohm, z)
+    folder = ROOT / "coaxial_monopole" / "results"
+    raw = np.loadtxt(folder / "comsol_monopole_cut.csv", delimiter=",", comments="%")
+    assert raw.shape == (7 * 37, 10) and np.isfinite(raw).all()
+    samples = raw[::37]
+    table = pd.read_csv(folder / "monopole_s11.csv")
+    rows = table[table.method == "COMSOL"]
+    np.testing.assert_allclose(rows.Hz, samples[:, 0])
+    expected = renormalize(samples[:, 2] + 1j * samples[:, 3], z, 50.0)
+    np.testing.assert_allclose(rows.S11_re + 1j * rows.S11_im, expected, atol=1e-13, rtol=0)
+
+
+@pytest.mark.unit
 def test_horn_sampled_errors():
     folder = ROOT / "horn" / "results"
     s = pd.read_csv(folder / "s11.csv").set_index("frequency_Hz")

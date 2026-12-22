@@ -15,7 +15,7 @@ from scipy.constants import c
 
 from testing.dgtd.antenna import STYLES, run_metadata, style_axes, write_summary
 from testing.dgtd.coaxial_monopole.spectra import BAND, db, load
-from testing.dgtd.coax_impedance import renormalize
+from testing.dgtd.coax_impedance import renormalize, vacuum_coax_impedance
 
 
 DATA = Path(__file__).resolve().parent / "results"
@@ -83,7 +83,9 @@ def from_runs(folder, include_through, dgtd_only=False):
         )
     else:
         samples.append(pd.read_csv(DATA / "through.csv", float_precision="round_trip"))
-    reference_s = reference[:, 0, 2] + 1j * reference[:, 0, 3]
+    reference_s = renormalize(
+        reference[:, 0, 2] + 1j * reference[:, 0, 3], vacuum_coax_impedance(2.0, 4.6), 50.0
+    )
     field = np.linalg.norm(reference[:, :, 4::2] + 1j * reference[:, :, 5::2], axis=2)
     field /= field.max(axis=1, keepdims=True)
     methods = {"COMSOL": (reference_s, field[[0, 3, 6]])}
@@ -96,7 +98,7 @@ def from_runs(folder, include_through, dgtd_only=False):
         (s,), impedance, meta, cuts = load(folder / (case + ".h5"), modes)
         if case == "dgtd":
             meta.update(run_metadata(folder / "dgtd.h5", BAND))
-        s = renormalize(s, impedance, 49.94)
+        s = renormalize(s, impedance, 50.0)
         methods[label] = s, cuts
         metadata[case] = dict(
             meta,
@@ -160,20 +162,34 @@ def plot(through, reflection, patterns, output):
     fig.savefig(output / "through.png", dpi=160)
     plt.close(fig)
 
-    fig, axes = plt.subplots(1, 4, figsize=(13, 3.6), layout="constrained")
+    fig, axes = plt.subplots(1, 2, figsize=(10.2, 3.8), layout="constrained")
     for label, style in STYLES.items():
-        rows = reflection[reflection.method == label]
-        s = rows.S11_re + 1j * rows.S11_im
-        axes[0].plot(rows.Hz / 1e9, db(s), **style, label=label)
-        for ax, (frequency, rows) in zip(
-            axes[1:], patterns[patterns.method == label].groupby("Hz")
-        ):
-            ax.plot(rows.theta_deg, db(rows.normalized_E), **style, markevery=3)
+        rows = reflection[reflection.method == label].sort_values("Hz")
+        s11 = rows.S11_re + 1j * rows.S11_im
+        frequency = rows.Hz / 1e9
+        axes[0].plot(frequency, db(s11), **style, label=label)
+        axes[1].plot(frequency, np.rad2deg(np.unwrap(np.angle(s11))), **style)
+    for ax, title, ylabel in zip(
+        axes,
+        ("S₁₁ magnitude", "S₁₁ phase"),
+        ("Reflection (dB)", "Unwrapped phase (°)"),
+    ):
+        ax.set_title(title, loc="left", weight="bold", fontsize=11)
+        ax.set(xlabel="Frequency (GHz)", ylabel=ylabel, xticks=BAND / 1e9)
+    style_axes(axes)
+    fig.legend(
+        *axes[0].get_legend_handles_labels(), ncol=3, loc="outside upper center", frameon=False
+    )
+    fig.savefig(output / "monopole_s11.png", dpi=160)
+    plt.close(fig)
+
+    fig, axes = plt.subplots(1, 3, figsize=(11.6, 3.6), layout="constrained")
+    for label, style in STYLES.items():
+        for ax, (frequency, rows) in zip(axes, patterns[patterns.method == label].groupby("Hz")):
+            ax.plot(rows.theta_deg, db(rows.normalized_E), **style, label=label, markevery=3)
             ax.set_title(f"{frequency / 1e9:g} GHz", loc="left", weight="bold", fontsize=11)
             ax.set(xlabel="Polar angle (°)", xticks=[0, 45, 90, 135, 180], ylim=(-40, 2))
-    axes[0].set_title("Input reflection", loc="left", weight="bold", fontsize=11)
-    axes[0].set(xlabel="Frequency (GHz)", ylabel="|S₁₁| (dB)", xticks=[3, 4, 5, 6])
-    axes[1].set_ylabel("Normalized field (dB)")
+    axes[0].set_ylabel("Normalized field (dB)")
     style_axes(axes)
     fig.legend(
         *axes[0].get_legend_handles_labels(), ncol=3, loc="outside upper center", frameon=False
