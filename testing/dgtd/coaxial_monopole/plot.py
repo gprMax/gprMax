@@ -13,27 +13,31 @@ import numpy as np
 import pandas as pd
 from scipy.constants import c
 
+from testing.dgtd.antenna import STYLES, run_metadata, style_axes, write_summary
 from testing.dgtd.coaxial_monopole.spectra import BAND, db, load
 from testing.dgtd.coax_impedance import renormalize
 
 
-DATA = Path(__file__).resolve().parent
-STYLES = {"COMSOL": "k-", "gprMax FDTD": "C1-.", "gprMax DGTD": "C0--"}
+DATA = Path(__file__).resolve().parent / "results"
 
 
-def from_runs(folder, include_through):
-    reference = np.loadtxt(DATA / "comsol_monopole_cut.csv", delimiter=",", comments="%").reshape(7, 37, 10)
+def from_runs(folder, include_through, dgtd_only=False):
+    reference = np.loadtxt(DATA / "comsol_monopole_cut.csv", delimiter=",", comments="%").reshape(
+        7, 37, 10
+    )
     np.testing.assert_allclose(reference[:, 0, 0], BAND)
     np.testing.assert_allclose(reference[:, :, 1], np.tile(np.arange(0, 181, 5), (7, 1)))
     if not np.isfinite(reference).all():
         raise ValueError("Incomplete COMSOL export")
     theory = np.exp(-2j * np.pi * BAND * 0.012 / c)
-    samples, meshes, metadata = [], [], {}
+    samples, meshes = [], []
+    metadata = json.loads((DATA / "summary.json").read_text(encoding="utf-8"))
     for backend in ("cpu", "cuda") if include_through else ():
         case = "through_" + backend
         (s11, s21), _, meta, _ = load(folder / (case + ".h5"))
         metadata[case] = dict(
-            meta,
+            run_metadata(folder / (case + ".h5"), BAND),
+            line_impedance_ohm=meta["line_impedance_ohm"],
             max_S11_dB=float(db(s11).max()),
             max_abs_S21_error_dB=float(np.max(abs(db(s21)))),
             max_phase_error_deg=float(np.max(abs(np.angle(s21 / theory, deg=True)))),
@@ -56,13 +60,29 @@ def from_runs(folder, include_through):
     if include_through:
         if meshes[0] != meshes[1]:
             raise ValueError("CPU and CUDA through-lines use different meshes")
-        if metadata["through_cpu"]["order"] != metadata["through_cuda"]["order"]:
-            raise ValueError("CPU and CUDA through-lines use different polynomial orders")
-        delta = samples[1].filter(regex="^S[12]1_").to_numpy() - samples[0].filter(regex="^S[12]1_").to_numpy()
-        metadata["through_backend_max_complex_delta"] = float(abs(delta[:, ::2] + 1j * delta[:, 1::2]).max())
+        for field in (
+            "order",
+            "geometry_order",
+            "time_integrator",
+            "integration_dt_s",
+            "stride_counts",
+        ):
+            if metadata["through_cpu"][field] != metadata["through_cuda"][field]:
+                raise ValueError(f"CPU and CUDA through-lines differ in {field}")
+        if (metadata["through_cpu"]["backend"], metadata["through_cuda"]["backend"]) != (
+            "OpenMP",
+            "CUDA",
+        ):
+            raise ValueError("Expected one OpenMP and one CUDA through-line")
+        delta = (
+            samples[1].filter(regex="^S[12]1_").to_numpy()
+            - samples[0].filter(regex="^S[12]1_").to_numpy()
+        )
+        metadata["through_backend_max_complex_delta"] = float(
+            abs(delta[:, ::2] + 1j * delta[:, 1::2]).max()
+        )
     else:
-        samples.append(pd.read_csv(DATA / "through.csv"))
-        metadata["through_data"] = "Published reference in testing/dgtd/coaxial_monopole/through.csv"
+        samples.append(pd.read_csv(DATA / "through.csv", float_precision="round_trip"))
     reference_s = reference[:, 0, 2] + 1j * reference[:, 0, 3]
     field = np.linalg.norm(reference[:, :, 4::2] + 1j * reference[:, :, 5::2], axis=2)
     field /= field.max(axis=1, keepdims=True)
@@ -71,7 +91,11 @@ def from_runs(folder, include_through):
         ("gprMax FDTD", "fdtd", folder / "monopole_feed.modes.h5"),
         ("gprMax DGTD", "dgtd", None),
     ):
+        if dgtd_only and case == "fdtd":
+            continue
         (s,), impedance, meta, cuts = load(folder / (case + ".h5"), modes)
+        if case == "dgtd":
+            meta.update(run_metadata(folder / "dgtd.h5", BAND))
         s = renormalize(s, impedance, 49.94)
         methods[label] = s, cuts
         metadata[case] = dict(
@@ -79,76 +103,115 @@ def from_runs(folder, include_through):
             max_complex_S11_error=float(abs(s - reference_s).max()),
             max_abs_S11_error_dB=float(abs(db(s) - db(reference_s)).max()),
             relative_cut_amplitude_errors=(
-                np.linalg.norm(cuts - field[[0, 3, 6]], axis=1) / np.linalg.norm(field[[0, 3, 6]], axis=1)
+                np.linalg.norm(cuts - field[[0, 3, 6]], axis=1)
+                / np.linalg.norm(field[[0, 3, 6]], axis=1)
             ).tolist(),
         )
     reflection, patterns = [], []
+    if dgtd_only:
+        for frames, name in ((reflection, "monopole_s11"), (patterns, "monopole_patterns")):
+            old = pd.read_csv(DATA / (name + ".csv"), float_precision="round_trip")
+            frames.append(old[old.method != "gprMax DGTD"])
     for method, (s, cuts) in methods.items():
+        if dgtd_only and method != "gprMax DGTD":
+            continue
         reflection.append(pd.DataFrame(dict(method=method, Hz=BAND, S11_re=s.real, S11_im=s.imag)))
         for i, cut in zip((0, 3, 6), cuts):
             patterns.append(
-                pd.DataFrame(dict(method=method, Hz=BAND[i], theta_deg=reference[i, :, 1], normalized_E=cut))
+                pd.DataFrame(
+                    dict(method=method, Hz=BAND[i], theta_deg=reference[i, :, 1], normalized_E=cut)
+                )
             )
     return (pd.concat(samples), pd.concat(reflection), pd.concat(patterns)), metadata
 
 
 def plot(through, reflection, patterns, output):
-    fig, axes = plt.subplots(1, 3, figsize=(11, 3.5), layout="constrained")
+    fig, axes = plt.subplots(1, 3, figsize=(11.6, 3.55), layout="constrained")
     for case, rows in through.groupby("case"):
         freq = rows.Hz / 1e9
         s11 = rows.S11_re + 1j * rows.S11_im
         s21 = rows.S21_re + 1j * rows.S21_im
         theory = rows.theory_S21_re + 1j * rows.theory_S21_im
-        style, label = ("C0o-", "gprMax DGTD (Cython)") if case.endswith("cpu") else ("C0x--", "gprMax DGTD (CUDA)")
+        cpu = case.endswith("cpu")
         for ax, values in zip(axes, (db(s11), db(s21), np.angle(s21 / theory, deg=True))):
-            ax.plot(freq, values, style, label=label, ms=6, markerfacecolor="none")
+            ax.plot(
+                freq,
+                values,
+                "o-" if cpu else "x",
+                label="OpenMP" if cpu else "CUDA",
+                ms=8 if cpu else 5,
+                mfc="white",
+                mew=1.5,
+                color="#007972" if cpu else "#172f48",
+            )
     for ax in axes[1:]:
-        ax.axhline(0, color="black", ls=":", label="TEM theory")
-    for ax, ylabel in zip(axes, ("Reflection (dB)", "Transmission (dB)", "Phase error from TEM (°)")):
-        ax.set(xlabel="Frequency (GHz)", ylabel=ylabel)
-        ax.grid(alpha=0.25)
-    axes[1].legend()
-    fig.savefig(output / "through.png", dpi=150)
+        ax.axhline(0, color="#bf5221", ls="--", label="Ideal TEM")
+    for ax, title, label in zip(
+        axes,
+        ("Reflection", "Transmission", "Phase error against TEM"),
+        ("|S₁₁| (dB)", "|S₂₁| (dB)", "Phase difference (°)"),
+    ):
+        ax.set(xlabel="Frequency (GHz)", ylabel=label, xticks=[3, 4, 5, 6])
+        ax.set_title(title, loc="left", weight="bold", fontsize=11)
+    style_axes(axes)
+    fig.legend(
+        *axes[1].get_legend_handles_labels(), ncol=3, loc="outside upper center", frameon=False
+    )
+    fig.savefig(output / "through.png", dpi=160)
     plt.close(fig)
 
-    fig, axes = plt.subplots(1, 4, figsize=(13, 3.5), layout="constrained")
+    fig, axes = plt.subplots(1, 4, figsize=(13, 3.6), layout="constrained")
     for label, style in STYLES.items():
         rows = reflection[reflection.method == label]
         s = rows.S11_re + 1j * rows.S11_im
-        axes[0].plot(rows.Hz / 1e9, db(s), style, marker=".", label=label)
-        for ax, (frequency, rows) in zip(axes[1:], patterns[patterns.method == label].groupby("Hz")):
-            ax.plot(rows.theta_deg, db(rows.normalized_E), style)
-            ax.set(
-                title=f"{frequency / 1e9:g} GHz",
-                xlabel="Polar angle (°)",
-                ylabel="Normalized field (dB)",
-                ylim=(-40, 2),
-            )
-    axes[0].set(xlabel="Frequency (GHz)", ylabel="Reflection (dB)")
-    axes[0].legend()
-    for ax in axes:
-        ax.grid(alpha=0.25)
-    fig.savefig(output / "monopole.png", dpi=150)
+        axes[0].plot(rows.Hz / 1e9, db(s), **style, label=label)
+        for ax, (frequency, rows) in zip(
+            axes[1:], patterns[patterns.method == label].groupby("Hz")
+        ):
+            ax.plot(rows.theta_deg, db(rows.normalized_E), **style, markevery=3)
+            ax.set_title(f"{frequency / 1e9:g} GHz", loc="left", weight="bold", fontsize=11)
+            ax.set(xlabel="Polar angle (°)", xticks=[0, 45, 90, 135, 180], ylim=(-40, 2))
+    axes[0].set_title("Input reflection", loc="left", weight="bold", fontsize=11)
+    axes[0].set(xlabel="Frequency (GHz)", ylabel="|S₁₁| (dB)", xticks=[3, 4, 5, 6])
+    axes[1].set_ylabel("Normalized field (dB)")
+    style_axes(axes)
+    fig.legend(
+        *axes[0].get_legend_handles_labels(), ncol=3, loc="outside upper center", frameon=False
+    )
+    fig.savefig(output / "monopole.png", dpi=160)
     plt.close(fig)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--runs", type=Path, help="Directory containing dgtd.h5, fdtd.h5 and the exported Yee port fields"
+        "--runs",
+        type=Path,
+        help="Directory containing dgtd.h5, fdtd.h5 and the exported Yee port fields",
     )
-    parser.add_argument("--through", action="store_true", help="Also extract the two through-line runs")
-    parser.add_argument("--output", type=Path, default=Path("figures/coaxial_monopole"))
+    parser.add_argument(
+        "--through", action="store_true", help="Also extract the two through-line runs"
+    )
+    parser.add_argument("--output", type=Path, help="Override the output directory")
+    parser.add_argument(
+        "--dgtd-only",
+        action="store_true",
+        help="Reuse the archived Yee and COMSOL samples with --runs",
+    )
     args = parser.parse_args()
-    if args.through and not args.runs:
-        parser.error("--through requires --runs")
+    if (args.through or args.dgtd_only) and not args.runs:
+        parser.error("--through and --dgtd-only require --runs")
+    if args.output is None:
+        args.output = args.runs / "comparison" if args.runs else Path("figures/coaxial_monopole")
     args.output.mkdir(exist_ok=True, parents=True)
     names = ("through", "monopole_s11", "monopole_patterns")
     if args.runs:
-        tables, metadata = from_runs(args.runs, args.through)
-        (args.output / "summary.json").write_text(json.dumps(metadata, indent=2) + "\n")
+        tables, metadata = from_runs(args.runs, args.through, args.dgtd_only)
+        write_summary(args.output, metadata)
         for name, frame in zip(names, tables):
-            frame.to_csv(args.output / (name + ".csv"), index=False)
+            frame.to_csv(args.output / (name + ".csv"), index=False, lineterminator="\n")
     else:
-        tables = [pd.read_csv(DATA / (name + ".csv")) for name in names]
+        tables = [
+            pd.read_csv(DATA / (name + ".csv"), float_precision="round_trip") for name in names
+        ]
     plot(*tables, args.output)

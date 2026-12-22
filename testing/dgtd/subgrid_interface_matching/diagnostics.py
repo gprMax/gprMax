@@ -81,6 +81,7 @@ def measure_projection(output, interface_matching="none"):
                     interface_matching=interface_matching,
                     host_courant=1.0,
                     boundary_size=0.004,
+                    geometry_order=1,
                     mesh_refinement=False,
                     integrator="verlet",
                 )
@@ -113,6 +114,7 @@ def measure_reflection(
                 scene = build_scene(
                     empty=True,
                     boundary_size=0.004,
+                    geometry_order=1,
                     mesh_refinement=False,
                     azimuth=angle,
                     host_courant=host_courant,
@@ -134,7 +136,18 @@ def measure_reflection(
             )
             with h5py.File(stem.with_suffix(".h5")) as h:
                 if method == "dgtd_subgrid":
-                    resolved = h["dgtd"].attrs["interface_matching"]
+                    a = h["dgtd"].attrs
+                    settings = dict(
+                        interface_matching=a["interface_matching"],
+                        probe_offset_cells=probe_offset,
+                        time_integrator=a["time_integrator"],
+                        lts_levels=int(a["lts_levels"]),
+                        order=int(a["order"]),
+                        geometry_order=int(a["geometry_order"]),
+                        yee_trace=a["yee_trace"],
+                        tetrahedra=int(a["tetrahedra"]),
+                        mesh_hash=a["mesh_sha256"],
+                    )
                 rx = next(iter(h["rxs"].values()))
                 ez = rx["Ez"][:]
                 t = np.arange(len(ez)) * h.attrs["dt"]
@@ -150,8 +163,7 @@ def measure_reflection(
                 dict(
                     host_courant=host_courant,
                     interface_matching_requested=interface_matching,
-                    interface_matching=resolved,
-                    probe_offset_cells=probe_offset,
+                    **settings,
                     azimuth_deg=angle,
                     frequency_GHz=freq / 1e9,
                     relative_amplitude=abs(ratio),

@@ -1,4 +1,4 @@
-"""Replot PEC Mie backscatter, angular RCS error and solve time from the two published CSVs."""
+"""Plot the fixed-spacing P1/P2 and Yee study. For adaptive runs use plot_orders."""
 
 import argparse
 from pathlib import Path
@@ -97,14 +97,15 @@ def plot(folder, output):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data", type=Path, default=Path(__file__).resolve().parent)
+    parser.add_argument("--data", type=Path, default=Path(__file__).resolve().parent / "results")
     parser.add_argument("--runs", type=Path, help="Directory containing completed DGTD or FDTD sphere runs")
-    parser.add_argument("--output", type=Path, default=Path("figures/pec_sphere"))
+    parser.add_argument("--output", type=Path, help="Defaults to --runs or figures/pec_sphere")
     args = parser.parse_args()
-    args.output.mkdir(exist_ok=True, parents=True)
+    output = args.output or args.runs or Path("figures/pec_sphere")
+    output.mkdir(exist_ok=True, parents=True)
     if args.runs:
         from testing.dgtd.pec_sphere.extract import analyze
 
-        analyze(args.runs, args.output)
+        analyze(args.runs, output)
     else:
-        plot(args.data, args.output)
+        plot(args.data, output)

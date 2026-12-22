@@ -2,7 +2,7 @@
 
 **The maximum sampled relative deviation of the discrete energy invariant was 8.99 × 10⁻¹⁵ over 50,000 Yee steps (288.875 ns).** This double-precision CUDA run used P2 fields, quadratic geometry, LTS-Verlet and the automatically selected broadband interface.
 
-![Field energy and the discrete invariant after excitation of a PEC sphere in a closed cavity](sphere_energy.png)
+![Field energy and the discrete invariant after excitation of a PEC sphere in a closed cavity](figures/sphere_energy.png)
 
 The 60 mm closed PEC cavity has 20 Yee cells per side, each 3 mm wide. The central eight cells along each axis form a 24 mm DGTD box containing a PEC sphere of radius 6 mm. A z-directed 4 GHz Ricker dipole at Yee index (1, 6, 7) switches off at 0.8 ns. With no absorber or dissipative material, the pulse crosses the subgrid boundary repeatedly.
 
@@ -10,18 +10,31 @@ The coarse preset at 8 GHz produced 1,674 tetrahedra. The default refinement pil
 
 The left panel shows the field energy with each volume counted once. The right panel includes the time-stepping corrections that define the discrete invariant. Each curve uses its own median from 2 to 6 ns as the reference. The final 4 ns median field energy was 0.9994679 times its early value. We sampled every 100 host steps and measured the largest relative deviation of the invariant from 2 ns onward. This is a finite-duration test of a closed, lossless problem.
 
-[Energy samples](sphere_energy.csv) · [Run summary and mesh hash](sphere_summary.csv)
+[Energy samples](results/sphere_energy.csv) · [Run summary and mesh hash](results/sphere_summary.csv)
 
 ```console
 python -m testing.dgtd.subgrid_stability.run_orders --gpu 0 --orders 2 --steps 50000 --interval 100 --output runs/cavity_sphere
 python -m testing.dgtd.subgrid_stability.plot_orders --runs runs/cavity_sphere --output runs/cavity_sphere
 ```
 
-Omit `--gpu 0` to use OpenMP. To redraw the checked-in plot from its CSV files, run `python -m testing.dgtd.subgrid_stability.plot_orders`.
+Omit `--gpu 0` to use OpenMP. Running `python -m testing.dgtd.subgrid_stability.plot_orders` without arguments redraws the sphere figure in `figures/` from `results/`. With `--runs`, both plotters write beside the run unless you specify `--output`.
+
+## Interface matching on a fixed clock
+
+The [five-profile sweep](figures/stability_matching.png) holds the full-Courant Yee host, 384 straight-sided P2 Kuhn tetrahedra and ten uniform Verlet substeps per Yee step fixed. Each profile ran for 50,000 host steps. The [run summary](results/stability_matching_summary.csv) and [energy traces](results/stability_matching.csv.gz) retain the independent `auto` and `broadband` runs to check automatic selection. Their sampled energies coincide.
+
+```console
+python -m testing.dgtd.subgrid_stability.run_matching --gpu 0 --output runs/cavity_matching
+python -m testing.dgtd.subgrid_stability.plot --matching --runs runs/cavity_matching
+```
 
 ## Long-time Whitney controls
 
-The archived two-level LTS-Verlet study uses a two-cell subgrid with Whitney coupling. A 20³ Yee grid with 3 mm spacing advances at half Courant for 500,000 steps (1.444 µs). The vacuum case has 100 P2 tetrahedra, all on the fine clock. The loaded case includes a 3 mm dielectric cube of relative permittivity 4. Here 24 of 168 electric elements use twice the fine step. The vacuum run uses an 8 GHz pulse and the loaded run uses a 4 GHz pulse.
+The [Whitney summary](results/whitney_summary.csv) uses `study` and `case` to identify each run. Each study has three cases, the Yee reference, a vacuum subgrid and a dielectric-loaded subgrid. The four studies vary the number of local steps, host Courant factor or mesh grading. All use straight-sided P2 elements and fixed meshes without an adaptive pilot. The DGTD controls select `--interface-matching none` by default.
+
+### Half Courant
+
+The two-level LTS-Verlet study (`half_lts`) uses a two-cell subgrid with Whitney coupling. A 20³ Yee grid with 3 mm spacing advances at half Courant for 500,000 steps (1.444 µs). The vacuum case has 100 P2 tetrahedra, all on the fine clock. The loaded case includes a 3 mm dielectric cube of relative permittivity 4. Here 24 of 168 electric elements use twice the fine step. The vacuum run uses an 8 GHz pulse and the loaded run uses a 4 GHz pulse.
 
 | Case | Final 4 ns / early field energy | Maximum invariant deviation |
 |---|---:|---:|
@@ -29,22 +42,20 @@ The archived two-level LTS-Verlet study uses a two-cell subgrid with Whitney cou
 | LTS-Verlet, vacuum | 1.0000759 | 1.33 × 10⁻¹⁵ |
 | LTS-Verlet, dielectric | 1.0000319 | 2.66 × 10⁻¹⁵ |
 
-![LTS-Verlet field energy for the two-cell controls](stability_lts.png)
+![LTS-Verlet field energy for the two-cell controls](figures/stability_lts.png)
 
-[Loaded cavity samples](stability_lts_loaded.csv.gz) · [Yee and vacuum samples](stability.csv.gz) · [Run summary](stability_lts_summary.csv)
+The [uniform Verlet records](results/stability.csv.gz) for `half_verlet` contain all three cases. The Yee and vacuum traces are identical for the two half-Courant studies. The [LTS archive](results/stability_lts_loaded.csv.gz) stores only the distinct loaded trace. To reproduce `half_verlet`, use a separate directory and pass `--integrator verlet` to both DGTD runs and the plotter.
 
 ```console
 python testing/dgtd/subgrid_stability/run_fdtd.py --gpu 0
-python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --lts-levels 2
-python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --lts-levels 2 --loaded
+python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --geometry-order 1 --integrator lts-verlet --lts-levels 2
+python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --geometry-order 1 --integrator lts-verlet --lts-levels 2 --loaded
 python testing/dgtd/subgrid_stability/plot.py --runs runs/subgrid_stability --output runs/subgrid_stability
 ```
 
-The [five-profile vacuum comparison](stability_matching_summary.csv) and [sampled energies](stability_matching.csv.gz) are separate fixed-clock controls. Reproduce those runs with `python -m testing.dgtd.subgrid_stability.run_matching --gpu 0 --output runs/cavity_matching` and `python -m testing.dgtd.subgrid_stability.plot --matching --runs runs/cavity_matching`.
+### Full Courant
 
-## Full host Courant factor with Whitney coupling
-
-Setting the host Courant factor to 1 doubles the simulated time to 2.889 µs for the same 500,000 steps and activates the symmetric exchange filter. The vacuum mesh used 30 fine steps per Yee step. The loaded mesh used 28 with 24 of 168 tetrahedra at the longer step.
+The `full_lts` study sets the host Courant factor to 1. This doubles the simulated time to 2.889 µs for the same 500,000 steps and activates the symmetric exchange filter. The vacuum mesh used 30 fine steps per Yee step. The loaded mesh used 28 with 24 of 168 tetrahedra at the longer step.
 
 | Case | Final 4 ns / early field energy | Maximum invariant deviation |
 |---|---:|---:|
@@ -52,35 +63,33 @@ Setting the host Courant factor to 1 doubles the simulated time to 2.889 µs for
 | LTS-Verlet, vacuum | 1.0000755 | 1.67 × 10⁻¹⁵ |
 | LTS-Verlet, dielectric | 1.0007792 | 2.55 × 10⁻¹⁴ |
 
-[LTS-Verlet field energy at full Courant](stability_lts_full.png) · [Run summary](stability_lts_full_summary.csv)
-
-To regenerate the full-Courant plot and its underlying sample file, run
+The [full-Courant figure](figures/stability_lts_full.png) and summary are archived. The complete 500,000-step trace is generated by the commands below.
 
 ```console
 python testing/dgtd/subgrid_stability/run_fdtd.py --gpu 0 --host-courant 1 --output runs/cavity_full
-python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --host-courant 1 --integrator lts-verlet --lts-levels 2 --output runs/cavity_full/vacuum
-python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --host-courant 1 --integrator lts-verlet --lts-levels 2 --loaded --output runs/cavity_full/loaded
+python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --geometry-order 1 --host-courant 1 --integrator lts-verlet --lts-levels 2 --output runs/cavity_full/vacuum
+python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --geometry-order 1 --host-courant 1 --integrator lts-verlet --lts-levels 2 --loaded --output runs/cavity_full/loaded
 python testing/dgtd/subgrid_stability/plot.py --runs runs/cavity_full --integrator lts-verlet
 ```
 
-## Four local steps in a graded vacuum mesh
+### Four local steps in a graded vacuum mesh
 
-The `--graded` case embeds short interior edges in the vacuum box. The following comparison uses the full host Courant factor, the same Yee reference pulse and the standard dielectric control.
+The `graded` study embeds short interior edges in the vacuum box. The following comparison uses the full host Courant factor, the same Yee reference pulse and the standard dielectric control.
 
 ```console
 python testing/dgtd/subgrid_stability/run_fdtd.py --gpu 0 --host-courant 1 --steps 50000 --output runs/cavity_graded
-python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --host-courant 1 --steps 50000 --integrator lts-verlet --graded --output runs/cavity_graded/vacuum
-python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --host-courant 1 --steps 50000 --integrator lts-verlet --loaded --output runs/cavity_graded/loaded
+python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --geometry-order 1 --host-courant 1 --steps 50000 --integrator lts-verlet --graded --output runs/cavity_graded/vacuum
+python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --geometry-order 1 --host-courant 1 --steps 50000 --integrator lts-verlet --loaded --output runs/cavity_graded/loaded
 python testing/dgtd/subgrid_stability/plot.py --runs runs/cavity_graded --integrator lts-verlet
 ```
 
 With Gmsh 4.15.2 the graded mesh used 6, 9, 354 and 33 electric elements at `h`, `2h`, `4h` and `8h` respectively. Each Yee half step contained 14 complete blocks of eight fine steps. Other Gmsh versions may leave a level empty.
 
-![Field energy with a graded vacuum DGTD subgrid](stability_graded.png)
+![Field energy with a graded vacuum DGTD subgrid](figures/stability_graded.png)
 
 In this double-precision CUDA run the graded vacuum case reached 288.875 ns. The final 4 ns median field energy was 1.0003326 times the 2–6 ns median. The maximum relative deviation of the corrected invariant was 6.44 × 10⁻¹⁵. The two vacuum traces overlap at this scale. The dielectric control used two of the four available levels.
 
-[Energy samples](stability_graded.csv.gz) · [Run summary](stability_graded_summary.csv)
+[Energy samples for all three graded-study cases](results/stability_graded.csv.gz)
 
 ## Energy columns
 

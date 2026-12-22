@@ -186,7 +186,7 @@ def test_sphere_host_courant(options, expected):
 
 @pytest.mark.unit
 def test_archived_pec_comparison_uses_same_full_host_step():
-    folder = Path(sphere.__file__).parent
+    folder = Path(sphere.__file__).parent / "results"
     summary = pd.read_csv(folder / "run_summary.csv").set_index("method")
     profiles = {"none": 1, "compact": 3, "broadband": 4, "broadband-phase": 4, "auto": 4}
     assert set(summary.index) == {"fdtd_hsg", *profiles}
@@ -219,7 +219,7 @@ def test_archived_pec_comparison_uses_same_full_host_step():
 
 @pytest.mark.unit
 def test_archived_matching_gains_use_whitney_at_each_frequency():
-    data = pd.read_csv(Path(matching.__file__).with_name("comparison.csv"))
+    data = pd.read_csv(Path(matching.__file__).parent / "results" / "comparison.csv")
     assert set(data.azimuth_deg) == {0, 45}
     assert len(data) == 2 * 5 * len(matching.N)
     for _, group in data.groupby(["azimuth_deg", "cells_per_wavelength"]):
@@ -229,6 +229,26 @@ def test_archived_matching_gains_use_whitney_at_each_frequency():
         assert rows.loc["auto"].equals(rows.loc["broadband"])
         expected = 20 * np.log10(rows.loc["none", "upstream_residual"] / rows.upstream_residual)
         np.testing.assert_allclose(rows.gain_vs_whitney_dB, expected, atol=1e-12)
+
+
+@pytest.mark.unit
+def test_archived_whitney_probe_controls():
+    folder = Path(matching.__file__).parent / "results"
+    data = pd.read_csv(folder / "reflection.csv", float_precision="round_trip")
+    assert len(data) == 42 and data.mesh_hash.nunique() == 1
+    assert (data.host_courant == 0.5).all() and (data.probe_offset_cells == 3).all()
+    assert (data.yee_trace == "whitney").all() and (data.interface_matching == "none").all()
+    assert (data.order == 2).all() and (data.geometry_order == 1).all()
+    assert (data.tetrahedra == 1477).all()
+    assert np.isfinite(data[["relative_amplitude", "phase_deg"]]).all().all()
+    assert (data.relative_amplitude >= 0).all() and (abs(data.phase_deg) <= 180).all()
+    for levels, peak_percent in ((1, [0.306, 0.191]), (2, [0.325, 0.212]), (4, [0.285, 0.187])):
+        group = data[data.lts_levels == levels]
+        assert set(group.time_integrator) == {"verlet" if levels == 1 else "lts-verlet"}
+        for angle, peak in zip((0, 45), peak_percent):
+            cut = group[group.azimuth_deg == angle]
+            np.testing.assert_array_equal(cut.frequency_GHz, np.arange(2, 5.1, 0.5))
+            assert 100 * cut.relative_amplitude.max() == pytest.approx(peak, abs=0.0005)
 
 
 @pytest.mark.unit
@@ -258,7 +278,7 @@ def test_sphere_rejects_half_step_in_full_courant_comparison(tmp_path):
         dg["tri_names"] = ["pec"]
         h.attrs.update(dx_dy_dz=[0.0025] * 3, dt=2.40729150193e-12)
     with pytest.raises(ValueError, match="host Courant factor 0.5, expected 1"):
-        sphere.extract(tmp_path, 2)
+        sphere.extract(tmp_path, 2, integrator="verlet")
 
 
 @pytest.mark.unit
@@ -268,7 +288,7 @@ def test_sphere_rejects_mismatched_integrator(tmp_path):
         attrs.update(cavity.SUBGRID, coupling="dgtd_subgrid", exchange_filter_s2=0.0)
         attrs["time_integrator"] = "lts-verlet"
     with pytest.raises(ValueError, match="benchmark configuration"):
-        sphere.extract(tmp_path, 2)
+        sphere.extract(tmp_path, 2, integrator="verlet")
 
 
 @pytest.mark.unit
@@ -310,29 +330,48 @@ def test_sphere_rejects_nonphysical_debye_pole():
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    "stem,courant",
+    "study,courant,levels,steps",
     [
-        ("stability", 0.5),
-        ("stability_lts", 0.5),
-        ("stability_lts_full", 1.0),
-        ("stability_graded", 1.0),
+        ("half_verlet", 0.5, 1, 500000),
+        ("half_lts", 0.5, 2, 500000),
+        ("full_lts", 1.0, 2, 500000),
+        ("graded", 1.0, 4, 50000),
     ],
 )
-def test_archived_cavity_interface(stem, courant):
-    summary = pd.read_csv(Path(cavity.__file__).with_name(f"{stem}_summary.csv"))
+def test_archived_cavity_interface(study, courant, levels, steps):
+    summary = cavity.whitney_summary(study)
     assert (summary.host_courant == courant).all()
+    assert (summary.host_steps_requested == steps).all()
+    assert (summary.last_sample_step == steps).all()
+    assert (summary.outcome == "completed").all()
     subgrids = summary[summary.case != "yee"]
     assert set(subgrids.case) == {"vacuum", "loaded"}
+    assert (subgrids.lts_levels == levels).all()
+    assert set(subgrids.time_integrator) == {"verlet" if levels == 1 else "lts-verlet"}
     assert (subgrids.yee_trace == cavity.SUBGRID["yee_trace"]).all()
     if courant == 1:
         assert (subgrids.exchange_filter_s2 > 0).all()
     else:
         assert (subgrids.exchange_filter_s2 == 0).all()
+    if study == "full_lts":
+        # Only the summary and figure of this 500,000-step control are archived.
+        return
+    if study == "graded":
+        data = pd.read_csv(cavity.RESULTS / "stability_graded.csv.gz", float_precision="round_trip")
+    else:
+        data, _ = cavity.archived("verlet" if levels == 1 else "lts-verlet")
+    for row in summary.itertuples():
+        trace = data[data.case == row.case]
+        np.testing.assert_array_equal(trace.step, np.r_[1, np.arange(50, steps + 1, 50)])
+        energy = trace.modified_energy_J
+        initial = energy[trace.time_s.between(2e-9, 6e-9)].median()
+        peak = abs(energy[trace.time_s >= 2e-9] / initial - 1).max()
+        assert peak == pytest.approx(row.max_invariant_deviation, rel=1e-12, abs=0)
 
 
 @pytest.mark.unit
 def test_archived_matching_cavity_uses_the_full_delay_and_same_clock():
-    folder = Path(cavity.__file__).parent
+    folder = Path(cavity.__file__).parent / "results"
     summary = pd.read_csv(folder / "stability_matching_summary.csv", float_precision="round_trip")
     traces = pd.read_csv(folder / "stability_matching.csv.gz", float_precision="round_trip")
     assert set(summary.case) == {"none", "compact", "broadband", "broadband-phase", "auto"}
@@ -384,11 +423,6 @@ def test_archived_cavity_uses_the_selected_trace():
     assert not local[local.case == "loaded"].equals(uniform[uniform.case == "loaded"])
     loaded = summary[summary.case == "loaded"].iloc[0]
     assert loaded.time_integrator == "lts-verlet" and loaded.slow_tetrahedra == 24
-    samples = local[(local.case == "loaded") & (local.time_s >= 2e-9)]
-    energy = samples.modified_energy_J
-    initial = energy[samples.time_s <= 6e-9].median()
-    observed = abs(energy / initial - 1).max()
-    assert observed == pytest.approx(loaded.max_invariant_deviation, rel=1e-12, abs=0)
 
 
 @pytest.mark.unit

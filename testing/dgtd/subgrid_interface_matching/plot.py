@@ -53,8 +53,10 @@ def plot(source, output):
 if __name__ == "__main__":
     folder = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--runs", type=Path, default=folder)
-    parser.add_argument("--output", type=Path, default=folder)
+    parser.add_argument("--runs", type=Path)
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    args.output.mkdir(exist_ok=True, parents=True)
-    plot(args.runs / "comparison.csv", args.output / "comparison.png")
+    source = args.runs or folder / "results"
+    output = args.output or args.runs or folder / "figures"
+    output.mkdir(exist_ok=True, parents=True)
+    plot(source / "comparison.csv", output / "comparison.png")

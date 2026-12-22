@@ -15,7 +15,7 @@ from matplotlib.patches import Polygon, Rectangle
 
 from testing.dgtd.mesh_refinement.inset import FREQUENCIES, metrics
 
-HERE = Path(__file__).parent
+RESULTS = Path(__file__).parent / "results"
 INK, MUTED = "#132e49", "#47617c"
 BLUE, ORANGE, GREEN = "#1e649e", "#c94606", "#00786c"
 METAL, BOARD = "#c5dcec", "#fff6e6"
@@ -48,8 +48,12 @@ def extract(runs):
     for name in ("base", "refined"):
         with h5py.File(runs / (name + ".h5")) as f:
             dg = f["dgtd"]
-            if dg.attrs["order"] != 2 or dg.attrs["time_integrator"] != "lts-ab3":
-                raise ValueError("Expected the P2 LTS-AB3 inset example")
+            if (
+                dg.attrs["order"] != 2
+                or dg.attrs["time_integrator"] != "lts-ab3"
+                or dg.attrs["lts_levels"] != 4
+            ):
+                raise ValueError("Expected the P2 inset example with four-level LTS-AB3")
             if name == "base":
                 baseline = dg.attrs["mesh_sha256"]
             else:
@@ -195,7 +199,7 @@ def draw_mesh(data, path):
 
 def reference_traces():
     """Return the 0.4 mm and 0.6 mm manual slot calculations on the example grid."""
-    samples = np.genfromtxt(HERE / "reference_s11.csv", delimiter=",", names=True)
+    samples = np.genfromtxt(RESULTS / "reference_s11.csv", delimiter=",", names=True)
     if not np.allclose(samples["frequency_GHz"], FREQUENCIES * 1e-9):
         raise ValueError("The reference and example frequency grids differ")
     return (
@@ -235,14 +239,16 @@ def draw_reflection(data, path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", type=Path, help="Folder containing base.h5 and refined.h5")
-    parser.add_argument("--output", type=Path, default=Path("figures/mesh_refinement"))
+    parser.add_argument("--output", type=Path, help="Override the output directory")
     args = parser.parse_args()
+    if args.output is None:
+        args.output = args.runs / "comparison" if args.runs else Path("figures/mesh_refinement")
     args.output.mkdir(exist_ok=True, parents=True)
     if args.runs:
         data = extract(args.runs)
         np.savez_compressed(args.output / "comparison.npz", **data)
     else:
-        with np.load(HERE / "comparison.npz", allow_pickle=False) as archive:
+        with np.load(RESULTS / "comparison.npz", allow_pickle=False) as archive:
             data = dict(archive)
     draw_pilot(data, args.output / "pilot.png")
     draw_mesh(data, args.output / "mesh.png")

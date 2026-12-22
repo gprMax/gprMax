@@ -2,7 +2,7 @@
 
 **P2/Q2 gave the lowest band RMS RCS error, 0.879%, in this LTS-Verlet order sweep.** A z-polarized Ricker plane wave centered at 3.5 GHz travels along +x and illuminates a 16 mm radius PEC sphere in vacuum. A 2.5 mm Yee grid surrounds a 40 mm DGTD cube in a 120 mm box. The host advances at the full Courant step for 334 samples over 1.6 ns. The scattered field crosses the interface before it reaches the exterior Yee near-to-far-field surface. Automatic matching selected the four-row broadband network in each order run.
 
-![Frequency-dependent angular RCS error and actual local time steps](orders.png)
+![Frequency-dependent angular RCS error and actual local time steps](figures/orders.png)
 
 | Field / geometry | Tetrahedra | Curved | Counts at h / 2h / 4h / 8h | RMS error | Refinement (s) | Solve (s) | Total (s) |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -23,13 +23,13 @@ For each of seven frequencies from 2 to 5 GHz, the error is the relative L2 norm
 
 Each row is one double-precision CUDA run on an NVIDIA GeForce RTX 4070 Laptop GPU with Gmsh 4.15.2. Refinement includes the pilot and candidate mesh evaluation. Solve measures the production time loop. Total includes setup, refinement, stepping and output. Other checks shared the machine, so the timings are indicative and should be repeated on an idle device for performance measurements.
 
-[Run data, tier counts and mesh hashes](orders.csv) · [Linear RCS cuts and Mie reference](orders_rcs.csv)
+[Run data, tier counts and mesh hashes](results/orders.csv) · [Linear RCS cuts and Mie reference](results/orders_rcs.csv)
 
 ## Straight and curved geometry
 
 At P2, automatic geometry reduced the band RMS error by 83.1% compared with Q1. The CPU solve time rose by 23.4%. Each run started from the same coarse sizing prescription. The Q1 pilots selected 1,315 tetrahedra at every field order, while Q2 and Q3 led to different meshes. The comparison therefore includes the effect of refinement. P1 uses the same Q1 run in both columns.
 
-![RCS accuracy and production solve times for straight and automatically selected geometry](geometry.png)
+![RCS accuracy and production solve times for straight and automatically selected geometry](figures/geometry.png)
 
 | Field | Auto | Q1 error | Auto error | CPU Q1 (s) | CPU auto (s) | CUDA auto (s) |
 |---|---|---:|---:|---:|---:|---:|
@@ -42,13 +42,15 @@ The CPU runs used four OpenMP threads on an Intel Core i9-13900H. For each autom
 
 ## Reproduce the order study
 
-Run from the repository root in fresh directories. Omit `--gpu 0` for OpenMP. Add `--no-refinement` to the runner for a separate fixed-mesh control. The order plotter expects adaptive runs. Without `--runs`, it redraws the checked-in data.
+Run from the repository root in fresh directories. Omit `--gpu 0` for OpenMP. Add `--no-refinement` to the runner for a separate fixed-mesh control. The order plotter expects adaptive runs.
 
 ```console
 python -m testing.dgtd.pec_sphere.run_orders --modes subgrid --gpu 0 --output runs/subgrid_pec_sphere/orders
 python -m testing.dgtd.pec_sphere.run_orders --modes subgrid --linear-controls --output runs/subgrid_pec_sphere/cpu
-python -m testing.dgtd.pec_sphere.plot_orders --mode subgrid --runs runs/subgrid_pec_sphere/orders runs/subgrid_pec_sphere/cpu --output runs/subgrid_pec_sphere/figures
+python -m testing.dgtd.pec_sphere.plot_orders --mode subgrid --runs runs/subgrid_pec_sphere/orders runs/subgrid_pec_sphere/cpu
 ```
+
+The order plotter writes the tables and figures in `subgrid/` under the first run directory. Pass `--output DIRECTORY` to write directly to a different directory. With no `--runs`, it reads the checked-in tables in `results/` and redraws `figures/orders.png` and `figures/geometry.png`.
 
 For a single case, run `python -m testing.dgtd.subgrid_pec_sphere.run_dgtd --order 2 --gpu 0`. Use `--geometry-order 1` for straight tetrahedra, `--no-mesh-refinement` to disable the pilot or `--empty` for a vacuum control. Use a separate output directory for each case.
 
@@ -56,7 +58,7 @@ For a single case, run `python -m testing.dgtd.subgrid_pec_sphere.run_dgtd --ord
 
 The five pilots independently selected the same mesh and the same time levels. The 404 electric elements at h and 968 at 2h advanced on identical schedules. The shared Yee edges and adjacent magnetic samples stayed on the fine clock, with 16 fine steps per host step. A separate 3:1 refined Yee subgrid voxelized the sphere. All six runs used the same host time step, excitation and exterior observation surface.
 
-![Angular RCS errors, band RMS and H-plane cuts against Mie theory](comparison.png)
+![Angular RCS errors, band RMS and H-plane cuts against Mie theory](figures/comparison.png)
 
 | Requested setting or reference | Resolved interface | Exterior Yee rows | Band RMS error |
 |---|---|---:|---:|
@@ -69,12 +71,14 @@ The five pilots independently selected the same mesh and the same time levels. T
 
 Broadband matching reduced the band RMS error by 59.3% relative to the Whitney interface. The optional phase correction reduced it by a further 4.1% for this axial illumination. The `auto` and `broadband` samples were identical at all angles and frequencies. To compare oblique plane waves in an empty box, see [interface matching](../subgrid_interface_matching/README.md).
 
-[Angular samples](comparison.csv) · [Run metadata](run_summary.csv)
+[Angular samples](results/comparison.csv) · [Run metadata](results/run_summary.csv)
 
 ```console
 python -m testing.dgtd.subgrid_pec_sphere.run_matching --gpu 0 --output runs/subgrid_pec_sphere/matching
-python -m testing.dgtd.subgrid_pec_sphere.plot --runs runs/subgrid_pec_sphere/matching --output runs/subgrid_pec_sphere/matching
+python -m testing.dgtd.subgrid_pec_sphere.plot --runs runs/subgrid_pec_sphere/matching
 ```
+
+The matching plotter writes the CSV files and figure to the run directory unless you pass `--output DIRECTORY`. Without `--runs`, it reads the checked-in comparison from `results/` and redraws `figures/comparison.png`.
 
 The runner checks the mesh hash after each solve. If pilot decisions differ on another system, run again in a new directory with `--no-refinement` to hold the starting mesh fixed.
 

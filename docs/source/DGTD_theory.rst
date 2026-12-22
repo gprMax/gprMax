@@ -558,12 +558,16 @@ and reference-plane separation :math:`L=12` mm. Its TEM reference is
 :math:`Z_0=\eta_0\ln(4.6/2)/(2\pi)`,
 :math:`S_{11}=0` and :math:`S_{21}=\exp(-j2\pi fL/c_0)`.
 
-.. figure:: ../../testing/dgtd/coaxial_monopole/through.png
+.. figure:: ../../testing/dgtd/coaxial_monopole/figures/through.png
    :alt: Measured input reflection, transmission magnitude and phase error of the coax through-line on Cython and CUDA for standalone DGTD.
 
    The finite input reflection is the numerical residual for a matched
    line. Zero dB transmission and zero phase error are the analytic
-   references in the middle and right panels. CPU and CUDA curves overlap.
+   references in the middle and right panels. The OpenMP and CUDA
+   results overlap. On the 15,742-element P2/Q2 mesh, the peak
+   reflection over 3–6 GHz was −109.29 dB and the largest phase error
+   was 0.000454°. The :download:`complex samples <../../testing/dgtd/coaxial_monopole/results/through.csv>`
+   include the TEM reference at each measured frequency.
 
 For a radiating device, integrate the Love currents
 :math:`\mathbf J_s=\mathbf n\times\mathbf H` and
@@ -615,5 +619,5 @@ with the same observation surface, physical domain and record length.
    The panels use absolute RCS in dB relative to one square metre. This
    retains amplitude errors that normalization to a pattern peak would hide.
 
-Download the :download:`absolute RCS samples <../../testing/dgtd/pec_sphere/absolute_rcs.csv>`
-and :download:`mesh and timing comparison <../../testing/dgtd/pec_sphere/comparison.csv>`.
+Download the :download:`absolute RCS samples <../../testing/dgtd/pec_sphere/results/absolute_rcs.csv>`
+and :download:`mesh and timing comparison <../../testing/dgtd/pec_sphere/results/comparison.csv>`.

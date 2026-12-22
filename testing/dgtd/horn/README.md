@@ -1,31 +1,35 @@
 # WR-90 pyramidal horn
 
-A 22.86 × 10.16 mm vacuum guide feeds a 30 mm long PEC flare with a 42 × 32 mm aperture. The common TE10 reference plane lies 12 mm behind the throat. Standalone P2 DGTD used 25,063 tetrahedra, including 3,168 in the virtual feed. The Yee model used 0.635 × 0.635 × 1 mm cells and staircased walls. COMSOL used a frequency-domain quadratic Nédélec discretization and spherical PML. The E-plane is yz, the H-plane is xz and boresight is +z.
+A 22.86 × 10.16 mm vacuum guide feeds a 30 mm PEC flare with a 42 × 32 mm aperture. The common TE10 reference plane lies 12 mm behind the throat. The E-plane is yz, the H-plane is xz and boresight is +z. The Yee model uses 0.635 × 0.635 × 1 mm cells with staircased walls. COMSOL uses quadratic Nédélec elements and a spherical PML.
 
-![Directivity in the principal planes from 8 to 12 GHz](patterns.png)
+The standalone DGTD run uses P2 fields, automatic Q2 geometry and LTS-AB3 over 3 ns. The coarse mesh has 21,896 physical tetrahedra and 3,168 in the virtual feed. The walls are planar, so all 25,064 elements are affine. The pilot found no nearby PEC edge to refine. The four-level limit allowed the solver to use 5,004 elements at h, 17,437 at 2h and 2,623 at 4h.
 
-![Complex port reflection plotted in dB](reflection.png)
+![Reflection of the WR-90 horn at the TE10 feed plane](figures/reflection.png)
 
-[Complex reflection](s11.csv) contains 41 gprMax bins and ten solved COMSOL frequencies, including five near the reflection minimum. [Angular samples](far_field_cuts.csv) give directivity every 5°. [Beam and power metrics](metrics.csv) include the main-beam error and the ratio of radiated to accepted power. [Timings](solve_times.csv) distinguish the broadband CUDA loops from the five-frequency COMSOL CPU sweep and its separate pattern export. The comparison uses the retained FEM samples in these tables.
+| Solver | Lowest sampled S11 | Frequency | Largest absolute complex S11 difference from COMSOL | Largest main-beam RMS error |
+| --- | ---: | ---: | ---: | ---: |
+| COMSOL | −39.42 dB | 8.4 GHz | Reference | Reference |
+| gprMax FDTD | −55.30 dB | 8.3 GHz | 0.02127 | 0.142 dB |
+| gprMax DGTD | −39.68 dB | 8.4 GHz | 0.00582 | 0.102 dB |
 
-The DGTD script defines the horn walls as PEC sheets, solves for the feed mode on the aperture mesh and terminates its virtual guide with PML. The figures above use the [original fixed-mesh DGTD run](dgtd_run.json). The archived Yee and COMSOL timings come from separate machines.
+The [reflection table](results/s11.csv) contains 41 frequencies per gprMax solver and ten COMSOL samples. The complex error uses only the ten shared frequencies. The circles show individual COMSOL solutions. The minima are taken from each solver's sampled sweep.
 
-On the same mesh and recording window, LTS-AB3 advanced 20,745 tetrahedra at twice the fine step.
+![Directivity in the principal planes from 8 to 12 GHz](figures/patterns.png)
 
-## Run the solvers
+The [angular samples](results/far_field_cuts.csv) give directivity every 5°. For each plane and frequency, the [beam and power table](results/metrics.csv) specifies the angular interval used for the RMS error in dB. The last column above gives the largest of these ten errors. DGTD radiated 97.68–99.10% of the accepted power across the five pattern frequencies. The [run summary](results/summary.json) records the DGTD mesh, step counts and timing alongside the original Yee and COMSOL timings. Those timings cover different machines and solve scopes.
 
-From the repository root, run either solver independently. Both commands write to `runs/horn` by default. Use `--output DIRECTORY` to change it, omit `--gpu 0` for Cython/OpenMP, or add `--geometry-only` to build the model without time stepping.
+## Reproduce the comparison
 
-The local time stepping results here use `--lts-levels 2`. Omit this option to allow up to four levels.
+Run from the repository root. The second command reuses the archived COMSOL and FDTD samples.
 
 ```console
 python testing/dgtd/horn/run_dgtd.py --gpu 0
-python testing/dgtd/horn/run_fdtd.py --gpu 0
-python testing/dgtd/horn/run_dgtd.py --gpu 0 --integrator lts-ab3 --lts-levels 2 --output runs/horn_lts
-python testing/dgtd/compare_integrators.py horn runs/horn/dgtd.h5 runs/horn_lts/dgtd.h5
+python testing/dgtd/horn/plot.py --dgtd runs/horn/dgtd.h5
 ```
 
-The standalone runner starts from coarse P2/Q2 sizing, runs the default refinement pilot and uses LTS-AB3 with up to four levels. Both runs use the same virtual waveguide. Use separate output directories and check that the two DG meshes have the same `mesh_sha256`.
+To refresh FDTD as well, run `python testing/dgtd/horn/run_fdtd.py --gpu 0` and then `python testing/dgtd/horn/plot.py --runs runs/horn`. Extracted tables and plots go to `runs/horn/comparison`. Run `plot.py` without arguments to redraw the archived results in `figures/horn`. Use `--output` to choose another directory. Omit `--gpu 0` for OpenMP.
+
+## Additional controls
 
 ### WR-90 example on a Yee grid
 
@@ -36,8 +40,6 @@ python -m examples.features.subgrids.dgtd_horn --hybrid --integrator verlet --gp
 python -m examples.features.subgrids.dgtd_horn --hybrid --integrator lts-verlet --lts-levels 2 --gpu 0 --output runs/subgrid_horn/lts
 python testing/dgtd/compare_integrators.py horn runs/subgrid_horn/regular.h5 runs/subgrid_horn/lts.h5
 ```
-
-In the archived comparison on the 7,951-element P2 mesh (SHA-256 prefix `7d962dd60eff`), 6,455 elements advanced at twice the fine step under LTS-Verlet. Relative to uniform Verlet, the maximum absolute difference in complex S11 was 0.00181 and the RMS difference in directivity was 0.02155 dB.
 
 ### Copper guide and horn walls
 
@@ -66,16 +68,4 @@ np.testing.assert_array_equal(f, g)
 print(np.max(abs(local - regular)))
 ```
 
-Both archived CUDA runs passed the coefficient check in all 41 frequency bins. Only two bins passed `power_wave_valid_S`. With 5,581 of the 7,951 elements at twice the fine step, LTS-Verlet changed complex S11 by at most 0.00194 and directivity by 0.02233 dB RMS relative to uniform Verlet.
-
-The standalone copper example used 11,157 P2 tetrahedra. For standalone files, read `eigenmode_ports/port1` at the file root.
-
-## Plot the comparison
-
-Redraw the published data, or use `--runs` to read your simulation outputs. Figures are written to `figures/horn` by default. Use `--output DIRECTORY` to select another destination.
-
-```console
-python testing/dgtd/horn/plot.py
-python testing/dgtd/horn/plot.py --runs runs/horn
-python testing/dgtd/horn/plot.py --dgtd runs/horn/dgtd.h5
-```
+For standalone files, read `eigenmode_ports/port1` at the file root. Report the coefficient ratios and the power-validity mask separately.

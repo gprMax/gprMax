@@ -1,5 +1,6 @@
-"""Check the archived LTS order studies independently of the simulation drivers."""
+"""Check the archived LTS benchmarks independently of the simulation drivers."""
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -40,7 +41,10 @@ def test_antenna_benchmarks_run_the_refinement_pilot():
         region = case.build_scene().dgtd_domain
         assert region.mesh.preset == "coarse"
         assert region.solver.mesh_refinement is True
-        assert region.make_spec().time_integrator == "lts-ab3"
+        assert region.mesh.geometry_order == "auto"
+        spec = region.make_spec()
+        assert (spec.order, spec.geometry_order) == (2, 2)
+        assert (spec.time_integrator, spec.lts_levels) == ("lts-ab3", 4)
         assert case.build_scene(mesh_refinement=False).dgtd_domain.solver.mesh_refinement is False
 
 
@@ -49,7 +53,7 @@ def test_antenna_benchmarks_run_the_refinement_pilot():
     "case,method", [("pec_sphere", "lts-ab3"), ("subgrid_pec_sphere", "lts-verlet")]
 )
 def test_adaptive_order_study(case, method):
-    folder = ROOT / case
+    folder = ROOT / case / "results"
     data = pd.read_csv(folder / "orders.csv", float_precision="round_trip")
     cuts = pd.read_csv(folder / "orders_rcs.csv", float_precision="round_trip")
     theory = mie_cuts(None)
@@ -80,7 +84,7 @@ def test_adaptive_order_study(case, method):
 
 @pytest.mark.unit
 def test_curved_lts_energy_record():
-    folder = ROOT / "subgrid_stability"
+    folder = ROOT / "subgrid_stability" / "results"
     summary = pd.read_csv(folder / "sphere_summary.csv", float_precision="round_trip")
     traces = pd.read_csv(folder / "sphere_energy.csv", float_precision="round_trip")
     assert len(summary) > 0
@@ -108,3 +112,119 @@ def test_curved_lts_energy_record():
         drift = np.max(abs(energy[trace.time_s >= 2.0e-9] / median - 1))
         assert drift == pytest.approx(r.max_invariant_deviation, abs=3e-16)
         assert drift < 1.0e-9
+
+
+def antenna_summary(case):
+    return json.loads((ROOT / case / "results" / "summary.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "case,run,bins,window_ns",
+    [
+        ("coaxial_monopole", "through_cpu", 7, 0.7),
+        ("coaxial_monopole", "through_cuda", 7, 0.7),
+        ("coaxial_monopole", "dgtd", 7, 1.2),
+        ("horn", "dgtd", 41, 3),
+        ("microstrip_patch", "dgtd", 23, 5),
+    ],
+)
+def test_antenna_archive_matches_defaults(case, run, bins, window_ns):
+    meta = antenna_summary(case)[run]
+    assert meta["order"] == meta["geometry_order"] == 2
+    assert meta["preset"] == "coarse" and meta["refinement"]["pilot_tetrahedra"] > 0
+    assert meta["time_integrator"] == "lts-ab3" and meta["lts_levels"] == 4
+    assert set(meta["stride_counts"]) <= {"1", "2", "4", "8"}
+    assert sum(meta["stride_counts"].values()) == meta["tetrahedra"]
+    assert (meta["curved_tetrahedra"] > 0) == (case != "horn")
+    assert meta["output_dt_s"] == pytest.approx(8 * meta["integration_dt_s"], abs=0)
+    duration_ns = (meta["recorded_steps"] - 1) * meta["output_dt_s"] * 1e9
+    assert duration_ns == pytest.approx(window_ns)
+    assert len(meta["ports"]) == (2 if run.startswith("through") else 1)
+    for port in meta["ports"].values():
+        assert port["valid_bins"] == bins
+        assert port["invalid_out_of_band_hz"] == ([18e9] if case == "coaxial_monopole" else [])
+
+
+@pytest.mark.unit
+def test_through_line_agrees_with_tem_on_both_backends():
+    from scipy.constants import c
+
+    name = "coaxial_monopole"
+    meta = antenna_summary(name)
+    samples = pd.read_csv(ROOT / name / "results" / "through.csv", float_precision="round_trip")
+    assert meta["through_cpu"]["mesh_hash"] == meta["through_cuda"]["mesh_hash"]
+    responses = []
+    for backend in ("through_cpu", "through_cuda"):
+        rows = samples[samples.case == backend]
+        np.testing.assert_array_equal(rows.Hz, np.linspace(3e9, 6e9, 7))
+        response = (
+            rows[["S11_re", "S21_re"]].to_numpy() + 1j * rows[["S11_im", "S21_im"]].to_numpy()
+        )
+        s11, s21 = response.T
+        theory = np.exp(-2j * np.pi * rows.Hz.to_numpy() * 0.012 / c)
+        np.testing.assert_allclose(rows.theory_S21_re + 1j * rows.theory_S21_im, theory)
+        assert 20 * np.log10(max(abs(s11))) == pytest.approx(meta[backend]["max_S11_dB"])
+        assert max(abs(np.angle(s21 / theory, deg=True))) == pytest.approx(
+            meta[backend]["max_phase_error_deg"]
+        )
+        assert max(abs(s11)) < 1e-4 and max(abs(s21 - theory)) < 1e-4
+        responses.append(response)
+    delta = np.max(abs(responses[0] - responses[1]))
+    assert delta == pytest.approx(meta["through_backend_max_complex_delta"], abs=1e-15)
+    assert delta < 1e-9
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "case,prefix,nfreq,ncuts,nangles",
+    [("coaxial_monopole", "monopole_", 7, 3, 37), ("microstrip_patch", "", 23, 11, 74)],
+)
+def test_coax_fed_antenna_samples(case, prefix, nfreq, ncuts, nangles):
+    folder = ROOT / case / "results"
+    s = pd.read_csv(folder / (prefix + "s11.csv"))
+    cuts = pd.read_csv(folder / (prefix + "patterns.csv"))
+    solvers = {"COMSOL", "gprMax DGTD", "gprMax FDTD"}
+    assert set(s.method) == set(cuts.method) == solvers
+    reflection = s.pivot(index="Hz", columns="method", values=["S11_re", "S11_im"])
+    assert len(reflection) == nfreq and np.isfinite(reflection).all().all()
+    assert np.max(np.hypot(s.S11_re, s.S11_im)) <= 1.05
+    by_cut = cuts.groupby(["method", "Hz"]).normalized_E
+    assert len(by_cut) == ncuts * len(solvers) and (by_cut.size() == nangles).all()
+    assert cuts.normalized_E.between(0, 1).all()
+    np.testing.assert_allclose(by_cut.max(), 1)
+
+
+@pytest.mark.unit
+def test_horn_sampled_errors():
+    folder = ROOT / "horn" / "results"
+    s = pd.read_csv(folder / "s11.csv").set_index("frequency_Hz")
+    # The COMSOL GHz export differs from the DFT grid by up to one float spacing.
+    s.index = s.index.round().astype("int64")
+    reference = s[s.solver == "COMSOL"]
+    assert len(reference) == 10
+    for solver in ("gprMax DGTD", "gprMax FDTD"):
+        rows = s[s.solver == solver]
+        assert len(rows) == 41
+        np.testing.assert_allclose(
+            rows.S11_dB, 20 * np.log10(np.hypot(rows.S11_real, rows.S11_imag))
+        )
+        shared = rows.loc[reference.index]
+        diff = np.hypot(shared.S11_real - reference.S11_real, shared.S11_imag - reference.S11_imag)
+        np.testing.assert_allclose(shared.abs_complex_S11_minus_FEM, diff, atol=1e-14)
+
+
+@pytest.mark.unit
+def test_patch_port_uses_quadratic_boundary_edges():
+    from testing.dgtd.microstrip_patch.plot import P, edge_curves
+
+    with np.load(ROOT / "microstrip_patch" / "results" / "geometry.npz") as mesh:
+        edges = mesh["dgtd_edges"]
+    assert edges.shape[1:] == (3, 2)
+    curves = edge_curves(edges)
+    np.testing.assert_allclose(curves[:, [0, curves.shape[1] // 2, -1]], edges, atol=1e-13)
+    r = np.linalg.norm(edges - P["feed_axis_xy"], axis=2)
+    for radius in (P["pin_radius"], P["bore_radius"]):
+        boundary = np.isclose(r[:, [0, -1]], radius).all(axis=1)
+        assert boundary.any()
+        np.testing.assert_allclose(r[boundary, 1], radius, atol=1e-10)

@@ -1,0 +1,58 @@
+{
+  "archived_reference_timings": [
+    {
+      "solver": "gprMax FDTD",
+      "frequency_GHz": "8\u201312",
+      "scope": "one broadband time loop",
+      "solve_seconds": "28.3095",
+      "run_seconds": "56.7418",
+      "source": "five_fdtd.log",
+      "separate_far_field_export_s": "0"
+    },
+    {
+      "solver": "COMSOL",
+      "frequency_GHz": "8,9,10,11,12",
+      "scope": "one frequency sweep",
+      "solve_seconds": "78.0",
+      "run_seconds": "93.0",
+      "source": "guide_inward/fem.log; native pattern export separate (21 s)",
+      "separate_far_field_export_s": "21"
+    }
+  ],
+  "dgtd": {
+    "order": 2,
+    "geometry_order": 2,
+    "backend": "CUDA",
+    "precision": "float64",
+    "gmsh_version": "4.15.2",
+    "preset": "coarse",
+    "mesh_hash": "810aff0ef50a5604f91333472a58f975345294c6982c01df90197cc4d24f9b40",
+    "tetrahedra": 25064,
+    "physical_tetrahedra": 21896,
+    "curved_tetrahedra": 0,
+    "time_integrator": "lts-ab3",
+    "lts_levels": 4,
+    "stride_counts": {
+      "1": 5004,
+      "2": 17437,
+      "4": 2623
+    },
+    "integration_dt_s": 6.247917360879706e-14,
+    "output_dt_s": 4.998333888703765e-13,
+    "recorded_steps": 6003,
+    "solve_seconds": 54.32072469999548,
+    "ports": {
+      "port1": {
+        "valid_bins": 41,
+        "invalid_out_of_band_hz": []
+      }
+    },
+    "refinement": {
+      "base_tetrahedra": 25064,
+      "pilot_tetrahedra": 3607,
+      "accepted": false,
+      "reason": "no nearby PEC edge",
+      "elapsed_seconds": 4.044909399999597
+    }
+  }
+}

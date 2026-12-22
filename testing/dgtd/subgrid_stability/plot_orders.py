@@ -75,11 +75,14 @@ def plot(data, summary, path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", type=Path)
-    parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parent)
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    args.output.mkdir(parents=True, exist_ok=True)
-    samples = args.output / "sphere_energy.csv"
-    report = args.output / "sphere_summary.csv"
+    folder = Path(__file__).resolve().parent
+    output = args.output or args.runs or folder / "figures"
+    output.mkdir(parents=True, exist_ok=True)
+    source = output if args.runs else folder / "results"
+    samples = source / "sphere_energy.csv"
+    report = source / "sphere_summary.csv"
     if args.runs:
         traces, rows = collect(args.runs)
         traces.to_csv(samples, index=False, float_format="%.17g", lineterminator="\n")
@@ -87,5 +90,5 @@ if __name__ == "__main__":
     plot(
         pd.read_csv(samples, float_precision="round_trip"),
         pd.read_csv(report),
-        args.output / "sphere_energy.png",
+        output / "sphere_energy.png",
     )

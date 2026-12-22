@@ -1,0 +1,39 @@
+{
+  "dgtd": {
+    "order": 2,
+    "geometry_order": 2,
+    "backend": "CUDA",
+    "precision": "float64",
+    "gmsh_version": "4.15.2",
+    "preset": "coarse",
+    "mesh_hash": "e093c228eb046bf82a445cb4b526906c81065f9e10e1c72415b123da133a8de3",
+    "tetrahedra": 34054,
+    "physical_tetrahedra": 34054,
+    "curved_tetrahedra": 3872,
+    "time_integrator": "lts-ab3",
+    "lts_levels": 4,
+    "stride_counts": {
+      "1": 3263,
+      "2": 1440,
+      "4": 2580,
+      "8": 26771
+    },
+    "integration_dt_s": 7.662318556296586e-15,
+    "output_dt_s": 6.129854845037269e-14,
+    "recorded_steps": 81569,
+    "solve_seconds": 985.640061500002,
+    "ports": {
+      "port1": {
+        "valid_bins": 23,
+        "invalid_out_of_band_hz": []
+      }
+    },
+    "refinement": {
+      "base_tetrahedra": 32267,
+      "pilot_tetrahedra": 4387,
+      "accepted": true,
+      "reason": "accepted",
+      "elapsed_seconds": 82.08251970000128
+    }
+  }
+}

@@ -193,13 +193,18 @@ if __name__ == "__main__":
     parser.add_argument(
         "--runs", nargs="+", type=Path, help="Completed directories from run_orders"
     )
-    parser.add_argument("--output", type=Path)
+    parser.add_argument(
+        "--output", type=Path, help="Defaults to <first run>/<mode> or the case figures directory"
+    )
     args = parser.parse_args()
-    output = args.output or Path(__file__).resolve().parents[1] / (
+    case = Path(__file__).resolve().parents[1] / (
         "pec_sphere" if args.mode == "standalone" else "subgrid_pec_sphere"
     )
+    # Both domains may share a manifest. Keep their tables and plots separate.
+    output = args.output or (args.runs[0] / args.mode if args.runs else case / "figures")
+    tables = output if args.runs else case / "results"
+    summary, angles = tables / "orders.csv", tables / "orders_rcs.csv"
     output.mkdir(parents=True, exist_ok=True)
-    summary, angles = output / "orders.csv", output / "orders_rcs.csv"
     if args.runs:
         data, cuts = extract(args.runs, args.mode)
         for table, path in ((data, summary), (cuts, angles)):

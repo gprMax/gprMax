@@ -3,8 +3,8 @@ __pycache__/
 **/_cache/
 *.h5
 *.npz
-!microstrip_patch/geometry.npz
-!mesh_refinement/comparison.npz
+!microstrip_patch/results/geometry.npz
+!mesh_refinement/results/comparison.npz
 *.log
 *.msh
 *.mph

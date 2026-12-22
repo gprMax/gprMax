@@ -70,7 +70,8 @@ def run(folder, profile, angle, gpu):
             tuple((MID - SIZE // 2) * DX), tuple((MID + SIZE // 2) * DX),
             interface_matching=profile,
         )
-        region.add(g.DGTDMesh("coarser", max_frequency=11e9))
+        # All profiles use the same affine lattice and uniform clock.
+        region.add(g.DGTDMesh("coarser", max_frequency=11e9, geometry_order=1))
         region.add(g.DGTDSolver(field_order=2, time_integrator="verlet"))
         scene.add(region)
     # Use symmetric upstream and downstream patches. At 45 degrees,
@@ -106,6 +107,7 @@ def run(folder, profile, angle, gpu):
             info.update(
                 resolved=str(a["interface_matching"]), mesh=str(a["mesh_sha256"]),
                 substeps=2 * int(a["substeps_per_half_step"]), rows=int(a["interface_matching_rows"]),
+                time_integrator=str(a["time_integrator"]), geometry_order=int(a["geometry_order"]),
                 version=int(a["interface_matching_version"]), phase=str(a["phase_correction"]),
                 exchange_filter_s2=float(a["exchange_filter_s2"]),
             )

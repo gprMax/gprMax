@@ -2,6 +2,8 @@
 
 Each case contains the plotting data, comparison figures and commands to rerun either gprMax solver. Run the scripts from the repository root in a gprMax environment. The plotting scripts use NumPy, SciPy, pandas, h5py and Matplotlib. Each run script declares the sources, geometry and monitors in model order. DGTD passes the solids and sheets to Gmsh and generates its own tetrahedral mesh. The microstrip patch comparison scripts read the shared dimensions from `geometry.json`. The COMSOL references are stored as data for plotting.
 
+The eight case directories separate numerical samples and run summaries in `results/` from rendered plots in `figures/`. The drivers, model inputs and plotting scripts stay at the case root. Keep full HDF5 solutions in a separate run directory. Use a fresh directory for each configuration.
+
 Each standalone DGTD versus FDTD case has a `run_dgtd.py`, a `run_fdtd.py`, and a `plot.py`. For example, these commands run the same monopole with each solver and compare both outputs with COMSOL.
 
 ```console
@@ -10,7 +12,7 @@ python testing/dgtd/coaxial_monopole/run_fdtd.py --gpu 0
 python testing/dgtd/coaxial_monopole/plot.py --runs runs/coaxial_monopole
 ```
 
-The PEC sphere, horn, patch and coaxial DGTD drivers start with coarse sizing and run the default mesh refinement pilot. Use `--no-mesh-refinement` to keep the starting mesh. The fixed-mesh interface tests and dedicated refinement controls specify their own settings. Older antenna plots retain their original run metadata. Omit `--gpu 0` for Cython/OpenMP. Use `--output DIRECTORY` to choose where a runner writes its data. The scattering and antenna cases also accept `--geometry-only`. Running a plotting script without arguments redraws the figure from the supplied data.
+The PEC sphere, horn, patch and coaxial DGTD drivers start with coarse sizing and run the default mesh refinement pilot. Use `--no-mesh-refinement` to keep the starting mesh. The fixed-mesh interface tests and dedicated refinement controls specify their own settings. Omit `--gpu 0` for Cython/OpenMP. Use `--output DIRECTORY` to choose where a runner writes its data. The scattering and antenna cases also accept `--geometry-only`. Running a plotting script without arguments redraws the figure from the supplied data.
 
 | Case | Reference | Outputs |
 | --- | --- | --- |
@@ -24,16 +26,31 @@ The PEC sphere, horn, patch and coaxial DGTD drivers start with coarse sizing an
 | [Subgrid stability](subgrid_stability/README.md) | Pulsed PEC cavity with a Yee-only reference | Curved PEC sphere with broadband matching and LTS-Verlet, plus long-time Whitney controls |
 | [Local time stepping in a narrow gap](subgrid_pec_sphere/README.md#local-time-stepping) | Uniform Verlet on the same DGTD subgrid mesh | Complex far-field difference and solver time for a 0.25 mm PEC gap |
 
+## Standalone port benchmarks
+
+The four benchmarks below use the current driver defaults. A P1 pilot evaluates the coarse mesh before the P2 solve. Automatic geometry selects Q2. The LTS-AB3 solver can assign up to four step sizes. The pilot can keep the original mesh and a planar model can have zero curved elements.
+
+| Benchmark | Final tetrahedra | Curved | Pilot decision | Result |
+| --- | ---: | ---: | --- | --- |
+| [Coax through-line](coaxial_monopole/figures/through.png) | 15,742 | 7,338 | Unchanged mesh | Peak S11 of −109.29 dB and maximum phase error of 0.000454° over 3–6 GHz |
+| [Monopole](coaxial_monopole/figures/monopole.png) | 23,671 | 5,668 | Accepted | Relative field error against COMSOL of 0.047%, 0.582% and 0.274% at 3, 4.5 and 6 GHz |
+| [WR-90 horn](horn/figures/reflection.png) | 25,064 | 0 | No nearby PEC edge | Sampled S11 minimum at 8.4 GHz for DGTD (−39.68 dB) and COMSOL (−39.42 dB) |
+| [Microstrip patch](microstrip_patch/figures/reflection.png) | 34,054 | 3,872 | Accepted | Normalized pattern errors of 0.37–3.00% against COMSOL, with a 50 MHz shift in the sampled S11 minimum |
+
+The DGTD runs use double precision and Gmsh 4.15.2. All four ran on CUDA and the through-line also ran on OpenMP. The [coaxial](coaxial_monopole/results/summary.json), [horn](horn/results/summary.json) and [patch](microstrip_patch/results/summary.json) summaries give the actual step populations and valid port samples. The CPU and CUDA jobs shared the machine, so the loop times describe these runs only. The independent COMSOL and Yee reference samples are unchanged.
+
+The fixed-spacing sphere, inset refinement, interface and stability controls retain their own configurations for comparisons across parameters. See the case guides for the reproduction flags.
+
 ## PEC sphere plots
 
 Both sweeps use seven frequencies from 2 to 5 GHz. Each entry is the band RMS of the relative angular RCS errors against Mie theory. Click a solver name for the frequency curves and the number of tetrahedra on each time step.
 
 | Solver | P1/Q1 | P2/Q2 | P3/Q3 | P4/Q3 |
 |---|---:|---:|---:|---:|
-| [Standalone LTS-AB3](pec_sphere/orders.png) | 5.479% | 0.296% | 0.152% | **0.054%** |
-| [Subgrid LTS-Verlet](subgrid_pec_sphere/orders.png) | 4.550% | **0.879%** | 1.001% | 1.026% |
+| [Standalone LTS-AB3](pec_sphere/figures/orders.png) | 5.479% | 0.296% | 0.152% | **0.054%** |
+| [Subgrid LTS-Verlet](subgrid_pec_sphere/figures/orders.png) | 4.550% | **0.879%** | 1.001% | 1.026% |
 
-The [geometry comparison](subgrid_pec_sphere/geometry.png) pairs the error with CPU and CUDA solve times. The [interface comparison](subgrid_pec_sphere/comparison.png) holds the P2/Q2 mesh fixed across matching profiles. A [closed-cavity test](subgrid_stability/sphere_energy.png) tracks the energy after the source switches off.
+The [geometry comparison](subgrid_pec_sphere/figures/geometry.png) pairs the error with CPU and CUDA solve times. The [interface comparison](subgrid_pec_sphere/figures/comparison.png) holds the P2/Q2 mesh fixed across matching profiles. A [closed-cavity test](subgrid_stability/figures/sphere_energy.png) tracks the energy after the source switches off.
 
 ## Field order, geometry and automatic refinement
 
