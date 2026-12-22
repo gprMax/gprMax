@@ -122,6 +122,7 @@ class CUDAKernels:
         self.module = self.observation_module = None
         self.functions = {}
         self.capture_stream = None
+        self.drive_table = None
 
     def zeros(self, size):
         return self.gpuarray.zeros(size, dtype=np.float64)
@@ -132,6 +133,9 @@ class CUDAKernels:
     def _launch(self, name, count, signature, *fixed, block_size=128):
         if not count:
             return lambda *args: None
+        drive_slots = {"native_port_lift": 1, "native_network_midpoint": 2}.get(name, 0)
+        if drive_slots:
+            signature += "PPi"
         if name not in self.functions:
             module = self.module
             if name.startswith("observe_"):
@@ -150,9 +154,14 @@ class CUDAKernels:
         grid = ((int(count) + block[0] - 1) // block[0], 1, 1)
 
         def run(*args):
+            if drive_slots:
+                args += self.drive_table.bind(drive_slots) if self.drive_table is not None else (0, 0, 0)
             if self.capture_stream is None:
                 fun.prepared_call(grid, block, int(count), *fixed, *args)
             else:
+                self.capture_count += 1
+                if self.capture_count > 8192:
+                    return  # The incomplete graph is discarded before instantiation.
                 fun.prepared_async_call(grid, block, self.capture_stream, int(count), *fixed, *args)
 
         return run

@@ -452,10 +452,24 @@ class DGTDRuntime:
         # Bound CUDA graph size on meshes with very small elements.
         self.graph = None
         self.ticks_per_half = count
-        if isinstance(backend, CUDA) and not (self.ports or self.incident):
+        if isinstance(backend, CUDA) and self.sources is None:
             batch = max(n for n in range(1, min(count, 8) + 1) if count % n == 0)
-            self.graph = capture(backend, [partial(self._advance, batch)], min_actions=1)
             self.repeats = count // batch
+            if not self.ports:
+                self.graph = capture(backend, [partial(self._advance, batch)], min_actions=1)
+            elif self.terminals and not self.ports.hard:
+                from .cuda_graph import driven
+
+                terminal = self.terminals
+                ticks = batch * span
+                try:
+                    self.graph = driven(
+                        backend, partial(self._advance, batch),
+                        lambda i: terminal.replay_drives(i*ticks, ticks),
+                        2 * self.repeats * self.iterations,
+                    )
+                finally:
+                    terminal.index, terminal.time = 0, 0.0
         self.sample = {}
         for field, (ids, matrix) in (("E", link.sample_e), ("H", link.sample_h)):
             # A one-cell box has no interior Yee samples to interpolate.
@@ -473,6 +487,8 @@ class DGTDRuntime:
         if self.cuda is not None:
             from .cuda_observations import finite
 
+            if self.graph is not None:
+                self.graph.close()
             if not finite(self.cuda, [self.state, self.boundary_h, *self.histories]):
                 raise FloatingPointError("Nonfinite field in coupled DGTD solution")
             return
@@ -491,6 +507,9 @@ class DGTDRuntime:
         else:
             for _ in range(self.repeats):
                 self.graph()
+            if self.terminals:
+                self.terminals.index += self.steps
+                self.terminals.time = self.terminals.clock(self.terminals.index)
 
     def _advance(self, count):
         # Consecutive magnetic half kicks see identical E. Without magnetic

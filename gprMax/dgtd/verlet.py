@@ -108,12 +108,34 @@ class VerletTerminals:
             port.bind_verlet(backend, beta)
             self.networks.append((port, feedback(port, port.current)))
 
+    def clock(self, index):
+        host, fine = divmod(index, self.steps_per_host)
+        return host * self.ports.dt + fine * self.dt
+
+    def replay_drives(self, first, count):
+        """Midpoint inputs in launch order, including pole corrections."""
+        row = []
+        for index in range(first, first + count):
+            start, end = self.clock(index), self.clock(index+1)
+            if self.ports.lumped:
+                for lifts, drive in zip(self.inject, self.lumped_drive(start, end)):
+                    row.extend([drive] * len(lifts))
+            for port, lifts in self.networks:
+                row.extend(port.midpoint_drive(start, end))
+                row.extend([0.] * len(lifts))
+        return row
+
+    def lumped_drive(self, start, end):
+        middle = 0.5 * (start + end)
+        return self.inverse @ [
+            (2 if p.tl else 1) * p.voltage(middle if p.R else end) for p in self.ports.lumped
+        ]
+
     def step(self):
         # A terminal acts on E only. Consecutive magnetic half kicks can
         # share a curl without skipping a voltage or network update.
         self.index += 1
-        host, fine = divmod(self.index, self.steps_per_host)
-        end = host * self.ports.dt + fine * self.dt
+        end = self.clock(self.index)
         self.advance(self.time, end)
         self.time = end
 
@@ -121,10 +143,7 @@ class VerletTerminals:
         if self.ports.lumped:
             self.observe()
             self.increment()
-            middle = 0.5 * (start + end)
-            drive = self.inverse @ [
-                (2 if p.tl else 1) * p.voltage(middle if p.R else end) for p in self.ports.lumped
-            ]
+            drive = self.lumped_drive(start, end)
             for p, rows, u in zip(self.ports.lumped, self.inject, drive):
                 if p.R or p.start <= end <= p.stop:
                     for add in rows:

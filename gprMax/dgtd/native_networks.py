@@ -316,8 +316,11 @@ class NetworkGap:
     def verlet(self, start, end):
         self.voltage.project()
         self.free_voltage()
+        self.midpoint(*self.midpoint_drive(start, end))
+
+    def midpoint_drive(self, start, end):
         s0, s1 = self.source(start), self.source(end)
-        self.midpoint(0.5 * (s0 + s1), (s1 - s0) / self.h)
+        return 0.5 * (s0 + s1), (s1 - s0) / self.h
 
     def interval(self, time, dt):
         self.observe_mean()

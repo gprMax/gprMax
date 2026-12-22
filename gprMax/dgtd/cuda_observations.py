@@ -58,7 +58,7 @@ def bind_pilot(backend, pilot, impedance):
 
 
 def finite(backend, arrays):
-    bad = backend.gpuarray.zeros(1, np.int32)
+    bad = backend.buffer(np.zeros(1, np.int32))
     for field in arrays:
         if field is not None and field.size:
             count = min(65536, ((field.size + 127) // 128) * 128)

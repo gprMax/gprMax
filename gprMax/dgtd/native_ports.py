@@ -376,12 +376,20 @@ class _Lumped:
         if self.R == 0:
             self.pending_sample = (index, time)
 
+    def stage_drive(self, t):
+        return (2 if self.tl else 1) * self.voltage(t) / self.R
+
+    def interval_drive(self, t, dt):
+        offset = np.sqrt(3.0) / 6
+        mean = 0.5 * (self.voltage(t + (0.5 - offset)*dt) + self.voltage(t + (0.5 + offset)*dt))
+        return (2 if self.tl else 1) * mean / self.R
+
     def stage(self, t):
         if self.R:
             self.observe()
             # A matched semi-infinite line with specified incident voltage
             # delivers I=(2 V_inc−V)/Z0 at its device reference plane.
-            self.add((2 if self.tl else 1) * self.voltage(t) / self.R)
+            self.add(self.stage_drive(t))
         else:
             self.free.project()
             driven = self.start <= t <= self.stop
@@ -732,14 +740,11 @@ class NativePorts:
             port.interval(time, dt)
         if not self.lumped:
             return
-        offset = np.sqrt(3.0) / 6
-        t1, t2 = time + (0.5 - offset) * dt, time + (0.5 + offset) * dt
         for port in self.lumped:
             if not port.R:
                 continue  # The hard voltage is imposed on the endpoint.
             port.observe_mean()
-            mean_drive = 0.5 * (port.voltage(t1) + port.voltage(t2))
-            port.add((2 if port.tl else 1) * mean_drive / port.R)
+            port.add(port.interval_drive(time, dt))
 
     def sample(self, index, time):
         for port in self.modal:

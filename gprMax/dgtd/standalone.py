@@ -213,6 +213,30 @@ def _advance(backend, op, medium, children, pml, h5):
     # Keep small command buffers in flight. Snapshot and convergence reads
     # synchronise only when they need the shared device arrays.
     submit = getattr(backend, "submit", None)
+    graph = None
+    # Recording a sample can set a pending current. Keep hard constraints,
+    # networks, time-dependent sheets and TF/SF on direct dispatch here.
+    try_graph = (isinstance(backend, CUDA) and backend.graph_driver is not None
+                 and not (ports.modal or ports.networks or ports.hard or incident)
+                 and (not plan or plan.steps <= 64))
+
+    def advance():
+        if plan:
+            stepper.half_step(tick)
+        else:
+            tick()
+
+    def drives(index):
+        start = (first + index) * dt
+        if plan:
+            row = []
+            for _ in range(plan.steps):
+                row.extend(port.interval_drive(start, h) for port in ports.lumped)
+                start += h
+            return row
+        from .rk4 import RK_C
+        return [port.stage_drive(start + c*h) for c in RK_C for port in ports.lumped]
+
     tic = perf_counter()
     for i in range(steps):
         time = i * dt
@@ -230,12 +254,21 @@ def _advance(backend, op, medium, children, pml, h5):
         if last:
             break
         rk_time = time
-        if plan:
-            stepper.half_step(tick)
+        if try_graph and (not plan or stepper.started):
+            from .cuda_graph import driven
+
+            try_graph = False
+            first = i
+            graph = driven(backend, advance, drives if ports.lumped else None, steps-1-i)
+            rk_time = time
+        if graph is None:
+            advance()
         else:
-            tick()
+            graph()
         if submit is not None and (i + 1) % 8 == 0:
             submit()
+    if graph is not None:
+        graph.close()
     if pilot is not None and isinstance(backend, CUDA):
         from .cuda_observations import finite
 

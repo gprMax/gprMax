@@ -1,5 +1,4 @@
 // DGTD observations use the solver's FP64 state, including on a float Yee grid.
-#include <math.h>
 
 __global__ void observe_snapshot(int count, const double *u, const int *cell,
     const double *weights, const int *components, double *out, int points, int nodes)
@@ -7,7 +6,7 @@ __global__ void observe_snapshot(int count, const double *u, const int *cell,
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= count) return;
     int p = i % points;
-    if (cell[p] < 0) { out[i] = NAN; return; }
+    if (cell[p] < 0) { out[i] = __longlong_as_double(0x7ff8000000000000LL); return; }
     double value = 0;
     for (int n = 0; n < nodes; ++n)
         value += weights[p*nodes+n] * u[6*(cell[p]*nodes+n)+components[i/points]];

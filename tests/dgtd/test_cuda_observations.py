@@ -195,3 +195,91 @@ def test_coupled_eigenmode_study_cuda(tmp_path, gpu_device):
         np.testing.assert_allclose(
             observed, reference, rtol=1e-8, atol=1e-10 * np.max(abs(reference))
         )
+
+
+def test_capture_unsupported():
+    from gprMax.dgtd.cuda_graph import _capture_supported
+
+    backend = SimpleNamespace(graph_driver=object())
+    assert not _capture_supported(backend, 801, "begin")
+    assert backend.graph_driver is None
+    with pytest.raises(RuntimeError):
+        _capture_supported(backend, 700, "end")
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("method", ["rk4", "ab3", "lts-ab3", "network", "voltage"])
+def test_replay_matches_direct(method, tmp_path, gpu_device, monkeypatch):
+    import h5py
+    from gprMax.dgtd import cuda_graph
+    from gprMax.dgtd.runtime import DGTDRuntime
+    from tests.dgtd.test_dgtd_api import _run_coupled
+    from tests.dgtd.test_mesh_refinement import scene_for, run
+
+    calls = []
+    original = cuda_graph.GraphLaunch.__call__
+    validate = DGTDRuntime.validate_final_fields
+    states = []
+
+    def observe(self):
+        calls.append(1)
+        return original(self)
+
+    def save(runtime):
+        states.extend(
+            a.get()
+            for a in [runtime.state, runtime.boundary_h, *runtime.histories]
+            if a is not None
+        )
+        validate(runtime)
+
+    monkeypatch.setattr(cuda_graph.GraphLaunch, "__call__", observe)
+    monkeypatch.setattr(DGTDRuntime, "validate_final_fields", save)
+
+    def solve(name):
+        states.clear()
+        path = tmp_path / name
+        if method in ("network", "voltage"):
+            path.mkdir()
+            return [*_run_coupled(path, method, gpu=gpu_device, method="lts-verlet"), *states]
+        with h5py.File(run(scene_for(False, method=method), path, gpu=[gpu_device])) as h:
+            return [
+                h[key][:]
+                for key in (
+                    "dgtd/final_fields",
+                    "rxs/rx1/Ez",
+                    "ports/feed/Vtotal",
+                    "ports/feed/Itotal",
+                )
+            ]
+
+    replay = solve("replay")
+    assert len(calls) > 2
+    calls.clear()
+    monkeypatch.setattr(cuda_graph.GraphDriver, "available", classmethod(lambda cls: None))
+    direct = solve("direct")
+    assert not calls
+    for a, b in zip(direct, replay, strict=True):
+        np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.gpu
+def test_partial_drive_table(cuda):
+    from gprMax.dgtd.cuda_graph import driven
+
+    dst = cuda.zeros(1)
+    launch = cuda.ab_kernel(
+        "native_port_lift",
+        1,
+        "PPPPdd",
+        cuda.buffer(np.zeros(1, np.int32)),
+        cuda.buffer(np.ones(1)),
+        dst,
+        0,
+    )
+    graph = driven(cuda, lambda: launch(0.0, 0.0), lambda i: [float(i)], 267)
+    assert graph is not None
+    for _ in range(267):
+        graph()
+    graph.close()
+    assert dst.get()[0] == sum(range(267))
