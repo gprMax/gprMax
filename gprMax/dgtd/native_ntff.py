@@ -290,15 +290,17 @@ class _SurfaceDFT:
         self.incident = incident[index] if index is not None else None
         self.dt, self.window = dt, _window(transform.window, steps, np.float64)
         self.total = None
-        self.device = False
+        self.kernel = None
 
     def record(self, fields, time):
         index = int(round(time / self.dt))
         # Accept samples at 0 ... (N-1)dt or dt ... Ndt, per caller.
         if self.total is None:
             self.offset = index
-            self.device = hasattr(fields, "gpudata")
-            if self.device:
+            if hasattr(fields, "bind_surface_dft"):
+                self.total = fields.bind_surface_dft(self.indices, len(self.frequencies))
+                self.kernel = self.total.record
+            elif hasattr(fields, "gpudata"):
                 self.total, self.kernel = _cuda_surface_dft(self.indices, len(self.frequencies))
             else:
                 self.total = np.zeros((len(self.frequencies), self.indices.size), complex)
@@ -307,7 +309,7 @@ class _SurfaceDFT:
             * self.window[index - self.offset]
             * np.exp(-2j * np.pi * self.frequencies * time)
         )
-        if self.device:
+        if self.kernel is not None:
             self.kernel(fields, coeff)
         else:
             sampled = np.asarray(fields).reshape(-1)[self.indices]
@@ -316,7 +318,7 @@ class _SurfaceDFT:
     def currents(self):
         if self.total is None:
             raise ValueError("DGTD NTFF transform has no field samples")
-        dft = self.total.get() if self.device else self.total
+        dft = self.total.get() if self.kernel is not None else self.total
         dft = dft.reshape(len(self.frequencies), -1, self.n, 6)
         if not np.isfinite(dft).all():
             raise FloatingPointError("Nonfinite DGTD NTFF field spectrum")

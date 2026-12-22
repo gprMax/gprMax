@@ -30,15 +30,18 @@ rows used by the automatically selected ``"broadband"`` profile.
 From the repository root, install the DGTD extra with
 ``python -m pip install -e ".[dgtd]"``. For NVIDIA CUDA use
 ``python -m pip install -e ".[cuda,dgtd]"`` with the gprMax CUDA
-toolchain. The following LTS-Verlet examples run a lossless sphere with automatic matching,
+toolchain. On an Apple Silicon Mac, install both extras with
+``python -m pip install -e ".[metal,dgtd]"``.
+The following LTS-Verlet examples run a lossless sphere with automatic matching,
 geometric masses and phase correction, then a sphere with electric
-conductivity of 0.005 S/m. Append ``--gpu 0``
-to any command for CUDA. The default backend is Cython/OpenMP.
+conductivity of 0.005 S/m. The default backend is Cython/OpenMP.
+Append ``--gpu 0`` for CUDA or ``--metal`` for Apple Metal.
 
-The DGTD fields use double precision. The Yee fields follow
-``cpu_precision`` or ``gpu_precision`` in ``g.run`` and default to single
-precision. Set the corresponding option to ``"double"`` for long energy
-records or close CPU and CUDA comparisons.
+On CPU and CUDA the DGTD fields use double precision. The Yee fields
+follow ``cpu_precision`` or ``gpu_precision`` in ``g.run`` and default to
+single precision. The sphere example selects double precision on both
+grids for CPU and CUDA comparisons. Metal uses single precision on both
+grids.
 
 .. code-block:: console
 
@@ -75,6 +78,32 @@ coordinates are global metres.
    region.add(g.Rx(p1=(0.042,) * 3, id="inside"))
    scene.add(region)
    g.run(scenes=[scene], outputfile="sphere_native", cpu_precision="double")
+
+.. _dgtd-subgrid-metal:
+
+Running on Apple Silicon
+------------------------
+
+From the repository root, run the sphere example on the Apple GPU.
+
+.. code-block:: console
+
+   python -m examples.features.subgrids.dgtd_sphere --metal --output sphere_metal
+
+For the Python example above, replace the final call with
+``g.run(scenes=[scene], outputfile="sphere_metal", metal=True)``.
+Leave ``DGTDSolver(backend="auto")`` at its default or specify
+``backend="metal"``. Omit ``subgrid=True``, which enables HSG subgrids.
+The ``/dgtd`` group in ``sphere_metal.h5`` records ``backend="Metal"``
+and ``field_precision="single"``.
+
+Place the excitation on the Yee grid. Metal supports straight and curved
+tetrahedra, ideal PEC and PMC walls, conductive and dispersive bulk
+materials, and all interface matching profiles with Verlet or LTS-Verlet.
+Inside the DG region, use ``Rx``, ``RxArray``, ``Snapshot`` or a frequency-domain
+near-to-far-field monitor. Metal rejects sources, ports, networks and
+impedance walls inside the DG region. Use CPU or CUDA for those models
+and for standalone ``DGTDDomain`` simulations.
 
 Reading the result
 ------------------
@@ -407,7 +436,7 @@ surfaces, impedance surfaces, SAR samples and Yee subgrids clear of
 the matched layers. The solver checks the surrounding solid cells,
 staggered material IDs and the samples read by the outermost curls.
 
-The CPU and CUDA bulk updates use a private copy of the material index
+The CPU, CUDA and Metal bulk updates use a private copy of the material index
 array. Physical material IDs remain unchanged. The modified masses enter
 the usual exchange bound, so the exchange coefficient and fine step count
 can change. Interference between faces and the target can still increase the error of a finite
@@ -469,9 +498,10 @@ raised the upstream residual slightly to 3.261%. At 45°,
 Driving the dispersive sphere from a terminal
 =============================================
 
-To drive the anisotropic Debye sphere from its centre, remove the
-``Waveform`` and ``HertzianDipole`` on the main scene. Add this voltage
-source after the sphere declaration and keep both receivers.
+This example requires CPU or CUDA. To drive the anisotropic Debye sphere
+from its centre, remove the ``Waveform`` and ``HertzianDipole`` on the main
+scene. Add this voltage source after the sphere declaration and keep
+both receivers.
 
 .. code-block:: python
 
@@ -649,7 +679,7 @@ A Yee monitor outside the total-field/scattered-field box can sample the
 scattered field directly. Normalize the radar cross section (RCS) with
 the incident plane-wave spectrum.
 
-Alternatively, place a TF/SF source inside the DG region with
+On CPU or CUDA, you can also place a TF/SF source inside the DG region with
 ``subgrid.add(g.DiscretePlaneWaveAngles(...))``. Set the injection box
 inside the coupling boundary. The DG elements inside this box then carry
 the total field. Its scattered field propagates outward through the DG

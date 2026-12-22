@@ -107,6 +107,43 @@ def test_cuda_surface_dft_partial_frequency_batch(gpu_device):
         context.detach()
 
 
+@pytest.mark.gpu
+def test_metal_surface_dft_partial_frequency_batch(metal_dgtd_device, monkeypatch):
+    """Accumulate more than one tile of complex weights without a field readback."""
+    import Metal as metal
+
+    from gprMax.dgtd.metal import Metal
+    from gprMax.updates.metal_updates import MetalCommandQueue
+
+    op = cube()
+    op.k, op.nf = op.physical_count, op.ref.faces.shape[1]
+    grid = SimpleNamespace(
+        storage=metal.MTLResourceStorageModeShared, dgtd_geometry=SimpleNamespace(op=op)
+    )
+    device = metal_dgtd_device
+    backend = Metal(SimpleNamespace(
+        grid=grid, metal=metal, dev=device, opts=metal.MTLCompileOptions.new(),
+        cmdqueue=MetalCommandQueue(device.newCommandQueue()),
+    ))
+    objects = [
+        g.NTFFSurface(p1=(0.05,) * 3, p2=(0.95,) * 3, id="box"),
+        g.NTFFFrequencyTransform("box", "f", np.linspace(0.1, 42.0, 67)),
+    ]
+    dt, steps = 0.01, 9
+    cpu, gpu = (NativeNTFF(op, objects, dt, steps) for _ in range(2))
+    rng = np.random.default_rng(9)
+    for i in range(steps):
+        sample = rng.normal(size=op.k * op.n * 6).astype(np.float32)
+        fields = backend.zeros(sample.size)
+        fields.get()[:] = sample
+        monkeypatch.setattr(fields, "get", lambda: pytest.fail("Unexpected DG field readback"))
+        cpu.record(sample, i * dt)
+        gpu.record(fields, i * dt)
+    reference, actual = cpu.monitors["f"].currents(), gpu.monitors["f"].currents()
+    for key in ("electric_current", "magnetic_current"):
+        np.testing.assert_allclose(getattr(actual, key), getattr(reference, key), atol=3e-8)
+
+
 def test_modal_antenna_power_counts_external_drives(tmp_path):
     frequencies = np.array([1.0, 2.0])
     with h5py.File(tmp_path / "ports.h5", "w") as output:

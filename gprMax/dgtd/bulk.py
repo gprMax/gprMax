@@ -261,7 +261,7 @@ class BulkMedia:
         return tuple(a + b for a, b in zip(outside, layer))
 
     def _bind_shears(self, backend, op, state, rhs, dt, active, trial=None, terminals=None):
-        from .backends import CUDA
+        from .backends import OpenMP
 
         electric, magnetic, histories = [], [], []
         for group, component, ratio, correction, gamma, poles in self.verlet_blocks:
@@ -285,7 +285,7 @@ class BulkMedia:
 
             def bind(coeff):
                 args = (len(poles), indices, backend.buffer(coeff), state, rhs, aux)
-                if isinstance(backend, CUDA):
+                if not isinstance(backend, OpenMP):
                     return backend.ab_kernel("bulk_verlet", len(ids), "iPPPPPd", *args)
                 from gprMax.cython.dgtd_bulk import bulk_verlet
 

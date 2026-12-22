@@ -396,8 +396,9 @@ class Scene:
                 if model.G.is_distributed or config.sim_config.general["solver"] not in (
                     "cpu",
                     "cuda",
+                    "metal",
                 ):
-                    raise ValueError("DGTD coupling requires a single CPU or CUDA grid")
+                    raise ValueError("DGTD coupling requires a single CPU, CUDA or Metal grid")
                 if self.dgtd_region.solver.mesh_refinement and not config.sim_config.geometry_only:
                     from gprMax.dgtd.refinement import pilot_template
 

@@ -871,10 +871,10 @@ Optional command line arguments
       - Flag to use Apple Metal GPU or list of Metal device ID(s) for specific compute device(s) (macOS with M-series chips).
     * - ``-cpu_precision``
       - string
-      - Precision for the CPU solver: ``single`` (default) or ``double``. This option is ignored when a GPU solver is used. Sub-gridding always uses double precision regardless of this setting.
+      - The CPU solver uses ``single`` (default) or ``double`` precision. This option is ignored when a GPU solver is used. Refining HSG subgrids require double precision. A Yee grid hosting a DGTD subgrid inherits the selected precision.
     * - ``-gpu_precision``
       - string
-      - Precision for the CUDA, OpenCL, or Metal solver: ``single`` (default) or ``double``. Apple Metal currently supports single precision only. This option is ignored when the CPU solver or sub-gridding is used.
+      - CUDA and OpenCL use ``single`` (default) or ``double`` precision. Apple Metal requires single precision, including both grids in a DGTD subgrid model. CPU and CUDA use double precision for the tetrahedral fields. The CPU solver ignores this option.
     * - ``--geometry-only``
       - flag
       - Build a model and produce any geometry views but do not run the simulation, e.g. to check

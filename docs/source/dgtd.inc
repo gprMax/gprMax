@@ -96,11 +96,11 @@ value, gprMax takes the largest of the modal-band upper edge, requested NTFF
 frequencies, and four times each built-in waveform's characteristic frequency.
 Set the band explicitly for an impulse or user waveform with no declared band.
 Both solvers default to P2 and support P1 through P4. The automatic time
-integrator selects RK4 for standalone domains and Störmer–Verlet for
-DGTD subgrids. Adding a local source, port, network or impedance wall
-keeps that selection. Set the run device with
-the usual ``g.run(..., gpu=[0])`` for CUDA or omit ``gpu`` for
-Cython/OpenMP.
+integrator selects LTS-AB3 for standalone domains and LTS-Verlet for
+DGTD subgrids. Use ``g.run(..., gpu=[0])`` for CUDA or omit accelerator
+options for Cython/OpenMP. On Apple Silicon, ``g.run(..., metal=True)``
+runs a single-precision DGTD subgrid driven from the Yee grid.
+See :ref:`dgtd-subgrid-metal` for the supported features.
 
 Excitation and time stepping
 """"""""""""""""""""""""""""
@@ -288,4 +288,4 @@ Preview an interface-matched mesh in Gmsh with
 ``python -m examples.features.subgrids.dgtd_sphere --match-yee --geometry-only --output sphere``,
 then open ``sphere.dgtd.msh``. Run the example on CUDA with
 ``python -m examples.features.subgrids.dgtd_sphere --gpu 0 --order 4``.
-Omit ``--gpu 0`` to use OpenMP.
+Replace ``--gpu 0`` with ``--metal`` for Apple Silicon or omit it for OpenMP.

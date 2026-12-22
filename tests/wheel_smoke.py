@@ -82,6 +82,7 @@ def _assert_only_wheel_payload_is_installed() -> None:
     # The DGTD CUDA solver compiles both resources at runtime.
     assert (package / "dgtd" / "maxwell.h").is_file()
     assert (package / "dgtd" / "kernels.cu").is_file()
+    assert (package / "dgtd" / "subgrid.metal").is_file()
     payload = distribution("gprMax")
     assert payload.read_text("top_level.txt").split() == ["gprMax"]
     assert not any(str(path).startswith("toolboxes/") for path in payload.files)

@@ -561,7 +561,7 @@ def test_invalid_geometry_origin(origin):
 
 def _run_coupled(
     tmp_path, drive, gpu=None, order=2, method="auto", precision="double", *,
-    interface_matching="none", host_courant=0.5
+    interface_matching="none", host_courant=0.5, metal=None
 ):
     geo = tmp_path / "dk.geo"
     geo.write_text(BOX.replace("36,36,36", "-6,-6,-6"))
@@ -583,7 +583,9 @@ def _run_coupled(
     if resolved == "lts-verlet":
         with geo.open("a") as cad:
             cad.write("Point(99)={2,2,2}; Point(100)={2.5,2,2}; Point{99,100} In Volume{1};\n")
-    region.add(g.DGTDSolver(field_order=order, time_integrator=method))
+    region.add(
+        g.DGTDSolver(field_order=order, time_integrator=method, backend="metal" if metal else "auto")
+    )
     region.add(g.GmshGeometry(geo, length_scale=0.001, origin=(0.042,) * 3))
     region.add(g.DGTDMesh("coarse", match_yee=True))
     waveform = g.Waveform(wave_type="sine", freq=2e9, amp=1, id="drive")
@@ -622,19 +624,23 @@ def _run_coupled(
         region.add(g.NetworkPort("feed", spectrum_limit="nyquist"))
         signal = "ports/feed/Vtotal"
     else:
-        scene.add(g.HertzianDipole(p1=(0.024, 0.042, 0.042), polarisation="z", waveform_id="drive"))
+        # Keep the source outside all four exterior rows of a broadband profile.
+        x = 0.021 if interface_matching in BROADBAND_PROFILES else 0.024
+        scene.add(g.HertzianDipole(p1=(x, 0.042, 0.042), polarisation="z", waveform_id="drive"))
         region.add(g.Rx(p1=(0.042,) * 3, outputs=["Ez"]))
         signal = "rxs/rx1/Ez"
     region.add(g.NTFFSurface(p1=(0.038,) * 3, p2=(0.046,) * 3, id="box"))
     region.add(g.NTFFFrequencyTransform(surface_id="box", id="xf", frequencies=[2e9]))
     region.add(g.NTFFFarField(theta=90, phi=0, transform_id="xf", id="broadside"))
     scene.add(region)
-    output = tmp_path / (("cpu" if gpu is None else "gpu") + "_" + precision)
+    device = "metal" if metal else ("cpu" if gpu is None else "gpu")
+    output = tmp_path / (device + "_" + precision)
     g.run(
         scenes=[scene],
         outputfile=output,
         autotranslate=True,
         gpu=None if gpu is None else [gpu],
+        metal=metal,
         cpu_precision=precision,
         gpu_precision=precision,
         hide_progress_bars=True,
@@ -666,6 +672,10 @@ def _run_coupled(
         assert json.loads(group.attrs["mesh_sizing"])["preset"] == "coarse"
         received = group[signal][:]
         transmitted = h5["rxs/rx1/Ez"][:]
+        if metal:
+            assert group.attrs["backend"] == "Metal"
+            assert group.attrs["field_precision"] == "single"
+            assert received.dtype == np.float32
         assert transmitted.dtype == (np.float32 if precision == "single" else np.float64)
         far_field = group["ntff/box/frequency/xf/far_field/broadside/fields/Etheta"][:]
         assert len(received) == 32 and np.isfinite(received).all() and np.max(abs(received)) > 0
@@ -702,6 +712,77 @@ def test_coupled_api_cuda(tmp_path, drive, order, gpu_device, method):
     gpu = _run_coupled(tmp_path, drive, gpu_device, order, method)
     for expected, actual in zip(cpu, gpu):
         np.testing.assert_allclose(actual, expected, rtol=1e-7, atol=np.max(abs(expected)) * 1e-8)
+
+
+def test_metal_subgrid_requires_matching_host():
+    region = g.SubGridDGTD()
+    region.add(g.DGTDSolver(backend="metal"))
+    with pytest.raises(ValueError, match="requests metal on a cpu host"):
+        region.attach(SimpleNamespace(), "cpu", ())
+
+
+def test_metal_rejects_unsupported_features_before_device_setup():
+    from gprMax.dgtd.metal import MetalRuntime
+
+    region = g.SubGridDGTD()
+    op = SimpleNamespace(wall_coeff=[0, 1])
+    grid = SimpleNamespace(dgtd_region=region, dgtd_geometry=SimpleNamespace(op=op))
+    with pytest.raises(ValueError, match="impedance walls"):
+        MetalRuntime(SimpleNamespace(grid=grid))
+    region.add(g.VoltageSource((0.03,) * 3, "x", 50, "pulse"))
+    with pytest.raises(ValueError, match="VoltageSource inside the subgrid"):
+        MetalRuntime(SimpleNamespace(grid=grid))
+
+
+@pytest.mark.gpu
+@pytest.mark.integration
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
+@pytest.mark.usefixtures("metal_dgtd_device")
+@pytest.mark.parametrize("method", ["verlet", "lts-verlet"])
+def test_coupled_api_metal(tmp_path, method, monkeypatch):
+    """Compare raw DG and Yee traces and the complex DG far field at full Courant."""
+    if method == "verlet":
+        # Exercise direct dispatch as well as indirect replay on this tiny mesh.
+        monkeypatch.setattr("gprMax.dgtd.metal._INDIRECT_NODE_LIMIT", 0)
+    options = dict(method=method, interface_matching="broadband-phase", host_courant=1.0)
+    cpu = _run_coupled(tmp_path, "host", **options)
+    metal = _run_coupled(tmp_path, "host", metal=True, precision="single", **options)
+    for expected, actual in zip(cpu, metal):
+        # Both the fine steps and the exchange round to float32. Allow for
+        # accumulated error near zero crossings relative to each signal's peak.
+        np.testing.assert_allclose(actual, expected, rtol=2e-5, atol=2e-5 * np.max(abs(expected)))
+
+
+@pytest.mark.gpu
+@pytest.mark.integration
+@pytest.mark.slow
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
+@pytest.mark.usefixtures("metal_dgtd_device")
+def test_metal_curved_conductive_sphere(tmp_path):
+    """Exercise the curved lift and material midpoint solve with automatic backend selection."""
+    from examples.features.subgrids.dgtd_sphere import scene
+
+    traces = []
+    for backend, device in (("OpenMP", {}), ("Metal", {"metal": True})):
+        model = scene(order=1, mesh_frequency=None, geometry_order=2, conductivity=0.005)
+        # Stop after the first transmitted pulse reaches the exterior probe.
+        next(o for o in model.single_use_objects if isinstance(o, g.TimeWindow)).iterations = 40
+        g.run(
+            scenes=[model],
+            outputfile=tmp_path / backend,
+            cpu_precision="double",
+            hide_progress_bars=True,
+            log_level=40,
+            **device,
+        )
+        with h5py.File(tmp_path / f"{backend}.h5") as h5:
+            group = h5["dgtd"]
+            assert group.attrs["backend"] == backend
+            assert 0 < group.attrs["curved_tetrahedra"] < group.attrs["tetrahedra"]
+            traces.append((group["rxs/rx1/Ez"][:], h5["rxs/rx1/Ez"][:]))
+    for expected, actual in zip(*traces):
+        assert np.max(abs(expected)) > 0
+        np.testing.assert_allclose(actual, expected, rtol=2e-5, atol=2e-5 * np.max(abs(expected)))
 
 
 @pytest.mark.integration

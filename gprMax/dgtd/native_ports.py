@@ -34,7 +34,7 @@ class _Projection:
         self.project = backend.matrix(sparse.vstack(rows, format="csr"), source, self.values)
         self.history = backend.zeros(iterations * self.width)
         self.record_kernel = None
-        if hasattr(self.history, "gpudata"):
+        if not isinstance(self.history, np.ndarray):
             self.record_kernel = backend.ab_kernel(
                 "native_port_record", self.width, "PPi", self.values, self.history
             )

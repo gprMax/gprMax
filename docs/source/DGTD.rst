@@ -892,7 +892,7 @@ raises an error. Use the original CAD to change the geometry order.
 Mapped elements and the wave step
 ---------------------------------
 
-On both OpenMP and CUDA, a tetrahedron whose geometry nodes lie at
+A tetrahedron whose geometry nodes lie at
 their affine positions uses the straight-element kernel, even in a
 high-order mesh. For the remaining cells, gprMax integrates the volume
 mass and derivatives with the local Jacobian of the map. The face
@@ -1643,7 +1643,7 @@ Add this command when changing the polynomial representation, time update or bac
      - Fraction of the DG wave step estimate, in (0, 1]. Defaults to 0.75 for either Verlet method and RK4, and 0.25 for either AB3 method. Absorber, material and AB3 damping limits may further shorten the step.
    * - ``backend``
      - ``"auto"``
-     - Use the backend selected by ``g.run``. Explicit choices ``"cython"`` (alias ``"cpu"``) and ``"cuda"`` must agree with the run device.
+     - Use the backend selected by ``g.run``. Explicit choices ``"cython"`` (alias ``"cpu"``), ``"cuda"`` and ``"metal"`` must agree with the run device. Metal supports single-precision ``SubGridDGTD`` models driven from the Yee grid. See :ref:`dgtd-subgrid-metal`.
    * - ``convergence``
      - ``None``
      - Optional ``DGTDConvergence`` policy for a standalone domain. A coupled DGTD subgrid follows its Yee host through the host time window.

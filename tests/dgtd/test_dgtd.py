@@ -780,9 +780,9 @@ def test_magnetic_damping_belongs_to_only_one_verlet_group():
     assert np.any(strides == 2)
 
 
-def _subgrid_runtime(monkeypatch, integrator, strides=(1, 2, 2, 1, 1, 2), steps=8):
+def _subgrid_runtime(monkeypatch, integrator, strides=(1, 2, 2, 1, 1, 2), steps=8, order=2):
     monkeypatch.setattr(gprMax.config, "m0", 1.0)
-    mesh, grid, spec = _nonmatching_box(2)
+    mesh, grid, spec = _nonmatching_box(order)
     op = DGOperator(mesh, spec, grid.materials, {}, 1.0, 1.0)
     op.wall[:, :, 0][op.plus[:, :, 0] >= 0] = -1
     link = YeeCoupling(op, grid, 1.0)
@@ -836,6 +836,70 @@ def test_subgrid_step_is_reversible_under_magnetic_field_reversal(monkeypatch, i
         runtime.boundary_h *= -1
     np.testing.assert_allclose(runtime.state, initial, rtol=0, atol=3e-14)
     np.testing.assert_allclose(runtime.boundary_h, initial_h, rtol=0, atol=3e-14)
+
+
+def test_metal_sliced_projection_preserves_rows():
+    """Include empty rows, repeated lengths and an incomplete final SIMD group."""
+    from scipy.sparse import csr_matrix
+
+    from gprMax.dgtd.metal import _sliced_rows
+
+    rng = np.random.default_rng(11)
+    dense = rng.normal(size=(71, 19)).astype(np.float32)
+    dense[rng.random(dense.shape) < 0.6] = 0
+    dense[::7] = 0
+    matrix = csr_matrix(dense)
+    rows, indices, values = _sliced_rows(matrix)
+    np.testing.assert_array_equal(np.sort(rows[:, 0]), np.arange(len(dense)))
+    for row, begin, end in rows:
+        start, stop = matrix.indptr[row : row + 2]
+        np.testing.assert_array_equal(indices[begin:end:32], matrix.indices[start:stop])
+        np.testing.assert_array_equal(values[begin:end:32], matrix.data[start:stop])
+
+
+@pytest.mark.gpu
+@pytest.mark.integration
+@pytest.mark.parametrize("order", [2, 3, 4])
+def test_metal_multilevel_verlet_reversal(monkeypatch, metal_dgtd_device, order):
+    """A nonmatching 8:1 interface must reverse even when both middle tiers are empty."""
+    import Metal as metal
+
+    from gprMax.dgtd.metal import MetalRuntime
+    from gprMax.grid.metal_grid import MetalGrid
+    from gprMax.updates.metal_updates import MetalCommandQueue
+
+    device = metal_dgtd_device
+    grid, cpu = _subgrid_runtime(monkeypatch, "lts-verlet", (1, 8, 1, 1, 8, 8), order=order)
+    gpu_grid = SimpleNamespace(**vars(grid), storage=metal.MTLResourceStorageModeShared)
+    for name in ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz"):
+        setattr(gpu_grid, name, getattr(grid, name).astype(np.float32))
+    MetalGrid.htod_field_arrays(gpu_grid, device)
+    updates = SimpleNamespace(
+        grid=gpu_grid, metal=metal, dev=device, opts=metal.MTLCompileOptions.new(),
+        cmdqueue=MetalCommandQueue(device.newCommandQueue()),
+    )
+    runtime = MetalRuntime(updates)
+    initial, initial_h = cpu.state.copy(), cpu.boundary_h.copy()
+    runtime.state.get()[:] = initial
+    np.testing.assert_array_equal(runtime.boundary_h.get(), initial_h.astype(np.float32))
+    cpu.magnetic()
+    cpu.electric()
+
+    # Compare every DOF after one step, then check reversal independently
+    # of OpenMP. The seeded fields have unit scale and round on every shear.
+    tolerance = 32 * np.finfo(np.float32).eps
+    for step in range(2):
+        runtime.magnetic()
+        runtime.electric()
+        state, boundary_h = runtime.state.get(), runtime.boundary_h.get()
+        if step == 0:
+            assert np.linalg.norm(boundary_h - initial_h) > 1e-4
+            np.testing.assert_allclose(state, cpu.state, rtol=0, atol=tolerance)
+            np.testing.assert_allclose(boundary_h, cpu.boundary_h, rtol=0, atol=tolerance)
+        state[: grid.dgtd_geometry.op.size].reshape(-1, 6)[:, 3:] *= -1
+        boundary_h *= -1
+    np.testing.assert_allclose(state, initial, rtol=0, atol=tolerance)
+    np.testing.assert_allclose(boundary_h, initial_h, rtol=0, atol=tolerance)
 
 
 @pytest.mark.parametrize("strides", [(1, 2, 4, 8, 2, 8), (1, 8, 1, 1, 8, 8)])

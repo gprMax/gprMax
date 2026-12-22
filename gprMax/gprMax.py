@@ -92,11 +92,11 @@ help_msg = {
         " double. Ratio-one regions and the Yee grid hosting DGTD inherit this setting."
     ),
     "gpu_precision": (
-        "(str, opt): Precision (single/double) for the CUDA/OpenCL/Metal solvers. Defaults"
-        " to single. Ignored if the CPU solver is used. On CUDA this controls the Yee"
-        " grid precision for DGTD subgrids. The DGTD fields use double precision."
+        "(str, opt): GPU precision (single by default). CUDA and OpenCL also support"
+        " double. With a DGTD subgrid, CUDA uses this setting for the Yee grid and"
+        " double for DGTD. Metal requires single for both grids. Ignored on CPU."
     ),
-    "subgrid": "(bool, opt): Flag to use sub-gridding.",
+    "subgrid": "(bool, opt): Enable HSG subgrids. Omit for a DGTD subgrid alone.",
     "autotranslate": (
         "(bool, opt): For sub-gridding - auto translate objects with main grid coordinates to their"
         " equivalent local grid coordinate within the subgrid. If this option is off users must"
@@ -213,12 +213,13 @@ def run(
             ignored if a GPU solver is used. Refining Yee subgrids force
             double. Ratio-one regions and the Yee grid hosting DGTD inherit
             this setting.
-        gpu_precision: optional string, "single" or "double", precision
-            for the CUDA/OpenCL/Metal solvers. Defaults to "single".
-            Ignored if the CPU solver is used. On CUDA this controls the
-            Yee grid precision for DGTD subgrids. The DGTD fields use
-            double precision.
-        subgrid: optional boolean to use sub-gridding.
+        gpu_precision: optional GPU precision, "single" by default.
+            CUDA and OpenCL also support "double". With a DGTD subgrid,
+            CUDA uses this setting for the Yee grid and double precision
+            for DGTD. Metal requires single precision for both grids.
+            Ignored if the CPU solver is used.
+        subgrid: optional boolean to enable HSG subgrids. Omit for a
+            DGTD subgrid alone.
         autotranslate: optional boolean for sub-gridding to auto
             translate objects with main grid coordinates to their
             equivalent local grid coordinate within the subgrid. If this
