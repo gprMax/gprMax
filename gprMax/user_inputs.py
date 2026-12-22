@@ -138,6 +138,9 @@ class UserInput(Generic[GridType]):
 
         invariant_axis = "xyz".index(mode[-1])
 
+        # All ranks must resolve the same domain face before translating to
+        # local indices. MPI grid.size describes only a partition and its halo.
+        domain_cells = getattr(self.grid, "global_size", self.grid.size)
         resolved = list(point)
         for i, v in enumerate(point):
             if not math.isinf(v):
@@ -148,7 +151,7 @@ class UserInput(Generic[GridType]):
                 resolved[i] = reference_index * self.grid.dl[i]
                 continue
 
-            axis_size = self.grid.dl[i] * (self.grid.nx, self.grid.ny, self.grid.nz)[i]
+            axis_size = self.grid.dl[i] * domain_cells[i]
             if role == "lower":
                 resolved[i] = 0.0
             elif role == "upper":
