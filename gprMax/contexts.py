@@ -236,6 +236,7 @@ class MPIContext(Context):
             # retired in _run_model() and self.model is already None here.
             if self.model is not None:
                 self.model.G.free_halo_maps()
+                self.model.G.free_communicators()
             logger.debug("Waiting for all ranks to finish.")
             self.comm.Barrier()
             logger.debug("Completed.")
@@ -292,6 +293,7 @@ class MPIContext(Context):
             # Manual garbage collection required to stop memory leak on GPUs
             # when using pycuda
             self.model.G.free_halo_maps()
+            self.model.G.free_communicators()
             del self.model.G
             self.model = None
 
