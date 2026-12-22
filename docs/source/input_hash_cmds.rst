@@ -133,7 +133,10 @@ appropriate faces of the reduced domain. For a single point - a source,
 receiver, or the centre of a ``#sphere`` or ``#ellipsoid`` - ``inf`` on the
 invariant axis selects the active interior reference layer (rather than a TE
 boundary layer whose fields are constrained). On an in-plane axis, ``-inf``
-selects the lower domain face and ``inf`` the upper face.
+selects the lower domain face and ``inf`` the upper face for a single point.
+For a pair of bounds, the lower or upper endpoint determines the face,
+regardless of sign. With MPI domain decomposition, these are the faces of
+the full model, not the boundaries between ranks.
 
 .. note::
 
