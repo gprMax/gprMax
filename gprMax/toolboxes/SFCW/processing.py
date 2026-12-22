@@ -554,8 +554,8 @@ def spectral_window(
     """Return ``count`` real frequency weights, optionally with unit mean.
 
     Gaussian sigma is measured on the dimensionless interval [-0.5, 0.5],
-    not in Hz. Normalisation divides by the mean when that mean is positive;
-    it does not normalise the sum or the window's squared magnitude.
+    not in Hz. Normalisation divides by the mean, and a window with no
+    positive weight is rejected because it would discard the response.
     """
 
     count = _positive_integer(count, "count")
@@ -575,10 +575,15 @@ def spectral_window(
         weights = np.exp(-0.5 * (coordinate / gaussian_sigma) ** 2)
     else:
         raise ValueError("window must be rectangular, hann, hamming, blackman, or gaussian")
+    peak = float(np.max(weights))
+    if peak <= 0:
+        raise ValueError(
+            f"The {name} window has no positive weights for {count} samples. "
+            "Choose a different window or increase the sample count."
+        )
     if normalise:
-        mean = float(np.mean(weights))
-        if mean > 0:
-            weights = weights / mean
+        weights = weights / peak
+        weights = weights / np.mean(weights)
     return np.asarray(weights, dtype=np.float64)
 
 

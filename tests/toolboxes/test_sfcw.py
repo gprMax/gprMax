@@ -508,3 +508,15 @@ def test_sfcw_cli_rejects_plot_overwriting_output_or_input(tmp_path):
 
     with pytest.raises(ValueError, match="must not overwrite an input"):
         main(base_args + ["--plot", str(out_file)])
+
+
+@pytest.mark.parametrize("normalise", [True, False])
+def test_two_tone_hann_window_requires_a_usable_taper(normalise):
+    impulse = SampledSignal("impulse", np.array([1.0, 0.0]), 1e-9, 0.0)
+    response = direct_frequency_response(impulse, impulse, [1e6, 2e6])
+
+    with pytest.raises(ValueError, match="hann window has no positive weights"):
+        reconstruct_time_response(response, window="hann", normalise_window=normalise)
+
+    control = reconstruct_time_response(response, window="rectangular")
+    assert_allclose(control.complex_envelope, [1, 0], atol=1e-15)
