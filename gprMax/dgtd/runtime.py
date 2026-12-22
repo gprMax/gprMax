@@ -484,7 +484,7 @@ class DGTDRuntime:
             )
 
     def validate_final_fields(self):
-        if self.cuda is not None:
+        if getattr(self, "cuda", None) is not None:
             from .cuda_observations import finite
 
             if self.graph is not None:
