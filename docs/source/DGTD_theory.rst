@@ -479,6 +479,22 @@ For a rotation through :math:`2\pi/n`, the two angular harmonics of order
 :math:`\pm I`, it cannot distinguish the two directions. For example,
 fourfold symmetry alone leaves the two TE21 roots free to split.
 
+For a user-selected linear polarization, let :math:`P` contain the two
+requested unit directions in the transverse plane. A rotation or reflection
+:math:`R` acts on the pair by :math:`P^{-1} R P`. For :math:`n \geq 3` the
+rotation generator has the two distinct eigenvalues
+:math:`\exp(\pm 2\pi i/n)`. This selects the E1 doublet of Cnv. In Cn the
+two eigenvalues label separate complex singlets, so the solver also requires
+a repeated root before constructing linear combinations. A pair of even
+and odd Cs singlets has only a mirror to distinguish the two fields.
+
+At each solve, the tracker verifies the action on the electric and magnetic
+fields, including the sign reversal of the axial magnetic vector under
+reflection. For a Cnv generator that maps between different triangulations,
+the solver allows interpolation error up to the same field leakage bound
+used in the harmonic search. It checks the discrete symmetry labels reported
+in ``modal_basis`` at the stricter field tolerance.
+
 The tracker reserves the members of a persistent group before assigning
 individual modes. Let :math:`Q_1,Q_2` be the two electric field bases
 orthonormalized using the triangle mass matrices. Their overlap score is

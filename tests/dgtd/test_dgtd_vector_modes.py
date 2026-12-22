@@ -236,11 +236,11 @@ def test_quadrature_launch_keeps_signed_complex_phase():
     np.testing.assert_allclose(signals, (profiles.T * envelope * carrier).real, atol=1e-10)
 
 
-def _second_mode_guide(virtual):
+def _second_mode_guide(virtual, *, square=False):
     from gprMax.dgtd.virtual_guide import attach_virtual_guides
 
-    a, b = 0.02286, 0.01016
-    axes = [np.linspace(0, a, 9), np.linspace(0, b, 5), [0, 0.02, 0.025, 0.03, 0.05]]
+    a, b = 0.02286, 0.02286 if square else 0.01016
+    axes = [np.linspace(0, a, 9), np.linspace(0, b, 9 if square else 5), [0, 0.02, 0.025, 0.03, 0.05]]
     points = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1)
     ids = np.arange(points.size // 3).reshape(points.shape[:-1])
     base = np.indices(tuple(np.array(ids.shape) - 1)).reshape(3, -1).T
@@ -279,6 +279,34 @@ def _second_mode_guide(virtual):
     attach_virtual_guides(mesh, spec, objects)
     op = DGOperator(mesh, spec, [fill], {}, epsilon_0, mu_0)
     return op, objects, fill, a, b
+
+
+def test_export_polarization_uses_physical_aperture_and_verified_fields(tmp_path):
+    freq = 14.5e9
+    band = g.EigenmodeBand(id="test", fmin=freq, fmax=freq, points=1)
+
+    def export(square):
+        op, objects, *_ = _second_mode_guide(False, square=square)
+        port = g.EigenmodePort(**objects[0].kwargs, mode_polarizations="y")
+        export_port_fields(
+            [band, port, g.EigenmodeFieldOutput("basis", (1,))], op, 1 / (16 * freq), tmp_path / "run.h5"
+        )
+        return op.ref.triangle.mass.sum(axis=0)
+
+    with pytest.raises(ValueError, match="mode_polarizations.*C2v"):
+        export(False)
+    weights = export(True)
+    with h5py.File(tmp_path / "basis.modes.h5") as h:
+        fields = h["ports/1"]
+        assert fields["modal_basis/aperture_symmetry_group"].asstr()[0] == "C4v"
+        assert fields["modal_basis/mesh_symmetry_group"].asstr()[0] == "C2v"
+        # All triangles have equal area. Integrate the exported traces to
+        # check the requested +y, -x axes on this slightly split TE pair.
+        moments = np.array(
+            [fields[f"fields/E{axis}/values"][0].sum(axis=1) @ weights for axis in "xy"]
+        )
+        moments /= np.linalg.norm(moments, axis=0)
+        np.testing.assert_allclose(moments.T, [[0, 1], [-1, 0]], atol=1e-5)
 
 
 @pytest.mark.parametrize("virtual", (False, True))
@@ -356,7 +384,12 @@ def test_second_mode_port_reference_and_network_column(tmp_path, virtual):
         ports.write_hdf5(h5)
         output = h5["eigenmode_ports/port1"]
         assert output.attrs["CrossSectionFEMOrder"] == 2
-        assert output["modal_basis/native_from_channel"].shape[0] == 1
+        basis = output["modal_basis"]
+        assert basis["aperture_symmetry_group"].asstr()[0] == "C2v"
+        assert basis["mesh_symmetry_group"].asstr()[0] == "C2"
+        assert basis["mirror_parity"].shape == basis["angular_index"].shape == basis["native_residual"].shape
+        np.testing.assert_allclose(basis["mirror_point_m"][0], [a / 2, b / 2])
+        assert basis["native_from_channel"].shape[0] == 1
         assert np.max(output["modal_basis/native_residual"][:]) < 1e-7
         if virtual:
             assert output.attrs["Termination"] == "VirtualWaveguide"

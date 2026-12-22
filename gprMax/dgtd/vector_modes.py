@@ -15,7 +15,7 @@ from scipy.sparse.linalg import LinearOperator, eigs, splu
 
 from .coupling import _quadrature
 from .port_projection import _TRACES, _derivatives, curved_nodes, triangle_map
-from .port_symmetry import ApertureSymmetry
+from .port_symmetry import ApertureSymmetry, PlanarGroup
 from .reference import Simplex, bernstein, multiindices
 
 
@@ -52,6 +52,11 @@ class ModeFrame:
     divergence: np.ndarray = None
     gap: np.ndarray = None
     is_eigenmode: np.ndarray = None
+
+    aperture_group: PlanarGroup = PlanarGroup(0)
+    mesh_group: PlanarGroup = PlanarGroup(0)
+    mirror_parity: np.ndarray = None
+    angular_index: np.ndarray = None
 
     def fields(self):
         return self.electric, self.magnetic, self.longitudinal_e, self.longitudinal_h
@@ -460,6 +465,8 @@ class ApertureFEM:
             self.symmetry.physical,
             self.symmetry.mesh,
             actions,
+            aperture_group=self.symmetry.aperture,
+            mesh_group=self.symmetry.mesh_group,
         )
 
     def _gauss(self, E, w, eps):

@@ -2938,7 +2938,9 @@ class EigenmodePort(GridUserObject):
             be removed in gprMax 5.0. Explicit pairs retain both signs and
             valid nonorthogonal directions.
             None preserves the current assignment. Physical selection requires a
-            3D cross-section and independent transverse directions.
+            3D cross-section and independent transverse directions. DGTD
+            requires a verified Cnv E1 doublet or a repeated Cn pair with
+            m = ±1, n >= 3 and independent integrated transverse E fields.
         tracking (str): The default ``'auto'`` follows field patterns across
             anchors, detects degenerate groups and refines the frequency grid.
             On Yee ports, use ``'legacy'`` for solver ordering. Declaring
@@ -2958,7 +2960,7 @@ class EigenmodePort(GridUserObject):
             the volume order. "match" uses the volume order. An integer can
             select any order from 1 through the volume order.
         symmetry: DGTD aperture symmetry. "auto" checks the rim and material
-            distribution. Use "C4v", "C8v" etc. to require that symmetry,
+            distribution. Require "C1", "Cs", "Cn" or "Cnv" with integer n >= 2,
             or None to disable symmetry-assisted pairing.
         pml_backing (float): DG-only axial PML thickness in metres behind the reference plane.
         launch_offset (float): Distance in metres behind the DG reference
