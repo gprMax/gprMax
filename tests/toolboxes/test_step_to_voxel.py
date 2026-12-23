@@ -17,14 +17,25 @@
 
 import csv
 import json
-from types import SimpleNamespace
+import os
+import sys
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
 import h5py
 import numpy as np
 import pytest
 
 from gprMax.toolboxes.STEPtoVoxel import cli
-from gprMax.toolboxes.STEPtoVoxel.converter import _Material, _read_assignments, _write_material_database
+from gprMax.toolboxes.STEPtoVoxel import converter as converter_mod
+from gprMax.toolboxes.STEPtoVoxel.converter import (
+    ConversionConfig,
+    _Material,
+    _read_assignments,
+    _write_material_database,
+    convert_step,
+    write_material_template,
+)
 from gprMax.toolboxes.STEPtoVoxel.grouping import suggest_material_groups
 from gprMax.toolboxes.STEPtoVoxel.markers import classify_marker_name, load_markers, marker_record
 from gprMax.toolboxes.STEPtoVoxel.step_metadata import StepMetadata, parse_step_entities
@@ -32,10 +43,12 @@ from gprMax.toolboxes.STEPtoVoxel.voxeliser import (
     GridSpec,
     TriangleMesh,
     compute_scene_bbox,
+    read_voxel_cache_hdf5,
     resolve_sweep_axis,
     voxelise_material_grid,
     voxelise_solid_scanline,
     write_gprmax_hdf5,
+    write_voxel_cache_hdf5,
 )
 
 
@@ -798,3 +811,396 @@ def test_cli_rotation_defaults_leave_the_model_unrotated():
     assert config.rotate_deg == (0.0, 0.0, 0.0)
     assert config.rotate_about == "bbox"
     assert config.rotate_order == "xyz"
+
+
+def test_write_voxel_cache_hdf5_accepts_path_and_creates_parent_directories(tmp_path):
+    data = np.arange(24, dtype=np.int16).reshape((2, 3, 4))
+    grid = GridSpec(
+        origin_world=np.array((-1e-3, 0.0, 1e-3)),
+        dxyz_world=np.array((1e-3, 1e-3, 1e-3)),
+        nxyz=np.array(data.shape, dtype=np.int32),
+    )
+    cache_path = tmp_path / "nested" / "cache" / "voxel_cache.h5"
+
+    write_voxel_cache_hdf5(
+        cache_path,
+        data,
+        grid,
+        cache_key="abc123",
+        meta={"step": "patch.stp", "supersample": 1},
+    )
+
+    loaded_grid, attrs = read_voxel_cache_hdf5(cache_path)
+    np.testing.assert_array_equal(loaded_grid, data)
+    assert attrs["cache_key"] == "abc123"
+    assert attrs["meta"] == {"step": "patch.stp", "supersample": 1}
+
+
+@pytest.mark.parametrize("exists", [False, True])
+@pytest.mark.parametrize("use_cache_writer", [False, True])
+def test_voxeliser_hdf5_writers_preserve_destination_and_clean_staging_on_failure(
+    tmp_path, monkeypatch, exists, use_cache_writer
+):
+    data = np.ones((2, 2, 2), dtype=np.int16)
+    grid = GridSpec(
+        origin_world=np.zeros(3),
+        dxyz_world=np.ones(3) * 1e-3,
+        nxyz=np.array(data.shape, dtype=np.int32),
+    )
+    dest = tmp_path / "geometry.h5"
+    sentinel = b"existing_hdf5_bytes"
+    if exists:
+        dest.write_bytes(sentinel)
+
+    def failing_create_dataset(self, *args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(h5py.Group, "create_dataset", failing_create_dataset)
+
+    with pytest.raises(OSError, match="disk full"):
+        if use_cache_writer:
+            write_voxel_cache_hdf5(dest, data, grid, cache_key="k1")
+        else:
+            write_gprmax_hdf5(dest, data, grid)
+
+    if exists:
+        assert dest.read_bytes() == sentinel
+    else:
+        assert not dest.exists()
+    assert not list(tmp_path.glob(".geometry.h5.*"))
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("use_cache_writer", [False, True])
+def test_voxeliser_hdf5_writers_update_symlink_target_atomically(tmp_path, use_cache_writer):
+    data = np.full((2, 2, 2), 1, dtype=np.int16)
+    grid = GridSpec(
+        origin_world=np.zeros(3),
+        dxyz_world=np.ones(3) * 1e-3,
+        nxyz=np.array(data.shape, dtype=np.int32),
+    )
+    target = tmp_path / "target.h5"
+    target.write_bytes(b"stale")
+    link = tmp_path / "link.h5"
+    try:
+        link.symlink_to(target)
+    except OSError as error:
+        pytest.skip(f"Filesystem does not permit symlink: {error}")
+
+    if use_cache_writer:
+        write_voxel_cache_hdf5(link, data, grid, cache_key="sym")
+        loaded, attrs = read_voxel_cache_hdf5(target)
+        np.testing.assert_array_equal(loaded, data)
+        assert attrs["cache_key"] == "sym"
+    else:
+        write_gprmax_hdf5(link, data, grid)
+        with h5py.File(target, "r") as f:
+            np.testing.assert_array_equal(f["data"][:], data)
+
+    assert link.is_symlink()
+
+
+@pytest.mark.parametrize("alias", ["same", "symlink", "hardlink"])
+def test_write_material_template_rejects_input_aliases(tmp_path, alias):
+    step_file = tmp_path / "model.stp"
+    step_content = b"ISO-10303-21;\nEND-ISO-10303-21;\n"
+    step_file.write_bytes(step_content)
+    destination = tmp_path / "materials.csv"
+    if alias == "same":
+        destination = step_file
+    else:
+        try:
+            if alias == "symlink":
+                destination.symlink_to(step_file)
+            else:
+                os.link(step_file, destination)
+        except OSError as error:
+            pytest.skip(f"Filesystem does not permit {alias}: {error}")
+
+    with pytest.raises(ValueError, match="must not overwrite an input file"):
+        write_material_template(step_file, destination, overwrite=True)
+    assert step_file.read_bytes() == step_content
+
+
+def test_write_material_template_rejects_broken_symlink_without_overwrite(tmp_path):
+    step_file = tmp_path / "model.stp"
+    step_file.write_bytes(b"step")
+    missing_target = tmp_path / "missing.csv"
+    csv_link = tmp_path / "materials.csv"
+    try:
+        csv_link.symlink_to(missing_target)
+    except OSError as error:
+        pytest.skip(f"Filesystem does not permit symlink: {error}")
+
+    with pytest.raises(FileExistsError):
+        write_material_template(step_file, csv_link, overwrite=False)
+    assert not missing_target.exists()
+
+
+def test_write_material_template_preserves_existing_file_on_write_failure(tmp_path, monkeypatch):
+    step_file = tmp_path / "model.stp"
+    step_file.write_text("step", encoding="utf-8")
+    csv_file = tmp_path / "materials.csv"
+    sentinel = b"existing_assignments_csv"
+    csv_file.write_bytes(sentinel)
+
+    monkeypatch.setattr(converter_mod, "inspect_step", lambda *a, **k: [_part("patch", 10)])
+
+    def failing_writerow(self, row):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(csv.DictWriter, "writerow", failing_writerow)
+
+    with pytest.raises(OSError, match="disk full"):
+        write_material_template(step_file, csv_file, overwrite=True)
+
+    assert csv_file.read_bytes() == sentinel
+    assert not list(tmp_path.glob(".materials.csv.*"))
+
+
+def test_write_material_database_preserves_absence_on_write_failure(tmp_path, monkeypatch):
+    path = tmp_path / "materials.json"
+
+    def partial_failing_dump(doc, stream, **kwargs):
+        stream.write('{"partial": ')
+        raise OSError("disk full")
+
+    monkeypatch.setattr(json, "dump", partial_failing_dump)
+
+    with pytest.raises(OSError, match="disk full"):
+        _write_material_database(path, [_Material("soil", 4.0, 0.0, 1.0, 0.0)])
+
+    assert not path.exists()
+    assert not list(tmp_path.glob(".materials.json.*"))
+
+
+def _stub_step_conversion(monkeypatch):
+    vertices, triangles = _thin_box_mesh()
+    part = SimpleNamespace(
+        uid=1,
+        name="patch",
+        raw_step_name="patch",
+        name_source="SOLID",
+        name_confidence="exact",
+        step_entity_id=10,
+        cad={
+            "vol_m3": 2.25,
+            "area_m2": 21.0,
+            "bbox_xyzxyz": (1.0, 1.0, 2.0, 4.0, 4.0, 2.25),
+            "bbox_dims_xyz": (3.0, 3.0, 0.25),
+        },
+    )
+    import gprMax.toolboxes.STEPtoVoxel as step_to_voxel_pkg
+
+    fake_parser = ModuleType("gprMax.toolboxes.STEPtoVoxel.step_parser")
+    fake_parser.shape_for_ops = lambda p, cfg: p
+    fake_parser.tessellate_shape = lambda shp, cfg: (vertices.tolist(), triangles.tolist())
+    fake_parser.topology_vertices = lambda shp: []
+    monkeypatch.setitem(sys.modules, "gprMax.toolboxes.STEPtoVoxel.step_parser", fake_parser)
+    monkeypatch.setattr(step_to_voxel_pkg, "step_parser", fake_parser, raising=False)
+    monkeypatch.setattr(converter_mod, "_parser_config", lambda config: SimpleNamespace())
+    monkeypatch.setattr(converter_mod, "inspect_step", lambda step_file, config=None: [part])
+
+
+def test_convert_step_rejects_output_aliasing_input_file(tmp_path, monkeypatch):
+    _stub_step_conversion(monkeypatch)
+    step_file = tmp_path / "model.stp"
+    step_file.write_text("step", encoding="utf-8")
+    csv_file = tmp_path / "materials.csv"
+    csv_content = (
+        "part_name,include,priority,material_name,relative_permittivity,conductivity,"
+        "relative_permeability,magnetic_loss\n"
+        "patch,y,1,copper,1,1e7,1,0\n"
+    )
+    csv_file.write_text(csv_content, encoding="utf-8")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    alias = out_dir / "markers.json"
+    try:
+        alias.symlink_to(csv_file)
+    except OSError as error:
+        pytest.skip(f"Filesystem does not permit symlink: {error}")
+
+    with pytest.raises(ValueError, match="must not overwrite an input file"):
+        convert_step(
+            step_file,
+            csv_file,
+            out_dir,
+            ConversionConfig(voxel_size=(0.5, 0.5, 0.5), pad_cells=0),
+            write_vtk=False,
+        )
+    assert csv_file.read_text(encoding="utf-8") == csv_content
+
+
+def test_convert_step_writes_manifests_atomically_and_preserves_existing_on_failure(
+    tmp_path, monkeypatch
+):
+    _stub_step_conversion(monkeypatch)
+    step_file = tmp_path / "model.stp"
+    step_file.write_text("step", encoding="utf-8")
+    csv_file = tmp_path / "materials.csv"
+    csv_file.write_text(
+        "part_name,include,priority,material_name,relative_permittivity,conductivity,"
+        "relative_permeability,magnetic_loss\n"
+        "patch,y,1,copper,1,1e7,1,0\n",
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "out"
+    config = ConversionConfig(voxel_size=(0.5, 0.5, 0.5), pad_cells=0)
+
+    result = convert_step(step_file, csv_file, out_dir, config, write_vtk=False)
+    assert result.markers_file.is_file()
+    assert result.manifest_file.is_file()
+
+    sentinel = b'{"existing": true}\n'
+    result.manifest_file.write_bytes(sentinel)
+    original_write_text = Path.write_text
+
+    def failing_manifest_write(self, data, *args, **kwargs):
+        if self.name == "conversion.json":
+            original_write_text(self, '{"partial": ', *args, **kwargs)
+            raise OSError("disk full")
+        return original_write_text(self, data, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", failing_manifest_write)
+
+    with pytest.raises(OSError, match="disk full"):
+        convert_step(step_file, csv_file, out_dir, config, write_vtk=False)
+
+    assert result.manifest_file.read_bytes() == sentinel
+    assert not list(out_dir.glob(".conversion.json.*"))
+
+
+def test_write_material_template_expands_tilde_before_alias_validation(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    step_file = tmp_path / "probe.stp"
+    step_file.write_text("step", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="must not overwrite an input file"):
+        write_material_template("~/probe.stp", str(step_file), overwrite=True)
+
+    assert step_file.read_text(encoding="utf-8") == "step"
+
+
+def test_convert_step_rejects_planned_outputs_aliasing_each_other(tmp_path, monkeypatch):
+    _stub_step_conversion(monkeypatch)
+    step_file = tmp_path / "model.stp"
+    step_file.write_text("step", encoding="utf-8")
+    csv_file = tmp_path / "materials.csv"
+    csv_file.write_text(
+        "part_name,include,priority,material_name,relative_permittivity,conductivity,"
+        "relative_permeability,magnetic_loss\n"
+        "patch,y,1,copper,1,1e7,1,0\n",
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    materials_file = out_dir / "materials.json"
+    sentinel = '{"user_edited": true}\n'
+    materials_file.write_text(sentinel, encoding="utf-8")
+    markers_file = out_dir / "markers.json"
+    try:
+        markers_file.symlink_to(materials_file)
+    except OSError as error:
+        pytest.skip(f"Filesystem does not permit symlink: {error}")
+
+    with pytest.raises(ValueError, match="must not alias one another"):
+        convert_step(
+            step_file,
+            csv_file,
+            out_dir,
+            ConversionConfig(voxel_size=(0.5, 0.5, 0.5), pad_cells=0),
+            write_vtk=False,
+        )
+
+    assert materials_file.read_text(encoding="utf-8") == sentinel
+    assert not (out_dir / "geometry.h5").exists()
+
+
+def test_write_material_template_preserves_readonly_csv(tmp_path, monkeypatch):
+    import stat
+
+    monkeypatch.setattr(converter_mod, "inspect_step", lambda step_file, config=None: [])
+    step_file = tmp_path / "model.stp"
+    step_file.write_text("step", encoding="utf-8")
+    csv_file = tmp_path / "materials.csv"
+    sentinel = "readonly-csv"
+    csv_file.write_text(sentinel, encoding="utf-8")
+    csv_file.chmod(stat.S_IREAD)
+    try:
+        with pytest.raises(PermissionError):
+            write_material_template(step_file, csv_file, overwrite=True)
+        assert csv_file.read_text(encoding="utf-8") == sentinel
+    finally:
+        csv_file.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+@pytest.mark.parametrize("filename", ["markers.json", "conversion.json"])
+def test_convert_step_preserves_readonly_json_outputs(tmp_path, monkeypatch, filename):
+    import stat
+
+    _stub_step_conversion(monkeypatch)
+    step_file = tmp_path / "model.stp"
+    step_file.write_text("step", encoding="utf-8")
+    csv_file = tmp_path / "materials.csv"
+    csv_file.write_text(
+        "part_name,include,priority,material_name,relative_permittivity,conductivity,"
+        "relative_permeability,magnetic_loss\n"
+        "patch,y,1,copper,1,1e7,1,0\n",
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    target = out_dir / filename
+    sentinel = '{"readonly": true}\n'
+    target.write_text(sentinel, encoding="utf-8")
+    target.chmod(stat.S_IREAD)
+    try:
+        with pytest.raises(PermissionError):
+            convert_step(
+                step_file,
+                csv_file,
+                out_dir,
+                ConversionConfig(voxel_size=(0.5, 0.5, 0.5), pad_cells=0),
+                write_vtk=False,
+            )
+        assert target.read_text(encoding="utf-8") == sentinel
+    finally:
+        target.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+@pytest.mark.parametrize("writer", ["gprmax", "cache"])
+@pytest.mark.parametrize("via_symlink", [False, True])
+def test_hdf5_writers_preserve_readonly_target(tmp_path, writer, via_symlink):
+    import stat
+
+    target = tmp_path / "readonly.h5"
+    sentinel = b"readonly-hdf5"
+    target.write_bytes(sentinel)
+    target.chmod(stat.S_IREAD)
+    output_path = target
+    if via_symlink:
+        output_path = tmp_path / "link.h5"
+        try:
+            output_path.symlink_to(target)
+        except OSError as error:
+            target.chmod(stat.S_IREAD | stat.S_IWRITE)
+            pytest.skip(f"Filesystem does not permit symlink: {error}")
+
+    mat_grid = np.zeros((2, 2, 2), dtype=np.int16)
+    grid = GridSpec(
+        origin_world=np.zeros(3),
+        dxyz_world=np.ones(3),
+        nxyz=np.array(mat_grid.shape, dtype=np.int32),
+    )
+    try:
+        with pytest.raises(PermissionError):
+            if writer == "gprmax":
+                write_gprmax_hdf5(output_path, mat_grid, grid)
+            else:
+                write_voxel_cache_hdf5(output_path, mat_grid, grid, cache_key="k")
+        assert target.read_bytes() == sentinel
+        assert not list(tmp_path.glob(f".{target.name}.*"))
+    finally:
+        target.chmod(stat.S_IREAD | stat.S_IWRITE)

@@ -36,10 +36,11 @@ from gprMax.toolboxes.GeometryImport.common import (
     validate_material_assignment_name,
     write_geometry_hdf5,
 )
+from gprMax.toolboxes.Utilities.output_paths import atomic_output_path, validate_output_path
 
 from .grouping import suggest_material_groups
 from .markers import classify_marker_name, marker_record
-from .voxeliser import TriangleMesh, resolve_sweep_axis, voxelise_material_grid
+from .voxeliser import TriangleMesh, _check_writable, resolve_sweep_axis, voxelise_material_grid
 
 LEGACY_MATERIAL_COLUMNS = (
     "part_name",
@@ -239,12 +240,19 @@ def write_material_template(
     overwrite: bool = False,
 ) -> Path:
     """Create an editable part-to-material CSV for a STEP assembly."""
-    csv_file = Path(csv_file)
-    if csv_file.exists() and not overwrite:
+    step_path = Path(step_file).expanduser().resolve()
+    csv_file = Path(csv_file).expanduser()
+    validate_output_path(
+        csv_file,
+        [step_path],
+        message="material template destination must not overwrite an input file",
+    )
+    if (csv_file.exists() or csv_file.is_symlink()) and not overwrite:
         raise FileExistsError(csv_file)
+    _check_writable(csv_file)
 
     config = config or ConversionConfig()
-    parts = inspect_step(step_file, config)
+    parts = inspect_step(step_path, config)
     part_by_name = {str(part.name): part for part in parts}
     groups = suggest_material_groups(
         parts,
@@ -252,8 +260,11 @@ def write_material_template(
         relative_tolerance=config.grouping_relative_tolerance,
     )
 
-    csv_file.parent.mkdir(parents=True, exist_ok=True)
-    with csv_file.open("w", encoding="utf-8", newline="") as f:
+    csv_file.resolve().parent.mkdir(parents=True, exist_ok=True)
+    with (
+        atomic_output_path(csv_file) as temporary,
+        temporary.open("w", encoding="utf-8", newline="") as f,
+    ):
         writer = csv.DictWriter(f, fieldnames=MATERIAL_COLUMNS, lineterminator="\n")
         writer.writeheader()
         for group in groups:
@@ -463,15 +474,18 @@ def _write_material_database(path: Path, materials: Sequence[_Material]) -> list
                 "source": "STEPtoVoxel material assignment CSV",
             },
         }
-    write_database(
-        path,
-        create_database_document(
-            path.stem,
-            entries,
-            name="STEPtoVoxel material assignments",
-            description="Material order is fixed by /material_keys in geometry.h5.",
-        ),
-    )
+    _check_writable(path)
+    path.resolve().parent.mkdir(parents=True, exist_ok=True)
+    with atomic_output_path(path) as temporary:
+        write_database(
+            temporary,
+            create_database_document(
+                path.stem,
+                entries,
+                name="STEPtoVoxel material assignments",
+                description="Material order is fixed by /material_keys in geometry.h5.",
+            ),
+        )
     return keys
 
 
@@ -491,6 +505,9 @@ def convert_step(
     Open/zero-volume reference geometry and named markers are not painted
     as solids. Output grid shape is x, y, z; origin is the CAD-space lower
     corner and spacing is in metres for the normal metre-import workflow.
+    Each generated HDF5 and JSON file is written atomically on its own rather
+    than as a single multi-file transaction; optional VTK previews are written
+    directly.
     """
     config = config or ConversionConfig()
     step_file = Path(step_file).expanduser().resolve()
@@ -609,7 +626,34 @@ def convert_step(
     manifest_file = output_dir / "conversion.json"
     markers_file = output_dir / "markers.json"
     vtk_file = output_dir / "geometry.vti" if write_vtk else None
-    reference_geometry_cad_file = None
+    reference_geometry_cad_file = (
+        output_dir / "reference_geometry_cad.vtp" if write_vtk and reference_geometry else None
+    )
+    targets = tuple(
+        target
+        for target in (
+            geometry_file,
+            materials_file,
+            manifest_file,
+            markers_file,
+            vtk_file,
+            reference_geometry_cad_file,
+        )
+        if target is not None
+    )
+    for index, target in enumerate(targets):
+        validate_output_path(
+            target,
+            (step_file, materials_csv),
+            message="conversion output must not overwrite an input file",
+        )
+        validate_output_path(
+            target,
+            targets[:index],
+            message="conversion outputs must not alias one another",
+        )
+    _check_writable(markers_file)
+    _check_writable(manifest_file)
     material_keys = _write_material_database(materials_file, materials)
     write_geometry_hdf5(
         geometry_file,
@@ -628,8 +672,7 @@ def convert_step(
 
             write_vti(vtk_file, component_grid, grid, scalar_name="component_id")
 
-            if reference_geometry:
-                reference_geometry_cad_file = output_dir / "reference_geometry_cad.vtp"
+            if reference_geometry_cad_file is not None:
                 write_reference_geometry(reference_geometry_cad_file, reference_geometry)
         except ImportError as exc:
             raise RuntimeError(
@@ -657,7 +700,8 @@ def convert_step(
         "coordinate_translation": "model_position = geometry_import_p1 + local_position_m",
         "markers": marker_records,
     }
-    markers_file.write_text(json.dumps(markers_payload, indent=2) + "\n", encoding="utf-8")
+    with atomic_output_path(markers_file) as temporary:
+        temporary.write_text(json.dumps(markers_payload, indent=2) + "\n", encoding="utf-8")
 
     counts = {
         part.name: int(np.count_nonzero(component_grid == index))
@@ -707,7 +751,8 @@ def convert_step(
             for reference_id, part in enumerate(reference_parts)
         ],
     }
-    manifest_file.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    with atomic_output_path(manifest_file) as temporary:
+        temporary.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
     return ConversionResult(
         geometry_file=geometry_file,
