@@ -2,7 +2,7 @@
 
 Run from the repository root:
     python examples/features/impedance_surface/virtual_waveguide_2d.py --mode TM --wall pmc
-    python examples/features/impedance_surface/virtual_waveguide_2d.py --mode TE --wall foster
+    python examples/features/impedance_surface/virtual_waveguide_2d.py --mode TE --wall foster --gpu 0
 """
 
 import argparse
@@ -16,6 +16,7 @@ def main():
     parser.add_argument("--mode", choices=("TE", "TM"), default="TM")
     parser.add_argument("--wall", choices=("pmc", "resistive", "foster"), default="pmc")
     parser.add_argument("--steps", type=int, default=1200)
+    parser.add_argument("--gpu", type=int, help="CUDA device index (default CPU)")
     parser.add_argument("--output-dir", type=Path, default=Path("results/virtual_waveguide_2d"))
     args = parser.parse_args()
     inf = float("inf")
@@ -62,6 +63,8 @@ def main():
         scenes=[scene],
         outputfile=args.output_dir / f"{args.mode}_{args.wall}",
         cpu_precision="double",
+        gpu_precision="double",
+        gpu=[args.gpu] if args.gpu is not None else None,
         hide_progress_bars=True,
     )
 

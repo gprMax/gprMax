@@ -453,7 +453,7 @@ Add one ``VirtualWaveguide`` referring to that port number. Keep the
 should only absorb. You do not draw the auxiliary guide or add its PML to
 the physical geometry yourself.
 
-CPU main-grid models can continue passive SIBC walls through the auxiliary
+CPU and CUDA main-grid models can continue passive SIBC walls through the auxiliary
 guide in 3D and reduced 2D TE/TM. Keep the wall and adjacent media uniform
 along propagation. If the window cuts through a ground plane, the artificial
 PEC edge omits part of the lossy surface. Enlarge the window to check the
@@ -979,7 +979,7 @@ use MPI with the CPU solver. Three limits affect the choice of model.
 * **HSG subgrids.** Keep the entire port network in one grid. Direct
   subgrid ports and their virtual guides require CPU or CUDA and cannot
   run with MPI.
-* **Impedance walls.** SIBC ports require a CPU main grid. If a PMC
+* **Impedance walls.** SIBC ports require a CPU or CUDA main grid. If a PMC
   symmetry cut crosses the live aperture, use a direct port and continue
   the physical guide into the domain PML. See :ref:`sibc-pml`.
 * **Reusable studies.** ``EigenmodeStudy`` uses a fixed model across its

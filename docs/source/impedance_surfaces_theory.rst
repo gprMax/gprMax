@@ -1181,7 +1181,7 @@ are checked against independent mirrored bulk grids in
 are compared with a simultaneous dense solve in
 ``tests/impedance_surfaces/test_lossy_dispersive_pml.py``. The copper microstrip
 comparison is ``testing/validation/impedance_surface/validate_microstrip_pml.py``.
-CPU virtual guides extrude the complete retained-area conductivity and bulk
+CPU and CUDA virtual guides extrude the complete retained-area conductivity and bulk
 pole coefficients, with independent polarization and Foster histories on
 every auxiliary edge. Their ordinary dispersive aperture samples use the
 same bulk ADE recurrence as the continuous grid. Comparisons in
@@ -1516,6 +1516,38 @@ and fit band rather than editing the internal coefficients to bypass it.
     realization with sufficient positive direct term, or re-express the fit
     in a positive-real Foster form. Adding a small offset to the denominator changes the surface response.
 
+CUDA time stepping
+==================
+
+The CPU and CUDA solvers use the same clipped Yee edges, field coefficients
+and pole realizations in 2D and 3D. At setup CUDA groups edges with identical
+curl stencils, surface coefficients and history lengths. Each warp advances
+up to 32 edges of one group. The histories of a given pole on neighbouring
+edges are contiguous. This layout stores one state per active Foster pole
+per surface port, even for a model containing walls with different orders.
+Temporary arrays for source increments and saved PML fields contain only
+the edges intersecting the corresponding source planes or PML slabs.
+
+Each thread sums the old histories, solves one tangential electric field
+and updates all currents and bulk polarizations attached to that edge.
+Only the edges in a longitudinal PML need to save their old field before
+the ordinary PML kernel evaluates the stretched derivative. The modal
+source and PML contributions enter the solved field before its history
+update. This produces the same linear correction as applying a solved
+increment to both the electric field and its histories on the CPU.
+
+Virtual guides share the main grid's CUDA context. The auxiliary grid
+reads the missing magnetic samples from the main grid and publishes
+the completed electric samples at the aperture. Those edges are held
+in the main grid to avoid a second update. The sparse fields and pole
+histories stay on the device between steps. At finalisation the histories
+return to the original edge and port order.
+
+Run ``python -m testing.validation.impedance_surface.benchmark_cuda --gpu 0 --cpu``
+to time the sparse kernel and full solves separately. A small number of
+edges can leave much of the device idle. Compare full solve times at the
+grid size, precision and pole counts of interest.
+
 .. _impedance-future-work:
 
 Extension guide
@@ -1541,15 +1573,14 @@ state per face. A nonlocal :math:`Z(\omega,k_t)` additionally couples
 neighbouring faces or introduces tangential surface derivatives; it cannot
 reuse the independent-port kernel unchanged.
 
-Accelerators and MPI
---------------------
+Other backends and MPI
+----------------------
 
-An accelerator backend needs device-resident packed edge, port, model, and
-state arrays plus a sparse boundary kernel after its electric update. MPI
+OpenCL and Metal would need device-resident boundary updates and
+corresponding PML and modal coupling. MPI
 needs deterministic ownership of a boundary E edge and its ADE states,
 magnetic halo availability before the surface solve, and a cross-rank modal
-plane assembly. The current compiler rejects these paths rather than silently
-falling back to a different boundary.
+plane assembly. The boundary compiler rejects these configurations.
 
 References
 ==========

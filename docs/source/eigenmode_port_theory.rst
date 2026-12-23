@@ -1255,7 +1255,7 @@ transverse ends. If an SIBC wall lies on an artificial edge, or its magnetic
 stencil extends outside the window, the complete affected row takes the PEC
 condition. Opaque padding beyond the wall retains the SIBC equation.
 
-CPU virtual guides support all 2D TE/TM orientations. The wall and retained
+CPU and CUDA virtual guides support all 2D TE/TM orientations. The wall and retained
 host must continue uniformly through the aperture and PML. Both direct and
 virtual sources apply the modal forcing and ADE correction to the surface
 rows. See :ref:`sibc-pml` for setup and :ref:`impedance-pml-theory` for the
