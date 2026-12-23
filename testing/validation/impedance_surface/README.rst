@@ -2,8 +2,8 @@
 Surface-impedance validation
 ============================
 
-This package contains independent analytical comparisons for the
-surface-impedance boundary implementation. Each driver writes numerical CSV
+This package contains independent analytical comparisons and a CUDA
+benchmark for surface-impedance boundaries. The physics drivers write numerical CSV
 data, a PNG comparison, and a machine-readable ``summary.json``. Solver HDF5
 files are retained only below an ignored ``_cache`` directory for optional
 ``--reuse`` analysis.
@@ -51,12 +51,23 @@ against an independent mirrored domain through longitudinal PML, including
 all retained fields and PML histories.
 The reduced-mode PMC results are in ``../sibc_based_pmc/2d_validation.md``.
 
-The PML/virtual-guide extension accepts general passive surface dispersion.
-Walls and their retained hosts must be invariant along the PML absorption
-direction. Each intersecting edge requires a homogeneous, isotropic,
-lossless, nondispersive retained host. These checks distinguish surface
-dispersion from unsupported bulk dispersion inside the PML intersection.
+The PML and virtual-guide tests cover passive surface dispersion and
+isotropic retained hosts, including lossy and dispersive materials.
+Walls and retained hosts must be invariant along the PML absorption direction.
 Virtual modal windows must enclose the walls with opaque-voxel padding.
+
+For CPU/CUDA parity and performance, run from the repository root with
+a CUDA device available::
+
+    python -m pytest tests/impedance_surfaces/test_cuda*.py
+    python -m testing.validation.impedance_surface.benchmark_cuda --gpu 0 --cpu --threads 4
+
+``benchmark_cuda.py`` writes ``cuda_impedance.json`` with raw timings and
+medians. The full solve includes the Yee grid, PML and receiver updates.
+The separate sparse measurement replays the boundary update with fixed
+magnetic fields to isolate the cost of each pole count. Use the field
+comparisons in the tests to check accuracy. Fixed orders up to 64 exercise
+kernel throughput and need not be accurate fits to a particular conductor.
 
 SIBC declarations automatically cap the existing time-step stability factor
 at 0.99 and preserve smaller user factors. The reflection driver sets the

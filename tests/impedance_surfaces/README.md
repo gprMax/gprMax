@@ -3,7 +3,15 @@
 For routine development and the standard CPU CI selection:
 
 ```sh
-python -m pytest tests/impedance_surfaces tests/test_virtual_waveguide_impedance.py -m "not slow" --durations=20
+python -m pytest tests/impedance_surfaces tests/test_virtual_waveguide_impedance.py -m "not slow and not gpu" --durations=20
+```
+
+On a CUDA host, compare the CPU and CUDA field traces and complex modal
+outputs, then measure complete solve times and isolated boundary updates.
+
+```sh
+python -m pytest tests/impedance_surfaces/test_cuda*.py
+python -m testing.validation.impedance_surface.benchmark_cuda --gpu 0 --cpu
 ```
 
 For the complete validation, including every parameter combination:

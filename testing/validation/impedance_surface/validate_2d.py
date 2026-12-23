@@ -55,6 +55,7 @@ def scene_2d(
     resistance=np.inf,
     virtual=False,
     active=False,
+    broadband=False,
     port=None,
     steps=600,
     formulation="HORIPML",
@@ -162,7 +163,15 @@ def scene_2d(
         scene.add(gprMax.Rx(p1=point(36, t, np.inf), id=f"probe_{t}"))
     if port:
         window = (5, 21) if resistance == "pec" else (3, 23)
-        scene.add(gprMax.EigenmodeBand(id="band", fmin=frequency, fmax=frequency, points=1))
+        # The broadband drive needs side anchors beyond the observation band
+        # to cover the generated waveform's significant spectral bins.
+        width = 2e9 if broadband else 0
+        anchors = (frequency - 3 * width, frequency, frequency + 3 * width) if broadband else (frequency,)
+        scene.add(
+            gprMax.EigenmodeBand(
+                id="band", fmin=frequency - width, fmax=frequency + width, points=5 if broadband else 1
+            )
+        )
         scene.add(
             gprMax.EigenmodePort(
                 port=1,
@@ -170,7 +179,7 @@ def scene_2d(
                 p2=point(plane, window[1], np.inf),
                 direction=direction,
                 modes=(1,),
-                anchors=(frequency,),
+                anchors=anchors,
                 plot_fields=False,
             )
         )
@@ -182,7 +191,9 @@ def scene_2d(
             )
         if active:
             scene.add(
-                gprMax.EigenmodeExcitation(port=1, mode=1, waveform="pulse", plot_waveform=False)
+                gprMax.EigenmodeExcitation(
+                    port=1, mode=1, waveform="auto" if broadband else "pulse", plot_waveform=False
+                )
             )
     return scene
 
