@@ -370,17 +370,18 @@ class TaskfarmContext(Context):
         # Contruct TaskfarmExecutor
         executor = self.TaskfarmExecutor(self._run_model, comm=self.comm)
 
-        # Check GPU resources versus number of MPI tasks
+        # Check accelerator device count versus number of MPI workers
         resource_error = None
+        solver = config.sim_config.general["solver"]
         if (
             executor.is_master()
-            and config.sim_config.general["solver"] == "cuda"
+            and solver in ("cuda", "opencl")
             and executor.size - 1 > len(config.sim_config.devices["devs"])
         ):
             resource_error = (
-                "Not enough GPU resources for number of "
-                "MPI tasks requested. Number of MPI tasks "
-                "should be equal to number of GPUs + 1."
+                f"Not enough {solver.upper()} devices for the number of "
+                "MPI tasks requested. The number of MPI tasks must not "
+                "exceed the number of available devices + 1."
             )
         resource_error = self.comm.bcast(resource_error, root=executor.master)
         if resource_error is not None:
