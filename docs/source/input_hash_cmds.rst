@@ -2232,7 +2232,7 @@ port/mode channels.
 
 .. code-block:: none
 
-    #eigenmode_port: i1 f1 f2 f3 f4 f5 f6 c1 i2[,i3 ...] str1|f7 [f8 ...] [c2] [degenerate=groups] [mode_polarizations=entries]
+    #eigenmode_port: i1 f1 f2 f3 f4 f5 f6 c1 i2[,i3 ...] str1|f7 [f8 ...] [c2] [tracking=auto|legacy] [midpoint_refinement=true|false] [degenerate=groups] [mode_polarizations=entries]
 
 * ``i1`` is the unique, one-based port number.
 * ``f1 f2 f3`` and ``f4 f5 f6`` are opposite port-plane points in metres.
@@ -2242,9 +2242,9 @@ port/mode channels.
 * ``c1`` is ``+`` or ``-`` and points into the device from the port.
 * ``i2[,i3 ...]`` is a comma-separated, strictly increasing list of positive
   one-based modes to monitor, for example ``1`` or ``1,2``.
-* ``str1`` can be ``auto``. One common automatic anchor list covers the
+* Set ``str1`` to ``auto`` to choose initial modal anchors covering the
   requested band and the significant sampled source spectrum, including its
-  transition regions, and is used by every automatic port.
+  transition regions.
 * Alternatively, ``f7 [f8 ...]`` are explicit, strictly increasing modal
   anchor frequencies. Multiple anchors must cover the required range or the
   model is rejected with suggested anchors. A single explicit anchor is
@@ -2253,6 +2253,15 @@ port/mode channels.
   always suppresses them. If omitted, geometry-only runs write the plots and
   normal runs do not.
 
+* ``tracking=auto`` follows field patterns between anchors and detects
+  degenerate groups. This is the default unless you declare ``degenerate``
+  without a tracking option. In that case ``tracking=legacy`` preserves the
+  manual groups. Explicit ``tracking=auto`` overrides manual groups.
+* With automatic tracking and multiple anchors, ``midpoint_refinement=true``
+  (the default) can add anchors independently at each port. All ports
+  retain the measurement frequencies set by ``#eigenmode_band``. Set
+  ``midpoint_refinement=false`` to check interpolation without adding anchors.
+  See :doc:`eigenmode_tracking` for the error limits.
 * ``degenerate`` optionally declares one group (``1,2``) or disjoint groups
   separated by semicolons (``1,2;3,4``). Every member must be in the monitored
   mode list. Groups must be exactly or numerically unresolved degenerate;

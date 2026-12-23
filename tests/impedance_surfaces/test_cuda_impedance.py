@@ -277,7 +277,7 @@ def test_impedance_modal_launch(tmp_path, device, mode, direction, precision, vi
 
 @_device_cases("mode,virtual,precision", [("TM", False, "double"), ("TE", True, "double")])
 def test_broadband_surface_launch(tmp_path, device, mode, virtual, precision):
-    """Sum both quadratures at three anchors on each driven surface edge."""
+    """Drive both quadratures using the automatically refined modal basis."""
     factory = partial(
         scene_2d,
         polarization=mode,
@@ -288,6 +288,21 @@ def test_broadband_surface_launch(tmp_path, device, mode, virtual, precision):
         broadband=True,
     )
     _compare(tmp_path, factory, device, precision, modal="active", ringdown=True)
+    backend = "metal" if "metal" in device else "cuda"
+    with h5py.File(tmp_path / "cpu.h5") as cpu, h5py.File(tmp_path / f"{backend}.h5") as gpu:
+        reference = cpu["eigenmode_ports/port1"]
+        port = gpu["eigenmode_ports/port1"]
+        tracking = port["mode_tracking"]
+        assert tracking.attrs["Tracking"] == "auto"
+        assert tracking.attrs["MidpointRefinementEnabled"]
+        # TM requires extra solves in this guide. Refinement must change only
+        # the interpolation basis, leaving the five requested DFT bins intact.
+        if mode == "TM":
+            assert tracking["adaptive_frequencies"].size > 0
+        np.testing.assert_array_equal(
+            port.attrs["AnchorFrequencies"], reference.attrs["AnchorFrequencies"]
+        )
+        np.testing.assert_allclose(port["frequency"][:], np.linspace(20e9, 24e9, 5))
 
 
 @_device_cases("mode,direction,precision", [("TM", "+", "double"), ("TE", "-", "double")])
