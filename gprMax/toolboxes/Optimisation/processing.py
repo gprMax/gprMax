@@ -138,6 +138,20 @@ class PreparedEvaluator:
             if sha256(asset["path"]) != asset["sha256"]:
                 raise ValueError(f"Evaluator source or dependency changed: {asset['path']}")
 
+    @staticmethod
+    def _collect_inputs(runs):
+        """Verify scenario status and output hashes, returning input metadata."""
+        inputs = {}
+        for name, run in runs.items():
+            if run.status != "complete":
+                raise ValueError(f"Cannot process unsuccessful scenario {name}")
+            if run.output_file is not None:
+                digest = sha256(run.output_file)
+                if digest != run.record["artifacts"]["output"]["sha256"]:
+                    raise ValueError(f"Simulation output integrity failure: {name}")
+                inputs[name] = {"path": str(run.output_file), "sha256": digest}
+        return inputs
+
     def recover_or_run(self, parameters, runs, directory, *, recover=False):
         """Reuse a committed score only when its recorded inputs still match.
 
@@ -146,17 +160,21 @@ class PreparedEvaluator:
         a new processing-NNNN directory holds the recomputed result.
         """
         directory = Path(directory)
+        self.verify()
+        inputs = self._collect_inputs(runs)
         if recover and directory.exists():
-            self.verify()
             try:
                 record = json.loads((directory / "processing.json").read_text())
+                recorded_inputs = record["inputs"]
                 if (
                     record["status"] == "complete"
                     and record["evaluator"] == self.info
                     and record["parameters"] == parameters
+                    and isinstance(recorded_inputs, dict)
+                    and recorded_inputs.keys() == inputs.keys()
                     and all(
-                        name in runs and sha256(runs[name].output_file) == item["sha256"]
-                        for name, item in record["inputs"].items()
+                        isinstance(item, dict) and item["sha256"] == inputs[name]["sha256"]
+                        for name, item in recorded_inputs.items()
                     )
                     and all(
                         sha256(directory / item["path"]) == item["sha256"]
@@ -170,7 +188,7 @@ class PreparedEvaluator:
             while directory.with_name(f"processing-{index:04d}").exists():
                 index += 1
             directory = directory.with_name(f"processing-{index:04d}")
-        return self(parameters, runs, directory)
+        return self._execute(parameters, runs, directory, inputs)
 
     def __call__(self, parameters, runs, directory):
         """Verify all scenarios, call the objective and commit success or failure.
@@ -180,18 +198,13 @@ class PreparedEvaluator:
         finally block preserves failure details even when the callback raises.
         """
         self.verify()
+        inputs = self._collect_inputs(runs)
+        return self._execute(parameters, runs, directory, inputs)
+
+    def _execute(self, parameters, runs, directory, inputs):
         directory = Path(directory).resolve()
         directory.mkdir(parents=True, exist_ok=False)
         context = ProcessingContext(directory, self.settings)
-        inputs = {}
-        for name, run in runs.items():
-            if run.status != "complete":
-                raise ValueError(f"Cannot process unsuccessful scenario {name}")
-            if run.output_file is not None:
-                digest = sha256(run.output_file)
-                if digest != run.record["artifacts"]["output"]["sha256"]:
-                    raise ValueError(f"Simulation output integrity failure: {name}")
-                inputs[name] = {"path": str(run.output_file), "sha256": digest}
         record = {
             "evaluator": self.info,
             "parameters": json_copy(dict(parameters)),
