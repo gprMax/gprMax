@@ -332,6 +332,11 @@ class FractalBox(GeometryUserObject):
                 # Apply any rough surfaces and add any surface water to the
                 # 3D mask array
                 # TODO: Allow extract of rough surface profile (to print/file?)
+                # Cell n spans n to n + 1. On a plus face the box lies below the
+                # surface, so a cell is filled when its lower edge (n) is inside.
+                # On a minus face the box lies above it, so the upper edge
+                # (n + 1) decides. This keeps opposite faces mirror images and
+                # lets the surface reach both of the requested limits.
                 for surface in self.volume.fractalsurfaces:
                     if global_grass and surface.ID == "grass":
                         # Stamped across every rank from the replicated mask
@@ -348,13 +353,16 @@ class FractalBox(GeometryUserObject):
                         for i in range(surface.fractalrange[0], surface.fractalrange[1]):
                             for j in range(surface.ys, surface.yf):
                                 for k in range(surface.zs, surface.zf):
-                                    if i > surface.fractalsurface[j - surface.ys, k - surface.zs]:
+                                    if (
+                                        i + 1
+                                        > surface.fractalsurface[j - surface.ys, k - surface.zs]
+                                    ):
                                         self.volume.mask[
                                             i - self.volume.xs,
                                             j - self.volume.ys,
                                             k - self.volume.zs,
                                         ] = 1
-                                    elif surface.filldepth > 0 and i > surface.filldepth:
+                                    elif surface.filldepth > 0 and i >= surface.filldepth:
                                         self.volume.mask[
                                             i - self.volume.xs,
                                             j - self.volume.ys,
@@ -512,13 +520,16 @@ class FractalBox(GeometryUserObject):
                         for i in range(surface.xs, surface.xf):
                             for j in range(surface.fractalrange[0], surface.fractalrange[1]):
                                 for k in range(surface.zs, surface.zf):
-                                    if j > surface.fractalsurface[i - surface.xs, k - surface.zs]:
+                                    if (
+                                        j + 1
+                                        > surface.fractalsurface[i - surface.xs, k - surface.zs]
+                                    ):
                                         self.volume.mask[
                                             i - self.volume.xs,
                                             j - self.volume.ys,
                                             k - self.volume.zs,
                                         ] = 1
-                                    elif surface.filldepth > 0 and j > surface.filldepth:
+                                    elif surface.filldepth > 0 and j >= surface.filldepth:
                                         self.volume.mask[
                                             i - self.volume.xs,
                                             j - self.volume.ys,
@@ -665,13 +676,16 @@ class FractalBox(GeometryUserObject):
                         for i in range(surface.xs, surface.xf):
                             for j in range(surface.ys, surface.yf):
                                 for k in range(surface.fractalrange[0], surface.fractalrange[1]):
-                                    if k > surface.fractalsurface[i - surface.xs, j - surface.ys]:
+                                    if (
+                                        k + 1
+                                        > surface.fractalsurface[i - surface.xs, j - surface.ys]
+                                    ):
                                         self.volume.mask[
                                             i - self.volume.xs,
                                             j - self.volume.ys,
                                             k - self.volume.zs,
                                         ] = 1
-                                    elif surface.filldepth > 0 and k > surface.filldepth:
+                                    elif surface.filldepth > 0 and k >= surface.filldepth:
                                         self.volume.mask[
                                             i - self.volume.xs,
                                             j - self.volume.ys,
