@@ -57,7 +57,7 @@ supports 2D TM, 2D TE, and full 3D models, with fixed-profile or broadband
 modal excitation. An experimental virtual waveguide can replace the
 main-grid continuation behind an internal modal plane. Its bidirectionally
 coupled auxiliary Yee grid absorbs reflected guided modes and places the
-impressed source outside a closed antenna NTFF surface. CPU and CUDA virtual guides
+impressed source outside a closed antenna NTFF surface. CPU, CUDA and Metal virtual guides
 also support 2D TE/TM and passive surface-impedance walls, including exact
 voxel-face PMC through infinite surface resistance. See :ref:`eigenmode`
 for the recommended workflow, limitations, antenna coupling, and mathematical

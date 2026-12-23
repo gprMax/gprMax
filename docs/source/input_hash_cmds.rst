@@ -442,14 +442,14 @@ See :doc:`impedance_surfaces` for model selection, geometry, and troubleshooting
 
 .. note::
 
-    SIBC supports 3-D and 2-D TE/TM on CPU and CUDA with cell-occupying
+    SIBC supports 3-D and 2-D TE/TM on CPU, CUDA and Metal with cell-occupying
     geometry. In 2-D, extrude geometry through the full invariant dimension.
     Pass the ``#surface_impedance`` ID directly as
     the sole material identifier of ``#box``, ``#sphere``, ``#ellipsoid``,
     ``#cylinder``, ``#cone``, or a finite-thickness ``#triangle`` or
     ``#cylindrical_sector``. Sheets, lines, zero-thickness patches, and
     directional material assignments are rejected. The implementation does
-    not yet support MPI, subgrids, OpenCL, Metal, or thin wires.
+    not yet support MPI, subgrids, OpenCL, or thin wires.
     PEC/PMC symmetry contacts and supported dispersive retained dielectrics
     are described in :doc:`impedance_surfaces`. Axial discrete plane waves
     are unsupported. A homogeneous vector/angle plane wave is allowed only
@@ -485,8 +485,8 @@ See :doc:`impedance_surfaces` for model selection, geometry, and troubleshooting
     Each must be isotropic, with positive finite high-frequency permittivity
     and permeability and finite nonnegative conductivities. The surface
     model may also be dispersive. Domain PML and virtual guides support
-    these hosts on CPU and CUDA main grids. See :ref:`sibc-pml` for the slab-coverage and
-    aperture requirements.
+    these hosts on CPU, CUDA and Metal main grids. See :ref:`sibc-pml` for
+    the slab-coverage and aperture requirements.
 
     ``#surface_impedance: wall resistance inf`` selects an exact PMC on the
     voxel face. It retains the clipped H circulation and electric dual area
@@ -2449,10 +2449,11 @@ least two cells wide in each transverse direction. The minimum guide length
 is ``i3 + i4 + 3`` cells. In 2D, the two-cell width requirement applies only
 to the physical transverse axis; the full invariant storage dimension is
 included automatically. Main-grid virtual waveguides support all 2D TE/TM
-orientations on CPU and CUDA, including passive constant/dispersive SIBC and
+orientations on CPU, CUDA and Metal, including passive constant/dispersive SIBC and
 ``resistance inf`` PMC walls. The 3D implementation supports
-non-dispersive guide cross-sections with the CPU, CUDA, OpenCL, and Metal
-solvers. Through the Python API, a virtual waveguide may instead be attached
+non-dispersive guide cross-sections on these solvers and OpenCL. Dispersive
+cross-sections require a non-distributed CPU, CUDA or Metal main grid.
+Through the Python API, a virtual waveguide may instead be attached
 to an HSG-subgrid port; it then inherits that subgrid's fine material slice,
 spatial and temporal steps, and CPU or CUDA update cycle. Main-grid
 domain-decomposed MPI CPU models are also supported; HSG with MPI is not.

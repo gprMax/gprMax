@@ -1,6 +1,6 @@
 """2D FDTD A-scan over a long copper cylinder buried in conductive soil.
 
-Run from the repository root with --gpu 0 for CUDA, or omit it for CPU.
+Use --metal for Apple Silicon or --gpu 0 for CUDA. The CPU is the default.
 The HDF5 receiver trace includes the direct wave and ground reflection.
 """
 
@@ -41,7 +41,9 @@ def cylinder_scene(mode):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("TM", "TE"), default="TM")
-    parser.add_argument("--gpu", type=int, help="CUDA device index")
+    device = parser.add_mutually_exclusive_group()
+    device.add_argument("--gpu", type=int, help="CUDA device index")
+    device.add_argument("--metal", action="store_true", help="Use Apple Metal in single precision")
     parser.add_argument("--output-dir", type=Path, default=Path("results/copper_cylinder_2d"))
     args = parser.parse_args()
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -49,5 +51,7 @@ if __name__ == "__main__":
         scenes=[cylinder_scene(args.mode)],
         outputfile=args.output_dir / f"copper_{args.mode}",
         gpu=[args.gpu] if args.gpu is not None else None,
+        metal=True if args.metal else None,
+        gpu_precision="single",
         hide_progress_bars=True,
     )

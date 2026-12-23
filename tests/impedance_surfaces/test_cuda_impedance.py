@@ -1,4 +1,4 @@
-"""CPU/CUDA parity for driven Yee grids with sparse impedance boundaries."""
+"""CPU, CUDA and Metal parity for driven Yee grids with sparse impedance boundaries."""
 
 from functools import partial
 from itertools import product
@@ -9,8 +9,14 @@ import numpy as np
 import pytest
 
 import gprMax as g
+from gprMax import config
 from gprMax.solvers import Solver
-from testing.validation.impedance_surface.validate_2d import FIELDS, scene_2d
+from testing.validation.impedance_surface.validate_2d import (
+    FIELDS,
+    normalized_field_error,
+    run_2d,
+    scene_2d,
+)
 from testing.validation.impedance_surface.virtual_waveguide import guide_scene
 
 pytestmark = [
@@ -20,12 +26,31 @@ pytestmark = [
 ]
 
 
-def _solve(path, scene, precision, gpu=None, *, repeat=False):
+@pytest.fixture
+def device(request):
+    if request.param == "metal":
+        request.getfixturevalue("metal_device")
+        return {"metal": True}
+    return {"gpu": [request.getfixturevalue("gpu_device")]}
+
+
+def _device_cases(parameters, cuda_cases):
+    """Keep the CUDA precision matrix and run each physical case once on Metal."""
+    cuda = [("cuda", *case) for case in cuda_cases]
+    metal = [("metal", *case[:-1], "single") for case in cuda_cases]
+    return pytest.mark.parametrize(
+        "device," + parameters, list(dict.fromkeys(cuda + metal)), indirect=["device"]
+    )
+
+
+def _solve(path, scene, precision, device=None, *, repeat=False, peaks=None):
     snapshots = []
     solve = Solver._solve
+    options = device or {}
+    backend = "metal" if "metal" in options else "cuda" if "gpu" in options else "cpu"
 
     def record_histories(solver, iterator):
-        solve(solver, iterator)
+        assert config.sim_config.general["solver"] == backend
         main = solver.updates.grid
         grids = [main, *(guide.aux_grid for guide in main.virtual_waveguides)]
         histories = {}
@@ -33,10 +58,24 @@ def _solve(path, scene, precision, gpu=None, *, repeat=False):
             system = grid.impedance_surfaces
             # Static walls reserve one dummy y entry for the CPU kernel.
             if np.any(system.model_info[:, 0]):
-                histories[index, "surface"] = system.state_y.copy()
+                histories[index, "surface"] = system.state_y
             if system.state_p.size:
-                histories[index, "bulk"] = system.state_p.copy()
-        snapshots.append(histories)
+                histories[index, "bulk"] = system.state_p
+        if peaks is None:
+            solve(solver, iterator)
+        else:
+            # The CPU completes the auxiliary aperture before the main edge solve.
+            # Measure each history independently without reading back GPU states.
+            update = solver.updates.update_impedance_surfaces
+
+            def track_peak():
+                update()
+                for key, values in histories.items():
+                    peaks[key] = max(peaks.get(key, 0.0), np.max(abs(values)))
+
+            with patch.object(solver.updates, "update_impedance_surfaces", track_peak):
+                solve(solver, iterator)
+        snapshots.append({key: values.copy() for key, values in histories.items()})
 
     with patch.object(Solver, "_solve", record_histories):
         g.run(
@@ -44,11 +83,11 @@ def _solve(path, scene, precision, gpu=None, *, repeat=False):
             outputfile=path,
             cpu_precision=precision,
             gpu_precision=precision,
-            gpu=None if gpu is None else [gpu],
             n=2 if repeat else 1,
             geometry_fixed=repeat,
             hide_progress_bars=True,
             log_level=40,
+            **options,
         )
     runs = []
     for suffix in ("1", "2") if repeat else ("",):
@@ -73,9 +112,13 @@ def _solve(path, scene, precision, gpu=None, *, repeat=False):
     return runs
 
 
-def _compare(tmp_path, factory, device, precision, *, repeat=False, modal=None):
+def _compare(tmp_path, factory, device, precision, *, repeat=False, modal=None, ringdown=False):
     """Compare every stored time sample, including symmetry-null components."""
-    dt, orders, fields, modes, states = _solve(tmp_path / "cpu", factory(), precision)[0]
+    backend = "metal" if "metal" in device else "cuda"
+    peaks = {} if ringdown and backend == "metal" else None
+    dt, orders, fields, modes, states = _solve(tmp_path / "cpu", factory(), precision, peaks=peaks)[
+        0
+    ]
     assert bool(modes) == bool(modal)
     if modal:
         assert ("port1/S" in modes) == (modal == "active")
@@ -86,22 +129,32 @@ def _compare(tmp_path, factory, device, precision, *, repeat=False, modal=None):
     # component is bounded without dividing by its own roundoff noise.
     scale = np.abs(fields).reshape(len(fields), 2, 3, -1).max(axis=(2, 3))
     for gpu_dt, gpu_orders, actual, gpu_modes, gpu_states in _solve(
-        tmp_path / "cuda", factory(), precision, device, repeat=repeat
+        tmp_path / backend, factory(), precision, device, repeat=repeat
     ):
         assert gpu_dt == dt
         assert gpu_orders == orders
-        assert actual.dtype == fields.dtype
+        assert actual.dtype == fields.dtype == (np.float32 if precision == "single" else np.float64)
         error = np.abs(actual - fields).reshape(len(fields), 2, 3, -1).max(axis=(2, 3))
         np.testing.assert_array_less(error, tolerance * np.maximum(scale, 1e-20))
         assert gpu_states.keys() == states.keys()
         for name, state in states.items():
             gpu_state = gpu_states[name]
             assert np.any(state) and np.isfinite(gpu_state).all()
+            final = np.max(abs(state))
+            atol = tolerance * final
+            if peaks is not None:
+                # A broadband pulse can leave less than 0.001% of its peak.
+                # Bound float32 roundoff against the transient as well as
+                # checking the relative error of the surviving signal.
+                peak = peaks[name]
+                atol = max(atol, 1e-5 * peak)
+                limit = 0.02 if peak > 1000 * final else 0.002
+                assert np.linalg.norm(gpu_state - state) < limit * np.linalg.norm(state), name
             np.testing.assert_allclose(
                 gpu_state,
                 state,
                 rtol=tolerance,
-                atol=tolerance * np.max(abs(state)),
+                atol=atol,
                 err_msg=str(name),
             )
         assert gpu_modes.keys() == modes.keys()
@@ -148,13 +201,13 @@ def _mixed_walls():
     return scene
 
 
-@pytest.mark.parametrize("precision", ["single", "double"])
-def test_cuda_mixed_orders_and_geometry_reset(tmp_path, gpu_device, precision):
-    orders = _compare(tmp_path, _mixed_walls, gpu_device, precision, repeat=True)
+@_device_cases("precision", [("single",), ("double",)])
+def test_mixed_orders_and_geometry_reset(tmp_path, device, precision):
+    orders = _compare(tmp_path, _mixed_walls, device, precision, repeat=True)
     assert orders == [0, 0, 1, 4, 8, 16, 32, 64]
 
 
-@pytest.mark.parametrize(
+@_device_cases(
     "mode,invariant,normal,law,host,precision",
     [
         ("TM", 0, 1, np.inf, None, "double"),
@@ -165,9 +218,7 @@ def test_cuda_mixed_orders_and_geometry_reset(tmp_path, gpu_device, precision):
         ("TE", 2, 1, "foster", None, "single"),
     ],
 )
-def test_cuda_rotated_wall_and_pml(
-    tmp_path, gpu_device, mode, invariant, normal, law, host, precision
-):
+def test_rotated_wall_and_pml(tmp_path, device, mode, invariant, normal, law, host, precision):
     factory = partial(
         scene_2d,
         polarization=mode,
@@ -178,14 +229,14 @@ def test_cuda_rotated_wall_and_pml(
         formulation="MRIPML" if invariant == 1 else "HORIPML",
         steps=220,
     )
-    _compare(tmp_path, factory, gpu_device, precision, repeat=host == "debye")
+    _compare(tmp_path, factory, device, precision, repeat=host == "debye")
 
 
-@pytest.mark.parametrize(
+@_device_cases(
     "host,axis,precision",
     [("debye", 0, "double"), ("lorentz", 1, "single"), ("drude", 2, "double")],
 )
-def test_cuda_dispersive_contact_and_pml(tmp_path, gpu_device, host, axis, precision):
+def test_dispersive_contact_and_pml(tmp_path, device, host, axis, precision):
     factory = partial(
         guide_scene,
         virtual=False,
@@ -196,11 +247,11 @@ def test_cuda_dispersive_contact_and_pml(tmp_path, gpu_device, host, axis, preci
         host_kind=host,
         formulation="MRIPML" if axis == 1 else "HORIPML",
     )
-    _compare(tmp_path, factory, gpu_device, precision)
+    _compare(tmp_path, factory, device, precision, ringdown=host == "debye")
 
 
 @pytest.mark.parametrize("virtual", [False, True])
-@pytest.mark.parametrize(
+@_device_cases(
     "mode,direction,precision",
     [
         ("TM", "+", "double"),
@@ -208,7 +259,7 @@ def test_cuda_dispersive_contact_and_pml(tmp_path, gpu_device, host, axis, preci
         ("3D", "-", "double"),
     ],
 )
-def test_cuda_impedance_modal_launch(tmp_path, gpu_device, mode, direction, precision, virtual):
+def test_impedance_modal_launch(tmp_path, device, mode, direction, precision, virtual):
     common = dict(active=True, direction=direction, virtual=virtual, steps=240)
     if mode == "3D":
         factory = partial(guide_scene, normal_axis=1, resistance="copper", **common)
@@ -221,11 +272,11 @@ def test_cuda_impedance_modal_launch(tmp_path, gpu_device, mode, direction, prec
             resistance="foster",
             **common,
         )
-    _compare(tmp_path, factory, gpu_device, precision, modal="active")
+    _compare(tmp_path, factory, device, precision, modal="active")
 
 
-@pytest.mark.parametrize("mode,virtual", [("TM", False), ("TE", True)])
-def test_cuda_broadband_surface_launch(tmp_path, gpu_device, mode, virtual):
+@_device_cases("mode,virtual,precision", [("TM", False, "double"), ("TE", True, "double")])
+def test_broadband_surface_launch(tmp_path, device, mode, virtual, precision):
     """Sum both quadratures at three anchors on each driven surface edge."""
     factory = partial(
         scene_2d,
@@ -236,11 +287,11 @@ def test_cuda_broadband_surface_launch(tmp_path, gpu_device, mode, virtual):
         virtual=virtual,
         broadband=True,
     )
-    _compare(tmp_path, factory, gpu_device, "double", modal="active")
+    _compare(tmp_path, factory, device, precision, modal="active", ringdown=True)
 
 
-@pytest.mark.parametrize("mode,direction", [("TM", "+"), ("TE", "-")])
-def test_cuda_pmc_virtual_guide(tmp_path, gpu_device, mode, direction):
+@_device_cases("mode,direction,precision", [("TM", "+", "double"), ("TE", "-", "double")])
+def test_pmc_virtual_guide(tmp_path, device, mode, direction, precision):
     """An infinite-resistance guide has no surface histories to allocate."""
     factory = partial(
         scene_2d,
@@ -251,18 +302,18 @@ def test_cuda_pmc_virtual_guide(tmp_path, gpu_device, mode, direction):
         active=True,
         virtual=True,
     )
-    _compare(tmp_path, factory, gpu_device, "double", modal="active")
+    _compare(tmp_path, factory, device, precision, modal="active")
 
 
-@pytest.mark.parametrize(
-    "mode,host,active",
+@_device_cases(
+    "mode,host,active,precision",
     [
-        ("TM", "lorentz", True),
-        ("TE", "debye", False),
-        ("3D", "lorentz", False),
+        ("TM", "lorentz", True, "double"),
+        ("TE", "debye", False, "double"),
+        ("3D", "lorentz", False, "double"),
     ],
 )
-def test_cuda_dispersive_virtual_aperture(tmp_path, gpu_device, mode, host, active):
+def test_dispersive_virtual_aperture(tmp_path, device, mode, host, active, precision):
     common = dict(virtual=True, active=active, host_kind=host, steps=300)
     if mode == "3D":
         factory = partial(guide_scene, normal_axis=0, layered=True, resistance="copper", **common)
@@ -276,4 +327,34 @@ def test_cuda_dispersive_virtual_aperture(tmp_path, gpu_device, mode, host, acti
             direction="+" if active else "-",
             **common,
         )
-    _compare(tmp_path, factory, gpu_device, "double", modal="active" if active else "passive")
+    _compare(
+        tmp_path,
+        factory,
+        device,
+        precision,
+        modal="active" if active else "passive",
+        ringdown=host == "debye" and not active,
+    )
+
+
+@pytest.mark.parametrize("mode,host", [("TE", "debye"), ("TM", "lorentz")])
+def test_metal_dispersive_aperture_without_surface(tmp_path, metal_device, mode, host):
+    """A dispersive guide can require aperture corrections without any SIBC rows."""
+    from gprMax.grid.metal_grid import MetalGrid
+
+    options = dict(
+        polarization=mode,
+        host_kind=host,
+        resistance="pec",
+        virtual=True,
+        active=True,
+        steps=300,
+        precision="single",
+    )
+    expected, _ = run_2d(tmp_path / "cpu", **options)
+    actual, grid = run_2d(tmp_path / "metal", metal=True, **options)
+    assert isinstance(grid, MetalGrid)
+    assert grid.impedance_surfaces is None
+    assert grid.virtual_waveguides[0]._dispersive_aperture
+    assert np.any(expected)
+    assert normalized_field_error(expected, actual) < 2e-4

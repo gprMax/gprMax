@@ -1,4 +1,4 @@
-"""Check the CUDA port stencil against the independent CPU injection without a GPU."""
+"""Check the shared CUDA and Metal port stencil against the CPU injection."""
 
 from types import SimpleNamespace
 
@@ -7,7 +7,7 @@ import pytest
 
 from gprMax.cython.eigenmode_source import update_eigenmode_electric
 from gprMax.impedance_surfaces import ImpedanceSurfaceSystem
-from gprMax.updates.cuda_modal import aperture_copies, modal_rows
+from gprMax.updates.modal_geometry import aperture_copies, modal_rows
 
 
 @pytest.mark.unit

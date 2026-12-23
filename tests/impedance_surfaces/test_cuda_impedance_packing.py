@@ -1,4 +1,4 @@
-"""Sparse CUDA boundary setup, including row permutation and state ownership."""
+"""Shared CUDA and Metal boundary packing, row permutation and state ownership."""
 
 from copy import deepcopy
 from types import SimpleNamespace
@@ -8,7 +8,9 @@ import pytest
 
 from gprMax import config
 from gprMax.impedance_surfaces import ImpedanceSurfaceSystem
-from gprMax.updates.cuda_impedance import CUDAImpedance, _pack_edges, _scratch_rows
+from gprMax.updates.cuda_impedance import CUDAImpedance
+from gprMax.updates.impedance_packing import _pack_edges, _scratch_rows
+from gprMax.updates.metal_impedance import MetalImpedance, upload
 
 SHAPE = (3, 75, 4)
 
@@ -124,52 +126,97 @@ def test_static_boundary_has_no_device_history_for_sentinel_storage():
     assert y.size == p.size == 0
 
 
-@pytest.mark.gpu
-@pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_device_forcing_and_frozen_history(monkeypatch, gpu_device, dtype):
-    """Compare every edge and state against the independent Python recurrence."""
-    import pycuda.driver as drv
-    from pycuda import gpuarray
-    from pycuda.compiler import SourceModule
+@pytest.mark.unit
+@pytest.mark.parametrize("field,model", [(np.float64, np.float32), (np.float32, np.float64)])
+def test_metal_rejects_double_precision_before_upload(field, model):
+    grid = SimpleNamespace(Ex=np.zeros(SHAPE, field), impedance_surfaces=_boundary(model))
+    with pytest.raises(ValueError, match="single precision"):
+        MetalImpedance(SimpleNamespace(grid=grid))
 
-    monkeypatch.setattr(config, "sim_config", SimpleNamespace(devices={"nvcc_opts": []}))
+
+def _check_forcing(reference, host, wall, ey, driven, read, write):
+    """Compare every edge and state against the independent Python recurrence."""
+    dtype = host.Ey.dtype
+    rng = np.random.default_rng(181)
+    tol = 2e-5 if dtype == np.float32 else 1e-13
+    np.testing.assert_array_equal(np.sort(wall.delta_rows), driven)
+    assert read(wall.delta_e).size == len(driven)
+    for _ in range(3):
+        wall.before_pml()
+        np.testing.assert_allclose(
+            np.sort(read(wall._old)), np.sort(host.Ey[1, 1:3, 1]), rtol=tol, atol=tol
+        )
+        forcing = rng.normal(size=2).astype(dtype)
+        with reference.capture_electric_pml(host):
+            pre = read(ey).reshape(SHAPE)
+            np.testing.assert_array_equal(pre[1, 1:3, 1], 0)
+            pre[1, 1:3, 1] = host.Ey[1, 1:3, 1] = forcing
+            write(ey, pre)
+        delta = np.zeros(reference.edge_count, dtype=dtype)
+        delta[driven] = rng.normal(size=len(driven))
+        reference._pending_modal_delta = delta
+        write(wall.delta_e, delta[wall.delta_rows])
+        reference.update(host)
+        wall.update()
+        np.testing.assert_array_equal(read(wall.delta_e), 0)
+    wall.download()
+    np.testing.assert_allclose(read(ey).reshape(SHAPE), host.Ey, rtol=tol, atol=tol)
+    np.testing.assert_allclose(wall.system.state_y, reference.state_y, rtol=tol, atol=tol)
+    np.testing.assert_allclose(wall.system.state_p, reference.state_p, rtol=tol, atol=tol)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "backend,dtype", [("cuda", np.float32), ("cuda", np.float64), ("metal", np.float32)]
+)
+def test_device_forcing_and_frozen_history(monkeypatch, request, backend, dtype):
     monkeypatch.setattr("gprMax.impedance_surfaces._cython_update", None)
     rng = np.random.default_rng(180)
     fields = ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz")
     reference = _boundary(dtype)
     host = SimpleNamespace(**{name: rng.normal(size=SHAPE).astype(dtype) for name in fields})
-    actual = deepcopy(reference)
+    grid = SimpleNamespace(impedance_surfaces=deepcopy(reference), Ex=host.Ex)
+    driven = np.array([0, 1, 33, 34, 70, 71], dtype=np.int32)
+    if backend == "metal":
+        dev = request.getfixturevalue("metal_device")
+        import Metal
+
+        from gprMax.updates.metal_updates import MetalCommandQueue
+
+        queue = MetalCommandQueue(dev.newCommandQueue())
+        updates = SimpleNamespace(
+            grid=grid, dev=dev, cmdqueue=queue, metal=Metal, opts=Metal.MTLCompileOptions.new()
+        )
+        for name in fields:
+            setattr(grid, name + "_dev", upload(updates, getattr(host, name)))
+        wall = MetalImpedance(updates, driven=driven)
+
+        def view(buffer):
+            queue.synchronise()
+            return np.frombuffer(buffer.contents().as_buffer(buffer.length()), np.float32)
+
+        def write(buffer, data):
+            view(buffer)[:] = data.ravel()
+
+        _check_forcing(reference, host, wall, grid.Ey_dev, driven, view, write)
+        return
+
+    gpu_device = request.getfixturevalue("gpu_device")
+    import pycuda.driver as drv
+    from pycuda import gpuarray
+    from pycuda.compiler import SourceModule
+
+    monkeypatch.setattr(config, "sim_config", SimpleNamespace(devices={"nvcc_opts": []}))
     context = drv.Device(gpu_device).make_context()
     try:
-        grid = SimpleNamespace(impedance_surfaces=actual, Ex=host.Ex, gpuarray=gpuarray)
+        grid.gpuarray = gpuarray
         for name in fields:
             setattr(grid, name + "_dev", gpuarray.to_gpu(getattr(host, name)))
-        driven = np.array([0, 1, 33, 34, 70, 71], dtype=np.int32)
         wall = CUDAImpedance(SimpleNamespace(grid=grid, source_module=SourceModule), driven=driven)
-        np.testing.assert_array_equal(np.sort(wall.delta_rows), driven)
-        assert wall.delta_e.size == len(driven) and wall._old.size == 2
-        for _ in range(3):
-            wall.before_pml()
-            forcing = rng.normal(size=2).astype(dtype)
-            with reference.capture_electric_pml(host):
-                pre = grid.Ey_dev.get()
-                np.testing.assert_array_equal(pre[1, 1:3, 1], 0)
-                pre[1, 1:3, 1] = host.Ey[1, 1:3, 1] = forcing
-                grid.Ey_dev.set(pre)
-            delta = np.zeros(reference.edge_count, dtype=dtype)
-            delta[driven] = rng.normal(size=len(driven))
-            reference._pending_modal_delta = delta
-            wall.delta_e.set(delta[wall.delta_rows])
-            reference.update(host)
-            wall.update()
-            np.testing.assert_array_equal(wall.delta_e.get(), 0)
-        wall.download()
-        result = grid.Ey_dev.get()
+        _check_forcing(
+            reference, host, wall, grid.Ey_dev, driven, gpuarray.GPUArray.get, gpuarray.GPUArray.set
+        )
         del wall, grid
     finally:
         context.pop()
         context.detach()
-    tol = 2e-5 if dtype == np.float32 else 1e-13
-    np.testing.assert_allclose(result, host.Ey, rtol=tol, atol=tol)
-    np.testing.assert_allclose(actual.state_y, reference.state_y, rtol=tol, atol=tol)
-    np.testing.assert_allclose(actual.state_p, reference.state_p, rtol=tol, atol=tol)

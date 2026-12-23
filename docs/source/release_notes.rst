@@ -25,11 +25,12 @@ Discrete plane waves
 Execution
 ---------
 
-* CUDA now supports :doc:`impedance_surfaces` on 2D TE/TM and 3D main
+* CUDA and Metal now support :doc:`impedance_surfaces` on 2D TE/TM and 3D main
   grids, including direct eigenmode ports, virtual guides and uniformly
   extruded walls in longitudinal PML. The boundary update keeps each
   wall's pole histories on the GPU. Existing CPU inputs work with
-  ``gpu=[0]`` on a supported CUDA device.
+  ``gpu=[0]`` on a supported CUDA device or ``metal=True`` on Apple silicon
+  in single precision.
 * In 2D models with MPI domain decomposition, ``inf`` now resolves to the
   global domain face on a partitioned in-plane axis. Previously, the local
   grid size could truncate geometry or output regions and misplace sources

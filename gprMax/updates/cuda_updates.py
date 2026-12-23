@@ -510,16 +510,10 @@ class CUDAUpdates(Updates[CUDAGrid]):
     def _set_impedance_knls(self):
         """Pack the boundary once, sharing driven edges across modal sources."""
         from .cuda_impedance import CUDAImpedance
-        from .cuda_modal import ModalCorrections, modal_rows
+        from .cuda_modal import ModalCorrections
+        from .modal_geometry import modal_projections
 
-        projections = {}
-        for source in self.grid.eigenmodesources:
-            rows, scale = modal_rows(self.grid, source)
-            if len(rows):
-                projections[source] = rows, scale
-        driven = (
-            np.concatenate([rows[:, 0] for rows, _ in projections.values()]) if projections else ()
-        )
+        projections, driven = modal_projections(self.grid)
         self.impedance = CUDAImpedance(self, driven=driven)
         if projections:
             self.modal_corrections = ModalCorrections(self, projections)

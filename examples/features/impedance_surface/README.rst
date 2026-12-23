@@ -8,13 +8,15 @@ cylinder lies 75 mm below the surface, measured to its axis. The copper
 fit spans 0.1 to 3 GHz for a 1 GHz Ricker pulse. The cylinder follows
 the staircased Yee mesh. Refine the grid to check the echo amplitude.
 
-Run these examples from the repository root. Omit ``--gpu 0`` to use the CPU.
+Run these examples from the repository root. Both use the CPU by default.
+Choose ``--metal`` for single-precision Apple Silicon runs or ``--gpu 0`` for
+CUDA. Use separate ``--output-dir`` paths when comparing devices.
 
 .. code-block:: console
 
-   python examples/features/impedance_surface/copper_cylinder_2d.py --mode TM --gpu 0
+   python examples/features/impedance_surface/copper_cylinder_2d.py --mode TM --metal
    python examples/features/impedance_surface/copper_cylinder_2d.py --mode TE --gpu 0
-   python examples/features/impedance_surface/virtual_waveguide_2d.py --mode TE --wall foster --gpu 0
+   python examples/features/impedance_surface/virtual_waveguide_2d.py --mode TE --wall foster --metal
 
 Read ``rxs/rx1/Ez`` from ``results/copper_cylinder_2d/copper_TM.h5``
 for an axial electric source. For an axial magnetic source, read

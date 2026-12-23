@@ -62,13 +62,17 @@ def test_impedance_solver_support(monkeypatch, solver):
         hertziandipoles=[],
         networkterminals=[],
     )
-    if solver in ("cpu", "cuda"):
+    if solver in ("cpu", "cuda", "metal"):
         _check_supported_configuration(grid, set())
         grid.is_distributed = True
         with pytest.raises(ValueError, match="MPI"):
             _check_supported_configuration(grid, set())
+        grid.is_distributed = False
+        config.sim_config.general["subgrid"] = True
+        with pytest.raises(ValueError, match="subgridded"):
+            _check_supported_configuration(grid, set())
     else:
-        with pytest.raises(ValueError, match="CPU or CUDA"):
+        with pytest.raises(ValueError, match="CPU.*CUDA.*Metal"):
             _check_supported_configuration(grid, set())
 
 
