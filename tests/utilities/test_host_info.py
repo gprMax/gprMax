@@ -446,9 +446,40 @@ class TestLinux:
             return original(argv, *args, **kwargs)
 
         monkeypatch.setattr(subprocess, "check_output", spy)
+        monkeypatch.setenv("LANGUAGE", "de")
         get_host_info()
 
-        assert captured[("lscpu",)]["LANG"] == "en_US.utf8"
+        assert captured[("lscpu",)]["LC_ALL"] == "C"
+        assert "LANGUAGE" not in captured[("lscpu",)]
+
+    @pytest.mark.parametrize(
+        "user_locale",
+        [{"LC_ALL": "de_DE.UTF-8"}, {"LC_MESSAGES": "de_DE.UTF-8"}, {"LANGUAGE": "de"}],
+    )
+    def test_user_locale_does_not_hide_the_socket_count(self, linux_host, monkeypatch, user_locale):
+        """``LC_ALL``, ``LC_MESSAGES`` and ``LANGUAGE`` all take priority over ``LANG``."""
+        for name in ("LC_ALL", "LC_MESSAGES", "LANGUAGE"):
+            monkeypatch.delenv(name, raising=False)
+        for name, value in user_locale.items():
+            monkeypatch.setenv(name, value)
+        original = linux_host.__call__
+
+        def localised_lscpu(argv, *args, **kwargs):
+            if argv != ["lscpu"]:
+                return original(argv, *args, **kwargs)
+            env = kwargs["env"]
+            locale = env.get("LC_ALL") or env.get("LC_MESSAGES") or env.get("LANG", "C")
+            # gettext ignores LANGUAGE only when the selected locale is C.
+            language = locale if locale == "C" else env.get("LANGUAGE") or locale
+            if language.startswith("de"):
+                return b"Thread(s) pro Kern:  2\nSockel:              2\n"
+            return original(argv, *args, **kwargs)
+
+        monkeypatch.setattr(subprocess, "check_output", localised_lscpu)
+        hostinfo = get_host_info()
+
+        assert hostinfo["sockets"] == 2
+        assert hostinfo["hyperthreading"] is True
 
     def test_a_two_digit_socket_count_is_misread(self, linux_host):
         """``int(line.strip()[-1])`` reads only the **last character**.

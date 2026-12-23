@@ -188,7 +188,8 @@ def get_host_info():
         # CPU information
         try:
             # Locale to ensure English
-            myenv = {**os.environ, "LANG": "en_US.utf8"}
+            myenv = {**os.environ, "LC_ALL": "C"}
+            myenv.pop("LANGUAGE", None)
             cpuIDinfo = (
                 subprocess.check_output(
                     ["cat", "/proc/cpuinfo"], shell=False, stderr=subprocess.STDOUT, env=myenv
