@@ -1168,3 +1168,39 @@ def test_convert_step_preserves_readonly_json_outputs(tmp_path, monkeypatch, fil
         assert target.read_text(encoding="utf-8") == sentinel
     finally:
         target.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+@pytest.mark.parametrize("writer", ["gprmax", "cache"])
+@pytest.mark.parametrize("via_symlink", [False, True])
+def test_hdf5_writers_preserve_readonly_target(tmp_path, writer, via_symlink):
+    import stat
+
+    target = tmp_path / "readonly.h5"
+    sentinel = b"readonly-hdf5"
+    target.write_bytes(sentinel)
+    target.chmod(stat.S_IREAD)
+    output_path = target
+    if via_symlink:
+        output_path = tmp_path / "link.h5"
+        try:
+            output_path.symlink_to(target)
+        except OSError as error:
+            target.chmod(stat.S_IREAD | stat.S_IWRITE)
+            pytest.skip(f"Filesystem does not permit symlink: {error}")
+
+    mat_grid = np.zeros((2, 2, 2), dtype=np.int16)
+    grid = GridSpec(
+        origin_world=np.zeros(3),
+        dxyz_world=np.ones(3),
+        nxyz=np.array(mat_grid.shape, dtype=np.int32),
+    )
+    try:
+        with pytest.raises(PermissionError):
+            if writer == "gprmax":
+                write_gprmax_hdf5(output_path, mat_grid, grid)
+            else:
+                write_voxel_cache_hdf5(output_path, mat_grid, grid, cache_key="k")
+        assert target.read_bytes() == sentinel
+        assert not list(tmp_path.glob(f".{target.name}.*"))
+    finally:
+        target.chmod(stat.S_IREAD | stat.S_IWRITE)

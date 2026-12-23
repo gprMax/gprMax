@@ -18,6 +18,7 @@ own meaning to its non-negative mesh IDs.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -1085,6 +1086,12 @@ def voxelise_material_grid(
 # =============================================================================
 
 
+def _check_writable(path: Path) -> None:
+    target = path.resolve()
+    if target.exists() and not os.access(target, os.W_OK):
+        raise PermissionError(f"Permission denied: {path}")
+
+
 def write_gprmax_hdf5(path_h5: str | Path, mat_grid: np.ndarray, grid: GridSpec) -> None:
     """
     Write gprMax geometry file:
@@ -1106,6 +1113,7 @@ def write_gprmax_hdf5(path_h5: str | Path, mat_grid: np.ndarray, grid: GridSpec)
         raise ValueError("mat_grid shape does not match grid")
 
     path = Path(path_h5)
+    _check_writable(path)
     path.resolve().parent.mkdir(parents=True, exist_ok=True)
     with atomic_output_path(path) as temporary, h5py.File(temporary, "w") as f:
         f.create_dataset("data", data=mat_grid, compression="gzip")
@@ -1168,6 +1176,7 @@ def write_voxel_cache_hdf5(
         meta_json = json.dumps(meta, sort_keys=True, separators=(",", ":"))
 
     path = Path(path_h5)
+    _check_writable(path)
     path.resolve().parent.mkdir(parents=True, exist_ok=True)
     with atomic_output_path(path) as temporary, h5py.File(temporary, "w") as f:
         f.create_dataset("data", data=mat_grid, compression=compression)

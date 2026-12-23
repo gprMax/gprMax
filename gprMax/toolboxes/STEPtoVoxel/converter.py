@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import csv
 import json
-import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,7 +40,7 @@ from gprMax.toolboxes.Utilities.output_paths import atomic_output_path, validate
 
 from .grouping import suggest_material_groups
 from .markers import classify_marker_name, marker_record
-from .voxeliser import TriangleMesh, resolve_sweep_axis, voxelise_material_grid
+from .voxeliser import TriangleMesh, _check_writable, resolve_sweep_axis, voxelise_material_grid
 
 LEGACY_MATERIAL_COLUMNS = (
     "part_name",
@@ -231,12 +230,6 @@ def _component_records(parts: Sequence[Any]) -> list[dict[str, Any]]:
             }
         )
     return records
-
-
-def _check_writable(path: Path) -> None:
-    target = path.resolve()
-    if target.exists() and not os.access(target, os.W_OK):
-        raise PermissionError(f"Permission denied: {path}")
 
 
 def write_material_template(
@@ -512,8 +505,9 @@ def convert_step(
     Open/zero-volume reference geometry and named markers are not painted
     as solids. Output grid shape is x, y, z; origin is the CAD-space lower
     corner and spacing is in metres for the normal metre-import workflow.
-    Each generated file is written atomically on its own rather than as a
-    single multi-file transaction.
+    Each generated HDF5 and JSON file is written atomically on its own rather
+    than as a single multi-file transaction; optional VTK previews are written
+    directly.
     """
     config = config or ConversionConfig()
     step_file = Path(step_file).expanduser().resolve()
