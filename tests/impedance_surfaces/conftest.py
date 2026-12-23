@@ -8,6 +8,16 @@ import pytest
 
 
 @pytest.fixture
+def metal_device():
+    """Skip only the hardware cases when PyObjC or the default GPU is absent."""
+    metal = pytest.importorskip("Metal", reason="Apple Metal/PyObjC is unavailable")
+    device = metal.MTLCreateSystemDefaultDevice()
+    if device is None:
+        pytest.skip("No Apple Metal device is available")
+    return device
+
+
+@pytest.fixture
 def suppress_sibc_fit_plots(monkeypatch):
     """Keep real fitting and field solves, but omit unused fit PNG rendering."""
     import gprMax.user_objects.cmds_multiuse as commands

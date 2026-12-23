@@ -77,6 +77,8 @@ def _assert_only_wheel_payload_is_installed() -> None:
     assert not list(cython_dir.glob("*.pyx"))
     assert not list(cython_dir.glob("*.c"))
     assert not list(package.rglob("*.pxd"))
+    for shader in ("metal_impedance.metal", "metal_modal.metal"):
+        assert (package / "updates" / shader).is_file(), shader
     payload = distribution("gprMax")
     assert payload.read_text("top_level.txt").split() == ["gprMax"]
     assert not any(str(path).startswith("toolboxes/") for path in payload.files)

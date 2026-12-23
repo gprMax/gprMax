@@ -25,11 +25,13 @@ import numpy as np
 import pytest
 
 import gprMax
+from gprMax import config
 from gprMax.hash_cmds_file import get_user_objects
 from gprMax.impedance_surfaces import (
     ImpedanceSurfaceSystem,
     SurfaceImpedanceModel,
     _check_plane_wave_compatibility,
+    _check_supported_configuration,
 )
 from gprMax.user_objects.cmds_geometry.box import Box
 from gprMax.user_objects.cmds_geometry.sphere import Sphere
@@ -47,6 +49,31 @@ def restore_package_logging():
         handler.close()
     logger.setLevel(logging.NOTSET)
     logger.propagate = True
+
+
+@pytest.mark.parametrize("solver", ["cpu", "cuda", "opencl", "metal"])
+def test_impedance_solver_support(monkeypatch, solver):
+    monkeypatch.setattr(config, "sim_config", SimpleNamespace(general={"solver": solver}))
+    grid = SimpleNamespace(
+        thinwires=[],
+        discreteplanewaves=[],
+        voltagesources=[],
+        transmissionlines=[],
+        hertziandipoles=[],
+        networkterminals=[],
+    )
+    if solver in ("cpu", "cuda", "metal"):
+        _check_supported_configuration(grid, set())
+        grid.is_distributed = True
+        with pytest.raises(ValueError, match="MPI"):
+            _check_supported_configuration(grid, set())
+        grid.is_distributed = False
+        config.sim_config.general["subgrid"] = True
+        with pytest.raises(ValueError, match="subgridded"):
+            _check_supported_configuration(grid, set())
+    else:
+        with pytest.raises(ValueError, match="CPU.*CUDA.*Metal"):
+            _check_supported_configuration(grid, set())
 
 
 def test_plane_wave_guard_rejects_sources_that_sample_opaque_boundaries():

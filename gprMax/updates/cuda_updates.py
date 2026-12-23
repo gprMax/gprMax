@@ -75,6 +75,9 @@ CUDA_THREAD_INDEX = "size_t i = (size_t)blockIdx.x * (size_t)blockDim.x + " "(si
 class CUDAUpdates(Updates[CUDAGrid]):
     """Defines update functions for GPU-based (CUDA) solver."""
 
+    impedance = None
+    modal_corrections = None
+
     def __init__(self, G: CUDAGrid, shared=None):
         """
         Args:
@@ -140,6 +143,9 @@ class CUDAUpdates(Updates[CUDAGrid]):
         # Initialise arrays on GPU, prepare kernels, and get kernel functions
         self._set_macros()
         self._set_field_knls()
+        surfaces = getattr(self.grid, "impedance_surfaces", None)
+        if surfaces is not None and surfaces.edge_count:
+            self._set_impedance_knls()
         if "pmc" in self.grid.symmetry_boundaries.values():
             self._set_symmetry_boundary_knl()
         if self.grid.pmls["slabs"]:
@@ -501,6 +507,17 @@ class CUDAUpdates(Updates[CUDAGrid]):
             "update_transmission_line_electric"
         )
 
+    def _set_impedance_knls(self):
+        """Pack the boundary once, sharing driven edges across modal sources."""
+        from .cuda_impedance import CUDAImpedance
+        from .cuda_modal import ModalCorrections
+        from .modal_geometry import modal_projections
+
+        projections, driven = modal_projections(self.grid)
+        self.impedance = CUDAImpedance(self, driven=driven)
+        if projections:
+            self.modal_corrections = ModalCorrections(self, projections)
+
     def _set_eigenmode_source_knls(self):
         """Upload modal bases and compile device TF/SF source kernels."""
 
@@ -542,6 +559,14 @@ class CUDAUpdates(Updates[CUDAGrid]):
     def _set_virtual_waveguide_knls(self):
         """Compile aperture coupling kernels for auxiliary device grids."""
 
+        if any(guide._impedance_edges for guide in self.grid.virtual_waveguides):
+            from .cuda_modal import ImpedanceApertures
+
+            self.impedance_apertures = ImpedanceApertures(self)
+        if any(guide._dispersive_aperture for guide in self.grid.virtual_waveguides):
+            from .cuda_modal import DispersiveApertures
+
+            self.dispersive_apertures = DispersiveApertures(self)
         self.virtual_tpb = (128, 1, 1)
         for specification, attribute, name in (
             (
@@ -1585,6 +1610,8 @@ class CUDAUpdates(Updates[CUDAGrid]):
                 block=block,
                 grid=launch_grid,
             )
+            if not magnetic and self.modal_corrections is not None:
+                self.modal_corrections.add(source, basis * 3 * npoints, real(envelope))
 
     def update_eigenmode_sources_magnetic(self, iteration):
         for source in self.grid.eigenmodesources:
@@ -1679,6 +1706,8 @@ class CUDAUpdates(Updates[CUDAGrid]):
                 guide.aux_grid.Hz_dev,
             )
         )
+        if guide._dispersive_aperture:
+            self.dispersive_apertures.save(guide, aux_fields)
         self._virtual_launch(
             self.couple_virtual_electric_dev,
             nface,
@@ -1699,6 +1728,10 @@ class CUDAUpdates(Updates[CUDAGrid]):
                 for field in (guide.aux_grid.Ex_dev, guide.aux_grid.Ey_dev, guide.aux_grid.Ez_dev)
             ),
         )
+        if guide._dispersive_aperture:
+            self.dispersive_apertures.update(guide, main_fields, aux_fields)
+        if guide._impedance_edges:
+            self.impedance_apertures.update(guide, main_fields, aux_fields)
 
     def update_electric_a(self):
         """Updates electric field components."""
@@ -1811,6 +1844,8 @@ class CUDAUpdates(Updates[CUDAGrid]):
 
     def update_electric_pml(self):
         """Updates electric field components with the PML correction."""
+        if self.impedance is not None:
+            self.impedance.before_pml()
         for pml in self.grid.pmls["slabs"]:
             pml.update_electric()
 
@@ -2971,6 +3006,11 @@ class CUDAUpdates(Updates[CUDAGrid]):
                 grid=self.grid.bpg,
             )
 
+    def update_impedance_surfaces(self):
+        """Advance the impedance-owned tangential edges and their pole states."""
+        if self.impedance is not None:
+            self.impedance.update()
+
     def update_network_terminals(self, iteration):
         """Apply sparse rational-network corrections entirely on CUDA."""
 
@@ -3035,6 +3075,13 @@ class CUDAUpdates(Updates[CUDAGrid]):
 
     def finalise(self):
         """Copies data from GPU back to CPU to save to file(s)."""
+        if self.impedance is not None:
+            self.impedance.download()
+        for guide in getattr(self.grid, "virtual_waveguides", ()):
+            impedance = getattr(guide.aux_updates, "impedance", None)
+            if impedance is not None:
+                impedance.download()
+
         collector = getattr(self, "ntff_collector", None)
         if collector is not None:
             collector.finalise()

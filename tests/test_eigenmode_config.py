@@ -25,6 +25,7 @@ from gprMax.eigenmode_config import (
     EigenmodeBandpassWaveform,
     EigenmodeBandSpec,
     EigenmodePortSpec,
+    EigenmodeTrackingConfig,
     sampled_waveform_spectrum,
 )
 from gprMax.sources import EigenmodeAnchorMismatchError, EigenmodeSource, initialise_eigenmode_ports
@@ -132,6 +133,33 @@ def test_explicit_multiple_anchors_require_coverage_but_single_is_allowed():
     single = _port(1, (55e9,))
     single.resolve_anchors(band, is_source=True)
     assert single.resolved_anchors == (55e9,)
+
+
+def test_default_sampling_subdivides_only_the_measurement_band():
+    band = EigenmodeBandSpec(id="wg", fmin=8.2e9, fmax=12.4e9, points=85)
+    band.significant_range = (5e9, 16e9)
+    default, legacy, warn = (_port(i, "auto") for i in (1, 2, 3))
+    legacy.tracking = "legacy"
+    warn.tracking_config = EigenmodeTrackingConfig(midpoint_refinement=False)
+    for port in (default, legacy, warn):
+        port.resolve_anchors(band, is_source=True)
+
+    assert legacy.resolved_anchors == warn.resolved_anchors
+    assert set(legacy.resolved_anchors) < set(default.resolved_anchors)
+    added = set(default.resolved_anchors) - set(legacy.resolved_anchors)
+    assert all(band.fmin < f < band.fmax for f in added)
+    f = np.array([x for x in default.resolved_anchors if band.fmin <= x <= band.fmax])
+    assert np.max(2 * np.diff(f) / (f[1:] + f[:-1])) <= 0.10
+
+
+def test_midpoint_tolerance_relaxes_only_intervals_outside_the_band():
+    source = EigenmodeSource(None)
+    source.tracking_config = EigenmodeTrackingConfig(midpoint_tolerance=0.002)
+    source.dft_start, source.dft_stop = 2.0, 4.0
+    np.testing.assert_allclose(
+        source._midpoint_tolerances([1, 2, 3, 4, 5]), [0.02, 0.002, 0.002, 0.02]
+    )
+    np.testing.assert_allclose(source._midpoint_tolerances([1, 3, 5]), [0.002, 0.002])
 
 
 def test_auto_anchor_mode_mismatch_falls_back_to_band_centre(monkeypatch):

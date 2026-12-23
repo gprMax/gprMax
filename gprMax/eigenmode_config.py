@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class EigenmodeTrackingConfig:
-    """Numerical controls for optional automatic eigenmode tracking."""
+    """Numerical controls for automatic eigenmode tracking."""
 
     residual_tolerance: float = 1e-7
     beta_drift_tolerance: float = 1e-3
@@ -46,8 +46,8 @@ class EigenmodeTrackingConfig:
     min_relative_step: float = 1e-5
     max_solves: int = 200
     subspace_margin: float = 0.02
-    midpoint_tolerance: float = 1e-3
-    midpoint_refinement: bool = False
+    midpoint_tolerance: float = 3e-4
+    midpoint_refinement: bool = True
 
     def __post_init__(self):
         if not isinstance(self.midpoint_refinement, (bool, np.bool_)):
@@ -294,6 +294,8 @@ def automatic_anchor_frequencies(
     support_high: float,
     fmin: float,
     fmax: float,
+    *,
+    refine_passband: bool = False,
 ) -> tuple[float, ...]:
     """Choose deterministic log-spaced anchors plus passband landmarks."""
     if support_low > 0 and support_high == support_low:
@@ -309,6 +311,18 @@ def automatic_anchor_frequencies(
         dtype=np.float64,
     )
     combined = np.unique(np.concatenate((generated, landmarks)))
+    if refine_passband:
+        # Sample broad intervals before testing their midpoints. Limit the
+        # initial subdivision for extremely wide bands and leave the source
+        # spectrum outside the passband on the original guard grid.
+        extra = []
+        band = combined[(combined >= fmin) & (combined <= fmax)]
+        # 2 (b - a) / (b + a) <= 0.10 for consecutive frequencies.
+        for a, b in zip(band, band[1:]):
+            count = min(8, int(np.ceil(np.log(b / a) / np.log(1.05 / 0.95))))
+            if count > 1:
+                extra.extend(np.geomspace(a, b, count + 1)[1:-1])
+        combined = np.union1d(combined, extra)
     return tuple(float(value) for value in combined)
 
 
@@ -420,7 +434,7 @@ class EigenmodePortSpec:
     modes: tuple[int, ...]
     anchors: str | tuple[float, ...]
     plot_fields: bool | None
-    tracking: str = 'legacy'
+    tracking: str = 'auto'
     verification: str = 'fast'
     tracking_config: EigenmodeTrackingConfig = field(default_factory=EigenmodeTrackingConfig)
     resolved_anchors: tuple[float, ...] = field(default_factory=tuple)
@@ -446,6 +460,7 @@ class EigenmodePortSpec:
                 required_high,
                 band.fmin,
                 band.fmax,
+                refine_passband=self.tracking == "auto" and self.tracking_config.midpoint_refinement,
             )
         else:
             explicit = tuple(float(value) for value in self.anchors)

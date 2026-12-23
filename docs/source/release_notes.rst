@@ -25,6 +25,12 @@ Discrete plane waves
 Execution
 ---------
 
+* CUDA and Metal now support :doc:`impedance_surfaces` on 2D TE/TM and 3D main
+  grids, including direct eigenmode ports, virtual guides and uniformly
+  extruded walls in longitudinal PML. The boundary update keeps each
+  wall's pole histories on the GPU. Existing CPU inputs work with
+  ``gpu=[0]`` on a supported CUDA device or ``metal=True`` on Apple silicon
+  in single precision.
 * In 2D models with MPI domain decomposition, ``inf`` now resolves to the
   global domain face on a partitioned in-plane axis. Previously, the local
   grid size could truncate geometry or output regions and misplace sources
@@ -50,6 +56,17 @@ Execution
 Eigenmode ports
 ---------------
 
+* Driven and receiving eigenmode ports now use ``tracking="auto"`` and
+  midpoint refinement by default. Additional cross-section solves can
+  increase setup time and change the modal basis and S-parameters. The
+  measurement frequencies stay fixed. Set ``tracking="legacy"`` to reproduce
+  the previous default. Existing manual ``degenerate`` groups retain legacy
+  tracking unless explicitly overridden.
+* Automatic tracking uses an in-band midpoint residual limit of ``3e-4``
+  and ten times that limit outside the band. The per-interval limits are
+  saved in ``mode_tracking/midpoint_tolerances``. Set
+  ``tracking_config={"midpoint_refinement": False}`` to warn about
+  interpolation errors without refining them. See :doc:`eigenmode_tracking`.
 * Automatic mode tracking now defaults to ``verification="fast"``. Set
   ``verification="full"`` to retain the finer-mesh comparison and, for open
   waveguide ports, the larger-window checks.

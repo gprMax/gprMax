@@ -156,7 +156,7 @@ EigenmodePort arguments
    gprMax.EigenmodePort(
        port=1, p1=(0.02, 0.005, 0), p2=(0.02, 0.075, float("inf")),
        direction="+", modes=(1, 2), anchors="auto", plot_fields=None,
-       tracking="legacy",
+       tracking="auto",
    )
 
 .. include:: _includes/eigenmode_port_parameters.rstinc
@@ -164,10 +164,8 @@ EigenmodePort arguments
 
 The port normal is the axis on which the two aperture corners have the same
 coordinate. Point each port into the device to use the usual scattering
-convention. For broadband models with degenerate modes, anisotropic
-materials or an open cross-section, set ``tracking="auto"``. It follows
-field patterns across anchors and checks how strongly an artificial window
-affects them. The default is ``tracking="legacy"``. See
+convention. By default both driven and receiving ports follow field patterns
+across frequencies and check their sensitivity to the artificial window. See
 :doc:`eigenmode_tracking` for polarization choices and verification.
 
 An excited port launches the selected modal field and measures returning
@@ -302,23 +300,25 @@ belong together and aligns their phases before interpolation.
 Choosing a tracking method
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The default, ``tracking="legacy"``, follows each individual mode by its
-eigenvalue rank and checks field overlap at neighbouring anchors. This works
-for an isolated mode whose rank stays fixed. At a crossing, two modes can
+At a crossing, two modes can
 exchange ranks even though each field varies smoothly. At a degeneracy, the
 solver can return a different combination of the same fields at each anchor.
 In either case, a low overlap can flag a mismatch, but checking a fixed
 rank alone cannot identify the intended channel.
 
-Use ``tracking="auto"`` for broadband ports involving higher-order modes,
-anisotropic materials or degenerate modes. Set it on both the
-source and receiving ports. Automatic tracking compares the electric and
+The default, ``tracking="auto"``, compares the electric and
 magnetic fields across the candidate modes and uses the eigenvalue trend to
 follow a branch through a change of rank. For a degenerate group, it follows
 the space spanned by the fields and selects a consistent basis within it.
 If a match is ambiguous, it can solve at intermediate frequencies. See
 :doc:`eigenmode_tracking` for the circular TE11 pair and for a branch
 crossing in an anisotropic guide.
+
+To reproduce the earlier solver ordering and anchor selection, set
+``tracking="legacy"`` on each port. This follows each mode by eigenvalue
+rank and checks overlap between neighbours. Existing models that specify
+``degenerate`` and omit ``tracking`` retain their manual groups. Explicit
+``tracking="auto"`` ignores manual groups and detects them from the spectrum.
 
 Automatic tracking uses ``verification="fast"`` by default. Set
 ``verification="full"`` on an open waveguide port or when you want to check
@@ -331,14 +331,24 @@ spurious mode of the finite box or a guided mode truncated by the aperture.
 Choosing the solve frequencies
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-``anchors="auto"`` chooses the primary solve frequencies. Set
-``tracking="auto"`` separately to enable automatic branch matching.
+``anchors="auto"`` chooses the primary solve frequencies.
 Automatic anchor selection covers the band edges, centre, significant
 pulse spectrum and geometrically spaced intermediate frequencies. Guard
 anchors outside the output band cover the pulse tails. Passive-only setups
 use the requested band alone. These cross-section solves take place during
 setup. One broadband FDTD run still supplies the measured spectrum, and the
 output frequency bins select where that spectrum is reported.
+
+By default, the port first subdivides wide intervals in the measurement
+band, targeting at most 10% fractional spacing. It then checks the
+interpolated fields halfway between consecutive anchors and adds a solve
+where the Maxwell residual exceeds its tolerance. This can increase setup
+time, especially near cutoff. A list of explicit frequencies supplies
+starting anchors for the same midpoint checks. One explicit frequency
+still gives a fixed basis. To keep automatic mode assignment and only
+warn about interpolation errors, pass
+``tracking_config={"midpoint_refinement": False}``. See
+:doc:`eigenmode_tracking` for the limits on additional solves.
 
 Use explicit anchors where the modal fields or impedance change rapidly,
 especially near cutoff, as in Example 6. Inspect neighbouring profiles and,
@@ -453,8 +463,8 @@ Add one ``VirtualWaveguide`` referring to that port number. Keep the
 should only absorb. You do not draw the auxiliary guide or add its PML to
 the physical geometry yourself.
 
-CPU main-grid models can continue passive SIBC walls through the auxiliary
-guide in 3D and reduced 2D TE/TM. Keep the wall and adjacent media uniform
+CPU, CUDA and Metal main-grid models can continue passive SIBC walls through
+the auxiliary guide in 3D and reduced 2D TE/TM. Keep the wall and adjacent media uniform
 along propagation. If the window cuts through a ground plane, the artificial
 PEC edge omits part of the lossy surface. Enlarge the window to check the
 effect on attenuation and reflection. See :ref:`sibc-pml` for the wall and
@@ -979,7 +989,7 @@ use MPI with the CPU solver. Three limits affect the choice of model.
 * **HSG subgrids.** Keep the entire port network in one grid. Direct
   subgrid ports and their virtual guides require CPU or CUDA and cannot
   run with MPI.
-* **Impedance walls.** SIBC ports require a CPU main grid. If a PMC
+* **Impedance walls.** SIBC ports require a CPU, CUDA or Metal main grid. If a PMC
   symmetry cut crosses the live aperture, use a direct port and continue
   the physical guide into the domain PML. See :ref:`sibc-pml`.
 * **Reusable studies.** ``EigenmodeStudy`` uses a fixed model across its

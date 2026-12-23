@@ -156,9 +156,9 @@ class VirtualWaveguide:
 
     def _validate(self):
         if self.reduced:
-            if self.mpi or config.sim_config.general["solver"] != "cpu":
+            if self.mpi or config.sim_config.general["solver"] not in ("cpu", "cuda", "metal"):
                 raise ValueError(
-                    "2D virtual waveguides currently require the non-distributed CPU solver."
+                    "2D virtual waveguides require the non-distributed CPU, CUDA or Metal solver."
                 )
             if self.port.invariant_axis != self.reduced.invariant_axis:
                 raise ValueError("Virtual-waveguide port must use the model's invariant axis.")
@@ -221,10 +221,10 @@ class VirtualWaveguide:
             for material in materials
             if material.numID in material_ids and getattr(material, "poles", 0) > 0
         ]
-        if dispersive and (self.mpi or config.sim_config.general["solver"] != "cpu"):
+        if dispersive and (self.mpi or config.sim_config.general["solver"] not in ("cpu", "cuda", "metal")):
             raise ValueError(
-                "Dispersive virtual-waveguide aperture coupling requires the "
-                "non-distributed CPU solver; found " + ", ".join(dispersive) + "."
+                f"Dispersive virtual-waveguide aperture coupling for {', '.join(dispersive)} "
+                "requires the non-distributed CPU, CUDA or Metal solver."
             )
         self._validate_impedance_cross_section()
 
@@ -235,9 +235,9 @@ class VirtualWaveguide:
         system = getattr(grid, "impedance_surfaces", None)
         if system is None:
             return
-        if self.mpi or config.sim_config.general["solver"] != "cpu":
+        if self.mpi or config.sim_config.general["solver"] not in ("cpu", "cuda", "metal"):
             raise ValueError(
-                "Surface-impedance virtual waveguides currently require the CPU solver."
+                "Surface-impedance virtual waveguides require the non-distributed CPU, CUDA or Metal solver."
             )
         selected, window_edges = [], []
         invariant_local = (
@@ -403,7 +403,7 @@ class VirtualWaveguide:
 
         self._dispersive_aperture = []
         aux = self.aux_grid
-        if not aux.maxpoles or self.mpi or config.sim_config.general["solver"] != "cpu":
+        if not aux.maxpoles or self.mpi or config.sim_config.general["solver"] not in ("cpu", "cuda", "metal"):
             return
         aperture = 0 if self.direction_sign < 0 else self.spec.length_cells
         material_poles = np.asarray([getattr(material, "poles", 0) for material in aux.materials])

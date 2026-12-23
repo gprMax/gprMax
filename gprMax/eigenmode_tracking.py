@@ -1816,6 +1816,8 @@ def write_diagnostics(group, owner):
         )
         if "midpoint_residuals" in diagnostics:
             root["midpoint_residuals"] = diagnostics["midpoint_residuals"]
+            if "midpoint_tolerances" in diagnostics:
+                root["midpoint_tolerances"] = diagnostics["midpoint_tolerances"]
             root.attrs["MidpointResidualTolerance"] = owner.tracking_config.midpoint_tolerance
             root.attrs["MidpointRefinementEnabled"] = owner.tracking_config.midpoint_refinement
         unresolved = diagnostics.get("unresolved_intervals", ())
