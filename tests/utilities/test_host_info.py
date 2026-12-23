@@ -446,9 +446,11 @@ class TestLinux:
             return original(argv, *args, **kwargs)
 
         monkeypatch.setattr(subprocess, "check_output", spy)
+        monkeypatch.setenv("LANGUAGE", "de")
         get_host_info()
 
         assert captured[("lscpu",)]["LC_ALL"] == "C"
+        assert "LANGUAGE" not in captured[("lscpu",)]
 
     @pytest.mark.parametrize(
         "user_locale",
