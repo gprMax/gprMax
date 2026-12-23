@@ -22,6 +22,16 @@ Discrete plane waves
   :math:`M\,\Delta s/v`. Recheck time gates, phase references and superposed
   waves. See :ref:`dpw-launch`. The two-line layered axial source is unchanged.
 
+Rough surfaces
+--------------
+
+* ``#add_surface_roughness`` and ``#add_surface_water`` on the ``xminus``,
+  ``yminus`` and ``zminus`` faces of a fractal box now reach the requested
+  limits. Previously the rough surface and the water surface on these faces
+  were both one cell short, so opposite faces were not mirror images. Models
+  with roughness on a minus face change by one cell along the face normal,
+  including models that set a seed. The plus faces are unchanged.
+
 Execution
 ---------
 
