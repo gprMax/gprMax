@@ -1,4 +1,4 @@
-"""Longitudinal CPU PML coupling for uniformly extruded impedance surfaces.
+"""Longitudinal PML coupling for uniformly extruded impedance surfaces.
 
 For a wall extruded along a PML stretch direction, the longitudinal H
 circulation has the same geometric retained fraction as the electric area.

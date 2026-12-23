@@ -17,8 +17,8 @@
 
 """Sparse surface-impedance models and voxel-boundary compilation.
 
-Grid-aligned impedance volumes support the main 3-D and reduced 2-D CPU
-grids. Geometry remains represented by
+Grid-aligned impedance volumes support the main 3-D and reduced 2-D grids
+on CPU and CUDA. Geometry remains represented by
 the normal dense Yee arrays, but conductor-interior components are assigned a
 private void coefficient row and boundary tangential electric edges are owned
 by this sparse subsystem.
@@ -756,8 +756,8 @@ def _check_plane_wave_compatibility(
 
 
 def _check_supported_configuration(grid, boundary_keys: set[tuple[int, int, int, int]]) -> None:
-    if config.sim_config.general["solver"] != "cpu":
-        raise ValueError("impedance volumes currently support only the CPU solver")
+    if config.sim_config.general["solver"] not in ("cpu", "cuda"):
+        raise ValueError("impedance volumes require the CPU or CUDA solver")
     from gprMax.subgrids.grid import SubGridBaseGrid
 
     if isinstance(grid, SubGridBaseGrid):
