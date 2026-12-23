@@ -1,7 +1,6 @@
 """Driven anisotropic-guide crossing regression.
 
-Automatic mode tracking is experimental; use it at your discretion. Run this
-example in geometry mode first and verify that each label keeps the same
+Run this example in geometry mode first and verify that each label keeps the same
 polarization while the two phase-index curves cross.
 """
 

@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from scipy.sparse import diags
 
 import gprMax.config as config
 from gprMax.fdfd_eigenmode_solver.fdfd_1d_mode_solver import FDFD_1D_mode_solver
@@ -213,6 +214,23 @@ def test_tm_pec_parallel_plate_neff_and_yee_shapes():
     assert solver.modal_Ea[0] == 0
     assert solver.modal_Ea[-1] == 0
     assert solver.modal_power == pytest.approx(1.0, rel=1e-12)
+
+
+@pytest.mark.parametrize("cells", [16, 64])
+def test_pmc_tem_shift_preserves_neighbouring_modes(cells):
+    """A constant TM field at a PMC wall puts the fundamental on the shift."""
+    solver = _solver("TM", n=cells, frequency=22e9, dt=1e-3, mode_index=4)
+    size = cells + 1
+    # Half-width Ampere contours double the two end rows of the Neumann stencil.
+    laplacian = diags([-1.0, 2.0, -1.0], [-1, 0, 1], shape=(size, size), format="csr")
+    laplacian[0, 1] = laplacian[-1, -2] = -2
+    operator = (laplacian / solver.normalized_dt**2 - diags(np.ones(size))).astype(complex)
+    values, vectors = solver._solve_reduced(operator, np.ones(size, dtype=bool))
+
+    transverse = 2 * np.sin(np.arange(5) * np.pi / (2 * cells)) / solver.normalized_dt
+    np.testing.assert_allclose(values, transverse**2 - 1, atol=1e-11, rtol=1e-11)
+    defects = np.linalg.norm(operator @ vectors - vectors * values, axis=0)
+    assert np.all(defects < 1e-10 * np.linalg.norm(vectors, axis=0))
 
 
 def test_te_uniform_mode_uses_pec_longitudinal_boundary():

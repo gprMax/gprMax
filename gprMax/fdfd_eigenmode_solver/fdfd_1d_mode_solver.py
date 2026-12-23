@@ -323,19 +323,28 @@ class FDFD_1D_mode_solver:
             # Use a local deterministic vector without mutating NumPy's
             # global random state.
             v0 = np.random.default_rng(0).standard_normal(size)
+            shift = self.guess
+            if self.num_modes > 1:
+                # A uniform TEM field can put the material shift exactly on
+                # an eigenvalue. Even a successful LU then loses accuracy in
+                # the other candidates. Test the constant field on the actual
+                # free rows, including the half-cell wall stencils.
+                eps = np.finfo(float).eps
+                scale = max(1.0, abs(shift))
+                if np.max(np.abs(reduced @ np.ones(size) - shift)) <= np.sqrt(eps) * scale:
+                    # Separate the pole by about 1e-4 of the index-squared
+                    # scale. Only the inverse iteration uses this shift.
+                    shift -= eps**0.25 * scale
             try:
                 values, vectors = eigs(
                     reduced,
                     k=self.num_modes,
-                    sigma=self.guess,
+                    sigma=shift,
                     v0=v0,
                 )
             except RuntimeError:
-                # A homogeneous fundamental mode can lie exactly at the
-                # material-derived default shift (for example sigma=-1).
-                # Move the shift by roundoff rather than failing LU
-                # factorisation of A - sigma I.
-                shifted_guess = self.guess * (1.0 + 1e-9) - 1e-12
+                # Retain the singular-factorisation retry for other shifts.
+                shifted_guess = shift * (1.0 + 1e-9) - 1e-12
                 values, vectors = eigs(
                     reduced,
                     k=self.num_modes,

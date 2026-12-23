@@ -736,6 +736,15 @@ def test_spurious_modes_resolve_automatic_anchors_per_port_and_mode(
 
         all_policies = []
         for port in (port1, port2):
+            # A high-order mode cuts on above the centre. Keep its valid
+            # upper-band samples when interpolation reaches the depth limit.
+            mask = port["power_wave_valid_S"][:]
+            assert mask[:2].all()
+            assert mask[3].any() and not mask[3].all()
+            assert np.isfinite(port["S"][:][mask]).all()
+            tracking = port["mode_tracking"]
+            if np.any(tracking["midpoint_residuals"][:] > tracking["midpoint_tolerances"][:]):
+                assert any("Refinement limit reached" in warning for warning in warnings)
             candidates = np.asarray(port.attrs["CandidateAnchorFrequencies"])
             resolved = np.asarray(port.attrs["AnchorFrequencies"])
             valid = port["anchor_mode_valid"][...].astype(bool)

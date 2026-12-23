@@ -6,6 +6,7 @@ air-filled PEC waveguide along global z. Both ports use:
 
 .. code-block:: python
 
+   tracking="legacy",
    degenerate=(1, 2),
    mode_polarizations="y",
    plot_fields=True,
