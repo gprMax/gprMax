@@ -146,31 +146,45 @@ class PreparedEvaluator:
         a new processing-NNNN directory holds the recomputed result.
         """
         directory = Path(directory)
-        if recover and directory.exists():
+        if recover:
             self.verify()
-            try:
-                record = json.loads((directory / "processing.json").read_text())
-                if (
-                    record["status"] == "complete"
-                    and record["evaluator"] == self.info
-                    and record["parameters"] == parameters
-                    and all(
-                        name in runs and sha256(runs[name].output_file) == item["sha256"]
-                        for name, item in record["inputs"].items()
-                    )
-                    and all(
-                        sha256(directory / item["path"]) == item["sha256"]
-                        for item in record["artifacts"].values()
-                    )
-                ):
-                    return ObjectiveResult(record["value"], record["metrics"])
-            except (OSError, KeyError, ValueError, TypeError):
-                pass
-            index = 2
-            while directory.with_name(f"processing-{index:04d}").exists():
-                index += 1
-            directory = directory.with_name(f"processing-{index:04d}")
+            prefix = f"{directory.name}-"
+            attempts = {1: directory}
+            for path in directory.parent.glob(f"{prefix}[0-9]*"):
+                suffix = path.name.removeprefix(prefix)
+                if suffix.isascii() and suffix.isdecimal() and int(suffix) >= 2:
+                    attempts[int(suffix)] = path
+            for index in sorted(attempts, reverse=True):
+                result = self._recover_score(parameters, runs, attempts[index])
+                if result is not None:
+                    return result
+            if len(attempts) > 1 or directory.exists():
+                directory = directory.with_name(f"{prefix}{max(attempts) + 1:04d}")
         return self(parameters, runs, directory)
+
+    def _recover_score(self, parameters, runs, directory):
+        """Return a saved score only when the record and its files agree."""
+        try:
+            record = json.loads((directory / "processing.json").read_text())
+            if (
+                record["status"] == "complete"
+                and record["evaluator"] == self.info
+                and record["parameters"] == json_copy(dict(parameters))
+                and record["inputs"].keys()
+                == {name for name, run in runs.items() if run.output_file is not None}
+                and all(run.status == "complete" for run in runs.values())
+                and all(
+                    sha256(runs[name].output_file) == item["sha256"]
+                    for name, item in record["inputs"].items()
+                )
+                and all(
+                    sha256(directory / item["path"]) == item["sha256"]
+                    for item in record["artifacts"].values()
+                )
+            ):
+                return ObjectiveResult(record["value"], record["metrics"])
+        except (OSError, KeyError, ValueError, TypeError, AttributeError):
+            return None
 
     def __call__(self, parameters, runs, directory):
         """Verify all scenarios, call the objective and commit success or failure.
