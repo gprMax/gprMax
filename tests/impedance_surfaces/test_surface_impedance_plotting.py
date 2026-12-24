@@ -17,15 +17,23 @@
 
 """Fit-plot lifecycle tests for microwave surface impedances."""
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from matplotlib.figure import Figure
 
-import gprMax.config as config
-from gprMax.surface_impedance_plotting import surface_impedance_fit_plot_path
+from gprMax import config
+from gprMax.surface_impedance_plotting import (
+    plot_good_conductor_surface_impedance_fit,
+    surface_impedance_fit_plot_path,
+)
+from gprMax.surface_impedance_presets import good_conductor_surface_impedance
 from gprMax.user_objects.cmds_multiuse import SurfaceImpedance
-from testing.validation.impedance_surface._wall_waveguide_common import validation_cache_stem
+from testing.validation.impedance_surface._wall_waveguide_common import (
+    validation_cache_stem,
+)
 
 
 @pytest.mark.parametrize(
@@ -108,3 +116,103 @@ def test_validation_cache_stem_covers_values_not_dictionary_order():
 
     assert first == equivalent
     assert first != changed
+
+
+def _fake_good_conductor_model():
+    return SimpleNamespace(
+        ID="copper_wall",
+        fit_fmin_hz=8e9,
+        fit_fmax_hz=12e9,
+        impedance=lambda frequencies: good_conductor_surface_impedance(frequencies, 5.8e7),
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("exists", [False, True])
+def test_fit_plot_preserves_destination_and_clears_figure_on_failure(tmp_path, monkeypatch, exists):
+    dest = tmp_path / "fit.png"
+    sentinel = b"existing_fit_plot"
+    if exists:
+        dest.write_bytes(sentinel)
+    captured = {}
+
+    def failing_savefig(self, fname, *args, **kwargs):
+        captured["figure"] = self
+        Path(fname).write_bytes(b"corrupted_partial")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Figure, "savefig", failing_savefig)
+
+    with pytest.raises(OSError, match="disk full"):
+        plot_good_conductor_surface_impedance_fit(
+            model=_fake_good_conductor_model(),
+            conductivity_s_per_m=5.8e7,
+            target_label="copper preset",
+            output_path=dest,
+            requested_order="auto",
+            selected_pole_count=4,
+            fit_tolerance=1e-2,
+            sample_count=32,
+        )
+
+    assert captured["figure"].axes == []
+    if exists:
+        assert dest.read_bytes() == sentinel
+    else:
+        assert not dest.exists()
+    assert not list(tmp_path.glob(f".{dest.name}.*"))
+
+
+@pytest.mark.unit
+def test_fit_plot_handles_extensionless_and_symlink_outputs(tmp_path):
+    model = _fake_good_conductor_model()
+    extensionless = tmp_path / "fit_plot"
+    result = plot_good_conductor_surface_impedance_fit(
+        model=model,
+        conductivity_s_per_m=5.8e7,
+        target_label="copper preset",
+        output_path=extensionless,
+        requested_order="auto",
+        selected_pole_count=4,
+        fit_tolerance=1e-2,
+        sample_count=32,
+    )
+    assert result == tmp_path / "fit_plot.png"
+    assert result.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+    target_noext = tmp_path / "target_image"
+    target_noext.write_bytes(b"stale")
+    link = tmp_path / "link.png"
+    try:
+        link.symlink_to(target_noext)
+    except OSError as error:
+        pytest.skip(f"Filesystem does not permit symlink: {error}")
+
+    returned = plot_good_conductor_surface_impedance_fit(
+        model=model,
+        conductivity_s_per_m=5.8e7,
+        target_label="copper preset",
+        output_path=link,
+        requested_order="auto",
+        selected_pole_count=4,
+        fit_tolerance=1e-2,
+        sample_count=32,
+    )
+    assert returned == link
+    assert link.is_symlink()
+    assert target_noext.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+    upper = tmp_path / "nested" / "FIT.PNG"
+    upper_returned = plot_good_conductor_surface_impedance_fit(
+        model=model,
+        conductivity_s_per_m=5.8e7,
+        target_label="copper preset",
+        output_path=str(upper),
+        requested_order="auto",
+        selected_pole_count=4,
+        fit_tolerance=1e-2,
+        sample_count=32,
+    )
+    assert upper_returned == upper
+    assert upper.name == "FIT.PNG"
+    assert upper.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")

@@ -167,6 +167,7 @@ def test_tracking_selection_does_not_warn_at_port_setup(monkeypatch, caplog, int
     ]
     assert grid.eigenmodeportdefs[1].tracking == (tracking or "legacy")
     assert grid.eigenmodeportdefs[1].anchors == "auto"
+    assert grid.eigenmodeportdefs[1].verification == "fast"
     tracking_config = grid.eigenmodeportdefs[1].tracking_config
     assert tracking_config.midpoint_refinement is (tracking == "auto")
     assert tracking_config.midpoint_tolerance == (0.002 if tracking == "auto" else 1e-3)

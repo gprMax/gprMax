@@ -21,8 +21,11 @@ import numpy as np
 import pytest
 from mpi4py import MPI
 
+import gprMax
+import gprMax.model
 from gprMax.contexts import Context, MPIContext
 from gprMax.grid.mpi_grid import MPIGrid
+from gprMax.mpi_model import MPIModel
 from gprMax.utilities.mpi import Dim, Dir
 
 
@@ -64,18 +67,167 @@ def test_halo_datatype_cleanup_is_complete_and_idempotent():
     assert all(datatype == MPI.DATATYPE_NULL for datatype in recv.flat)
 
 
+def _recording_context(calls, model):
+    context = MPIContext.__new__(MPIContext)
+    context.model = model
+    context.rank = 0
+    context.comm = SimpleNamespace(
+        Barrier=lambda: calls.append("barrier"), Free=lambda: calls.append("free_comm")
+    )
+    return context
+
+
 def test_mpi_context_retires_geometry_fixed_grid_after_all_runs(monkeypatch):
     calls = []
-    grid = SimpleNamespace(free_halo_maps=lambda: calls.append("free_halo_maps"))
-    context = MPIContext.__new__(MPIContext)
-    context.model = SimpleNamespace(G=grid)
-    context.rank = 0
-    context.comm = SimpleNamespace(Barrier=lambda: calls.append("barrier"))
+    grid = SimpleNamespace(
+        free_halo_maps=lambda: calls.append("free_halo_maps"),
+        free_communicators=lambda: calls.append("free_communicators"),
+    )
+    context = _recording_context(calls, SimpleNamespace(G=grid))
 
     monkeypatch.setattr(Context, "run", lambda self: calls.append("run_all_models") or {})
 
     assert context.run() == {}
-    assert calls == ["run_all_models", "free_halo_maps", "barrier"]
+    assert calls == [
+        "run_all_models",
+        "free_halo_maps",
+        "free_communicators",
+        "barrier",
+        "free_comm",
+    ]
+    assert context.comm is None
+
+
+def test_mpi_context_frees_its_communicator_after_ordinary_runs(monkeypatch):
+    calls = []
+    context = _recording_context(calls, None)
+
+    monkeypatch.setattr(Context, "run", lambda self: calls.append("run_all_models") or {})
+
+    assert context.run() == {}
+    assert calls == ["run_all_models", "barrier", "free_comm"]
+    assert context.comm is None
+
+
+def test_spare_mpi_rank_has_no_communicator_to_free(monkeypatch):
+    context = MPIContext.__new__(MPIContext)
+    context.comm = None
+
+    monkeypatch.setattr(Context, "run", lambda self: pytest.fail("spare rank ran models"))
+
+    assert context.run() == {}
+    context._free_comm()
+    assert context.comm is None
+
+
+@pytest.mark.parametrize("comm", (MPI.COMM_WORLD, MPI.COMM_NULL), ids=("world", "null"))
+def test_mpi_context_never_frees_world_or_null_communicator(comm):
+    context = MPIContext.__new__(MPIContext)
+    context.comm = comm
+
+    context._free_comm()
+
+    assert context.comm is None
+    assert MPI.COMM_WORLD != MPI.COMM_NULL
+    MPI.COMM_WORLD.Barrier()
+
+
+def test_split_communicator_is_released_after_each_run(monkeypatch):
+    monkeypatch.setattr(Context, "run", lambda self: {})
+    for _ in range(3):
+        comm = MPI.COMM_WORLD.Split(color=0, key=MPI.COMM_WORLD.rank)
+        context = MPIContext.__new__(MPIContext)
+        context.model = None
+        context.rank = MPI.COMM_WORLD.rank
+        context.comm = comm
+
+        assert context.run() == {}
+        assert comm == MPI.COMM_NULL
+        assert context.comm is None
+
+
+GRID_COMMUNICATORS = (
+    "comm",
+    "x_comm",
+    "y_comm",
+    "z_comm",
+    "x_line_comm",
+    "y_line_comm",
+    "z_line_comm",
+    "pml_comm",
+)
+
+
+@pytest.mark.parametrize("has_pml", (True, False), ids=("pml", "no_pml"))
+def test_retired_grid_frees_all_its_communicators(has_pml):
+    grid = MPIGrid(MPI.COMM_WORLD.Create_cart([MPI.COMM_WORLD.size, 1, 1]))
+    if has_pml:
+        grid.pml_comm = grid.comm.Split(0, grid.comm.rank)
+    handles = [getattr(grid, name) for name in GRID_COMMUNICATORS]
+
+    grid.free_communicators()
+    grid.free_communicators()
+
+    assert all(comm == MPI.COMM_NULL for comm in handles)
+
+
+def test_mpi_model_creates_one_grid(monkeypatch):
+    created = []
+    monkeypatch.setattr(MPIModel, "_create_grid", lambda self: created.append(self) or object())
+    monkeypatch.setattr(
+        gprMax.model.config, "get_model_config", lambda: SimpleNamespace(ompthreads=1)
+    )
+    monkeypatch.setattr(gprMax.model, "set_omp_threads", lambda threads: threads)
+
+    model = MPIModel(comm=MPI.COMM_WORLD)
+
+    assert created == [model]
+
+
+def _scene():
+    scene = gprMax.Scene()
+    scene.add(gprMax.Discretisation(p1=(0.002,) * 3))
+    scene.add(gprMax.Domain(p1=(0.024,) * 3))
+    scene.add(gprMax.PMLThickness(thickness=2))
+    scene.add(gprMax.TimeWindow(iterations=5))
+    scene.add(gprMax.Waveform(wave_type="ricker", amp=1, freq=6e9, id="pulse"))
+    scene.add(gprMax.HertzianDipole(p1=(0.010,) * 3, polarisation="z", waveform_id="pulse"))
+    scene.add(gprMax.Rx(p1=(0.012,) * 3))
+    return scene
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("runs", "options"),
+    (
+        (3, {}),
+        (1, {"n": 3, "geometry_fixed": True}),
+    ),
+    ids=("ordinary", "geometry_fixed"),
+)
+def test_mpi_runs_leave_no_grid_communicators_alive(tmp_path, monkeypatch, runs, options):
+    grids = []
+    original_init = MPIGrid.__init__
+
+    def recording_init(self, comm):
+        original_init(self, comm)
+        grids.append(self)
+
+    monkeypatch.setattr(MPIGrid, "__init__", recording_init)
+
+    for run in range(runs):
+        gprMax.run(
+            scenes=[_scene()],
+            mpi=(MPI.COMM_WORLD.size, 1, 1),
+            outputfile=str(tmp_path / f"model{run}"),
+            hide_progress_bars=True,
+            log_level=40,
+            **options,
+        )
+
+    assert len(grids) == runs
+    for grid in grids:
+        assert all(getattr(grid, name) == MPI.COMM_NULL for name in GRID_COMMUNICATORS)
 
 
 def test_gathered_output_state_restores_rank_local_geometry_after_error():

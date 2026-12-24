@@ -52,7 +52,9 @@ def test_duplicate_domain_command_rejected(tmp_path):
     scene.add(gprMax.Domain(p1=(0.03, 0.03, 0.03)))
     scene.add(gprMax.TimeWindow(time=1e-12))
 
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError, match="Duplicate single-use commands exist in the input: Domain"
+    ):
         _run(scene, tmp_path, "dup_domain")
 
 
@@ -63,8 +65,23 @@ def test_duplicate_discretisation_command_rejected(tmp_path):
     scene.add(gprMax.Domain(p1=(0.05, 0.05, 0.05)))
     scene.add(gprMax.TimeWindow(time=1e-12))
 
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError, match="Duplicate single-use commands exist in the input: Discretisation"
+    ):
         _run(scene, tmp_path, "dup_dl")
+
+
+def test_missing_essential_command_carries_reason_without_traceback(tmp_path, capsys):
+    scene = gprMax.Scene()
+    scene.add(gprMax.Discretisation(p1=(1e-3, 1e-3, 1e-3)))
+    scene.add(gprMax.TimeWindow(time=1e-12))
+
+    with pytest.raises(ValueError, match="missing essential commands"):
+        _run(scene, tmp_path, "missing_domain")
+
+    captured = capsys.readouterr()
+    assert "missing essential commands" in captured.out
+    assert "NoneType: None" not in captured.out
 
 
 def test_single_use_commands_without_duplicates_still_work(tmp_path):

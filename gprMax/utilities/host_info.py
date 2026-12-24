@@ -92,10 +92,11 @@ def get_host_info():
             allcpuinfo = allcpuinfo.split("\n")
             sockets = 0
             for line in allcpuinfo:
-                if "CPU" in line:
-                    cpuID = line.strip()
-                    cpuID = " ".join(cpuID.split())
-                    sockets += 1
+                value = " ".join(line.split())
+                if not value or value == "Name":
+                    continue
+                cpuID = value
+                sockets += 1
         except command_errors:
             pass
 

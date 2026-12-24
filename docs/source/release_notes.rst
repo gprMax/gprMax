@@ -6,11 +6,30 @@ Unreleased
 ==========
 
 These changes reduce per-time-step host overhead in the Apple Metal backend
-and correct the modes of eigenmode ports cut by PMC symmetry planes.
+and correct both homogeneous plane-wave launch and eigenmode ports cut by
+PMC symmetry planes.
+
+Discrete plane waves
+--------------------
+
+* Angle and vector sources now launch equivalent waves from reflected model
+  corners, including impulses starting at zero. Previously a negative stride
+  could change the pulse shape, amplitude and arrival time. Reflected angles
+  now use the same integer approximation. This can change the reported vector
+  and auxiliary grid size, particularly for unequal cell sizes. The correction
+  changes absolute timing even for positive strides: the incoming corner is
+  now one launch band beyond the source, a nominal delay of
+  :math:`M\,\Delta s/v`. Recheck time gates, phase references and superposed
+  waves. See :ref:`dpw-launch`. The two-line layered axial source is unchanged.
 
 Execution
 ---------
 
+* In 2D models with MPI domain decomposition, ``inf`` now resolves to the
+  global domain face on a partitioned in-plane axis. Previously, the local
+  grid size could truncate geometry or output regions and misplace sources
+  or receivers. Rerun affected models. Models using ``inf`` only on the
+  invariant axis are unaffected.
 * Metal far-field (KSIR and equivalent-current) frequency-domain collection no
   longer spends most of its time in Python: whether each kernel argument is a
   buffer view is now cached per type, instead of being tested with ``hasattr``
@@ -31,6 +50,9 @@ Execution
 Eigenmode ports
 ---------------
 
+* Automatic mode tracking now defaults to ``verification="fast"``. Set
+  ``verification="full"`` to retain the finer-mesh comparison and, for open
+  waveguide ports, the larger-window checks.
 * Eigenmode ports whose cross-section touches a PMC symmetry boundary now
   solve the correct modes. The port window was closed with artificial PEC on
   every edge, which is right on a PEC symmetry plane but turned a PMC plane
@@ -51,6 +73,28 @@ Eigenmode ports
 * Automatic mode verification treats a window edge on a PMC symmetry plane as
   a physical wall, so a closed guide reduced by symmetry is classified like the
   full guide instead of reporting insufficient exterior geometry.
+
+Geometry import
+---------------
+
+* ``#geometry_objects_read`` no longer crashes the interpreter when importing
+  a geometry file that contains ``/rigidE``/``/rigidH`` alongside ``/ID`` on
+  NumPy 2.0.x and 2.1.x. The per-component rigidity transparency comparison
+  now runs on a contiguous copy of each window, avoiding an upstream NumPy
+  ufunc bug (a strided unsigned array compared against a negative integer,
+  fixed in NumPy 2.2.0). Rigid imports remain bit-identical on every NumPy
+  version, and the reader now rejects files whose ``/ID`` shape is not
+  exactly one larger than the rigid arrays on every axis with a clear error
+  instead of undefined behaviour. Using NumPy >= 2.2 is recommended
+  regardless.
+
+Source and receiver names
+-------------------------
+
+* In ``src_steps``/``rx_steps`` runs, generated names such as ``Rx(x,y,z)`` now
+  follow the position used in each model run, with global grid indices under
+  MPI. They previously kept the position from the input. Names given by the
+  user are unchanged.
 
 The `changes since 4.0.2
 <https://github.com/gprMax/gprMax/compare/v.4.0.2...master>`_ lists revisions
@@ -255,6 +299,16 @@ Discrete plane waves
   normally incident waves that fill or half-fill the domain, whose box may
   span the domain (its two-sided 1D grid keeps valid samples beyond both
   faces).
+* A vector/angle discrete plane wave whose active TFSF correction nodes use
+  incompatible electromagnetic properties is now rejected. The check follows
+  the actual correction kernels and compares only the properties each
+  corrected component reads: electric parameters and dispersion for E,
+  magnetic parameters for H. A differently named material with equivalent
+  component properties is accepted; PEC/PMC on the boundary is rejected.
+  Where equivalence cannot be established reliably, a warning is issued
+  instead. Such models previously ran and could produce silently incorrect
+  incident fields. Use ``#plane_wave_axial`` for layered or half-space
+  models.
 
 Scenes, studies and subgrids
 ----------------------------

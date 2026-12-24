@@ -90,6 +90,10 @@ def _legacy_unsigned(value: float, maximum: int = 65_535) -> int:
     return 0
 
 
+def _is_exact_gpr_interval(dt: float, compatible_dt: float) -> bool:
+    return math.isclose(dt, compatible_dt, rel_tol=1e-12, abs_tol=0.0)
+
+
 def _gpr_sampling(sample_count: int, dt: float) -> tuple[float, int, int]:
     """Choose an integer-picosecond interval and a count within the input span.
 
@@ -106,11 +110,16 @@ def _gpr_sampling(sample_count: int, dt: float) -> tuple[float, int, int]:
             "as an integer from 1 to 65535 picoseconds"
         )
     compatible_dt = stored_dt_ps * 1e-12
-    if sample_count == 1:
-        compatible_count = 1
+    if sample_count == 1 or _is_exact_gpr_interval(dt, compatible_dt):
+        compatible_count = sample_count
     else:
         duration = (sample_count - 1) * dt
-        compatible_count = math.floor(duration / compatible_dt) + 1
+        intervals = duration / compatible_dt
+        nearest = round(intervals)
+        if math.isclose(intervals, nearest, rel_tol=1e-12, abs_tol=0.0):
+            compatible_count = int(nearest) + 1
+        else:
+            compatible_count = math.floor(intervals) + 1
     if not 1 <= compatible_count <= 65_535:
         raise ValueError("The GPR SEG-Y profile requires between 1 and 65535 samples per trace")
     return compatible_dt, compatible_count, int(stored_dt_ps)
@@ -127,7 +136,7 @@ def _gpr_resample(records: list[TraceRecord], dt: float) -> tuple[list[TraceReco
 
     old_count = records[0].samples.size
     compatible_dt, new_count, stored_dt_ps = _gpr_sampling(old_count, dt)
-    if math.isclose(dt, compatible_dt, rel_tol=0.0, abs_tol=1e-24):
+    if _is_exact_gpr_interval(dt, compatible_dt):
         return records, compatible_dt, int(stored_dt_ps)
     if old_count == 1:
         return records, compatible_dt, int(stored_dt_ps)

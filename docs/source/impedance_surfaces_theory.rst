@@ -4,11 +4,18 @@
 Surface impedance: theory and validation
 ****************************************
 
-For API parameters, model setup, and troubleshooting, start with
-:doc:`impedance_surfaces`. This page defines the boundary model and its
-discrete implementation, then records the validation evidence. Runtime
-restrictions are listed once in the practical guide; a derivation here is
-not a claim of support for additional geometries or backends.
+A conductor can dissipate power even when its skin depth is smaller than a
+Yee cell. A surface impedance boundary condition (SIBC) represents that
+loss through the relation between tangential electric field and surface
+current. For a dispersive metal, auxiliary differential equations (ADEs)
+store the history of that relation at the wall. The conductor interior is
+excluded from the field solve.
+
+The derivation follows a wall from its continuous impedance to its FDTD
+update, then evaluates that update at a port frequency. This last step
+gives the eigenmode solver the same discrete surface response as the
+time-domain guide. For the public API and a copper waveguide example,
+see :doc:`impedance_surfaces`.
 
 The `published HTML guide <https://docs.gprmax.com/en/latest/impedance_surfaces_theory.html>`_
 renders the equations and cross-references in full.
@@ -23,7 +30,10 @@ Conventions and continuous boundary model
 Time, propagation, and current
 ------------------------------
 
-gprMax uses
+Let :math:`\mathbf F(\mathbf r,t)` denote the electric or magnetic field
+at position :math:`\mathbf r` and time :math:`t`. A tilde denotes its
+complex frequency representation. With :math:`j^2=-1` and
+:math:`\omega=2\pi f` for frequency :math:`f` in hertz, gprMax uses
 
 .. math::
 
@@ -33,7 +43,10 @@ gprMax uses
    \qquad
    \widetilde F(\omega)=\int F(t)e^{-j\omega t}\,\mathrm dt.
 
-A forward mode in local coordinate ``w`` varies as
+In local coordinates, :math:`u,v` span the cross-section and :math:`w`
+measures distance along the guide. For a forward attenuating mode,
+:math:`\beta_r` is the phase constant and :math:`\alpha` the attenuation
+constant. The field varies as
 
 .. math::
 
@@ -68,9 +81,10 @@ is represented by the surface current :math:`\mathbf K` and coupled to the
 boundary E degree of freedom through the clipped circulation and local ADE
 update described below.
 
-Here, a *surface-current port* is an internal boundary coupling, not a
-user-defined voltage or eigenmode measurement port. For an electric edge
-with unit tangent :math:`\hat{\mathbf t}_p`, it uses
+At each boundary electric edge, the algorithm couples one tangential field
+sample to a local surface current. We call this internal coupling a
+*surface-current port*. For an edge with unit tangent
+:math:`\hat{\mathbf t}_p`, the coupled components are
 
 .. math::
 
@@ -78,7 +92,9 @@ with unit tangent :math:`\hat{\mathbf t}_p`, it uses
    \qquad
    k_p=\hat{\mathbf t}_p\cdot\mathbf K.
 
-With this convention, the time-averaged power dissipated at the surface is
+Let :math:`\Gamma` be the exposed metal surface, :math:`\mathrm dS` its
+area element, and a superscript :math:`*` complex conjugation. The
+time-averaged power dissipated at the surface is
 
 .. math::
 
@@ -91,7 +107,12 @@ which is non-negative when :math:`\operatorname{Re}Z_s\ge 0`.
 Rational state-space impedance
 ------------------------------
 
-The reusable continuous model is
+The surface model maps tangential surface current to tangential electric
+field. In its state-space representation, :math:`A` governs the internal
+states, :math:`B` couples current into them, :math:`C` reads out their
+field contribution, and :math:`D` gives the instantaneous field per unit
+current. With :math:`I` the identity on the state space and :math:`s` the
+Laplace variable, the fitted impedance on the frequency axis is
 
 .. math::
 
@@ -120,7 +141,9 @@ real impedance. Active surface impedances are not part of the public API.
 Common-metal Foster presets
 ---------------------------
 
-For a thick good conductor, the target under the stated time convention is
+For a thick nonmagnetic conductor, let :math:`\sigma` be its conductivity,
+:math:`\rho=1/\sigma` its resistivity, and :math:`\mu_0` the vacuum
+permeability. The target surface impedance under this time convention is
 
 .. math::
 
@@ -176,7 +199,9 @@ The measured reference quantity is stored as resistivity and inverted only
 when constructing the target impedance. Named presets describe pure bulk
 metal at the reference temperature, not an alloy or plated finish.
 
-The fit uses a positive-real Foster form
+The Foster fit has :math:`N` relaxation terms. Here :math:`R_0` is the
+zero-frequency resistance of the fit, :math:`R_m` is the resistance
+weight of term :math:`m`, and :math:`a_m` is its decay rate,
 
 .. math::
 
@@ -184,16 +209,17 @@ The fit uses a positive-real Foster form
       =R_0+\sum_{m=1}^{N}R_m\frac{s}{s+a_m},
    \qquad R_0,R_m\ge0,\quad a_m>0.
 
-The target is first normalised by the lower fit frequency and by its impedance
-scale. For each requested runtime order, deterministic logarithmic relaxation
+Each pole rate :math:`a_m` is positive and has time constant
+:math:`\tau_m=1/a_m`. The fit therefore represents the wall's response
+with a sum of decaying contributions. The target is first normalised by
+the lower fit frequency and by its impedance scale. For each requested runtime order, deterministic logarithmic relaxation
 grids with several out-of-band extensions are tested. Active subsets from
 slightly overcomplete grids supply additional non-uniform starting points.
 The pole locations are then refined in logarithmic frequency by deterministic
 bounded Powell searches. At every nonlinear evaluation, column-scaled bounded
 least squares fits the direct term and Foster residues to the real and
-imaginary parts of the target with relative-error weighting. The residues remain
-non-negative, so the result is passive over the complete frequency axis, not
-only at the sample points. A separate grid of at least 16,385 points certifies
+imaginary parts of the target with relative-error weighting. Nonnegative residues make the fitted surface passive over the full frequency
+axis. The stated error tolerance applies inside the fit band. A separate grid of at least 16,385 points certifies
 the reported maximum and RMS errors.
 
 Automatic order selection tests Foster models with 1 through 64 poles in
@@ -255,8 +281,13 @@ The realization stored by gprMax is
 This scaling balances the first-order input and output coupling while
 preserving the Foster transfer function.
 
-Exact trapezoidal ADE
-=====================
+Time-domain surface response
+============================
+
+For a fitted impedance, the tangential electric field depends on the
+history of the surface current. Integrating each pole with the trapezoidal rule
+gives a local recurrence. Its coefficients are shared by edges made of the
+same metal, and each surface-current port stores its own state.
 
 Continuous state equation
 -------------------------
@@ -269,8 +300,8 @@ For one boundary port, the continuous state relation is
    \qquad
    e=C\mathbf x+Dk.
 
-The state is convolution memory for the surface law; it is not an electric or
-magnetic field inside the conductor. gprMax stores :math:`e^n` and
+The state stores the previous surface response needed to compute the
+present tangential electric field. gprMax stores :math:`e^n` and
 :math:`\mathbf x^n` at integer electric times and :math:`k^{n+1/2}` at the
 magnetic half time.
 
@@ -320,7 +351,7 @@ entries. For pole :math:`m`, define
 
 .. math::
 
-   f_m=F_{mm},\qquad q_m=L_mG_m,\qquad y_{p,m}^n=L_mx_{p,m}^n.
+   d_m=F_{mm},\qquad q_m=L_mG_m,\qquad y_{p,m}^n=L_mx_{p,m}^n.
 
 The history and state update for surface-current port :math:`p` then reduce to
 
@@ -328,9 +359,10 @@ The history and state update for surface-current port :math:`p` then reduce to
 
    h_p^n=\sum_m y_{p,m}^n,
    \qquad
-   y_{p,m}^{n+1}=f_m y_{p,m}^n+q_m k_p^{n+1/2}.
+   y_{p,m}^{n+1}=d_m y_{p,m}^n+q_m k_p^{n+1/2}.
 
-The read-only :math:`f_m,q_m` coefficients are shared by every port using a
+The dimensionless factor :math:`d_m` carries the previous pole state into
+the next time step. The read-only :math:`d_m,q_m` coefficients are shared by every port using a
 material, while every port owns its own local :math:`y_{p,m}` history. The
 history is summed once, the locally implicit electric edge is solved, and the
 independent pole states are then advanced in place. No second state buffer or
@@ -356,6 +388,12 @@ convergence and long-time decay tests.
 
 Discrete geometry and contacts
 ==============================
+
+The geometry export keeps the continuous surface model and its private
+voxel marker IDs in the paired JSON material database. On import the
+marker identifies which exposed faces use each impedance. An existing
+model with the same ID must have identical coefficients. The restored
+model uses the same time-step cap as a newly declared surface.
 
 Rasterized topology
 -------------------
@@ -405,8 +443,12 @@ The compiler classifies the edge as follows:
 * exactly two diagonally opposite metal quadrants: reject the non-manifold
   edge contact before any field-update data are compiled.
 
-The retained dielectric quadrants determine the electric mass and the
-conductive mass,
+Let :math:`\mathcal R(e)` be the set of dielectric quadrants retained
+around edge :math:`e`, with :math:`q` indexing its members. Each quadrant
+has area :math:`\Delta b\,\Delta c/4`, relative permittivity
+:math:`\epsilon_{r,q}` and conductivity :math:`\sigma_q`. With
+:math:`\epsilon_0` the vacuum permittivity, the electric and conductive
+masses are
 
 .. math::
 
@@ -498,6 +540,123 @@ PML, and solver restrictions in :doc:`impedance_surfaces` still apply.
 Sparse locally implicit FDTD algorithm
 ======================================
 
+At a boundary edge, part of the usual Yee integration contour lies inside
+the excluded volume. Ampere's law on the retained part of the dual face
+relates the new electric sample to the magnetic circulation and surface
+currents. Eliminating those currents with the discrete impedance law leaves
+one scalar electric-field update, even where two exposed faces meet.
+
+Integral Ampere row
+-------------------
+
+The geometry compiler creates one integrated Ampere row per retained boundary
+electric edge :math:`e`. The set :math:`\mathcal P(e)` contains the local
+surface-current ports that contribute to that edge. Summing their signed
+currents gives the last term in the update,
+
+.. math::
+
+   \left(\frac{m_{\epsilon,e}}{\Delta t}
+          +\frac{m_{\sigma,e}}{2}\right)e^{n+1}
+   =\left(\frac{m_{\epsilon,e}}{\Delta t}
+          -\frac{m_{\sigma,e}}{2}\right)e^n
+    +r_H^{n+1/2}
+    +\sum_{p\in\mathcal P(e)}g_pk_p^{n+1/2}.
+
+Here :math:`r_H` is the clipped line integral of the ordinary retained H
+samples. :math:`g_p` includes the oriented surface-current line metric; with
+the current compiler convention it is the negative of the accumulated
+positive face length. Surface normals and magnetic signs are generated from
+the voxel topology rather than hard-coded in the ADE kernel.
+
+Define
+
+.. math::
+
+   a_+=\frac{m_\epsilon}{\Delta t}+\frac{m_\sigma}{2},
+   \qquad
+   a_-=\frac{m_\epsilon}{\Delta t}-\frac{m_\sigma}{2},
+   \qquad
+   h_p^n=L_p\mathbf x_p^n.
+
+The scalar port relation gives
+
+.. math::
+
+   k_p^{n+1/2}
+      =\frac{\tfrac12(e^{n+1}+e^n)-h_p^n}{Z_{0,p}}.
+
+Substitution eliminates every port current from the local solve. The exact
+expression executed by the Python reference path and Cython kernel is
+
+.. math::
+
+   d_e=a_+-\sum_p\frac{g_p}{2Z_{0,p}},
+
+.. math::
+
+   e^{n+1}=\frac{
+      a_-e^n+r_H
+      +\displaystyle\sum_p\left(
+         \frac{g_pe^n}{2Z_{0,p}}-\frac{g_ph_p^n}{Z_{0,p}}
+       \right)}{d_e}.
+
+The kernel then recovers every :math:`k_p^{n+1/2}` and advances each local
+Foster pole
+
+.. math::
+
+   y_{p,m}^{n+1}=d_m y_{p,m}^n+q_mk_p^{n+1/2}.
+
+This analytic scalar elimination naturally handles several faces sharing one
+electric edge; it does not perform a dense solve at each time step. A flat
+boundary edge normally has one port and one current. A convex manifold edge
+can have two face ports: they share the scalar electric solve but retain
+separate histories and separate :math:`k_p` values.
+
+Dispersive retained quadrants
+-----------------------------
+
+At a dispersive contact the same scalar elimination includes both bulk
+polarization and surface-current histories. Let :math:`A_q` be the retained
+area assigned to material :math:`q`, and let :math:`EA_q,EB_q` be its ordinary
+bulk dispersive electric coefficients before division. The electric row uses
+
+.. math::
+
+   a_+^{\mathrm{disp}}=\sum_q A_q EA_q,
+   \qquad a_-^{\mathrm{disp}}=\sum_q A_q EB_q,
+   \qquad r_H\longmapsto r_H-h_{\rm bulk}^n.
+
+Each retained material pole owns the area-scaled complex history
+:math:`S=\epsilon_0 A_q T`. Using the bulk recurrence coefficients
+``eqt``, ``zt``, and ``eqt2`` gives
+
+.. math::
+
+   d=\mathrm{eqt},\qquad b=\epsilon_0 A_q\mathrm{zt},
+   \qquad c=\mathrm{eqt2},\qquad
+   h_{\rm bulk}^n=\sum_{q,m}\operatorname{Re}(c_{q,m}S_{q,m}^n),
+
+.. math::
+
+   S_{q,m}^{n+1}=d_{q,m}S_{q,m}^n+b_{q,m}(e^n-e^{n+1}).
+
+Both the instantaneous polarization contribution and Drude's equivalent
+conductivity are included in :math:`EA_q,EB_q`. Updating only the history
+term would omit their implicit contribution to the electric solve.
+The sparse kernel advances :math:`S` with the final boundary E, after the
+bulk A/B stages. The private held material prevents those stages from
+advancing the same histories. Resetting the grid clears both polarization
+and surface-current states.
+
+Real and imaginary parts occupy separate columns in the field precision.
+Per pole there are six real coefficients and two real state values. Each
+boundary edge also stores a pole offset and two corrections to the physical
+non-dispersive :math:`a_+,a_-` values. These arrays are empty when no
+dispersive material touches the boundary. The magnetic circulation and
+surface-port geometry are unchanged.
+
 .. _impedance-stability-theory:
 
 Clipped-circulation stability
@@ -556,115 +715,6 @@ the historical records remain available.
 The derivation, scope, recorded results, and precision-sensitive reproducer
 are in ``testing/validation/impedance_surface/stability_report.md``.
 
-Integral Ampere row
--------------------
-
-The geometry compiler creates one integrated Ampere row per retained boundary
-electric edge:
-
-.. math::
-
-   \left(\frac{m_{\epsilon,e}}{\Delta t}
-          +\frac{m_{\sigma,e}}{2}\right)e^{n+1}
-   =\left(\frac{m_{\epsilon,e}}{\Delta t}
-          -\frac{m_{\sigma,e}}{2}\right)e^n
-    +r_H^{n+1/2}
-    +\sum_{p\in\mathcal P(e)}g_pk_p^{n+1/2}.
-
-Here :math:`r_H` is the clipped line integral of the ordinary retained H
-samples. :math:`g_p` includes the oriented surface-current line metric; with
-the current compiler convention it is the negative of the accumulated
-positive face length. Surface normals and magnetic signs are generated from
-the voxel topology rather than hard-coded in the ADE kernel.
-
-Define
-
-.. math::
-
-   a_+=\frac{m_\epsilon}{\Delta t}+\frac{m_\sigma}{2},
-   \qquad
-   a_-=\frac{m_\epsilon}{\Delta t}-\frac{m_\sigma}{2},
-   \qquad
-   h_p^n=L_p\mathbf x_p^n.
-
-The scalar port relation gives
-
-.. math::
-
-   k_p^{n+1/2}
-      =\frac{\tfrac12(e^{n+1}+e^n)-h_p^n}{Z_{0,p}}.
-
-Substitution eliminates every port current from the local solve. The exact
-expression executed by the Python reference path and Cython kernel is
-
-.. math::
-
-   d_e=a_+-\sum_p\frac{g_p}{2Z_{0,p}},
-
-.. math::
-
-   e^{n+1}=\frac{
-      a_-e^n+r_H
-      +\displaystyle\sum_p\left(
-         \frac{g_pe^n}{2Z_{0,p}}-\frac{g_ph_p^n}{Z_{0,p}}
-       \right)}{d_e}.
-
-The kernel then recovers every :math:`k_p^{n+1/2}` and advances each local
-Foster pole
-
-.. math::
-
-   y_{p,m}^{n+1}=f_m y_{p,m}^n+q_mk_p^{n+1/2}.
-
-This analytic scalar elimination naturally handles several faces sharing one
-electric edge; it does not perform a dense solve at each time step. A flat
-boundary edge normally has one port and one current. A convex manifold edge
-can have two face ports: they share the scalar electric solve but retain
-separate histories and separate :math:`k_p` values.
-
-Dispersive retained quadrants
------------------------------
-
-At a dispersive contact the same scalar elimination includes both bulk
-polarization and surface-current histories. Let :math:`A_q` be the retained
-area assigned to material :math:`q`, and let :math:`EA_q,EB_q` be its ordinary
-bulk dispersive electric coefficients before division. The electric row uses
-
-.. math::
-
-   a_+^{\mathrm{disp}}=\sum_q A_q EA_q,
-   \qquad a_-^{\mathrm{disp}}=\sum_q A_q EB_q,
-   \qquad r_H\longmapsto r_H-\Phi^n.
-
-Each retained material pole owns the area-scaled complex history
-:math:`S=\epsilon_0 A_q T`. Using the bulk recurrence coefficients
-``eqt``, ``zt``, and ``eqt2`` gives
-
-.. math::
-
-   f=\mathrm{eqt},\qquad b=\epsilon_0 A_q\mathrm{zt},
-   \qquad c=\mathrm{eqt2},\qquad
-   \Phi^n=\sum_{q,m}\operatorname{Re}(c_{q,m}S_{q,m}^n),
-
-.. math::
-
-   S_{q,m}^{n+1}=f_{q,m}S_{q,m}^n+b_{q,m}(e^n-e^{n+1}).
-
-Both the instantaneous polarization contribution and Drude's equivalent
-conductivity are included in :math:`EA_q,EB_q`. Updating only the history
-term would omit their implicit contribution to the electric solve.
-The sparse kernel advances :math:`S` with the final boundary E, after the
-bulk A/B stages. The private held material prevents those stages from
-advancing the same histories. Resetting the grid clears both polarization
-and surface-current states.
-
-Real and imaginary parts occupy separate columns in the field precision.
-Per pole there are six real coefficients and two real state values. Each
-boundary edge also stores a pole offset and two corrections to the physical
-non-dispersive :math:`a_+,a_-` values. These arrays are empty when no
-dispersive material touches the boundary. The magnetic circulation and
-surface-port geometry are unchanged.
-
 Packed data and update order
 ----------------------------
 
@@ -677,7 +727,7 @@ The geometry compiler stores:
   boundary edge;
 * port model, unique state offset, :math:`g_p`, :math:`g_p/Z_{0,p}`,
   :math:`1/Z_{0,p}`, face normal, and face area;
-* one copy of the :math:`f_m,q_m` vectors and :math:`Z_0` for each used
+* one copy of the :math:`d_m,q_m` vectors and :math:`Z_0` for each used
   material model;
 * one in-place :math:`y_{p,m}` value per port and selected pole.
 
@@ -702,7 +752,8 @@ the selected Foster order, rather than conductor volume:
    \qquad
    \text{state}\sim O(N_{\Gamma,K}\overline N_p),
 
-where :math:`N_{\Gamma,K}` is the number of local surface-current ports and
+where :math:`N_{\Gamma,E}` counts the retained boundary electric rows,
+:math:`N_{\Gamma,K}` is the number of local surface-current ports and
 :math:`\overline N_p` is their average selected pole count. Shared model
 coefficient storage is also linear in pole count. The optimized representation
 therefore avoids both the former quadratic dense-matrix arithmetic and its
@@ -710,6 +761,12 @@ second per-port state buffer.
 
 Exact surface-ADE reduction for FDFD
 ====================================
+
+A waveguide mode must see the same wall loss and phase response as a wave
+propagating in the FDTD guide. Assume harmonic time dependence in the
+surface recurrence and eliminate its stored states. The resulting complex
+admittance enters the port's boundary rows with the same retained areas
+and magnetic stencil as the FDTD update.
 
 Algorithmic impedance
 ---------------------
@@ -735,7 +792,7 @@ For the diagonal Foster representation this is equivalently the local pole sum
 .. math::
 
    Z_{\mathrm{alg}}(f,\Delta t)
-      =Z_0+\sum_m\frac{q_m}{z-f_m}.
+      =Z_0+\sum_m\frac{q_m}{z-d_m}.
 
 The midpoint boundary equation is
 
@@ -851,8 +908,8 @@ The modal boundary mapper also includes their exact discrete response. For
 
 .. math::
 
-   H_m(z)=\tfrac12\left[\frac{c_m b_m}{z-f_m}
-                  +\frac{c_m^* b_m^*}{z-f_m^*}\right].
+   H_m(z)=\tfrac12\left[\frac{c_m b_m}{z-d_m}
+                  +\frac{c_m^* b_m^*}{z-d_m^*}\right].
 
 If :math:`\delta_\pm=a_\pm^{\mathrm{disp}}-a_\pm`, the additional
 midpoint-time Ampere load is
@@ -874,11 +931,15 @@ Eigenmode solution and FDTD injection
 
 A direct modal solve reuses the component IDs, retained masks, clipped H
 weights, dual fractions, port models, FDTD ``dt``, and normal cell spacing
-from the already compiled grid. There is no separately
-redrawn FDFD wall.
-This shared geometry is as important as sharing the exact discrete ADE law
-(``f``, ``q``, and ``Z0`` in its local Foster form): a half-cell area or sign
-mismatch would change both loss and mode phase.
+from the compiled FDTD grid. The mode solver therefore uses the same wall
+location, effective boundary area and discrete Foster coefficients
+(``f``, ``q`` and ``Z0``) as the time-domain update.
+The cross-section also inherits the type of each transverse edge. An
+artificial PEC edge clamps tangential E and can remove a lossy boundary
+row. At a domain PMC symmetry cut in the full-vector solve, tangential E
+remains free and the tangential magnetic field is reflected with odd
+parity. The surface-current equation therefore remains active where the wall
+crosses the cut. This distinction matters for attenuation in a half-guide.
 
 For a rectangular impedance guide, extend the port one cell into the opaque
 wall beyond the inner aperture bounds ``guide_y0``, ``guide_y1``, ``guide_z0``,
@@ -951,7 +1012,9 @@ and air filling,
    k_c=\frac{\pi}{a},\qquad
    \beta_0=\sqrt{k^2-k_c^2}.
 
-First-order wall perturbation gives the attenuation
+With surface resistance :math:`R_s=\operatorname{Re} Z_s` and free-space
+wave impedance :math:`\eta_0`, first-order wall perturbation gives the
+attenuation per unit length
 
 .. math::
 
@@ -961,11 +1024,11 @@ First-order wall perturbation gives the attenuation
         +\frac{2k_c^2}{k\beta_0a}
       \right].
 
-For a complex local surface impedance, define the real geometry factor
+For a complex local surface impedance, define the wall geometry factor
 
 .. math::
 
-   Q(f)=\frac{1}{\eta_0}
+   G_{\rm wall}(f)=\frac{1}{\eta_0}
       \left[
         \frac{k}{\beta_0b}
         +\frac{2k_c^2}{k\beta_0a}
@@ -976,8 +1039,8 @@ To first order,
 .. math::
 
    \beta(f)\simeq
-      \beta_0+Q\operatorname{Im}Z_s
-      -jQ\operatorname{Re}Z_s,
+      \beta_0+G_{\rm wall}\operatorname{Im}Z_s
+      -jG_{\rm wall}\operatorname{Re}Z_s,
    \qquad
    S_{21}^{\mathrm{theory}}(f)=e^{-j\beta(f)L}.
 
@@ -1002,7 +1065,7 @@ For cubic spacing :math:`\Delta`, its analytical lossless reference is
    \right\}.
 
 That reference replaces :math:`\beta_0` by :math:`\beta_Y` in the phase term
-while retaining the continuum perturbation factor :math:`Q`. The pure
+while retaining the continuum perturbation factor :math:`G_{\rm wall}`. The pure
 continuum result is written separately so mesh dispersion remains visible
 rather than being mistaken for a copper-boundary error. The FDTD attenuation
 comparison uses :math:`-\ln|S_{21}|/L`, so its loss acceptance criterion is
@@ -1024,7 +1087,9 @@ zero. The retained dual area and clipped H circulation remain active:
    E_e^{n+1}=E_e^n+\frac{\Delta t}{\epsilon A_e}
      \left(r_{H,e}^{n+1/2}+A_e Q_e^{n+1/2}\right)
 
-for a lossless nondispersive retained host. This locates the PMC at the
+for a lossless nondispersive retained host of permittivity :math:`\epsilon`.
+Here :math:`A_e` is the retained dual area and :math:`Q_e` is the signed
+PML curl correction, zero outside the PML. This locates the PMC at the
 main-voxel face; it does not zero the nearest retained half-cell H samples.
 The built-in volume material ``pmc`` retains its existing discretisation.
 Using it, or a material with infinite magnetic conductivity, emits a warning:
@@ -1067,10 +1132,10 @@ to the ordinary curl from the native PML histories. The surface equation is
 
    d_e E_e^{n+1}
    = a_e E_e^n + r_{H,e}^{n+1/2}
-     - \Phi_e^n - \sum_p (g_p/Z_{0p})h_p^n + A_e Q_e^{n+1/2},
+     - h_{{\rm bulk},e}^n - \sum_p (g_p/Z_{0p})h_p^n + A_e Q_e^{n+1/2},
 
 where :math:`d_e` is the local implicit denominator, :math:`a_e` its
-old-field numerator, :math:`\Phi_e^n` the bulk-polarization history load,
+old-field numerator, :math:`h_{{\rm bulk},e}^n` the bulk-polarization history load,
 and :math:`h_p` the sum of the Foster histories at port :math:`p`.
 The denominator and numerator include the retained-area sums of electric
 storage, conductivity, and instantaneous polarization terms. Uniform
@@ -1131,12 +1196,20 @@ plates at the window edges, in all three orientations and both directions,
 with active and passive ports. The modal PEC constraints include the static
 Faraday equations at clamped E samples. The auxiliary grid omits those entire
 surface rows and freezes their detached main-grid counterparts, while retaining
-every magnetic term and ADE coefficient of unconstrained rows. All ports
-replace complete physical SIBC walls on the rim by PEC, matching the auxiliary
-update when a virtual guide is attached. The physical-continuation
+every magnetic term and ADE coefficient of unconstrained rows. At an
+artificial PEC rim, a complete SIBC wall on the rim takes the PEC condition
+in both the port and the attached auxiliary guide. The physical-continuation
 tests cover one or both walls on that rim, active and passive ports, all three
 normals, and both propagation directions. Opaque padding beyond a physical
 wall retains its surface equation in both direct and virtual ports.
+
+A direct port can retain a live SIBC row on a magnetic symmetry cut. The
+auxiliary waveguide supports a PMC-facing edge only when every affected
+electric sample is already inactive in physical PEC or excluded opaque
+interior. A live SIBC boundary sample must evolve its current and therefore
+does not meet that condition. The half- and full-guide comparisons are in
+``tests/test_eigenmode_port_pmc_symmetry.py``.
+
 The profile audit retained in
 ``testing/validation/impedance_surface/results/sibc_pml/profile_audit.json``
 found late growth with two duplicated unshifted HORIPML terms in both an
@@ -1246,7 +1319,7 @@ isolated one-way propagation measurement.
 
 The copper release checks cover three milestones. The attenuation
 :math:`-k_0\operatorname{Im}n_{\mathrm{eff}}` stored for
-each exact in-band FDFD anchor is compared with :math:`Q\operatorname{Re}Z_s`
+each exact in-band FDFD anchor is compared with :math:`G_{\rm wall}\operatorname{Re}Z_s`
 using a 1% relative L2 error threshold. The driven FDTD port must have maximum
 :math:`S_{11}<-20` dB after the
 complex modal field is injected. Finally, attenuation obtained from the FDTD
@@ -1384,14 +1457,14 @@ and recorded comparisons are in
 ``testing/validation/impedance_surface/analytical_validation_report.md``.
 
 
-Reproducibility metadata
-========================
+Reproducing the discrete model
+==============================
 
 See :ref:`impedance-output` for the stored surface realization, discrete
 coefficients, fit provenance, and modal anchor metadata.
 
 Implementation map
-==================
+------------------
 
 The main implementation files are:
 
@@ -1427,7 +1500,7 @@ The main implementation files are:
      - Continuous/discrete model metadata and provenance.
 
 Internal realization diagnostics
-================================
+--------------------------------
 
 These checks concern generated coefficients and low-level implementation
 work; the public API does not accept arbitrary state-space coefficients.
@@ -1441,8 +1514,7 @@ and fit band rather than editing the internal coefficients to bypass it.
 ``non-positive discrete feedthrough Z0``
     The locally implicit elimination divides by ``Z0``. Use a proper passive
     realization with sufficient positive direct term, or re-express the fit
-    in a positive-real Foster form. Do not add an arbitrary epsilon merely to
-    bypass the check.
+    in a positive-real Foster form. Adding a small offset to the denominator changes the surface response.
 
 .. _impedance-future-work:
 

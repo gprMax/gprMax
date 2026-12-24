@@ -645,6 +645,22 @@ class MPIGrid(FDTDGrid):
 
         self._halo_maps_freed = True
 
+    def free_communicators(self) -> None:
+        """Release the communicators owned by this grid when it is retired."""
+
+        for comm in (
+            self.pml_comm,
+            self.x_comm,
+            self.y_comm,
+            self.z_comm,
+            self.x_line_comm,
+            self.y_line_comm,
+            self.z_line_comm,
+            self.comm,
+        ):
+            if comm != MPI.COMM_NULL:
+                comm.Free()
+
     def _prepare_pml(self, pml: MPIPML) -> MPIPML:
         """Attach the communicator associated with the slab normal."""
         if pml.direction[0] == "x":
@@ -1104,12 +1120,13 @@ class MPIGrid(FDTDGrid):
         """Set local properties and objects, then build the grid."""
 
         if any(self.global_size + 1 < self.mpi_tasks):
-            logger.error(
+            message = (
                 f"Too many MPI tasks requested ({self.mpi_tasks}) for grid of size"
                 f" {self.global_size + 1}. Make sure the number of MPI tasks in each dimension is"
                 " less than the size of the grid."
             )
-            raise ValueError
+            logger.error(message)
+            raise ValueError(message)
 
         self.set_halo_map()
 
