@@ -492,7 +492,10 @@ def test_plot_bscan_output_dir_rejects_input_alias(tmp_path, link_kind):
     out_dir.mkdir()
     alias_png = out_dir / "bscan_alias_rx1.png"
     if link_kind == "symlink":
-        alias_png.symlink_to(filename)
+        try:
+            alias_png.symlink_to(filename)
+        except OSError as error:
+            pytest.skip(f"Filesystem does not permit symlink creation: {error}")
     else:
         os.link(filename, alias_png)
 
@@ -633,7 +636,10 @@ def test_plot_ascan_output_dir_rejects_input_alias(tmp_path, link_kind):
     output_dir.mkdir()
     alias_png = output_dir / "sim_rxs_rx1.png"
     if link_kind == "symlink":
-        alias_png.symlink_to(ascan_file)
+        try:
+            alias_png.symlink_to(ascan_file)
+        except OSError as error:
+            pytest.skip(f"Filesystem does not permit symlink creation: {error}")
     else:
         os.link(ascan_file, alias_png)
 
@@ -668,7 +674,10 @@ def test_handle_plot_output_rejects_destination_aliasing_input_hdf5(tmp_path):
     sim_file = tmp_path / "sim.h5"
     sim_file.write_bytes(b"hdf5_data")
     dest_symlink = tmp_path / "sim_rx1.png"
-    dest_symlink.symlink_to(sim_file)
+    try:
+        dest_symlink.symlink_to(sim_file)
+    except OSError as error:
+        pytest.skip(f"Filesystem does not permit symlink creation: {error}")
 
     initial_figs = set(plt.get_fignums())
     with pytest.raises(ValueError, match="must not overwrite an input file"):
@@ -738,7 +747,10 @@ def test_handle_plot_output_handles_symlink_destination(tmp_path):
     target = tmp_path / "plot_target.png"
     target.write_bytes(b"stale")
     link = tmp_path / "sim_rx1.png"
-    link.symlink_to(target)
+    try:
+        link.symlink_to(target)
+    except OSError as error:
+        pytest.skip(f"Filesystem does not permit symlink creation: {error}")
 
     handle_plot_output(plt, fig, str(sim_file), suffix="_rx1", show=False)
     plt.close(fig)

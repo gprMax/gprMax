@@ -287,7 +287,10 @@ def test_save_port_figures_rejects_input_alias(port_file, tmp_path):
     figure = plot_port_parameters(port)
     stem = f"{port_file.stem}_ports_feed"
     alias = tmp_path / f"{stem}_parameters.png"
-    alias.symlink_to(port_file)
+    try:
+        alias.symlink_to(port_file)
+    except OSError as error:
+        pytest.skip(f"Filesystem does not permit symlink creation: {error}")
 
     initial_figs = set(plt.get_fignums())
     with pytest.raises(ValueError, match="must not overwrite an input file"):
@@ -340,7 +343,10 @@ def test_save_port_figures_handles_symlink_destination(port_file, tmp_path):
     target = tmp_path / "plot_target.png"
     target.write_bytes(b"stale")
     link = tmp_path / f"{stem}_parameters.png"
-    link.symlink_to(target)
+    try:
+        link.symlink_to(target)
+    except OSError as error:
+        pytest.skip(f"Filesystem does not permit symlink creation: {error}")
 
     paths = save_port_figures(
         port_file,
