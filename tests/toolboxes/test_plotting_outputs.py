@@ -650,6 +650,21 @@ def test_plot_ascan_output_dir_rejects_input_alias(tmp_path, link_kind):
     assert ascan_file.read_bytes() == original_bytes
 
 
+@pytest.mark.parametrize("backend", ["pgf", "Agg", "QtAgg"])
+def test_handle_plot_output_backend_selection(tmp_path, monkeypatch, backend):
+    fig = plt.figure()
+    shown = []
+    monkeypatch.setattr(plt, "get_backend", lambda: backend)
+    monkeypatch.setattr(plt, "show", lambda: shown.append(fig))
+    try:
+        handle_plot_output(plt, fig, tmp_path / "trace.out")
+        interactive = backend == "QtAgg"
+        assert bool(shown) == interactive
+        assert (tmp_path / "trace.png").is_file() == (not interactive)
+    finally:
+        plt.close(fig)
+
+
 def test_handle_plot_output_rejects_input_alias(tmp_path):
     fig = plt.figure()
     input_file = tmp_path / "plot.png"
