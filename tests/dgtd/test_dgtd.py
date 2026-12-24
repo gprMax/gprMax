@@ -18,6 +18,7 @@ from gprMax.dgtd.operator import DGOperator
 from gprMax.dgtd.reference import ReferenceTet
 from gprMax.dgtd.rk4 import RK_A, RK_B, RK_C
 from gprMax.dgtd.runtime import DGTDRuntime
+from gprMax.grid.fdtd_grid import FDTDGrid
 from gprMax.impedance_surfaces import SurfaceImpedanceModel
 from gprMax.materials import Material
 from gprMax.surface_impedance_presets import (
@@ -1710,6 +1711,31 @@ def test_three_row_clearance_and_cubic_cells(monkeypatch):
     grid, op = _matched_box(monkeypatch, pad=1)
     grid.dgtd.interface_matching = "none"
     assert YeeCoupling(op, grid, 1.0).halo == 1
+
+
+@pytest.mark.parametrize("dx", [1e-3, 3e-7, 1e-8, 1e-9])
+@pytest.mark.parametrize("profile", ["auto", "compact", "broadband"])
+def test_matching_accepts_rounded_courant_step(monkeypatch, dx, profile):
+    """FDTDGrid floors dt to 27 decimal places, a large relative change for small cells."""
+    grid, op = _matched_box(monkeypatch)
+    grid.dgtd.interface_matching = profile
+    grid.dgtd.time_integrator = "verlet"
+    grid.dl = np.full(3, dx)
+    grid.dx = grid.dy = grid.dz = dx
+    op.vertices *= dx
+    monkeypatch.setattr(gprMax.config, "get_model_config", lambda: SimpleNamespace(mode="3D"))
+    constants = SimpleNamespace(em_consts={"c": gprMax.config.c})
+    monkeypatch.setattr(gprMax.config, "sim_config", constants, raising=False)
+    FDTDGrid.calculate_dt(grid)
+    assert YeeCoupling(op, grid, 1.0).profile == ("broadband" if profile == "auto" else profile)
+
+    # A deliberately reduced step must still be rejected at every cell size.
+    grid.dt *= 1 - 1e-6
+    if profile == "auto":
+        assert YeeCoupling(op, grid, 1.0).profile == "none"
+    else:
+        with pytest.raises(ValueError, match="full Courant"):
+            YeeCoupling(op, grid, 1.0)
 
 
 @pytest.mark.parametrize("profile", gprMax.dgtd.BROADBAND_PROFILES)
