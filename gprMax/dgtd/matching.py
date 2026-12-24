@@ -225,8 +225,17 @@ def transverse_transform(edges, tiles, lo, hi, *, edge_matching=False, weights=T
     ).tocsr()
 
 
+# FDTDGrid.calculate_dt() rounds the time step down to 27 decimal places.
+DT_QUANTUM = 1e-27
+
+
+def is_full_courant(dt, limit):
+    """Allow the absolute rounding of dt, which dominates for submicron cells."""
+    return bool(np.isclose(dt, limit, rtol=1e-12, atol=DT_QUANTUM))
+
+
 def matching_candidates(
-    requested, integrator, cubic, courant, medium, *, dx, widths, order
+    requested, integrator, cubic, full_courant, medium, *, dx, widths, order
 ):
     """Return the eligible profiles in priority order, before clearance checks."""
     if requested == "none":
@@ -238,7 +247,7 @@ def matching_candidates(
         reason = "a Verlet subgrid"
     elif not cubic:
         reason = "cubic Yee cells"
-    elif not np.isclose(courant, 1.0, rtol=1e-12, atol=0):
+    elif not full_courant:
         reason = "the full Courant step"
     elif getattr(medium, "poles", 0):
         reason = "a nondispersive exterior Yee medium"

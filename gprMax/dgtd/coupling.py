@@ -10,7 +10,7 @@ from scipy.spatial import cKDTree
 from gprMax import config
 
 from .bulk import pole_matrices
-from .matching import WHITNEY, matching_candidates, transverse_transform
+from .matching import WHITNEY, is_full_courant, matching_candidates, transverse_transform
 from .yee_storage import YeeStorage
 
 
@@ -274,14 +274,14 @@ class YeeCoupling:
     def _resolve_matching(self, grid, op, background, cubic, start, stop):
         """Resolve the entire footprint before transforming either exchange map."""
         self.retry_matching = False
-        factor = None
+        full_courant = False
         if self.requested_profile != "none":
-            factor = grid.dt * config.c * np.sqrt(3) / grid.dl[0]
+            full_courant = is_full_courant(grid.dt, grid.dl[0] / (config.c * np.sqrt(3)))
         candidates, reason = matching_candidates(
             self.requested_profile,
             getattr(grid.dgtd, "time_integrator", "verlet"),
             cubic,
-            factor,
+            full_courant,
             background,
             dx=grid.dl[0],
             widths=self.hi - self.lo,
