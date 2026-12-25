@@ -33,6 +33,8 @@ def expand_include_lines(lines, base_dir, stack=()):
             raise ValueError(f"#include_file cycle detected: {chain}")
         if len(stack) >= 100:
             raise ValueError(f"#include_file nesting exceeds 100 files at {path}")
+        if path.is_dir():
+            raise ValueError(f"#include_file path is a directory, not a file: {path}")
         included = [
             item.rstrip() + "\n"
             for item in read_input_text(path).splitlines()
@@ -64,5 +66,7 @@ def static_hash_commands(inputfile):
         elif not in_python and line.startswith("#") and not line.startswith("##"):
             commands.append(line.rstrip() + "\n")
     if in_python:
-        raise SyntaxError("Cannot find the end of the Python code block: missing #end_python: command.")
+        raise SyntaxError(
+            "Cannot find the end of the Python code block: missing #end_python: command."
+        )
     return expand_include_lines(commands, path.parent, (path,))
