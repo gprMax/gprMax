@@ -275,7 +275,8 @@ def main(argv=None):
 
     input_path = Path(args.stlfiles)
     if input_path.is_dir():
-        files = sorted(input_path.glob("*.stl"))
+        # CAD software often writes ".STL", which glob("*.stl") misses on case-sensitive systems.
+        files = sorted(path for path in input_path.iterdir() if path.suffix.lower() == ".stl")
         filename_hdf5 = (
             (output_dir / f"{input_path.name}_geo.h5")
             if output_dir is not None

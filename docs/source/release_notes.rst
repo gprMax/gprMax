@@ -87,6 +87,10 @@ Geometry import
   exactly one larger than the rigid arrays on every axis with a clear error
   instead of undefined behaviour. Using NumPy >= 2.2 is recommended
   regardless.
+* ``STLtoVoxel`` now converts every STL file in a folder whatever the case of
+  its extension. Previously, on case-sensitive file systems, parts named
+  ``*.STL`` were left out of the geometry without a warning. Reconvert folders
+  that contain such files; folders with only ``*.stl`` files are unaffected.
 
 Source and receiver names
 -------------------------
