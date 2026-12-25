@@ -323,7 +323,7 @@ def _validate_material(material: _Material, assignment_name: str) -> None:
 
 def _read_assignments(csv_file: Path) -> dict[str, _Assignment]:
     assignments: dict[str, _Assignment] = {}
-    with csv_file.open(encoding="utf-8", newline="") as f:
+    with csv_file.open(encoding="utf-8-sig", newline="") as f:
         reader = csv.DictReader(f)
         fields = set(reader.fieldnames or ())
         grouped = set(GROUPED_REQUIRED_COLUMNS).issubset(fields)

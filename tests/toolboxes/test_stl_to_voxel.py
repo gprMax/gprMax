@@ -542,6 +542,21 @@ def test_stl_filename_can_contain_plus_with_explicit_safe_material(tmp_path):
     assert result[0].material_name == "plastic"
 
 
+def test_stl_read_assignments_accepts_utf8_bom(tmp_path):
+    source = tmp_path / "part.stl"
+    assignments = tmp_path / "assignments.csv"
+    assignments.write_text(
+        "file,include,priority,material_name,geometry_tag\npart.stl,y,0,plastic,part\n",
+        encoding="utf-8-sig",
+    )
+
+    result = stltovoxel.read_assignments([source], assignments)
+
+    assert len(result) == 1
+    assert result[0].path == source
+    assert result[0].material_name == "plastic"
+
+
 @pytest.mark.parametrize("field", ["name", "original_id"])
 def test_stl_preserved_database_rejects_reserved_material_names(tmp_path, field):
     path = tmp_path / "materials.json"

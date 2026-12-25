@@ -335,7 +335,7 @@ def _yes(value: str) -> bool:
 def read_mesh_assignments(path: str | Path) -> tuple[MeshAssignment, ...]:
     result = []
     seen = set()
-    with Path(path).open(encoding="utf-8", newline="") as stream:
+    with Path(path).open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream)
         missing = set(MESH_COLUMNS) - set(reader.fieldnames or ())
         if missing:

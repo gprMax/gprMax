@@ -29,12 +29,13 @@ from gprMax.toolboxes.GeometryImport.common import (
     write_geometry_hdf5,
     write_null_material_database,
 )
-from gprMax.toolboxes.GeometryImport.mesh import MeshRegion, MeshSource
+from gprMax.toolboxes.GeometryImport.mesh import MeshRegion, MeshSource, read_mesh_assignments
 from gprMax.toolboxes.GeometryImport.volume import (
     LabelVolume,
     _canonicalise_axis_aligned,
     _integer_labels,
     convert_label_volume,
+    read_label_assignments,
     write_label_template,
 )
 from gprMax.toolboxes.STEPtoVoxel.voxeliser import make_grid_from_bbox
@@ -431,3 +432,31 @@ def test_prepare_mesh_assignments_overwrites_with_flag(tmp_path, monkeypatch):
     cli.main()
 
     assert assignments.read_text(encoding="utf-8").startswith("region,include,priority,material_name,geometry_tag\n")
+
+
+def test_read_label_assignments_accepts_utf8_bom(tmp_path):
+    assignments = tmp_path / "label_assignments.csv"
+    assignments.write_text(
+        "label,name,include,material_name,geometry_tag\n1,soil,y,soil,soil\n",
+        encoding="utf-8-sig",
+    )
+
+    result = read_label_assignments(assignments)
+
+    assert len(result) == 1
+    assert result[0].label == 1
+    assert result[0].material_name == "soil"
+
+
+def test_read_mesh_assignments_accepts_utf8_bom(tmp_path):
+    assignments = tmp_path / "mesh_assignments.csv"
+    assignments.write_text(
+        "region,include,priority,material_name,geometry_tag\nr1,y,0,soil,soil\n",
+        encoding="utf-8-sig",
+    )
+
+    result = read_mesh_assignments(assignments)
+
+    assert len(result) == 1
+    assert result[0].region == "r1"
+    assert result[0].material_name == "soil"
