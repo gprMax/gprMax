@@ -550,7 +550,7 @@ class OpenCLUpdates(Updates[OpenCLGrid]):
         substitutions = {
             "CUDA_IDX": "",
             "REAL": config.sim_config.dtypes["C_float_or_double"],
-            "NY_TLINFO": 10,
+            "NY_TLINFO": 8,
             "NY_TLWAVES": self.grid.iterations + 1,
             "NY_TLOUTPUTS": self.grid.iterations + 1,
         }
