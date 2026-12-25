@@ -3703,11 +3703,12 @@ def transmission_line_host_arrays(transmissionlines, G):
     int32_max = np.iinfo(np.int32).max
 
     # Columns are x, y, z, polarisation, state offset, number of active line
-    # cells, source position, and antenna position. Keep this layout in sync
-    # with knl_transmission_line.py. Every line is active for the whole run:
+    # cells, source position, antenna position, then the four
+    # FDTDGrid.current_loop_weights(). Keep this layout in sync with
+    # knl_transmission_line.py. Every line is active for the whole run:
     # the start/stop excitation window bounds only the already-windowed drive
     # arrays below.
-    info = np.zeros((ntl, 8), dtype=np.int32)
+    info = np.zeros((ntl, 12), dtype=np.int32)
     resistance = np.zeros(ntl, dtype=real)
     abcv0 = np.zeros(ntl, dtype=real)
     abcv1 = np.zeros(ntl, dtype=real)
@@ -3753,6 +3754,7 @@ def transmission_line_host_arrays(transmissionlines, G):
             tl.nl,
             tl.srcpos,
             tl.antpos,
+            *G.current_loop_weights(tl.polarisation, tl.xcoord, tl.ycoord, tl.zcoord),
         )
         resistance[i] = tl.resistance
         abcv0[i] = tl.abcv0
@@ -4481,19 +4483,16 @@ class MagneticFrillSource(Source):
 
         # New required validation: a feed point accidentally placed at a
         # domain-minimum boundary with no corresponding declared PMC face
-        # would otherwise silently compute zero current (calculate_Ix/Iy/Iz's
-        # own unconditional domain-boundary guard fires regardless of
-        # whether symmetry is declared there) - reject outright rather than
+        # would otherwise silently compute zero current (its Ampere loop
+        # does not close there) - reject outright rather than
         # producing a source that silently does nothing.
         if at1 and not face1_pmc:
             raise ValueError(
                 f"{self.ID} feed point sits at the domain boundary "
                 f"{face1[0]}={face1[1:] or '0'} without "
                 f"'#symmetry_boundary {face1} pmc' declared there - current "
-                "extraction would silently be zero (a pre-existing "
-                "limitation of the underlying calculate_Ix/Iy/Iz loop, "
-                "which cannot distinguish 'domain edge' from 'symmetry "
-                "plane'). Move the source away from the domain edge or "
+                "extraction would silently be zero because the Ampere loop "
+                "does not close. Move the source away from the domain edge or "
                 "declare the symmetry boundary."
             )
         if at2 and not face2_pmc:

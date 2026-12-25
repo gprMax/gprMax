@@ -37,6 +37,11 @@ from gprMax.updates.metal_updates import MetalUpdates
 from gprMax.updates.opencl_updates import OpenCLUpdates
 
 
+def _interior_loop(polarisation, x, y, z):
+    """Loop weights of an edge away from every domain face."""
+    return (1, 1, 1, 1)
+
+
 def _line(polarisation="z", coord=(2, 3, 4)):
     iterations = 4
     return SimpleNamespace(
@@ -73,13 +78,13 @@ def float64_config(monkeypatch):
 
 def test_transmission_line_host_arrays_pack_state_and_activity(float64_config):
     line = _line()
-    grid = SimpleNamespace(iterations=4, dt=0.1)
+    grid = SimpleNamespace(iterations=4, dt=0.1, current_loop_weights=_interior_loop)
 
     arrays = transmission_line_host_arrays([line], grid)
 
     # Every line is active for the whole run: the excitation window bounds
     # only the precomputed drive arrays, not device activity.
-    assert arrays["info"].tolist() == [[2, 3, 4, 2, 0, 3, 1, 2]]
+    assert arrays["info"].tolist() == [[2, 3, 4, 2, 0, 3, 1, 2, 1, 1, 1, 1]]
     np.testing.assert_array_equal(arrays["voltage"], line.voltage)
     np.testing.assert_array_equal(arrays["current"], line.current)
     np.testing.assert_array_equal(arrays["waveform_whole"][0], line.waveformvalues_wholedt)
@@ -88,7 +93,7 @@ def test_transmission_line_host_arrays_pack_state_and_activity(float64_config):
 
 
 def test_transmission_line_host_arrays_ignore_excitation_window(float64_config):
-    grid = SimpleNamespace(iterations=4, dt=0.1)
+    grid = SimpleNamespace(iterations=4, dt=0.1, current_loop_weights=_interior_loop)
     reference = transmission_line_host_arrays([_line()], grid)["info"]
 
     for start, stop in ((0.0, 0.2), (0.1, 0.2), (10.0, 20.0)):
@@ -99,7 +104,7 @@ def test_transmission_line_host_arrays_ignore_excitation_window(float64_config):
 
 
 def test_transmission_line_host_arrays_keep_coincident_line_states_separate(float64_config):
-    grid = SimpleNamespace(iterations=4, dt=0.1)
+    grid = SimpleNamespace(iterations=4, dt=0.1, current_loop_weights=_interior_loop)
     first = _line()
     second = _line()
     second.voltage *= 2
@@ -138,7 +143,7 @@ def compiled_transmission_line_electric(tmp_path_factory):
     body = knl_transmission_line.update_transmission_line_electric["func"].substitute(
         CUDA_IDX="int i = thread_index;",
         REAL="double",
-        NY_TLINFO=8,
+        NY_TLINFO=12,
         NY_TLWAVES=5,
     )
     source = path / "kernel.cpp"
@@ -174,7 +179,9 @@ def test_coincident_transmission_lines_match_cpu_order_and_state(
     reverse,
     future_start,
 ):
-    grid = SimpleNamespace(iterations=4, dt=0.1, dx=0.01, dy=0.02, dz=0.03)
+    grid = SimpleNamespace(
+        iterations=4, dt=0.1, dx=0.01, dy=0.02, dz=0.03, current_loop_weights=_interior_loop
+    )
     lines = []
     for scale in (1, 2):
         line = TransmissionLine(80, grid.dt)
@@ -256,7 +263,7 @@ def compiled_transmission_line_magnetic(tmp_path_factory):
     body = knl_transmission_line.update_transmission_line_magnetic["func"].substitute(
         CUDA_IDX="int i = thread_index;",
         REAL="double",
-        NY_TLINFO=8,
+        NY_TLINFO=12,
         NY_TLWAVES=5,
         NY_TLOUTPUTS=5,
     )
@@ -287,7 +294,9 @@ def test_compiled_magnetic_kernel_updates_line_before_start(
     float64_config,
     compiled_transmission_line_magnetic,
 ):
-    grid = SimpleNamespace(iterations=4, dt=0.1, dx=0.01, dy=0.02, dz=0.03)
+    grid = SimpleNamespace(
+        iterations=4, dt=0.1, dx=0.01, dy=0.02, dz=0.03, current_loop_weights=_interior_loop
+    )
     line = TransmissionLine(80, grid.dt)
     for name, value in vars(_line("z")).items():
         setattr(line, name, value)
@@ -414,7 +423,7 @@ def test_transmission_line_template_substitutions_are_complete(backend, kernel):
         {
             "CUDA_IDX": "int i = 0;" if backend == "cuda" else "",
             "REAL": "double",
-            "NY_TLINFO": 8,
+            "NY_TLINFO": 12,
             "NY_TLWAVES": 5,
             "NY_TLOUTPUTS": 5,
         }

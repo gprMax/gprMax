@@ -814,6 +814,9 @@ Within each individual ``rx`` group can be the following datasets:
 * ``Iy`` is an optional array containing the time history (for the model time window) of the values of the y component of current (calculated around a single cell loop) at that receiver position.
 * ``Iz`` is an optional array containing the time history (for the model time window) of the values of the z component of current (calculated around a single cell loop) at that receiver position.
 
+On a PMC symmetry face the current loop is completed with its mirror image, so
+``Ix``, ``Iy``, and ``Iz`` there are the currents of the full model.
+
 Every receiver component dataset has ``SampleInterval``, ``TimeSampleOffset``,
 and ``Quantity`` attributes. Electric fields have ``TimeSampleOffset=0`` and
 represent :math:`E^n`. Magnetic fields and magnetic-loop currents have

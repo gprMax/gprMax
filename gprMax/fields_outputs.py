@@ -238,6 +238,8 @@ def store_outputs(G: FDTDGrid, iteration: int):
             calculate_current = _CURRENT_FUNCTIONS.get(name)
             if calculate_current is None:
                 history[iteration] = getattr(G, name)[x, y, z]
+            elif G.symmetry_boundaries:
+                history[iteration] = getattr(G, f"calculate_{name}")(x, y, z)
             else:
                 history[iteration] = calculate_current(x, y, z, G.Hx, G.Hy, G.Hz, G)
 
