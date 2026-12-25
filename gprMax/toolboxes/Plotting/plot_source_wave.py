@@ -51,12 +51,7 @@ def check_timewindow(timewindow, dt):
     timewindow = str(timewindow)
 
     try:
-        timewindow = int(timewindow)
-        if timewindow < 1:
-            raise ValueError("Number of iterations must be greater than zero")
-        iterations = timewindow
-        timewindow = (timewindow - 1) * dt
-
+        iterations = int(timewindow)
     except ValueError:
         try:
             timewindow = float(timewindow)
@@ -65,6 +60,10 @@ def check_timewindow(timewindow, dt):
         if not np.isfinite(timewindow) or timewindow <= 0:
             raise ValueError("Time window must have a finite value greater than zero")
         iterations = int(np.ceil(timewindow / dt)) + 1
+    else:
+        if iterations < 1:
+            raise ValueError("Number of iterations must be greater than zero")
+        timewindow = (iterations - 1) * dt
 
     return timewindow, iterations
 
