@@ -29,7 +29,7 @@ def _():
         gain_label,
         remove_mean_trace,
     )
-    from gprMax.toolboxes.Marimo.trace_matrix import process_trace, stack_traces
+    from gprMax.toolboxes.Marimo.trace_matrix import process_trace, scan_positions, stack_traces
 
     # gprMax per-trace B-scan naming: <base><N>.h5, e.g. cylinder_Bscan_2D1.h5
     # .. cylinder_Bscan_2D60.h5 for a -n 60 run. \d+ is greedy, so multi-digit
@@ -283,7 +283,7 @@ def _():
         positions_x,
         time_ns,
         component,
-        all_positions_physical,
+        position_kind,
         index_label,
         colourscale,
         bg,
@@ -317,9 +317,7 @@ def _():
             title_text = f"{title_text}  ·  {proc_summary}"
 
         x_title = (
-            "Source x-position (m)"
-            if all_positions_physical
-            else f"{index_label} (source position unavailable in one or more files)"
+            index_label if position_kind == "index" else f"{position_kind.title()} x-position (m)"
         )
         fig = build_bscan_figure(
             display,
@@ -348,7 +346,8 @@ def _():
                 f"Values below are raw.\n"
             )
             writer = csv.writer(buf)
-            writer.writerow(["time_ns"] + [f"x={p:.4f}" for p in positions_x])
+            axis_key = "trace" if position_kind == "index" else "x"
+            writer.writerow(["time_ns"] + [f"{axis_key}={p:.8g}" for p in positions_x])
             for i in range(len(time_ns)):
                 writer.writerow(
                     [f"{time_ns[i]:.8g}"] + [f"{matrix[i, j]:.10g}" for j in range(matrix.shape[1])]
@@ -447,6 +446,7 @@ def _():
         np,
         process_trace,
         render_bscan_section,
+        scan_positions,
         stack_traces,
         time,
     )
@@ -533,14 +533,14 @@ def _(mo):
         {
             "seen": set(),
             "matrix_cols": [],
-            "positions_x": [],
+            "source_x": [],
+            "receiver_x": [],
             "trace_nums": [],
             "time_ns": None,
             "component": None,
             "receiver": None,
             "base_name": None,
             "known_components": ["Ez"],
-            "all_positions_physical": True,
             "warnings": [],
             "last_poll": None,
             "sample_file": None,
@@ -587,7 +587,13 @@ def _(mo):
 # means this only reruns when directory/base actually change.
 @app.cell
 def _(
-    base_selector, directory_input, find_trace_files, list_components, list_recorded_receivers, load_file, mo
+    base_selector,
+    directory_input,
+    find_trace_files,
+    list_components,
+    list_recorded_receivers,
+    load_file,
+    mo,
 ):
     _known_comps = ["Ez"]
     _known_rx = ["rx1"]
@@ -666,15 +672,15 @@ def _(
     # Fresh dict for set_bscan_state() rather than mutating _prev in place —
     # matches the append-a-new-list pattern in ascan_dashboard.py's handler.
     if _needs_reset:
-        _seen, _cols, _xpos, _nums = set(), [], [], []
-        _time_ns, _all_physical, _warnings, _sample_file = None, True, [], None
+        _seen, _cols, _source_x, _receiver_x, _nums = set(), [], [], [], []
+        _time_ns, _warnings, _sample_file = None, [], None
     else:
         _seen = set(_prev["seen"])
         _cols = list(_prev["matrix_cols"])
-        _xpos = list(_prev["positions_x"])
+        _source_x = list(_prev["source_x"])
+        _receiver_x = list(_prev["receiver_x"])
         _nums = list(_prev["trace_nums"])
         _time_ns = _prev["time_ns"]
-        _all_physical = _prev["all_positions_physical"]
         _warnings = list(_prev["warnings"])
         _sample_file = _prev["sample_file"]
 
@@ -716,11 +722,9 @@ def _(
             if _sample_file is None:
                 _sample_file = _fdata
                 _receiver_identity = _result["identity"]
-            if _result["x"] is None:
-                _all_physical = False
-
             _cols.append(_result["array"])
-            _xpos.append(_result["x"] if _result["x"] is not None else float(_num))
+            _source_x.append(_result["x"])
+            _receiver_x.append(_result["receiver_x"])
             _nums.append(_num)
             _seen.add(_key)
             _new_trace_count += 1
@@ -741,14 +745,14 @@ def _(
             {
                 "seen": _seen,
                 "matrix_cols": _cols,
-                "positions_x": _xpos,
+                "source_x": _source_x,
+                "receiver_x": _receiver_x,
                 "trace_nums": _nums,
                 "time_ns": _time_ns,
                 "component": _current_component,
                 "receiver": _current_receiver,
                 "base_name": _base,
                 "known_components": _known_components,
-                "all_positions_physical": _all_physical,
                 "warnings": _all_warnings,
                 "last_poll": _scan_time,
                 "sample_file": _sample_file,
@@ -962,6 +966,7 @@ def _(
     mo,
     np,
     render_bscan_section,
+    scan_positions,
 ):
     _state = get_bscan_state()
     _cols = _state["matrix_cols"]
@@ -977,13 +982,16 @@ def _(
             ),
         )
 
+    _positions, _position_kind = scan_positions(
+        _state["source_x"], _state["receiver_x"], _state["trace_nums"]
+    )
     mo.output.replace(
         render_bscan_section(
             matrix=np.column_stack(_cols),
-            positions_x=_state["positions_x"],
+            positions_x=_positions,
             time_ns=_state["time_ns"],
             component=_state["component"],
-            all_positions_physical=_state["all_positions_physical"],
+            position_kind=_position_kind,
             index_label="Trace index",
             colourscale=live_colourscale.value,
             bg=live_bg.value,
@@ -1090,25 +1098,17 @@ def _(file_picker, load_component_selector, load_file, load_receiver_selector, m
     _load_warnings = []
     for _f in file_picker.value:
         try:
-            _loaded.append((len(_loaded), load_file(_f.path)))
+            _loaded.append(load_file(_f.path))
         except (FileNotFoundError, OSError, KeyError) as _e:
             _load_warnings.append(f"{_f.path}: {type(_e).__name__} — skipped")
 
-    def _sort_key(item):
-        _idx, _fdata = item
-        _sources = _fdata.get("sources", {})
-        if "src1" in _sources:
-            return (0, _sources["src1"]["position"][0])
-        return (1, _idx)  # no position: keep original selection order, after positioned ones
-
-    _ordered = [fdata for _, fdata in sorted(_loaded, key=_sort_key)]
     load_result = stack_traces(
-        _ordered, load_component_selector.value, load_receiver_selector.value
+        _loaded, load_component_selector.value, load_receiver_selector.value, sort_by_position=True
     )
     load_result["warnings"] = _load_warnings + load_result["warnings"]
-    load_result["sample_file"] = _ordered[0] if _ordered else None
+    load_result["sample_file"] = _loaded[0] if _loaded else None
 
-    _msg = f"**{len(_ordered)} file(s) loaded**"
+    _msg = f"**{len(_loaded)} file(s) loaded**"
     if load_result["component"]:
         _msg += f"  ·  component `{load_result['component']}`"
     if load_result["receiver"]:
@@ -1324,7 +1324,7 @@ def _(
             positions_x=load_result["positions_x"],
             time_ns=load_result["time_ns"],
             component=load_result["component"],
-            all_positions_physical=load_result["all_positions_physical"],
+            position_kind=load_result["position_kind"],
             index_label="File index",
             colourscale=load_colourscale.value,
             bg=load_bg.value,
