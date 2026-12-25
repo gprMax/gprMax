@@ -85,7 +85,7 @@ def read_assignments(files, path=None):
     by_name = {source.name: source for source in files}
     assignments = []
     seen = set()
-    with Path(path).open(encoding="utf-8", newline="") as stream:
+    with Path(path).open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream)
         missing = set(ASSIGNMENT_COLUMNS) - set(reader.fieldnames or ())
         if missing:

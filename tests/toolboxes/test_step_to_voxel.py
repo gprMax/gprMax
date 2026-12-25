@@ -406,6 +406,19 @@ def test_blank_step_properties_create_an_editable_material_assignment(tmp_path):
     assert (material.er, material.se, material.mr, material.sm) == (None, None, None, None)
 
 
+def test_step_read_assignments_accepts_utf8_bom(tmp_path):
+    path = tmp_path / "materials.csv"
+    path.write_text(
+        "part_name,include,priority,material_name,relative_permittivity,conductivity,relative_permeability,magnetic_loss\n"
+        "substrate,y,1,substrate,2.2,0,1,0\n",
+        encoding="utf-8-sig",
+    )
+
+    assignments = _read_assignments(path)
+    assert assignments["substrate"].material is not None
+    assert assignments["substrate"].material.name == "substrate"
+
+
 def test_step_material_database_preserves_user_edits(tmp_path):
     path = tmp_path / "materials.json"
     material = _Material("substrate", 2.2, 0.0, 1.0, 0.0)

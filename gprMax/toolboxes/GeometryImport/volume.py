@@ -323,7 +323,7 @@ def write_label_template(volume: LabelVolume, path: str | Path, *, overwrite=Fal
 def read_label_assignments(path: str | Path) -> tuple[LabelAssignment, ...]:
     assignments = []
     seen = set()
-    with Path(path).open(encoding="utf-8", newline="") as stream:
+    with Path(path).open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream)
         missing = set(LABEL_COLUMNS) - set(reader.fieldnames or ())
         if missing:
