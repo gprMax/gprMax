@@ -778,7 +778,9 @@ Use name-based selections when migrating saved scripts:
 SFCW/FMCW ``--receiver`` and ImpulseResponse receiver selections also accept
 ``name:surface`` or ``study:identifier``. ImpulseResponse CLI syntax appends
 the component, for example ``--receiver name:surface:Ez``. Export utilities
-and Python B-scan plotting accept ``--trace-group name:surface``. Export
+and Python B-scan plotting accept ``--trace-group name:surface``. Python
+A-scan plotting accepts a repeatable ``--receiver`` selector with the same
+identities, including complete subgrid receiver paths. Export
 ``--receiver N`` selects N in the **first** input file. The shared Python
 ``receiver_identity`` utility also offers per-grid ``build:N`` selection.
 
