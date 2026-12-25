@@ -1774,8 +1774,13 @@ class TransmissionLine(GridUserObject):
         resistance: float required for internal resistance (Ohms) of
                         voltage source.
         waveform_id: string required for identifier of waveform used with source.
-        start: float optional to delay start time (secs) of source.
-        stop: float optional to time (secs) to remove source.
+        start: float optional start time (secs) of the excitation waveform.
+        stop: float optional time (secs) at which the excitation ends.
+
+        The line itself is active for the whole simulation. The start and stop
+        times bound only the excitation drive, which is zero outside the
+        window; before the start and after the stop the line remains coupled
+        and acts as a passive termination or receiver.
     """
 
     @property

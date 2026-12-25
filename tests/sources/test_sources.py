@@ -584,6 +584,21 @@ class TestTransmissionLineCalculateWaveformValues:
         assert np.all(tl.waveformvalues_wholedt == 1.0)
         assert np.all(tl.waveformvalues_halfdt == 1.0)
 
+    def test_drive_is_zero_outside_start_stop_window(self, fake_grid, make_constant_waveform):
+        w = make_constant_waveform(value=1.0)
+        G = fake_grid(iterations=10, dt=1.0, waveforms=[w])
+        tl = TransmissionLine(iterations=10, dt=1.0)
+        tl.waveformID = "wf"
+        tl.start = 3.0
+        tl.stop = 6.0
+
+        tl.calculate_waveform_values(G)
+
+        expected = np.zeros(11)
+        expected[3:7] = 1.0
+        np.testing.assert_array_equal(tl.waveformvalues_wholedt, expected)
+        np.testing.assert_array_equal(tl.waveformvalues_halfdt, expected)
+
 
 class TestTransmissionLineUpdateABC:
     def test_abc_coefficient_matches_closed_form(self, fake_grid):

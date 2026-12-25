@@ -52,12 +52,8 @@ def _grid():
             waveform_id="pulse",
             start=0,
         ),
-        gprMax.HertzianDipole(
-            p1=(0, 0, 0), polarisation="z", waveform_id="pulse", stop=1e-9
-        ),
-        gprMax.MagneticDipole(
-            p1=(0, 0, 0), polarisation="z", waveform_id="pulse", start=0
-        ),
+        gprMax.HertzianDipole(p1=(0, 0, 0), polarisation="z", waveform_id="pulse", stop=1e-9),
+        gprMax.MagneticDipole(p1=(0, 0, 0), polarisation="z", waveform_id="pulse", start=0),
         gprMax.TransmissionLine(
             p1=(0, 0, 0),
             polarisation="z",
@@ -162,17 +158,19 @@ def test_transmission_line_updates_continue_after_stop():
     assert not np.array_equal(line.current, current_before)
 
 
-def test_transmission_line_is_inert_before_start():
+def test_transmission_line_updates_continue_before_start():
     dt = 1e-12
+    iteration = 10  # 10 ps, before the 50 ps excitation start
     line = _line_state(dt=dt)
     line.start = 50e-12
     line.stop = 60e-12
-    iteration = 10  # 10 ps, before the start
+    oracle = _line_state(dt=dt)
+    assert iteration * dt < line.start
 
     calls = []
 
-    def calculate_Iz(*args):
-        calls.append(args)
+    def calculate_Iz(i, j, k):
+        calls.append((i, j, k))
         return 7.5
 
     grid = SimpleNamespace(
@@ -187,15 +185,22 @@ def test_transmission_line_is_inert_before_start():
     Ez = np.full((2, 2, 2), 3.0)
     voltage_before = line.voltage.copy()
     current_before = line.current.copy()
-    abcv0 = line.abcv0
-    abcv1 = line.abcv1
 
     line.update_magnetic(iteration, None, None, None, None, None, grid)
     line.update_electric(iteration, None, None, Ex, Ey, Ez, grid)
 
-    np.testing.assert_array_equal(line.voltage, voltage_before)
-    np.testing.assert_array_equal(line.current, current_before)
-    assert line.abcv0 == abcv0
-    assert line.abcv1 == abcv1
-    np.testing.assert_array_equal(Ez, np.full((2, 2, 2), 3.0))
-    assert calls == []
+    # Before the excitation start the line is a passive receiver with zero
+    # drive, not a disconnected component: it samples the antenna current,
+    # advances its voltage and current, and prescribes the feed edge.
+    oracle.current[oracle.antpos] = 7.5
+    oracle.update_current(iteration, grid)
+    oracle.update_voltage(iteration, grid)
+
+    np.testing.assert_array_equal(line.voltage, oracle.voltage)
+    np.testing.assert_array_equal(line.current, oracle.current)
+    assert line.abcv0 == oracle.abcv0
+    assert line.abcv1 == oracle.abcv1
+    assert calls == [(1, 1, 1)]
+    assert Ez[1, 1, 1] == pytest.approx(-line.voltage[line.antpos] / grid.dz)
+    assert not np.array_equal(line.voltage, voltage_before)
+    assert not np.array_equal(line.current, current_before)

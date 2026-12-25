@@ -77,9 +77,9 @@ def test_transmission_line_host_arrays_pack_state_and_activity(float64_config):
 
     arrays = transmission_line_host_arrays([line], grid)
 
-    # The stop time no longer bounds the packed activity: the line stays
-    # active from its first in-window iteration to the final iteration.
-    assert arrays["info"].tolist() == [[2, 3, 4, 2, 0, 3, 1, 2, 2, 3]]
+    # Every line is active for the whole run: the excitation window bounds
+    # only the precomputed drive arrays, not device activity.
+    assert arrays["info"].tolist() == [[2, 3, 4, 2, 0, 3, 1, 2]]
     np.testing.assert_array_equal(arrays["voltage"], line.voltage)
     np.testing.assert_array_equal(arrays["current"], line.current)
     np.testing.assert_array_equal(arrays["waveform_whole"][0], line.waveformvalues_wholedt)
@@ -87,20 +87,15 @@ def test_transmission_line_host_arrays_pack_state_and_activity(float64_config):
     assert arrays["resistance"].dtype == np.float64
 
 
-def test_transmission_line_host_arrays_activity_spans_to_final_iteration(float64_config):
+def test_transmission_line_host_arrays_ignore_excitation_window(float64_config):
     grid = SimpleNamespace(iterations=4, dt=0.1)
+    reference = transmission_line_host_arrays([_line()], grid)["info"]
 
-    inside = _line()
-    inside.start, inside.stop = 0.1, 0.2
-    arrays = transmission_line_host_arrays([inside], grid)
-    # Active from iteration 1; the stop at 0.2 does not end device activity.
-    assert arrays["info"][0, 8:].tolist() == [1, 3]
-
-    beyond = _line()
-    beyond.start, beyond.stop = 10.0, 20.0
-    arrays = transmission_line_host_arrays([beyond], grid)
-    # A line whose window starts after the run keeps the never-active sentinel.
-    assert arrays["info"][0, 8:].tolist() == [1, 0]
+    for start, stop in ((0.0, 0.2), (0.1, 0.2), (10.0, 20.0)):
+        line = _line()
+        line.start, line.stop = start, stop
+        arrays = transmission_line_host_arrays([line], grid)
+        np.testing.assert_array_equal(arrays["info"], reference)
 
 
 def test_transmission_line_host_arrays_keep_coincident_line_states_separate(float64_config):
@@ -143,7 +138,7 @@ def compiled_transmission_line_electric(tmp_path_factory):
     body = knl_transmission_line.update_transmission_line_electric["func"].substitute(
         CUDA_IDX="int i = thread_index;",
         REAL="double",
-        NY_TLINFO=10,
+        NY_TLINFO=8,
         NY_TLWAVES=5,
     )
     source = path / "kernel.cpp"
@@ -171,13 +166,13 @@ def compiled_transmission_line_electric(tmp_path_factory):
 
 @pytest.mark.parametrize("polarisation", ["x", "y", "z"])
 @pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("inactive_last", [False, True])
+@pytest.mark.parametrize("future_start", [False, True])
 def test_coincident_transmission_lines_match_cpu_order_and_state(
     float64_config,
     compiled_transmission_line_electric,
     polarisation,
     reverse,
-    inactive_last,
+    future_start,
 ):
     grid = SimpleNamespace(iterations=4, dt=0.1, dx=0.01, dy=0.02, dz=0.03)
     lines = []
@@ -192,8 +187,11 @@ def test_coincident_transmission_lines_match_cpu_order_and_state(
         lines.append(line)
     if reverse:
         lines.reverse()
-    if inactive_last:
-        lines[-1].start, lines[-1].stop = 0.05, 0.15
+    if future_start:
+        # The excitation starts after iterations 0 and 1, but the line must
+        # still be active and coupled before that start time.
+        lines[-1].start, lines[-1].stop = 0.25, 0.35
+        initial_voltage = lines[-1].voltage.copy()
     arrays = transmission_line_host_arrays(lines, grid)
     expected = [np.full((5, 5, 5), value) for value in (1.0, 2.0, 3.0)]
     actual = [field.copy() for field in expected]
@@ -224,6 +222,9 @@ def test_coincident_transmission_lines_match_cpu_order_and_state(
                 arrays["abcv1"],
                 *actual,
             )
+        if future_start and iteration == 0:
+            np.testing.assert_array_equal(arrays["voltage"][-3:], lines[-1].voltage)
+            assert not np.array_equal(lines[-1].voltage, initial_voltage)
         for observed, reference in zip(actual, expected):
             np.testing.assert_allclose(observed, reference, rtol=1e-14, atol=1e-14)
         np.testing.assert_allclose(
@@ -234,6 +235,130 @@ def test_coincident_transmission_lines_match_cpu_order_and_state(
         )
         np.testing.assert_allclose(arrays["abcv0"], [line.abcv0 for line in lines])
         np.testing.assert_allclose(arrays["abcv1"], [line.abcv1 for line in lines])
+
+
+@pytest.fixture(scope="module")
+def compiled_transmission_line_magnetic(tmp_path_factory):
+    """Execute the shared magnetic kernel body on CPU without a device."""
+    compiler = shutil.which("g++")
+    if compiler is None:
+        pytest.skip("A C++ compiler is required to exercise the shared source kernel")
+    path = tmp_path_factory.mktemp("transmission-line-magnetic-kernel")
+    arguments = (
+        knl_transmission_line.update_transmission_line_magnetic["args_cuda"]
+        .substitute(REAL="double")
+        .replace("__global__ void", 'extern "C" void')
+        .replace(
+            "update_transmission_line_magnetic(",
+            "update_transmission_line_magnetic(int thread_index,",
+        )
+    )
+    body = knl_transmission_line.update_transmission_line_magnetic["func"].substitute(
+        CUDA_IDX="int i = thread_index;",
+        REAL="double",
+        NY_TLINFO=8,
+        NY_TLWAVES=5,
+        NY_TLOUTPUTS=5,
+    )
+    source = path / "kernel.cpp"
+    source.write_text(
+        "#define IDX3D_FIELDS(x,y,z) ((x)*25+(y)*5+(z))\n" + arguments + " {\n" + body + "\n}\n"
+    )
+    library_path = path / "kernel.so"
+    subprocess.run(
+        [compiler, "-shared", "-fPIC", "-O0", str(source), "-o", str(library_path)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    library = ctypes.CDLL(str(library_path))
+    kernel = library.update_transmission_line_magnetic
+    kernel.argtypes = (
+        [ctypes.c_int] * 3
+        + [ctypes.c_double] * 4
+        + [np.ctypeslib.ndpointer(dtype=np.int32, flags="C_CONTIGUOUS")]
+        + [np.ctypeslib.ndpointer(dtype=np.float64, flags="C_CONTIGUOUS")] * 9
+    )
+    kernel.restype = None
+    return kernel
+
+
+def test_compiled_magnetic_kernel_updates_line_before_start(
+    float64_config,
+    compiled_transmission_line_magnetic,
+):
+    grid = SimpleNamespace(iterations=4, dt=0.1, dx=0.01, dy=0.02, dz=0.03)
+    line = TransmissionLine(80, grid.dt)
+    for name, value in vars(_line("z")).items():
+        setattr(line, name, value)
+    line.start, line.stop = 0.25, 0.35
+    # calculate_waveform_values precomputes zero drive outside the window.
+    line.waveformvalues_halfdt[:] = 0
+    line.waveformvalues_wholedt[:] = 0
+    Hx = np.zeros((5, 5, 5))
+    Hy = np.zeros((5, 5, 5))
+    Hz = np.zeros((5, 5, 5))
+    Hx[2, 2, 4] = 5.0
+    Hy[1, 3, 4] = 10.0
+    grid.calculate_Iz = lambda i, j, k: (
+        grid.dx * (Hx[i, j - 1, k] - Hx[i, j, k]) + grid.dy * (Hy[i, j, k] - Hy[i - 1, j, k])
+    )
+    arrays = transmission_line_host_arrays([line], grid)
+    initial_current = arrays["current"].copy()
+    initial_voltage = arrays["voltage"].copy()
+
+    line.update_magnetic(0, None, None, None, None, None, grid)
+    line_coefficient = config.c * grid.dt / line.dl
+
+    compiled_transmission_line_magnetic(
+        1,
+        1,
+        0,
+        grid.dx,
+        grid.dy,
+        grid.dz,
+        line_coefficient,
+        arrays["info"],
+        arrays["resistance"],
+        arrays["waveform_half"],
+        arrays["voltage"],
+        arrays["current"],
+        arrays["Vtotal"],
+        arrays["Itotal"],
+        Hx,
+        Hy,
+        Hz,
+    )
+    np.testing.assert_array_equal(arrays["current"], initial_current)
+    np.testing.assert_array_equal(arrays["voltage"], initial_voltage)
+
+    compiled_transmission_line_magnetic(
+        0,
+        1,
+        0,
+        grid.dx,
+        grid.dy,
+        grid.dz,
+        line_coefficient,
+        arrays["info"],
+        arrays["resistance"],
+        arrays["waveform_half"],
+        arrays["voltage"],
+        arrays["current"],
+        arrays["Vtotal"],
+        arrays["Itotal"],
+        Hx,
+        Hy,
+        Hz,
+    )
+    # The output histories record the pre-advance terminal state, and the
+    # antenna current is refreshed from the grid even before the start time.
+    assert arrays["Vtotal"][0, 0] == pytest.approx(initial_voltage[2])
+    assert arrays["Itotal"][0, 0] == pytest.approx(initial_current[2])
+    np.testing.assert_allclose(arrays["current"], line.current, rtol=1e-14, atol=1e-14)
+    np.testing.assert_allclose(arrays["voltage"], line.voltage, rtol=1e-14, atol=1e-14)
+    assert line.current[2] == pytest.approx(-0.15)
+    assert not np.array_equal(line.current, initial_current)
 
 
 def test_dtoh_transmission_line_outputs(float64_config):
@@ -289,7 +414,7 @@ def test_transmission_line_template_substitutions_are_complete(backend, kernel):
         {
             "CUDA_IDX": "int i = 0;" if backend == "cuda" else "",
             "REAL": "double",
-            "NY_TLINFO": 10,
+            "NY_TLINFO": 8,
             "NY_TLWAVES": 5,
             "NY_TLOUTPUTS": 5,
         }

@@ -1875,8 +1875,19 @@ Allows you to introduce a one-dimensional transmission line model [MAL1994]_ at 
 * ``c1`` is the polarisation of the transmission line and can be ``x``, ``y``, or ``z``.
 * ``f1 f2 f3`` are the coordinates (x,y,z) of the transmission line in the model.
 * ``f4`` is the characteristic resistance of the transmission line source in Ohms. It can be any value greater than zero and less than the impedance of free space (376.73 Ohms).
-* ``f5 f6`` are optional parameters. ``f5`` is a time delay in starting the excitation of the transmission line. ``f6`` is a time to remove the excitation of the transmission line. If the time window is longer than the excitation of the transmission line removal time then the excitation of the transmission line will stop after the excitation of the transmission line removal time. If the excitation of the transmission line removal time is longer than the time window then the excitation of the transmission line will be active for the entire time window. If ``f5 f6`` are omitted the excitation of the transmission line will start at the beginning of time window and stop at the end of the time window.
+* ``f5 f6`` are optional parameters. ``f5`` is the time (secs) at which the excitation of the transmission line starts, and ``f6`` is the time (secs) at which the excitation ends. The excitation is zero before ``f5`` and after ``f6``. If the time window is longer than ``f6`` the excitation stops at ``f6``. If ``f6`` is longer than the time window the excitation continues for the entire time window. If ``f5 f6`` are omitted the excitation starts at the beginning of the time window and ends at the end of the time window.
 * ``str1`` is the identifier of the waveform that should be used with the source.
+
+The transmission line is present and coupled to the FDTD grid for the whole
+simulation. ``f5`` and ``f6`` bound only its excitation: outside that window the
+line is still advanced and keeps loading the antenna, so a wave already
+travelling along it keeps propagating and an external field can drive it. A
+line with a start time in the future therefore receives signals before its
+start time instead of being disconnected, and a line whose excitation has
+ended continues to behave as a passive resistive termination. Using a
+zero-amplitude waveform gives a purely passive receiving transmission line;
+its incident voltage and current histories remain zero while its total
+voltage and current record the received signal.
 
 Time histories of incident and total voltage and current are saved to the
 output file. gprMax also calculates S11, input impedance, and input admittance

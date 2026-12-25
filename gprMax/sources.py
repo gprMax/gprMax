@@ -61,8 +61,8 @@ from .cython.plane_wave import (
     updatePlaneWave_magnetic,
     updatePlaneWave_magnetic_axial,
 )
-from .utilities.utilities import round_value
 from .utilities.tfsf_background import validate_plane_wave_tfsf_background
+from .utilities.utilities import round_value
 
 logger = logging.getLogger(__name__)
 
@@ -3703,11 +3703,11 @@ def transmission_line_host_arrays(transmissionlines, G):
     int32_max = np.iinfo(np.int32).max
 
     # Columns are x, y, z, polarisation, state offset, number of active line
-    # cells, source position, antenna position, first active iteration, and
-    # last active iteration (the final iteration of the run for any line that
-    # ever activates; the excitation stop time bounds only the precomputed
-    # drive). Keep this layout in sync with knl_transmission_line.py.
-    info = np.zeros((ntl, 10), dtype=np.int32)
+    # cells, source position, and antenna position. Keep this layout in sync
+    # with knl_transmission_line.py. Every line is active for the whole run:
+    # the start/stop excitation window bounds only the already-windowed drive
+    # arrays below.
+    info = np.zeros((ntl, 8), dtype=np.int32)
     resistance = np.zeros(ntl, dtype=real)
     abcv0 = np.zeros(ntl, dtype=real)
     abcv1 = np.zeros(ntl, dtype=real)
@@ -3722,7 +3722,6 @@ def transmission_line_host_arrays(transmissionlines, G):
 
     voltage = np.zeros(nstate, dtype=real)
     current = np.zeros(nstate, dtype=real)
-    times = G.dt * np.arange(G.iterations, dtype=np.float64)
     offset = 0
 
     for i, tl in enumerate(transmissionlines):
@@ -3741,18 +3740,10 @@ def transmission_line_host_arrays(transmissionlines, G):
             raise ValueError(f"Invalid transmission-line polarisation {tl.polarisation!r}.")
 
         # The start/stop window bounds only the precomputed drive (zero
-        # outside the window), so a line stays active from its first
-        # in-window iteration to the final iteration of the run: the device
-        # kernels keep advancing it (and keep loading the antenna) after the
-        # excitation stops, exactly like the CPU source loop.
-        active = np.flatnonzero(times >= tl.start)
-        if active.size:
-            first_active = int(active[0])
-            last_active = int(G.iterations) - 1
-        else:
-            first_active = 1
-            last_active = 0
-
+        # outside the window). The line itself is always present and coupled:
+        # the device kernels advance every line on every iteration, exactly
+        # like the CPU source loop, including before the start and after the
+        # stop time.
         info[i, :] = (
             tl.xcoord,
             tl.ycoord,
@@ -3762,8 +3753,6 @@ def transmission_line_host_arrays(transmissionlines, G):
             tl.nl,
             tl.srcpos,
             tl.antpos,
-            first_active,
-            last_active,
         )
         resistance[i] = tl.resistance
         abcv0[i] = tl.abcv0
@@ -4071,10 +4060,13 @@ class TransmissionLine(Source):
             the transmission line.
 
             The excitation window (start/stop) bounds only the drive, which is
-            precomputed and zero outside the window. From the start time onwards
-            the line voltage advance, its absorbing boundary, and the antenna
-            feed-edge prescription keep updating to the end of the run, so the
-            antenna remains loaded by the line after the excitation is removed.
+            precomputed and zero outside the window. The line is present and
+            coupled for the whole simulation: its voltage advance, absorbing
+            boundary, and antenna feed-edge prescription run on every
+            iteration, including before the start time and after the stop
+            time. The line therefore behaves as a passive termination or
+            receiver outside its excitation window, and waves already
+            propagating on it continue to advance.
 
         Args:
             iteration: int of current iteration (timestep).
@@ -4086,31 +4078,32 @@ class TransmissionLine(Source):
             G: FDTDGrid class describing a grid in a model.
         """
 
-        if iteration * G.dt >= self.start:
-            i = self.xcoord
-            j = self.ycoord
-            k = self.zcoord
+        i = self.xcoord
+        j = self.ycoord
+        k = self.zcoord
 
-            self.update_voltage(iteration, G)
+        self.update_voltage(iteration, G)
 
-            if self.polarisation == "x":
-                Ex[i, j, k] = -self.voltage[self.antpos] / G.dx
+        if self.polarisation == "x":
+            Ex[i, j, k] = -self.voltage[self.antpos] / G.dx
 
-            elif self.polarisation == "y":
-                Ey[i, j, k] = -self.voltage[self.antpos] / G.dy
+        elif self.polarisation == "y":
+            Ey[i, j, k] = -self.voltage[self.antpos] / G.dy
 
-            elif self.polarisation == "z":
-                Ez[i, j, k] = -self.voltage[self.antpos] / G.dz
+        elif self.polarisation == "z":
+            Ez[i, j, k] = -self.voltage[self.antpos] / G.dz
 
     def update_magnetic(self, iteration: int, updatecoeffsH, ID, Hx, Hy, Hz, G: FDTDGrid):
         """Updates current value in transmission line from magnetic field values
             in the main grid.
 
             The excitation window (start/stop) bounds only the drive, which is
-            precomputed and zero outside the window. From the start time onwards
-            the antenna current refresh and the line current advance keep
-            updating to the end of the run, so the antenna remains loaded by the
-            line after the excitation is removed.
+            precomputed and zero outside the window. The line is present and
+            coupled for the whole simulation: the antenna current refresh and
+            the line current advance run on every iteration, including before
+            the start time and after the stop time. The line therefore behaves
+            as a passive termination or receiver outside its excitation
+            window.
 
         Args:
             iteration: int of current iteration (timestep).
@@ -4122,21 +4115,20 @@ class TransmissionLine(Source):
             G: FDTDGrid class describing a grid in a model.
         """
 
-        if iteration * G.dt >= self.start:
-            i = self.xcoord
-            j = self.ycoord
-            k = self.zcoord
+        i = self.xcoord
+        j = self.ycoord
+        k = self.zcoord
 
-            if self.polarisation == "x":
-                self.current[self.antpos] = G.calculate_Ix(i, j, k)
+        if self.polarisation == "x":
+            self.current[self.antpos] = G.calculate_Ix(i, j, k)
 
-            elif self.polarisation == "y":
-                self.current[self.antpos] = G.calculate_Iy(i, j, k)
+        elif self.polarisation == "y":
+            self.current[self.antpos] = G.calculate_Iy(i, j, k)
 
-            elif self.polarisation == "z":
-                self.current[self.antpos] = G.calculate_Iz(i, j, k)
+        elif self.polarisation == "z":
+            self.current[self.antpos] = G.calculate_Iz(i, j, k)
 
-            self.update_current(iteration, G)
+        self.update_current(iteration, G)
 
 
 MAGNETIC_FRILL_MAX_TERMS = 4
@@ -6324,15 +6316,21 @@ class DiscretePlaneWave(Source):
             fields[axis, width:first] = 0
             if precompute:
                 history = self.waveformvalues_halfdt if magnetic else self.waveformvalues_wholedt
-                fields[axis, first : first + width] = projections[axis] * history[sample, axis, :width]
+                fields[axis, first : first + width] = (
+                    projections[axis] * history[sample, axis, :width]
+                )
             else:
                 strides = np.abs(self.m[:3])
                 delay = 0.5 * (strides.sum() - strides[axis] if magnetic else strides[axis])
                 for r in range(width):
-                    t = (iteration + (0.5 if magnetic else 1)) * G.dt - (r + delay) * self.ds / self.speed
+                    t = (iteration + (0.5 if magnetic else 1)) * G.dt - (
+                        r + delay
+                    ) * self.ds / self.speed
                     value = 0.0
                     if self.start <= t <= self.stop:
-                        value = getSource(t - self.start, self.waveform.freq, self.waveform.type.encode(), G.dt)
+                        value = getSource(
+                            t - self.start, self.waveform.freq, self.waveform.type.encode(), G.dt
+                        )
                     fields[axis, first + r] = projections[axis] * value
 
     def initialize_magnetic_fields_1D(self, G, iteration, precompute):
