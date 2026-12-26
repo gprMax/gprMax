@@ -112,15 +112,19 @@ class VtkHdfFile(AbstractContextManager):
 
         logger.debug(f"Opened file '{self.filename}'")
 
-        self.root_group = self.file_handler.require_group(self.ROOT_GROUP)
+        try:
+            self.root_group = self.file_handler.require_group(self.ROOT_GROUP)
 
-        # Set required Version and Type root attributes
-        self._check_root_attribute(self.VERSION_ATTR, self.VERSION)
+            # Set required Version and Type root attributes
+            self._check_root_attribute(self.VERSION_ATTR, self.VERSION)
 
-        type_as_ascii = vtk_file_type.encode("ascii")
-        self._check_root_attribute(
-            self.TYPE_ATTR, type_as_ascii, dtype=h5py.string_dtype("ascii", len(type_as_ascii))
-        )
+            type_as_ascii = vtk_file_type.encode("ascii")
+            self._check_root_attribute(
+                self.TYPE_ATTR, type_as_ascii, dtype=h5py.string_dtype("ascii", len(type_as_ascii))
+            )
+        except Exception:
+            self.file_handler.close()
+            raise
 
     def __exit__(
         self,

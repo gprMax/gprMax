@@ -138,6 +138,9 @@ class UserInput(Generic[GridType]):
 
         invariant_axis = "xyz".index(mode[-1])
 
+        # All ranks must resolve the same domain face before translating to
+        # local indices. MPI grid.size describes only a partition and its halo.
+        domain_cells = getattr(self.grid, "global_size", self.grid.size)
         resolved = list(point)
         for i, v in enumerate(point):
             if not math.isinf(v):
@@ -148,7 +151,7 @@ class UserInput(Generic[GridType]):
                 resolved[i] = reference_index * self.grid.dl[i]
                 continue
 
-            axis_size = self.grid.dl[i] * (self.grid.nx, self.grid.ny, self.grid.nz)[i]
+            axis_size = self.grid.dl[i] * domain_cells[i]
             if role == "lower":
                 resolved[i] = 0.0
             elif role == "upper":
@@ -379,20 +382,33 @@ class MainGridUserInput(UserInput[GridType]):
         # These should only trigger for MPIGrids.
         # TODO: Can this be structured so these checks happen in the
         # MPIGridUserInput object?
+
+        # A negative lower extent can put the whole slab before this rank.
+        # Test that before clipping the lower face to zero: an empty
+        # intersection must not become a zero-thickness sheet on the lower
+        # halo plane (the 8.49 mm lower coordinate / 0.49 mm thickness case).
+        empty_lower_intersection = lower_extent < 0 and lower_extent + thickness <= 0
+
         if lower_extent < 0:
-            thickness += lower_extent
-            lower_extent = 0
-        # lower_extent and thickness are rounded independently, so their
-        # cell sum can overshoot the axis end by one even when the upper
-        # face itself discretises in-bounds; clip to the last cell so the
-        # returned pair always satisfies lower_extent + thickness <= size.
+            thickness = max(thickness + lower_extent, 0.0)
+            lower_extent = 0.0
+        # lower_extent and thickness are independently discretised, so
+        # their cell sum can overshoot the axis end by one even when
+        # the upper face itself discretises in-bounds. Clip thickness
+        # so the returned pair always satisfies lower_extent + thickness <= size,
+        # the contract the Cython volume loops rely on.
         if lower_extent + thickness > size:
             thickness = size - lower_extent
+
+        # lower_extent may already be at or beyond size; keep the returned
+        # thickness non-negative in that case.
+        thickness = max(thickness, 0.0)
 
         dl = self.grid.dl[index]
 
         return (
-            lower_extent <= size
+            not empty_lower_intersection
+            and lower_extent <= size
             and upper_extent >= 0
             and not (upper_extent > size and thickness <= 0),
             lower_extent * dl,

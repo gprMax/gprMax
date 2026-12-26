@@ -43,8 +43,6 @@ class MPIModel(Model):
 
         self.rank = self.comm.Get_rank()
 
-        self.G = self._create_grid()
-
         super().__init__()
 
     @property
@@ -291,5 +289,5 @@ class MPIModel(Model):
                 )
 
     def _create_grid(self) -> MPIGrid:
-        cart_comm = MPI.COMM_WORLD.Create_cart(config.sim_config.mpi)
+        cart_comm = self.comm.Create_cart(config.sim_config.mpi)
         return MPIGrid(cart_comm)
