@@ -96,6 +96,19 @@ Source and receiver names
   MPI. They previously kept the position from the input. Names given by the
   user are unchanged.
 
+Geometry views
+--------------
+
+* In runs with more than one model, a ``.vtk``, ``.h5`` or ``.vtkhdf``
+  extension on a ``#geometry_view`` file name is now dropped before the model
+  number is appended, as in single-model runs: ``geo.vtk`` in model 2 is
+  written as ``geo2.vtkhdf``, not ``geo.vtk2.vtkhdf``. Scripts that read the
+  old names need updating. Other dots in the name are kept.
+* A warning now names both views when a geometry view resolves to a file that
+  another view has already written in the same run, for example ``geo`` and
+  ``geo.vtk`` in one model, or ``geo1`` in model 1 and ``geo`` in model 11.
+  Previously the later view overwrote the file silently.
+
 The `changes since 4.0.2
 <https://github.com/gprMax/gprMax/compare/v.4.0.2...master>`_ lists revisions
 merged since the last release.
