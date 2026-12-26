@@ -88,6 +88,13 @@ Geometry import
   instead of undefined behaviour. Using NumPy >= 2.2 is recommended
   regardless.
 
+Fractal surface materials
+-------------------------
+
+* ``#add_surface_water`` and ``#add_grass`` again accept a user-defined
+  ``water`` or ``grass`` material without dispersion. They previously stopped
+  with ``AttributeError: 'Material' object has no attribute 'tau'``.
+
 Source and receiver names
 -------------------------
 
