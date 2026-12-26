@@ -57,6 +57,7 @@ def save_geometry_views(gvs: "List[GeometryView]"):
     logger.info("")
     for i, gv in enumerate(gvs):
         gv.set_filename()
+        _warn_geometry_view_filename_collision(gv, i)
         gv.prep_vtk()
         pbar = tqdm(
             total=gv.nbytes,
@@ -72,6 +73,33 @@ def save_geometry_views(gvs: "List[GeometryView]"):
         pbar.close()
 
     logger.info("")
+
+
+def _warn_geometry_view_filename_collision(gv: "GeometryView", index: int) -> None:
+    """Warn when a geometry view will overwrite a file written earlier in the run.
+
+    A view's file name is its base name, without a known output extension,
+    followed by the model number. Different views can therefore resolve to the
+    same file: ``geo`` and ``geo.vtk`` in one model, or ``geo1`` in model 1 and
+    ``geo`` in model 11. Record each file with the view that wrote it and warn,
+    as for snapshots, when a different view resolves to the same file.
+
+    Args:
+        gv: the GeometryView, after ``set_filename``.
+        index: position of the view in the model's list of geometry views.
+    """
+    model_number = config.get_model_config().model_num + 1
+    view = f"geometry view {index + 1} ('{gv.filenamebase}') of model {model_number}"
+    written = config.sim_config.geometry_view_files
+    previous = written.get(gv.filename)
+    written[gv.filename] = view
+    if previous is None or previous == view:
+        return
+    logger.warning(
+        f"Geometry view output filename collision for '{gv.filename}': already written "
+        f"by {previous}; {view} resolves to the same file and overwrites it. Use a "
+        "unique geometry view filename."
+    )
 
 
 class GeometryView(Generic[GridType]):
@@ -126,7 +154,9 @@ class GeometryView(Generic[GridType]):
         if suffix.lower() in {".h5", ".vtk", self.FILE_EXTENSION}:
             base = base[: -len(suffix)]
         parts = config.get_model_config().output_file_path.parts
-        self.filename = Path(*parts[:-1], base + config.get_model_config().appendmodelnumber + self.FILE_EXTENSION)
+        self.filename = Path(
+            *parts[:-1], base + config.get_model_config().appendmodelnumber + self.FILE_EXTENSION
+        )
 
     @abstractmethod
     def prep_vtk(self):
