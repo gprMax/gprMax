@@ -123,11 +123,13 @@ Geometry and numerical controls
 
 * Use ``Box`` for a rectangle and a ``Cylinder`` parallel to the invariant
   axis for a disk. A ``Triangle`` with ``thickness=inf`` forms a triangular
-  material region. A PEC or PMC ``Plate`` can form an opaque segment.
+  material region. A ``Plate`` with a PEC, PMC or impedance law forms
+  an opaque segment.
   Declare overlapping regions in construction order.
 * For ``GmshGeometry``, place the sheet in the physical plane. Physical
   surfaces identify materials. Physical curves identify boundary conditions.
-  Use ``pec``, ``pmc``, ``interface`` or, on a coupled exterior, ``yee``.
+  Use ``pec``, ``pmc``, ``interface``, a surface impedance ID or, on a
+  coupled exterior, ``yee``.
   Generating from ``.geo`` supports grading and local refinement. Importing
   ``.msh`` preserves the supplied mesh.
 * The field polynomial degree p ranges from 1 to 4. There are
@@ -172,7 +174,8 @@ place the cylinder only in the patch.
     scene.add(patch)
 
 Place all four sides on Yee grid lines. The adjacent DG elements and
-exterior Yee halo must share a passive isotropic medium. The host owns the
+exterior Yee halo must agree locally. Use a passive isotropic medium or
+:ref:`two layers separated by a grid line <dgtd-layers>`. The host owns the
 outer PML and the sampling clock. Both ``verlet`` and ``lts-verlet`` use a
 centered interior flux and alternating interface traces. The default is
 ``lts-verlet``. For TM the electric trace is linear between Yee endpoints.
@@ -189,7 +192,8 @@ Reducing reflection at the four sides
 The default ``interface_matching="auto"`` tries the following profiles in
 order. The same profile applies to all four sides and both integration
 schedules. A narrower profile can fit closer to a source, material
-interface, boundary or PML.
+interface, boundary or PML. For a fixed-geometry scan, ``"auto-scan"``
+chooses a :ref:`common profile for all shots <dgtd-scan>`.
 
 .. list-table:: Planar interface profiles
    :header-rows: 1
@@ -247,6 +251,13 @@ The ``field_components`` attribute identifies its channels. Native patch
 receivers are under ``/dgtd/rxs``. Inspect ``SampleInterval`` and
 ``TimeSampleOffset`` for the time axis of each receiver channel.
 
+On CUDA, a coupled patch injects line currents into the affected DG rows
+and samples native receiver projections on the device. An incident plane
+wave or driven modal port uses the combined interval source calculation.
+Snapshots, refinement pilots and other monitors may still require full
+field transfers. For a planar cross section of a STEP assembly see
+:doc:`dgtd_step`.
+
 An ``EigenmodePort`` is a line normal to an in-plane axis. Set its
 invariant coordinate to ``inf`` at both endpoints. The line FEM uses the
 geometry nodes of the DG edges and a separate field order controlled by
@@ -254,9 +265,9 @@ geometry nodes of the DG edges and a separate field order controlled by
 are ``C1`` and ``Cs``, with vector mirror parity in the latter case.
 There is no two-dimensional irreducible representation for
 ``mode_polarizations``. Use ``EigenmodeBand``, ``EigenmodeExcitation``
-and ``EigenmodeStudy`` for broadband port results. Three-dimensional
-circuit terminals, virtual waveguides and surface impedance models require
-a 3D domain.
+and ``EigenmodeStudy`` for broadband port results. Circuit terminals and
+virtual waveguides require a 3D domain. See :doc:`dgtd_impedance2d` for
+resistive and dispersive walls on planar models.
 
 For plane waves use an in-plane propagation vector and polarization
 compatible with the selected fields. Place the closed total-field contour

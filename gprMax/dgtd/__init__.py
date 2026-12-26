@@ -13,12 +13,19 @@ from .matching import PROFILES
 STANDALONE_INTEGRATORS = ("rk4", "ab3", "lts-ab3")
 SUBGRID_INTEGRATORS = ("verlet", "lts-verlet")
 BROADBAND_PROFILES = tuple(p.name for p in PROFILES.values() if p.transverse)
-INTERFACE_MATCHING = ("auto", *PROFILES)
+INTERFACE_MATCHING = ("auto", "auto-scan", *PROFILES)
 
 
 def _validate_interface_matching(value):
     if not isinstance(value, str) or value not in INTERFACE_MATCHING:
         raise ValueError(f"DGTD interface_matching must be one of {INTERFACE_MATCHING}")
+
+
+def _validate_receiver_trace(value, mode=None):
+    if not isinstance(value, str) or value not in ("lowest", "average"):
+        raise ValueError("DGTD receiver_trace must be 'lowest' or 'average'")
+    if mode is not None and value != "lowest":
+        raise ValueError("DGTD receiver_trace='average' requires a 3D domain")
 
 
 def _validate_lts_levels(value):
@@ -136,10 +143,12 @@ class _RegionSpec:
     interface_matching: str = "none"
     geometry_order: str | int = "auto"
     mode: Mode2DGeometry | None = None
+    receiver_trace: str = "lowest"
 
     def __post_init__(self):
         object.__setattr__(self, "origin", _geometry_origin(self.origin))
         _validate_geometry_order(self.geometry_order)
+        _validate_receiver_trace(self.receiver_trace, self.mode)
         if (
             isinstance(self.order, bool)
             or not isinstance(self.order, Integral)
@@ -161,7 +170,7 @@ class _RegionSpec:
         _validate_lts_levels(self.lts_levels)
         _validate_interface_matching(self.interface_matching)
         if (
-            self.interface_matching not in ("none", "auto")
+            self.interface_matching not in ("none", "auto", "auto-scan")
             and self.time_integrator not in SUBGRID_INTEGRATORS
         ):
             raise ValueError("Interface matching requires a Verlet subgrid")

@@ -315,6 +315,7 @@ def extract(
                 f"geometry_order={geometry_order} does not match element order {degree}. "
                 "Supply a CAD source to remesh the geometry."
             )
+        minimum = None
         if degree > 1:
             # Sampled quality at corners or a quadrature rule can miss a fold
             # between points. Gmsh bounds the determinant adaptively.
@@ -337,6 +338,10 @@ def extract(
                     f"Nonpositive or nonfinite geometry Jacobian in tetrahedron {tag}. "
                     "Refine the CAD surface or optimize the high-order mesh."
                 )
+        if "step" in (solid_cad or {}):
+            module.step_module().measure(
+                gmsh.model, solid_cad["step"], 3, degree, kinds[0], minimum
+            )
         node_ids, coordinates, _ = gmsh.model.mesh.getNodes()
         if not np.isfinite(coordinates).all():
             raise ValueError("Nonfinite Gmsh mesh coordinates")
@@ -405,4 +410,6 @@ def extract(
 
 
 if __name__ == "__main__":
-    np.savez(sys.argv[2], **extract(Path(sys.argv[1]), **json.loads(sys.argv[3])))
+    source = Path(sys.argv[1])
+    options = json.loads(sys.argv[3] if len(sys.argv) > 3 else source.read_text())
+    np.savez(sys.argv[2], **extract(source, **options))

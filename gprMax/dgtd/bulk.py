@@ -124,6 +124,20 @@ def _bind_midpoint(backend, poles, indices, coeff, state, rhs, aux):
     return partial(bulk_verlet, backend.threads, *args)
 
 
+def yee_material_blocks(start, stop, gamma, poles):
+    """Group lossy rows once. Polarization history is homogeneous over its field."""
+    if np.ndim(gamma) == 0:
+        if gamma or len(poles):
+            yield np.arange(start, stop, dtype=np.int32), gamma, poles
+        return
+    if len(poles):
+        raise ValueError("Layered DGTD coupling requires nondispersive exterior media")
+    for value in np.unique(gamma):
+        if value:
+            rows = start + np.flatnonzero(gamma == value)
+            yield rows.astype(np.int32), value, poles
+
+
 def bind_yee_material(backend, evaluate, field, rhs, gamma, step, *, poles=None, impulse=False):
     """Bind a fine Yee shear and return its persistent polarization history.
 
@@ -133,18 +147,32 @@ def bind_yee_material(backend, evaluate, field, rhs, gamma, step, *, poles=None,
     """
     if poles is None:
         poles = np.empty((0, 6))
-    if not gamma and not len(poles):
+    if not np.any(gamma) and not len(poles):
         return evaluate, None
     if impulse and len(poles):
         raise ValueError("Electric polarization requires an Ampere rate")
     size = 2 * len(poles) * field.size
     if size > np.iinfo(np.int32).max:
         raise ValueError("DGTD interface polarization history exceeds the kernel index range")
-    correction = -gamma * (step if impulse else 1.0)
-    coeff = _midpoint_coefficients(1.0, correction, gamma, poles, step)
-    ids = backend.buffer(np.arange(field.size, dtype=np.int32))
     aux = backend.zeros(max(1, size))
-    solve = _bind_midpoint(backend, len(poles), ids, coeff, field, rhs, aux)
+    solves = []
+    for rows, rate, law in yee_material_blocks(0, field.size, gamma, poles):
+        correction = -rate * (step if impulse else 1.0)
+        coeff = _midpoint_coefficients(1.0, correction, rate, law, step)
+        solves.append(
+            _bind_midpoint(backend, len(law), backend.buffer(rows), coeff, field, rhs, aux)
+        )
+
+    if len(solves) > 1:
+
+        def layered_update():
+            evaluate()
+            for action in solves:
+                action(step)
+
+        return layered_update, None
+
+    (solve,) = solves
 
     def update():
         evaluate()

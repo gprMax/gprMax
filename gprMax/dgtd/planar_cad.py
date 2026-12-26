@@ -57,7 +57,7 @@ def _solid(occ, cad, kind, p, axis, plane):
     )
 
 
-def _partition(model, axis, bounds, solids, planes, outer, impedance_walls=()):
+def _partition(model, axis, bounds, solids, planes, outer, impedance_walls=(), step=None):
     """Keep the last material at overlaps and retain the contours of removed walls."""
     occ = model.occ
     cad = _load("solid_cad")
@@ -72,6 +72,12 @@ def _partition(model, axis, bounds, solids, planes, outer, impedance_walls=()):
             raise ValueError("A 2D DGTD Plate requires an opaque boundary law")
         tools.append(entity)
         labels.append(p["material_id"])
+    if step is not None:
+        for entity, label in _load("step_cad").import_parts(
+            model, step, bounds, opaque, cad.rectangle, axis
+        ):
+            tools.append(entity)
+            labels.append(label)
     uv = [(axis + 1) % 3, (axis + 2) % 3]
     for segment in planes:
         a, b = np.tile(lo, (2, 1))
@@ -282,6 +288,7 @@ def _extract(gmsh, options, report):
     if options["geometry_order"] not in ("auto", degree):
         raise ValueError(f"Requested geometry_order does not match element order {degree}")
     tri_kind, line_kind = _KINDS[degree]
+    determinants = None
     if degree > 1:
         tags, _ = model.mesh.getElementsByType(tri_kind)
         determinants = model.mesh.getElementQualities(tags, "minDetJac")
@@ -294,6 +301,10 @@ def _extract(gmsh, options, report):
             determinants = model.mesh.getElementQualities(tags, "minDetJac")
         if not np.all(np.isfinite(determinants) & (determinants > 0)):
             raise ValueError("Nonpositive or nonfinite geometry Jacobian in a curved DGTD triangle")
+    if "step" in (options["solid_cad"] or {}):
+        _load("step_cad").measure(
+            model, options["solid_cad"]["step"], 2, degree, tri_kind, determinants
+        )
     ids, xyz, _ = model.mesh.getNodes()
     order = np.argsort(ids)
     tri, labels = _cells(model, 2, tri_kind, ids[order])

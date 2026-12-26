@@ -11,9 +11,12 @@ from dataclasses import replace
 import numpy as np
 from scipy.sparse import coo_matrix
 
+from gprMax.impedance_surfaces import SurfaceImpedanceModel
+
 from . import SUBGRID_INTEGRATORS
 from .bulk import BulkMedia
 from .geometry import quadrature
+from .impedance2d import collect_samples, wall_rates
 from .port_projection import triangle_locations, triangle_map
 from .reference import Simplex, bernstein
 
@@ -60,7 +63,7 @@ def _topology(mesh):
             a, b = tri[(f + 1) % 3], tri[(f + 2) % 3]
             key = (min(a, b), max(a, b))
             label = tags.get(key)
-            if label in ("pec", "pmc", "yee"):
+            if label is not None and label != "interface":
                 walls[k, f] = label
             elif key in pending:
                 j, g = pending.pop(key)
@@ -72,6 +75,31 @@ def _topology(mesh):
         key = next(iter(pending))
         raise ValueError(f"Missing or unsupported DGTD edge condition {tags.get(key)!r} on {key}")
     return plus, other, walls
+
+
+def _impedances(walls, boundaries, wall_models):
+    """Resolve the scalar laws and reduce exact ideal limits before assembly."""
+    models = dict(wall_models)
+    for model in boundaries.values():
+        if isinstance(model, SurfaceImpedanceModel):
+            if model.ID in models and models[model.ID].model_hash != model.model_hash:
+                raise ValueError(f"Conflicting DGTD impedance definitions for {model.ID!r}")
+            models[model.ID] = model
+    if reserved := models.keys() & {"pec", "pmc", "yee", "interface"}:
+        raise ValueError(f"Reserved DGTD boundary names for impedance: {sorted(reserved)}")
+    used = {}
+    for edge, name in walls.items():
+        if name in ("pec", "pmc", "yee"):
+            continue
+        model = models.get(name)
+        if not isinstance(model, SurfaceImpedanceModel) or model.allow_active:
+            raise ValueError(f"Unknown or active DGTD impedance on {name!r}")
+        used[name] = model
+        if model.is_pmc:
+            walls[edge] = "pmc"
+        elif not model.order and model.D == 0:
+            walls[edge] = "pec"
+    return used
 
 
 def _geometry(mesh):
@@ -104,6 +132,8 @@ class DGOperator2D:
         self.geometry_nodes = _geometry(mesh)
         self.uv = self.map(self.ref.nodes)[0]
         self.plus, self.other, self.walls = _topology(mesh)
+        self.wall_models = _impedances(self.walls, spec.boundaries, wall_models)
+        self.wall_samples = []
         self.yee = [edge for edge, tag in self.walls.items() if tag == "yee"]
         self.centered = spec.time_integrator in SUBGRID_INTEGRATORS
         self.pml_nodes = np.zeros((self.k, self.n), bool)
@@ -126,6 +156,7 @@ class DGOperator2D:
         self.gamma = self.inverse_mass * losses[self.bulk.groups][:, ids]
         self.impedance = self.medium[:, 4] if self.tm else 1 / self.medium[:, 4]
         self._assemble()
+        self.wall_rate = wall_rates(self) if self.wall_samples and not self.centered else None
         self.dt_limits = self.element_step_limits()
         self.dt_limit = self.dt_limits.min()
         if not np.isfinite(self.dt_limit) or self.dt_limit <= 0:
@@ -210,6 +241,8 @@ class DGOperator2D:
             columns = node[right[:, None], other]
             lift = self.mass_inverse[:, :, face] @ basis.T
             lift *= (metric * weights)[:, None, :]
+            if self.wall_models:
+                collect_samples(self, f, basis, tangent, lift)
             flux = self._flux(f, tangent, right)
             for (out, source), coefficient in flux.items():
                 if not np.any(coefficient):
@@ -234,7 +267,17 @@ class DGOperator2D:
         ss, sv = 1 / (zl + zr), zr / (zl + zr)
         vs, vv = zl / (zl + zr), zl * zr / (zl + zr)
         for k in np.flatnonzero(self.plus[:, face] < 0):
-            electric = self.walls[k, face] in ("pec", "yee")
+            tag = self.walls[k, face]
+            if tag in self.wall_models and not self.centered:
+                # Preserve the outgoing E_t + Z q with E_t* = D q*.
+                # TE swaps the scalar and vector roles of E and H.
+                z, d = self.medium[k, 4], self.wall_models[tag].D
+                a, b = 1 / (z + d), d / (z + d)
+                direct = (a, b, z * a, z * b)
+                ss[k], sv[k], vs[k], vv[k] = direct if self.tm else direct[::-1]
+                continue
+            # The centered shear supplies the impedance voltage separately.
+            electric = tag != "pmc"
             if electric == self.tm:
                 ss[k], sv[k], vs[k], vv[k] = 1 / zl[k], 0, 1, 0
             else:
@@ -265,6 +308,8 @@ class DGOperator2D:
             _, jac = self.map(quadrature(2, 2 * self.geometry_order)[0])
             rate *= 2 * area / np.linalg.det(jac).min(axis=1)
         rate += self.gamma.max(axis=1) + self.bulk.rate + damping
+        if self.wall_rate is not None:
+            rate += self.wall_rate
         return self.spec.courant / rate
 
     def energy(self, fields):

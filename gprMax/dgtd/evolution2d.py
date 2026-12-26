@@ -49,9 +49,18 @@ class Evolution2D:
         self.inverse = np.broadcast_to(op.inverse_mass[:, None], (op.k, op.n, 3))
         curl = op.curl.multiply(self.inverse.ravel()[:, None]).tocsr()
         loss = np.broadcast_to(op.gamma[:, None], self.inverse.shape).ravel()
-        self.blocks = [curl - sparse.diags(loss)]
+        self.blocks = []
         self.owners = [np.repeat(np.arange(op.k, dtype=np.int32), op.n * 3)]
         self.size = op.size
+        if op.wall_samples:
+            from .impedance2d import explicit_histories
+
+            feedback, history, owners = explicit_histories(op)
+            curl = sparse.hstack((curl, feedback), format="csr")
+            self.blocks.append(history)
+            self.owners.append(owners)
+            self.size += len(owners)
+        self.blocks.insert(0, curl - sparse.diags(loss, shape=curl.shape))
         self.entries = []
         self._pml(rates, curl)
         self._poles()
@@ -70,7 +79,7 @@ class Evolution2D:
         ids = np.arange(self.size, self.size + len(field), dtype=np.int32)
         self.size += len(field)
         if initial is None:
-            initial = sparse.csr_matrix((len(field), self.op.size))
+            initial = sparse.csr_matrix((len(field), self.blocks[0].shape[1]))
         self.blocks.append(initial)
         return ids
 

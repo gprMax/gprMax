@@ -205,7 +205,9 @@ def test_coupled_virtual_guide(tmp_path, method, geometry_only, device, order, r
     _coupled_guide(tmp_path, method, geometry_only, order, gpu=gpu)
 
 
-def _coupled_guide(tmp_path, method, geometry_only, order, *, gpu=None, metal=None, pair=False):
+def _coupled_guide(
+    tmp_path, method, geometry_only, order, *, gpu=None, metal=None, pair=False, mode_solver="cpu"
+):
     if find_spec("gmsh") is None:
         pytest.skip("requires the Gmsh mesher")
     scene = g.Scene()
@@ -236,6 +238,7 @@ def _coupled_guide(tmp_path, method, geometry_only, order, *, gpu=None, metal=No
                 p1=(0.036, 0.040, z),
                 p2=(0.060, 0.052, z),
                 element_order="match" if order == 3 else "auto",
+                mode_solver=mode_solver,
             )
         )
         region.add(
@@ -292,6 +295,7 @@ def _coupled_guide(tmp_path, method, geometry_only, order, *, gpu=None, metal=No
                 port = dg[f"eigenmode_ports/port{i}"]
                 assert port.attrs["Termination"] == "VirtualWaveguide"
                 assert port.attrs["CrossSectionFEMOrder"] == order
+                assert port.attrs["CrossSectionModeSolver"] == mode_solver
                 assert port.attrs["IsSource"] == (i == number)
             field = dg["rxs/rx1/Ey"][:]
             column = h["study/eigenmode_response/S_column"][:]

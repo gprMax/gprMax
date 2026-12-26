@@ -36,6 +36,23 @@ from gprMax.utilities.utilities import natural_keys
 TIME_DOMAIN_RECEIVER_OUTPUTS = frozenset(("Ex", "Ey", "Ez", "Hx", "Hy", "Hz", "Ix", "Iy", "Iz"))
 TIME_DOMAIN_VOLTAGE_OUTPUTS = frozenset(("Vtotal",))
 VOLTAGE_TRACE_PARENTS = ("ports", "tls", "frills")
+DG_SOURCE_PARENTS = ("line_sources", "point_sources")
+DG_SOURCE_ATTRIBUTES = ("component", "waveform", "start", "stop", "units", "normalization")
+POSITION_PARENTS = ("srcs", *VOLTAGE_TRACE_PARENTS, "rxs", *DG_SOURCE_PARENTS)
+DG_GRID_ATTRIBUTES = ("mode", "spatial_dimension", "invariant_axis", "field_components", "coupling")
+DG_SHOT_ATTRIBUTES = (
+    "interface_matching",
+    "interface_matching_requested",
+    "interface_matching_reason",
+    "interface_matching_rows",
+    "interface_matching_version",
+    "interface_matching_per_shot",
+    "interface_matching_limiting_shot",
+    "phase_correction",
+    "integration_dt",
+    "substeps_per_half_step",
+    "mesh_sha256",
+)
 MERGED_OUTPUT_SCHEMA_VERSION = 2
 
 
@@ -46,6 +63,14 @@ def _grid_group(output, grid_path="/"):
     if path not in output or not isinstance(output[path], h5py.Group):
         raise ValueError(f"Grid path {grid_path!r} was not found in {output.filename}")
     return output[path]
+
+
+def _receiver_count(grid):
+    if "nrx" in grid.attrs:
+        return int(grid.attrs["nrx"])
+    if grid.name == "/dgtd" or (grid.name == "/" and "dgtd" in grid):
+        return len(grid.get("rxs", {}))
+    return 0
 
 
 def get_output_data(
@@ -78,7 +103,7 @@ def get_output_data(
     with h5py.File(filename, "r") as f:
         grid = _grid_group(f, grid_path)
         if trace_group is None:
-            nrx = int(grid.attrs.get("nrx", 0))
+            nrx = _receiver_count(grid)
             if nrx == 0:
                 raise ValueError(f"No receivers found in {filename}")
             if receiver_name is None and f"rxs/rx{rxnumber}" not in grid:
@@ -142,7 +167,65 @@ def _output_grid_paths(output):
     paths = [""]
     if "subgrids" in output:
         paths.extend(f"subgrids/{name}" for name in output["subgrids"])
+    # Keep the DG metadata namespace even if only host probes recorded data.
+    # Standalone DG also writes its source locations under /dgtd.
+    if "dgtd" in output:
+        paths.append("dgtd")
     return paths
+
+
+def _trace_parameters(grid):
+    """Read the output clock independently of a local integrator's fine step."""
+    native = grid.name == "/dgtd"
+    attrs = grid.file.attrs if native else grid.attrs
+    result = {}
+    for key in ("Iterations", "dt"):
+        if key not in attrs:
+            raise ValueError(f"Missing {key} metadata for grid {grid.name}")
+        result[key] = attrs[key]
+    if native:
+        # Coupled native monitors sample once per host step. A run can
+        # legitimately change integration_dt when the matching profile changes.
+        for key, root_key in (("host_dt", "dt"), ("Iterations", "Iterations")):
+            if key in grid.attrs and not _values_equal(grid.attrs[key], result[root_key]):
+                raise ValueError(f"Inconsistent DGTD {key} in {grid.file.filename}")
+    elif "nrx" not in grid.attrs and "dgtd" not in grid:
+        raise ValueError(f"Missing nrx metadata for grid {grid.name}")
+    result["nrx"] = _receiver_count(grid)
+    return result
+
+
+def _guard_dgtd_deletion(output, grid_paths):
+    """A trace merge cannot replace a mesh, field solution or spectral result."""
+    if "dgtd" not in grid_paths:
+        return
+    copied = set()
+    for path in grid_paths:
+        grid = _grid_group(output, path)
+        for rxpath in receiver_catalogue(grid):
+            rx = grid[rxpath]
+            if receiver_recorded(rx):
+                copied.update(ds.name for ds in rx.values())
+        for name in _voltage_trace_paths(grid):
+            group = grid[name]
+            parent = name.split("/", 1)[0]
+            samples = _voltage_sample_count(
+                group, parent, _trace_parameters(grid)["Iterations"], output.filename
+            )
+            # A magnetic frill can store a raw endpoint beyond the merged trace.
+            if samples == group["Vtotal"].size:
+                copied.add(group["Vtotal"].name)
+
+    def omitted(name, obj):
+        if isinstance(obj, h5py.Dataset) and obj.name not in copied:
+            return obj.name
+
+    missing = output.visititems(omitted)
+    if missing is not None:
+        raise ValueError(
+            f"Cannot remove DGTD input {output.filename} because {missing} is not merged. "
+            "Keep the original files by omitting --remove-files or setting removefiles=False."
+        )
 
 
 def _values_equal(first, second):
@@ -233,9 +316,14 @@ def _voltage_time_offset(group, parent_name):
         "tls": "TimeVoltageOffset",
         "frills": "TimeOffset",
     }[parent_name]
-    value = float(group.attrs.get(attribute, 0.0))
+    declared = group.attrs.get(attribute, group.attrs.get("TimeSampleOffset"))
+    value = float(
+        group["Vtotal"].attrs.get("TimeSampleOffset", 0.0 if declared is None else declared)
+    )
     if not np.isfinite(value):
         raise ValueError(f"Invalid {attribute} metadata for {group.name}")
+    if declared is not None and not np.isclose(value, declared, rtol=1e-12, atol=1e-30):
+        raise ValueError(f"Inconsistent voltage time offset for {group.name}")
     return value
 
 
@@ -284,11 +372,16 @@ def _voltage_sample_count(group, parent_name, iterations, filename):
 
 
 def _validate_voltage_time_axis(group, parent_name, sample_count, dt, filename):
+    interval = float(group["Vtotal"].attrs.get("SampleInterval", dt))
+    if not np.isclose(interval, dt, rtol=1e-12, atol=0.0):
+        raise ValueError(f"Invalid SampleInterval metadata for {group.name}/Vtotal in {filename}")
     time_name = {
         "ports": "time",
         "tls": "time_voltage",
         "frills": "time",
     }[parent_name]
+    if parent_name == "tls" and time_name not in group:
+        time_name = "time"
     if time_name not in group:
         return
     dataset = group[time_name]
@@ -313,8 +406,8 @@ def _validate_voltage_traces(reference, candidate, grid_path, filename):
             f"Time-domain voltage outputs differ in grid {grid_path or '/'} of {filename}"
         )
 
-    iterations = int(reference.attrs["Iterations"])
-    dt = float(reference.attrs["dt"])
+    clock = _trace_parameters(reference)
+    iterations, dt = int(clock["Iterations"]), float(clock["dt"])
     for path in reference_paths:
         parent_name = path.split("/", maxsplit=1)[0]
         reference_count = _voltage_sample_count(
@@ -358,13 +451,21 @@ def _validate_voltage_traces(reference, candidate, grid_path, filename):
 
 
 def _validate_grid(reference, candidate, grid_path, filename):
-    for attribute in ("Iterations", "nrx", "dt"):
-        if attribute not in reference.attrs or attribute not in candidate.attrs:
-            raise ValueError(f"Missing {attribute} metadata for grid {grid_path or '/'}")
-        if not _values_equal(reference.attrs[attribute], candidate.attrs[attribute]):
+    parameters = _trace_parameters(reference)
+    other = _trace_parameters(candidate)
+    for attribute, value in parameters.items():
+        if not _values_equal(value, other[attribute]):
             raise ValueError(f"Inconsistent {attribute} for grid {grid_path or '/'} in {filename}")
 
-    nrx = int(reference.attrs["nrx"])
+    if grid_path == "dgtd":
+        for key in DG_GRID_ATTRIBUTES:
+            if not _values_equal(reference.attrs.get(key), candidate.attrs.get(key)):
+                raise ValueError(f"Inconsistent DGTD {key} in {filename}")
+        for key in DG_SHOT_ATTRIBUTES:
+            if (key in reference.attrs) != (key in candidate.attrs):
+                raise ValueError(f"Missing DGTD {key} metadata in one of the inputs")
+
+    nrx = int(parameters["nrx"])
     reference_receivers = receiver_catalogue(reference)
     candidate_receivers = receiver_catalogue(candidate)
     receiver_paths = {}
@@ -380,6 +481,10 @@ def _validate_grid(reference, candidate, grid_path, filename):
         else:
             candidate_path = match_receiver(reference_receivers[rxpath], candidate_receivers).path
         receiver_paths[rxpath] = candidate_path
+        # Older DGTD outputs always used the lowest-numbered owner.
+        trace = reference[rxpath].attrs.get("ReceiverTrace", "lowest")
+        if candidate[candidate_path].attrs.get("ReceiverTrace", "lowest") != trace:
+            raise ValueError(f"Inconsistent ReceiverTrace for {rxpath} in {filename}")
         _validate_position(
             candidate[candidate_path],
             "Position",
@@ -445,8 +550,8 @@ def _recording_selection(reference, receiver_mappings, outputfiles, grid_paths):
 def _validate_recorded_receivers(reference, receiver_mappings, outputfiles, grid_paths, selection):
     for grid_path in grid_paths:
         reference_grid = _grid_group(reference, grid_path)
-        iterations = int(reference_grid.attrs["Iterations"])
-        dt = float(reference_grid.attrs["dt"])
+        clock = _trace_parameters(reference_grid)
+        iterations, dt = int(clock["Iterations"]), float(clock["dt"])
         for rxpath in receiver_catalogue(reference_grid):
             flags, template = selection[(grid_path, rxpath)]
             if template is None:
@@ -502,7 +607,7 @@ def _position_group_paths(grid):
     """Return position-bearing source and receiver groups in stable order."""
 
     paths = []
-    for parent_name in ("srcs", "ports", "tls", "frills", "rxs"):
+    for parent_name in POSITION_PARENTS:
         if parent_name not in grid:
             continue
         parent = grid[parent_name]
@@ -511,6 +616,22 @@ def _position_group_paths(grid):
             if isinstance(group, h5py.Group) and "Position" in group.attrs:
                 paths.append(f"{parent_name}/{name}")
     return paths
+
+
+def _dg_columns(destination, source, attributes, count):
+    """Use variable-length strings for shot-dependent explanations and labels."""
+    for key in attributes:
+        if key not in source.attrs:
+            continue
+        value = source.attrs[key]
+        if key in ("start", "stop"):
+            # A first shot may use integer zero and later gates fractional seconds.
+            dtype = np.float64
+        elif isinstance(value, (str, bytes)):
+            dtype = h5py.string_dtype()
+        else:
+            dtype = np.asarray(value).dtype
+        destination.create_dataset(key, shape=(count,), dtype=dtype)
 
 
 def _create_trace_metadata(destination_grid, reference_grid, outputfiles):
@@ -525,9 +646,13 @@ def _create_trace_metadata(destination_grid, reference_grid, outputfiles):
         data=np.asarray([path.name for path in outputfiles], dtype=object),
         dtype=string_dtype,
     )
+    if reference_grid.name == "/dgtd":
+        _dg_columns(metadata, reference_grid, DG_SHOT_ATTRIBUTES, len(outputfiles))
 
     for path in _position_group_paths(reference_grid):
         group = metadata.require_group(path)
+        if path.split("/")[0] in DG_SOURCE_PARENTS:
+            _dg_columns(group, reference_grid[path], DG_SOURCE_ATTRIBUTES, len(outputfiles))
         if path.startswith("rxs/"):
             group.create_dataset("InputReceiverPath", shape=(len(outputfiles),), dtype=string_dtype)
             group.create_dataset("Name", shape=(len(outputfiles),), dtype=string_dtype)
@@ -541,8 +666,24 @@ def _write_trace_metadata(destination_grid, source_grid, index, filename, receiv
     """Write acquisition positions for one B-scan column."""
 
     metadata = destination_grid["trace_metadata"]
+    if source_grid.name == "/dgtd":
+        for key in DG_SHOT_ATTRIBUTES:
+            if key in source_grid.attrs:
+                metadata[key][index] = source_grid.attrs[key]
+        # An auto-scan may have no active exterior source on a particular shot.
+        for key, fill in (
+            ("interface_matching_nearest_source", ""),
+            ("interface_matching_clear_rows", -1),
+        ):
+            if key in source_grid.attrs:
+                if key not in metadata:
+                    dtype = h5py.string_dtype() if isinstance(fill, str) else np.int64
+                    metadata.create_dataset(
+                        key, shape=metadata["InputFiles"].shape, dtype=dtype, fillvalue=fill
+                    )
+                metadata[key][index] = source_grid.attrs[key]
     expected_paths = set()
-    for parent_name in ("srcs", "ports", "tls", "frills", "rxs"):
+    for parent_name in POSITION_PARENTS:
         if parent_name in metadata:
             expected_paths.update(
                 f"{parent_name}/{name}"
@@ -558,6 +699,12 @@ def _write_trace_metadata(destination_grid, source_grid, index, filename, receiv
     for path in expected_paths:
         source_path = receiver_paths.get(path, path)
         source = source_grid[source_path]
+        if path.split("/")[0] in DG_SOURCE_PARENTS:
+            for key in DG_SOURCE_ATTRIBUTES:
+                if (key in source.attrs) != (key in metadata[path]):
+                    raise ValueError(f"Inconsistent DGTD {key} metadata for {path} in {filename}")
+                if key in source.attrs:
+                    metadata[path][key][index] = source.attrs[key]
         if path.startswith("rxs/"):
             metadata[f"{path}/InputReceiverPath"][index] = source_path
             metadata[f"{path}/Name"][index] = source.attrs.get("Name", "")
@@ -580,8 +727,8 @@ def _write_trace_metadata(destination_grid, source_grid, index, filename, receiv
 def _create_voltage_outputs(destination_grid, reference_grid, outputfiles):
     """Create B-scan matrices for source-terminal total voltages."""
 
-    iterations = int(reference_grid.attrs["Iterations"])
-    dt = float(reference_grid.attrs["dt"])
+    clock = _trace_parameters(reference_grid)
+    iterations, dt = int(clock["Iterations"]), float(clock["dt"])
     metadata_attributes = (
         "Name",
         "ID",
@@ -634,6 +781,9 @@ def merge_files(outputfiles, merged_outputfile=None, removefiles=False):
     """Merges traces (A-scans) from multiple output files into one new file,
         then optionally removes the series of output files.
 
+    Coupled DGTD traces use the host sample clock and retain their /dgtd
+    namespace. Removal is refused if a DGTD input has any unmerged dataset.
+
     Args:
         outputfiles: list of output files to be merged.
         removefiles: boolean flag to remove individual output files after merge.
@@ -647,6 +797,8 @@ def merge_files(outputfiles, merged_outputfile=None, removefiles=False):
     if any(not filename.is_file() for filename in outputfiles):
         missing = [str(filename) for filename in outputfiles if not filename.is_file()]
         raise FileNotFoundError("Output file(s) not found: " + ", ".join(missing))
+    if removefiles and len({path.resolve() for path in outputfiles}) != len(outputfiles):
+        raise ValueError("Cannot remove input files when the merge includes duplicate paths")
 
     merged_outputfile = (
         Path(merged_outputfile)
@@ -662,7 +814,7 @@ def merge_files(outputfiles, merged_outputfile=None, removefiles=False):
     with h5py.File(outputfiles[0], "r") as reference:
         grid_paths = _output_grid_paths(reference)
         if not any(
-            int(_grid_group(reference, path).attrs.get("nrx", 0))
+            _receiver_count(_grid_group(reference, path))
             or _voltage_trace_paths(_grid_group(reference, path))
             for path in grid_paths
         ):
@@ -679,6 +831,8 @@ def merge_files(outputfiles, merged_outputfile=None, removefiles=False):
             with h5py.File(outputfile, "r") as source:
                 if _output_grid_paths(source) != grid_paths:
                     raise ValueError(f"Grid structure differs in {outputfile}")
+                if removefiles:
+                    _guard_dgtd_deletion(source, grid_paths)
                 for grid_path in grid_paths:
                     file_mapping[grid_path] = _validate_grid(
                         _grid_group(reference, grid_path),
@@ -697,14 +851,24 @@ def merge_files(outputfiles, merged_outputfile=None, removefiles=False):
         with atomic_output_path(merged_outputfile) as temporary, h5py.File(
             temporary, "w"
         ) as merged:
-            for name, value in reference.attrs.items():
-                merged.attrs[name] = value
-
             for grid_path in grid_paths:
                 source_grid = _grid_group(reference, grid_path)
                 destination_grid = merged.require_group(grid_path) if grid_path else merged
-                for name, value in source_grid.attrs.items():
-                    destination_grid.attrs[name] = value
+                if grid_path == "dgtd":
+                    # Mesh statistics and matching settings from one input
+                    # cannot describe the entire scan.
+                    for key in (
+                        *DG_GRID_ATTRIBUTES,
+                        "host_dt",
+                        "ReceiverOrder",
+                        "ReceiverOrderSchemaVersion",
+                        "ReceiverLayout",
+                    ):
+                        if key in source_grid.attrs:
+                            destination_grid.attrs[key] = source_grid.attrs[key]
+                else:
+                    destination_grid.attrs.update(source_grid.attrs)
+                destination_grid.attrs.update(_trace_parameters(source_grid))
                 destination_grid.attrs["MergedOutput"] = True
                 destination_grid.attrs["MergedOutputSchemaVersion"] = MERGED_OUTPUT_SCHEMA_VERSION
                 destination_grid.attrs[
@@ -788,7 +952,7 @@ def main(argv: list[str] | None = None) -> int:
         "--remove-files",
         action="store_true",
         default=False,
-        help="flag to remove individual output files after merge",
+        help="remove inputs after merging, refused for DGTD files containing unmerged datasets",
     )
     args = parser.parse_args(argv)
 

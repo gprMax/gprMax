@@ -143,6 +143,10 @@ the default example. The ``/dgtd`` attributes ``yee_electric_loss_rate`` and
 ``yee_electric_poles`` counts the electric polarization poles per shared
 edge. The material parameters appear in ``constitutive_axes_xyz``.
 
+Add a ``HertzianDipole`` or ``MagneticDipole`` to the subgrid to drive
+the DG fields at a point. See :doc:`dgtd_dipoles` for the source units
+and a scan using ``SrcSteps``.
+
 Add ``Rx``, ``RxArray`` or ``Snapshot`` to the subgrid to sample its
 element polynomials. Place probes on either side of a discontinuity to
 resolve both traces. A point exactly on an interface uses the first
@@ -156,9 +160,9 @@ Placing and meshing the box
 #. Place a single DGTD subgrid on the main Yee scene. Align every box
    face with a host grid plane. In the sphere example the faces at
    36 and 48 mm lie on host planes 12 and 16.
-#. Keep the Yee background homogeneous and isotropic
-   on the shared electric edges and in the one-cell
-   exterior layer. Electric and magnetic conductivities must be finite
+#. Use either a homogeneous isotropic background or
+   :ref:`two layers separated by a grid plane <dgtd-layers>`
+   at the interface. Electric and magnetic conductivities must be finite
    and nonnegative. For a dispersive background use the same material
    law on all DG elements touching a coupling face. Inside the box
    the DG mesh supplies the material.
@@ -302,7 +306,8 @@ Experimental support covers one family of Debye, Lorentz or Drude
 electric poles per homogeneous background. The high-frequency permittivity,
 permeability, conductivities and all pole parameters must agree across
 every face. A scatterer wholly inside the DG volume can have a different
-law. Keep material transitions and averaged Yee samples off the interface.
+law. Keep material transitions and averaged Yee samples off a dispersive
+interface.
 For a dispersive background both ``"auto"`` and ``"none"`` retain geometric
 Whitney coupling and advance polarization on each shared electric edge.
 The fitted spatial profiles exclude dispersive media, even when ``er``
@@ -415,6 +420,12 @@ on ``SubGridDGTD`` to choose the correction. The separate
      - Automatic
      - Automatic
      - —
+   * - ``"auto-scan"``
+     - 1–4
+     - Common
+     - Common
+     - Common
+     - —
    * - ``"none"``
      - 1
      - —
@@ -443,7 +454,8 @@ on ``SubGridDGTD`` to choose the correction. The separate
 In vacuum the default ``"auto"`` tries ``"broadband"`` first, then ``"compact"``,
 then ``"none"``. It checks all six faces and uses one profile for the
 whole box. A moving source can change the selection between shots on
-a reused mesh. For a controlled comparison, request a profile explicitly.
+a reused mesh. Use ``"auto-scan"`` to :ref:`choose a common profile across
+shots <dgtd-scan>`. For a controlled comparison, request a profile explicitly.
 The solver then reports an error if that profile cannot be used.
 
 .. code-block:: python

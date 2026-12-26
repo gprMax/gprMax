@@ -5,37 +5,10 @@ from copy import copy
 import numpy as np
 
 from gprMax.user_objects import cmds_multiuse as multi
-from gprMax.user_objects import cmds_singleuse as single
 from gprMax.user_objects.cmds_output import Snapshot
 
 from .field_monitors import FieldSnapshot, array_points, components
-
-
-def stepped_objects(objects, mode, index):
-    """Apply physical scan increments to private declarations once per model."""
-    offsets = {}
-    for obj in objects:
-        if isinstance(obj, (single.SrcSteps, single.RxSteps)):
-            step = np.asarray(obj.step_size, dtype=float)
-            if step.shape != (3,) or not np.isfinite(step).all() or step[mode.invariant_axis]:
-                raise ValueError("2D DGTD scan steps must be finite and in-plane")
-            offsets[type(obj)] = step * index
-    result = []
-    for obj in objects:
-        if isinstance(obj, (multi.HertzianDipole, multi.MagneticDipole)):
-            step = offsets.get(single.SrcSteps)
-        elif isinstance(obj, (multi.Rx, multi.RxArray)):
-            step = offsets.get(single.RxSteps)
-        else:
-            step = None
-        if step is not None:
-            obj = copy(obj)
-            for name in (
-                ("lower_point", "upper_point") if isinstance(obj, multi.RxArray) else ("point",)
-            ):
-                setattr(obj, name, tuple(np.asarray(getattr(obj, name)) + step))
-        result.append(obj)
-    return result
+from .point_sources import stepped_objects as stepped_objects
 
 
 def _point(op, xyz):

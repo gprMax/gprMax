@@ -117,25 +117,31 @@ def read_mesh(spec, dl=None, *, materials=(), export=False, targets=None):
             options["targets"] = str(path)
         if export:
             options["export"] = str(output.with_suffix(".msh"))
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-P",
-                str(Path(__file__).with_name("gmsh_reader.py")),
-                str(spec.geometry),
-                str(output),
-                json.dumps(options),
-            ],
-            capture_output=True,
-            text=True,
-            cwd=spec.geometry.parent if spec.geometry else tmp,
-        )
-        if result.returncode:
-            raise ValueError(f"Gmsh failed for {spec.geometry}: {result.stderr.strip()}")
-        with np.load(output, allow_pickle=False) as archive:
-            data = dict(archive)
+        if "step" in (spec.solid_cad or {}):
+            from .step_mesh import generate
+
+            data = generate(options, output, planar=False)
+        else:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-P",
+                    str(Path(__file__).with_name("gmsh_reader.py")),
+                    str(spec.geometry),
+                    str(output),
+                    json.dumps(options),
+                ],
+                capture_output=True,
+                text=True,
+                cwd=spec.geometry.parent if spec.geometry else tmp,
+            )
+            if result.returncode:
+                raise ValueError(f"Gmsh failed for {spec.geometry}: {result.stderr.strip()}")
+            with np.load(output, allow_pickle=False) as archive:
+                data = dict(archive)
+            if export:
+                data["msh_file"] = output.with_suffix(".msh").read_bytes()
         if export:
-            data["msh_file"] = output.with_suffix(".msh").read_bytes()
             # Virtual port guides may subsequently append nodes, cells and wall names.
             data["preview_counts"] = tuple(
                 len(data[k]) for k in ("vertices", "tet", "tri", "tri_names")
@@ -158,6 +164,7 @@ def read_mesh(spec, dl=None, *, materials=(), export=False, targets=None):
 class DGOperator:
     def __init__(self, mesh, spec, materials, wall_models, eps0, mu0):
         self.ref = ref = ReferenceTet(spec.order)
+        self.receiver_trace = getattr(spec, "receiver_trace", "lowest")
         self.vertices = mesh["vertices"]
         self.tets = mesh["tet"]
         self.physical_count = mesh.get("physical_count", len(self.tets))

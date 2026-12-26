@@ -1,0 +1,144 @@
+"""Physical scan offsets and weak point-current loads for DGTD."""
+
+from copy import copy
+
+import numpy as np
+
+from gprMax.user_objects import cmds_multiuse as multi
+from gprMax.user_objects import cmds_singleuse as single
+
+from .field_monitors import COMPONENTS, FieldLocator
+from .geometry import mass_matrices
+from .native_ports import _lift, _row
+
+
+def stepped_objects(objects, mode, index):
+    """Apply physical scan increments to private declarations once per model."""
+    offsets = {}
+    for obj in objects:
+        if isinstance(obj, (single.SrcSteps, single.RxSteps)):
+            step = np.asarray(obj.step_size, dtype=float)
+            if step.shape != (3,) or not np.isfinite(step).all():
+                raise ValueError("DGTD scan steps require three finite increments in metres")
+            if mode is not None and step[mode.invariant_axis]:
+                raise ValueError("2D DGTD scan steps must be finite and in-plane")
+            offsets[type(obj)] = step * index
+    if not offsets:
+        return objects
+    result = []
+    for obj in objects:
+        if isinstance(obj, (multi.HertzianDipole, multi.MagneticDipole)):
+            step = offsets.get(single.SrcSteps)
+        elif isinstance(obj, (multi.Rx, multi.RxArray)):
+            step = offsets.get(single.RxSteps)
+        else:
+            step = None
+        if step is not None:
+            obj = copy(obj)
+            for name in (
+                ("lower_point", "upper_point") if isinstance(obj, multi.RxArray) else ("point",)
+            ):
+                setattr(obj, name, tuple(np.asarray(getattr(obj, name)) + step))
+        result.append(obj)
+    return result
+
+
+def point_sources(op, objects, waveforms, dt, *, verlet=False):
+    """Compile once per shot. Only dipole scenes need a spatial search."""
+    sources = [o for o in objects if isinstance(o, (multi.HertzianDipole, multi.MagneticDipole))]
+    if not sources:
+        return []
+    locator = FieldLocator(op)
+    return [PointSource(locator, obj, waveforms, dt, verlet) for obj in sources]
+
+
+class PointSource:
+    """Current moment in A m (electric) or V m (magnetic), integrated over space.
+
+    With a unit waveform the weak load paired with any test function is
+    minus its value at the source. A point on a shared trace uses the mean
+    over the adjacent elements of the same medium.
+    """
+
+    def __init__(self, locator, obj, waveforms, dt, verlet):
+        op = locator.op
+        self.position = np.asarray(obj.point, dtype=float)
+        if self.position.shape != (3,) or not np.isfinite(self.position).all():
+            raise ValueError("DGTD dipoles require three finite coordinates in metres")
+        self.magnetic = isinstance(obj, multi.MagneticDipole)
+        self.component = ("H" if self.magnetic else "E") + obj.polarisation
+        if self.component not in COMPONENTS:
+            raise ValueError("DGTD dipole polarisation must be x, y or z")
+        self.dt = dt
+        self.start = 0.0 if obj.start is None else obj.start
+        self.stop = np.inf if obj.stop is None else obj.stop
+        if not np.isfinite(self.start) or self.start < 0 or not self.stop > self.start:
+            raise ValueError("Require nonnegative DGTD dipole start and a later stop")
+        if obj.waveform_id not in waveforms:
+            raise ValueError(f"Unknown DGTD dipole waveform {obj.waveform_id!r}")
+        self.wave = waveforms[obj.waveform_id]
+
+        _, cells, bary = locator.containing(self.position[None])
+        if not cells.size:
+            raise ValueError(f"DGTD dipole {self.position} is outside the meshed field volume")
+        locator.check_interior(cells, bary, f"DGTD dipole {self.position}")
+        self.elements = cells
+        basis = op.ref.basis(bary)
+        weight = np.linalg.solve(mass_matrices(op, cells), basis[..., None])[..., 0]
+        component = COMPONENTS.index(self.component)
+        # Verlet inserts before the constitutive midpoint solve, which
+        # supplies the directional correction to the reference inverse.
+        # Standalone loads follow the bulk update and use the exact axis.
+        if verlet:
+            inverse = op.medium[cells, component // 3]
+        else:
+            inverse = op.bulk.inverse_mass(cells)[:, component]
+        nodes = cells[:, None] * op.n + np.arange(op.n)
+        self.row = _row(6 * nodes + component, -weight * inverse[:, None] / len(cells), op.size)
+
+    def check_pml(self, op, pml_nodes):
+        if len(pml_nodes) and np.intersect1d(self.elements, pml_nodes // op.n).size:
+            raise ValueError(f"DGTD dipole {self.position} overlaps a PML element")
+
+    def bind(self, backend, rhs):
+        """Keep device arrays on the solver instance, separate from reused geometry."""
+        source = copy(self)
+        source.add = _lift(backend, rhs, self.row)
+        return source
+
+    def value(self, time):
+        if self.start <= time <= self.stop:
+            return self.wave.calculate_value(time - self.start, self.dt)
+        return 0.0
+
+    def drive(self, time, step=0.0):
+        """Instantaneous RK drive or mean over an AB interval or Verlet shear."""
+        if not step:
+            return self.value(time)
+        left, right = max(time, self.start), min(time + step, self.stop)
+        if right <= left:
+            return 0.0
+        # A two-point Gauss rule integrates a cubic on the active interval.
+        midpoint = (left + right) / 2
+        radius = (right - left) * (3**0.5 / 6)
+        return (
+            (right - left)
+            / (2 * step)
+            * (self.value(midpoint - radius) + self.value(midpoint + radius))
+        )
+
+    def stage(self, time, step=0.0):
+        self.add(self.drive(time, step))
+
+    def write(self, group, index):
+        source = group.create_group(f"point_sources/src{index}")
+        source.attrs.update(
+            Position=self.position,
+            component=self.component,
+            waveform=self.wave.ID,
+            start=self.start,
+            stop=self.stop,
+            normalization="integrated current moment",
+            units="V m" if self.magnetic else "A m",
+        )
+        source.create_dataset("elements", data=self.elements)

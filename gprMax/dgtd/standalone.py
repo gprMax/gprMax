@@ -24,6 +24,7 @@ from .mesh_output import MeshOutput
 from .native_pml import NativePML
 from .operator import DGOperator, read_mesh
 from .plane_wave import bind_plane_waves
+from .point_sources import point_sources, stepped_objects
 from .rk4 import RK_C, RK4Stepper
 from .user_objects import native_objects
 
@@ -37,10 +38,13 @@ def _objects(scene):
         *scene.output_objects,
         *scene.dgtd_domain.children,
     ]
+    children.extend(scene.dgtd_domain.step_materials(children))
     accepted = (
         *native_objects(),
         single.DomainMode,
         single.TimeWindow,
+        single.RxSteps,
+        single.SrcSteps,
         single.Title,
         single.OutputDir,
         single.OMPThreads,
@@ -54,8 +58,6 @@ def _objects(scene):
         multi.SurfaceImpedance,
         multi.Waveform,
     )
-    if scene.dgtd_domain.p2 is not None and np.isposinf(scene.dgtd_domain.p2).any():
-        accepted += (single.SrcSteps, single.RxSteps, multi.HertzianDipole, multi.MagneticDipole)
     for obj in children:
         if type(obj) not in accepted:
             raise ValueError(f"Unsupported standalone DGTD object: {type(obj).__name__}")
@@ -125,6 +127,10 @@ def _advance(backend, op, medium, children, pml, h5):
     waveforms = {wave.ID: wave for wave in medium.waveforms}
     ports = NativePorts(children, op, backend, state, rhs, dt, steps, waveforms, integration_dt=h)
     absorber_nodes = ports.assert_outside_pml(op, pml.node_ids)
+    dipoles = point_sources(op, children, waveforms, h)
+    for source in dipoles:
+        source.check_pml(op, absorber_nodes)
+    dipoles = [source.bind(backend, rhs) for source in dipoles]
     incident = bind_plane_waves(
         children,
         op,
@@ -143,7 +149,7 @@ def _advance(backend, op, medium, children, pml, h5):
         steps,
         incident,
         pml_nodes=absorber_nodes,
-        other_sources=ports.has_port_source,
+        other_sources=ports.has_port_source or bool(dipoles),
         incident_floor_db=medium.rcs_incident_floor_db,
         nthreads=getattr(backend, "threads", 1),
     )
@@ -167,10 +173,15 @@ def _advance(backend, op, medium, children, pml, h5):
     monitors = (
         pilot.bind(backend)
         if pilot is not None
-        else FieldMonitors(op, backend, state, children, dt, steps, directory)
+        else FieldMonitors(
+            op, backend, state, children, dt, steps, directory, pml_nodes=absorber_nodes
+        )
     )
     if plan:
         ports.assign_fast_elements(op, plan)
+        for source in dipoles:
+            plan.strides[source.elements] = 1
+    drives_on_mesh = [*incident, *dipoles]
     # Bind material groups only after terminal gaps have been assigned to
     # the fine tier, so polarization and fields always advance together.
     bulk = op.bulk.bind(backend, op, state, rhs, plan) if op.bulk.blocks else None
@@ -184,11 +195,10 @@ def _advance(backend, op, medium, children, pml, h5):
         ports.bind_interval_fields(backend, stepper.mean)
         for port in ports.networks:
             port.bind_ab(backend, stepper)
-        if ports.all or incident:
-
+        if ports.all or drives_on_mesh:
             def interval():
                 nonlocal rk_time
-                for wave in incident:
+                for wave in drives_on_mesh:
                     wave.stage(rk_time, h)
                 ports.interval(rk_time, h)
                 rk_time += h
@@ -205,7 +215,7 @@ def _advance(backend, op, medium, children, pml, h5):
         if plan.steps > 1:
             logger.info("DGTD LTS: %d of %d tetrahedra use a step above h=%g s", slow, op.k, h)
     integrator = RK4Stepper(
-        maxwell, rk, ports, incident, bulk, dynamic_wall=bool(op.history_size), pml=pml_stage
+        maxwell, rk, ports, drives_on_mesh, bulk, dynamic_wall=bool(op.history_size), pml=pml_stage
     )
 
     def tick():
@@ -219,7 +229,7 @@ def _advance(backend, op, medium, children, pml, h5):
         from .convergence import ConvergenceMonitor
 
         stopping = ConvergenceMonitor(
-            medium.convergence, op, backend, ports, incident, ntff, monitors, dt, steps
+            medium.convergence, op, backend, ports, incident, ntff, monitors, dt, steps, dipoles
         )
     # Keep small command buffers in flight. Snapshot and convergence reads
     # synchronise only when they need the shared device arrays.
@@ -239,14 +249,17 @@ def _advance(backend, op, medium, children, pml, h5):
 
     def drives(index):
         start = (first + index) * dt
+        row = []
         if plan:
-            row = []
             for _ in range(plan.steps):
+                row.extend(source.drive(start, h) for source in dipoles)
                 row.extend(port.interval_drive(start, h) for port in ports.lumped)
                 start += h
             return row
-        from .rk4 import RK_C
-        return [port.stage_drive(start + c*h) for c in RK_C for port in ports.lumped]
+        for c in RK_C:
+            row.extend(source.drive(start + c * h) for source in dipoles)
+            row.extend(port.stage_drive(start + c * h) for port in ports.lumped)
+        return row
 
     tic = perf_counter()
     for i in range(steps):
@@ -270,7 +283,9 @@ def _advance(backend, op, medium, children, pml, h5):
 
             try_graph = False
             first = i
-            graph = driven(backend, advance, drives if ports.lumped else None, steps-1-i)
+            graph = driven(
+                backend, advance, drives if dipoles or ports.lumped else None, steps - 1 - i
+            )
             rk_time = time
         if graph is None:
             advance()
@@ -299,6 +314,8 @@ def _advance(backend, op, medium, children, pml, h5):
         for monitor in ntff.monitors.values():
             monitor.window = monitor.window[:count]
     ports.write_hdf5(h5, count)
+    for index, source in enumerate(dipoles, 1):
+        source.write(h5["dgtd"], index)
     monitors.write(h5, count)
     study = getattr(medium, "study", None)
     selections = (
@@ -515,6 +532,7 @@ def run_domain(scene, model_config, cached_mesh=None):
 
         model_config.mode = spec.mode.mode
         return run_domain_2d(region, spec, medium, children, model_config, solver, cached_mesh)
+    children = stepped_objects(children, None, model_config.model_num)
     plan = _prepare(spec, medium, children, cached_mesh=cached_mesh)
     if (
         region.solver.mesh_refinement
@@ -536,8 +554,11 @@ def run_domain(scene, model_config, cached_mesh=None):
         region.id, mesh, spec, op, medium.materials, medium.surface_impedance_models
     )
     if config.sim_config.geometry_only:
+        waveforms = {w.ID: w for w in medium.waveforms}
+        for source in point_sources(op, children, waveforms, plan.dt):
+            source.check_pml(op, pml.node_ids)
         msh_path = path.with_suffix(".dgtd.msh")
-        mesh_output.write_preview(msh_path)
+        mesh_output.write_preview(msh_path, dt=plan.dt)
         logger.info("Written DGTD geometry: %s and %s", msh_path, msh_path.with_suffix(".vtkhdf"))
         return mesh
     logger.info(

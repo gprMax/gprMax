@@ -3,7 +3,7 @@
 import numpy as np
 
 
-def _drive_end(ports, waves, times, tolerance):
+def _drive_end(ports, waves, times, tolerance, dipoles=()):
     """Latest significant prescribed sample, including propagation across the TF/SF box."""
     def last(times, values):
         envelope = np.abs(values)
@@ -23,6 +23,12 @@ def _drive_end(ports, waves, times, tolerance):
             end = max(end, port.stop)
         else:
             end = max(end, last(times, [drive(t) for t in times]))
+    for source in dipoles:
+        if np.isfinite(source.stop):
+            end = max(end, source.stop)
+        elif source.start <= times[-1]:
+            fine = np.arange(source.start, times[-1] + source.dt / 2, source.dt)
+            end = max(end, last(fine, [source.value(t) for t in fine]))
     for wave in waves:
         local = np.arange(len(wave.table)) * wave.dt
         travel = np.dot(wave.hi - wave.lo, abs(wave.direction)) / wave.speed
@@ -38,7 +44,8 @@ def _relative_change(norm, previous_norm, difference):
 
 
 class ConvergenceMonitor:
-    def __init__(self, spec, op, backend, ports, waves, ntff, probes, dt, steps):
+
+    def __init__(self, spec, op, backend, ports, waves, ntff, probes, dt, steps, dipoles=()):
         self.spec, self.dt = spec, dt
         self.surfaces = list(ntff.monitors.values())
         self.modal = ports.modal
@@ -64,8 +71,12 @@ class ConvergenceMonitor:
         interval = spec.interval or 1 / positive.min()
         self.stride = max(1, int(np.ceil(interval / dt)))
         times = np.arange(steps) * dt
-        self.eligible = max(spec.min_time, max(probes.snapshots, default=0) * dt,
-                            _drive_end(ports, waves, times, 0.1 * min(spec.dft_tolerance, np.sqrt(spec.energy_tolerance))))
+        tolerance = 0.1 * min(spec.dft_tolerance, np.sqrt(spec.energy_tolerance))
+        self.eligible = max(
+            spec.min_time,
+            max(probes.snapshots, default=0) * dt,
+            _drive_end(ports, waves, times, tolerance, dipoles),
+        )
         self.mass = op.ref.mass
         det = np.abs(np.linalg.det(op.xyz[:, 1:] - op.xyz[:, :1]))
         self.curved = getattr(op, "curved", None)

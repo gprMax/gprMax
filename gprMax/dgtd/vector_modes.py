@@ -19,6 +19,29 @@ from .port_symmetry import ApertureSymmetry, PlanarGroup
 from .reference import Simplex, bernstein, multiindices
 
 
+def _candidate_count(xp, values, center, half_loss, count, current, dimension):
+    """Expand nearest-root searches to cover a lossy material's expected branches.
+
+    The distance to the kth rightmost candidate only sets the real span.
+    Include the imaginary spread of the bulk wavenumbers too. This estimates
+    a search window, not a spectral bound for arbitrary inhomogeneous rims.
+    """
+    if half_loss == 0:
+        return current
+    finite = values[xp.isfinite(values)]
+    if len(finite) >= count:
+        cutoff = xp.sort(finite.real)[-count]
+        radius = xp.hypot(center.real - cutoff, half_loss)
+        if bool(xp.max(xp.abs(finite - center)) >= radius * (1 - 1e-10)):
+            return current
+    # Limit the batched SVD workspace for large cuts. A small residual
+    # cannot certify that the requested set of modes was found.
+    limit = min(dimension - 2, max(64, count + 16))
+    if current >= limit:
+        raise ValueError("The port eigensolver could not cover the material loss range")
+    return min(2 * current, limit)
+
+
 def port_order(value, field_order):
     """Nq has polynomial superdegree q on the reference triangle and needs at least a Pq trace."""
     if isinstance(value, str):
@@ -341,7 +364,7 @@ class ApertureFEM:
         i, j = np.broadcast_arrays(rows[:, :, None], cols[:, None, :])
         return sparse.coo_matrix((local.ravel(), (i.ravel(), j.ravel())), shape=shape).tocsc()
 
-    def solve(self, frequency, count, residual_tolerance=1e-7):
+    def solve(self, frequency, count, residual_tolerance=1e-7, *, mode_solver="cpu"):
         omega = 2 * np.pi * frequency
         if self.frequency_tensors is None:
             eps = np.repeat(
@@ -405,20 +428,43 @@ class ApertureFEM:
         ]
         if lhs.shape[0] < count + 1:
             raise ValueError("Refine the port aperture to resolve the requested modes")
-        target = k2 * np.max((eps[:, :, None] * mu[:, None, :]).real) * 1.03 + 0.01
-        if lhs.shape[0] < max(90, count + 4):
+        # A purely real shift can miss the dominant branch of an anisotropic
+        # lossy guide, even if every computed pair has a tiny residual. Centre
+        # the search over the range of complex material wavenumbers squared.
+        material_k2 = k2 * eps[:, :, None] * mu[:, None, :]
+        target = material_k2.real.max() * 1.03 + 0.01
+        center = target + 0.5j * (material_k2.imag.min() + material_k2.imag.max())
+        half_loss = 0.5 * np.ptp(material_k2.imag)
+        if mode_solver == "cuda":
+            from .cuda_port_modes import solve_port_modes
+
+            transverse = int(np.searchsorted(self.free, ne))
+            values, vectors = solve_port_modes(
+                lhs, rhs, transverse, center, count, residual_tolerance, half_loss
+            )
+        elif mode_solver != "cpu":
+            raise ValueError("mode_solver must be 'cpu' or 'cuda'")
+        elif lhs.shape[0] < max(90, count + 4):
             values, vectors = linalg.eig(lhs.toarray(), rhs.toarray())
         else:
-            lu = splu((lhs - target * rhs).astype(complex, copy=False))
+            lu = splu((lhs - center * rhs).astype(complex, copy=False))
             op = LinearOperator(lhs.shape, matvec=lambda x: lu.solve(rhs @ x), dtype=complex)
-            roots, vectors = eigs(
-                op,
-                k=min(count + 4, lhs.shape[0] - 2),
-                which="LM",
-                tol=1e-10,
-                v0=np.random.default_rng(0).normal(size=lhs.shape[0]),
-            )
-            values = target + 1 / roots
+            candidates = min(count + 4, lhs.shape[0] - 2)
+            while True:
+                roots, vectors = eigs(
+                    op,
+                    k=candidates,
+                    which="LM",
+                    tol=1e-10,
+                    v0=np.random.default_rng(0).normal(size=lhs.shape[0]),
+                )
+                values = center + 1 / roots
+                needed = _candidate_count(
+                    np, values, center, half_loss, count, candidates, lhs.shape[0]
+                )
+                if needed == candidates:
+                    break
+                candidates = needed
         good = np.flatnonzero(np.isfinite(values) & (np.abs(values) < 1e12 * max(1, target)))
         order = good[np.argsort(-values[good].real, kind="stable")[:count]]
         if len(order) < count:

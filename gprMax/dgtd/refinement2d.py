@@ -67,7 +67,7 @@ class Pilot2D:
         # chasing a changing element centroid on successive pilot meshes.
         for row, cell in enumerate(self.marked):
             for face in range(3):
-                if self.op.walls.get((cell, face)) in ("pec", "pmc"):
+                if self.op.walls.get((cell, face)) not in (None, "yee"):
                     points[row] = self.op.uv[cell, self.op.ref.faces[face]].mean(axis=0)
                     break
         local = cKDTree(base.xyz.mean(axis=1)).query(points)[1]

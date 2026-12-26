@@ -81,18 +81,16 @@ class YeeCoupling2D(YeeCoupling):
                 raise ValueError(
                     "DGTD needs one exterior Yee cell before each in-plane boundary or PML"
                 )
-        background = self._background(grid)
+        background = self._background(grid, op)
         self.electric_poles = pole_matrices(background)
-        if not self._same_face_medium(op, background):
+        if self.layer is None and not self._same_face_medium(op, background):
             raise ValueError(
                 "2D DGTD needs the same material properties and electric poles on both "
                 "sides of every coupling edge"
             )
-        eps, mu = op.bulk.eps0 * background.er, op.bulk.mu0 * background.mr
-        self.electric_loss, self.magnetic_loss = background.se / eps, background.sm / mu
-
         edges, mass, lift = self._trace_matrices(op, corners, dl)
         self.edge_ids = _field_indices(edges, grid.Ex.shape)
+        eps = self._electric_storage(grid, background, op.bulk.eps0)
         # A corner vertex touches one DG and three exterior cells. Every
         # other shared electric sample has half its dual area in the DG box.
         area = dl.prod()
@@ -104,9 +102,13 @@ class YeeCoupling2D(YeeCoupling):
         self.e_mass = eps * area * fraction
         hkeys, fraction = self._magnetic_samples(edges)
         self.h_ids = _field_indices(hkeys, grid.Hx.shape)
+        mu = self._magnetic_storage(grid, background, op.bulk.mu0)
         self.h_mass = mu * area * fraction
         self._split_faraday(edges, hkeys, grid, mu)
-        candidates, reason = matching_candidates(spec, dl, grid.dt, background)
+        if self.layer is None:
+            candidates, reason = matching_candidates(spec, dl, grid.dt, background)
+        else:
+            candidates, reason = self.layer.matching(self.requested_profile)
         self._select_storage(grid, candidates, reason, start, stop, YeeStorage2D)
         if self.storage is not None:
             # Change both halves of Faraday before taking its mass adjoint.

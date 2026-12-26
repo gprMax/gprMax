@@ -34,6 +34,7 @@ from .dgtd.user_objects import (
     DGTDMeshRefinement,
     DGTDSolver,
     GmshGeometry,
+    STEPGeometry,
     SubGridDGTD,
 )
 from .eigenmode_config import EigenmodeTrackingConfig

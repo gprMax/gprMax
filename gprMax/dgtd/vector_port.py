@@ -341,6 +341,7 @@ class VectorPort:
                 return eps[:, [*axes, axis]], mu[:, [*axes, axis]]
 
         self.element_order = port_order(p.get("element_order", "auto"), op.ref.order)
+        self.mode_solver = p.get("mode_solver", "cpu")
         nodes_xyz = _face_nodes(op, k, f, axis, lo[axis], tol)
         cut = None if nodes_xyz is None else nodes_xyz[..., axes]
         fem = ApertureFEM(
@@ -355,6 +356,8 @@ class VectorPort:
             geometry=cut,
         )
         self.geometry_order = op.geometry_order
+        self.mode_unknowns = len(fem.free)
+        self.transverse_unknowns = int(np.searchsorted(fem.free, fem.ne))
         self.elements = np.unique(k)
         # The backing includes every potential launch face and its PML, even
         # for a passive port whose launch sheet need not be explicitly meshed.
@@ -428,6 +431,17 @@ class VectorPort:
         selection = np.array(self.indices) - 1
         ntrack = self.indices[-1]
         count = min(ntrack + max(1, config.extra_candidates), len(fem.free) - 1)
+        if self.mode_solver == "cuda":
+            from .cuda_port_modes import DIRECT_LIMIT, mode_capacity
+
+            count = min(count, mode_capacity(self.transverse_unknowns))
+            self.mode_algorithm = (
+                "transverse-direct"
+                if self.transverse_unknowns <= DIRECT_LIMIT
+                else "transverse-refined-arnoldi"
+            )
+        else:
+            self.mode_algorithm = "dense" if self.mode_unknowns < max(90, count + 4) else "arpack"
         if count < ntrack:
             raise ValueError("Refine the aperture mesh for the requested mode count")
         # Include neighbouring modes before basis selection, even for a one-mode port.
@@ -451,7 +465,7 @@ class VectorPort:
                     "Vector port exceeded its solve budget; increase tracking_config.max_solves"
                 )
             frame = fem.track(
-                fem.solve(hz, count, config.residual_tolerance),
+                fem.solve(hz, count, config.residual_tolerance, mode_solver=self.mode_solver),
                 last,
                 gap=gap,
                 subspace_margin=config.subspace_margin,
@@ -582,6 +596,10 @@ class VectorPort:
     def write_diagnostics(self, group):
         group.attrs.update(
             CrossSectionFEMOrder=self.element_order,
+            CrossSectionModeSolver=self.mode_solver,
+            CrossSectionModeAlgorithm=self.mode_algorithm,
+            CrossSectionUnknowns=self.mode_unknowns,
+            CrossSectionTransverseUnknowns=self.transverse_unknowns,
             CrossSectionGeometryOrder=self.geometry_order,
             CrossSectionElement=f"Nedelec-{self.element_order} / P{self.element_order}",
         )

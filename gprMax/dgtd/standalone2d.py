@@ -105,7 +105,12 @@ def _prepare(spec, materials, objects, cached=None, targets=None):
     medium = copy(materials)
     medium.materials, medium.waveforms = list(materials.materials), []
     if cached is None:
-        mesh = read_mesh_2d(spec, materials=medium.materials, targets=targets)
+        mesh = read_mesh_2d(
+            spec,
+            materials=medium.materials,
+            targets=targets,
+            wall_models=medium.surface_impedance_models,
+        )
     else:
         mesh = cached
         register_axes(spec, medium.materials)
@@ -133,6 +138,10 @@ def _prepare(spec, materials, objects, cached=None, targets=None):
     if window.time is not None:
         medium.dt = window.time / (medium.iterations - 1)
     dt = medium.dt / ticks
+    if op.wall_samples:
+        for law in op.wall_models.values():
+            if law.order:
+                law.discretise(dt)  # Check passivity over the warped discrete band.
     strides = None if spec.time_integrator == "rk4" else dyadic_strides(limits, dt, ticks)
     for obj in objects:
         if isinstance(obj, multi.Waveform):
@@ -287,7 +296,7 @@ def run_domain_2d(region, spec, medium, children, model_config, solver, cached_m
     _bind(plan, objects)
     plan.ports.export(model_config.output_file_path)
     if config.sim_config.geometry_only:
-        write_preview_2d(path.with_suffix(".dgtd.msh"), op.mesh, spec)
+        write_preview_2d(path.with_suffix(".dgtd.msh"), op.mesh, spec, op=op, dt=plan.dt)
         return op.mesh
     logger.info(
         "%s DGTD P%d Q%d, %d triangles, %d samples, dt=%g s, %s",
@@ -307,7 +316,7 @@ def run_domain_2d(region, spec, medium, children, model_config, solver, cached_m
                 dt=medium.dt, Iterations=medium.iterations, Title=medium.title, Mode=op.mode.mode
             )
             group = h5.create_group("dgtd")
-            write_mesh_2d(group, op.mesh)
+            write_mesh_2d(group, op.mesh, op.wall_models)
             backend = {"cpu": "OpenMP", "cuda": "CUDA", "metal": "Metal"}[solver]
             group.attrs.update(
                 id=region.id,

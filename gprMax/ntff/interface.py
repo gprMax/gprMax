@@ -807,6 +807,8 @@ def validate_ntff_source_enclosure(model, grid) -> None:
 
                 drives = (
                     *PLANE_WAVES,
+                    multi.HertzianDipole,
+                    multi.MagneticDipole,
                     multi.VoltageSource,
                     multi.TransmissionLine,
                     multi.NetworkExcitation,

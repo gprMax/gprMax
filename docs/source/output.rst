@@ -937,6 +937,63 @@ Within each individual ``frill`` group are the following datasets:
   ``incident_relative_dB``/``cells_per_minimum_wavelength`` diagnostics have
   the same meaning as the corresponding ``tl`` datasets.
 
+.. _dgtd-bscan-merge:
+
+Merging B-scans with DGTD
+-------------------------
+
+Run ``outputfiles_merge`` on the numbered HDF5 files from a standalone
+or coupled DGTD scan. This works in 3D and in 2D TM or TE. By default the
+utility keeps the original A-scans. Each column in a merged trace represents
+one input file. The merger preserves real receiver time histories and
+terminal ``Vtotal`` traces. It leaves mesh arrays, final fields, spectra,
+NTFF results and study data in the original files. If a DGTD input contains
+any dataset outside the copied traces, ``--remove-files`` or
+``removefiles=True`` raises an error before replacing the destination or
+deleting any input.
+
+For the coupled example in :doc:`dgtd_dipoles`, the following reads both
+the native probe and the Yee probe.
+
+.. code-block:: python
+
+    from gprMax.toolboxes.Utilities.outputfiles_merge import get_output_data, merge_files
+
+    path = merge_files(["scan1.h5", "scan2.h5", "scan3.h5"])
+    inner, dt, t0 = get_output_data(path, 1, "Ez", grid_path="/dgtd", return_time_offset=True)
+    outer, host_dt, host_t0 = get_output_data(path, 1, "Ez", return_time_offset=True)
+
+Standalone receiver histories and Yee histories use ``/rxs``.
+A coupled DGTD receiver uses ``/dgtd/rxs``. A scan can record only one
+of these sets. Terminal voltages use the corresponding ``ports`` or
+``tls`` paths, for example ``grid_path="/dgtd", trace_group="tls/tl1"``
+with ``rxcomponent="Vtotal"``.
+
+Sample ``i`` has time ``t0 + i * dt`` in seconds. Use each trace's
+``SampleInterval`` and ``TimeSampleOffset``. DGTD electric and magnetic
+probes share the same time origin. Yee magnetic fields can have a
+half-step offset. The merger checks that each trace has the same clock
+across shots and preserves its offset. A raw coupled file stores the fine
+solver step in ``/dgtd`` attribute ``dt``. Its probes and terminals use
+``host_dt``. In the merged file ``/dgtd`` attribute ``dt`` gives this
+output interval.
+
+The ``trace_metadata`` group under each grid records the ordered filenames
+and ``rxs/rxN/Position`` in metres for every shot. Under
+``/dgtd/trace_metadata``, ``point_sources/srcN/Position`` and
+``line_sources/srcN/Position`` give native source coordinates for 3D and
+2D respectively, including standalone runs. Coupled scans record
+``interface_matching_requested``, ``interface_matching``,
+``interface_matching_reason`` and ``integration_dt`` per shot.
+Automatic matching can select a different profile or fine step as
+the source moves. For ``auto-scan``, ``interface_matching`` records
+the common profile and ``interface_matching_per_shot`` records each
+shot's individual choice. ``interface_matching_limiting_shot`` identifies
+the shot that constrained the common choice. When clearance data are
+available, ``interface_matching_nearest_source`` names the closest Yee
+source and ``interface_matching_clear_rows`` gives its clearance. An
+empty name and a value of -1 mark shots without a source in these columns.
+
 .. _tl-port-output:
 
 Transmission-line S11 and impedance output

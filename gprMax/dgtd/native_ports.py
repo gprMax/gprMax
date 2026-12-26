@@ -646,6 +646,8 @@ class NativePorts:
 
         self.additional_drive = bool(
             self.lumped
+            or by_type.get("HertzianDipole")
+            or by_type.get("MagneticDipole")
             or any(p.drive_id for p in self.networks)
             or any(isinstance(o, PLANE_WAVES) for o in objects)
         )

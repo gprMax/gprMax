@@ -406,4 +406,11 @@ def test_transverse_transform_symbol_and_constants(edge_matching):
 
 @pytest.mark.unit
 def test_public_profiles():
-    assert g.dgtd.INTERFACE_MATCHING == ("auto", "none", "compact", "broadband", "broadband-phase")
+    assert g.dgtd.INTERFACE_MATCHING == (
+        "auto",
+        "auto-scan",
+        "none",
+        "compact",
+        "broadband",
+        "broadband-phase",
+    )

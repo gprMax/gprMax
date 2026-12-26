@@ -42,6 +42,8 @@ class TriangleMesh:
     msh_file: bytes
     spec: _RegionSpec
     refinement: dict | None = None
+    step_assembly: str | None = None
+    step_cache_hit: bool = False
 
     @property
     def tri(self):
@@ -100,6 +102,10 @@ def _generate(spec, options, targets, uv):
             if len(marks):
                 options["targets"] = str(inputs.with_suffix(".npy"))
                 np.save(options["targets"], marks, allow_pickle=False)
+        if "step" in (spec.solid_cad or {}):
+            from .step_mesh import generate
+
+            return generate(options, output, planar=True)
         inputs.write_text(json.dumps(options, default=lambda obj: obj.tolist()))
         worker = Path(__file__).with_name("planar_cad.py")
         result = subprocess.run(
@@ -168,7 +174,9 @@ def _map_names(names, mapping, kind):
     return np.array([mapping.get(name, name) for name in unique], dtype=str)[indices]
 
 
-def read_mesh_2d(spec: _RegionSpec, *, dl=None, materials=(), targets=None) -> TriangleMesh:
+def read_mesh_2d(
+    spec: _RegionSpec, *, dl=None, materials=(), targets=None, wall_models=()
+) -> TriangleMesh:
     """Build an oriented planar mesh, mapping physical names to material and wall IDs.
 
     dl is the host spacing in xyz metres. Optional pilot targets contain an
@@ -214,7 +222,10 @@ def read_mesh_2d(spec: _RegionSpec, *, dl=None, materials=(), targets=None) -> T
     _orient(points, tri, data["bary"])
     media = _map_names(data["tri_group"], mapped_materials(spec), "surface")
     labels = _map_names(data["edge_group"], boundaries, "curve")
-    if unknown := set(labels) - {"pec", "pmc", "interface", "yee"}:
+    allowed = {"pec", "pmc", "interface", "yee", *wall_models}
+    allowed.update((spec.solid_cad or {}).get("impedance_walls", ()))
+    allowed.update(model.ID for model in spec.boundaries.values() if hasattr(model, "ID"))
+    if unknown := set(labels) - allowed:
         raise ValueError(f"Unsupported planar DGTD edge conditions: {sorted(unknown)}")
     if outer != "yee" and "yee" in labels:
         raise ValueError("A Yee boundary requires a DGTD subgrid")
@@ -236,10 +247,12 @@ def read_mesh_2d(spec: _RegionSpec, *, dl=None, materials=(), targets=None) -> T
         str(data["gmsh_version"]),
         data["msh_file"],
         spec,
+        step_assembly=str(data["step_assembly"]) if "step_assembly" in data else None,
+        step_cache_hit=data.get("step_cache_hit", False),
     )
 
 
-def write_mesh_2d(group, mesh: TriangleMesh):
+def write_mesh_2d(group, mesh: TriangleMesh, wall_models=None):
     """Write placed xyz vertices, cell and boundary connectivity and label tables."""
     spec = mesh.spec
     imported = spec.geometry and spec.geometry.suffix.lower() == ".msh"
@@ -269,8 +282,23 @@ def write_mesh_2d(group, mesh: TriangleMesh):
     )
     if mesh.mesh_sizing is not None:
         group.attrs.update(mesh_mode="physics", mesh_sizing=json.dumps(mesh.mesh_sizing))
+    if wall_models:
+        from gprMax.impedance_surfaces import surface_impedance_model_to_geometry_metadata
+
+        group.attrs["impedance_sha256"] = json.dumps(
+            {name: model.model_hash for name, model in wall_models.items()}
+        )
+        group["impedance_models"] = json.dumps(
+            {
+                name: surface_impedance_model_to_geometry_metadata(model)
+                for name, model in wall_models.items()
+            }
+        )
     if spec.solid_cad is not None:
         group.attrs["cad_model"] = json.dumps(spec.solid_cad, default=lambda obj: obj.tolist())
+    if mesh.step_assembly:
+        group.attrs.update(step_assembly=mesh.step_assembly, step_cache_hit=mesh.step_cache_hit)
+        group.attrs["geometry"] = spec.solid_cad["step"]["path"]
     compress = dict(compression="gzip", shuffle=True)
     xyz = group.create_dataset("vertices", data=mesh.vertices, **compress)
     xyz.attrs["units"] = "m"
@@ -289,7 +317,9 @@ def write_mesh_2d(group, mesh: TriangleMesh):
             dataset.attrs["barycentric_nodes"] = bary
 
 
-def write_preview_2d(path, mesh: TriangleMesh, spec: _RegionSpec, *, yee_grid=None):
+def write_preview_2d(
+    path, mesh: TriangleMesh, spec: _RegionSpec, *, yee_grid=None, op=None, dt=None
+):
     """Publish the Gmsh model and its placed VTKHDF triangle and curve preview."""
     # Q1–Q3 Gmsh and VTK triangles/curves share corner-first edge ordering.
     # The VTK quadratic-edge and Lagrange-curve type codes are 21 and 68.
@@ -335,6 +365,21 @@ def write_preview_2d(path, mesh: TriangleMesh, spec: _RegionSpec, *, yee_grid=No
                 vtk.add_field_data("yee_grid_spacing", yee_grid.dl)
                 vtk.add_field_data("yee_subgrid_lower", link.lo)
                 vtk.add_field_data("yee_subgrid_upper", link.hi)
+        if mesh.step_assembly:
+            from .step_mesh import write_report
+
+            report = preview.with_suffix(".step.json")
+            write_report(
+                report,
+                mesh.step_assembly,
+                mesh.step_cache_hit,
+                op,
+                dt,
+                yee_grid,
+                field_order=spec.order,
+                mesh_hash=mesh.mesh_hash,
+            )
+            report.replace(path.with_suffix(".step.json"))
         if path.resolve() != spec.geometry:
             original = Path(tmp) / path.name
             original.write_bytes(mesh.msh_file)

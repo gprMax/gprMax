@@ -79,17 +79,38 @@ class MeshOutput:
         }
         if spec.solid_cad is not None:
             self.metadata["cad_model"] = json.dumps(spec.solid_cad)
+        if "step_assembly" in mesh:
+            self.metadata.update(
+                step_assembly=str(mesh["step_assembly"]),
+                step_cache_hit=mesh["step_cache_hit"],
+                geometry=spec.solid_cad["step"]["path"],
+            )
         if "mesh_sizing" in mesh:
             self.metadata["mesh_mode"] = "physics"
             self.metadata["mesh_sizing"] = str(mesh["mesh_sizing"])
 
-    def write_preview(self, msh_path, *, yee_grid=None):
+    def write_preview(self, msh_path, *, yee_grid=None, dt=None):
         """Publish the original Gmsh mesh and its placed physical geometry for ParaView."""
         vtk_path = msh_path.with_suffix(".vtkhdf")
         msh_path.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=msh_path.parent) as directory:
             preview = Path(directory) / vtk_path.name
             self._write_vtkhdf(preview, yee_grid)
+            if "step_assembly" in self.mesh:
+                from .step_mesh import write_report
+
+                report = preview.with_suffix(".step.json")
+                write_report(
+                    report,
+                    self.mesh["step_assembly"],
+                    self.mesh["step_cache_hit"],
+                    self.op,
+                    yee_grid.dgtd_geometry.dt if yee_grid is not None else dt,
+                    yee_grid,
+                    field_order=self.metadata["order"],
+                    mesh_hash=self.op.mesh_hash,
+                )
+                report.replace(msh_path.with_suffix(".step.json"))
             if msh_path.resolve() != Path(self.metadata["geometry"]):
                 original = Path(directory) / msh_path.name
                 original.write_bytes(self.mesh["msh_file"])

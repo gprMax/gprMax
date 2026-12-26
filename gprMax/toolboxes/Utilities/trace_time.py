@@ -29,6 +29,9 @@ def receiver_time_offset(component, dt):
 
 def _nearest_attribute(group, name):
     while True:
+        if name == "dt" and group.name == "/dgtd" and "host_dt" in group.attrs:
+            # Subgrid terminal histories and probes use the Yee output clock.
+            return group.attrs["host_dt"]
         if name in group.attrs:
             return group.attrs[name]
         if group.name == "/":
@@ -107,6 +110,11 @@ def read_time_history(dataset, *, allow_matrix=False):
         current = component.startswith("I")
         time_name = "time_current" if current else "time_voltage"
         offset = group.attrs.get("TimeCurrentOffset" if current else "TimeVoltageOffset")
+        if not current and time_name not in group and "time" in group:
+            # Native DGTD transmission lines share the generic port time vector.
+            time_name = "time"
+            if offset is None:
+                offset = group.attrs.get("TimeSampleOffset")
         fallback = -0.5 * dt if current else 0.0
     elif family == "frills":
         time_name = "time"

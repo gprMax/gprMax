@@ -311,18 +311,11 @@ def test_verlet_requires_a_dgtd_subgrid(method):
         standalone.make_spec()
 
 
-@pytest.mark.parametrize(
-    "child",
-    [
-        g.HertzianDipole(p1=(0.045,) * 3, polarisation="z", waveform_id="feed"),
-        g.PMLThickness(thickness_m=0.012),
-    ],
-)
-def test_dgtd_subgrid_rejects_host_only_objects(child):
+def test_dgtd_subgrid_rejects_host_pml():
     region = g.SubGridDGTD((0.03,) * 3, (0.06,) * 3)
     region.add(g.DGTDMesh(max_frequency=3e9))
-    with pytest.raises(ValueError, match=type(child).__name__):
-        region.add(child)
+    with pytest.raises(ValueError, match="PMLThickness"):
+        region.add(g.PMLThickness(thickness_m=0.012))
         region.make_spec()
 
 

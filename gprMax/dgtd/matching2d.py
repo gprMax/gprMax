@@ -103,6 +103,8 @@ _PROFILES = {
 def matching_candidates(spec, dl, dt, medium):
     """Use only the physical plane to identify a calibrated Courant number."""
     requested = spec.interface_matching
+    if requested == "auto-scan":
+        requested = "auto"
     if requested == "none":
         return (WHITNEY,), "explicit selection"
     reason = None

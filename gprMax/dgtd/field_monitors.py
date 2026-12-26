@@ -19,7 +19,7 @@ COMPONENTS = ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz")
 
 
 class FieldLocator:
-    """Choose the lowest-index containing tetrahedron at a shared trace."""
+    """Find one or all containing tetrahedra at a shared trace."""
 
     def __init__(self, op):
         self.op = op
@@ -35,35 +35,81 @@ class FieldLocator:
         cells, bary = self.coordinates(points)
         return cells, self.op.ref.basis(bary)
 
-    def coordinates(self, points):
-        """Find containing cells and reference coordinates in bounded batches."""
+    def containing(self, block):
+        """Return all containing elements and reference coordinates for a block of points."""
+        near = self.tree.query_ball_point(block, self.radius, return_sorted=True)
+        idx = np.repeat(np.arange(len(block)), [len(row) for row in near])
+        if not idx.size:
+            return idx, idx, np.empty((0, 4))
+        candidates = np.concatenate(near).astype(np.intp, copy=False)
+        keep = np.all(
+            (block[idx] >= self.lower[candidates] - 1e-10 * self.radius)
+            & (block[idx] <= self.upper[candidates] + 1e-10 * self.radius),
+            axis=1,
+        )
+        idx, candidates = idx[keep], candidates[keep]
+        coords = reference_points(self.op, candidates, block[idx])
+        valid = (coords >= -1e-10).all(axis=1)
+        return idx[valid], candidates[valid], coords[valid]
+
+    def check_interior(self, cells, bary, description):
+        """Use identical wall and constitutive-law checks for loads and averages."""
         op = self.op
+        neighbor = op.plus[cells, :, 0] // op.n
+        boundary = (neighbor < 0) | (neighbor >= op.physical_count)
+        if np.any((bary <= 1e-10) & boundary):
+            raise ValueError(f"{description} lies on a wall or domain boundary")
+        if np.unique(op.bulk.law_ids[cells]).size != 1:
+            raise ValueError(f"{description} lies on a material interface")
+
+    @staticmethod
+    def _validate(points):
         if points.ndim != 2 or points.shape[1] != 3 or not np.isfinite(points).all():
             raise ValueError("Field sampling requires finite three-dimensional coordinates in metres")
+
+    def coordinates(self, points):
+        """Find containing cells and reference coordinates in bounded batches."""
+        self._validate(points)
         cells = np.full(len(points), -1)
         bary = np.zeros((len(points), 4))
         for first in range(0, len(points), 512):
-            block = points[first : first + 512]
-            near = self.tree.query_ball_point(block, self.radius, return_sorted=True)
-            idx = np.repeat(np.arange(len(block)), [len(row) for row in near])
-            if not idx.size:
-                continue
-            candidates = np.concatenate(near).astype(np.intp, copy=False)
-            keep = np.all(
-                (block[idx] >= self.lower[candidates] - 1e-10 * self.radius)
-                & (block[idx] <= self.upper[candidates] + 1e-10 * self.radius),
-                axis=1,
-            )
-            idx, candidates = idx[keep], candidates[keep]
-            if not idx.size:
-                continue
-            coords = reference_points(op, candidates, block[idx])
-            valid = np.flatnonzero((coords >= -1e-10).all(axis=1))
+            idx, candidates, coords = self.containing(points[first : first + 512])
             # KD-tree candidates are sorted, so shared traces have a consistent owner.
-            rows, hits = np.unique(idx[valid], return_index=True)
-            cells[first + rows] = candidates[valid[hits]]
-            bary[first + rows] = coords[valid[hits]]
+            rows, hits = np.unique(idx, return_index=True)
+            cells[first + rows] = candidates[hits]
+            bary[first + rows] = coords[hits]
         return cells, bary
+
+    def receiver_weights(self, points, pml_cells):
+        """Compile probe rows once, with the same trace weights as the weak load if requested."""
+        if self.op.receiver_trace == "lowest":
+            cells, weights = self.locate(points)
+            if np.any(cells < 0):
+                point = points[cells.argmin()]
+                raise ValueError(f"DG receiver {point} is outside the meshed field volume")
+            yield from zip(points, cells, weights)
+            return
+
+        self._validate(points)
+        for first in range(0, len(points), 512):
+            block = points[first : first + 512]
+            idx, cells, bary = self.containing(block)
+            counts = np.bincount(idx, minlength=len(block))
+            if np.any(counts == 0):
+                point = block[counts.argmin()]
+                raise ValueError(f"DG receiver {point} is outside the meshed field volume")
+            weights = self.op.ref.basis(bary)
+            # containing() returns each point's owners consecutively.
+            start = 0
+            for point, count in zip(block, counts):
+                part = slice(start, start + count)
+                owners = cells[part]
+                if count > 1:
+                    self.check_interior(owners, bary[part], f"DGTD receiver {point}")
+                    if pml_cells is not None and pml_cells[owners].any():
+                        raise ValueError(f"DGTD receiver {point} overlaps a PML element")
+                yield point, owners[:, None], weights[part] / count
+                start += count
 
 
 def components(outputs):
@@ -85,7 +131,8 @@ def array_points(obj):
 
 
 class FieldMonitors:
-    def __init__(self, op, backend, state, objects, dt, steps, directory):
+
+    def __init__(self, op, backend, state, objects, dt, steps, directory, *, pml_nodes=()):
         self.backend = backend
         self.dt = dt
         self.receivers = []
@@ -94,6 +141,11 @@ class FieldMonitors:
         requested = [obj for obj in objects if isinstance(obj, (Rx, RxArray, Snapshot))]
         if not requested:
             return
+        self.receiver_trace = op.receiver_trace
+        pml_cells = None
+        if self.receiver_trace == "average" and len(pml_nodes):
+            pml_cells = np.zeros(op.k, dtype=bool)
+            pml_cells[np.asarray(pml_nodes) // op.n] = True
         locator = FieldLocator(op)
         rows = []
         paths = set()
@@ -107,10 +159,7 @@ class FieldMonitors:
                 continue
             points = array_points(obj) if isinstance(obj, RxArray) else np.asarray([obj.point], dtype=float)
             fields = components(getattr(obj, "outputs", None))
-            cells, weights = locator.locate(points)
-            for point, cell, w in zip(points, cells, weights):
-                if cell < 0:
-                    raise ValueError(f"DG receiver {point} is outside the meshed field volume")
+            for point, cell, w in locator.receiver_weights(points, pml_cells):
                 offsets = 6 * (cell * op.n + np.arange(op.n))
                 self.receivers.append((point, getattr(obj, "id", None), fields, len(rows)))
                 rows.extend(_row(offsets + COMPONENTS.index(f), w, op.size) for f in fields)
@@ -131,7 +180,12 @@ class FieldMonitors:
             data = self.projection.read(stop=count)
             for i, (point, name, fields, start) in enumerate(self.receivers, 1):
                 group = root.create_group(f"rxs/rx{i}")
-                group.attrs.update(Position=point, Name=name or f"Rx{i}", BuildIndex=i - 1)
+                group.attrs.update(
+                    Position=point,
+                    Name=name or f"Rx{i}",
+                    BuildIndex=i - 1,
+                    ReceiverTrace=self.receiver_trace,
+                )
                 for j, field in enumerate(fields):
                     ds = group.create_dataset(field, data=data[start + j])
                     ds.attrs.update(SampleInterval=self.dt, TimeSampleOffset=0.0, Quantity=field)

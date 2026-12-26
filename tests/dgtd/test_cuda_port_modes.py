@@ -1,0 +1,180 @@
+"""Validate the transverse shift-invert identity and the optional cuDSS port backend."""
+
+import h5py
+import numpy as np
+import pytest
+from scipy import linalg
+from scipy.constants import epsilon_0, mu_0
+
+import gprMax as g
+from gprMax.dgtd.cuda_port_modes import _TransverseOperator
+from gprMax.dgtd.mode_output import export_port_fields
+from tests.dgtd.test_dgtd_vector_modes import _second_mode_guide, rectangle
+
+
+def test_transverse_basis_full_residual():
+    # The axial block is singular. Explicit elimination via Q^-1 would fail.
+    a = np.array([[4, 0, 0], [1, 3, 0], [2, 0, 0]], complex)
+    b = np.array([[2, 1, 2], [0, 1, 0], [0, 0, 0]], complex)
+    shift = 2 + 0.01j
+    lu = linalg.lu_factor(a - shift * b)
+    op = _TransverseOperator(a, b[:2], lambda v: linalg.lu_solve(lu, v), np)
+    matrix = np.column_stack([op.matvec(v) for v in np.eye(2)])
+    roots, loads = linalg.eig(matrix)
+    keep = abs(roots) > 1e-10
+    values = shift + 1 / roots[keep]
+    expected = linalg.eigvals(a, b)
+    np.testing.assert_allclose(values, expected[np.isfinite(expected)])
+    # At cutoff both terms in the relative residual vanish. Check the
+    # absolute equation there, and the relative residual for nonzero roots.
+    fields = op.fields(loads[:, keep])
+    np.testing.assert_allclose(a @ fields, (b @ fields) * values, atol=1e-13)
+    nonzero = abs(values) > 1e-10
+    assert np.max(op.residual(loads[:, keep][:, nonzero], values[nonzero])) < 1e-12
+    assert np.linalg.norm(fields[-1]) > 0
+
+
+def test_port_solver_selection():
+    with pytest.raises(ValueError, match="mode_solver"):
+        g.EigenmodePort(mode_solver="invalid")
+    region = g.DGTDDomain((0, 0, 0), (1, 1, np.inf))
+    region.add(g.EigenmodePort(mode_solver="cuda"))
+    with pytest.raises(ValueError, match="3D DGTD"):
+        region.make_spec()
+
+
+@pytest.mark.parametrize(
+    "size,epsilon",
+    [(4, (12 - 16j, 2.25, 2.25)), (5, (11 - 50j, 10, 10)), (6, (12 - 16j, 2.25, 2.25))],
+)
+@pytest.mark.parametrize("solver", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+def test_anisotropic_loss_mode_order(solver, size, epsilon, monkeypatch, request):
+    """The first and third branches can be farther from a real shift than nine other roots."""
+    import gprMax.dgtd.vector_modes as vector_modes
+
+    if solver == "cuda":
+        request.getfixturevalue("cupy_device")
+
+    def tensors(frequency):
+        eps = np.tile(epsilon, (len(fem.tri), 1))
+        return epsilon_0 * eps, mu_0 * np.ones_like(eps)
+
+    fem = rectangle(size, size - 1, tensors=tensors)
+
+    # Force a complete generalized solve as an independent reference even
+    # above the default dense threshold.
+    def dense(operator, **kwargs):
+        matrix = operator @ np.eye(operator.shape[0])
+        return linalg.eig(matrix)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(vector_modes, "eigs", dense)
+        expected = fem.solve(10e9, 5)
+    actual = fem.solve(10e9, 5, mode_solver=solver)
+    np.testing.assert_allclose(actual.beta, expected.beta, rtol=1e-7)
+    assert np.max(actual.residual) < 1e-8
+
+
+@pytest.fixture
+def cupy_device(gpu_device):
+    cp = pytest.importorskip("cupy")
+    pytest.importorskip("fem.common._gpu_resident_arnoldi")
+    with cp.cuda.Device(gpu_device):
+        yield
+
+
+@pytest.mark.gpu
+@pytest.mark.usefixtures("cupy_device")
+def test_cuda_context_restored_after_failure(gpu_device):
+    import cupy as cp
+    import pycuda.driver as driver
+
+    from gprMax.dgtd.cuda_port_modes import _runtime_context
+
+    cp.zeros(1)
+    primary = cp.cuda.driver.ctxGetCurrent()
+    device = driver.Device(gpu_device)
+    outer = device.make_context()
+    try:
+        outer_handle = cp.cuda.driver.ctxGetCurrent()
+        inner = device.make_context()
+        try:
+            inner_handle = cp.cuda.driver.ctxGetCurrent()
+            with pytest.raises(RuntimeError, match="probe"):
+                with _runtime_context():
+                    assert cp.cuda.driver.ctxGetCurrent() == primary
+                    raise RuntimeError("probe")
+            assert cp.cuda.driver.ctxGetCurrent() == inner_handle
+        finally:
+            inner.pop()
+            inner.detach()
+        assert cp.cuda.driver.ctxGetCurrent() == outer_handle
+    finally:
+        outer.pop()
+        outer.detach()
+
+
+@pytest.mark.gpu
+@pytest.mark.usefixtures("cupy_device")
+@pytest.mark.parametrize("options", [{"lossy": True}, {"resistance": 0.025}, {"square": True}])
+def test_cuda_mixed_port_modes(options):
+    fem = rectangle(8, 8 if "square" in options else 4, order=2, **options)
+    reference = fem.solve(10e9, 4)
+    device = fem.solve(10e9, 4, mode_solver="cuda")
+    assert np.max(device.residual) < 1e-8
+    np.testing.assert_allclose(device.beta, reference.beta, rtol=1e-7)
+
+    # Compare the span, allowing arbitrary complex phase and degenerate basis changes.
+    def basis(frame):
+        fields = np.column_stack([v.reshape(4, -1) for v in (frame.electric, frame.longitudinal_e)])
+        return linalg.orth(fields.T)
+
+    singular = linalg.svdvals(basis(device).conj().T @ basis(reference))
+    np.testing.assert_allclose(singular, np.ones(4), atol=1e-7)
+
+
+@pytest.mark.gpu
+@pytest.mark.usefixtures("cupy_device")
+def test_direct_solve_all_transverse_roots():
+    fem = rectangle(1, 1)
+    reference = fem.solve(10e9, 4)
+    result = fem.solve(10e9, 4, mode_solver="cuda")
+    np.testing.assert_allclose(result.beta, reference.beta, rtol=1e-7)
+    assert max(result.residual) < 1e-8
+
+
+@pytest.mark.gpu
+@pytest.mark.usefixtures("cupy_device")
+def test_cuda_vector_port_fields(tmp_path):
+    op, objects, *_ = _second_mode_guide(False)
+    band = g.EigenmodeBand(id="test", fmin=14.5e9, fmax=14.55e9, points=2)
+    port = g.EigenmodePort(**objects[0].kwargs, mode_solver="cuda")
+    export_port_fields(
+        [band, port, g.EigenmodeFieldOutput("basis", (1,))],
+        op,
+        1 / (16 * 15e9),
+        tmp_path / "run.h5",
+    )
+    with h5py.File(tmp_path / "basis.modes.h5") as h:
+        group = h["ports/1"]
+        assert group.attrs["CrossSectionModeSolver"] == "cuda"
+        assert group.attrs["CrossSectionModeAlgorithm"].startswith("transverse-")
+        assert group.attrs["CrossSectionUnknowns"] > group.attrs["CrossSectionTransverseUnknowns"]
+        assert np.all(np.isfinite(group["beta_rad_per_m"][:]))
+
+
+@pytest.mark.integration
+@pytest.mark.gpu
+@pytest.mark.slow
+def test_cuda_mode_and_time_domain_contexts(tmp_path, gpu_device):
+    """Rebuild PyCUDA time-stepping contexts around the same CuPy port solver."""
+    from tests.dgtd.test_probes_and_studies import _coupled_guide
+
+    pytest.importorskip("cupy")
+    pytest.importorskip("fem.common._gpu_resident_arnoldi")
+    options = dict(method="lts-verlet", geometry_only=False, order=2, gpu=gpu_device)
+    expected = _coupled_guide(tmp_path, **options)
+    for _ in range(2):
+        actual = _coupled_guide(tmp_path, mode_solver="cuda", **options)
+        for result, control in zip(actual, expected):
+            np.testing.assert_allclose(result, control, rtol=1e-7, atol=1e-9 * np.max(abs(control)))

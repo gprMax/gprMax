@@ -419,6 +419,31 @@ def test_coupled_cpu_cuda_parity(tmp_path, gpu_device, mode, method, debye, prof
     np.testing.assert_allclose(device, host, rtol=1e-8, atol=1e-10 * np.max(abs(host)))
 
 
+@pytest.mark.integration
+@pytest.mark.gpu
+@requires_gmsh
+@pytest.mark.parametrize("mode,component", [("TM", "Ez"), ("TE", "Hz")])
+def test_coupled_cuda_line_and_receiver(tmp_path, gpu_device, mode, component, monkeypatch):
+    """Require sparse injection and resident receiver projection on a local-step mesh."""
+    from gprMax.dgtd.monitors2d import LineSources
+
+    kwargs = dict(mode=mode, axis="z", local=True, native=True)
+    cpu = _run(tmp_path / "cpu", **kwargs)
+
+    def host_load(*args):
+        pytest.fail("CUDA line source used the full host forcing array")
+
+    monkeypatch.setattr(LineSources, "add", host_load)
+    gpu = _run(tmp_path / "gpu", gpu=[gpu_device], **kwargs)
+    with h5py.File(tmp_path / "cpu.h5") as a, h5py.File(tmp_path / "gpu.h5") as b:
+        path = "dgtd/rxs/rx1/" + component
+        assert np.linalg.norm(a[path][:]) > 0
+        np.testing.assert_allclose(
+            b[path][:], a[path][:], rtol=1e-8, atol=1e-10 * abs(a[path][:]).max()
+        )
+    np.testing.assert_allclose(gpu, cpu, rtol=1e-8, atol=1e-10 * abs(cpu).max())
+
+
 def _compare_metal(tmp_path, mode, axis, method, **kwargs):
     options = dict(mode=mode, axis=axis, method=method, **kwargs)
     host = _run(tmp_path / "cpu", **options)

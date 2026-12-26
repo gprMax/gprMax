@@ -71,7 +71,21 @@ def helical_wire(occ, p):
     return solids[0][1]
 
 
-def build(gmsh, bounds, solids, planes, outer, impedance_walls=()):
+def step_module():
+    # Worker scripts run with Python -P, with no package or user CAD directory
+    # on the import path.
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location(
+        "step_cad", Path(__file__).with_name("step_cad.py")
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def build(gmsh, bounds, solids, planes, outer, impedance_walls=(), step=None):
     occ = gmsh.model.occ
     lo, hi = np.asarray(bounds, dtype=float)
     box = occ.addBox(*lo, *(hi - lo))
@@ -117,6 +131,13 @@ def build(gmsh, bounds, solids, planes, outer, impedance_walls=()):
             raise ValueError(f"Unsupported DG solid {kind}")
         tools.append((dim, tag))
         labels.append("pec" if kind == "ThinWire" else p["material_id"])
+    wall_names = {"pec", "pmc", *impedance_walls}
+    if step is not None:
+        for entity, label in step_module().import_parts(
+            gmsh.model, step, bounds, wall_names, rectangle
+        ):
+            tools.append(entity)
+            labels.append(label)
     for a, b in planes:
         tools.append((2, rectangle(occ, a, b)))
     if tools:
@@ -135,7 +156,6 @@ def build(gmsh, bounds, solids, planes, outer, impedance_walls=()):
                 media[tag] = label
     occ.synchronize()
     walls = {}
-    wall_names = {"pec", "pmc", *impedance_walls}
     for tag, name in media.items():
         if name in wall_names:
             for dim, face in gmsh.model.getBoundary([(3, tag)], oriented=False):

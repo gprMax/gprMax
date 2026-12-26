@@ -13,7 +13,7 @@ from scipy.sparse import bmat, diags
 import gprMax.config as config
 
 from .backends import CUDA, OpenMP, field_precision
-from .bulk import _bind_midpoint, _midpoint_coefficients, pole_matrices
+from .bulk import _bind_midpoint, _midpoint_coefficients, pole_matrices, yee_material_blocks
 from .coupling2d import YeeCoupling2D
 from .lts import dyadic_strides
 from .mesh2d import read_mesh_2d, write_mesh_2d, write_preview_2d
@@ -34,6 +34,8 @@ def _clock(op, host_dt, edge_limit):
         # Split only E columns. Put every contributor to a damped H row
         # on the fine tier, so that row's loss is advanced exactly once.
         damped = op.gamma[:, len(op.mode.active_electric) :].any(axis=1)
+        for sample in op.wall_samples:
+            damped[sample.cells] = True
         strides[damped] = 1
         neighbors = op.plus[damped]
         strides[neighbors[neighbors >= 0]] = 1
@@ -87,7 +89,13 @@ class DGGeometry2D:
     def __init__(self, grid, *, targets=None):
         spec, region = grid.dgtd, grid.dgtd_region
         materials = _local_materials(grid, region)
-        self.mesh = read_mesh_2d(spec, dl=grid.dl, materials=materials, targets=targets)
+        self.mesh = read_mesh_2d(
+            spec,
+            dl=grid.dl,
+            materials=materials,
+            targets=targets,
+            wall_models=grid.surface_impedance_models,
+        )
         self.op = DGOperator2D(
             self.mesh,
             spec,
@@ -106,7 +114,7 @@ class DGGeometry2D:
         return self
 
     def write_preview(self, path, *, yee_grid=None):
-        write_preview_2d(path, self.mesh, self.op.spec, yee_grid=yee_grid)
+        write_preview_2d(path, self.mesh, self.op.spec, yee_grid=yee_grid, op=self.op, dt=self.dt)
 
     def bind_interface(self, grid):
         op, spec = self.op, self.op.spec
@@ -129,8 +137,7 @@ class DGGeometry2D:
             coupling="dgtd_subgrid",
             yee_exchange="dgtd_subgrid",
             yee_trace="linear" if op.tm else "constant",
-            yee_electric_loss_rate=link.electric_loss,
-            yee_magnetic_loss_rate=link.magnetic_loss,
+            **link.material_metadata(),
             yee_electric_poles=len(link.electric_poles),
             interface_flux="alternating",
             interface_time="symmetric",
@@ -159,7 +166,7 @@ class DGGeometry2D:
         )
 
     def write_hdf5(self, group, backend):
-        write_mesh_2d(group, self.mesh)
+        write_mesh_2d(group, self.mesh, self.op.wall_models)
         group.attrs.update(self.metadata)
         group.attrs.update(backend=backend, field_precision=field_precision(backend))
         if self.link.storage is not None:
@@ -194,10 +201,8 @@ def _material_blocks(op, link):
                 yield 3 * nodes.ravel() + component, gamma, poles
     start = op.size
     stop = start + len(link.edge_ids)
-    if link.electric_loss or len(link.electric_poles):
-        yield np.arange(start, stop), link.electric_loss, link.electric_poles
-    if link.magnetic_loss:
-        yield np.arange(stop, stop + len(link.h_ids)), link.magnetic_loss, empty
+    yield from yee_material_blocks(start, stop, link.electric_loss, link.electric_poles)
+    yield from yee_material_blocks(stop, stop + len(link.h_ids), link.magnetic_loss, empty)
 
 
 def _coupled_rate(op, link):
@@ -263,7 +268,7 @@ class DGTDRuntime2D:
         self.full_sample = True
         if self.submit and self.pilot is not None:
             self.full_sample = not self.pilot.bind_device(self.volume)
-        elif self.submit and self.monitors:
+        elif self.device and self.monitors:
             probes, ports, waves = self.monitors
             probes.bind_device(backend, self.volume)
             self.full_sample = not (
@@ -397,6 +402,13 @@ class DGTDRuntime2D:
             )
         )
         laws = list(_material_blocks(op, link))
+        wall = None
+        if op.wall_samples:
+            from .impedance2d import bind_midpoint
+
+            wall = bind_midpoint(op, backend, self.state, self.rhs, self.dt / 2)
+            if wall.history is not None:
+                self.histories.append(wall.history)
         # Each rate has zero rows outside the corresponding shear, so use
         # the existing all-edge kernel on the entire interleaved buffer.
         update = backend.verlet_stage(self.state, self.rhs, 0)
@@ -406,12 +418,20 @@ class DGTDRuntime2D:
             selected = tier == stride
             mask = diags(selected.astype(float))
             self.tiers[stride] = (
-                self._shear(backend, update, rate @ mask, (tier == 0) & (stride == 1), h / 2, laws),
+                self._shear(
+                    backend,
+                    update,
+                    rate @ mask,
+                    (tier == 0) & (stride == 1),
+                    h / 2,
+                    laws,
+                    wall if stride == 1 else None,
+                ),
                 self._shear(backend, update, mask @ rate, selected, h, laws),
             )
         self.span = max(self.tiers)
 
-    def _shear(self, backend, update, matrix, active, step, laws):
+    def _shear(self, backend, update, matrix, active, step, laws, wall=None):
         """Apply the curl and advance each selected material at its midpoint."""
         matrix = matrix.tocsr()
         materials = []
@@ -424,7 +444,7 @@ class DGTDRuntime2D:
         source = None
         if self.sources and active.any():
             source = self._source(backend, active, step)
-        if source is None and hasattr(backend, "planar_shear"):
+        if source is None and wall is None and hasattr(backend, "planar_shear"):
             fused = backend.planar_shear(matrix, self.state, step, materials)
             if fused is not None:
                 return fused
@@ -440,6 +460,8 @@ class DGTDRuntime2D:
                 backend, poles, backend.buffer(ids), params, self.state, self.rhs, history
             )
             solves.append(partial(solve, step))
+        if wall is not None:
+            solves.append(wall.apply)
 
         def shear(midpoint):
             curl()
@@ -458,6 +480,14 @@ class DGTDRuntime2D:
             return backend.planar_sources(
                 op, self.rhs, (ports, waves), lines=lines, active=active, step=step
             )
+        # A point load only touches its incident elements. Retain the interval
+        # integration path for driven apertures and incident plane waves.
+        if (
+            isinstance(backend, CUDA)
+            and not waves.waves
+            and not any(port.drive_signals is not None for port in ports.modal)
+        ):
+            return lines.bind(backend, op, self.rhs, active=active)
         forcing = np.zeros((op.k, op.n, 3))
         scaling = op.inverse_mass[:, None, :] * active[: op.size].reshape(forcing.shape)
         values = backend.zeros(op.size)

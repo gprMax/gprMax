@@ -504,28 +504,38 @@ class Study:
                 for values in item.outputs.values():
                     values.fill(0)
 
-    def _apply_state(self, grid, study_id: str, item, parameters: Mapping[str, Any]) -> dict[str, Any]:
+    def resolve_position(self, grid, item, study_id: str, position):
+        """Resolve a study position in metres to a Yee index without moving the object."""
         from gprMax.user_inputs import MainGridUserInput
 
+        point = tuple(float(value) for value in position)
+        if len(point) != 3 or not all(math.isfinite(value) for value in point):
+            raise ValueError(
+                f"Study object '{study_id}' position must contain three finite values."
+            )
+        uip = MainGridUserInput(grid)
+        point = uip.resolve_inf_point(point)
+        _, coord = uip.check_src_rx_point(point, "#study")
+        import gprMax.config as config
+
+        mode = config.get_model_config().mode
+        if mode.startswith("2D"):
+            axis = "xyz".index(mode[-1])
+            baseline_coord = self._runtime_baselines[study_id]["coord"]
+            if coord[axis] != baseline_coord[axis]:
+                raise ValueError(
+                    f"Study object '{study_id}' cannot move off the active {mode} invariant layer."
+                )
+        grid.validate_point_source_position(item, coord)
+        return coord
+
+    def _apply_state(
+        self, grid, study_id: str, item, parameters: Mapping[str, Any]
+    ) -> dict[str, Any]:
         parameters = _validated_state_parameters(parameters)
         applied: dict[str, Any] = {}
         if "position" in parameters:
-            point = tuple(float(value) for value in parameters["position"])
-            if len(point) != 3 or not all(math.isfinite(value) for value in point):
-                raise ValueError(f"Study object '{study_id}' position must contain three finite values.")
-            uip = MainGridUserInput(grid)
-            point = uip.resolve_inf_point(point)
-            _, coord = uip.check_src_rx_point(point, "#study")
-            import gprMax.config as config
-
-            mode = config.get_model_config().mode
-            if mode.startswith("2D"):
-                axis = "xyz".index(mode[-1])
-                baseline_coord = self._runtime_baselines[study_id]["coord"]
-                if coord[axis] != baseline_coord[axis]:
-                    raise ValueError(f"Study object '{study_id}' cannot move off the active {mode} invariant layer.")
-            grid.validate_point_source_position(item, coord)
-            item.coord = coord
+            item.coord = self.resolve_position(grid, item, study_id, parameters["position"])
         applied["position"] = [float(item.coord[i] * grid.dl[i]) for i in range(3)]
 
         if not _is_source(item):
@@ -2628,13 +2638,22 @@ class EigenmodeStudy(Study):
         from gprMax.dgtd.plane_wave import PLANE_WAVES
         from gprMax.user_objects.cmds_multiuse import (
             EigenmodeExcitation,
+            HertzianDipole,
+            MagneticDipole,
             NetworkExcitation,
             TransmissionLine,
             VoltageSource,
         )
 
         self.bind_scene(scene)
-        other_drives = (NetworkExcitation, TransmissionLine, VoltageSource, *PLANE_WAVES)
+        other_drives = (
+            HertzianDipole,
+            MagneticDipole,
+            NetworkExcitation,
+            TransmissionLine,
+            VoltageSource,
+            *PLANE_WAVES,
+        )
         if any(isinstance(obj, other_drives) for obj in children):
             raise ValueError("An eigenmode study requires its scheduled modal drive to be the sole excitation")
         port, mode = self._case_channels[case_index]

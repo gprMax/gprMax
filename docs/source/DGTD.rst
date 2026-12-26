@@ -274,10 +274,13 @@ The monopole uses this rule to form its coaxial feed in four operations.
      - ``ThinWire`` resolves its physical radius as a PEC cylinder. ``Helix`` sweeps a circular wire of the specified material around its axis.
    * - ``GmshGeometry``
      - An external ``.geo`` model or a labelled ``.msh`` mesh. Physical volumes select materials. Physical surfaces select wall or interface laws. ``length_scale=1e-3`` converts a model drawn in millimetres to metres.
+   * - ``STEPGeometry``
+     - A placed ``.step`` or ``.stp`` assembly with material assignments. Mesh the solid model or cut a planar section. See :doc:`dgtd_step`.
 
 Keep the ordered solids together on the DG region, or together at scene
-level in a standalone run. For imported CAD, use ``GmshGeometry`` as the
-geometry source and supply any material or boundary name mappings there.
+level in a standalone run. Choose one external geometry source per region.
+For a STEP import, native solids can supply the background material.
+For Gmsh inputs, include all geometry in the external model.
 
 For a separate planar antenna model, a dielectric block and a PEC patch
 can share the same top face. With ``substrate`` declared as above, the
@@ -454,6 +457,8 @@ The port solves Maxwell's equations on the triangles of a uniform cross
 section and projects the time-domain electric and magnetic fields onto
 the resulting modes. For a single driven mode, the reflected amplitude
 in that mode divided by its incident amplitude gives :math:`S_{11}`.
+For large apertures, see :doc:`dgtd_cuda_modes` for the optional CUDA
+mode solver and its memory requirements.
 
 Coaxial feed in the monopole example
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -1358,10 +1363,16 @@ production solve.
 Field probes and snapshots
 ==========================
 
+See :doc:`dgtd_dipoles` for a moving electric or magnetic dipole and
+receiver arrays in a fixed mesh.
+
 To examine the field at a feed, place an ``Rx`` at its physical coordinates in
-metres. DGTD evaluates the element polynomial at that point. A probe on a
-shared face uses the trace from the lower-numbered tetrahedron. To measure a
-field jump across a material interface, put one probe on each side.
+metres. DGTD evaluates the element polynomial at that point. On a shared
+face, edge or vertex the probe uses the lowest-numbered tetrahedron by
+default. For equal weighting in a homogeneous interior, set
+``DGTDSolver(receiver_trace="average")`` as described in :doc:`dgtd_dipoles`.
+To measure a field jump across a material interface, put one probe on
+each side.
 
 .. code-block:: python
 
@@ -1616,14 +1627,15 @@ Add ``g.SubGridDGTD(...)`` to the main Yee scene. The host supplies the grid spa
      - Nonempty region name without path separators.
    * - ``interface_matching``
      - ``"auto"``
-     - Keyword only. In vacuum ``"auto"`` tries ``"broadband"``, ``"compact"`` and ``"none"`` in that order. Select ``"broadband-phase"`` explicitly for transmission phase correction. See :ref:`interface matching <dgtd-interface-matching>`.
+     - Keyword only. In vacuum ``"auto"`` tries ``"broadband"``, ``"compact"`` and ``"none"`` in that order. Use ``"auto-scan"`` for a :ref:`common profile across shots <dgtd-scan>`. Select ``"broadband-phase"`` explicitly for transmission phase correction. See :ref:`interface matching <dgtd-interface-matching>`.
 
 The DGTD subgrid advances the boundary electric edges and their adjacent
 Yee magnetic samples on the finest DG clock. All matching profiles
 support both uniform Verlet and LTS-Verlet. The tetrahedra support isotropic
 or Cartesian diagonal materials, electric and magnetic conductivity, and
-Debye, Lorentz or Drude electric dispersion. Keep the adjacent layer of Yee cells
-homogeneous and isotropic. For a dispersive background the material
+Debye, Lorentz or Drude electric dispersion. Use a homogeneous isotropic
+exterior or :ref:`two grid-aligned layers <dgtd-layers>`.
+For a dispersive background the material
 properties and electric poles must agree across all six faces. Use
 :ref:`automatic matching <dgtd-interface-matching>` or select ``"none"``.
 Both keep geometric Whitney coupling for dispersive backgrounds. Add sources and
@@ -1665,10 +1677,46 @@ Import the complete field volume from CAD or a saved mesh. Use ``global_point = 
      - ``(0, 0, 0)``
      - Three finite global coordinates in metres. They locate the file’s local zero, which may lie anywhere relative to the mesh.
 
+STEPGeometry
+------------
+
+Supply both DG bounding corners. Use ``STEPGeometry.inspect(path)`` to list
+the occurrence names and markers before assigning materials. See
+:doc:`dgtd_step` for the antenna example, placement and preview files.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``path``
+     - Required
+     - A STEP assembly file.
+   * - ``materials``
+     - Required
+     - An assignment CSV or a dictionary mapping every occurrence to a material ID or ``None`` for exclusion.
+   * - ``origin``
+     - ``(0, 0, 0)``
+     - Global position of the CAD origin in metres.
+   * - ``rotate_deg``
+     - ``(0, 0, 0)``
+     - Rotations in degrees around x, y and z before translating the assembly.
+   * - ``section``
+     - ``None``
+     - Required for 2D only. Global coordinate in metres along the invariant axis.
+   * - ``sheet_faces``
+     - ``{}``
+     - Optional mapping from metal part names to one planar extremal face per part, such as ``"z-"``.
+   * - ``cache_dir``
+     - ``None``
+     - Optional directory for reusing generated meshes.
+
 DGTDMesh
 --------
 
-Use this command for native solids or a ``.geo`` file. A ``.msh`` file already supplies the discretization. Preset sizes stay fixed when you change the field order. For an imported ``.geo`` model with its own Gmsh sizing fields, ``DGTDMesh(preset=None)`` uses the sizes in the CAD file.
+Use this command for native solids, STEP assemblies or a ``.geo`` file. A ``.msh`` file already supplies the discretization. Preset sizes stay fixed when you change the field order. For an imported ``.geo`` model with its own Gmsh sizing fields, ``DGTDMesh(preset=None)`` uses the sizes in the CAD file.
 
 .. list-table::
    :header-rows: 1
@@ -1744,6 +1792,9 @@ Add this command when changing the polynomial representation, time update or bac
    * - ``rcs_incident_floor_db``
      - ``-40``
      - Finite, nonpositive incident power threshold in dB relative to the full-band peak. Applies to native DGTD RCS.
+   * - ``receiver_trace``
+     - ``"lowest"``
+     - Use the lowest-numbered tetrahedron at a shared trace. In 3D choose ``"average"`` for equal weighting on homogeneous interior traces. See :doc:`dgtd_dipoles`.
 
 DGTDMeshRefinement
 ------------------
@@ -1868,6 +1919,9 @@ Use a straight conducting feed with a conformal reference plane. Attach a ``Virt
    * - ``modes``
      - Required
      - Positive integer N for modes 1 through N, or an increasing tuple of distinct mode indices.
+   * - ``mode_solver``
+     - ``"cpu"``
+     - For 3D DGTD vector ports, ``"cuda"`` enables :doc:`GPU aperture solves <dgtd_cuda_modes>`. This setting is independent of the time stepper.
    * - ``element_order``
      - ``"auto"``
      - Use the smaller of two and the DG field order, choose ``"match"`` to use the field order, or specify an integer from one through the field order.
@@ -2408,6 +2462,12 @@ Field sampling arguments
    * - Object
      - Arguments
      - DGTD interpretation
+   * - ``HertzianDipole``, ``MagneticDipole``
+     - ``p1``, ``polarisation``, ``waveform_id``, optional ``start`` and ``stop``
+     - Position in metres, x, y or z polarisation and gate times in seconds. A 3D source uses a :ref:`current moment <dgtd-point-dipoles>` in A m or V m.
+   * - ``SrcSteps``, ``RxSteps``
+     - ``p1``
+     - Displacement in metres per shot for dipoles or receivers, including arrays. Declare the steps on the scene.
    * - ``Rx``
      - ``p1``, optional ``id`` and ``outputs``
      - Point in global metres. Select any of Ex, Ey, Ez, Hx, Hy and Hz. The default stores all six.

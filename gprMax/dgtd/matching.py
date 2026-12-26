@@ -229,6 +229,8 @@ def matching_candidates(
     requested, integrator, cubic, courant, medium, *, dx, widths, order
 ):
     """Return the eligible profiles in priority order, before clearance checks."""
+    if requested == "auto-scan":
+        requested = "auto"
     if requested == "none":
         return (WHITNEY,), "explicit selection"
     reason = None

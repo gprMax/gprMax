@@ -512,10 +512,19 @@ class Model:
                 for sg in self.subgrids
             ]
             if getattr(grid, "dgtd_geometry", None) is None:
+                from gprMax.dgtd.scan import MatchingScan
+
+                grid.dgtd_scan = MatchingScan.prepare(
+                    grid, config.sim_config, config.get_model_config()
+                )
                 grid.dgtd_geometry = DGGeometry.prepare(grid)
             elif not grid.dgtd_geometry.link.can_reuse(grid):
                 # Moving sources can change the available exterior on a reused mesh.
                 grid.dgtd_geometry.bind_interface(grid)
+            if grid.dgtd_scan is not None:
+                grid.dgtd_scan.record(grid.dgtd_geometry, config.sim_config.current_model)
+            if grid.dgtd.mode is None:
+                grid.dgtd_geometry.prepare_shot(grid)
         # Check the actual moved sources and the resolved DG mesh bounds.
         if grid.ntff_monitors:
             from gprMax.ntff.interface import validate_ntff_source_enclosure

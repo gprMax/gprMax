@@ -2956,6 +2956,8 @@ class EigenmodePort(GridUserObject):
             :class:`gprMax.EigenmodeTrackingConfig` or a mapping of its field names
             to values; omitted fields keep their defaults (default None, all
             defaults).
+        mode_solver: "cpu" (default) or "cuda" for a 3D DGTD vector port.
+            CUDA requires Electromagnetics-FEM with CuPy and NVIDIA cuDSS.
         element_order: DGTD aperture order. "auto" uses the smaller of 2 and
             the volume order. "match" uses the volume order. An integer can
             select any order from 1 through the volume order.
@@ -2982,6 +2984,7 @@ class EigenmodePort(GridUserObject):
             "degenerate",
             "direction",
             "mode_polarizations",
+            "mode_solver",
             "element_order",
             "symmetry",
             "pml_backing",
@@ -2998,6 +3001,8 @@ class EigenmodePort(GridUserObject):
     )
 
     def __init__(self, **kwargs):
+        if kwargs.get("mode_solver", "cpu") not in ("cpu", "cuda"):
+            raise ValueError("EigenmodePort mode_solver must be 'cpu' or 'cuda'")
         if "pml_backing" in kwargs:
             width = float(kwargs["pml_backing"])
             if not np.isfinite(width) or width <= 0:
@@ -3011,7 +3016,13 @@ class EigenmodePort(GridUserObject):
     def build(self, grid: FDTDGrid):
         if grid.eigenmodeband is None:
             raise ValueError(f"{self.params_str()} requires one preceding EigenmodeBand.")
-        dg_options = {"pml_backing", "launch_offset", "element_order", "symmetry"} & self.kwargs.keys()
+        dg_options = {
+            "pml_backing",
+            "launch_offset",
+            "element_order",
+            "symmetry",
+            "mode_solver",
+        } & self.kwargs.keys()
         if dg_options:
             raise ValueError(f"{', '.join(sorted(dg_options))} are DGTD port options")
         try:

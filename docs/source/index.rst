@@ -23,6 +23,12 @@ gprMax User Guide
     DGTD
     DGTD_2D
     DGTD_subgrid
+    dgtd_step
+    dgtd_cuda_modes
+    dgtd_dipoles
+    dgtd_impedance2d
+    dgtd_layers
+    dgtd_scan
     DGTD_theory
     DGTD_subgrid_theory
     helix
