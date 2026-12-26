@@ -81,7 +81,9 @@ class Cursor:
                 rows, columns = self.im.shape[:2]
                 if not (-0.5 <= x < columns - 0.5 and -0.5 <= y < rows - 0.5):
                     return
-                x, y = int(x + 0.5), int(y + 0.5)
+                # Adding 0.5 to the float just below 0.5 can round up to 1.
+                x = min(int(x + 0.5), columns - 1)
+                y = min(int(y + 0.5), rows - 1)
                 pixel = _to_uint8(np.asarray(self.im[y, x]))
                 if not pixel_match(self.materials, pixel):
                     logger.info(
