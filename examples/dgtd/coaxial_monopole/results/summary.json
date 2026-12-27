@@ -142,7 +142,13 @@
       0.1458991105303399,
       0.27143407626780086,
       0.09305246919924674
-    ]
+    ],
+    "solve_seconds": 10.585232421875,
+    "tracking": "auto",
+    "midpoint_refinement": true,
+    "anchor_policy": "auto_broadband_guard_trimmed",
+    "active_anchors": 36,
+    "adaptive_anchors": 0
   },
   "dgtd": {
     "output_dt_s": 8.361786635077695e-14,

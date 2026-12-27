@@ -19,7 +19,9 @@ Open ``near_cutoff_sparameters.png`` and compare the computed S21
 with the analytical propagation factor. Below cutoff the field decays
 along the guide. Above cutoff it propagates with a frequency-dependent
 phase. The first seven of the 100 requested frequencies lie below the
-analytical cutoff.
+analytical cutoff. In the CPU run, midpoint refinement added 17 frequencies
+to the 38 initial mode solves on each port. The extra solves improve the
+interpolation between anchors. They leave the 100 CSV frequencies unchanged.
 
 In ``near_cutoff_sparameters.csv``, compare ``coefficient_valid`` and
 ``power_wave_valid``. The CPU run retained all 100 transmission coefficients,

@@ -40,7 +40,9 @@ def build_scene(*, geometry_only=False):
     cylinder(14, -1, 0, "pec")           # Ground disk
     cylinder(4.6, -14, 0, "free_space")  # Bore through housing and disk
     cylinder(2, -15, 12, "pec")          # Centre conductor and radiator
-    model.add(g.EigenmodeBand(id="band", fmin=0.15e9, fmax=18e9, points=2, frequencies=tuple(np.linspace(3e9, 6e9, 7))))
+    # Keep the low-frequency mode ambiguity in the spectral guard. An
+    # in-band failure there forces a single anchor across all seven bins.
+    model.add(g.EigenmodeBand(id="band", fmin=1e9, fmax=18e9, points=2, frequencies=tuple(np.linspace(3e9, 6e9, 7))))
     model.add(g.EigenmodePort(port=1, modes=(1,), direction="+", p1=position(-5, -5, -6), p2=position(5, 5, -6)))
     model.add(g.VirtualWaveguide(port=1, length_cells=42, pml_cells=16, source_clearance_cells=8))
     model.add(g.EigenmodeFieldOutput(filename="monopole_feed", ports=(1,)))

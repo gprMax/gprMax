@@ -19,6 +19,12 @@ Before time stepping, open ``straight_waveguide_Port1_Mode1.png`` and
 about the slab centre. Each side has 25 mm of air for the fields to decay.
 If a profile is strong at an artificial aperture edge, widen the aperture
 and check convergence before treating that mode as guided.
+The default run flags mode 2 near the low end of this band.
+
+In the reference run each port started with 10 anchors. Midpoint
+refinement added 27 more. Inspect ``requested_frequencies`` and
+``adaptive_frequencies`` under ``eigenmode_ports/port1/mode_tracking``
+in ``straight_waveguide.h5``. The output still has 21 frequency bins.
 
 After plotting, follow the pulse in ``straight_waveguide_field_propagation.png``.
 In ``straight_waveguide_sparameters.csv``, select ``frequency_hz=5000000000``

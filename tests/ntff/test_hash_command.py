@@ -931,8 +931,8 @@ def test_eigenmode_port_normalises_gain_and_realized_gain(tmp_path):
         assert modal_port["electric_cross_power_matrix"].shape == (3, 1, 1)
         # This deliberately coarse antenna model is only a smoke test for the
         # modal-port/NTFF normalization path. Its maximum reflection is about
-        # 0.20 on the CI mesh, so retain headroom for platform differences
-        # while still catching a broken incident/outgoing split.
+        # 0.14 with default midpoint refinement. Retain headroom for platform
+        # differences while still catching a broken incident/outgoing split.
         assert np.all(np.abs(output["eigenmode_ports/port1/S"][0]) < 0.4)
         radiation_efficiency = far_field["fields/radiation_efficiency"][...]
         total_efficiency = far_field["fields/total_efficiency"][...]

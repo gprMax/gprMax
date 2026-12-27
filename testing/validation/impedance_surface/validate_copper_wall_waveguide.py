@@ -433,6 +433,15 @@ def analyse_s21(
 def _read_port(path: Path, port: int):
     with h5py.File(path, "r") as data:
         group = data[f"eigenmode_ports/port{port}"]
+        tracking = group.get("mode_tracking")
+        if (
+            tracking is None
+            or tracking.attrs.get("Tracking") != "auto"
+            or not tracking.attrs.get("MidpointRefinementEnabled")
+            or "requested_frequencies" not in tracking
+            or "adaptive_frequencies" not in tracking
+        ):
+            raise RuntimeError("benchmark output has stale mode tracking; rerun without --reuse")
         frequency = np.asarray(group["frequency"], dtype=np.float64)
         incident = np.asarray(group["incident"])[0]
         outgoing = np.asarray(group["outgoing"])[0]
@@ -444,9 +453,8 @@ def _read_port(path: Path, port: int):
             else None
         )
         anchors = np.asarray(group.attrs["CandidateAnchorFrequencies"], dtype=np.float64)
-        tracking = group.get("mode_tracking", {})
-        requested = np.asarray(tracking.get("requested_frequencies", anchors), dtype=np.float64)
-        adaptive = np.asarray(tracking.get("adaptive_frequencies", ()), dtype=np.float64)
+        requested = np.asarray(tracking["requested_frequencies"], dtype=np.float64)
+        adaptive = np.asarray(tracking["adaptive_frequencies"], dtype=np.float64)
         anchor_neff = np.asarray(group["anchor_complex_neff"])[:, 0]
         anchor_valid = np.asarray(group["anchor_mode_valid"], dtype=bool)[:, 0]
         anchor_reference_valid = np.asarray(group["anchor_mode_reference_valid"], dtype=bool)[:, 0]
@@ -474,6 +482,8 @@ def _check_anchors(port: dict, expected) -> None:
     requested = port["requested_anchors"]
     resolved = np.sort(np.concatenate((requested, port["adaptive_anchors"])))
     tolerance = 32 * np.finfo(float).eps * max(expected)
+    if np.any(np.diff(resolved) <= tolerance):
+        raise RuntimeError("benchmark output has duplicate FDFD anchors; rerun without --reuse")
     for actual, reference in ((requested, expected), (port["anchors"], resolved)):
         if actual.shape != np.shape(reference) or not np.allclose(
             actual, reference, rtol=0, atol=tolerance
@@ -611,6 +621,10 @@ def analyse_output(copper_path: Path) -> dict:
                 f"port{number}": port["adaptive_anchors"].tolist()
                 for number, port in enumerate((source, near, far), 1)
             },
+            "resolved_anchor_count_by_port": {
+                f"port{number}": len(port["anchors"])
+                for number, port in enumerate((source, near, far), 1)
+            },
             "fdfd_alpha_per_m": fdfd_alpha,
             "fdfd_theory_alpha_per_m": physical_alpha,
             "physical_alpha_per_m": physical_alpha,
@@ -717,7 +731,7 @@ def run_validation(
     cache = output_dir / "_cache"
     cache.mkdir(exist_ok=True)
     cache_configuration = {
-        "schema": 1,
+        "schema": 2,
         "spacing_m": (DL, DL, DL),
         "domain_m": DOMAIN,
         "pml_cells": PML_CELLS,
@@ -800,6 +814,7 @@ def run_validation(
         "source_anchor_frequencies_hz": [float(value) for value in SOURCE_ANCHORS],
         "passive_anchor_frequencies_hz": [float(value) for value in PROPAGATION_ANCHORS],
         "adaptive_anchors_hz_by_port": result["adaptive_anchors_hz_by_port"],
+        "resolved_anchor_count_by_port": result["resolved_anchor_count_by_port"],
         "guide_width_m": GUIDE_WIDTH,
         "guide_height_m": GUIDE_HEIGHT,
         "domain_m": [float(value) for value in DOMAIN],

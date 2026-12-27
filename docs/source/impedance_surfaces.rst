@@ -281,10 +281,13 @@ Check placement and contacts
 #. **Check the neighbouring materials.** A diagonal dielectric tensor
    is sampled by component. Use isotropic conductors for PEC or PMC
    contacts. Directional PEC/PMC mixtures at a wall are rejected.
-   A PEC contact clamps its shared tangential electric field to zero.
+   A PEC voxel clamps the tangential electric field to zero in its
+   connected region. A sheet or two diagonal impedance voxels can
+   separate the opposite region, leaving its field independent.
+   To clamp all regions at the shared edge, draw a PEC ``Edge`` or
+   ``Plate`` there after the volumes.
    A diagonal PEC/impedance contact with two separating cells produces
-   a warning. A PEC backing on one side of a sheet leaves the opposite
-   side independent. A ``pmc`` volume retains its usual reflection plane.
+   a warning. A ``pmc`` volume retains its usual reflection plane.
    For an exact magnetic wall at a voxel face, use infinite resistance.
 #. **Check symmetry.** PEC and PMC ``SymmetryBoundary`` planes can meet
    a volume on any face, including intersecting planes. Inspect the
@@ -455,9 +458,11 @@ Set up the FDTD run
 Align the time steps
 ---------------------
 
-Declaring a ``SurfaceImpedance`` caps the FDTD stability factor at
-**0.99**, even when no object ultimately uses the surface. The build
-log reports any reduction. A smaller requested value remains unchanged.
+Declaring a ``SurfaceImpedance`` on the FDTD scene caps the stability
+factor at **0.99**, even when no object ultimately uses the surface.
+If you declare it on a ``SubGridDGTD`` patch, the cap applies to the
+host grid only when host geometry references that surface ID.
+The build log reports any reduction. A smaller requested value remains unchanged.
 For example, use the following setting for additional margin.
 
 .. code-block:: python
@@ -478,8 +483,9 @@ Keep sources and network terminals outside opaque volumes. A voltage
 source, Hertzian dipole, transmission line or network terminal cannot
 write to a boundary tangential electric edge. A magnetic dipole or an
 explicit PMC ``MagneticEdge`` cannot occupy the normal magnetic sample of
-a sheet. gprMax checks the final source positions, including moves by
-``SrcSteps`` or a ``GPRStudy``.
+a sheet. gprMax checks dipoles at their final positions for each run.
+When ``SrcSteps`` or a ``GPRStudy`` moves a dipole before the first
+requested run, its unused starting position may lie on the sheet.
 
 For plane-wave scattering, use a vector or angle specification with a
 homogeneous background. Enclose the entire impedance boundary strictly
@@ -528,6 +534,11 @@ The wider copper fit, 80–200 GHz, covers the pulse and the frequencies
 where the port solves its modes. See :ref:`impedance-fit-band-help` if
 the solver reports a frequency outside the band.
 
+The port requests nine modal anchors. Automatic tracking refines the
+PEC and copper grids independently. The S-parameter output stays on
+the same five frequencies in both runs. Compare modes at 140 GHz,
+which both grids include, using the frequency values in the file.
+
 #. Preview the voxel geometry and solve the transverse fields. Inspect
    the copper fit and both ``*_eigenmode_fields.png`` files beside the
    script. Check the TE10 pattern and field confinement.
@@ -550,6 +561,13 @@ the solver reports a frequency outside the band.
    The peak tangential electric field at the wall is about
    :math:`2.4\times10^{-4}` of the centre peak for copper and zero for
    PEC. The individual mode images use independent scales.
+
+The copper guide can report ``unbound_suspect`` with the reason
+``artificial_edge_participation``. The confinement check counts energy
+near the port rim and recognises PEC and PMC enclosures. A fitted
+copper wall one cell inside the rim can still trigger this check.
+Inspect the field pattern and compare the attenuation with the
+TE10 benchmark in :doc:`impedance_surfaces_theory`.
 
 .. figure:: ../../examples/features/impedance_surface/rectangular_waveguide_comparison/figures/comparison.png
    :alt: Effective index, attenuation and tangential wall field for copper and PEC guides.

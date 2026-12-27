@@ -1,15 +1,4 @@
 {
-  "archived_reference_timings": [
-    {
-      "solver": "gprMax FDTD",
-      "frequency_GHz": "8\u201312",
-      "scope": "one broadband time loop",
-      "solve_seconds": "28.3095",
-      "run_seconds": "56.7418",
-      "source": "five_fdtd.log",
-      "separate_far_field_export_s": "0"
-    }
-  ],
   "dgtd": {
     "order": 2,
     "geometry_order": 2,
@@ -127,5 +116,25 @@
       "incident_power_W": 1.0,
       "feed_z_mm": -20
     }
+  },
+  "fdtd": {
+    "output_dt_s": 1.366330634544561e-12,
+    "recorded_steps": 2197,
+    "cells": [
+      140,
+      128,
+      88
+    ],
+    "spacing_m": [
+      0.000635,
+      0.000635,
+      0.001
+    ],
+    "solve_seconds": 17.482009765625,
+    "tracking": "auto",
+    "midpoint_refinement": true,
+    "anchor_policy": "auto_broadband_nonpropagating_trimmed",
+    "active_anchors": 24,
+    "adaptive_anchors": 16
   }
 }

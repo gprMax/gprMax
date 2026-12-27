@@ -1,14 +1,17 @@
 {
-  "maximum_diagonal_B_minus_SA_relative_residual": 0.039898178931476964,
-  "maximum_diagonal_magnitude_error": 0.00010913993133887523,
-  "maximum_diagonal_phase_error_deg": 1.223860253417758,
-  "maximum_full_B_minus_SA_relative_residual": 3.6953466247487795e-16,
-  "maximum_full_magnitude_error": 0.002036602619303496,
-  "maximum_full_phase_error_deg": 1.2263801687272673,
-  "maximum_incident_matrix_condition_number": 1.054887460486786,
-  "maximum_passive_to_active_incident_ratio": 0.02280519793194629,
-  "maximum_prescribed_full_B_minus_SA_relative_residual": 4.3468046651008577e-16,
-  "maximum_prescribed_full_S_error_norm": 4.614886137953688e-16,
+  "maximum_diagonal_B_minus_SA_relative_residual": 0.0002239241862018704,
+  "maximum_diagonal_magnitude_error": 1.2576799077956835e-05,
+  "maximum_diagonal_phase_error_deg": 0.37058732525609483,
+  "maximum_full_B_minus_SA_relative_residual": 2.3927994950514403e-16,
+  "maximum_full_magnitude_error": 1.2583882672889679e-05,
+  "maximum_full_phase_error_deg": 0.3705874622249104,
+  "maximum_full_yee_phase_error_deg": 0.003762887546842638,
+  "maximum_incident_matrix_condition_number": 1.0004399358764458,
+  "maximum_passive_to_active_incident_ratio": 0.00022232927493749408,
+  "maximum_prescribed_full_B_minus_SA_relative_residual": 2.6508760878502244e-16,
+  "maximum_prescribed_full_S_error_norm": 2.8104661863146746e-16,
   "minimum_prescribed_diagonal_B_minus_SA_relative_residual": 0.020067190794685618,
-  "minimum_prescribed_diagonal_S_error_norm": 0.021700462398687396
+  "minimum_prescribed_diagonal_S_error_norm": 0.021700462398687396,
+  "source_adaptive_anchors": 13,
+  "source_requested_anchors": 3
 }

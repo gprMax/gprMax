@@ -110,7 +110,6 @@ def plot_wall_waveguide_validation(
         label=r"FDFD $-k_0\operatorname{Im}(n_\mathrm{eff})$",
     )
     axes[2].set_ylabel(r"$\alpha$ (Np/m)")
-    axes[2].set_ylim(bottom=0)
     axes[2].set_title("FDFD modal attenuation")
     axes[2].legend()
 
@@ -130,10 +129,13 @@ def plot_wall_waveguide_validation(
     )
     axes[3].set_xlabel("Frequency (GHz)")
     axes[3].set_ylabel(r"$\alpha$ (Np/m)")
-    axes[3].set_ylim(bottom=0)
     axes[3].set_title("FDTD S21 attenuation")
     axes[3].legend()
 
+    # Keep both attenuation panels on one scale with room for the peak markers.
+    top = 1.05 * max(axis.get_ylim()[1] for axis in axes[2:])
+    for axis in axes[2:]:
+        axis.set_ylim(0, top)
     for axis in axes:
         axis.grid(True, alpha=0.3)
     figure.suptitle(title)

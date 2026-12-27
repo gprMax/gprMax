@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 from scipy.constants import c
 
-from examples.dgtd._shared.antenna import STYLES, read_samples, run_metadata, style_axes, write_summary
+from examples.dgtd._shared.antenna import STYLES, read_samples, run_metadata, style_axes, write_summary, yee_metadata
 from examples.dgtd.coaxial_monopole.spectra import BAND, db, load
 from examples.dgtd._shared.coax_impedance import renormalize, vacuum_coax_impedance
 
@@ -98,6 +98,8 @@ def from_runs(folder, include_through, dgtd_only=False):
         (s,), impedance, meta, cuts = load(folder / (case + ".h5"), modes)
         if case == "dgtd":
             meta.update(run_metadata(folder / "dgtd.h5", BAND))
+        else:
+            meta.update(yee_metadata(folder / "fdtd.h5", BAND))
         s = renormalize(s, impedance, 50.0)
         methods[label] = s, cuts
         metadata[case] = dict(

@@ -638,13 +638,25 @@ def test_straight_example_auto_ports_share_broadband_anchors(tmp_path):
             )
             assert not port["anchor_mode_propagating"][0, 1]
             assert port["anchor_mode_reference_valid"][0, 1]
+            # Default tracking refines this open guide without changing
+            # the requested DFT grid or dropping a propagating mode.
+            tracking = port["mode_tracking"]
+            assert tracking.attrs["Tracking"] == "auto"
+            assert tracking.attrs["MidpointRefinementEnabled"]
+            assert tracking["adaptive_frequencies"].size > 0
+            np.testing.assert_array_equal(
+                port.attrs["CandidateAnchorFrequencies"],
+                np.union1d(tracking["requested_frequencies"][:], tracking["adaptive_frequencies"][:]),
+            )
+            assert np.all(tracking["midpoint_residuals"][:] <= tracking["midpoint_tolerances"][:])
+            np.testing.assert_allclose(port["frequency"], np.linspace(4e9, 6e9, 21))
+            assert port["power_wave_valid_S"][:].all()
         np.testing.assert_array_equal(port1["anchor_mode_valid"], port2["anchor_mode_valid"])
         np.testing.assert_allclose(port1["anchor_complex_neff"], port2["anchor_complex_neff"])
         np.testing.assert_array_equal(
             port1.attrs["AnchorFrequencies"],
             port2.attrs["AnchorFrequencies"],
         )
-        assert len(port1.attrs["AnchorFrequencies"]) > 1
 
     with outputfile.with_name(outputfile.name + "_sparameters.csv").open(
         newline="",

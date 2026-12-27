@@ -32,6 +32,28 @@ def style_axes(axes):
         ax.tick_params(length=3, color="#9faebe")
 
 
+def yee_metadata(path, frequencies):
+    """Check that the numerical feed covers the published comparison bins."""
+    with h5py.File(path) as h:
+        port = h["eigenmode_ports/port1"]
+        anchors = port.attrs["AnchorFrequencies"]
+        if len(anchors) < 2 or anchors[0] > min(frequencies) or anchors[-1] < max(frequencies):
+            raise ValueError(f"The Yee feed needs broadband modal coverage of the comparison band in {path}")
+        tracking = port.get("mode_tracking")
+        return dict(
+            output_dt_s=float(h.attrs["dt"]),
+            recorded_steps=int(h.attrs["Iterations"]),
+            cells=h.attrs["nx_ny_nz"].tolist(),
+            spacing_m=h.attrs["dx_dy_dz"].tolist(),
+            solve_seconds=float(h.attrs["time_loop_seconds"]),
+            tracking=str(port.attrs["Tracking"]),
+            midpoint_refinement=bool(tracking is not None and tracking.attrs.get("MidpointRefinementEnabled", False)),
+            anchor_policy=str(port.attrs["ResolvedAnchorPolicy"]),
+            active_anchors=len(anchors),
+            adaptive_anchors=len(tracking["adaptive_frequencies"]) if tracking is not None else 0,
+        )
+
+
 def run_metadata(path, frequencies):
     """Describe a standalone solve, checking all published bins on each port.
 

@@ -38,7 +38,9 @@ To inspect the Yee grid before time stepping, add `--geometry-only` to the FDTD 
 
 ## Read the plots
 
-The 22.86 × 10.16 mm waveguide launches the TE10 mode into a 30 mm flare. At its 42 × 32 mm aperture the wave radiates along +z. Compare the [reflection samples](results/s11.csv) near 8.4 GHz. The circles show the frequencies where a COMSOL solution is available. The lowest sampled value can depend on frequency spacing.
+The 22.86 × 10.16 mm waveguide launches the TE10 mode into a 30 mm flare. At its 42 × 32 mm aperture the wave radiates along +z. The [reflection samples](results/s11.csv) have a minimum at 8.4 GHz in all three sweeps. The values are −40.61 dB for FDTD, −39.68 dB for DGTD and −39.34 dB for COMSOL. The circles show the frequencies where a COMSOL solution is available. The lowest sampled value can depend on frequency spacing.
+
+The Yee reference uses automatic mode tracking and midpoint refinement. It added 16 modal solves and used 24 propagating anchors. The 41 measured frequencies stay fixed. The [run summary](results/summary.json) records the active anchor count and policy.
 
 ![Reflection at the TE10 feed plane](figures/reflection.png)
 

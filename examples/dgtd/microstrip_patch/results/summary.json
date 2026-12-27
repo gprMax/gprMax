@@ -183,5 +183,25 @@
     },
     "max_LinErr": 0.0099,
     "max_LinRes": 2.5e-05
+  },
+  "fdtd": {
+    "output_dt_s": 9.62916600773235e-13,
+    "recorded_steps": 5194,
+    "cells": [
+      160,
+      160,
+      160
+    ],
+    "spacing_m": [
+      0.0005,
+      0.0005,
+      0.0005
+    ],
+    "solve_seconds": 25.227498046875,
+    "tracking": "auto",
+    "midpoint_refinement": true,
+    "anchor_policy": "auto_broadband",
+    "active_anchors": 13,
+    "adaptive_anchors": 0
   }
 }

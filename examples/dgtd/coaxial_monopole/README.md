@@ -36,6 +36,8 @@ python -m examples.dgtd.coaxial_monopole.plot --runs runs/coaxial_monopole
 
 To inspect the Yee grid before time stepping, add `--geometry-only` to the FDTD command and open `runs/coaxial_monopole/fdtd_geometry.vtkhdf` in ParaView.
 
+The Yee driver requests a 1–18 GHz band around the seven 3–6 GHz comparison frequencies. Automatic tracking can encounter a mode ambiguity below 1 GHz. Keeping it in the lower spectral guard allows the solver to trim that guard and retain broadband tracking. Check `eigenmode_ports/port1` in `fdtd.h5` for the `ResolvedAnchorPolicy` and `AnchorFrequencies` attributes. The plotter requires the active anchors to span all seven samples.
+
 ## Read the plots
 
 The [reflection table](results/monopole_s11.csv) gives complex S11 at a 50 Ω reference impedance. A value near 0 dB means that most of the incident power returns to the source. Look for the decrease in reflected power toward 6 GHz.

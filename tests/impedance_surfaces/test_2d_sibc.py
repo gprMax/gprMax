@@ -1,3 +1,4 @@
+import h5py
 import numpy as np
 import pytest
 
@@ -10,6 +11,31 @@ from testing.validation.impedance_surface.validate_2d import (
 )
 
 pytestmark = pytest.mark.usefixtures("suppress_sibc_fit_plots")
+
+
+@pytest.mark.parametrize("polarization,virtual", [("TM", False), ("TE", True)])
+def test_broadband_sibc_refinement_preserves_s_parameter_bins(tmp_path, polarization, virtual):
+    run_2d(
+        tmp_path / "broadband", polarization=polarization, virtual=virtual,
+        resistance="foster", steps=900, active=True, broadband=True,
+    )
+    with h5py.File(tmp_path / "broadband.h5") as result:
+        port = result["eigenmode_ports/port1"]
+        tracking = port["mode_tracking"]
+        assert tracking.attrs["Tracking"] == "auto"
+        assert tracking.attrs["MidpointRefinementEnabled"]
+        requested = tracking["requested_frequencies"][:]
+        adaptive = tracking["adaptive_frequencies"][:]
+        np.testing.assert_array_equal(requested, (16e9, 22e9, 28e9))
+        if polarization == "TM":
+            assert adaptive.size > 0
+        np.testing.assert_array_equal(
+            port.attrs["CandidateAnchorFrequencies"], np.sort(np.concatenate((requested, adaptive)))
+        )
+        np.testing.assert_allclose(port["frequency"][:], np.linspace(20e9, 24e9, 5))
+        assert port["S"].shape == (1, 5)
+        assert port["power_wave_valid_S"][:].all() and port["coefficient_valid_S"][:].all()
+        assert np.max(abs(port["S"][:])) < 0.01
 
 
 @pytest.mark.parametrize("polarization", ("TE", "TM"))

@@ -17,7 +17,7 @@ from matplotlib.collections import LineCollection, PolyCollection
 from matplotlib.colors import ListedColormap
 from matplotlib.patches import Circle, Rectangle
 
-from examples.dgtd._shared.antenna import STYLES, read_samples, run_metadata, style_axes, write_summary
+from examples.dgtd._shared.antenna import STYLES, read_samples, run_metadata, style_axes, write_summary, yee_metadata
 from examples.dgtd._shared.coax_impedance import (
     dg_impedance,
     renormalize,
@@ -172,9 +172,11 @@ def extract(args):
     patterns.to_csv(args.output / "patterns.csv", index=False, lineterminator="\n")
     with h5py.File(args.dgtd) as h:
         edges = port_edges(h["dgtd"])
+    archive = json.loads((DATA / "summary.json").read_text(encoding="utf-8"))
     summary = {"dgtd": run_metadata(args.dgtd, S_HZ)}
+    summary["fdtd"] = yee_metadata(args.fdtd, S_HZ) if args.fdtd else archive["fdtd"]
     if not args.fem:
-        summary["comsol"] = json.loads((DATA / "summary.json").read_text(encoding="utf-8"))["comsol"]
+        summary["comsol"] = archive["comsol"]
     write_summary(args.output, summary)
     if args.fdtd is None:
         with np.load(DATA / "geometry.npz") as mesh:

@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+import h5py
 import numpy as np
 import pytest
 
@@ -117,6 +118,30 @@ def test_curved_lts_energy_record():
 
 def antenna_summary(case):
     return json.loads((ROOT / case / "results" / "summary.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("case", ["coaxial_monopole", "microstrip_patch", "horn"])
+def test_yee_antenna_reference_uses_broadband_tracking(case):
+    meta = antenna_summary(case)["fdtd"]
+    assert meta["tracking"] == "auto" and meta["midpoint_refinement"]
+    assert meta["anchor_policy"].startswith("auto_broadband")
+    assert meta["active_anchors"] >= 2
+    if case == "horn":
+        assert meta["adaptive_anchors"] > 0
+
+
+@pytest.mark.unit
+def test_yee_antenna_reference_rejects_single_anchor_fallback(tmp_path):
+    from examples.dgtd._shared.antenna import yee_metadata
+
+    path = tmp_path / "fdtd.h5"
+    with h5py.File(path, "w") as h:
+        port = h.create_group("eigenmode_ports/port1")
+        port.attrs["AnchorFrequencies"] = [9.075e9]
+        port.attrs["ResolvedAnchorPolicy"] = "auto_single_fallback"
+    with pytest.raises(ValueError, match="broadband modal coverage"):
+        yee_metadata(path, np.linspace(3e9, 6e9, 7))
 
 
 @pytest.mark.unit
@@ -274,6 +299,9 @@ def test_horn_sampled_errors():
     for solver in ("gprMax DGTD", "gprMax FDTD"):
         rows = s[s.solver == solver]
         assert len(rows) == 41
+        assert rows.S11_dB.idxmin() == 8_400_000_000
+        if solver == "gprMax FDTD":
+            assert rows.S11_dB.min() == pytest.approx(-40.61, abs=0.005)
         np.testing.assert_allclose(
             rows.S11_dB, 20 * np.log10(np.hypot(rows.S11_real, rows.S11_imag))
         )

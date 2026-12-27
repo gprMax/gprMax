@@ -17,8 +17,10 @@
 
 """Focused coverage for the copper-wall waveguide validation."""
 
+import json
 import logging
 
+import h5py
 import numpy as np
 import pytest
 
@@ -41,12 +43,14 @@ from testing.validation.impedance_surface.validate_copper_wall_waveguide import 
     PORT2_X,
     PROPAGATION_ANCHORS,
     REFERENCE_PLANE_SPACING,
+    RESULTS_ROOT,
     SOURCE_ANCHORS,
     SOURCE_X,
     TIME_WINDOW,
     VALIDATION_POINTS,
     _check_anchors,
     _exact_anchor_neff,
+    _read_port,
     analyse_s21,
     build_scene,
     continuum_beta,
@@ -131,6 +135,23 @@ def test_adaptive_anchors_preserve_exact_source_solves_and_reject_stale_grids():
         _check_anchors(port, anchors)
     with pytest.raises(RuntimeError, match="stale FDFD anchors"):
         _check_anchors(dict(port, anchors=anchors[1:]), SOURCE_ANCHORS)
+    with pytest.raises(RuntimeError, match="duplicate FDFD anchors"):
+        _check_anchors(dict(port, adaptive_anchors=requested[:1]), SOURCE_ANCHORS)
+
+
+@pytest.mark.parametrize("tracking,refine", [(None, None), ("legacy", True), ("auto", False)])
+def test_copper_benchmark_rejects_stale_tracking_cache(tmp_path, tracking, refine):
+    path = tmp_path / "old.h5"
+    with h5py.File(path, "w") as result:
+        port = result.create_group("eigenmode_ports/port1")
+        if tracking:
+            group = port.create_group("mode_tracking")
+            group.attrs["Tracking"] = tracking
+            group.attrs["MidpointRefinementEnabled"] = refine
+            group["requested_frequencies"] = SOURCE_ANCHORS
+            group["adaptive_frequencies"] = ()
+    with pytest.raises(RuntimeError, match="stale mode tracking"):
+        _read_port(path, 1)
 
 
 def test_copper_impedance_drives_equal_first_order_loss_and_phase_shift():
@@ -219,6 +240,10 @@ def test_build_scene_uses_copper_and_two_passive_reference_ports():
     np.testing.assert_array_equal(ports[0].kwargs["anchors"], SOURCE_ANCHORS)
     np.testing.assert_array_equal(ports[1].kwargs["anchors"], PROPAGATION_ANCHORS)
     np.testing.assert_array_equal(ports[2].kwargs["anchors"], PROPAGATION_ANCHORS)
+    settings = scene.validate().settings
+    for number in (1, 2, 3):
+        assert settings[f"EigenmodePort[{number}].tracking"] == "auto"
+        assert settings[f"EigenmodePort[{number}].midpoint_refinement"]
 
 
 def test_common_plot_reports_impedance_s11_fdfd_and_fdtd(tmp_path, monkeypatch):
@@ -273,10 +298,7 @@ def test_common_plot_reports_impedance_s11_fdfd_and_fdtd(tmp_path, monkeypatch):
             original_close(captured["figure"])
 
 
-@pytest.mark.integration
-@pytest.mark.slow
-def test_copper_wall_waveguide_fdfd_and_fdtd_outputs(tmp_path):
-    summary = run_validation(tmp_path, threads=4)
+def _check_validation_summary(summary):
     metrics = summary["metrics"]
     assert metrics["maximum_source_reflection_db"] < MAX_SOURCE_REFLECTION_DB
     assert metrics["fdfd_physical_alpha_relative_l2_error"] < MAX_ATTENUATION_RELATIVE_L2_ERROR
@@ -286,9 +308,14 @@ def test_copper_wall_waveguide_fdfd_and_fdtd_outputs(tmp_path):
     assert summary["fit_order"] == "auto"
     assert summary["fit_pole_count"] == 3
     assert summary["modal_dft_points"] == 31
-    assert summary["source_modal_anchor_points"] == 35
-    assert summary["passive_modal_anchor_points"] == 11
-    assert set(summary["adaptive_anchors_hz_by_port"]) == {"port1", "port2", "port3"}
+    assert summary["source_modal_anchor_points"] == len(SOURCE_ANCHORS)
+    assert summary["passive_modal_anchor_points"] == len(PROPAGATION_ANCHORS)
+    requested_grids = (SOURCE_ANCHORS, PROPAGATION_ANCHORS, PROPAGATION_ANCHORS)
+    for number, requested in enumerate(requested_grids, 1):
+        port = f"port{number}"
+        adaptive = summary["adaptive_anchors_hz_by_port"][port]
+        assert adaptive
+        assert summary["resolved_anchor_count_by_port"][port] == len(requested) + len(adaptive)
     assert summary["fdtd_integration_duration_s"] >= TIME_WINDOW
     assert summary["wall_return_margin_s"] > 80e-12
     assert set(summary["acceptance"]["checks"]) == {
@@ -297,6 +324,22 @@ def test_copper_wall_waveguide_fdfd_and_fdtd_outputs(tmp_path):
         "fdtd_physical_attenuation",
     }
     assert summary["acceptance"]["passed"]
+
+
+def test_copper_reference_records_current_anchors_and_s_parameters():
+    output = RESULTS_ROOT / "copper_wall_waveguide"
+    summary = json.loads((output / "summary.json").read_text(encoding="utf-8"))
+    _check_validation_summary(summary)
+    data = np.genfromtxt(output / "copper_wall_waveguide.csv", names=True, delimiter=",")
+    np.testing.assert_array_equal(data["frequency_hz"], np.linspace(FMIN, FMAX, VALIDATION_POINTS))
+    s11 = data["source_S11_real"] + 1j * data["source_S11_imag"]
+    assert np.max(magnitude_db(s11)) == pytest.approx(summary["metrics"]["maximum_source_reflection_db"])
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+def test_copper_wall_waveguide_fdfd_and_fdtd_outputs(tmp_path):
+    _check_validation_summary(run_validation(tmp_path, threads=4))
     assert (tmp_path / "copper_wall_waveguide.csv").is_file()
     assert (tmp_path / "copper_wall_waveguide.png").is_file()
     assert (tmp_path / "summary.json").is_file()

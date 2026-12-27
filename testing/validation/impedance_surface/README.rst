@@ -391,19 +391,22 @@ accuracy.
 Copper-wall waveguide
 ---------------------
 
-The copper excitation covers 120--150 GHz with 31 one-GHz DFT points. Its
-source port uses all 31 frequencies plus four guards for 35 anchors, while the
-passive ports use 11 guarded anchors. This preserves exact source ``neff``
-validation and modal injection without repeating dense FDFD solves at both
-propagation monitors. The 80--180 GHz fit explicitly uses
+The copper excitation covers 120--150 GHz with 31 one-GHz DFT points. The
+source port requests all 31 frequencies plus four guards. The two passive
+ports each request 11 guarded anchors. With automatic tracking and midpoint
+refinement, the reference run added four source anchors and ten at each
+passive port, giving **39, 21 and 21** modal solves. The DFT grid stays
+fixed. All 21 validation frequencies from 130 to 150 GHz have exact
+source-port ``neff`` values.
+
+The 80--180 GHz fit explicitly uses
 ``fit_order='auto'`` and selects three poles. The case uses a 0.1 mm cubic
 grid, a 210 mm domain, source/passive planes at 90, 105, and 145 mm, and a
-500 ps record. The record ends 97.415 ps before the conservative earliest
-wall return. The retained result includes bulk numerical-dispersion
-compensation. Its impedance-fit, FDFD-attenuation, and FDTD-attenuation errors
-are 0.026023%, 0.681438%, and 0.759867%; maximum :math:`S_{11}` is
--101.0893 dB. The four-thread rerun on 2026-09-04 took 147.019 s including
-analysis and plot generation.
+500 ps record. The record ends 97.462 ps before the conservative earliest
+wall return. With bulk numerical-dispersion compensation, the four-thread
+double-precision run gave 0.026023% impedance-fit error, 0.668799% FDFD
+attenuation error and 0.746237% FDTD attenuation error. The maximum
+:math:`S_{11}` was −100.4058 dB.
 
 The figure uses four panels: actual and fitted :math:`Z_s`,
 driven-port :math:`S_{11}`, FDFD effective-index attenuation against
@@ -423,7 +426,10 @@ By default, outputs are written under:
         copper_wall_waveguide.png
         summary.json
 
-The directory also contains its corresponding CSV table. Pass
+The directory also contains its corresponding CSV table. The JSON
+summary lists the requested grids, the added frequencies under
+``adaptive_anchors_hz_by_port`` and the final counts under
+``resolved_anchor_count_by_port``. Pass
 ``--output-dir`` to select a different location, and ``--reuse`` to regenerate
 CSV, PNG, and JSON results from an existing compatible local cache without
 repeating the FDTD run.

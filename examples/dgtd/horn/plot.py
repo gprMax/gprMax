@@ -12,7 +12,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from examples.dgtd._shared.antenna import STYLES, read_samples, run_metadata, style_axes, write_summary
+from examples.dgtd._shared.antenna import STYLES, read_samples, run_metadata, style_axes, write_summary, yee_metadata
 
 DATA = Path(__file__).resolve().parent / "results"
 
@@ -102,6 +102,8 @@ def compare(output, runs=()):
         for solver, path in runs:
             if solver == "gprMax DGTD":
                 summary["dgtd"] = run_metadata(path, np.linspace(8e9, 12e9, 41))
+            else:
+                summary["fdtd"] = yee_metadata(path, np.linspace(8e9, 12e9, 41))
         write_summary(output, summary)
         reflection.to_csv(output / "s11.csv", index=False, lineterminator="\n")
         cuts.to_csv(output / "far_field_cuts.csv", index=False, lineterminator="\n")

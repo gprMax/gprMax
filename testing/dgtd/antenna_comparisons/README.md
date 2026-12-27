@@ -13,7 +13,9 @@ The four standalone benchmarks use the default settings of the DGTD comparison d
 | [WR-90 horn](../../../examples/dgtd/horn/figures/reflection.png) | 25,064 | 0 | No nearby PEC edge | Sampled S11 minimum at 8.4 GHz for DGTD (−39.68 dB) and COMSOL (−39.34 dB) |
 | [Microstrip patch](../../../examples/dgtd/microstrip_patch/figures/reflection.png) | 34,054 | 3,872 | Accepted | Normalized pattern errors of 0.32–1.52% against COMSOL, with a 25 MHz shift in the sampled S11 minimum |
 
-The DGTD runs use double precision and Gmsh 4.15.2. All four ran on CUDA and the through-line also ran on OpenMP. The [coaxial](../../../examples/dgtd/coaxial_monopole/results/summary.json), [horn](../../../examples/dgtd/horn/results/summary.json) and [patch](../../../examples/dgtd/microstrip_patch/results/summary.json) summaries give the actual step populations and valid port samples. The CPU and CUDA jobs shared the machine, so the loop times describe these runs only. The Yee samples come from the original FDTD runs.
+The DGTD runs use double precision and Gmsh 4.15.2. All four ran on CUDA and the through-line also ran on OpenMP. The [coaxial](../../../examples/dgtd/coaxial_monopole/results/summary.json), [horn](../../../examples/dgtd/horn/results/summary.json) and [patch](../../../examples/dgtd/microstrip_patch/results/summary.json) summaries give the actual step populations and valid port samples. The CPU and CUDA jobs shared the machine, so the loop times describe these runs only.
+
+We repeated all three Yee runs in double precision on CUDA with the default automatic tracking and midpoint refinement. All 71 published frequencies passed both S-parameter validity checks. The monopole and patch tables retain their original samples, which matched the reruns within 2 × 10⁻¹² in complex S11. The horn tables and plots use the new run. Its 16 additional modal solves improve interpolation across the passband. The 41 output frequencies stay fixed.
 
 ## COMSOL antenna comparisons
 
@@ -46,6 +48,8 @@ The monopole extends the pin 12 mm above a 1 mm thick PEC ground disk of radius 
 #### Monopole S11 at 50 Ω
 
 The monopole has one port. Its [complex S11](../../../examples/dgtd/coaxial_monopole/results/monopole_s11.csv) gives the reflection at the feed. The plots show magnitude and unwrapped phase at all seven frequencies.
+
+For FDTD, the lower requested endpoint is 1 GHz. This keeps a low-frequency mode ambiguity in the spectral guard, where automatic tracking can trim the guard and retain the broadband mode across 3–6 GHz. A 0.15 GHz lower endpoint instead triggered a single-anchor fallback at 9.075 GHz.
 
 ![Monopole S11 magnitude and unwrapped phase from 3 to 6 GHz](../../../examples/dgtd/coaxial_monopole/figures/monopole_s11.png)
 
@@ -111,7 +115,7 @@ The standalone DGTD run uses P2 fields, automatic Q2 geometry and LTS-AB3 over 3
 | Solver | Lowest sampled S11 | Frequency | Largest absolute complex S11 difference from COMSOL | Largest main-beam RMS error |
 | --- | ---: | ---: | ---: | ---: |
 | COMSOL | −39.34 dB | 8.4 GHz | Reference | Reference |
-| gprMax FDTD | −55.30 dB | 8.3 GHz | 0.02145 | 0.142 dB |
+| gprMax FDTD | −40.61 dB | 8.4 GHz | 0.01952 | 0.142 dB |
 | gprMax DGTD | −39.68 dB | 8.4 GHz | 0.00594 | 0.103 dB |
 
 COMSOL excites the rectangular TE10 mode with 1 W. Both gprMax solvers use the fundamental eigenmode. COMSOL refined the mesh at 8.4 GHz from 70,386 to 84,341 tetrahedra. The ten-frequency sweep used that mesh. A further check with 102,250 tetrahedra changed complex S11 by 0.00010 at 8.4 GHz.

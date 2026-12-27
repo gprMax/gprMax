@@ -49,7 +49,12 @@ With the default geometry and double precision, the 140 GHz effective index
 was 0.743936 for PEC and :math:`0.744182 - 0.000213438j` for copper.
 The inferred copper attenuation was 5.43967 dB/m. The peak wall-to-centre
 electric-field ratio was zero for PEC and 0.000241457 for copper.
-The plot retains the independent anchor grids selected for each wall.
+
+Both ports request nine modal anchors. With ``tracking="auto"`` and
+``midpoint_refinement=True``, the reference run used 18 anchors for PEC
+and 21 for copper. The plot uses the valid in-band anchors from each
+run and compares both guides at the requested 140 GHz anchor. The
+S-parameter CSV keeps the same five frequencies for each guide.
 
 .. image:: figures/comparison.png
    :alt: Effective index, attenuation and tangential field for copper and PEC walls
