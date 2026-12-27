@@ -524,6 +524,12 @@ def _prepare(spec, materials, children, *, cached_mesh=None, targets=None, pilot
     if spec.hp_refinement is not None:
         from .hp import configure
 
+        if spec.hp_refinement.cost_profile is not None and not _compact_eligible(
+            op, medium, children
+        ):
+            raise ValueError(
+                "DGTD hp cost_profile requires compact CUDA-compatible physics and output"
+            )
         hp = configure(op, children, pml.elements, pilot=pilot, pml=pml)
         # The remeshing work budget must price the same nodal widths that
         # the production kernel will actually advance.
@@ -581,6 +587,7 @@ def _prepare(spec, materials, children, *, cached_mesh=None, targets=None, pilot
 
 
 def _refine(region, spec, base, materials, children, model_config, solver):
+    from .hp_cache import evolve_pilot
     from .refinement import Pilot, pilot_objects, pilot_settings, pilot_steps, refine
 
     frequency = spec.mesh_sizing.max_frequency if spec.mesh_sizing else None
@@ -608,8 +615,13 @@ def _refine(region, spec, base, materials, children, model_config, solver):
         medium.timewindow = (steps - 1) * plan.dt
         plan.op.prepare_walls(plan.dt, RK_C)
         medium.pilot = Pilot(policy, plan.op, steps, plan.dt, pml=plan.pml)
-        _solve(plan.op, medium, objects, plan.pml, None, model_config, solver)
-        return medium.pilot
+        return evolve_pilot(
+            medium.pilot,
+            medium,
+            objects,
+            steps,
+            lambda: _solve(plan.op, medium, objects, plan.pml, None, model_config, solver),
+        )
 
     def prepare(targets, pilot=None):
         return _prepare(

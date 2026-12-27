@@ -50,18 +50,33 @@ class Indicators:
     step_limit: np.ndarray | None = None
     degree: int = 2
     h_score: np.ndarray | None = None
+    goal_weight: np.ndarray | None = None
 
     @property
     def mark_scores(self):
         """Return the actual h-ranking quantity for the refinement report."""
         return self.residual if self.h_score is None else self.h_score
 
-    def h_marks(self, threshold, fraction, *, policy=None):
+    def h_marks(self, threshold, fraction, *, policy=None, goal_op=None):
         """Only request smaller elements for a resolved signal with a large tail or jump."""
         count = int(np.ceil(fraction * len(self.residual)))
         self.h_score = None
+        self.goal_weight = None
         if getattr(policy, "selector", None) == "cost":
             score = np.where(self.smoothness > threshold, self._h_efficiency(), 0.0)
+            if policy.goal is not None and goal_op is not None:
+                # The pilot omits receiver rows. Bring the production
+                # observation weights back to same-material pilot cells.
+                weights = goal_op.hp.estimates["goal_weight"]
+                centers, groups = _centers(goal_op), _materials(goal_op)
+                self.goal_weight = np.ones_like(score)
+                for group in np.unique(self.materials):
+                    src = np.flatnonzero(groups == group)
+                    ids = np.flatnonzero(self.materials == group)
+                    if len(src):
+                        near = cKDTree(centers[src]).query(self.centers[ids])[1]
+                        self.goal_weight[ids] = weights[src[near]]
+                score *= self.goal_weight
             self.h_score = score
         else:
             score = np.where(self.smoothness > threshold, self.residual, 0.0)
@@ -100,6 +115,8 @@ class Indicators:
         )
         if self.h_score is not None:
             data["hp_h_score"] = self.h_score
+        if self.goal_weight is not None:
+            data["hp_goal_weight"] = self.goal_weight
         return data
 
     def _neighbors(self, op):

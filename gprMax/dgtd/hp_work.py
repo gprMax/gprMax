@@ -95,10 +95,10 @@ class WorkModel:
 
     Arrays have shape (cells, maximum degree + 1), with column zero unused.
     Each update prices dense reference derivatives, a local face lift and
-    one field update per component. This intentionally models arithmetic at
-    the selected order, independent of a particular device, graph overhead
-    and any expanded-storage fallback. Startup, host clock rounding and
-    auxiliary states are excluded. Optional pml is a NativePML in 3D or
+    one field update per component. An optional compact CUDA profile
+    replaces arithmetic counts with microseconds, including the launch
+    cost for each active degree. Startup, host clock rounding, expanded
+    storage and auxiliary states are excluded. Optional pml is a NativePML in 3D or
     planar nodal rates (or the resulting cell damping vector) in 2D.
     """
 
@@ -121,13 +121,41 @@ class WorkModel:
                 self.rate[guide, 1:] = np.maximum(self.rate[guide, 1:], bound)
         self.fast = _fast_cells(op, fast, objects, method, guide)
         d = 2 if hasattr(op, "perimeter") else 3
-        stages = 5 if method == "rk4" else 1
+        stages = self.stages = 5 if method == "rk4" else 1
         work = np.zeros(self.maximum + 1)
-        for p in range(1, self.maximum + 1):
-            n = comb(p + d, d)
-            nf = comb(p + d - 1, d - 1)
-            work[p] = stages * (3 if d == 2 else 6) * n * (d * n + (d + 1) * nf + 1)
+        self.launch = np.zeros_like(work)
+        self.profile = None
+        path = getattr(policy, "cost_profile", None)
+        if path is None:
+            for p in range(1, self.maximum + 1):
+                n = comb(p + d, d)
+                nf = comb(p + d - 1, d - 1)
+                work[p] = stages * (3 if d == 2 else 6) * n * (d * n + (d + 1) * nf + 1)
+        else:
+            from .hp_calibration import load_profile
+
+            if (
+                d != 3
+                or method != "rk4"
+                or op.curved is not None
+                or op.yee
+                or op.history_size
+                or getattr(op.spec, "precision", "native") != "native"
+            ):
+                raise ValueError("DGTD hp cost_profile requires affine native 3D RK4")
+            self.profile = load_profile(path)
+            work = stages * self.profile.volume[: self.maximum + 1]
+            self.launch = stages * self.profile.launch[: self.maximum + 1]
         self.cost = np.broadcast_to(work, self.rate.shape)
+        weight = getattr(policy, "neighbor_weight", None)
+        self.neighbor_weight = float(self.profile is not None) if weight is None else weight
+        self.neighbors = None
+        if self.neighbor_weight:
+            from .hp_neighbors import NeighborCosts
+
+            self.neighbors = NeighborCosts(
+                op, self.cost, self.neighbor_weight, self.profile, stages=stages
+            )
 
     def _frequency(self, rates, clock):
         """Largest admissible dyadic stride at each cell, expressed as Hz."""
@@ -152,9 +180,22 @@ class WorkModel:
             return costs * global_rate
         return costs * self._frequency(self.rate[rows, orders], global_rate)
 
+    def frequency(self, orders, clock=None):
+        """Update frequencies at either the true fine clock or a trial ceiling."""
+        rates = self.rate[self.cells, orders]
+        return self._frequency(rates, rates.max() if clock is None else clock)
+
     def local(self, orders):
-        """Per-cell work using the fastest required cell clock."""
-        return self.at_rate(orders, self.rate[self.cells, orders].max())
+        """Charge a kernel launch just once, split across its active cells."""
+        clock = self.rate[self.cells, orders].max()
+        work = self.at_rate(orders, clock)
+        if self.neighbors is not None:
+            work += self.neighbors.local(orders, self.frequency(orders, clock))
+        if self.profile is not None:
+            orders = np.broadcast_to(orders, self.cells.shape)
+            sizes = np.bincount(orders, minlength=self.maximum + 1)
+            work += clock * self.launch[orders] / sizes[orders]
+        return work
 
     def total(self, orders):
         """Whole-mesh work per simulated second."""
@@ -178,6 +219,14 @@ class WorkModel:
         clock = rates.max()
         clocks = np.maximum(clock, next_rates)
         freq = self._frequency(rates, clock)
+        floor = (after - before) * freq
+        incoming = 0.0
+        if self.neighbors is not None:
+            outgoing, replacement, incoming = self.neighbors.promotion(
+                self, orders, promoted, clocks
+            )
+            before = before + outgoing
+            after = after + replacement
         delta = after * self._frequency(next_rates, clocks) - before * freq
         changed = clocks > clock
         if changed.any():
@@ -200,7 +249,14 @@ class WorkModel:
             delta[changed] = (
                 query * (slope + after[changed]) - shifted[changed] - (before * freq).sum()
             )
-        return np.where(orders == self.maximum, np.inf, np.maximum(delta, (after - before) * freq))
+        delta += incoming
+        if self.profile is not None:
+            sizes = np.bincount(orders, minlength=self.maximum + 1)
+            launches = self.launch[sizes > 0].sum()
+            added = self.launch[promoted] * (sizes[promoted] == 0)
+            removed = self.launch[orders] * (sizes[orders] == 1)
+            delta += (clocks - clock) * launches + clocks * (added - removed)
+        return np.where(orders == self.maximum, np.inf, np.maximum(delta, floor))
 
 
 def reprice(op, policy, orders, selection, estimates, *, fast, objects, pml):

@@ -25,7 +25,7 @@ from gprMax.materials import Material
 from gprMax.mode2d import mode2d_geometry
 
 
-def build(x, y, family, degrees, method, *, policy=None, pilot=None):
+def build(x, y, family, degrees, method, *, policy=None, pilot=None, objects=()):
     """Unit epsilon and mu, with an automatic policy or two explicit degree zones."""
     u, v = np.meshgrid(x, y)
     ids = np.arange(u.size).reshape(u.shape)
@@ -58,7 +58,7 @@ def build(x, y, family, degrees, method, *, policy=None, pilot=None):
         hp_refinement=policy,
     )
     op = DGOperator2D(mesh, spec, [Material(0, "free_space")], {}, 1.0, 1.0)
-    configure(op, [], pilot=pilot)
+    configure(op, objects, pilot=pilot)
     return Evolution2D(op, np.zeros_like(op.uv))
 
 

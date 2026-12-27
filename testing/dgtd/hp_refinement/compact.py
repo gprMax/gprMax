@@ -11,6 +11,7 @@ import csv
 import sys
 from functools import partial
 from pathlib import Path
+from time import perf_counter
 from types import SimpleNamespace
 
 import numpy as np
@@ -44,11 +45,12 @@ class MeteredCUDA(CUDA):
         return super().zeros(size)
 
 
-def solve(op, initial, compact, steps, repeats, dt):
+def solve(op, initial, compact, steps, repeats, dt, *, timings=None):
     from pycuda import driver, gpuarray
     from pycuda.compiler import SourceModule
 
     grid = SimpleNamespace(gpuarray=gpuarray, Ex=np.empty(0), dgtd_geometry=SimpleNamespace(op=op))
+    started = perf_counter()
     backend = MeteredCUDA(SimpleNamespace(grid=grid, source_module=SourceModule))
     layout = PackedVolume(op) if getattr(op, "hp", None) is not None else None
     if layout is not None and not compact:
@@ -70,6 +72,9 @@ def solve(op, initial, compact, steps, repeats, dt):
 
     graph = capture(backend, [tick], min_actions=1)
     step = graph or tick
+    if timings is not None:
+        driver.Context.synchronize()
+        timings["device_setup_ms"] = 1000 * (perf_counter() - started)
     for _ in range(3):
         step()
     times = []
@@ -134,7 +139,8 @@ def compare(op, low, placement, steps, repeats):
     )
 
 
-def advance_cuda(op, initial, steps, dt, *, repeats):
+def advance_cuda(op, initial, steps, dt, *, repeats, timings=None):
+    started = perf_counter()
     hp = getattr(op, "hp", None)
     if hp is not None:
         packed = np.empty((hp.offsets[-1], 6))
@@ -146,7 +152,11 @@ def advance_cuda(op, initial, steps, dt, *, repeats):
                 values = transfer(3, int(p), op.spec.order)[1] @ initial[cells]
             packed[hp.offsets[cells, None] + np.arange(values.shape[1])] = values
         initial = packed
-    final, ms, size, graph = solve(op, initial.ravel(), hp is not None, steps, repeats, dt)
+    if timings is not None:
+        timings["pack_ms"] = 1000 * (perf_counter() - started)
+    final, ms, size, graph = solve(
+        op, initial.ravel(), hp is not None, steps, repeats, dt, timings=timings
+    )
     return final, dict(loop_ms=ms * steps, array_bytes=size, graph=graph, repeats=repeats)
 
 

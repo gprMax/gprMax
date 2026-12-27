@@ -231,6 +231,11 @@ class DGTDHPRefinement:
     error reduction per unit of work. The default work budget matches
     the legacy selector. Set max_work_ratio to a fraction of predicted
     uniform maximum-degree work on the same mesh to override that budget.
+    cost_profile is a measured CUDA RK4 JSON file. neighbor_weight
+    scales mixed-face costs. work_reference="arithmetic" matches the
+    original cost-based selector's map under the new prices.
+    goal biases error estimates towards receivers
+    or port cuts. A pilot_cache directory enables reuse across solves.
     """
 
     min_order: int | None = None
@@ -243,6 +248,14 @@ class DGTDHPRefinement:
     protect: object | None = None
     selector: str = "legacy"
     max_work_ratio: float | None = None
+    cost_profile: str | Path | None = None
+    work_reference: str = "legacy"
+    neighbor_weight: float | None = None
+    pilot_cache: str | Path | None = None
+    pilot_group: str | None = None
+    goal: str | None = None
+    goal_radius: float | None = None
+    goal_strength: float = 8.0
 
     def minimum(self, maximum):
         """Avoid P1 phase and attenuation errors on automatic runs at P3 and above."""
@@ -255,6 +268,48 @@ class DGTDHPRefinement:
             raise ValueError("DGTD hp selector must be 'legacy' or 'cost'")
         if self.selector == "cost" and self.orders is not None:
             raise ValueError("DGTD hp selector='cost' requires automatic orders")
+        if self.work_reference not in ("legacy", "arithmetic"):
+            raise ValueError("DGTD hp work_reference must be 'legacy' or 'arithmetic'")
+        if self.work_reference == "arithmetic" and (
+            self.selector != "cost" or self.max_work_ratio is not None
+        ):
+            raise ValueError(
+                "DGTD hp arithmetic work_reference requires cost selection without max_work_ratio"
+            )
+        for key in ("cost_profile", "pilot_cache"):
+            path = getattr(self, key)
+            if path is not None and (not isinstance(path, (str, Path)) or not str(path).strip()):
+                raise ValueError(f"DGTD hp {key} requires a nonempty path")
+        if self.pilot_cache is not None and (self.orders is not None or not self.pilot):
+            raise ValueError("DGTD hp pilot_cache requires pilot-enabled automatic orders")
+        if self.pilot_group is not None and (
+            self.pilot_cache is None
+            or not isinstance(self.pilot_group, str)
+            or not self.pilot_group.strip()
+        ):
+            raise ValueError("DGTD hp pilot_group requires a nonempty name and pilot_cache")
+        if self.selector != "cost" and any(
+            x is not None for x in (self.cost_profile, self.neighbor_weight, self.goal)
+        ):
+            raise ValueError(
+                "DGTD hp cost_profile, neighbor_weight and goal require selector='cost'"
+            )
+        if self.goal not in (None, "receivers", "ports", "s_parameters", "all"):
+            raise ValueError("DGTD hp goal must be receivers, ports, s_parameters or all")
+        for key in ("neighbor_weight", "goal_radius", "goal_strength"):
+            value = getattr(self, key)
+            if value is None and key != "goal_strength":
+                continue
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, Real)
+                or not np.isfinite(value)
+                or value < 0
+                or (key != "neighbor_weight" and value == 0)
+            ):
+                raise ValueError(f"Invalid DGTD hp {key}")
+        if self.goal is None and (self.goal_radius is not None or self.goal_strength != 8.0):
+            raise ValueError("DGTD hp goal_radius and goal_strength require a goal")
         ratio = self.max_work_ratio
         if ratio is not None and (
             self.selector != "cost"
@@ -262,13 +317,17 @@ class DGTDHPRefinement:
             or not isinstance(ratio, Real)
             or not 0 < ratio <= 1
         ):
-            raise ValueError("DGTD hp max_work_ratio requires selector='cost' and a value in (0, 1]")
+            raise ValueError(
+                "DGTD hp max_work_ratio requires selector='cost' and a value in (0, 1]"
+            )
         if self.min_order is not None and (
             isinstance(self.min_order, bool)
             or not isinstance(self.min_order, (int, np.integer))
             or not 1 <= self.min_order <= MAX_FIELD_ORDER
         ):
-            raise ValueError(f"DGTD hp min_order must be an integer from 1 through {MAX_FIELD_ORDER}")
+            raise ValueError(
+                f"DGTD hp min_order must be an integer from 1 through {MAX_FIELD_ORDER}"
+            )
         if not isinstance(self.pilot, bool):
             raise TypeError("DGTD hp pilot must be a boolean")
         if self.protect is not None and not callable(self.protect):

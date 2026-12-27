@@ -84,7 +84,7 @@ class Pilot2D:
         if self.hp is not None:
             self.indicators = self.sensor.finish()
             ids = self.indicators.h_marks(
-                self.hp.smoothness_threshold, self.policy.fraction, policy=self.hp
+                self.hp.smoothness_threshold, self.policy.fraction, policy=self.hp, goal_op=base
             )
             self.marked = self.sensor.ids[ids]
             self.scores[self.sensor.ids] = self.indicators.mark_scores
@@ -121,7 +121,10 @@ def refine2d(policy, base, simulate, prepare):
         report = dict(accepted=False, pilot_preset=policy.pilot_preset)
         reports.append(report)
         try:
+            pilot_start = perf_counter()
             pilot = simulate(targets)
+            report["pilot_seconds"] = perf_counter() - pilot_start
+            report.update(getattr(pilot, "cache_report", {}))
             points, sizes = pilot.targets(base.op, number)
             report.update(
                 pilot_triangles=pilot.op.k,

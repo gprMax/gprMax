@@ -11,6 +11,7 @@ from scipy.constants import c, physical_constants
 from scipy.spatial import cKDTree
 
 from .geometry import control_points, map_points
+from .hp_cache import evolve_pilot
 from .hp_selection import Sensor, automatic_hp
 from .reference import Simplex
 from .user_objects import DGTDHPRefinement, DGTDMesh, DGTDMeshRefinement
@@ -202,10 +203,12 @@ class Pilot:
         self.accumulated += indicator
         self.count += 1
 
-    def marks(self, fraction):
+    def marks(self, fraction, *, goal_op=None):
         if self.hp is not None:
             self.indicators = self.sensor.finish()
-            ranks = self.indicators.h_marks(self.hp.smoothness_threshold, fraction, policy=self.hp)
+            ranks = self.indicators.h_marks(
+                self.hp.smoothness_threshold, fraction, policy=self.hp, goal_op=goal_op
+            )
             return self.ids[ranks], self.indicators.mark_scores[ranks]
         tolerance = 1e-10
         if self.device_sample is not None:
@@ -414,7 +417,8 @@ def refine(policy, spec, base, simulate, prepare):
             pilot_start = perf_counter()
             pilot = simulate(targets)
             report["pilot_seconds"] = perf_counter() - pilot_start
-            ids, scores = pilot.marks(policy.fraction)
+            report.update(getattr(pilot, "cache_report", {}))
+            ids, scores = pilot.marks(policy.fraction, goal_op=base.op)
             report.update(
                 pilot_tetrahedra=pilot.op.k,
                 pilot_dt=pilot.dt,
@@ -554,8 +558,14 @@ def subgrid_pilot(policy, mesh, solver, targets, template):
 
             pilot = Pilot2D(op, policy, steps=steps)
         grid.dgtd_pilot = pilot
-        create_solver(model).solve(range(steps))
-        return pilot
+        return evolve_pilot(
+            pilot,
+            grid,
+            [*scene.single_use_objects, *objects],
+            steps,
+            lambda: create_solver(model).solve(range(steps)),
+            host=True,
+        )
     finally:
         sim.study = study
         sim.set_scene(source)

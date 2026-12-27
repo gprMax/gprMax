@@ -93,6 +93,30 @@ Use the following controls to adjust the policy.
    * - ``max_work_ratio``
      - ``None``
      - For ``selector="cost"``, a positive fraction up to one of the estimated uniform maximum-degree work on this mesh. Omit it to match the legacy work estimate.
+   * - ``cost_profile``
+     - ``None``
+     - Path to a measured compact CUDA RK4 profile for affine, native-precision 3D runs. Requires ``selector="cost"``.
+   * - ``neighbor_weight``
+     - ``None``
+     - Nonnegative multiplier on mixed-order face transfers. The default is one with a profile and zero otherwise. Set one without a profile to count trace arithmetic.
+   * - ``work_reference``
+     - ``"legacy"``
+     - Set ``"arithmetic"`` to match the original cost selector under the new prices and include its map among the candidates. Use this instead of an explicit work ratio.
+   * - ``pilot_cache``
+     - ``None``
+     - Directory for reusable forward pilot energies across independent solves. Requires automatic orders and an enabled pilot.
+   * - ``pilot_group``
+     - ``None``
+     - Explicit name for a representative pilot shared across different excitations. Requires a cache directory. Omit for exact reuse.
+   * - ``goal``
+     - ``None``
+     - With ``selector="cost"``, weight the estimate for ``"receivers"``, ``"ports"``, ``"s_parameters"`` or ``"all"`` (receivers and ports).
+   * - ``goal_radius``
+     - ``None``
+     - Positive length in metres controlling the spread of observation sensitivity. The default is twice the median longest physical element edge.
+   * - ``goal_strength``
+     - ``8.0``
+     - Positive multiplier for the normalized observation sensitivity. The largest multiplier on the squared error estimate is one plus this value.
 
 Both callbacks receive an array of shape ``(K, 3)`` containing mapped
 element centres in metres. In a 2D model the invariant coordinate is
@@ -177,6 +201,94 @@ trace or the field against a reference, especially near a sharp front.
 The work model omits pilot and setup time, backend padding, auxiliary
 histories, host time-step rounding and device overhead. A lower estimate
 can still give a slower run, particularly with expanded field storage.
+
+GPU calibration and mixed faces
+--------------------------------
+
+To measure native FP64 RK4 kernels on the GPU you intend to use, run
+the calibration driver from the repository root. Choose a quiet device
+and repeat after changing hardware or the compact Maxwell kernels.
+
+.. code-block:: console
+
+   python -m testing.dgtd.hp_refinement.calibrate --gpu 0 --output runs/hp/device.json
+
+The JSON profile contains timings for P1 through P6, an overhead for
+each active degree, and the incremental cost of each directed trace
+transfer. Inspect the accompanying validation CSV before relying on
+the predicted times. Tiny batches are particularly sensitive to launch
+overhead. Profile generation needs CUDA and graph capture. Reading a
+profile on a CPU allows a numerical cross-check of the selected space.
+
+.. code-block:: python
+
+   region.add(g.DGTDSolver(
+       field_order=6, time_integrator="rk4",
+       hp_refinement=g.DGTDHPRefinement(
+           selector="cost", cost_profile="runs/hp/device.json",
+           work_reference="arithmetic", refine_fraction=1 / 3,
+           pilot_cache="runs/hp/pilots",
+       ),
+   ))
+
+This setting computes the previous arithmetic-based map from the same
+pilot, prices it using the measured profile and retains it as a fallback.
+The selected map meets its predicted work budget without increasing the
+estimated error. Check the actual timing and accuracy separately.
+Use a profile only with compact-compatible physics. Leave it unset for
+planar, curved, mixed-precision, coupled and multirate problems.
+
+For a hardware-independent alternative, set ``neighbor_weight=1``
+and omit the profile. The selector prices a change on both sides of
+each shared face at the receiving cell's update frequency, including
+different local time tiers. It can move work towards cells that match
+their neighbours. The time integrator and numerical flux are unchanged.
+HDF5 records ``mixed_faces``, ``legacy_mixed_faces``, ``face_work`` and
+``face_work_total`` when this term is active. With a profile, work has
+units of microseconds per simulated second. ``launch_work`` includes
+one fixed cost per active degree at each RK stage.
+
+Pilot reuse and observation goals
+---------------------------------
+
+Set ``pilot_cache`` to reuse a compatible forward pilot across independent
+runs. The solver rebuilds the pilot mesh and operator to check compatibility,
+then skips the pilot time integration on a hit. It stores energy summaries,
+recomputes h marks and orders for the current objective, and starts the
+production solve from zero. The pass metadata include ``pilot_cache_hit``,
+``pilot_cache_same_excitation``, ``pilot_advance_seconds`` and
+``pilot_saved_seconds``. A callable without a stable sample table or
+an independently evolving additional Yee subgrid can bypass reuse.
+Use a fresh directory after changing the pilot implementation.
+
+Exact reuse includes the excitation. To use one representative shot
+across several source positions or drives, give them the same explicit
+``pilot_group`` name. Run the intended representative first. Mesh,
+material, load and timing checks still apply. Validate the most distant
+shots against fresh pilots because the representative may miss a feature.
+With ``geometry_fixed=True`` the existing first-shot degree map remains
+fixed for the scan.
+
+To concentrate work around a measurement, enable the appropriate goal
+on the DGTD region containing that measurement.
+
+.. code-block:: python
+
+   policy = g.DGTDHPRefinement(
+       selector="cost", goal="receivers", goal_radius=0.025,
+       neighbor_weight=1, pilot_cache="runs/hp/pilots",
+   )
+
+The selector forms a source from the observation rows or modal cuts
+and solves the adjoint of a scalar screened diffusion model on the
+cell graph. Material transmission and loss affect how sensitivity
+spreads through the mesh. The resulting weight acts on both p gains
+and h marks. Inspect ``goal_seed`` and ``goal_weight`` under ``hp`` and
+``hp_goal_weight`` in the pilot report. The S-parameter goal uses
+reference-plane support and impedance-weighted voltage sensitivities.
+This approximation omits Maxwell phase, modal conversion and frequency
+cancellation. Check the actual waveform or complex S-parameter against
+a reference, especially near a resonance.
 
 Higher orders in smooth regions
 --------------------------------

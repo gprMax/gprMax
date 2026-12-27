@@ -320,6 +320,8 @@ def _advance(backend, op, medium, objects, plan, h5):
 
 
 def _refine(region, spec, medium, objects, base, model_config, solver):
+    from .hp_cache import evolve_pilot
+
     frequency = spec.mesh_sizing.max_frequency if spec.mesh_sizing else None
     policy, mesh, options = pilot_settings(region, frequency)
     pilot_spec = replace(
@@ -339,9 +341,12 @@ def _refine(region, spec, medium, objects, base, model_config, solver):
             policy, children, plan.op.mesh.vertices, plan.dt, plan.medium.iterations
         )
         plan.pilot = Pilot2D(plan.op, policy, steps=plan.medium.iterations)
-        _bind(plan, children)
-        _solve(plan.op, plan.medium, children, plan, None, model_config, solver, advance=_advance)
-        return plan.pilot
+
+        def advance():
+            _bind(plan, children)
+            _solve(plan.op, plan.medium, children, plan, None, model_config, solver, advance=_advance)
+
+        return evolve_pilot(plan.pilot, plan.medium, children, plan.medium.iterations, advance)
 
     def prepare(targets, pilot=None):
         cached = base.op.mesh if targets is None else None
