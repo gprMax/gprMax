@@ -116,8 +116,9 @@ The parameter figure plots stored complex S11, input impedance, and input
 admittance using their respective validity masks. Transmission-line
 current-deembedding checks and voltage-source uncorrected source-plane values
 are included when present. Invalid finite research values are hidden by
-default; ``--show-invalid`` displays them as grey dotted lines. ``--validity``
-adds a figure showing the stored source-band, mesh, gap-correction, and
+default. Use ``--show-invalid`` to display them as grey dotted lines. Curves
+break wherever the validity changes. Dots mark isolated samples.
+``--validity`` adds a figure showing the stored source-band, mesh, gap-correction, and
 line-propagation masks. It also plots the incident spectrum relative to its
 peak and the cells per minimum wavelength when those diagnostics are stored,
 together with the thresholds used to construct the masks.

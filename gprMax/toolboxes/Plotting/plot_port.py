@@ -449,12 +449,21 @@ def _plot_complex_trace(axis_real, axis_imag, x, trace, selected, show_invalid, 
     else:
         first = trace.values.real
         second = trace.values.imag
+
+    def plot_bands(mask, **style):
+        # Keep gaps in the line and mark isolated samples that have no line segment.
+        mask = mask[selected]
+        padded = np.pad(mask, 1)
+        isolated = np.flatnonzero(mask & ~padded[:-2] & ~padded[2:])
+        if isolated.size:
+            style.update(marker=".", markevery=isolated)
+        for axis, values in ((axis_real, first), (axis_imag, second)):
+            axis.plot(x[selected], np.where(mask, values[selected], np.nan), **style)
+
     if show_invalid and np.any(invalid):
-        axis_real.plot(x[invalid], first[invalid], color="0.75", linestyle=":")
-        axis_imag.plot(x[invalid], second[invalid], color="0.75", linestyle=":")
+        plot_bands(invalid, color="0.75", linestyle=":")
     if np.any(valid):
-        axis_real.plot(x[valid], first[valid], label=trace.label)
-        axis_imag.plot(x[valid], second[valid], label=trace.label)
+        plot_bands(valid, label=trace.label)
 
 
 def plot_port_parameters(port, *, fmin=None, fmax=None, show_invalid=False):

@@ -217,6 +217,37 @@ def test_frill_voltage_and_current_histories_are_adaptive(port_file):
     assert {trace.quantity for trace in port.time_traces} == {"voltage", "current"}
 
 
+@pytest.mark.parametrize("show_invalid", [False, True])
+def test_port_parameters_do_not_join_disconnected_frequency_bands(port_file, show_invalid):
+    with h5py.File(port_file, "a") as output:
+        output["ports/feed/valid_S11"][:] = [0, 1, 0, 1, 0]
+    port = read_port_output(port_file, "feed")
+    figure = plot_port_parameters(port, show_invalid=show_invalid)
+    try:
+        s11 = port.primary_s11
+        magnitude = 20 * np.log10(np.abs(s11.values))
+        phase = np.angle(s11.values, deg=True)
+        for axis, values in zip(figure.axes[:2], (magnitude, phase), strict=True):
+            valid = next(line for line in axis.lines if line.get_label() == s11.label)
+            np.testing.assert_allclose(valid.get_xdata(), [0.5, 1, 1.5, 2])
+            np.testing.assert_allclose(valid.get_ydata(), [values[1], np.nan, values[3], np.nan])
+            assert valid.get_marker() == "."
+            np.testing.assert_array_equal(valid.get_markevery(), [0, 2])
+            dotted = [line for line in axis.lines if line.get_linestyle() == ":"]
+            assert len(dotted) == int(show_invalid)
+            if show_invalid:
+                np.testing.assert_allclose(
+                    dotted[0].get_ydata(), [np.nan, values[2], np.nan, values[4]]
+                )
+                np.testing.assert_array_equal(dotted[0].get_markevery(), [1, 3])
+        # Zin has its own mask and stays continuous through 1 GHz.
+        zin = port.impedances[0]
+        resistance = next(line for line in figure.axes[2].lines if line.get_label() == zin.label)
+        np.testing.assert_allclose(resistance.get_ydata()[:3], zin.values.real[1:4])
+    finally:
+        plt.close(figure)
+
+
 def test_plots_save_with_port_specific_names_and_supported_formats(port_file, tmp_path):
     first = read_port_output(port_file, "feed")
     second = read_port_output(port_file, "tl1")
