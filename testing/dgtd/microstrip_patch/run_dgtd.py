@@ -54,8 +54,9 @@ def build_scene(integrator="auto", lts_levels=4, mesh_refinement=True):
     box([*a[:2], p["ground_bottom"]], [*b[:2], a[2]], "pec")
     box(a, b, "board")
     cylinder(p["housing_radius"], p["housing_bottom"], a[2], "pec")
-    cylinder(p["bore_radius"], p["bore_bottom"], a[2], "free_space")
-    cylinder(p["pin_radius"], p["housing_bottom"], b[2], "pec")
+    # The matched guide continues the coax below the measurement plane.
+    cylinder(p["bore_radius"], p["port_z"], a[2], "free_space")
+    cylinder(p["pin_radius"], p["port_z"], b[2], "pec")
     box(p["patch_min"], p["patch_max"], "pec")
     freq = np.array(p["frequencies_GHz"]) * 1e9
     region.add(
@@ -76,8 +77,7 @@ def build_scene(integrator="auto", lts_levels=4, mesh_refinement=True):
             direction="+",
             p1=point([*(centre - aperture), p["port_z"]]),
             p2=point([*(centre + aperture), p["port_z"]]),
-            pml_backing=0.004,
-            launch_offset=0.0015,
+            matched=True,
         )
     )
     region.add(g.EigenmodeExcitation(port=1, mode=1, waveform="auto"))

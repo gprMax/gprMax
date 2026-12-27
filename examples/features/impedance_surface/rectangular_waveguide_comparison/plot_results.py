@@ -88,7 +88,12 @@ def plot_comparison(pec_path: Path, copper_path: Path, destination: Path) -> Non
 
     pec_frequency, pec_neff = read_neff(pec_path)
     copper_frequency, copper_neff = read_neff(copper_path)
-    np.testing.assert_allclose(pec_frequency, copper_frequency, rtol=0, atol=1e-6)
+    # Adaptive tracking refines each wall model independently. Plot every
+    # valid mode but compare only the common, explicitly requested 140 GHz.
+    pec_index = int(np.argmin(np.abs(pec_frequency - 140e9)))
+    centre_index = int(np.argmin(np.abs(copper_frequency - 140e9)))
+    if pec_frequency[pec_index] != 140e9 or copper_frequency[centre_index] != 140e9:
+        raise RuntimeError("Both guides need a valid 140 GHz TE10 reference")
 
     pec_time, pec_wall, pec_ratio = wall_trace(pec_path)
     copper_time, copper_wall, copper_ratio = wall_trace(copper_path)
@@ -166,9 +171,8 @@ def plot_comparison(pec_path: Path, copper_path: Path, destination: Path) -> Non
     figure.savefig(destination, dpi=180)
     figure.clear()
 
-    centre_index = int(np.argmin(np.abs(copper_frequency - 140e9)))
     print(f"At {copper_frequency[centre_index] * 1e-9:g} GHz:")
-    print(f"  PEC neff:    {pec_neff[centre_index]:.9g}")
+    print(f"  PEC neff:    {pec_neff[pec_index]:.9g}")
     print(f"  copper neff: {copper_neff[centre_index]:.9g}")
     print(
         "  copper attenuation: "

@@ -13,7 +13,7 @@ The new capabilities concern acceleration of existing DGTD models. Keep the phys
 
 ## Establish a server baseline
 
-Use the repository's build instructions and existing environment where available. For a fresh supported Python environment, `python -m pip install -e ".[cuda,dgtd]" pytest` installs the project extras. Check that Gmsh loads, NVCC and its host compiler work, and the Cython extensions import from this checkout. The examples below use visible CUDA device 0. Use the server's assigned GPU.
+Use the repository's build instructions and existing environment where available. For a fresh supported Python environment, `python -m pip install -e ".[cuda]" pytest` installs gprMax with the CUDA extra and pytest. Check that Gmsh loads, NVCC and its host compiler work, and the Cython extensions import from this checkout. The examples below use visible CUDA device 0. Use the server's assigned GPU.
 
 ```console
 git status --short --branch

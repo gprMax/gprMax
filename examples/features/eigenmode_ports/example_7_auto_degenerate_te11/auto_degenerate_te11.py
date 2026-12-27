@@ -1,4 +1,4 @@
-"""Example 8 - automatic tracking of the degenerate circular TE11 pair.
+"""Example 7 - automatic tracking of the degenerate circular TE11 pair.
 
 Inspect the geometry-only dispersion and field plots before using the tracked
 profiles in a simulation.
@@ -21,7 +21,7 @@ def build_scene(mode=1):
         raise ValueError("Choose automatically oriented TE11 mode 1 or mode 2.")
 
     scene = gprMax.Scene()
-    scene.add(gprMax.Title(name="Example 8 - automatically detected circular TE11 pair"))
+    scene.add(gprMax.Title(name="Example 7 - automatically detected circular TE11 pair"))
     scene.add(gprMax.Domain(p1=(0.016, 0.016, 0.080)))
     scene.add(gprMax.Discretisation(p1=(0.001, 0.001, 0.001)))
     scene.add(gprMax.TimeWindow(time=3e-9))
@@ -42,6 +42,7 @@ def build_scene(mode=1):
         )
     )
     scene.add(gprMax.EigenmodeBand(id="te11", fmin=20e9, fmax=24e9, points=41))
+    feed = {"length_cells": 32, "pml_cells": 16, "source_clearance_cells": 4}
     for port, z, direction in ((1, 0.024, "+"), (2, 0.064, "-")):
         scene.add(
             gprMax.EigenmodePort(
@@ -53,19 +54,11 @@ def build_scene(mode=1):
                 anchors=ANCHORS,
                 verification="fast",
                 plot_fields=True,
-                # Both degenerate and mode_polarizations are intentionally
-                # omitted. Each port detects the pair and defaults to the
-                # same global x/y axes.
+                matched=feed if port == 1 else False,
+                # Automatic tracking detects the pair and uses the same
+                # global x/y axes at both ports.
             )
         )
-    scene.add(
-        gprMax.VirtualWaveguide(
-            port=1,
-            length_cells=32,
-            pml_cells=16,
-            source_clearance_cells=4,
-        )
-    )
     scene.add(gprMax.EigenmodeExcitation(port=1, mode=mode, waveform="auto"))
     scene.add(gprMax.Rx(p1=(0.008, 0.008, 0.040), id="centre"))
     return scene

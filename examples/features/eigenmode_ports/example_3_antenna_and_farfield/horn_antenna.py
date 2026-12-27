@@ -44,7 +44,7 @@ def build_scene():
         box((x0, y0 - 1, z0 - 1), (x1, y1 + 1, z0))
         box((x0, y0 - 1, z1), (x1, y1 + 1, z1 + 1))
 
-    # The feed starts at the internal port; its continuation is virtual.
+    # The matched port terminates the feed at its internal reference plane.
     hollow_section(12, 35, 33, 57, 29, 41)
     for section in range(9):
         x0 = 35 + 5 * section
@@ -77,14 +77,12 @@ def build_scene():
             direction="+",
             modes=(1,),
             anchors="auto",
+            matched=True,
         )
-    )
-    scene.add(
-        gprMax.VirtualWaveguide(port=1, length_cells=30, pml_cells=12, source_clearance_cells=6)
     )
     scene.add(gprMax.EigenmodeExcitation(port=1, mode=1, waveform="auto"))
 
-    # The virtual feed permits a closed six-face surface in homogeneous air.
+    # The matched feed permits a closed six-face surface in homogeneous air.
     scene.add(
         gprMax.NTFFSurface(p1=(0.010, 0.011, 0.011), p2=(0.118, 0.079, 0.059), id="horn_surface")
     )

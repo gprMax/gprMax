@@ -29,11 +29,12 @@ grid. The host cell size is 3 mm. Both the source and the exterior
 receiver are five cells from the nearest box face, outside the four
 rows used by the automatically selected ``"broadband"`` profile.
 
-From the repository root, install the DGTD extra with
-``python -m pip install -e ".[dgtd]"``. For NVIDIA CUDA use
-``python -m pip install -e ".[cuda,dgtd]"`` with the gprMax CUDA
-toolchain. On an Apple Silicon Mac, install both extras with
-``python -m pip install -e ".[metal,dgtd]"``.
+From the repository root, install gprMax with ``python -m pip install -e .``.
+The :ref:`standard installation <installation-pypi>` includes Gmsh on
+supported platforms. For NVIDIA CUDA use ``python -m pip install -e ".[cuda]"``
+with the gprMax CUDA toolchain. On an Apple Silicon Mac, install the Metal
+extra with ``python -m pip install -e ".[metal]"``.
+
 The following LTS-Verlet examples run a lossless sphere with automatic matching,
 geometric masses and phase correction, then a sphere with electric
 conductivity of 0.005 S/m. The default backend is Cython/OpenMP.
@@ -683,9 +684,14 @@ or 12 mm.
 
 A shielded guide inside the subgrid can also use the :ref:`eigenmode port <dgtd-eigenmode-port>`.
 Add the band, port and excitation to the subgrid. Point the port normal into
-the device. Add ``VirtualWaveguide(port=1)`` to the subgrid to generate the
-feed extension and its PML, or supply a physical straight backing using
-``pml_backing``. Native rational loads also belong to the subgrid. Add
+the device. Use ``EigenmodePort(..., matched=True)`` to generate the
+feed extension and its absorber. Use ``matched=False`` to leave the
+physical feed intact. To change guide settings, pass a dictionary on
+the subgrid port, for example ``matched={"length_cells": 40}``. DGTD
+subgrids reject separate ``VirtualWaveguide`` declarations. Their use
+on a Yee grid is deprecated and will end in gprMax 5.0.
+
+Native rational loads also belong to the subgrid. Add
 ``NetworkTerminal`` at the DG gap and select its admittance with
 ``network_id``. A model declared on the Yee host is available to its DGTD subgrid.
 The source and receiver use the modal fields on the DG triangles. With
@@ -727,7 +733,7 @@ Plot the radiation pattern as in :ref:`dgtd-read-monopole`, using the transform
 under ``subgrid["ntff/box/frequency/ff"]``.
 
 The geometry-only mesh shows the physical device. A solved model
-with a ``VirtualWaveguide`` also records the generated elements in
+with a matched eigenmode port also records the generated elements in
 ``dgtd/virtual_guides/portN``. To drive several ports in turn, place the
 port definitions and excitation on one subgrid and use ``EigenmodeStudy``
 as in :doc:`DGTD`. Give each requested transform a distinct ID. Embedded
@@ -738,7 +744,7 @@ supplies the box bounds.
 
 .. _dgtd-subgrid-horn:
 
-The WR-90 horn example uses a virtual guide and records radiation on
+The WR-90 horn example uses a matched port and records radiation on
 the DG mesh. Add ``--yee-ntff`` for an exterior Yee Ramahi monitor or
 ``--yee-ntff equivalent-current`` for the Yee equivalent-current transform.
 

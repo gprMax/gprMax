@@ -387,11 +387,11 @@ Run one of the test models with Metal acceleration:
     $ python -m gprMax examples/gpr/basic/cylinder_Ascan_2D.in -metal
 
 To run the standalone DGTD horn and the coupled sphere examples from
-a checkout, install the Gmsh and Metal bindings together.
+a checkout, install the Metal extra. The standard installation includes Gmsh.
 
 .. code-block:: console
 
-    $ python -m pip install -e ".[metal,dgtd]"
+    $ python -m pip install -e ".[metal]"
     $ python -m examples.features.subgrids.dgtd_horn --metal --output horn_metal
     $ python -m examples.features.subgrids.dgtd_sphere --metal --output sphere_metal
 

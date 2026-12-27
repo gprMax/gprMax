@@ -35,9 +35,8 @@ def test_wr90_broadband_reference(tmp_path, options, limit_db, record_property):
     for port, plane, direction in ((1, 4, "+"), (2, 84, "-")):
         scene.add(gprMax.EigenmodePort(
             port=port, p1=(plane * d, 0, 0), p2=(plane * d, 36 * d, 16 * d),
-            direction=direction, modes=(1,), plot_fields=False, **options,
+            direction=direction, modes=(1,), matched=True, plot_fields=False, **options,
         ))
-        scene.add(gprMax.VirtualWaveguide(port=port))
     scene.add(gprMax.EigenmodeExcitation(port=1, mode=1, waveform="auto", plot_waveform=False))
     stem = tmp_path / "wr90"
     gprMax.run(scenes=[scene], outputfile=stem, cpu_precision="double",
@@ -70,22 +69,15 @@ def test_wr90_broadband_reference(tmp_path, options, limit_db, record_property):
 @pytest.mark.integration
 @pytest.mark.parametrize("mode", (1, 2))
 @pytest.mark.parametrize(
-    "example,reflection_limit,averaging,tracking,polarizations",
-    (
-        ("example_7_legacy_degenerate_te11/circular_te11", -55, "y", "legacy", "y"),
-        ("example_7_legacy_degenerate_te11/circular_te11", -60, "n", "legacy", "y"),
-        ("example_7_legacy_degenerate_te11/circular_te11", -60, "n", "auto", "y"),
-        ("example_8_auto_degenerate_te11/auto_degenerate_te11", -60, None, "auto", None),
-        ("auto_mode_crossing", -60, None, "auto", None),
-    ),
+    "guide",
+    ("circular", "circular-direct-assignment", "crossing"),
 )
-def test_tracking_example_straight_guide(
-    tmp_path, monkeypatch, example, reflection_limit, averaging, tracking, polarizations, mode, record_property
-):
+def test_tracking_example_straight_guide(tmp_path, monkeypatch, guide, mode, record_property):
     root = Path(__file__).resolve().parents[1]
-    path = (root / "testing/regression/eigenmode_sources/auto_mode_crossing.py"
-            if example == "auto_mode_crossing" else
-            root / "examples/features/eigenmode_ports" / f"{example}.py")
+    if guide == "crossing":
+        path = root / "testing/regression/eigenmode_sources/auto_mode_crossing.py"
+    else:
+        path = root / "examples/features/eigenmode_ports/example_7_auto_degenerate_te11/auto_degenerate_te11.py"
     spec = importlib.util.spec_from_file_location("tracking_example", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -110,14 +102,13 @@ def test_tracking_example_straight_guide(
     monkeypatch.setattr(EigenmodeSource, "_should_plot_eigenmode_fields", lambda self: False)
     stem = tmp_path / "guide"
     scene = module.build_scene(mode=mode)
-    if averaging is not None:
+    if guide == "circular-direct-assignment":
         for obj in scene.geometry_objects:
             if isinstance(obj, gprMax.Cylinder):
-                obj.kwargs["averaging"] = averaging
+                obj.kwargs["averaging"] = "n"
         for obj in scene.grid_objects:
             if isinstance(obj, gprMax.EigenmodePort):
-                obj.kwargs["tracking"] = tracking
-                obj.kwargs["mode_polarizations"] = polarizations
+                obj.kwargs["mode_polarizations"] = "y"
     gprMax.run(
         scenes=[scene],
         outputfile=stem,
@@ -130,31 +121,35 @@ def test_tracking_example_straight_guide(
         destination = output["eigenmode_ports/port2"]
         for port in (source, destination):
             assert np.all(port["power_wave_valid_S"])
-            if tracking == "auto":
-                assert np.all(port["mode_tracking/numerical_valid"])
-                assert port["mode_tracking/unresolved_interval_modes"].size == 0
-                if hasattr(module, "ANCHORS"):
-                    diagnostics = port["mode_tracking"]
-                    np.testing.assert_array_equal(diagnostics["requested_frequencies"], module.ANCHORS)
-                    inserted = diagnostics["adaptive_frequencies"][:]
-                    np.testing.assert_array_equal(
-                        port.attrs["AnchorFrequencies"], np.union1d(module.ANCHORS, inserted)
-                    )
-                    residuals = diagnostics["midpoint_residuals"][:]
-                    assert np.all(residuals <= diagnostics["midpoint_tolerances"][:])
+            diagnostics = port["mode_tracking"]
+            assert diagnostics.attrs["Tracking"] == "auto"
+            assert np.all(diagnostics["numerical_valid"])
+            assert diagnostics["unresolved_interval_modes"].size == 0
+            np.testing.assert_array_equal(diagnostics["requested_frequencies"], module.ANCHORS)
+            inserted = diagnostics["adaptive_frequencies"][:]
+            np.testing.assert_array_equal(
+                port.attrs["AnchorFrequencies"], np.union1d(module.ANCHORS, inserted)
+            )
+            residuals = diagnostics["midpoint_residuals"][:]
+            assert np.all(residuals <= diagnostics["midpoint_tolerances"][:])
         reflection_db = 20 * np.log10(np.abs(source["S"][mode - 1]))
         transmission_db = 20 * np.log10(np.abs(destination["S"][mode - 1]))
         record_property("maximum_s11_db", float(np.max(reflection_db)))
         record_property("maximum_s21_error_db", float(np.max(np.abs(transmission_db))))
-        assert np.max(reflection_db) < reflection_limit
+        assert np.max(reflection_db) < -60
         assert np.max(np.abs(transmission_db)) < 0.005
         assert np.max(np.abs(source["S"][2 - mode])) < 1e-5
         assert np.max(np.abs(destination["S"][2 - mode])) < 1e-5
 
         neff = source["anchor_complex_neff"][...].real
-        if not example.startswith("auto_mode_crossing"):
-            if example.startswith("example_8"):
-                assert source["mode_tracking"].attrs["AutomaticDegenerateGroups"] == "1,2"
+        if guide != "crossing":
+            assert source["mode_tracking"].attrs["AutomaticDegenerateGroups"] == "1,2"
+            probe = output["rxs/rx1"]
+            # The default pair is x/y. The explicit y direction gives y/−x.
+            axes = ("Ex", "Ey") if guide == "circular" else ("Ey", "Ex")
+            assert np.max(np.abs(probe[axes[2 - mode]][:])) < 1e-6 * np.max(
+                np.abs(probe[axes[mode - 1]][:])
+            )
             np.testing.assert_allclose(neff[:, 0], neff[:, 1], atol=1e-10)
         else:
             difference = neff[:, 0] - neff[:, 1]
@@ -167,7 +162,7 @@ def test_tracking_example_straight_guide(
 @pytest.mark.parametrize('mode', (3, 4))
 def test_square_anisotropic_crossing_simulation(tmp_path, monkeypatch, mode, record_property):
     root = Path(__file__).resolve().parents[1]
-    path = root/'examples/features/eigenmode_ports/example_9_C2v_square_anisotropic_crossing/auto_mode_crossing.py'
+    path = root/'examples/features/eigenmode_ports/example_8_C2v_square_anisotropic_crossing/auto_mode_crossing.py'
     spec = importlib.util.spec_from_file_location('square_crossing_example', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -186,6 +181,13 @@ def test_square_anisotropic_crossing_simulation(tmp_path, monkeypatch, mode, rec
             candidates = port['mode_tracking/candidate_indices'][:]
             assert candidates[0, 2] != candidates[-1, 2]
         local_mode = mode-3
+        # Midpoint refinement sets the reference just above the crossing.
+        # Verify physical channel labels against the independent probe.
+        reference = source['mode_tracking'].attrs['ReferenceAnchorIndex']
+        assert source.attrs['AnchorFrequencies'][reference] == pytest.approx(14.45e9)
+        dominant, transverse = ("Ex", "Ey") if mode == 3 else ("Ey", "Ex")
+        probe = output['rxs/rx1']
+        assert np.max(np.abs(probe[transverse][:])) < 1e-6 * np.max(np.abs(probe[dominant][:]))
         reflection = 20*np.log10(abs(source['S'][local_mode]))
         transmission = 20*np.log10(abs(receiver['S'][local_mode]))
         record_property('maximum_s11_db', float(np.max(reflection)))
@@ -199,20 +201,20 @@ def test_square_anisotropic_crossing_simulation(tmp_path, monkeypatch, mode, rec
 @pytest.mark.parametrize(
     "model",
     (
-        "examples/features/eigenmode_ports/example_7_legacy_degenerate_te11/circular_te11.in",
+        "examples/features/eigenmode_ports/example_7_auto_degenerate_te11/auto_degenerate_te11.in",
         "testing/regression/eigenmode_sources/straight_waveguide/3d/"
         "cylindrical_waveguide/cylindrical_waveguide.in",
     ),
 )
 def test_circular_hash_models_preserve_pec_wall_samples(tmp_path, monkeypatch, model):
     """Audit full-resolution hash geometry without solving its large modal bank."""
-    from gprMax.user_objects.cmds_multiuse import build_eigenmode_runtime_ports
-
     class GeometryAudited(Exception):
         pass
 
     def audit(grid):
-        build_eigenmode_runtime_ports(grid)
+        # Matched feeds already resolved their planes before building the
+        # one-sided stencil. Ordinary apertures still need resolving here.
+        grid._resolve_eigenmode_planes()
         ports = [*grid.eigenmodesources, *grid.eigenmodereceivers]
         assert len(ports) == 2
         for port in ports:

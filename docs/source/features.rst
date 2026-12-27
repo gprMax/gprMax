@@ -9,7 +9,11 @@ This section highlights some of the key features of gprMax that are useful for G
 Python API
 ==========
 
-There is now a **Python API**, which includes all the functionality of the input file (hash) commands as well as several more advanced features. It allows users to access gprMax functions directly from Python by importing the gprMax module. This method is recommended for those who prefer to use Python or need access to specific API-only advanced features, and is described in the :ref:`Python API <input-api>` section. There are several advantages to using the Python API:
+The :ref:`Python API <input-api>` includes the input file (hash) commands
+and additional features. Choose ``Domain`` for FDTD on a Yee grid or
+``DGTDDomain`` for DGTD on triangles or tetrahedra. For a shared model,
+:doc:`solver_api` shows how to change the domain, preview settings and
+compare the results. The Python API also supports the following workflows.
 
 1. Users can take advantage of the Python language - for instance, the structural elements of Python can be utilised more easily.
 2. gprMax objects can be used directly within functions, classes, modules and packages. In this way, collections of components can be defined, reused, and modified. For example, complex targets can be imported from a separate module and combined with an antenna from another module.
@@ -54,10 +58,10 @@ frequency-domain modes, and launches the selected mode through a
 total-field/scattered-field plane. The source also acts as a modal port, and
 additional eigenmode receivers enable multimode S-parameters. The formulation
 supports 2D TM, 2D TE, and full 3D models, with fixed-profile or broadband
-modal excitation. An experimental virtual waveguide can replace the
-main-grid continuation behind an internal modal plane. Its bidirectionally
+modal excitation. Setting ``matched=True`` on ``EigenmodePort`` supplies
+a terminated feed at an internal cut or a domain face. Its bidirectionally
 coupled auxiliary Yee grid absorbs reflected guided modes and places the
-impressed source outside a closed antenna NTFF surface. CPU, CUDA and Metal virtual guides
+impressed source outside a closed antenna NTFF surface. CPU, CUDA and Metal matched guides
 also support 2D TE/TM and passive surface-impedance walls, including exact
 voxel-face PMC through infinite surface resistance. See :ref:`eigenmode`
 for the recommended workflow, limitations, antenna coupling, and mathematical
@@ -166,7 +170,7 @@ The planar-layered transforms are exceptions to the homogeneous background
 restriction: their surfaces may cross the declared interfaces. The direct
 time-domain transform additionally requires lossless, nondispersive layers.
 Ramahi/KSIR requires a closed six-face surface, independently of source type.
-A virtual waveguide lets an eigenmode-fed antenna retain a matched guide port
+An auxiliary guide lets an eigenmode-fed antenna retain a matched guide port
 while placing all six surface faces in the homogeneous main-domain exterior.
 
 The unit normal :math:`\hat{\mathbf n}` points out of the enclosed volume,

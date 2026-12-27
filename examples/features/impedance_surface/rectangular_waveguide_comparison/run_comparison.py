@@ -24,7 +24,7 @@ EXAMPLE_DIR = Path(__file__).resolve().parent
 DL = 0.1e-3
 DOMAIN = (0.040, 0.0028, 0.0020)
 PML_CELLS = 3
-TIME_WINDOW = 100e-12
+TIME_WINDOW = 110e-12
 
 GUIDE_LOWER = (0.0006, 0.0006)
 GUIDE_UPPER = (0.0022, 0.0014)
@@ -37,7 +37,9 @@ RECEIVER_X = 0.025
 FMIN = 130e9
 FMAX = 150e9
 FIT_FREQUENCY_RANGE = (80e9, 200e9)
-ANCHORS = (90e9, 110e9, 120e9, 130e9, 140e9, 150e9, 170e9, 190e9)
+# Keep the excitation taper and all modal anchors above the TE10 cutoff
+# (about 94 GHz) and below the next mode (about 187 GHz).
+ANCHORS = (98e9, 110e9, 120e9, 130e9, 140e9, 150e9, 160e9, 170e9, 182e9)
 
 COPPER_MODEL_ID = "copper_wall"
 FIT_TOLERANCE = 2e-3
@@ -108,7 +110,7 @@ def build_scene(case: str, threads: int = 1) -> gprMax.Scene:
             fmin=FMIN,
             fmax=FMAX,
             points=5,
-            transition=40e9,
+            transition=32e9,
         )
     )
     scene.add(

@@ -1255,19 +1255,29 @@ transverse ends. If an SIBC wall lies on an artificial edge, or its magnetic
 stencil extends outside the window, the complete affected row takes the PEC
 condition. Opaque padding beyond the wall retains the SIBC equation.
 
-CPU, CUDA and Metal virtual guides support all 2D TE/TM orientations. The wall and retained
+CPU, CUDA and Metal matched guides support all 2D TE/TM orientations. The wall and retained
 host must continue uniformly through the aperture and PML. Both direct and
-virtual sources apply the modal forcing and ADE correction to the surface
+matched-port sources apply the modal forcing and ADE correction to the surface
 rows. See :ref:`sibc-pml` for setup and :ref:`impedance-pml-theory` for the
 coupled update.
 
 .. _eigenmode-virtual-coupling:
 
-Virtual-guide aperture coupling
+Matched-guide aperture coupling
 -------------------------------
 
-For a virtual guide the TF/SF incident-mode correction is applied on an
-internal plane of the auxiliary grid rather than the main grid. Let
+For ``EigenmodePort(..., matched=True)`` the guide continues the device
+material into an auxiliary grid. At Yee plane :math:`p`, the device cell
+is :math:`p` for a positive direction and :math:`p-1` for a negative
+direction. The normal E and transverse H material samples come from this
+cell. For ordinary volume materials the transverse E and normal H samples
+use a one-sided stencil at the aperture, retaining transverse averaging.
+This construction supports a material change behind the port or a port
+on a domain face. Surface-impedance edges still require a uniform internal
+cut, as does the :ref:`legacy FDTD declaration <legacy-virtual-waveguide>`.
+
+The TF/SF incident-mode correction acts on an internal plane of the
+auxiliary grid. Let
 :math:`w` be the port-normal coordinate and :math:`u,v` the transverse
 coordinates. Let :math:`\Gamma` denote the aperture where the main grid
 meets the auxiliary grid. The grids share the normal magnetic sample there,
@@ -1297,14 +1307,15 @@ The aperture update is
       - C_u\,\Delta_u H_w.
 
 The signs reverse consistently for the opposite port direction. The updated
-tangential E samples are shared with the main-grid aperture, while the
-duplicate main-grid continuation behind the aperture is disconnected. The
+tangential E samples are shared with the main-grid aperture. At an internal
+cut the duplicate main-grid continuation behind the aperture is disconnected.
+At an exterior face the rear normal E sample belongs to the auxiliary grid. The
 3D axis/direction variants use compiled Cython kernels. Reduced 2D coupling
 uses vectorized operations on the live field layer, preserving its native
 staggering without introducing invariant-axis side walls.
 
 On the non-distributed CPU solver, bulk electric dispersion is supported in
-both 3D and reduced TE/TM virtual guides. Conductivity and instantaneous
+both 3D and reduced TE/TM matched guides. Conductivity and instantaneous
 polarization storage are included in the electric update coefficients. For
 each dispersive aperture sample, the curl result above is completed by
 
@@ -1336,7 +1347,7 @@ Modal reception and scattering coefficients
 
 Exactly one global band and zero or more distinct port/mode excitations may
 exist whenever modal ports are used. During FDTD time stepping, excitation may be omitted only when every
-port is a passive virtual guide; that form writes raw modal spectra but no S
+port has a passive matched guide. That form writes raw modal spectra but no S
 matrix. Every ``EigenmodePort`` owns one monitor at its reference plane; each
 selected excitation additionally applies a TF/SF source. Port indices are
 one-based and unique, and each port carries an explicit tuple of monitored

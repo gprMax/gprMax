@@ -4,6 +4,8 @@ import numpy as np
 
 import gprMax as g
 
+PORT_Z_MM = -6
+
 
 def point(x, y, z):
     """Antenna dimensions in mm, relative to the top centre of the ground disk."""
@@ -24,8 +26,9 @@ def add_conductors(region, position=point):
     # The built-in materials are vacuum and perfect electric conductor.
     cylinder(7, -15, 0, "pec")  # Feed housing
     cylinder(14, -1, 0, "pec")  # Ground disk
-    cylinder(4.6, -14, 0, "free_space")  # Bore through housing and disk
-    cylinder(2, -15, 12, "pec")  # Centre conductor and radiator
+    # The matched guide continues the bore and pin behind the reference plane.
+    cylinder(4.6, PORT_Z_MM, 0, "free_space")  # Bore through housing and disk
+    cylinder(2, PORT_Z_MM, 12, "pec")  # Centre conductor and radiator
 
 
 def add_monopole(region):
@@ -39,10 +42,9 @@ def add_monopole(region):
             port=1,
             modes=(1,),
             direction="+",
-            p1=point(-4.65, -4.65, -6),
-            p2=point(4.65, 4.65, -6),
-            pml_backing=0.005,
-            launch_offset=0.002,
+            p1=point(-4.65, -4.65, PORT_Z_MM),
+            p2=point(4.65, 4.65, PORT_Z_MM),
+            matched=True,
         )
     )
     region.add(g.Waveform(wave_type="ricker", amp=1, freq=4.5e9, id="pulse"))
@@ -84,6 +86,4 @@ def make_scene():
 
 
 if __name__ == "__main__":
-    g.run(
-        scenes=[make_scene()], outputfile="monopole", cpu_precision="double", gpu_precision="double"
-    )
+    g.run(scenes=[make_scene()], outputfile="monopole")

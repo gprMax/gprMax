@@ -10,6 +10,52 @@ and correct both homogeneous plane-wave launch and eigenmode ports cut by
 PMC symmetry planes. They also introduce a tetrahedral time-domain solver
 for geometry-conforming models.
 
+Switching solvers and stopping transients
+-----------------------------------------
+
+* A standard installation includes Gmsh on x86-64 Linux and Windows
+  and on Intel and Apple Silicon Macs. Source builds on ARM Linux
+  skip Gmsh. FDTD runs without it. A standalone or
+  coupled DGTD run requires the Gmsh Python module.
+* Choose ``Domain`` or ``DGTDDomain`` on a Python scene. The shared
+  declarations, solver-specific settings and STEP workflows are listed
+  in :doc:`solver_api`. Preview the active settings with ``Scene.validate()``.
+  Runs warn when numerical controls are inactive or selected automatically.
+  Pass ``strict=True`` to reject inactive settings.
+* Standalone FDTD and DGTD accept ``scene.add(g.Convergence(...))``.
+  Both field energy and the monitored complex DFTs must settle before
+  early termination. The requested ``TimeWindow`` remains the upper bound.
+  See :ref:`shared-convergence` for supported excitations and outputs.
+* Both solvers accept ``rcs_incident_floor_db`` on frequency-domain NTFF
+  and KSIR transforms. This setting marks weakly excited bins invalid.
+  Existing thresholds are preserved when the option is omitted.
+
+Opaque sheets and diagonal contacts
+-----------------------------------
+
+* FDTD accepts scalar surface impedances on plates, flat triangles and
+  zero-thickness cylindrical sectors. Each side of the sheet reflects
+  independently. Oblique volumes may leave diagonally touching voxels.
+  Separate field samples keep disconnected regions isolated on CPU,
+  CUDA and Metal. See :doc:`impedance_surfaces` for placement limits.
+
+Matched eigenmode ports
+-----------------------
+
+* FDTD and DGTD now accept ``EigenmodePort(..., matched=True)`` for a
+  terminated guide, ``matched=False`` for a physical feed, or a dictionary
+  of guide settings. For ordinary volume materials the matched guide uses
+  the device-side cross-section. The physical feed can end at a material
+  change or at a standalone domain face. See :doc:`solver_api` for placement
+  and boundary conditions.
+* The FDTD declarations ``VirtualWaveguide`` and ``#virtual_waveguide``
+  **will be removed in gprMax 5.0**. They currently
+  emit a ``FutureWarning`` and retain the original internal-plane and
+  two-sided material checks. DGTD rejects both legacy forms.
+  Remove the separate declaration and set ``matched=True`` on the same
+  ``EigenmodePort``, or ``matched=true`` on its ``#eigenmode_port`` line.
+  See :ref:`legacy-virtual-waveguide` for custom settings.
+
 DGTD and Yee–DGTD subgrids
 --------------------------
 

@@ -14,7 +14,7 @@ import matplotlib.pyplot as plt
 
 EXAMPLE_DIR = Path(__file__).resolve().parent
 PLOT_FLOOR_DB = -120.0
-MODE_LABELS = {3: 'TE10 / Ey', 4: 'TE02 / Ex'}
+MODE_LABELS = {3: 'TE02 / Ex', 4: 'TE10 / Ey'}
 
 
 def read_sparameters(stem):

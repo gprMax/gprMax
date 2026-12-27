@@ -24,12 +24,14 @@ smaller reflection from the discretized layer.
        sigmascalingprofile="quartic", sigmascalingdirection="forward",
        sigmamin=0, sigmamax=None,
    ))
-   domain.add(g.VirtualWaveguide(port=1, pml_profile="feed"))
+   domain.add(g.EigenmodePort(
+       port=1, p1=(0, 0, 0), p2=(0.02286, 0.01016, 0), direction="+", modes=1,
+       matched={"pml_profile": "feed"},
+   ))
 
-The port in the example must already exist. Put a virtual guide's profile
+Put the matched port's profile
 on the DG region that owns it, including in a coupled run. A named guide
-can use a different taper from the exterior. Physical backing uses the
-domain profile.
+can use a different taper from the exterior.
 
 ``sigmamin`` and ``sigmamax`` are in S/m. The corresponding stretch rate
 is :math:`\sigma/\epsilon_0`. With zero minimum and automatic maximum

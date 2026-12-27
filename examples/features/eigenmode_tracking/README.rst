@@ -1,13 +1,12 @@
 Eigenmode tracking examples
-==========================
+===========================
 
-All eleven galleries were regenerated on 24 October 2026. The pipeline
-separates longitudinal TE/TM content, Ku-Kv and Ku+Kv before symmetry
-refinement, then transports any remaining unresolved blocks. User polarization
-mixing requires a certified C4v E pair with significant, well-conditioned
-rank-two electric moments. Gallery manifests retain source hashes and validity
-checks. The finite copper windows retain artificial-edge confinement warnings;
-these numerical modes still require aperture-convergence assessment.
+All eleven galleries use the default automatic tracker. The twelve modal
+banks passed their numerical and reference checks, with no unresolved
+intervals. Each gallery manifest includes source hashes and validation
+results. The copper guides show confinement warnings at the artificial
+edge of the aperture. Compare larger windows before using those modes
+for quantitative results.
 
 The first nine undriven geometry-only cases cover every PEC/copper/dielectric and
 rectangular/square/cylindrical combination. Each script automatically tracks

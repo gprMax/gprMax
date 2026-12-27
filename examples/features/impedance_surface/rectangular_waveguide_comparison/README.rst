@@ -9,8 +9,10 @@ first guide uses ideal PEC walls. The second assigns a fitted copper
 Both port windows extend one cell into the opaque walls beyond the air
 aperture. This keeps the copper surfaces inside the port's PEC rim, so their
 impedance and loss remain in the modal solve. A window ending exactly on a
-wall would replace that wall's modal boundary condition with PEC, whether or
-not a virtual waveguide is attached.
+wall would replace that wall's modal boundary condition with PEC.
+The 130–150 GHz measurement band uses a 32 GHz transition on each side.
+The 98–182 GHz excitation thus stays between the first two guide cutoffs,
+near 94 and 187 GHz, throughout automatic mode tracking.
 
 It demonstrates three finite-conductivity effects:
 
@@ -42,6 +44,12 @@ vector-field figures named ``*_eigenmode_fields.png``. ``plot_results.py``
 writes ``rectangular_waveguide_eigenmode_comparison.png`` and prints the
 140 GHz effective indices, copper attenuation, and peak wall-to-centre field
 ratios.
+
+With the default geometry and double precision, the 140 GHz effective index
+was 0.743936 for PEC and :math:`0.744182 - 0.000213438j` for copper.
+The inferred copper attenuation was 5.43967 dB/m. The peak wall-to-centre
+electric-field ratio was zero for PEC and 0.000241457 for copper.
+The plot retains the independent anchor grids selected for each wall.
 
 Material syntax
 ===============
@@ -79,26 +87,22 @@ The equivalent hash definitions are:
 Dependencies and caveats
 ========================
 
-The model requires NumPy, h5py, Matplotlib, and the normal gprMax runtime; the
-gprMax environment supplies them. Surface-impedance volumes support 3-D and
-2-D TE/TM CPU main grids. This example uses 3-D CPU double precision and
-provides no GPU option.
+The gprMax environment supplies NumPy, h5py, Matplotlib, and the gprMax
+runtime. This example uses 3-D CPU double precision.
 
-A surface-impedance ID represents the boundary of a volumetric geometry. It
-can be assigned anywhere an ordinary volume material ID is accepted, as the
-four ``Box`` walls demonstrate, but assigning it to a zero-thickness sheet
-geometry is invalid and raises an input error.
+Here each surface-impedance ID represents the boundary of a volume.
+The four ``Box`` walls use the same ID.
 
 The copper preset is the thick, smooth, non-magnetic 293 K good-conductor
 model over the explicitly fitted RF band. It is not an optical, thin-film,
 roughness, plating, alloy, or temperature-dependent copper model.
 
 This example ends its walls one retained cell before each x PML, and the
-100 ps record ends before an end reflection can return to a receiver. It
+110 ps record ends before an end reflection can return to a receiver. It
 demonstrates the local wall law. Uniform impedance walls can extend through
-longitudinal PML or a virtual guide under the host-material and coverage
-requirements in the surface-impedance guide; those matched terminations are
-demonstrated separately by ``../virtual_waveguide_2d.py``.
+longitudinal PML or a matched port under the host-material and coverage
+requirements in the surface-impedance guide. See ``../matched_port_2d.py``
+for a driven matched port.
 
 The two modal-field PNGs choose their own colour/vector scales. Use the
 normalized receiver trace in the combined comparison for the quantitative

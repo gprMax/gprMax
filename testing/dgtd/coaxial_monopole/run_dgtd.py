@@ -48,6 +48,8 @@ def build_scene(
             )
         )
 
+    # The matched guides continue the coax beyond these reference planes.
+    feed_z = -6
     if antenna:
         if not coupled:
             # Keep every tetrahedron cut by the 18 mm NTFF box inside the
@@ -58,18 +60,20 @@ def build_scene(
         # The built-in materials are vacuum and perfect electric conductor.
         cylinder(7, -15, 0, "pec")  # Feed housing
         cylinder(14, -1, 0, "pec")  # Ground disk
-        cylinder(4.6, -14, 0, "free_space")  # Bore through housing and disk
-        cylinder(2, -15, 12, "pec")  # Centre conductor and radiator
+        cylinder(4.6, feed_z, 0, "free_space")  # Bore through housing and disk
+        cylinder(2, feed_z, 12, "pec")  # Centre conductor and radiator
+        planes = [(feed_z, "+")]
     else:
+        exit_z = 6
         cylinder(7, -15, 15, "pec")
-        cylinder(4.6, -14, 14, "free_space")
-        cylinder(2, -15, 15, "pec")
+        cylinder(4.6, feed_z, exit_z, "free_space")
+        cylinder(2, feed_z, exit_z, "pec")
+        planes = [(feed_z, "+"), (exit_z, "-")]
 
     frequencies = tuple(np.linspace(3e9, 6e9, 7))
     region.add(
         g.EigenmodeBand(id="band", fmin=0.15e9, fmax=18e9, points=2, frequencies=frequencies)
     )
-    planes = [(-6, "+")] if antenna else [(-6, "+"), (6, "-")]
     for number, (z, direction) in enumerate(planes, start=1):
         region.add(
             g.EigenmodePort(
@@ -78,8 +82,7 @@ def build_scene(
                 modes=(1,),
                 p1=point(-4.65, -4.65, z),
                 p2=point(4.65, 4.65, z),
-                pml_backing=0.005,
-                launch_offset=0.002,
+                matched=True,
             )
         )
     region.add(g.Waveform(wave_type="ricker", amp=1, freq=4.5e9, id="pulse"))

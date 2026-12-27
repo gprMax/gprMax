@@ -1,6 +1,11 @@
 Tracking release verification, 24 October 2026
 =============================================
 
+This archive records the October 2026 validation. Its commands, paths and
+source hashes describe the checkout used for those runs. For the current
+port tutorials and regenerated measurements, see
+``examples/features/eigenmode_ports``.
+
 The reviewed selection has 684 distinct passing tests after environment repair, with no remaining failures or skips in that selection. This is a targeted tracking/device/reference selection, not the entire repository test suite. The runtime source hashes match the completed higher-order numerical audit.
 
 The initial review log contains 439 passes, 111 failures from stale compiled PML extensions, and 36 CUDA skips. Rebuilding the extensions and rerunning the affected files produced 152 passes and the same 36 CUDA skips; accounting for repeated cases gives 550 distinct passes. Activating MSVC and using a writable compiler temporary directory then produced 36 CUDA passes. The original device tests used legacy tracking; explicit legacy/auto parameterization adds 72 automatic-tracking cases across CUDA and OpenCL, all passing. The analytical-reference and gradient-investigation suites add 26 passes. The selected test set therefore totals 550 + 36 + 72 + 26 = 684 passes.

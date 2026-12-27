@@ -10,8 +10,9 @@ shapes directly to OpenCASCADE in Gmsh. No tessellation, voxel grid or
 intermediate STL is required. The output is a conforming tetrahedral mesh
 in 3D or a triangular mesh of a section in TM and TE.
 
-Install the ``dgtd`` and ``step`` extras together. In a source checkout use
-``python -m pip install '.[dgtd,step]'``. The STEP reader and Gmsh run in
+Install the STEP reader with ``python -m pip install "gprMax[step]"``.
+In a source checkout use ``python -m pip install -e ".[step]"``.
+The STEP reader and Gmsh run in
 separate processes so that their OpenCASCADE libraries can coexist.
 
 A first preview

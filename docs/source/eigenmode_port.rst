@@ -87,10 +87,10 @@ After the run, gprMax writes the HDF5 results and the S-parameter CSV file.
 The example scripts use ``--geometry-only`` for inspection and run FDTD by
 default.
 
-Before interpreting S-parameters, check the termination: the port itself
-does not absorb returning waves. This example extends the physical guide
-through the domain PML, an absorbing layer at its boundary. An internal
-feed can instead use a :ref:`virtual-waveguide`.
+Before interpreting S-parameters, check where returning waves are absorbed.
+This example extends the physical guide through the domain PML, an absorbing
+layer at its boundary. For a feed that ends at the port, set ``matched=True``
+to attach a :ref:`matched guide <virtual-waveguide>`.
 
 For a runnable script and result plots, use:
 
@@ -156,7 +156,7 @@ EigenmodePort arguments
    gprMax.EigenmodePort(
        port=1, p1=(0.02, 0.005, 0), p2=(0.02, 0.075, float("inf")),
        direction="+", modes=(1, 2), anchors="auto", plot_fields=None,
-       tracking="auto",
+       tracking="auto", matched=False,
    )
 
 .. include:: _includes/eigenmode_port_parameters.rstinc
@@ -168,18 +168,18 @@ convention. By default both driven and receiving ports follow field patterns
 across frequencies and check their sensitivity to the artificial window. See
 :doc:`eigenmode_tracking` for polarization choices and verification.
 
-An excited port launches the selected modal field and measures returning
-waves, but it does not absorb those waves. Continue the guide behind the
-port through a domain PML, or attach a :ref:`virtual-waveguide` to provide a
-matched termination. Point receivers are optional diagnostics; S-parameters
-come from the modal port monitors.
+Use ``matched=False`` when the physical guide continues behind the port
+through the domain PML. Use ``matched=True`` when the feed ends at the
+reference plane and needs its own absorber. Each port measures
+returning waves before they reach the absorber. The modal monitors supply
+the S-parameters. Point receivers are optional.
 
 Hash command: #eigenmode_port
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 .. code-block:: none
 
-   #eigenmode_port: 1 0.02 0.005 0 0.02 0.075 inf + 1,2 auto
+   #eigenmode_port: 1 0.02 0.005 0 0.02 0.075 inf + 1,2 auto matched=false
    #eigenmode_port: 1 0.02 0.005 0 0.02 0.075 inf + 1,2 auto tracking=auto verification=full
    #eigenmode_port: 2 0.235 0.005 0 0.235 0.075 inf - 1,2 4e9 5e9 6e9 y
 
@@ -187,7 +187,8 @@ Use ``inf`` for an invariant extent and comma-separated mode indices such as
 ``1,2``. Specify ``auto`` or space-separated modal anchor frequencies. The
 optional final ``y`` or ``n`` forces or suppresses the port's field plots;
 omitting it retains the geometry-only default.
-Named hash options may follow the anchor/plot tail. Automatic tracking accepts
+Named hash options may follow the anchor/plot tail. Specify
+``matched=true`` to attach a guide with default settings. Automatic tracking accepts
 ``tracking=auto`` and ``verification=full|fast``. Advanced names match
 ``EigenmodeTrackingConfig`` fields, for example
 ``residual_tolerance=1e-7``, ``edge_fraction_max=1e-3``, and
@@ -244,18 +245,22 @@ Port geometry and frequency sampling
 Choosing the reference plane and aperture
 -----------------------------------------
 
-Place the port inside a straight section where the cross-section continues
-unchanged on both sides of the plane. Allow at least two cells across each
-physical transverse direction. In a dielectric guide, include the core and
-the field that extends into the cladding. If the field reaches an artificial
-edge, enlarge the aperture and compare the fields, effective index and
-scattering coefficients over the band.
+Place a direct port in a straight section where the cross-section continues
+unchanged on both sides of the plane. A :ref:`matched port <virtual-waveguide>`
+can sit at the end of the feed, including on a main-grid face. Allow at least
+two cells across each physical transverse direction. In a dielectric guide,
+include the core and the field that extends into the cladding. If the field
+reaches an artificial edge, enlarge the aperture and compare the fields,
+effective index and scattering coefficients over the band.
 
 An artificial transverse edge acts as a perfect electric conductor (PEC).
-At a physical SIBC wall, include at least one opaque voxel beyond the wall
-to retain its loss. In a 3D model reduced by a perfect magnetic conductor
+At a physical surface-impedance (SIBC) wall, include at least one opaque
+voxel beyond the wall to retain its loss. Keep impedance sheets and diagonal
+impedance contacts outside the FDTD modal window. Their independent field
+samples on opposite sides of the edge require a different modal stencil.
+In a 3D model reduced by a perfect magnetic conductor
 (PMC) symmetry plane, a direct port uses the magnetic symmetry condition
-where its window meets that plane. An attached :ref:`virtual-waveguide`
+where its window meets that plane. An attached :ref:`matched guide <virtual-waveguide>`
 has an additional restriction at that edge.
 
 For a PEC guide the modal solver reads the final electric-field constraints
@@ -408,15 +413,16 @@ Terminating the feed
 ====================
 
 .. _virtual-waveguide:
+.. _virtualwaveguide-a-matched-termination:
 
-VirtualWaveguide: a matched termination
----------------------------------------
+Matched termination at the port
+--------------------------------
 
 A matched feed lets waves returning from the device continue along a uniform
 guide into a perfectly matched layer (PML). The first two-port model uses
-the domain PML for this purpose. For an internal feed, attach a
-``VirtualWaveguide`` to the port. It continues the same cross-section on an
-auxiliary grid and terminates it in a PML [WAN2010]_.
+the domain PML for this purpose. With ``matched=True``, gprMax continues
+the device-side cross-section on an auxiliary grid and terminates it in
+a PML [WAN2010]_.
 
 An internal termination is useful for antenna measurements. A closed
 near-to-far-field (NTFF) surface can enclose the antenna and feed aperture
@@ -424,20 +430,20 @@ with all its faces in homogeneous air. The auxiliary guide occupies separate
 grid storage, so its conductor never crosses the measurement surface. The
 main-domain PML absorbs the radiated fields.
 
-How the virtual waveguide works
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+How the matched guide works
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Think of the virtual guide as a straight extension behind the port. A
+Think of the auxiliary guide as a straight extension behind the port. A
 returning wave crosses the measurement plane and travels down that
 extension to its absorber. If the port has an excitation, the forward
 wave starts inside the extension and enters the physical feed through the
-same plane. Without an excitation the virtual guide acts as a load.
+same plane. Without an excitation the auxiliary guide acts as a load.
 
 .. figure:: ../../images_shared/virtual_horn_geometry.png
-   :alt: A horn and port inside the main grid with a closed NTFF surface, coupled to a separate virtual waveguide containing the modal source and absorber.
+   :alt: A horn and port inside the main grid with a closed NTFF surface, coupled to an auxiliary guide containing the modal source and absorber.
    :width: 100%
 
-   The port plane couples the two grids. The virtual guide carries a launched
+   The port plane couples the two grids. The auxiliary guide carries a launched
    wave into the horn and a returning wave towards its own PML. The NTFF rear
    face remains in air behind the physical feed.
 
@@ -450,27 +456,41 @@ for the two-grid update [WAN2010]_.
 How to use it
 ^^^^^^^^^^^^^
 
-Place an ``EigenmodePort`` at the end of a straight, uniform section of the
-physical feed, inside the simulation domain. Point ``direction`` toward the
-device: for an x-normal port, ``"+"`` launches toward increasing x and the
-virtual continuation represents the feed behind it, toward decreasing x.
-The aperture must cover the guided field and have the same material
-cross-section immediately on either side of the plane. Keep bends, tapers,
-and other changes away from this connection.
+Place an ``EigenmodePort`` across the guided field and point ``direction``
+toward the device. For an x-normal port, ``"+"`` launches toward increasing
+x. The auxiliary guide extends toward decreasing x.
 
-Add one ``VirtualWaveguide`` referring to that port number. Keep the
-``EigenmodeExcitation`` if the port should transmit; omit it if the port
-should only absorb. You do not draw the auxiliary guide or add its PML to
-the physical geometry yourself.
+For ordinary FDTD volume materials, the solver takes the cross-section from
+the first cell on the device side. No uniform feed length is required
+behind the port. A material change in the next cell inside the device
+contributes to the measured reflection. If a nearby bend or step excites
+additional modes, check the result with more monitored modes or move the
+reference plane farther into the straight guide.
 
-CPU, CUDA and Metal main-grid models can continue passive SIBC walls through
-the auxiliary guide in 3D and reduced 2D TE/TM. Keep the wall and adjacent media uniform
+On the FDTD main grid, the matched port can sit directly on a domain
+face. Use ``"+"`` at the lower face or ``"-"`` at the upper face. Set the
+main-grid PML thickness on that face to zero and omit any symmetry condition
+there. The auxiliary guide has its own PML.
+
+* In 3D, face placement supports serial and MPI CPU runs, CUDA, OpenCL and Metal.
+* In 2D, all TE and TM orientations support matched ports on CPU, CUDA and Metal without MPI.
+* Dispersive bulk materials at the aperture require CPU, CUDA or Metal without MPI.
+* On HSG subgrids, keep the plane and adjacent Yee stencil strictly inside
+  the working region.
+
+Set ``matched=True`` and add an ``EigenmodeExcitation`` if the port should
+transmit. Omit the excitation for a passive receiving port. gprMax builds
+the auxiliary guide and its PML automatically.
+
+CPU, CUDA and Metal main-grid models can continue passive SIBC walls through the
+auxiliary guide in 3D and reduced 2D TE/TM. Place the port on an internal
+Yee plane when it intersects SIBC edges. Keep the wall and adjacent media uniform
 along propagation. If the window cuts through a ground plane, the artificial
 PEC edge omits part of the lossy surface. Enlarge the window to check the
 effect on attenuation and reflection. See :ref:`sibc-pml` for the wall and
 host-material requirements.
 
-A virtual guide accepts a window edge on a PMC symmetry face only if all
+A matched guide accepts a window edge on a PMC symmetry face only if all
 affected electric samples lie in physical PEC or in the excluded interior
 of an opaque impedance volume. A live aperture or SIBC surface sample on
 that edge requires a direct port with the physical guide continued into
@@ -488,63 +508,97 @@ not a complete model. Coordinates are in metres and frequencies are in Hz.
    ))
    scene.add(gprMax.EigenmodePort(
        port=1, p1=(0.012, 0.033, 0.029), p2=(0.012, 0.057, 0.041),
-       direction="+", modes=(1,), anchors="auto",
-   ))
-   scene.add(gprMax.VirtualWaveguide(
-       port=1, length_cells=30, pml_cells=12,
-       source_clearance_cells=6,
+       direction="+", modes=(1,), anchors="auto", matched=True,
    ))
    scene.add(gprMax.EigenmodeExcitation(port=1, mode=1, waveform="auto"))
 
 The physical feed starts at x = 12 mm and points toward the horn. The
 example's closed NTFF box has its rear face at x = 10 mm, in air behind the
-feed. The virtual continuation uses separate grid storage, so its 30-cell
+feed. The auxiliary guide uses separate grid storage, so its 30-cell
 length does not need to fit into that 2 mm gap. Use the complete example for
 the geometry, NTFF setup, and commands to run and plot the results.
 
-For a passive receiving port in a multiport model, add its own
-``EigenmodePort`` and ``VirtualWaveguide`` but no ``EigenmodeExcitation`` for
-that port. During time stepping, a model with no eigenmode excitations is
-allowed only when every eigenmode port has a virtual guide; it records raw
-modal spectra without normalized S-parameters. With ``geometry_only=True``,
-ports can be inspected without an excitation or virtual guide. Combine an
+An FDTD model with no eigenmode excitations can run when every eigenmode
+port has a matched guide. It records raw modal spectra without normalized
+S-parameters. With ``geometry_only=True``,
+ports can be inspected without an excitation or matched guide. Combine an
 ``EigenmodeBand``, ``EigenmodePort``, and ``EigenmodeFieldOutput`` to export
 tracked fields, as in :ref:`tracked-mode-gallery`.
 
-VirtualWaveguide arguments
-^^^^^^^^^^^^^^^^^^^^^^^^^^
+.. _virtualwaveguide-arguments:
+
+Customizing a matched port
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Use ``matched=True`` for the default 30-cell guide. To change its length,
+absorber or source clearance, pass a dictionary to the same argument.
+For example, this horn feed uses a longer guide with a thicker absorber.
 
 .. code-block:: python
 
-   gprMax.VirtualWaveguide(
-       port=1, length_cells=30, pml_cells=12,
-       source_clearance_cells=6, pml_profile=None,
-   )
+   scene.add(gprMax.EigenmodePort(
+       port=1, p1=(0.012, 0.033, 0.029), p2=(0.012, 0.057, 0.041),
+       direction="+", modes=(1,), anchors="auto",
+       matched={"length_cells": 40, "pml_cells": 16},
+   ))
 
 .. include:: _includes/virtual_waveguide_parameters.rstinc
 
-Only ``port`` is required: ``gprMax.VirtualWaveguide(port=1)`` uses the
-defaults above. Cell counts refer to the grid containing the port, along
-the guide axis. For a 1 mm cell size, 30 cells mean a 30 mm auxiliary guide.
+Keep the port number on ``EigenmodePort``. You can reuse one settings
+dictionary across several ports. In FDTD, cell counts
+refer to the grid containing the port, along the guide axis. For a 1 mm
+cell size, 30 cells mean a 30 mm auxiliary guide.
 
 The remaining
 ``length_cells - pml_cells - source_clearance_cells`` cells separate the
-source from the port connection: 12 cells with the defaults. Increasing the
+source from the port connection. This gives 12 cells with the defaults. Increasing the
 PML thickness or source clearance at fixed total length reduces this
-separation; increase the total length as needed. These constraints also
+separation. Increase the total length as needed. These constraints also
 apply to passive guides.
 
-Hash command: #virtual_waveguide
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.. _hash-command-virtual-waveguide:
+
+Matched guides in hash files
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+For the default horn feed, set ``matched=true`` on the port.
 
 .. code-block:: none
 
-   #virtual_waveguide: 1 30 12 6
+   #eigenmode_port: 1 0.012 0.033 0.029 0.012 0.057 0.041 + 1 auto matched=true
 
-The required port number identifies an existing ``#eigenmode_port``. Cell
-counts default to 30, 12, and 6, with the same constraints as the Python API.
-The optional final token names a reusable PML profile. An unexcited virtual
-port provides a passive matched termination.
+For a custom guide, add the settings to the same command.
+
+.. code-block:: none
+
+   #eigenmode_port: 1 0.012 0.033 0.029 0.012 0.057 0.041 + 1 auto matched=true length_cells=40 pml_cells=16
+
+The optional settings ``length_cells``, ``pml_cells``, ``source_clearance_cells``
+and ``pml_profile`` use the same defaults and constraints as the Python API.
+
+.. _legacy-virtual-waveguide:
+
+Legacy FDTD virtual waveguides
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+.. warning::
+
+   ``gprMax.VirtualWaveguide`` and ``#virtual_waveguide`` will be removed in
+   **gprMax 5.0**. FDTD still accepts these declarations and emits a
+   ``FutureWarning``. DGTD rejects separate guide declarations.
+
+In an existing FDTD model that retains a separate guide declaration, omit
+``matched`` on that port. The legacy guide requires an internal Yee plane
+with matching cell materials and interior Yee component IDs on both sides.
+It reads component IDs at the plane and solid materials from the detached
+cell. Averaging may require additional uniform cells near a discontinuity.
+
+To migrate, remove the separate guide and enable matching on the port.
+For example, replace ``VirtualWaveguide(port=1, length_cells=40)`` with
+``matched={"length_cells": 40}`` on port 1. In a hash file, remove
+``#virtual_waveguide: 1 40`` and append ``matched=true length_cells=40`` to
+the ``#eigenmode_port`` line for port 1. This selects device-side sampling
+and permits a flush cut for ordinary volume materials.
 
 Selecting modal channels
 ========================
@@ -553,7 +607,7 @@ With automatic tracking, mode numbers label branches at the reference
 anchor nearest the band centre. Inspect the fields at both ports to identify
 the polarization or waveguide mode associated with each label. For the
 circular TE11 pair, use the same polarization convention at source and
-receiver as in :ref:`eigenmode-example-8`.
+receiver as in :ref:`eigenmode-example-7`.
 
 Coherent and quadrature excitation
 ----------------------------------
@@ -931,7 +985,7 @@ following rules explain what happens at the bore wall:
        samples that it touches. The later object can overwrite the earlier
        PEC assignment there.
    * - Air or dielectric fill first, then PEC walls
-     - **PEC wins where the walls write their samples.** Example 9 uses this
+     - **PEC wins where the walls write their samples.** Example 8 uses this
        order for its anisotropic fill, which assigns directional materials
        without averaging.
 
@@ -955,7 +1009,7 @@ For unexpectedly large reflection in a uniform guide, also check frequency
 anchor spacing, PML thickness, and recording duration.
 
 The automatic circular-pair and anisotropic-crossing demonstrations are
-:ref:`eigenmode-example-8` and :ref:`eigenmode-example-9` in the tracking guide.
+:ref:`eigenmode-example-7` and :ref:`eigenmode-example-8` in the tracking guide.
 
 Direct eigenmode ports inside an HSG subgrid
 --------------------------------------------
@@ -974,7 +1028,7 @@ network cannot span different grids because its band and normalization are
 local to the owning grid. Results appear under
 ``/subgrids/<subgrid ID>/eigenmode_ports/portN`` with fine ``dx_dy_dz`` and
 ``dt`` metadata; the CSV ends in ``_<subgrid ID>_sparameters.csv``.
-Direct HSG ports and their optional virtual guides use the CPU or CUDA update
+Direct HSG ports and their optional matched guides use the CPU or CUDA update
 cycle and do not support MPI. CUDA auxiliary guides share their owner's device
 context and local timestep; their fields remain on the device during updates.
 See :doc:`input_api` for subgrid construction.
@@ -987,11 +1041,12 @@ OpenCL and Metal, including 2D TE/TM. On a domain-decomposed main grid,
 use MPI with the CPU solver. Three limits affect the choice of model.
 
 * **HSG subgrids.** Keep the entire port network in one grid. Direct
-  subgrid ports and their virtual guides require CPU or CUDA and cannot
+  subgrid ports and their matched guides require CPU or CUDA and cannot
   run with MPI.
-* **Impedance walls.** SIBC ports require a CPU, CUDA or Metal main grid. If a PMC
-  symmetry cut crosses the live aperture, use a direct port and continue
-  the physical guide into the domain PML. See :ref:`sibc-pml`.
+* **Impedance walls.** Matched SIBC ports require an internal plane on the
+  CPU, CUDA or Metal main grid without MPI. If a PMC symmetry cut crosses the live aperture,
+  use a direct port and continue the physical guide into the domain PML.
+  See :ref:`sibc-pml`.
 * **Reusable studies.** ``EigenmodeStudy`` uses a fixed model across its
   excitation cases. Check the study restrictions in :doc:`input_api`
   before using a single-run configuration for a complete matrix.
@@ -1067,14 +1122,14 @@ changing the model.
    * - ``Eigenmode receiver ... is not next to a PML`` or
        ``not next to the ... PML interface``
      - Provide a uniform guide continuation into a nonzero PML and place the
-       port at the indicated interface, or use the appropriate virtual-guide
-       termination. Check PML thickness and reflection convergence. During a
+       port at the indicated interface, or use ``matched=True`` for an
+       attached termination. Check PML thickness and reflection convergence. During a
        geometry-only inspection this warning concerns the subsequent driven run.
    * - ``A positive-direction eigenmode source must be at least one cell inside
        the lower domain boundary``
-     - Move the source plane inward by at least one cell so its staggered
-       magnetic-field plane fits inside the grid. Also check the aperture bounds
-       and any PML or subgrid clearance requirements.
+     - Move the direct source inward by at least one cell so its staggered
+       magnetic-field plane fits inside the grid. If the feed ends at a
+       domain face, see :ref:`virtual-waveguide` for matched termination.
    * - ``Yee stencil must lie strictly inside the subgrid working region``
      - Move the entire aperture inward, including its adjacent magnetic plane,
        or enlarge the subgrid working region. Keep the stencil away from the
@@ -1117,9 +1172,12 @@ active environment. Every model defines ``build_scene()`` without running on
 import. Its ``main()`` writes beside the script by default, so the adjacent
 no-argument ``plot_results.py`` can find the output. ``--output PATH`` changes
 the output stem; update plotting paths if using it. Scripts that expose
-``--gpu N`` use it to select a CUDA device; Examples 8 and 9 run on the CPU.
+``--gpu N`` use it to select a CUDA device; Examples 7 and 8 run on the CPU.
 Other backends can be selected through ``gprMax.run``.
-The FDFD setup is performed on the host before device time stepping.
+The FDFD setup runs on the host before device time stepping. The CPU
+results below use single precision for Examples 1–6 and double precision
+for Examples 7 and 8. All eight use automatic tracking. They illustrate
+the sampled models. Refine the grid and time window for quantitative work.
 
 Example 1: a straight waveguide
 -------------------------------
@@ -1140,7 +1198,8 @@ Use the three commands in the first two-port workflow above.
 
 Inspect confinement and symmetry in the modal figures, then check that the
 waveform fits the time window. ``straight_waveguide_sparameters.png`` should
-show mode-1 S21 near 0 dB with small reflection and mode-2 conversion.
+show mode-1 S21 near 0 dB. In the reference run, mode-1 S11 peaked at
+−90.4 dB and the S21 magnitude stayed within 0.00016 dB of 0 dB.
 ``straight_waveguide_field_propagation.png`` follows twelve ``Ez`` snapshots
 through right-PML absorption. Residual ripple depends on grid dispersion,
 finite recording time, discretization, and boundary reflections.
@@ -1180,8 +1239,8 @@ negative y direction, into the bend; it monitors the same two guided modes.
    python examples/features/eigenmode_ports/example_2_curved_waveguide/plot_results.py
 
 ``curved_waveguide_sparameters.png`` shows reflection and conversion into the
-second output mode; ``curved_waveguide_field_propagation.png`` follows the
-pulse around the bend. Compare with the straight guide over their shared
+second output mode. Its largest transmission magnitude was −2.63 dB.
+``curved_waveguide_field_propagation.png`` follows the pulse around the bend. Compare with the straight guide over their shared
 4--6 GHz range. Increase the bend radius and inspect how reflection and modal
 conversion change. If modal profiles exchange character with frequency,
 investigate tracking rather than assuming the integer mode label is stable.
@@ -1190,8 +1249,8 @@ Example 3: a pyramidal horn antenna
 -----------------------------------
 
 The hollow rectangular feed expands through nine staircased PEC sections.
-The fundamental TE10-like mode is launched over 8--12 GHz, and a virtual guide
-provides the matched continuation behind the internal port.
+An internal port with ``matched=True`` launches the fundamental TE10-like
+mode over 8–12 GHz.
 
 :download:`Complete Python model <../../examples/features/eigenmode_ports/example_3_antenna_and_farfield/horn_antenna.py>`
 
@@ -1212,6 +1271,8 @@ Inspect the feed polarization and geometry before the 3D run. The plotter
 writes ``horn_sparameters.png``, ``horn_farfield_3d.png``, and
 ``horn_principal_planes.png``. The main beam should point along +x. The xz
 cut is the E-plane and xy is the H-plane for the launched polarization.
+At 10 GHz the run gave S11 of −16.92 dB, directivity of 14.04 dBi and
+peak realized gain of 13.95 dBi along +x.
 
 For antenna gain, enclose the antenna and feed aperture with the NTFF
 surface. Keep its faces in the homogeneous background and clear of metal
@@ -1256,15 +1317,15 @@ Incomplete or ill-conditioned incident bases invalidate the affected matrix
 bins while retaining the measured matrices and diagnostics.
 
 ``complete_s_matrix.png`` plots magnitude and phase for all four entries.
-Compare both S21 and S12 panels: this reciprocal structure should give equal
-complex transmission responses within numerical error. Its geometric symmetry
-also makes S11 and S22 agree. To resume an interrupted study, pass
+All 101 frequencies passed the power-wave checks. The stored complex
+values agreed exactly for both S21 and S12 and for S11 and S22 on this
+symmetric grid. To resume an interrupted study, pass
 ``--restart 2`` with the same output stem and an existing compatible aggregate.
 
 Example 5: a phased array and active S-parameters
 -------------------------------------------------
 
-Four virtual-waveguide-fed open apertures lie 18 mm apart along y. All four
+Four open apertures with matched feeds lie 18 mm apart along y. All four
 channels are driven in one run, with equal amplitudes and a constant -108
 degree progressive phase. Each port uses a single 10 GHz modal anchor: this
 example demonstrates array excitation with a fixed reference profile rather
@@ -1290,9 +1351,10 @@ It is not an independent column of the S matrix. Use separate study cases to
 recover the matrix.
 
 The array-factor target is approximately 30 degrees from +x toward +y at
-10 GHz. A constant phase increment makes the peak angle vary with frequency
-(beam squint); aperture patterns, mutual coupling, and the grid also shift
-the simulated peak. Try true delays through ``delay_s`` and compare the
+10 GHz. On the one-degree angular grid the simulated beam peaked at
+35°, 32°, 28°, 25° and 23° for 8, 9, 10, 11 and 12 GHz, respectively.
+A fixed phase increment produces beam squint. Aperture patterns, mutual
+coupling and the grid can also shift the simulated peak. Try true delays through ``delay_s`` and compare the
 frequency dependence. Keep each delayed pulse within the recording window.
 
 Example 6: near and below cutoff
@@ -1328,84 +1390,54 @@ and refine the anchor sampling to check sensitivity.
    generalized coefficient can describe a decaying field there, but not a
    transported real-power ratio.
 
-Example 7: legacy tracking of circular TE11
+Example 7: automatic circular TE11 tracking
 -------------------------------------------
 
-The circular PEC guide assigns global y electric polarization to mode 1
-and global -x polarization to mode 2 using ``degenerate=(1, 2)`` and
-``mode_polarizations="y"`` on both ports. Automatic broadband
-anchors preserve those physical labels. The source uses a virtual guide;
-the receiving port sits at the opposite longitudinal PML interface.
-
-:download:`Complete Python model <../../examples/features/eigenmode_ports/example_7_legacy_degenerate_te11/circular_te11.py>`
+The default tracker detects the TE11 pair at both ports. Inspect the
+geometry-only fields, then excite mode 1 (x) or mode 2 (y) and
+plot the co- and cross-polarized reflection and transmission. The source
+has a matched feed and the receiving end continues into a PML.
+See :ref:`eigenmode-example-7` for the complete workflow and both polarization
+results.
 
 .. code-block:: console
 
-   python examples/features/eigenmode_ports/example_7_legacy_degenerate_te11/circular_te11.py --geometry-only
-   python examples/features/eigenmode_ports/example_7_legacy_degenerate_te11/circular_te11.py --mode 1
-   python examples/features/eigenmode_ports/example_7_legacy_degenerate_te11/plot_results.py --mode 1
-   python examples/features/eigenmode_ports/example_7_legacy_degenerate_te11/circular_te11.py --mode 2
-   python examples/features/eigenmode_ports/example_7_legacy_degenerate_te11/plot_results.py --mode 2
+   python examples/features/eigenmode_ports/example_7_auto_degenerate_te11/auto_degenerate_te11.py --geometry-only
+   python examples/features/eigenmode_ports/example_7_auto_degenerate_te11/auto_degenerate_te11.py --mode 1
+   python examples/features/eigenmode_ports/example_7_auto_degenerate_te11/plot_results.py --mode 1
 
-Only the excitation mode changes between the two full runs. Their separate
-result plots show reflection and transmission into each labelled channel
-and the centre receiver's Ex/Ey traces. The folder includes the equivalent
-``circular_te11.in`` hash model and instructions for diagonal or quadrature
-excitation.
+:download:`Complete Python model <../../examples/features/eigenmode_ports/example_7_auto_degenerate_te11/auto_degenerate_te11.py>`
+and :download:`equivalent hash input <../../examples/features/eigenmode_ports/example_7_auto_degenerate_te11/auto_degenerate_te11.in>`.
 
-Both ports set ``plot_fields=True`` (``y`` after ``auto`` in the hash model).
-The standard gprMax modal plotter uses the aligned basis and includes the
-requested electric direction in each title. A single run generates pictures
-for both modes, regardless of which channel is excited. The unmodified
-source-port pictures below show E on the left and H on the right, with one
-row per retained anchor, including guard frequencies. Local u/v are global
-x/y; E and H magnitudes are normalised independently.
+The two profiles below come from the geometry-only run. Both modes use
+the same anchor frequencies and have orthogonal electric polarizations.
 
 .. figure:: ../../images_shared/te11_mode1.png
-   :alt: Mode 1 retains vertical electric polarization at every frequency anchor.
+   :alt: Automatically detected TE11 mode 1 with electric field along x.
    :width: 100%
 
-   Degenerate TE11 mode 1: global y electric polarization.
+   TE11 mode 1 has global x electric polarization.
 
 .. figure:: ../../images_shared/te11_mode2.png
-   :alt: Mode 2 retains horizontal electric polarization at every frequency anchor.
+   :alt: Automatically detected TE11 mode 2 with electric field along y.
    :width: 100%
 
-   Degenerate TE11 mode 2: global x electric polarization.
+   TE11 mode 2 has global y electric polarization.
 
-Example 8: automatic circular TE11 tracking
--------------------------------------------
-
-The circular-guide simulation detects the TE11 pair automatically at both
-ports, using ``tracking="auto"`` without a manually declared degenerate
-group. First inspect its geometry-only fields; then excite mode 1 or 2 and
-plot the co- and cross-polarized reflection and transmission. The source
-has a virtual-waveguide feed and the receiving end continues into a PML.
-See :ref:`eigenmode-example-8` for the complete workflow and both polarization
-results regenerated on 24 October 2026.
-
-.. code-block:: console
-
-   python examples/features/eigenmode_ports/example_8_auto_degenerate_te11/auto_degenerate_te11.py --geometry-only
-   python examples/features/eigenmode_ports/example_8_auto_degenerate_te11/auto_degenerate_te11.py --mode 1
-   python examples/features/eigenmode_ports/example_8_auto_degenerate_te11/plot_results.py --mode 1
-
-:download:`Complete Python model <../../examples/features/eigenmode_ports/example_8_auto_degenerate_te11/auto_degenerate_te11.py>`.
-
-Example 9: automatic crossing in a square anisotropic bore
+Example 8: automatic crossing in a square anisotropic bore
 ----------------------------------------------------------
 
 A square PEC guide filled with ``diag(2.25, 1, 1)`` has TE10 and TE02
 branches whose raw eigenvalue ranks exchange. Both ports automatically
 track channels 3 and 4 through that crossing. Inspect the modal fields,
 launch either channel, then check modal S11/S21 and the off-centre probe's
-polarization. See :ref:`eigenmode-example-9` for both launched-mode runs
-and the tracking diagnostics, regenerated on 24 October 2026.
+polarization. See :ref:`eigenmode-example-8` for both launched-mode runs
+and the tracking diagnostics.
 
 .. code-block:: console
 
-   python examples/features/eigenmode_ports/example_9_C2v_square_anisotropic_crossing/auto_mode_crossing.py --geometry-only
-   python examples/features/eigenmode_ports/example_9_C2v_square_anisotropic_crossing/auto_mode_crossing.py --mode 3
-   python examples/features/eigenmode_ports/example_9_C2v_square_anisotropic_crossing/plot_results.py --mode 3
+   python examples/features/eigenmode_ports/example_8_C2v_square_anisotropic_crossing/auto_mode_crossing.py --geometry-only
+   python examples/features/eigenmode_ports/example_8_C2v_square_anisotropic_crossing/auto_mode_crossing.py --mode 3
+   python examples/features/eigenmode_ports/example_8_C2v_square_anisotropic_crossing/plot_results.py --mode 3
 
-:download:`Complete Python model <../../examples/features/eigenmode_ports/example_9_C2v_square_anisotropic_crossing/auto_mode_crossing.py>`.
+:download:`Complete Python model <../../examples/features/eigenmode_ports/example_8_C2v_square_anisotropic_crossing/auto_mode_crossing.py>`.

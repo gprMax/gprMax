@@ -371,9 +371,8 @@ For example ``#material: 3 0.01 1 0 my_sand`` creates a material called ``my_san
 #surface_impedance:
 -------------------
 
-Defines a reusable scalar surface-impedance model for closed volumes that
-occupy mesh cells. This command defines the boundary response, not the
-volume geometry. Use its identifier directly as the geometry's sole
+Defines a reusable scalar surface-impedance model for opaque volumes
+and sheets. Use its identifier directly as the geometry's sole
 material identifier. The command accepts either a constant real resistance
 or a fitted microwave-metal target from a named preset or bulk conductivity:
 
@@ -473,7 +472,7 @@ See :doc:`impedance_surfaces` for model selection, geometry, and troubleshooting
     difference symbols; dispersive bulk poles still use their analytic
     physical-frequency response. The surface ADE reduction uses its exact
     discrete response; see :doc:`eigenmode_port_theory`.
-    ``#virtual_waveguide`` supports passive SIBC walls, including fitted
+    A matched port supports passive SIBC walls, including fitted
     metal models, uniformly extruded along the propagation direction. Its
     transverse PEC boundary matches the modal solve. Opaque-voxel padding
     keeps SIBC walls active inside the window along each physical transverse
@@ -789,34 +788,26 @@ Object construction commands
 Object construction commands are processed in the order they appear in the input file. Therefore space in the model allocated to a specific material using for example the ``#box`` command can be reallocated to another material using the same or any other object construction command. Space in the model can be regarded as a canvas in which objects are introduced and one can be overlaid on top of the other overwriting its properties in order to produce the desired geometry. The object construction commands can therefore be used to create complex shapes and configurations.
 
 A ``#surface_impedance`` ID can be used directly wherever these commands take
-one isotropic material identifier for a closed, cell-occupying volume. For
-example:
+one isotropic material identifier for a volume or sheet.
 
 .. code-block:: none
 
     #surface_impedance: resistive_wall resistance 50
     #box: 0.1 0.1 0.1 0.3 0.3 0.2 resistive_wall n
 
-Normal ordered overwrite semantics apply. Several objects with the same
-surface-impedance ID can form a union; a later ordinary material object can
-carve a cavity; and any later geometry can replace earlier cells. Plates,
-edges, zero-thickness triangles and cylindrical sectors, and boxes that
-occupy zero cells on any axis reject surface-impedance IDs. A scalar surface
-impedance also cannot be used as one member of a directional anisotropic
-material assignment. ``#fractal_box`` accepts a surface-impedance ID only as
-its sole material with one material bin and a roughness, grass, or water
-modifier; an unmodified one-material fractal box must use ``#box`` instead.
+    #plate: 0.4 0.1 0.1 0.4 0.3 0.2 resistive_wall
 
-The final rasterized geometry is checked after all ordered overwrites.
-Face-connected staircases are valid. Impedance cells that touch only
-diagonally across a Yee edge or only at a grid vertex are non-manifold and are
-rejected, including contacts between different surface-impedance IDs. Within
-each local ``2 x 2 x 2`` vertex neighbourhood, both the impedance and retained
-cell sets must be face-connected when non-empty. Connect the regions through a
-full voxel face, or separate them so they share neither an edge nor a vertex;
-mesh refinement, increased feature thickness, or a small position change can
-also repair the final voxel topology. See :doc:`impedance_surfaces` for the
-complete rule and troubleshooting guidance.
+Later volumes can replace earlier cells. A ``#plate``, zero-thickness
+``#triangle`` or zero-thickness ``#cylindrical_sector`` keeps the materials
+on either side and imposes an opaque wall on both sides. Later sheets
+replace earlier assignments on the same faces. Electric and magnetic
+edges, boxes collapsed to zero cells and directional material lists
+cannot specify an impedance. ``#fractal_box`` accepts a single impedance
+with one material bin and a roughness, grass or water modifier.
+
+Separate field samples handle diagonal voxel contacts and opaque sheets.
+Keep them outside PML slabs and modal windows. See :doc:`impedance_surfaces`
+for geometry and clearance rules.
 
 Anisotropy
 ----------
@@ -2232,7 +2223,7 @@ port/mode channels.
 
 .. code-block:: none
 
-    #eigenmode_port: i1 f1 f2 f3 f4 f5 f6 c1 i2[,i3 ...] str1|f7 [f8 ...] [c2] [tracking=auto|legacy] [midpoint_refinement=true|false] [degenerate=groups] [mode_polarizations=entries]
+    #eigenmode_port: i1 f1 f2 f3 f4 f5 f6 c1 i2[,i3 ...] str1|f7 [f8 ...] [c2] [tracking=auto|legacy] [midpoint_refinement=true|false] [matched=true|false] [length_cells=N] [pml_cells=N] [source_clearance_cells=N] [pml_profile=name] [degenerate=groups] [mode_polarizations=entries]
 
 * ``i1`` is the unique, one-based port number.
 * ``f1 f2 f3`` and ``f4 f5 f6`` are opposite port-plane points in metres.
@@ -2262,6 +2253,12 @@ port/mode channels.
   retain the measurement frequencies set by ``#eigenmode_band``. Set
   ``midpoint_refinement=false`` to check interpolation without adding anchors.
   See :doc:`eigenmode_tracking` for the error limits.
+* ``matched=true`` adds an auxiliary guide with a remote PML. The guide
+  continues the material cross-section behind the port and contains the
+  source if this port is excited. ``matched=false`` explicitly disables the
+  guide. See :ref:`hash-matched-port` for settings on the same line.
+  Omitting ``matched`` leaves a direct port unless the model uses the
+  :ref:`legacy FDTD declaration <hash-legacy-virtual-waveguide>`.
 * ``degenerate`` optionally declares one group (``1,2``) or disjoint groups
   separated by semicolons (``1,2;3,4``). Every member must be in the monitored
   mode list. Groups must be exactly or numerically unresolved degenerate;
@@ -2294,14 +2291,15 @@ Mode 1 then means global y electric polarization and mode 2 means global -x,
 including in the standard modal plots. Excitation syntax is unchanged.
 See :doc:`eigenmode_port` for the runnable example.
 
-For example, these two rectangular-waveguide ports share one DFT band and one
-automatic anchor list:
+These two matched rectangular-waveguide ports share one DFT band and one
+automatic anchor list. Port 1 drives mode 1 and port 2 is passive.
 
 .. code-block:: none
 
     #eigenmode_band: wg_band 45e9 65e9 81
-    #eigenmode_port: 1 0.002 0.001 0.001 0.002 0.007 0.005 + 1 auto
-    #eigenmode_port: 2 0.011 0.001 0.001 0.011 0.007 0.005 - 1 auto
+    #eigenmode_port: 1 0.002 0.001 0.001 0.002 0.007 0.005 + 1 auto matched=true
+    #eigenmode_port: 2 0.011 0.001 0.001 0.011 0.007 0.005 - 1 auto matched=true
+    #eigenmode_excitation: 1 1 auto
 
 For independently tracked modes, consecutive anchors are checked using normalized modal-field overlap. If
 explicit multiple anchors show a severe mismatch, such as at a degeneracy or
@@ -2318,6 +2316,71 @@ cutoff exclusion apply to whole groups; a failed group never falls back one
 member at a time. Physical directions remain aligned at every retained
 anchor. Resolved splitting, rank loss, or failed in-band group matching
 raises an error; see :ref:`eigenmode-degenerate-theory` for the safeguards.
+
+.. _hash-matched-port:
+
+Matched guide options
+^^^^^^^^^^^^^^^^^^^^^
+
+Add ``matched=true`` to ``#eigenmode_port`` for the default guide. To
+customize it, keep ``matched=true`` and supply any of the following
+settings on the same line.
+
+.. code-block:: none
+
+    #eigenmode_port: 1 0.002 0.001 0.001 0.002 0.007 0.005 + 1 auto matched=true length_cells=40 pml_cells=16 source_clearance_cells=6
+
+* ``length_cells`` sets the total auxiliary-guide length in cells (default 30).
+* ``pml_cells`` sets the remote PML thickness in cells (default 12, minimum 2).
+* ``source_clearance_cells`` sets the number of clear cells between the
+  active modal source and the PML (default 6, minimum 1).
+* ``pml_profile`` selects a reusable profile defined by named
+  ``#pml_formulation`` and ``#pml_cfs`` commands. Omit this option to use
+  the global PML settings.
+
+The guide direction and cross-section are inherited from the referenced port.
+The material and Yee-component cross-section at the port is repeated through
+the auxiliary grid. The normal H field and tangential E fields are coupled in
+both directions at the aperture, so reflected modes enter the guide and are
+absorbed by its remote PML.
+
+If the referenced port is selected by ``#eigenmode_excitation``, the modal
+source is placed inside the auxiliary guide. Otherwise the guide is passive.
+All ports may be passive when every ``#eigenmode_port`` is matched. The
+solver then saves raw incident and outgoing modal spectra. S-parameter
+normalization requires an active port.
+
+For ordinary volume materials the first device-side cell defines the guide.
+No uniform feed extension is needed behind the port. On the FDTD main
+grid the plane may coincide with a domain face. Point ``+`` into the
+device at the lower face or ``-`` at the upper face, disable the main PML
+on that face, and leave the face free of symmetry conditions.
+
+The port must be at least two cells wide in each physical transverse
+direction. The minimum auxiliary guide length is
+``pml_cells + source_clearance_cells + 3`` cells.
+In 2D the full invariant storage dimension is included automatically.
+
+In 3D, internal and exterior matched ports support serial and MPI CPU runs,
+CUDA, OpenCL and Metal. All 2D TE/TM orientations support matched ports on
+CPU, CUDA and Metal without MPI. These three solvers also support dispersive
+bulk materials at the aperture without MPI. Passive constant or dispersive
+SIBC walls and ``resistance inf`` PMC walls require an internal plane on a
+CPU, CUDA or Metal main grid without MPI. Keep the cross-section uniform
+along propagation.
+
+Through the Python API, a matched port on an HSG subgrid inherits the
+subgrid's fine material slice, spatial and temporal steps, and CPU or
+CUDA update cycle. Keep the entire Yee stencil inside the subgrid working
+region. HSG with MPI is unsupported. On an MPI main grid, each rank
+holds a copy of the compact auxiliary guide. One
+aperture-sized collective communicates the three required H sheets after each
+magnetic halo exchange.
+
+A matched guide places the modal source outside the main FDTD domain.
+A closed equivalent-current or KSIR NTFF surface may
+therefore enclose the antenna and its physical feed aperture without omitting
+a face. The integration surface must not intersect the virtual aperture.
 
 .. _hash-eigenmode-field-output:
 
@@ -2350,8 +2413,8 @@ the tracked basis, including any assigned degenerate-mode polarizations.
 
 Selects one active port and mode after the band and ports have been defined.
 Repeat the command to drive several distinct port/mode channels. Omit it only
-when every port is a passive virtual guide; such a model writes raw modal
-spectra but no S matrix:
+when every port is matched. A passive model writes raw modal spectra and
+cannot normalize an S matrix.
 
 .. code-block:: none
 
@@ -2422,58 +2485,39 @@ and output definitions.
       locally owned Yee components, and modal DFT projections are reduced at
       finalisation.
 
+.. _hash-legacy-virtual-waveguide:
+
 #virtual_waveguide:
 -------------------
 
-Replaces the continuation behind an eigenmode-port plane with a finite
-auxiliary FDTD waveguide terminated by a PML:
+.. warning::
+
+    ``#virtual_waveguide`` will be removed in **gprMax 5.0**. FDTD emits a
+    ``FutureWarning`` when using this legacy command. DGTD rejects separate
+    guide declarations.
+
+This command requires an existing port without a ``matched`` setting.
+Each port can have at most one guide.
 
 .. code-block:: none
 
     #virtual_waveguide: i1 [i2] [i3] [i4] [str1]
 
 * ``i1`` is the one-based number of an existing ``#eigenmode_port``.
-* ``i2`` is the total auxiliary-guide length in cells (default 30).
-* ``i3`` is the remote PML thickness in cells (default 12).
-* ``i4`` is the number of clear cells between an active modal source and the
-  PML (default 6).
-* ``str1`` optionally selects a reusable PML profile defined by named
-  ``#pml_formulation`` and ``#pml_cfs`` commands. Use ``None`` to retain the
-  global PML configuration while specifying all preceding positional values.
+* ``i2``, ``i3`` and ``i4`` set the total length, PML thickness and source
+  clearance in cells. Their defaults are 30, 12 and 6.
+* ``str1`` names a reusable PML profile. Omit it or use ``None`` for the
+  global profile.
 
-The guide direction and cross-section are inherited from the referenced port.
-The material and Yee-component cross-section at the port is repeated through
-the auxiliary grid. The normal H field and tangential E fields are coupled in
-both directions at the aperture, so reflected modes enter the guide and are
-absorbed by its remote PML.
+The legacy command requires an internal Yee plane. It checks that cell
+materials and interior Yee component IDs agree on the two adjacent slices.
+It keeps the component values at the port plane and samples the solid on
+the detached side.
 
-If the referenced port is selected by ``#eigenmode_excitation``, the modal
-source is placed inside the auxiliary guide. Otherwise the guide is passive.
-All ports may be passive when every ``#eigenmode_port`` has a
-``#virtual_waveguide``; raw incident and outgoing modal spectra are then saved,
-but no S-parameters can be normalized without an active port.
-
-The port plane must be internal, locally uniform along the guide axis, and at
-least two cells wide in each transverse direction. The minimum guide length
-is ``i3 + i4 + 3`` cells. In 2D, the two-cell width requirement applies only
-to the physical transverse axis; the full invariant storage dimension is
-included automatically. Main-grid virtual waveguides support all 2D TE/TM
-orientations on CPU, CUDA and Metal, including passive constant/dispersive SIBC and
-``resistance inf`` PMC walls. The 3D implementation supports
-non-dispersive guide cross-sections on these solvers and OpenCL. Dispersive
-cross-sections require a non-distributed CPU, CUDA or Metal main grid.
-Through the Python API, a virtual waveguide may instead be attached
-to an HSG-subgrid port; it then inherits that subgrid's fine material slice,
-spatial and temporal steps, and CPU or CUDA update cycle. Main-grid
-domain-decomposed MPI CPU models are also supported; HSG with MPI is not.
-The compact MPI auxiliary guide is replicated, while one
-aperture-sized collective communicates the three required H sheets after each
-magnetic halo exchange.
-
-Unlike a direct eigenmode source, a virtual-waveguide source lies outside the
-main FDTD domain. A closed equivalent-current or KSIR NTFF surface may
-therefore enclose the antenna and its physical feed aperture without omitting
-a face. The integration surface must not intersect the virtual aperture.
+To migrate, remove this line and add ``matched=true`` to the corresponding
+``#eigenmode_port``. Transfer any custom values using the
+:ref:`matched guide options <hash-matched-port>` on that line. This selects the device-side
+material sampling used for flush ports.
 
 #rx:
 ----
@@ -2841,7 +2885,7 @@ Every mode on every ``#eigenmode_port`` must be selected exactly once:
 
 All port modal anchors are solved during the first geometry build, including
 source-grade spectral-guard anchors. Later cases reuse those bases, reset the
-modal DFT and any ``#virtual_waveguide`` fields/PML history, and switch the
+modal DFT and any matched guide's fields and PML history, and switch the
 active channel without another FDFD solve. The aggregate file stores
 ``S[frequency, output_channel, input_channel]`` together with ``channel_ports``
 and ``channel_modes``. It retains the full measured incident and outgoing
@@ -3424,7 +3468,7 @@ Every Ramahi/KSIR command requires a closed six-face ``#ntff_surface``; this
 rule is independent of whether an eigenmode source is present. Traditionally
 a real guide extends through the domain PML and the crossed Huygens face is
 omitted, so that open surface cannot be reused for KSIR. With
-``#virtual_waveguide`` the matched continuation and source are outside the
+``matched=true`` the continuation and source are outside the
 main domain, permitting a closed KSIR or equivalent-current surface around
 the physical antenna.
 

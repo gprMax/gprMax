@@ -21,7 +21,7 @@ For the field comparisons and residuals, see :doc:`eigenmode_tracking_theory`.
 First example: track the two circular-guide polarizations
 =========================================================
 
-In the circular guide of :ref:`eigenmode-example-8`, the two fundamental
+In the circular guide of :ref:`eigenmode-example-7`, the two fundamental
 TE11 modes have the same propagation constant. One channel should launch
 an x-polarized wave and the other a y-polarized wave. Give the source and
 receiving ports the same mode and tracking settings. This fragment uses the
@@ -30,11 +30,12 @@ geometry and frequency band of the runnable example below.
 .. code-block:: python
 
    anchors = (16.9e9, 20e9, 21e9, 22e9, 23e9, 24e9, 27.1e9)
+   feed = {"length_cells": 32, "pml_cells": 16, "source_clearance_cells": 4}
    for port, z, direction in ((1, 0.024, "+"), (2, 0.064, "-")):
        scene.add(gprMax.EigenmodePort(
            port=port, p1=(0.001, 0.001, z), p2=(0.015, 0.015, z),
            direction=direction, modes=(1, 2), anchors=anchors,
-           verification="fast", plot_fields=True,
+           verification="fast", plot_fields=True, matched=feed if port == 1 else False,
        ))
 
 Run the example from the repository root to inspect the fields before
@@ -42,7 +43,7 @@ time stepping.
 
 .. code-block:: console
 
-   python examples/features/eigenmode_ports/example_8_auto_degenerate_te11/auto_degenerate_te11.py --geometry-only
+   python examples/features/eigenmode_ports/example_7_auto_degenerate_te11/auto_degenerate_te11.py --geometry-only
 
 Look at both field plots. The two branches share a dispersion curve, but
 their transverse electric fields should retain distinct x and y orientations
@@ -237,7 +238,7 @@ When mode numbers swap: a crossing in an anisotropic guide
 
 An anisotropic dielectric can affect x- and y-polarized fields differently.
 Their propagation constants can therefore cross as frequency changes, as in
-:ref:`eigenmode-example-9`. The fields remain distinguishable, but their order
+:ref:`eigenmode-example-8`. The fields remain distinguishable, but their order
 in the solver's list changes. For example:
 
 .. list-table:: Why the raw solution number is not a reliable mode identity
@@ -302,7 +303,7 @@ across the pulse's band. Measured coupling into the other polarization could
 then reflect this choice of fields rather than a physical effect.
 
 Automatic tracking recognizes the pair and aligns it **as a pair**. In
-:ref:`eigenmode-example-8`, it chooses x/y directions consistently at the
+:ref:`eigenmode-example-7`, it chooses x/y directions consistently at the
 anchors, so a selected input polarization keeps its meaning across the band.
 The pair does not need to be declared with ``degenerate``, and
 ``mode_polarizations`` is optional. Supply ``"y"`` when you want y/-x
@@ -512,7 +513,7 @@ deprecated as described above.
 Polarization describes the direction of the transverse electric field
 integrated across the aperture; local arrows need not all be parallel. gprMax
 aligns that direction at every retained frequency anchor. Geometry-only plots,
-single-anchor and broadband sources, monitors, studies, and virtual guides
+single-anchor and broadband sources, monitors, studies, and matched guides
 all use the same aligned fields. Set ``plot_fields=True`` to also write the
 standard modal pictures during a full run. Example 7 shows the two tracked
 TE11 profiles.
@@ -765,16 +766,16 @@ measurements. Afterwards, use the :ref:`common-mode galleries
 crossing behaviour. Independent analytical checks are in
 :ref:`eigenmode_tracking_validation_catalog`.
 
-.. _eigenmode-example-8:
+.. _eigenmode-example-7:
 
 Worked simulation: the circular TE11 pair
 -------------------------------------------
 
 The complete model is
-``examples/features/eigenmode_ports/example_8_auto_degenerate_te11``.
+``examples/features/eigenmode_ports/example_7_auto_degenerate_te11``.
 It constructs a straight circular PEC guide with a source port, a receiving
-port, and a virtual-waveguide feed. Both ports use ``tracking="auto"`` and
-request the two TE11 channels. The tracker detects their persistent pair
+port, and a matched feed. Both ports request the two TE11 channels
+and use the default automatic tracking. The tracker detects their persistent pair
 and selects reproducible default global x/y polarizations. A single shared
 polarization direction can rotate those axes. Requesting only ``modes=(1,)``
 still solves its missing partner internally.
@@ -792,8 +793,8 @@ still solves its missing partner internally.
    aperture or sampling problems before continuing.
 3. **Choose the launched channel.** ``EigenmodeExcitation(port=1, mode=1,
    waveform="auto")`` launches the first tracked polarization. Changing
-   ``mode`` to 2 launches its partner. The virtual guide terminates the feed;
-   the receiving end continues into the domain PML.
+   ``mode`` to 2 launches its partner. Port 1 uses a ``matched`` dictionary
+   to configure its guide. The receiving end continues into the domain PML.
 4. **Run the full simulation.** Omit the geometry-only option and use the
    same port definitions. Repeat with the second launched mode to measure
    the other polarization.
@@ -807,31 +808,31 @@ Run these commands from the repository root in that order:
 
 .. code-block:: console
 
-   python examples/features/eigenmode_ports/example_8_auto_degenerate_te11/auto_degenerate_te11.py --geometry-only
-   python examples/features/eigenmode_ports/example_8_auto_degenerate_te11/auto_degenerate_te11.py --mode 1
-   python examples/features/eigenmode_ports/example_8_auto_degenerate_te11/plot_results.py --mode 1
-   python examples/features/eigenmode_ports/example_8_auto_degenerate_te11/auto_degenerate_te11.py --mode 2
-   python examples/features/eigenmode_ports/example_8_auto_degenerate_te11/plot_results.py --mode 2
+   python examples/features/eigenmode_ports/example_7_auto_degenerate_te11/auto_degenerate_te11.py --geometry-only
+   python examples/features/eigenmode_ports/example_7_auto_degenerate_te11/auto_degenerate_te11.py --mode 1
+   python examples/features/eigenmode_ports/example_7_auto_degenerate_te11/plot_results.py --mode 1
+   python examples/features/eigenmode_ports/example_7_auto_degenerate_te11/auto_degenerate_te11.py --mode 2
+   python examples/features/eigenmode_ports/example_7_auto_degenerate_te11/plot_results.py --mode 2
 
 ``plot_fields=True`` writes modal-profile figures in geometry-only and full
 runs. The result plotter produces the modal S-parameter and receiver-trace
 figures after each full run. To repeat this closed-guide example with a
-finer-mesh comparison, set ``verification="full"`` on both ports. The double-precision CPU runs were
-regenerated on 24 October 2026. Worst co-polarized S11 is -62.9 dB for either
-polarization, and the largest co-polarized S21 magnitude deviation from
-0 dB is 0.0000326 dB. Both launches retain valid power-wave masks, finite
+finer-mesh comparison, set ``verification="full"`` on both ports. In the double-precision CPU runs, the tracker added
+six anchors to the seven requested frequencies. Peak co-polarized S11
+was −74.46 dB for either launch. The largest co-polarized S21 magnitude
+deviation from 0 dB was 0.0000207 dB. Both launches retain valid power-wave masks, finite
 scattering data, and no unresolved tracking intervals.
 
-:download:`Complete simulation model <../../examples/features/eigenmode_ports/example_8_auto_degenerate_te11/auto_degenerate_te11.py>`
-and :download:`simulation result plotter <../../examples/features/eigenmode_ports/example_8_auto_degenerate_te11/plot_results.py>`.
+:download:`Complete simulation model <../../examples/features/eigenmode_ports/example_7_auto_degenerate_te11/auto_degenerate_te11.py>`
+and :download:`simulation result plotter <../../examples/features/eigenmode_ports/example_7_auto_degenerate_te11/plot_results.py>`.
 
-.. figure:: ../../examples/features/eigenmode_ports/example_8_auto_degenerate_te11/auto_degenerate_te11_mode1_results.png
+.. figure:: ../../examples/features/eigenmode_ports/example_7_auto_degenerate_te11/auto_degenerate_te11_mode1_results.png
    :width: 95%
    :alt: Circular TE11 mode 1 reflection, transmission, and receiver polarization.
 
    Launching the first automatically oriented TE11 channel.
 
-.. figure:: ../../examples/features/eigenmode_ports/example_8_auto_degenerate_te11/auto_degenerate_te11_mode2_results.png
+.. figure:: ../../examples/features/eigenmode_ports/example_7_auto_degenerate_te11/auto_degenerate_te11_mode2_results.png
    :width: 95%
    :alt: Circular TE11 mode 2 reflection, transmission, and receiver polarization.
 
@@ -839,19 +840,21 @@ and :download:`simulation result plotter <../../examples/features/eigenmode_port
    certified C4v E pair with significant, well-conditioned rank-two electric moments.
 
 :download:`Recorded measurements and source hashes
-<../../examples/features/eigenmode_ports/example_8_auto_degenerate_te11/recorded_results.json>`.
+<../../examples/features/eigenmode_ports/example_7_auto_degenerate_te11/recorded_results.json>`.
 
-.. _eigenmode-example-9:
+.. _eigenmode-example-8:
 
 Worked simulation: branch crossing in a square anisotropic guide
 ----------------------------------------------------------------
 
-Example 9 under ``eigenmode_ports`` uses a 16 × 16 mm square PEC bore filled
-with ``diag(2.25, 1, 1)``. The TE10 branch polarized along y and TE02 branch
-polarized along x start as modes 3 and 4; their propagation curves cross
-near 14.4 GHz on this mesh. These are higher-ranked channels rather than the two lowest
-modes. Both ports request ``modes=(3, 4)`` and ``tracking="auto"``. Their
-tracked labels remain stable as the raw eigenvalue ranks exchange.
+Example 8 under ``eigenmode_ports`` uses a 16 × 16 mm square PEC bore filled
+with ``diag(2.25, 1, 1)``. Both ports request ``modes=(3, 4)`` with default
+tracking. Their propagation curves cross at approximately 14.416 GHz.
+Adaptive refinement inserted the reference anchor at 14.45 GHz, just above
+the crossing. The tracker labels TE02 (Ex) as mode 3 and TE10 (Ey) as mode 4
+at that anchor and follows the fields as the raw eigenvalue ranks exchange.
+If you change the anchor bank, check the reference index and probe traces
+before assigning a physical polarization to a channel number.
 
 Follow the same full process as the circular-pair example: inspect the
 geometry-only dispersion and modal fields, choose one tracked channel to
@@ -864,40 +867,40 @@ the bore centre.
 
 .. code-block:: console
 
-   python examples/features/eigenmode_ports/example_9_C2v_square_anisotropic_crossing/auto_mode_crossing.py --geometry-only
-   python examples/features/eigenmode_ports/example_9_C2v_square_anisotropic_crossing/auto_mode_crossing.py --mode 3
-   python examples/features/eigenmode_ports/example_9_C2v_square_anisotropic_crossing/plot_results.py --mode 3
-   python examples/features/eigenmode_ports/example_9_C2v_square_anisotropic_crossing/auto_mode_crossing.py --mode 4
-   python examples/features/eigenmode_ports/example_9_C2v_square_anisotropic_crossing/plot_results.py --mode 4
+   python examples/features/eigenmode_ports/example_8_C2v_square_anisotropic_crossing/auto_mode_crossing.py --geometry-only
+   python examples/features/eigenmode_ports/example_8_C2v_square_anisotropic_crossing/auto_mode_crossing.py --mode 3
+   python examples/features/eigenmode_ports/example_8_C2v_square_anisotropic_crossing/plot_results.py --mode 3
+   python examples/features/eigenmode_ports/example_8_C2v_square_anisotropic_crossing/auto_mode_crossing.py --mode 4
+   python examples/features/eigenmode_ports/example_8_C2v_square_anisotropic_crossing/plot_results.py --mode 4
 
 The result plots mark the tracked crossing and show the launched channel's
 reflection and transmission alongside the interior probe polarization.
 This demonstrates automatic tracking during a driven simulation; the later
 crossing galleries inspect undriven modal banks.
 
-:download:`Complete square-guide simulation <../../examples/features/eigenmode_ports/example_9_C2v_square_anisotropic_crossing/auto_mode_crossing.py>`
-and :download:`result plotter <../../examples/features/eigenmode_ports/example_9_C2v_square_anisotropic_crossing/plot_results.py>`.
+:download:`Complete square-guide simulation <../../examples/features/eigenmode_ports/example_8_C2v_square_anisotropic_crossing/auto_mode_crossing.py>`
+and :download:`result plotter <../../examples/features/eigenmode_ports/example_8_C2v_square_anisotropic_crossing/plot_results.py>`.
 
-.. figure:: ../../examples/features/eigenmode_ports/example_9_C2v_square_anisotropic_crossing/square_crossing_mode3_results.png
+.. figure:: ../../examples/features/eigenmode_ports/example_8_C2v_square_anisotropic_crossing/square_crossing_mode3_results.png
    :width: 95%
-   :alt: Mode 3 retains Ey polarization through the crossing while reflection and cross-channel transmission remain small.
+   :alt: Mode 3 retains Ex polarization through the crossing while reflection and cross-channel transmission remain small.
 
-   Launching tracked mode 3: TE10 / Ey. The dotted line marks the crossing
+   Mode 3 launches TE02 with Ex polarization. The dotted line marks the crossing
    inferred from retained anchors. The receiver is at x = 10 mm, y = 6 mm.
 
-.. figure:: ../../examples/features/eigenmode_ports/example_9_C2v_square_anisotropic_crossing/square_crossing_mode4_results.png
+.. figure:: ../../examples/features/eigenmode_ports/example_8_C2v_square_anisotropic_crossing/square_crossing_mode4_results.png
    :width: 95%
-   :alt: Mode 4 retains Ex polarization through the crossing while reflection and cross-channel transmission remain small.
+   :alt: Mode 4 retains Ey polarization through the crossing while reflection and cross-channel transmission remain small.
 
-   Launching tracked mode 4: TE02 / Ex. Both full runs retain valid power-wave
+   Mode 4 launches TE10 with Ey polarization. Both full runs retain valid power-wave
    masks over the measurement band and have no unresolved tracking intervals.
 
-The double-precision CPU runs regenerated on 24 October 2026 have worst co-channel S11 of
--81.1 dB and -62.4 dB for launched modes 3 and 4. The largest co-channel
-S21 magnitude deviation from 0 dB is 0.000102 dB. These results concern the
+In the double-precision CPU runs, peak co-channel S11 was −66.64 dB for
+mode 3 and −92.66 dB for mode 4. The largest co-channel S21 magnitude
+deviation from 0 dB was 0.0000912 dB. These results concern the
 represented mesh and port sampling; they do not establish convergence to
 an exact continuum boundary. :download:`Recorded measurements
-<../../examples/features/eigenmode_ports/example_9_C2v_square_anisotropic_crossing/recorded_results.json>`.
+<../../examples/features/eigenmode_ports/example_8_C2v_square_anisotropic_crossing/recorded_results.json>`.
 
 .. _tracked-mode-gallery:
 .. _eigenmode_tracking_examples:
@@ -960,13 +963,12 @@ Dielectric apertures have distant artificial PEC rims, and cylindrical
 boundaries are staircased. Detected symmetry labels describe that sampled
 problem.
 
-All eleven galleries were regenerated on 24 October 2026 with longitudinal
-TE/TM separation followed by Ku-Kv and Ku+Kv, symmetry refinement, and
-Procrustes transport within any remaining unresolved blocks. Every retained
-gallery mode passes the numerical and reference-validity checks, with no
-unresolved tracking intervals. The finite copper windows retain
-``unbound_suspect`` confinement flags from artificial-edge participation;
-their manifests preserve these warnings. Numerical validity alone does not
+The eleven galleries use default automatic tracking. All twelve exported
+modal banks passed the numerical and reference checks with no unresolved
+tracking intervals. In each copper example, the tracker flagged all 80
+mode and frequency combinations as ``unbound_suspect`` because the field
+reached the artificial edge. Increase the window and compare the results
+before interpreting these modes. The gallery manifests preserve the flags. Numerical validity alone does not
 establish aperture convergence or an exact continuum modal identity.
 
 To regenerate a gallery, run its script from the repository root, for example::
@@ -1203,15 +1205,15 @@ Gallery 10: Two polarized branches crossing in frequency
 
 .. figure:: ../../examples/features/eigenmode_tracking/example_10_anisotropic_frequency_crossing/gallery/frequency_crossing_dispersion.png
    :width: 100%
-   :alt: frequency crossing dispersion.png
+   :alt: Phase-index branches crossing in the anisotropic guide.
 
 .. figure:: ../../examples/features/eigenmode_tracking/example_10_anisotropic_frequency_crossing/gallery/frequency_crossing_E_modes.png
    :width: 100%
-   :alt: frequency crossing E modes.png
+   :alt: Electric fields of the two polarized branches.
 
 .. figure:: ../../examples/features/eigenmode_tracking/example_10_anisotropic_frequency_crossing/gallery/frequency_crossing_H_modes.png
    :width: 100%
-   :alt: frequency crossing H modes.png
+   :alt: Magnetic fields of the two polarized branches.
 
 :download:`Executable script <../../examples/features/eigenmode_tracking/example_10_anisotropic_frequency_crossing/tracked_modes.py>`
 

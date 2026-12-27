@@ -1,18 +1,18 @@
 .. _impedance-surfaces:
 
 ********************************************
-Surface impedance and impedance volumes
+Surface impedance on volumes and sheets
 ********************************************
 
 A surface impedance boundary condition (SIBC) models a conductor thick
 enough to be electrically opaque. Define its surface response with
-``SurfaceImpedance`` and assign the resulting ID to a finite volume. gprMax
-excludes the interior and advances the tangential fields at the exposed
-voxel faces. The mesh must resolve the wall shape and the surrounding
-fields, but it can be much coarser than the conductor skin depth.
+``SurfaceImpedance``. Assign the ID to a volume to exclude its interior,
+or to a sheet to keep both adjacent cells. Both models block transmission
+through the conductor. Waves can still diffract around exposed ends.
+The mesh must resolve the wall shape and the surrounding fields. It can
+be much coarser than the conductor skin depth.
 
-Use this model for a thick wall with a local scalar impedance. Even a wall
-drawn one cell thick is opaque. The metal presets describe smooth,
+The metal presets describe smooth,
 nonmagnetic bulk metal at 293 K. For the surface-current equations and the
 discrete model used by the port solver, see :doc:`impedance_surfaces_theory`.
 
@@ -167,25 +167,57 @@ Supported geometry
 
 Surface-impedance IDs can be assigned directly to boxes, spheres,
 ellipsoids, cylinders and cones (axis-aligned or oblique), finite-thickness
-cylindrical sectors, and finite-thickness triangular prisms. Their final
-voxel boundaries must satisfy the connectivity checks described below.
+cylindrical sectors, and finite-thickness triangular prisms. Their
+boundaries follow the final occupied cells.
 A ``FractalBox`` can also use a
 surface-impedance ID as its ``mixing_model_id``, but it must set
 ``n_materials=1`` because one opaque volume cannot contain a graded set of
 surface models, and it must be used with a roughness, grass, or water
 modifier. For an unmodified single-material volume, use ``Box`` instead.
 
-Assign one scalar surface-impedance model, not a different model for each
-direction. In the Python API, use ``material_id`` rather
-than directional ``material_ids``. Hash-command geometry must likewise use
-the surface-impedance ID as its sole material identifier. Surface-impedance
-geometry is not dielectric-smoothed.
+Assign one scalar ``material_id``. Directional ``material_ids`` and
+dielectric smoothing are unavailable on these boundaries. A line alone
+has no surface area, so ``Edge`` and ``MagneticEdge`` cannot carry a wall.
+A box must occupy at least one cell in each direction.
 
-Plates, electric or magnetic edges, zero-thickness triangles and cylindrical
-sectors, and boxes that collapse to zero cells on any axis are rejected.
-Those sheet and line objects have retained fields on both sides and require a
-two-sided sheet transition condition rather than the implemented one-sided
-opaque-volume boundary.
+Opaque sheets
+-------------
+
+Use ``Plate`` for a flat wall with zero geometric thickness. A ``Triangle``
+with ``thickness=0`` and a ``CylindricalSector`` with equal extents also
+accept an impedance. For example, this screen lies on the plane
+:math:`x=12` mm.
+
+.. code-block:: python
+
+   scene.add(gprMax.SurfaceImpedance(id="screen", resistance=50))
+   scene.add(gprMax.Plate(p1=(0.012, 0.004, 0.004),
+                          p2=(0.012, 0.020, 0.020), material_id="screen"))
+
+For a complete 3D comparison with air and an oblique copper cylinder, run
+
+.. code-block:: console
+
+   python examples/features/impedance_surface/screen_3d.py
+
+The on-axis receiver behind the finite copper screen measures a peak
+electric field about 0.296 times the air reference. This includes waves
+that travel around the rim. It is a time-domain observation at one probe.
+
+The wall carries independent surface currents on its two sides. Adjacent
+materials may differ. Use this approximation when the conductor is
+electrically opaque over the operating band and its thickness is small
+relative to the geometric detail of interest. A transmissive film requires
+a different material model.
+
+Keep a cell on each side of the sheet. In 2D, span the full invariant
+dimension. Keep sheets and diagonal contacts outside PML slabs and modal
+windows. A source on an impedance edge cannot prescribe its field. Place
+probes in the adjacent cells to distinguish the two sides. For a probe
+directly on the sheet, see :ref:`impedance-split-output` for the extra
+field traces and their side labels. A PEC backing constrains the field
+on its own side. A magnetic dipole or explicit PMC ``MagneticEdge``
+cannot drive or clamp an ambiguous normal sample.
 
 To reuse a wall in another scene, keep the geometry export and its paired
 JSON material database together. ``GeometryObjectsRead`` restores the
@@ -202,22 +234,22 @@ outer boundary, subject to the requirements in :ref:`sibc-pml`.
 Voxel-boundary topology
 -----------------------
 
-A conductor joined only at a corner or along an edge has an ambiguous
-surface on this grid. Connect neighbouring parts of one body through a
-full cell face. If the parts are separate conductors, leave a gap. The
-cells just outside the conductor must also connect through faces locally.
-These rules apply even when two touching solids use different impedance
-IDs. An internal metal-to-metal face carries no surface response.
+Two impedance voxels can meet diagonally along an edge, as on a narrow
+oblique cylinder. The solver uses independent electric fields for
+disconnected regions around that edge. A vertex alone carries no shared
+field. A face between two excluded volumes carries no surface response.
+These rules also apply to contacts between different impedances.
 
-If the build reports an edge or vertex, look at the cells around that
-location in the finished geometry. Thicken a narrow neck, move the bodies
-apart, or refine the mesh and inspect the new shape. The exact tests are
-in :ref:`impedance-geometry-theory`.
+Inspect narrow necks and gaps after rasterization. An intended connection
+that became a point contact may change the physics. Refine until the
+shape and the measured response converge. See
+:ref:`impedance-geometry-theory` for the field updates.
 
 Contacts and symmetry
 ---------------------
 
-Isotropic PEC, PMC, and impedance volumes may touch. PEC forces a shared
+A diagonal dielectric tensor is sampled component by component beside
+an impedance wall. Isotropic PEC, PMC, and impedance volumes may touch. PEC forces a shared
 tangential electric component to zero regardless of adjacent-object drawing
 order. A diagonal PEC/SIBC contact with separating retained cells produces
 a warning; face-sharing contacts do not. Use isotropic materials: directional PEC/PMC
@@ -295,7 +327,9 @@ Metal in single precision with
 
 For CUDA, use ``gprMax.run(scenes=[scene], gpu=[0])``. Both GPU backends
 keep the surface currents and bulk polarization histories on the device
-throughout time stepping. The initial fit and frequency-domain mode
+throughout time stepping. They also keep the extra fields on the device.
+The HDF5 group ``/surface_impedance_models`` records ``SheetFaceCount``,
+``ExtraElectricSamples`` and ``ExtraMagneticSamples``. The initial fit and frequency-domain mode
 computation run on the host.
 
 For a 2D A-scan over a buried copper cylinder, run
@@ -383,10 +417,12 @@ that should continue beyond the model, choose one of two terminations.
   to the outer boundary. Leave no gap at that end. For a microstrip, carry
   the finite-thickness strip, ground, substrate and air through the layer
   with the same cross-section. Keep the metal ends clear of any side PML.
-* **Virtual waveguide.** Attach a :ref:`virtual-waveguide` to the port.
-  gprMax uses a copy of the port cross-section for this extension. Draw only
-  the physical guide in the main model. Any wall loss omitted at the port
-  rim is also omitted from the extension.
+* **Matched port.** Set ``matched=True`` on the
+  :ref:`eigenmode port <virtual-waveguide>`.
+  gprMax copies the port cross-section into an auxiliary guide. A port
+  intersecting surface-impedance edges must lie on an internal Yee plane
+  with uniform walls and host materials on both sides. Any wall loss omitted
+  at the port rim is also omitted from the extension.
 
 The following limits affect how you draw the termination.
 
@@ -422,8 +458,8 @@ source clearance and surface fit-band limits still apply. For runnable
 
 .. code-block:: console
 
-   python examples/features/impedance_surface/virtual_waveguide_2d.py --mode TM --wall pmc
-   python examples/features/impedance_surface/virtual_waveguide_2d.py --mode TE --wall foster --metal
+   python examples/features/impedance_surface/matched_port_2d.py --mode TM --wall pmc
+   python examples/features/impedance_surface/matched_port_2d.py --mode TE --wall foster --metal
    python -m testing.validation.impedance_surface.validate_microstrip_pml --host all
 
 .. _custom-pml-errors:
@@ -487,20 +523,10 @@ Interpreting build and measurement problems
     model (the bilinear-warped frequency). Near the Nyquist limit the
     latter can be much higher. A smaller time step reduces the difference.
 
-``impedance-volume voxel topology is non-manifold at a Yee edge``
-    Two impedance cells touch diagonally at the reported edge. Join them
-    across a full cell face, or move them apart so they no longer share
-    that edge. Refining the mesh, thickening the feature, increasing a curved
-    object's radius, or adjusting its position can change the final
-    rasterization.
-
-``impedance-volume voxel topology is non-manifold at grid vertex``
-    Inspect the ``2 x 2 x 2`` cells around the reported corner. The error
-    identifies which cells meet only at an edge or corner. Reshape the
-    geometry so the impedance cells connect through faces and the cells
-    outside the impedance volume also connect through faces. Separate
-    distinct volumes far enough to eliminate edge-only or corner-only contact. The check includes contacts between
-    different surface-impedance IDs.
+``Keep impedance sheets and diagonal impedance contacts outside ...``
+    Move the sheet or contact out of the absorbing slab or port
+    cross-section. A uniform volume wall can continue through a compatible
+    PML and intersect a compatible port as described above.
 
 ``must have at least one retained cell`` or PML intersection
     If the wall reaches an ordinary domain edge, move it inward to leave

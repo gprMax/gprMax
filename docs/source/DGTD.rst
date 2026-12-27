@@ -9,6 +9,7 @@ response from a single broadband run with either method. The first choice
 is how to represent the antenna in space.
 For constructor arguments, units and defaults, see :ref:`dgtd-api-reference`.
 For an invariant domain with a triangular mesh, see :doc:`DGTD_2D`.
+To switch a shared FDTD scene to DGTD, see :doc:`solver_api`.
 
 Choosing between FDTD and DGTD
 ==============================
@@ -72,13 +73,14 @@ Its centre conductor extends 12 mm above the disk to form the monopole.
 The two outputs are the reflection at the feed from 3 to 6 GHz and the
 radiation pattern at 3, 4.5 and 6 GHz.
 
-Run these commands from a checkout of this branch in your gprMax Python
-environment. The first command installs the DGTD extra, including the
-Gmsh Python module. The second runs the example on the CPU.
+The :ref:`standard installation <installation-pypi>` includes Gmsh for
+DGTD meshing on x86-64 Linux and Windows and on Intel and Apple Silicon
+Macs. For a source checkout, run these commands from the repository
+root to install gprMax and run the example on the CPU.
 
 .. code-block:: console
 
-   python -m pip install -e ".[dgtd]"
+   python -m pip install -e .
    python -m examples.antennas.dgtd_monopole
 
 The output is ``monopole.h5`` in the working directory. To see the mesh
@@ -114,17 +116,47 @@ that sequence, using the monopole as the worked example.
    annulus opens at the ground disk and the mesh continues into the radiation
    region. The white conductors contain no field elements.
 
+.. _dgtd-terminal-progress:
+
+Reading the terminal output
+---------------------------
+
+Pass ``log_level=20`` to ``g.run`` for a summary of each model. Check the
+element count, geometry order, field order and field degrees of freedom
+after meshing. A matched port may add elements in its auxiliary guide.
+The summary separates those elements from the physical domain. For a
+study, the header identifies the active case and reports mesh reuse.
+
+The standalone progress bar counts output samples, including the initial
+fields at time zero. With local time stepping, one output interval can
+contain several integration steps. For example, an element with stride
+``x4`` advances every four integration steps. The terminal lists how many
+elements use each stride. In a coupled simulation the progress bar counts
+Yee steps. Each DGTD region reports its own substeps per Yee half step.
+
+When ``Convergence`` ends the run early, the bar closes at the completed
+sample count. The summary compares that count with the requested window
+and reports the last relative energy and change in the complex DFT.
+The ``/dgtd/convergence`` group stores the check history. The
+``time_loop_seconds`` attribute on ``/dgtd`` measures stepping time
+separately from meshing and file output.
+
+Use ``hide_progress_bars=True`` to keep the log without a live bar.
+At log levels above 20, use ``show_progress_bars=True`` to request the
+bar independently. Geometry previews and internal refinement pilots
+have no transient bar. In a distributed solve only rank zero displays it.
+
 .. _dgtd-domain-metal:
 
 Running on Apple Silicon
 ------------------------
 
-Install the Metal and DGTD extras together. From the repository root,
-run the standalone horn example on the Apple GPU.
+From the repository root, install the Metal extra and run the standalone
+horn example on the Apple GPU.
 
 .. code-block:: console
 
-   python -m pip install -e ".[metal,dgtd]"
+   python -m pip install -e ".[metal]"
    python -m examples.features.subgrids.dgtd_horn --metal --output horn_metal
 
 To run the monopole above, pass ``metal=True`` to ``g.run``.
@@ -150,7 +182,7 @@ Metal sums the modal spectra and radiation integrals in blocks. The CPU
 combines those blocks in double precision to limit rounding error.
 Check ``backend="Metal"`` and ``field_precision="single"`` in the
 ``/dgtd`` group of the output file. For a double-precision comparison,
-run the same mesh on CPU or CUDA. Metal rejects ``gpu_precision="double"``.
+run the same mesh on CPU or CUDA with the default DGTD precision.
 See :ref:`dgtd-subgrid-metal` for a DG region inside a Yee grid.
 
 Materials
@@ -508,11 +540,12 @@ antenna. ``EigenmodeExcitation`` launches mode 1 of port 1.
    :end-at: EigenmodeExcitation(
    :dedent: 4
 
-The 2 mm ``launch_offset`` separates the source sheet from the
-measurement plane. The 5 mm ``pml_backing`` absorbs waves in the
-shielded extension. Continue the straight line behind the reference
-plane to accommodate both lengths. Native CAD inserts the plane cuts
-before meshing. An imported mesh must already contain them.
+The script sets ``PORT_Z_MM = -6`` and ends the coax bore and pin at
+the reference plane. With ``matched=True`` the port continues that section,
+places the source in the extension and terminates the far end in a PML.
+Native CAD inserts the reference cut before meshing. An imported mesh
+must already contain the cut. Earlier benchmark plots on this page used
+a physically meshed feed extension and a dedicated absorber.
 
 The script requests seven output frequencies from 3 to 6 GHz within a
 band that extends to 18 GHz. Its mesh targets the 3–6 GHz comparison.
@@ -569,26 +602,33 @@ well as propagation in the guide.
    region.add(g.EigenmodeBand(id="guide", fmin=15e9, fmax=16e9, points=5))
    region.add(g.EigenmodePort(port=1, direction="+", modes=(1, 2),
                               p1=(0, 0, 0.030), p2=(0.02286, 0.01016, 0.030),
-                              pml_backing=0.018, launch_offset=0.004))
+                              matched=True))
    region.add(g.EigenmodeExcitation(port=1, mode=2, waveform="auto"))
 
-Virtual waveguide backing
-^^^^^^^^^^^^^^^^^^^^^^^^^
+Matched ports
+^^^^^^^^^^^^^
 
-To end the device geometry at the reference plane, attach a
-``VirtualWaveguide`` to the port. DGTD extrudes the reference triangles behind
+With ``matched=True``, DGTD extrudes the reference triangles behind
 the port, copies their material assignments and extends the conducting rim.
 Each prism is split into tetrahedra. The extension connects to the device
 only at the aperture. It contains a uniform launch section followed by a
-Cartesian PML. For the same WR-90 port, replace the port declaration above
-with the following two declarations and keep the band and excitation.
+Cartesian PML. For the WR-90 port above you can also specify each setting
+explicitly. The enclosing port supplies its number.
 
 .. code-block:: python
 
-   region.add(g.EigenmodePort(port=1, direction="+", modes=(1, 2),
-                              p1=(0, 0, 0.030), p2=(0.02286, 0.01016, 0.030)))
-   region.add(g.VirtualWaveguide(port=1, length_cells=30,
-                                 pml_cells=12, source_clearance_cells=6))
+   region.add(g.EigenmodePort(
+       port=1, direction="+", modes=(1, 2),
+       p1=(0, 0, 0.030), p2=(0.02286, 0.01016, 0.030),
+       matched={"length_cells": 30, "pml_cells": 12, "source_clearance_cells": 6},
+   ))
+
+.. note::
+
+   DGTD rejects separate ``VirtualWaveguide`` declarations. When migrating
+   from FDTD, move the settings into ``matched`` on the corresponding
+   ``EigenmodePort``. The legacy FDTD Python and hash declarations will be
+   removed in gprMax 5.0. See :ref:`legacy-virtual-waveguide`.
 
 Each axial layer has the median corner-to-corner edge length of the
 triangular aperture. The extrusion repeats all geometry nodes, so the
@@ -596,14 +636,26 @@ launch and reference cuts have identical transverse maps.
 The example places the source 12 layers behind the reference plane and six
 layers ahead of the PML. For an imported mesh, put the aperture on existing
 triangular faces. With native solids, the mesher inserts the reference plane.
-On an exterior conducting end face, the aperture opens into the virtual
+On an exterior conducting end face, the aperture opens into the matched
 guide. Its longitudinal walls retain the conductor law assigned to the rim.
-For a physically drawn backing, extrude the same material cross section
-from the reference plane through the launch plane and absorber. DGTD checks
+
+The port may coincide with a material change. No straight length is
+required in the physical model. Direction ``"+"`` takes material and
+wall laws from the increasing-coordinate side of the aperture, and
+``"-"`` takes them from the decreasing-coordinate side. A taper can start
+at the aperture, including on an imported STEP part. Material on the
+detached side does not define a separate incident medium. Keep any
+physical junction you want to measure on the device side of the cut.
+
+Use ``matched=False`` for a port on an internal plane of the physical model.
+The domain now determines what happens to outgoing waves. For an absorbing
+end use a domain PML or a fitted ``PMLSlab``. A PEC end reflects. Optionally
+set ``launch_offset`` in metres and extrude the same material cross section
+from the reference plane through the launch plane. DGTD checks
 all three constitutive axes, conductivities and dispersion poles. Two
 material names can describe the same law. If the two cuts have different
 triangulations, DGTD projects the reference fields onto the launch cut.
-Their areas and coverage must agree. Use a virtual guide if independent
+Their areas and coverage must agree. Use a matched guide if independent
 meshing gives the cuts different approximations of a curved rim.
 
 The integration step accounts for the peak damping of every port PML, including
@@ -626,7 +678,7 @@ on the aperture. It follows the space spanned by a pair of modes before
 matching individual modes. This matters in a circular guide, where two
 different linear combinations of the TE11 pair can describe the same field.
 The HDF5 array ``tracking_frequency`` includes any intermediate solves.
-An undriven port uses the same backing PML.
+An undriven matched port uses the same auxiliary PML.
 
 For a square or circular guide with a transverse pair, set
 ``mode_polarizations="y"`` on a z-normal port to label the pair by the
@@ -640,8 +692,7 @@ symmetry of the aperture. The two corners enclose the square cross section.
    region.add(g.EigenmodePort(port=1, direction="+", modes=(1, 2),
                               p1=(0, 0, 0), p2=(0.02286, 0.02286, 0),
                               element_order="match", symmetry="C4v",
-                              mode_polarizations="y"))
-   region.add(g.VirtualWaveguide(port=1))
+                              mode_polarizations="y", matched=True))
 
 DGTD accepts ``mode_polarizations`` for a transverse-vector doublet of
 an aperture with rotational order :math:`n \geq 3`. For Cnv this is
@@ -806,7 +857,11 @@ clear of the domain absorber and any port backing PML.
 
 Read the Boolean array ``rcs_valid`` in the transform group before plotting.
 The default incident spectral power floor is −40 dB relative to the peak
-over the sampled source record. A request for a single weak frequency uses
+over the sampled source record. Set ``rcs_incident_floor_db`` on
+``NTFFFrequencyTransform`` or ``KSIRFrequencyTransform`` to override the
+``DGTDSolver`` value for one transform. For example, use
+``rcs_incident_floor_db=-30`` to accept incident power at or above 0.1%
+of the peak. A request for a single weak frequency uses
 the same full-band reference. Invalid RCS values are NaN. The transform
 also records ``incident_relative_power_db``. Each RCS far-field group holds
 ``rcs_co`` and ``rcs_cross`` in square metres. The co-polar axis is the
@@ -890,8 +945,8 @@ antenna origin.
 To give the top layer a depth of 12 mm in a different model, replace the
 scalar with ``(0.009, 0.009, 0.009, 0.009, 0.009, 0.012)`` and check the
 clearance from the sampling surface. Specifying metres keeps the absorber
-depth fixed when refining the mesh. The numerical port's axial backing PML
-occupies a separate part of the model inside the shield.
+depth fixed when refining the mesh. A matched port has its own absorber in
+the auxiliary guide.
 
 .. include:: dgtd_pml.inc
 
@@ -1104,12 +1159,15 @@ cells. In ParaView, increase **Nonlinear Subdivision Level** to display
 finer subdivisions of curved faces.
 
 The geometry-only MSH contains the physical device and can be reimported
-with the same scale and origin. When a port uses a virtual guide, the solver
+with the same scale and origin. When a port uses a matched guide, the solver
 adds the backing tetrahedra after reading this mesh. The HDF5 output includes
-the device and all virtual guides in global metres. To plot the device, use
+the device and all auxiliary guides in global metres. To plot the device, use
 the first ``dgtd.attrs["physical_tetrahedra"]`` entries of ``dgtd/tet``.
 To plot one guide, use the zero-based ``first_tetrahedron`` and ``tetrahedra``
 attributes under ``dgtd/virtual_guides/portN`` to slice the same array.
+On each DGTD ``eigenmode_ports/portN`` group, the ``Termination`` attribute
+is ``"Matched"`` for an auxiliary guide and ``"Domain boundary"`` for a
+physical feed.
 
 In the HDF5 group ``/dgtd``, the attributes ``order`` and
 ``geometry_order`` record the field and geometry degrees. The attribute
@@ -1232,7 +1290,7 @@ levels (the default for LTS), these are :math:`\Delta t/8,\Delta t/4,\Delta t/2,
 relative to the standalone output interval. A mesh can leave some levels
 empty. Both sides of each TF/SF or modal launch sheet, the measurement
 plane, the active backing PML and all terminal gaps use :math:`h`.
-This applies to physical backings and virtual waveguides, hard and
+This applies to physical feed sections and matched extensions, hard and
 resistive voltage sources, transmission lines and rational loads.
 Set ``lts_levels`` from 1 to 4. One level gives uniform AB3. You can
 also select ``time_integrator="ab3"`` or fourth-order Runge–Kutta
@@ -1268,14 +1326,18 @@ and the physical recording window before comparing benchmark outputs.
 
 For a broadband pulse, the standalone solver can check whether a longer
 record still changes the measured spectrum. Set a generous maximum
-``TimeWindow`` and pass a convergence policy to the solver. In this
+``TimeWindow`` and add a convergence policy to the scene. In this
 monopole example, the eigenmode port supplies its analysis band and the
 NTFF monitor supplies its three radiation frequencies.
 
 .. code-block:: python
 
-   domain.add(g.DGTDSolver(convergence=g.DGTDConvergence(
-       dft_tolerance=1e-3, energy_tolerance=1e-6, consecutive=3)))
+   scene.add(g.Convergence(
+       dft_tolerance=1e-3, energy_tolerance=1e-6, consecutive=3))
+
+For a DGTD-only input, ``DGTDSolver(convergence=g.DGTDConvergence(...))``
+also selects this policy. Use one form per scene. See :ref:`shared-convergence`
+for frequency inference and the corresponding Yee outputs.
 
 The solver checks two quantities. It compares the complex DFT at successive
 checkpoints for each port wave and for the tangential currents on each NTFF
@@ -1296,8 +1358,8 @@ bounded transients, a rectangular window makes the convergence comparison
 particularly easy to interpret.
 
 The following call runs the first example on CUDA with its default P2
-solver. Use the CUDA installation described in :doc:`accelerators` with
-the ``dgtd`` extra. On CPU, omit ``gpu=[0]`` and set ``cpu_precision="double"``. To try
+solver. Use the CUDA installation described in :doc:`accelerators`.
+On CPU, omit ``gpu=[0]``. To try
 P3 on the same quadratic geometry, set ``geometry_order=2`` in the
 existing ``DGTDMesh`` declaration and add
 ``domain.add(g.DGTDSolver(field_order=3))`` inside ``make_scene`` before
@@ -1307,8 +1369,7 @@ returning the scene.
 
    from examples.antennas.dgtd_monopole import make_scene
 
-   g.run(scenes=[make_scene()], outputfile="monopole_cuda",
-         gpu=[0], gpu_precision="double")
+   g.run(scenes=[make_scene()], outputfile="monopole_cuda", gpu=[0])
 
 .. include:: dgtd_hp.inc
 
@@ -1334,7 +1395,7 @@ meshing frequency, even when the production fields have higher degree.
 On a curved cell, the score uses physical volume weights for the mapped
 derivatives. Marks for a curved PEC edge or surface use the geometry
 nodes to follow the wall.
-Virtual guides and the main DG absorbing layers are excluded from ranking.
+Auxiliary guides and the main DG absorbing layers are excluded from ranking.
 A standalone pilot uses RK4. A DGTD subgrid uses LTS-Verlet on a separate
 copy of its Yee host, with the same host excitation and time step.
 
@@ -1498,7 +1559,13 @@ angular cut to its own peak.
        pattern = field / field.max(axis=1, keepdims=True)
 
 The supplied example requests seven reflection samples and a ``pattern``
-array of shape ``(3, 37)``. The standalone
+array of shape ``(3, 37)``. A CUDA run of this example with automatic
+mode tracking used 19,665 physical tetrahedra and 12,240 in the matched
+guide. It recorded 14,911 samples over 1.2 ns. All seven requested
+frequencies passed both validity checks, with :math:`S_{11}` of −8.16 dB
+at 6 GHz. The exact mesh and time step may vary with the Gmsh version.
+
+The separate
 :download:`monopole benchmark <../../testing/dgtd/coaxial_monopole/run_dgtd.py>`
 starts with coarse sizing, runs the refinement pilot and advances P2/Q2
 elements with up to four LTS-AB3 levels. The pilot accepted a mesh of
@@ -1641,7 +1708,10 @@ Add one ``g.DGTDDomain(...)`` to the scene to use DGTD throughout the simulation
      - Expected input
    * - ``p1``, ``p2``
      - Both ``None``
-     - Lower and upper three-component corners of the entire domain, including PML. Native solids require both. For an imported mesh, omit both to use its extent or supply both to check it after placement. Negative coordinates are valid.
+     - With only ``p1``, give the size from zero as in ``Domain``. With both, give lower and upper corners including PML. Negative coordinates are valid. For an imported mesh, omit both to use its extent.
+   * - ``mesh``, ``solver``
+     - Both ``None``
+     - Optional ``DGTDMesh`` and ``DGTDSolver`` objects. Supply each here or via ``region.add(...)`` once.
    * - ``id``
      - ``"dgtd"``
      - Nonempty region name without path separators.
@@ -1836,7 +1906,7 @@ Add this command when changing the polynomial representation, time update or bac
      - ``True`` or ``DGTDHPRefinement(...)`` selects local polynomial orders up to ``field_order``. See :ref:`dgtd-hp`.
    * - ``rcs_incident_floor_db``
      - ``-40``
-     - Finite, nonpositive incident power threshold in dB relative to the full-band peak. Applies to native DGTD RCS.
+     - Finite, nonpositive incident power threshold in dB relative to the full-band peak. Sets the default for DGTD RCS and 2D scattering width.
    * - ``receiver_trace``
      - ``"lowest"``
      - Use the lowest-numbered tetrahedron at a shared trace. In 3D choose ``"average"`` for equal weighting on homogeneous interior traces. See :doc:`dgtd_dipoles`.
@@ -1892,7 +1962,7 @@ DGTDConvergence
      - Maximum fractional change of a complex spectral amplitude between checkpoints. NTFF uses the area-weighted norm of each surface-current distribution.
    * - ``energy_tolerance``
      - ``1e-6``
-     - Upper bound on the ratio of current field energy to its sampled peak. The integral includes physical and virtual-guide tetrahedra and uses the instantaneous permittivity and permeability tensors. Material, wall and circuit auxiliary-state energies are separate from this diagnostic.
+     - Upper bound on the ratio of current field energy to its sampled peak. The integral includes physical and auxiliary guide tetrahedra and uses the instantaneous permittivity and permeability tensors. Material, wall and circuit auxiliary-state energies are separate from this diagnostic.
    * - ``interval``, ``consecutive``
      - One period / ``3``
      - Positive interval in seconds between checks and number of successive passing intervals.
@@ -1921,7 +1991,7 @@ DiscretePlaneWaveAngles, DiscretePlaneWaveVector and DiscretePlaneWaveAxial
      - Polar angle from +z and azimuth from +x toward +y, in degrees. The DG source uses the specified angles directly.
    * - ``m_vec``
      - Vector source
-     - Three signed integers specifying a nonzero Cartesian propagation direction in the global axes.
+     - Three signed integers specifying a nonzero wave normal. With scene ``Discretisation``, standalone DGTD and Yee both normalize ``(mx/dx, my/dy, mz/dz)``. A native DG mesh without reference spacing and a DG patch normalize ``(mx, my, mz)`` directly.
    * - ``axis``
      - Axial source
      - ``"x"``, ``"y"`` or ``"z"`` for propagation in the positive axis direction.
@@ -1942,10 +2012,20 @@ The DG source precomputes the waveform history. It uses continuous
 propagation angles and requires no auxiliary one-dimensional grid or
 termination settings.
 
+For example, ``m_vec=(1, 1, 0)`` and reference spacings of 1, 2 and
+3 mm give an azimuth of 26.565 degrees in both solvers. The same vector
+on a native DG mesh without reference spacing gives 45 degrees.
+Use ``DiscretePlaneWaveAngles`` to specify incidence independently of the
+grid spacing. A DG ``PlaneWaveStudy`` records the resolved polar angle
+and azimuth in degrees under ``actual_angles`` for each case.
+
 EigenmodePort
 -------------
 
-Use a straight conducting feed with a conformal reference plane. Attach a ``VirtualWaveguide`` to the aperture or supply ``pml_backing`` for a feed extension included in the geometry.
+Place the port on a conformal cut and point it into the device. With
+``matched=True`` the cut can coincide with a material change. DGTD builds
+the terminated guide from the device side. Use ``matched=False`` for an
+internal measurement plane in a continuing physical feed.
 
 .. list-table::
    :header-rows: 1
@@ -1971,16 +2051,16 @@ Use a straight conducting feed with a conformal reference plane. Attach a ``Virt
      - For 3D DGTD vector ports, ``"cuda"`` enables :doc:`GPU aperture solves <dgtd_cuda_modes>`. This setting is independent of the time stepper.
    * - ``element_order``
      - ``"auto"``
-     - Use the smaller of two and the DG field order, choose ``"match"`` to use the field order, or specify an integer from one through the field order.
+     - Use the smaller of two and the field order. Choose ``"match"`` for P1 to P4 or an integer up to the smaller of four and the field order.
    * - ``symmetry``
      - ``"auto"``
      - Detect finite planar symmetry. Require ``"C1"``, ``"Cs"``, ``"Cn"`` or ``"Cnv"`` (replace n by an integer ≥ 2), or use ``None`` to disable symmetry-assisted pairing.
-   * - ``pml_backing``
-     - Optional
-     - Positive axial PML thickness in metres behind the numerical port. Provide enough straight guide for the launch offset and absorbing layer.
+   * - ``matched``
+     - Off
+     - ``True`` attaches a matched guide. A dictionary such as ``{"length_cells": 40}`` customizes it. ``False`` keeps the physical feed. Use a physical feed for an open aperture.
    * - ``launch_offset``
-     - ``0.4 * pml_backing``
-     - Nonnegative separation in metres from the reference plane toward the backing, for the numerical port.
+     - 0
+     - Optional nonnegative separation in metres toward the feed with matching off. A matched guide sets its own offset.
    * - ``anchors``
      - ``"auto"``
      - Optional additional tracking frequencies in Hz within the band.
@@ -2021,32 +2101,32 @@ Export the positive-normal Cartesian field basis of each selected numerical port
      - All prepared ports
      - Sequence of distinct positive port numbers.
 
-VirtualWaveguide
-----------------
+Matched guide options
+---------------------
 
-Attach one virtual guide to each eigenmode port that needs an automatically generated backing.
+Set ``matched=True`` on ``EigenmodePort`` or pass a dictionary of the
+settings below. Omitted keys use their defaults. The port number and
+direction belong to the enclosing port. DGTD rejects the separate
+``VirtualWaveguide`` declaration used by legacy FDTD scenes.
 
 .. list-table::
    :header-rows: 1
 
-   * - Argument
+   * - Key in ``matched``
      - Default
      - Expected input
-   * - ``port``
-     - Required
-     - Number of the associated eigenmode port. Set the direction there to point into the device.
    * - ``length_cells``
      - ``30``
      - Total axial layers, at least ``pml_cells + source_clearance_cells + 3``.
    * - ``pml_cells``
      - ``12``
-     - Positive integer giving the thickness of the absorbing layer.
+     - At least two layers in the remote absorber.
    * - ``source_clearance_cells``
      - ``6``
      - Positive number of layers between the internal source and the start of the absorber.
    * - ``pml_profile``
      - ``None``
-     - Use ``None`` for the native DGTD Cartesian PML.
+     - Name of a PML profile on the region. ``None`` uses the default Cartesian UPML profile.
 
 EigenmodeBand
 -------------
@@ -2443,6 +2523,9 @@ Accumulate the DG traces at the requested frequencies.
    * - ``plane_wave_index``
      - ``None``
      - Select an enclosed TF/SF plane wave by its zero-based declaration index. RCS requires a single excitation in the model. See :ref:`dgtd-scattered-plane-wave`.
+   * - ``rcs_incident_floor_db``
+     - ``None``
+     - Optional finite, nonpositive incident power threshold in dB relative to the full-band peak. Overrides the solver threshold for this transform.
 
 NTFFFarField
 ------------
@@ -2519,7 +2602,7 @@ Field sampling arguments
      - DGTD interpretation
    * - ``HertzianDipole``, ``MagneticDipole``
      - ``p1``, ``polarisation``, ``waveform_id``, optional ``start`` and ``stop``
-     - Position in metres, x, y or z polarisation and gate times in seconds. A 3D source uses a :ref:`current moment <dgtd-point-dipoles>` in A m or V m.
+     - Position in metres, x, y or z polarisation and gate times in seconds. Supply both times or omit both. A 3D source uses a :ref:`current moment <dgtd-point-dipoles>` in A m or V m.
    * - ``SrcSteps``, ``RxSteps``
      - ``p1``
      - Displacement in metres per shot for dipoles or receivers, including arrays. Declare the steps on the scene.
@@ -2557,8 +2640,20 @@ outside PML. On affine elements the solver splits each leg at element
 crossings and uses polynomial Gauss quadrature. Curved meshes use adaptive
 subdivision near crossings. In 2D a side parallel to the invariant axis
 uses the specified physical length and the field at its projected point.
-The output group stores ``CurrentLoopWidths_m``. Field-only receivers,
-arrays and snapshots retain their ordinary point-sampling behaviour.
+
+When switching a scene with ``Discretisation`` between FDTD and standalone
+DGTD, omit ``current_loop`` to select the Yee contour automatically.
+For example, ``Ix`` uses a rectangle of width ``dy`` and height ``dz``
+centred at ``(x + dx/2, y, z)``. Each other component similarly uses its
+own positive half-edge. On DG meshes the offsets are relative to the
+physical receiver position, so choose grid-aligned points when comparing
+with Yee. An explicit ``current_loop`` in DGTD always centres the loop on
+the probe and is required for current measurements without reference
+spacing or inside a DG patch.
+
+The output group stores ``CurrentLoopWidths_m`` and each current dataset
+stores ``CurrentLoopCenter_m``. Field-only receivers, arrays and snapshots
+retain their ordinary point-sampling behaviour.
 
 Electric absorption and radiometry
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

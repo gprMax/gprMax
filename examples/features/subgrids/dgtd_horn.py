@@ -71,9 +71,9 @@ def build_scene(
             p2=point(0.01143, 0.00508, -0.020),
             direction="+",
             modes=(1,),
+            matched={"length_cells": 24, "pml_cells": 10, "source_clearance_cells": 5},
         )
     )
-    region.add(g.VirtualWaveguide(port=1, length_cells=24, pml_cells=10, source_clearance_cells=5))
     region.add(g.EigenmodeExcitation(port=1, mode=1, waveform="auto"))
     observer = scene if yee_ntff else region
     surface_bounds = (point(-0.026, -0.021, -0.025), point(0.026, 0.021, 0.028))
@@ -166,11 +166,15 @@ if __name__ == "__main__":
         options["metal"] = True
     elif args.gpu is not None:
         options["gpu"] = [args.gpu]
+    if args.hybrid:
+        # Only the Yee host takes a precision setting on g.run.
+        if args.metal or args.gpu is not None:
+            options["gpu_precision"] = "single" if args.metal else "double"
+        else:
+            options["cpu_precision"] = "double"
     g.run(
         scenes=[model],
         outputfile=args.output,
-        cpu_precision="double",
-        gpu_precision="single" if args.metal else "double",
         geometry_only=args.geometry_only,
         **options,
     )

@@ -62,8 +62,8 @@ Standalone scan
 ===============
 
 This example moves a magnetic dipole and a pair of probes together
-through a 20 mm air-filled PEC cavity. Install the DGTD extra to mesh
-the box with Gmsh.
+through a 20 mm air-filled PEC cavity. Gmsh meshes the box once for
+the scan.
 
 .. code-block:: python
 

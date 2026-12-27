@@ -2,8 +2,19 @@
 Eigenmode port examples
 =======================
 
-These nine numbered Python examples form the tutorial in
-``docs/source/eigenmode_port.rst``:
+To compare matched FDTD and DGTD ports, run
+``python examples/features/eigenmode_ports/matched_contact.py`` from the
+repository root with the DGTD dependencies installed. The input port
+touches a dielectric in a parallel-plate guide. The script compares an
+internal cut with air behind it and an exterior cut with no rear cells.
+The step back to air 24 mm downstream gives a known reflection. Results
+are saved under ``matched_contact`` or the folder specified by ``--output``.
+At 1.5 GHz the internal and exterior runs agreed to six decimal places
+for the reflection magnitude. FDTD gave 0.331842 and DGTD gave 0.333334,
+compared with the analytical result of one third.
+
+The eight numbered examples in ``docs/source/eigenmode_port.rst`` use
+automatic tracking, the default on eigenmode ports.
 
 ``example_1_straight_waveguide``
     Start here. Inspect the two physical guided modes, calculate multimode S11
@@ -15,7 +26,7 @@ These nine numbered Python examples form the tutorial in
 
 ``example_3_antenna_and_farfield``
     Feed a pyramidal horn through a rectangular-waveguide eigenmode port and
-    virtual waveguide. Calculate S11 and antenna patterns using a closed NTFF
+    matched termination. Calculate S11 and antenna patterns using a closed NTFF
     surface.
 
 ``example_4_complete_s_matrix``
@@ -33,17 +44,15 @@ These nine numbered Python examples form the tutorial in
     anchor points and distinguish coefficient validity from power-wave
     validity.
 
-``example_7_legacy_degenerate_te11``
-    Assign global y/x electric polarizations to the degenerate circular TE11
-    pair at every anchor. Switch the launched polarization using only the
-    excitation's mode number, with a virtual-guide source and receiving port.
+``example_7_auto_degenerate_te11``
+    Inspect the automatically detected TE11 pair in a circular guide.
+    Compare co- and cross-polarized S11 and S21 for x and y launches.
 
-``example_8_auto_degenerate_te11``
-    Use the default tracker, omit the manual degenerate group, and inspect
-    automatic TE11 pair detection plus default deterministic x/y labels at two
-    ports of a straight guide. Compare co- and cross-polarized S11 and S21.
+``example_8_C2v_square_anisotropic_crossing``
+    Follow two modes through a crossing and verify that each retains its
+    polarization when the eigenvalue order changes.
 
-Example 8 uses ``verification="fast"`` and ``plot_fields=True`` for quick
+Example 7 uses ``verification="fast"`` and ``plot_fields=True`` for quick
 inspection. Its geometry-only run shows dispersion and modal fields before
 running a driven simulation. Separate geometry-only galleries and crossing
 examples are under ``examples/features/eigenmode_tracking``.
@@ -51,8 +60,9 @@ examples are under ``examples/features/eigenmode_tracking``.
 Run every command below from the repository root. Each model exposes a
 ``build_scene()`` function and uses ``gprMax.run`` directly. Output defaults
 to the script directory so the no-argument plotter can find it. Pass
-``--geometry-only`` to inspect modal fields and the pulse, ``--gpu N`` for a
-CUDA device, or ``--output PATH`` to change the output stem. Example 4 defines
+``--geometry-only`` to inspect the modal fields and pulse, or ``--output PATH``
+to change the output stem. Examples 1–6 accept ``--gpu N`` for CUDA.
+Examples 7 and 8 run on the CPU in double precision. Example 4 defines
 its study cases in Python and accepts ``--restart N``.
 
 Eigenmode outputs use ``reference_basis_valid``,
@@ -118,25 +128,9 @@ Example 6
 Example 7
 =========
 
-Mode 1 is vertical (global y); mode 2 is horizontal (global x). Each run
-has a separate output stem. The folder also contains an equivalent hash model.
-Both ports enable the standard modal profile pictures with ``plot_fields=True``;
-the folder README includes the generated profiles for both tracked polarizations.
-
-.. code-block:: console
-
-    python examples/features/eigenmode_ports/example_7_legacy_degenerate_te11/circular_te11.py --geometry-only
-    python examples/features/eigenmode_ports/example_7_legacy_degenerate_te11/circular_te11.py --mode 1
-    python examples/features/eigenmode_ports/example_7_legacy_degenerate_te11/plot_results.py --mode 1
-    python examples/features/eigenmode_ports/example_7_legacy_degenerate_te11/circular_te11.py --mode 2
-    python examples/features/eigenmode_ports/example_7_legacy_degenerate_te11/plot_results.py --mode 2
-
-Example 8
-=========
-
 The tracker discovers the circular TE11 pair without a ``degenerate`` setting.
 The omitted ``mode_polarizations`` setting defaults the pair to global x/y
-directions. Supplying the mapping remains useful for swapping or rotating them.
+directions. Set ``mode_polarizations="y"`` for y and −x instead.
 If ``modes`` is changed to ``(1,)``, the partner is still solved internally for
 subspace transport but is not added as a public monitor channel. Two ports on
 the straight guide expose co- and cross-polarized S11 and S21.
@@ -147,32 +141,33 @@ at electric-field samples shared with the remaining wall. With
 wall samples it touches. Both settings work because the mode solver reads
 the same final assignments as FDTD, but they can change the effective bore
 size and cutoff. Explicit frequency anchors resolve the modal impedance
-between 20 and 24 GHz; degeneracy detection and polarization remain automatic.
-The output and virtual-feed terminations use 16-cell PMLs.
+between 20 and 24 GHz. The matched feed and the output use 16-cell PMLs.
+The equivalent hash input, ``auto_degenerate_te11.in``, launches mode 1.
+In the double-precision CPU runs, both launches gave a peak co-polarized
+S11 of −74.46 dB. All 41 frequency bins passed the power-wave checks.
 
 .. code-block:: console
 
-    python examples/features/eigenmode_ports/example_8_auto_degenerate_te11/auto_degenerate_te11.py --geometry-only
-    python examples/features/eigenmode_ports/example_8_auto_degenerate_te11/auto_degenerate_te11.py --mode 1
-    python examples/features/eigenmode_ports/example_8_auto_degenerate_te11/plot_results.py --mode 1
-    python examples/features/eigenmode_ports/example_8_auto_degenerate_te11/auto_degenerate_te11.py --mode 2
-    python examples/features/eigenmode_ports/example_8_auto_degenerate_te11/plot_results.py --mode 2
+    python examples/features/eigenmode_ports/example_7_auto_degenerate_te11/auto_degenerate_te11.py --geometry-only
+    python examples/features/eigenmode_ports/example_7_auto_degenerate_te11/auto_degenerate_te11.py --mode 1
+    python examples/features/eigenmode_ports/example_7_auto_degenerate_te11/plot_results.py --mode 1
+    python examples/features/eigenmode_ports/example_7_auto_degenerate_te11/auto_degenerate_te11.py --mode 2
+    python examples/features/eigenmode_ports/example_7_auto_degenerate_te11/plot_results.py --mode 2
 
-Example 9: square anisotropic branch crossing
+Example 8: square anisotropic branch crossing
 =============================================
 
-``example_9_C2v_square_anisotropic_crossing`` restores the driven crossing
-example with a square 16 × 16 mm bore. Both ports use automatic tracking of
-channels 3 (TE10, Ey) and 4 (TE02, Ex), whose raw ranks exchange near 14.4 GHz on this mesh.
-Run the geometry-only inspection, then launch each mode and plot S11/S21 and
-the interior receiver polarization. Full instructions and recorded plots are
-in its ``README.rst``.
+The guide has a square 16 × 16 mm bore. Both ports use automatic tracking of
+channels 3 (TE02, Ex) and 4 (TE10, Ey). Their raw ranks exchange near
+14.416 GHz on this mesh. Inspect the geometry, then launch each mode
+and plot S11/S21 and the interior receiver polarization. The
+`Example 8 guide <example_8_C2v_square_anisotropic_crossing/README.rst>`_
+includes the commands and recorded plots.
 
 Geometry-only mode tracking
 ===========================
 
-Mode-inspection examples live separately under
-``examples/features/eigenmode_tracking``. Its nine numbered cases cover
+The first nine `mode tracking examples <../eigenmode_tracking/README.rst>`_ cover
 rectangular, square, and cylindrical PEC/copper guides and open dielectric
-cores, with automatic tracking and native E/H galleries. These are
-geometry-only runs with no excitation or time stepping.
+cores with native E/H galleries. Cases 10 and 11 explore crossings in
+frequency and permittivity. All eleven run without time stepping.

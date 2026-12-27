@@ -7,8 +7,9 @@ Run from the repository root::
 
 The script performs a geometry-only run, tracks at least sixteen modes, and
 writes native E/H fields, electric and magnetic galleries, and real/imaginary
-propagation curves. It automatically detects C2v. No excitation
-or time stepping is used. The default spacing is 0.25 mm. Use ``--spacing-mm``
+propagation curves. The rectangular geometry has C2v symmetry. The
+tracker found no degenerate groups requiring symmetry resolution in this
+band. No excitation or time stepping is used. The default spacing is 0.25 mm. Use ``--spacing-mm``
 for mesh refinement, ``--modes`` for the requested channel count, or
 ``--output`` for a fresh result directory. Internal partners can complete a
 persistent degenerate group.
@@ -31,4 +32,5 @@ Recorded geometry-only gallery
    :width: 100%
    :alt: Magnetic fields for every tracked channel.
 
-Recorded plots were regenerated on 24 October 2026. See ``gallery/manifest.json`` for source hashes, run settings, numerical validity and confinement diagnostics.
+See ``gallery/manifest.json`` for source hashes, run settings, numerical
+validity and confinement diagnostics.

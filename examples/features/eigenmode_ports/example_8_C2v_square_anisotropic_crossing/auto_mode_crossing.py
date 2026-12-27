@@ -39,7 +39,7 @@ ANCHORS = (
 def build_scene(mode=3):
     """Build one anisotropic PEC guide whose polarized branches cross."""
     if mode not in (3, 4):
-        raise ValueError("Choose tracked mode 3 (TE10, Ey) or 4 (TE02, Ex).")
+        raise ValueError("Choose tracked mode 3 (TE02, Ex) or 4 (TE10, Ey).")
 
     scene = gprMax.Scene()
     scene.add(gprMax.Title(name="Square anisotropic guide: automatic branch-crossing simulation"))
@@ -53,8 +53,8 @@ def build_scene(mode=3):
     scene.add(gprMax.Material(er=1, se=0, mr=1, sm=0, id="epsilon_z"))
 
     # Square 16 x 16 mm bore, eps_r = diag(2.25, 1, 1).
-    # The Ey-polarized TE10 and Ex-polarized TE02 branches exchange raw
-    # ranks 3/4 near 14.5 GHz. Two lower-order branches stay above them.
+    # The refined reference anchor at 14.45 GHz lies just above the
+    # crossing. It assigns mode 3 to TE02 (Ex) and mode 4 to TE10 (Ey).
     scene.add(
         gprMax.Box(
             p1=(0.002, 0.002, 0),
@@ -84,7 +84,7 @@ def build_scene(mode=3):
         )
     )
     # Denser low-frequency anchors resolve the rapid impedance change of the
-    # second branch near cutoff. Tracking identity alone does not control the
+    # TE02 branch near cutoff. Tracking identity alone does not control the
     # interpolation error of a broadband source or modal measurement.
     for port, z, direction in ((1, 0.028, "+"), (2, 0.080, "-")):
         scene.add(
@@ -95,7 +95,6 @@ def build_scene(mode=3):
                 direction=direction,
                 modes=(3, 4),
                 anchors=ANCHORS,
-                tracking="auto",
                 verification="fast",
                 plot_fields=True,
             )

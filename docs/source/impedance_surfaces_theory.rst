@@ -390,59 +390,64 @@ Discrete geometry and contacts
 ==============================
 
 The geometry export keeps the continuous surface model and its private
-voxel marker IDs in the paired JSON material database. On import the
-marker identifies which exposed faces use each impedance. An existing
+voxel marker IDs in the paired JSON material database. The HDF5 dataset
+``/impedance_sheets`` stores explicit face rows as the normal axis, three
+local cell coordinates and a marker index. A volume uses its occupied
+cells to identify the exposed faces. An existing
 model with the same ID must have identical coefficients. The restored
 model uses the same time-step cap as a newly declared surface.
 
 Rasterized topology
 -------------------
 
-The final rasterized cell ownership is authoritative. The topology check runs
-after all geometry objects and ordered overwrites have produced the cells used
-by the solver. Curved and oblique surfaces are therefore represented by the
-same Yee-aligned staircase as other gprMax geometry, and two individually
-valid primitives can still produce an invalid final union or cutout.
-
-Impedance cells must connect locally through full voxel faces. Around a Yee
-edge, one impedance quadrant, two adjacent impedance quadrants, or three
-impedance quadrants form valid flat or staircased boundaries. Exactly two
-diagonally opposite impedance quadrants touch only through that edge. This
-non-manifold pattern is rejected because it does not define an unambiguous
-clipped H circulation and local boundary normal.
-
-At every grid vertex, the impedance cells and the retained cells in the
-incident ``2 x 2 x 2`` voxel neighbourhood must each be connected through
-voxel faces whenever the respective set is non-empty. This rejects both
-vertex-only impedance contacts and a pinched retained region. The check is
-binary across surface models: cells assigned any surface-impedance ID count
-as impedance cells, even when the IDs differ. Consequently, two impedance
-regions that meet through a face form one excluded volume at that interface;
-the internal metal-to-metal face receives no boundary condition.
-
-This is a local rule, not a requirement that every impedance object in the
-model belong to one connected component. Separate bodies remain valid when
-they do not touch through only an edge or vertex and every resulting boundary
-is closed and manifold. To repair an invalid contact, add or thicken impedance
-cells so the regions connect through a full voxel face, or move them apart so
-they share neither an edge nor a vertex. Refining the mesh, increasing a thin
-feature's thickness or a curved object's radius, or adjusting its position can
-also produce an unambiguous rasterized boundary.
+The final cell ownership determines excluded volumes after all ordinary
+geometry overwrites. Sheet faces are stored separately so a plate does
+not displace dielectric. A face inside an excluded volume contributes
+no surface current. A coincident outer face of a volume already carries
+its impedance and cannot also carry a different one.
 
 Yee degrees of freedom
 ----------------------
 
-Let a candidate electric edge be oriented along Cartesian axis ``a``. Four
-cell-centred quadrants surround that edge in the transverse ``b-c`` plane.
-The compiler classifies the edge as follows:
+Four cells surround an electric edge along Cartesian axis ``a`` in the
+transverse ``b-c`` plane. Traverse the four quadrants cyclically. Remove
+excluded cells and cut each remaining face adjacency blocked by a sheet.
+Give each connected group its own electric sample and circulation.
 
-* zero metal quadrants: use the ordinary Yee update;
-* four metal quadrants: remove the electric degree of freedom;
-* one, two adjacent, or three metal quadrants: retain one boundary electric
-  degree of freedom and compile a sparse impedance row;
-* exactly two diagonally opposite metal quadrants: reject the non-manifold
-  edge contact before any field-update data are compiled.
+* A fully excluded edge has no unknown. A fully retained edge without
+  cuts uses the ordinary Yee update.
+* A flat volume wall, outside corner or inside corner keeps respectively
+  two, three or one quadrants in a single equation.
+* Two diagonal impedance cells leave two independent quarter-area
+  equations. A vertex contact shares no electric edge.
+* A straight sheet has two half-area equations. At its free rim a
+  single cut leaves one connected region with two surface currents.
+  Four incident sheet faces create four independent quarter-area
+  equations.
 
+For each sector, a blocked side contributes an impedance port whose
+normal points into that sector. Adjacent half lengths with equal normal
+and impedance combine. A connected sector has at most two ends. Each
+equation owns separate material polarization and surface-current states.
+
+The normal magnetic field on a sheet has two independent half-cell
+samples. Each uses the permeability and magnetic conductivity of its
+own cell. Halving the magnetic mass and its circulation leaves the
+usual Faraday coefficient. The electric update takes only the half
+path on its own side. Thus the signed incidence of each electric and
+magnetic pair is the negative transpose in the companion curl, after
+accounting for the dual measures.
+
+The first electric sector and lower-coordinate magnetic side occupy
+the Yee arrays. Extra fields are sparse. For a regular H sample that
+needs the other E, add the signed curl coefficient times
+:math:`E_{\mathrm{other}}-E_{\mathrm{first}}` after the dense update.
+Each additional H sample instead gathers its complete curl from the
+appropriate E samples. The CPU, CUDA and Metal paths group terms by
+destination so exactly one worker writes each H. This arrangement
+keeps the ordinary volume kernel unchanged.
+
+Each equation below refers to **one sector**.
 Let :math:`\mathcal R(e)` be the set of dielectric quadrants retained
 around edge :math:`e`, with :math:`q` indexing its members. Each quadrant
 has area :math:`\Delta b\,\Delta c/4`, relative permittivity
@@ -1300,19 +1305,20 @@ loss materially larger than in the initial microwave-scale test.
 
 The comparison uses 21 uniform validation frequencies from 130 to 150 GHz,
 and each is an exact source-port FDFD anchor. The copper excitation spans
-120--150 GHz on a 31-point, 1 GHz DFT grid. The source port uses all 31 bins
-plus guards at 100, 110, 160, and 170 GHz, for 35 anchors. Each passive port uses
-only 11 anchors: the four guards and seven uniformly spaced anchors from 120
-to 150 GHz. Dense source anchors preserve exact in-band ``neff`` validation
-and modal injection; sparse guarded passive anchors avoid repeating
-unnecessary FDFD solves while retaining smooth modal interpolation. Starting
-the excitation sufficiently above the 93.69 GHz TE10 cutoff prevents a slow
-near-cutoff tail from entering the finite record.
+120--150 GHz on a 31-point, 1 GHz DFT grid. The source port requests 35
+anchors, covering all 31 bins plus guards at 100, 110, 160 and 170 GHz.
+Each passive port starts with 11 anchors, using the same guards and seven
+frequencies spaced 5 GHz apart from 120 to 150 GHz. Automatic mode tracking
+adds midpoint solves independently at each port. The validator checks the
+requested frequencies and the recorded refinements, then reads the exact
+source-port ``neff`` at each comparison frequency. Starting the excitation
+sufficiently above the 93.69 GHz TE10 cutoff prevents a slow near-cutoff tail
+from entering the finite record.
 
 The copper surface explicitly uses ``fit_order='auto'`` over 80--180 GHz with
 a 0.2% tolerance and selects three poles. The model uses a 210 mm domain and a
 500 ps record. The active source is at 90 mm and the passive planes are at 105
-and 145 mm. The finite walls extend almost to the domain ends, leaving 97.415
+and 145 mm. The finite walls extend almost to the domain ends, leaving 97.462
 ps between the record endpoint and the conservative earliest wall-end return.
 This gives the source response time to settle while retaining a causally
 isolated one-way propagation measurement.
@@ -1328,11 +1334,12 @@ using a 2% relative L2 error threshold. The workflow therefore exercises the cop
 preset, Foster fit, exact FDFD boundary reduction, complex modal source, FDTD
 ADE, modal projection, and propagation loss in one accepted result.
 
-In the retained double-precision four-thread result with bulk
-dispersion compensation, the impedance fit error is 0.026023%, the FDFD and
-FDTD attenuation errors are 0.681438% and 0.759867%,
-and maximum reflection is -101.0893 dB. The four-thread rerun on 2026-09-04
-completed in 147.019 s including analysis and plot generation.
+In a four-thread, double-precision run, automatic tracking added four
+anchors at the source and ten at each passive port. This gave 39 source
+anchors and 21 at each passive port. The impedance fit error was 0.026023%,
+the FDFD and FDTD attenuation errors were 0.668799% and 0.746237%,
+and the maximum reflection was -100.4058 dB. The summary records the added
+frequencies under ``adaptive_anchors_hz_by_port``.
 
 Run the validation from the repository root:
 
@@ -1484,8 +1491,9 @@ The main implementation files are:
    * - ``gprMax/cython/impedance_surface.pyx``
      - OpenMP sparse locally implicit FDTD update.
    * - ``gprMax/user_objects/cmds_geometry/cmds_geometry.py``
-     - Geometry-only material resolution, marker creation, and rejection of
-       sheet, line, and directional surface-impedance assignments.
+     - Geometry material resolution and scalar surface marker creation.
+   * - ``gprMax/impedance_traces.py``
+     - Connected sectors, independent side fields and sparse Faraday updates.
    * - ``gprMax/fdfd_eigenmode_solver/surface_impedance_operator.py``
      - Exact ADE harmonic response and boundary-row effective coefficient.
    * - ``gprMax/fdfd_eigenmode_solver/fdfd_2d_mode_solver.py``
@@ -1565,16 +1573,13 @@ grid size, precision and pole counts of interest.
 Extension guide
 ===============
 
-Zero-thickness sheets
----------------------
+Transmissive sheets
+-------------------
 
-A sheet must retain fields on both sides and impose a jump relation, for
-example a generalized sheet transition condition. It cannot be implemented
-by marking a one-cell-thick opaque volume: doing so removes interior degrees
-of freedom, changes the physical thickness with mesh refinement, and creates
-the wrong one-sided topology. A sheet extension should introduce two-sided
-ports at selected Yee faces, define unambiguous ownership where sheets meet,
-and derive both FDTD and FDFD rows from the same discrete recurrence.
+The opaque sheet model has independent one-sided surface currents.
+Transmission through a film would require a law coupling its two field
+traces, for example a generalized sheet transition condition. Such a
+law would also need a corresponding modal operator and energy tests.
 
 Tensor and nonlocal surfaces
 ----------------------------

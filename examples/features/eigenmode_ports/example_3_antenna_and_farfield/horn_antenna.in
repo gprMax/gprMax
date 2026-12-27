@@ -5,8 +5,8 @@
 #time_window: 4e-9
 #pml_cells: 8
 
-## The physical feed begins at the internal port plane. A virtual waveguide
-## supplies the matched continuation behind it, leaving free space between
+## The physical feed begins at the internal port plane. The matched port
+## supplies the auxiliary guide behind it, leaving free space between
 ## the feed and the closed NTFF x0 face.
 #box: 0.012 0.032 0.028 0.035 0.033 0.042 pec
 #box: 0.012 0.057 0.028 0.035 0.058 0.042 pec
@@ -104,11 +104,10 @@
 
 ## Launch the fundamental TE10-like mode of the rectangular feed.
 #eigenmode_band: eigenmode_band 8e9 12e9 101 8e9 8.5e9 9e9 9.5e9 10e9 10.5e9 11e9 11.5e9 12e9
-#eigenmode_port: 1 0.012 0.033 0.029 0.012 0.057 0.041 + 1 auto
-#virtual_waveguide: 1 30 12 6
+#eigenmode_port: 1 0.012 0.033 0.029 0.012 0.057 0.041 + 1 auto matched=true
 #eigenmode_excitation: 1 1 auto
 
-## The virtual feed permits a closed six-face surface in homogeneous air.
+## The matched feed permits a closed six-face surface in homogeneous air.
 #ntff_surface: 0.010 0.011 0.011 0.118 0.079 0.059 horn_surface
 #ntff_frequency: horn_surface antenna_band 8e9 8.5e9 9e9 9.5e9 10e9 10.5e9 11e9 11.5e9 12e9 rectangular
 #ntff_antenna_ports: antenna_band port1

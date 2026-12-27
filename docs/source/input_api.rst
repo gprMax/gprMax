@@ -82,7 +82,7 @@ The fundamental spatial and temporal discretization steps are denoted as :math:`
 
 The functions have been grouped into six categories:
 
-* **Essential** - required to run any model, such as the domain size and spatial discretization
+* **Essential** - select a domain and a time window
 * **General** - provide further control over the model
 * **Material** - used to introduce different materials into the model
 * **Object construction** - used to build geometric shapes with different constitutive parameters
@@ -91,9 +91,9 @@ The functions have been grouped into six categories:
 
 Essential functions
 ===================
-Most of the functions are optional but there are some essential functions which are necessary in order to construct any model. For example, none of the media and object functions are necessary to run a model. However, without specifying any objects in the model gprMax will simulate free space (air), which on its own, is not particularly useful for GPR modelling. If you have not specified a functions which is essential in order to run a model, for example the size of the model, gprMax will terminate execution and issue an appropriate error message.
-
-The essential functions are:
+A Python scene needs a domain, a time window and enough information to
+determine its spatial resolution. You can set the resolution explicitly
+or let the selected solver infer it from the physical model.
 
 Running model(s)
 ----------------
@@ -108,11 +108,22 @@ exclusion of zero-amplitude passive-source waveforms.
 Creating a model scene
 ----------------------
 .. autoclass:: gprMax.Scene
-    :members: add
+    :members: add, validate
+
+Use ``print(scene.validate())`` for a preview. Its ``settings``,
+``defaults`` and ``ignored`` attributes are available to scripts.
+``run`` warns about automatic and inactive numerical commands and lists
+their effective settings. Set ``strict=True`` in either call to reject
+ignored commands before solving.
 
 Domain
 ------
 .. autoclass:: gprMax.user_objects.cmds_singleuse.Domain
+
+For a shared FDTD and DGTD scene replace ``Domain(p1=size)`` with
+``DGTDDomain(p1=size)``. Keep ``Discretisation`` to preserve the physical
+meaning of cell counts and dipole strengths. See :doc:`solver_api`
+for a runnable example, unit conversions and the list of supported functions.
 
 Domain Mode
 -----------
@@ -133,11 +144,15 @@ Discretisation
 --------------
 .. autoclass:: gprMax.user_objects.cmds_singleuse.Discretisation
 
+In a Python FDTD scene this command is optional when a design band or
+voxel pitch is available. Check the reported grid and refine it for
+small features. Input files using hash commands still need ``#dx_dy_dz``.
+
 Time Window
 -----------
 .. autoclass:: gprMax.user_objects.cmds_singleuse.TimeWindow
 
-A minimal three-dimensional scene contains the three essential model objects:
+This minimal three-dimensional scene sets its spacing explicitly.
 
 .. code-block:: python
 
@@ -147,6 +162,14 @@ A minimal three-dimensional scene contains the three essential model objects:
     scene.add(gprMax.TimeWindow(time=12e-9))
 
     gprMax.run(scenes=[scene], n=1, outputfile='minimal_model')
+
+Convergence stopping
+--------------------
+.. autoclass:: gprMax.Convergence
+
+Add ``scene.add(gprMax.Convergence())`` to a supported standalone transient
+with recorded outputs. See :ref:`shared-convergence` for frequency selection,
+examples, tolerances, device costs and output metadata.
 
 Repeated runs and Scene selection
 =================================
@@ -532,15 +555,13 @@ Tags are flat rather than hierarchical. Larger groups such as ``head`` can be
 formed later by selecting several leaf tags such as ``brain``, ``eyes``, and
 ``cranial_bone``.
 
-Closed impedance volumes
-------------------------
+Impedance volumes and sheets
+----------------------------
 
 Assign a :class:`gprMax.SurfaceImpedance` ID directly as the ``material_id``
-of a supported ordinary geometry object. No separate conversion object is
-needed. ``SurfaceImpedance`` defines the boundary response; assigning its ID
-to geometry creates an opaque impedance volume. Interior fields are excluded,
-not solved using a bulk conductivity. Even a one-cell-thick volume is opaque,
-not a transmissive sheet.
+of a volume or an opaque sheet. Volume interiors are excluded from the
+field solve. A sheet retains the adjacent cells with independent surface
+currents on both sides.
 
 .. code-block:: python
 
@@ -554,11 +575,12 @@ not a transmissive sheet.
         material_id='metal', averaging='n',
     ))
 
-Use a scalar ``material_id`` and finite-volume geometry that occupies mesh cells. Sheets,
-lines, directional assignments, and dielectric smoothing are unavailable
-for this one-sided opaque boundary. Geometry follows declaration order:
-later objects overwrite earlier ones. The final voxel topology is checked after all cutouts.
-Tags remain optional metadata.
+Use a scalar ``material_id`` on a volume, ``Plate``, zero-thickness
+``Triangle`` or zero-thickness ``CylindricalSector``. Lines, directional
+assignments and dielectric smoothing are unavailable for this boundary.
+Later volumes overwrite bulk cells and later sheets replace coincident
+sheet faces. A sheet coincident with a volume boundary must use the same
+impedance as the volume.
 
 For supported primitives, PEC/PMC contacts, symmetry, 2D extrusion,
 clearance, and import/export limitations, see :doc:`impedance_surfaces`.
@@ -975,7 +997,7 @@ MATLAB's default fractional bandwidth of 0.5 at -6 dB and starts at the
 -60 dB envelope level; its peak occurs about ``2.781 / freq`` seconds after
 the source start time.
 
-Eigenmode band, ports, excitation, and virtual guides
+Eigenmode band, ports, excitation, and matched guides
 -----------------------------------------------------
 
 .. autoclass:: gprMax.user_objects.cmds_multiuse.EigenmodeBand
@@ -988,6 +1010,14 @@ Eigenmode band, ports, excitation, and virtual guides
 
 .. include:: _includes/eigenmode_port_parameters.rstinc
 
+Use ``EigenmodePort(..., matched=True)`` for an automatically terminated feed
+or ``matched=False`` to keep the physical model in control of termination.
+For custom settings pass a dictionary, for example
+``matched={"length_cells": 40, "pml_cells": 16}``. The port number belongs
+on ``EigenmodePort``. Both solvers accept these keys.
+
+.. include:: _includes/virtual_waveguide_parameters.rstinc
+
 .. autoclass:: gprMax.user_objects.cmds_multiuse.EigenmodeExcitation
 
 .. include:: _includes/eigenmode_port_outputs.rstinc
@@ -996,7 +1026,13 @@ Eigenmode band, ports, excitation, and virtual guides
 
 .. autoclass:: gprMax.user_objects.cmds_multiuse.VirtualWaveguide
 
-.. include:: _includes/virtual_waveguide_parameters.rstinc
+The separate declaration ``gprMax.VirtualWaveguide(port=1)`` is for legacy
+FDTD scripts and will be removed in **gprMax 5.0**. It emits a
+``FutureWarning`` and keeps its original Yee sampling and uniformity
+check across an internal plane. Omit ``matched`` on a port
+that still uses this declaration. To migrate, remove the declaration and
+set ``matched=True`` or pass a settings dictionary on the corresponding port.
+DGTD rejects separate guide declarations.
 
 .. autoclass:: gprMax.user_objects.cmds_output.EigenmodeFieldOutput
 
@@ -1043,8 +1079,8 @@ observation then run at every fine-grid time step. The complete plane and its
 adjacent staggered Yee stencil must lie strictly inside the subgrid working
 region; a plane touching the HSG coupling surface or entering its auxiliary
 or PML region is rejected. Ports cannot be divided between the main grid and
-a subgrid, or between different subgrids. ``VirtualWaveguide`` can be added
-to the same subgrid and referenced to one of its ports. The auxiliary guide
+a subgrid, or between different subgrids. To attach a matched guide, set
+``matched=True`` on the subgrid's ``EigenmodePort``. The auxiliary guide
 then inherits the fine grid's spatial and temporal steps, material
 cross-section, update coefficients, and iteration count; it is not resampled
 from the coarse main grid.
@@ -1903,7 +1939,7 @@ an enclosed plane wave automatically.
 The ``KSIR*`` classes require a closed ``NTFFSurface``; this rule is independent
 of whether an eigenmode source is present. Traditionally a real guide extends
 through the domain PML and the crossed Huygens face is omitted, which makes
-that open surface unsuitable for KSIR. A ``VirtualWaveguide`` moves the matched
+that open surface unsuitable for KSIR. Setting ``matched=True`` moves the matched
 continuation outside the main domain, allowing the eigenmode-fed antenna to be
 enclosed by either a closed KSIR or closed equivalent-current surface.
 

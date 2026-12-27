@@ -7,12 +7,11 @@ This section provides example models of some of the more advanced features of gp
 Eigenmode ports
 ===============
 
-The nine numbered examples under ``examples/features/eigenmode_ports`` progress
+The eight numbered examples under ``examples/features/eigenmode_ports`` progress
 from straight and curved guides to a closed-surface horn, a complete modal
-matrix study, a phase-steered array, a guide crossing cutoff, and physically
-aligned degenerate circular TE11 modes. Example 7 uses explicit legacy
-groups. Examples 8 and 9 show how the default tracker detects a TE11 pair
-and follows two polarized branches through a crossing in an anisotropic guide.
+matrix study, a phase-steered array and a guide crossing cutoff. Examples 7
+and 8 show how the default tracker detects a circular TE11 pair and follows
+two polarized branches through a crossing in an anisotropic guide.
 :doc:`eigenmode_port` provides a step-by-step tutorial for users who primarily
 want S-parameters and far fields.
 

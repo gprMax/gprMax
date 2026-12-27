@@ -14,7 +14,9 @@ for mesh refinement, ``--modes`` for the requested channel count, or
 persistent degenerate group.
 
 The bore is vacuum-filled. Copper uses the conductivity-based surface-
-impedance preset with a 16-pole ADE fit over 1–120 GHz.
+impedance preset with a 16-pole ADE fit over 1–120 GHz. The tracker flagged
+all 16 modes at all five anchors for artificial-edge participation. Increase
+the aperture and compare the fields to check confinement.
 
 Recorded geometry-only gallery
 ------------------------------
@@ -31,4 +33,5 @@ Recorded geometry-only gallery
    :width: 100%
    :alt: Magnetic fields for every tracked channel.
 
-Recorded plots were regenerated on 24 October 2026. See ``gallery/manifest.json`` for source hashes, run settings, numerical validity and confinement diagnostics.
+See ``gallery/manifest.json`` for source hashes, run settings, numerical
+validity and confinement diagnostics.

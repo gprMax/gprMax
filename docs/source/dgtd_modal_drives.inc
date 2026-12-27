@@ -58,8 +58,8 @@ in each transverse direction. Keep the largest window outside the PML
 and inside the domain. Native CAD inserts the cuts. An imported mesh
 must already have conforming partitions. The volume mesh has no wall
 on the artificial rim. Supply a suitable domain termination and, if
-needed, a separate ``launch_offset``. Omit ``pml_backing`` and
-``VirtualWaveguide``. This procedure tests transverse confinement of
+needed, a separate ``launch_offset``. Keep ``matched=False`` on an open
+aperture. This procedure tests transverse confinement of
 bound modes. It cannot recover radiation continua or leaky resonances.
 
 In the simulation or mode-field file, ``verification/passed`` is ordered by

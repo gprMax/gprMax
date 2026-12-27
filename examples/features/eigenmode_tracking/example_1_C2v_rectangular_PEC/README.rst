@@ -30,4 +30,5 @@ Recorded geometry-only gallery
    :width: 100%
    :alt: Magnetic fields for every tracked channel.
 
-Recorded plots were regenerated on 24 October 2026. See ``gallery/manifest.json`` for source hashes, run settings, numerical validity and confinement diagnostics.
+See ``gallery/manifest.json`` for source hashes, run settings, numerical
+validity and confinement diagnostics.

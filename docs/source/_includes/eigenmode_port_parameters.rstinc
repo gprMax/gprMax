@@ -18,6 +18,9 @@
    * - ``modes``
      - Required
      - An increasing sequence of unique positive mode indices, or a positive integer mode count. ``modes=2`` means modes 1 and 2; ``modes=(2,)`` means only mode 2.
+   * - ``matched``
+     - Omitted
+     - ``True`` attaches a matched guide. Pass a dictionary such as ``{"length_cells": 40}`` to tune it. ``False`` keeps the physical feed. Omitting the option keeps the physical feed unless a legacy FDTD guide is declared separately. See :ref:`virtual-waveguide`.
    * - ``anchors``
      - ``"auto"``
      - One modal solve frequency, an increasing sequence of positive finite frequencies, or automatic candidate selection.

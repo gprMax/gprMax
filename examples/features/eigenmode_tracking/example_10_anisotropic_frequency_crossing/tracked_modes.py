@@ -7,7 +7,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 import gprMax
 from examples.features.eigenmode_tracking.plot_results import plot_case
-from testing.regression.eigenmode_sources.auto_mode_crossing import ANCHORS
+from examples.features.eigenmode_ports.example_8_C2v_square_anisotropic_crossing.auto_mode_crossing import ANCHORS
 
 
 def build_scene(spacing=.00025):
@@ -29,7 +29,7 @@ def build_scene(spacing=.00025):
     scene.add(gprMax.EigenmodeBand(id='crossing', fmin=13.1e9, fmax=15.8e9, points=55, transition=.3e9))
     scene.add(gprMax.EigenmodePort(port=1, p1=(spacing, spacing, length/2),
               p2=(.020-spacing, .012-spacing, length/2), direction='+', modes=(1, 2),
-              anchors=ANCHORS, tracking='auto', verification='fast'))
+              anchors=ANCHORS, verification='fast'))
     scene.add(gprMax.EigenmodeFieldOutput(filename='frequency_crossing', ports=(1,)))
     return scene
 

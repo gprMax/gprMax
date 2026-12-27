@@ -2,6 +2,10 @@
 gprMax User Guide
 *****************
 
+Start with :doc:`inc_README` to install gprMax. For a first Python
+simulation, :doc:`solver_api` runs the same pulse on a Yee grid and a
+triangular mesh, then compares the recorded fields.
+
 .. toctree::
     :maxdepth: 2
     :caption: Introduction
@@ -20,6 +24,7 @@ gprMax User Guide
 
     input_hash_cmds
     input_api
+    solver_api
     DGTD
     DGTD_2D
     DGTD_subgrid

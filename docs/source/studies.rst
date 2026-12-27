@@ -50,6 +50,13 @@ Standalone DGTD supports MPI domain decomposition for ``GPRStudy`` and
 Other study families and Yee studies use a single process. Task farming
 is unavailable for studies.
 
+All five study classes can load a case table directly. For example,
+``gprMax.GPRStudy.from_csv(path)`` and
+``gprMax.Study.from_csv("gpr", path)`` both return a ``GPRStudy`` with the
+original table text and resolved file path. The same convention applies
+to ``SourceStudy``, ``PortStudy``, ``EigenmodeStudy`` and ``PlaneWaveStudy``.
+If you pass a type to a subclass, it must match that class.
+
 The following ownership rules apply to Yee models. For standalone DGTD see
 :ref:`study-dgtd`.
 
@@ -369,6 +376,17 @@ per-case files contain the raw source-plane column, and ``array_study.h5``
 contains both ``S_source`` and the corrected ``S`` matrix. Restarting with
 ``i=N`` reuses compatible columns already present in this aggregate file.
 
+For either solver, reload the aggregate file to inspect the same data as
+``results['study']`` without another simulation. Use the corresponding
+validity mask for each matrix, particularly after a partial restart.
+
+.. code-block:: python
+
+    ports = gprMax.PortStudyResult.from_hdf5('array_study.h5')
+    valid = ports.valid_s[:, 1, 0]
+    frequencies = ports.frequency[valid]
+    s21 = ports.s[valid, 1, 0]
+
 Source position and resistance are immutable because both affect the built
 electric-edge material. The permitted case parameters are ``active``,
 ``waveform_id``, ``start``, ``stop``, and ``scale``. Hard voltage sources are
@@ -486,9 +504,10 @@ equivalent-current far-field request, then define named states in an
     results = gprMax.run(scenes=[scene], study=study, outputfile='array')
     steered = results['study'].evaluate_array_state(codebook.states[1])
 
-The same versioned definition can be loaded from JSON with
-``ArrayCodebook.from_json`` and serialized again with ``to_json``. For
-hash-command models use
+For files, use ``codebook.write_json('array_states.json')`` and
+``ArrayCodebook.from_json('array_states.json')``. For an in-memory
+round trip, use ``ArrayCodebook.from_json_text(codebook.to_json())``.
+Both readers validate the same versioned schema. For hash-command models use
 ``#array_codebook: file.json`` alongside ``#study: eigenmode ...``. An
 existing aggregate can be reopened without another solve:
 

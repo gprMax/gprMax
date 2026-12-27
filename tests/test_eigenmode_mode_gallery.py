@@ -28,12 +28,14 @@ def test_sixteen_undriven_tracked_modes(tmp_path, monkeypatch, material, shape):
     monkeypatch.setattr(Solver, 'solve', forbid_time_stepping)
     case = f'{material}_{shape}'
     scene = _example('gallery').build_scene(case, spacing=.0005)
-    assert not any(isinstance(obj, (gprMax.EigenmodeExcitation, gprMax.VirtualWaveguide))
-                   for obj in scene.grid_objects)
+    assert not any(isinstance(obj, gprMax.EigenmodeExcitation) for obj in scene.grid_objects)
+    port = next(obj for obj in scene.grid_objects if isinstance(obj, gprMax.EigenmodePort))
+    assert not port.kwargs.get("matched")
     gprMax.run(scenes=[scene], outputfile=tmp_path/case, geometry_only=True,
                cpu_precision='double', hide_progress_bars=True, log_level=40)
     with h5py.File(tmp_path/f'{case}.modes.h5') as output:
         port = output['ports/1']
+        assert port['mode_tracking'].attrs['Tracking'] == 'auto'
         assert port['neff'].shape[0] == 5
         assert port['neff'].shape[1] >= 16
         assert np.all(np.isfinite(port['neff'][:]))

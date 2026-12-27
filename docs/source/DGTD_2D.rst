@@ -68,24 +68,30 @@ The load uses the inverse physical triangle mass and is shared between
 incident elements at a common edge or vertex. Keep the drive away from
 walls, material discontinuities and the PML.
 
+With ``log_level=20``, check the polarisation and invariant axis in the
+model header, followed by the triangle count, element orders and time
+steps. Each tick of the standalone progress bar represents one output
+sample, including the initial fields. Use ``hide_progress_bars=True``
+for a plain text log. See :ref:`dgtd-terminal-progress` for the local
+time stepping, convergence and coupled simulation summaries.
+
 Running on Apple Silicon
 ========================
 
-Install the Metal and DGTD extras with
-``python -m pip install -e ".[metal,dgtd]"``. For either a standalone
+Install the Metal extra with
+``python -m pip install -e ".[metal]"``. For either a standalone
 domain or a Yee grid containing a DGTD patch, select the device in
 ``g.run``. Leave ``DGTDSolver(backend="auto")`` at its default or set
 ``backend="metal"`` explicitly.
 
 .. code-block:: python
 
-    g.run(scenes=[scene], outputfile="cylinder_tm_metal",
-          metal=True, gpu_precision="single")
+    g.run(scenes=[scene], outputfile="cylinder_tm_metal", metal=True)
 
 Check the ``backend`` and ``field_precision`` attributes on the ``/dgtd``
 group in the output file. A Metal solve reports ``Metal`` and ``single``.
-For a double-precision reference, run the same scene with
-``cpu_precision="double"`` and omit the accelerator arguments.
+For a double-precision reference, run the same standalone scene on
+CPU by omitting the accelerator arguments.
 
 Metal advances the triangular fields and material histories, applies
 line, modal and plane-wave loads, and records probes and contour spectra.
@@ -132,7 +138,8 @@ Geometry and numerical controls
   coupled exterior, ``yee``.
   Generating from ``.geo`` supports grading and local refinement. Importing
   ``.msh`` preserves the supplied mesh.
-* The field polynomial degree p ranges from 1 to 4. There are
+* The field polynomial degree p ranges from 1 to 6 for standalone CPU
+  and CUDA, and from 1 to 4 for Metal and coupled regions. There are
   :math:`(p+1)(p+2)/2` nodes per element and :math:`p+1` nodes on an edge.
   Geometry degree q ranges from 1 to 3 and defaults to the smaller of p
   and 3 for generated meshes. Curved triangles use mapped mass, derivative
@@ -277,12 +284,19 @@ See :ref:`dgtd-mixed-precision` for standalone storage controls.
 For a closed guide, terminate each end of the aperture on a PEC, PMC or
 passive impedance wall. Use :doc:`dgtd_impedance2d` for resistive and
 dispersive wall models. To attach an auxiliary guide behind the reference
-line, add for example
+line, set ``matched=True`` on the port. To customize the extension, use
+a configuration like the following in a guide with a 0.1 m transverse span.
 
 .. code-block:: python
 
-    domain.add(g.VirtualWaveguide(port=1, length_cells=24, pml_cells=10,
-                                   source_clearance_cells=5))
+    domain.add(g.EigenmodePort(
+        port=1, p1=(0, 0, 0), p2=(0, 0.1, float("inf")), direction="+", modes=1,
+        matched={"length_cells": 24, "pml_cells": 10, "source_clearance_cells": 5},
+    ))
+
+As in :doc:`DGTD`, set all guide options on ``EigenmodePort``. DGTD rejects
+the separate ``VirtualWaveguide`` used in legacy FDTD models. That FDTD
+declaration will be removed in gprMax 5.0.
 
 The guide repeats the material and mapped edge geometry of the line,
 including its end walls. A layer is as thick as the median aperture edge
@@ -318,11 +332,15 @@ and the near-to-far-field contour in a homogeneous lossless exterior away
 from the absorber. For a single incident wave use ``NTFFFarField`` with
 ``outputs=("scattering_width",)`` and in-plane observation directions.
 The resulting ``fields/scattering_width`` is in metres.
+Set ``rcs_incident_floor_db`` on ``NTFFFrequencyTransform`` to override the
+solver's incident power threshold for this contour. The default is −40 dB
+relative to the full-band peak. Read ``scattering_width_valid`` to identify
+usable frequencies. Weaker bins contain ``NaN``.
 
 Reproducing the cylinder comparison
 ===================================
 
-From the repository root with the DGTD extra installed, run
+From the repository root with gprMax installed, run
 
 .. code-block:: console
 

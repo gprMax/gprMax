@@ -10,7 +10,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 import gprMax
 from examples.features.eigenmode_tracking.plot_results import plot_case
-from testing.validation.eigenmode_tracking.branch_crossing.square_anisotropic_bore import run
+from examples.features.eigenmode_tracking.example_11_C4v_square_persistent_pair_crossing.parameter_sweep import run
 
 
 def build_scene(epsilon_z, name, spacing=.00025):
@@ -32,7 +32,7 @@ def build_scene(epsilon_z, name, spacing=.00025):
     scene.add(gprMax.EigenmodeBand(id='inspection', fmin=19.9e9, fmax=20.1e9, points=3))
     scene.add(gprMax.EigenmodePort(port=1, p1=(spacing, spacing, length/2),
               p2=(.024-spacing, .024-spacing, length/2), direction='+', modes=8,
-              anchors=(20e9,), tracking='auto', verification='fast'))
+              anchors=(20e9,), verification='fast'))
     scene.add(gprMax.EigenmodeFieldOutput(filename=name, ports=(1,)))
     return scene
 

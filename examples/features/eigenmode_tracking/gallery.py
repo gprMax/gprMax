@@ -67,7 +67,7 @@ def build_scene(case, modes=16, spacing=0.00025, verification='fast', profiles=F
     scene.add(gprMax.EigenmodeBand(id='inspection', fmin=frequencies[0], fmax=frequencies[-1], points=5))
     scene.add(gprMax.EigenmodePort(
         port=1, p1=(spacing,spacing,length/2), p2=(window-spacing,window-spacing,length/2),
-        direction='+', modes=modes, anchors=frequencies, tracking='auto',
+        direction='+', modes=modes, anchors=frequencies,
         verification=verification, tracking_config=gprMax.EigenmodeTrackingConfig(extra_candidates=8),
         plot_fields=profiles))
     scene.add(gprMax.EigenmodeFieldOutput(filename=case, ports=(1,)))

@@ -21,7 +21,7 @@ the matching extra for your CUDA installation, for example
 
 .. code-block:: bash
 
-   python -m pip install '.[dgtd,cuda]'
+   python -m pip install ".[cuda]"
    python -m pip install '/path/to/Electromagnetics-FEM[cuda13]'
    python -c 'from fem.common.gpu import require_available; require_available()'
    python -c 'from fem.common._gpu_resident_arnoldi import probe_resident_available as check; check()'

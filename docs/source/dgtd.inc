@@ -20,6 +20,10 @@ of the file's local zero after unit conversion. Optional region corners
 its own extent when they are omitted. See :ref:`dgtd-api-reference` for
 the argument tables.
 
+For a one-line solver switch, use ``DGTDDomain(p1=size)`` and retain
+the scene's ``Discretisation``. See :doc:`solver_api` for the conversion
+of absorber widths and source amplitudes.
+
 For :doc:`2D DGTD <DGTD_2D>`, supply both corners with one positive
 ``inf`` in ``p2``. Set ``DomainMode(mode="TM")`` or
 ``DomainMode(mode="TE")`` on the scene. A triangular subgrid inherits
@@ -113,14 +117,15 @@ Excitation and time stepping
 
 The :ref:`eigenmode port <dgtd-eigenmode-port>` uses ``EigenmodeBand``,
 ``EigenmodePort`` and ``EigenmodeExcitation``. Place the reference plane
-across a straight section of the feed, point ``direction`` into the device,
-and set ``pml_backing`` to the thickness of the absorbing termination.
+across the feed, point ``direction`` into the device, and set ``matched=True``
+for an automatically terminated feed. The guide takes its material from the
+device side, so the reference plane can coincide with a material change.
 The port solves for the fields on the meshed cross-section and tracks each
 requested mode across frequency. On a two-conductor line the TEM mode also
 gives the circuit impedance. One driven mode gives one S-matrix column.
 Check ``power_wave_valid_S`` before using its magnitude to calculate power.
 
-The horn driver uses a ``VirtualWaveguide`` to generate its feed extension
+The horn driver sets ``matched=True`` to generate its feed extension
 and PML from the aperture triangles. The same vector mode solver treats
 the rectangular guide and the coaxial feed.
 
@@ -165,7 +170,7 @@ The standalone driver in ``testing/dgtd/horn/run_dgtd.py`` defines a
 22.86 × 10.16 mm air-filled rectangular feed and a 30 mm linear flare ending
 at a 42 × 32 mm aperture. The dominant mode propagates along +z,
 with its E-plane in yz and H-plane in xz. The DGTD eigenmode port solves the aperture on its triangular mesh
-and uses a virtual guide for termination. These commands run the broadband 3 ns models and
+and uses a matched guide for termination. These commands run the broadband 3 ns models and
 store complex feed reflection from 8 to 12 GHz and full-sphere patterns at
 8, 9, 10, 11 and 12 GHz. Omit ``--gpu 0`` for Cython/OpenMP.
 

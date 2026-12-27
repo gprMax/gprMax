@@ -37,8 +37,12 @@ def build_scene(preset="coarse", integrator="auto", lts_levels=4, mesh_refinemen
 
     frequencies = np.arange(8, 13) * 1e9
     horn.add(g.EigenmodeBand(id="band", fmin=8e9, fmax=12e9, points=41, frequencies=frequencies))
-    horn.add(g.EigenmodePort(port=1, p1=feed[0], p2=feed[2], direction="+", modes=(1,)))
-    horn.add(g.VirtualWaveguide(port=1, length_cells=24, pml_cells=10, source_clearance_cells=5))
+    horn.add(
+        g.EigenmodePort(
+            port=1, p1=feed[0], p2=feed[2], direction="+", modes=(1,),
+            matched={"length_cells": 24, "pml_cells": 10, "source_clearance_cells": 5},
+        )
+    )
     horn.add(g.EigenmodeExcitation(port=1, mode=1, waveform="auto"))
     horn.add(g.PMLThickness(thickness_m=0.012))
 

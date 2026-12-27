@@ -1,9 +1,9 @@
-"""A driven 2D TE/TM guide with exact PMC or dispersive SIBC walls.
+"""Drive a 2D TE/TM guide through a matched port with PMC or impedance walls.
 
 Run from the repository root:
-    python examples/features/impedance_surface/virtual_waveguide_2d.py --mode TM --wall pmc
-    python examples/features/impedance_surface/virtual_waveguide_2d.py --mode TE --wall foster --gpu 0
-    python examples/features/impedance_surface/virtual_waveguide_2d.py --wall foster --metal
+    python examples/features/impedance_surface/matched_port_2d.py --mode TM --wall pmc
+    python examples/features/impedance_surface/matched_port_2d.py --mode TE --wall foster --gpu 0
+    python examples/features/impedance_surface/matched_port_2d.py --wall foster --metal
 """
 
 import argparse
@@ -20,7 +20,7 @@ def main():
     device = parser.add_mutually_exclusive_group()
     device.add_argument("--gpu", type=int, help="CUDA device index")
     device.add_argument("--metal", action="store_true", help="Use Apple Metal in single precision")
-    parser.add_argument("--output-dir", type=Path, default=Path("results/virtual_waveguide_2d"))
+    parser.add_argument("--output-dir", type=Path, default=Path("results/matched_port_2d"))
     args = parser.parse_args()
     inf = float("inf")
     scene = gprMax.Scene()
@@ -53,11 +53,9 @@ def main():
             direction="+",
             modes=(1,),
             anchors=(22e9,),
+            matched=True,
             plot_fields=False,
         )
-    )
-    scene.add(
-        gprMax.VirtualWaveguide(port=1, length_cells=24, pml_cells=8, source_clearance_cells=4)
     )
     scene.add(gprMax.EigenmodeExcitation(port=1, mode=1, waveform="drive", plot_waveform=False))
     scene.add(gprMax.Rx(p1=(0.036, 0.010, inf), id="probe"))
