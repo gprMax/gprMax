@@ -23,8 +23,10 @@ Maxwell's equations in two and three dimensions. In the Python API, choose
 or ``DGTDDomain`` for the discontinuous Galerkin time-domain (DGTD) method
 on a fitted mesh. FDTD also accepts text input files.
 `Switching between FDTD and DGTD
-<https://docs.gprmax.com/en/latest/solver_api.html>`_ shows how to run the
+<https://docs.gprmax.com/en/latest/DGTD_migration.html>`_ shows how to run the
 same pulse model with both solvers and compare the receiver traces.
+The `DGTD API reference <https://docs.gprmax.com/en/latest/DGTD_API_reference.html>`_
+lists commands for standalone models and DGTD subgrids.
 
 The software originated in research on the forward problem of ground-penetrating
 radar in the 1990s. Antonis Giannopoulos created the original gprMax code and

@@ -1,5 +1,5 @@
-Choosing between FDTD, DGTD and a DGTD subgrid
-==============================================
+Migrating from FDTD to DGTD or a DGTD subgrid
+=============================================
 
 A circular conductor is easy to describe by its centre and radius.
 How closely the numerical boundary follows that circle depends on the
@@ -26,9 +26,10 @@ receiver (Rx) stay in the same physical positions.
   needs a fitted mesh. Allow room around the feature for the two grids
   to exchange fields.
 
-For an existing script, go to :ref:`solver-migration`. To check a
-particular input, see the :ref:`command table <solver-commands>` or download the
-:download:`full command matrix <_includes/solver_api.csv>`.
+To adapt an existing script, start with :ref:`solver-migration`.
+The :ref:`command table <solver-commands>` covers common changes.
+For individual commands, supported dimensions and patch settings,
+see :doc:`DGTD_API_reference`.
 
 .. contents:: On this page
    :local:
@@ -166,6 +167,11 @@ To use DGTD only around the target
 #. Run an empty patch as a control. Compare its reflected signal with
    a uniform Yee run, then restore the object. See :doc:`DGTD_subgrid`
    for the matching profiles, scan checks and output locations.
+
+For :ref:`several patches on one Yee grid <dgtd-multiple-patches>`,
+add a separate ``SubGridDGTD`` for each region. Give each one a unique
+ID and leave enough space between them for both matching stencils.
+Keep a single ``TimeWindow`` on the host.
 
 To return to FDTD
 ^^^^^^^^^^^^^^^^^
@@ -610,136 +616,154 @@ reflection from a second, physical junction 24 mm inside the device.
 
 .. _solver-sphere-comparison:
 
-Which solver would you use for a metal sphere?
-----------------------------------------------
+Check sphere scattering against Mie theory
+------------------------------------------
 
-Suppose you need the radar cross section (RCS) of a perfectly conducting
-sphere in air from 2 to 5 GHz. You want the angular pattern to agree with
-the analytical Mie solution to within **2% RMS** across the band. Is it worth
-meshing the whole domain, or just the sphere's surroundings?
+How accurately does the migrated model predict scattering from a curved
+conductor? A perfectly conducting sphere has an analytical solution, so
+we can check each solver independently. The test uses a 16 mm radius
+sphere in air and measures the radar cross section (RCS) from 2 to 5 GHz.
 
-We ran the same scattering experiment three ways. The sphere has a radius
-of 16 mm and sits at the centre of a 120 mm cube. In FDTD its radius spans
-only 6.4 cells, so the grid gives it a stepped outline. The other two
-models fit curved tetrahedron faces to the sphere.
+Set two accuracy requirements before comparing the meshes.
 
-.. list-table:: Three runs per configuration on one NVIDIA TITAN RTX, median values
+* The root mean square (RMS) of the seven relative angular errors must
+  be **at most 0.1%**.
+* The error at **each frequency must be at most 0.2%**. This second
+  check catches a narrow part of the band where the error is large.
+
+Both fitted meshes meet these requirements. The largest error for
+standalone DGTD occurs at 2 GHz. For the coupled model it occurs at
+5 GHz, where the exterior grid has the fewest cells per wavelength.
+
+.. list-table:: Relative error in linear RCS over both principal planes
    :class: api-parameters
    :header-rows: 1
-   :widths: 20 33 16 14 17
+   :widths: 25 33 14 16 12
 
-   * - Solver
-     - Spatial resolution
-     - RCS error
-     - Solve
-     - Total run
+   * - Model
+     - Mesh
+     - Band RMS
+     - Worst frequency error
+     - Result
    * - FDTD
-     - 48 × 48 × 48 cells, 2.5 mm
-     - 33.987%
-     - 1.023 s
-     - 1.709 s
+     - 0.625 mm Yee cells
+     - 8.3090%
+     - 10.4353%
+     - Fail
    * - DGTD
-     - 11,218 tetrahedra
-     - 0.247%
-     - 6.336 s
-     - 10.670 s
+     - 14,913 curved and straight tetrahedra
+     - 0.0409%
+     - 0.0705%
+     - Pass
    * - FDTD with a DGTD subgrid
-     - Same Yee grid with 1,242 tetrahedra in a 40 mm cube
-     - 1.069%
-     - 2.804 s
-     - 13.070 s
-
-**On this GPU, choose standalone DGTD.** Both fitted meshes met the
-2% target. The subgrid advanced the fields more than twice as fast as
-standalone DGTD, but setting up the coupled model took enough time to
-reverse the result overall. If you need less than 1% error, only standalone
-DGTD met that target here.
-
-**On the CPU, the subgrid was the faster choice at 2%.** In a
-:download:`single CPU run per model <_includes/solver_sphere_cpu.csv>`
-with two OpenMP threads on an Intel Xeon Silver 4210, the errors agreed
-with the GPU results to the precision shown. FDTD took 1.32 s overall,
-the subgrid 49.52 s and standalone DGTD 305.48 s. The subgrid is worth
-trying when a small, detailed region sits inside a large regular grid.
-Measure the total time again for your own hardware and recording window.
-
-**For a quick first look, try FDTD.** We also ran a separate CUDA
-study changing only ``Discretisation`` in the FDTD model.
-The error fell to 17.07% at 1.25 mm and 8.34% at 0.625 mm. The finest
-grid used 64 times as many cells as the original grid. The
-:download:`FDTD resolution study <_includes/solver_sphere_fdtd_spacing.csv>`
-shows each run. Compare solvers at your required accuracy before choosing
-one for a long study.
+     - 0.625 mm Yee cells and 1,260 tetrahedra in a 40 mm cube
+     - 0.0899%
+     - 0.1384%
+     - Pass
 
 .. figure:: ../../images_shared/solver_sphere_comparison.png
-   :alt: At 3.5 GHz both fitted meshes track the Mie curve. Across seven frequencies the error stays below 0.5% for DGTD and 2% for the subgrid.
+   :alt: The fitted models follow the Mie pattern at 5 GHz and stay below the 0.2 percent error limit at all seven frequencies.
 
-   Left, the scattering pattern from forward (0°) to backward (180°) in
-   the horizontal plane. Right, the relative error over both planes on
-   a logarithmic scale. The figure shows the first CUDA run of each model.
+   At 5 GHz the two fitted solutions nearly coincide with the Mie
+   curve in the x-y plane. The logarithmic plot on the right separates
+   their errors. The dashed line marks the limit at each frequency.
+
+Why refine the surrounding grid?
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+In FDTD the curved wall follows the steps of the Yee cells. In the
+coupled model the tetrahedra follow the wall, but the scattered wave
+still crosses the coupling interface and travels through Yee cells
+to the measurement surface. Refining only the sphere mesh can leave
+a substantial error in the recorded pattern.
+
+To test this, keep the DGTD mesh settings fixed and halve the Yee
+spacing from 1.25 to 0.625 mm. The coupled RMS error falls from
+**0.2826% to 0.0899%**. The largest error falls from 0.4350% to
+0.1384%. Over the same refinement, the FDTD RMS error falls from
+16.9640% to 8.3090%. The smaller cells also shorten the Yee time
+step. This test measures the combined effect of refining the host
+and the interface.
+
+The fine host contains eight times as many cells as the coarse host
+before the patch is inserted. For this single sphere, standalone DGTD
+gives the smallest error. A patch is useful when the rest of an
+existing Yee model needs to stay on its Cartesian grid. Check both
+resolutions against the accuracy your measurement requires.
 
 Reproduce the comparison
 ^^^^^^^^^^^^^^^^^^^^^^^^
 
-From the repository root or a workspace created with
-``python -m gprMax.examples copy``, run the following command.
-Omit ``--gpu 0`` for a CPU run and ``--repeat 3`` for a single pass.
+Run from a source checkout or a workspace created with
+``python -m gprMax.examples copy``. Choose a new output directory.
+The fine Yee grid has 192 cells along each axis. Omit ``--gpu 0``
+for CPU execution. Omit ``--check-resolution`` to skip the two
+coarser controls.
 
 .. code-block:: console
 
-   python examples/rcs/pec_sphere/compare_solvers.py --gpu 0 --repeat 3 --output sphere-comparison
+   python examples/rcs/pec_sphere/compare_solvers.py --gpu 0 --check-resolution --output sphere-comparison
 
-Use a fresh output directory for each comparison. The script writes an
-HDF5 file for each run, a plot and ``timings.csv``.
-You can also save :download:`compare_solvers.py <../../examples/rcs/pec_sphere/compare_solvers.py>`
-and its helper :download:`plot_pec_sphere_rcs.py <../../examples/rcs/pec_sphere/plot_pec_sphere_rcs.py>`
-in the same directory. The :download:`measurements behind the table <_includes/solver_sphere_timings.csv>`
-include the errors at each frequency.
+Alternatively, save :download:`compare_solvers.py <../../examples/rcs/pec_sphere/compare_solvers.py>`
+and :download:`plot_pec_sphere_rcs.py <../../examples/rcs/pec_sphere/plot_pec_sphere_rcs.py>`
+in the same directory and run the first script there. The script reports
+a pass or fail for each configuration. A failed accuracy check still
+produces output so you can examine where the error arises.
 
-The script imports ``gprMax as g`` and ``numpy as np``. Call
-``build_scene("fdtd")``, ``build_scene("dgtd")`` or ``build_scene("hybrid")``
-to get a single model. The three share the excitation and observation
-surfaces. For the subgrid, put the sphere **inside the patch** so only DGTD represents
-its surface. In the standalone model the extra vacuum box keeps the
-plane-wave injection elements clear of the absorbing layer.
+* ``timings.csv`` contains the solve time, elapsed time and errors for
+  each run. Use ``--repeat 3`` to measure median times on your hardware.
+* ``angular_rcs.csv`` contains the first run of each configuration and
+  the Mie reference in square metres. Compare it with the
+  :download:`recorded angular data <_includes/solver_sphere_rcs.csv>`.
+* ``solver_sphere_comparison.png`` compares the three main models.
+
+The recorded calculations used double precision on NVIDIA TITAN RTX
+GPUs with Gmsh 4.15.2. Changing the mesh generator or its version can
+change the elements and the measured errors.
+
+What stays fixed across the three models?
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The sphere is centred in a 120 mm cube with a 15 mm absorbing layer.
+A 3.5 GHz Ricker pulse travels along +x with electric field along z.
+A 70 mm total-field/scattered-field box encloses the target. An 80 mm
+near-to-far-field surface records the scattered wave. Each run requests
+2.4 ns of physical time. The solver determines the time step.
+
+Both fitted models use cubic fields and cubic geometry (P3/Q3) with
+a 7 GHz mesh design frequency. In standalone DGTD the vacuum partition
+keeps injection elements clear of the absorber. In the coupled model
+the sphere belongs to the patch. The host supplies the plane wave and
+the monitor. The patch uses :ref:`broadband phase matching
+<dgtd-interface-matching>`. These placements are visible in the scene
+builder below.
 
 .. literalinclude:: ../../examples/rcs/pec_sphere/compare_solvers.py
    :language: python
    :start-at: CASES =
    :end-at: return scene
 
-How the comparison works
-^^^^^^^^^^^^^^^^^^^^^^^^
+How the errors are calculated
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-* **Excitation and output.** A 3.5 GHz Ricker pulse travels along +x
-  with the electric field along z. Each model uses a 15 mm absorbing
-  layer, a 1.6 ns requested window and the same closed 80 mm near-to-far
-  surface. The Yee clock rounds the last sample up to 1.6033 ns.
-* **Mesh and stepping.** Both DGTD regions use the ``coarse`` preset
-  at 6 GHz with quadratic fields and geometry (P2/Q2). Standalone DGTD
-  uses LTS-AB3. The subgrid uses LTS-Verlet with broadband interface
-  matching. These runs use fixed meshes. See :ref:`dgtd-monopole-refinement`
-  to try local mesh refinement.
-* **Accuracy.** At each of seven frequencies spaced 0.5 GHz apart, take
-  61 directions at 3° intervals in each of the x-y and x-z planes.
-  Compare the two cuts with the perpendicular and parallel Mie solutions
-  respectively. Use linear RCS in square metres for this calculation.
-  The table reports the root mean square of the seven relative errors,
-  giving each frequency equal weight.
+At each frequency, sample the x-y and x-z planes from forward (0°)
+to backward (180°) scattering in 3° steps. Compare the 61 directions
+in each plane with the perpendicular and parallel Mie solutions,
+respectively. Concatenate the two cuts into one 122-component vector
+:math:`\sigma_f` in square metres. Use linear values for the norm,
+even when plotting the pattern in dBsm.
 
-  .. math::
+.. math::
 
-     e_f = \frac{\lVert \sigma_f - \sigma_f^{\mathrm{Mie}}\rVert_2}
-                 {\lVert \sigma_f^{\mathrm{Mie}}\rVert_2},
-     \qquad \mathrm{error}\,(\%) = 100 \sqrt{\frac{1}{7}\sum_f e_f^2}.
+   e_f = 100\,\frac{\lVert \sigma_f - \sigma_f^{\mathrm{Mie}}\rVert_2}
+                    {\lVert \sigma_f^{\mathrm{Mie}}\rVert_2},
+   \qquad e_{\mathrm{RMS}} = \sqrt{\frac{1}{7}\sum_f e_f^2},
+   \qquad e_{\max} = \max_f e_f.
 
-* **Timing.** For the table, each model ran three times in double precision with two
-  OpenMP threads, Gmsh 4.15.2 and a warm CUDA kernel cache. **Solve**
-  uses the solver's ``time_loop_seconds`` attribute in the :doc:`output`
-  file. **Total run** measures the entire ``g.run`` call, including
-  mesh generation, setup, solving, far-field evaluation and writing the
-  file. Mie evaluation and plotting happen outside both timers.
-  Hardware, mesh generation and first-use compilation can change the times.
+Each of the seven frequencies from 2 to 5 GHz in 0.5 GHz steps has
+equal weight. The worst-frequency error bounds the angular norm at
+those samples. Individual directions, especially near a null, can have
+larger relative errors.
 
 .. _solver-commands:
 
@@ -807,7 +831,7 @@ the patch.
    * - ``TimeWindow``
      - Accepted
      - Accepted
-     - Controls both grids
+     - Host and all patches
      - Rejected
    * - ``TimeStepStabilityFactor``
      - Yee step
@@ -924,6 +948,8 @@ commands and the patch uses its own defaults. The constructor arguments
 two settings to the patch.
 
 .. rubric:: Look up any public command
+
+Browse the :doc:`DGTD_API_reference` by task or use the downloadable table.
 
 :download:`Download the complete command map (CSV) <_includes/solver_api.csv>`
 and filter **Public name**. The map separates 2D and 3D for standalone

@@ -3,8 +3,9 @@ gprMax User Guide
 *****************
 
 Start with :doc:`inc_README` to install gprMax. To choose a solver,
-:doc:`solver_api` shows the same cylinder on three meshes and explains
-how to move an existing model between them.
+:doc:`DGTD_migration` shows the same cylinder on three meshes and explains
+how to move an existing model between them. See :doc:`DGTD_API_reference`
+for command placement, supported dimensions and argument defaults.
 
 .. toctree::
     :maxdepth: 2
@@ -34,9 +35,10 @@ how to move an existing model between them.
     :maxdepth: 2
     :caption: Solver choice and DGTD
 
-    solver_api
+    DGTD_migration
     DGTD
     DGTD_subgrid
+    DGTD_API_reference
     DGTD_theory
     DGTD_subgrid_theory
 

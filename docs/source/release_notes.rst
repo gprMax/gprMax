@@ -19,7 +19,7 @@ Switching solvers and stopping transients
   coupled DGTD run requires the Gmsh Python module.
 * Choose ``Domain`` or ``DGTDDomain`` on a Python scene. The shared
   declarations, solver-specific settings and STEP workflows are listed
-  in :doc:`solver_api`. Preview the active settings with ``Scene.validate()``.
+  in :doc:`DGTD_migration`. Preview the active settings with ``Scene.validate()``.
   Runs warn when numerical controls are inactive or selected automatically.
   Pass ``strict=True`` to reject inactive settings.
 * Standalone FDTD and DGTD accept ``scene.add(g.Convergence(...))``.
@@ -46,7 +46,7 @@ Matched eigenmode ports
   terminated guide, ``matched=False`` for a physical feed, or a dictionary
   of guide settings. For ordinary volume materials the matched guide uses
   the device-side cross-section. The physical feed can end at a material
-  change or at a standalone domain face. See :doc:`solver_api` for placement
+  change or at a standalone domain face. See :doc:`DGTD_migration` for placement
   and boundary conditions.
 * The FDTD declarations ``VirtualWaveguide`` and ``#virtual_waveguide``
   **will be removed in gprMax 5.0**. They currently

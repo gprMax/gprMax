@@ -12,7 +12,7 @@ Python API
 The :ref:`Python API <input-api>` includes the input file (hash) commands
 and additional features. Choose ``Domain`` for FDTD on a Yee grid or
 ``DGTDDomain`` for DGTD on triangles or tetrahedra. For a shared model,
-:doc:`solver_api` shows how to change the domain, preview settings and
+:doc:`DGTD_migration` shows how to change the domain, preview settings and
 compare the results. The Python API also supports the following workflows.
 
 1. Users can take advantage of the Python language - for instance, the structural elements of Python can be utilised more easily.

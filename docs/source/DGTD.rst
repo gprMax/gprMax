@@ -2,7 +2,7 @@
 Standalone DGTD domains
 ***********************
 
-New to DGTD? Start with :doc:`solver_api` to compare meshes, migrate a
+New to DGTD? Start with :doc:`DGTD_migration` to compare meshes, migrate a
 Yee model and check :ref:`which commands apply <solver-commands>`.
 
 A ``DGTDDomain`` covers the entire model with triangles in two dimensions
@@ -3366,6 +3366,8 @@ time and frequency band.
    0.90% against the same P4 reference. The P2–P3 run used 11,892 active
    field unknowns. Uniform P3 used 13,680 and gave a smaller error of
    0.19%. The P3 cells around the outside cover the absorbing layer.
+
+.. _dgtd-hp-settings:
 
 DGTDHPRefinement
 ----------------

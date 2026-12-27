@@ -2,7 +2,7 @@
 Using a DGTD subgrid
 ********************
 
-Start with :doc:`solver_api` to compare the three meshes and
+Start with :doc:`DGTD_migration` to compare the three meshes and
 :ref:`check which commands belong on each grid <solver-commands>`.
 Choose a subgrid when a local feature needs a fitted mesh and most
 of the domain can stay Cartesian. For a mesh covering the entire
@@ -17,7 +17,8 @@ place :ref:`several patches on one host <dgtd-multiple-patches>`.
 After the first run, try a :ref:`buried pipe survey <dgtd-subgrid-pipe>`,
 a :ref:`horn antenna <dgtd-subgrid-horn>` or a :ref:`plane-wave
 scattering calculation <dgtd-subgrid-plane-wave>`.
-See :ref:`dgtd-args-subgrid` for the constructor and
+See the :ref:`SubGridDGTD arguments <dgtd-args-subgrid>` in
+:doc:`DGTD_API_reference` for patch settings and
 :doc:`DGTD_subgrid_theory` for the field exchange and energy balance.
 The first program is self-contained. Later comparisons use the
 supplied example files.
@@ -494,7 +495,7 @@ The z-directed source excites both Debye poles.
 
 For the CAD version pass
 ``materials={"dielectric": ("transverse", "transverse", "axial")}``
-to ``GmshGeometry``. The :ref:`material argument tables <dgtd-api-reference>`
+to ``GmshGeometry``. The :ref:`material argument tables <dgtd-args-material>`
 list the pole parameters. A DG material can extend to a coupling face.
 
 For a homogeneous conductive medium, return to the
@@ -1050,9 +1051,12 @@ common selection requires fixed geometry.
 Reading the forecast and output
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The geometry preview writes one ``.dgtd.scan.json`` file alongside the
-numbered mesh outputs. The forecast covers the requested shot range,
-including a restart specified by ``i``. Shot numbers start at one.
+For a fixed-geometry scan, the geometry preview writes one forecast
+per patch alongside the numbered mesh outputs. A single patch produces
+``survey.dgtd.scan.json`` in the example above. With two patches named
+``near`` and ``far``, read ``survey.dgtd.near.scan.json`` and
+``survey.dgtd.far.scan.json``. Each forecast covers the requested shot
+range, including a restart specified by ``i``. Shot numbers start at one.
 
 * ``clear_rows`` counts the largest number of exterior rows that leave
   the nearest host source or terminal outside the expanded box. A
@@ -1075,7 +1079,8 @@ including a restart specified by ``i``. Shot numbers start at one.
   with minimum source clearance. ``common_profile`` is the widest
   eligible choice shared by all shots.
 
-In each HDF5 file, inspect ``/dgtd`` attributes
+In each HDF5 file, open ``/dgtd`` for a single patch or ``/dgtd/<id>``
+for :ref:`several patches <dgtd-multiple-patches>`. Inspect the attributes
 ``interface_matching_requested``, ``interface_matching`` and
 ``interface_matching_reason`` for the request, actual profile and
 selection reason. Multi-shot ``"auto-scan"`` solves also record
@@ -1333,6 +1338,10 @@ Mie reference as the :ref:`standalone calculation <dgtd-sphere>`.
 
    The subgrid calculation measures on the Yee grid. Its error includes
    propagation through the coupling surface and the host grid.
+
+To check the error introduced by the exterior grid, see the
+:ref:`high-accuracy sphere comparison <solver-sphere-comparison>`. It
+halves the host spacing while keeping the patch mesh settings fixed.
 
 Vary the order and matching profile
 -----------------------------------

@@ -3,6 +3,7 @@
 import ast
 import csv
 import inspect
+import re
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from gprMax.toolboxes.GPRAntennaModels.GSSI import antenna_like_GSSI_400, antenn
 from gprMax.toolboxes.GPRAntennaModels.MALA import antenna_like_MALA_1200
 
 pytestmark = pytest.mark.unit
+DOCS = Path(__file__).resolve().parents[1] / "docs/source"
 
 
 COMMANDS = [
@@ -24,7 +26,7 @@ COMMANDS = [
 
 @pytest.fixture(scope="module")
 def solver_comparison():
-    table = Path(__file__).resolve().parents[1] / "docs/source/_includes/solver_api.csv"
+    table = DOCS / "_includes/solver_api.csv"
     with table.open(encoding="utf-8", newline="") as stream:
         rows = list(csv.DictReader(stream))
     assert len({row["Public name"] for row in rows}) == len(rows)
@@ -57,6 +59,47 @@ def test_solver_comparison_covers_public_api(solver_comparison):
         else:
             allowed.update(getattr(obj, "_allowed_kwargs", None) or ())
             assert row["Accepted keyword names"] == ", ".join(sorted(allowed)), name
+
+
+def test_dgtd_reference_covers_solver_comparison(solver_comparison):
+    """Keep the shorter on-page tables consistent with the downloadable map."""
+    source = (DOCS / "DGTD_API_reference.rst").read_text(encoding="utf-8")
+    columns = ("Standalone 3D", "Standalone 2D", "Yee host", "Patch 3D", "Patch 2D")
+    labels = {
+        "Accepted": "Yes", "Restricted": "Check", "Rejected": "No",
+        "Ignored": "Ignored", "Nested": "Option", "N/A": "—",
+    }
+    published = {}
+    for table in source.split(".. csv-table::")[1:]:
+        options, data = table.split("\n\n", 2)[:2]
+        assert ":header: Python name, 3D DG, 2D DG, Yee host, 3D patch, 2D patch" in options
+        for link, *cells in csv.reader(data.splitlines(), skipinitialspace=True):
+            # Shared commands link to the Python signature, DGTD controls to a section.
+            name = link.split("`")[1].lstrip(".").split()[0]
+            assert name not in published
+            published[name] = cells
+    for name, row in solver_comparison.items():
+        if all(row[col] == "N/A" for col in columns):
+            # Study inputs and result types are described outside the placement tables.
+            assert f":py:obj:`.{name}`" in source
+        else:
+            assert published.pop(name) == [labels[row[col]] for col in columns], name
+    assert not published
+
+
+def test_dgtd_constructor_argument_tables(solver_comparison):
+    """Check keyword coverage independently of the examples' chosen arguments."""
+    reference = (DOCS / "DGTD_API_reference.rst").read_text(encoding="utf-8")
+    for name, row in solver_comparison.items():
+        if row["Area"] != "DGTD controls":
+            continue
+        # The hp policy table is shared with the worked refinement examples.
+        source = (DOCS / "DGTD.rst").read_text(encoding="utf-8") if name == "DGTDHPRefinement" else reference
+        section = source.split(f"\n{name}\n---", 1)[1]
+        table = section.split(".. list-table::", 1)[1].split("\n\n", 2)[1]
+        fields = re.findall(r"^   \* - (.+)$", table, re.MULTILINE)
+        documented = set(re.findall(r"``(\w+)``", " ".join(fields)))
+        assert documented == set(inspect.signature(getattr(gprMax, name)).parameters), name
 
 
 @pytest.mark.parametrize("column", ["FDTD", "Yee host", "Standalone 3D", "Standalone 2D"])
@@ -236,8 +279,7 @@ def test_study_overrides_reject_unknown_keywords_before_build(value, study_type)
 
 
 def test_filename_collision_warning_is_shared_by_all_references():
-    docs = Path(__file__).resolve().parents[1] / "docs/source"
     include = ".. include:: _includes/geometry_output_filenames.rstinc"
     for name in ("input_api.rst", "input_hash_cmds.rst", "output.rst"):
-        assert include in (docs / name).read_text()
-    assert "without confirmation" in (docs / "_includes/geometry_output_filenames.rstinc").read_text()
+        assert include in (DOCS / name).read_text()
+    assert "without confirmation" in (DOCS / "_includes/geometry_output_filenames.rstinc").read_text()

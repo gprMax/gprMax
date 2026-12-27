@@ -28,9 +28,10 @@ GUIDES = ROOT / "docs" / "source"
         pytest.param("DGTD", "dgtd-planar-pulse", ["planar.h5"], marks=pytest.mark.slow),
         ("DGTD_subgrid", None, ["sphere_native.h5"]),
         ("DGTD_subgrid", "dgtd-scan", ["survey.dgtd.scan.json"]),
-        ("solver_api", None, ["cells.vtkhdf", "dgtd.dgtd.vtkhdf", "coupled.dgtd.vtkhdf"]),
+        ("DGTD_API_reference", None, []),
+        ("DGTD_migration", None, ["cells.vtkhdf", "dgtd.dgtd.vtkhdf", "coupled.dgtd.vtkhdf"]),
         pytest.param(
-            "solver_api",
+            "DGTD_migration",
             "solver-shared-model",
             ["yee.h5", "dgtd.h5", "coarse_yee.h5", "coarse_dgtd.h5"],
             marks=pytest.mark.slow,
@@ -38,7 +39,7 @@ GUIDES = ROOT / "docs" / "source"
     ],
 )
 def test_first_program_is_self_contained(guide, section, outputs, tmp_path):
-    if guide.lower().startswith("dgtd") or guide == "solver_api":
+    if guide.lower().startswith("dgtd"):
         pytest.importorskip("gmsh")
     source = (GUIDES / f"{guide}.rst").read_text(encoding="utf-8")
     if section:
@@ -58,14 +59,19 @@ def test_first_program_is_self_contained(guide, section, outputs, tmp_path):
     # when another editable installation exists in the development environment.
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(ROOT), env.get("PYTHONPATH"))))
-    subprocess.run([sys.executable, str(script)], cwd=tmp_path, env=env, check=True)
+    result = subprocess.run(
+        [sys.executable, str(script)], cwd=tmp_path, env=env, check=True, text=True, stdout=subprocess.PIPE
+    )
+    if guide == "DGTD_API_reference":
+        assert "geometry_order=3" in result.stdout
+        assert "field_order=3" in result.stdout
     for name in outputs:
         assert (tmp_path / name).stat().st_size > 0
     if section == "dgtd-scan":
         shots = json.loads((tmp_path / outputs[0]).read_text())["shots"]
         assert [shot["clear_rows"] for shot in shots] == [4, 3, 2]
         assert [shot["profile"] for shot in shots] == ["broadband", "compact", "none"]
-    if guide == "solver_api" and section is None:
+    if guide == "DGTD_migration" and section is None:
         with h5py.File(tmp_path / "cells.vtkhdf") as cells:
             assert cells["VTKHDF/CellData/Material"].shape == (1, 30, 40)
         for filename, size in [("dgtd.dgtd.vtkhdf", [0.16, 0.12]), ("coupled.dgtd.vtkhdf", [0.064, 0.064])]:
