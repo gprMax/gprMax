@@ -29,6 +29,28 @@ def _rectangle(occ, cad, a, b, axis):
 
 def _solid(occ, cad, kind, p, axis, plane):
     """Reduce an invariant extrusion to a sheet or an opaque segment."""
+    if kind == "CylindricalSector":
+        if (
+            p["normal"].lower() != "xyz"[axis]
+            or not np.isposinf(p["extent2"])
+            or not p["extent1"] > -np.inf
+            or not np.all(np.isfinite([p["ctr1"], p["ctr2"], p["r"]]))
+        ):
+            raise ValueError("A planar sector needs finite coordinates and invariant extrusion")
+        return cad.cylindrical_sector(occ, dict(p, extent1=plane, extent2=plane))
+    if kind == "Ellipsoid":
+        center = np.array(p["p1"], dtype=float)
+        radii = np.array([p[k] for k in ("xr", "yr", "zr")], dtype=float)
+        if center.shape != (3,) or np.isnan(center[axis]):
+            raise ValueError("A planar ellipse requires a three-component centre")
+        center[axis] = plane
+        if not np.isfinite([center, radii]).all() or np.any(radii <= 0):
+            raise ValueError("A planar ellipse requires finite coordinates and positive semiaxes")
+        # OpenCASCADE requires the first radius to be the major one.
+        major, minor = sorted((i for i in range(3) if i != axis), key=lambda i: -radii[i])
+        return 2, occ.addDisk(
+            *center, radii[major], radii[minor], zAxis=np.eye(3)[axis], xAxis=np.eye(3)[major]
+        )
     if kind not in ("Box", "Triangle", "Cylinder", "Plate"):
         raise ValueError(f"Unsupported planar DGTD solid {kind}")
     count = 3 if kind == "Triangle" else 2
@@ -67,7 +89,19 @@ def _partition(model, axis, bounds, solids, planes, outer, impedance_walls=(), s
     labels, tools = ["free_space"], []
     opaque = {"pec", "pmc", *impedance_walls}
     for kind, p in solids:
-        entity = _solid(occ, cad, kind, p, axis, lo[axis])
+        if kind == "Grass":
+            for blade in _load("terrain_cad").grass(
+                occ, p, cad.polygon, invariant=axis, plane=lo[axis]
+            ):
+                tools.append(blade)
+                labels.append("grass")
+            continue
+        if kind == "FractalBox":
+            entity = _load("terrain_cad").build(
+                occ, p, cad.polygon, invariant=axis, plane=lo[axis]
+            )
+        else:
+            entity = _solid(occ, cad, "Box" if kind == "Water" else kind, p, axis, lo[axis])
         if entity[0] == 1 and p["material_id"] not in opaque:
             raise ValueError("A 2D DGTD Plate requires an opaque boundary law")
         tools.append(entity)
@@ -305,6 +339,9 @@ def _extract(gmsh, options, report):
         _load("step_cad").measure(
             model, options["solid_cad"]["step"], 2, degree, tri_kind, determinants
         )
+    solids = (options["solid_cad"] or {}).get("solids", ())
+    if any(kind == "FractalBox" for kind, _ in solids):
+        _load("terrain_cad").label_cells(model, solids, 2, tri_kind, options["axis"])
     ids, xyz, _ = model.mesh.getNodes()
     order = np.argsort(ids)
     tri, labels = _cells(model, 2, tri_kind, ids[order])

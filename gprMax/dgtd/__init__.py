@@ -144,11 +144,15 @@ class _RegionSpec:
     geometry_order: str | int = "auto"
     mode: Mode2DGeometry | None = None
     receiver_trace: str = "lowest"
+    virtual_lines: dict = field(default_factory=dict)
+    precision: str = "native"
 
     def __post_init__(self):
         object.__setattr__(self, "origin", _geometry_origin(self.origin))
         _validate_geometry_order(self.geometry_order)
         _validate_receiver_trace(self.receiver_trace, self.mode)
+        if self.precision == "mixed" and self.time_integrator in SUBGRID_INTEGRATORS:
+            raise ValueError("Mixed DGTD precision requires a standalone domain")
         if (
             isinstance(self.order, bool)
             or not isinstance(self.order, Integral)

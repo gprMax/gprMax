@@ -291,7 +291,7 @@ class ExcitationFile(GridUserObject):
             if any(x.ID == waveformID for x in grid.waveforms):
                 raise ValueError(f"Waveform with ID {waveformID} already exists")
             w = WaveformUser()
-            w.ID = waveformID
+            w.ID = str(waveformID)  # Native strings are portable HDF5 attributes.
             w.type = "user"
 
             # Select correct column of waveform values depending on array shape
@@ -1078,7 +1078,8 @@ class NetworkExcitation(GridUserObject):
 class VoltageSource(GridUserObject):
     """Specifies a voltage source at an electric field location.
 
-    In a 3-D model the source also owns an automatic terminal monitor. A hard
+    In a 3-D or planar DGTD model the source also owns an automatic terminal monitor.
+    A hard
     source on a domain-minimum transverse boundary remains a valid source, but
     cannot provide that port output because its complete Ampere loop lies
     partly outside the grid.
@@ -1163,7 +1164,7 @@ class VoltageSource(GridUserObject):
         if self._monitor is None or self._monitor.result is None:
             raise RuntimeError(
                 "VoltageSource port result is not available until a supported "
-                "3-D model has solved"
+                "3-D or DGTD model has solved"
             )
         return self._monitor.result
 
@@ -2964,6 +2965,10 @@ class EigenmodePort(GridUserObject):
         symmetry: DGTD aperture symmetry. "auto" checks the rim and material
             distribution. Require "C1", "Cs", "Cn" or "Cnv" with integer n >= 2,
             or None to disable symmetry-assisted pairing.
+        open_aperture (bool): For an open DG guide, solve on an interior
+            window with auxiliary PEC truncation in the modal solve only.
+            Enables full mesh and wider-window checks. Leave room for a
+            window 1.5 times as wide. Terminate the domain separately.
         pml_backing (float): DG-only axial PML thickness in metres behind the reference plane.
         launch_offset (float): Distance in metres behind the DG reference
             plane at which the incident wave is launched. Defaults to 0.4 times
@@ -2988,6 +2993,7 @@ class EigenmodePort(GridUserObject):
             "element_order",
             "symmetry",
             "pml_backing",
+            "open_aperture",
             "launch_offset",
             "modes",
             "p1",
@@ -3003,6 +3009,16 @@ class EigenmodePort(GridUserObject):
     def __init__(self, **kwargs):
         if kwargs.get("mode_solver", "cpu") not in ("cpu", "cuda"):
             raise ValueError("EigenmodePort mode_solver must be 'cpu' or 'cuda'")
+        if "open_aperture" in kwargs and not isinstance(kwargs["open_aperture"], (bool, np.bool_)):
+            raise ValueError("open_aperture must be a boolean")
+        if kwargs.get("open_aperture"):
+            if "pml_backing" in kwargs:
+                raise ValueError("An open DG port uses domain termination, without pml_backing")
+            if kwargs.setdefault("verification", "full") != "full":
+                raise ValueError("An open DG port requires full verification")
+            offset = float(kwargs.get("launch_offset", 0))
+            if not np.isfinite(offset) or offset < 0:
+                raise ValueError("launch_offset must be a finite, nonnegative distance in metres")
         if "pml_backing" in kwargs:
             width = float(kwargs["pml_backing"])
             if not np.isfinite(width) or width <= 0:
@@ -3018,6 +3034,7 @@ class EigenmodePort(GridUserObject):
             raise ValueError(f"{self.params_str()} requires one preceding EigenmodeBand.")
         dg_options = {
             "pml_backing",
+            "open_aperture",
             "launch_offset",
             "element_order",
             "symmetry",
@@ -3138,7 +3155,7 @@ class EigenmodePort(GridUserObject):
 
 
 class VirtualWaveguide(GridUserObject):
-    """Terminate an eigenmode port with a bidirectionally coupled FDTD guide.
+    """Terminate an eigenmode port with a bidirectionally coupled Yee or DG guide.
 
     The guide repeats the material cross-section at the referenced
     :class:`EigenmodePort`, couples both E and H fields at its aperture, and
@@ -3262,8 +3279,9 @@ class EigenmodeExcitation(GridUserObject):
         delay_s: True time delay in seconds, applied as
             ``exp(-1j * 2*pi*f*delay_s)``.
         plot_waveform (bool or None): ``True`` writes this drive's waveform and
-            DFT plot (PNG file), ``False`` suppresses it; ``None`` writes it only
-            for geometry-only runs (default None).
+            DFT plot (PNG file). ``False`` suppresses it. The default ``None``
+            enables plots for geometry-only Yee runs. Set ``True`` explicitly
+            on DGTD so that short geometry previews can omit the time record.
         frequency (float): Accepted but not used by this object: the modal-solve
             frequencies (Hz) come from the port's ``anchors``.
         frequencies (sequence of floats): Accepted but not used by this object:
@@ -4138,6 +4156,8 @@ class Rx(GridUserObject):
         id: optional string used as identifier for receiver.
         outputs: optional list of outputs for receiver. It can be any
                     selection from Ex, Ey, Ez, Hx, Hy, Hz, Ix, Iy, or Iz.
+        current_loop: DGTD only. Full rectangular loop widths in metres for
+            current outputs, given as one number or three x/y/z dimensions.
     """
 
     @property
@@ -4153,8 +4173,13 @@ class Rx(GridUserObject):
         p1: Tuple[float, float, float],
         id: Optional[str] = None,
         outputs: Optional[List[str]] = None,
+        *,
+        current_loop=None,
     ):
         super().__init__(p1=p1, id=id, outputs=outputs)
+        self.current_loop = current_loop
+        if current_loop is not None:
+            self.kwargs["current_loop"] = current_loop
         # TODO: Can this be removed?
         self.constructor = RxUser
 
@@ -4163,6 +4188,8 @@ class Rx(GridUserObject):
         self.outputs = outputs
 
     def _create_receiver(self, grid: FDTDGrid, coord: npt.NDArray[np.int32]) -> RxUser:
+        if self.current_loop is not None:
+            raise ValueError("Rx current_loop is only available on DGTD meshes")
         r = RxUser()
         r.coord = coord
         r.coordorigin = coord

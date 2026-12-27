@@ -63,7 +63,9 @@ class MatchingScan:
         if sim.geometry_only:
             output = model.output_file_path
             base = output.name.removesuffix(model.appendmodelnumber)
-            path = output.with_name(base + ".dgtd.scan.json")
+            from .patches import suffix
+
+            path = output.with_name(base + ".dgtd" + suffix(grid) + ".scan.json")
         return cls(models, sim.study, path)
 
     def __init__(self, models, study, path):

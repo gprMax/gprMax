@@ -65,6 +65,13 @@ class Scene:
         self.subgrid_objects: List[SubGridUserBase] = []
         self.dgtd_domain: DGTDDomain | None = None
         self.dgtd_region: SubGridDGTD | None = None
+        self.additional_dgtd_regions: list[SubGridDGTD] = []
+
+    @property
+    def dgtd_regions(self):
+        if self.dgtd_region is None:
+            return ()
+        return (self.dgtd_region, *self.additional_dgtd_regions)
 
     def add(self, user_object: UserObject | DGTDDomain | SubGridDGTD):
         """Add the user object to the scene.
@@ -79,9 +86,14 @@ class Scene:
                 raise ValueError("A standalone DGTD domain must be the sole domain in its Scene")
             self.dgtd_domain = user_object
         elif isinstance(user_object, SubGridDGTD):
-            if self.dgtd_region is not None or self.dgtd_domain is not None:
-                raise ValueError("A main Yee grid supports one DGTD subgrid")
-            self.dgtd_region = user_object
+            if self.dgtd_domain is not None:
+                raise ValueError("A standalone DGTD domain cannot own subgrids")
+            if any(region.id == user_object.id for region in self.dgtd_regions):
+                raise ValueError(f"Duplicate subgrid ID {user_object.id!r} in Scene")
+            if self.dgtd_region is None:
+                self.dgtd_region = user_object
+            else:
+                self.additional_dgtd_regions.append(user_object)
         elif isinstance(user_object, SubGridUserBase):
             if self.dgtd_domain is not None:
                 raise ValueError("A standalone DGTD domain cannot own Yee subgrids")
@@ -101,7 +113,12 @@ class Scene:
         """Validate the Scene's execution requirement and output namespace."""
         if self.subgrid_objects and not enabled:
             raise ValueError("Scene contains subgrids; run with subgrid=True (CPU or CUDA).")
-        identifiers = {self.dgtd_region.id} if self.dgtd_region is not None else set()
+        identifiers = set()
+        for region in self.dgtd_regions:
+            validate_subgrid_id(region.id)
+            if region.id in identifiers:
+                raise ValueError(f"Duplicate subgrid ID {region.id!r} in Scene")
+            identifiers.add(region.id)
         for subgrid in self.subgrid_objects:
             identifier = subgrid.kwargs.get("id")
             validate_subgrid_id(identifier)
@@ -251,7 +268,7 @@ class Scene:
         return objects
 
     def process_multi_use_objects(self, model: Model):
-        host_children = self.dgtd_region.host_children if self.dgtd_region is not None else []
+        host_children = [child for region in self.dgtd_regions for child in region.host_children]
         self.build_grid_objects([*self.grid_objects, *host_children], model.G)
         self.build_output_objects(self.output_objects, model, model.G)
         self.build_model_objects(self.subgrid_objects, model)
@@ -399,6 +416,11 @@ class Scene:
                     "metal",
                 ):
                     raise ValueError("DGTD coupling requires a single CPU, CUDA or Metal grid")
+                if self.additional_dgtd_regions:
+                    if any(r.solver.mesh_refinement for r in self.dgtd_regions):
+                        raise ValueError("DGTD pilot refinement requires one coupled region")
+                    if getattr(config.sim_config.study, "type", None) == "eigenmode":
+                        raise ValueError("EigenmodeStudy requires one coupled DGTD region")
                 if self.dgtd_region.solver.mesh_refinement and not config.sim_config.geometry_only:
                     from gprMax.dgtd.refinement import pilot_template
 
@@ -410,8 +432,11 @@ class Scene:
             # Process commands that can only have a single instance
             self.process_single_use_objects(model)
             if self.dgtd_region is not None:
-                self.dgtd_region.attach(
+                from gprMax.dgtd.patches import attach_regions
+
+                attach_regions(
                     model.G,
+                    self.dgtd_regions,
                     config.sim_config.general["solver"],
                     (*self.grid_objects, *self.output_objects),
                     host_mode=config.get_model_config().mode,

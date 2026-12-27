@@ -65,10 +65,15 @@ def _grid_group(output, grid_path="/"):
     return output[path]
 
 
+def _native_grid(path):
+    path = path.strip("/")
+    return path == "dgtd" or path.startswith("dgtd/")
+
+
 def _receiver_count(grid):
     if "nrx" in grid.attrs:
         return int(grid.attrs["nrx"])
-    if grid.name == "/dgtd" or (grid.name == "/" and "dgtd" in grid):
+    if _native_grid(grid.name) or (grid.name == "/" and "dgtd" in grid):
         return len(grid.get("rxs", {}))
     return 0
 
@@ -170,13 +175,16 @@ def _output_grid_paths(output):
     # Keep the DG metadata namespace even if only host probes recorded data.
     # Standalone DG also writes its source locations under /dgtd.
     if "dgtd" in output:
-        paths.append("dgtd")
+        if "patch_count" in output["dgtd"].attrs:
+            paths.extend(f"dgtd/{name}" for name in output["dgtd"])
+        else:
+            paths.append("dgtd")
     return paths
 
 
 def _trace_parameters(grid):
     """Read the output clock independently of a local integrator's fine step."""
-    native = grid.name == "/dgtd"
+    native = _native_grid(grid.name)
     attrs = grid.file.attrs if native else grid.attrs
     result = {}
     for key in ("Iterations", "dt"):
@@ -197,7 +205,7 @@ def _trace_parameters(grid):
 
 def _guard_dgtd_deletion(output, grid_paths):
     """A trace merge cannot replace a mesh, field solution or spectral result."""
-    if "dgtd" not in grid_paths:
+    if not any(_native_grid(path) for path in grid_paths):
         return
     copied = set()
     for path in grid_paths:
@@ -457,7 +465,7 @@ def _validate_grid(reference, candidate, grid_path, filename):
         if not _values_equal(value, other[attribute]):
             raise ValueError(f"Inconsistent {attribute} for grid {grid_path or '/'} in {filename}")
 
-    if grid_path == "dgtd":
+    if _native_grid(grid_path):
         for key in DG_GRID_ATTRIBUTES:
             if not _values_equal(reference.attrs.get(key), candidate.attrs.get(key)):
                 raise ValueError(f"Inconsistent DGTD {key} in {filename}")
@@ -646,7 +654,7 @@ def _create_trace_metadata(destination_grid, reference_grid, outputfiles):
         data=np.asarray([path.name for path in outputfiles], dtype=object),
         dtype=string_dtype,
     )
-    if reference_grid.name == "/dgtd":
+    if _native_grid(reference_grid.name):
         _dg_columns(metadata, reference_grid, DG_SHOT_ATTRIBUTES, len(outputfiles))
 
     for path in _position_group_paths(reference_grid):
@@ -666,7 +674,7 @@ def _write_trace_metadata(destination_grid, source_grid, index, filename, receiv
     """Write acquisition positions for one B-scan column."""
 
     metadata = destination_grid["trace_metadata"]
-    if source_grid.name == "/dgtd":
+    if _native_grid(source_grid.name):
         for key in DG_SHOT_ATTRIBUTES:
             if key in source_grid.attrs:
                 metadata[key][index] = source_grid.attrs[key]
@@ -854,7 +862,9 @@ def merge_files(outputfiles, merged_outputfile=None, removefiles=False):
             for grid_path in grid_paths:
                 source_grid = _grid_group(reference, grid_path)
                 destination_grid = merged.require_group(grid_path) if grid_path else merged
-                if grid_path == "dgtd":
+                if _native_grid(grid_path):
+                    if grid_path.startswith("dgtd/"):
+                        merged["dgtd"].attrs["patch_count"] = reference["dgtd"].attrs["patch_count"]
                     # Mesh statistics and matching settings from one input
                     # cannot describe the entire scan.
                     for key in (

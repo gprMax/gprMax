@@ -68,7 +68,7 @@ class YeeCoupling2D(YeeCoupling):
 
         axes = list(self.active_axes)
         dl = np.asarray(grid.dl)[axes]
-        corners = op.xyz / dl
+        corners = op.xyz[: op.physical_count] / dl
         bounds = np.array([corners.min((0, 1)), corners.max((0, 1))])
         if not np.allclose(bounds, np.rint(bounds), atol=1e-8, rtol=0):
             raise ValueError("DGTD outer rectangle must lie on Yee grid lines")

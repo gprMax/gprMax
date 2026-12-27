@@ -157,11 +157,11 @@ surface in homogeneous lossless material.
 Placing and meshing the box
 ===========================
 
-#. Place a single DGTD subgrid on the main Yee scene. Align every box
+#. Add each DGTD subgrid to the main Yee scene with a distinct ID. Align every box
    face with a host grid plane. In the sphere example the faces at
    36 and 48 mm lie on host planes 12 and 16.
 #. Use either a homogeneous isotropic background or
-   :ref:`two layers separated by a grid plane <dgtd-layers>`
+   :ref:`layers separated by parallel grid planes <dgtd-layers>`
    at the interface. Electric and magnetic conductivities must be finite
    and nonnegative. For a dispersive background use the same material
    law on all DG elements touching a coupling face. Inside the box
@@ -306,15 +306,31 @@ Experimental support covers one family of Debye, Lorentz or Drude
 electric poles per homogeneous background. The high-frequency permittivity,
 permeability, conductivities and all pole parameters must agree across
 every face. A scatterer wholly inside the DG volume can have a different
-law. Keep material transitions and averaged Yee samples off a dispersive
-interface.
+law. With a :ref:`stack of layers <dgtd-layers>`, match the full law
+separately on each slab and keep host material averaging enabled.
 For a dispersive background both ``"auto"`` and ``"none"`` retain geometric
 Whitney coupling and advance polarization on each shared electric edge.
 The fitted spatial profiles exclude dispersive media, even when ``er``
 and ``se`` coincide with a conductive calibration.
 
-The lossless-medium requirements for TF/SF injection and near-to-far-field
-surfaces still apply.
+For the background assumptions used by the source and the observation
+surface see :ref:`dgtd-scattered-plane-wave`.
+
+Several regions on one grid
+----------------------------
+
+Run ``python -m examples.features.subgrids.dgtd_patches`` to place two
+separate inserts on a common Yee grid. Each insert has its own operators,
+local time steps and receivers. The host advances once per time step.
+Allow a clear gap larger than the sum of the two selected exterior widths,
+including the matching rows. Use ``interface_matching="none"`` for a
+one-cell exterior on each side when wider matching profiles would overlap.
+Pilot mesh refinement and EigenmodeStudy require a single insert.
+
+With several inserts the HDF5 groups are ``/dgtd/<id>``, for example
+``/dgtd/near/rxs/rx1/Ez``. Pass that grid path to the trace reader.
+Geometry previews have names such as ``run.dgtd.near.vtkhdf``. A single
+insert retains the original ``/dgtd`` group and filenames.
 
 .. _dgtd-subgrid-integrator:
 

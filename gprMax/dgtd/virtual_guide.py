@@ -42,10 +42,6 @@ def configurations(objects):
             raise ValueError(f"DG VirtualWaveguide requires a unique existing port, got {port}")
         if "pml_backing" in ports[port]:
             raise ValueError("Choose either VirtualWaveguide or physical pml_backing for one port")
-        if spec.profile_id is not None:
-            raise ValueError(
-                "DG VirtualWaveguide uses its native Cartesian PML; named Yee PML profiles are unavailable"
-            )
         guides[port] = (ports[port], spec.length_cells, spec.pml_cells, spec.source_clearance_cells)
     return guides
 

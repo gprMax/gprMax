@@ -342,6 +342,9 @@ def extract(
             module.step_module().measure(
                 gmsh.model, solid_cad["step"], 3, degree, kinds[0], minimum
             )
+        solids = (solid_cad or {}).get("solids", ())
+        if any(kind == "FractalBox" for kind, _ in solids):
+            module.step_module("terrain_cad").label_cells(gmsh.model, solids, 3, kinds[0])
         node_ids, coordinates, _ = gmsh.model.mesh.getNodes()
         if not np.isfinite(coordinates).all():
             raise ValueError("Nonfinite Gmsh mesh coordinates")

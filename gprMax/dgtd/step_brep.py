@@ -37,7 +37,8 @@ def export_parts(directory):
     # A fresh STEPCAF reader normalises file units to millimetres by default.
     cfg = parser.ParserConfig(
         force_units_to_metres=False,
-        rotate_about="origin",
+        rotate_about="bbox_global" if options.get("rotate_about") == "bbox" else "origin",
+        rotate_order=options.get("rotate_order", "xyz"),
         enable_global_rotation=any(options["rotate_deg"]),
         rotate_deg=options["rotate_deg"],
     )

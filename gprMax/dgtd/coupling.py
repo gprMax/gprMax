@@ -145,6 +145,7 @@ class YeeCoupling:
         er, se = background.er, background.se
         if self.layer is not None:
             self._edge_media, er, se = self.layer.staggered(grid, self.edge_ids, magnetic=False)
+            self.electric_poles = self.layer.edge_poles(grid, self._edge_media)
         eps = eps0 * er
         # The clipped fraction multiplies loss and storage equally.
         self.electric_loss = se / eps
@@ -194,7 +195,7 @@ class YeeCoupling:
                     coord = [i + (span.start or 0) for i, span in zip(index, face)]
                     raise _InterfaceConflict(
                         f"The DGTD subgrid requires a homogeneous outer layer of Yee cells "
-                        f"({halo} cells deep) or one continuous grid-aligned layer boundary. "
+                        f"({halo} cells deep) or continuous grid-aligned layer boundaries. "
                         f"Found {_material_at(grid, tags[index], coord)}"
                     )
         shared = (
@@ -327,7 +328,6 @@ class YeeCoupling:
     def _resolve_matching(self, grid, op, background, cubic, start, stop):
         """Resolve the entire footprint before transforming either exchange map."""
         if self.layer is not None:
-            self.electric_poles = np.empty((0, 6))
             candidates, reason = self.layer.matching(self.requested_profile)
             self._select_storage(grid, candidates, reason, start, stop, YeeStorage)
             return

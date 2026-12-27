@@ -78,10 +78,18 @@ bounds in the original CAD frame, the occurrence path, its 3 by 4 placement
 matrix (translation in millimetres), the source of the name and its
 confidence. Check the assignments against the CAD model before meshing.
 
-* Use one STEP assembly per region. The reader normalizes STEP file units
-  to millimetres. Set ``rotate_deg=(rx, ry, rz)`` for successive rotations
-  about x, y and z around the CAD origin. Place that origin with ``origin``
-  in global metres. All included shapes must fit inside the DG region.
+* Call ``region.add(g.STEPGeometry(...))`` once for each assembly or
+  placement. Each instance can use a different file, placement and
+  assignment table. Keep one cache directory and, in 2D, one global
+  section coordinate for the mesh. The assembled solids are fragmented
+  together so their shared faces conform. Repeated placements have
+  separate entries in the STEP preview report.
+* The reader normalizes STEP file units to millimetres. Set
+  ``rotate_deg=(rx, ry, rz)`` for rotations around the CAD origin in
+  ``rotate_order="xyz"`` order. Any permutation of these axes is valid.
+  Set ``rotate_about="bbox"`` for the global assembly bounding-box centre.
+  Apply the final translation with ``origin`` in global metres. All
+  included shapes must fit inside the DG region.
 * Use the STEPtoVoxel assignment CSV, including excluded rows, or a dictionary
   mapping **every** unique component name to a material ID or ``None``.
   Names use the toolbox's identifier normalization. Parts identified only

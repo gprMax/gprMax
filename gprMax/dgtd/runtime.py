@@ -41,8 +41,19 @@ def _local_materials(grid, region):
         region.children, [m.ID for m in materials] + list(grid.surface_impedance_models)
     ):
         obj.build(local)
+    from gprMax.user_objects.cmds_multiuse import MaterialDensity
+
+    from .terrain import prepare_materials
+    from .user_objects import mixing_types
+
     for obj in region.bulk_children:
-        obj.build(local)
+        if not isinstance(obj, (*mixing_types(), MaterialDensity)):
+            obj.build(local)
+    if getattr(grid, "dgtd", None) is not None:
+        prepare_materials(grid.dgtd, local, region.bulk_children, getattr(grid, "mixingmodels", ()))
+    for obj in region.bulk_children:
+        if isinstance(obj, MaterialDensity):
+            obj.build(local)
     return local.materials
 
 
@@ -76,6 +87,8 @@ class DGGeometry:
             geometry.op,
             grid.dt,
             config.get_model_config().output_file_path,
+            preview=(grid.iterations, {w.ID: w for w in grid.waveforms}, region.id)
+            if config.sim_config.geometry_only else None,
         )
         return geometry
 
@@ -111,6 +124,7 @@ class DGGeometry:
     def bind_interface(self, grid):
         """Build the coupling and its clock on the existing tetrahedral mesh."""
         from .lts import backing_jump_limit, verlet_strides
+        from .pml_profiles import Profiles
         from .vector_port import backing_profile
 
         spec, region, op = grid.dgtd, grid.dgtd_region, self.op
@@ -126,6 +140,7 @@ class DGGeometry:
         # Reserve room for the DG volume curl as well as the shared edges.
         # All subgrid integrators advance the edge subsystem on the fine clock.
         edge_dt_limit = spec.courant / edge_omega
+        op.pml_profiles = Profiles(region.runtime_children)
         peak, fast = backing_profile(op, region.runtime_children)
         limit = min(op.dt_limit, edge_dt_limit, backing_jump_limit(op, fast))
         if peak.any():
@@ -260,6 +275,7 @@ class DGTDRuntime:
         volume, edges = state[: op.size], state[op.size :]
         edge_rhs = rhs[op.size :]
         self.ports = self.ntff = None
+        self.absorption = ()
         self.incident = []
         dipoles = []
         self.pilot = getattr(grid, "dgtd_pilot", None)
@@ -278,12 +294,14 @@ class DGTDRuntime:
             from gprMax.user_objects import cmds_multiuse as multi
             from gprMax.user_objects import cmds_output as output
 
+            from .absorption import bind_absorption
             from .field_monitors import FieldMonitors
             from .native_ntff import NativeNTFF
             from .native_ports import NativePorts
             from .plane_wave import bind_plane_waves
 
             children = geometry.children
+            self.modal_region_id = region.id
             self.ports = NativePorts(
                 children,
                 op,
@@ -330,6 +348,10 @@ class DGTDRuntime:
                 grid.iterations * grid.dt,
                 pml_nodes=absorber_nodes,
             )
+            if self.pilot is None:
+                self.absorption = bind_absorption(
+                    op, children, grid, self.incident, self.dt, pml_nodes=absorber_nodes, host=grid
+                )
             self.ntff = NativeNTFF(
                 op,
                 children,
@@ -636,6 +658,8 @@ class DGTDRuntime:
             self.ntff.record(self.native_fields, t)
         if self.field_monitors is not None:
             self.field_monitors.sample(self.native_fields, index)
+        for request in self.absorption:
+            request.sample(self.native_fields, index)
         self.sample_count += 1
 
     def _finish_native(self):
@@ -647,7 +671,12 @@ class DGTDRuntime:
         try:
             with h5py.File(output, "w") as h5:
                 if self.ports is not None:
-                    self.ports.write_hdf5(h5)
+                    prefix = config.get_model_config().output_file_path
+                    self.ports.write_hdf5(
+                        h5, output_prefix=prefix.with_name(f"{prefix.name}_{self.modal_region_id}")
+                    )
+                for request in self.absorption:
+                    request.write(h5, self.sample_count)
                 if self.field_monitors is not None:
                     self.field_monitors.write(h5)
                 if self.ntff is not None:
@@ -671,6 +700,7 @@ class DGTDRuntime:
             action()
         sampling = (
             self.ports is not None or self.ntff is not None or self.field_monitors is not None
+            or self.absorption
         )
         self.read_e()
         if sampling:

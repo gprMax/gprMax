@@ -30,6 +30,9 @@ def _drive_end(ports, waves, times, tolerance, dipoles=()):
             fine = np.arange(source.start, times[-1] + source.dt / 2, source.dt)
             end = max(end, last(fine, [source.value(t) for t in fine]))
     for wave in waves:
+        if getattr(wave, "profile", None) is not None:
+            end = max(end, wave.profile.drive_end(tolerance))
+            continue
         local = np.arange(len(wave.table)) * wave.dt
         travel = np.dot(wave.hi - wave.lo, abs(wave.direction)) / wave.speed
         end = max(end, last(local, np.where(local <= wave.stop - wave.start, wave.table, 0)) + wave.start + travel)
@@ -41,6 +44,14 @@ def _relative_change(norm, previous_norm, difference):
     scale = np.maximum(norm, previous_norm)
     floor = np.maximum(1e-12 * scale.max(axis=0), np.finfo(float).tiny)
     return float(np.max(difference / np.maximum(scale, floor)))
+
+
+def _device_current_norms(surface):
+    return (
+        not getattr(surface, "ksir", False)
+        and not getattr(getattr(surface, "images", None), "active", False)
+        and hasattr(getattr(surface, "total", None), "norms")
+    )
 
 
 class ConvergenceMonitor:
@@ -72,8 +83,14 @@ class ConvergenceMonitor:
         self.stride = max(1, int(np.ceil(interval / dt)))
         times = np.arange(steps) * dt
         tolerance = 0.1 * min(spec.dft_tolerance, np.sqrt(spec.energy_tolerance))
+        # Direct retarded-time outputs need a full history across the box.
+        minimum = max(
+            (observer.minimum_samples for observer in getattr(ntff, "time_monitors", ())),
+            default=1,
+        )
         self.eligible = max(
             spec.min_time,
+            (minimum - 1) * dt,
             max(probes.snapshots, default=0) * dt,
             _drive_end(ports, waves, times, tolerance, dipoles),
         )
@@ -166,7 +183,19 @@ class ConvergenceMonitor:
                 self.accumulated[key] = self.accumulated.get(key, 0) + block
                 yield key, self.accumulated[key][..., None]
         for i, surface in enumerate(self.surfaces):
-            if hasattr(getattr(surface, "total", None), "norms"):
+            if getattr(surface, "ksir", False):
+                from .ksir import trace_phasors
+
+                # KSIR uses both traces independently, including normal field
+                # components that are absent from equivalent surface currents.
+                weight = np.sqrt(surface.area)[None, :]
+                for name, values in zip(("field", "derivative"), trace_phasors(surface)):
+                    for component in range(6):
+                        yield ("surface", i, name, component), (
+                            values[..., component] * weight
+                        )[:, None, :]
+                continue
+            if _device_current_norms(surface):
                 continue
             currents = surface.currents()
             w = np.sqrt(currents.area_weights)[:, None]
@@ -191,7 +220,7 @@ class ConvergenceMonitor:
                 raise FloatingPointError("Nonfinite DGTD field or spectrum during convergence check")
             self.previous[key] = current
         for surface in self.surfaces:
-            if hasattr(getattr(surface, "total", None), "norms"):
+            if _device_current_norms(surface):
                 norms, first = surface.total.norms(surface)
                 norm, old_norm, delta = norms.transpose(2, 0, 1)
                 excited |= bool(norm.any())

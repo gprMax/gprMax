@@ -71,14 +71,14 @@ def helical_wire(occ, p):
     return solids[0][1]
 
 
-def step_module():
+def step_module(name="step_cad"):
     # Worker scripts run with Python -P, with no package or user CAD directory
     # on the import path.
     import importlib.util
     from pathlib import Path
 
     spec = importlib.util.spec_from_file_location(
-        "step_cad", Path(__file__).with_name("step_cad.py")
+        name, Path(__file__).with_name(f"{name}.py")
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -94,9 +94,16 @@ def build(gmsh, bounds, solids, planes, outer, impedance_walls=(), step=None):
     for kind, p in solids:
         start = np.asarray(p["p1"], dtype=float) if "p1" in p else None
         dim = 3
-        if kind in ("Cylinder", "Cone", "Box", "ThinWire"):
+        if kind == "FractalBox":
+            dim, tag = step_module("terrain_cad").build(occ, p, polygon)
+        elif kind == "Grass":
+            for entity in step_module("terrain_cad").grass(occ, p, polygon):
+                tools.append(entity)
+                labels.append("grass")
+            continue
+        elif kind in ("Cylinder", "Cone", "Box", "Water", "ThinWire"):
             delta = np.asarray(p["p2"]) - start
-            if kind == "Box":
+            if kind in ("Box", "Water"):
                 tag = occ.addBox(*np.minimum(start, start + delta), *np.abs(delta))
             elif kind in ("Cylinder", "ThinWire"):
                 tag = occ.addCylinder(*start, *delta, p["r"] if kind == "Cylinder" else p["radius"])

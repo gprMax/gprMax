@@ -1622,10 +1622,16 @@ def evaluate_saved_surface_dft(
     *,
     origin: Optional[npt.ArrayLike] = None,
 ) -> KSIRSavedFarField:
-    """Evaluate new directions from a saved production KSIR surface DFT.
+    """Evaluate new directions from a saved KSIR or native DGTD surface DFT.
+
+    Native DGTD returns Cartesian E and H with the spherical range factor
+    in 3D or the square-root range factor for in-plane 2D observations.
+    Supply an explicit phase origin for legacy 3D DGTD files. For a coupled
+    model use the prefix ``dgtd/ntff/`` or ``dgtd/<region>/ntff/`` to
+    select a native monitor.
 
     Args:
-        filename: model HDF5 output containing a saved KSIR surface DFT.
+        filename: model HDF5 output containing saved surface DFTs.
         monitor_name: frequency-transform identifier (the ``id`` of a
             ``KSIRFrequencyTransform``, or ``<surface>/frequency/<transform>``)
             or the name of a stand-alone KSIR monitor below the ``/ntff``
@@ -1637,11 +1643,24 @@ def evaluate_saved_surface_dft(
 
     Returns:
         A :class:`KSIRSavedFarField` evaluated on the Cartesian product of
-        ``theta`` and ``phi`` without rerunning FDTD.
+        ``theta`` and ``phi`` without rerunning the simulation.
     """
 
     with h5py.File(filename, "r") as source:
-        group, surface_group, managed = _saved_surface_groups(source, monitor_name)
+        root = source
+        parts = monitor_name.lstrip("/").split("/", 3)
+        if parts[0] == "dgtd":
+            if len(parts) == 4 and parts[2] == "ntff" and f"dgtd/{parts[1]}/ntff" in source:
+                root = source[f"dgtd/{parts[1]}"]
+                monitor_name = parts[3]
+            elif len(parts) >= 3 and parts[1] == "ntff" and "dgtd/ntff" in source:
+                root = source["dgtd"]
+                monitor_name = "/".join(parts[2:])
+        group, surface_group, managed = _saved_surface_groups(root, monitor_name)
+        if managed and _decoded(group.attrs.get("solver")) == "DGTD":
+            from gprMax.dgtd.saved_ntff import evaluate_saved_dgtd
+
+            return evaluate_saved_dgtd(group, theta, phi, origin)
         for attr, expected in (
             ("phasor_time_sign", PHASOR_TIME_DEPENDENCE),
             ("forward_transform_sign", FORWARD_TRANSFORM_KERNEL),

@@ -5,7 +5,7 @@ import importlib.util
 import json
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -44,6 +44,13 @@ class TriangleMesh:
     refinement: dict | None = None
     step_assembly: str | None = None
     step_cache_hit: bool = False
+    physical_groups: np.ndarray | None = None
+    virtual_guides: dict = field(default_factory=dict)
+    virtual_seams: dict = field(default_factory=dict)
+
+    @property
+    def physical_count(self):
+        return len(self.tri) - sum(len(g.elements) for g in self.virtual_guides.values())
 
     @property
     def tri(self):
@@ -68,6 +75,8 @@ class TriangleMesh:
             self.edge_group,
         ):
             digest.update(np.ascontiguousarray(table).view(np.uint8))
+        if self.physical_groups is not None and not np.array_equal(self.physical_groups, self.tri_group):
+            digest.update(np.ascontiguousarray(self.physical_groups).view(np.uint8))
         return digest.hexdigest()
 
 
@@ -235,7 +244,7 @@ def read_mesh_2d(
         widths = np.abs(endpoints[:, 1] - endpoints[:, 0]) / dl[uv]
         if not np.allclose(np.sort(widths, axis=1), (0, 1), atol=1e-8, rtol=0):
             raise ValueError("match_yee requires exactly one boundary segment per Yee interval")
-    return TriangleMesh(
+    mesh = TriangleMesh(
         points,
         vertices,
         tri,
@@ -249,13 +258,39 @@ def read_mesh_2d(
         spec,
         step_assembly=str(data["step_assembly"]) if "step_assembly" in data else None,
         step_cache_hit=data.get("step_cache_hit", False),
+        physical_groups=data["tri_group"],
     )
+    if getattr(spec, "virtual_lines", None):
+        from .virtual_line import attach_virtual_lines
+
+        attach_virtual_lines(mesh)
+    return mesh
 
 
 def write_mesh_2d(group, mesh: TriangleMesh, wall_models=None):
     """Write placed xyz vertices, cell and boundary connectivity and label tables."""
     spec = mesh.spec
     imported = spec.geometry and spec.geometry.suffix.lower() == ".msh"
+    if getattr(mesh, "virtual_guides", None):
+        group.attrs["physical_triangles"] = mesh.physical_count
+        for number, guide in mesh.virtual_guides.items():
+            aux = group.create_group(f"virtual_guides/port{number}")
+            # Disambiguate the physical rear trace and auxiliary strip on
+            # nonmanifold reference edges in the saved connectivity.
+            pairs = [
+                [a, b, device, strip]
+                for (a, b), (device, strip) in mesh.virtual_seams.items()
+                if guide.elements[0] <= strip <= guide.elements[-1]
+            ]
+            seam = aux.create_dataset("reference_edges", data=np.asarray(pairs, np.int64))
+            seam.attrs["columns"] = ["vertex_a", "vertex_b", "device_triangle", "guide_triangle"]
+            aux.attrs.update(
+                first_triangle=int(guide.elements[0]),
+                triangles=len(guide.elements),
+                axial_layers=guide.length,
+                pml_layers=guide.pml,
+                layer_spacing_m=guide.spacing,
+            )
     materials = mapped_materials(spec)
     boundaries = {name: str(getattr(value, "ID", value)) for name, value in spec.boundaries.items()}
     for material in np.unique(mesh.tri_group):
@@ -302,6 +337,10 @@ def write_mesh_2d(group, mesh: TriangleMesh, wall_models=None):
     compress = dict(compression="gzip", shuffle=True)
     xyz = group.create_dataset("vertices", data=mesh.vertices, **compress)
     xyz.attrs["units"] = "m"
+    if mesh.physical_groups is not None and not np.array_equal(mesh.physical_groups, mesh.tri_group):
+        names, groups = np.unique(mesh.physical_groups, return_inverse=True)
+        group.create_dataset("tri_tag", data=groups.astype(np.int32), **compress)
+        group.create_dataset("tri_tag_names", data=names.astype(object), dtype=h5py.string_dtype())
     q = mesh.geometry_order
     t = np.r_[0, 1, np.arange(1, q) / q]
     for kind, count, nodes, labels, bary in (
@@ -342,6 +381,8 @@ def write_preview_2d(
     widths = np.repeat([cells.shape[1], edges.shape[1]], counts)
     offsets = np.r_[0, np.cumsum(widths, dtype=np.int64)]
     names, groups = np.unique(np.r_[mesh.tri_group, mesh.edge_group], return_inverse=True)
+    physical = mesh.tri_group if mesh.physical_groups is None else mesh.physical_groups
+    tags, tag_ids = np.unique(np.r_[physical, mesh.edge_group], return_inverse=True)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=path.parent) as tmp:
@@ -351,14 +392,14 @@ def write_preview_2d(
             vtk.add_cell_data("CellRole", roles)
             vtk.add_field_data("cell_role_names", ["Surface", "Physical curve", "Outer boundary"])
             vtk.add_cell_data("Material", groups.astype(np.int32))
-            vtk.add_cell_data("TagID", groups.astype(np.int32) + 1)
+            vtk.add_cell_data("TagID", tag_ids.astype(np.int32) + 1)
             vtk.add_field_data("gprMax_version", __version__)
             vtk.add_field_data("spatial_dimension", 2)
             vtk.add_field_data("invariant_axis_index", [axis])
             vtk.add_field_data("geometry_order", mesh.geometry_order)
             vtk.add_field_data("material_ids", names.tolist())
-            vtk.add_field_data("geometry_tag_ids", np.arange(1, len(names) + 1, dtype=np.int32))
-            vtk.add_field_data("geometry_tag_names", names.tolist())
+            vtk.add_field_data("geometry_tag_ids", np.arange(1, len(tags) + 1, dtype=np.int32))
+            vtk.add_field_data("geometry_tag_names", tags.tolist())
             if yee_grid is not None:
                 link = yee_grid.dgtd_geometry.link
                 vtk.add_field_data("yee_grid_size", yee_grid.size)

@@ -10,6 +10,8 @@ from gprMax.user_objects.cmds_multiuse import (
     _validate_dpw_precompute,
 )
 
+from .study import scaled_waveform
+
 PLANE_WAVES = (DiscretePlaneWaveAngles, DiscretePlaneWaveAxial, DiscretePlaneWaveVector)
 
 
@@ -150,15 +152,10 @@ class PlaneWave:
         k, f, sign = interface_faces(op, obj)
         self.elements = np.unique(k)
         medium = op.medium[k[0]]
-        if (
-            not np.all(op.medium[k] == medium)
-            or medium[2:4].any()
-            or op.bulk.special[k].any()
-            or np.intersect1d(self.elements, np.asarray(pml_nodes, dtype=int) // op.n).size
-        ):
-            raise ValueError(
-                "DGTD TF/SF faces require a homogeneous, lossless, isotropic background outside PML"
-            )
+        self.profile = None
+        profiled = not np.all(op.medium[k] == medium) or medium[2:4].any() or op.bulk.special[k].any()
+        if np.intersect1d(self.elements, np.asarray(pml_nodes, dtype=int) // op.n).size:
+            raise ValueError("DGTD TF/SF faces must be outside PML")
         if not isinstance(obj, DiscretePlaneWaveAxial):
             material = p.get("material_id", "free_space")
             if any(
@@ -170,6 +167,7 @@ class PlaneWave:
                     "DGTD TF/SF material_id must match the medium on both sides of its box"
                 )
         self.speed, z = np.sqrt(medium[0] * medium[1]), medium[4]
+        self.impedance = z
         self.origin = np.where(self.direction >= 0, self.lo, self.hi)
         if p["waveform_id"] not in waveforms:
             raise ValueError(f"Unknown DGTD plane-wave waveform {p['waveform_id']!r}")
@@ -184,7 +182,7 @@ class PlaneWave:
         ):
             raise ValueError("DGTD plane-wave start and stop must specify a positive time interval")
         self.dt = dt
-        wave = waveforms[p["waveform_id"]]
+        wave = scaled_waveform(obj, waveforms[p["waveform_id"]])
         self.table = np.array(
             [wave.calculate_value(i * dt, dt) for i in range(2 + int(np.ceil(duration / dt)))]
         )
@@ -207,6 +205,13 @@ class PlaneWave:
         # Centered faces have only the two cross-field terms.
         penalty = (op.wall[k, f, 0] >= 0)[:, None]
         nh = np.cross(normal, np.cross(self.direction, electric))
+        if profiled:
+            from .incident_profile import bind_volume_profile
+
+            self.stage = bind_volume_profile(
+                self, op, backend, rhs, k, sign, face_xyz, lift, normal, et, nh, penalty
+            )
+            return
         dq = (penalty * et + nh) / (2 * z)
         de = -0.5 * np.cross(normal, et + penalty * nh)
         coeff = np.column_stack((medium[0] * dq, medium[1] * de))
@@ -287,6 +292,7 @@ class PlaneWave:
         elif not isinstance(rhs, np.ndarray):
             stage = _metal_incident(backend, self, delay, matrix, dofs, rhs)
         else:
+            self.lifts = [(dofs, matrix, delay)]
 
             def stage(t, step=0.0):
                 values = self.mean(t - delay, step) if step else self.amplitude(t - delay)

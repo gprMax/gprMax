@@ -12,21 +12,30 @@ from .geometry import geometry_basis
 
 def _element_lengths(op):
     """Bound the physical length of a unit interval along any simplex edge direction."""
-    pairs = [(i, j) for i in range(4) for j in range(i)]
+    corners = op.xyz.shape[1]
+    pairs = [(i, j) for i in range(corners) for j in range(i)]
     lengths = np.maximum.reduce(
         [np.linalg.norm(op.xyz[:, i] - op.xyz[:, j], axis=1) for i, j in pairs]
     )
-    if getattr(op, "curved", None) is None:
-        return lengths
+    if corners == 3:
+        if op.geometry_order == 1:
+            return lengths
+        from .operator2d import ReferenceTri
+
+        basis = ReferenceTri(op.geometry_order)
+        ids = np.arange(op.k)
+    else:
+        if getattr(op, "curved", None) is None:
+            return lengths
+        basis = geometry_basis(op.geometry_order)
+        ids = op.curved.ids
 
     # D_(i-j) X has Bernstein coefficients q*(C[a+e_i] - C[a+e_j]).
     # Their convex hull bounds the stretch throughout the tetrahedron,
     # including faces where a cubic map can bow between straight edges.
     # Removing one copy of i preserves the reference multi-index order.
     q = op.geometry_order
-    basis = geometry_basis(q)
     indices = [np.flatnonzero(powers) for powers in basis.powers.T]
-    ids = op.curved.ids
     for first in range(0, len(ids), 1024):
         cells = ids[first : first + 1024]
         control = basis.coeff @ (op.geometry_nodes[cells] - op.xyz[cells, :1])
@@ -125,7 +134,10 @@ def _bind_midpoint(backend, poles, indices, coeff, state, rhs, aux):
 
 
 def yee_material_blocks(start, stop, gamma, poles):
-    """Group lossy rows once. Polarization history is homogeneous over its field."""
+    """Group lossy rows once, including independent oscillator sets on layered cuts."""
+    if hasattr(poles, "blocks"):
+        yield from poles.blocks(start, gamma)
+        return
     if np.ndim(gamma) == 0:
         if gamma or len(poles):
             yield np.arange(start, stop, dtype=np.int32), gamma, poles
@@ -151,17 +163,22 @@ def bind_yee_material(backend, evaluate, field, rhs, gamma, step, *, poles=None,
         return evaluate, None
     if impulse and len(poles):
         raise ValueError("Electric polarization requires an Ampere rate")
-    size = 2 * len(poles) * field.size
+    blocks = list(yee_material_blocks(0, field.size, gamma, poles))
+    size = sum(2 * len(law) * len(rows) for rows, _, law in blocks)
     if size > np.iinfo(np.int32).max:
         raise ValueError("DGTD interface polarization history exceeds the kernel index range")
     aux = backend.zeros(max(1, size))
     solves = []
-    for rows, rate, law in yee_material_blocks(0, field.size, gamma, poles):
+    offset = 0
+    for rows, rate, law in blocks:
         correction = -rate * (step if impulse else 1.0)
         coeff = _midpoint_coefficients(1.0, correction, rate, law, step)
+        end = offset + 2 * len(law) * len(rows)
+        history = aux[offset:end] if offset and len(law) else aux
         solves.append(
-            _bind_midpoint(backend, len(law), backend.buffer(rows), coeff, field, rhs, aux)
+            _bind_midpoint(backend, len(law), backend.buffer(rows), coeff, field, rhs, history)
         )
+        offset = end
 
     if len(solves) > 1:
 
@@ -170,7 +187,7 @@ def bind_yee_material(backend, evaluate, field, rhs, gamma, step, *, poles=None,
             for action in solves:
                 action(step)
 
-        return layered_update, None
+        return layered_update, aux if size else None
 
     (solve,) = solves
 
@@ -194,6 +211,8 @@ class BulkMedia:
         if unknown:
             raise ValueError(f"Unknown DGTD volume names: {sorted(unknown)}")
         by_id = {m.ID: m for m in materials}
+        self.materials_by_id = by_id
+        self.materials = []
         self.axes = []
         inverse_mass = []
         rows, rates, special, self.blocks = [], [], [], []
@@ -203,6 +222,7 @@ class BulkMedia:
             if mat is None:
                 raise ValueError(f"Unknown DGTD material for volume {name!r}")
             axes = tuple(mat.directional_materials or (mat,) * 3)
+            self.materials.append(mat)
             self.axes.append(axes)
             er, mr, se, sm = np.array([(m.er, m.mr, m.se, m.sm) for m in axes], dtype=float).T
             if (
@@ -272,14 +292,15 @@ class BulkMedia:
     def inverse_mass(self, elements):
         return self.inverse_by_group[self.groups[elements]]
 
-    def wavelength_resolution(self, op, frequencies):
+    def wavelength_resolution(self, op, frequencies, *, return_limiting=False):
         """Conservative polynomial intervals per shortest wavelength over the mesh."""
         frequencies = np.asarray(frequencies, dtype=float)
         result = np.full(frequencies.shape, np.inf)
+        limiting = np.full(frequencies.shape, "", dtype=object) if return_limiting else None
         positive = frequencies > 0
         f = frequencies[positive]
         if not f.size:
-            return result
+            return (result, limiting.astype(str)) if return_limiting else result
         lengths = _element_lengths(op)
         order = int(op.ref.powers[0].sum())
         for group in np.unique(self.groups):
@@ -300,10 +321,13 @@ class BulkMedia:
             )
             h = lengths[self.groups == group].max()
             resolution = order / (h * f * np.sqrt(self.eps0 * self.mu0 * er * mr))
-            result[positive] = np.minimum(
-                result[positive], np.where(np.isfinite(resolution), resolution, 0)
-            )
-        return result
+            resolution = np.where(np.isfinite(resolution), resolution, 0)
+            if return_limiting:
+                limiting[positive] = np.where(
+                    resolution < result[positive], self.materials[group].ID, limiting[positive]
+                )
+            result[positive] = np.minimum(result[positive], resolution)
+        return (result, limiting.astype(str)) if return_limiting else result
 
     def material_metadata(self):
         def describe(m):

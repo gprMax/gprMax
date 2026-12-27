@@ -69,6 +69,8 @@ class DGTDMesh:
     min_size floors the requested target; Gmsh may make smaller elements to fit CAD.
     geometry_order="auto" fits the CAD with the field degree up to cubic.
     Supply 1, 2 or 3 to choose the geometry independently of the field order.
+    terrain_intervals fixes the number of roughness intervals along each
+    active direction. The moisture field uses twice as many intervals.
     """
 
     preset: str | None = "normal"
@@ -82,17 +84,24 @@ class DGTDMesh:
     boundary_size: float | None = None
     match_yee: bool = False
     geometry_order: str | int = "auto"
+    terrain_intervals: int = 8
     presets = tuple(_PRESETS)
 
     def __post_init__(self):
         _validate_geometry_order(self.geometry_order)
+        if (
+            isinstance(self.terrain_intervals, bool)
+            or not isinstance(self.terrain_intervals, (int, np.integer))
+            or self.terrain_intervals < 2
+        ):
+            raise ValueError("DGTD terrain_intervals must be an integer of at least two")
         if not isinstance(self.match_yee, bool):
             raise ValueError("DGTD match_yee must be a boolean")
         if self.preset is None:
             if any(
                 value is not None
                 for key, value in vars(self).items()
-                if key not in ("preset", "match_yee", "geometry_order")
+                if key not in ("preset", "match_yee", "geometry_order", "terrain_intervals")
             ):
                 raise ValueError(
                     "CAD-only mesh sizing cannot be combined with physics sizing overrides"
@@ -216,6 +225,8 @@ class DGTDSolver:
     One level gives uniform stepping. Other integrators ignore this option.
     The backend follows the run device. Standalone and subgrid DGTD fields
     use double precision on CPU and CUDA and single precision on Apple Metal.
+    Select precision="mixed" for FP32 standalone fields with FP64 operator
+    and reduction arithmetic on CPU or CUDA.
     Set mesh_refinement=True for a short P1 pilot before solving on a
     locally refined CAD mesh, or supply DGTDMeshRefinement for control.
     In 3D, receiver_trace="lowest" samples the lowest-numbered tetrahedron
@@ -232,6 +243,7 @@ class DGTDSolver:
     lts_levels: int = 4
     mesh_refinement: bool | DGTDMeshRefinement = False
     receiver_trace: str = "lowest"
+    precision: str = "native"
 
     def __post_init__(self):
         if (
@@ -242,6 +254,10 @@ class DGTDSolver:
             raise ValueError("DGTD field_order must be an integer from 1 through 4")
         if self.convergence is not None and not isinstance(self.convergence, DGTDConvergence):
             raise TypeError("DGTDSolver convergence requires DGTDConvergence")
+        if self.precision not in ("native", "mixed"):
+            raise ValueError("DGTDSolver precision must be native or mixed")
+        if self.precision == "mixed" and self.backend == "metal":
+            raise ValueError("Mixed DGTD precision requires CPU or CUDA")
         if self.backend not in ("auto", "cpu", "cython", "cuda", "metal"):
             raise ValueError("DGTD backend must be auto, cython, cpu, cuda or metal")
         if self.time_integrator not in ("auto",) + STANDALONE_INTEGRATORS + SUBGRID_INTEGRATORS:
@@ -265,13 +281,13 @@ class DGTDSolver:
 
 def _frequency(objects, convergence=None):
     from gprMax.user_objects.cmds_multiuse import EigenmodeBand, Waveform
-    from gprMax.user_objects.cmds_output import NTFFFrequencyTransform
+    from gprMax.user_objects.cmds_output import KSIRFrequencyTransform, Radiometry, SAR
 
     candidates = list(convergence.frequencies) if convergence is not None else []
     for obj in objects:
         if isinstance(obj, EigenmodeBand):
             candidates.append(obj.kwargs["fmax"])
-        elif isinstance(obj, NTFFFrequencyTransform):
+        elif isinstance(obj, (KSIRFrequencyTransform, Radiometry, SAR)):
             candidates.extend(np.atleast_1d(obj.frequencies))
         elif isinstance(obj, Waveform):
             kind = obj.kwargs.get("wave_type", "").lower()
@@ -301,6 +317,8 @@ def _solid_definition(obj):
     from .bulk import axis_ids
 
     kind = type(obj).__name__
+    if kind in ("FractalBox", "AddSurfaceRoughness", "AddGrass", "AddSurfaceWater"):
+        return kind, {key: np.asarray(value).tolist() for key, value in obj.kwargs.items()}
     if kind not in _SOLIDS:
         raise TypeError(f"{kind} has no native DG geometry implementation")
     kwargs = dict(obj.kwargs)
@@ -316,8 +334,6 @@ def _solid_definition(obj):
         kwargs["material_id"] = axis_ids(kwargs["material_ids"])
     if "material_id" not in kwargs and kind != "ThinWire":
         raise ValueError("DG solids require a material ID")
-    if obj.kwargs.get("tag"):
-        raise ValueError("Voxel geometry tags are unavailable on DG solids")
     return kind, {key: np.asarray(value).tolist() for key, value in kwargs.items()}
 
 
@@ -365,6 +381,7 @@ class _Region:
                 raise ValueError("DGTD bounds require ordered corners with at most one inf in p2")
             self.p1, self.p2 = (tuple(row) for row in bounds)
         self.geometry = None
+        self.step_instances = []
         self.solids = []
         self.mesh = DGTDMesh()
         self.solver = DGTDSolver()
@@ -374,6 +391,11 @@ class _Region:
     def add(self, obj):
         from gprMax.user_objects.user_objects import GeometryUserObject, UserObject
 
+        if isinstance(obj, STEPGeometry) and isinstance(self.geometry, STEPGeometry):
+            if obj == self.geometry or obj in self.step_instances:
+                raise ValueError("Duplicate STEPGeometry placement")
+            self.step_instances.append(obj)
+            return
         declarations = (
             ((GmshGeometry, STEPGeometry), "geometry"),
             (DGTDMesh, "mesh"),
@@ -403,7 +425,13 @@ class _Region:
             for o in objects
             if type(o).__name__ in ("Material", "MaterialFromDatabase", "SurfaceImpedance")
         }
-        return self.geometry.material_objects(declared.union(existing))
+        definitions = {}
+        for assembly in (self.geometry, *self.step_instances):
+            for obj in assembly.material_objects(declared.union(existing)):
+                name = obj.kwargs["id"]
+                if definitions.setdefault(name, obj).kwargs != obj.kwargs:
+                    raise ValueError(f"Conflicting STEP material definitions for {name!r}")
+        return list(definitions.values())
 
     def make_spec(self, objects=(), *, scene_geometry=(), mode=None, host_mode=None):
         from .native_ports import validate_modal_options
@@ -418,34 +446,38 @@ class _Region:
             raise ValueError(
                 "DGTD convergence stopping requires a standalone domain; the Yee host owns the subgrid clock"
             )
+        virtual = {}
         if plane is None:
             validate_modal_options(port_objects, self.solver.field_order)
         else:
             from gprMax.user_objects import cmds_multiuse as multi
             from gprMax.user_objects.cmds_output import NetworkPort, NTFFAntennaPorts
 
+            from .virtual_line import line_guides
+
             if getattr(self, "interface_matching", "none") == "broadband-phase":
                 raise ValueError("DGTD interface_matching='broadband-phase' is only available in 3D")
             unsupported = (
-                multi.VoltageSource,
+                multi.SymmetryBoundary,
+                multi.MagneticFrillSource,
                 multi.TransmissionLine,
                 multi.RationalNetwork,
                 multi.NetworkTerminal,
                 multi.NetworkExcitation,
-                multi.VirtualWaveguide,
                 NetworkPort,
                 NTFFAntennaPorts,
             )
             for obj in port_objects:
                 if isinstance(obj, multi.EigenmodePort) and "mode_solver" in obj.kwargs:
                     raise ValueError("mode_solver requires a 3D DGTD vector port")
-                if isinstance(obj, unsupported):
+                if isinstance(obj, unsupported) or type(obj) in _volume_radiation():
                     raise ValueError(f"{type(obj).__name__} requires 3D DGTD")
                 if (
                     isinstance(obj, multi.EigenmodePort)
                     and obj.kwargs.get("mode_polarizations") is not None
                 ):
                     raise ValueError("A line aperture has no 2D irrep for mode_polarizations")
+            virtual = line_guides(port_objects, plane)
         step = self.geometry if isinstance(self.geometry, STEPGeometry) else None
         if step is not None and bounds is None:
             raise ValueError("STEPGeometry needs DGTD bounding corners p1 and p2")
@@ -456,12 +488,38 @@ class _Region:
                 "Declare ordered solids together on the scene or together on the DG region"
             )
         solids = self.solids or [_solid_definition(obj) for obj in scene_geometry]
+        if any(kind in ("FractalBox", "AddSurfaceRoughness", "AddSurfaceWater", "AddGrass")
+               for kind, _ in solids):
+            from .terrain import prepare_shapes
+
+            solids = prepare_shapes(solids, plane, int(self.mesh.terrain_intervals))
         incident = [obj for obj in port_objects if isinstance(obj, PLANE_WAVES)]
         laws = [
             obj.kwargs["id"]
             for obj in (*objects, *self.children)
             if type(obj).__name__ == "SurfaceImpedance"
         ]
+        tags = {}
+        if any(p.get("tag") is not None for _, p in solids):
+            opaque = {"pec", "pmc", "yee", "interface", *laws}
+            used = {p.get("material_id") for _, p in solids} | opaque | {"free_space"}
+            solids = [(kind, dict(p)) for kind, p in solids]
+            for kind, p in solids:
+                tag = p.get("tag")
+                if tag is None:
+                    continue
+                name = p.get("material_id", "pec")
+                if (
+                    kind in ("FractalBox", "Plate", "ThinWire")
+                    or (kind == "Triangle" and not p["thickness"])
+                    or name in opaque
+                ):
+                    raise ValueError("DGTD geometry tags require a single bulk volume material")
+                if not isinstance(tag, str) or not tag.strip() or tag in used or "\0" in tag:
+                    raise ValueError("Use a nonempty DGTD tag distinct from material and wall IDs")
+                if tags.setdefault(tag, name) != name:
+                    raise ValueError(f"DGTD tag {tag!r} maps to conflicting material IDs")
+                p["material_id"] = tag
         if plane is not None and geo is None:
             from .waves2d import embedded_lines
 
@@ -484,6 +542,11 @@ class _Region:
                 p = obj.kwargs
                 a, b = np.asarray(p["p1"]), np.asarray(p["p2"])
                 planes.append((a.tolist(), b.tolist()))
+                if p.get("open_aperture"):
+                    from .port_verification import padded_windows
+
+                    for _, lower, upper in padded_windows(np.minimum(a, b), np.maximum(a, b)):
+                        planes.append((lower.tolist(), upper.tolist()))
                 if p.get("launch_offset", 0):
                     shift = (
                         (a == b) * float(p["launch_offset"]) * (1 if p["direction"] == "+" else -1)
@@ -496,8 +559,11 @@ class _Region:
                 impedance_walls=laws,
                 outer="yee" if isinstance(self, SubGridDGTD) else "pec",
             )
+        from .pml_profiles import embed_slabs
+
+        embed_slabs(port_objects, cad, plane)
         if step is not None:
-            step.configure(cad, plane)
+            step.configure(cad, plane, self.step_instances)
         if geo is None and cad is None:
             raise ValueError(f"DGTD region {self.id!r} requires GmshGeometry")
         imported = geo is not None and Path(geo.path).suffix.lower() == ".msh"
@@ -524,7 +590,7 @@ class _Region:
             solid_cad=cad,
             length_scale=geo.length_scale if geo else (0.001 if step is not None else 1.0),
             origin=geo.origin if geo else (0.0, 0.0, 0.0),
-            materials=geo.materials if geo else {},
+            materials=geo.materials if geo else tags,
             boundaries=geo.boundaries if geo else {},
             order=self.solver.field_order,
             time_integrator=integrator,
@@ -537,14 +603,18 @@ class _Region:
             receiver_trace=self.solver.receiver_trace,
             bounds=bounds,
             mode=plane,
+            virtual_lines=virtual,
+            precision=self.solver.precision,
         )
 
     @property
     def host_children(self):
         """Boundary fits and waveforms shared with the owning Yee grid."""
-        from gprMax.user_objects.cmds_multiuse import SurfaceImpedance, Waveform
+        from gprMax.user_objects.cmds_multiuse import ExcitationFile, SurfaceImpedance, Waveform
 
-        return [obj for obj in self.children if isinstance(obj, (SurfaceImpedance, Waveform))]
+        return [
+            obj for obj in self.children if isinstance(obj, (ExcitationFile, SurfaceImpedance, Waveform))
+        ]
 
     @property
     def bulk_children(self):
@@ -553,9 +623,11 @@ class _Region:
         types = (
             multi.Material,
             multi.MaterialFromDatabase,
+            multi.MaterialDensity,
             multi.AddDebyeDispersion,
             multi.AddLorentzDispersion,
             multi.AddDrudeDispersion,
+            *mixing_types(),
         )
         return sorted(
             (obj for obj in self.children if isinstance(obj, types)), key=lambda obj: obj.order
@@ -576,19 +648,55 @@ class _Region:
         grid.dgtd = self.make_spec(objects, host_mode=host_mode)
 
 
+def mixing_types():
+    from gprMax.user_objects import cmds_multiuse as multi
+
+    return (multi.MaterialRange, multi.MaterialList, multi.SoilPeplinski, multi.MaterialCrim)
+
+
+def _volume_radiation():
+    """3D requests, checked by exact type because the cylindrical API shares base classes."""
+    from gprMax.user_objects import cmds_output as output
+
+    return (
+        output.NTFFLayeredBackground,
+        output.NTFFLayeredFrequencyTransform,
+        output.NTFFLayeredTimeTransform,
+        output.NTFFTimeFarField,
+        output.NTFFTimeFarFieldArray,
+        output.NTFFLayeredTimeFarField,
+        output.NTFFLayeredTimeFarFieldArray,
+        output.KSIRFrequencyTransform,
+        output.KSIRFrequencyRx,
+        output.KSIRFrequencyRxArray,
+        output.KSIRFrequencyRxSpherical,
+        output.KSIRTimeRx,
+        output.KSIRTimeRxArray,
+        output.KSIRTimeRxSpherical,
+        output.KSIRFarField,
+        output.KSIRFarFieldArray,
+        output.KSIRAntennaPorts,
+    )
+
+
 def native_objects():
     """Runtime declarations shared by tetrahedral domains and subgrids."""
     from gprMax.user_objects import cmds_multiuse as multi
     from gprMax.user_objects import cmds_output as output
+    from gprMax.user_objects.cmds_singleuse import PMLFormulation
 
     from .plane_wave import PLANE_WAVES
 
     return (
         *PLANE_WAVES,
+        *_volume_radiation(),
+        PMLFormulation,
+        multi.PMLCFS,
         multi.HertzianDipole,
         multi.MagneticDipole,
         multi.VoltageSource,
         multi.TransmissionLine,
+        multi.MagneticFrillSource,
         multi.EigenmodePort,
         multi.RationalNetwork,
         multi.NetworkTerminal,
@@ -606,6 +714,8 @@ def native_objects():
         multi.Rx,
         multi.RxArray,
         output.Snapshot,
+        output.Radiometry,
+        output.SAR,
     )
 
 
@@ -631,8 +741,8 @@ class SubGridDGTD(_Region):
 
     Boundary electric edges and adjacent exterior magnetic samples share the
     fine clock. Use an isotropic background with finite, nonnegative
-    conductivities. A single grid-aligned plane may separate two
-    nondispersive media inside the box. Extend both layers across the
+    conductivities. Parallel grid-aligned planes can separate multiple
+    dispersive or ordinary media inside the box. Extend all layers across the
     Yee grid and match them on every DG coupling facet. For a Debye,
     Lorentz or Drude background, repeat the same constitutive law on every
     DG coupling face. Both "auto" and "none" use geometric Whitney coupling

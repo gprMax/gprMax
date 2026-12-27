@@ -10,6 +10,7 @@ from gprMax.user_objects import cmds_singleuse as single
 from .field_monitors import COMPONENTS, FieldLocator
 from .geometry import mass_matrices
 from .native_ports import _lift, _row
+from .study import scaled_waveform
 
 
 def stepped_objects(objects, mode, index):
@@ -76,7 +77,7 @@ class PointSource:
             raise ValueError("Require nonnegative DGTD dipole start and a later stop")
         if obj.waveform_id not in waveforms:
             raise ValueError(f"Unknown DGTD dipole waveform {obj.waveform_id!r}")
-        self.wave = waveforms[obj.waveform_id]
+        self.wave = scaled_waveform(obj, waveforms[obj.waveform_id])
 
         _, cells, bary = locator.containing(self.position[None])
         if not cells.size:

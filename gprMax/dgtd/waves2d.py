@@ -19,6 +19,8 @@ from gprMax.user_objects.cmds_output import (
 )
 
 from .plane_wave import PLANE_WAVES, PlaneWave, wave_axes
+from .saved_ntff import write_conventions
+from .study import scaled_waveform
 from .traces2d import LineDFT, LineTrace, in_plane, port_line, rectangle
 
 
@@ -45,22 +47,25 @@ def embedded_lines(objects, mode):
             for a, b, _ in rectangle(obj, mode):
                 lines.append((tuple(a), tuple(b)))
         if isinstance(obj, EigenmodePort):
+            if obj.kwargs.get("open_aperture"):
+                from .port_verification import padded_windows
+
+                a, b, _ = port_line(obj, mode)
+                for _, lower, upper in padded_windows(a, b):
+                    lines.append((tuple(lower), tuple(upper)))
             for launch in (False, True):
                 a, b, _ = port_line(obj, mode, launch)
                 lines.append((tuple(a), tuple(b)))
     return list(dict.fromkeys(lines))
 
 
-def _contour(op, obj):
+def _contour(op, obj, *, illumination=False):
     traces = [LineTrace(op, *edge) for edge in rectangle(obj, op.mode)]
     cells = np.unique(np.concatenate([trace.cells.ravel() for trace in traces]))
     media = op.bulk.medium[cells]
-    if (
-        op.pml_nodes[cells].any()
-        or op.bulk.special[cells].any()
-        or media[:, 2:4].any()
-        or not np.all(media == media[0])
-    ):
+    if op.pml_nodes[cells].any() or (not illumination and (
+        op.bulk.special[cells].any() or media[:, 2:4].any() or not np.all(media == media[0])
+    )):
         raise ValueError(
             "TF/SF and NTFF contours require a homogeneous lossless isotropic medium outside PML"
         )
@@ -81,7 +86,7 @@ class PlaneWave2D:
             )
         self.lo, self.hi = (in_plane(p[key], op.mode) for key in ("p1", "p2"))
         self.direction, self.electric = _polarization(obj, op.mode)
-        edges, cells, self.speed, self.impedance = _contour(op, obj)
+        edges, cells, self.speed, self.impedance = _contour(op, obj, illumination=True)
         if not isinstance(obj, DiscretePlaneWaveAxial):
             material = p.get("material_id", "free_space")
             if any(
@@ -103,7 +108,7 @@ class PlaneWave2D:
         ):
             raise ValueError("DGTD plane-wave start and stop must specify a positive time interval")
         self.dt = dt
-        wave = waveforms[p["waveform_id"]]
+        wave = scaled_waveform(obj, waveforms[p["waveform_id"]])
         self.table = np.array([wave.calculate_value(i * dt, dt) for i in range(steps + 2)])
         if not np.isfinite(self.table).all():
             raise ValueError("Plane-wave waveform contains nonfinite values")
@@ -115,12 +120,36 @@ class PlaneWave2D:
             [e[w], h[u], h[v]] if op.mode.polarisation == "TM" else [e[u], e[v], h[w]]
         )
         self.lifts = []
+        self.profile = None
+        media = op.bulk.medium[cells]
+        if op.bulk.special[cells].any() or media[:, 2:4].any() or not np.all(media == media[0]):
+            from .incident_profile import IncidentProfile
+
+            xyz = np.concatenate([edge.uv for edge in edges])
+            ids = np.concatenate([edge.cells for edge in edges], axis=1)
+            projection = (xyz - self.origin) @ self.uv_direction
+            self.profile = IncidentProfile(
+                self, op.bulk, ids.ravel(), np.tile(projection, (2, 1))
+            )
+            self.field[[1, 2] if op.mode.polarisation == "TM" else [2]] *= self.impedance
+            self.components = np.array([0, 1, 1] if op.mode.polarisation == "TM" else [0, 0, 1])
+            start = 0
+            for edge in edges:
+                stop = start + len(edge.uv)
+                self.lifts.append((*edge.lift(), self.profile.indices[start:stop]))
+                start = stop
+            return
         for edge in edges:
             dofs, matrix = edge.lift()
             delay = (edge.uv - self.origin) @ self.uv_direction / self.speed
             self.lifts.append((dofs, matrix, delay))
 
     def add(self, rhs, time, step=None):
+        if self.profile is not None:
+            fields = self.profile.sample(time, step)[:, self.components] * self.field
+            for dofs, matrix, indices in self.lifts:
+                rhs.reshape(-1)[dofs] += matrix @ fields[indices].ravel()
+            return
         for dofs, matrix, delay in self.lifts:
             signal = self.amplitude(time - delay) if step is None else self.mean(time - delay, step)
             rhs.reshape(-1)[dofs] += matrix @ (signal[..., None] * self.field).ravel()
@@ -135,6 +164,23 @@ def cylindrical_far_field(k, directions, positions, normals, weights, scalar, no
     phase = np.exp(1j * k * (directions @ positions.T))
     kernel = 1j * k * (directions @ normals.T) * scalar - normal_derivative
     return np.exp(-0.25j * np.pi) / np.sqrt(8 * np.pi * k) * ((phase * kernel) @ weights)
+
+
+def cylindrical_electric(
+    k, directions, axes, positions, normals, weights, scalar, derivative, tm, impedance
+):
+    """Convert the radiated scalar on a 2D contour to global Cartesian E."""
+    invariant = 3 - sum(axes)
+    if np.any(abs(directions[:, invariant]) > 1e-12):
+        raise ValueError("2D DGTD far-field directions must lie in-plane")
+    result = np.array(
+        [
+            cylindrical_far_field(ki, directions[:, axes], positions, normals, weights, value, deriv)
+            for ki, value, deriv in zip(k, scalar, derivative)
+        ]
+    )
+    w = np.eye(3)[invariant]
+    return result[..., None] * (w if tm else impedance * np.cross(w, directions))
 
 
 class _ContourDFT:
@@ -180,6 +226,8 @@ class _ContourDFT:
         if i is None and len(waves) == 1:
             i = 0
         self.wave = None if i is None else waves[i]
+        if getattr(self.wave, "profile", None) is not None:
+            raise ValueError("Scattering-width normalization requires lossless homogeneous illumination")
         self.window = _window(transform.window, steps, np.float64)
         self.dft = LineDFT(np.concatenate([a.ids for a in self.edges], axis=1), len(f))
         self.requests = {}
@@ -225,10 +273,10 @@ class _ContourDFT:
             window=transform.window,
             formulation="cylindrical",
             solver="DGTD",
-            origin=xyz(self.origin, self.plane),
             wave_speed=self.speed,
             impedance=self.impedance,
         )
+        write_conventions(group, xyz(self.origin, self.plane))
         if self.wave is not None:
             wave = self.wave
             reference = (wave.hi + wave.lo) / 2
@@ -279,22 +327,10 @@ class _ContourDFT:
             far = group.create_group(f"far_field/{name}")
             far["theta"], far["phi"], far["directions"] = theta, phi, directions
             far.attrs.update(range_normalized=True, range_exponent=0.5)
-            result = np.array(
-                [
-                    cylindrical_far_field(
-                        ki,
-                        directions[:, self.axes[:2]],
-                        positions - self.origin,
-                        normals,
-                        weights,
-                        value,
-                        deriv,
-                    )
-                    for ki, value, deriv in zip(k, scalar, derivative)
-                ]
+            electric = cylindrical_electric(
+                k, directions, self.axes[:2], positions - self.origin, normals, weights,
+                scalar, derivative, self.tm, z,
             )
-            w = np.eye(3)[self.axes[2]]
-            electric = result[..., None] * (w if self.tm else z * np.cross(w, directions))
             magnetic = np.cross(directions, electric) / z
             fields_out = {}
             for label, values in (("E", electric), ("H", magnetic)):
@@ -329,7 +365,9 @@ class Waves2D:
             PlaneWave2D(o, op, waveforms, dt, steps) for o in objects if isinstance(o, PLANE_WAVES)
         ]
         single = len(self.waves) == 1 and not any(
-            type(o).__name__ in ("HertzianDipole", "MagneticDipole", "EigenmodeExcitation")
+            type(o).__name__ in (
+                "HertzianDipole", "MagneticDipole", "EigenmodeExcitation", "VoltageSource"
+            )
             for o in objects
         )
         surfaces, self.monitors = {}, {}

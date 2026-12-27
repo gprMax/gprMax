@@ -340,10 +340,10 @@ __global__ void native_network_midpoint(int count, const double *voltage, const 
 }
 
 /* Each warp evaluates the Maxwell right-hand side of one tetrahedron. */
-#define DG_TILE_ARGS int count, const int *elements, const int *nodes, const int *plus, \
+#define DG_TILE_ARGS(T) int count, const int *elements, const int *nodes, const int *plus, \
     const double *geometry, const double *weights, const double *medium, const int *walls, \
     const double *coeff, const double *diff, const double *lift, const double *inverse, \
-    const double *state, const double *yee, double *rhs, double *history, double *scratch, int stage
+    const T *state, const double *yee, double *rhs, double *history, double *scratch, int stage
 #define DG_TILE_PASS count, elements, nodes, plus, geometry, weights, medium, walls, coeff, \
     diff, lift, inverse, state, yee, rhs, history, scratch, stage
 
@@ -366,7 +366,8 @@ __device__ __forceinline__ double dg_nodal_curl(const double *grad, int node, in
     return grad[2 * (offset + (c + 2) % 3) + 1] - grad[2 * (offset + (c + 1) % 3)];
 }
 
-template <int N, int F> __device__ __forceinline__ void dg_tile(DG_TILE_ARGS)
+template <int N, int F, typename T, typename Pair>
+__device__ __forceinline__ void dg_tile(DG_TILE_ARGS(T))
 {
     const int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= count)
@@ -386,11 +387,11 @@ template <int N, int F> __device__ __forceinline__ void dg_tile(DG_TILE_ARGS)
         const int id = 4 * F * k + q, face = id / F, neighbor = plus[id];
         double *out = flux + 6 * q;
         if (neighbor >= 0) {
-            const double *v = state + 6 * neighbor;
+            const T *v = state + 6 * neighbor;
             const double *own = u + 6 * nodes[q], *n = geometry + 4 * face;
-            // A six-double trace starts on a 16-byte boundary.
-            const double2 *pair = reinterpret_cast<const double2 *>(v);
-            const double2 v01 = pair[0], v23 = pair[1], v45 = pair[2];
+            // A six-component trace starts on a two-component boundary.
+            const Pair *pair = reinterpret_cast<const Pair *>(v);
+            const Pair v01 = pair[0], v23 = pair[1], v45 = pair[2];
             double de[3] = {v01.x - own[0], v01.y - own[1], v23.x - own[2]};
             double dh[3] = {own[3] - v23.y, own[4] - v45.x, own[5] - v45.y}, electric_flux[3];
             const double en = n[0] * de[0] + n[1] * de[1] + n[2] * de[2];
@@ -409,8 +410,9 @@ template <int N, int F> __device__ __forceinline__ void dg_tile(DG_TILE_ARGS)
                 out[3 + c] = mat[4] * (n[b] * electric_flux[a] - n[a] * electric_flux[b]);
             }
         } else {
-            dg_face_flux(id, N, F, nodes, plus, geometry, medium, walls, coeff, state, yee, out, history,
-                         scratch, stage);
+            const double *v = neighbor <= -3 ? yee + 3 * (-3 - neighbor) : u;
+            dg_point_flux(N, face, id % F, neighbor, geometry + 4 * face, medium, walls, coeff,
+                          u + 6 * nodes[q], v, out, history, scratch, stage);
         }
     }
     // Differentiate each scalar once in reference space. Its two transverse
@@ -488,7 +490,12 @@ template <int N, int F> __device__ __forceinline__ void dg_tile(DG_TILE_ARGS)
     }
 }
 }
-#define DG_ORDER(N,F) __global__ void maxwell_tile_##N(DG_TILE_ARGS) { dg_tile<N,F>(DG_TILE_PASS); }
+#ifdef DG_MIXED
+#define DG_FLOAT_ORDER(N,F) __global__ void mixed_tile_##N(DG_TILE_ARGS(float)) { dg_tile<N,F,float,float2>(DG_TILE_PASS); }
+#else
+#define DG_FLOAT_ORDER(N,F)
+#endif
+#define DG_ORDER(N,F) DG_FLOAT_ORDER(N,F) __global__ void maxwell_tile_##N(DG_TILE_ARGS(double)) { dg_tile<N,F,double,double2>(DG_TILE_PASS); }
 #if !defined(DG_TILE_NODES) || DG_TILE_NODES == 4
 DG_ORDER(4,3)
 #endif
@@ -572,3 +579,77 @@ __global__ void tier_step(int count, const int *elements, int width, double *sta
     past1[j]=state[j];
     if (dt!=0) state[j]+=dt*rhs[j];
 }
+
+#ifdef DG_MIXED
+/* FP32 stored fields, FP64 operator coefficients, sums and time arithmetic. */
+__global__ void mixed_csr(int count, const int *ptr, const int *col, const double *val,
+    const float *src, double *dst, const double *bias)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count) return;
+    double total = bias ? bias[i] : 0;
+    for (int j = ptr[i]; j < ptr[i+1]; ++j) total += val[j] * src[col[j]];
+    dst[i] = total;
+}
+
+__global__ void mixed_rk(int count, float *state, float *residual, const double *rhs,
+    double *working, double a, double b, double dt)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count) return;
+    double delta = a * residual[i] + dt * rhs[i];
+    double old = working ? working[i] : state[i];
+    residual[i] = delta;
+    state[i] = old + b * delta;
+    if (working) working[i] = state[i];
+}
+
+__global__ void mixed_port_lift(int count, const int *ids, const double *lift,
+    float *state, const double *feedback, double drive, double gain)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) state[ids[i]] += lift[i] * (drive - gain * feedback[0]);
+}
+
+__global__ void mixed_planar_ab(int count, const int *ids, float *state, const double *rhs,
+    double *previous, double *older, int stride, int phase, double dt)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count) return;
+    state[ids[i]] += dt * dg_ab_mean(rhs[i], previous[i], older[i], stride, phase);
+    if (phase == stride - 1) {
+        older[i] = previous[i];
+        previous[i] = rhs[i];
+    }
+}
+#endif
+
+#ifdef DG_MIXED
+/* The FP64 work buffer is present only for double-only operators. */
+#define DG_MIXED_HISTORY(T, PREFIX) \
+__global__ void PREFIX##_mean(int count, const int *ids, const float *state, \
+    const T *previous, const T *older, const double *working, double *mean, int ratio, int phase) \
+{ \
+    int i = blockIdx.x * blockDim.x + threadIdx.x; \
+    if (i >= count) return; \
+    int j = ids[i]; \
+    double value = working ? working[j] : state[j]; \
+    mean[j] = dg_ab_mean(value, previous[j], older[j], ratio, phase); \
+} \
+__global__ void PREFIX##_advance(int count, const int *ids, float *state, \
+    T *previous, T *older, double *working, const double *rhs, double dt) \
+{ \
+    int i = blockIdx.x * blockDim.x + threadIdx.x; \
+    if (i >= count) return; \
+    int j = ids[i]; \
+    double value = working ? working[j] : state[j]; \
+    older[j] = previous[j]; \
+    previous[j] = value; \
+    if (dt != 0.0) { \
+        state[j] = value + dt * rhs[j]; \
+        if (working) working[j] = state[j]; \
+    } \
+}
+DG_MIXED_HISTORY(float, mixed)
+DG_MIXED_HISTORY(double, mixed_dynamic)
+#endif

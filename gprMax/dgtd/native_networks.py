@@ -15,6 +15,7 @@ from gprMax.ports import (
 
 from .native_ports import _History, _lift, _Projection, _terminal_rows
 from .rk4 import RK_A, RK_B
+from .study import scaled_waveform
 
 
 def _indexed(objects, field):
@@ -139,7 +140,7 @@ class NetworkGap:
         self.drive_id = drive.waveform_id if drive else ""
         if drive and self.drive_id not in waveforms:
             raise ValueError(f"Unknown DGTD network waveform {self.drive_id!r}")
-        self.wave = waveforms.get(self.drive_id)
+        self.wave = scaled_waveform(drive, waveforms.get(self.drive_id))
         self.start = float(drive.start) if drive and drive.start is not None else 0.0
         self.stop = float(drive.stop) if drive and drive.stop is not None else np.inf
         if (

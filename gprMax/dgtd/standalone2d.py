@@ -28,6 +28,7 @@ from .ports2d import Ports2D
 from .refinement import pilot_objects, pilot_settings, pilot_steps, write_report
 from .refinement2d import Pilot2D, refine2d
 from .standalone import _pml_thickness, _solve
+from .study import case_objects, write_case
 from .stepping2d import PlanarStepper
 from .waves2d import Waves2D
 
@@ -43,8 +44,8 @@ class _Stopping(ConvergenceMonitor):
         self.surfaces = []
         self.energy = op.energy
         self.frequencies = np.unique(np.r_[spec.frequencies, ports.frequencies, waves.frequencies])
-        if spec.frequencies and not probes.receivers:
-            raise ValueError("Explicit DGTD convergence frequencies require a receiver")
+        if spec.frequencies and not (probes.receivers or ports.terminals):
+            raise ValueError("Explicit DGTD convergence frequencies require a receiver or voltage terminal")
         if not self.frequencies.size:
             raise ValueError("DGTD convergence needs receiver frequencies, a port or NTFF")
         if self.frequencies.max() >= 0.5 / self.dt:
@@ -75,10 +76,15 @@ class _Stopping(ConvergenceMonitor):
                     for t in np.arange(steps) * self.dt
                 ]
             )
+        for terminal in ports.terminals.bound:
+            last([terminal.voltage(t) for t in np.arange(steps) * self.dt])
         for port in ports.modal:
             if port.drive_signals is not None:
                 last(np.abs(port.drive_signals).max(axis=0))
         for wave in waves.waves:
+            if getattr(wave, "profile", None) is not None:
+                self.eligible = max(self.eligible, wave.profile.drive_end(threshold))
+                continue
             travel = np.dot(abs(wave.uv_direction), wave.hi - wave.lo) / wave.speed
             active = np.arange(len(wave.table)) * wave.dt <= wave.stop - wave.start
             last(wave.table[active], wave.start + travel)
@@ -88,6 +94,9 @@ class _Stopping(ConvergenceMonitor):
         for kind, monitor in (("port", self.ports), ("surface", self.waves)):
             for i, spectrum in enumerate(monitor.spectra(count)):
                 yield (kind, i), spectrum.reshape(len(spectrum), 1, -1)
+        for i, port in enumerate(self.ports.terminals.bound):
+            data = port.projection.spectrum(self.frequencies, self.dt, stop=count)
+            yield ("terminal", i), data.reshape(len(self.frequencies), 1, -1)
         if self.probes.receivers:
             t = self.dt * np.arange(self.offset, count)
             phase = np.exp(-2j * np.pi * self.frequencies[:, None] * t)
@@ -144,7 +153,7 @@ def _prepare(spec, materials, objects, cached=None, targets=None):
                 law.discretise(dt)  # Check passivity over the warped discrete band.
     strides = None if spec.time_integrator == "rk4" else dyadic_strides(limits, dt, ticks)
     for obj in objects:
-        if isinstance(obj, multi.Waveform):
+        if isinstance(obj, (multi.Waveform, multi.ExcitationFile)):
             obj.build(medium)
     return SimpleNamespace(
         op=op,
@@ -179,9 +188,12 @@ def _bind(plan, objects):
         medium.iterations,
         fields_only=config.sim_config.geometry_only,
     )
+    plan.ports.terminals.assign_fast_elements(plan.strides)
 
 
 def _advance(backend, op, medium, objects, plan, h5):
+    from .absorption import bind_absorption
+
     steps = medium.iterations
     directory = (
         config.get_model_config().set_snapshots_dir()
@@ -190,15 +202,18 @@ def _advance(backend, op, medium, objects, plan, h5):
     )
     probes = FieldMonitors2D(op, objects, medium.dt, steps, directory)
     sources, ports, waves = plan.sources, plan.ports, plan.waves
-    stopping = None
-    if medium.convergence is not None and plan.pilot is None:
-        stopping = _Stopping(medium.convergence, op, probes, sources, ports, waves, steps)
+    absorption = [] if plan.pilot is not None else bind_absorption(
+        op, objects, medium, waves.waves, plan.dt
+    )
     incident = []
     if waves.waves:
         incident.append(waves)
     if any(port.drive_signals is not None for port in ports.modal):
         incident.append(ports)
     stepper = PlanarStepper(backend, Evolution2D(op, plan.rates), incident, plan, lines=sources)
+    stopping = None
+    if medium.convergence is not None and plan.pilot is None:
+        stopping = _Stopping(medium.convergence, op, probes, sources, ports, waves, steps)
     device = not isinstance(stepper.state, np.ndarray)
     full_sample = not device
     if device and plan.pilot is not None:
@@ -226,9 +241,13 @@ def _advance(backend, op, medium, objects, plan, h5):
             probes.sample(state, i)
             ports.sample(state, i)
             waves.sample(state, i)
+            for request in absorption:
+                request.sample(stepper.state, i)
             if check:
                 converged = stopping.check(i, stepper.state if device_energy else state)
         if converged or i + 1 == steps:
+            if plan.pilot is None:
+                stepper.final_current()
             break
         stepper.step()
         if hasattr(backend, "submit") and (i + 1) % batch == 0:
@@ -252,9 +271,10 @@ def _advance(backend, op, medium, objects, plan, h5):
     probes.write(h5, count)
     ports.write(h5, count)
     waves.write(h5, count)
+    for request in absorption:
+        request.write(h5, count)
     if medium.study is not None:
-        medium.study.collect_dgtd(h5, config.sim_config.current_model, {})
-        medium.study.write_hdf5(h5)
+        write_case(medium.study, objects, h5, config.sim_config.current_model, {})
 
 
 def _refine(region, spec, medium, objects, base, model_config, solver):
@@ -266,6 +286,7 @@ def _refine(region, spec, medium, objects, base, model_config, solver):
     def simulate(targets):
         children = pilot_objects(objects)
         plan = _prepare(pilot_spec, medium, children, targets=targets)
+        children = case_objects(children, plan.medium, spec.mode, config.sim_config.current_model)
         plan.medium.iterations = pilot_steps(
             policy, children, plan.op.mesh.vertices, plan.dt, plan.medium.iterations
         )
@@ -279,7 +300,7 @@ def _refine(region, spec, medium, objects, base, model_config, solver):
     )
 
 
-def run_domain_2d(region, spec, medium, children, model_config, solver, cached_mesh):
+def run_domain_2d(region, spec, medium, children, model_config, solver, cached_mesh, *, advance=None):
     """Build a 2D model, then atomically publish a completed HDF5 solution."""
     objects = stepped_objects(children, spec.mode, model_config.model_num)
     plan = _prepare(spec, medium, objects, cached_mesh)
@@ -293,6 +314,7 @@ def run_domain_2d(region, spec, medium, children, model_config, solver, cached_m
     op, medium = plan.op, plan.medium
     path = Path(model_config.output_file_path_ext)
     path.parent.mkdir(parents=True, exist_ok=True)
+    objects = case_objects(objects, medium, spec.mode, config.sim_config.current_model)
     _bind(plan, objects)
     plan.ports.export(model_config.output_file_path)
     if config.sim_config.geometry_only:
@@ -317,6 +339,7 @@ def run_domain_2d(region, spec, medium, children, model_config, solver, cached_m
             )
             group = h5.create_group("dgtd")
             write_mesh_2d(group, op.mesh, op.wall_models)
+            op.pml_profiles.write(group, op.pml_slabs)
             backend = {"cpu": "OpenMP", "cuda": "CUDA", "metal": "Metal"}[solver]
             group.attrs.update(
                 id=region.id,
@@ -333,7 +356,7 @@ def run_domain_2d(region, spec, medium, children, model_config, solver, cached_m
                 group["element_time_stride"] = plan.strides
             if plan.refinement is not None:
                 write_report(group, plan.refinement)
-            _solve(op, medium, objects, plan, h5, model_config, solver, advance=_advance)
+            _solve(op, medium, objects, plan, h5, model_config, solver, advance=advance or _advance)
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)

@@ -265,9 +265,48 @@ geometry nodes of the DG edges and a separate field order controlled by
 are ``C1`` and ``Cs``, with vector mirror parity in the latter case.
 There is no two-dimensional irreducible representation for
 ``mode_polarizations``. Use ``EigenmodeBand``, ``EigenmodeExcitation``
-and ``EigenmodeStudy`` for broadband port results. Circuit terminals and
-virtual waveguides require a 3D domain. See :doc:`dgtd_impedance2d` for
-resistive and dispersive walls on planar models.
+and ``EigenmodeStudy`` for broadband port results. See
+:ref:`dgtd-coherent-drives` and :ref:`dgtd-open-verification` for
+simultaneous drives, convergence checks and open dielectric guides.
+See :ref:`dgtd-mixed-precision` for standalone storage controls.
+
+For a closed guide, terminate each end of the aperture on a PEC, PMC or
+passive impedance wall. Use :doc:`dgtd_impedance2d` for resistive and
+dispersive wall models. To attach an auxiliary guide behind the reference
+line, add for example
+
+.. code-block:: python
+
+    domain.add(g.VirtualWaveguide(port=1, length_cells=24, pml_cells=10,
+                                   source_clearance_cells=5))
+
+The guide repeats the material and mapped edge geometry of the line,
+including its end walls. A layer is as thick as the median aperture edge
+length. The remote PML absorbs waves travelling away from the device.
+Only the reference line connects to the device. A remaining physical
+trace behind the port is capped by PEC. Receivers sample the physical
+mesh even where coordinates coincide. The ``virtual_guides`` group gives
+the auxiliary triangle ranges. A coupled patch requires a lossless,
+nondispersive guide fill and a seam inside the patch.
+
+For a hard or resistive feed use ``VoltageSource`` with an active electric
+component. For example, a TMz model accepts
+
+.. code-block:: python
+
+    domain.add(g.VoltageSource((0.02, 0.02, inf), "z", 50, "pulse", id="feed"))
+
+The default gap is the containing triangle. Use ``gap="feed_gap"``
+to integrate over a tagged planar region that contains the source point.
+Voltage is minus the area-averaged axial field times the gap length.
+For an in-plane TE source the length is the extent of the gap in its
+polarisation direction. A TM source uses a one-metre extrusion along the
+invariant axis. All terminal currents and powers refer to that extrusion.
+A positive resistance gives a Thevenin source with exact exponential
+relaxation at each half step. Zero resistance constrains the voltage.
+Inspect ``ports/feed`` or ``dgtd/ports/feed`` for a coupled patch. For hard
+sources, read ``time_current`` for the reaction-current times. The coupled
+hard-current trace uses the first fine electric midpoint of each host interval.
 
 For plane waves use an in-plane propagation vector and polarization
 compatible with the selected fields. Place the closed total-field contour

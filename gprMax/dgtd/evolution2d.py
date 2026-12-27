@@ -4,18 +4,21 @@ import numpy as np
 from scipy import sparse
 
 from .bulk import pole_matrices
+from .pml_profiles import Profiles, slabs
 from .traces2d import port_line
 
 
-def pml_profile(op, objects, thickness):
+def pml_profile(op, objects, thickness, *, virtual_only=False):
     """Return nodal stretch rates in 1/s. Stretch only the two physical axes."""
     from gprMax.user_objects.cmds_multiuse import EigenmodePort
 
     widths = np.array(thickness, dtype=float, copy=True).reshape(2, 3)
+    op.pml_profiles = profiles = Profiles(objects)
+    op.pml_slabs = [] if virtual_only else slabs(objects, profiles, op.mode)
     u, v, w = op.axes
     widths[:, w] = 0
     for obj in objects:
-        if isinstance(obj, EigenmodePort) and "pml_backing" in obj.kwargs:
+        if not virtual_only and isinstance(obj, EigenmodePort) and "pml_backing" in obj.kwargs:
             a, b, sign = port_line(obj, op.mode)
             axis = (u, v)[np.flatnonzero(a == b)[0]]
             side = int(sign < 0)
@@ -32,7 +35,21 @@ def pml_profile(op, objects, thickness):
         for side, distance in enumerate((op.uv[..., i] - lo[i], hi[i] - op.uv[..., i])):
             d = widths[side, axis]
             if d:
-                rates[..., i] += 32 * c / d * np.maximum(1 - distance / d, 0) ** 3
+                rates[..., i] += profiles.default.rates(1 - distance / d, 32 * c / d, nodal=True)
+    for slab in op.pml_slabs:
+        slab.fit(op, op.pml_interior)
+        rates[slab.cells, :, slab.axis] = slab.rates(op.uv[slab.cells], 32 * c / slab.width)
+    # The auxiliary coordinates can coincide with physical PML. Stretch
+    # each guide only along its own propagation axis, measured from its seam.
+    rates[op.physical_count:] = 0
+    for number, guide in op.virtual_guides.items():
+        cells, axis = guide.elements, guide.axis
+        depth = guide.sign * (guide.origin - op.uv[cells, :, axis])
+        d = guide.pml * guide.spacing
+        onset = (guide.length - guide.pml) * guide.spacing
+        rates[cells, :, axis] = profiles.port(number).rates(
+            (depth - onset) / d, 32 * c / d, nodal=True
+        )
     op.pml_nodes = np.any(rates > 0, axis=-1)
     return widths, rates
 

@@ -1,0 +1,266 @@
+"""Reusable DG studies compared with fresh drives and direct voltage/current spectra."""
+
+import json
+from importlib.util import find_spec
+
+import h5py
+import numpy as np
+import pytest
+
+import gprMax as g
+from tests.dgtd.test_dgtd_api import short_tet as short_tet
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh"),
+]
+
+POINT = (0.002, 0.002, 0.001)
+ALT = (0.003, 0.001, 0.0008)
+DEVICES = ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)]
+
+
+def _tet(mesh, steps=80):
+    domain = g.DGTDDomain()
+    domain.add(g.GmshGeometry(mesh, length_scale=1e-3))
+    domain.add(g.DGTDSolver(field_order=1, time_integrator="rk4"))
+    domain.add(g.TimeWindow(iterations=steps))
+    scene = g.Scene()
+    scene.add(domain)
+    scene.add(g.OMPThreads(n=1))
+    return scene
+
+
+def _run(scene, output, study=None, request=None, device="cpu", **kwargs):
+    gpu = None if device == "cpu" else [request.getfixturevalue("gpu_device")]
+    return g.run(
+        scenes=[scene],
+        outputfile=output,
+        study=study,
+        gpu=gpu,
+        cpu_precision="double",
+        gpu_precision="double",
+        hide_progress_bars=True,
+        log_level=40,
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_dipole_cases_and_named_file_waveforms(short_tet, tmp_path, request, device):
+    pulse = tmp_path / "pulse.txt"
+    pulse.write_text("time pulse other\n0 1 0\n5e-12 0.5 1\n1e-11 0 0\n")
+    scene = _tet(short_tet)
+    scene.add(g.ExcitationFile(pulse))
+    src = g.HertzianDipole(POINT, "z", "pulse")
+    rx = g.Rx(ALT, outputs=["Ez"], id="test")
+    spare = g.Rx(POINT, outputs=["Ez"])
+    scene.dgtd_domain.add(src)
+    scene.add(rx)
+    scene.dgtd_domain.add(spare)
+    cases = [
+        g.StudyCase("original", [g.ObjectState(src)]),
+        g.StudyCase(
+            "moved",
+            [
+                g.ObjectState("hertzian_dipole_1", waveform_id="other", scale=-0.5, position=ALT),
+                g.ObjectState("test", position=POINT),
+                g.ObjectState(spare, record=False),
+            ],
+        ),
+        g.StudyCase("off", []),
+        g.StudyCase("restored", [g.ObjectState(src)]),
+    ]
+    _run(scene, tmp_path / "scan", g.GPRStudy(cases), request, device)
+    assert src.point == POINT and src.waveform_id == "pulse" and rx.point == ALT
+
+    fresh = _tet(short_tet)
+    fresh.add(g.Waveform(wave_type="user", id="other", user_values=[0.0, -0.5, 0.0], user_time=[0.0, 5e-12, 1e-11]))
+    fresh.add(g.HertzianDipole(ALT, "z", "other"))
+    fresh.add(g.Rx(POINT, outputs=["Ez"]))
+    _run(fresh, tmp_path / "fresh", request=request, device=device)
+    with (
+        h5py.File(tmp_path / "scan1.h5") as first,
+        h5py.File(tmp_path / "scan2.h5") as moved,
+        h5py.File(tmp_path / "scan3.h5") as off,
+        h5py.File(tmp_path / "scan4.h5") as last,
+        h5py.File(tmp_path / "fresh.h5") as reference,
+    ):
+        assert not first["study"].attrs["GeometryReused"]
+        assert moved["study"].attrs["GeometryReused"]
+        assert moved.attrs["nrx"] == 2
+        assert not moved["rxs/rx2"].attrs["Recorded"]
+        assert "Ez" not in moved["rxs/rx2"]
+        assert last["rxs/rx2"].attrs["Recorded"]
+        assert np.any(first["rxs/rx1/Ez"][:])
+        assert np.any(moved["rxs/rx1/Ez"][:])
+        assert not np.any(off["rxs/rx1/Ez"][:])
+        np.testing.assert_allclose(first["rxs/rx1/Ez"][:], last["rxs/rx1/Ez"][:])
+        np.testing.assert_allclose(moved["rxs/rx1/Ez"][:], reference["rxs/rx1/Ez"][:])
+        meta = json.loads(moved["study/resolved_case"][()])
+        assert meta["objects"]["hertzian_dipole_1"]["scale"] == -0.5
+        assert meta["objects"]["rx_1"]["position"] == list(POINT)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_voltage_study_power_waves_and_restart(short_tet, tmp_path, request, device):
+    scene = _tet(short_tet, 200)
+    scene.add(g.Waveform(wave_type="user", id="pulse", user_func=lambda t: np.exp(-t / 1e-11)))
+    a = g.VoltageSource(POINT, "x", 500.0, "pulse", id="entry")
+    b = g.VoltageSource(POINT, "y", 1250.0, "pulse")
+    scene.add(a)
+    scene.dgtd_domain.add(b)
+    study = g.PortStudy(
+        [
+            g.StudyCase("drive_b", [g.ObjectState(b, scale=-0.5)]),
+            g.StudyCase("drive_a", [g.ObjectState("entry")]),
+        ]
+    )
+    result = _run(scene, tmp_path / "v", study, request, device)["study"]
+    assert result.port_ids == ("entry", "port1")
+    assert result.case_ids == ("drive_a", "drive_b")
+    assert result.s.dtype == np.complex128
+    assert result.valid_s.any()
+    assert not np.any(result.gap_correction)
+    for j, name in enumerate(("v2.h5", "v1.h5")):
+        with h5py.File(tmp_path / name) as h:
+            incident, outgoing = [], []
+            for i, key in enumerate(result.port_ids):
+                port = h["ports/" + key]
+                assert np.any(port["Vgenerator"][:]) == (i == j)
+                z = port.attrs["ReferenceImpedance"]
+                v, current = np.fft.rfft(port["Vtotal"][:]), np.fft.rfft(port["Itotal"][:])
+                incident.append((v + z * current) / np.sqrt(z))
+                outgoing.append((v - z * current) / np.sqrt(z))
+            for i in range(2):
+                valid = result.valid_s[:, i, j]
+                np.testing.assert_allclose(result.s[valid, i, j], outgoing[i][valid] / incident[j][valid], atol=2e-12)
+            assert h["study/port_response"].attrs["DrivenPortID"] == result.port_ids[j]
+    assert a.result is not None and b.result is not None
+    with h5py.File(result.output_file) as aggregate:
+        assert aggregate.attrs["Complete"]
+        np.testing.assert_allclose(aggregate["S"][:], result.s, equal_nan=True)
+    restarted = _run(scene, tmp_path / "v", study, request, device, i=2)["study"]
+    np.testing.assert_allclose(restarted.s, result.s, equal_nan=True)
+
+
+def test_source_study_keeps_passive_loads_and_restores_generator(short_tet, tmp_path):
+    scene = _tet(short_tet)
+    scene.add(g.Waveform(id="pulse", wave_type="user", user_func=lambda t: 1.0))
+    line = g.TransmissionLine(POINT, "x", 1200.0, "pulse")
+    feed = g.NetworkExcitation("feed", "pulse")
+    scene.dgtd_domain.add(line)
+    scene.add(g.RationalNetwork("load", conductance=0.001))
+    scene.add(g.NetworkTerminal(POINT, "y", "load", "feed"))
+    scene.add(feed)
+    scene.add(g.NetworkPort("feed", spectrum_limit="nyquist"))
+    study = g.SourceStudy(
+        [
+            g.StudyCase("line", [g.ObjectState(line)]),
+            g.StudyCase("both", [g.ObjectState(line, scale=2.0), g.ObjectState(feed, scale=-0.5)]),
+            g.StudyCase("network", [g.ObjectState(feed)]),
+            g.StudyCase("off", []),
+        ]
+    )
+    _run(scene, tmp_path / "s", study)
+    with (
+        h5py.File(tmp_path / "s1.h5") as line_only,
+        h5py.File(tmp_path / "s2.h5") as both,
+        h5py.File(tmp_path / "s3.h5") as network,
+        h5py.File(tmp_path / "s4.h5") as off,
+    ):
+        assert np.all(both["tls/tl1/Vgenerator"][:] == 2.0)
+        assert np.all(both["ports/feed/Vgenerator"][:] == -0.5)
+        assert not np.any(network["tls/tl1/Vgenerator"][:])
+        assert not np.any(line_only["ports/feed/Vgenerator"][:])
+        assert not np.any(off["dgtd/final_fields"][:])
+        for path in ("tls/tl1/Vtotal", "ports/feed/Vtotal"):
+            expected = 2.0 * line_only[path][:] - 0.5 * network[path][:]
+            assert np.any(expected)
+            np.testing.assert_allclose(both[path][:], expected, atol=1e-12)
+
+
+def _planar(family="TM", precision="native"):
+    region = g.DGTDDomain((0.0, 0.0, 0.0), (0.06, 0.06, np.inf))
+    region.add(g.DGTDMesh("extremely_coarse", max_frequency=1e9, max_size=0.02))
+    region.add(g.DGTDSolver(field_order=1, time_integrator="rk4", precision=precision))
+    region.add(g.TimeWindow(iterations=64))
+    scene = g.Scene()
+    scene.add(region)
+    scene.add(g.OMPThreads(n=1))
+    scene.add(g.DomainMode(family))
+    return scene
+
+
+@pytest.mark.parametrize("family,source", [("TE", g.MagneticDipole), ("TM", g.HertzianDipole)])
+def test_planar_study_csv_with_implicit_waveform_clock(tmp_path, family, source):
+    path = tmp_path / "trace.txt"
+    path.write_text("pw\n1\n1\n0\n")
+    scene = _planar(family)
+    scene.dgtd_domain.add(g.ExcitationFile(path))
+    scene.add(source((0.021, 0.024, np.inf), "z", "pw"))
+    scene.add(g.Rx((0.026, 0.021, np.inf), id="sample"))
+    csv = tmp_path / "cases.csv"
+    key = "magnetic_dipole_1" if family == "TE" else "hertzian_dipole_1"
+    csv.write_text(f"case_id,object_id,scale,record\na,{key},1,\nb,{key},-2,\nb,sample,,false\n")
+    _run(scene, tmp_path / "p", g.Study.from_csv("gpr", csv))
+    with h5py.File(tmp_path / "p1.h5") as first, h5py.File(tmp_path / "p2.h5") as second:
+        assert np.any(first["dgtd/final_fields"][:])
+        np.testing.assert_allclose(second["dgtd/final_fields"][:], -2 * first["dgtd/final_fields"][:])
+        assert not second["rxs/rx1"].attrs["Recorded"]
+        assert len(second["rxs/rx1"]) == 0
+        assert second["study/source"].asstr()[()] == csv.read_text()
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_plane_wave_case_rebuilds_incident_field_and_dft(tmp_path, request, device):
+    def model(phi, amp):
+        scene = _planar()
+        scene.add(g.Waveform(wave_type="user", id="pw", user_func=lambda t: amp * np.exp(-t / 4e-11)))
+        wave = g.DiscretePlaneWaveAngles(
+            p1=(0.018, 0.018, np.inf), p2=(0.042, 0.042, np.inf), theta=90, phi=phi, psi=90, waveform_id="pw"
+        )
+        scene.dgtd_domain.add(wave)
+        scene.add(g.Rx((0.029, 0.029, np.inf), outputs=["Ez"]))
+        scene.add(g.NTFFSurface((0.009, 0.009, np.inf), (0.051, 0.051, np.inf), "box"))
+        scene.add(g.NTFFFrequencyTransform("box", "ff", [1e9]))
+        scene.add(g.NTFFFarField(theta=90, phi=20, transform_id="ff", outputs=["Ez"]))
+        return scene, wave
+
+    scene, wave = model(0, 1.0)
+    study = g.PlaneWaveStudy(
+        [
+            g.StudyCase("x", [g.ObjectState(wave)]),
+            g.StudyCase("oblique", [g.ObjectState("plane_wave_1", phi=60.0, scale=-0.5)]),
+        ]
+    )
+    _run(scene, tmp_path / "w", study, request, device)
+    fresh, _ = model(60.0, -0.5)
+    _run(fresh, tmp_path / "single", request=request, device=device)
+    assert wave.kwargs["phi"] == 0
+    with h5py.File(tmp_path / "w2.h5") as case, h5py.File(tmp_path / "single.h5") as reference:
+        for path in ("rxs/rx1/Ez", "ntff/box/frequency/ff/far_field/ff1/fields/Ez"):
+            assert np.any(reference[path][:])
+            np.testing.assert_allclose(case[path][:], reference[path][:], rtol=1e-10)
+        assert json.loads(case["study/resolved_case"][()])["objects"]["plane_wave_1"]["phi"] == 60
+
+
+@pytest.mark.parametrize(
+    "parameters, error",
+    [
+        (dict(waveform_id="missing"), "unknown waveform"),
+        (dict(position=(np.nan, 0, 0)), "finite physical"),
+        (dict(start=1), "time window"),
+        (dict(scale=np.inf), "finite scale"),
+    ],
+)
+def test_invalid_drive_rejected_without_mutating_template(short_tet, tmp_path, parameters, error):
+    scene = _tet(short_tet)
+    scene.add(g.Waveform(wave_type="ricker", amp=1, freq=2e9, id="pulse"))
+    src = g.HertzianDipole(POINT, "z", "pulse")
+    scene.add(src)
+    study = g.GPRStudy([g.StudyCase("invalid", [g.ObjectState(src, **parameters)])])
+    with pytest.raises(ValueError, match=error):
+        _run(scene, tmp_path / "bad", study)
+    assert src.point == POINT and src.waveform_id == "pulse" and src.start is None
+    assert not (tmp_path / "bad.h5").exists()

@@ -5,6 +5,7 @@ from functools import partial
 import numpy as np
 
 from .backends import OpenMP
+from .precision import mixed_ab, mixed_fields, mixed_mode, mixed_rk
 from .rk4 import RK_A, RK_B, RK_C
 
 
@@ -17,8 +18,11 @@ class _Rows:
         size = m.shape[0]
         self.rhs = backend.zeros(size)
         self.bias = None if hasattr(backend, "planar_matrix") else backend.zeros(size)
-        self.inject = None
-        if isinstance(backend, OpenMP):
+        self.inject = self.constraint = None
+        mixed = isinstance(backend, OpenMP) and state.dtype == np.float32
+        if mixed:
+            self.evaluate = backend.matrix(m, state, self.rhs, bias=self.bias)
+        elif isinstance(backend, OpenMP):
             if max(m.nnz, *m.shape) > np.iinfo(np.int32).max:
                 raise ValueError("DGTD planar operator exceeds 32-bit index range")
             self.evaluate = partial(
@@ -36,6 +40,11 @@ class _Rows:
         else:
             self.evaluate = backend.matrix(m, state, self.rhs, bias=self.bias)
         if ids is not None:
+            if getattr(state, "dtype", None) == np.float32 and not hasattr(
+                backend, "planar_matrix"
+            ):
+                self.update = mixed_ab(backend, ids, state, self.rhs, stride)
+                return
             args = (
                 backend.buffer(ids),
                 state,
@@ -61,6 +70,8 @@ class _Rows:
         self.evaluate()
         if self.inject is not None:
             self.inject(time)
+        if self.constraint is not None:
+            self.constraint(time)
 
 
 class PlanarStepper:
@@ -74,11 +85,18 @@ class PlanarStepper:
     def __init__(self, backend, system, sources, plan, *, lines=None):
         self.system = system
         self.sources = () if hasattr(backend, "planar_sources") else sources
-        self.state = backend.zeros(system.size)
+        mixed = mixed_mode(getattr(system, "op", None))
+        self.state = mixed_fields(backend, system.size) if mixed else backend.zeros(system.size)
         self.drive = np.zeros(system.size) if self.sources else None
         self.dt, self.ticks = plan.dt, plan.ticks
         self.tick = 0
         self.tiers = []
+        self.terminals = getattr(getattr(plan, "ports", None), "terminals", None)
+        if self.terminals:
+            # Terminals always use the fine clock. The free RHS and the
+            # voltage projection have their own resident scalar histories.
+            self.rk = _Rows(backend, system.matrix, self.state)
+            self.terminals.bind(backend, self.state, self.rk.rhs, self.dt)
         if plan.strides is not None:
             stride = plan.strides[system.owners]
             for step in np.unique(stride):
@@ -86,13 +104,20 @@ class PlanarStepper:
                 self.tiers.append(_Rows(backend, system.matrix, self.state, ids, int(step)))
         # On Metal, run RK startup directly over the disjoint AB tiers. This
         # avoids uploading the entire operator and all its sources a second time.
-        self.rk = None
-        if not self.tiers or not hasattr(backend, "planar_matrix"):
-            self.rk = _Rows(backend, system.matrix, self.state)
-            self.stage = backend.integrator(self.state, backend.zeros(system.size), self.rk.rhs)
+        if not self.terminals:
+            self.rk = None
+            if not self.tiers or not hasattr(backend, "planar_matrix"):
+                self.rk = _Rows(backend, system.matrix, self.state)
+        if self.rk is not None:
+            if mixed:
+                self.stage = mixed_rk(backend, self.state, self.rk.rhs)
+            else:
+                self.stage = backend.integrator(self.state, backend.zeros(system.size), self.rk.rhs)
         for rows in (*self.tiers, self.rk):
             if rows is None:
                 continue
+            if self.terminals and self.terminals.hard and rows.stride == 1:
+                rows.constraint = self.terminals.bind_stage(backend, rows.rhs, rows.ids)
             if hasattr(backend, "planar_sources"):
                 rows.inject = backend.planar_sources(
                     system.op, rows.rhs, sources, lines=lines, ids=rows.ids
@@ -104,6 +129,14 @@ class PlanarStepper:
         op = self.system.op
         state = self.state if isinstance(self.state, np.ndarray) else self.state.get()
         return state[: op.size].reshape(op.k, op.n, 3)
+
+    def final_current(self):
+        """Use a final zero-duration rate evaluation for hard terminals."""
+        if self.terminals and self.terminals.hard:
+            time = self.tick * self.dt
+            if self.sources:
+                self.system.drive(self.drive, self.sources, time)
+            self.rk.refresh(self.drive, time)
 
     def _start_tiers(self, time):
         """Save each tier's first-stage rate at the start of its own interval."""
@@ -123,6 +156,8 @@ class PlanarStepper:
                 self._start_tiers(time)
                 self.tick += 1
                 continue
+            if self.terminals:
+                self.terminals.relax(time + 0.25 * self.dt)
             if self.tiers:
                 if self.sources:
                     self.system.drive(self.drive, self.sources, time)
@@ -135,8 +170,13 @@ class PlanarStepper:
             if not self.tiers or startup:
                 for a, b, c in zip(RK_A, RK_B, RK_C):
                     stage_time = time + c * self.dt
+                    if self.terminals:
+                        self.terminals.constrain(stage_time)
                     if self.sources:
                         self.system.drive(self.drive, self.sources, stage_time)
                     self.rk.refresh(self.drive, stage_time)
                     self.stage(a, b, self.dt)
+            if self.terminals:
+                self.terminals.relax(time + 0.75 * self.dt)
+                self.terminals.constrain(time + self.dt)
             self.tick += 1

@@ -20,6 +20,7 @@ class Pilot2D:
         self.scores = np.zeros(op.k)
         self.device_sample = None
         self.eligible = ~op.pml_nodes.any(axis=1)
+        self.eligible[getattr(op, "physical_count", op.k) :] = False
         self.method = policy.indicator
         if self.method == "auto":
             self.method = "gradient"

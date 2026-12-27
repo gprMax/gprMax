@@ -73,6 +73,26 @@ def _section(occ, entity, axis, cut, plane, rectangle):
 
 def import_parts(model, step, bounds, opaque, rectangle, axis=None):
     """Return ordered (entity, material) tools in global millimetres."""
+    parts = []
+    manifests = []
+    for placement in step.get("placements", [step]):
+        tools, manifest = _import_one(model, placement, bounds, opaque, rectangle, axis)
+        parts.extend(tools)
+        manifests.append(manifest)
+    if len(manifests) == 1:
+        report = manifests[0]
+    else:
+        report = dict(placements=manifests, mesh_units="mm", section_axis=axis,
+                      section_m=step["section"], markers={}, parts=[])
+        for index, manifest in enumerate(manifests, start=1):
+            report["parts"].extend(dict(part, placement=index) for part in manifest["parts"])
+            for name, marker in manifest["markers"].items():
+                report["markers"][f"{index}/{name}"] = marker
+    (Path(step["directory"]) / "assembly.json").write_text(json.dumps(report))
+    return parts
+
+
+def _import_one(model, step, bounds, opaque, rectangle, axis):
     directory = Path(step["directory"])
     records = json.loads((directory / "parts.json").read_text())
     occ = model.occ
@@ -131,11 +151,12 @@ def import_parts(model, step, bounds, opaque, rectangle, axis=None):
         section_axis=axis,
         origin_m=step["origin"],
         rotate_deg=step["rotate_deg"],
+        rotate_about=step.get("rotate_about", "origin"),
+        rotate_order=step.get("rotate_order", "xyz"),
         mesh_units="mm",
         source=step["path"],
     )
-    (directory / "assembly.json").write_text(json.dumps(manifest))
-    return parts
+    return parts, manifest
 
 
 def measure(model, step, dim, degree, kind, determinants):

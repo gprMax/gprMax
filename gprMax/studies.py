@@ -1268,9 +1268,30 @@ class PortStudy(Study):
         import gprMax.config as config
 
         self._bind_runtime_ports(model)
+        ordered = [self._port_monitors[study_id] for study_id in self._port_source_ids]
+        self._collect_column(
+            ordered,
+            np.dtype(config.sim_config.dtypes["float_or_double"]),
+            np.dtype(config.sim_config.dtypes["complex"]),
+        )
+
+    def collect_dgtd(self, sources, case_index):
+        """Collect directly measured volume-gap spectra on the native DGTD clock."""
+        ordered = [source._monitor for source in sources]
+        self._port_source_ids = tuple(source._study_id for source in sources)
+        self._port_ids = tuple(monitor.output_id for monitor in ordered)
+        self._current_drive_id = self._case_drive_ids[case_index]
+        for source in sources:
+            self.registry[source._study_id]._monitor = source._monitor
+        # Native voltage spectra are evaluated in double precision, independently
+        # of the precision requested for the Yee solver.
+        self._collect_column(ordered, np.dtype(float), np.dtype(complex))
+
+    def _collect_column(self, ordered, real_dtype, complex_dtype):
+        import gprMax.config as config
+
         drive_id = self._current_drive_id
         drive_index = self._port_source_ids.index(drive_id)
-        ordered = [self._port_monitors[study_id] for study_id in self._port_source_ids]
         results = [monitor.result for monitor in ordered]
         if any(result is None for result in results):
             raise RuntimeError("PortStudy results were collected before every voltage-source port finalised.")
@@ -1283,8 +1304,6 @@ class PortStudy(Study):
                     "same spectrum_limit for every voltage-source port."
                 )
 
-        complex_dtype = np.dtype(config.sim_config.dtypes["complex"])
-        real_dtype = np.dtype(config.sim_config.dtypes["float_or_double"])
         impedances = np.asarray([monitor.reference_impedance for monitor in ordered], dtype=real_dtype)
         drive_incident = np.asarray(results[drive_index].incident_spectrum, dtype=complex_dtype)
         drive_valid = np.asarray(results[drive_index].source_valid, dtype=bool)
@@ -2640,6 +2659,7 @@ class EigenmodeStudy(Study):
             EigenmodeExcitation,
             HertzianDipole,
             MagneticDipole,
+            MagneticFrillSource,
             NetworkExcitation,
             TransmissionLine,
             VoltageSource,
@@ -2649,6 +2669,7 @@ class EigenmodeStudy(Study):
         other_drives = (
             HertzianDipole,
             MagneticDipole,
+            MagneticFrillSource,
             NetworkExcitation,
             TransmissionLine,
             VoltageSource,
@@ -3322,7 +3343,16 @@ def preflight_study_args(args) -> Optional[Study]:
     if getattr(args, "taskfarm", False):
         raise ValueError("Studies do not yet support MPI task farming.")
     if getattr(args, "mpi", None) is not None:
-        raise ValueError("Studies do not yet support MPI domain decomposition.")
+        dg_scenes = getattr(args, "scenes", None)
+        if not (
+            dg_scenes and len(dg_scenes) == 1
+            and getattr(dg_scenes[0], "dgtd_domain", None) is not None
+            and study.type in ("gpr", "plane_wave")
+        ):
+            raise ValueError(
+                "Studies do not yet support MPI domain decomposition "
+                "outside standalone DGTD GPR and plane-wave studies."
+            )
     if isinstance(study, (PortStudy, EigenmodeStudy, PlaneWaveStudy, SourceStudy)) and getattr(
         args, "geometry_only", False
     ):

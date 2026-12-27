@@ -1,4 +1,4 @@
-"""Frequency-domain Love currents on a box cutting a tetrahedral DG mesh."""
+"""Radiation and finite-distance observers on a box cutting a tetrahedral DG mesh."""
 
 from functools import lru_cache
 from itertools import combinations
@@ -11,19 +11,41 @@ from gprMax.ntff.antenna import (
     spherical_quadrature,
 )
 from gprMax.ntff.conventions import engineering_dft
-from gprMax.ntff.equivalent_currents import EquivalentCurrentPhasors, evaluate_love_currents
+from gprMax.ntff.equivalent_currents import (
+    EquivalentCurrentPhasors,
+    evaluate_love_currents,
+)
 from gprMax.ntff.evaluator import project_cartesian_to_spherical, spherical_directions
 from gprMax.ntff.frequency_domain import _window
-from gprMax.ntff.interface import validate_identifier
+from gprMax.ntff.interface import (
+    CARTESIAN_OUTPUTS,
+    EXTERIOR_OUTPUTS,
+    FAR_METRICS,
+    SPHERICAL_OUTPUTS,
+    validate_identifier,
+)
+from gprMax.ntff.layered import evaluate_layered_currents
 from gprMax.user_objects.cmds_output import (
+    KSIRAntennaPorts,
+    KSIRFarField,
+    KSIRFarFieldArray,
+    KSIRFrequencyRx,
+    KSIRFrequencyTransform,
     NTFFAntennaPorts,
     NTFFFarField,
     NTFFFarFieldArray,
-    NTFFFrequencyTransform,
+    NTFFLayeredBackground,
+    NTFFLayeredFrequencyTransform,
+    NTFFLayeredTimeTransform,
     NTFFSurface,
+    _ksir_outputs,
 )
 
+from . import ksir, layered_ntff
 from .geometry import control_points, reference_points
+from .saved_ntff import write_conventions
+from .symmetry import Completion
+from .time_ntff import compile_observers
 
 
 @lru_cache(None)
@@ -171,7 +193,7 @@ def _surface_rule(op, surface):
     return xyz, np.concatenate(normals), np.concatenate(areas), owners, basis
 
 
-def _cuda_surface_dft(indices, frequencies):
+def _cuda_surface_dft(indices, frequencies, *, field_dtype=np.float64):
     """Update a tile of frequencies per launch, using the CPU's complex weights."""
     import pycuda.gpuarray as ga
     from pycuda.compiler import SourceModule
@@ -187,7 +209,7 @@ def _cuda_surface_dft(indices, frequencies):
     module = SourceModule(
         """
         struct Weights { double2 values[BINS]; };
-        __global__ void dgtd_surface_dft(const int *ids, const double *fields,
+        __global__ void dgtd_surface_dft(const int *ids, const DG_FIELD *fields,
                                          double2 *total, int width, int first,
                                          const Weights weights) {
             const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -201,7 +223,10 @@ def _cuda_surface_dft(indices, frequencies):
             total[j] = a;
         }
         """,
-        options=[f"-DBINS={batch}"],
+        options=[
+            f"-DBINS={batch}",
+            "-DDG_FIELD=" + ("float" if field_dtype == np.float32 else "double"),
+        ],
     )
     kernel = module.get_function("dgtd_surface_dft")
     kernel.prepare(f"PPPii{batch * np.dtype(np.complex128).itemsize}s")
@@ -226,20 +251,32 @@ def _cuda_surface_dft(indices, frequencies):
     return total, record
 
 
-class _SurfaceDFT:
-    def __init__(self, op, surface, transform, dt, steps, incident=(), pml_nodes=()):
-        self.xyz, self.normals, self.area, owners, self.basis = _surface_rule(op, surface)
+class _SurfaceTrace:
+    """Fitted trace geometry shared by time and frequency observers."""
+
+    def __init__(self, op, surface, pml_nodes=(), *, derivative=False, medium=None):
+        self.images = Completion(surface, getattr(op, "symmetry_planes", ()), medium)
+        self.surface = surface = self.images.completed
+        self.medium = medium
+        self.omitted = surface.omit_faces
+        self.xyz, self.normals, self.area, owners, self.basis = _surface_rule(
+            op, self.images.physical
+        )
         elements, self.rows = np.unique(owners, return_inverse=True)
         if np.intersect1d(elements, np.asarray(pml_nodes, dtype=int) // op.n).size:
             raise ValueError("DGTD NTFF traces overlap a domain or port backing PML element")
         media = op.medium[elements]
         bulk = getattr(op, "bulk", None)
-        if bulk is not None and np.any(bulk.special[elements]):
-            raise ValueError("DGTD NTFF traces require an isotropic nondispersive exterior")
-        if np.any(media[:, 2:4]) or not np.all(media == media[0]):
-            raise ValueError("DGTD NTFF surface must be in one lossless medium")
-        if not surface.omit_faces:
+        if medium is None:
+            if bulk is not None and np.any(bulk.special[elements]):
+                raise ValueError("DGTD NTFF traces require an isotropic nondispersive exterior")
+            if np.any(media[:, 2:4]) or not np.all(media == media[0]):
+                raise ValueError("DGTD NTFF surface must be in one lossless medium")
+        if medium is not None or not surface.omit_faces:
             walls = op.scatterer_vertices
+            if medium is not None and medium.termination is not None:
+                ax = "xyz".index(medium.axis)
+                walls = walls[walls[:, ax] != medium.termination.position]
             if np.any((walls <= surface.lower_bound) | (walls >= surface.upper_bound)):
                 raise ValueError(
                     "A closed DGTD NTFF surface must strictly enclose all physical PEC, PMC and SIBC faces"
@@ -248,7 +285,9 @@ class _SurfaceDFT:
             outside = np.any(
                 (physical < surface.lower_bound) | (physical > surface.upper_bound), axis=(1, 2)
             )
-            if not np.all(op.medium[: op.physical_count][outside] == media[0]) or (
+            if medium is not None:
+                layered_ntff.check_trace(op, self, owners, outside, physical)
+            elif not np.all(op.medium[: op.physical_count][outside] == media[0]) or (
                 bulk is not None and np.any(bulk.special[: op.physical_count][outside])
             ):
                 raise ValueError(
@@ -263,6 +302,21 @@ class _SurfaceDFT:
             if surface.origin is None
             else np.asarray(surface.origin)
         )
+        if self.origin.shape != (3,) or not np.isfinite(self.origin).all():
+            raise ValueError("DGTD NTFF origin must contain three finite coordinates")
+        self.derivative = None
+        if derivative:
+            if self.omitted:
+                raise ValueError("DGTD KSIR requires a closed integration surface")
+            self.derivative = ksir.normal_weights(op, owners, self.xyz, self.basis, self.normals)
+        self.images.geometry(self)
+
+
+class _SurfaceDFT(_SurfaceTrace):
+    def __init__(self, op, surface, transform, dt, steps, incident=(), pml_nodes=(), medium=None):
+        self.ksir = type(transform) is KSIRFrequencyTransform
+        super().__init__(op, surface, pml_nodes, derivative=self.ksir, medium=medium)
+        self.receivers = []
         self.frequencies = np.asarray(transform.frequencies, dtype=float)
         f = self.frequencies
         if (
@@ -289,7 +343,9 @@ class _SurfaceDFT:
             )
         if index is None and len(enclosed) == 1:
             index = enclosed[0]
-        self.incident = incident[index] if index is not None else None
+        self.incident = incident[index] if index is not None and medium is None else None
+        if getattr(self.incident, "profile", None) is not None:
+            raise ValueError("RCS normalization requires lossless homogeneous illumination")
         self.dt, self.window = dt, _window(transform.window, steps, np.float64)
         self.total = None
         self.kernel = None
@@ -323,13 +379,9 @@ class _SurfaceDFT:
     def currents(self):
         if self.total is None:
             raise ValueError("DGTD NTFF transform has no field samples")
-        if hasattr(self.total, "currents"):
+        if not self.images.active and hasattr(self.total, "currents"):
             return self.total.currents(self)
-        dft = self.total.get() if self.kernel is not None else self.total
-        dft = dft.reshape(len(self.frequencies), -1, self.n, 6)
-        if not np.isfinite(dft).all():
-            raise FloatingPointError("Nonfinite DGTD NTFF field spectrum")
-        fields = np.stack([np.einsum("qn,qnc->qc", self.basis, f[self.rows]) for f in dft])
+        (fields,) = ksir.trace_phasors(self, include_derivative=False)
         return EquivalentCurrentPhasors(
             self.xyz,
             self.normals,
@@ -339,7 +391,7 @@ class _SurfaceDFT:
         )
 
 
-def _port_power(root, association, frequencies):
+def _port_power(root, association, frequencies, *, floor_db=-40.0):
     """Incident and accepted spectral power at the same reference planes as S."""
     incident, accepted = [], []
     valid = np.ones(len(frequencies), dtype=bool)
@@ -351,6 +403,7 @@ def _port_power(root, association, frequencies):
                 f"eigenmode_ports/{identifier}",
                 f"ports/{identifier}",
                 f"tls/{identifier}",
+                f"frills/{identifier}",
             )
             if path in root
         ]
@@ -401,14 +454,14 @@ def _port_power(root, association, frequencies):
             elif "Vincident_spectrum" in port:
                 peak = np.max(np.abs(port["Vincident_spectrum"][:]), initial=0.0)
                 if peak > 0:
-                    valid &= np.abs((V + z * I) / 2) >= 0.01 * peak
+                    valid &= np.abs((V + z * I) / 2) >= 10 ** (floor_db / 20) * peak
         incident.append(inc)
         accepted.append(acc)
     if not incident or len(set(association.port_ids)) != len(incident):
         raise ValueError("DGTD antenna normalization requires a nonempty list of distinct ports")
     inc = np.sum(incident, axis=0)
     peak = np.max(inc, initial=0.0)
-    valid &= (inc > 0) & (inc >= peak * 1e-4)
+    valid &= (inc > 0) & (inc >= peak * 10 ** (floor_db / 10))
     return inc, np.sum(accepted, axis=0), valid
 
 
@@ -440,43 +493,114 @@ class NativeNTFF:
                     result[obj.ID] = obj
             return result
 
-        surfaces, self.transforms = named(NTFFSurface), named(NTFFFrequencyTransform)
+        surfaces, self.transforms = named(NTFFSurface), named(KSIRFrequencyTransform)
+        backgrounds = named(NTFFLayeredBackground)
+        time_transforms = named(NTFFLayeredTimeTransform)
+        if time_transforms.keys() & self.transforms.keys():
+            raise ValueError("Duplicate DGTD NTFF time and frequency transform ID")
+        time_media = {}
+        for key, transform in time_transforms.items():
+            if transform.surface_id not in surfaces:
+                raise ValueError(f"Unknown DGTD NTFF surface {transform.surface_id}")
+            time_media[key] = layered_ntff.resolve(op, backgrounds, transform, time=True)
         self.monitors, self.requests = {}, {}
         for key, transform in self.transforms.items():
             if transform.surface_id not in surfaces:
                 raise ValueError(f"Unknown DGTD NTFF surface {transform.surface_id}")
+            medium = None
+            if isinstance(transform, NTFFLayeredFrequencyTransform):
+                medium = layered_ntff.resolve(op, backgrounds, transform)
             self.monitors[key] = _SurfaceDFT(
-                op, surfaces[transform.surface_id], transform, dt, steps, incident, pml_nodes
+                op,
+                surfaces[transform.surface_id],
+                transform,
+                dt,
+                steps,
+                incident,
+                pml_nodes,
+                medium,
             )
-            self.requests[key] = []
+            self.requests[key] = {}
         self.associations = {}
         for obj in children:
-            if isinstance(obj, (NTFFFarField, NTFFFarFieldArray, NTFFAntennaPorts)):
+            if isinstance(obj, KSIRFrequencyRx):
+                monitor = self.monitors.get(obj.transform_id)
+                if monitor is None or not monitor.ksir:
+                    raise ValueError(
+                        "DGTD KSIR frequency receivers require a KSIRFrequencyTransform"
+                    )
+                monitor.receivers.append(
+                    ksir.Receiver.from_request(
+                        obj, monitor.surface, monitor.origin, monitor.receivers
+                    )
+                )
+            if type(obj) in (
+                NTFFFarField,
+                NTFFFarFieldArray,
+                NTFFAntennaPorts,
+                KSIRFarField,
+                KSIRFarFieldArray,
+                KSIRAntennaPorts,
+            ):
                 if obj.transform_id not in self.requests:
                     raise ValueError(f"Unknown DGTD NTFF transform {obj.transform_id}")
-                if isinstance(obj, NTFFAntennaPorts):
+                is_ksir = type(obj) in (KSIRFarField, KSIRFarFieldArray, KSIRAntennaPorts)
+                if self.monitors[obj.transform_id].ksir != is_ksir:
+                    raise ValueError("DGTD far-field request and transform formulation differ")
+                if isinstance(obj, KSIRAntennaPorts):
                     if obj.transform_id in self.associations:
                         raise ValueError("Duplicate antenna port association for DGTD NTFF")
                     self.associations[obj.transform_id] = obj
                 else:
-                    if "rcs" in (obj.outputs or ()) and (
+                    monitor = self.monitors[obj.transform_id]
+                    requests = self.requests[obj.transform_id]
+                    identifier = validate_identifier(
+                        "DGTD NTFF far field", obj.ID or f"ff{len(requests) + 1}"
+                    )
+                    if identifier in requests:
+                        raise ValueError(f"Duplicate DGTD NTFF far-field ID {identifier!r}")
+                    outputs = _ksir_outputs(
+                        (obj.outputs,) if isinstance(obj.outputs, str) else obj.outputs,
+                        ("Etheta", "Ephi"),
+                        CARTESIAN_OUTPUTS + SPHERICAL_OUTPUTS + FAR_METRICS,
+                        "DGTD NTFF far field",
+                    )
+                    theta, phi = obj._angles(np.float64)
+                    if monitor.medium is not None:
+                        layered_ntff.check_observation(monitor, theta, phi, outputs)
+                    if set(EXTERIOR_OUTPUTS).intersection(outputs) and (
+                        monitor.medium is None or monitor.medium.termination is not None
+                    ):
+                        raise ValueError("Exterior metrics require two open layered half-spaces")
+                    if "rcs" in outputs and (
                         len(incident) != 1
-                        or self.monitors[obj.transform_id].incident is None
+                        or monitor.incident is None
                         or other_sources
+                        or monitor.images.active
                     ):
                         raise ValueError(
                             "DGTD RCS requires exactly one enclosed TF/SF source and no other excitation"
                         )
-                    self.requests[obj.transform_id].append(obj)
+                    requests[identifier] = theta, phi, outputs
         self.incident_floor_db = incident_floor_db
         self.single_source = len(incident) == 1 and not other_sources
-        self.active = bool(self.monitors)
+
+        def make_trace(surface, derivative, transform):
+            medium = None if transform is None else time_media[transform.ID]
+            return _SurfaceTrace(op, surface, pml_nodes, derivative=derivative, medium=medium)
+
+        self.time_monitors = compile_observers(children, surfaces, make_trace, dt, steps, nthreads)
+        self.active = bool(self.monitors or self.time_monitors)
 
     def record(self, fields, t):
         for monitor in self.monitors.values():
             monitor.record(fields, t)
+        for observer in self.time_monitors:
+            observer.record(fields)
 
     def write(self, h5, selections=()):
+        for observer in self.time_monitors:
+            observer.write(h5)
         embedded = {}
         selected = {(s.transform_id, s.output_id): s.key for s in selections}
         for key, monitor in self.monitors.items():
@@ -484,14 +608,27 @@ class NativeNTFF:
             group = h5.require_group(f"ntff/{transform.surface_id}/frequency/{key}")
             group["frequencies"] = monitor.frequencies
             group.attrs["window"] = transform.window
-            group.attrs["formulation"] = "equivalent_current"
+            group.attrs["formulation"] = "ksir" if monitor.ksir else "equivalent_current"
             group.attrs["solver"] = "DGTD"
-            group.attrs["wave_speed"] = monitor.speed
-            group.attrs["impedance"] = monitor.impedance
+            write_conventions(group, monitor.origin, monitor.omitted)
+            monitor.images.write(group)
+            medium = monitor.medium
+            if medium is None:
+                group.attrs["wave_speed"] = monitor.speed
+                group.attrs["impedance"] = monitor.impedance
+            else:
+                group.attrs["formulation"] = layered_ntff.FORMULATION
+                layered_ntff.write_background(group, transform.background_id, medium)
             if hasattr(monitor.total, "validate"):
                 monitor.total.validate()
-            device_evaluate = getattr(monitor.total, "evaluate", None)
-            if device_evaluate is None or transform.save_surface_dft:
+            device_evaluate = getattr(monitor.total, "evaluate", None) if medium is None else None
+            if monitor.images.active:
+                device_evaluate = None
+            if monitor.ksir:
+                traces = ksir.trace_phasors(monitor)
+                for receiver in monitor.receivers:
+                    receiver.write_frequency(group, monitor, traces)
+            elif device_evaluate is None or transform.save_surface_dft:
                 currents = monitor.currents()
             incident_power = None
             if monitor.incident is not None:
@@ -533,18 +670,51 @@ class NativeNTFF:
                         "DGTD antenna power normalization requires a rectangular DFT window"
                     )
                 port_power = _port_power(h5, self.associations[key], monitor.frequencies)
+                if monitor.images.active:
+                    # Every independent feed in the reduced model has one
+                    # copy in each image. Preserve the per-bin validity mask.
+                    incident, accepted, mask = port_power
+                    n = monitor.images.count
+                    port_power = n * incident, n * accepted, mask
             if transform.save_surface_dft:
-                for name in (
-                    "positions",
-                    "normals",
-                    "area_weights",
-                    "electric_current",
-                    "magnetic_current",
-                ):
-                    group.require_group("surface_dft")[name] = getattr(currents, name)
+                surface = group.create_group("surface_dft")
+                surface["positions"] = monitor.xyz
+                surface["normals"] = monitor.normals
+                surface["area_weights"] = monitor.area
+                if monitor.ksir:
+                    surface["field"], surface["normal_derivative"] = traces
+                    surface.attrs["components"] = np.asarray(
+                        ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz"), "S2"
+                    )
+                else:
+                    surface["electric_current"] = currents.electric_current
+                    surface["magnetic_current"] = currents.magnetic_current
 
             def evaluate(theta, phi):
                 directions = spherical_directions(theta, phi, degrees=True)
+                if medium is not None:
+                    result = evaluate_layered_currents(
+                        currents,
+                        monitor.frequencies,
+                        directions,
+                        medium,
+                        origin=monitor.origin,
+                        nthreads=self.nthreads,
+                    )
+                    return directions, result.electric, result.magnetic, result.impedance
+                if monitor.ksir:
+                    electric, magnetic = ksir.far_fields(
+                        monitor.xyz,
+                        monitor.normals,
+                        monitor.area,
+                        monitor.frequencies,
+                        directions,
+                        traces,
+                        monitor.origin,
+                        monitor.speed,
+                        self.nthreads,
+                    )
+                    return directions, electric, magnetic, monitor.impedance
                 if device_evaluate is not None:
                     electric = device_evaluate(monitor, directions)
                 else:
@@ -559,22 +729,20 @@ class NativeNTFF:
                     )
                 if not np.isfinite(electric).all():
                     raise FloatingPointError("Nonfinite DGTD far field")
-                return directions, electric
+                magnetic = np.cross(directions, electric) / monitor.impedance
+                return directions, electric, magnetic, monitor.impedance
 
             power = None
-            for i, request in enumerate(self.requests[key], start=1):
-                theta, phi = request._angles(np.float64)
-                directions, electric = evaluate(theta, phi)
-                magnetic = np.cross(directions, electric) / monitor.impedance
+            for ident, (theta, phi, outputs) in self.requests[key].items():
+                directions, electric, magnetic, impedance = evaluate(theta, phi)
                 fields = {}
                 for label, values in (("E", electric), ("H", magnetic)):
                     spherical = project_cartesian_to_spherical(values, theta, phi, degrees=True)
                     for j, component in enumerate(("r", "theta", "phi")):
                         fields[label + component] = spherical[:, :, j]
                         fields[label + "xyz"[j]] = values[:, :, j]
-                intensity = radiation_intensity(electric, theta, phi, monitor.impedance)
+                intensity = radiation_intensity(electric, theta, phi, impedance)
                 fields["radiation_intensity"] = intensity
-                outputs = request.outputs or ("Etheta", "Ephi")
                 if "rcs" in outputs:
                     fields["rcs"] = (
                         8
@@ -583,10 +751,15 @@ class NativeNTFF:
                         * intensity
                         / np.where(valid, incident_power, np.nan)[:, None]
                     )
-                ident = validate_identifier("DGTD NTFF far field", request.ID or f"ff{i}")
                 far = group.create_group(f"far_field/{ident}")
                 far["theta"], far["phi"], far["directions"] = theta, phi, directions
                 far.attrs["range_normalized"] = True
+                if medium is not None:
+                    far.attrs["normalization"] = "r * exp(+j*k_observation_halfspace*r) * field"
+                    far["observation_impedance"] = impedance
+                    far["observation_material_index"] = np.where(
+                        directions[:, "xyz".index(medium.axis)] > 0, 0, -1
+                    )
                 if "rcs" in outputs:
                     # Project incident E into each observation plane. Along E,
                     # the incident magnetic polarization fixes the cross axis.
@@ -611,22 +784,29 @@ class NativeNTFF:
                     "realized_gain_dbi",
                     "radiation_efficiency",
                     "total_efficiency",
+                    "exterior_efficiency",
                 }
                 selection = selected.get((key, ident))
-                if selection is not None or (metrics | {"directivity", "directivity_dbi"}) & set(
-                    outputs
+                exterior = set(EXTERIOR_OUTPUTS).intersection(outputs)
+                if (
+                    selection is not None
+                    or exterior
+                    or (metrics | {"directivity", "directivity_dbi"}) & set(outputs)
                 ):
                     if power is None:
                         radius = np.max(np.linalg.norm(monitor.xyz - monitor.origin, axis=1))
-                        quad = spherical_quadrature(
-                            radius, 2 * np.pi * max(monitor.frequencies) / monitor.speed, float
-                        )
-                        _, e = evaluate(quad.theta, quad.phi)
-                        power = (
-                            radiation_intensity(e, quad.theta, quad.phi, monitor.impedance)
-                            @ quad.weights
-                        )
+                        if medium is not None:
+                            quad = layered_ntff.quadrature(monitor, radius)
+                        else:
+                            quad = spherical_quadrature(
+                                radius, 2 * np.pi * max(monitor.frequencies) / monitor.speed, float
+                            )
+                        _, e, _, z = evaluate(quad.theta, quad.phi)
+                        quad_intensity = radiation_intensity(e, quad.theta, quad.phi, z)
+                        power = quad_intensity @ quad.weights
                     if selection is not None:
+                        if medium is not None and not np.allclose(z, z[0, 0]):
+                            raise ValueError("Embedded DGTD patterns need one exterior impedance")
                         sphere = project_cartesian_to_spherical(
                             e, quad.theta, quad.phi, degrees=True
                         )
@@ -644,7 +824,7 @@ class NativeNTFF:
                             sphere_weights=quad.weights,
                             sphere_etheta=waves[2],
                             sphere_ephi=waves[3],
-                            impedance=monitor.impedance,
+                            impedance=float(z[0, 0]) if medium is not None else monitor.impedance,
                             theta_order=quad.theta_order,
                             phi_order=quad.phi_order,
                             enclosure_radius=radius,
@@ -659,7 +839,7 @@ class NativeNTFF:
                 if metrics & set(outputs):
                     if port_power is None:
                         raise ValueError("DGTD gain and efficiency require NTFFAntennaPorts")
-                    inc, acc, valid = port_power
+                    inc, acc, power_valid = port_power
                     powers = far.require_group("port_power")
                     powers["incident_power"], powers["accepted_power"] = inc, acc
                     for label, efficiency, denominator in (
@@ -667,14 +847,20 @@ class NativeNTFF:
                         ("realized_gain", "total_efficiency", inc),
                     ):
                         significant = np.max(np.abs(denominator), initial=0) * 1e-12
-                        mask = valid & np.isfinite(denominator) & (denominator > significant)
+                        mask = power_valid & np.isfinite(denominator) & (denominator > significant)
                         usable = np.where(mask, denominator, np.nan)
                         fields[label], fields[label + "_dbi"] = directivity_from_intensity(
                             intensity, usable
                         )
                         fields[efficiency] = power / usable
                         powers[label + "_valid"] = mask
+                if exterior:
+                    layered_ntff.write_exteriors(
+                        far, outputs, medium, quad, quad_intensity, power, theta, phi, intensity
+                    )
                 for name in outputs:
+                    if name in exterior:
+                        continue
                     if name not in fields:
                         raise ValueError(f"Unsupported native DGTD NTFF output {name!r}")
                     far.require_group("fields")[name] = fields[name]

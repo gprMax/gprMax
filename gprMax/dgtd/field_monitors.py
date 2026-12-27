@@ -12,6 +12,7 @@ from gprMax.user_objects.cmds_multiuse import Rx, RxArray
 from gprMax.user_objects.cmds_output import Snapshot
 from gprMax.vtkhdf_filehandlers.vtk_image_data import VtkImageData
 
+from .current_loop import CURRENTS, current_row, loop_size
 from .geometry import control_points, reference_points
 from .native_ports import _Projection, _row
 
@@ -112,10 +113,11 @@ class FieldLocator:
                 start += count
 
 
-def components(outputs):
+def components(outputs, *, receiver=False):
     selected = COMPONENTS if outputs is None else tuple(outputs)
-    if not selected or len(set(selected)) != len(selected) or set(selected) - set(COMPONENTS):
-        raise ValueError("DG field outputs must select distinct Ex, Ey, Ez, Hx, Hy or Hz components")
+    allowed = COMPONENTS + CURRENTS if receiver else COMPONENTS
+    if not selected or len(set(selected)) != len(selected) or set(selected) - set(allowed):
+        raise ValueError(f"DG field outputs must select distinct components from {allowed}")
     return selected
 
 
@@ -136,6 +138,8 @@ class FieldMonitors:
         self.backend = backend
         self.dt = dt
         self.receivers = []
+        self.study_receivers = {}
+        self.current_loops = {}
         self.snapshots = {}
         self.projection = None
         requested = [obj for obj in objects if isinstance(obj, (Rx, RxArray, Snapshot))]
@@ -143,7 +147,7 @@ class FieldMonitors:
             return
         self.receiver_trace = op.receiver_trace
         pml_cells = None
-        if self.receiver_trace == "average" and len(pml_nodes):
+        if len(pml_nodes):
             pml_cells = np.zeros(op.k, dtype=bool)
             pml_cells[np.asarray(pml_nodes) // op.n] = True
         locator = FieldLocator(op)
@@ -158,11 +162,19 @@ class FieldMonitors:
                 self.snapshots.setdefault(snap.index, []).append(snap)
                 continue
             points = array_points(obj) if isinstance(obj, RxArray) else np.asarray([obj.point], dtype=float)
-            fields = components(getattr(obj, "outputs", None))
+            fields = components(getattr(obj, "outputs", None), receiver=True)
+            lengths = loop_size(obj, fields)
+            if hasattr(obj, "_dgtd_record"):
+                self.study_receivers[len(self.receivers)] = (obj._study_id, obj._dgtd_record)
             for point, cell, w in locator.receiver_weights(points, pml_cells):
                 offsets = 6 * (cell * op.n + np.arange(op.n))
                 self.receivers.append((point, getattr(obj, "id", None), fields, len(rows)))
-                rows.extend(_row(offsets + COMPONENTS.index(f), w, op.size) for f in fields)
+                for f in fields:
+                    if f in CURRENTS:
+                        self.current_loops[len(self.receivers)] = lengths
+                        rows.append(current_row(op, point, f, lengths, locator=locator, pml=pml_cells))
+                    else:
+                        rows.append(_row(offsets + COMPONENTS.index(f), w, op.size))
         if rows:
             self.projection = _Projection(backend, state, rows, steps)
 
@@ -186,9 +198,18 @@ class FieldMonitors:
                     BuildIndex=i - 1,
                     ReceiverTrace=self.receiver_trace,
                 )
+                if i in self.current_loops:
+                    group.attrs["CurrentLoopWidths_m"] = self.current_loops[i]
+                if i - 1 in self.study_receivers:
+                    key, record = self.study_receivers[i - 1]
+                    group.attrs.update(StudyID=key, Recorded=record)
+                    if not record:
+                        continue
                 for j, field in enumerate(fields):
                     ds = group.create_dataset(field, data=data[start + j])
                     ds.attrs.update(SampleInterval=self.dt, TimeSampleOffset=0.0, Quantity=field)
+                    if field in CURRENTS:
+                        ds.attrs["Units"] = "A"
 
 
 class FieldSnapshot:

@@ -746,7 +746,7 @@ fractal box by its ID and must be added after it:
     ))
     scene.add(gprMax.AddGrass(
         p1=(0, 0, 0.10), p2=(0.30, 0.20, 0.10),
-        frac_dim=1.5, limits=(0.01, 0.03), n_blades=100,
+        frac_dim=1.5, limits=(0.12, 0.14), n_blades=100,
         fractal_box_id='ground', seed=1,
     ))
 

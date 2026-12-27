@@ -460,6 +460,7 @@ class LayeredEquivalentCurrentTimeMonitor(EquivalentCurrentTimeMonitor):
         nthreads=1,
         device_backend=None,
         mpi_grid=None,
+        quadrature=None,
     ):
         if medium.relative_permittivity.shape[0] != 1:
             raise ValueError("direct layered time medium must contain one constitutive sample")
@@ -500,6 +501,7 @@ class LayeredEquivalentCurrentTimeMonitor(EquivalentCurrentTimeMonitor):
             nthreads=nthreads,
             device_backend=device_backend,
             mpi_grid=mpi_grid,
+            quadrature=quadrature,
         )
         self.medium = medium
         self.impulse_tolerance = float(impulse_tolerance)

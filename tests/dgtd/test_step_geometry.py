@@ -40,6 +40,54 @@ def test_step_assignments_and_declarations(tmp_path):
         g.STEPGeometry(STEP, CSV, rotate_deg=(0, 90, np.inf))
     with pytest.raises(ValueError, match="finite coordinate"):
         g.STEPGeometry(STEP, CSV, section=True)
+    with pytest.raises(ValueError, match="rotate_order"):
+        g.STEPGeometry(STEP, CSV, rotate_order="xyx")
+    with pytest.raises(ValueError, match="rotate_about"):
+        g.STEPGeometry(STEP, CSV, rotate_about="local")
+
+
+@cad
+def test_two_3d_placements_share_one_tetrahedral_mesh():
+    region = g.DGTDDomain((0, 0, 0), (0.052, 0.024, 0.008))
+    for x in (0.012, 0.038):
+        region.add(g.STEPGeometry(STEP, CSV, origin=(x, 0.012, 0.004)))
+    region.add(g.DGTDMesh(preset=None, geometry_order=1))
+    mesh = read_mesh(region.make_spec())
+    report = json.loads(str(mesh["step_assembly"]))
+    assert report["min_det_jac"] > 0 and report["elements"] == len(mesh["tet"])
+    assert report["cad_measures"]["substrate"] * 1e9 == pytest.approx(2 * 199.84455913448)
+    assert report["cad_measures"]["coax_dielectric"] * 1e9 == pytest.approx(2 * 15.17923322435)
+    assert {part["placement"] for part in report["parts"]} == {1, 2}
+
+
+@cad
+def test_repeated_assembly_area_markers_and_cache(tmp_path):
+    def generate(x):
+        region = g.DGTDDomain((0, 0, 0), (0.052, 0.024, np.inf))
+        for position in (0.012, x):
+            region.add(
+                g.STEPGeometry(
+                    STEP, CSV, origin=(position, 0.012, 0), section=-0.000254,
+                    rotate_about="bbox", rotate_order="zyx", rotate_deg=(0, 0, 90),
+                    cache_dir=tmp_path,
+                )
+            )
+        assert len(region.step_materials([])) == 2
+        region.add(g.DGTDMesh(preset=None, geometry_order=1))
+        return read_mesh(region.make_spec())
+
+    mesh = generate(0.038)
+    report = json.loads(mesh.step_assembly)
+    assert len(report["placements"]) == 2
+    markers = report["markers"]
+    assert set(markers) == {"1/port1", "2/port1"}
+    positions = [markers[key]["position_m"] for key in ("1/port1", "2/port1")]
+    np.testing.assert_allclose(np.subtract(*positions[::-1]), [0.026, 0, 0], atol=1e-10)
+    assert report["cad_measures"]["substrate"] == pytest.approx(
+        2 * (0.020**2 - np.pi * 0.00145**2)
+    )
+    assert not mesh.step_cache_hit and generate(0.038).step_cache_hit
+    assert not generate(0.039).step_cache_hit
 
 
 @pytest.mark.parametrize(

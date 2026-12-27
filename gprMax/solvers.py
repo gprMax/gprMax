@@ -225,21 +225,27 @@ def create_solver(model: Model) -> Solver:
         from .dgtd.backends import CUDA, OpenMP
         from .dgtd.runtime import DGTDRuntime
 
-        try:
+        from .dgtd.patches import PatchRuntimes
+
+        def build_region():
             if grid.dgtd.mode is not None:
                 from .dgtd.subgrid2d import DGTDRuntime2D
 
-                return Solver(updates, DGTDRuntime2D(grid, updates))
+                return DGTDRuntime2D(grid, updates)
             if isinstance(updates, MetalUpdates):
                 from .dgtd.metal import MetalRuntime
 
-                return Solver(updates, MetalRuntime(updates))
+                return MetalRuntime(updates)
             backend = (
                 CUDA(updates)
                 if isinstance(updates, CUDAUpdates)
                 else OpenMP(config.get_model_config().ompthreads)
             )
-            return Solver(updates, DGTDRuntime(grid, backend))
+            return DGTDRuntime(grid, backend)
+
+        try:
+            runtime = PatchRuntimes(grid, build_region) if getattr(grid, "dgtd_extra", ()) else build_region()
+            return Solver(updates, runtime)
         except BaseException:
             updates.cleanup()
             raise

@@ -9,29 +9,51 @@ from scipy import sparse
 from gprMax.eigenmode_config import EigenmodeTrackingConfig
 
 from .geometry import quadrature
-from .line_modes import LineApertureFEM
-from .native_ports import _band, _modal_waveform, _row, mode_indices, write_modal_results
+from .line_modes import LineApertureFEM, rim_keys
+from .modal_drives import base_samples, drive_signals, group_drives, plot_drives
+from .modal_results import write_modal_results
+from .native_ports import _band, _row, mode_indices
 from .plane_wave import PLANE_WAVES
+from .port_verification import (
+    VerificationMesh,
+    padded_windows,
+    refine_line,
+    verify_frame,
+    write_verification,
+)
 from .traces2d import LineDFT, LineTrace, line_derivative, port_line
 from .vector_modes import port_order
-from .vector_port import _drive_signals, _factor_rows
+from .vector_port import _factor_rows
+from .voltage2d import VoltageTerminals
 
 
-def _rims(trace):
+def _rims(trace, opened=False):
     """Recover the two physical end conditions from the actual wall edges."""
     op = trace.op
+    if trace.guide is not None:
+        return tuple(op.wall_models.get(tag, tag) for tag in trace.guide.rims)
     walls = []
     tol = 1e-9 * np.ptp(trace.geometry[..., trace.transverse])
     ends = trace.geometry[(0, -1), (0, -1)]
     for end in ends:
         tags = set()
         for (k, f), tag in op.walls.items():
+            if k >= op.physical_count:
+                continue
             edge = np.delete(op.xyz[k], f, axis=0)
             if np.min(np.linalg.norm(edge - end, axis=1)) < tol:
                 tags.add(tag)
-        if len(tags) != 1 or not tags <= {"pec", "pmc"}:
-            raise ValueError("Line aperture endpoints must lie on unambiguous PEC or PMC walls")
-        walls.append(tags.pop())
+        if opened:
+            if tags:
+                raise ValueError(
+                    "An open line port needs interior endpoints and room for wider windows"
+                )
+            walls.append("pec")
+            continue
+        if len(tags) != 1 or not tags <= {"pec", "pmc", *op.wall_models}:
+            raise ValueError("Line aperture endpoints need unambiguous PEC, PMC or impedance walls")
+        tag = tags.pop()
+        walls.append(op.wall_models.get(tag, tag))
     return tuple(walls)
 
 
@@ -42,8 +64,13 @@ def _line_fem(trace, options):
         raise ValueError("2D DGTD line modes have no 2D irrep and cannot use mode_polarizations")
     if options.get("degenerate") is not None:
         raise ValueError("A scalar line aperture has no degenerate modal groups")
-    if options.get("tracking", "auto") != "auto" or options.get("verification", "fast") != "fast":
-        raise ValueError("2D DGTD line ports require automatic tracking and fast verification")
+    if options.get("tracking", "auto") != "auto" or options.get("verification", "fast") not in (
+        "fast",
+        "full",
+    ):
+        raise ValueError(
+            "2D DGTD line ports require automatic tracking and fast or full verification"
+        )
     axes = [op.axes[trace.axis], op.axes[trace.transverse], op.axes[2]]
 
     def tensors(frequency):
@@ -55,7 +82,7 @@ def _line_fem(trace, options):
         tensors,
         op.mode,
         order,
-        walls=_rims(trace),
+        walls=_rims(trace, options.get("open_aperture", False)),
         symmetry=options.get("symmetry", "auto"),
     )
 
@@ -101,7 +128,7 @@ def _reciprocal_rows(trace, frame, transfer, mass, selection):
     return np.stack((_profiles(trace, v, empty), _profiles(trace, empty, i)), axis=1)
 
 
-def _solve_band(fem, options, band, ntrack):
+def _solve_band(fem, options, band, ntrack, check_solves=0):
     frequencies = np.asarray(band.dft_frequencies)
     extra = options.get("anchors", "auto")
     if isinstance(extra, str):
@@ -119,8 +146,8 @@ def _solve_band(fem, options, band, ntrack):
     budget = (
         config.max_solves
         if options.get("tracking_config")
-        else max(len(requested), config.max_solves)
-    )
+        else max(len(requested) + check_solves, config.max_solves)
+    ) - check_solves
     solved = {}
 
     def solve(f, previous, depth=0):
@@ -154,7 +181,7 @@ class LinePort:
     mode_name = "line_FEM"
     line_impedance = np.nan
 
-    def __init__(self, op, obj, excitation, band, waveforms, dt, steps):
+    def __init__(self, op, obj, drives, band, waveforms, dt, steps, *, fields_only):
         p = obj.kwargs
         self.number, self.direction = int(p["port"]), p["direction"]
         self.corners = np.asarray([p["p1"], p["p2"]], float)
@@ -165,20 +192,56 @@ class LinePort:
             raise ValueError("2D DGTD port launch_offset must be finite and nonnegative")
         self.pml_thickness = float(p.get("pml_backing", 0))
         self.band, self.dt = band, dt
-        self.trace = trace = LineTrace(op, *port_line(obj, op.mode))
+        self.virtual_guide = guide = op.virtual_guides.get(self.number)
+        a, b, sign = port_line(obj, op.mode)
+        self.trace = trace = LineTrace(op, a, b, sign, guide=guide)
         self.normal = "xyz"[op.axes[trace.axis]]
-        launch = trace if self.launch_offset == 0 else LineTrace(op, *port_line(obj, op.mode, True))
+        if guide is not None:
+            self.launch_offset = guide.spacing * (guide.length - guide.pml - guide.clearance)
+            self.pml_thickness = guide.spacing * guide.pml
+        launch = trace
+        if self.launch_offset:
+            shift = trace.normal * self.launch_offset
+            launch = LineTrace(op, a - shift, b - shift, sign, guide=guide)
         for cut in (trace, launch):
             if op.pml_nodes[cut.cells].any():
                 raise ValueError("Line port reference and launch traces must be outside the PML")
             if np.any(np.diff(op.bulk.law_ids[cut.cells], axis=0)):
                 raise ValueError("Line port cuts need matching material on the two traces")
         self.fem = fem = _line_fem(trace, p)
-        if launch is not trace and _rims(launch) != fem.walls:
+        self.verification = p.get("verification", "fast")
+        self.open_aperture = p.get("open_aperture", False)
+        if launch is not trace and rim_keys(_rims(launch, self.open_aperture)) != rim_keys(
+            fem.walls
+        ):
             raise ValueError("2D launch and reference aperture rims must match")
         self.element_order, self.geometry_order = fem.order, trace.q
         self.frequencies = np.asarray(band.dft_frequencies)
-        solved = _solve_band(fem, p, band, self.indices[-1])
+        checks, edge = [], None
+        if self.verification == "full":
+            checks.append(refine_line(fem, op.mode))
+        if self.open_aperture:
+            edge = (fem.mass, [0, -1])
+            a, b, sign = port_line(obj, op.mode)
+            for name, lower, upper in padded_windows(a, b):
+                trial = LineTrace(op, lower, upper, sign)
+                if op.pml_nodes[trial.cells].any() or np.any(
+                    np.diff(op.bulk.law_ids[trial.cells], axis=0)
+                ):
+                    raise ValueError("Wider port windows must match across the cut and avoid PML")
+                crop = np.flatnonzero(np.isin(trial.cells[0], trace.cells[0]))
+                if not np.array_equal(trial.cells[0, crop], trace.cells[0]):
+                    raise ValueError("Open DG aperture verification requires nested conformal cuts")
+                checks.append(VerificationMesh(name, _line_fem(trial, p), crop=crop, edge=[0, -1]))
+        solved = _solve_band(fem, p, band, self.indices[-1], len(checks) * len(self.frequencies))
+        self.checks = []
+        if checks:
+            config = EigenmodeTrackingConfig.from_value(p.get("tracking_config"))
+            for frequency in self.frequencies:
+                frame = solved[frequency]
+                info = verify_frame(checks, frame, config, selection, edge=edge)
+                self.checks.append(info)
+                frame.power_valid[selection] &= info["passed"]
         # In TE the signed tangent reverses with the port normal. Choose
         # consistent global electric polarity at opposite ends of a guide.
         if not op.tm and trace.tangent[trace.transverse] < 0:
@@ -191,16 +254,15 @@ class LinePort:
             np.array([getattr(frame, key)[selection] for frame in self.frames]).T
             for key in ("beta", "impedance", "overlap", "power_valid")
         )
-        self.waveform, self.drive_parameters = None, None
+        self.drives = drives
         self.drive_signals = None
-        self._forward_only = excitation is not None and self.launch_offset == 0
-        if excitation is not None:
-            if excitation.kwargs.get("plot_waveform"):
-                raise ValueError("2D DGTD ports do not support plot_waveform=True")
-            self.drive_parameters = excitation.kwargs
-            self.driven_index = excitation.kwargs["mode"]
-            self.waveform = _modal_waveform(excitation, band, dt, steps, waveforms, self.indices)
-            self._drive(launch, solved, steps)
+        self._forward_only = bool(drives) and self.launch_offset == 0
+        if drives and (not fields_only or any(d.plot_waveform for d in drives)):
+            samples = base_samples(drives, band, dt, steps, waveforms)
+            if any(d.plot_waveform for d in drives):
+                self.plot_samples = samples
+            if not fields_only:
+                self._drive(launch, solved, samples)
         # Sample just the reference edge nodes. Stream their DFT so that
         # storage does not grow with the total number of time steps.
         self.dft = LineDFT(trace.ids[1:] if self._forward_only else trace.ids, len(self.frames))
@@ -210,24 +272,23 @@ class LinePort:
             [_reciprocal_rows(trace, frame, transfer, fem.mass, selection) for frame in self.frames]
         )
 
-    def _drive(self, launch, solved, steps):
+    def _drive(self, launch, solved, samples):
         owners, weights = _launch_map(self.fem, self.trace, launch)
         dofs, matrix = launch.lift(sign=-1)
         rows = []
-        index = self.driven_index - 1
         for frame in solved.values():
-            e, h = (
-                (field[index][owners] * weights).sum(-1)
-                for field in (frame.electric, frame.magnetic)
-            )
-            values = matrix @ _profiles(launch, e, h).ravel()
-            rows.append(_row(np.arange(len(dofs)), values, len(dofs)))
+            for drive in self.drives:
+                e, h = (
+                    (field[drive.mode - 1][owners] * weights).sum(-1)
+                    for field in (frame.electric, frame.magnetic)
+                )
+                values = matrix @ _profiles(launch, e, h).ravel()
+                rows.append(_row(np.arange(len(dofs)), values, len(dofs)))
         basis, coeff = _factor_rows(rows)
         self.dofs = dofs
         self.drive_basis = sparse.vstack(basis).toarray()
-        samples = self.waveform(np.arange(steps) * self.dt)
         self.drive_signals = np.stack(
-            list(_drive_signals(samples, self.dt, self.tracking_frequencies, coeff))
+            list(drive_signals(samples, self.dt, self.tracking_frequencies, coeff, self.drives))
         )
 
     def add(self, rhs, time):
@@ -252,9 +313,22 @@ class LinePort:
         group.attrs["Termination"] = (
             "Cartesian PML backing" if self.pml_thickness else "Domain boundary"
         )
+        if self.virtual_guide is not None:
+            guide = self.virtual_guide
+            group.attrs.update(
+                Termination="VirtualWaveguide",
+                AxialSpacing_m=guide.spacing,
+                LengthCells=guide.length,
+                PMLCells=guide.pml,
+                SourceClearanceCells=guide.clearance,
+            )
         group.attrs["PMLThickness_m"] = self.pml_thickness
+        profiles = getattr(self.trace.op, "pml_profiles", None)
+        if self.pml_thickness and profiles is not None:
+            profiles.port(self.number).write(group.create_group("pml"))
 
     def write_diagnostics(self, group):
+        write_verification(group, self)
         group.attrs.update(
             CrossSectionFEMOrder=self.element_order,
             CrossSectionGeometryOrder=self.geometry_order,
@@ -287,7 +361,11 @@ class Ports2D:
 
     def __init__(self, op, objects, waveforms, dt, steps, *, fields_only=False):
         self.dt, self.modal, self.frequencies = dt, [], ()
-        ports, drives, bands = {}, {}, []
+        self.output_prefix = None
+        self.fields_only = fields_only
+        self.terminals = VoltageTerminals(op, objects, waveforms, dt, steps)
+        ports, bands = {}, []
+        drives = group_drives(o for o in objects if type(o).__name__ == "EigenmodeExcitation")
         self.requests, self.plots = [], []
         for obj in objects:
             kind = type(obj).__name__
@@ -295,21 +373,18 @@ class Ports2D:
                 bands.append(obj)
             if kind == "EigenmodeFieldOutput":
                 self.requests.append(obj)
-            if kind in ("EigenmodePort", "EigenmodeExcitation"):
-                collection = ports if kind == "EigenmodePort" else drives
+            if kind == "EigenmodePort":
                 key = int(obj.kwargs["port"])
-                if key <= 0 or key in collection or key != obj.kwargs["port"]:
+                if key <= 0 or key in ports or key != obj.kwargs["port"]:
                     raise ValueError("2D DGTD ports and drives need unique positive port numbers")
-                collection[key] = obj
+                ports[key] = obj
                 if obj.kwargs.get("plot_fields"):
                     self.plots.append(key)
         if drives.keys() - ports.keys():
             raise ValueError("Unknown 2D DGTD eigenmode excitation port")
-        if len({drive.kwargs.get("waveform", "auto") for drive in drives.values()}) > 1:
-            raise ValueError("Simultaneous DG eigenmode excitations must use one base waveform")
         if ports and len(bands) != 1:
             raise ValueError("2D DGTD eigenmode ports require one EigenmodeBand")
-        self.additional_drive = any(
+        self.additional_drive = bool(self.terminals) or any(
             isinstance(o, PLANE_WAVES) or type(o).__name__ in ("HertzianDipole", "MagneticDipole")
             for o in objects
         )
@@ -317,21 +392,20 @@ class Ports2D:
             band = _band(bands[0], dt)
             self.frequencies = np.asarray(band.dft_frequencies)
             for key, obj in ports.items():
-                drive = drives.get(key)
-                if drive is not None and drive.kwargs["mode"] not in mode_indices(
-                    obj.kwargs["modes"]
-                ):
+                channels = drives.get(key, ())
+                if any(d.mode not in mode_indices(obj.kwargs["modes"]) for d in channels):
                     raise ValueError(
                         "A 2D eigenmode excitation must select a mode included at its port"
                     )
                 self.modal.append(
-                    LinePort(op, obj, None if fields_only else drive, band, waveforms, dt, steps)
+                    LinePort(op, obj, channels, band, waveforms, dt, steps, fields_only=fields_only)
                 )
 
     def bind_device(self, state):
         return all(port.dft.bind_device(state) for port in self.modal)
 
     def sample(self, state, iteration):
+        self.terminals.sample(iteration)
         for port in self.modal:
             port.sample(state, iteration)
 
@@ -349,12 +423,31 @@ class Ports2D:
         ]
 
     def write(self, h5, count):
-        write_modal_results(h5, self.modal, self.dt, count, self.additional_drive)
+        self.terminals.write(h5, count)
+        write_modal_results(
+            h5, self.modal, self.dt, count, self.additional_drive, self.output_prefix
+        )
 
-    def export(self, prefix):
+    def export(self, prefix, *, region_id=None):
         """Export requested FEM fields and optional modal-field plots."""
         ports = {port.number: port for port in self.modal}
         prefix = Path(prefix)
+        self.output_prefix = (
+            prefix if region_id is None else prefix.with_name(f"{prefix.name}_{region_id}")
+        )
+        if self.fields_only:
+            drive_count = sum(len(p.drives) for p in self.modal)
+            for p in self.modal:
+                if any(d.plot_waveform for d in p.drives):
+                    plot_drives(
+                        self.output_prefix,
+                        p.number,
+                        p.drives,
+                        p.band,
+                        p.plot_samples,
+                        self.dt,
+                        drive_count,
+                    )
         if len({o.filename for o in self.requests}) != len(self.requests):
             raise ValueError("Duplicate 2D DGTD eigenmode field output filename")
         for request in self.requests:
@@ -414,7 +507,7 @@ def _export(group, port):
         plane_m=trace.uv[0, 0, trace.axis],
         port_id=f"port{port.number}",
         tracking="auto",
-        verification="fast",
+        verification=port.verification,
     )
     group["mode_indices"], group["frequencies"] = port.indices, port.frequencies
     group["beta_rad_per_m"] = port.beta.T

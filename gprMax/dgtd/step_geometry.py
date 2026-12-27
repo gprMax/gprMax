@@ -25,8 +25,10 @@ class STEPGeometry:
     Supply a STEPtoVoxel assignment CSV or a mapping from component names to
     material IDs (None excludes a part). CSV priorities increase with precedence.
     A mapping uses insertion order, last wins. Assignments apply after native
-    solids. Rotate about the CAD origin by x, y, z angles in degrees, then place
-    that origin at a global position in metres. In 2D, section is the global
+    solids. Rotate by x, y, z angles in degrees in rotate_order about the CAD
+    origin (default) or bounding box centre ("bbox"), then translate by origin
+    in global metres. Add distinct placements in order, later parts win.
+    In 2D, section is the global
     coordinate in metres along the invariant axis before projection.
 
     sheet_faces selects an extremal planar face of a metal solid, e.g.
@@ -41,6 +43,8 @@ class STEPGeometry:
     section: float | None = None
     sheet_faces: dict[str, str] = field(default_factory=dict)
     cache_dir: Path | str | None = None
+    rotate_about: str = "origin"
+    rotate_order: str = "xyz"
 
     def __post_init__(self):
         object.__setattr__(self, "path", _step_path(self.path))
@@ -49,6 +53,10 @@ class STEPGeometry:
         if angles.shape != (3,) or not np.isfinite(angles).all():
             raise ValueError("rotate_deg needs three finite angles")
         object.__setattr__(self, "rotate_deg", tuple(map(float, angles)))
+        if self.rotate_about not in ("origin", "bbox"):
+            raise ValueError("STEP rotate_about must be origin or bbox")
+        if not isinstance(self.rotate_order, str) or sorted(self.rotate_order) != list("xyz"):
+            raise ValueError("STEP rotate_order must be a permutation of xyz")
         if self.section is not None and (
             isinstance(self.section, bool)
             or not isinstance(self.section, Real)
@@ -127,8 +135,7 @@ class STEPGeometry:
             Material(id=m.name, er=m.er, se=m.se, mr=m.mr, sm=m.sm) for m in definitions.values()
         ]
 
-    def configure(self, cad, plane):
-        """Keep OCC booleans at native millimetre scale, including host cutting planes."""
+    def _options(self, cad, plane):
         if (plane is None) != (self.section is None):
             raise ValueError("STEPGeometry requires section in 2D and forbids it in 3D")
         assignments = self.assignments()
@@ -136,15 +143,29 @@ class STEPGeometry:
         for part in self.sheet_faces:
             if part not in assignments or assignments[part][0] not in opaque:
                 raise ValueError(f"STEP sheet {part!r} requires an opaque wall material")
-        cad["step"] = dict(
+        return dict(
             path=str(self.path),
             assignments=assignments,
             origin=self.origin,
             rotate_deg=self.rotate_deg,
+            rotate_about=self.rotate_about,
+            rotate_order=self.rotate_order,
             sheet_faces=self.sheet_faces,
             section=None if plane is None else float(self.section),
             cache_dir=str(self.cache_dir) if self.cache_dir else None,
         )
+
+    def configure(self, cad, plane, instances=()):
+        """Keep OCC booleans at native millimetre scale, including host cutting planes."""
+        step = cad["step"] = self._options(cad, plane)
+        if instances:
+            others = [obj._options(cad, plane) for obj in instances]
+            if any(obj.section != self.section for obj in instances):
+                raise ValueError("All STEP placements must use the same global section")
+            caches = {item["cache_dir"] for item in [step, *others] if item["cache_dir"]}
+            if len(caches) > 1:
+                raise ValueError("Use one STEP cache_dir per DGTD mesh")
+            step.update(instances=others, cache_dir=next(iter(caches), None))
         cad["bounds"] = (np.asarray(cad["bounds"]) * 1000).tolist()
         cad["planes"] = (np.asarray(cad["planes"]) * 1000).tolist()
         lengths = {
@@ -166,6 +187,8 @@ class STEPGeometry:
             "coil_radius",
             "wire_radius",
             "pitch",
+            "limits",
+            "depth",
         }
         cad["solids"] = [
             (
@@ -177,3 +200,8 @@ class STEPGeometry:
             )
             for kind, p in cad["solids"]
         ]
+        for kind, params in cad["solids"]:
+            if kind == "Grass" and params["rough"]:
+                params["rough"] = dict(
+                    params["rough"], limits=(np.asarray(params["rough"]["limits"]) * 1000).tolist()
+                )

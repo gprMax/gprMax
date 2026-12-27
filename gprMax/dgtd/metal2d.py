@@ -48,6 +48,8 @@ def _port(backend, op, port, rhs, ids, active):
 
 
 def _wave(backend, op, wave, rhs, ids, active, step):
+    if getattr(wave, "profile", None) is not None:
+        raise ValueError("Layered and dispersive DGTD illumination requires CPU or CUDA")
     # Contract the fixed polarization once. Merge coincident rows at contour
     # corners so each output has a single writer, including for skew incidence.
     rows, lifts, delays = zip(*wave.lifts)

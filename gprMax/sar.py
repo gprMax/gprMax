@@ -414,40 +414,14 @@ def _warn_magnetic_absorption(grid, numeric_ids, *, output_kind, output_id):
     )
 
 
-class SARMonitor:
-    """Sparse on-the-fly electric-field DFT over selected tagged cells.
+class AbsorptionReference:
+    """Source, port and frequency conventions shared by Yee and DG absorption."""
 
-    Boundary and internal PML cells are excluded. Each active electric
-    component has a deduplicated edge list and an inverse map back to the
-    four entries of each cell's collocation stencil. DFT arrays are frequency
-    first; their second axis enumerates that component's unique edges.
-    CPU and device collectors share the same sampling multiplier sequence.
-    """
-
-    schema_version = 1
-
-    def __init__(
-        self,
-        grid: "FDTDGrid",
-        *,
-        output_id: str,
-        frequencies,
-        tags,
-        waveform_id: str | None,
-        target_amplitude: float,
-        spectrum_limit=DEFAULT_MINIMUM_WAVELENGTH_CELLS,
-        source_floor_db: float = DEFAULT_INCIDENT_FLOOR_DB,
-        window: str = "rectangular",
-        averaging_masses=(),
-        normalisation: str = "waveform",
-        port_id: str | None = None,
-        target_power: float | None = None,
-        target_flux: float | None = None,
-        model: "Model | None" = None,
-        require_density: bool = True,
-    ) -> None:
-        if grid.geometry_tag_map is None or grid.geometry_tag_registry is None:
-            raise ValueError("SAR requires at least one tagged volumetric geometry object")
+    def _configure_reference(
+        self, *, output_id, frequencies, tags, waveform_id, target_amplitude,
+        spectrum_limit, source_floor_db, window, normalisation, port_id, target_power,
+        target_flux, waveform_ids, dt, iterations, planar, averaging_masses=(),
+    ):
         self.output_id = str(output_id)
         self.frequencies = np.asarray(frequencies, dtype=np.float64)
         if self.frequencies.ndim != 1 or self.frequencies.size == 0:
@@ -458,7 +432,7 @@ class SARMonitor:
             raise ValueError("SAR frequencies must not contain duplicates")
         if np.any(np.diff(self.frequencies) <= 0):
             raise ValueError("SAR frequencies must be strictly increasing")
-        validate_nyquist_frequencies(self.frequencies, grid.dt)
+        validate_nyquist_frequencies(self.frequencies, dt)
         self.spectrum_limit = validate_spectrum_limit(spectrum_limit)
         self.minimum_wavelength_cells = (
             DEFAULT_MINIMUM_WAVELENGTH_CELLS
@@ -476,7 +450,7 @@ class SARMonitor:
         if not np.isfinite(self.source_floor_db) or self.source_floor_db >= 0:
             raise ValueError("SAR source_floor_db must be finite and less than zero")
         self.window_name = str(window).lower().replace("-", "_")
-        self.window = _window(self.window_name, grid.iterations, np.dtype(np.float64))
+        self.window = _window(self.window_name, iterations, np.dtype(np.float64))
         masses = np.asarray(averaging_masses, dtype=np.float64)
         if masses.ndim != 1 or not np.all(np.isfinite(masses)) or np.any(masses <= 0):
             raise ValueError("SAR averaging_masses must contain finite positive masses in kg")
@@ -503,17 +477,9 @@ class SARMonitor:
                 raise ValueError("SAR source normalisation does not accept port_id or target_power")
             if not self.waveform_id:
                 raise ValueError(f"SAR {self.normalisation} normalisation requires waveform_id")
-            waveform_grids = (grid,) if model is None else (model.G, *model.subgrids)
-            if not any(
-                waveform.ID == self.waveform_id
-                for waveform_grid in waveform_grids
-                for waveform in waveform_grid.waveforms
-            ):
+            if self.waveform_id not in waveform_ids:
                 raise ValueError(f"SAR references unknown waveform {self.waveform_id!r}")
-            if (
-                self.normalisation == "current_moment"
-                and mode2d_geometry(config.get_model_config().mode) is not None
-            ):
+            if self.normalisation == "current_moment" and planar:
                 raise ValueError("SAR current_moment normalisation is available only in 3-D")
             if self.normalisation == "incident_flux":
                 if (
@@ -549,10 +515,306 @@ class SARMonitor:
         names = tuple(str(tag) for tag in tags)
         if not names or len(set(names)) != len(names):
             raise ValueError("SAR tags must be a non-empty collection without duplicates")
+        self.tag_names = names
+
+    def _model_grids(self):
+        if self.model is None:
+            return (self.grid,)
+        return (self.model.G, *self.model.subgrids)
+
+    def _yee_bindings(self):
+        bindings = []
+        for source_grid in self._model_grids():
+            source_groups = (
+                source_grid.voltagesources,
+                source_grid.hertziandipoles,
+                source_grid.magneticdipoles,
+                source_grid.transmissionlines,
+                source_grid.magneticfrillsources,
+                source_grid.networkterminals,
+                source_grid.discreteplanewaves,
+                source_grid.eigenmodesources,
+            )
+            bindings.extend(
+                (source, source_grid)
+                for group in source_groups
+                for source in group
+                if source.waveformID == self.waveform_id
+            )
+            for guide in getattr(source_grid, "virtual_waveguides", ()):
+                guide_sources = getattr(guide, "aux_sources", None)
+                if guide_sources is None:
+                    source = getattr(guide, "aux_source", None)
+                    guide_sources = () if source is None else (source,)
+                bindings.extend(
+                    (source, source_grid)
+                    for source in guide_sources
+                    if source.waveformID == self.waveform_id
+                )
+        return bindings
+
+    def _build_source_samples(self):
+        bindings = self._yee_bindings()
+        if not bindings:
+            raise ValueError(
+                f"SAR waveform {self.waveform_id!r} is not associated with an active source"
+            )
+        active_bindings = [
+            binding for binding in bindings if getattr(binding[0], "study_scale", 1.0) != 0
+        ]
+        if len(active_bindings) != 1:
+            raise ValueError(
+                f"SAR waveform {self.waveform_id!r} must identify exactly one active "
+                f"source across the model; found {len(active_bindings)}"
+            )
+        source, source_grid = active_bindings[0]
+        self._source = source
+        self._source_grid = source_grid
+        if self.normalisation == "current_moment":
+            if source not in source_grid.hertziandipoles:
+                raise ValueError(
+                    "SAR current_moment normalisation requires exactly one active "
+                    "3-D Hertzian dipole using waveform_id"
+                )
+            source_length = float(source.dl)
+            if not np.isfinite(source_length) or source_length <= 0:
+                raise ValueError("SAR Hertzian-dipole source length must be finite and positive")
+            self._source_length = source_length
+        elif self.normalisation == "incident_flux":
+            if type(source).__name__ != "DiscretePlaneWave":
+                raise ValueError(
+                    "SAR incident_flux normalisation requires exactly one active "
+                    "discrete plane wave using waveform_id"
+                )
+            self._source_length = None
+        else:
+            self._source_length = None
+        self._source_type = type(source).__name__
+        self._source_quantity, self._source_units = SOURCE_NORMALISATION_METADATA.get(
+            self._source_type, ("source_waveform_amplitude", "source-defined")
+        )
+        start, stop = float(source.start), float(source.stop)
+        waveforms = [item for item in source_grid.waveforms if item.ID == self.waveform_id]
+        if len(waveforms) != 1:
+            raise ValueError(
+                f"SAR waveform {self.waveform_id!r} is not uniquely defined on its source grid"
+            )
+        waveform = waveforms[0]
+        source_scale = float(getattr(source, "study_scale", 1.0))
+
+        # Prefer the exact sequence used by the source update. This preserves
+        # the source's own whole/half-step convention and any Study scaling,
+        # rather than reconstructing a nominal waveform on a different time
+        # lattice. Plane waves have position-dependent 3-D waveform tables,
+        # so their incident reference remains the undelayed scalar waveform.
+        source_type = self._source_type
+        prepared = None
+        if source_type == "VoltageSource":
+            prepared = (
+                source.waveformvalues_wholedt
+                if float(source.resistance) == 0
+                else source.waveformvalues_halfdt
+            )
+        elif source_type == "HertzianDipole":
+            prepared = source.waveformvalues_halfdt
+        elif source_type in ("MagneticDipole", "TransmissionLine", "MagneticFrillSource"):
+            prepared = source.waveformvalues_wholedt
+        elif source_type == "RationalNetworkTerminal":
+            prepared = getattr(source, "waveform_half", None)
+        elif source_type == "EigenmodeSource":
+            prepared = getattr(source, "broadband_input_waveform", None)
+        if prepared is not None:
+            prepared = np.asarray(prepared)
+            if prepared.ndim == 1 and prepared.size >= source_grid.iterations:
+                return np.asarray(
+                    prepared[: source_grid.iterations], dtype=self.real_dtype
+                ).copy(), float(source_grid.dt)
+
+        samples = np.zeros(source_grid.iterations, dtype=self.real_dtype)
+        half_step = source_type == "RationalNetworkTerminal"
+        for iteration in range(source_grid.iterations):
+            time = (iteration + 0.5 * half_step) * source_grid.dt
+            if start <= time < stop:
+                samples[iteration] = source_scale * waveform.calculate_value(
+                    time - start, source_grid.dt
+                )
+        return samples, float(source_grid.dt)
+
+    def _incident_admittance(self):
+        material = self._source.material
+        epsilon_r = _material_relative_permittivity(material, self.frequencies)
+        omega = 2 * np.pi * self.frequencies
+        mu_r = material.mr + material.sm / (1j * omega * config.sim_config.em_consts["m0"])
+        impedance = np.sqrt(
+            config.sim_config.em_consts["m0"]
+            * mu_r
+            / (config.sim_config.em_consts["e0"] * epsilon_r)
+        )
+        return np.real(1 / impedance)
+
+    def _normalisation_data(self):
+        """Return source/port spectra, validity masks, and field scaling."""
+
+        source_spectrum = np.full(
+            self.frequencies.shape, np.nan + 1j * np.nan, dtype=self.complex_dtype
+        )
+        relative_db = np.full(self.frequencies.shape, -np.inf, dtype=self.real_dtype)
+        source_valid = np.zeros(self.frequencies.shape, dtype=bool)
+        valid = np.asarray(self.mesh_valid, dtype=bool).copy()
+        scale = np.full(self.frequencies.shape, np.nan + 1j * np.nan, dtype=self.complex_dtype)
+        normalising_power = np.full(self.frequencies.shape, np.nan, dtype=self.real_dtype)
+        incident_power = np.full(self.frequencies.shape, np.nan, dtype=self.real_dtype)
+        incident_flux = np.full(self.frequencies.shape, np.nan, dtype=self.real_dtype)
+        if self.normalisation in ("waveform", "current_moment", "incident_flux"):
+            source_dt = getattr(self, "_source_dt", self.grid_dt)
+            source_window = getattr(self, "_source_window", self.window)
+            source_spectrum = np.asarray(
+                engineering_dft(
+                    self._source_samples,
+                    self.frequencies,
+                    source_dt,
+                    window=source_window,
+                ),
+                dtype=self.complex_dtype,
+            )
+            magnitude = np.abs(source_spectrum)
+            peak = float(np.max(magnitude, initial=0.0))
+            if peak > 0:
+                nonzero = magnitude > 0
+                relative_db[nonzero] = np.asarray(
+                    20 * np.log10(magnitude[nonzero] / peak), dtype=self.real_dtype
+                )
+            source_valid = relative_db >= self.source_floor_db
+            defined = magnitude > np.finfo(self.real_dtype).eps * peak
+            valid &= source_valid & defined
+            denominator = source_spectrum
+            if self.normalisation == "current_moment":
+                denominator = source_spectrum * self._source_length
+            if self.normalisation == "incident_flux":
+                wave_admittance = self._incident_admittance()
+                incident_flux = np.asarray(
+                    0.5 * magnitude**2 * wave_admittance, dtype=self.real_dtype
+                )
+                flux_peak = float(np.max(incident_flux, initial=0.0))
+                flux_defined = (
+                    defined
+                    & np.isfinite(incident_flux)
+                    & (wave_admittance > 0)
+                    & (incident_flux > np.finfo(self.real_dtype).eps * flux_peak)
+                )
+                valid &= flux_defined
+                scale[flux_defined] = np.sqrt(
+                    self.target_flux / incident_flux[flux_defined]
+                ).astype(self.complex_dtype)
+            else:
+                np.divide(
+                    self.target_amplitude,
+                    denominator,
+                    out=scale,
+                    where=defined,
+                )
+        else:
+            spectrum = self._port_spectrum()
+            incident_power = np.asarray(spectrum.incident_power, dtype=self.real_dtype)
+            normalising_power = np.asarray(
+                incident_power
+                if self.normalisation == "incident_power"
+                else spectrum.accepted_power,
+                dtype=self.real_dtype,
+            )
+            positive_incident = np.isfinite(incident_power) & (incident_power > 0)
+            incident_peak = float(np.max(incident_power[positive_incident], initial=0.0))
+            if incident_peak > 0:
+                relative_db[positive_incident] = np.asarray(
+                    10 * np.log10(incident_power[positive_incident] / incident_peak),
+                    dtype=self.real_dtype,
+                )
+            source_valid = (
+                np.asarray(spectrum.terminal_valid, dtype=bool)
+                & positive_incident
+                & (relative_db >= self.source_floor_db)
+            )
+            power_peak = float(np.max(np.abs(normalising_power), initial=0.0))
+            power_defined = (
+                spectrum.terminal_valid
+                & spectrum.mesh_valid
+                & np.isfinite(normalising_power)
+                & (normalising_power > np.finfo(self.real_dtype).eps * power_peak)
+            )
+            valid &= source_valid & power_defined
+            scale[power_defined] = np.sqrt(
+                self.target_power / normalising_power[power_defined]
+            ).astype(self.complex_dtype)
+        return (
+            source_spectrum,
+            relative_db,
+            source_valid,
+            valid,
+            scale,
+            normalising_power,
+            incident_power,
+            incident_flux,
+        )
+
+
+class SARMonitor(AbsorptionReference):
+    """Sparse on-the-fly electric-field DFT over selected tagged cells.
+
+    Boundary and internal PML cells are excluded. Each active electric
+    component has a deduplicated edge list and an inverse map back to the
+    four entries of each cell's collocation stencil. DFT arrays are frequency
+    first; their second axis enumerates that component's unique edges.
+    CPU and device collectors share the same sampling multiplier sequence.
+    """
+
+    schema_version = 1
+
+    def __init__(
+        self,
+        grid: "FDTDGrid",
+        *,
+        output_id: str,
+        frequencies,
+        tags,
+        waveform_id: str | None,
+        target_amplitude: float,
+        spectrum_limit=DEFAULT_MINIMUM_WAVELENGTH_CELLS,
+        source_floor_db: float = DEFAULT_INCIDENT_FLOOR_DB,
+        window: str = "rectangular",
+        averaging_masses=(),
+        normalisation: str = "waveform",
+        port_id: str | None = None,
+        target_power: float | None = None,
+        target_flux: float | None = None,
+        model: "Model | None" = None,
+        require_density: bool = True,
+    ) -> None:
+        if grid.geometry_tag_map is None or grid.geometry_tag_registry is None:
+            raise ValueError("SAR requires at least one tagged volumetric geometry object")
+        waveform_grids = (grid,) if model is None else (model.G, *model.subgrids)
+        self._configure_reference(
+            output_id=output_id,
+            frequencies=frequencies,
+            tags=tags,
+            waveform_id=waveform_id,
+            target_amplitude=target_amplitude,
+            spectrum_limit=spectrum_limit,
+            source_floor_db=source_floor_db,
+            window=window,
+            averaging_masses=averaging_masses,
+            normalisation=normalisation,
+            port_id=port_id,
+            target_power=target_power,
+            target_flux=target_flux,
+            waveform_ids=(w.ID for g in waveform_grids for w in g.waveforms),
+            dt=grid.dt,
+            iterations=grid.iterations,
+            planar=mode2d_geometry(config.get_model_config().mode) is not None,
+        )
+        names = self.tag_names
         unknown = [name for name in names if name not in grid.geometry_tag_registry.names]
         if unknown:
             raise ValueError(f"SAR references unknown geometry tag(s): {unknown}")
-        self.tag_names = names
         self.tag_ids = np.asarray(
             [grid.geometry_tag_registry.id_for(name) for name in names], dtype=np.uint32
         )
@@ -746,125 +1008,6 @@ class SARMonitor:
         self._source = None
         self._source_grid = None
         self._spatial_average_plans = None
-
-    def _model_grids(self):
-        if self.model is None:
-            return (self.grid,)
-        return (self.model.G, *self.model.subgrids)
-
-    def _build_source_samples(self):
-        bindings = []
-        for source_grid in self._model_grids():
-            source_groups = (
-                source_grid.voltagesources,
-                source_grid.hertziandipoles,
-                source_grid.magneticdipoles,
-                source_grid.transmissionlines,
-                source_grid.magneticfrillsources,
-                source_grid.networkterminals,
-                source_grid.discreteplanewaves,
-                source_grid.eigenmodesources,
-            )
-            bindings.extend(
-                (source, source_grid)
-                for group in source_groups
-                for source in group
-                if source.waveformID == self.waveform_id
-            )
-            for guide in getattr(source_grid, "virtual_waveguides", ()):
-                guide_sources = getattr(guide, "aux_sources", None)
-                if guide_sources is None:
-                    source = getattr(guide, "aux_source", None)
-                    guide_sources = () if source is None else (source,)
-                bindings.extend(
-                    (source, source_grid)
-                    for source in guide_sources
-                    if source.waveformID == self.waveform_id
-                )
-        if not bindings:
-            raise ValueError(
-                f"SAR waveform {self.waveform_id!r} is not associated with an active source"
-            )
-        active_bindings = [
-            binding for binding in bindings if getattr(binding[0], "study_scale", 1.0) != 0
-        ]
-        if len(active_bindings) != 1:
-            raise ValueError(
-                f"SAR waveform {self.waveform_id!r} must identify exactly one active "
-                f"source across the model; found {len(active_bindings)}"
-            )
-        source, source_grid = active_bindings[0]
-        self._source = source
-        self._source_grid = source_grid
-        if self.normalisation == "current_moment":
-            if source not in source_grid.hertziandipoles:
-                raise ValueError(
-                    "SAR current_moment normalisation requires exactly one active "
-                    "3-D Hertzian dipole using waveform_id"
-                )
-            source_length = float(source.dl)
-            if not np.isfinite(source_length) or source_length <= 0:
-                raise ValueError("SAR Hertzian-dipole source length must be finite and positive")
-            self._source_length = source_length
-        elif self.normalisation == "incident_flux":
-            if type(source).__name__ != "DiscretePlaneWave":
-                raise ValueError(
-                    "SAR incident_flux normalisation requires exactly one active "
-                    "discrete plane wave using waveform_id"
-                )
-            self._source_length = None
-        else:
-            self._source_length = None
-        self._source_type = type(source).__name__
-        self._source_quantity, self._source_units = SOURCE_NORMALISATION_METADATA.get(
-            self._source_type, ("source_waveform_amplitude", "source-defined")
-        )
-        start, stop = float(source.start), float(source.stop)
-        waveforms = [item for item in source_grid.waveforms if item.ID == self.waveform_id]
-        if len(waveforms) != 1:
-            raise ValueError(
-                f"SAR waveform {self.waveform_id!r} is not uniquely defined on its source grid"
-            )
-        waveform = waveforms[0]
-        source_scale = float(getattr(source, "study_scale", 1.0))
-
-        # Prefer the exact sequence used by the source update. This preserves
-        # the source's own whole/half-step convention and any Study scaling,
-        # rather than reconstructing a nominal waveform on a different time
-        # lattice. Plane waves have position-dependent 3-D waveform tables,
-        # so their incident reference remains the undelayed scalar waveform.
-        source_type = self._source_type
-        prepared = None
-        if source_type == "VoltageSource":
-            prepared = (
-                source.waveformvalues_wholedt
-                if float(source.resistance) == 0
-                else source.waveformvalues_halfdt
-            )
-        elif source_type == "HertzianDipole":
-            prepared = source.waveformvalues_halfdt
-        elif source_type in ("MagneticDipole", "TransmissionLine", "MagneticFrillSource"):
-            prepared = source.waveformvalues_wholedt
-        elif source_type == "RationalNetworkTerminal":
-            prepared = getattr(source, "waveform_half", None)
-        elif source_type == "EigenmodeSource":
-            prepared = getattr(source, "broadband_input_waveform", None)
-        if prepared is not None:
-            prepared = np.asarray(prepared)
-            if prepared.ndim == 1 and prepared.size >= source_grid.iterations:
-                return np.asarray(
-                    prepared[: source_grid.iterations], dtype=self.real_dtype
-                ).copy(), float(source_grid.dt)
-
-        samples = np.zeros(source_grid.iterations, dtype=self.real_dtype)
-        half_step = source_type == "RationalNetworkTerminal"
-        for iteration in range(source_grid.iterations):
-            time = (iteration + 0.5 * half_step) * source_grid.dt
-            if start <= time < stop:
-                samples[iteration] = source_scale * waveform.calculate_value(
-                    time - start, source_grid.dt
-                )
-        return samples, float(source_grid.dt)
 
     def prepare_run(self) -> None:
         """Refresh source normalisation after geometry-fixed study changes."""
@@ -1246,132 +1389,22 @@ class SARMonitor:
             tuple(float(value) for value in self.grid_spacing),
         )
 
-    def _normalisation_data(self):
-        """Return source/port spectra, validity masks, and field scaling."""
-
-        source_spectrum = np.full(
-            self.frequencies.shape, np.nan + 1j * np.nan, dtype=self.complex_dtype
-        )
-        relative_db = np.full(self.frequencies.shape, -np.inf, dtype=self.real_dtype)
-        source_valid = np.zeros(self.frequencies.shape, dtype=bool)
-        valid = np.asarray(self.mesh_valid, dtype=bool).copy()
-        scale = np.full(self.frequencies.shape, np.nan + 1j * np.nan, dtype=self.complex_dtype)
-        normalising_power = np.full(self.frequencies.shape, np.nan, dtype=self.real_dtype)
-        incident_power = np.full(self.frequencies.shape, np.nan, dtype=self.real_dtype)
-        incident_flux = np.full(self.frequencies.shape, np.nan, dtype=self.real_dtype)
-        if self.normalisation in ("waveform", "current_moment", "incident_flux"):
-            source_dt = getattr(self, "_source_dt", self.grid_dt)
-            source_window = getattr(self, "_source_window", self.window)
-            source_spectrum = np.asarray(
-                engineering_dft(
-                    self._source_samples,
-                    self.frequencies,
-                    source_dt,
-                    window=source_window,
-                ),
-                dtype=self.complex_dtype,
-            )
-            magnitude = np.abs(source_spectrum)
-            peak = float(np.max(magnitude, initial=0.0))
-            if peak > 0:
-                nonzero = magnitude > 0
-                relative_db[nonzero] = np.asarray(
-                    20 * np.log10(magnitude[nonzero] / peak), dtype=self.real_dtype
-                )
-            source_valid = relative_db >= self.source_floor_db
-            defined = magnitude > np.finfo(self.real_dtype).eps * peak
-            valid &= source_valid & defined
-            denominator = source_spectrum
-            if self.normalisation == "current_moment":
-                denominator = source_spectrum * self._source_length
-            if self.normalisation == "incident_flux":
-                material = self._source.material
-                epsilon_r = _material_relative_permittivity(material, self.frequencies)
-                omega = 2 * np.pi * self.frequencies
-                mu_r = material.mr + material.sm / (1j * omega * config.sim_config.em_consts["m0"])
-                impedance = np.sqrt(
-                    config.sim_config.em_consts["m0"]
-                    * mu_r
-                    / (config.sim_config.em_consts["e0"] * epsilon_r)
-                )
-                wave_admittance = np.real(1 / impedance)
-                incident_flux = np.asarray(
-                    0.5 * magnitude**2 * wave_admittance, dtype=self.real_dtype
-                )
-                flux_peak = float(np.max(incident_flux, initial=0.0))
-                flux_defined = (
-                    defined
-                    & np.isfinite(incident_flux)
-                    & (wave_admittance > 0)
-                    & (incident_flux > np.finfo(self.real_dtype).eps * flux_peak)
-                )
-                valid &= flux_defined
-                scale[flux_defined] = np.sqrt(
-                    self.target_flux / incident_flux[flux_defined]
-                ).astype(self.complex_dtype)
-            else:
-                np.divide(
-                    self.target_amplitude,
-                    denominator,
-                    out=scale,
-                    where=defined,
-                )
+    def _port_spectrum(self):
+        if getattr(self, "model", None) is None:
+            registry = port_output_registry(self.grid)
+            if self.port_id not in registry:
+                raise ValueError(f"SAR references unknown model port {self.port_id!r}")
+            output = registry[self.port_id]
+            port_grid = self.grid
         else:
-            if getattr(self, "model", None) is None:
-                registry = port_output_registry(self.grid)
-                if self.port_id not in registry:
-                    raise ValueError(f"SAR references unknown model port {self.port_id!r}")
-                output = registry[self.port_id]
-                port_grid = self.grid
-            else:
-                registry = model_port_output_registry(self.model)
-                if self.port_id not in registry:
-                    raise ValueError(f"SAR references unknown model port {self.port_id!r}")
-                binding = registry[self.port_id]
-                output = binding.output
-                port_grid = binding.grid
-            spectrum = evaluate_port_power_spectrum(
-                output, port_grid, self.frequencies, window=self.window_name
-            )
-            incident_power = np.asarray(spectrum.incident_power, dtype=self.real_dtype)
-            normalising_power = np.asarray(
-                incident_power
-                if self.normalisation == "incident_power"
-                else spectrum.accepted_power,
-                dtype=self.real_dtype,
-            )
-            positive_incident = np.isfinite(incident_power) & (incident_power > 0)
-            incident_peak = float(np.max(incident_power[positive_incident], initial=0.0))
-            if incident_peak > 0:
-                relative_db[positive_incident] = np.asarray(
-                    10 * np.log10(incident_power[positive_incident] / incident_peak),
-                    dtype=self.real_dtype,
-                )
-            source_valid = (
-                np.asarray(spectrum.terminal_valid, dtype=bool)
-                & positive_incident
-                & (relative_db >= self.source_floor_db)
-            )
-            power_peak = float(np.max(np.abs(normalising_power), initial=0.0))
-            power_defined = (
-                spectrum.terminal_valid
-                & spectrum.mesh_valid
-                & np.isfinite(normalising_power)
-                & (normalising_power > np.finfo(self.real_dtype).eps * power_peak)
-            )
-            valid &= source_valid & power_defined
-            scale[power_defined] = np.sqrt(
-                self.target_power / normalising_power[power_defined]
-            ).astype(self.complex_dtype)
-        return (
-            source_spectrum,
-            relative_db,
-            source_valid,
-            valid,
-            scale,
-            normalising_power,
-            incident_power,
-            incident_flux,
+            registry = model_port_output_registry(self.model)
+            if self.port_id not in registry:
+                raise ValueError(f"SAR references unknown model port {self.port_id!r}")
+            binding = registry[self.port_id]
+            output = binding.output
+            port_grid = binding.grid
+        return evaluate_port_power_spectrum(
+            output, port_grid, self.frequencies, window=self.window_name
         )
 
     def _finalise_payload(

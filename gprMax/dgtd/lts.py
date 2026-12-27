@@ -35,6 +35,11 @@ def terminal_rates(op, children):
         if isinstance(obj, (multi.VoltageSource, multi.TransmissionLine)) and obj.resistance > 0:
             elements, _, _, _, beta = _terminal_rows(op, obj)
             rate[elements] += beta / obj.resistance
+        elif isinstance(obj, multi.MagneticFrillSource):
+            from .frill import aperture
+
+            elements, _, _, _, beta = aperture(op, obj).rows
+            rate[elements] += beta / obj.zcoax
         elif isinstance(obj, multi.NetworkTerminal):
             if obj.network_id not in models:
                 raise ValueError(f"Unknown DGTD rational network {obj.network_id!r}")
@@ -340,7 +345,9 @@ def _trace_pairs(op, strides, groups):
 class ABStepper:
     """Batch operations on resident buffers. Only shared face traces cross time tiers."""
 
-    def __init__(self, backend, op, plan, state, rhs, trace, flux, wall_storage):
+    def __init__(
+        self, backend, op, plan, state, rhs, trace, flux, wall_storage, *, mixed_fields=None
+    ):
         self.dt = plan.dt
         self.steps = plan.steps
         self.startup_ticks_done = 0
@@ -351,10 +358,23 @@ class ABStepper:
         self.after_fast_step = None
         self.save_history = {}
 
-        self.mean, past1, past2 = (backend.zeros(state.size) for _ in range(3))
+        self.mean = backend.zeros(state.size)
         bind = backend.ab_kernel
+        mixed = None
+        if mixed_fields is None:
+            past1, past2 = backend.zeros(state.size), backend.zeros(state.size)
+            history = (state, past1, past2)
+        else:
+            from .precision import MixedTierHistory
+
+            mixed = MixedTierHistory(
+                backend, mixed_fields, state, rhs, self.mean, op.history_size
+            )
+            history = mixed.wall_history
 
         def predictor(indices, ratio=1):
+            if mixed is not None:
+                return mixed.predictor(indices, ratio)
             return bind(
                 "ab_mean", indices.size, "PPPPPii", indices, state, past1, past2, self.mean, ratio
             )
@@ -364,9 +384,12 @@ class ABStepper:
         for stride in map(int, np.unique(plan.strides)):
             group = np.flatnonzero(plan.strides == stride).astype(np.int32)
             actions = maxwell.bind(
-                group, self.mean, trace, stride * self.dt, history=(state, past1, past2)
+                group, self.mean, trace, stride * self.dt, history=history
             )
-            if hasattr(backend, "ab_tier"):
+            if mixed is not None:
+                dofs = backend.buffer(_components(group, 6 * op.n))
+                predict, advance = mixed.predictor(dofs), mixed.advance(dofs)
+            elif hasattr(backend, "ab_tier"):
                 predict, advance = backend.ab_tier(op, group, state, past1, past2, self.mean, rhs)
             else:
                 dofs = backend.buffer(_components(group, 6 * op.n))

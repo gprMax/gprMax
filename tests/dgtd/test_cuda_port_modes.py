@@ -148,7 +148,7 @@ def test_direct_solve_all_transverse_roots():
 def test_cuda_vector_port_fields(tmp_path):
     op, objects, *_ = _second_mode_guide(False)
     band = g.EigenmodeBand(id="test", fmin=14.5e9, fmax=14.55e9, points=2)
-    port = g.EigenmodePort(**objects[0].kwargs, mode_solver="cuda")
+    port = g.EigenmodePort(**objects[0].kwargs, mode_solver="cuda", verification="full")
     export_port_fields(
         [band, port, g.EigenmodeFieldOutput("basis", (1,))],
         op,
@@ -158,6 +158,7 @@ def test_cuda_vector_port_fields(tmp_path):
     with h5py.File(tmp_path / "basis.modes.h5") as h:
         group = h["ports/1"]
         assert group.attrs["CrossSectionModeSolver"] == "cuda"
+        assert group["verification/passed"][:].all()
         assert group.attrs["CrossSectionModeAlgorithm"].startswith("transverse-")
         assert group.attrs["CrossSectionUnknowns"] > group.attrs["CrossSectionTransverseUnknowns"]
         assert np.all(np.isfinite(group["beta_rad_per_m"][:]))

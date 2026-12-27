@@ -9,6 +9,17 @@ on a standalone domain or a coupled DGTD patch in either polarization.
 For the plane, component ordering and choice of time integrator, see
 :doc:`DGTD_2D`. See :doc:`impedance_surfaces` for the metal fit options.
 
+Line-port endpoint conditions
+-----------------------------
+
+An ``EigenmodePort`` line ending on a finite impedance wall uses its
+complex impedance :math:`Z(f)` at every solve frequency. With the
+:math:`\exp(i\omega t)` convention the outward flux term is
+:math:`-i\omega E_w/Z` for TM or :math:`-i\omega ZH_w` for TE.
+The ideal limits remain PEC and PMC. Stay inside the fit frequency band
+of a dispersive wall. Lossy modes can have useful complex travelling-wave
+coefficients while their power normalization is invalid.
+
 Defining a wall
 ===============
 

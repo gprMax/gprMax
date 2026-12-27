@@ -396,6 +396,33 @@ incident signal and mesh resolution.
 For a subgrid, use ``out["dgtd/tls/tl1"]``. Inspect ``source_valid``
 and ``mesh_valid`` separately to see why a frequency was excluded.
 
+Magnetic frill on a PEC wall
+----------------------------
+
+For a monopole extending from a PEC plane in the positive axial direction,
+use ``MagneticFrillSource`` on a standalone 3D RK4 or AB3 domain.
+The following feed sits on the bottom face at z = 0, in air.
+
+.. code-block:: python
+
+   base = (0.015, 0.015, 0)
+   region.add(g.ThinWire(p1=base, p2=(0.015, 0.015, 0.016), radius=0.002))
+   region.add(g.MagneticFrillSource(
+       p1=base, polarisation="z", waveform_id="pulse", zcoax=50
+   ))
+
+The wire or axial PEC cylinder sets inner radius :math:`a`. The model
+assumes the coax has the same uniform lossless dielectric as the aperture.
+It uses :math:`b = a \exp(2\pi Z_0 / \eta)` for the outer radius, where
+:math:`\eta` is the intrinsic impedance of that dielectric. The whole
+annulus must lie on the fitted PEC wall. The magnetic load uses the
+azimuthal field to measure current, with voltage :math:`2 V^+ - Z_0 I`.
+Each wall triangle sampled by the aperture uses a centered PEC flux.
+The drive itself covers only the annulus. Refine the antenna mesh to
+check convergence of the feed current.
+Inspect ``frills/frill1`` for both radii, the line traces and S11.
+Use ``frill1`` as the port ID for power normalization.
+
 .. _dgtd-voltage-feed:
 
 Voltage source
@@ -492,6 +519,8 @@ band that extends to 18 GHz. Its mesh targets the 3–6 GHz comparison.
 For a higher band, check the source spectrum, mesh resolution and the
 number of propagating modes. A standalone eigenmode port supports RK4,
 AB3 and LTS-AB3. A subgrid supports Verlet and LTS-Verlet.
+
+.. include:: dgtd_modal_drives.inc
 
 Aperture mesh and modal order
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -756,13 +785,15 @@ the NTFF surface for the absorbing layer.
                              phi=[35, 35, 35], outputs=["rcs", "Etheta", "Ephi"]))
 
 The incident electric field follows the selected waveform at the upstream
-corner of the box. At each surface point the solver delays that waveform
-by the propagation time in the surrounding material. Keep both sides of
-each injection face in the same lossless, isotropic, nondispersive medium
-and clear of the PML. Scatterers can use the DG volume and wall materials
+corner of the box. For a uniform lossless medium the solver delays that
+waveform at each surface point by the propagation time. Keep both sides
+of each injection face in the same local material and clear of the PML.
+For the axial illumination of layered soils and lossy or dispersive
+materials on CPU and CUDA see :doc:`dgtd_terrain`. For RCS use a uniform
+lossless isotropic background. Scatterers can use the DG volume and wall materials
 described above. When building native geometry, Gmsh inserts the six
 rectangles before meshing. An imported mesh must already resolve them as
-interior triangle faces. The native TF/SF source works with every
+interior triangle faces. The uniform lossless TF/SF source works with every
 time integrator available on its region on CPU, CUDA and Metal.
 The output ``ntff/scatter/frequency/band/far_field/cut/fields/rcs`` is
 in square metres. Its normalization uses the incident spectrum evaluated
@@ -860,6 +891,8 @@ scalar with ``(0.009, 0.009, 0.009, 0.009, 0.009, 0.012)`` and check the
 clearance from the sampling surface. Specifying metres keeps the absorber
 depth fixed when refining the mesh. The numerical port's axial backing PML
 occupies a separate part of the model inside the shield.
+
+.. include:: dgtd_pml.inc
 
 Far field
 =========
@@ -1394,6 +1427,9 @@ ParaView, or select ``fileext=".h5"`` to read component arrays with h5py.
 Multiport and array studies
 ===========================
 
+See :ref:`study-dgtd` for measured excitation files, dipole scans,
+plane-wave sweeps, terminal source switching and voltage-port studies.
+
 For a two-feed antenna, define both ``EigenmodePort`` objects on the same
 domain and add one ``EigenmodeExcitation``. Pass that excitation to an
 ``EigenmodeStudy``. Each case drives one port and records all outgoing and
@@ -1783,6 +1819,9 @@ Add this command when changing the polynomial representation, time update or bac
    * - ``backend``
      - ``"auto"``
      - Use the backend selected by ``g.run``. Explicit choices ``"cython"`` (alias ``"cpu"``), ``"cuda"`` and ``"metal"`` must agree with the run device. Metal uses single precision for :ref:`standalone domains <dgtd-domain-metal>` and :ref:`DGTD subgrids <dgtd-subgrid-metal>`.
+   * - ``precision``
+     - ``"native"``
+     - Choose ``"mixed"`` for FP32 standalone CPU or CUDA fields with FP64 arithmetic. See :ref:`dgtd-mixed-precision`.
    * - ``convergence``
      - ``None``
      - Optional ``DGTDConvergence`` policy for a standalone domain. A coupled DGTD subgrid follows its Yee host through the host time window.
@@ -1795,6 +1834,8 @@ Add this command when changing the polynomial representation, time update or bac
    * - ``receiver_trace``
      - ``"lowest"``
      - Use the lowest-numbered tetrahedron at a shared trace. In 3D choose ``"average"`` for equal weighting on homogeneous interior traces. See :doc:`dgtd_dipoles`.
+
+.. include:: dgtd_mixed_precision.inc
 
 DGTDMeshRefinement
 ------------------
@@ -1942,7 +1983,10 @@ Use a straight conducting feed with a conformal reference plane. Attach a ``Virt
      - A mapping or ``EigenmodeTrackingConfig`` with ``residual_tolerance``, ``extra_candidates``, ``cluster_gap``, ``tracking_overlap``, ``subspace_margin``, ``max_depth``, ``min_relative_step`` and ``max_solves``.
    * - ``tracking``, ``verification``
      - ``"auto"``, ``"fast"``
-     - The numerical port requires automatic tracking and fast verification on the actual FEM aperture.
+     - Automatic tracking on the modal FEM mesh. Choose ``verification="full"`` to compare against a refined aperture. See :ref:`dgtd-open-verification`.
+   * - ``open_aperture``
+     - ``False``
+     - Use an interior window and require full verification, including 25% and 50% wider windows. The domain supplies the termination.
    * - ``degenerate``
      - ``None``
      - Optional tuple of indices, or disjoint tuples, requiring repeated roots or a verified symmetry pair. Include each index in ``modes``.
@@ -1956,7 +2000,7 @@ Use a straight conducting feed with a conformal reference plane. Attach a ``Virt
 EigenmodeFieldOutput
 --------------------
 
-Export the positive-normal Cartesian field basis of each selected numerical port on its triangular mesh.
+Export the positive-normal Cartesian field basis of each selected numerical port on its triangular or line mesh.
 
 .. list-table::
    :header-rows: 1
@@ -2029,7 +2073,7 @@ Declare one band for the native eigenmode ports on a region.
 EigenmodeExcitation
 -------------------
 
-One driven channel yields one S-matrix column. Simultaneously driven DG ports use a common base waveform.
+Each port can have several simultaneous modal drives. All driven channels share a common base waveform. See :ref:`dgtd-coherent-drives`.
 
 .. list-table::
    :header-rows: 1
@@ -2050,6 +2094,9 @@ One driven channel yields one S-matrix column. Simultaneously driven DG ports us
    * - ``phase_deg``, ``delay_s``
      - Both ``0``
      - Drive phase in degrees and time delay in seconds.
+   * - ``plot_waveform``
+     - ``None``
+     - Set to ``True`` to save the drive waveform and spectrum in a PNG.
 
 VoltageSource
 -------------
@@ -2339,10 +2386,12 @@ These constructors use the same physical dimensions as their FDTD counterparts. 
      - ``p1``, ``p2``, ``p3``, ``thickness``, ``material_id``
      - Three corners and extrusion thickness. Zero thickness gives a sheet.
 
+.. include:: dgtd_radiation.inc
+
 NTFFSurface
 -----------
 
-Collect equivalent currents on an axis-aligned box cutting through the tetrahedra. Use a homogeneous, lossless exterior and enclose all material contrasts for a closed surface.
+Collect traces on an axis-aligned box cutting through the tetrahedra. See :ref:`dgtd-radiation` for closed and layered backgrounds.
 
 .. list-table::
    :header-rows: 1
@@ -2469,11 +2518,132 @@ Field sampling arguments
      - ``p1``
      - Displacement in metres per shot for dipoles or receivers, including arrays. Declare the steps on the scene.
    * - ``Rx``
-     - ``p1``, optional ``id`` and ``outputs``
-     - Point in global metres. Select any of Ex, Ey, Ez, Hx, Hy and Hz. The default stores all six.
+     - ``p1``, optional ``id``, ``outputs`` and ``current_loop``
+     - Point in global metres. Select any of Ex, Ey, Ez, Hx, Hy and Hz. The default stores all six. Ix, Iy and Iz each require a physical current loop.
    * - ``RxArray``
      - ``p1``, ``p2``, ``dl``
      - Lower and upper coordinates and spacing along each axis, in metres. Equal endpoints select one point on that axis.
    * - ``Snapshot``
      - ``p1``, ``p2``, ``dl``, ``filename``, ``iterations`` or ``time``, optional ``outputs`` and ``fileext``
      - Cartesian sampling volume in metres. Select a zero-based iteration or time in seconds. The default file format is ``.vtkhdf``.
+
+
+Oriented current receivers
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Use the circulation of the magnetic field to measure total current
+through a fixed physical aperture. This receiver measures positive z
+current in amperes through a 4 mm by 2 mm rectangle centred on the probe.
+
+.. code-block:: python
+
+   region.add(g.Rx(
+       p1=(0.030, 0.030, 0.025),
+       outputs=["Ez", "Iz"],
+       current_loop=(0.004, 0.002, 0.003),
+   ))
+
+Supply the full x, y and z widths in metres or a single side length. Each
+requested current uses the two widths perpendicular to its axis. Orient
+the integral by the right-hand rule around the positive axis. The loop
+includes displacement current. Keep the entire path within the mesh and
+outside PML. On affine elements the solver splits each leg at element
+crossings and uses polynomial Gauss quadrature. Curved meshes use adaptive
+subdivision near crossings. In 2D a side parallel to the invariant axis
+uses the specified physical length and the field at its projected point.
+The output group stores ``CurrentLoopWidths_m``. Field-only receivers,
+arrays and snapshots retain their ordinary point-sampling behaviour.
+
+Electric absorption and radiometry
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``SAR`` and ``Radiometry`` select physical volumes in 3D and surfaces in
+2D by name. Use an imported Gmsh physical name or supply ``tag`` when
+building a bulk solid. Material assignment is independent of the tag.
+Here ``pulse`` identifies one active source in the model.
+
+.. code-block:: python
+
+   region.add(g.Material(id="sample", er=3, se=0.08, mr=1, sm=0))
+   region.add(g.MaterialDensity(density=1000, material_ids="sample"))
+   region.add(g.Box(p1=(0.01,)*3, p2=(0.05,)*3,
+                    material_id="sample", tag="target"))
+   region.add(g.SAR(frequencies=[0.5e9], tags="target", waveform_id="pulse",
+                    averaging_masses=[0.001], id="local"))
+   region.add(g.Radiometry(frequencies=[0.5e9], tags="target",
+                           waveform_id="pulse", id="weight"))
+
+The solver accumulates electric phasors on selected elements outside PML.
+Each element uses the physical DG mass matrix to integrate the squared
+field polynomial. Electric loss includes conductivity, dispersive loss and
+diagonal material axes. Magnetic and sheet losses are excluded. Assign the
+same positive density in kg/m³ to all three constituents of a directional
+material for SAR. Radiometry requires no density.
+
+Source scaling and validity follow the FDTD absorption conventions.
+Reference a single source waveform, a 3D electric current moment in A m,
+incident flux in a homogeneous lossless plane-wave background, or the
+incident or accepted power of a native port. Port power uses a rectangular
+window. Modal reference frequencies must be in the port band. The mesh
+limit counts polynomial intervals per shortest wavelength. With
+``spectrum_limit="nyquist"`` unresolved rows remain in the output with
+``valid=False`` and NaN values.
+
+The HDF5 groups ``sar/local`` and ``radiometry/weight`` are relative to
+the file root for standalone runs and to ``dgtd`` for coupled runs.
+``element_indices`` and ``cell_indices`` refer to the same zero-based
+one-dimensional element list. ``element_center`` is the mapped reference
+barycentre. The fields ``absorbed_power_density`` (W/m³), ``sar`` (W/kg)
+and ``normalised_absorption_density`` have frequency as the first axis.
+The last quantity divides absorption by the target power, target flux or
+squared target amplitude. ``tags/target`` stores integrated power and
+mass-average SAR or integrated normalised absorption. A 2D run integrates
+over triangle area and reports power and mass per metre of invariant
+length.
+
+Optional 3D ``averaging_masses`` are in kg. At each selected element centre
+a spherical neighbourhood grows through selected centres in order of
+distance. The last shell contributes the same fraction of each tied
+element's volume to reach the target mass. Status zero means the selected
+mass is insufficient. This spherical estimate is for research only.
+IEC/IEEE cubical averaging is available on the FDTD grid.
+
+
+.. _dgtd-mpi:
+
+Distributed CPU time stepping
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Run a standalone DGTD scene with ``mpi4py`` and an MPI launcher. The
+example uses two ranks on one mesh. Each rank advances its own elements.
+
+.. code-block:: console
+
+   mpiexec -n 2 python examples/features/subgrids/dgtd_mpi.py --output sample
+
+Choose ``DGTDSolver(time_integrator="rk4")`` and pass ``mpi=(2, 1, 1)``
+to ``gprMax.run`` on each process. This divides the mesh into two groups
+along x. Counts along x, y and z multiply to the number of participating
+ranks. Use one partition along the invariant axis for a planar scene.
+Set ``OMPThreads`` to the CPU threads available to each process.
+
+Rank zero builds the geometry, sorts element centres into balanced groups
+and distributes the local operators. Ranks exchange neighbouring trace
+values at every Runge–Kutta stage. Only entries needed by probes and
+frequency transforms return to rank zero during ordinary time steps.
+Snapshots and the final state collect all elements in the original mesh
+order. The usual HDF5 result includes ``dgtd/mpi/element_rank`` for the
+owner of each element and ``dgtd/mpi/halo_values`` for each rank's number
+of incoming scalars per stage. Allow space on rank zero for the full mesh
+and assembled output. For large selected absorption volumes, output
+communication can account for a substantial share of run time.
+
+Use native double precision, fixed-duration RK4 and an affine tetrahedral
+mesh (``geometry_order=1``) or a triangular mesh. The distributed solver
+supports electric and magnetic dipoles, homogeneous lossless plane-wave
+illumination, bulk poles, PML, receivers, snapshots, frequency-domain
+NTFF, SAR and radiometry. It also supports standalone ``GPRStudy`` and
+``PlaneWaveStudy`` cases. Ports, magnetic frills, layered illumination,
+mixed precision, local time stepping, convergence stopping and coupled
+subgrids require another execution mode. For independent scenes consider
+the separate MPI task farm.

@@ -7,8 +7,10 @@ import numpy as np
 from gprMax.user_objects import cmds_multiuse as multi
 from gprMax.user_objects.cmds_output import Snapshot
 
+from .current_loop import CURRENTS, current_row, loop_size
 from .field_monitors import FieldSnapshot, array_points, components
 from .point_sources import stepped_objects as stepped_objects
+from .study import scaled_waveform
 
 
 def _point(op, xyz):
@@ -33,7 +35,7 @@ def _source_cells(op, uv):
     if active.all():
         return cells, bary
     corners = op.mesh.tri[cell, active]
-    ids = np.flatnonzero(np.isin(op.mesh.tri, corners).sum(axis=1) == len(corners))
+    ids = np.flatnonzero(np.isin(op.mesh.tri[: op.physical_count], corners).sum(axis=1) == len(corners))
     local = np.zeros((len(ids), 3))
     for vertex, value in zip(corners, bary[0, active]):
         local[op.mesh.tri[ids] == vertex] = value
@@ -62,6 +64,8 @@ class LineSources:
             point = _point(op, obj.point)
             uv = point[list(op.axes[:2])]
             ids, bary = _source_cells(op, uv)
+            if any(np.isin(ids, slab.cells).any() for slab in getattr(op, "pml_slabs", ())):
+                raise ValueError("A DGTD line source enters a PML slab")
             if op.pml_interior is not None:
                 lower, upper = op.pml_interior
                 if np.any(uv < lower) or np.any(uv > upper):
@@ -76,7 +80,7 @@ class LineSources:
                     ids,
                     op.components.index(name),
                     weight,
-                    waveforms[obj.waveform_id],
+                    scaled_waveform(obj, waveforms[obj.waveform_id]),
                     start,
                     stop,
                     point,
@@ -133,6 +137,10 @@ class FieldMonitors2D:
     def __init__(self, op, objects, dt, steps, directory):
         self.op, self.dt = op, dt
         self.receivers, self.snapshots = [], {}
+        self.study_receivers = {}
+        self.current_loops = {}
+        self.current_rows = {}
+        self.current_projection = None
         self.snapshot_state = None
         paths = set()
         for obj in objects:
@@ -155,10 +163,24 @@ class FieldMonitors2D:
                 points = [_point(op, obj.point)]
             else:
                 continue
-            fields = components(getattr(obj, "outputs", None))
+            fields = components(getattr(obj, "outputs", None), receiver=True)
+            lengths = loop_size(obj, fields)
+            if lengths is not None:
+                i = len(self.receivers)
+                self.current_loops[i] = lengths
+                for field in fields:
+                    if field in CURRENTS:
+                        self.current_rows[i, field] = current_row(op, points[0], field, lengths)
+            if hasattr(obj, "_dgtd_record"):
+                self.study_receivers[len(self.receivers)] = (obj._study_id, obj._dgtd_record)
             self.receivers.extend((point, getattr(obj, "id", None), fields) for point in points)
         self.data = np.zeros((steps, len(self.receivers), 3))
         self.projection = None
+        if self.current_rows:
+            from scipy.sparse import vstack
+
+            self.current_matrix = vstack(list(self.current_rows.values()), format="csr")
+            self.current_data = np.zeros((steps, len(self.current_rows)))
         if self.receivers:
             self.cells, self.weights = self.locate(np.array([r[0] for r in self.receivers]))
             if np.any(self.cells < 0):
@@ -180,11 +202,21 @@ class FieldMonitors2D:
                 nodes = 3 * (cell * self.op.n + np.arange(self.op.n))
                 rows.extend(_row(nodes + c, weight, state.size) for c in range(3))
             self.projection = _Projection(backend, state, rows, len(self.data))
+        if self.current_rows:
+            self.current_projection = _Projection(
+                backend, state[:self.op.size], list(self.current_rows.values()), len(self.data)
+            )
 
     def read(self, start, stop):
         if self.projection is not None:
             block = self.projection.read(start, stop).T
             self.data[start:stop] = block.reshape(stop - start, len(self.receivers), 3)
+        if self.current_rows:
+            if self.current_projection is not None:
+                self.current_data[start:stop] = self.current_projection.read(start, stop).T
+            return np.column_stack((
+                self.data[start:stop].reshape(stop - start, -1), self.current_data[start:stop]
+            ))
         return self.data[start:stop]
 
     def locate(self, points):
@@ -209,6 +241,10 @@ class FieldMonitors2D:
             self.projection.sample(iteration)
         elif self.receivers:
             self.data[iteration] = np.einsum("ki,kij->kj", self.weights, state[self.cells])
+        if self.current_projection is not None:
+            self.current_projection.sample(iteration)
+        elif self.current_rows:
+            self.current_data[iteration] = self.current_matrix @ state.ravel()
         if iteration in self.snapshots:
             fields = self.snapshot_state if self.device_snapshots else state
             for snap in self.snapshots[iteration]:
@@ -217,14 +253,25 @@ class FieldMonitors2D:
     def write(self, root, count):
         self.read(0, count)
         root.attrs.update(nrx=len(self.receivers), ReceiverOrder="construction")
+        currents = {key: i for i, key in enumerate(self.current_rows)}
         for i, (point, name, fields) in enumerate(self.receivers, 1):
             group = root.create_group(f"rxs/rx{i}")
             group.attrs.update(Position=point, Name=name or f"Rx{i}", BuildIndex=i - 1)
+            if i - 1 in self.current_loops:
+                group.attrs["CurrentLoopWidths_m"] = self.current_loops[i - 1]
+            if i - 1 in self.study_receivers:
+                key, record = self.study_receivers[i - 1]
+                group.attrs.update(StudyID=key, Recorded=record)
+                if not record:
+                    continue
             for f in fields:
-                data = (
-                    self.data[:count, i - 1, self.op.components.index(f)]
-                    if f in self.op.components
-                    else np.zeros(count)
-                )
+                if f in CURRENTS:
+                    data = self.current_data[:count, currents[i - 1, f]]
+                elif f in self.op.components:
+                    data = self.data[:count, i - 1, self.op.components.index(f)]
+                else:
+                    data = np.zeros(count)
                 ds = group.create_dataset(f, data=data)
                 ds.attrs.update(SampleInterval=self.dt, TimeSampleOffset=0.0, Quantity=f)
+                if f in CURRENTS:
+                    ds.attrs["Units"] = "A"

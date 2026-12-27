@@ -28,6 +28,7 @@ gprMax User Guide
     dgtd_dipoles
     dgtd_impedance2d
     dgtd_layers
+    dgtd_terrain
     dgtd_scan
     DGTD_theory
     DGTD_subgrid_theory

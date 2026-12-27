@@ -61,6 +61,10 @@ def _sizing_options(spec, materials):
             )
             if material.directional_materials or isinstance(material, DispersiveMaterial):
                 media[material.ID]["axis_material_ids"] = [m.ID for m in axes]
+    for kind, params in (spec.solid_cad or {}).get("solids", ()):
+        if kind == "FractalBox":
+            bins = [media[name] for name in params["bins"]]
+            media[params["material_id"]] = min(bins, key=lambda item: item["bulk_target_m"])
     return dict(
         max_frequency_hz=float(sizing.max_frequency),
         elements_per_wavelength=float(resolution),
@@ -163,6 +167,7 @@ def read_mesh(spec, dl=None, *, materials=(), export=False, targets=None):
 
 class DGOperator:
     def __init__(self, mesh, spec, materials, wall_models, eps0, mu0):
+        self.spec = spec
         self.ref = ref = ReferenceTet(spec.order)
         self.receiver_trace = getattr(spec, "receiver_trace", "lowest")
         self.vertices = mesh["vertices"]
@@ -170,6 +175,12 @@ class DGOperator:
         self.physical_count = mesh.get("physical_count", len(self.tets))
         self.virtual_guides = mesh.get("virtual_guides", {})
         self.volume_names = np.asarray(mesh["tet_names"])[mesh["tet_group"]]
+        self.frills = {}
+        cad = getattr(spec, "solid_cad", None) or {}
+        self.antenna_solids = [
+            (kind, params) for kind, params in cad.get("solids", ())
+            if kind in ("ThinWire", "Cylinder")
+        ]
         self.xyz = self.vertices[self.tets]
         jacobian = (self.xyz[:, 1:] - self.xyz[:, :1]).transpose(0, 2, 1)
         det = np.abs(np.linalg.det(jacobian))

@@ -54,6 +54,7 @@ class ReferenceTri(Simplex):
 def _topology(mesh):
     """Pair reversed local edges. Explicit interior walls split the two traces."""
     tags = {tuple(sorted(edge)): tag for edge, tag in zip(mesh.edge, mesh.edge_group)}
+    seams = getattr(mesh, "virtual_seams", {})
     pending = {}
     plus = np.full((len(mesh.tri), 3), -1, dtype=np.int32)
     other = np.zeros_like(plus)
@@ -63,6 +64,13 @@ def _topology(mesh):
             a, b = tri[(f + 1) % 3], tri[(f + 2) % 3]
             key = (min(a, b), max(a, b))
             label = tags.get(key)
+            if key in seams:
+                if label == "yee":
+                    raise ValueError("A virtual aperture cannot replace a Yee coupling edge")
+                if k not in seams[key]:
+                    walls[k, f] = "pec"  # Cap the disconnected physical rear trace.
+                    continue
+                label = None
             if label is not None and label != "interface":
                 walls[k, f] = label
             elif key in pending:
@@ -129,6 +137,8 @@ class DGOperator2D:
         self.size = self.k * self.n * 3
         self.geometry_order = mesh.geometry_order
         self.xyz = mesh.points[mesh.tri]
+        self.physical_count = getattr(mesh, "physical_count", self.k)
+        self.virtual_guides = getattr(mesh, "virtual_guides", {})
         self.geometry_nodes = _geometry(mesh)
         self.uv = self.map(self.ref.nodes)[0]
         self.plus, self.other, self.walls = _topology(mesh)
@@ -173,8 +183,8 @@ class DGOperator2D:
         """Return a containing triangle (-1 for a hole) and barycentric coordinates."""
         if self.geometry_order == 1:
             # The same bounded Newton search is exact for a degree-elevated line.
-            return triangle_locations(Simplex(2, 2).nodes @ self.xyz, np.asarray(uv))
-        return triangle_locations(self.geometry_nodes, np.asarray(uv))
+            return triangle_locations(Simplex(2, 2).nodes @ self.xyz[: self.physical_count], np.asarray(uv))
+        return triangle_locations(self.geometry_nodes[: self.physical_count], np.asarray(uv))
 
     def edge_geometry(self, face, coordinate):
         """Return edge positions, arc metric and unit CCW tangent at points in [0, 1]."""

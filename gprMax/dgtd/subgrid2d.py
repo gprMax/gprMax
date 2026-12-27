@@ -34,6 +34,7 @@ def _clock(op, host_dt, edge_limit):
         # Split only E columns. Put every contributor to a damped H row
         # on the fine tier, so that row's loss is advanced exactly once.
         damped = op.gamma[:, len(op.mode.active_electric) :].any(axis=1)
+        damped |= op.pml_nodes.any(axis=1)
         for sample in op.wall_samples:
             damped[sample.cells] = True
         strides[damped] = 1
@@ -83,7 +84,7 @@ class DGGeometry2D:
                 grid.iterations,
                 fields_only=True,
             )
-            ports.export(config.get_model_config().output_file_path)
+            ports.export(config.get_model_config().output_file_path, region_id=region.id)
         return geometry
 
     def __init__(self, grid, *, targets=None):
@@ -104,6 +105,12 @@ class DGGeometry2D:
             config.sim_config.em_consts["e0"],
             config.m0,
         )
+        if self.op.virtual_guides:
+            from .evolution2d import pml_profile
+
+            _, self.op.guide_rates = pml_profile(
+                self.op, region.runtime_children, np.zeros((2, 3)), virtual_only=True
+            )
         self.integrator = spec.time_integrator
         self.refinement = self.native_output = None
         self.native_embedded = {}
@@ -199,10 +206,42 @@ def _material_blocks(op, link):
             if gamma or len(poles):
                 nodes = cells[:, None] * op.n + np.arange(op.n)
                 yield 3 * nodes.ravel() + component, gamma, poles
+    if op.virtual_guides:
+        yield from _guide_blocks(op)
     start = op.size
     stop = start + len(link.edge_ids)
     yield from yee_material_blocks(start, stop, link.electric_loss, link.electric_poles)
     yield from yee_material_blocks(stop, stop + len(link.h_ids), link.magnetic_loss, empty)
+
+
+def _guide_blocks(op):
+    """One-axis UPML in a lossless guide using the existing midpoint ADE.
+
+    A stretch 1+d/s adds conductivity d to both tangential components.
+    The normal constitutive factor s/(s+d) has a single pole of strength -d.
+    """
+    for guide in op.virtual_guides.values():
+        cells = guide.elements
+        axis = guide.axis
+        rates = op.guide_rates[cells, :, axis]
+        if np.any(op.gamma[cells]) or any(
+            getattr(law, "poles", 0)
+            for group in np.unique(op.bulk.groups[cells])
+            for law in op.bulk.axes[group]
+        ):
+            raise ValueError("A coupled 2D virtual guide requires lossless nondispersive fill")
+        # Quantize roundoff differences of equal axial levels before grouping.
+        peak = rates.max()
+        if peak <= 0:
+            raise ValueError("A 2D virtual guide needs a nonzero absorbing layer")
+        levels = np.round(rates / peak, 12)
+        for value in np.unique(levels[levels > 0]):
+            d = value * peak
+            element, node = np.where(levels == value)
+            base = 3 * (cells[element] * op.n + node)
+            normal, tangent = op.vector[axis], op.vector[1 - axis]
+            yield base + normal, 0.0, np.array([[-d, -d, 0, 0, 0, 0]])
+            yield np.r_[base + tangent, base + op.scalar], d, np.empty((0, 6))
 
 
 def _coupled_rate(op, link):
@@ -256,7 +295,8 @@ class DGTDRuntime2D:
         self.iteration = self.tick = 0
         self.pilot = getattr(grid, "dgtd_pilot", None)
         self.histories = []
-        self.monitors = self.sources = ()
+        self.monitors = self.sources = self.absorption = ()
+        self.terminals = None
         self._bind_native(grid)
 
         count = op.size + len(link.edge_ids) + len(link.h_ids)
@@ -265,6 +305,9 @@ class DGTDRuntime2D:
         self.state = state = backend.zeros(count)
         self.rhs = backend.zeros(count)
         self.volume = state[: op.size]
+        if self.terminals:
+            self.terminals.assign_fast_elements(geometry.strides)
+            self.terminals.bind(backend, self.state, self.rhs, self.dt)
         self.full_sample = True
         if self.submit and self.pilot is not None:
             self.full_sample = not self.pilot.bind_device(self.volume)
@@ -285,7 +328,9 @@ class DGTDRuntime2D:
         self._bind_verlet(backend)
         self.graph = None
         self.repeats = self.steps // self.span
-        if not self.sources and (isinstance(backend, CUDA) or getattr(backend, "indirect", False)):
+        if not self.sources and not self.terminals and (
+            isinstance(backend, CUDA) or getattr(backend, "indirect", False)
+        ):
             # Complete blocks have identical immutable kernel arguments.
             # Bound graph size when the DG mesh sets a very short clock.
             batch = max(i for i in range(1, min(8, self.repeats) + 1) if self.repeats % i == 0)
@@ -322,6 +367,7 @@ class DGTDRuntime2D:
             children = stepped_objects([*children, *controls], op.mode, model.model_num)
         waveforms = {w.ID: w for w in grid.waveforms}
         ports = Ports2D(op, children, waveforms, grid.dt, grid.iterations)
+        self.terminals = ports.terminals
         waves = Waves2D(
             op,
             children,
@@ -332,13 +378,16 @@ class DGTDRuntime2D:
         )
         lines = LineSources(op, children, waveforms, self.dt)
         if self.pilot is None:
-            ports.export(model.output_file_path)
+            ports.export(model.output_file_path, region_id=grid.dgtd_region.id)
             directory = (
                 model.set_snapshots_dir()
                 if any(isinstance(o, Snapshot) for o in children)
                 else None
             )
             fields = FieldMonitors2D(op, children, grid.dt, grid.iterations, directory)
+            from .absorption import bind_absorption
+
+            self.absorption = bind_absorption(op, children, grid, waves.waves, self.dt, host=grid)
             self.monitors = fields, ports, waves
         if lines.loads or waves.waves or any(p.drive_signals is not None for p in ports.modal):
             self.sources = lines, ports, waves
@@ -427,11 +476,14 @@ class DGTDRuntime2D:
                     laws,
                     wall if stride == 1 else None,
                 ),
-                self._shear(backend, update, mask @ rate, selected, h, laws),
+                self._shear(
+                    backend, update, mask @ rate, selected, h, laws,
+                    terminals=getattr(self, "terminals", None) if stride == 1 else None,
+                ),
             )
         self.span = max(self.tiers)
 
-    def _shear(self, backend, update, matrix, active, step, laws, wall=None):
+    def _shear(self, backend, update, matrix, active, step, laws, wall=None, terminals=None):
         """Apply the curl and advance each selected material at its midpoint."""
         matrix = matrix.tocsr()
         materials = []
@@ -444,7 +496,7 @@ class DGTDRuntime2D:
         source = None
         if self.sources and active.any():
             source = self._source(backend, active, step)
-        if source is None and wall is None and hasattr(backend, "planar_shear"):
+        if not terminals and source is None and wall is None and hasattr(backend, "planar_shear"):
             fused = backend.planar_shear(matrix, self.state, step, materials)
             if fused is not None:
                 return fused
@@ -463,13 +515,23 @@ class DGTDRuntime2D:
         if wall is not None:
             solves.append(wall.apply)
 
+        if terminals:
+            constrain_rate = terminals.bind_stage(backend, self.rhs)
+
         def shear(midpoint):
+            if terminals:
+                terminals.relax(midpoint - step / 4)
             curl()
             if source:
                 source(midpoint)
             for solve in solves:
                 solve()
+            if terminals:
+                constrain_rate(midpoint)
             update(0, step)
+            if terminals:
+                terminals.relax(midpoint + step / 4)
+                terminals.constrain(midpoint + step / 2)
 
         return shear
 
@@ -551,6 +613,8 @@ class DGTDRuntime2D:
                 self.pilot.sample(fields)
             for monitor in self.monitors:
                 monitor.sample(fields, self.iteration)
+            for request in self.absorption:
+                request.sample(self.volume, self.iteration)
         self.iteration += 1
         self._half_step()
         for action in (*self.outer, *self.publish, *self.sample_h):
@@ -588,7 +652,7 @@ class DGTDRuntime2D:
                 with h5py.File(output, "w") as h5:
                     if self.sources:
                         self.sources[0].write(h5)
-                    for monitor in self.monitors:
+                    for monitor in (*self.monitors, *self.absorption):
                         monitor.write(h5, self.iteration)
             except BaseException:
                 output.close()

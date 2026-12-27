@@ -117,7 +117,7 @@ class LineDFT:
 class LineTrace:
     """Edges ordered along increasing transverse coordinate with two DG limits."""
 
-    def __init__(self, op, a, b, sign):
+    def __init__(self, op, a, b, sign, *, guide=None):
         self.axis = axis = np.flatnonzero(a == b)[0]
         self.transverse = t = 1 - axis
         self.normal = sign * np.eye(2)[axis]
@@ -130,6 +130,12 @@ class LineTrace:
         on = (np.abs(op.xyz[..., axis] - a[axis]) <= tol) & (
             (op.xyz[..., t] >= a[t] - tol) & (op.xyz[..., t] <= b[t] + tol)
         )
+        if guide is None:
+            on[op.physical_count:] = False
+        else:
+            on[: guide.elements[0]] = False
+            on[guide.elements[-1] + 1 :] = False
+        self.guide = guide
         k, f = np.where(
             (on.sum(axis=1)[:, None] == 2) & ~on & (sign * (op.xyz[..., axis] - a[axis]) < 0)
         )

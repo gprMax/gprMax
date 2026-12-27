@@ -45,7 +45,8 @@ class OpenMP:
             op.ref.faces.ravel(),
             op.plus.ravel(),
             op.faces.ravel(),
-            op.medium.ravel(),
+            # MPI faces can read the impedance of a neighbouring rank's elements.
+            getattr(op, "face_medium", op.medium).ravel(),
             op.wall.ravel(),
             op.wall_coeff,
             state,
@@ -220,6 +221,8 @@ class CUDA(CUDAKernels):
         geometry = getattr(updater.grid, "dgtd_geometry", None)
         if geometry is not None:
             source = f"#define DG_TILE_NODES {geometry.op.n}\n" + source
+            if getattr(getattr(geometry.op, "spec", None), "precision", None) == "mixed":
+                source = "#define DG_MIXED 1\n" + source
         self.module = updater.source_module(
             source.replace("YEE_REAL", real), options=config.sim_config.devices["nvcc_opts"]
         )
@@ -255,7 +258,7 @@ class CUDA(CUDAKernels):
         tables = self.tile_tables(op)
         coeff = self.buffer(op.wall_coeff)
         tile = self.ab_kernel(
-            "maxwell_tile_" + str(op.n),
+            ("mixed_tile_" if state.dtype == np.float32 else "maxwell_tile_") + str(op.n),
             32 * (op.k if elements is None else elements.size),
             "P" * 16 + "i",
             0 if elements is None else elements,
@@ -375,6 +378,11 @@ class CUDA(CUDAKernels):
 
     def matrix(self, matrix, src, dst, bias=None):
         rows = matrix.shape[0]
+        if src.dtype == np.float32:
+            return self._launch(
+                "mixed_csr", rows, "PPPPPP", *self.csr_buffers(matrix), src.gpudata,
+                dst.gpudata, bias.gpudata if bias is not None else 0,
+            )
         # Long reductions pay for the warp shuffle. Keep small projections
         # and the single-row port path in their original summation order.
         warp = 32 <= rows <= np.iinfo(np.int32).max // 32 and matrix.nnz >= 64 * rows

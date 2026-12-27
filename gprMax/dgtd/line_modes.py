@@ -6,6 +6,8 @@ import numpy as np
 from scipy import linalg
 from scipy.optimize import linear_sum_assignment
 
+from gprMax.impedance_surfaces import SurfaceImpedanceModel
+
 from .reference import Simplex
 from .traces2d import line_derivative, line_rule
 
@@ -30,14 +32,30 @@ class LineModeFrame:
         return np.diag(np.exp(-1j * self.beta * distance))
 
 
+def _rim_condition(law):
+    if isinstance(law, SurfaceImpedanceModel) and not law.allow_active:
+        if law.is_pmc:
+            return "pmc"
+        if not law.order and law.D == 0:
+            return "pec"
+    elif law not in ("pec", "pmc"):
+        raise ValueError("Line mode rims need PEC, PMC or passive scalar impedance")
+    return law
+
+
+def rim_keys(walls):
+    """Compare constitutive laws without comparing state-space arrays elementwise."""
+    return tuple(getattr(w, "model_hash", w) for w in map(_rim_condition, walls))
+
+
 class LineApertureFEM:
     """Continuous P1–P4 FEM with isoparametric line geometry of independent order Q.
 
     Edges have shape (n, Q+1) and contain the actual coordinates in metres,
     ordered along the transverse axis. Materials are (epsilon, mu) in SI,
     supplied directly or by frequency. Either array may be isotropic per edge
-    or diagonal in the (normal, transverse, invariant) frame. PEC and PMC
-    specify the end conditions at the lower and upper rims.
+    or diagonal in the (normal, transverse, invariant) frame. The lower and upper rims
+    accept PEC, PMC or a passive scalar surface impedance.
     """
 
     def __init__(
@@ -50,9 +68,13 @@ class LineApertureFEM:
             raise ValueError("Line FEM order must be an integer from 1 through 4")
         if symmetry not in ("C1", "Cs", "auto", None):
             raise ValueError("2D line aperture symmetry must be 'C1', 'Cs', 'auto' or None")
-        if len(walls) != 2 or any(w not in ("pec", "pmc") for w in walls):
-            raise ValueError("A line mode requires two PEC or PMC rim conditions")
-        self.materials, self.walls, self.symmetry = materials, walls, symmetry
+        if len(walls) != 2:
+            raise ValueError("A line mode requires two rim conditions")
+        self.materials, self.walls, self.symmetry = (
+            materials,
+            tuple(map(_rim_condition, walls)),
+            symmetry,
+        )
         self.tm = mode.polarisation == "TM"
         self.order = p = int(element_order)
         self.geometry_order = q = x.shape[1] - 1
@@ -72,7 +94,7 @@ class LineApertureFEM:
         self.ndof = p * len(x) + 1
         constrained = "pec" if self.tm else "pmc"
         self.free = np.arange(
-            int(walls[0] == constrained), self.ndof - int(walls[1] == constrained)
+            int(self.walls[0] == constrained), self.ndof - int(self.walls[1] == constrained)
         )
         self.mirror = self.interpolation(x[-1, -1] + x[0, 0] - self.positions)
 
@@ -123,9 +145,8 @@ class LineApertureFEM:
         cuts = np.unique(np.r_[x, reflected])
         mid = (cuts[:-1] + cuts[1:]) / 2
         law = coefficients[np.searchsorted(x[1:], mid[np.diff(cuts) > 1e-10 * self.length])]
-        symmetric = self.walls[0] == self.walls[1] and np.allclose(
-            law, law[::-1], atol=0, rtol=1e-10
-        )
+        lo, hi = rim_keys(self.walls)
+        symmetric = lo == hi and np.allclose(law, law[::-1], atol=0, rtol=1e-10)
         if not symmetric:
             if self.symmetry == "Cs":
                 raise ValueError("Required Cs mirror is absent from the aperture materials or rims")
@@ -151,11 +172,19 @@ class LineApertureFEM:
             return matrix[np.ix_(self.free, self.free)]
 
         a = assemble(
-            (omega**2 * density)[:, None, None] * self.mass
-            - normal[:, None, None] * self.stiffness
+            (omega**2 * density)[:, None, None] * self.mass - normal[:, None, None] * self.stiffness
         )
         b = assemble(transverse[:, None, None] * self.mass)
-        if not coefficients.imag.any() and np.all(coefficients.real > 0):
+        # For exp(+i omega t), the outward Robin flux is -i omega E/Z
+        # (TM) or -i omega Z H (TE). Each line endpoint has unit measure.
+        for index, wall in zip((0, -1), self.walls):
+            if isinstance(wall, SurfaceImpedanceModel):
+                wall.require_fit_frequency(frequency, purpose="DGTD line port")
+                z = complex(wall.impedance(frequency))
+                if not np.isfinite(z) or (self.tm and z == 0):
+                    raise ValueError("Singular impedance at a DGTD line port rim")
+                a[index, index] -= 1j * omega * (1 / z if self.tm else z)
+        if not a.imag.any() and not b.imag.any() and np.all(coefficients.real > 0):
             values, vectors = linalg.eigh(
                 a.real, b.real, subset_by_index=(len(b) - count, len(b) - 1)
             )

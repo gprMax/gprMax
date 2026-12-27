@@ -43,10 +43,15 @@ SFCW/FMCW processing is described in :doc:`inc_SFCW` and :doc:`inc_FMCW`.
 Execution and reuse
 ===================
 
-Studies run sequential cases on the selected solver. CPU, CUDA, OpenCL and
-Metal may be used where the selected source, dimensionality and outputs are
-supported; a study does not extend a feature's backend support. MPI domain
-decomposition and task farming are unsupported for every study family.
+Studies run sequential cases on the selected solver. Choose a backend
+that supports the source, dimensionality and outputs for every case.
+Standalone DGTD supports MPI domain decomposition for ``GPRStudy`` and
+``PlaneWaveStudy`` under the :ref:`distributed solver limits <dgtd-mpi>`.
+Other study families and Yee studies use a single process. Task farming
+is unavailable for studies.
+
+The following ownership rules apply to Yee models. For standalone DGTD see
+:ref:`study-dgtd`.
 
 * GPRStudy, SourceStudy and PortStudy manage main-grid objects. GPR studies
   can use supported reduced 2-D point-source models; terminal ports need 3-D.
@@ -65,6 +70,66 @@ decomposition and task farming are unsupported for every study family.
 * Source, Port, Eigenmode and PlaneWave studies require a solve and reject
   ``geometry_only``. Inspect a modal scene with ordinary
   ``geometry_only=True`` before attaching its study.
+
+.. _study-dgtd:
+
+Standalone DGTD studies
+-----------------------
+
+Pass one Python scene containing a ``DGTDDomain`` to ``gprMax.run``. The scene
+and the domain share a study namespace. Declare each object once. The
+solver reuses the first case's mesh, including any pilot refinement,
+and rebuilds fields, source histories and spectral accumulators for each
+case. Physical positions are in metres. The same schedule can be supplied
+via ``Study.from_csv``.
+
+* ``GPRStudy`` moves, switches and scales dipoles and controls individual
+  ``Rx`` probes in 3D, TM and TE. Omitted sources are inactive. A muted
+  receiver keeps its group, location and ``Recorded=False`` attribute.
+* ``PlaneWaveStudy`` changes the angle, axial direction or integer vector
+  of a single total-field/scattered-field source. Its box or contour stays
+  fixed. The ``resolved_case`` record includes the actual unit direction and
+  electric polarization in global Cartesian coordinates.
+* ``SourceStudy`` switches 3D transmission lines, magnetic frills and
+  rational-network drives while keeping passive loads connected.
+  An inactive frill still terminates its aperture in the coax impedance.
+* ``PortStudy`` excites one finite-resistance voltage port per case and
+  assembles a power-normalized S matrix in declaration order. The physical
+  DG gap has zero numerical shunt correction. A converged short record is
+  zero-padded when computing the voltage-port spectra so all columns share
+  the requested frequency bins. The stored time traces keep their actual lengths.
+* For ``EigenmodeStudy`` see :doc:`DGTD`. A coupled scene may use a Yee
+  study on host objects or a modal study on a DG port. The other study
+  types cannot schedule objects inside a coupled patch.
+
+A standalone scene can also load a measured drive with
+``g.ExcitationFile("pulse.txt")``. The header names each waveform column.
+Use a leading ``time`` column in seconds for measured data. Without one the
+samples use the model output step. Specify ``DGTDMesh(max_frequency=...)``
+when the model has no other bandwidth declaration. For example, given a
+file with a ``time pulse`` header,
+
+.. code-block:: python
+
+    import gprMax as g
+
+    scene = g.Scene()
+    domain = g.DGTDDomain((0, 0, 0), (0.1, 0.1, 0.1))
+    domain.add(g.DGTDMesh(max_frequency=3e9))
+    domain.add(g.ExcitationFile("pulse.txt"))
+    source = g.HertzianDipole((0.03, 0.04, 0.05), "z", "pulse")
+    domain.add(source)
+    scene.add(domain)
+    scene.add(g.TimeWindow(time=2e-9))
+    scene.add(g.Rx((0.07, 0.04, 0.05), id="probe"))
+    study = g.GPRStudy([
+        g.StudyCase("first", [g.ObjectState(source)]),
+        g.StudyCase("next", [
+            g.ObjectState(source, position=(0.04, 0.04, 0.05), scale=0.5),
+            g.ObjectState("probe", position=(0.08, 0.04, 0.05)),
+        ]),
+    ])
+    g.run(scenes=[scene], study=study, outputfile="dipoles")
 
 Case IDs and restart
 --------------------
@@ -563,7 +628,7 @@ direction from each case file.
 
 .. note::
 
-    MPI/task-farm studies are not yet enabled. General GPR and SourceStudy
+    On Yee grids, GPR and SourceStudy
     objects remain main-grid only. Eigenmode studies support the owning main
     grid or subgrid and reset direct and virtual-waveguide modal state
     explicitly. Plane-wave studies use a main-grid TFSF source but may enclose

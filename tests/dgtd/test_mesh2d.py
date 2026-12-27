@@ -33,6 +33,26 @@ def _area(mesh):
     return np.linalg.det(coordinates[:, 1:] - coordinates[:, :1]) / 2
 
 
+@pytest.mark.parametrize("axis", range(3))
+def test_planar_ellipse_and_sector(media, axis):
+    axes = [i for i in range(3) if i != axis]
+    hi, center = np.ones(3), np.full(3, 0.5)
+    hi[axis] = center[axis] = np.inf
+    center[axes[0]] = 0.25
+    domain = g.DGTDDomain((0, 0, 0), hi)
+    domain.add(g.DGTDMesh(max_frequency=1e8, max_size=0.02, geometry_order=2))
+    domain.add(g.Ellipsoid(p1=center, xr=0.08, yr=0.14, zr=0.1, material_id="soil"))
+    domain.add(g.CylindricalSector(
+        normal="xyz"[axis], ctr1=0.75, ctr2=0.5, start=90, end=180, r=0.12,
+        extent1=0, extent2=np.inf, material_id="pec",
+    ))
+    mesh = read_mesh_2d(domain.make_spec(mode="TM"), materials=media)
+    area = _area(mesh)
+    assert area.sum() == pytest.approx(1 - np.pi * 0.12**2 / 2, abs=2e-4)
+    semiaxes = np.array([0.08, 0.14, 0.1])[axes]
+    assert area[mesh.tri_group == "soil"].sum() == pytest.approx(np.pi * semiaxes.prod(), rel=0.012)
+
+
 @pytest.mark.parametrize("axis, degree", [(0, 1), (1, 2), (2, 3)])
 def test_ordered_native_regions_and_opaque_disk(media, axis, degree, tmp_path):
     def xyz(u, v, w):

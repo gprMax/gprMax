@@ -4,9 +4,10 @@ Crossing an air–soil boundary with a DGTD subgrid
 =================================================
 
 A shallow target can lie too close to the surface to fit a subgrid
-entirely in the soil. A single flat material boundary can pass through a
-3D box or a 2D TM or TE patch. Its height must coincide with a Yee grid
-plane strictly inside the box. Either layer may be lossy.
+entirely in the soil. Several parallel material boundaries can pass through
+a 3D box or a 2D TM or TE patch. Each must coincide with a Yee grid
+plane strictly inside the box. Layers may be lossy or electrically dispersive.
+For rough terrain inside a patch, see :doc:`dgtd_terrain`.
 
 Building the two layers
 -----------------------
@@ -49,10 +50,11 @@ convergence before interpreting the scattered field.
 Interface checks
 ----------------
 
-* Use two passive isotropic media with positive permittivity and
-  permeability, finite nonnegative conductivities and no dispersive
-  poles. Keep material averaging enabled on the host.
-* Extend both layers through the one-cell exterior of the subgrid.
+* Use passive isotropic media with positive permittivity and
+  permeability and finite nonnegative conductivities. Keep material
+  averaging enabled on the host. For dispersive soils enable
+  ``g.DispersiveAveraging(True)`` and match the pole laws on each side.
+* Extend each layer through the one-cell exterior of the subgrid.
   Keep other targets, sources and PMLs out of that exterior. Targets
   inside the insert must leave the coupling boundary intact.
 * Split the DG boundary at the plane. Each coupling triangle or edge
@@ -68,11 +70,14 @@ including its magnetic averaging rule. Because the plane lies strictly
 inside the box, clipping a dual cell at the exterior removes equal
 fractions from its two layers. The same remaining volume multiplies
 storage and conductivity. The exchange keeps the power-adjoint pairing
-and uses a midpoint loss update for each distinct local rate.
+and uses a midpoint loss update for each distinct local rate. A transverse
+edge on a dispersive interface carries the oscillators of each adjacent
+material, weighted by its share of high-frequency electric storage.
 
 Inspect the ``/dgtd`` HDF5 attributes ``yee_layer_axis``,
 ``yee_layer_index`` and ``yee_layer_materials`` to verify the inferred
-plane. The index counts grid intervals from the origin. The JSON array
+planes. The index counts grid intervals from the origin. It is a scalar
+for a single plane and an ordered vector for a stack. The JSON array
 of material IDs lists the lower-coordinate side first.
 ``yee_electric_loss_rate`` and ``yee_magnetic_loss_rate`` contain the
 sorted distinct rates in inverse seconds on the shared samples. They

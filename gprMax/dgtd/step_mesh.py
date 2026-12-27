@@ -23,7 +23,8 @@ def _cache_path(step, options, planar):
         digest.update(Path(description.pop("targets")).read_bytes())
     description.pop("export", None)
     digest.update(json.dumps(description, sort_keys=True, default=lambda v: v.tolist()).encode())
-    digest.update(Path(step["path"]).read_bytes())
+    for path in dict.fromkeys(item["path"] for item in [step, *step.get("instances", [])]):
+        digest.update(hashlib.sha256(Path(path).read_bytes()).digest())
     here = Path(__file__).parent
     for source in (
         "step_mesh.py",
@@ -33,6 +34,7 @@ def _cache_path(step, options, planar):
         "gmsh_reader.py",
         "solid_cad.py",
         "planar_cad.py",
+        "terrain_cad.py",
         "../toolboxes/STEPtoVoxel/step_parser.py",
         "../toolboxes/STEPtoVoxel/markers.py",
         "../toolboxes/STEPtoVoxel/step_metadata.py",
@@ -92,10 +94,23 @@ def generate(options, output, *, planar):
         data["step_cache_hit"] = True
         return data
 
-    (directory / "step.json").write_text(json.dumps(step))
-    _run(directory, ["-m", "gprMax.dgtd.step_brep", str(directory)], "assembly import")
+    # A translated array reuses the placed BREP files. Each import into Gmsh
+    # still receives fresh entities, translated after assembly rotation.
+    exports = {}
+    prepared_parts = []
+    for i, item in enumerate([step, *step.get("instances", [])]):
+        placement = {k: v for k, v in item.items() if k != "instances"}
+        keys = ("path", "assignments", "rotate_deg", "rotate_about", "rotate_order")
+        key = json.dumps({k: placement[k] for k in keys}, sort_keys=True)
+        if key not in exports:
+            folder = directory / f"placement{i}"
+            folder.mkdir()
+            (folder / "step.json").write_text(json.dumps(placement))
+            _run(folder, ["-m", "gprMax.dgtd.step_brep", str(folder)], "assembly import")
+            exports[key] = str(folder)
+        prepared_parts.append(dict(placement, directory=exports[key]))
     inputs = directory / "options.json"
-    prepared = dict(cad, step=dict(step, directory=str(directory)))
+    prepared = dict(cad, step=dict(step, directory=str(directory), placements=prepared_parts))
     request = dict(options, solid_cad=prepared)
     if not planar:
         request["export"] = str(output.with_suffix(".msh"))
