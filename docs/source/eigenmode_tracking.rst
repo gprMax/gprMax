@@ -261,7 +261,7 @@ The equivalent hash options use the field names directly, without a
 
 .. code-block:: none
 
-   #eigenmode_port: 1 0.02 0.005 0 0.02 0.075 inf + 1,2 auto y midpoint_refinement=false
+   #eigenmode_port: 1 0 0.005 0 0 0.095 inf + 1,2 auto y matched=true midpoint_refinement=false
 
 Recognize crossings, degeneracy and aperture truncation
 =======================================================

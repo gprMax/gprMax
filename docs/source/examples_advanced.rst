@@ -15,21 +15,30 @@ two polarized branches through a crossing in an anisotropic guide.
 :doc:`eigenmode_port` provides a step-by-step tutorial for users who primarily
 want S-parameters and far fields.
 
-Always inspect the solved mode before committing to a long FDTD run:
+In the :ref:`first example <eigenmode-port-straight>`, a 4–6 GHz pulse
+travels through a dielectric slab. Set ``matched=True`` on each port.
+gprMax builds and couples the auxiliary grids, terminates each with a
+PML and sets up the launch inside the guide at port 1. Both ports use
+``anchors="auto"`` and the default tracking and refinement settings.
+
+.. figure:: ../../images_shared/straight_waveguide_geometry.png
+    :width: 700 px
+    :alt: A straight slab between matched ports at x = 0 and 240 mm.
+
+    The pulse travels from port 1 to port 2 across the main grid.
+    See the :ref:`first two-port model <eigenmode-first-model>` for
+    the auxiliary guides attached to these planes.
+
+Inspect the solved modes before committing to a long FDTD run.
 
 .. code-block:: console
 
     python examples/features/eigenmode_ports/example_1_straight_waveguide/straight_waveguide.py --geometry-only
 
-Geometry-only mode builds the material grid and solves the mode without time
-stepping. It automatically writes the modal-field plot. Check its requested
-polarisation, symmetry, mode order, confinement, and field behaviour at
-material, PEC, or PMC boundaries.
-
-.. figure:: ../../images_shared/eigenmode_dielectric_slab_2d_tm_fields.png
-    :width: 700 px
-
-    Yee-staggered active field components of the fundamental 2D TM dielectric-slab mode.
+Geometry-only mode builds the material grid, solves the modes and plots
+the fields and pulse without time stepping. Compare the symmetry and
+confinement of modes 1 and 2 in the air around the slab. See
+:ref:`eigenmode-open-guide` for details.
 
 Surface-impedance walls
 =======================

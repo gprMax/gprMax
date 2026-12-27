@@ -142,10 +142,35 @@ def test_example_snapshots_are_sorted_by_physical_time_and_can_be_capped(
     _write_snapshot(snapshot_dir / "guide_1000ps.h5", 1.0)
     _write_snapshot(snapshot_dir / "guide_1600ps.h5", 1.6)
     _write_snapshot(snapshot_dir / "guide_400ps.h5", 0.4)
+    with h5py.File(stem.with_suffix(".h5"), "w") as run:
+        run.attrs["nx_ny_nz"] = (3, 2, 1)
+    with h5py.File(snapshot_dir / "guide_350ps.h5", "w") as stale:
+        stale["Ez"] = np.zeros((3, 1, 1))
 
     snapshots = plotter.read_field_snapshots(stem, maximum_time_ns=1.0)
 
     assert [snapshot[0] for snapshot in snapshots] == pytest.approx([0.4, 1.0])
+
+
+def test_example_plot_distinguishes_initial_and_added_anchors_from_measurements(tmp_path):
+    plotter = _load_example_plotter()
+    stem = tmp_path / "guide"
+    with h5py.File(stem.with_suffix(".h5"), "w") as output:
+        port = output.create_group("eigenmode_ports/port1")
+        port["frequency"] = [4e9, 5e9, 6e9]
+        tracking = port.create_group("mode_tracking")
+        tracking["requested_frequencies"] = [3e9, 7e9]
+        tracking["adaptive_frequencies"] = [4.5e9]
+
+    figure, axis = plotter.plt.subplots()
+    try:
+        plotter.plot_frequencies(axis, stem)
+        initial, added, measured = axis.lines
+        np.testing.assert_allclose(initial.get_xdata(), [3, 7])
+        np.testing.assert_allclose(added.get_xdata(), [4.5])
+        np.testing.assert_allclose(measured.get_xdata(), [4, 5, 6])
+    finally:
+        plotter.plt.close(figure)
 
 
 def test_regression_snapshot_plot_ignores_stale_generated_files(tmp_path):

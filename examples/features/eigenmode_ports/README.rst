@@ -1,8 +1,8 @@
 Eigenmode port examples
 =======================
 
-Start with a straight dielectric guide
---------------------------------------
+Launch a broadband pulse between matched ports
+----------------------------------------------
 
 Install this branch of gprMax. From the directory containing ``examples/``,
 run the following commands in order. A writable copy of the full
@@ -15,11 +15,16 @@ run the following commands in order. A writable copy of the full
    python -m examples.features.eigenmode_ports.example_1_straight_waveguide.plot_results
 
 Open ``example_1_straight_waveguide/`` beside this file. The first command
-plots the port fields and pulse. The second launches mode 1 at port 1 and
-records two modes at each end. The last plots the snapshots and the
+plots the port fields and automatic pulse. The second launches mode 1
+at port 1 and measures two modes at each end of a straight guide.
+Set ``matched=True`` on both ports and gprMax builds and couples the
+auxiliary grids, adds a PML to each and sets up the launch at port 1.
+Use ``anchors="auto"`` for automatic selection of modal solve frequencies.
+
+The last command plots the main grid, auxiliary guides, pulse and
 S-parameters. In ``straight_waveguide_sparameters.png``, transmission
-into mode 1 should stay close to 0 dB. Reflection and conversion into
-mode 2 should be small.
+into mode 1 should stay close to 0 dB from 4 to 6 GHz. The lower panel
+compares the automatic anchors with the 21 measurement frequencies.
 
 Choose a driven experiment
 ---------------------------

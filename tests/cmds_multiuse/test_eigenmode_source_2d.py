@@ -592,7 +592,7 @@ def test_2d_regression_example_builds(tmp_path, monkeypatch, relative_path, snap
     assert not list(tmp_path.glob("*.png"))
 
 
-def _copy_straight_example(tmp_path, *, modes="1,2"):
+def _copy_straight_example(tmp_path, *, modes="1,2", narrow=False):
     source = (
         REPOSITORY_ROOT
         / "examples"
@@ -602,18 +602,17 @@ def _copy_straight_example(tmp_path, *, modes="1,2"):
         / "straight_waveguide.in"
     )
     copied_input = tmp_path / f"straight_modes_{modes.replace(',', '_')}.in"
-    copied_input.write_text(
-        source.read_text(encoding="utf-8").replace(
-            " 1,2 auto",
-            f" {modes} auto",
-        ),
-        encoding="utf-8",
-    )
+    text = source.read_text(encoding="utf-8").replace(" 1,2 auto", f" {modes} auto")
+    if narrow:
+        # Reproduce the 70 mm window where mode 2 cuts off at the lowest guard.
+        text = text.replace(" 0.005 0 ", " 0.015 0 ").replace(" 0.095 inf ", " 0.085 inf ")
+    copied_input.write_text(text, encoding="utf-8")
     return copied_input
 
 
-def test_straight_example_auto_ports_share_broadband_anchors(tmp_path):
-    inputfile = _copy_straight_example(tmp_path)
+@pytest.mark.parametrize("narrow", [False, True], ids=["matched", "evanescent-guard"])
+def test_straight_example_auto_ports_share_broadband_anchors(tmp_path, narrow):
+    inputfile = _copy_straight_example(tmp_path, narrow=narrow)
     outputfile = tmp_path / "straight_shared_anchors"
 
     gprMax.run(
@@ -626,17 +625,20 @@ def test_straight_example_auto_ports_share_broadband_anchors(tmp_path):
     with h5py.File(outputfile.with_suffix(".h5"), "r") as output:
         port1 = output["eigenmode_ports/port1"]
         port2 = output["eigenmode_ports/port2"]
+        assert (port1.attrs["PlaneIndex"], port2.attrs["PlaneIndex"]) == (0, 240)
+        assert (port1.attrs["Direction"], port2.attrs["Direction"]) == ("+", "-")
         assert port1.attrs["ResolvedAnchorPolicy"] == "auto_broadband"
-        assert port2.attrs["ResolvedAnchorPolicy"] == "auto_mixed_mode_policies"
-        # With a PEC window rim the second mode is evanescent at the lowest
-        # guard anchor. Both ports must retain it only as a generalized
-        # reference and use the same propagating anchors for power waves.
+        expected_policy = "auto_mixed_mode_policies" if narrow else "auto_broadband"
+        assert port2.attrs["ResolvedAnchorPolicy"] == expected_policy
         for port in (port1, port2):
+            # The narrower window keeps the lowest guard as a generalized
+            # reference even when it is unavailable for power interpolation.
+            second = "auto_broadband_nonpropagating_trimmed" if narrow else "auto_broadband"
             np.testing.assert_array_equal(
                 port.attrs["ModeAnchorPolicies"],
-                ["auto_broadband", "auto_broadband_nonpropagating_trimmed"],
+                ["auto_broadband", second],
             )
-            assert not port["anchor_mode_propagating"][0, 1]
+            assert bool(port["anchor_mode_propagating"][0, 1]) == (not narrow)
             assert port["anchor_mode_reference_valid"][0, 1]
             # Default tracking refines this open guide without changing
             # the requested DFT grid or dropping a propagating mode.
@@ -657,6 +659,8 @@ def test_straight_example_auto_ports_share_broadband_anchors(tmp_path):
             port1.attrs["AnchorFrequencies"],
             port2.attrs["AnchorFrequencies"],
         )
+        assert np.max(np.abs(port1["S"][0])) < 1e-3
+        np.testing.assert_allclose(np.abs(port2["S"][0]), 1, atol=1e-3)
 
     with outputfile.with_name(outputfile.name + "_sparameters.csv").open(
         newline="",

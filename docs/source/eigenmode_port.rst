@@ -20,70 +20,102 @@ For a mode that changes rank or polarization across a band, see
    :local:
    :depth: 1
 
+.. _eigenmode-first-model:
+
 First two-port model
 ====================
 
-Measure how much of a wave reaches the other end of a straight air guide.
-This complete FDTD script uses a 2D TM model with perfectly conducting
-walls at y = 0 and 40 mm. The first transverse mode propagates above
-about 3.75 GHz. The next begins near 7.5 GHz. Only the first propagates
-over the requested 5--6 GHz band.
+Launch one broadband pulse into a straight dielectric guide and measure
+reflection and transmission from 4 to 6 GHz. Port 1 drives mode 1. Port 2
+is a passive matched load. Both ports measure modes 1 and 2 at 21
+frequencies during the same run.
 
-Each port spans both walls. Port 1 faces +x and port 2 faces -x.
-The 80 mm between them is the device under test. Both ends of the guide
-continue into absorbing layers. Run the block as a Python script with
-gprMax installed in a directory where it can write the results.
+**Matching is automatic.** Just set ``matched=True`` on each port.
+gprMax builds each
+auxiliary grid from the port cross-section, couples it to the main grid
+and adds its absorbing layer. It also places the launch plane inside
+the guide for the excited port.
+
+.. figure:: ../../images_shared/straight_waveguide_geometry.png
+   :alt: The main grid contains a dielectric slab between the driven port at x = 0 and the passive port at x = 240 mm. The pulse travels to the right.
+   :width: 100%
+
+   **Main grid.** The pulse travels through the 20 mm dielectric core
+   from port 1 (orange) to port 2 (green). The main grid has absorbing
+   layers only at the top and bottom, leaving both port faces clear.
+
+.. figure:: ../../images_shared/straight_waveguide_auxiliary.png
+   :alt: Two separate auxiliary grids measured from their port planes. The left grid launches the pulse 12 mm behind port 1. The right grid receives it at port 2. A PML terminates each outer end.
+   :width: 100%
+
+   **Auxiliary grids.** gprMax creates both when you enable matching.
+   Each coloured line
+   corresponds to the same port in the main grid above. Distance is zero
+   at the port and increases outwards. The dashed line marks the automatic
+   launch plane. Both guides use the default 30 cells, including 12 cells
+   of perfectly matched layer (PML). These dimensions are shown for
+   reference. You only define the main grid, ports and excitation.
+
+Run this 2D TM model in a writable directory with gprMax installed.
 
 .. code-block:: python
 
+   import csv
    from math import inf
    import gprMax as g
-   import csv
 
-   s = g.Scene()
-   s.add(g.Domain(p1=(0.160, 0.040, inf)))
-   s.add(g.DomainMode("TM"))
-   s.add(g.Discretisation(p1=(0.001,) * 3))
-   s.add(g.PMLThickness(thickness=(10, 0, 0, 10, 0, 0)))
-   s.add(g.TimeWindow(time=5e-9))
-   s.add(g.EigenmodeBand(id="band", fmin=5e9, fmax=6e9, points=11))
-   for port, x, direction in [(1, 0.040, "+"), (2, 0.120, "-")]:
-       s.add(g.EigenmodePort(
-           port=port, p1=(x, 0, 0), p2=(x, 0.040, inf),
-           direction=direction, modes=(1,), anchors=(5.5e9,),
-           plot_fields=False,
+   scene = g.Scene()
+   scene.add(g.DomainMode("TM"))
+   scene.add(g.Domain((0.24, 0.10, inf)))
+   scene.add(g.Discretisation((0.001,) * 3))
+   scene.add(g.PMLThickness(thickness=(0, 5, 0, 0, 5, 0)))  # Main grid only
+   scene.add(g.TimeWindow(time=5e-9))
+   scene.add(g.Material(er=9, se=0, mr=1, sm=0, id="slab_core"))
+   scene.add(g.Box(
+       p1=(0, 0.04, 0), p2=(0.24, 0.06, inf), material_id="slab_core",
+   ))
+
+   scene.add(g.EigenmodeBand(id="band", fmin=4e9, fmax=6e9, points=21))
+   for port, x, direction in [(1, 0, "+"), (2, 0.24, "-")]:
+       scene.add(g.EigenmodePort(
+           port=port, p1=(x, 0.005, 0), p2=(x, 0.095, inf),
+           direction=direction, modes=(1, 2), anchors="auto",
+           matched=True,  # Automatically attach and terminate this guide
        ))
-   s.add(g.EigenmodeExcitation(port=1, mode=1, waveform="auto"))
-   g.run(scenes=[s], outputfile="guide", hide_progress_bars=True)
+   scene.add(g.EigenmodeExcitation(port=1, mode=1, waveform="auto"))
+   g.run(scenes=[scene], outputfile="straight_waveguide", hide_progress_bars=True)
 
-   with open("guide_sparameters.csv", newline="") as f:
-       rows = list(csv.DictReader(f))
+   with open("straight_waveguide_sparameters.csv", newline="") as stream:
+       rows = list(csv.DictReader(stream))
    for port in ("1", "2"):
-       channel = [r for r in rows if r["destination_port"] == port]
-       row = min(channel, key=lambda r: abs(float(r["frequency_hz"]) - 5.5e9))
-       if row["coefficient_valid"] == row["power_wave_valid"] == "1":
-           print("S" + port + "1", float(row["S_magnitude_db"]), "dB")
-       else:
-           print("Check the validity masks for port", port)
+       channel = [r for r in rows if r["destination_port"] == port
+                  and r["destination_mode"] == "1"]
+       if len(channel) != 21 or not all(
+           r["coefficient_valid"] == r["power_wave_valid"] == "1" for r in channel
+       ):
+           raise ValueError(f"Check the validity masks for port {port}")
+       db = [float(r["S_magnitude_db"]) for r in channel]
+       print(f"S{port}1 ranges from {min(db):.6f} to {max(db):.6f} dB")
 
-**Read the result.** The run writes ``guide.h5`` and
-``guide_sparameters.csv``. Port 1 is the only driven channel. The rows
-at destination 1 measure reflection (S11), and those at destination 2
-measure transmission (S21). Near 5.5 GHz expect S21 close to 0 dB and
-S11 well below it. A very small S11 is sensitive to resolution, time
-window and termination. Its exact value is a poor regression target.
+**Read the result.** The script reports mode-1 reflection (S11) and
+transmission (S21) over the whole band. A uniform guide should transmit
+nearly all the incident power. In a single-precision CPU run, S21 stayed
+within 0.00005 dB of zero and S11 peaked at −94.85 dB. Small reflections
+are sensitive to mesh spacing, recording time and the termination.
 
-**Check the flags first.** A valid coefficient can still lack a valid
-power interpretation. The code checks both flags before reporting the
-magnitudes. It chooses the nearest frequency because the stored
-single-precision value can differ from 5.5 GHz by a few hundred Hz.
+**Follow the pulse.** ``waveform="auto"`` creates a broadband pulse for
+the band. ``anchors="auto"`` chooses frequencies at which to solve the
+modal fields. Automatic tracking follows each mode as frequency changes
+and refines intervals where the interpolated fields need more accuracy.
+The monitor still reports the 21 frequencies set by ``EigenmodeBand``.
+With ``matched=True``, the pulse starts inside the first auxiliary guide
+and the transmitted wave leaves through the second. See
+:ref:`Example 1 <eigenmode-port-straight>` for field snapshots, the
+S-parameter plot and the complete model.
 
-**Why one anchor?** This example uses the mode shape at 5.5 GHz throughout
-the band. In a dispersive or inhomogeneous cross-section, try
-``anchors="auto"`` and compare the answer. To measure the reverse
-direction, move the excitation to port 2, save under another name and
-read the rows for the new source. The two directions supply separate
-columns of the scattering matrix.
+To measure the reverse direction, change the excitation to port 2 and
+save under another name. The new source supplies the second column of
+the two-port mode-1 scattering matrix.
 
 .. _eigenmode-port-placement:
 
@@ -138,64 +170,29 @@ See :ref:`eigenmode-power` for the integrals and phase convention.
 Inspect a dielectric guide before time stepping
 -----------------------------------------------
 
-In an open dielectric guide, the port spans the core and the fields that
-extend into the surrounding air. This 20 mm slab has 25 mm of air on
-either side inside the aperture. Both ends monitor two modes. Use
-metres for distances, Hz for frequencies and seconds for time.
+The :ref:`first model <eigenmode-first-model>` includes 35 mm of air on
+each side of the 20 mm core so the guided fields can decay before
+reaching the aperture edges. To inspect the fields, replace the run
+and CSV analysis in that script with this call.
 
 .. code-block:: python
 
-   from pathlib import Path
-   import gprMax
+   g.run(scenes=[scene], outputfile="straight_waveguide", geometry_only=True)
 
-   inf = float("inf")
-   scene = gprMax.Scene()
-   scene.add(gprMax.DomainMode(mode="TM"))
-   scene.add(gprMax.Domain(p1=(0.24, 0.08, inf)))
-   scene.add(gprMax.Discretisation(p1=(0.001, 0.001, 0.001)))
-   scene.add(gprMax.TimeWindow(time=5e-9))
-   scene.add(gprMax.PMLThickness(thickness=(5, 5, 0, 5, 5, 0)))
-   scene.add(gprMax.Material(er=9, se=0, mr=1, sm=0, id="core"))
-   scene.add(gprMax.Box(
-       p1=(0, 0.03, 0), p2=(0.24, 0.05, inf), material_id="core",
-   ))
-   scene.add(gprMax.EigenmodeBand(
-       id="band", fmin=4e9, fmax=6e9, points=21,
-   ))
-   scene.add(gprMax.EigenmodePort(
-       port=1, p1=(0.02, 0.005, 0), p2=(0.02, 0.075, inf),
-       direction="+", modes=(1, 2), anchors="auto",
-   ))
-   scene.add(gprMax.EigenmodePort(
-       port=2, p1=(0.235, 0.005, 0), p2=(0.235, 0.075, inf),
-       direction="-", modes=(1, 2), anchors="auto",
-   ))
-   scene.add(gprMax.EigenmodeExcitation(port=1, mode=1, waveform="auto"))
-   gprMax.run(scenes=[scene], outputfile=Path("straight_waveguide"),
-              geometry_only=True)
+Open ``straight_waveguide_Port1_Mode1.png`` and
+``straight_waveguide_Port1_Mode2.png`` and compare the symmetry of
+the fields about the centre of the slab. A strong field near an
+artificial aperture edge calls for a wider window and a convergence
+check. Inspect the pulse in ``straight_waveguide_EigenmodeExcitation.png``.
+Restore the original run and analysis to write ``straight_waveguide.h5``
+and the S-parameter CSV file.
 
 **Switching this geometry to DGTD requires an aperture decision.**
-Here the transverse endpoints are inside the domain. A closed DGTD port
-needs identifiable walls at both ends. An open DGTD port needs
-``open_aperture=True``, full verification and enough clean space for
-expanded windows. These particular endpoints touch the transverse PML,
-so redesign the padding before switching. Extending the guide to PEC
-walls would change the physical problem.
-
-.. figure:: ../../images_shared/straight_waveguide_geometry.png
-   :alt: Two-dimensional dielectric guide with a full-height port at each end, a dielectric core, and boundary PML.
-   :width: 100%
-
-   The two port planes span the guided field and its tails. Port 1 launches
-   towards +x and port 2 faces the arriving wave from the opposite end. The
-   uniform guide continues to the boundary PML.
-
-Run the script with ``geometry_only=True`` to inspect the modal-field
-and pulse plots before time stepping. Check the field near the aperture
-edges. A strong field there calls for a larger window and a convergence
-check. Set ``geometry_only=False`` to record the spectra and write the
-HDF5 and S-parameter CSV files. The :ref:`straight-guide example
-<eigenmode-port-straight>` adds snapshots and a plotter.
+The transverse endpoints touch the PML. A closed DGTD port needs
+identifiable walls at both ends. An open DGTD port needs
+``open_aperture=True``, full verification and space for expanded windows.
+Redesign the transverse padding and check the DGTD port settings before
+switching. Adding PEC walls would change the physical problem.
 
 Choosing frequency anchors
 --------------------------
@@ -381,9 +378,9 @@ EigenmodePort arguments
 .. code-block:: python
 
    gprMax.EigenmodePort(
-       port=1, p1=(0.02, 0.005, 0), p2=(0.02, 0.075, float("inf")),
+       port=1, p1=(0, 0.005, 0), p2=(0, 0.095, float("inf")),
        direction="+", modes=(1, 2), anchors="auto", plot_fields=None,
-       tracking="auto", matched=False,
+       tracking="auto", matched=True,
    )
 
 .. begin eigenmode_port_parameters
@@ -453,14 +450,14 @@ Hash command: #eigenmode_port
 
 .. code-block:: none
 
-   #eigenmode_port: 1 0.02 0.005 0 0.02 0.075 inf + 1,2 auto matched=false
-   #eigenmode_port: 1 0.02 0.005 0 0.02 0.075 inf + 1,2 auto tracking=auto verification=full
-   #eigenmode_port: 2 0.235 0.005 0 0.235 0.075 inf - 1,2 4e9 5e9 6e9 y
+   #eigenmode_port: 1 0 0.005 0 0 0.095 inf + 1,2 auto matched=true
+   #eigenmode_port: 2 0.24 0.005 0 0.24 0.095 inf - 1,2 auto matched=true
 
 Use ``inf`` for an invariant extent and comma-separated mode indices such as
 ``1,2``. Specify ``auto`` or space-separated modal anchor frequencies. The
-optional final ``y`` or ``n`` forces or suppresses the port's field plots;
-omitting it retains the geometry-only default.
+optional final ``y`` or ``n`` forces or suppresses the port's field plots.
+Omitting it retains the geometry-only default. For example, replace
+``auto`` with ``4e9 5e9 6e9 y`` to prescribe three anchors and plot the fields.
 Named hash options may follow the anchor/plot tail. Specify
 ``matched=true`` to attach a guide with default settings. Automatic tracking accepts
 ``tracking=auto`` and ``verification=full|fast``. Advanced names match
@@ -669,8 +666,8 @@ Matched termination at the port
 --------------------------------
 
 A matched feed lets waves returning from the device continue along a uniform
-guide into a perfectly matched layer (PML). The first two-port model uses
-the domain PML for this purpose. With ``matched=True``, gprMax continues
+guide into a perfectly matched layer (PML). With ``matched=True``, as in
+the :ref:`first two-port model <eigenmode-first-model>`, gprMax continues
 the device-side cross-section on an auxiliary grid and terminates it in
 a PML [WAN2010]_.
 
@@ -1388,14 +1385,13 @@ on a small reflected signal.
 
 .. _eigenmode-port-straight:
 
-Example 1: a straight waveguide
--------------------------------
+Example 1: a broadband pulse between matched ports
+--------------------------------------------------
 
-Start with the uniform 2D TM dielectric slab. Both ports monitor its two
-guided modes, while port 1 excites mode 1. The 25 mm free-space margins around
-the 20 mm core include its evanescent tails. The guide continues through the
-x-directed domain PML. Receivers and snapshots illustrate propagation but
-are not used for the modal S-parameter calculation.
+This version of the :ref:`first two-port model <eigenmode-first-model>`
+adds three point receivers and twelve field snapshots. The two matched
+ports at x = 0 and 240 mm provide the modal measurements. The receivers
+and snapshots show where the pulse travels.
 
 ``Snapshot(..., fileext=".h5")`` requests the HDF5 field arrays consumed by
 the plotter. Set the extension explicitly in the Python API; the snapshot
@@ -1409,33 +1405,30 @@ default is VTK-HDF.
    python -m examples.features.eigenmode_ports.example_1_straight_waveguide.straight_waveguide
    python -m examples.features.eigenmode_ports.example_1_straight_waveguide.plot_results
 
-Inspect confinement and symmetry in the modal figures, then check that the
-waveform fits the time window. In the reference run each port started with
-10 anchors and added 27 during midpoint refinement. The 21 requested
-frequencies all passed the power-wave checks. Mode 2 still reached the
-artificial aperture edge near 4 GHz. Widen the window and repeat the run
-before interpreting conversion at the low end of the band.
-
-``straight_waveguide_sparameters.png`` shows mode-1 S21 near 0 dB.
-Mode-1 S11 peaked at −90.42 dB and the S21 magnitude stayed within
-0.00016 dB of 0 dB.
-``straight_waveguide_field_propagation.png`` follows twelve ``Ez`` snapshots
-through right-PML absorption. Residual ripple depends on grid dispersion,
-finite recording time, discretization, and boundary reflections.
+Inspect the modes and pulse in the preview. The reference run started
+with 10 anchors at each port and added 30 during midpoint refinement.
+In ``straight_waveguide.h5``, compare ``requested_frequencies`` and
+``adaptive_frequencies`` under ``eigenmode_ports/port1/mode_tracking``.
+The confinement warning for mode 2 applied only to guard frequencies
+below 3.8 GHz. All 21 frequencies in the 4–6 GHz band passed the
+power-wave checks for both modes.
 
 .. figure:: ../../images_shared/straight_waveguide_sparameters.png
-   :alt: Straight-guide S-parameters showing mode-1 transmission near zero decibels and much smaller reflection and mode conversion.
+   :alt: Mode-1 transmission stays near zero decibels across 4 to 6 GHz. Below the curves, markers show initial anchors, added anchors and measurement frequencies.
    :width: 85%
 
-   Example 1: mode 1 transmits through the uniform guide; reflected and
-   converted components are much smaller on the plotted scale.
+   Mode 1 transmits through the uniform guide. The strongest reflection
+   was −94.85 dB. The two mode-2 traces range from about −189 to −150 dB.
+   At these levels numerical noise can dominate. The lower panel shows
+   how the 40 modal solves at port 1 relate to the 21 measured frequencies.
 
 .. figure:: ../../images_shared/straight_waveguide_field_propagation.png
-   :alt: Twelve Ez field snapshots showing a pulse travelling from the first port toward the right-hand PML.
+   :alt: Three receiver traces and twelve Ez field snapshots show the broadband pulse crossing the guide between matched ports.
    :width: 100%
 
-   The launched ``Ez`` pulse crosses the 2D guide and exits through the
-   right-hand PML.
+   The pulse reaches the receivers at x = 80, 140 and 200 mm in turn.
+   The snapshots show the main grid between port 1 (orange) and port 2
+   (green). The pulse exits into the matched guide at port 2.
 
 Try ``mode=2`` in the excitation, or refine the mesh and compare S11/S21.
 Temporarily requesting ``modes=(1, 2, 3, 4)`` exposes artificial aperture box
