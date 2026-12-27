@@ -1,8 +1,140 @@
 Switching between FDTD and DGTD
 ================================
 
-Which solver should I use?
---------------------------
+.. _solver-sphere-comparison:
+
+Which solver would you use for a metal sphere?
+----------------------------------------------
+
+Suppose you need the radar cross section (RCS) of a perfectly conducting
+sphere in air from 2 to 5 GHz. You want the angular pattern to agree with
+the analytical Mie solution to within **2% RMS** across the band. Is it worth
+meshing the whole domain, or just the sphere's surroundings?
+
+We ran the same scattering experiment three ways. The sphere has a radius
+of 16 mm and sits at the centre of a 120 mm cube. In FDTD its radius spans
+only 6.4 cells, so the grid gives it a stepped outline. The other two
+models fit curved tetrahedron faces to the sphere.
+
+.. list-table:: Three runs per configuration on one NVIDIA TITAN RTX, median values
+   :header-rows: 1
+   :widths: 20 33 16 14 17
+
+   * - Solver
+     - Spatial resolution
+     - RCS error
+     - Solve
+     - Total run
+   * - FDTD
+     - 48 × 48 × 48 cells, 2.5 mm
+     - 33.987%
+     - 1.023 s
+     - 1.709 s
+   * - DGTD
+     - 11,218 tetrahedra
+     - 0.247%
+     - 6.336 s
+     - 10.670 s
+   * - FDTD with a DGTD subgrid
+     - Same Yee grid with 1,242 tetrahedra in a 40 mm cube
+     - 1.069%
+     - 2.804 s
+     - 13.070 s
+
+**On this GPU, choose standalone DGTD.** Both fitted meshes met the
+2% target. The subgrid advanced the fields more than twice as fast as
+standalone DGTD, but setting up the coupled model took enough time to
+reverse the result overall. If you need less than 1% error, only standalone
+DGTD met that target here.
+
+**On the CPU, the subgrid was the faster choice at 2%.** In a
+:download:`single CPU run per model <_includes/solver_sphere_cpu.csv>`
+with two OpenMP threads on an Intel Xeon Silver 4210, the errors agreed
+with the GPU results to the precision shown. FDTD took 1.32 s overall,
+the subgrid 49.52 s and standalone DGTD 305.48 s. The subgrid is worth
+trying when a small, detailed region sits inside a large regular grid.
+Measure the total time again for your own hardware and recording window.
+
+**For a quick first look, try FDTD.** We also ran a separate CUDA
+study changing only ``Discretisation`` in the FDTD model.
+The error fell to 17.07% at 1.25 mm and 8.34% at 0.625 mm. The finest
+grid used 64 times as many cells as the original grid. The
+:download:`FDTD resolution study <_includes/solver_sphere_fdtd_spacing.csv>`
+shows each run. Compare solvers at your required accuracy before choosing
+one for a long study.
+
+.. figure:: ../../images_shared/solver_sphere_comparison.png
+   :alt: At 3.5 GHz both fitted meshes track the Mie curve. Across seven frequencies the error stays below 0.5% for DGTD and 2% for the subgrid.
+
+   Left, the scattering pattern from forward (0°) to backward (180°) in
+   the horizontal plane. Right, the relative error over both planes on
+   a logarithmic scale. The figure shows the first CUDA run of each model.
+
+Reproduce the comparison
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+From the repository root or a workspace created with
+``python -m gprMax.examples copy``, run the following command.
+Omit ``--gpu 0`` for a CPU run and ``--repeat 3`` for a single pass.
+
+.. code-block:: console
+
+   python examples/rcs/pec_sphere/compare_solvers.py --gpu 0 --repeat 3 --output sphere-comparison
+
+Use a fresh output directory for each comparison. The script writes an
+HDF5 file for each run, a plot and ``timings.csv``.
+You can also save :download:`compare_solvers.py <../../examples/rcs/pec_sphere/compare_solvers.py>`
+and its helper :download:`plot_pec_sphere_rcs.py <../../examples/rcs/pec_sphere/plot_pec_sphere_rcs.py>`
+in the same directory. The :download:`measurements behind the table <_includes/solver_sphere_timings.csv>`
+include the errors at each frequency.
+
+The script imports ``gprMax as g`` and ``numpy as np``. Call
+``build_scene("fdtd")``, ``build_scene("dgtd")`` or ``build_scene("hybrid")``
+to get a single model. The three share the excitation and observation
+surfaces. For the subgrid, put the sphere **inside the patch** so only DGTD represents
+its surface. In the standalone model the extra vacuum box keeps the
+plane-wave injection elements clear of the absorbing layer.
+
+.. literalinclude:: ../../examples/rcs/pec_sphere/compare_solvers.py
+   :language: python
+   :start-at: CASES =
+   :end-at: return scene
+
+How the comparison works
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Excitation and output.** A 3.5 GHz Ricker pulse travels along +x
+  with the electric field along z. Each model uses a 15 mm absorbing
+  layer, a 1.6 ns requested window and the same closed 80 mm near-to-far
+  surface. The Yee clock rounds the last sample up to 1.6033 ns.
+* **Mesh and stepping.** Both DGTD regions use the ``coarse`` preset
+  at 6 GHz with quadratic fields and geometry (P2/Q2). Standalone DGTD
+  uses LTS-AB3. The subgrid uses LTS-Verlet with broadband interface
+  matching. These runs use fixed meshes. See :ref:`dgtd-monopole-refinement`
+  to try local mesh refinement.
+* **Accuracy.** At each of seven frequencies spaced 0.5 GHz apart, take
+  61 directions at 3° intervals in each of the x-y and x-z planes.
+  Compare the two cuts with the perpendicular and parallel Mie solutions
+  respectively. Use linear RCS in square metres for this calculation.
+  The table reports the root mean square of the seven relative errors,
+  giving each frequency equal weight.
+
+  .. math::
+
+     e_f = \frac{\lVert \sigma_f - \sigma_f^{\mathrm{Mie}}\rVert_2}
+                 {\lVert \sigma_f^{\mathrm{Mie}}\rVert_2},
+     \qquad \mathrm{error}\,(\%) = 100 \sqrt{\frac{1}{7}\sum_f e_f^2}.
+
+* **Timing.** For the table, each model ran three times in double precision with two
+  OpenMP threads, Gmsh 4.15.2 and a warm CUDA kernel cache. **Solve**
+  uses the solver's ``time_loop_seconds`` attribute in the :doc:`output`
+  file. **Total run** measures the entire ``g.run`` call, including
+  mesh generation, setup, solving, far-field evaluation and writing the
+  file. Mie evaluation and plotting happen outside both timers.
+  Hardware, mesh generation and first-use compilation can change the times.
+
+Choosing for other models
+-------------------------
 
 .. list-table::
    :widths: 28 31 41

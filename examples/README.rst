@@ -39,6 +39,11 @@ geometry or plotting files should not be committed to this directory.
 Radar cross-section examples
 ============================
 
-User-facing radar cross-section examples will be stored in a top-level
-``rcs/`` directory. Detailed analytical comparisons, convergence studies, and
-generated results belong in the validation suite rather than here.
+To compare FDTD, DGTD and a DGTD subgrid against the Mie solution for
+a perfectly conducting sphere, run this command from the workspace root::
+
+    python examples/rcs/pec_sphere/compare_solvers.py
+
+Add ``--gpu 0`` to use a CUDA device. The script creates a
+``sphere-comparison/`` directory with the three HDF5 files, a plot and a
+CSV of solve times, total run times and scattering errors.

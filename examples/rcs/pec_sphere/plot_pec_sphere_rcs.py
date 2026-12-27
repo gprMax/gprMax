@@ -15,8 +15,8 @@ RADIUS = 0.016
 GROUP = "ntff/rcs_surface/frequency/rcs_spectrum/far_field/backscatter"
 
 
-def pec_mie_rcs(frequency, radius, scattering_angle):
-    """Return the perpendicular-polarised PEC-sphere RCS."""
+def pec_mie_rcs(frequency, radius, scattering_angle, *, parallel=False):
+    """Return PEC-sphere RCS for E perpendicular or parallel to the scattering plane."""
 
     wavenumber = 2 * np.pi * frequency / c
     size_parameter = wavenumber * radius
@@ -48,7 +48,10 @@ def pec_mie_rcs(frequency, radius, scattering_angle):
             pi_previous, pi_current = pi_current, pi_n
         tau_n = n * cosine * pi_n - (n + 1) * pi_previous
         factor = (2 * n + 1) / (n * (n + 1))
-        amplitude += factor * (electric_n * pi_n + magnetic_n * tau_n)
+        if parallel:
+            amplitude += factor * (electric_n * tau_n + magnetic_n * pi_n)
+        else:
+            amplitude += factor * (electric_n * pi_n + magnetic_n * tau_n)
     return 4 * np.pi * np.abs(amplitude) ** 2 / wavenumber**2
 
 

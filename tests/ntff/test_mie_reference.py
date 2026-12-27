@@ -34,6 +34,23 @@ from testing.validation.mie_pec import (
 )
 
 
+@pytest.mark.unit
+def test_solver_example_scores_both_planes_at_each_frequency():
+    from examples.rcs.pec_sphere import compare_solvers as sphere
+
+    angles = np.deg2rad(sphere.ANGLES)
+    reference = sphere.mie_reference()
+    for frequency, cuts in zip(sphere.FREQUENCIES, reference, strict=True):
+        for polarisation, cut in zip(("perpendicular", "parallel"), np.split(cuts, 2)):
+            expected = pec_sphere_bistatic_rcs(frequency, sphere.RADIUS, angles, polarisation=polarisation)
+            assert_allclose(cut, expected, rtol=1e-12, atol=1e-18)
+
+    # Scaling the RCS at one frequency must only affect its own percentage.
+    sample = reference.copy()
+    sample[-1] *= 1.05
+    assert_allclose(sphere.angular_errors(sample, reference), [0, 0, 0, 0, 0, 0, 5])
+
+
 def test_forward_mie_amplitudes_are_polarisation_independent():
     perpendicular, parallel = pec_mie_amplitudes(1.3, [0.0])
 
