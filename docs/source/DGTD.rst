@@ -534,10 +534,11 @@ each frequency. The time-domain guide uses the assigned surface law.
 The port solves a two-dimensional finite element problem before the DGTD
 time loop starts. With the default P2 volume, the transverse field uses
 second-order Nédélec elements and the longitudinal component uses continuous
-P2 elements. The default port order is one for P1 volumes and two for P2,
-P3 and P4. For a port convergence study, keep the volume mesh and order fixed
-and set ``element_order`` on the port. Use ``"match"`` to follow the volume
-order, or an integer from one through the volume order.
+P2 elements. The default port order is one for P1 volumes and two for
+P2 through P6. For a port convergence study, keep the volume mesh and
+order fixed and set ``element_order`` on the port. Choose an integer from
+one through the smaller of four and the volume order. On P1 through P4
+volumes, ``"match"`` follows the volume order.
 
 The port inherits its geometry from the volume mesh. Keep the aperture
 in a single plane, including all its edge and face nodes. Its outline can
@@ -981,7 +982,7 @@ use this rule.
      - Quadratic
      - 10
      - 6
-   * - P3 or P4
+   * - P3 through P6
      - Cubic
      - 20
      - 10
@@ -1808,7 +1809,7 @@ Add this command when changing the polynomial representation, time update or bac
      - Expected input
    * - ``field_order``
      - ``2``
-     - Integer 1–4. P2 uses a quadratic field in each tetrahedron.
+     - Integer 1–6 on standalone CPU or CUDA, 1–4 on Metal or a Yee subgrid. P2 uses a quadratic field in each tetrahedron.
    * - ``time_integrator``
      - ``"auto"``
      - ``"auto"`` selects ``"lts-ab3"`` in standalone domains and ``"lts-verlet"`` in DGTD subgrids. For uniform stepping, choose ``"rk4"`` or ``"ab3"`` in a standalone domain or ``"verlet"`` in a subgrid. Sources, ports, materials and walls retain the selected method.

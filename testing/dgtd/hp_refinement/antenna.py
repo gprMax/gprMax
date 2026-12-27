@@ -3,9 +3,11 @@
 import argparse
 import json
 import sys
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from time import perf_counter
+from unittest.mock import patch
 
 import h5py
 import numpy as np
@@ -19,7 +21,7 @@ from testing.dgtd.mesh_refinement.inset import FREQUENCIES, build_scene, spectru
 CASES = ("uniform", "h", "p", "p_board", "matched", "hp", "guarded")
 
 
-def run(output, case, gpu):
+def run(output, case, gpu, *, expanded=False):
     output.mkdir(parents=True, exist_ok=True)
     name = output / case
     if name.with_suffix(".h5").exists():
@@ -42,13 +44,19 @@ def run(output, case, gpu):
             ),
         )
     start = perf_counter()
-    g.run(
-        scenes=[scene],
-        outputfile=name,
-        gpu=[gpu] if gpu is not None else None,
-        log_level=40,
-        hide_progress_bars=True,
+    # Exercise the original history-only layout on the same solver build.
+    control = (
+        patch("gprMax.dgtd.standalone._compact_eligible", return_value=False)
+        if expanded else nullcontext()
     )
+    with control:
+        g.run(
+            scenes=[scene],
+            outputfile=name,
+            gpu=[gpu] if gpu is not None else None,
+            log_level=40,
+            hide_progress_bars=True,
+        )
     elapsed = perf_counter() - start
     return measure(name.with_suffix(".h5"), elapsed)
 
@@ -94,7 +102,11 @@ def measure(path, elapsed):
             total_seconds=elapsed,
         )
         if hp is not None:
-            for key in ("history_bytes", "full_history_bytes", "transfer_bytes", "active_dofs"):
+            report["storage"] = hp.attrs["storage"]
+            for key in (
+                "history_bytes", "full_history_bytes", "transfer_bytes", "active_dofs",
+                "volume_bytes", "full_volume_bytes", "maxwell_table_bytes", "tier_bytes", "register_bytes",
+            ):
                 if key in hp.attrs:
                     report[key] = int(hp.attrs[key])
         if "mesh_refinement" in dg:
@@ -115,6 +127,7 @@ def measure(path, elapsed):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gpu", type=int)
+    parser.add_argument("--expanded", action="store_true", help="Use the expanded CUDA hp control")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument(
         "--cases",
@@ -124,4 +137,4 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     for case in args.cases:
-        print(run(args.output, case, args.gpu), flush=True)
+        print(run(args.output, case, args.gpu, expanded=args.expanded), flush=True)

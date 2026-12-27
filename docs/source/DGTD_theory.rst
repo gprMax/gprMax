@@ -30,8 +30,8 @@ The discrete electric field is
 :math:`\mathbf E_h|_K=\sum_{i=1}^{N_p}\mathbf E_i(t)\ell_i`. The magnetic
 field has the same basis. The cardinal polynomials :math:`\ell_i` are
 constructed from a Bernstein basis on equispaced barycentric nodes. There
-are :math:`N_p=(p+1)(p+2)(p+3)/6` nodes per tetrahedron. P1 through P4
-therefore carry 4, 10, 20 and 35 vector samples per field. Face neighbors
+are :math:`N_p=(p+1)(p+2)(p+3)/6` nodes per tetrahedron. P1 through P6
+therefore carry 4, 10, 20, 35, 56 and 84 vector samples per field. Face neighbors
 share the geometry of their triangular face and retain separate field
 coefficients there. The field order :math:`p` sets the accuracy of the
 reference polynomial. A separate order :math:`q` describes the map

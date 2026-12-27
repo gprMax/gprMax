@@ -14,6 +14,12 @@ region.add(g.DGTDSolver(
 
 Start with a uniform reference and a p-only run on the same mesh. Add mesh refinement for short features or a large unresolved field fraction. Keep geometry order, excitation and time window fixed. Measure receiver, port or scattering errors, including phase where applicable. A lower active DOF count alone gives no guarantee of a faster or more accurate solution.
 
+## Higher orders and CUDA
+
+Standalone CPU and CUDA domains accept **P5 and P6** in 2D and 3D. On a smooth graded cavity, assigning P6 to the largest third of the tetrahedra and P5 elsewhere reduced error by 6.26–7.64 times compared with the reverse placement at equal DOFs. Uniform P6 was more accurate. See the [accuracy, runtime and storage measurements](high-order.md) for the placement study, planar comparisons and CUDA controls.
+
+![Field errors and measured CUDA times on a graded PEC cube](high-order.png)
+
 ## Implementation and verification
 
 | Batch | Capability | Checks |
@@ -23,7 +29,7 @@ Start with a uniform reference and a p-only run on the same mesh. Add mesh refin
 | HP3 | P2 pilot with a mass-weighted polynomial tail and tangential field jumps | [Transfer and pilot tests](../../../tests/dgtd/test_hp_selection.py) |
 | HP4 | Local degree maps, h marks, DOF and work limits, wavelength and region controls | [Policy controls](../../../docs/source/dgtd_hp.inc) and [buried-pipe comparisons](ground.md) |
 | HP5 | Tetrahedral mixed-order evolution with physical mass projection and local stability estimates | [Volume tests](../../../tests/dgtd/test_hp_volume.py) and [36 cavity solves](volume.csv) |
-| HP6 | CUDA projection, packed native tetrahedral time histories and mixed precision | [Packed kernels](../../../gprMax/dgtd/hp_volume.py) checked against OpenMP, including curved three-tier cases |
+| HP6 | Degree-specific CUDA Maxwell kernels, compact fields and histories, projected updates and mixed precision | [Oriented P1–P6 face transfers](../../../tests/dgtd/test_hp_maxwell.py), [local clocks](../../../tests/dgtd/test_hp_compact_lts.py) and [loads](../../../tests/dgtd/test_hp_compact_loads.py) checked against OpenMP |
 | HP7 | Yee coupling, aperture protection, LTS-Verlet and LTS-AB3 | [Coupled power, reversal and scan tests](../../../tests/dgtd/test_hp_coupled.py) and [modal cut tests](../../../tests/dgtd/test_hp_ports.py) |
 | HP8 | Application comparisons with fixed windows and numerical or analytical references | [Antenna S11](antenna.md), [PEC sphere versus Mie](sphere.md) and [homogeneous and seeded soil](ground.md) |
 
@@ -59,4 +65,4 @@ python -m testing.dgtd.hp_refinement.volume --output runs/hp/volume.csv
 
 ![Field order on the remeshed buried-pipe problem and the subtracted receiver trace](ground.png)
 
-Standalone planar solves store the reduced field vector. Tetrahedra and coupled solvers retain expanded nodal fields for the common trace and existing observation kernels. Some CUDA time histories are packed separately. Timing includes system load and setup, which varied across these runs. For a deployment decision repeat the timings on dedicated hardware and compare the fastest controls satisfying the same error limit.
+Standalone planar solves and eligible affine CUDA tetrahedra store the reduced field vector. Other tetrahedral and coupled solvers retain expanded fields. Some CUDA time histories are packed separately. The [storage guide](../../../docs/source/dgtd_hp.inc) describes dispatch and output. For a deployment decision repeat the timings on dedicated hardware and compare the fastest controls satisfying the same error limit.

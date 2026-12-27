@@ -101,17 +101,18 @@ def cavity_modes(family, xy):
     return np.stack(a, axis=-1), np.stack(b, axis=-1) / np.sqrt(2)
 
 
-def cavity(n, family, method, threads):
+def cavity(n, family, method, threads, *, high_order=False):
     """Follow the fundamental mode for one period, checking both dt and dt/2."""
     s = np.linspace(0, 1, n + 1)
-    for degrees in ((2, 2), (2, 3), (3, 3)):
+    plans = ((4, 4), (5, 5), (6, 6), (4, 6), (6, 4)) if high_order else ((2, 2), (2, 3), (3, 3))
+    for degrees in plans:
         system = build(0.2 * s + 0.8 * s**2, s, family, degrees, method)
         op = system.op
         period = np.sqrt(2)
         ticks = 4 if method == "lts-ab3" else 1
         steps = 4 * ticks * int(np.ceil(period / (4 * ticks * op.dt_limit)))
         strides = None if method == "rk4" else dyadic_strides(op.dt_limits, period / steps, ticks)
-        bary, weight = quadrature(2, 12)
+        bary, weight = quadrature(2, 18 if high_order else 12)
         evaluation = op.ref.basis(bary)
         weights = 2 * op.mass.sum(axis=(1, 2))[:, None, None] * weight[:, None]
         a, b = cavity_modes(family, bary @ op.xyz)
@@ -204,24 +205,29 @@ def interface(n, family, threads):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=("cavity", "interface", "both"), default="both")
+    parser.add_argument(
+        "--case", choices=("cavity", "interface", "both", "high-order"), default="both"
+    )
     parser.add_argument("--threads", default=1, type=int)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--quick", action="store_true", help="Run only the coarsest mesh")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    for case, levels in (("cavity", (4, 8, 12)), ("interface", (12, 16, 24))):
+    cases = (("cavity", (4, 8, 12)), ("interface", (12, 16, 24)))
+    if args.case == "high-order":
+        cases = (("high-order", (2, 3, 4)),)
+    for case, levels in cases:
         if args.case not in (case, "both"):
             continue
         with (args.output / (case + ".csv")).open("x", newline="") as f:
             writer = None
             for n in levels[:1] if args.quick else levels:
                 for family in ("TM", "TE"):
-                    methods = ("rk4", "lts-ab3") if case == "cavity" else ("rk4",)
+                    methods = ("rk4",) if case == "interface" else ("rk4", "lts-ab3")
                     for method in methods:
                         run = (
-                            cavity(n, family, method, args.threads)
-                            if case == "cavity"
+                            cavity(n, family, method, args.threads, high_order=case == "high-order")
+                            if case != "interface"
                             else interface(n, family, args.threads)
                         )
                         for row in run:

@@ -13,16 +13,21 @@ for geometry-conforming models.
 DGTD and Yee–DGTD subgrids
 --------------------------
 
-* :doc:`DGTD` solves Maxwell's equations on a Gmsh mesh with P1–P4 fields
+* :doc:`DGTD` solves Maxwell's equations on a Gmsh mesh with P1–P6 fields
   (P2 by default) on Cython/OpenMP or CUDA. Standalone runs support
   LTS-AB3 (default), AB3 and RK4. All three work with plane waves,
   hard and resistive voltage sources, network loads and modal feeds.
   Domain and port absorbers integrate their damping profiles over the
   tetrahedra. The mesh reader accepts signed physical group tags returned
   by Gmsh 4.11 for reversed surfaces.
+* :ref:`Local field order <dgtd-hp>` supports P5 and P6 on standalone
+  CPU and CUDA models. Native CUDA runs on eligible affine tetrahedra
+  store fields and time histories at the local degree and transfer
+  traces between neighbours. Rebuild the Cython extensions when updating
+  an existing source checkout to use high-order PML.
 * ``DGTDMesh(geometry_order="auto")`` fits generated geometry with linear
   elements for P1 fields, quadratic elements for P2 and cubic elements
-  for P3 or P4. Select 1, 2 or 3 to set the geometry order independently.
+  for P3 through P6. Select 1, 2 or 3 to set the geometry order independently.
   Imported ``.msh`` files keep their stored order. Both backends use
   separate affine and mapped kernels. On curved cells the solver
   integrates the physical volume and surface operators, adjusts the

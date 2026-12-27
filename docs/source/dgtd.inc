@@ -100,7 +100,8 @@ and the smallest insphere diameter used in the timestep bound.
 value, gprMax takes the largest of the modal-band upper edge, requested NTFF
 frequencies, and four times each built-in waveform's characteristic frequency.
 Set the band explicitly for an impulse or user waveform with no declared band.
-Both solvers default to P2 and support P1 through P4. The automatic time
+Both solvers default to P2. Standalone domains support P1 through P6
+on CPU and CUDA. Yee subgrids and Metal support P1 through P4. The automatic time
 integrator selects LTS-AB3 for standalone domains and LTS-Verlet for
 DGTD subgrids. Use ``g.run(..., gpu=[0])`` for CUDA or omit accelerator
 options for Cython/OpenMP. On Apple Silicon, ``g.run(..., metal=True)``

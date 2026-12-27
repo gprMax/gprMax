@@ -52,7 +52,8 @@ DGTDHPRefinement
 ----------------
 
 ``hp_refinement=True`` is shorthand for ``g.DGTDHPRefinement()``.
-``field_order`` sets the maximum polynomial degree (P1 through P4).
+``field_order`` sets the maximum polynomial degree. Standalone CPU and
+CUDA runs accept P1 through P6. Yee subgrids support P1 through P4.
 Use the following controls to adjust the policy.
 
 .. list-table::
@@ -64,7 +65,7 @@ Use the following controls to adjust the policy.
      - Meaning
    * - ``min_order``
      - ``None``
-     - Automatic selection uses P2 for a P3 or P4 ceiling and P1 otherwise. Explicit maps allow P1 by default.
+     - Automatic selection uses P2 for a P3 through P6 ceiling and P1 otherwise. Explicit maps allow P1 by default.
    * - ``refine_fraction``
      - ``0.2``
      - Fraction of unprotected cells eligible for promotion to the maximum degree, rounded up. A frequency constraint can raise more cells.
@@ -124,6 +125,43 @@ representative run if the first shot illuminates only part of the scene.
 Keep terrain seeds fixed. A remesh can reassign heterogeneous material
 bins because the cell centres move.
 
+Higher orders in smooth regions
+--------------------------------
+
+For a wave crossing a large homogeneous region on a graded mesh, try
+P5 with P6 on the largest smooth elements. To reproduce a geometry-only
+selection on a mesh already known to carry a smooth field, use
+
+.. code-block:: python
+
+   region.add(g.DGTDSolver(
+       field_order=6,
+       hp_refinement=g.DGTDHPRefinement(
+           min_order=5, refine_fraction=1 / 3, pilot=False,
+       ),
+   ))
+
+Leave the pilot enabled if smoothness is unknown. Compare the result
+with uniform P4 and P5 runs over the same physical time. Each P6
+tetrahedron carries 84 nodes, compared with 56 for P5 and 35 for P4.
+The local step limit also falls as the degree rises. A region full of
+tiny protected elements, including PML or feed cells, can set the
+cost of the entire run. Geometry still uses at most cubic maps. The
+port eigenproblem supports orders up to four. Select ``element_order="auto"``
+or an explicit order up to four on a P5 or P6 model.
+
+.. figure:: ../../testing/dgtd/hp_refinement/high-order.png
+   :alt: Field error and CUDA time for uniform and locally promoted orders on a graded cube
+
+   In a smooth cavity mode on 1,296 tetrahedra, both mixed maps had
+   508,032 field unknowns. Putting P6 on the largest third reduced the
+   relative field error from 5.72 × 10⁻⁷ to 7.48 × 10⁻⁸ and took 377 RK
+   steps instead of 513. Uniform P6 had lower error and used 653,184
+   unknowns. The timings exclude setup and file output.
+
+When updating an existing source checkout, rebuild the Cython extensions
+with ``python setup.py build_ext --inplace --force`` before using P5 or P6.
+
 Storage, performance and diagnostics
 -------------------------------------
 
@@ -143,10 +181,19 @@ computed after choosing degrees and before assigning time tiers.
 
 * Standalone 2D time stepping uses a compact sparse operator and compact
   field storage. Assembly still constructs the maximum-order operator.
-* Tetrahedra and coupled grids retain the maximum-order field layout.
-  Standalone native-precision CUDA tetrahedra with reduced cells and
-  no dynamic wall histories pack RK residuals and AB field histories.
-  Mixed precision and dynamic walls use the expanded update.
+* Standalone native-precision CUDA runs on affine tetrahedra store the
+  active fields, rates, RK residual and any AB predictors and histories
+  at their local degree. Each degree has its own Maxwell kernel. Across
+  a degree change, the neighbour trace is oriented and transferred onto
+  the receiving face by interpolation or mass projection. The linear
+  affine flux and this projection commute. PML and incident sheets
+  retain the maximum degree. Dipoles, probes and terminal rows use the
+  same local space as the associated fields.
+* Mapped cells, eigenmode ports, far-field surfaces, snapshots, SAR,
+  radiometry and convergence monitoring use expanded tetrahedral fields.
+  Native CUDA still packs RK residuals and AB histories in these cases
+  when there are no dynamic walls. CPU tetrahedra, coupled regions,
+  mixed precision and dynamic wall histories use expanded fields.
 * CPU and CUDA support the policy in single-process runs. A coupled pilot
   requires one DGTD region. Metal and distributed domain decomposition
   do not support hp. Allow for pilot, assembly and transfer costs when
@@ -175,8 +222,16 @@ field. Explicit policies leave both score arrays at zero.
 ``min_order`` and ``max_order`` are the actual extremes.
 ``active_dofs`` and ``full_dofs`` count field components. The planar
 output also records sparse operator bytes and auxiliary DOFs. Where
-packed CUDA histories are available, ``history_bytes``,
-``full_history_bytes`` and ``transfer_bytes`` give their storage costs.
+packed CUDA histories are available, ``volume_bytes`` and
+``full_volume_bytes`` compare the volume vectors with a uniform
+maximum-degree allocation. These include ``history_bytes`` and
+``full_history_bytes``. In compact mode ``maxwell_table_bytes`` counts
+geometry, index and operator tables, including the face transfer data
+reported as ``transfer_bytes``. In expanded mode ``transfer_bytes``
+counts the history transfer tables. Compact AB runs also report
+``tier_bytes`` for step indices and ``register_bytes`` for fine-to-coarse
+integrals. These counters exclude material, absorber, monitor and
+driver allocations.
 A field pilot adds residuals, jump fractions and sample locations to
 ``mesh_refinement/pass_1`` and any subsequent passes.
 
