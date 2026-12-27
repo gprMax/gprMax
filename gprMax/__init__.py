@@ -30,6 +30,7 @@ from ._version import __version__
 from .dgtd.user_objects import (
     DGTDConvergence,
     DGTDDomain,
+    DGTDHPRefinement,
     DGTDMesh,
     DGTDMeshRefinement,
     DGTDSolver,

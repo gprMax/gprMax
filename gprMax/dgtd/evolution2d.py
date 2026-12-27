@@ -64,15 +64,30 @@ class Evolution2D:
     def __init__(self, op, rates):
         self.op = op
         self.inverse = np.broadcast_to(op.inverse_mass[:, None], (op.k, op.n, 3))
-        curl = op.curl.multiply(self.inverse.ravel()[:, None]).tocsr()
-        loss = np.broadcast_to(op.gamma[:, None], self.inverse.shape).ravel()
+        self.space = None
+        if getattr(op, "hp", None) is not None and op.hp.active:
+            from .hp2d import PlanarSpace
+
+            self.space = PlanarSpace(op)
+            owner = self.space.owner
+            curl = self.space.restrict @ op.curl @ self.space.prolong
+            inverse = op.inverse_mass[owner]
+            loss = op.gamma[owner].ravel()
+        else:
+            owner = np.repeat(np.arange(op.k, dtype=np.int32), op.n)
+            curl = op.curl
+            inverse = self.inverse
+            loss = np.broadcast_to(op.gamma[:, None], self.inverse.shape).ravel()
+        curl = curl.multiply(inverse.ravel()[:, None]).tocsr()
         self.blocks = []
-        self.owners = [np.repeat(np.arange(op.k, dtype=np.int32), op.n * 3)]
-        self.size = op.size
+        self.owners = [np.repeat(owner, 3)]
+        self.size = self.field_size = len(self.owners[0])
         if op.wall_samples:
             from .impedance2d import explicit_histories
 
             feedback, history, owners = explicit_histories(op)
+            if self.space is not None:
+                feedback, history = self.space.walls(feedback, history)
             curl = sparse.hstack((curl, feedback), format="csr")
             self.blocks.append(history)
             self.owners.append(owners)
@@ -92,7 +107,7 @@ class Evolution2D:
         del self.blocks, self.entries
 
     def _allocate(self, field, initial=None):
-        self.owners.append(field // (3 * self.op.n))
+        self.owners.append(self.owners[0][field])
         ids = np.arange(self.size, self.size + len(field), dtype=np.int32)
         self.size += len(field)
         if initial is None:
@@ -112,6 +127,10 @@ class Evolution2D:
         if not len(nodes):
             return
         d = rates.reshape(-1, 2)[nodes].T
+        if self.space is not None:
+            # PML triangles retain their original local nodes and clocks.
+            cells, local = divmod(nodes, self.op.n)
+            nodes = self.space.offsets[cells] + local
         for i, comp in enumerate(self.op.vector):
             field = 3 * nodes + comp
             aux = self._allocate(field, curl[field])
@@ -134,7 +153,11 @@ class Evolution2D:
                     continue
                 material = axes["xyz".index(component[1])]
                 for pe, pp, pu, ue, up, uu in pole_matrices(material):
-                    field = 3 * (cells[:, None] * op.n + np.arange(op.n)).ravel() + i
+                    if self.space is None:
+                        nodes = (cells[:, None] * op.n + np.arange(op.n)).ravel()
+                    else:
+                        nodes = self.space.nodes(cells, op.n)
+                    field = 3 * nodes + i
                     p = self._allocate(field)
                     u = self._allocate(field) if pu else None
                     for column, dp, du in ((field, pe, ue), (p, pp, up), (u, pu, uu)):
@@ -146,8 +169,15 @@ class Evolution2D:
 
     def drive(self, forcing, sources, time):
         """Apply integrated electric and magnetic forcing to physical rows."""
-        rhs = forcing[: self.op.size].reshape(self.inverse.shape)
+        if self.space is None:
+            rhs = forcing[: self.op.size].reshape(self.inverse.shape)
+        else:
+            if not hasattr(self, "_full_rhs"):
+                self._full_rhs = np.empty(self.inverse.shape)
+            rhs = self._full_rhs
         rhs.fill(0)
         for source in sources:
             source.add(rhs, time)
         rhs *= self.inverse
+        if self.space is not None:
+            forcing[: self.field_size] = self.space.restrict @ rhs.ravel()

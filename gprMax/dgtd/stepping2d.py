@@ -82,7 +82,7 @@ class PlanarStepper:
     successive subintervals. Their sum is exactly the ordinary AB3 increment.
     """
 
-    def __init__(self, backend, system, sources, plan, *, lines=None):
+    def __init__(self, backend, system, sources, plan, *, lines=None, expand_samples=False):
         self.system = system
         self.sources = () if hasattr(backend, "planar_sources") else sources
         mixed = mixed_mode(getattr(system, "op", None))
@@ -93,6 +93,8 @@ class PlanarStepper:
         self.tiers = []
         self.terminals = getattr(getattr(plan, "ports", None), "terminals", None)
         if self.terminals:
+            if system.space is not None:
+                system.space.terminals(self.terminals)
             # Terminals always use the fine clock. The free RHS and the
             # voltage projection have their own resident scalar histories.
             self.rk = _Rows(backend, system.matrix, self.state)
@@ -123,12 +125,36 @@ class PlanarStepper:
                     system.op, rows.rhs, sources, lines=lines, ids=rows.ids
                 )
             elif lines and lines.loads:
-                rows.inject = lines.bind(backend, system.op, rows.rhs, ids=rows.ids)
+                rows.inject = lines.bind(
+                    backend,
+                    system.op,
+                    rows.rhs,
+                    ids=rows.ids,
+                    restriction=system.space.restrict if system.space is not None else None,
+                )
 
-    def fields(self):
+        # Modal and surface observers use the common interpolation order.
+        # Receiver-only runs can project directly from the packed state.
+        self.field_state = self.state
+        self.expand = None
+        if system.space is not None and expand_samples:
+            self.field_state = backend.zeros(system.op.size)
+            self.expand = backend.matrix(
+                system.space.prolong, self.state[: system.field_size], self.field_state
+            )
+
+    def fields(self, *, expanded=False):
         op = self.system.op
-        state = self.state if isinstance(self.state, np.ndarray) else self.state.get()
-        return state[: op.size].reshape(op.k, op.n, 3)
+        if self.expand is not None and not expanded:
+            self.expand()
+        state = self.field_state
+        if self.system.space is not None and self.expand is None:
+            state = state[: self.system.field_size]
+            state = self.system.space.prolong @ (
+                state if isinstance(state, np.ndarray) else state.get()
+            )
+        state = state if isinstance(state, np.ndarray) else state.get()
+        return state[: op.size].reshape(op.k, op.n, 3).astype(self.state.dtype, copy=False)
 
     def final_current(self):
         """Use a final zero-duration rate evaluation for hard terminals."""

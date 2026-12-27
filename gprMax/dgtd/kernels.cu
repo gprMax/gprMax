@@ -1,4 +1,103 @@
 /* maxwell.h is prepended by the existing PyCUDA SourceModule compiler. */
+// One block per cell with a shared restriction, or a mapped restriction for
+// each cell. All threads read the old rate before any new value is written.
+__global__ void hp_project(int count, int n, int m, int width, int mapped,
+    const int *cells, const double *up, const double *down, double *rhs)
+{
+    int lane = threadIdx.x, component = lane % width, node = lane / width;
+    int base = cells[blockIdx.x] * n * width;
+    __shared__ double reduced[35 * 6];
+    if (node < m) {
+        const double *row = down + (mapped * blockIdx.x * m + node) * n;
+        double value = 0;
+        for (int j = 0; j < n; ++j)
+            value += row[j] * rhs[base + j * width + component];
+        reduced[lane] = value;
+    }
+    __syncthreads();
+    double value = 0;
+    for (int j = 0; j < m; ++j)
+        value += up[node * m + j] * reduced[j * width + component];
+    rhs[base + lane] = value;
+}
+
+// rules[k] = (packed node offset, active nodes, start of B, start of R).
+// Use only the due tier in AB. RK visits the whole mesh during startup.
+__global__ void hp_update(int count, int n, const int4 *rules, const double *table,
+    double *state, const int *elements, const double *rhs, double *first,
+    double *second, double a, double b, double dt)
+{
+    int cell = elements ? elements[blockIdx.x] : blockIdx.x;
+    int4 r = rules[cell];
+    int lane = threadIdx.x, node = lane / 6, component = lane % 6;
+    int base = cell * n * 6, i = r.x * 6 + lane;
+    if (r.y == n) {
+        // A complete block takes this branch for a full-order cell.
+        int j = base + lane;
+        if (second) {
+            second[i] = first[i];
+            first[i] = state[j];
+            if (dt) state[j] += dt * rhs[j];
+        } else {
+            first[i] = a * first[i] + dt * rhs[j];
+            state[j] += b * first[i];
+        }
+        return;
+    }
+    __shared__ double delta[35 * 6];
+    if (node < r.y) {
+        const double *row = table + r.w + node * n;
+        double rate = 0., value = 0.;
+        for (int j = 0; j < n; ++j) {
+            int p = base + 6 * j + component;
+            if (dt) rate += row[j] * rhs[p];
+            if (second) value += row[j] * state[p];
+        }
+        if (second) {
+            second[i] = first[i];
+            first[i] = value;
+            delta[lane] = dt * rate;
+        } else {
+            first[i] = a * first[i] + dt * rate;
+            delta[lane] = b * first[i];
+        }
+    }
+    __syncthreads();
+    if (!dt) return; // Save endpoint histories before an RK startup step.
+    const double *row = table + r.z + node * r.y;
+    double change = 0.;
+    for (int j = 0; j < r.y; ++j) change += row[j] * delta[6*j + component];
+    state[base + lane] += change;
+}
+
+// The cross-tier predictor writes only requested trace rows. Overwriting
+// other rows would invalidate flux registers of neighbouring receivers.
+__global__ void hp_predict(int count, int n, const int4 *rules, const double *table,
+    const double *state, const double *first, const double *second, double *mean,
+    const int *ids, int cells, int ratio, int phase)
+{
+    int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= count) return;
+    int width = 6 * n;
+    int i = cells ? ids[t / width] * width + t % width : ids[t];
+    int4 r = rules[i / width];
+    int base = 6 * r.x;
+    double u = 0., v = 0.;
+    if (r.y == n) {
+        int j = base + i % width;
+        u = first[j];
+        v = second[j];
+    } else {
+        const double *row = table + r.z + (i % width / 6) * r.y;
+        for (int j = 0; j < r.y; ++j) {
+            int k = base + 6*j + i % 6;
+            u += row[j] * first[k];
+            v += row[j] * second[k];
+        }
+    }
+    mean[i] = dg_ab_mean(state[i], u, v, ratio, phase);
+}
+
 __global__ void planar_ab(int count, const int *ids, double *state, const double *rhs,
                           double *previous, double *older, int stride, int phase, double dt)
 {

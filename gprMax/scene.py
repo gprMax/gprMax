@@ -410,18 +410,21 @@ class Scene:
         try:
             self.validate_subgrids(enabled=config.sim_config.general.get("subgrid", False))
             if self.dgtd_region is not None:
+                from gprMax.dgtd.hp_selection import needs_pilot
+
                 if model.G.is_distributed or config.sim_config.general["solver"] not in (
                     "cpu",
                     "cuda",
                     "metal",
                 ):
                     raise ValueError("DGTD coupling requires a single CPU, CUDA or Metal grid")
+                pilot = any(needs_pilot(r.solver) for r in self.dgtd_regions)
                 if self.additional_dgtd_regions:
-                    if any(r.solver.mesh_refinement for r in self.dgtd_regions):
+                    if pilot:
                         raise ValueError("DGTD pilot refinement requires one coupled region")
                     if getattr(config.sim_config.study, "type", None) == "eigenmode":
                         raise ValueError("EigenmodeStudy requires one coupled DGTD region")
-                if self.dgtd_region.solver.mesh_refinement and not config.sim_config.geometry_only:
+                if pilot and not config.sim_config.geometry_only:
                     from gprMax.dgtd.refinement import pilot_template
 
                     model.G.dgtd_pilot_template = pilot_template(self, config.sim_config.study)

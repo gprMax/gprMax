@@ -393,6 +393,10 @@ def write_preview_2d(
             vtk.add_field_data("cell_role_names", ["Surface", "Physical curve", "Outer boundary"])
             vtk.add_cell_data("Material", groups.astype(np.int32))
             vtk.add_cell_data("TagID", tag_ids.astype(np.int32) + 1)
+            if getattr(op, "hp", None) is not None:
+                from .hp import preview as preview_hp
+
+                preview_hp(vtk, op, counts)
             vtk.add_field_data("gprMax_version", __version__)
             vtk.add_field_data("spatial_dimension", 2)
             vtk.add_field_data("invariant_axis_index", [axis])

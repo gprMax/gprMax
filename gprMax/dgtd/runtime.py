@@ -16,6 +16,8 @@ from .backends import CUDA, field_precision
 from .bulk import bind_yee_material
 from .coupling import YeeCoupling
 from .cuda_graph import capture
+from .hp import bind_projection, configure, write_hp
+from .hp_selection import needs_pilot
 from .mesh_output import MeshOutput
 from .operator import DGOperator, read_mesh
 
@@ -69,10 +71,11 @@ class DGGeometry:
         if hasattr(grid, "dgtd_pilot_targets"):
             return cls(grid, targets=grid.dgtd_pilot_targets)
         geometry = cls(grid)
-        if region.solver.mesh_refinement and not config.sim_config.geometry_only:
+        if needs_pilot(region.solver) and not config.sim_config.geometry_only:
             from .refinement import pilot_settings, refine, subgrid_pilot
 
-            policy, mesh, solver = pilot_settings(region, grid.dgtd.mesh_sizing.max_frequency)
+            sizing = grid.dgtd.mesh_sizing
+            policy, mesh, solver = pilot_settings(region, sizing.max_frequency if sizing else None)
             template = grid.dgtd_pilot_template
             del grid.dgtd_pilot_template
             geometry = refine(
@@ -80,7 +83,7 @@ class DGGeometry:
                 grid.dgtd,
                 geometry,
                 lambda targets: subgrid_pilot(policy, mesh, solver, targets, template),
-                lambda targets: cls(grid, targets=targets),
+                lambda targets, pilot=None: cls(grid, targets=targets, pilot=pilot),
             )
         export_port_fields(
             region.runtime_children,
@@ -92,7 +95,7 @@ class DGGeometry:
         )
         return geometry
 
-    def __init__(self, grid, *, targets=None):
+    def __init__(self, grid, *, targets=None, pilot=None):
         spec = grid.dgtd
         region = grid.dgtd_region
         materials = _local_materials(grid, region)
@@ -115,6 +118,7 @@ class DGGeometry:
         # Preserve impedance indices for the aperture solver and the wall
         # midpoint maps. Interior faces and ideal walls use centered traces.
         op.wall[:, :, 0][(op.plus[:, :, 0] >= -2) & (op.wall[:, :, 0] == 0)] = -1
+        configure(op, region.runtime_children, pilot=pilot)
         self.mesh_output = MeshOutput(
             region.id, mesh, spec, op, materials, grid.surface_impedance_models
         )
@@ -141,7 +145,9 @@ class DGGeometry:
         # All subgrid integrators advance the edge subsystem on the fine clock.
         edge_dt_limit = spec.courant / edge_omega
         op.pml_profiles = Profiles(region.runtime_children)
-        peak, fast = backing_profile(op, region.runtime_children)
+        peak, fast = backing_profile(
+            op, region.runtime_children, protect_apertures=op.hp is not None
+        )
         limit = min(op.dt_limit, edge_dt_limit, backing_jump_limit(op, fast))
         if peak.any():
             limit = min(limit, 1 / peak.max())
@@ -161,6 +167,8 @@ class DGGeometry:
                 objects=region.runtime_children,
                 max_stride=max_stride,
             )
+            if op.hp is not None:
+                self.strides[op.hp.fast] = 1
             span = int(self.strides.max())
             self.steps = ((self.steps + span - 1) // span) * span
             self.dt = grid.dt / (2 * self.steps)
@@ -245,6 +253,7 @@ class DGGeometry:
 
     def write_hdf5(self, group, backend):
         self.mesh_output.write(group)
+        write_hp(group, self.op)
         group.attrs["backend"] = backend
         group.attrs["field_precision"] = field_precision(backend)
         if self.link.storage is not None:
@@ -417,6 +426,8 @@ class DGTDRuntime:
         # Hard terminals need the unconstrained rate even on a nested clock.
         if (not nested and not split_curl) or (self.ports and self.ports.needs_rate):
             self.maxwell = backend.maxwell(op, state, trace, flux, rhs)
+        if not nested or (self.ports and self.ports.needs_rate):
+            self.project_rhs = bind_projection(backend, op, rhs[: op.size], 6)
         if not nested and split_curl:
             curl = split_curl(op, volume, trace, rhs[: op.size], None)
             elements = np.arange(op.k, dtype=np.int32)
@@ -522,6 +533,11 @@ class DGTDRuntime:
                 terminals=self.terminals,
             )
             self.histories.extend(histories)
+            if self.project_rhs:
+                # Include imposed currents in the restricted curl, then solve
+                # the element-local material systems in that same space.
+                magnetic.insert(0, self.project_rhs)
+                electric.insert(0, self.project_rhs)
             if self.sources:
                 magnetic.insert(0, self.sources.magnetic)
                 electric.insert(0, self.sources.electric)
@@ -653,6 +669,8 @@ class DGTDRuntime:
             if self.terminals and self.ports.needs_rate:
                 self.drive()
                 self.maxwell()
+                if self.project_rhs:
+                    self.project_rhs()
                 self.terminals.sample(t, self.instantaneous_drives)
         if self.ntff is not None:
             self.ntff.record(self.native_fields, t)

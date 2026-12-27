@@ -216,6 +216,72 @@ class DGTDMeshRefinement:
 
 
 @dataclass(frozen=True)
+class DGTDHPRefinement:
+    """Static local polynomial degrees, optionally combined with CAD refinement.
+
+    DGTDSolver.field_order is the maximum degree. Pass one integer per
+    physical element or a function from (K, 3) centres in metres to degrees.
+    With orders omitted, pilot=False uses local optical size alone.
+    max_dof_ratio limits field DOFs relative to the maximum-order space.
+    With automatic orders, resolve_frequency requests at least ten
+    polynomial intervals per wavelength at that frequency in Hz.
+    A protect callback can pin extra elements to the maximum degree.
+    """
+
+    min_order: int | None = None
+    orders: object | None = None
+    max_dof_ratio: float = 1.0
+    smoothness_threshold: float = 0.1
+    refine_fraction: float = 0.2
+    pilot: bool = True
+    resolve_frequency: float | None = None
+    protect: object | None = None
+
+    def minimum(self, maximum):
+        """Avoid P1 phase and attenuation errors on automatic P3/P4 runs."""
+        if self.min_order is not None:
+            return int(self.min_order)
+        return 2 if self.orders is None and maximum >= 3 else 1
+
+    def __post_init__(self):
+        if self.min_order is not None and (
+            isinstance(self.min_order, bool)
+            or not isinstance(self.min_order, (int, np.integer))
+            or not 1 <= self.min_order <= 4
+        ):
+            raise ValueError("DGTD hp min_order must be an integer from 1 through 4")
+        if not isinstance(self.pilot, bool):
+            raise TypeError("DGTD hp pilot must be a boolean")
+        if self.protect is not None and not callable(self.protect):
+            raise TypeError("DGTD hp protect requires a callable on element centres")
+        f = self.resolve_frequency
+        if f is not None and (
+            self.orders is not None
+            or isinstance(f, bool)
+            or not isinstance(f, Real)
+            or not np.isfinite(f)
+            or f <= 0
+        ):
+            raise ValueError("DGTD hp resolve_frequency requires automatic orders and positive Hz")
+        for name in ("max_dof_ratio", "refine_fraction", "smoothness_threshold"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, Real) or not 0 < value <= 1:
+                raise ValueError(f"DGTD hp {name} must be in (0, 1]")
+        if self.orders is not None and not callable(self.orders):
+            values = np.asarray(self.orders)
+            if (
+                values.dtype.kind not in "iu"
+                or values.ndim != 1
+                or not values.size
+                or np.any(values < self.minimum(4))
+                or np.any(values > 4)
+                or any(isinstance(v, (bool, np.bool_)) for v in self.orders)
+            ):
+                raise ValueError("DGTD hp orders require integer degrees in [min_order, 4]")
+            object.__setattr__(self, "orders", tuple(map(int, values)))
+
+
+@dataclass(frozen=True)
 class DGTDSolver:
     """Field degree (P1 through P4) and explicit time integration.
 
@@ -229,6 +295,8 @@ class DGTDSolver:
     and reduction arithmetic on CPU or CUDA.
     Set mesh_refinement=True for a short P1 pilot before solving on a
     locally refined CAD mesh, or supply DGTDMeshRefinement for control.
+    hp_refinement=True adds a P2 pilot and selects local field degrees.
+    When both are enabled the same P2 pilot guides both decisions.
     In 3D, receiver_trace="lowest" samples the lowest-numbered tetrahedron
     at a shared trace. "average" uses the same equal weights as a dipole
     in a homogeneous interior, for Rx and RxArray only.
@@ -244,6 +312,7 @@ class DGTDSolver:
     mesh_refinement: bool | DGTDMeshRefinement = False
     receiver_trace: str = "lowest"
     precision: str = "native"
+    hp_refinement: bool | DGTDHPRefinement | None = None
 
     def __post_init__(self):
         if (
@@ -266,6 +335,22 @@ class DGTDSolver:
             )
         if not isinstance(self.mesh_refinement, (bool, DGTDMeshRefinement)):
             raise TypeError("DGTDSolver mesh_refinement requires a bool or DGTDMeshRefinement")
+        hp = self.hp_refinement
+        if isinstance(hp, bool):
+            hp = DGTDHPRefinement() if hp else None
+            object.__setattr__(self, "hp_refinement", hp)
+        if hp is not None:
+            if not isinstance(hp, DGTDHPRefinement):
+                raise TypeError("DGTDSolver hp_refinement requires a bool or DGTDHPRefinement")
+            if hp.minimum(self.field_order) > self.field_order:
+                raise ValueError("DGTD hp min_order cannot exceed field_order")
+            if self.backend == "metal":
+                raise ValueError("DGTD hp refinement requires CPU or CUDA")
+            if hp.orders is not None and not callable(hp.orders):
+                if max(hp.orders) > self.field_order:
+                    raise ValueError("DGTD hp orders cannot exceed field_order")
+                if self.mesh_refinement:
+                    raise ValueError("Use a callable hp order map when remeshing")
         _validate_lts_levels(self.lts_levels)
         _validate_receiver_trace(self.receiver_trace)
         if self.courant is not None:
@@ -605,6 +690,7 @@ class _Region:
             mode=plane,
             virtual_lines=virtual,
             precision=self.solver.precision,
+            hp_refinement=self.solver.hp_refinement,
         )
 
     @property
@@ -639,6 +725,8 @@ class _Region:
         return [obj for obj in self.children if obj not in definitions]
 
     def attach(self, grid, backend, objects, *, host_mode=None):
+        if backend == "metal" and self.solver.hp_refinement is not None:
+            raise ValueError("DGTD hp refinement requires CPU or CUDA")
         requested = self.solver.backend
         if requested == "cython":
             requested = "cpu"

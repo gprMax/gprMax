@@ -365,14 +365,7 @@ class DGOperator:
             control = basis.triangle.coeff @ self.geometry_nodes[cells[:, None], basis.faces[faces]]
             self.scatterer_vertices = control.reshape(-1, 3)
         self.wall_coeff = np.array(self.wall_coeff)
-        # Twice the insphere radius. The affine face factors are twice area / |J|.
-        diameter = 2 / self.faces[:, :, 3].sum(axis=1)
-        speed = np.sqrt(self.medium[:, 0] * self.medium[:, 1])
-        rate = (spec.order + 1) ** 2 * speed / diameter
-        if self.curved is not None:
-            rate[self.curved.ids] *= self.curved.rate_scale
-        rate += self.medium[:, 2:4].max(axis=1)
-        self.dt_limits = spec.courant / (rate + self.bulk.rate)
+        self.dt_limits = self.element_step_limits()
         self.dt_limit = self.dt_limits.min()
         if not np.isfinite(self.dt_limit) or self.dt_limit <= 0 or self.history_size > index_limit:
             raise ValueError("DGTD mesh exceeds numeric or device index limits")
@@ -383,6 +376,19 @@ class DGOperator:
             if name in mesh:
                 digest.update(np.ascontiguousarray(mesh[name]).tobytes())
         self.mesh_hash = digest.hexdigest()
+
+    def element_step_limits(self):
+        """Wave and material limits for the polynomial space of each tetrahedron."""
+        # Twice the insphere radius. The affine face factors are twice area / |J|.
+        diameter = 2 / self.faces[:, :, 3].sum(axis=1)
+        speed = np.sqrt(self.medium[:, 0] * self.medium[:, 1])
+        hp = getattr(self, "hp", None)
+        order = self.spec.order if hp is None else hp.orders
+        rate = (order + 1) ** 2 * speed / diameter
+        if self.curved is not None:
+            rate[self.curved.ids] *= self.curved.rate_scale
+        rate += self.medium[:, 2:4].max(axis=1)
+        return self.spec.courant / (rate + self.bulk.rate)
 
     def prepare_walls(self, dt, abscissae):
         """Exact local ADE propagation for a linearly varying outgoing characteristic.

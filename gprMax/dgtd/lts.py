@@ -5,6 +5,8 @@ from functools import partial
 import numpy as np
 from scipy.linalg import eigvalsh
 
+from .hp import bind_projection
+
 
 def _trace_bound(ref, scales):
     """Upper bound on the face mass relative to the volume mass for each tet.
@@ -52,6 +54,14 @@ def terminal_rates(op, children):
 
 def _physical_trace_bound(op):
     peak = _trace_bound(op.ref, op.faces[:, :, 3])
+    hp = getattr(op, "hp", None)
+    if hp is not None and hp.active:
+        from .reference import ReferenceTet
+
+        for degree in np.unique(hp.orders):
+            if degree < op.spec.order:
+                group = np.flatnonzero(hp.orders == degree)
+                peak[group] = _trace_bound(ReferenceTet(int(degree)), op.faces[group, :, 3])
     if getattr(op, "curved", None) is not None:
         cells = op.curved.ids
         peak[cells] = np.maximum(peak[cells], op.curved.trace_peak)
@@ -295,6 +305,11 @@ def nested_verlet(backend, op, strides, state, rhs, trace, flux, dt, runtime):
             ampere = curl.bind(e_ids, state, boundary, h)
         if stride == 1 and runtime.sources:
             faraday.append(runtime.sources.magnetic)
+        # Element-wise mass projection commutes with the E and H masks.
+        # Restrict each driven curl before the local material solves.
+        project = bind_projection(backend, op, rhs, 6, elements=h_ids)
+        if project:
+            faraday.append(project)
         faraday.extend(magnetic)
         if stride == 1:
             faraday.extend(wall.apply for wall in runtime.walls)
@@ -305,6 +320,9 @@ def nested_verlet(backend, op, strides, state, rhs, trace, flux, dt, runtime):
             ampere.extend((runtime.return_current, runtime.fast_ampere, runtime.edge_update))
             if runtime.sources:
                 ampere.append(runtime.sources.electric)
+        project = bind_projection(backend, op, rhs, 6, elements=e_ids)
+        if project:
+            ampere.append(project)
         ampere.extend(electric)
         if stride == 1 and runtime.terminals:
             ampere.append(runtime.terminals.step)
@@ -346,7 +364,18 @@ class ABStepper:
     """Batch operations on resident buffers. Only shared face traces cross time tiers."""
 
     def __init__(
-        self, backend, op, plan, state, rhs, trace, flux, wall_storage, *, mixed_fields=None
+        self,
+        backend,
+        op,
+        plan,
+        state,
+        rhs,
+        trace,
+        flux,
+        wall_storage,
+        *,
+        mixed_fields=None,
+        packed=None,
     ):
         self.dt = plan.dt
         self.steps = plan.steps
@@ -361,18 +390,21 @@ class ABStepper:
         self.mean = backend.zeros(state.size)
         bind = backend.ab_kernel
         mixed = None
-        if mixed_fields is None:
+        if packed is not None:
+            packed_predict, packed_tier = packed.ab(self.mean)
+            history = None
+        elif mixed_fields is None:
             past1, past2 = backend.zeros(state.size), backend.zeros(state.size)
             history = (state, past1, past2)
         else:
             from .precision import MixedTierHistory
 
-            mixed = MixedTierHistory(
-                backend, mixed_fields, state, rhs, self.mean, op.history_size
-            )
+            mixed = MixedTierHistory(backend, mixed_fields, state, rhs, self.mean, op.history_size)
             history = mixed.wall_history
 
         def predictor(indices, ratio=1):
+            if packed is not None:
+                return packed_predict(indices, ratio)
             if mixed is not None:
                 return mixed.predictor(indices, ratio)
             return bind(
@@ -383,10 +415,10 @@ class ABStepper:
         self.groups = {}
         for stride in map(int, np.unique(plan.strides)):
             group = np.flatnonzero(plan.strides == stride).astype(np.int32)
-            actions = maxwell.bind(
-                group, self.mean, trace, stride * self.dt, history=history
-            )
-            if mixed is not None:
+            actions = maxwell.bind(group, self.mean, trace, stride * self.dt, history=history)
+            if packed is not None:
+                predict, advance = packed_tier(group)
+            elif mixed is not None:
                 dofs = backend.buffer(_components(group, 6 * op.n))
                 predict, advance = mixed.predictor(dofs), mixed.advance(dofs)
             elif hasattr(backend, "ab_tier"):
@@ -395,8 +427,20 @@ class ABStepper:
                 dofs = backend.buffer(_components(group, 6 * op.n))
                 predict = predictor(dofs)
                 advance = bind("ab_advance", dofs.size, "PPPPPd", dofs, state, past1, past2, rhs)
-            self.groups[stride] = predict, actions, advance
             self.save_history[stride] = partial(advance, 0.0)
+            # Consumers append body forces and material rates after this
+            # constructor. Project their sum just before the field update.
+            advance_project = (
+                None if packed is not None else bind_projection(backend, op, rhs, 6, elements=group)
+            )
+            if advance_project is not None:
+
+                def projected(dt, project=advance_project, update=advance):
+                    project()
+                    update(dt)
+
+                advance = projected
+            self.groups[stride] = predict, actions, advance
 
         # A trace node may feed several neighbors at different rates.
         # Give each pair of rates a separate register. Only restore it to

@@ -135,13 +135,42 @@ def _advance(backend, op, medium, children, pml, h5):
         h5["dgtd"].attrs["integration_dt"] = h
     rhs = backend.zeros(op.size)
     mixed_fields = None
+    packed = None
+    hp = getattr(op, "hp", None)
     if mixed_mode(op):
         from .precision import mixed_volume
 
         state, rk, mixed_fields = mixed_volume(backend, op, medium, children, pml, rhs, h5)
+    elif hp is not None and hp.active and isinstance(backend, CUDA) and not op.history_size:
+        # Dynamic impedance kernels read expanded histories at face nodes.
+        from .hp_volume import PackedStages
+
+        state = backend.zeros(op.size)
+        packed = PackedStages(backend, op, state, rhs)
+        rk = packed.rk()
+        if h5 is not None and "dgtd/hp" in h5:
+            histories = 3 if plan else 1
+            h5["dgtd/hp"].attrs.update(
+                history_storage="compact",
+                history_bytes=8 * histories * packed.size,
+                full_history_bytes=8 * histories * op.size,
+                transfer_bytes=packed.table_bytes,
+            )
     else:
         state, residual = backend.zeros(op.size), backend.zeros(op.size)
         rk = backend.integrator(state, residual, rhs)
+    if hp is not None and hp.active and packed is None:
+        from .hp import bind_projection
+
+        project = bind_projection(backend, op, rhs, 6)
+        if project is not None:
+            update = rk
+
+            def rk(a, b, dt):
+                # Includes any source lifts and dispersive currents.
+                project()
+                update(a, b, dt)
+
     waveforms = {wave.ID: wave for wave in medium.waveforms}
     ports = NativePorts(children, op, backend, state, rhs, dt, steps, waveforms, integration_dt=h)
     absorber_nodes = ports.assert_outside_pml(op, pml.node_ids)
@@ -207,7 +236,8 @@ def _advance(backend, op, medium, children, pml, h5):
     bulk = op.bulk.bind(backend, op, state, rhs, plan) if op.bulk.blocks else None
     if plan:
         stepper = ABStepper(
-            backend, op, plan, state, rhs, drive, flux, wall_storage, mixed_fields=mixed_fields
+            backend, op, plan, state, rhs, drive, flux, wall_storage,
+            mixed_fields=mixed_fields, packed=packed,
         )
         pml.bind_ab(backend, op, stepper, plan, rhs)
         for port in ports.modal:
@@ -403,7 +433,7 @@ def _solve(op, medium, children, pml, h5, model_config, solver, *, advance=None)
         context.detach()
 
 
-def _prepare(spec, materials, children, *, cached_mesh=None, targets=None):
+def _prepare(spec, materials, children, *, cached_mesh=None, targets=None, pilot=None):
     """Compile a mesh and its actual integration plan before committing to a solve."""
     medium = copy(materials)
     medium.waveforms = []
@@ -443,6 +473,10 @@ def _prepare(spec, materials, children, *, cached_mesh=None, targets=None):
     op.pml_profiles = profiles = Profiles(children)
     thickness = symmetry.disable_pml(_pml_thickness(children, op), planes)
     pml = NativePML(op, thickness, profile=profiles.default, slabs=slabs(children, profiles))
+    if spec.hp_refinement is not None:
+        from .hp import configure
+
+        configure(op, children, pml.elements, pilot=pilot)
     if len(pml.node_ids):
         lower = op.xyz[: op.physical_count].min(axis=(0, 1)) + pml.thickness[0]
         upper = op.xyz[: op.physical_count].max(axis=(0, 1)) - pml.thickness[1]
@@ -477,6 +511,8 @@ def _prepare(spec, materials, children, *, cached_mesh=None, targets=None):
     if spec.time_integrator != "rk4":
         h = medium.dt / ticks
         strides = dyadic_strides(limits, h, ticks)
+        if getattr(op, "hp", None) is not None:
+            strides[op.hp.fast] = 1
         medium.ab = SimpleNamespace(dt=h, steps=ticks, strides=strides)
     return SimpleNamespace(
         mesh=mesh,
@@ -491,10 +527,12 @@ def _prepare(spec, materials, children, *, cached_mesh=None, targets=None):
 def _refine(region, spec, base, materials, children, model_config, solver):
     from .refinement import Pilot, pilot_objects, pilot_settings, pilot_steps, refine
 
-    policy, mesh, settings = pilot_settings(region, spec.mesh_sizing.max_frequency)
+    frequency = spec.mesh_sizing.max_frequency if spec.mesh_sizing else None
+    policy, mesh, settings = pilot_settings(region, frequency)
     pilot_spec = replace(
         spec,
         order=settings.field_order,
+        hp_refinement=None,
         mesh_sizing=mesh.sizing(None),
         time_integrator="rk4",
         courant=settings.courant,
@@ -517,8 +555,15 @@ def _refine(region, spec, base, materials, children, model_config, solver):
         _solve(plan.op, medium, objects, plan.pml, None, model_config, solver)
         return medium.pilot
 
-    def prepare(targets):
-        return _prepare(spec, materials, children, targets=targets)
+    def prepare(targets, pilot=None):
+        return _prepare(
+            spec,
+            materials,
+            children,
+            targets=targets,
+            cached_mesh=base.mesh if targets is None else None,
+            pilot=pilot,
+        )
 
     return refine(policy, spec, base, simulate, prepare)
 
@@ -538,6 +583,8 @@ def run_domain(scene, model_config, cached_mesh=None, *, mpi_comm=None):
         mode=mode,
     )
     advance = None
+    if spec.hp_refinement is not None and (mpi_comm is not None or solver == "metal"):
+        raise ValueError("DGTD hp refinement requires single-process CPU or CUDA")
     if mpi_comm is not None:
         from .distributed import distributed_advance
 
@@ -585,9 +632,11 @@ def run_domain(scene, model_config, cached_mesh=None, *, mpi_comm=None):
             region, spec, medium, children, model_config, solver, cached_mesh, advance=advance
         )
     children = stepped_objects(children, None, model_config.model_num)
+    from .hp_selection import needs_pilot
+
     plan = _prepare(spec, medium, children, cached_mesh=cached_mesh)
     if (
-        region.solver.mesh_refinement
+        needs_pilot(region.solver)
         and cached_mesh is None
         and not config.sim_config.geometry_only
     ):
@@ -634,6 +683,10 @@ def run_domain(scene, model_config, cached_mesh=None, *, mpi_comm=None):
             h5.attrs.update(dt=medium.dt, Iterations=medium.iterations, Title=medium.title)
             group = h5.create_group("dgtd")
             mesh_output.write(group)
+            if getattr(op, "hp", None) is not None:
+                from .hp import write_hp
+
+                write_hp(group, op)
             op.pml_profiles.write(group, pml.slabs)
             from .symmetry import write_metadata
 

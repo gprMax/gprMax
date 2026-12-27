@@ -15,6 +15,9 @@ import gprMax.config as config
 from .backends import CUDA, OpenMP, field_precision
 from .bulk import _bind_midpoint, _midpoint_coefficients, pole_matrices, yee_material_blocks
 from .coupling2d import YeeCoupling2D
+from .hp import bind_projection, configure, write_hp
+from .hp_coupled import protected_planar
+from .hp_selection import needs_pilot
 from .lts import dyadic_strides
 from .mesh2d import read_mesh_2d, write_mesh_2d, write_preview_2d
 from .operator2d import DGOperator2D
@@ -56,22 +59,23 @@ class DGGeometry2D:
             return cls(grid, targets=grid.dgtd_pilot_targets)
         geometry = cls(grid)
         region = grid.dgtd_region
-        if region.solver.mesh_refinement and not config.sim_config.geometry_only:
+        if needs_pilot(region.solver) and not config.sim_config.geometry_only:
             from .refinement import pilot_settings, subgrid_pilot
             from .refinement2d import refine2d
 
-            policy, mesh, solver = pilot_settings(region, grid.dgtd.mesh_sizing.max_frequency)
+            sizing = grid.dgtd.mesh_sizing
+            policy, mesh, solver = pilot_settings(region, sizing.max_frequency if sizing else None)
             template = grid.dgtd_pilot_template
             del grid.dgtd_pilot_template
-            # The private P1 pilot has no calibrated profile. Keep the
-            # requested P2 matching on the base and every candidate mesh.
+            # A lower-degree pilot may lack a calibrated interface profile.
+            # Keep the requested matching on each production candidate.
             pilot_scene, _ = template
             pilot_scene.dgtd_region.interface_matching = "none"
             geometry = refine2d(
                 policy,
                 geometry,
                 lambda targets: subgrid_pilot(policy, mesh, solver, targets, template),
-                lambda targets: cls(grid, targets=targets),
+                lambda targets, pilot=None: cls(grid, targets=targets, pilot=pilot),
             )
         if config.sim_config.geometry_only and region.runtime_children:
             from .ports2d import Ports2D
@@ -87,7 +91,7 @@ class DGGeometry2D:
             ports.export(config.get_model_config().output_file_path, region_id=region.id)
         return geometry
 
-    def __init__(self, grid, *, targets=None):
+    def __init__(self, grid, *, targets=None, pilot=None):
         spec, region = grid.dgtd, grid.dgtd_region
         materials = _local_materials(grid, region)
         self.mesh = read_mesh_2d(
@@ -111,6 +115,14 @@ class DGGeometry2D:
             _, self.op.guide_rates = pml_profile(
                 self.op, region.runtime_children, np.zeros((2, 3)), virtual_only=True
             )
+        if spec.hp_refinement is not None:
+            configure(
+                self.op,
+                region.runtime_children,
+                pml_elements=np.flatnonzero(self.op.pml_nodes.any(axis=1)),
+                protected=protected_planar(self.op, region.runtime_children),
+                pilot=pilot,
+            )
         self.integrator = spec.time_integrator
         self.refinement = self.native_output = None
         self.native_embedded = {}
@@ -128,6 +140,10 @@ class DGGeometry2D:
         self.link = link = YeeCoupling2D(op, grid)
         edge_limit = spec.courant / link.omega
         self.steps, self.dt, self.strides = _clock(op, grid.dt, edge_limit)
+        if spec.hp_refinement is not None:
+            from .hp2d import pin_terminal_clocks
+
+            pin_terminal_clocks(op, grid.dgtd_region.runtime_children, self.strides)
         self.metadata = dict(
             id=grid.dgtd_region.id,
             time_integrator=self.integrator,
@@ -174,6 +190,7 @@ class DGGeometry2D:
 
     def write_hdf5(self, group, backend):
         write_mesh_2d(group, self.mesh, self.op.wall_models)
+        write_hp(group, self.op)
         group.attrs.update(self.metadata)
         group.attrs.update(backend=backend, field_precision=field_precision(backend))
         if self.link.storage is not None:
@@ -496,7 +513,21 @@ class DGTDRuntime2D:
         source = None
         if self.sources and active.any():
             source = self._source(backend, active, step)
-        if not terminals and source is None and wall is None and hasattr(backend, "planar_shear"):
+        project = None
+        op = self.geometry.op
+        if getattr(op, "hp", None) is not None and op.hp.active:
+            # A slow electric tier can drive magnetic rows across a face.
+            # Include those neighbors as well as any local source rows.
+            touched = (np.diff(matrix.indptr[: op.size + 1]) > 0) | active[: op.size]
+            cells = np.flatnonzero(touched.reshape(op.k, -1).any(axis=1))
+            project = bind_projection(backend, op, self.rhs[: op.size], 3, elements=cells)
+        if (
+            project is None
+            and not terminals
+            and source is None
+            and wall is None
+            and hasattr(backend, "planar_shear")
+        ):
             fused = backend.planar_shear(matrix, self.state, step, materials)
             if fused is not None:
                 return fused
@@ -524,6 +555,8 @@ class DGTDRuntime2D:
             curl()
             if source:
                 source(midpoint)
+            if project:
+                project()
             for solve in solves:
                 solve()
             if terminals:
@@ -604,7 +637,10 @@ class DGTDRuntime2D:
             op = self.geometry.op
             fields = None
             probes = self.monitors[0] if self.monitors else None
-            if self.full_sample or (
+            sample = self.full_sample and (
+                self.pilot is None or self.pilot.needs_fields(self.iteration)
+            )
+            if sample or (
                 probes and self.iteration in probes.snapshots and not probes.device_snapshots
             ):
                 volume = self.volume.get() if self.device else self.volume

@@ -3,7 +3,7 @@
 import json
 import logging
 from copy import copy, deepcopy
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from time import perf_counter
 
 import numpy as np
@@ -11,31 +11,58 @@ from scipy.constants import c, physical_constants
 from scipy.spatial import cKDTree
 
 from .geometry import control_points, map_points
+from .hp_selection import Sensor, automatic_hp
 from .reference import Simplex
-from .user_objects import DGTDMesh, DGTDMeshRefinement
+from .user_objects import DGTDHPRefinement, DGTDMesh, DGTDMeshRefinement
 
 logger = logging.getLogger(__name__)
 Z0 = physical_constants["characteristic impedance of vacuum"][0]
 
 
+@dataclass(frozen=True)
+class _HPPilot(DGTDMeshRefinement):
+    hp: DGTDHPRefinement | None = None
+    remesh: bool = True
+
+
 def pilot_settings(region, frequency):
     """Retain the CAD, material band and coupling constraints on the cheap mesh."""
     policy = region.solver.mesh_refinement
-    if policy is True:
+    if policy is True or not policy:
         policy = DGTDMeshRefinement()
+    hp = automatic_hp(region.solver)
+    if hp:
+        if policy.indicator != "auto":
+            raise ValueError(
+                "Automatic DGTD hp selection requires mesh_refinement indicator='auto'. "
+                "Set DGTDHPRefinement(pilot=False) to keep a P1 derivative indicator."
+            )
+        policy = _HPPilot(
+            **vars(policy),
+            hp=region.solver.hp_refinement,
+            remesh=bool(region.solver.mesh_refinement),
+        )
     degree = region.mesh.geometry_order
-    mesh = DGTDMesh(
-        policy.pilot_preset,
-        max_frequency=frequency,
-        match_yee=region.mesh.match_yee,
-        geometry_order=min(region.solver.field_order, 3) if degree == "auto" else degree,
-    )
+    degree = min(region.solver.field_order, 3) if degree == "auto" else degree
+    if frequency is None:
+        # The coupled pilot goes through make_spec again. Preserve "auto"
+        # on a .msh file to read its actual map, independent of field degree.
+        mesh = DGTDMesh(preset=None, geometry_order=region.mesh.geometry_order)
+    else:
+        mesh = DGTDMesh(
+            policy.pilot_preset,
+            max_frequency=frequency,
+            match_yee=region.mesh.match_yee,
+            geometry_order=degree,
+            terrain_intervals=region.mesh.terrain_intervals,
+        )
     solver = replace(
         region.solver,
-        field_order=1,
+        field_order=2 if hp else 1,
         time_integrator="auto",
         convergence=None,
         mesh_refinement=False,
+        hp_refinement=None,
         courant=min(region.solver.courant or 0.75, 0.75),
     )
     return policy, mesh, solver
@@ -90,7 +117,7 @@ def pilot_steps(policy, objects, xyz, dt, steps):
 
 
 class Pilot:
-    """Stream P1 derivatives at synchronized samples using one accumulator per cell."""
+    """Stream derivative or hp indicators at synchronized samples."""
 
     def __init__(self, policy, op, steps, dt, *, pml=None):
         self.op = op
@@ -108,6 +135,11 @@ class Pilot:
             active[pml.elements] = False
         self.ids = np.flatnonzero(active)
         self.accumulated = np.zeros(len(self.ids))
+        self.hp = getattr(policy, "hp", None)
+        if self.hp is not None:
+            self.method = "hp"
+            self.sensor = Sensor(op, self.ids)
+            return
         self.inverse = op.inverse[self.ids].transpose(0, 2, 1)
         self.curved = getattr(op, "curved", None)
         if self.curved is not None:
@@ -119,7 +151,7 @@ class Pilot:
 
     def bind(self, backend):
         """Keep the CUDA closure on the live solver, never on the returned pilot."""
-        if not hasattr(backend, "gpuarray"):
+        if self.hp is not None or not hasattr(backend, "gpuarray"):
             return self
         from types import SimpleNamespace
         from .cuda_observations import bind_pilot
@@ -135,6 +167,10 @@ class Pilot:
 
     def sample(self, fields, index):
         if index not in self.indices:
+            return
+        if self.hp is not None:
+            self.sensor.sample(fields.get() if hasattr(fields, "get") else fields)
+            self.count += 1
             return
         if hasattr(fields, "bind_pilot"):
             if self.device_sample is None:
@@ -166,6 +202,10 @@ class Pilot:
         self.count += 1
 
     def marks(self, fraction):
+        if self.hp is not None:
+            self.indicators = self.sensor.finish()
+            ranks = self.indicators.h_marks(self.hp.smoothness_threshold, fraction)
+            return self.ids[ranks], self.indicators.residual[ranks]
         tolerance = 1e-10
         if self.device_sample is not None:
             self.accumulated[:] = self.device_sums.get()
@@ -313,9 +353,27 @@ def local_targets(policy, spec, base, pilot, ids, number):
 
 
 def cost(mesh_plan):
-    """Relative cell updates per second of simulated time, accounting for LTS."""
+    """Estimate storage-width weighted updates per second of simulated time.
+
+    An expanded kernel still updates all the nodes of its parent space.
+    This guard excludes extra projection, history and mesh generation costs.
+    """
     strides = mesh_plan.strides
-    updates = mesh_plan.op.k if strides is None else (1.0 / strides).sum()
+    op = mesh_plan.op
+    hp = getattr(op, "hp", None)
+    if strides is not None and getattr(hp, "points", None):
+        from .field_monitors import FieldLocator
+
+        # Binding sources normally happens after candidate admission. Price
+        # the first shot on the same fine tiers as the production update.
+        _, cells, _ = FieldLocator(op).containing(np.asarray(hp.points, dtype=float))
+        strides = strides.copy()
+        strides[cells] = 1
+    if hp is not None and hp.storage == "compact":
+        weights = np.diff(hp.offsets) / op.n
+        updates = weights.sum() if strides is None else (weights / strides).sum()
+    else:
+        updates = op.k if strides is None else (1.0 / strides).sum()
     return float(updates / mesh_plan.dt)
 
 
@@ -326,6 +384,7 @@ def refine(policy, spec, base, simulate, prepare):
     targets = None
     reports = []
     initial_cost = cost(base)
+    indicators = None
     for number in range(policy.max_passes):
         report = dict(accepted=False, pilot_preset=policy.pilot_preset)
         reports.append(report)
@@ -345,6 +404,12 @@ def refine(policy, spec, base, simulate, prepare):
                 marked_centers=_centers(pilot.op, ids),
                 scores=scores,
             )
+            if getattr(policy, "hp", None) is not None:
+                indicators = pilot.indicators
+                report.update(**indicators.report(), hp_pilot_degree=pilot.op.ref.order)
+                if not policy.remesh:
+                    report["reason"] = "hp field selection on fixed mesh"
+                    break
             if not len(ids):
                 report["reason"] = "no localized signal"
                 break
@@ -353,9 +418,11 @@ def refine(policy, spec, base, simulate, prepare):
             if not len(added):
                 report["reason"] = "no nearby PEC edge"
                 break
-            targets = added if targets is None else np.vstack((targets, added))
+            proposed = added if targets is None else np.vstack((targets, added))
             del pilot
-            candidate = prepare(targets)
+            candidate = (
+                prepare(proposed) if indicators is None else prepare(proposed, pilot=indicators)
+            )
             work = cost(candidate) / initial_cost
             report.update(
                 candidate_tetrahedra=candidate.op.k,
@@ -373,12 +440,19 @@ def refine(policy, spec, base, simulate, prepare):
                 report["reason"] = "work budget exceeded"
                 break
             report.update(accepted=True, reason="accepted")
+            targets = proposed
             selected = candidate
         except (ValueError, FloatingPointError, np.linalg.LinAlgError) as exc:
+            if getattr(spec, "hp_refinement", None) is not None:
+                raise
             # A coarse mesh can underresolve an aperture or a short record can
             # miss a source. The requested mesh was successfully built already.
             report["reason"] = f"refinement unavailable: {exc}"
             break
+    if indicators is not None and not reports[-1]["accepted"]:
+        # The h budget only rejects a candidate mesh. Apply the field
+        # decision to the last acceptable geometry and recompute its clocks.
+        selected = prepare(targets, pilot=indicators)
     selected.mesh["refinement"] = dict(
         base_tetrahedra=base.op.k,
         base_dt=base.dt,
@@ -388,7 +462,11 @@ def refine(policy, spec, base, simulate, prepare):
         passes=reports,
     )
     for index, report in enumerate(reports, 1):
-        log = logger.info if report["accepted"] else logger.warning
+        log = (
+            logger.info
+            if report["accepted"] or not getattr(policy, "remesh", True)
+            else logger.warning
+        )
         log("DGTD mesh refinement pass %d: %s", index, report["reason"])
     return selected
 
@@ -401,7 +479,7 @@ def write_report(group, summary):
         for key, value in report.items():
             if isinstance(value, np.ndarray):
                 data = step.create_dataset(key, data=value)
-                if key in ("marked_centers", "targets"):
+                if key in ("marked_centers", "targets", "hp_centers"):
                     data.attrs["units"] = "m"
             else:
                 step.attrs[key] = value
@@ -450,7 +528,7 @@ def subgrid_pilot(policy, mesh, solver, targets, template):
         else:
             from .refinement2d import Pilot2D
 
-            pilot = Pilot2D(op, policy)
+            pilot = Pilot2D(op, policy, steps=steps)
         grid.dgtd_pilot = pilot
         create_solver(model).solve(range(steps))
         return pilot

@@ -110,7 +110,7 @@ class _Stopping(ConvergenceMonitor):
         group.move("field_energy_J", "field_energy_J_per_m")
 
 
-def _prepare(spec, materials, objects, cached=None, targets=None):
+def _prepare(spec, materials, objects, cached=None, targets=None, *, pilot=None):
     medium = copy(materials)
     medium.materials, medium.waveforms = list(materials.materials), []
     if cached is None:
@@ -134,6 +134,15 @@ def _prepare(spec, materials, objects, cached=None, targets=None):
     if op.yee:
         raise ValueError("Standalone DGTD cannot contain a Yee interface")
     widths, rates = pml_profile(op, objects, _pml_thickness(objects, op))
+    if spec.hp_refinement is not None:
+        from .hp import configure
+        from .hp_coupled import protected_planar
+
+        protected = protected_planar(op, objects, terminals=False)
+        hp = configure(
+            op, objects, np.flatnonzero(op.pml_nodes.any(axis=1)), pilot=pilot, protected=protected
+        )
+        hp.storage = "compact"
     limits = op.element_step_limits(rates.sum(axis=2).max(axis=1))
     if spec.time_integrator != "rk4":
         # Bound negative-real damping even when an RK-sized Courant was requested.
@@ -152,6 +161,10 @@ def _prepare(spec, materials, objects, cached=None, targets=None):
             if law.order:
                 law.discretise(dt)  # Check passivity over the warped discrete band.
     strides = None if spec.time_integrator == "rk4" else dyadic_strides(limits, dt, ticks)
+    if spec.hp_refinement is not None:
+        from .hp2d import pin_terminal_clocks
+
+        pin_terminal_clocks(op, objects, strides)
     for obj in objects:
         if isinstance(obj, (multi.Waveform, multi.ExcitationFile)):
             obj.build(medium)
@@ -210,17 +223,42 @@ def _advance(backend, op, medium, objects, plan, h5):
         incident.append(waves)
     if any(port.drive_signals is not None for port in ports.modal):
         incident.append(ports)
-    stepper = PlanarStepper(backend, Evolution2D(op, plan.rates), incident, plan, lines=sources)
+    system = Evolution2D(op, plan.rates)
+    stepper = PlanarStepper(
+        backend,
+        system,
+        incident,
+        plan,
+        lines=sources,
+        expand_samples=bool(ports.modal or waves.monitors or absorption),
+    )
+    if system.space is not None:
+        system.space.release_assembly(incident=incident)
+    if plan.pilot is None and getattr(op, "hp", None) is not None:
+        h5["dgtd/hp"].attrs.update(
+            state_dofs=system.size,
+            auxiliary_dofs=system.size - system.field_size,
+            operator_nnz=system.matrix.nnz,
+            operator_bytes=sum(
+                a.nbytes for a in (system.matrix.indptr, system.matrix.indices, system.matrix.data)
+            ),
+        )
     stopping = None
     if medium.convergence is not None and plan.pilot is None:
         stopping = _Stopping(medium.convergence, op, probes, sources, ports, waves, steps)
-    device = not isinstance(stepper.state, np.ndarray)
+    field_state = stepper.field_state
+    device = not isinstance(field_state, np.ndarray)
     full_sample = not device
-    if device and plan.pilot is not None:
-        full_sample = not plan.pilot.bind_device(stepper.state)
+    if system.space is not None and stepper.expand is None:
+        probes.bind_device(
+            backend, stepper.state[: system.field_size], prolong=system.space.prolong
+        )
+        full_sample = False
+    elif device and plan.pilot is not None:
+        full_sample = not plan.pilot.bind_device(field_state)
     elif device:
-        probes.bind_device(backend, stepper.state)
-        full_sample = not (ports.bind_device(stepper.state) and waves.bind_device(stepper.state))
+        probes.bind_device(backend, field_state)
+        full_sample = not (ports.bind_device(field_state) and waves.bind_device(field_state))
     device_energy = stopping is not None and hasattr(backend, "bind_energy")
     if device_energy:
         stopping.energy = backend.bind_energy(np.arange(op.k), op.mass, 0.5 / op.inverse_mass)
@@ -230,11 +268,14 @@ def _advance(backend, op, medium, objects, plan, h5):
     converged = False
     tic = perf_counter()
     for i in range(steps):
+        if stepper.expand is not None:
+            stepper.expand()
         check = stopping and i and i % stopping.stride == 0
         state = None
         snapshot = i in probes.snapshots and not probes.device_snapshots
-        if full_sample or (check and not device_energy) or snapshot or i + 1 == steps:
-            state = stepper.fields()
+        sample = full_sample and (plan.pilot is None or plan.pilot.needs_fields(i))
+        if sample or (check and not device_energy) or snapshot or i + 1 == steps:
+            state = stepper.fields(expanded=True)
         if plan.pilot is not None:
             plan.pilot.sample(state)
         else:
@@ -242,9 +283,9 @@ def _advance(backend, op, medium, objects, plan, h5):
             ports.sample(state, i)
             waves.sample(state, i)
             for request in absorption:
-                request.sample(stepper.state, i)
+                request.sample(field_state, i)
             if check:
-                converged = stopping.check(i, stepper.state if device_energy else state)
+                converged = stopping.check(i, field_state if device_energy else state)
         if converged or i + 1 == steps:
             if plan.pilot is None:
                 stepper.final_current()
@@ -278,9 +319,15 @@ def _advance(backend, op, medium, objects, plan, h5):
 
 
 def _refine(region, spec, medium, objects, base, model_config, solver):
-    policy, mesh, options = pilot_settings(region, spec.mesh_sizing.max_frequency)
+    frequency = spec.mesh_sizing.max_frequency if spec.mesh_sizing else None
+    policy, mesh, options = pilot_settings(region, frequency)
     pilot_spec = replace(
-        spec, order=1, mesh_sizing=mesh.sizing(None), time_integrator="rk4", courant=options.courant
+        spec,
+        order=options.field_order,
+        hp_refinement=None,
+        mesh_sizing=mesh.sizing(None) if mesh else None,
+        time_integrator="rk4",
+        courant=options.courant,
     )
 
     def simulate(targets):
@@ -290,25 +337,25 @@ def _refine(region, spec, medium, objects, base, model_config, solver):
         plan.medium.iterations = pilot_steps(
             policy, children, plan.op.mesh.vertices, plan.dt, plan.medium.iterations
         )
-        plan.pilot = Pilot2D(plan.op, policy)
+        plan.pilot = Pilot2D(plan.op, policy, steps=plan.medium.iterations)
         _bind(plan, children)
         _solve(plan.op, plan.medium, children, plan, None, model_config, solver, advance=_advance)
         return plan.pilot
 
-    return refine2d(
-        policy, base, simulate, lambda targets: _prepare(spec, medium, objects, targets=targets)
-    )
+    def prepare(targets, pilot=None):
+        cached = base.op.mesh if targets is None else None
+        return _prepare(spec, medium, objects, cached=cached, targets=targets, pilot=pilot)
+
+    return refine2d(policy, base, simulate, prepare)
 
 
 def run_domain_2d(region, spec, medium, children, model_config, solver, cached_mesh, *, advance=None):
     """Build a 2D model, then atomically publish a completed HDF5 solution."""
+    from .hp_selection import needs_pilot
+
     objects = stepped_objects(children, spec.mode, model_config.model_num)
     plan = _prepare(spec, medium, objects, cached_mesh)
-    if (
-        region.solver.mesh_refinement
-        and cached_mesh is None
-        and not config.sim_config.geometry_only
-    ):
+    if needs_pilot(region.solver) and cached_mesh is None and not config.sim_config.geometry_only:
         plan = _refine(region, spec, medium, objects, plan, model_config, solver)
         plan.op.mesh.refinement = plan.refinement
     op, medium = plan.op, plan.medium
@@ -339,6 +386,10 @@ def run_domain_2d(region, spec, medium, children, model_config, solver, cached_m
             )
             group = h5.create_group("dgtd")
             write_mesh_2d(group, op.mesh, op.wall_models)
+            if getattr(op, "hp", None) is not None:
+                from .hp import write_hp
+
+                write_hp(group, op)
             op.pml_profiles.write(group, op.pml_slabs)
             backend = {"cpu": "OpenMP", "cuda": "CUDA", "metal": "Metal"}[solver]
             group.attrs.update(

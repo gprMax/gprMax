@@ -236,7 +236,7 @@ class _PortGeometry:
         self.pml = NativePML(op, widths, elements=backing, **options)
 
 
-def backing_profile(op, objects):
+def backing_profile(op, objects, *, protect_apertures=False):
     """Peak directional damping per element and the guide synchronization mask."""
     peak = np.zeros(op.k)
     fast = np.zeros(op.k, bool)
@@ -246,6 +246,23 @@ def backing_profile(op, objects):
             np.maximum(peak, layout.pml.peak, out=peak)
             fast[layout.elements] = True
             fast[layout.reference[0]] = True
+            if protect_apertures and obj.kwargs.get("open_aperture"):
+                # An open port has no backing volume. Reserve both traces
+                # of the aperture, its verification cuts and any launch
+                # sheet, even before the first excitation in a port study.
+                lo, hi = np.sort(layout.corners, axis=0)
+                sign = 1 if layout.direction == "+" else -1
+                direction = np.eye(3)[layout.axis] * sign
+                tol = np.max(hi - lo) * 1e-8
+                k, f, _ = layout.reference
+                fast[_open_cells(op, k, f)] = True
+                for _, lower, upper in padded_windows(lo, hi):
+                    k, f, _ = _trace(op, lower, upper, direction, tol)
+                    fast[_open_cells(op, k, f)] = True
+                if layout.launch_offset:
+                    shift = layout.launch_offset * direction
+                    k, f, _ = _trace(op, lo - shift, hi - shift, direction, tol)
+                    fast[_open_cells(op, k, f)] = True
     return peak, fast
 
 

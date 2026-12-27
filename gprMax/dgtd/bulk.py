@@ -292,6 +292,33 @@ class BulkMedia:
     def inverse_mass(self, elements):
         return self.inverse_by_group[self.groups[elements]]
 
+    def _inverse_wavelength(self, group, f):
+        axes = self.axes[group]
+        er = np.maximum.reduce(
+            [
+                abs(complex_relative_permittivity(m, f))
+                if m.se or getattr(m, "poles", 0)
+                else np.full_like(f, m.er)
+                for m in axes
+            ]
+        )
+        mr = np.maximum.reduce(
+            [
+                abs(complex_relative_permeability(m, f)) if m.sm else np.full_like(f, m.mr)
+                for m in axes
+            ]
+        )
+        return f * np.sqrt(self.eps0 * self.mu0 * er * mr)
+
+    def required_orders(self, op, frequency):
+        """Minimum degree for ten polynomial intervals at one requested frequency."""
+        lengths = _element_lengths(op)
+        for group in np.unique(self.groups):
+            lengths[self.groups == group] *= self._inverse_wavelength(
+                group, np.array([frequency], dtype=float)
+            )[0]
+        return np.ceil(10 * lengths)
+
     def wavelength_resolution(self, op, frequencies, *, return_limiting=False):
         """Conservative polynomial intervals per shortest wavelength over the mesh."""
         frequencies = np.asarray(frequencies, dtype=float)
@@ -303,24 +330,14 @@ class BulkMedia:
             return (result, limiting.astype(str)) if return_limiting else result
         lengths = _element_lengths(op)
         order = int(op.ref.powers[0].sum())
+        hp = getattr(op, "hp", None)
+        if hp is not None and hp.active:
+            # Maximise h / p over the actual elements, including stretched cells.
+            lengths = lengths / hp.orders
+            order = 1
         for group in np.unique(self.groups):
-            axes = self.axes[group]
-            er = np.maximum.reduce(
-                [
-                    abs(complex_relative_permittivity(m, f))
-                    if m.se or getattr(m, "poles", 0)
-                    else np.full_like(f, m.er)
-                    for m in axes
-                ]
-            )
-            mr = np.maximum.reduce(
-                [
-                    abs(complex_relative_permeability(m, f)) if m.sm else np.full_like(f, m.mr)
-                    for m in axes
-                ]
-            )
             h = lengths[self.groups == group].max()
-            resolution = order / (h * f * np.sqrt(self.eps0 * self.mu0 * er * mr))
+            resolution = order / (h * self._inverse_wavelength(group, f))
             resolution = np.where(np.isfinite(resolution), resolution, 0)
             if return_limiting:
                 limiting[positive] = np.where(

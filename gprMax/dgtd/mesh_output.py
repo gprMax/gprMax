@@ -176,6 +176,10 @@ class MeshOutput:
             vtk.add_field_data("cell_role_names", ["Volume", "Physical surface", "Outer boundary"])
             vtk.add_cell_data("Material", material_ids[groups])
             vtk.add_cell_data("TagID", groups + 1)
+            if getattr(self.op, "hp", None) is not None:
+                from .hp import preview
+
+                preview(vtk, self.op, counts)
             vtk.add_field_data("gprMax_version", __version__)
             vtk.add_field_data("geometry_order", self.metadata["geometry_order"])
             vtk.add_field_data("material_ids", list(materials))

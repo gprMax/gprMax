@@ -146,6 +146,7 @@ class _RegionSpec:
     receiver_trace: str = "lowest"
     virtual_lines: dict = field(default_factory=dict)
     precision: str = "native"
+    hp_refinement: object | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "origin", _geometry_origin(self.origin))

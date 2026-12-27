@@ -93,7 +93,7 @@ class LineSources:
             if start <= time <= stop:
                 rhs[ids, :, component] -= weight * wave.calculate_value(time - start, self.dt)
 
-    def bind(self, backend, op, rhs, *, ids=None, active=None):
+    def bind(self, backend, op, rhs, *, ids=None, active=None, restriction=None):
         """Bind loads to a compact standalone tier or an interleaved Verlet shear."""
         from .native_ports import _lift, _row
 
@@ -105,9 +105,11 @@ class LineSources:
             if active is not None:
                 values *= active[dofs]
             row = _row(dofs, values, op.size)
+            if restriction is not None:
+                row = (row @ restriction.T).tocsr()
             if ids is not None:
                 # Sorted field rows precede all auxiliary rows in each tier.
-                row = row[:, ids[ids < op.size]]
+                row = row[:, ids[ids < row.shape[1]]]
             if row.nnz:
                 loads.append((_lift(backend, rhs, row), wave, start, stop))
 
@@ -190,21 +192,29 @@ class FieldMonitors2D:
     def device_snapshots(self):
         return self.snapshot_state is not None
 
-    def bind_device(self, backend, state):
+    def bind_device(self, backend, state, *, prolong=None):
         """Record resident field projections, transferring only completed traces."""
+        from scipy import sparse
+
         from .native_ports import _Projection, _row
+
+        def project(source, rows):
+            if prolong is not None:
+                rows = list(sparse.vstack(rows, format="csr") @ prolong)
+            return _Projection(backend, source, rows, len(self.data))
 
         if self.snapshots and hasattr(state, "interpolate_snapshot"):
             self.snapshot_state = state
         if self.receivers:
             rows = []
+            size = state.size if prolong is None else self.op.size
             for cell, weight in zip(self.cells, self.weights):
                 nodes = 3 * (cell * self.op.n + np.arange(self.op.n))
-                rows.extend(_row(nodes + c, weight, state.size) for c in range(3))
-            self.projection = _Projection(backend, state, rows, len(self.data))
+                rows.extend(_row(nodes + c, weight, size) for c in range(3))
+            self.projection = project(state, rows)
         if self.current_rows:
-            self.current_projection = _Projection(
-                backend, state[:self.op.size], list(self.current_rows.values()), len(self.data)
+            self.current_projection = project(
+                state[: self.op.size], list(self.current_rows.values())
             )
 
     def read(self, start, stop):

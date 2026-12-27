@@ -7,6 +7,7 @@ for TM (S=Ew), -1 for TE (S=Hw). Assemble once in physical SI coordinates.
 """
 
 from dataclasses import replace
+from functools import cached_property
 
 import numpy as np
 from scipy.sparse import coo_matrix
@@ -143,7 +144,6 @@ class DGOperator2D:
         self.uv = self.map(self.ref.nodes)[0]
         self.plus, self.other, self.walls = _topology(mesh)
         self.wall_models = _impedances(self.walls, spec.boundaries, wall_models)
-        self.wall_samples = []
         self.yee = [edge for edge, tag in self.walls.items() if tag == "yee"]
         self.centered = spec.time_integrator in SUBGRID_INTEGRATORS
         self.pml_nodes = np.zeros((self.k, self.n), bool)
@@ -165,7 +165,8 @@ class DGOperator2D:
         )
         self.gamma = self.inverse_mass * losses[self.bulk.groups][:, ids]
         self.impedance = self.medium[:, 4] if self.tm else 1 / self.medium[:, 4]
-        self._assemble()
+        # Assembly also supplies the physical masses, perimeter and wall samples.
+        _ = self.curl
         self.wall_rate = wall_rates(self) if self.wall_samples and not self.centered else None
         self.dt_limits = self.element_step_limits()
         self.dt_limit = self.dt_limits.min()
@@ -222,8 +223,10 @@ class DGOperator2D:
             gradient.append(sign * self.mass_inverse @ (basis.T @ (weight[:, None] * physical)))
         return gradient
 
-    def _assemble(self):
-        """Combine volume derivatives with lifted edge corrections in interleaved order."""
+    @cached_property
+    def curl(self):
+        """Assemble the common-order curl, which hp can drop after projection."""
+        self.wall_samples = []
         du, dv = self._volume()
         scalar, (u, v) = self.scalar, self.vector
         rows, cols, values = [], [], []
@@ -261,11 +264,12 @@ class DGOperator2D:
                 add(-block, node[:, face], out, source)
                 block[neighbor < 0] = 0
                 add(block, columns, out, source)
-        self.curl = coo_matrix(
+        matrix = coo_matrix(
             (np.concatenate(values), (np.concatenate(rows), np.concatenate(cols))),
             shape=(self.size, self.size),
         ).tocsr()
-        self.curl.eliminate_zeros()
+        matrix.eliminate_zeros()
+        return matrix
 
     def _flux(self, face, tangent, right):
         """Map jumps (exterior minus interior) to the signed scalar/vector fluxes.
@@ -312,7 +316,8 @@ class DGOperator2D:
         area = self.mass.sum(axis=(1, 2))
         # Inradius = 2A/L. The degree-dependent edge trace constant on the
         # unit triangle is (p+1)(p+2). Account for local metric distortion.
-        p = self.ref.order
+        hp = getattr(self, "hp", None)
+        p = self.ref.order if hp is None else hp.orders
         rate = speed * self.perimeter / (2 * area) * ((p + 1) * (p + 2) / 2)
         if self.geometry_order > 1:
             _, jac = self.map(quadrature(2, 2 * self.geometry_order)[0])
