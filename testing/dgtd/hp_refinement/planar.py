@@ -25,8 +25,8 @@ from gprMax.materials import Material
 from gprMax.mode2d import mode2d_geometry
 
 
-def build(x, y, family, degrees, method):
-    """Unit epsilon and mu. Two degree zones divide the mesh at its middle column."""
+def build(x, y, family, degrees, method, *, policy=None, pilot=None):
+    """Unit epsilon and mu, with an automatic policy or two explicit degree zones."""
     u, v = np.meshgrid(x, y)
     ids = np.arange(u.size).reshape(u.shape)
     a, b, c, d = (i.ravel() for i in (ids[:-1, :-1], ids[:-1, 1:], ids[1:, :-1], ids[1:, 1:]))
@@ -42,8 +42,9 @@ def build(x, y, family, degrees, method):
         edge_group=["pec"] * len(border),
         tri_group=["free_space"] * len(tri),
     )
-    policy = None
     if degrees[0] != degrees[1]:
+        if policy is not None:
+            raise ValueError("Use equal ceilings with an automatic hp policy")
         policy = DGTDHPRefinement(orders=lambda r: np.where(r[:, 0] < x[len(x) // 2], *degrees))
     spec = _RegionSpec(
         None,
@@ -51,12 +52,13 @@ def build(x, y, family, degrees, method):
         order=max(degrees),
         courant=0.5 if method == "rk4" else 0.25,
         time_integrator=method,
+        lts_levels=3,
         mode=mode2d_geometry("2D " + family + "z"),
         bounds=((x[0], y[0], 0), (x[-1], y[-1], np.inf)),
         hp_refinement=policy,
     )
     op = DGOperator2D(mesh, spec, [Material(0, "free_space")], {}, 1.0, 1.0)
-    configure(op, [])
+    configure(op, [], pilot=pilot)
     return Evolution2D(op, np.zeros_like(op.uv))
 
 
@@ -87,18 +89,21 @@ def advance(system, initial, steps, dt, strides, threads):
     return quarter, stepper.fields(), energy
 
 
-def cavity_modes(family, xy):
+def cavity_modes(family, xy, mode=(1, 1)):
+    """Exact nodal fields at time zero and a quarter period in a PEC square."""
+    m, n = mode
     x, y = np.pi * xy.transpose(2, 0, 1)
+    x, y = m * x, n * y
     z = np.zeros_like(x)
     sincos = np.sin(x) * np.cos(y)
     cossin = np.cos(x) * np.sin(y)
     if family == "TM":
         a = [np.sin(x) * np.sin(y), z, z]
-        b = [z, -sincos, cossin]
+        b = [z, -n * sincos, m * cossin]
     else:
         a = [z, z, np.cos(x) * np.cos(y)]
-        b = [-cossin, sincos, z]
-    return np.stack(a, axis=-1), np.stack(b, axis=-1) / np.sqrt(2)
+        b = [-n * cossin, m * sincos, z]
+    return np.stack(a, axis=-1), np.stack(b, axis=-1) / np.hypot(m, n)
 
 
 def cavity(n, family, method, threads, *, high_order=False):

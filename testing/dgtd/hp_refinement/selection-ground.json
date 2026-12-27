@@ -1,0 +1,219 @@
+{
+  "reference": "results/ground/echoes.csv, reference_V_per_m",
+  "gate_ns": [
+    1.6,
+    2.5
+  ],
+  "p4_check_relative_l2": 0.00019466275939459654,
+  "uniform_p3_relative_l2": 0.0019012697462611132,
+  "p": {
+    "legacy": {
+      "relative_l2_vs_p4": 0.003449846270968519,
+      "pre_echo_rms_V_per_m": 1.748869602210644,
+      "paired_time_s": 18.55348912253976,
+      "runs": {
+        "absent": {
+          "gmsh": "4.15.2",
+          "backend": "OpenMP",
+          "mesh_sha256": "3112080aba1e09fc26883a3bdaa31a5f993330aaf39ea0072597b1d2789bd2a0",
+          "triangles": 412,
+          "degree_counts": [
+            0,
+            115,
+            297,
+            0
+          ],
+          "field_dofs": 10980,
+          "integration_dt_ps": 0.2818733738074588,
+          "sample_dt_ps": 2.2549869904596704,
+          "time_loop_s": 5.784819506108761,
+          "total_s": 9.540519025176764,
+          "refinement_s": 2.376834474503994,
+          "remeshed": false,
+          "decision": "hp field selection on fixed mesh",
+          "marked": 1
+        },
+        "present": {
+          "gmsh": "4.15.2",
+          "backend": "OpenMP",
+          "mesh_sha256": "e8e7420cab7a95da51859a48b950429dd53137ac860a5341de7e27979b24d1f6",
+          "triangles": 456,
+          "degree_counts": [
+            0,
+            140,
+            316,
+            0
+          ],
+          "field_dofs": 12000,
+          "integration_dt_ps": 0.2818733738074588,
+          "sample_dt_ps": 2.2549869904596704,
+          "time_loop_s": 6.083921384066343,
+          "total_s": 9.012970097362995,
+          "refinement_s": 2.17223634198308,
+          "remeshed": false,
+          "decision": "hp field selection on fixed mesh",
+          "marked": 1
+        }
+      }
+    },
+    "cost": {
+      "relative_l2_vs_p4": 0.003339427818809983,
+      "pre_echo_rms_V_per_m": 1.6153745684127139,
+      "paired_time_s": 18.015674401074648,
+      "runs": {
+        "absent": {
+          "gmsh": "4.15.2",
+          "backend": "OpenMP",
+          "mesh_sha256": "3112080aba1e09fc26883a3bdaa31a5f993330aaf39ea0072597b1d2789bd2a0",
+          "triangles": 412,
+          "degree_counts": [
+            0,
+            117,
+            295,
+            0
+          ],
+          "field_dofs": 10956,
+          "integration_dt_ps": 0.2818733738074588,
+          "sample_dt_ps": 2.2549869904596704,
+          "time_loop_s": 5.798779908567667,
+          "total_s": 8.83241806551814,
+          "refinement_s": 2.165122363716364,
+          "remeshed": false,
+          "decision": "hp field selection on fixed mesh",
+          "marked": 1,
+          "predicted_work_over_legacy_on_this_mesh": 0.9997597308986066
+        },
+        "present": {
+          "gmsh": "4.15.2",
+          "backend": "OpenMP",
+          "mesh_sha256": "e8e7420cab7a95da51859a48b950429dd53137ac860a5341de7e27979b24d1f6",
+          "triangles": 456,
+          "degree_counts": [
+            0,
+            140,
+            316,
+            0
+          ],
+          "field_dofs": 12000,
+          "integration_dt_ps": 0.2818733738074588,
+          "sample_dt_ps": 2.2549869904596704,
+          "time_loop_s": 6.030079640448093,
+          "total_s": 9.183256335556507,
+          "refinement_s": 2.174971230328083,
+          "remeshed": false,
+          "decision": "hp field selection on fixed mesh",
+          "marked": 1,
+          "predicted_work_over_legacy_on_this_mesh": 1.0
+        }
+      }
+    },
+    "cost_vs_legacy_relative_l2": 0.0006990052887129788,
+    "legacy_vs_archive_relative_l2": 1.2367297768654264e-10,
+    "same_meshes": true
+  },
+  "hp": {
+    "legacy": {
+      "relative_l2_vs_p4": 0.007582587479654151,
+      "pre_echo_rms_V_per_m": 0.29745061066895023,
+      "paired_time_s": 20.534407019615173,
+      "runs": {
+        "absent": {
+          "gmsh": "4.15.2",
+          "backend": "OpenMP",
+          "mesh_sha256": "3a9331f70a41b3f80293432666515d4bb1014fb2b27c2fd7da7ff40f16b3525e",
+          "triangles": 446,
+          "degree_counts": [
+            0,
+            139,
+            307,
+            0
+          ],
+          "field_dofs": 11712,
+          "integration_dt_ps": 0.2818733738074588,
+          "sample_dt_ps": 2.2549869904596704,
+          "time_loop_s": 5.944519627839327,
+          "total_s": 9.550113681703806,
+          "refinement_s": 2.92093887925148,
+          "remeshed": true,
+          "decision": "accepted",
+          "marked": 4
+        },
+        "present": {
+          "gmsh": "4.15.2",
+          "backend": "OpenMP",
+          "mesh_sha256": "a198a7e380589415d77dd1fabf03df83a22c52039aee15ecb068fa8ef8745e0f",
+          "triangles": 474,
+          "degree_counts": [
+            0,
+            157,
+            317,
+            0
+          ],
+          "field_dofs": 12336,
+          "integration_dt_ps": 0.28458844133099825,
+          "sample_dt_ps": 2.276707530647986,
+          "time_loop_s": 5.960669841617346,
+          "total_s": 10.984293337911367,
+          "refinement_s": 4.048583138734102,
+          "remeshed": true,
+          "decision": "accepted",
+          "marked": 4
+        }
+      }
+    },
+    "cost": {
+      "relative_l2_vs_p4": 0.006893115932397021,
+      "pre_echo_rms_V_per_m": 0.28909456633886393,
+      "paired_time_s": 21.016957242041826,
+      "runs": {
+        "absent": {
+          "gmsh": "4.15.2",
+          "backend": "OpenMP",
+          "mesh_sha256": "3a9331f70a41b3f80293432666515d4bb1014fb2b27c2fd7da7ff40f16b3525e",
+          "triangles": 446,
+          "degree_counts": [
+            0,
+            143,
+            303,
+            0
+          ],
+          "field_dofs": 11664,
+          "integration_dt_ps": 0.2818733738074588,
+          "sample_dt_ps": 2.2549869904596704,
+          "time_loop_s": 5.969590686261654,
+          "total_s": 9.664913278073072,
+          "refinement_s": 2.9611180387437344,
+          "remeshed": true,
+          "decision": "accepted",
+          "marked": 4,
+          "predicted_work_over_legacy_on_this_mesh": 0.9995451444166477
+        },
+        "present": {
+          "gmsh": "4.15.2",
+          "backend": "OpenMP",
+          "mesh_sha256": "a198a7e380589415d77dd1fabf03df83a22c52039aee15ecb068fa8ef8745e0f",
+          "triangles": 474,
+          "degree_counts": [
+            0,
+            157,
+            317,
+            0
+          ],
+          "field_dofs": 12336,
+          "integration_dt_ps": 0.28458844133099825,
+          "sample_dt_ps": 2.276707530647986,
+          "time_loop_s": 6.08260552585125,
+          "total_s": 11.352043963968754,
+          "refinement_s": 4.058649070560932,
+          "remeshed": true,
+          "decision": "accepted",
+          "marked": 4,
+          "predicted_work_over_legacy_on_this_mesh": 1.0
+        }
+      }
+    },
+    "cost_vs_legacy_relative_l2": 0.0022696548621623782,
+    "legacy_vs_archive_relative_l2": 1.2488350868387014e-10,
+    "same_meshes": true
+  }
+}

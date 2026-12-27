@@ -50,28 +50,34 @@ def cube(n, order):
     return DGOperator(mesh, spec, [Material(0, "air")], {}, 1.0, 1.0)
 
 
-def exact(xyz, angle):
+def exact(xyz, angle, m=1):
     x, y, _ = (np.pi * xyz).transpose(2, 0, 1)
+    x = m * x
     fields = np.zeros((*x.shape, 6))
     fields[..., 2] = np.sin(x) * np.sin(y) * np.cos(angle)
-    fields[..., 3] = -np.sin(x) * np.cos(y) * np.sin(angle) / np.sqrt(2)
-    fields[..., 4] = np.cos(x) * np.sin(y) * np.sin(angle) / np.sqrt(2)
+    fields[..., 3] = -np.sin(x) * np.cos(y) * np.sin(angle) / np.sqrt(m * m + 1)
+    fields[..., 4] = m * np.cos(x) * np.sin(y) * np.sin(angle) / np.sqrt(m * m + 1)
     return fields
 
 
-def _advance_cpu(op, initial, steps, dt):
+def _advance_cpu(op, initial, steps, dt, *, sensor=None):
     backend = OpenMP(1)
     state = initial.flatten()
     rhs, residual = np.empty_like(state), np.zeros_like(state)
     action = backend.maxwell(op, state, np.zeros(1), np.zeros(24 * op.k * op.nf), rhs)
     project = bind_projection(backend, op, rhs, 6)
     stage = backend.integrator(state, residual, rhs)
-    for _ in range(steps):
+    if sensor is not None:
+        samples = set(np.linspace(0, steps, min(33, steps + 1), dtype=int))
+        sensor.sample(state)
+    for i in range(steps):
         for a, b in zip(RK_A, RK_B):
             action()
             if project:
                 project()
             stage(a, b, dt)
+        if sensor is not None and i + 1 in samples:
+            sensor.sample(state)
     return state, {}
 
 
@@ -95,20 +101,27 @@ def run(n, policy, substeps, *, advance=_advance_cpu):
             ids = rank[: op.k // 3] if policy.startswith("small") else rank[-op.k // 3 :]
             degrees[ids] = high
             op.spec.hp_refinement = g.DGTDHPRefinement(orders=degrees)
-        hp = configure(op, [])
+        configure(op, [])
+    return evaluate(op, n, policy, substeps, advance=advance)
+
+
+def evaluate(op, n, policy, substeps, *, advance=_advance_cpu, m=1):
+    """Integrate a configured space and evaluate the TM(m,1,0) field by quadrature."""
+    high = op.spec.order
+    hp = getattr(op, "hp", None)
     x, w = quadrature(3, max(12, 2 * high + 4))
     weights = w[None, :] / np.abs(np.linalg.det(op.inverse))[:, None]
     basis = op.ref.basis(x)
-    initial = np.linalg.solve(op.ref.mass, basis.T * w) @ exact(x @ op.xyz, 0.0)
-    if mixed:
+    initial = np.linalg.solve(op.ref.mass, basis.T * w) @ exact(x @ op.xyz, 0.0, m)
+    if hp is not None:
         for block in hp.blocks:
             initial[block.cells] = block.B @ (block.R @ initial[block.cells])
-    t = 1 / (2 * np.sqrt(2))
+    t = 1 / (2 * np.sqrt(m * m + 1))
     steps = int(np.ceil(t / op.dt_limit)) * substeps
     dt = t / steps
     state, measurements = advance(op, initial, steps, dt)
     end = basis @ state.reshape(op.k, op.n, 6)
-    reference = exact(x @ op.xyz, np.pi / 2)
+    reference = exact(x @ op.xyz, np.pi / 2, m)
 
     def norm2(values):
         return np.sum(weights * (values * values).sum(axis=2))
@@ -119,7 +132,7 @@ def run(n, policy, substeps, *, advance=_advance_cpu):
         substeps=substeps,
         steps=steps,
         tetrahedra=op.k,
-        active_dofs=hp.offsets[-1] * 6 if mixed else op.size,
+        active_dofs=hp.offsets[-1] * 6 if hp is not None else op.size,
         field_error=np.sqrt(norm2(end - reference) / norm2(reference)),
         energy_ratio=norm2(end) / norm2(basis @ initial),
         **measurements,

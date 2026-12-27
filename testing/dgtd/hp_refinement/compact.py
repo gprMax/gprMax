@@ -9,6 +9,7 @@ including mesh, face and transfer tables, excluding driver and graph memory.
 import argparse
 import csv
 import sys
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -133,24 +134,25 @@ def compare(op, low, placement, steps, repeats):
     )
 
 
+def advance_cuda(op, initial, steps, dt, *, repeats):
+    hp = getattr(op, "hp", None)
+    if hp is not None:
+        packed = np.empty((hp.offsets[-1], 6))
+        for p in np.unique(hp.orders):
+            cells = np.flatnonzero(hp.orders == p)
+            if p == op.spec.order:
+                values = initial[cells]
+            else:
+                values = transfer(3, int(p), op.spec.order)[1] @ initial[cells]
+            packed[hp.offsets[cells, None] + np.arange(values.shape[1])] = values
+        initial = packed
+    final, ms, size, graph = solve(op, initial.ravel(), hp is not None, steps, repeats, dt)
+    return final, dict(loop_ms=ms * steps, array_bytes=size, graph=graph, repeats=repeats)
+
+
 def cavity(sizes, repeats):
     """Run the uniform and mixed layouts for exactly a quarter period."""
-
-    def advance(op, initial, steps, dt):
-        hp = getattr(op, "hp", None)
-        if hp is not None:
-            packed = np.empty((hp.offsets[-1], 6))
-            for p in np.unique(hp.orders):
-                cells = np.flatnonzero(hp.orders == p)
-                if p == op.spec.order:
-                    values = initial[cells]
-                else:
-                    values = transfer(3, int(p), op.spec.order)[1] @ initial[cells]
-                packed[hp.offsets[cells, None] + np.arange(values.shape[1])] = values
-            initial = packed
-        final, ms, size, graph = solve(op, initial.ravel(), hp is not None, steps, repeats, dt)
-        return final, dict(loop_ms=ms * steps, array_bytes=size, graph=graph, repeats=repeats)
-
+    advance = partial(advance_cuda, repeats=repeats)
     for n in sizes:
         for policy in ("P3", "P4", "P5", "P6", "large45", "small56", "large56", "auto36", "auto46"):
             yield run(n, policy, 1, advance=advance)

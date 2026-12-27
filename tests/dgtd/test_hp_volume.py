@@ -21,7 +21,9 @@ def _run(
     scene.add(g.TimeWindow(iterations=iterations))
     domain = g.DGTDDomain((0, 0, 0), (0.06, 0.05, 0.06))
     scene.add(domain)
-    policy = g.DGTDHPRefinement(orders=orders) if orders is not None else None
+    policy = orders
+    if orders is not None and not isinstance(orders, g.DGTDHPRefinement):
+        policy = g.DGTDHPRefinement(orders=orders)
     domain.add(
         g.DGTDSolver(
             field_order=order, time_integrator=method, precision=precision, hp_refinement=policy
@@ -49,9 +51,14 @@ def _run(
         else:
             hp = dg["hp"]
             degrees = hp["orders"][:]
-            assert hp.attrs["strategy"] == "explicit"
+            if policy.selector == "cost":
+                assert hp.attrs["strategy"] == "pilot"
+                assert hp.attrs["predicted_work"] <= hp.attrs["work_budget"] * (1 + 1e-12)
+                assert hp.attrs["predicted_error"] <= hp.attrs["legacy_error"]
+            else:
+                assert hp.attrs["strategy"] == "explicit"
             assert hp.attrs["order_ceiling"] == order
-            assert hp.attrs["order_floor"] == 1
+            assert hp.attrs["order_floor"] == (policy.minimum(order) if policy.orders is None else 1)
             assert hp.attrs["protected_elements"] == np.sum(hp["protected"])
             assert hp.attrs["full_dofs"] == fields.size
             assert hp.attrs["active_dofs"] == 6 * hp["node_offsets"][-1]
