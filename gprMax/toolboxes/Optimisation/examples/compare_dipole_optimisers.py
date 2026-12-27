@@ -145,7 +145,7 @@ def summarise(directory):
             "",
         ]
     )
-    (directory / "comparison.md").write_text("\n".join(lines))
+    (directory / "comparison.md").write_text("\n".join(lines), encoding="utf-8")
     return rows
 
 

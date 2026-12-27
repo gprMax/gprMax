@@ -1,5 +1,9 @@
 """Scientific regression checks for the editable dipole example."""
 
+import json
+import os
+import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -95,3 +99,37 @@ def test_editable_resonance_helper_rejects_unresolved_spectra(case):
         spectrum = replace(spectrum, tail_relative_db=-20)
     with pytest.raises(ValueError):
         example.estimate_resonance(spectrum, 1e9, 10e6)
+
+
+def test_compare_dipole_optimisers_summarise_writes_utf8_on_c_locale(tmp_path):
+    settings = {
+        "optimisers": [],
+        "dz_m": 0.001,
+        "cycles": 100,
+        "frequency_tolerance_hz": 1e7,
+        "population_size": 6,
+    }
+    (tmp_path / "comparison-settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    env = os.environ.copy()
+    env.update(
+        {
+            "MPLBACKEND": "Agg",
+            "PYTHONCOERCECLOCALE": "0",
+            "PYTHONUTF8": "0",
+            "LC_ALL": "C",
+        }
+    )
+    script = (
+        "import sys; "
+        "from gprMax.toolboxes.Optimisation.examples.compare_dipole_optimisers import summarise; "
+        "summarise(sys.argv[1])"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr
+    markdown = (tmp_path / "comparison.md").read_text(encoding="utf-8")
+    assert "− 1 GHz" in markdown
