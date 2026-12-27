@@ -76,6 +76,19 @@ def test_impedance_solver_support(monkeypatch, solver):
             _check_supported_configuration(grid, set())
 
 
+@pytest.mark.parametrize("category", ["voltagesources", "transmissionlines", "networkterminals"])
+def test_srcsteps_does_not_defer_fixed_terminal_checks(monkeypatch, category):
+    monkeypatch.setattr(config, "sim_config", SimpleNamespace(general={"solver": "cpu"}))
+    grid = SimpleNamespace(
+        thinwires=[], discreteplanewaves=[], srcsteps=(1, 0, 0),
+        voltagesources=[], transmissionlines=[], networkterminals=[],
+        materials=[SimpleNamespace()], ID=np.zeros((6, 3, 3, 3), dtype=int),
+    )
+    getattr(grid, category).append(SimpleNamespace(polarisation="z", coord=(1, 1, 1)))
+    with pytest.raises(ValueError, match="overlaps an impedance edge"):
+        _check_supported_configuration(grid, {(2, 1, 1, 1)})
+
+
 def test_plane_wave_guard_rejects_sources_that_sample_opaque_boundaries():
     boundary = {(2, 10, 12, 14), (1, 15, 17, 19)}
     vector_wave = SimpleNamespace(

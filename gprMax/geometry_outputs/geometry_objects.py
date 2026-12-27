@@ -263,7 +263,8 @@ class MPIGeometryObject(GeometryObject["MPIGrid"]):
         redundant rigid markers in the upper rank's negative halo, while the
         corresponding cell is written to HDF5 by the lower rank. Component
         IDs already have node ownership rules; cell-based rigid arrays need
-        this one-plane maximum reduction before their non-overlapping write.
+        a one-plane bitwise union of volume and explicit edge claims before
+        their non-overlapping write.
         """
         from gprMax.mpi_support import require_mpi
 
@@ -287,7 +288,7 @@ class MPIGeometryObject(GeometryObject["MPIGrid"]):
             if received is not None:
                 target = [slice(None)] * output.ndim
                 target[output.ndim - 3 + dimension] = slice(-1, None)
-                np.maximum(output[tuple(target)], received, out=output[tuple(target)])
+                np.bitwise_or(output[tuple(target)], received, out=output[tuple(target)])
 
         return output
 

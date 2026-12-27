@@ -1418,6 +1418,10 @@ class FDTDGrid:
             from gprMax.user_objects.cmds_multiuse import build_eigenmode_runtime_ports
 
             build_eigenmode_runtime_ports(self)
+        if self.virtual_waveguide_specs:
+            from gprMax.matched_aperture import validate_guide_windows
+
+            validate_guide_windows(self)
 
     def _eigenmode_port_grid_init(self):
         """Process eigenmode sources and receivers after Yee IDs have been built."""

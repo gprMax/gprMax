@@ -25,7 +25,30 @@ def test_partition_balanced_cuts_and_ties():
         partition(points, (4, 5, 1))
 
 
+def _gated_line(output, dims, dt):
+    scene = g.Scene()
+    scene.add(g.DomainMode("TM"))
+    scene.add(g.TimeWindow(iterations=22))
+    scene.add(g.OMPThreads(1))
+    scene.add(g.PMLThickness(0))
+    region = g.DGTDDomain((0.06, 0.06, np.inf))
+    region.add(g.DGTDMesh("coarse", max_frequency=1e9, max_size=0.012, geometry_order=1))
+    region.add(g.DGTDSolver(field_order=1, time_integrator="rk4"))
+    region.add(g.Waveform(wave_type="impulse", id="drive", amp=1, freq=1e9))
+    region.add(g.HertzianDipole((0.021, 0.025, np.inf), "z", "drive", start=2.2 * dt, stop=2.3 * dt))
+    region.add(g.Rx((0.024, 0.026, np.inf), outputs=["Ez"]))
+    scene.add(region)
+    g.run(scenes=[scene], outputfile=output, cpu_precision="double", hide_progress_bars=True, log_level=40, mpi=dims)
+
+
 def _run(output, dims, kind):
+    if kind == "line2d":
+        # Fit the entire gate between two RK stages on the actual mesh clock.
+        if dims is None:
+            _gated_line(output.parent / "clock", None, 1e-12)
+        with h5py.File(output.parent / "clock.h5") as clock:
+            dt = clock.attrs["dt"]
+        return _gated_line(output, dims, dt)
     scene = g.Scene()
     planar = kind == "plane2d"
     if planar:
@@ -98,6 +121,7 @@ def _run(output, dims, kind):
         ((2, 1, 1), "dipole"),
         ((1, 2, 2), "plane3d"),
         ((1, 2, 1), "plane2d"),
+        ((2, 1, 1), "line2d"),
     ],
 )
 def test_mpi_dgtd(tmp_path, dims, kind):
@@ -124,7 +148,7 @@ def test_mpi_dgtd(tmp_path, dims, kind):
     env["PYTHONPATH"] = os.pathsep.join([str(project), env.get("PYTHONPATH", "")])
     env.setdefault("OMPI_MCA_rmaps_base_oversubscribe", "1")
     subprocess.run(cmd, timeout=180, check=True, env=env)
-    for suffix in [""] if kind == "plane3d" else ["1", "2"]:
+    for suffix in ["1", "2"] if kind in ("dipole", "plane2d") else [""]:
         _compare(tmp_path, suffix, dims, kind)
 
 
@@ -141,13 +165,11 @@ def _compare(tmp_path, suffix, dims, kind):
         np.testing.assert_array_equal(meta.attrs["partitions"], dims)
         assert np.all(meta["halo_values"][:] > 0)
         assert np.ptp(np.bincount(meta["element_rank"][:], minlength=size)) <= 1
-        channels = [
-            "dgtd/final_fields",
-            "rxs/rx1/Ez",
-            "rxs/rx1/Iz" if kind == "plane2d" else "rxs/rx1/Ix",
-            "radiometry/abs/absorbed_power_density",
-        ]
-        if kind != "dipole":
+        channels = ["dgtd/final_fields", "rxs/rx1/Ez"]
+        if kind != "line2d":
+            channels.extend(["rxs/rx1/Iz" if kind == "plane2d" else "rxs/rx1/Ix",
+                             "radiometry/abs/absorbed_power_density"])
+        if kind in ("plane2d", "plane3d"):
             channels.append("ntff/box/frequency/t/far_field/far/fields/Etheta")
         for path in channels:
             signal = base[path][:]

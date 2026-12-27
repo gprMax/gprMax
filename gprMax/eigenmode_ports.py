@@ -1343,7 +1343,7 @@ def _write_active_sparameters(grid, sources, excitation_modes):
     return output_path
 
 
-def finalise_eigenmode_ports(grid):
+def finalise_eigenmode_ports(grid, *, additional_drive=False):
     for port in grid.eigenmodeports:
         port.finalise(grid)
     sources = [port for port in grid.eigenmodeports if port.is_source]
@@ -1368,7 +1368,7 @@ def finalise_eigenmode_ports(grid):
     # A simultaneous driven state is not an S-matrix column. Report the active
     # reflection coefficient b_i/a_i only for each deliberately driven modal
     # channel, while preserving every raw incident/outgoing wave in HDF5.
-    if drive_count != 1:
+    if drive_count != 1 or additional_drive:
         for port in grid.eigenmodeports:
             port.response_type = "driven"
         return _write_active_sparameters(grid, sources, excitation_modes)

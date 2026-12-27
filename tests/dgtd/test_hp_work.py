@@ -61,6 +61,21 @@ def test_point_source_on_diagonal_pins_all_containing_cells():
     assert not WorkModel(op, None).fast.any()
 
 
+@pytest.mark.parametrize("x,fast", [(0.3, [True, False]), (0.5, [True, True])])
+def test_planar_work_includes_line_source_owners(x, fast):
+    from gprMax.dgtd.refinement import cost
+
+    op = _pair("TM", "lts-verlet", p=3)
+    src = g.HertzianDipole((x, 0.5, np.inf), "z", "drive")
+    np.testing.assert_array_equal(WorkModel(op, None, objects=[src]).fast, fast)
+    op.spec = replace(op.spec, hp_refinement=g.DGTDHPRefinement(orders=[1, 2]))
+    configure(op, [src])
+    plan = SimpleNamespace(op=op, dt=0.02, strides=np.array([2, 4]))
+    expected = np.sum(1 / np.where(fast, 1, plan.strides)) / plan.dt
+    assert cost(plan) == pytest.approx(expected)
+    np.testing.assert_array_equal(plan.strides, [2, 4])
+
+
 def test_planar_verlet_pins_neighbors():
     op = _pair("TE", "lts-verlet", p=4)
     op.gamma[0, -1] = 1

@@ -507,6 +507,11 @@ class Model:
         if getattr(grid, "dgtd", None) is not None:
             from gprMax.dgtd.diagnostics import coupled
             from gprMax.dgtd.patches import contexts, prepare_regions, validate_clearance
+            from gprMax.dgtd.radiation_sources import has_yee_drive
+
+            grid.dgtd_hsg_driven = any(
+                has_yee_drive(sg, {w.ID: w for w in sg.waveforms}) for sg in self.subgrids
+            )
 
             # Include the HSG coupling surfaces in the choice of interface width.
             grid.dgtd_hsg_bounds = [
@@ -529,8 +534,7 @@ class Model:
                 with context:
                     if grid.dgtd_scan is not None:
                         grid.dgtd_scan.record(grid.dgtd_geometry, config.sim_config.current_model)
-                    if grid.dgtd.mode is None:
-                        grid.dgtd_geometry.prepare_shot(grid)
+                    grid.dgtd_geometry.prepare_shot(grid)
                     coupled(grid)
         # Check the actual moved sources and the resolved DG mesh bounds.
         if grid.ntff_monitors:
@@ -811,8 +815,13 @@ class Model:
         grids = [self.G] + self.subgrids
         from gprMax.eigenmode_ports import finalise_eigenmode_ports
 
+        patch_drive = False
+        if getattr(self.G, "dgtd_regions", ()) and any(g.eigenmodeports for g in grids):
+            from gprMax.dgtd.radiation_sources import has_patch_drive
+
+            patch_drive = has_patch_drive(self.G, {w.ID: w for w in self.G.waveforms})
         for grid in grids:
-            finalise_eigenmode_ports(grid)
+            finalise_eigenmode_ports(grid, additional_drive=patch_drive)
         for grid in grids:
             for port in getattr(grid, "port_monitors", ()):
                 port.finalise(grid)

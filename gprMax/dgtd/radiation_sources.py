@@ -1,4 +1,4 @@
-"""Excitations that contribute to a DGTD radiation measurement."""
+"""Active excitations for coupled radiation and modal measurements."""
 
 from gprMax.ntff.interface import active_yee_drive
 from gprMax.user_objects import cmds_multiuse as multi
@@ -34,10 +34,10 @@ def active_drives(children, waveforms, *, include_planes=False):
             yield obj
 
 
-def has_external_drive(grid, waveforms, *, host_monitor=False):
-    """Check all drives outside the measuring region after binding the study case."""
+def has_patch_drive(grid, waveforms, *, exclude=None):
+    """Find a drive on a DG patch other than the one being measured."""
     for region in grid.dgtd_regions:
-        if not host_monitor and region is grid.dgtd_region:
+        if region is exclude:
             continue
         # A scheduled port change belongs only to the currently bound patch.
         children = region.runtime_children
@@ -45,6 +45,11 @@ def has_external_drive(grid, waveforms, *, host_monitor=False):
             children = getattr(grid, "dgtd_case_children", children)
         if any(active_drives(children, waveforms, include_planes=True)):
             return True
+    return False
+
+
+def has_yee_drive(grid, waveforms, *, include_planes=True):
+    """Check the actual source bindings on one Yee grid."""
     for sources in (
         grid.voltagesources,
         grid.hertziandipoles,
@@ -52,13 +57,22 @@ def has_external_drive(grid, waveforms, *, host_monitor=False):
         grid.transmissionlines,
         grid.magneticfrillsources,
         (terminal for terminal in grid.networkterminals if terminal.excited),
-        () if host_monitor else grid.discreteplanewaves,
+        grid.discreteplanewaves if include_planes else (),
         grid.eigenmodesources,
         grid.eigenmodeexcitations,
     ):
         if any(active_yee_drive(source, waveforms) for source in sources):
             return True
     return False
+
+
+def has_external_drive(grid, waveforms, *, host_monitor=False):
+    """Check all drives outside the measuring region after binding the study case."""
+    return (
+        getattr(grid, "dgtd_hsg_driven", False)
+        or has_patch_drive(grid, waveforms, exclude=None if host_monitor else grid.dgtd_region)
+        or has_yee_drive(grid, waveforms, include_planes=not host_monitor)
+    )
 
 
 def check_enclosure(surface, drives, axes=(0, 1, 2)):

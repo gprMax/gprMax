@@ -369,13 +369,12 @@ def cost(mesh_plan):
     if getattr(hp, "selection", None) is not None:
         return hp.selection.get("scheduled_work", hp.selection["predicted_work"])
     if strides is not None and getattr(hp, "points", None):
-        from .field_monitors import FieldLocator
+        from .point_sources import point_elements
 
         # Binding sources normally happens after candidate admission. Price
         # the first shot on the same fine tiers as the production update.
-        _, cells, _ = FieldLocator(op).containing(np.asarray(hp.points, dtype=float))
         strides = strides.copy()
-        strides[cells] = 1
+        strides[point_elements(op, hp.points)] = 1
     if hp is not None and hp.storage == "compact":
         weights = np.diff(hp.offsets) / op.n
         updates = weights.sum() if strides is None else (weights / strides).sum()

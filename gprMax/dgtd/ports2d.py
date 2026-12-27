@@ -467,7 +467,7 @@ class Ports2D:
                 for key in selected:
                     _export(h5.create_group(f"ports/{key}"), ports[key])
         for key in self.plots:
-            _plot(prefix, ports[key])
+            _plot(self.output_prefix, ports[key])
 
 
 def _xyz(trace, values):
@@ -549,5 +549,5 @@ def _plot(prefix, port):
                 ylabel="V/m" if name == "E" else "A/m",
             )
         fig.suptitle(f"Port {port.number}, mode {mode}, {frame.frequency / 1e9:g} GHz")
-        fig.savefig(prefix.with_name(f"{prefix.stem}_Port{port.number}_Mode{mode}.png"), dpi=150)
+        fig.savefig(prefix.with_name(f"{prefix.name}_Port{port.number}_Mode{mode}.png"), dpi=150)
         plt.close(fig)

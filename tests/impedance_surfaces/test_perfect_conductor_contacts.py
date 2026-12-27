@@ -20,6 +20,7 @@
 from copy import deepcopy
 from types import SimpleNamespace
 
+import h5py
 import numpy as np
 import pytest
 
@@ -102,6 +103,77 @@ def test_pec_quadrant_overrides_sibc_in_both_geometry_orders(
     assert grid.materials[int(grid.ID[(axis, *EDGE)])].is_pec
     assert not np.any(np.all(system.edge_info[:, :4] == (axis, *EDGE), axis=1))
     assert np.isfinite(system.edge_runtime).all()
+
+
+@pytest.mark.parametrize("axis", range(3))
+@pytest.mark.parametrize("constraint", (None, "edge", "plate", "overwritten"))
+def test_diagonal_sibc_keeps_sector_opposite_pec_unless_edge_is_clamped(
+    axis, constraint, tmp_path, monkeypatch,
+):
+    scene = _scene()
+    stop = EDGE.copy()
+    stop[axis] += 1
+    if constraint == "overwritten":
+        # A later rigid volume replaces the earlier edge assignment.
+        scene.add(gprMax.Edge(p1=tuple(EDGE * DL), p2=tuple(stop * DL), material_id="free_space"))
+    for quadrant in (1, 3):
+        _cell(scene, EDGE + OFFSETS[axis][quadrant], "wall")
+    _cell(scene, EDGE + OFFSETS[axis][2], "pec")
+    explicit_pec = constraint in ("edge", "plate")
+    if explicit_pec:
+        if constraint == "plate":
+            stop[(axis + 1) % 3] += 1
+        shape = gprMax.Plate if constraint == "plate" else gprMax.Edge
+        scene.add(shape(p1=tuple(EDGE * DL), p2=tuple(stop * DL), material_id="pec"))
+
+    grid, system = _build(scene, tmp_path, monkeypatch)
+    assert grid.materials[int(grid.ID[(axis, *EDGE)])].is_pec
+    rows = np.flatnonzero(np.all(system.edge_info[:, :4] == (axis, *EDGE), axis=1))
+    if explicit_pec:
+        assert rows.size == 0
+    else:
+        (row,) = rows
+        slot = system.split.edge_trace[row]
+        assert slot >= 0
+        assert system.edge_fraction[row] == 0.25
+        np.testing.assert_array_equal(system.split.masks[slot], (1 << 2, 1 << 0))
+
+
+def test_opposite_pec_does_not_perturb_isolated_cavity(tmp_path):
+    """Diagonal impedance blocks separate two cavities at one shared Ez edge."""
+    def solve(opposite):
+        scene = gprMax.Scene()
+        for obj in (
+            gprMax.Domain((0.020, 0.020, np.inf)), gprMax.DomainMode("TM"),
+            gprMax.Discretisation((DL,) * 3), gprMax.TimeWindow(iterations=160),
+            gprMax.PMLThickness(0), gprMax.OMPThreads(1),
+            gprMax.SurfaceImpedance(id="wall", resistance=300),
+            gprMax.Waveform(wave_type="ricker", amp=1, freq=16e9, id="pulse"),
+            gprMax.HertzianDipole((0.005, 0.005, np.inf), "z", "pulse"),
+            gprMax.Rx((0.009, 0.009, np.inf), outputs=["Ez"]),
+        ):
+            scene.add(obj)
+        for x0, y0, x1, y1, material in (
+            (0, 0, 20, 20, "pec"),
+            (1, 1, 10, 10, "free_space"),
+            (10, 10, 19, 19, opposite),
+            (1, 10, 10, 19, "wall"),
+            (10, 1, 19, 10, "wall"),
+        ):
+            scene.add(gprMax.Box(
+                p1=(x0 * DL, y0 * DL, 0), p2=(x1 * DL, y1 * DL, np.inf), material_id=material,
+            ))
+        gprMax.run(
+            scenes=[scene], outputfile=tmp_path / opposite,
+            hide_progress_bars=True, cpu_precision="double", log_level=50,
+        )
+        with h5py.File(tmp_path / f"{opposite}.h5") as result:
+            return result["rxs/rx1/Ez"][:]
+
+    reference = solve("free_space")
+    peak = np.max(abs(reference))
+    assert peak > 0
+    np.testing.assert_allclose(solve("pec"), reference, atol=1e-11 * peak, rtol=1e-11)
 
 
 @pytest.mark.parametrize("axis", range(3))

@@ -115,10 +115,11 @@ class DGGeometry2D:
         self.link = link = YeeCoupling2D(op, grid)
         edge_limit = spec.courant / link.omega
         self.steps, self.dt, self.strides = _clock(op, grid.dt, edge_limit)
-        if spec.hp_refinement is not None:
+        if self.strides is not None:
             from .hp2d import pin_terminal_clocks
 
             pin_terminal_clocks(op, grid.dgtd_region.runtime_children, self.strides)
+        self._base_strides = self.strides
         self.metadata = dict(
             id=grid.dgtd_region.id,
             time_integrator=self.integrator,
@@ -152,7 +153,30 @@ class DGGeometry2D:
             match_yee=spec.match_yee,
             constitutive_axes_xyz=json.dumps(op.bulk.material_metadata()),
         )
-        if self.strides is not None:
+
+    def prepare_shot(self, grid):
+        """Locate line loads after scan offsets and pin every triangle sharing a source."""
+        from gprMax.user_objects.cmds_singleuse import RxSteps, SrcSteps
+
+        from .monitors2d import LineSources, stepped_objects
+
+        children = getattr(grid, "dgtd_case_children", None)
+        if children is None:
+            children = grid.dgtd_region.runtime_children
+        if children and (np.any(grid.srcsteps) or np.any(grid.rxsteps)):
+            # Use the actual host displacement after snapping to the Yee grid.
+            controls = [SrcSteps(grid.srcsteps * grid.dl), RxSteps(grid.rxsteps * grid.dl)]
+            children = stepped_objects(
+                [*children, *controls], self.op.mode, config.get_model_config().model_num
+            )
+        _reprice_scan(self.op, children)
+        self.children = children
+        self.lines = LineSources(self.op, children, {w.ID: w for w in grid.waveforms}, self.dt)
+        if self._base_strides is not None:
+            self.strides = self._base_strides
+            if self.lines.loads:
+                self.strides = self._base_strides.copy()
+                self.lines.assign_fast_elements(self.strides)
             self.metadata["slow_triangles"] = np.count_nonzero(self.strides > 1)
 
     def write_hdf5(self, group, backend):
@@ -290,7 +314,6 @@ class DGTDRuntime2D:
         self.rhs = backend.zeros(count)
         self.volume = state[: op.size]
         if self.terminals:
-            self.terminals.assign_fast_elements(geometry.strides)
             self.terminals.bind(backend, self.state, self.rhs, self.dt)
         self.full_sample = True
         if self.submit and self.pilot is not None:
@@ -333,29 +356,22 @@ class DGTDRuntime2D:
             self.submit()
 
     def _bind_native(self, grid):
-        children = getattr(grid, "dgtd_case_children", None)
-        if children is None:
-            children = grid.dgtd_region.runtime_children
-        # Voltage gaps pin planar clocks. Scan offsets only move line sources and probes.
-        _reprice_scan(self.geometry.op, children)
+        children = self.geometry.children
         if not children:
             return
         from gprMax.user_objects.cmds_output import Snapshot
-        from gprMax.user_objects.cmds_singleuse import RxSteps, SrcSteps
 
-        from .monitors2d import FieldMonitors2D, LineSources, stepped_objects
+        from .monitors2d import FieldMonitors2D
         from .ports2d import Ports2D
         from .radiation_sources import has_external_drive
         from .waves2d import Waves2D
 
         op = self.geometry.op
         model = config.get_model_config()
-        if np.any(grid.srcsteps) or np.any(grid.rxsteps):
-            # Use the actual host displacement after snapping to the Yee grid.
-            controls = [SrcSteps(grid.srcsteps * grid.dl), RxSteps(grid.rxsteps * grid.dl)]
-            children = stepped_objects([*children, *controls], op.mode, model.model_num)
         waveforms = {w.ID: w for w in grid.waveforms}
         ports = Ports2D(op, children, waveforms, grid.dt, grid.iterations)
+        external_drive = has_external_drive(grid, waveforms)
+        ports.additional_drive |= external_drive
         self.terminals = ports.terminals
         waves = Waves2D(
             op,
@@ -363,10 +379,10 @@ class DGTDRuntime2D:
             waveforms,
             grid.dt,
             grid.iterations,
-            other_sources=has_external_drive(grid, waveforms),
+            other_sources=external_drive,
             incident_floor_db=grid.dgtd_region.solver.rcs_incident_floor_db,
         )
-        lines = LineSources(op, children, waveforms, self.dt)
+        lines = self.geometry.lines
         if not hasattr(grid, "dgtd_pilot_targets"):
             ports.export(model.output_file_path, region_id=grid.dgtd_region.id)
             directory = (
@@ -548,14 +564,9 @@ class DGTDRuntime2D:
             return backend.planar_sources(
                 op, self.rhs, (ports, waves), lines=lines, active=active, step=step
             )
-        # A point load only touches its incident elements. Retain the interval
-        # integration path for driven apertures and incident plane waves.
-        if (
-            isinstance(backend, CUDA)
-            and not waves.waves
-            and not any(port.drive_signals is not None for port in ports.modal)
-        ):
-            return lines.bind(backend, op, self.rhs, active=active)
+        line = lines.bind(backend, op, self.rhs, active=active, step=step)
+        if not waves.waves and not any(port.drive_signals is not None for port in ports.modal):
+            return line
         forcing = np.zeros((op.k, op.n, 3))
         scaling = op.inverse_mass[:, None, :] * active[: op.size].reshape(forcing.shape)
         values = backend.zeros(op.size)
@@ -563,8 +574,9 @@ class DGTDRuntime2D:
         device = self.device
 
         def source(midpoint):
+            if line is not None:
+                line(midpoint)
             forcing.fill(0)
-            lines.add(forcing, midpoint)
             ports.add_interval(forcing, midpoint, step)
             waves.add_interval(forcing, midpoint, step)
             forcing[:] *= scaling

@@ -1246,10 +1246,14 @@ checkpoints for each port wave and for the tangential currents on each NTFF
 surface. It also integrates electric and magnetic field energy over the
 tetrahedra and compares it to the highest energy observed at a checkpoint.
 Both ratios must meet their tolerances for the specified number of consecutive
-intervals after the drive has decayed. A requested snapshot delays stopping
-until its output time. The default check interval is one period of the lowest
-positive monitored frequency. A receiver or lumped-terminal model can specify
-its frequencies directly, for example ``frequencies=(3e9, 4.5e9, 6e9)``.
+intervals after the drive has decayed. For dipoles and driven terminals,
+an explicit stop time delays eligibility through the gate. Otherwise
+the solver checks the applied Runge–Kutta stages and Adams–Bashforth
+intervals, including pulses between recorded samples. A requested snapshot
+delays stopping until its output time. The default check interval is one
+period of the lowest positive monitored frequency. A receiver or lumped
+terminal can specify its frequencies directly, for example
+``frequencies=(3e9, 4.5e9, 6e9)``.
 
 In the HDF5 file, ``Iterations`` gives the number of samples actually recorded.
 ``dgtd/convergence`` records the stop reason, requested and completed sample
@@ -2237,6 +2241,9 @@ requested mode and each column to a frequency.
   each excited channel. ``active_S_driven`` marks those rows. Undriven
   rows contain NaN. See also ``<output>_active_sparameters.csv``. Separate
   single-drive cases are needed to identify all columns of a network.
+  On a coupled grid, an active source on the Yee host or another patch
+  also makes the port response a simultaneous-drive measurement. A
+  passive patch leaves the isolated column available.
 * Inspect ``coefficient_valid_S`` or ``coefficient_valid_active_S`` before
   using a ratio. Restrict power comparisons to ``power_wave_valid_S`` or
   ``power_wave_valid_active_S``. The raw complex ``incident`` and
@@ -2390,8 +2397,8 @@ Both Yee and native DGTD ports default to ``tracking="auto"``. Native
 DGTD ports require automatic tracking and solve the finite-element problem
 at every measurement frequency. They insert intermediate solves when the
 overlap drops below ``tracking_overlap``. The Yee midpoint residual test
-checks interpolation between solves, so its ``midpoint_refinement`` and
-``midpoint_tolerance`` controls apply only to Yee ports.
+checks interpolation between solves. Its ``midpoint_refinement=True`` default
+and ``midpoint_tolerance`` setting apply only to Yee ports.
 
 At the lowest frequency mode 1 has the largest real part of the squared
 propagation constant. As frequency increases, the solver compares the fields
@@ -2715,6 +2722,13 @@ aperture at the last axial cell is 41.91 × 31.75 mm. The matched port
 also clears the feed-width column behind the port. In the DG and FEM models
 the finite feed has a PEC back and exterior air behind it. These differences
 matter when comparing a deep reflection minimum or a rear radiation null.
+
+The archived Yee reference uses automatic tracking with midpoint
+refinement. The solver added 16 mode solves and kept 24 propagating
+anchors. All 41 reflection samples passed the coefficient and power
+checks. The lowest sampled :math:`S_{11}` occurs at 8.4 GHz in all three
+solvers, with −40.61 dB for FDTD, −39.68 dB for DGTD and −39.34 dB for
+COMSOL.
 
 The COMSOL RF reference uses quadratic Nédélec fields, cubic geometry
 and a spherical PML. Adaptive refinement at 8.4 GHz sets the mesh for
@@ -3230,6 +3244,9 @@ quadratic Nédélec fields and cubic geometry. A boundary mode analysis
 at 6 GHz supplies the fundamental TEM mode of the coax to its Numeric
 waveguide port. The gprMax solvers compute their own port modes.
 gprMax FDTD maps the same conductor dimensions to a 0.5 mm Yee grid.
+The Yee driver uses 1–18 GHz for automatic tracking. A mode ambiguity
+below 1 GHz can then be trimmed from the lower spectral guard while
+retaining broadband coverage of every comparison frequency.
 Across seven frequencies, the largest differences from COMSOL in
 :math:`|S_{11}|` expressed in dB are 4.55 dB for FDTD and 0.050 dB for
 DGTD. Each radiation cut is normalized to its own maximum. At 3, 4.5

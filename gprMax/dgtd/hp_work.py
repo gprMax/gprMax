@@ -25,14 +25,13 @@ def _fast_cells(op, fast, objects, method, guide):
         from .hp2d import pin_terminal_clocks
 
         pin_terminal_clocks(op, objects, mask)
-    if not planar and objects:
+    if objects:
         from gprMax.user_objects.cmds_multiuse import HertzianDipole, MagneticDipole
-        from .field_monitors import FieldLocator
+        from .point_sources import point_elements
 
         points = [obj.point for obj in objects if isinstance(obj, (HertzianDipole, MagneticDipole))]
         if points:
-            _, cells, _ = FieldLocator(op).containing(np.asarray(points, dtype=float))
-            mask[cells] = True
+            mask[point_elements(op, points)] = True
     if method == "lts-verlet":
         # All columns contributing to a damped magnetic row share the fine step.
         if planar:

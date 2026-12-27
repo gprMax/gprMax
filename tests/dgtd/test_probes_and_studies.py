@@ -203,9 +203,7 @@ def test_coupled_virtual_guide(tmp_path, method, geometry_only, device, order, r
     _coupled_guide(tmp_path, method, geometry_only, order, gpu=gpu)
 
 
-def _coupled_guide(
-    tmp_path, method, geometry_only, order, *, gpu=None, metal=None, pair=False, mode_solver="cpu"
-):
+def _guide_scene(method, order, pair=False, mode_solver="cpu"):
     if find_spec("gmsh") is None:
         pytest.skip("requires the Gmsh mesher")
     scene = g.Scene()
@@ -241,6 +239,27 @@ def _coupled_guide(
             )
         )
     scene.add(region)
+    return scene, region, guides
+
+
+@pytest.mark.integration
+def test_matched_port_with_host_dipole(tmp_path):
+    scene, region, _ = _guide_scene("lts-verlet", 1)
+    scene.add(g.Waveform(wave_type="sine", amp=1, freq=10e9, id="tone"))
+    scene.add(g.HertzianDipole((0.048, 0.046, 0.074), "y", "tone"))
+    region.add(g.EigenmodeExcitation(port=1, mode=1, waveform="tone"))
+    g.run(scenes=[scene], outputfile=tmp_path / "mixed", hide_progress_bars=True, log_level=40)
+    with h5py.File(tmp_path / "mixed.h5") as h:
+        port = h["dgtd/eigenmode_ports/port1"]
+        assert port.attrs["ResponseType"] == "driven" and "S" not in port
+        assert port["coefficient_valid_active_S"][:].all()
+        np.testing.assert_allclose(port["active_S"][:], port["outgoing"][:] / port["incident"][:])
+
+
+def _coupled_guide(
+    tmp_path, method, geometry_only, order, *, gpu=None, metal=None, pair=False, mode_solver="cpu"
+):
+    scene, region, guides = _guide_scene(method, order, pair, mode_solver)
     if geometry_only:
         region.add(g.EigenmodeFieldOutput(filename="feed", ports=(1,)))
         g.run(

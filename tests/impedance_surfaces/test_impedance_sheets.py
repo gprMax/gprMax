@@ -158,6 +158,26 @@ def test_sheet_rejects_ambiguous_normal_magnetic_edge(tmp_path):
         )
 
 
+def _source_scene(plate, component, start):
+    scene = g.Scene()
+    shape = g.Plate if plate else g.Box
+    dipole = g.HertzianDipole if component == "Ez" else g.MagneticDipole
+    source = dipole(start, component[1], "pulse")
+    for obj in (
+        g.Domain((0.016,) * 3), g.Discretisation((0.001,) * 3),
+        g.TimeWindow(iterations=2), g.OMPThreads(1), g.PMLThickness(0),
+        g.SurfaceImpedance(id="wall", resistance=20),
+        shape(
+            p1=(0.008, 0.003, 0.003), p2=(0.008 if plate else 0.010, 0.013, 0.013),
+            material_id="wall",
+        ),
+        g.Waveform(wave_type="ricker", amp=1, freq=16e9, id="pulse"),
+        source,
+    ):
+        scene.add(obj)
+    return scene, source
+
+
 @pytest.mark.parametrize(
     "motion,plate,component,x,message",
     [
@@ -173,24 +193,9 @@ def test_sheet_rejects_ambiguous_normal_magnetic_edge(tmp_path):
 def test_source_on_opaque_wall_rejected_at_final_position(
     tmp_path, motion, plate, component, x, message
 ):
-    scene = g.Scene()
-    shape = g.Plate if plate else g.Box
-    dipole = g.HertzianDipole if component == "Ez" else g.MagneticDipole
     target = (x * 0.001, 0.008, 0.008)
     start = target if motion == "fixed" else (0.007, 0.008, 0.008)
-    source = dipole(start, component[1], "pulse")
-    for obj in (
-        g.Domain((0.016,) * 3), g.Discretisation((0.001,) * 3),
-        g.TimeWindow(iterations=2), g.OMPThreads(1), g.PMLThickness(0),
-        g.SurfaceImpedance(id="wall", resistance=20),
-        shape(
-            p1=(0.008, 0.003, 0.003), p2=(0.008 if plate else 0.010, 0.013, 0.013),
-            material_id="wall",
-        ),
-        g.Waveform(wave_type="ricker", amp=1, freq=16e9, id="pulse"),
-        source,
-    ):
-        scene.add(obj)
+    scene, source = _source_scene(plate, component, start)
     options = {}
     if motion == "study":
         options["study"] = g.GPRStudy([
@@ -205,6 +210,28 @@ def test_source_on_opaque_wall_rejected_at_final_position(
             scenes=[scene], outputfile=tmp_path / "wall",
             hide_progress_bars=True, log_level=50, **options,
         )
+
+
+@pytest.mark.parametrize("motion", ("study", "restart"))
+@pytest.mark.parametrize("component", ("Ez", "Hx"))
+def test_source_can_move_off_sheet_before_first_run(tmp_path, motion, component):
+    scene, source = _source_scene(True, component, (0.008,) * 3)
+    scene.add(g.Rx((0.004, 0.006, 0.006)))
+    if motion == "study":
+        options = {"study": g.GPRStudy([
+            g.StudyCase(name, [g.ObjectState(source, position=(x, 0.008, 0.008))])
+            for name, x in (("first", 0.007), ("second", 0.006))
+        ])}
+    else:
+        scene.add(g.SrcSteps((-0.001, 0, 0)))
+        options = {"i": 2, "n": 2, "geometry_fixed": True}
+    g.run(
+        scenes=[scene], outputfile=tmp_path / "scan",
+        hide_progress_bars=True, log_level=50, **options,
+    )
+    for shot, x in enumerate((7, 6), start=options.get("i", 1)):
+        with h5py.File(tmp_path / f"scan{shot}.h5") as result:
+            np.testing.assert_array_equal(result["srcs/src1"].attrs["GridPosition"], (x, 8, 8))
 
 
 @pytest.mark.parametrize("mode,axis", [("TM", 2), ("TE", 1)])

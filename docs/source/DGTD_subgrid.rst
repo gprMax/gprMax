@@ -702,8 +702,11 @@ Choose ``lts_levels`` from 1 to 4. Changing it leaves the host step
 and output times unchanged. One level gives uniform Verlet.
 
 The shared electric edges and adjacent exterior magnetic samples use
-the fine clock. Magnetic updates include contributions from all electric
-groups that touch a face. Each terminal, including a hard source or a
+the fine clock. All tetrahedra or triangles sharing a dipole also use
+this clock. Moving the source in a scan updates that selection for
+each shot, even when the mesh is reused. Magnetic updates include
+contributions from all electric groups that touch a face.
+Each terminal, including a hard source or a
 rational load, keeps its whole gap on the fine step. Both sides of a
 local plane-wave sheet also use the fine step. A modal port keeps its
 backing and reference plane on this step. The solver includes the face

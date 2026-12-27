@@ -1022,7 +1022,7 @@ internal measurement plane in a continuing physical feed.
      - A global transverse axis or real three-vector for a Cnv E1 doublet or a repeated Cn pair with m = ±1, n ≥ 3 and independent transverse electric moments. The positive port normal crossed with this direction gives its partner.
    * - ``plot_fields``
      - ``False``
-     - Write a transverse electric and magnetic field plot per mode at the central solved sample for the numerical port.
+     - Write a transverse electric and magnetic field plot per mode at the central solved sample. Coupled patches include the patch ID in the plot name, for example ``run_feed_Port1_Mode1.png``.
 
 EigenmodeFieldOutput
 --------------------
@@ -1038,7 +1038,7 @@ Export the positive-normal Cartesian field basis of each selected numerical port
      - Expected input
    * - ``filename``
      - ``"port_modes"``
-     - Basename for ``<filename>.modes.h5`` in the output directory.
+     - Basename for ``<filename>.modes.h5`` in the output directory. Use a unique basename across the Yee host and all DGTD patches in a scene.
    * - ``ports``
      - All prepared ports
      - Sequence of distinct positive port numbers.
@@ -1252,10 +1252,13 @@ limit counts polynomial intervals per shortest wavelength. With
 ``spectrum_limit="nyquist"`` unresolved rows remain in the output with
 ``valid=False`` and NaN values.
 
-With standalone Adams–Bashforth stepping, the dipole reference uses
-the current applied over each fine integration interval, including
-partial intervals at the start and end of a pulse. The transform uses
-the interval midpoints. Receiver fields still use the output clock.
+With standalone Adams–Bashforth stepping or a coupled Verlet patch,
+the native DG dipole reference uses the current applied over each
+fine integration interval, including partial intervals at the start
+and end of a pulse. The transform uses the interval midpoints. A
+magnetic Verlet kick lasts half a fine step, while an impulse lasts
+one fine step for either field. Yee sources keep their host sampling.
+The field transform and receivers use the output clock.
 Resolve the signal on both clocks and check the result after reducing
 the output interval. If no current is applied during the run, extend
 the time window or check the source gate before normalizing.

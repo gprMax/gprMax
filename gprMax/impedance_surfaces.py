@@ -39,6 +39,7 @@ from gprMax import config
 from gprMax.impedance_traces import SplitTraces, component_material, sectors, sheet_edge_cuts
 from gprMax.materials import Material
 from gprMax.mode2d import mode2d_geometry
+from gprMax.yee_ownership import explicit_electric_edge
 
 logger = logging.getLogger(__name__)
 
@@ -680,18 +681,21 @@ def validate_impedance_sources(grid, boundary_keys=None) -> None:
                 f"A source or network terminal lies inside an opaque impedance volume at {key[1:]}"
             )
 
-    for source in getattr(grid, "magneticdipoles", ()):
-        key = ("xyz".index(source.polarisation.lower()), *map(int, source.coord))
-        if key in getattr(grid, "impedance_sheets", {}):
-            raise ValueError("A magnetic dipole overlaps an impedance sheet's normal H sample")
-        check_interior((3 + key[0], *key[1:]))
-
-    writers: Iterable = (
-        list(grid.voltagesources)
-        + list(grid.transmissionlines)
-        + list(grid.hertziandipoles)
-        + list(grid.networkterminals)
+    # A study or scan can replace the nominal dipole coordinates before
+    # the first shot. Model.build checks those positions after every move.
+    # Voltage sources, transmission lines and network terminals stay fixed.
+    defer_dipoles = boundary_keys is not None and (
+        any(getattr(grid, "srcsteps", ())) or getattr(config.sim_config, "study", None) is not None
     )
+    writers = [*grid.voltagesources, *grid.transmissionlines, *grid.networkterminals]
+    if not defer_dipoles:
+        writers.extend(grid.hertziandipoles)
+        for source in getattr(grid, "magneticdipoles", ()):
+            key = ("xyz".index(source.polarisation.lower()), *map(int, source.coord))
+            if key in getattr(grid, "impedance_sheets", {}):
+                raise ValueError("A magnetic dipole overlaps an impedance sheet's normal H sample")
+            check_interior((3 + key[0], *key[1:]))
+
     for writer in writers:
         polarisation = getattr(writer, "polarisation", "").lower()
         coord = getattr(writer, "coord", None)
@@ -1266,10 +1270,16 @@ def compile_impedance_surfaces(grid) -> ImpedanceSurfaceSystem | None:
             walls = cuts.get((axis, *coord), {})
             pec_quadrants = [q for q, material in retained_materials.items() if material.is_pec]
             existing_material = grid.materials[int(target[coord])]
+            # A diagonal contact or two cuts through a dual face can
+            # isolate a live sector even when another sector contains PEC.
+            blocked = 0
+            if walls:
+                sides = ((b_axis, -1), (c_axis, 1), (b_axis, 1), (c_axis, -1))
+                blocked = sum(1 << q for q, side in enumerate(sides) if side in walls)
+            groups = sectors(tuple(retained), blocked)
             if pec_quadrants or existing_material.is_pec:
-                # A PEC incident voxel constrains the shared tangential E
-                # even when a later impedance primitive overwrote its ID.
-                # Also preserve explicit component constraints (e.g. plates).
+                # Store a PEC sector in the dense field even when a later
+                # impedance primitive overwrote its component ID.
                 target[coord] = (
                     existing_material.numID
                     if existing_material.is_pec
@@ -1281,17 +1291,15 @@ def compile_impedance_surfaces(grid) -> ImpedanceSurfaceSystem | None:
                         pec_contact_count += 1
                         if len(pec_contact_examples) < 3:
                             pec_contact_examples.append(f"E{'xyz'[axis]} at {coord}")
-                if not walls or not pec_quadrants:
+                # An explicit PEC edge or plate constrains the entire
+                # component. An incident PEC voxel only clamps its sector.
+                if (
+                    len(groups) == 1
+                    or not pec_quadrants
+                    or (existing_material.is_pec and explicit_electric_edge(grid, axis, coord))
+                ):
                     continue
 
-            # A diagonal contact or two cuts through a dual face separate
-            # its retained cells. Each connected sector gets an independent
-            # Ampere equation, Foster currents and polarization histories.
-            blocked = 0
-            if walls:
-                sides = ((b_axis, -1), (c_axis, 1), (b_axis, 1), (c_axis, -1))
-                blocked = sum(1 << q for q, side in enumerate(sides) if side in walls)
-            groups = sectors(tuple(retained), blocked)
             if len(groups) > 1:
                 primary = [q for group in groups if any(p in group for p in pec_quadrants) for q in group]
                 primary_mask = sum(1 << q for q in (primary or groups[0]))

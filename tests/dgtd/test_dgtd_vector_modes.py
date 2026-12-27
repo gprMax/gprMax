@@ -238,7 +238,7 @@ def test_quadrature_launch_keeps_signed_complex_phase():
     np.testing.assert_allclose(signals, (profiles.T * envelope * carrier).real, atol=1e-10)
 
 
-def _second_mode_guide(virtual, *, square=False):
+def _second_mode_guide(virtual, *, square=False, conductivity=0.08):
     from gprMax.dgtd.virtual_guide import attach_virtual_guides
 
     a, b = 0.02286, 0.02286 if square else 0.01016
@@ -267,7 +267,7 @@ def _second_mode_guide(virtual, *, square=False):
         tri_group=np.zeros(len(exterior), int),
     )
     fill = Material(0, "fill")
-    fill.se = 0.08
+    fill.se = conductivity
     spec = SimpleNamespace(order=2, materials={}, boundaries={}, courant=0.7)
     options = (
         {"matched": {"length_cells": 14, "pml_cells": 7, "source_clearance_cells": 3}}

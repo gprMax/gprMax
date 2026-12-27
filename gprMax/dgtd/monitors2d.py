@@ -101,7 +101,7 @@ class LineSources:
             if start <= time <= stop:
                 rhs[ids, :, component] -= weight * wave.calculate_value(time - start, self.dt)
 
-    def bind(self, backend, op, rhs, *, ids=None, active=None, restriction=None):
+    def bind(self, backend, op, rhs, *, ids=None, active=None, restriction=None, step=0.0):
         """Bind loads to a compact standalone tier or an interleaved Verlet shear."""
         from .native_ports import _lift, _row
 
@@ -125,7 +125,11 @@ class LineSources:
 
         def inject(time, interval=None, *, ab=False):
             for i, (add, wave, start, stop) in enumerate(loads):
-                if ab:
+                if step:
+                    # Verlet passes a shear midpoint. Magnetic kicks last
+                    # half a fine step but use the same waveform clock as E.
+                    value = current_moment(wave, start, stop, self.dt, time - step / 2, step)
+                elif ab:
                     # The fine tier applies (23 f_n - 16 f_{n-1} + 5 f_{n-2}) / 12
                     # to the entire RHS. Solve for the scalar rate that gives
                     # exactly this interval's current, including at RK handoff.

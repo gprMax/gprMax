@@ -33,12 +33,32 @@ def region_inputs(scene):
             yield region, host
 
 
+def _validate_mode_filenames(host_outputs, regions):
+    """Check the shared output directory before any grid writes mode fields."""
+    from gprMax.user_objects.cmds_output import EigenmodeFieldOutput
+
+    filenames = {}
+    groups = [("main grid", host_outputs)]
+    groups.extend((f"DGTD subgrid {region.id!r}", region.children) for region in regions)
+    for owner, objects in groups:
+        for obj in objects:
+            if not isinstance(obj, EigenmodeFieldOutput):
+                continue
+            if obj.filename in filenames:
+                raise ValueError(
+                    f"Duplicate eigenmode field output filename {obj.filename!r} on "
+                    f"{filenames[obj.filename]} and {owner}. Choose distinct basenames."
+                )
+            filenames[obj.filename] = owner
+
+
 def attach_regions(grid, scene, backend, host_mode):
     """Keep the original single-region grid API for the first region."""
     grid.dgtd_extra = []
     # The current region changes as each runtime is bound. Keep all declarations visible.
     inputs = tuple(region_inputs(scene))
     grid.dgtd_regions = tuple(region for region, _ in inputs)
+    _validate_mode_filenames(scene.output_objects, grid.dgtd_regions)
     for index, (region, objects) in enumerate(inputs):
         owner = grid if index == 0 else SimpleNamespace()
         region.attach(owner, backend, objects, host_mode=host_mode)

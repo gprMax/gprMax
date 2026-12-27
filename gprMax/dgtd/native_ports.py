@@ -361,6 +361,17 @@ class _Lumped:
         mean = 0.5 * (self.voltage(t + (0.5 - offset)*dt) + self.voltage(t + (0.5 + offset)*dt))
         return (2 if self.tl else 1) * mean / self.R
 
+    def voltage_rate(self, t):
+        """Prescribed voltage slope for a hard RK constraint."""
+        if not self.start <= t <= self.stop:
+            return 0.0
+        d = min(self.integration_dt * 0.001, (self.stop - self.start) / 4)
+        if t - d < self.start:
+            return (-3 * self.voltage(t) + 4 * self.voltage(t + d) - self.voltage(t + 2 * d)) / (2 * d)
+        if t + d > self.stop:
+            return (3 * self.voltage(t) - 4 * self.voltage(t - d) + self.voltage(t - 2 * d)) / (2 * d)
+        return (self.voltage(t + d) - self.voltage(t - d)) / (2 * d)
+
     def stage(self, t, *, constraint=None):
         if self.R:
             self.observe()
@@ -371,19 +382,8 @@ class _Lumped:
             project, add = constraint or (self.free.project, self.add)
             project()
             driven = self.start <= t <= self.stop
-            d = self.integration_dt * 0.001
             if driven:
-                d = min(d, (self.stop - self.start) / 4)
-                if t - d < self.start:
-                    derivative = (
-                        -3 * self.voltage(t) + 4 * self.voltage(t + d) - self.voltage(t + 2 * d)
-                    ) / (2 * d)
-                elif t + d > self.stop:
-                    derivative = (
-                        3 * self.voltage(t) - 4 * self.voltage(t - d) + self.voltage(t - 2 * d)
-                    ) / (2 * d)
-                else:
-                    derivative = (self.voltage(t + d) - self.voltage(t - d)) / (2 * d)
+                derivative = self.voltage_rate(t)
                 add(derivative / self.beta)
             if self.pending_sample is not None:
                 index, sample_time = self.pending_sample

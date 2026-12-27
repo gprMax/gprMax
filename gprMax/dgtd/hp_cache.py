@@ -114,6 +114,10 @@ def _keys(pilot, medium, objects, steps, host):
     if hasattr(op, "perimeter"):
         mesh = op.mesh.mesh_hash
         walls = op.wall_models
+        if host:
+            # Old planar pilots sampled line currents only at shear midpoints,
+            # even when their stride map matches the current schedule.
+            passive.append("integrated_verlet_line_sources")
     else:
         mesh = op.mesh_hash
         walls = (op.wall, op.wall_coeff, tuple(op.dynamic_laws.items()))

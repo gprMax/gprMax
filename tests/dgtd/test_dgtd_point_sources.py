@@ -238,7 +238,8 @@ def test_convergence_waits_for_delayed_dipoles():
     ]
     sources = point_sources(op, objects, {"pulse": wave}, 0.01)
     times = np.linspace(0, 1, 11)
-    assert _drive_end(ports, [], times, 1e-4, sources[:1]) == pytest.approx(0.51)
+    # The last active RK stage falls in the interval [0.51, 0.52).
+    assert _drive_end(ports, [], times, 1e-4, sources[:1]) == pytest.approx(0.52)
     assert _drive_end(ports, [], times, 1e-4, sources) == pytest.approx(0.66)
 
 

@@ -79,7 +79,10 @@ def bind_sources(backend, op, rhs, sources, *, lines=None, ids=None, active=None
     from .waves2d import Waves2D
 
     actions = []
-    line = lines.bind(backend, op, rhs, ids=ids, active=active) if lines and lines.loads else None
+    line = (
+        lines.bind(backend, op, rhs, ids=ids, active=active, step=step)
+        if lines and lines.loads else None
+    )
     for source in sources:
         if isinstance(source, Ports2D):
             for port in source.modal:

@@ -14,7 +14,8 @@ from tests.dgtd.test_dgtd_vector_modes import _second_mode_guide
 
 
 def test_vector_full_verification(tmp_path):
-    op, objects, *_ = _second_mode_guide(False)
+    # Lossless propagating modes must lose power validity if verification fails.
+    op, objects, *_ = _second_mode_guide(False, conductivity=0)
     band = g.EigenmodeBand(id="test", fmin=14.5e9, fmax=14.5e9, points=1)
 
     def prepare(**options):
@@ -28,11 +29,13 @@ def test_vector_full_verification(tmp_path):
         port = file["ports/1"]
         assert port.attrs["Verification"] == port.attrs["verification"] == "full"
         assert port["verification/passed"][:].all()
+        assert port["power_wave_valid"][:].all()
         assert port["verification/mesh_beta_drift"][0, 1] > 1e-6
         assert port["verification/mesh_overlap"][0, 0] > 0.9999
     prepare(tracking_config={"beta_drift_tolerance": 1e-9})
     with h5py.File(tmp_path / "full.modes.h5") as file:
         assert not file["ports/1/verification/passed"][:].any()
+        assert not file["ports/1/power_wave_valid"][:].any()
     with pytest.raises(ValueError, match="max_solves"):
         prepare(tracking_config={"max_solves": 1})
 
@@ -100,5 +103,7 @@ def test_open_aperture(tmp_path, plane, guided):
     with h5py.File(tmp_path / "open.h5") as file:
         port = file["eigenmode_ports/port1"]
         assert port.attrs["OpenAperture"] and port.attrs["ResponseType"] == "passive"
+        with h5py.File(tmp_path / "openmode.modes.h5") as fields:
+            np.testing.assert_array_equal(fields["ports/1/power_wave_valid"][:], port["power_wave_valid"][:].T)
         if not guided:
             assert not port["power_wave_valid"][:].any()

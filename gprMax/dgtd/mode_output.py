@@ -95,7 +95,7 @@ def _plot(prefix, port):
             )
             fig.colorbar(polygons, ax=panel, shrink=0.7)
         fig.suptitle(f"Port {port.number}, mode {mode}, {hz / 1e9:g} GHz")
-        fig.savefig(prefix.with_name(f"{prefix.stem}_Port{port.number}_Mode{mode}.png"), dpi=150)
+        fig.savefig(prefix.with_name(f"{prefix.name}_Port{port.number}_Mode{mode}.png"), dpi=150)
         plt.close(fig)
 
 
@@ -130,7 +130,7 @@ def export_port_fields(objects, op, dt, output_prefix, *, preview=None):
     for number in sorted(plotting):
         _plot(prefix, solved[number])
 
-def _preview_drives(objects, dt, prefix, steps, waveforms, region_id):
+def _preview_drives(objects, dt, prefix, steps, waveforms):
     """A geometry-only run can be too short for a drive, so plots are opt-in."""
     from .modal_drives import base_samples, group_drives, plot_drives
 
@@ -141,8 +141,6 @@ def _preview_drives(objects, dt, prefix, steps, waveforms, region_id):
     if len(bands) != 1:
         raise ValueError("Waveform plots require one EigenmodeBand")
     band = _band(bands[0], dt)
-    if region_id is not None:
-        prefix = prefix.with_name(f"{prefix.name}_{region_id}")
     drive_count = sum(len(channels) for channels in drives.values())
     for number, channels in drives.items():
         if any(d.plot_waveform for d in channels):

@@ -1,12 +1,19 @@
 """Joint field-energy and complex DFT stopping criterion for a standalone DG solve."""
 
+from math import isfinite
+
 import numpy as np
 
 from ..convergence import TransientMonitor
+from .rk4 import RK_C
 
 
-def _drive_end(ports, waves, times, tolerance, dipoles=()):
+def _drive_end(ports, waves, times, tolerance, dipoles=(), *, ab_startup=None):
     """Latest significant prescribed sample, including propagation across the TF/SF box."""
+    def inactive(wave):
+        # A disabled study drive keeps its original gate and a zero gain.
+        return wave is None or getattr(wave, "amp", 1.0) == 0
+
     def last(times, values):
         envelope = np.abs(values)
         if not np.isfinite(envelope).all():
@@ -14,23 +21,88 @@ def _drive_end(ports, waves, times, tolerance, dipoles=()):
         active = np.flatnonzero(envelope > tolerance * envelope.max(initial=0))
         return times[active[-1]] if active.size else 0.0
 
+    def applied(h, stage, interval, *, startup_endpoint=False):
+        """End of the last significant fine interval, including RK startup."""
+        if len(times) < 2:
+            return 0.0
+        ticks = round(times[1] / h)
+        index = 0
+        peak = finish = 0.0
+        # Match standalone._advance and its CUDA graph table exactly. Each
+        # output resets the time origin, then the fine loop accumulates h.
+        for time in times[:-1]:
+            for _ in range(ticks):
+                if ab_startup is None or index < ab_startup:
+                    value = max(abs(stage(time + c * h)) for c in RK_C)
+                    if startup_endpoint and ab_startup is not None:
+                        # ABStepper projects a hard gap after each RK tick.
+                        # Its final startup endpoint need not be recorded.
+                        value = max(value, abs(interval(time, h)))
+                else:
+                    value = abs(interval(time, h))
+                if not isfinite(value):
+                    raise ValueError("Nonfinite DGTD drive in convergence check")
+                time += h
+                index += 1
+                # A new peak always replaces the last significant interval.
+                # No history of all the fine drive samples is needed.
+                peak = max(peak, value)
+                if value > tolerance * peak:
+                    finish = time
+        return finish
+
+    def terminal_end(port):
+        if inactive(port.drive):
+            return 0.0
+        if np.isfinite(port.stop):
+            return port.stop
+        h = port.integration_dt
+        if port.R:
+            driven = applied(h, port.stage_drive, port.interval_drive)
+            return max(driven, last(times, [port.voltage(t) for t in times]))
+
+        # Hard gaps impose voltage and slope at RK stages, then only
+        # the endpoint voltage in the AB recurrence.
+        def stage(t):
+            return max(abs(port.voltage(t)), h * abs(port.voltage_rate(t)))
+
+        driven = applied(h, stage, lambda t, dt: port.voltage(t + dt), startup_endpoint=True)
+        return max(driven, last(times, [stage(t) for t in times]))
+
+    def network_end(port):
+        if inactive(port.wave):
+            return 0.0
+        if np.isfinite(port.stop):
+            return port.stop
+
+        def stage(t):
+            return max(abs(port.source(t)), port.h * abs(port.source_rate(t)))
+
+        def interval(t, dt):
+            voltage, rate = port.interval_drive(t, dt)
+            return max(abs(voltage), dt * abs(rate))
+
+        driven = applied(port.h, stage, interval)
+        if port.output:
+            # Recorded network currents also see the instantaneous slope.
+            driven = max(driven, last(times, [stage(t) for t in times]))
+        return driven
+
     end = 0.0
     for port in ports.modal:
         for _, values in port.lifts:
             end = max(end, last(port.time, values))
-    for port, drive in ([(p, p.voltage) for p in ports.lumped] +
-                        [(p, p.source) for p in ports.networks if p.wave]):
-        # Respect explicitly gated drives, including pulses between output samples.
-        if np.isfinite(port.stop):
-            end = max(end, port.stop)
-        else:
-            end = max(end, last(times, [drive(t) for t in times]))
+    for port in ports.lumped:
+        end = max(end, terminal_end(port))
+    for port in ports.networks:
+        end = max(end, network_end(port))
     for source in dipoles:
+        if inactive(source.wave):
+            continue
         if np.isfinite(source.stop):
             end = max(end, source.stop)
         elif source.start <= times[-1]:
-            fine = np.arange(source.start, times[-1] + source.dt / 2, source.dt)
-            end = max(end, last(fine, [source.value(t) for t in fine]))
+            end = max(end, applied(source.dt, source.value, source.drive))
     for wave in waves:
         if getattr(wave, "profile", None) is not None:
             end = max(end, wave.profile.drive_end(tolerance))
@@ -51,7 +123,9 @@ def _device_current_norms(surface):
 
 class ConvergenceMonitor(TransientMonitor):
 
-    def __init__(self, spec, op, backend, ports, waves, ntff, probes, dt, steps, dipoles=()):
+    def __init__(
+        self, spec, op, backend, ports, waves, ntff, probes, dt, steps, dipoles=(), *, ab_startup=None
+    ):
         self.spec, self.dt = spec, dt
         self.surfaces = list(ntff.monitors.values())
         self.modal = ports.modal
@@ -87,7 +161,7 @@ class ConvergenceMonitor(TransientMonitor):
             spec.min_time,
             (minimum - 1) * dt,
             max(probes.snapshots, default=0) * dt,
-            _drive_end(ports, waves, times, tolerance, dipoles),
+            _drive_end(ports, waves, times, tolerance, dipoles, ab_startup=ab_startup),
         )
         self.mass = op.ref.mass
         det = np.abs(np.linalg.det(op.xyz[:, 1:] - op.xyz[:, :1]))

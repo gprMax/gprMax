@@ -294,6 +294,23 @@ class Scene:
         declared = any(
             isinstance(obj, SurfaceImpedance) for objects in grid_objects for obj in objects
         )
+        # Patches register their surface laws on the host. Only a law
+        # referenced by Yee geometry needs the host CFL margin. A wall
+        # confined to a DG mesh advances on the patch's own fine clock.
+        patch_laws = {
+            obj.ID
+            for region in self.dgtd_regions
+            for obj in region.host_children
+            if isinstance(obj, SurfaceImpedance) and isinstance(obj.ID, str)
+        }
+        # Impedance boundaries require scalar IDs, including the one-bin
+        # FractalBox form. Leave invalid inputs to the geometry validator.
+        if patch_laws and any(
+            isinstance(value, str) and value in patch_laws
+            for obj in self.geometry_objects
+            for value in (obj.kwargs.get("material_id"), obj.kwargs.get("mixing_model_id"))
+        ):
+            return True
         imported = any(
             isinstance(obj, GeometryObjectsRead) and obj.declares_surface_impedance()
             for objects in geometry_objects

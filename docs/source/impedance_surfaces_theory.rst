@@ -508,13 +508,14 @@ Custom materials with infinite electric or magnetic conductivity receive the
 same treatment as the built-in ``pec`` and ``pmc`` materials.
 
 A PEC quadrant clamps the tangential E of its connected sector to
-zero. That sector has no surface update or current history. With
-a sheet between the PEC and the opposite side, the disconnected
-side can retain a live tangential field. Without a sheet, a PEC
-contact clamps the shared edge. Existing PEC component constraints
-also persist, independently of adjacent volume drawing order.
-A diagonal PEC/SIBC
-contact with two separating retained quadrants produces an aggregated warning
+zero. That sector has no surface update or current history. A sheet
+or a pair of diagonal impedance voxels can isolate a second sector
+on the same Yee edge. The solver advances that sector independently
+using its own electric sample, circulation and surface currents.
+An explicit PEC edge or plate constrains the entire component if
+it retains the final material assignment after geometry construction.
+A diagonal PEC/SIBC contact with two separating retained quadrants
+produces an aggregated warning
 with a count and up to three example Yee-edge coordinates. Face-sharing
 PEC/SIBC contacts do not produce this warning.
 
@@ -753,8 +754,9 @@ source corrections run. The sparse impedance update then replaces every held
 boundary E value with the locally implicit result. To prevent conflicting
 updates, gprMax rejects electric sources on these rows, magnetic dipoles on
 a sheet's split normal H sample, and sources in excluded volume cells.
-It checks the source locations during compilation and again after a scan
-or study changes their positions.
+Fixed sources and terminals are checked during compilation. For a
+scan or study, gprMax checks dipoles after resolving the positions
+for each requested run, including runs that reuse the geometry.
 
 Each boundary electric equation and all of its port histories have
 one owner. The Cython implementation can therefore use OpenMP
@@ -1360,7 +1362,8 @@ anchors at the source and ten at each passive port. This gave 39 source
 anchors and 21 at each passive port. The impedance fit error was 0.026023%,
 the FDFD and FDTD attenuation errors were 0.668799% and 0.746237%,
 and the maximum reflection was -100.4058 dB. The summary records the added
-frequencies under ``adaptive_anchors_hz_by_port``.
+frequencies under ``adaptive_anchors_hz_by_port`` and the final counts under
+``resolved_anchor_count_by_port``.
 
 Run the validation from the repository root:
 

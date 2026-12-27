@@ -120,12 +120,14 @@ class Space:
 
 
 def _pin(op, objects, pml_elements, protected):
+    from gprMax.user_objects import cmds_multiuse as multi
+
     mask = np.arange(op.k) >= op.physical_count
     for cells in (pml_elements, protected, [k for k, _ in op.yee]):
         mask[np.asarray(cells, dtype=np.intp)] = True
+    points = [obj.point for obj in objects if isinstance(obj, (multi.HertzianDipole, multi.MagneticDipole))]
     if hasattr(op, "perimeter"):
-        return mask, None, ()
-    from gprMax.user_objects import cmds_multiuse as multi
+        return mask, None, points
     from .frill import aperture
     from .native_ports import _terminal_rows
     from .plane_wave import PLANE_WAVES, interface_faces
@@ -133,7 +135,6 @@ def _pin(op, objects, pml_elements, protected):
 
     mask |= (op.wall[:, :, 0] > 0).any(axis=1)
     fast = np.zeros(op.k, dtype=bool)
-    points = []
     if any(isinstance(obj, multi.EigenmodePort) for obj in objects):
         _, fast = backing_profile(op, objects, protect_apertures=True)
     for obj in objects:
@@ -143,8 +144,6 @@ def _pin(op, objects, pml_elements, protected):
             fast[_terminal_rows(op, obj)[0]] = True
         elif isinstance(obj, PLANE_WAVES):
             fast[interface_faces(op, obj)[0]] = True
-        elif isinstance(obj, (multi.HertzianDipole, multi.MagneticDipole)):
-            points.append(obj.point)
     # A dipole can use an arbitrary polynomial degree. Its containing
     # elements still require the fine time tier.
     return mask | fast, fast, points

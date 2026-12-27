@@ -45,6 +45,16 @@ def stepped_objects(objects, mode, index):
     return result
 
 
+def point_elements(op, points):
+    """Price the same shared source cells that will run on the fine clock."""
+    if hasattr(op, "perimeter"):
+        from .monitors2d import _point, _source_cells
+
+        axes = list(op.axes[:2])
+        return np.concatenate([_source_cells(op, _point(op, point)[axes])[0] for point in points])
+    return FieldLocator(op).containing(np.asarray(points, dtype=float))[1]
+
+
 def point_sources(op, objects, waveforms, dt, *, verlet=False):
     """Compile once per shot. Only dipole scenes need a spatial search."""
     sources = [o for o in objects if isinstance(o, (multi.HertzianDipole, multi.MagneticDipole))]
@@ -85,11 +95,12 @@ def line_current(wave, start, stop, dt, time, interval=None):
     return current_moment(wave, start, stop, dt, time)
 
 
-def interval_currents(wave, start, stop, dt, intervals, startup, *, planar):
-    """Mean applied load for each fine step, including low-storage RK startup."""
+def interval_currents(wave, start, stop, dt, intervals, startup, *, planar, step=None):
+    """Mean load per AB interval or Verlet shear, keeping the fine waveform clock."""
+    step = dt if step is None else step
     samples = np.empty(intervals)
     for i in range(intervals):
-        time = i * dt
+        time = i * step
         if i < startup:
             mean = residual = 0.0
             for a, b, c in zip(RK_A, RK_B, RK_C):
@@ -102,7 +113,7 @@ def interval_currents(wave, start, stop, dt, intervals, startup, *, planar):
                 residual = a * residual + value
                 mean += b * residual
         else:
-            mean = current_moment(wave, start, stop, dt, time, dt)
+            mean = current_moment(wave, start, stop, dt, time, step)
         samples[i] = mean
     return samples
 

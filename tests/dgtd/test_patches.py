@@ -183,9 +183,7 @@ def test_shared_pilot_and_independent_clocks(tmp_path, monkeypatch, planar):
         assert len(clocks) > 1
 
 
-@pytest.mark.parametrize("feed_first", [False, True])
-def test_eigenmode_study_finds_driven_patch(tmp_path, feed_first):
-    """Switch the TEM drive on a reused mesh and keep the passive probe independent."""
+def _port_scene():
     model = g.Scene()
     model.add(g.DomainMode(mode="TE"))
     model.add(g.Domain((0.2, 0.12, np.inf)))
@@ -194,25 +192,123 @@ def test_eigenmode_study_finds_driven_patch(tmp_path, feed_first):
     model.add(g.PMLThickness(3))
     model.add(g.OMPThreads(2))
     model.add(g.Waveform(wave_type="ricker", amp=1, freq=3.5e9, id="incident"))
+    return model
+
+
+def _feed(shift=0.0, name="feed", *, plot=False):
     mesh = g.DGTDMesh("coarser", max_frequency=6e9, geometry_order=1)
-    probe = g.SubGridDGTD((0.115, 0.05, 0), (0.135, 0.07, np.inf), id="probe", mesh=mesh)
-    probe.add(g.DGTDSolver(field_order=1, mesh_refinement=True))
-    probe.add(g.Rx((0.125, 0.06, np.inf), outputs=["Hz"]))
-    feed = g.SubGridDGTD((0.04, 0.04, 0), (0.08, 0.08, np.inf), id="feed", mesh=mesh)
+    feed = g.SubGridDGTD(
+        (shift + 0.04, 0.04, 0), (shift + 0.08, 0.08, np.inf), id=name, mesh=mesh
+    )
     feed.add(g.DGTDSolver(field_order=1))
     for y in (0.045, 0.070):
-        feed.add(g.Box(p1=(0.047, y, 0), p2=(0.073, y + 0.005, np.inf), material_id="pec"))
+        feed.add(g.Box(p1=(shift + 0.047, y, 0), p2=(shift + 0.073, y + 0.005, np.inf), material_id="pec"))
     feed.add(g.EigenmodeBand(id="band", fmin=3e9, fmax=3e9, points=1))
     for number, x, direction in ((1, 0.055, "+"), (2, 0.065, "-")):
         feed.add(
             g.EigenmodePort(
                 port=number,
-                p1=(x, 0.05, np.inf),
-                p2=(x, 0.07, np.inf),
+                p1=(shift + x, 0.05, np.inf),
+                p2=(shift + x, 0.07, np.inf),
                 direction=direction,
                 modes=1,
+                plot_fields=plot and number == 1,
             )
         )
+    return feed
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_yee_modal_response_counts_driven_patch(tmp_path, enabled):
+    model = _port_scene()
+    model.add(g.EigenmodeBand(id="band", fmin=3e9, fmax=3e9, points=1))
+    model.add(
+        g.EigenmodePort(
+            port=1, p1=(0.12, 0.02, np.inf), p2=(0.12, 0.1, np.inf),
+            direction="-", modes=1, plot_fields=False,
+        )
+    )
+    model.add(g.EigenmodeExcitation(port=1, mode=1, waveform="incident", plot_waveform=False))
+    model.add(g.Waveform(wave_type="ricker", amp=int(enabled), freq=3.5e9, id="local"))
+    patch = g.SubGridDGTD((0.04, 0.04, 0), (0.08, 0.08, np.inf), interface_matching="none")
+    patch.add(g.DGTDMesh("coarser", max_frequency=6e9, geometry_order=1))
+    patch.add(g.DGTDSolver(field_order=1))
+    patch.add(g.MagneticDipole((0.06, 0.06, np.inf), "z", "local"))
+    model.add(patch)
+    run(model, tmp_path / "host")
+    with h5py.File(tmp_path / "host.h5") as out:
+        port = out["eigenmode_ports/port1"]
+        assert port.attrs["ResponseType"] == ("driven" if enabled else "s_parameter_column")
+        assert ("active_S" in port) == enabled
+        assert ("S" in port) != enabled
+
+
+@pytest.mark.parametrize("other", ["host", "sibling", "passive", "disabled"])
+def test_patch_modal_response_counts_external_drives(tmp_path, other):
+    model = _port_scene()
+    feed = _feed()
+    feed.add(g.EigenmodeExcitation(port=1, mode=1, waveform="incident"))
+    model.add(feed)
+    if other in ("host", "disabled"):
+        model.add(g.Waveform(wave_type="ricker", amp=int(other == "host"), freq=3.5e9, id="host"))
+        model.add(g.MagneticDipole((0.025, 0.060, np.inf), "z", "host"))
+        root = "dgtd"
+    else:
+        peer = _feed(0.08, "peer")
+        if other == "sibling":
+            peer.add(g.EigenmodeExcitation(port=1, mode=1, waveform="incident"))
+        model.add(peer)
+        root = "dgtd/feed"
+    run(model, tmp_path / "guide")
+    mixed = other in ("host", "sibling")
+    with h5py.File(tmp_path / "guide.h5") as out:
+        port = out[f"{root}/eigenmode_ports/port1"]
+        assert port.attrs["ResponseType"] == ("driven" if mixed else "s_parameter_column")
+        assert ("S" in port) == (not mixed)
+        assert ("active_S" in port) == mixed
+        key = "active_S" if mixed else "S"
+        assert port["coefficient_valid_" + key][:].all()
+        np.testing.assert_allclose(port[key][:], port["outgoing"][:] / port["incident"][:])
+    assert (tmp_path / "guide_feed_active_sparameters.csv").exists() == mixed
+    assert (tmp_path / "guide_feed_sparameters.csv").exists() == (not mixed)
+
+
+@pytest.mark.parametrize("other", ["host", "patch"])
+def test_duplicate_mode_filename_precedes_export(tmp_path, other):
+    model = _port_scene()
+    feed = _feed()
+    feed.add(g.EigenmodeFieldOutput())
+    model.add(feed)
+    if other == "patch":
+        model.add(_feed(0.08, "peer"))
+    owner = model if other == "host" else model.dgtd_regions[1]
+    owner.add(g.EigenmodeFieldOutput())
+    with pytest.raises(ValueError, match="Duplicate.*filename.*port_modes"):
+        run(model, tmp_path / "guide", geometry_only=True)
+    assert not (tmp_path / "port_modes.modes.h5").exists()
+
+
+def test_patch_mode_previews_are_distinct(tmp_path):
+    model = _port_scene()
+    for shift, name in ((0.0, "feed.1"), (0.08, "feed.2")):
+        feed = _feed(shift, name, plot=True)
+        feed.add(g.EigenmodeFieldOutput(name))
+        model.add(feed)
+    run(model, tmp_path / "guide", geometry_only=True)
+    for name, x in (("feed.1", 0.055), ("feed.2", 0.135)):
+        assert (tmp_path / f"guide_{name}_Port1_Mode1.png").is_file()
+        with h5py.File(tmp_path / f"{name}.modes.h5") as out:
+            assert out["ports/1"].attrs["plane_m"] == pytest.approx(x)
+
+
+@pytest.mark.parametrize("feed_first", [False, True])
+def test_eigenmode_study_finds_driven_patch(tmp_path, feed_first):
+    """Switch the TEM drive on a reused mesh and keep the passive probe independent."""
+    model = _port_scene()
+    feed = _feed()
+    probe = g.SubGridDGTD((0.115, 0.05, 0), (0.135, 0.07, np.inf), id="probe", mesh=feed.mesh)
+    probe.add(g.DGTDSolver(field_order=1, mesh_refinement=True))
+    probe.add(g.Rx((0.125, 0.06, np.inf), outputs=["Hz"]))
     drive = g.EigenmodeExcitation(port=1, mode=1, waveform="incident")
     feed.add(drive)
     for patch in ((feed, probe) if feed_first else (probe, feed)):

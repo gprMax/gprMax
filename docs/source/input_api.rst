@@ -844,6 +844,13 @@ arrays are authoritative and the option is ignored. Dispersive tissue
 interfaces additionally require ``gprMax.DispersiveAveraging(enabled=True)``.
 Material density and cell-centred geometry tags remain discrete per cell.
 
+In a full geometry export, each nonzero ``/rigidE`` entry fixes an electric
+component. Bit 0 records a volume assignment and bit 1 records an explicitly
+drawn edge or thin face. Keep both bits when copying geometry. Older files
+with a single rigidity flag cannot distinguish these claims at a shared
+sample. Re-export from the original model if a matched aperture or a surface
+impedance contact depends on that distinction.
+
 Source and output functions
 ===========================
 

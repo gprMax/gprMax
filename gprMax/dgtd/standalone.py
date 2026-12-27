@@ -331,7 +331,8 @@ def _advance(backend, op, medium, children, pml, h5):
         from .convergence import ConvergenceMonitor
 
         stopping = ConvergenceMonitor(
-            medium.convergence, op, backend, ports, incident, ntff, monitors, dt, steps, dipoles
+            medium.convergence, op, backend, ports, incident, ntff, monitors, dt, steps, dipoles,
+            ab_startup=stepper.startup_ticks if plan else None,
         )
     # Keep small command buffers in flight. Snapshot and convergence reads
     # synchronise only when they need the shared device arrays.
@@ -752,7 +753,7 @@ def run_domain(scene, model_config, cached_mesh=None, *, mpi_comm=None):
     medium.modal_output_prefix = model_config.output_file_path
     export_port_fields(
         children, op, medium.dt, model_config.output_file_path,
-        preview=(medium.iterations, {w.ID: w for w in medium.waveforms}, None)
+        preview=(medium.iterations, {w.ID: w for w in medium.waveforms})
         if config.sim_config.geometry_only else None,
     )
     path = Path(model_config.output_file_path_ext)

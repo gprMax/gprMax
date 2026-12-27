@@ -226,24 +226,30 @@ class ElementAbsorption(AbsorptionReference):
             return
         start = obj.kwargs.get("start") or 0.0
         stop = obj.kwargs.get("stop") or np.inf
-        if ab_startup is not None and isinstance(obj, (multi.HertzianDipole, multi.MagneticDipole)):
-            self._ab_reference(wave, start, stop, integration_dt, ab_startup)
+        if (host is not None or ab_startup is not None) and isinstance(
+            obj, (multi.HertzianDipole, multi.MagneticDipole)
+        ):
+            # Each magnetic Verlet kick lasts half the duration of an
+            # electric drift. Both evaluate the impulse on the fine clock.
+            magnetic_kick = host is not None and isinstance(obj, multi.MagneticDipole)
+            step = integration_dt / 2 if magnetic_kick else integration_dt
+            self._interval_reference(wave, start, stop, integration_dt, step, ab_startup or 0)
             return
         self._source_samples = np.array(
             [wave.calculate_value(t - start, integration_dt) if start <= t <= stop else 0.0 for t in times]
         )
 
-    def _ab_reference(self, wave, start, stop, dt, startup):
-        """Transform applied fine-interval moments, including the RK startup."""
-        self._source_dt = dt
-        self._source_ticks = round(self.grid_dt / dt)
+    def _interval_reference(self, wave, start, stop, dt, step, startup):
+        """Transform applied currents between the first and last field samples."""
+        self._source_dt = step
+        self._source_ticks = round(self.grid_dt / step)
         intervals = (len(self.window) - 1) * self._source_ticks
         # A mean belongs at the interval midpoint. Sampling a doubled grid
         # here preserves the physical endpoints of both Hann tapers.
-        self._source_time_offset = dt / 2
+        self._source_time_offset = step / 2
         self._source_window = _window(self.window_name, 2 * intervals + 1, self.real_dtype)[1::2]
         self._source_samples = interval_currents(
-            wave, start, stop, dt, intervals, startup, planar=self.planar
+            wave, start, stop, dt, intervals, startup, planar=self.planar, step=step
         )
         if not self._source_samples.any():
             raise ValueError(

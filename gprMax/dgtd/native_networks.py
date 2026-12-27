@@ -328,12 +328,17 @@ class NetworkGap:
         s0, s1 = self.source(start), self.source(end)
         return 0.5 * (s0 + s1), (s1 - s0) / self.h
 
-    def interval(self, time, dt):
-        self.observe_mean()
-        self.free_voltage()
+    def interval_drive(self, time, dt):
+        """Mean voltage and capacitive drive rate on the AB interval."""
         middle, delta = time + dt / 2, dt * np.sqrt(3.0) / 6
         drive = (self.source(middle - delta) + self.source(middle + delta)) / 2
         rate = (self.source(time + dt) - self.source(time)) / dt if self.model.capacitance else 0.0
+        return drive, rate
+
+    def interval(self, time, dt):
+        self.observe_mean()
+        self.free_voltage()
+        drive, rate = self.interval_drive(time, dt)
         if self.predict is not None:
             self.predict(0)
             # The RK residual with a=b=0 stores the interval derivative.

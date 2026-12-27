@@ -610,6 +610,11 @@ class VectorPort:
             norm /= np.linalg.norm(E.reshape(width, -1), axis=1)
             frame.transform[:, :width] /= norm[None, :]
             if fields_only or hz in freq:
+                # Both the field export and the projected waves report power
+                # only for channels that passed every requested check.
+                power_valid = power[selection]
+                if checks:
+                    power_valid &= self.checks[-1]["passed"]
                 self.diagnostics.append(
                     dict(
                         native_beta_rad_per_m=frame.beta,
@@ -644,7 +649,7 @@ class VectorPort:
                 e[..., axis] = frame.longitudinal_e[selection, ..., 0] / norm[:, None, None]
                 h[..., axis] = frame.longitudinal_h[selection, ..., 0] / norm[:, None, None]
                 self.field_samples.append(
-                    (hz, frame.beta[selection], frame.overlap[selection], power[selection], e, h)
+                    (hz, frame.beta[selection], frame.overlap[selection], power_valid, e, h)
                 )
                 continue
             if hz in freq:
@@ -656,7 +661,7 @@ class VectorPort:
                 beta.append(frame.beta[selection])
                 overlap.append(frame.overlap[selection])
                 impedance.append(z[selection])
-                valid.append(power[selection] & self.checks[-1]["passed"] if checks else power[selection])
+                valid.append(power_valid)
                 for m in selection:
                     for offset, weights in ((0, dual_h[m]), (3, sign * dual_e[m])):
                         rows.append(

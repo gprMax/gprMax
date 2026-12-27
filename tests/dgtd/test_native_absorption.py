@@ -195,7 +195,7 @@ def test_mass_average_shares_tied_outer_shell():
 
 @pytest.mark.parametrize("planar", [True, False])
 @pytest.mark.parametrize("on_host", [True, False])
-def test_coupled_absorption_on_host_clock(tmp_path, planar, on_host):
+def test_coupled_absorption_uses_source_clock(tmp_path, planar, on_host):
     scene = g.Scene()
     end = np.inf if planar else 0.09
     axis = np.inf if planar else 0.042
@@ -225,10 +225,20 @@ def test_coupled_absorption_on_host_clock(tmp_path, planar, on_host):
         group = h["dgtd/radiometry/abs"]
         assert group["valid"][0]
         assert not group["absorbed_power_density"][:].any()
-        t = np.arange(20) * h.attrs["dt"]
-        source_time = t + (0.5 * h.attrs["dt"] if on_host else 0)
-        expected = h.attrs["dt"] * np.sum(np.exp(-source_time / 1e-11 - 2j * np.pi * 0.5e9 * t))
-        np.testing.assert_allclose(group["source_spectrum"][:], expected)
+        dt = h.attrs["dt"]
+        if on_host:
+            t = np.arange(20) * dt
+            source = np.exp(-(t + 0.5 * dt) / 1e-11)
+        else:
+            # The DG field DFT uses 20 host samples. Integrate the applied
+            # dipole over the 19 intervening host intervals on its fine clock.
+            ticks = 2 * h["dgtd"].attrs["substeps_per_half_step"]
+            dt /= ticks
+            t = (np.arange(19 * ticks) + 0.5) * dt
+            delta = dt * np.sqrt(3) / 6
+            source = np.exp(-t / 1e-11) * np.cosh(delta / 1e-11)
+        expected = dt * np.sum(source * np.exp(-2j * np.pi * 0.5e9 * t))
+        np.testing.assert_allclose(group["source_spectrum"][:], expected, rtol=1e-12, atol=0)
 
 
 def test_flux_normalisation_lossy_inclusion(tmp_path):

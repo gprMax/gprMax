@@ -84,12 +84,13 @@ class DGGeometry:
         from .mode_output import export_port_fields
 
         region = grid.dgtd_region
+        prefix = config.get_model_config().output_file_path
         export_port_fields(
             region.runtime_children,
             self.op,
             grid.dt,
-            config.get_model_config().output_file_path,
-            preview=(grid.iterations, {w.ID: w for w in grid.waveforms}, region.id)
+            prefix.with_name(f"{prefix.name}_{region.id}"),
+            preview=(grid.iterations, {w.ID: w for w in grid.waveforms})
             if config.sim_config.geometry_only else None,
         )
 
@@ -297,6 +298,7 @@ class DGTDRuntime:
             children = geometry.children
             self.modal_region_id = region.id
             waveforms = {w.ID: w for w in grid.waveforms}
+            external_drive = has_external_drive(grid, waveforms)
             self.ports = NativePorts(
                 children,
                 op,
@@ -310,6 +312,7 @@ class DGTDRuntime:
                 network_models=getattr(grid, "rationalnetworkmodels", None),
                 verlet=True,
             )
+            self.ports.additional_drive |= external_drive
             absorber_nodes = self.ports.assert_outside_pml(op, ())
             for source in geometry.dipoles:
                 source.check_pml(op, absorber_nodes)
@@ -338,7 +341,7 @@ class DGTDRuntime:
                 self.incident,
                 pml_nodes=absorber_nodes,
                 waveforms=waveforms,
-                other_sources=has_external_drive(grid, waveforms),
+                other_sources=external_drive,
                 incident_floor_db=region.solver.rcs_incident_floor_db,
                 nthreads=getattr(backend, "threads", 1),
             )
