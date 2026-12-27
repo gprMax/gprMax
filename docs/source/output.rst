@@ -1033,8 +1033,11 @@ the native probe and the Yee probe.
     outer, host_dt, host_t0 = get_output_data(path, 1, "Ez", return_time_offset=True)
 
 Standalone receiver histories and Yee histories use ``/rxs``.
-A coupled DGTD receiver uses ``/dgtd/rxs``. A scan can record only one
-of these sets. Terminal voltages use the corresponding ``ports`` or
+A single coupled DGTD patch uses ``/dgtd/rxs``. With
+:ref:`several patches <dgtd-multiple-patches>`, use ``/dgtd/<id>/rxs`` and
+pass the patch path, for example ``grid_path="/dgtd/near"``. Each patch
+has its own integration step and trace metadata. A scan can record
+receivers on any subset of the grids. Terminal voltages use the corresponding ``ports`` or
 ``tls`` paths, for example ``grid_path="/dgtd", trace_group="tls/tl1"``
 with ``rxcomponent="Vtotal"``.
 
@@ -1043,8 +1046,8 @@ Sample ``i`` has time ``t0 + i * dt`` in seconds. Use each trace's
 probes share the same time origin. Yee magnetic fields can have a
 half-step offset. The merger checks that each trace has the same clock
 across shots and preserves its offset. A raw coupled file stores the fine
-solver step in ``/dgtd`` attribute ``dt``. Its probes and terminals use
-``host_dt``. In the merged file ``/dgtd`` attribute ``dt`` gives this
+solver step in each patch group's ``dt`` attribute. Its probes and terminals
+use ``host_dt``. In the merged file the group's ``dt`` gives this
 output interval.
 
 When a B-scan includes timed runs, ``/trace_metadata/time_loop_seconds``

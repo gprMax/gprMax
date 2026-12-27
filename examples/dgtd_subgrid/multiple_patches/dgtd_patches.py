@@ -5,7 +5,8 @@ from math import inf
 import gprMax as g
 
 
-def scene(mode="TM", reverse=False):
+def scene(mode="TM", reverse=False, *, refine=False):
+    """Optionally select local mesh sizes with one pilot shared by both inserts."""
     model = g.Scene()
     planar = mode != "3D"
     if planar:
@@ -31,11 +32,17 @@ def scene(mode="TM", reverse=False):
             id=name,
         )
         patch.add(g.DGTDMesh(preset="coarser", max_frequency=6e9))
-        patch.add(g.DGTDSolver(field_order=2, time_integrator="lts-verlet"))
+        patch.add(g.DGTDSolver(field_order=2, time_integrator="lts-verlet", mesh_refinement=refine))
         patch.add(g.Rx(p1=(centre, 0.06, axial), id="middle", outputs=[field]))
         model.add(patch)
     return model
 
 
 if __name__ == "__main__":
-    g.run(scenes=[scene()], outputfile="two_patches", cpu_precision="double")
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--refine", action="store_true", help="Run a shared mesh refinement pilot")
+    args = parser.parse_args()
+    name = "two_patches_refined" if args.refine else "two_patches"
+    g.run(scenes=[scene(refine=args.refine)], outputfile=name, cpu_precision="double")

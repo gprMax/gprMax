@@ -24,3 +24,20 @@ The two insert centers are 100 mm apart. At the speed of light in
 free space that adds about 0.33 ns, close to the observed delay.
 For each dataset, multiply the zero-based peak index by its
 `SampleInterval` and add `TimeSampleOffset`. Both attributes are in seconds.
+
+## Share a refinement pilot
+
+Run the same model with local mesh refinement enabled on both inserts.
+
+```bash
+python -m examples.dgtd_subgrid.multiple_patches.dgtd_patches --refine
+```
+
+In `two_patches_refined.h5`, inspect `dgtd/near/mesh_refinement/pass_1` and
+`dgtd/far/mesh_refinement/pass_1`. The two patches sample a single pilot
+run and each accepts or rejects its own mesh. During the production run,
+`2 * substeps_per_half_step * integration_dt` equals `host_dt` for each
+patch. The local step counts can differ.
+
+Omit both patch IDs to use `dgtd/dgtd` and `dgtd/dgtd2` in declaration
+order. Explicit names keep the trace paths stable if you reorder the inserts.

@@ -16,6 +16,7 @@
 # along with gprMax. If not, see <https://www.gnu.org/licenses/>.
 
 import logging
+from copy import copy
 from typing import List, Sequence
 
 import numpy as np
@@ -83,9 +84,32 @@ class Scene:
 
     @property
     def dgtd_regions(self):
+        """Return the original declarations, including edits made after Scene.add()."""
         if self.dgtd_region is None:
             return ()
         return (self.dgtd_region, *self.additional_dgtd_regions)
+
+    def resolve_dgtd_regions(self) -> tuple[SubGridDGTD, ...]:
+        """Give unnamed patches scene-local output paths without renaming shared inputs."""
+        regions = self.dgtd_regions
+        if not any(region.has_implicit_id for region in regions):
+            return regions
+        used = {region.id for region in regions if not region.has_implicit_id}
+        for subgrid in self.subgrid_objects:
+            identifier = subgrid.kwargs.get("id")
+            validate_subgrid_id(identifier)
+            used.add(identifier)
+        number = 2
+        resolved = []
+        for region in regions:
+            if region.has_implicit_id and region.id in used:
+                while f"dgtd{number}" in used:
+                    number += 1
+                region = copy(region)
+                region.id = f"dgtd{number}"
+            resolved.append(region)
+            used.add(region.id)
+        return tuple(resolved)
 
     def add(self, user_object: UserObject | DGTDDomain | SubGridDGTD | DomainSetting):
         """Add the user object to the scene.
@@ -102,8 +126,13 @@ class Scene:
         elif isinstance(user_object, SubGridDGTD):
             if self.dgtd_domain is not None:
                 raise ValueError("A standalone DGTD domain cannot own subgrids")
-            if any(region.id == user_object.id for region in self.dgtd_regions):
-                raise ValueError(f"Duplicate subgrid ID {user_object.id!r} in Scene")
+            for region in self.dgtd_regions:
+                if region is user_object or (
+                    not region.has_implicit_id
+                    and not user_object.has_implicit_id
+                    and region.id == user_object.id
+                ):
+                    raise ValueError(f"Duplicate subgrid ID {user_object.id!r} in Scene")
             if self.dgtd_region is None:
                 self.dgtd_region = user_object
             else:
@@ -147,7 +176,7 @@ class Scene:
         if self.subgrid_objects and not enabled:
             raise ValueError("Scene contains subgrids; run with subgrid=True (CPU or CUDA).")
         identifiers = set()
-        for region in self.dgtd_regions:
+        for region in self.resolve_dgtd_regions():
             validate_subgrid_id(region.id)
             if region.id in identifiers:
                 raise ValueError(f"Duplicate subgrid ID {region.id!r} in Scene")
@@ -454,13 +483,8 @@ class Scene:
                 ):
                     raise ValueError("DGTD coupling requires a single CPU, CUDA or Metal grid")
                 pilot = any(needs_pilot(r.solver) for r in self.dgtd_regions)
-                if self.additional_dgtd_regions:
-                    if pilot:
-                        raise ValueError("DGTD pilot refinement requires one coupled region")
-                    if getattr(config.sim_config.study, "type", None) == "eigenmode":
-                        raise ValueError("EigenmodeStudy requires one coupled DGTD region")
                 if pilot and not config.sim_config.geometry_only:
-                    from gprMax.dgtd.refinement import pilot_template
+                    from gprMax.dgtd.coupled_refinement import pilot_template
 
                     model.G.dgtd_pilot_template = pilot_template(self, config.sim_config.study)
 
@@ -474,9 +498,8 @@ class Scene:
 
                 attach_regions(
                     model.G,
-                    self.dgtd_regions,
+                    self,
                     config.sim_config.general["solver"],
-                    (*self.grid_objects, *self.output_objects),
                     host_mode=config.get_model_config().mode,
                 )
 

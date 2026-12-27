@@ -506,7 +506,7 @@ class Model:
         grid = self.G
         if getattr(grid, "dgtd", None) is not None:
             from gprMax.dgtd.diagnostics import coupled
-            from gprMax.dgtd.patches import contexts, validate_clearance
+            from gprMax.dgtd.patches import contexts, prepare_regions, validate_clearance
 
             # Include the HSG coupling surfaces in the choice of interface width.
             grid.dgtd_hsg_bounds = [
@@ -516,29 +516,22 @@ class Model:
                 )
                 for sg in self.subgrids
             ]
+            if getattr(grid, "dgtd_geometry", None) is None:
+                prepare_regions(grid)
+            else:
+                # Moving sources can change the available exterior on a reused mesh.
+                for context in contexts(grid):
+                    with context:
+                        if not grid.dgtd_geometry.link.can_reuse(grid):
+                            grid.dgtd_geometry.bind_interface(grid)
+                validate_clearance(grid)
             for context in contexts(grid):
                 with context:
-                    if grid.dgtd.mode is not None:
-                        from gprMax.dgtd.subgrid2d import DGGeometry2D as DGGeometry
-                    else:
-                        from gprMax.dgtd.runtime import DGGeometry
-
-                    if getattr(grid, "dgtd_geometry", None) is None:
-                        from gprMax.dgtd.scan import MatchingScan
-
-                        grid.dgtd_scan = MatchingScan.prepare(
-                            grid, config.sim_config, config.get_model_config()
-                        )
-                        grid.dgtd_geometry = DGGeometry.prepare(grid)
-                    elif not grid.dgtd_geometry.link.can_reuse(grid):
-                        # Moving sources can change the available exterior on a reused mesh.
-                        grid.dgtd_geometry.bind_interface(grid)
                     if grid.dgtd_scan is not None:
                         grid.dgtd_scan.record(grid.dgtd_geometry, config.sim_config.current_model)
                     if grid.dgtd.mode is None:
                         grid.dgtd_geometry.prepare_shot(grid)
                     coupled(grid)
-            validate_clearance(grid)
         # Check the actual moved sources and the resolved DG mesh bounds.
         if grid.ntff_monitors:
             from gprMax.ntff.interface import validate_ntff_source_enclosure

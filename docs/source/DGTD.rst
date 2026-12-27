@@ -3732,8 +3732,9 @@ computed after choosing degrees and before assigning time tiers.
   Native CUDA still packs RK residuals and AB histories in these cases
   when there are no dynamic walls. CPU tetrahedra, coupled regions,
   mixed precision and dynamic wall histories use expanded fields.
-* CPU and CUDA support the policy in single-process runs. A coupled pilot
-  requires one DGTD region. Metal and distributed domain decomposition
+* CPU and CUDA support the policy in single-process runs.
+  :ref:`Several coupled regions <dgtd-multiple-patches>` share one pilot
+  per pass. Metal and distributed domain decomposition
   do not support hp. Allow for pilot, assembly and transfer costs when
   measuring runtime. Fewer active unknowns need not reduce elapsed time.
 

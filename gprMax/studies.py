@@ -2481,9 +2481,9 @@ class EigenmodeStudy(Study):
             )
             for subgrid in scene.subgrid_objects
         )
-        region = getattr(scene, "dgtd_region", None)
-        if region is not None:
-            containers.append((f"DGTD subgrid {region.id!r}", region.runtime_children))
+        if getattr(scene, "dgtd_region", None) is not None:
+            for region in scene.resolve_dgtd_regions():
+                containers.append((f"DGTD subgrid {region.id!r}", region.runtime_children))
         excitations = [
             (label, objects, item)
             for label, objects in containers
@@ -2634,8 +2634,19 @@ class EigenmodeStudy(Study):
         import gprMax.config as config
 
         host = model.G
-        region = getattr(host, "dgtd_region", None)
-        if region is not None and self._excitation in region.runtime_children:
+        modal_owner = None
+        if getattr(host, "dgtd_region", None) is not None:
+            from gprMax.dgtd.patches import owners
+            from gprMax.dgtd.radiation_sources import active_drives
+
+            waveforms = {w.ID: w for w in host.waveforms}
+            for owner in owners(host):
+                children = owner.dgtd_region.runtime_children
+                if self._excitation in children:
+                    modal_owner = owner
+                elif any(active_drives(children, waveforms, include_planes=True)):
+                    raise ValueError("An eigenmode study requires its scheduled modal drive to be the sole excitation")
+        if modal_owner is not None:
             from gprMax.user_objects.cmds_output import NTFFFrequencyTransform
 
             yee_drives = (
@@ -2652,12 +2663,12 @@ class EigenmodeStudy(Study):
                 raise ValueError("A native DG port study requires its scheduled modal drive to be the sole excitation")
             children = self.dgtd_children(
                 config.sim_config.get_scene(),
-                region.runtime_children,
+                modal_owner.dgtd_region.runtime_children,
                 config.get_model_config(),
                 config.sim_config.current_model,
             )
-            host.dgtd_case_children = children
-            self._runtime_grid = host
+            modal_owner.dgtd_case_children = children
+            self._runtime_grid = modal_owner
             ids = {o.ID for o in children if isinstance(o, NTFFFrequencyTransform)}
             _recompile_declarative_ntff(model, model.G, "EigenmodeStudy")
             self._bind_embedded_ntff(model.G, ids)

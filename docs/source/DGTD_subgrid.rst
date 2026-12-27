@@ -11,7 +11,8 @@ domain, see :doc:`DGTD`.
 The Yee grid surrounds a rectangular patch of triangles in 2D or
 a box of tetrahedra in 3D. A source or probe belongs to the region
 that contains it. Both grids use the same global coordinates. The
-host owns the outer absorbing layers and the output clock.
+host owns the outer absorbing layers and the output clock. You can
+place :ref:`several patches on one host <dgtd-multiple-patches>`.
 
 After the first run, try a :ref:`buried pipe survey <dgtd-subgrid-pipe>`,
 a :ref:`horn antenna <dgtd-subgrid-horn>` or a :ref:`plane-wave
@@ -275,9 +276,8 @@ existing ``DGTDSolver`` declaration with the following line.
 
 For :ref:`dgtd-hp`, also set ``hp_refinement=True`` on the solver. One
 P2 pilot then guides the mesh and the local polynomial degrees. The
-Yee interface stays at the maximum field order. For more than one DGTD
-region, supply explicit order maps or a geometry-only policy with
-``pilot=False`` and leave mesh refinement disabled.
+Yee interface stays at the maximum field order. Choose refinement
+independently on each patch.
 
 To inspect the matched mesh before solving, run the following command.
 
@@ -320,21 +320,55 @@ supply the bounds when ``p1`` and ``p2`` are both omitted.
    The sphere facets can be refined independently of the rectangular
    coupling mesh. The illustration uses a 1 mm Yee lattice.
 
+.. _dgtd-multiple-patches:
+
 Several regions on one grid
 ----------------------------
 
-Run ``python -m examples.dgtd_subgrid.multiple_patches.dgtd_patches`` to place two
-separate inserts on a common Yee grid. Each insert has its own operators,
-local time steps and receivers. The host advances once per time step.
-Allow a clear gap larger than the sum of the two selected exterior widths,
+Add one ``SubGridDGTD`` per region to the same scene. For example, on
+a TM grid spanning 240 mm by 120 mm with 5 mm cells, add two inserts
+that each record the axial electric field.
+
+.. code-block:: python
+
+   for name, x in (("near", 0.06), ("far", 0.16)):
+       patch = g.SubGridDGTD((x - 0.01, 0.05, 0), (x + 0.01, 0.07, np.inf), id=name)
+       patch.add(g.DGTDMesh("coarser", max_frequency=6e9))
+       patch.add(g.Rx((x, 0.06, np.inf), id="middle", outputs=["Ez"]))
+       scene.add(patch)
+
+Run ``python -m examples.dgtd_subgrid.multiple_patches.dgtd_patches`` for the
+complete model. Append ``--refine`` to try the shared refinement pilot.
+The host advances once per time step. Each patch takes
+enough local steps to reach the same magnetic and electric exchange times.
+Different meshes, field orders and local step counts can share this clock.
+If a patch has no design frequency from its own settings or the host,
+it can infer one from a waveform declared on another patch.
+Leave a gap larger than the sum of the two selected exterior widths,
 including the matching rows. Use ``interface_matching="none"`` for a
 one-cell exterior on each side when wider matching profiles would overlap.
-Pilot mesh refinement and EigenmodeStudy require a single insert.
 
 With several inserts the HDF5 groups are ``/dgtd/<id>``, for example
 ``/dgtd/near/rxs/rx1/Ez``. Pass that grid path to the trace reader.
-Geometry previews have names such as ``run.dgtd.near.vtkhdf``. A single
-insert retains the original ``/dgtd`` group and filenames.
+Geometry previews have names such as ``run.dgtd.near.vtkhdf``. Omitted IDs
+receive the next available name in the sequence ``dgtd``, ``dgtd2``, ``dgtd3``,
+in declaration order. Check ``[p.id for p in scene.resolve_dgtd_regions()]``
+to see the names before running. Use explicit unique names to keep paths
+stable when reordering patches. A single insert retains the original
+``/dgtd`` group and filenames.
+
+When any patch requests mesh or hp refinement, each pass runs on one
+fresh copy of the host with all patches present. This lets a source on
+one patch illuminate the others. The pilot runs through the longest
+requested duration. Each patch samples its own interval and applies
+its own work budget. A patch that has finished refining still exchanges
+fields during subsequent passes. Multi-patch pilots bypass the
+single-patch hp cache. Inspect ``/dgtd/<id>/mesh_refinement`` for each
+patch's decisions.
+
+For ``EigenmodeStudy``, keep the excitation and all eigenmode ports on
+one grid. Any patch can own them. The other patches may contain passive
+scatterers and receivers.
 
 .. _dgtd-2d-coupling:
 

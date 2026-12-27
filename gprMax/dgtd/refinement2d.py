@@ -1,15 +1,10 @@
 """Pilot indicators and budgeted, conforming local remeshing of DG triangles."""
 
-import logging
-from time import perf_counter
-
 import numpy as np
 from scipy.spatial import cKDTree
 
 from .hp_selection import Sensor
-from .refinement import cost, prepare_candidate
-
-logger = logging.getLogger(__name__)
+from .refinement import refine
 
 
 class Pilot2D:
@@ -17,6 +12,7 @@ class Pilot2D:
 
     def __init__(self, op, policy, *, steps=None):
         self.op, self.policy = op, policy
+        self.steps = steps
         self.count = 0
         self.scores = np.zeros(op.k)
         self.device_sample = None
@@ -113,87 +109,4 @@ class Pilot2D:
 
 def refine2d(policy, base, simulate, prepare):
     """Run pilots from zero and keep the last mesh within the requested work budget."""
-    start = perf_counter()
-    selected, targets = base, None
-    reports = []
-    indicators = None
-    for number in range(policy.max_passes):
-        report = dict(accepted=False, pilot_preset=policy.pilot_preset)
-        reports.append(report)
-        try:
-            pilot_start = perf_counter()
-            pilot = simulate(targets)
-            report["pilot_seconds"] = perf_counter() - pilot_start
-            report.update(getattr(pilot, "cache_report", {}))
-            points, sizes = pilot.targets(base.op, number)
-            report.update(
-                pilot_triangles=pilot.op.k,
-                pilot_mesh_sha256=pilot.op.mesh.mesh_hash,
-                samples=pilot.count,
-                indicator=pilot.method,
-                marked_centers=pilot.centers[pilot.marked],
-                scores=pilot.scores[pilot.marked],
-                targets=np.column_stack((points, sizes)),
-            )
-            if getattr(policy, "hp", None) is not None:
-                indicators = pilot.indicators
-                report.update(**indicators.report(), hp_pilot_degree=pilot.op.ref.order)
-                if not policy.remesh:
-                    report["reason"] = "hp field selection on fixed mesh"
-                    break
-            if not len(points):
-                report["reason"] = "no localized signal"
-                break
-            proposed = (
-                (points, sizes)
-                if targets is None
-                else (np.vstack((targets[0], points)), np.r_[targets[1], sizes])
-            )
-            del pilot
-            candidate = prepare_candidate(
-                prepare, proposed, indicators, report, getattr(base.op.spec, "hp_refinement", None)
-            )
-            if candidate is None:
-                break
-            work = cost(candidate) / cost(base)
-            report.update(
-                candidate_triangles=candidate.op.k,
-                candidate_dt=candidate.dt,
-                work_ratio=work,
-                candidate_mesh_sha256=candidate.op.mesh.mesh_hash,
-            )
-            if candidate.op.mesh.mesh_hash == selected.op.mesh.mesh_hash:
-                report["reason"] = "unchanged mesh"
-                break
-            if (
-                max(work, base.dt / candidate.dt, candidate.op.k / base.op.k)
-                > policy.max_work_ratio
-            ):
-                report["reason"] = "work budget exceeded"
-                break
-            report.update(accepted=True, reason="accepted")
-            targets = proposed
-            selected = candidate
-        except (ValueError, FloatingPointError, np.linalg.LinAlgError) as exc:
-            if getattr(base.op.spec, "hp_refinement", None) is not None:
-                raise
-            report["reason"] = f"refinement unavailable: {exc}"
-            break
-    if indicators is not None and not reports[-1]["accepted"]:
-        selected = prepare(targets, pilot=indicators)
-    selected.refinement = dict(
-        base_triangles=base.op.k,
-        base_dt=base.dt,
-        base_mesh_sha256=base.op.mesh.mesh_hash,
-        elapsed_seconds=perf_counter() - start,
-        max_work_ratio=policy.max_work_ratio,
-        passes=reports,
-    )
-    for i, report in enumerate(reports, 1):
-        log = (
-            logger.info
-            if report["accepted"] or not getattr(policy, "remesh", True)
-            else logger.warning
-        )
-        log("2D DGTD mesh refinement pass %d %s", i, report["reason"])
-    return selected
+    return refine(policy, base.op.spec, base, simulate, prepare)

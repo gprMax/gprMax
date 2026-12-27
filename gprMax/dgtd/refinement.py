@@ -2,7 +2,7 @@
 
 import json
 import logging
-from copy import copy, deepcopy
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from time import perf_counter
 
@@ -11,7 +11,6 @@ from scipy.constants import c, physical_constants
 from scipy.spatial import cKDTree
 
 from .geometry import control_points, map_points
-from .hp_cache import evolve_pilot
 from .hp_selection import Sensor, automatic_hp
 from .reference import Simplex
 from .user_objects import DGTDHPRefinement, DGTDMesh, DGTDMeshRefinement
@@ -69,8 +68,8 @@ def pilot_settings(region, frequency):
     return policy, mesh, solver
 
 
-def pilot_objects(children):
-    """Keep excitations and loads, suppress user output and fit ports on P1 traces."""
+def pilot_objects(children, *, fit_ports=True):
+    """Omit outputs and fit P1 port traces only on meshes being piloted."""
     from gprMax.user_objects import cmds_multiuse as multi
     from gprMax.user_objects.user_objects import OutputUserObject
 
@@ -78,7 +77,7 @@ def pilot_objects(children):
     for obj in children:
         if isinstance(obj, (OutputUserObject, multi.Rx, multi.RxArray)):
             continue
-        if isinstance(obj, multi.EigenmodePort):
+        if fit_ports and isinstance(obj, multi.EigenmodePort):
             obj = deepcopy(obj)
             obj.kwargs["element_order"] = 1
         result.append(obj)
@@ -402,101 +401,179 @@ def prepare_candidate(prepare, proposed, indicators, report, hp_policy):
         return None
 
 
-def refine(policy, spec, base, simulate, prepare):
-    """Run each pilot from zero and only accept a candidate within the original budget."""
-    start = perf_counter()
-    selected = base
-    targets = None
-    reports = []
-    initial_cost = cost(base)
-    indicators = None
-    for number in range(policy.max_passes):
-        report = dict(accepted=False, pilot_preset=policy.pilot_preset)
-        reports.append(report)
-        try:
-            pilot_start = perf_counter()
-            pilot = simulate(targets)
-            report["pilot_seconds"] = perf_counter() - pilot_start
-            report.update(getattr(pilot, "cache_report", {}))
-            ids, scores = pilot.marks(policy.fraction, goal_op=base.op)
+class Refinement:
+    """Track one mesh budget and its accepted targets across shared pilot passes."""
+
+    def __init__(self, policy, spec, base, prepare):
+        self.policy, self.spec = policy, spec
+        self.base = self.selected = base
+        self.prepare = prepare
+        self.targets = self.indicators = None
+        self.initial_cost = cost(base)
+        self.reports = []
+        self.start = perf_counter()
+
+    def _mesh_hash(self, geometry):
+        op = geometry.op
+        return op.mesh_hash if self.spec.mode is None else op.mesh.mesh_hash
+
+    def _mark(self, pilot, report):
+        number = len(self.reports) - 1
+        if self.spec.mode is not None:
+            points, sizes = pilot.targets(self.base.op, number)
+            report.update(
+                pilot_triangles=pilot.op.k,
+                pilot_mesh_sha256=pilot.op.mesh.mesh_hash,
+                marked_centers=pilot.centers[pilot.marked],
+                scores=pilot.scores[pilot.marked],
+                targets=np.column_stack((points, sizes)),
+            )
+        else:
+            ids, scores = pilot.marks(self.policy.fraction, goal_op=self.base.op)
             report.update(
                 pilot_tetrahedra=pilot.op.k,
                 pilot_dt=pilot.dt,
                 pilot_steps=pilot.steps,
                 pilot_mesh_sha256=pilot.op.mesh_hash,
-                samples=pilot.count,
                 eligible=len(pilot.ids),
-                indicator=pilot.method,
                 marked_centers=_centers(pilot.op, ids),
                 scores=scores,
             )
-            if getattr(policy, "hp", None) is not None:
-                indicators = pilot.indicators
-                report.update(**indicators.report(), hp_pilot_degree=pilot.op.ref.order)
-                if not policy.remesh:
-                    report["reason"] = "hp field selection on fixed mesh"
-                    break
-            if not len(ids):
-                report["reason"] = "no localized signal"
-                break
-            kind, added = local_targets(policy, spec, base, pilot, ids, number)
-            report.update(projection=kind, targets=added)
-            if not len(added):
-                report["reason"] = "no nearby PEC edge"
-                break
-            proposed = added if targets is None else np.vstack((targets, added))
+        if getattr(self.policy, "hp", None) is not None:
+            self.indicators = pilot.indicators
+            report.update(**self.indicators.report(), hp_pilot_degree=pilot.op.ref.order)
+            if not self.policy.remesh:
+                report["reason"] = "hp field selection on fixed mesh"
+                return None
+        if not len(report["scores"]):
+            report["reason"] = "no localized signal"
+            return None
+        if self.spec.mode is not None:
+            if self.targets is None:
+                return points, sizes
+            return np.vstack((self.targets[0], points)), np.r_[self.targets[1], sizes]
+        kind, added = local_targets(self.policy, self.spec, self.base, pilot, ids, number)
+        report.update(projection=kind, targets=added)
+        if not len(added):
+            report["reason"] = "no nearby PEC edge"
+            return None
+        return added if self.targets is None else np.vstack((self.targets, added))
+
+    def unavailable(self, exc):
+        """Keep the last accepted mesh if a coarse pilot could not be run."""
+        if self.spec.hp_refinement is not None:
+            raise exc
+        self.reports.append(
+            {
+                "accepted": False,
+                "pilot_preset": self.policy.pilot_preset,
+                "reason": f"refinement unavailable: {exc}",
+            }
+        )
+
+    def advance(self, pilot, seconds):
+        """Consume one pilot and return whether this region needs another pass."""
+        report = {
+            "accepted": False,
+            "pilot_preset": self.policy.pilot_preset,
+            "pilot_seconds": seconds,
+            "samples": pilot.count,
+            "indicator": pilot.method,
+        }
+        self.reports.append(report)
+        try:
+            report.update(getattr(pilot, "cache_report", {}))
+            proposed = self._mark(pilot, report)
             del pilot
+            if proposed is None:
+                return False
             candidate = prepare_candidate(
-                prepare, proposed, indicators, report, getattr(spec, "hp_refinement", None)
+                self.prepare, proposed, self.indicators, report, self.spec.hp_refinement
             )
             if candidate is None:
-                break
-            work = cost(candidate) / initial_cost
+                return False
+            work = cost(candidate) / self.initial_cost
+            count = "candidate_tetrahedra" if self.spec.mode is None else "candidate_triangles"
+            report[count] = candidate.op.k
             report.update(
-                candidate_tetrahedra=candidate.op.k,
                 candidate_dt=candidate.dt,
                 work_ratio=work,
-                candidate_mesh_sha256=candidate.op.mesh_hash,
+                candidate_mesh_sha256=self._mesh_hash(candidate),
             )
-            if candidate.op.mesh_hash == selected.op.mesh_hash:
+            if self._mesh_hash(candidate) == self._mesh_hash(self.selected):
                 report["reason"] = "unchanged mesh"
-                break
+                return False
             if (
-                max(work, base.dt / candidate.dt, candidate.op.k / base.op.k)
-                > policy.max_work_ratio
+                max(work, self.base.dt / candidate.dt, candidate.op.k / self.base.op.k)
+                > self.policy.max_work_ratio
             ):
                 report["reason"] = "work budget exceeded"
-                break
+                return False
             report.update(accepted=True, reason="accepted")
-            targets = proposed
-            selected = candidate
+            self.targets = proposed
+            self.selected = candidate
+            return len(self.reports) < self.policy.max_passes
         except (ValueError, FloatingPointError, np.linalg.LinAlgError) as exc:
-            if getattr(spec, "hp_refinement", None) is not None:
+            if self.spec.hp_refinement is not None:
                 raise
-            # A coarse mesh can underresolve an aperture or a short record can
-            # miss a source. The requested mesh was successfully built already.
+            # A coarse pilot can underresolve an aperture. The requested mesh
+            # was successfully built already.
             report["reason"] = f"refinement unavailable: {exc}"
+            return False
+
+    def finish(self, region_id):
+        """Apply field orders even if the last mesh proposal exceeded its budget."""
+        if self.indicators is not None and not self.reports[-1]["accepted"]:
+            self.selected = self.prepare(self.targets, pilot=self.indicators)
+        summary = {
+            "base_dt": self.base.dt,
+            "base_mesh_sha256": self._mesh_hash(self.base),
+            "elapsed_seconds": perf_counter() - self.start,
+            "max_work_ratio": self.policy.max_work_ratio,
+            "passes": self.reports,
+        }
+        if self.spec.mode is None:
+            summary["base_tetrahedra"] = self.base.op.k
+            self.selected.mesh["refinement"] = summary
+        else:
+            summary["base_triangles"] = self.base.op.k
+            self.selected.refinement = summary
+        label = "DGTD" if region_id is None else f"DGTD {region_id!r}"
+        for index, report in enumerate(self.reports, 1):
+            log = (
+                logger.info
+                if report["accepted"] or not getattr(self.policy, "remesh", True)
+                else logger.warning
+            )
+            log("%s mesh refinement pass %d: %s", label, index, report["reason"])
+        return self.selected
+
+
+def refine_together(plans, simulate):
+    """Run a single pilot per pass, retaining the accepted targets of finished regions."""
+    active = dict(plans)
+    selected = {}
+    while active:
+        start = perf_counter()
+        try:
+            pilots = simulate(active)
+        except (ValueError, FloatingPointError, np.linalg.LinAlgError) as exc:
+            for key, plan in active.items():
+                plan.unavailable(exc)
+                selected[key] = plan.finish(key)
             break
-    if indicators is not None and not reports[-1]["accepted"]:
-        # The h budget only rejects a candidate mesh. Apply the field
-        # decision to the last acceptable geometry and recompute its clocks.
-        selected = prepare(targets, pilot=indicators)
-    selected.mesh["refinement"] = dict(
-        base_tetrahedra=base.op.k,
-        base_dt=base.dt,
-        base_mesh_sha256=base.op.mesh_hash,
-        elapsed_seconds=perf_counter() - start,
-        max_work_ratio=policy.max_work_ratio,
-        passes=reports,
-    )
-    for index, report in enumerate(reports, 1):
-        log = (
-            logger.info
-            if report["accepted"] or not getattr(policy, "remesh", True)
-            else logger.warning
-        )
-        log("DGTD mesh refinement pass %d: %s", index, report["reason"])
+        seconds = perf_counter() - start
+        for key, plan in list(active.items()):
+            if not plan.advance(pilots.pop(key), seconds):
+                selected[key] = plan.finish(key)
+                del active[key]
     return selected
+
+
+def refine(policy, spec, base, simulate, prepare):
+    """Run one independent mesh selection from zero on every pass."""
+    plan = Refinement(policy, spec, base, prepare)
+    return refine_together({None: plan}, lambda _: {None: simulate(plan.targets)})[None]
 
 
 def write_report(group, summary):
@@ -511,62 +588,3 @@ def write_report(group, summary):
                     data.attrs["units"] = "m"
             else:
                 step.attrs[key] = value
-
-
-def pilot_template(scene, study):
-    """Save unbound scene declarations before the host builds stateful sources."""
-    template = copy(scene)
-    template.output_objects = []
-    template.dgtd_region = copy(scene.dgtd_region)
-    template.dgtd_region.children = pilot_objects(scene.dgtd_region.children)
-    return deepcopy((template, study))
-
-
-def subgrid_pilot(policy, mesh, solver, targets, template):
-    """Evolve an isolated Yee host, including its source and PML histories."""
-    import gprMax.config as config
-    from gprMax.model import Model
-    from gprMax.solvers import create_solver
-
-    sim = config.sim_config
-    original = config.get_model_config()
-    source, study = sim.get_scene(), sim.study
-    scene, pilot_study = template if policy.max_passes == 1 else deepcopy(template)
-    region = scene.dgtd_region
-    region.mesh, region.solver = mesh, solver
-    for child in scene.subgrid_objects:
-        child.children_output.clear()
-    # A pilot uses the same material, source and Yee update implementations.
-    # Keep their per-run caches and any study state separate from production.
-    try:
-        sim.set_model_config(config.ModelConfig(original.model_num))
-        sim.set_scene(scene)
-        sim.study = pilot_study
-        model = Model()
-        scene.create_internal_objects(model)
-        grid = model.G
-        grid.dgtd_pilot_targets = targets
-        model.build()
-        op = grid.dgtd_geometry.op
-        objects = [*scene.grid_objects, *region.children]
-        bounds = np.array([np.zeros(3), np.asarray(grid.size) * grid.dl])
-        steps = pilot_steps(policy, objects, bounds, grid.dt, grid.iterations)
-        if grid.dgtd.mode is None:
-            pilot = Pilot(policy, op, steps, grid.dt)
-        else:
-            from .refinement2d import Pilot2D
-
-            pilot = Pilot2D(op, policy, steps=steps)
-        grid.dgtd_pilot = pilot
-        return evolve_pilot(
-            pilot,
-            grid,
-            [*scene.single_use_objects, *objects],
-            steps,
-            lambda: create_solver(model).solve(range(steps)),
-            host=True,
-        )
-    finally:
-        sim.study = study
-        sim.set_scene(source)
-        sim.set_model_config(original)

@@ -930,8 +930,18 @@ class DGTDDomain(_Region):
         return "lts-ab3" if choice == "auto" else choice
 
 
+class _DefaultPatchID(str):
+    """Distinguish an omitted ID from an explicit request for 'dgtd'."""
+
+
+_DEFAULT_PATCH_ID = _DefaultPatchID("dgtd")
+
+
 class SubGridDGTD(_Region):
     """Couple a triangular plane or tetrahedral volume to the main Yee grid.
+
+    Add each patch to the same Scene. Omitted IDs are assigned in declaration
+    order starting at "dgtd", then "dgtd2", skipping explicit names.
 
     For TM and TE, span the invariant axis from zero to inf. On a square
     in-plane Yee grid at full Courant, a P2 Verlet patch has separate
@@ -967,11 +977,17 @@ class SubGridDGTD(_Region):
     """
 
     def __init__(
-        self, p1=None, p2=None, id="dgtd", *, interface_matching="auto", mesh=None, solver=None
+        self, p1=None, p2=None, id=_DEFAULT_PATCH_ID, *, interface_matching="auto", mesh=None, solver=None
     ):
-        super().__init__(p1, p2, id, mesh=mesh, solver=solver)
+        self._automatic_id = id is _DEFAULT_PATCH_ID
+        super().__init__(p1, p2, str(id) if self._automatic_id else id, mesh=mesh, solver=solver)
         _validate_interface_matching(interface_matching)
         self.interface_matching = interface_matching
+
+    @property
+    def has_implicit_id(self):
+        """A name assigned by the caller after construction is also explicit."""
+        return self._automatic_id and self.id == _DEFAULT_PATCH_ID
 
     def _time_integrator(self):
         choice = self.solver.time_integrator

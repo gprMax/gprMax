@@ -39,9 +39,10 @@ def has_external_drive(grid, waveforms, *, host_monitor=False):
     for region in grid.dgtd_regions:
         if not host_monitor and region is grid.dgtd_region:
             continue
-        children = getattr(grid, "dgtd_case_children", None)
-        if children is None:
-            children = region.runtime_children
+        # A scheduled port change belongs only to the currently bound patch.
+        children = region.runtime_children
+        if region is grid.dgtd_region:
+            children = getattr(grid, "dgtd_case_children", children)
         if any(active_drives(children, waveforms, include_planes=True)):
             return True
     for sources in (

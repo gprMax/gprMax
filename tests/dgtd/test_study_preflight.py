@@ -73,3 +73,17 @@ def test_eigenmode_study_rejects_frill_before_solve():
     case = g.StudyCase("drive", [g.ObjectState(excitation, port=1, mode=1)])
     with pytest.raises(ValueError, match="sole excitation"):
         bind_case(g.EigenmodeStudy([case]), scene, domain.children, None, 0)
+
+
+def test_eigenmode_study_checks_ports_on_all_patches():
+    scene = g.Scene()
+    drive = g.EigenmodeExcitation(port=1, mode=1)
+    for number, name in enumerate(("feed", "other"), 1):
+        patch = g.SubGridDGTD(id=name)
+        patch.add(g.EigenmodePort(port=number, modes=1, direction="+", p1=(0, 0, 0), p2=(1, 1, 0)))
+        if number == 1:
+            patch.add(drive)
+        scene.add(patch)
+    study = g.EigenmodeStudy([g.StudyCase("drive", [g.ObjectState(drive, port=1, mode=1)])])
+    with pytest.raises(ValueError, match="belong to one grid.*other"):
+        study.bind_scene(scene)

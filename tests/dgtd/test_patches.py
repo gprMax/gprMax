@@ -77,6 +77,162 @@ def test_overlap_and_duplicate(tmp_path):
         run(model, tmp_path / "overlap")
 
 
+def test_unnamed_patches_share_waveform(tmp_path):
+    """A passive patch can infer its bandwidth from a later transmitter."""
+    model = g.Scene()
+    model.add(g.Domain((0.165, 0.09, np.inf)))
+    model.add(g.Discretisation((0.003,) * 3))
+    model.add(g.OMPThreads(2))
+    model.add(g.PMLThickness(3))
+    model.add(g.TimeWindow(iterations=100))
+    for x in (0.09, 0.03):
+        patch = g.SubGridDGTD((x, 0.03, 0), (x + 0.03, 0.06, np.inf))
+        if x == 0.03:
+            patch.add(g.Waveform(wave_type="ricker", amp=1, freq=3e9, id="pulse"))
+            patch.add(g.HertzianDipole((0.045, 0.045, np.inf), "z", "pulse"))
+        patch.add(g.Rx((x + 0.018, 0.045, np.inf), outputs=["Ez"]))
+        model.add(patch)
+
+    settings = model.validate().settings
+    assert "max_frequency=1.2e+10" in settings["dgtd.DGTDMesh"]
+    assert settings["dgtd.DGTDMesh"] == settings["dgtd2.DGTDMesh"]
+    run(model, tmp_path / "unnamed")
+    with h5py.File(tmp_path / "unnamed.h5") as out:
+        far = out["dgtd/dgtd/rxs/rx1/Ez"][:]
+        near = out["dgtd/dgtd2/rxs/rx1/Ez"][:]
+        assert np.isfinite([near, far]).all() and near.any() and far.any()
+        assert np.argmax(abs(near)) < np.argmax(abs(far))
+
+
+@pytest.mark.parametrize("planar", [True, pytest.param(False, marks=pytest.mark.slow)])
+def test_shared_pilot_and_independent_clocks(tmp_path, monkeypatch, planar):
+    """A source on the first patch illuminates two siblings on the same pilot host."""
+    from gprMax.solvers import Solver
+
+    def point(x, y, z):
+        return (x, y, np.inf if planar else z)
+
+    model = g.Scene()
+    model.add(g.Domain(point(0.135, 0.075, 0.075)))
+    model.add(g.Discretisation((0.003,) * 3))
+    model.add(g.TimeWindow(iterations=40))
+    model.add(g.PMLThickness(3))
+    model.add(g.OMPThreads(2))
+    model.add(g.Waveform(wave_type="ricker", amp=1, freq=5e9, id="pulse"))
+    mesh = g.DGTDMesh(
+        "coarser", max_frequency=6e9, geometry_order=1, min_size=0.001 if planar else 0.005
+    )
+    for index, x in enumerate((0.03, 0.072, 0.108)):
+        patch = g.SubGridDGTD(
+            (x - 0.006, 0.03, 0 if planar else 0.03),
+            point(x + 0.006, 0.042, 0.042),
+            mesh=mesh,
+            interface_matching="none",
+        )
+        if index < 2:
+            policy = g.DGTDMeshRefinement(
+                max_passes=2 if planar and index == 0 else 1,
+                pilot_duration=(1.4e-10, 2.1e-10)[index],
+                target_size=0.0015 if planar else 0.0025,
+                max_work_ratio=50,
+            )
+            patch.add(g.DGTDSolver(field_order=1, mesh_refinement=policy))
+        else:
+            hp = g.DGTDHPRefinement(pilot_cache=tmp_path / "cache")
+            patch.add(g.DGTDSolver(field_order=2, hp_refinement=hp))
+        if index == 0:
+            patch.add(g.HertzianDipole(point(x - 0.002, 0.036, 0.036), "z", "pulse"))
+        patch.add(g.Rx(point(x, 0.036, 0.036), outputs=["Ez"]))
+        model.add(patch)
+
+    solves = []
+    solve = Solver._solve
+
+    def record(self, iterator, **kwargs):
+        solves.append((hasattr(self.updates.grid, "dgtd_pilot_targets"), len(iterator)))
+        return solve(self, iterator, **kwargs)
+
+    monkeypatch.setattr(Solver, "_solve", record)
+    run(model, tmp_path / "shared")
+    with h5py.File(tmp_path / "shared.h5") as out:
+        dt = out.attrs["dt"]
+        short, long = (1 + int(np.ceil(duration / dt)) for duration in (1.4e-10, 2.1e-10))
+        expected = [(True, 40), (True, short)] if planar else [(True, 40)]
+        assert solves == [*expected, (False, 40)]
+        assert out["dgtd"].attrs["patch_count"] == 3
+        clocks = set()
+        for name, samples in (("dgtd", short), ("dgtd2", long), ("dgtd3", 33)):
+            patch = out[f"dgtd/{name}"]
+            trace = patch["rxs/rx1/Ez"]
+            assert trace.shape == (40,) and trace[0] == 0
+            assert np.isfinite(trace[:]).all() and np.linalg.norm(trace[:]) > 0
+            assert trace.attrs["SampleInterval"] == dt == patch.attrs["host_dt"]
+            steps = patch.attrs["substeps_per_half_step"]
+            clocks.add(steps)
+            np.testing.assert_allclose(2 * steps * patch.attrs["integration_dt"], dt)
+            report = patch["mesh_refinement"]
+            assert len(report) == (2 if planar and name == "dgtd" else 1)
+            limit = samples if planar else min(samples, 33)
+            assert report["pass_1"].attrs["samples"] == limit
+            if name == "dgtd3":
+                assert np.max(report["pass_1/hp_residual"][:]) > 0
+                assert "multiple DGTD regions" in report["pass_1"].attrs["pilot_cache_bypass"]
+                assert not (tmp_path / "cache").exists()
+            else:
+                assert np.max(report["pass_1/scores"][:]) > 0
+        assert len(clocks) > 1
+
+
+@pytest.mark.parametrize("feed_first", [False, True])
+def test_eigenmode_study_finds_driven_patch(tmp_path, feed_first):
+    """Switch the TEM drive on a reused mesh and keep the passive probe independent."""
+    model = g.Scene()
+    model.add(g.DomainMode(mode="TE"))
+    model.add(g.Domain((0.2, 0.12, np.inf)))
+    model.add(g.Discretisation((0.005,) * 3))
+    model.add(g.TimeWindow(iterations=64))
+    model.add(g.PMLThickness(3))
+    model.add(g.OMPThreads(2))
+    model.add(g.Waveform(wave_type="ricker", amp=1, freq=3.5e9, id="incident"))
+    mesh = g.DGTDMesh("coarser", max_frequency=6e9, geometry_order=1)
+    probe = g.SubGridDGTD((0.115, 0.05, 0), (0.135, 0.07, np.inf), id="probe", mesh=mesh)
+    probe.add(g.DGTDSolver(field_order=1, mesh_refinement=True))
+    probe.add(g.Rx((0.125, 0.06, np.inf), outputs=["Hz"]))
+    feed = g.SubGridDGTD((0.04, 0.04, 0), (0.08, 0.08, np.inf), id="feed", mesh=mesh)
+    feed.add(g.DGTDSolver(field_order=1))
+    for y in (0.045, 0.070):
+        feed.add(g.Box(p1=(0.047, y, 0), p2=(0.073, y + 0.005, np.inf), material_id="pec"))
+    feed.add(g.EigenmodeBand(id="band", fmin=3e9, fmax=3e9, points=1))
+    for number, x, direction in ((1, 0.055, "+"), (2, 0.065, "-")):
+        feed.add(
+            g.EigenmodePort(
+                port=number,
+                p1=(x, 0.05, np.inf),
+                p2=(x, 0.07, np.inf),
+                direction=direction,
+                modes=1,
+            )
+        )
+    drive = g.EigenmodeExcitation(port=1, mode=1, waveform="incident")
+    feed.add(drive)
+    for patch in ((feed, probe) if feed_first else (probe, feed)):
+        model.add(patch)
+    cases = [g.StudyCase(f"p{i}", [g.ObjectState(drive, port=i, mode=1)]) for i in (1, 2)]
+    study = g.EigenmodeStudy(cases)
+    run(model, tmp_path / "ports", study=study)
+    assert study.result.s.shape == (1, 2, 2) and np.isfinite(study.result.s).all()
+    for i in (1, 2):
+        with h5py.File(tmp_path / f"ports{i}.h5") as out:
+            assert out["study"].attrs["GeometryReused"] == (i == 2)
+            for j in (1, 2):
+                assert out[f"dgtd/feed/eigenmode_ports/port{j}"].attrs["IsSource"] == (j == i)
+            probe = out["dgtd/probe"]
+            assert "eigenmode_ports" not in probe
+            assert np.any(probe["rxs/rx1/Hz"][:])
+            assert np.any(probe["mesh_refinement/pass_1/scores"][:])
+            assert "mesh_refinement" not in out["dgtd/feed"]
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 def test_planar_snapshots_keep_host_and_patch_origins(tmp_path, reverse):
     model = scene("TM", reverse)

@@ -16,7 +16,6 @@ from .bulk import _bind_midpoint, _midpoint_coefficients, pole_matrices, yee_mat
 from .coupling2d import YeeCoupling2D
 from .hp import bind_projection, configure, write_hp
 from .hp_coupled import protected_planar
-from .hp_selection import needs_pilot
 from .lts import dyadic_strides
 from .mesh2d import read_mesh_2d, write_mesh_2d, write_preview_2d
 from .operator2d import DGOperator2D
@@ -50,35 +49,14 @@ def _clock(op, host_dt, edge_limit):
 class DGGeometry2D:
     """Numerical geometry, including the four side traces and host clock."""
 
-    @classmethod
-    def prepare(cls, grid):
-        if hasattr(grid, "dgtd_pilot_targets"):
-            return cls(grid, targets=grid.dgtd_pilot_targets)
-        geometry = cls(grid)
+    def export_modes(self, grid):
+        """Resolve mode previews after meshing each planar patch."""
         region = grid.dgtd_region
-        if needs_pilot(region.solver) and not config.sim_config.geometry_only:
-            from .refinement import pilot_settings, subgrid_pilot
-            from .refinement2d import refine2d
-
-            sizing = grid.dgtd.mesh_sizing
-            policy, mesh, solver = pilot_settings(region, sizing.max_frequency if sizing else None)
-            template = grid.dgtd_pilot_template
-            del grid.dgtd_pilot_template
-            # A lower-degree pilot may lack a calibrated interface profile.
-            # Keep the requested matching on each production candidate.
-            pilot_scene, _ = template
-            pilot_scene.dgtd_region.interface_matching = "none"
-            geometry = refine2d(
-                policy,
-                geometry,
-                lambda targets: subgrid_pilot(policy, mesh, solver, targets, template),
-                lambda targets, pilot=None: cls(grid, targets=targets, pilot=pilot),
-            )
         if config.sim_config.geometry_only and region.runtime_children:
             from .ports2d import Ports2D
 
             ports = Ports2D(
-                geometry.op,
+                self.op,
                 region.runtime_children,
                 {w.ID: w for w in grid.waveforms},
                 grid.dt,
@@ -86,7 +64,6 @@ class DGGeometry2D:
                 fields_only=True,
             )
             ports.export(config.get_model_config().output_file_path, region_id=region.id)
-        return geometry
 
     def __init__(self, grid, *, targets=None, pilot=None):
         spec, region = grid.dgtd, grid.dgtd_region
@@ -390,7 +367,7 @@ class DGTDRuntime2D:
             incident_floor_db=grid.dgtd_region.solver.rcs_incident_floor_db,
         )
         lines = LineSources(op, children, waveforms, self.dt)
-        if self.pilot is None:
+        if not hasattr(grid, "dgtd_pilot_targets"):
             ports.export(model.output_file_path, region_id=grid.dgtd_region.id)
             directory = (
                 model.set_snapshots_dir() / grid.dgtd_region.id
@@ -629,7 +606,8 @@ class DGTDRuntime2D:
 
     def magnetic(self):
         self.read_e()
-        if self.pilot is not None or self.monitors:
+        # A shorter pilot stops collecting while the patch continues to scatter.
+        if self.monitors or (self.pilot is not None and self.iteration < self.pilot.steps):
             op = self.geometry.op
             fields = None
             probes = self.monitors[0] if self.monitors else None

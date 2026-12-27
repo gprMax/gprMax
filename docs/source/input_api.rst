@@ -2504,7 +2504,9 @@ Add one ``g.DGTDDomain(...)`` to the scene to use DGTD throughout the simulation
 SubGridDGTD
 -----------
 
-Add ``g.SubGridDGTD(...)`` to the main Yee scene. The host supplies the grid spacing and exterior absorber. See :doc:`DGTD_subgrid` for interface placement.
+Add one ``g.SubGridDGTD(...)`` per patch to the main Yee scene. The host
+supplies the grid spacing, clock and exterior absorber. See
+:ref:`dgtd-multiple-patches` for placement and output paths.
 
 .. list-table::
    :class: api-parameters
@@ -2519,7 +2521,7 @@ Add ``g.SubGridDGTD(...)`` to the main Yee scene. The host supplies the grid spa
      - Lower and upper corners of the box on Yee grid planes. Native solids require both. An imported mesh can supply its own bounds.
    * - ``id``
      - ``"dgtd"``
-     - Nonempty region name without path separators.
+     - Unique region name without path separators. Additional unnamed patches use ``"dgtd2"``, ``"dgtd3"`` and so on.
    * - ``interface_matching``
      - ``"auto"``
      - Keyword only. In vacuum ``"auto"`` tries ``"broadband"``, ``"compact"`` and ``"none"`` in that order. Use ``"auto-scan"`` for a :ref:`common profile across shots <dgtd-scan>`. Select ``"broadband-phase"`` explicitly for transmission phase correction. See :ref:`interface matching <dgtd-interface-matching>`.
@@ -2716,7 +2718,9 @@ DGTDMeshRefinement
 
 Add the policy to a standalone scene as in
 :ref:`dgtd-monopole-refinement` or pass it to
-``DGTDSolver(mesh_refinement=...)``. See :ref:`dgtd-mesh-refinement`.
+``DGTDSolver(mesh_refinement=...)``. A patch accepts only the solver
+argument. Coupled patches share one pilot run per pass.
+See :ref:`dgtd-mesh-refinement`.
 
 .. list-table::
    :class: api-parameters

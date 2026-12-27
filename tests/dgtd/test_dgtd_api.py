@@ -78,6 +78,35 @@ def test_solver_defaults_are_resolved_by_the_domain():
         assert spec.courant == courant and spec.lts_levels == 4
 
 
+def test_implicit_patch_names_are_local_to_each_scene():
+    shared = g.SubGridDGTD()
+    model = g.Scene()
+    for patch in (g.SubGridDGTD(), shared, g.SubGridDGTD(id="dgtd2")):
+        model.add(patch)
+    model.dgtd_regions[1].add(g.DGTDSolver(field_order=1))
+    patches = model.resolve_dgtd_regions()
+    assert [p.id for p in patches] == ["dgtd", "dgtd3", "dgtd2"]
+    assert patches[1].solver.field_order == 1
+    with pytest.raises(ValueError, match="Duplicate subgrid"):
+        model.add(shared)
+    with pytest.raises(ValueError, match="Duplicate subgrid"):
+        model.add(g.SubGridDGTD(id="dgtd2"))
+    other = g.Scene()
+    other.add(shared)
+    assert other.dgtd_region.id == "dgtd"
+
+
+def test_implicit_patch_names_reserve_explicit_and_hsg_ids():
+    model = g.Scene()
+    model.add(g.SubGridDGTD())
+    model.add(g.SubGridDGTD(id="dgtd"))
+    model.add(g.SubGridHSG(p1=(0.02,) * 3, p2=(0.04,) * 3, ratio=3, id="dgtd2"))
+    model.validate_subgrids(enabled=True)
+    assert [p.id for p in model.resolve_dgtd_regions()] == ["dgtd3", "dgtd"]
+    with pytest.raises(ValueError, match="Duplicate subgrid"):
+        model.add(g.SubGridDGTD(id="dgtd"))
+
+
 @pytest.mark.parametrize("value", [True, False, 0, 1.1, np.inf, np.nan, "auto"])
 def test_invalid_courant(value):
     with pytest.raises(ValueError, match="courant"):

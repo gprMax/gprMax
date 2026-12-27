@@ -503,6 +503,7 @@ def _resolve_dg(scene, report, device, preview):
 def _resolve_yee(scene, report, device, preview):
     from scipy.constants import c
 
+    from .dgtd.patches import region_inputs
     from .grid.fdtd_grid import yee_cfl_step
     from .impedance_surfaces import MAX_SIBC_TIMESTEP_FACTOR
 
@@ -583,14 +584,14 @@ def _resolve_yee(scene, report, device, preview):
         spacing, grid_counts=counts,
     )
     _note_options(report, (*commands, *scene.grid_objects), False, spacing, axis=axis, dt=dt)
-    for region in scene.dgtd_regions:
+    for region, objects in region_inputs(scene):
         prefix = f"{region.id}."
         _note_geometry(report, region.solids, prefix)
         _note_options(report, region.children, True, prefix=prefix, axis=axis)
-        _note_mesh(report, region, (*scene.grid_objects, *scene.output_objects),
-                   explicit_mesh="mesh" in region._declarations, prefix=prefix, device=device)
+        _note_mesh(report, region, objects, explicit_mesh="mesh" in region._declarations,
+                   prefix=prefix, device=device)
         if preview:
-            region.make_spec((*scene.grid_objects, *scene.output_objects), host_mode=effective)
+            region.make_spec(objects, host_mode=effective)
     return scene
 
 

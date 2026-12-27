@@ -16,7 +16,6 @@ from .bulk import bind_yee_material
 from .coupling import YeeCoupling
 from .cuda_graph import capture
 from .hp import bind_projection, configure, write_hp
-from .hp_selection import needs_pilot
 from .mesh_output import MeshOutput
 from .operator import DGOperator, read_mesh
 
@@ -80,38 +79,19 @@ def _reprice_scan(op, children):
 class DGGeometry:
     """Mesh and coupling operators shared by geometry-only and time-domain runs."""
 
-    @classmethod
-    def prepare(cls, grid):
-        """Select the production mesh before exporting modes or binding a backend."""
+    def export_modes(self, grid):
+        """Export modes on the selected production mesh."""
         from .mode_output import export_port_fields
 
         region = grid.dgtd_region
-        if hasattr(grid, "dgtd_pilot_targets"):
-            return cls(grid, targets=grid.dgtd_pilot_targets)
-        geometry = cls(grid)
-        if needs_pilot(region.solver) and not config.sim_config.geometry_only:
-            from .refinement import pilot_settings, refine, subgrid_pilot
-
-            sizing = grid.dgtd.mesh_sizing
-            policy, mesh, solver = pilot_settings(region, sizing.max_frequency if sizing else None)
-            template = grid.dgtd_pilot_template
-            del grid.dgtd_pilot_template
-            geometry = refine(
-                policy,
-                grid.dgtd,
-                geometry,
-                lambda targets: subgrid_pilot(policy, mesh, solver, targets, template),
-                lambda targets, pilot=None: cls(grid, targets=targets, pilot=pilot),
-            )
         export_port_fields(
             region.runtime_children,
-            geometry.op,
+            self.op,
             grid.dt,
             config.get_model_config().output_file_path,
             preview=(grid.iterations, {w.ID: w for w in grid.waveforms}, region.id)
             if config.sim_config.geometry_only else None,
         )
-        return geometry
 
     def __init__(self, grid, *, targets=None, pilot=None):
         spec = grid.dgtd
@@ -289,6 +269,7 @@ class DGTDRuntime:
         self.absorption = ()
         self.incident = []
         dipoles = []
+        self.is_pilot = hasattr(grid, "dgtd_pilot_targets")
         self.pilot = getattr(grid, "dgtd_pilot", None)
         self.cuda = backend if isinstance(backend, CUDA) else None
         self.field_monitors = self.pilot.bind(backend) if self.pilot is not None else None
@@ -345,7 +326,7 @@ class DGTDRuntime:
                 grid.iterations * grid.dt,
                 pml_nodes=absorber_nodes,
             )
-            if self.pilot is None:
+            if not self.is_pilot:
                 self.absorption = bind_absorption(
                     op, children, grid, self.incident, self.dt, pml_nodes=absorber_nodes, host=grid
                 )
@@ -717,7 +698,7 @@ class DGTDRuntime:
         for action in self.filter_readout:
             action()
         self.write_h()
-        if sampling and self.pilot is None and self.sample_count == self.iterations:
+        if sampling and not self.is_pilot and self.sample_count == self.iterations:
             self._finish_native()
         for action in self.sample["H"]:
             action()
