@@ -1,8 +1,8 @@
 """Allocate local field degrees under arithmetic and storage budgets.
 
-At a fixed global step, cells have independent additive costs, including
-dyadic tier crossings. Compare several feasible clock ceilings rather than
-charging the first promotion alone for slowing the entire domain.
+Use the per-cell price to rank promotions, then account for shared kernel
+launches, mixed faces and tier exchanges. Compare clock ceilings so the
+first promotion need not bear the whole cost of slowing the domain.
 """
 
 from math import comb
@@ -56,6 +56,15 @@ def _proposal(model, errors, minimum, eligible, slots, counts, clock, work_limit
     extra = costs[degree, cell]
     nodes = counts[degree] - counts[degree - 1]
     node_cap = np.searchsorted(np.cumsum(nodes), room, side="right")
+    if model.lts is not None:
+        # Evaluate the actual dyadic schedule at each prefix. A move can
+        # retire an entire tier or introduce a new pair of registers.
+        path = model.lts.path(model, orders, cell[:node_cap], degree[:node_cap], clock)
+        feasible = np.flatnonzero(path <= work_limit * (1 + 1e-12))
+        if feasible.size:
+            take = cell[: feasible[-1] + 1]
+            orders += np.bincount(take, minlength=len(orders)).astype(orders.dtype, copy=False)
+        return orders
     if model.profile is not None:
         # The last cell leaving a degree retires a launch. Prefix costs
         # can now drop, so a binary search on work is no longer valid.
@@ -244,8 +253,13 @@ def allocate(op, policy, legacy, minimum, protected, pilot, fast, objects, pml):
         selection.update(
             cost_profile=model.profile.name,
             work_units="microseconds per simulated second",
-            launch_work=model.launch[np.unique(orders)].sum() * model.rate[cells, orders].max(),
         )
+        if model.lts is not None:
+            model.lts.report(model, orders, selection, estimates)
+        else:
+            selection["launch_work"] = (
+                model.launch[np.unique(orders)].sum() * model.rate[cells, orders].max()
+            )
     if policy.goal is not None:
         selection.update(goal=policy.goal, goal_strength=policy.goal_strength, goal_radius=radius)
         estimates.update(goal_weight=weight, goal_seed=seed)

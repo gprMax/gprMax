@@ -97,9 +97,10 @@ class WorkModel:
     Each update prices dense reference derivatives, a local face lift and
     one field update per component. An optional compact CUDA profile
     replaces arithmetic counts with microseconds, including the launch
-    cost for each active degree. Startup, host clock rounding, expanded
-    storage and auxiliary states are excluded. Optional pml is a NativePML in 3D or
-    planar nodal rates (or the resulting cell damping vector) in 2D.
+    cost for each active degree and time tier. The calibrated LTS model
+    also prices histories and trace exchange. The selection estimate omits
+    startup, host clock rounding, expanded storage and auxiliary physics.
+    Optional pml is a NativePML in 3D or planar nodal rates in 2D.
     """
 
     def __init__(self, op, policy, *, fast=None, objects=(), pml=None):
@@ -125,6 +126,7 @@ class WorkModel:
         work = np.zeros(self.maximum + 1)
         self.launch = np.zeros_like(work)
         self.profile = None
+        self.lts = None
         path = getattr(policy, "cost_profile", None)
         if path is None:
             for p in range(1, self.maximum + 1):
@@ -132,20 +134,30 @@ class WorkModel:
                 nf = comb(p + d - 1, d - 1)
                 work[p] = stages * (3 if d == 2 else 6) * n * (d * n + (d + 1) * nf + 1)
         else:
-            from .hp_calibration import load_profile
+            from .hp_calibration import LTSCalibration, load_profile
 
+            self.profile = load_profile(path)
+            calibrated_method = "lts-ab3" if isinstance(self.profile, LTSCalibration) else "rk4"
+            if getattr(policy, "auto_lts_levels", False) and calibrated_method != "lts-ab3":
+                raise ValueError("DGTD hp auto_lts_levels requires an LTS-AB3 cost_profile")
             if (
                 d != 3
-                or method != "rk4"
+                or method != calibrated_method
                 or op.curved is not None
                 or op.yee
                 or op.history_size
                 or getattr(op.spec, "precision", "native") != "native"
             ):
-                raise ValueError("DGTD hp cost_profile requires affine native 3D RK4")
-            self.profile = load_profile(path)
+                raise ValueError(
+                    f"DGTD hp cost_profile requires affine native 3D {calibrated_method.upper()}"
+                )
             work = stages * self.profile.volume[: self.maximum + 1]
             self.launch = stages * self.profile.launch[: self.maximum + 1]
+            if calibrated_method == "lts-ab3":
+                from .hp_lts_work import LTSWork
+
+                self.lts = LTSWork(op, self.profile, levels)
+                work += self.lts.history[: self.maximum + 1]
         self.cost = np.broadcast_to(work, self.rate.shape)
         weight = getattr(policy, "neighbor_weight", None)
         self.neighbor_weight = float(self.profile is not None) if weight is None else weight
@@ -185,13 +197,19 @@ class WorkModel:
         rates = self.rate[self.cells, orders]
         return self._frequency(rates, rates.max() if clock is None else clock)
 
-    def local(self, orders):
+    def local(self, orders, *, clock=None):
         """Charge a kernel launch just once, split across its active cells."""
-        clock = self.rate[self.cells, orders].max()
+        if clock is None:
+            clock = self.rate[self.cells, orders].max()
         work = self.at_rate(orders, clock)
         if self.neighbors is not None:
             work += self.neighbors.local(orders, self.frequency(orders, clock))
-        if self.profile is not None:
+        if self.lts is not None:
+            orders = np.broadcast_to(orders, self.cells.shape)
+            tier = self.lts.tiers(self, orders, clock)
+            launches, traces = self.lts.parts(orders, tier)
+            work += (launches + traces) * clock
+        elif self.profile is not None:
             orders = np.broadcast_to(orders, self.cells.shape)
             sizes = np.bincount(orders, minlength=self.maximum + 1)
             work += clock * self.launch[orders] / sizes[orders]
@@ -220,6 +238,9 @@ class WorkModel:
         clocks = np.maximum(clock, next_rates)
         freq = self._frequency(rates, clock)
         floor = (after - before) * freq
+        if self.lts is not None:
+            delta = self.lts.marginal(self, orders, promoted, clock, clocks)
+            return np.where(orders == self.maximum, np.inf, np.maximum(delta, floor))
         incoming = 0.0
         if self.neighbors is not None:
             outgoing, replacement, incoming = self.neighbors.promotion(

@@ -95,7 +95,10 @@ Use the following controls to adjust the policy.
      - For ``selector="cost"``, a positive fraction up to one of the estimated uniform maximum-degree work on this mesh. Omit it to match the legacy work estimate.
    * - ``cost_profile``
      - ``None``
-     - Path to a measured compact CUDA RK4 profile for affine, native-precision 3D runs. Requires ``selector="cost"``.
+     - Measured compact CUDA profile for affine, native-precision 3D runs. Match the file to RK4 or LTS-AB3. Requires ``selector="cost"``.
+   * - ``auto_lts_levels``
+     - ``False``
+     - For a calibrated LTS-AB3 run, pick the cheapest predicted time-tier limit up to ``lts_levels`` after allocating degrees.
    * - ``neighbor_weight``
      - ``None``
      - Nonnegative multiplier on mixed-order face transfers. The default is one with a profile and zero otherwise. Set one without a profile to count trace arithmetic.
@@ -236,7 +239,8 @@ pilot, prices it using the measured profile and retains it as a fallback.
 The selected map meets its predicted work budget without increasing the
 estimated error. Check the actual timing and accuracy separately.
 Use a profile only with compact-compatible physics. Leave it unset for
-planar, curved, mixed-precision, coupled and multirate problems.
+planar, curved, mixed-precision and coupled problems. LTS-AB3 uses a
+separate profile as described below.
 
 For a hardware-independent alternative, set ``neighbor_weight=1``
 and omit the profile. The selector prices a change on both sides of
@@ -246,7 +250,56 @@ their neighbours. The time integrator and numerical flux are unchanged.
 HDF5 records ``mixed_faces``, ``legacy_mixed_faces``, ``face_work`` and
 ``face_work_total`` when this term is active. With a profile, work has
 units of microseconds per simulated second. ``launch_work`` includes
-one fixed cost per active degree at each RK stage.
+one fixed cost per active degree at each RK stage for RK4.
+
+Calibrated LTS-AB3
+------------------
+
+Generate the profile on the target GPU. The driver uses CUDA graphs
+to measure Maxwell kernels, history updates and trace exchange in
+isolation and then validates them on complete AB3 schedules.
+
+.. code-block:: console
+
+   python -m testing.dgtd.hp_refinement.calibrate_lts --gpu 0 --output runs/hp/lts.json
+
+.. code-block:: python
+
+   region.add(g.DGTDSolver(
+       field_order=6, time_integrator="lts-ab3", lts_levels=4,
+       hp_refinement=g.DGTDHPRefinement(
+           selector="cost", min_order=2, refine_fraction=1 / 3,
+           cost_profile="runs/hp/lts.json", work_reference="arithmetic",
+           auto_lts_levels=True,
+       ),
+   ))
+
+The model charges one Maxwell launch for each active degree on each
+tier. History prediction and advancement run at the tier's rate.
+Slow donors predict at the fast rate. Fast donors accumulate at that
+rate and publish at the slow rate. The model counts a donor node only
+once per receiving tier, even when several faces share that node.
+Setting ``neighbor_weight=0`` disables the degree transfer increment.
+Exchanges across time tiers still count.
+
+The degree selector prices the nominal CFL schedule. It includes
+new or retired launches and tier changes when repricing a candidate.
+The production solver then rounds the time step to fit the requested
+window and pins sources to the fine clock. With ``auto_lts_levels=True``
+it compares every cap from one through ``lts_levels`` on that schedule.
+It may shorten local steps when avoiding extra launches is cheaper.
+The fine step, output times and degrees stay fixed. A cap of one
+updates every cell on the fine clock. Equal estimates keep the larger cap.
+The estimate covers steady stepping. RK startup, auxiliary physics,
+the pilot, compilation and output can affect the measured runtime.
+
+The ``hp`` HDF5 group stores ``predicted_stride``, ``history_work``,
+``exchange_work`` and ``element_launch_work`` for the nominal allocation.
+The array ``level_work`` gives the estimated microseconds per simulated
+second for caps 1 through the configured maximum at the rounded clock.
+The attributes ``selected_lts_levels`` and ``scheduled_work`` describe the
+chosen cap. Inspect ``dgtd/element_time_stride`` for the actual strides.
+Compare both field and probe error, especially near a point source.
 
 Pilot reuse and observation goals
 ---------------------------------

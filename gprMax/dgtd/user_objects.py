@@ -231,7 +231,7 @@ class DGTDHPRefinement:
     error reduction per unit of work. The default work budget matches
     the legacy selector. Set max_work_ratio to a fraction of predicted
     uniform maximum-degree work on the same mesh to override that budget.
-    cost_profile is a measured CUDA RK4 JSON file. neighbor_weight
+    cost_profile is a measured CUDA RK4 or LTS-AB3 JSON file. neighbor_weight
     scales mixed-face costs. work_reference="arithmetic" matches the
     original cost-based selector's map under the new prices.
     goal biases error estimates towards receivers
@@ -256,6 +256,7 @@ class DGTDHPRefinement:
     goal: str | None = None
     goal_radius: float | None = None
     goal_strength: float = 8.0
+    auto_lts_levels: bool = False
 
     def minimum(self, maximum):
         """Avoid P1 phase and attenuation errors on automatic runs at P3 and above."""
@@ -266,6 +267,10 @@ class DGTDHPRefinement:
     def __post_init__(self):
         if self.selector not in ("legacy", "cost"):
             raise ValueError("DGTD hp selector must be 'legacy' or 'cost'")
+        if not isinstance(self.auto_lts_levels, bool) or (
+            self.auto_lts_levels and self.cost_profile is None
+        ):
+            raise ValueError("DGTD hp auto_lts_levels needs a boolean and an LTS-AB3 cost_profile")
         if self.selector == "cost" and self.orders is not None:
             raise ValueError("DGTD hp selector='cost' requires automatic orders")
         if self.work_reference not in ("legacy", "arithmetic"):

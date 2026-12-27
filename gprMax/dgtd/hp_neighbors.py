@@ -89,6 +89,8 @@ class NeighborCosts:
 
 def _prefix_work(model, old, new, ids, clock):
     """Price each successive map without traversing the whole mesh per move."""
+    if model.lts is not None:
+        return model.lts.path(model, old, ids, new[ids], clock)
     before = model.frequency(old, clock)
     after = model.frequency(new, clock)
     work = model.cost[model.cells, old] * before
@@ -110,10 +112,13 @@ def _prefix_work(model, old, new, ids, clock):
 
 def _score(model, errors, orders, target, clock, up):
     """Rank moves by local error reduction per cost or savings per loss."""
-    before = model.frequency(orders, clock)
-    after = model.frequency(target, clock)
-    delta = model.cost[model.cells, target] * after - model.cost[model.cells, orders] * before
-    delta += model.neighbors.changes(orders, target, before, after)
+    if model.lts is not None:
+        delta = model.lts.marginal(model, orders, target, clock, np.full(len(orders), clock))
+    else:
+        before = model.frequency(orders, clock)
+        after = model.frequency(target, clock)
+        delta = model.cost[model.cells, target] * after - model.cost[model.cells, orders] * before
+        delta += model.neighbors.changes(orders, target, before, after)
     gain = errors[model.cells, orders] - errors[model.cells, target]
     if up:
         # A promotion can remove a transfer and reduce both work and error.

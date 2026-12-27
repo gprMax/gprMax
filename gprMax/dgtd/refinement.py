@@ -368,7 +368,7 @@ def cost(mesh_plan):
     op = mesh_plan.op
     hp = getattr(op, "hp", None)
     if getattr(hp, "selection", None) is not None:
-        return hp.selection["predicted_work"]
+        return hp.selection.get("scheduled_work", hp.selection["predicted_work"])
     if strides is not None and getattr(hp, "points", None):
         from .field_monitors import FieldLocator
 

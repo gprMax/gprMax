@@ -153,7 +153,7 @@ def _advance(backend, op, medium, children, pml, h5):
     compact = layout = packed = None
     hp = getattr(op, "hp", None)
     cuda_hp = (
-        hp is not None and hp.active and isinstance(backend, CUDA)
+        hp is not None and (hp.active or hp.storage == "compact") and isinstance(backend, CUDA)
         and not op.history_size and not mixed_mode(op)
     )
     if cuda_hp and hp.storage == "compact":
@@ -524,19 +524,18 @@ def _prepare(spec, materials, children, *, cached_mesh=None, targets=None, pilot
     if spec.hp_refinement is not None:
         from .hp import configure
 
-        if spec.hp_refinement.cost_profile is not None and not _compact_eligible(
-            op, medium, children
-        ):
+        calibrated = spec.hp_refinement.cost_profile is not None
+        if calibrated and not _compact_eligible(op, medium, children):
             raise ValueError(
                 "DGTD hp cost_profile requires compact CUDA-compatible physics and output"
             )
         hp = configure(op, children, pml.elements, pilot=pilot, pml=pml)
-        # The remeshing work budget must price the same nodal widths that
-        # the production kernel will actually advance.
+        # The LTS profile measures compact Maxwell and tier kernels even
+        # when all cells happen to receive the ceiling degree.
         if (
-            hp.active
+            (hp.active or (calibrated and spec.time_integrator == "lts-ab3"))
             and config.sim_config.general["solver"] == "cuda"
-            and _compact_eligible(op, medium, children)
+            and (calibrated or _compact_eligible(op, medium, children))
         ):
             hp.storage = "compact"
     if len(pml.node_ids):
@@ -575,6 +574,14 @@ def _prepare(spec, materials, children, *, cached_mesh=None, targets=None, pilot
         strides = dyadic_strides(limits, h, ticks)
         if getattr(op, "hp", None) is not None:
             strides[op.hp.fast] = 1
+            if spec.hp_refinement.cost_profile is not None:
+                from .field_monitors import FieldLocator
+                from .hp_lts_work import optimize_schedule
+
+                if op.hp.points:
+                    _, cells, _ = FieldLocator(op).containing(np.asarray(op.hp.points, dtype=float))
+                    strides[cells] = 1
+                strides = optimize_schedule(op, strides, h)
         medium.ab = SimpleNamespace(dt=h, steps=ticks, strides=strides)
     return SimpleNamespace(
         mesh=mesh,
