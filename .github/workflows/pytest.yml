@@ -34,7 +34,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libglu1-mesa
           python -m pip install -r requirements.txt
-          python -m pip install --editable ".[dgtd]"
+          python -m pip install --editable .
           python -c "import gmsh; gmsh.initialize(); gmsh.finalize()"
       - name: Run DGTD CPU tests
         run: python -m pytest -m "not gpu" tests/dgtd
@@ -71,6 +71,8 @@ jobs:
 
       - name: Install gprMax and test dependencies
         run: |
+          sudo apt-get update
+          sudo apt-get install -y libglu1-mesa
           python -m pip install -r requirements.txt
           python -m pip install --editable ".[mpi,step]"
 

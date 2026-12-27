@@ -14,6 +14,7 @@ recursive-include gprMax *
 # Exclude what we don't want to include
 prune reframe_tests
 prune testing
+recursive-exclude examples *_EigenmodeExcitation.png
 prune gprMax/toolboxes/STEPtoVoxel/examples/patch_antenna/output
 prune gprMax/toolboxes/STLtoVoxel/examples/stl/point_cloud
 exclude gprMax/toolboxes/STLtoVoxel/examples/bunny.vti

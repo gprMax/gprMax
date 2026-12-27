@@ -27,6 +27,9 @@ import sys
 import tempfile
 from importlib.metadata import distribution
 from pathlib import Path
+from unittest.mock import patch
+
+from packaging.requirements import Requirement
 
 os.environ.setdefault("MPLCONFIGDIR", tempfile.mkdtemp(prefix="gprmax-matplotlib-"))
 
@@ -63,6 +66,26 @@ CYTHON_MODULES = (
     "yee_cell_build",
     "yee_cell_setget_rigid",
 )
+
+
+def _assert_mesher_platforms() -> None:
+    """Evaluate the installed metadata, including a source build on ARM Linux."""
+    requirements = [Requirement(req) for req in distribution("gprMax").requires]
+    (gmsh,) = [req for req in requirements if req.name == "gmsh"]
+    assert gmsh.marker is not None
+    for platform, machine, supported in (
+        ("linux", "x86_64", True),
+        ("linux", "aarch64", False),
+        ("linux", "arm64", False),
+        ("linux", "armv7l", False),
+        ("win32", "AMD64", True),
+        ("win32", "x86_64", True),
+        ("win32", "ARM64", False),
+        ("darwin", "arm64", True),
+        ("darwin", "x86_64", True),
+    ):
+        environment = {"sys_platform": platform, "platform_machine": machine, "extra": ""}
+        assert gmsh.marker.evaluate(environment) == supported, environment
 
 
 def _assert_compiled_extensions_load() -> None:
@@ -117,7 +140,17 @@ def _assert_examples_are_available(workspace: Path) -> None:
 
     copied = copy_examples(workspace)
     assert (copied / "examples" / "gpr" / "basic" / "cylinder_Ascan_2D.in").is_file()
-    subgrids = copied / "examples" / "features" / "subgrids"
+    features = copied / "examples" / "features"
+    assert (features / "impedance_surface" / "screen_3d.py").is_file()
+    assert (features / "impedance_surface" / "matched_port_2d.py").is_file()
+    assert (features / "eigenmode_ports" / "example_7_auto_degenerate_te11" / "auto_degenerate_te11.in").is_file()
+    assert not list(features.rglob("*_EigenmodeExcitation.png"))
+    # These scripts share helpers with other examples. Their imports must
+    # work in a copied tree without the developer-only testing package.
+    for number in (10, 11):
+        (script,) = (features / "eigenmode_tracking").glob(f"example_{number}_*/tracked_modes.py")
+        subprocess.run([sys.executable, str(script), "--help"], cwd=copied, check=True)
+    subgrids = features / "subgrids"
     for model in ("dgtd_horn", "dgtd_sphere"):
         assert (subgrids / f"{model}.py").is_file()
         assert (subgrids / f"{model}.geo").is_file()
@@ -169,6 +202,8 @@ def _run_tiny_cpu_model(output: Path) -> None:
 
 
 def main() -> None:
+    assert "gmsh" not in sys.modules, "FDTD import must not load Gmsh"
+    _assert_mesher_platforms()
     _assert_compiled_extensions_load()
     _assert_only_wheel_payload_is_installed()
     _assert_matlab_utilities_are_available()
@@ -177,7 +212,23 @@ def main() -> None:
         _assert_toolbox_namespace_is_private(root)
         _assert_examples_are_available(root / "workspace")
         _assert_stl_toolbox_is_available()
-        _run_tiny_cpu_model(root / "smoke")
+        with patch.dict(sys.modules, gmsh=None):
+            _run_tiny_cpu_model(root / "smoke")
+            for extent in ((0.01, 0.01, 0.01), (0.01, 0.01, float("inf"))):
+                scene = gprMax.Scene()
+                scene.add(gprMax.DGTDDomain(p1=extent))
+                scene.add(gprMax.Discretisation((0.001,) * 3))
+                scene.add(gprMax.TimeWindow(iterations=2))
+                scene.add(gprMax.PMLThickness(thickness=0))
+                try:
+                    gprMax.run(
+                        scenes=[scene], geometry_only=True, outputfile=root / "mesh",
+                        hide_progress_bars=True, log_level=40,
+                    )
+                except ImportError as error:
+                    assert "Gmsh Python module" in str(error)
+                else:
+                    raise AssertionError("DGTD mesh generation requires a Gmsh installation")
 
 
 if __name__ == "__main__":

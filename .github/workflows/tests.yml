@@ -138,6 +138,10 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install libomp
 
+      - name: Install the Gmsh runtime on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libglu1-mesa
+
       - name: Install gprMax and test dependencies
         run: |
           python -m pip install --upgrade pip
@@ -145,7 +149,9 @@ jobs:
           python -m pip install --editable ".[mpi]"
 
       - name: Import smoke test
-        run: python -u -c "import gprMax; from gprMax.fractals.fractal_surface import FractalSurface; print('imports ok')"
+        run: |
+          python -u -c "import sys, gprMax; from gprMax.fractals.fractal_surface import FractalSurface; assert 'gmsh' not in sys.modules"
+          python -u -c "import gmsh; gmsh.initialize(); gmsh.finalize()"
 
       - name: Run unit tests
         run: python -u -m pytest -m unit

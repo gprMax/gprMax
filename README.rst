@@ -17,11 +17,14 @@ Getting Started
 What is gprMax?
 ===============
 
-`gprMax <https://www.gprmax.org>`_ is open-source computational
-electromagnetics software that solves Maxwell's equations using the
-finite-difference time-domain (FDTD) method. It supports two- and
-three-dimensional models through both a Python API and a text-based input-file
-interface.
+`gprMax <https://www.gprmax.org>`_ is open-source software for solving
+Maxwell's equations in two and three dimensions. In the Python API, choose
+``Domain`` for the finite-difference time-domain (FDTD) method on a Yee grid
+or ``DGTDDomain`` for the discontinuous Galerkin time-domain (DGTD) method
+on a fitted mesh. FDTD also accepts text input files.
+`Switching between FDTD and DGTD
+<https://docs.gprmax.com/en/latest/solver_api.html>`_ shows how to run the
+same pulse model with both solvers and compare the receiver traces.
 
 The software originated in research on the forward problem of ground-penetrating
 radar in the 1990s. Antonis Giannopoulos created the original gprMax code and
@@ -209,6 +212,14 @@ is available, pip may attempt a source build, which needs the build tools
 described under `Installing from source`_. An optional accelerator binding
 can also require its own compiler or runtime even when gprMax uses a wheel.
 
+The standard installation includes Gmsh for DGTD meshing on x86-64
+Linux and Windows and on Intel and Apple Silicon Macs. For DGTD on
+other platforms, supply the Gmsh Python module (version 4.11 or later)
+separately. gprMax loads Gmsh when meshing a DGTD domain or subgrid.
+A standalone FDTD model runs independently of Gmsh. On a minimal Linux
+system, if Gmsh reports a missing ``libGLU.so.1``, install your
+distribution's GLU runtime.
+
 **A virtual environment is recommended but not required.** Choose one of the
 two routes below. Use a new environment if you want to retain a v3 installation.
 
@@ -346,8 +357,9 @@ Install only the optional features you need, into the same selected Python:
     $ python -m pip install "gprMax[metal]"
     $ python -m pip install "gprMax[step]"
 
-The ``step`` extra installs OpenCascade for the STEPtoVoxel toolbox. The other
-extras install Python bindings only. MPI, CUDA, OpenCL, and Metal still
+The ``step`` extra installs OpenCascade for the FDTD STEPtoVoxel toolbox
+and direct STEP geometry import in DGTD. The other extras install Python
+bindings only. MPI, CUDA, OpenCL, and Metal still
 require compatible system runtimes and hardware as described below and in
 the `accelerator documentation
 <https://docs.gprmax.com/en/latest/accelerators.html>`_.
