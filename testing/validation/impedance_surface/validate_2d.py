@@ -55,6 +55,7 @@ def scene_2d(
     resistance=np.inf,
     virtual=False,
     active=False,
+    broadband=False,
     port=None,
     steps=600,
     formulation="HORIPML",
@@ -162,7 +163,15 @@ def scene_2d(
         scene.add(gprMax.Rx(p1=point(36, t, np.inf), id=f"probe_{t}"))
     if port:
         window = (5, 21) if resistance == "pec" else (3, 23)
-        scene.add(gprMax.EigenmodeBand(id="band", fmin=frequency, fmax=frequency, points=1))
+        # The broadband drive needs side anchors beyond the observation band
+        # to cover the generated waveform's significant spectral bins.
+        width = 2e9 if broadband else 0
+        anchors = (frequency - 3 * width, frequency, frequency + 3 * width) if broadband else (frequency,)
+        scene.add(
+            gprMax.EigenmodeBand(
+                id="band", fmin=frequency - width, fmax=frequency + width, points=5 if broadband else 1
+            )
+        )
         scene.add(
             gprMax.EigenmodePort(
                 port=1,
@@ -170,7 +179,7 @@ def scene_2d(
                 p2=point(plane, window[1], np.inf),
                 direction=direction,
                 modes=(1,),
-                anchors=(frequency,),
+                anchors=anchors,
                 plot_fields=False,
             )
         )
@@ -182,12 +191,15 @@ def scene_2d(
             )
         if active:
             scene.add(
-                gprMax.EigenmodeExcitation(port=1, mode=1, waveform="pulse", plot_waveform=False)
+                gprMax.EigenmodeExcitation(
+                    port=1, mode=1, waveform="auto" if broadband else "pulse", plot_waveform=False
+                )
             )
     return scene
 
 
-def run_2d(path, *, precision="double", geometry_only=False, **kwargs):
+def run_2d(path, *, precision="double", metal=False, geometry_only=False, **kwargs):
+    """Return the receiver traces and grid. Metal always uses single precision."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     grids = []
@@ -202,6 +214,8 @@ def run_2d(path, *, precision="double", geometry_only=False, **kwargs):
             scenes=[scene_2d(**kwargs)],
             outputfile=path,
             cpu_precision=precision,
+            metal=True if metal else None,
+            gpu_precision="single",
             geometry_only=geometry_only,
             hide_progress_bars=True,
             log_level=40,
@@ -458,6 +472,73 @@ def packet_validation(
     )
 
 
+def _compare_metal(output):
+    """Compare physical and virtual guides against identical single-precision CPU runs."""
+    import json
+    from itertools import product
+    from tempfile import TemporaryDirectory
+
+    from gprMax.grid.metal_grid import MetalGrid
+
+    # Use the single-precision field tolerance of the physical/virtual matrix.
+    field_limit = 2e-4
+    # Matched guides can have nearly zero S11. Use the same absolute roundoff
+    # allowance as the device tests for subtracting modal waves of unit amplitude.
+    s11_limit = 20 * float(np.finfo(np.float32).eps)
+    rows = []
+    cases = product(("TE", "TM"), (np.inf, 5.0, "foster"), (False, True), (False, True))
+    with TemporaryDirectory(dir=output) as tmp:
+        cpu_path, metal_path = Path(tmp) / "cpu", Path(tmp) / "metal"
+        for pol, wall, active, virtual in cases:
+            options = dict(
+                polarization=pol,
+                resistance=wall,
+                active=active,
+                virtual=virtual,
+                precision="single",
+                steps=600,
+            )
+            reference, cpu_grid = run_2d(cpu_path, **options)
+            actual, grid = run_2d(metal_path, metal=True, **options)
+            if not isinstance(grid, MetalGrid):
+                raise RuntimeError("Expected a Metal grid for the device comparison")
+            single_precision = reference.dtype == actual.dtype == np.float32
+            if grid.dt != cpu_grid.dt or not single_precision:
+                raise ValueError(f"Expected the same timestep and single precision for {options}")
+            if (
+                not np.any(reference)
+                or not np.isfinite(reference).all()
+                or not np.isfinite(actual).all()
+            ):
+                raise ValueError(f"Invalid receiver traces for {options}")
+            error = normalized_field_error(reference, actual)
+            row = dict(
+                options,
+                resistance=str(wall),
+                dt_s=float(grid.dt),
+                maximum_relative_field_error=error,
+                passed=error < field_limit,
+            )
+            if active:
+                with h5py.File(cpu_path.with_suffix(".h5")) as cpu, h5py.File(
+                    metal_path.with_suffix(".h5")
+                ) as metal:
+                    key = "eigenmode_ports/port1/S"
+                    delta = float(abs(cpu[key][0, 0] - metal[key][0, 0]))
+                if not np.isfinite(delta):
+                    raise ValueError(f"Invalid reflection coefficient for {options}")
+                row["absolute_s11_error"] = delta
+                row["passed"] = row["passed"] and delta < s11_limit
+            rows.append(row)
+            drive = "modal" if active else "dipole"
+            guide = "virtual" if virtual else "physical"
+            print(pol, wall, drive, guide, error, row.get("absolute_s11_error", ""), flush=True)
+    report = dict(field_limit=field_limit, absolute_s11_limit=s11_limit, cases=rows)
+    (output / "metal_summary.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    if not all(row["passed"] for row in rows):
+        raise SystemExit("Metal parity failed. See metal_summary.json for individual cases.")
+
+
 def main():
     import argparse
     import json
@@ -465,9 +546,16 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path(__file__).parent / "results/2d_sibc")
-    parser.add_argument("--section", choices=("all", "matrix", "late"), default="all")
+    check = parser.add_mutually_exclusive_group()
+    check.add_argument("--section", choices=("all", "matrix", "late"), default="all")
+    check.add_argument(
+        "--metal", action="store_true", help="Compare Metal with single-precision CPU"
+    )
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
+    if args.metal:
+        _compare_metal(args.output)
+        return
     cache = args.output / "_cache"
     cache.mkdir(exist_ok=True)
     (args.output / ".gitignore").write_text("_cache/\n")

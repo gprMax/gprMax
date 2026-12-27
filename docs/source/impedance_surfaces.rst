@@ -284,10 +284,32 @@ a separate stability condition described in :ref:`pml-higher-order-stability`.
 Supported solver configurations
 -------------------------------
 
-Use the CPU main grid for SIBC walls in 3D or in any 2D TE/TM orientation.
+The CPU, CUDA and Apple Metal FDTD solvers support SIBC walls on the
+main grid in 3D and all 2D TE/TM orientations. The same scene, fit band
+and port setup work on all three backends. On Apple silicon, select
+Metal in single precision with
+
+.. code-block:: python
+
+   gprMax.run(scenes=[scene], metal=True, gpu_precision="single")
+
+For CUDA, use ``gprMax.run(scenes=[scene], gpu=[0])``. Both GPU backends
+keep the surface currents and bulk polarization histories on the device
+throughout time stepping. The initial fit and frequency-domain mode
+computation run on the host.
+
+For a 2D A-scan over a buried copper cylinder, run
+
+.. code-block:: console
+
+   python examples/features/impedance_surface/copper_cylinder_2d.py --mode TM --metal
+
+Use ``--mode TE`` for a magnetic line source and an axial H receiver.
+Replace ``--metal`` with ``--gpu 0`` for CUDA or omit the device flag for CPU.
+
 The following configurations are unsupported.
 
-* CUDA, OpenCL, and Metal field solvers;
+* the OpenCL field solver;
 * MPI domain decomposition and subgrids;
 * thin wires in the same grid;
 * an impedance boundary which changes along a PML absorption direction;
@@ -393,15 +415,15 @@ The following limits affect how you draw the termination.
   extend it sideways into the metal. A slab that stops exactly at the wall
   can miss electric or magnetic samples and be rejected.
 
-These terminations use the CPU main grid. Subgrids, MPI domain
-decomposition and GPU solvers are unsupported for this coupling. The usual
+These terminations use the CPU, CUDA or Metal main grid. Subgrids and MPI
+domain decomposition are unsupported for this coupling. The usual
 source clearance and surface fit-band limits still apply. For runnable
 2D port examples and a microstrip comparison with a longer line, use
 
 .. code-block:: console
 
    python examples/features/impedance_surface/virtual_waveguide_2d.py --mode TM --wall pmc
-   python examples/features/impedance_surface/virtual_waveguide_2d.py --mode TE --wall foster
+   python examples/features/impedance_surface/virtual_waveguide_2d.py --mode TE --wall foster --metal
    python -m testing.validation.impedance_surface.validate_microstrip_pml --host all
 
 .. _custom-pml-errors:

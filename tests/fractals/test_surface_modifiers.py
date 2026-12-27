@@ -402,6 +402,63 @@ class TestAddGrassBuild:
         assert np.array_equal(*heights)
 
 
+class TestAddGrassBladeLocations:
+    """Blades are placed by drawing from the cumulative probabilities of the
+    surface cells. In single precision the last cumulative probability is not
+    exactly one, so a draw can lie above it.
+    """
+
+    SIDE = 0.1
+
+    def plant(self, grid, seed, n_blades=5000):
+        """Plant blades on the full 100 x 100 cell top face of a box."""
+        add_mixing_model(grid)
+        FractalBox(
+            p1=(0, 0, 0),
+            p2=(self.SIDE, self.SIDE, HIGH),
+            frac_dim=1.5,
+            weighting=(1.0, 1.0, 1.0),
+            n_materials=4,
+            mixing_model_id="soil",
+            id="my_box",
+            seed=42,
+        ).build(grid)
+        kwargs = {
+            **GRASS_KWARGS,
+            "p1": (0, 0, HIGH),
+            "p2": (self.SIDE, self.SIDE, HIGH),
+            "n_blades": n_blades,
+            "seed": seed,
+        }
+        AddGrass(**kwargs).build(grid)
+        return volume_of(grid).fractalsurfaces[0].fractalsurface
+
+    # With these seeds, at least one of the 5000 draws is above the last single
+    # precision cumulative probability.
+    @pytest.mark.parametrize("seed", [73, 186])
+    def test_single_precision_rounding_does_not_overrun_the_surface(
+        self, fractal_grid, fractal_config, seed
+    ):
+        fractal_config.sim_config.dtypes["float_or_double"] = np.float32
+        heights = self.plant(fractal_grid(nx=100, ny=100, nz=16), seed)
+        assert heights.shape == (100, 100)
+        assert 0 < np.count_nonzero(heights) <= 5000
+
+    @pytest.mark.parametrize("dtype", [np.float32, np.float64])
+    def test_the_largest_draw_stays_on_the_surface(
+        self, fractal_grid, fractal_config, monkeypatch, dtype
+    ):
+        class LargestDraws(np.random.RandomState):
+            def random_sample(self, size=None):
+                return np.full(size, np.nextafter(1.0, 0.0))
+
+        monkeypatch.setattr(np.random, "RandomState", LargestDraws)
+        fractal_config.sim_config.dtypes["float_or_double"] = dtype
+        for seed in range(5):
+            heights = self.plant(fractal_grid(nx=100, ny=100, nz=16), seed, n_blades=1)
+            assert np.count_nonzero(heights) == 1
+
+
 class TestAddGrassValidation:
     @pytest.mark.parametrize(
         "missing", ["p1", "p2", "fractal_box_id", "frac_dim", "limits", "n_blades"]

@@ -84,6 +84,8 @@ def _assert_only_wheel_payload_is_installed() -> None:
     assert (package / "dgtd" / "kernels.cu").is_file()
     for library in ("boundary", "integrators", "maxwell", "observations", "sources", "spectrum", "subgrid"):
         assert (package / "dgtd" / f"{library}.metal").is_file()
+    for shader in ("metal_impedance.metal", "metal_modal.metal"):
+        assert (package / "updates" / shader).is_file(), shader
     payload = distribution("gprMax")
     assert payload.read_text("top_level.txt").split() == ["gprMax"]
     assert not any(str(path).startswith("toolboxes/") for path in payload.files)

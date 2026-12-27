@@ -33,12 +33,12 @@ error; use ``averaging=False``. This also applies to optional optimisation
 parameters in the GPR antenna toolbox. No spelling is corrected automatically.
 Use the parameters documented for the particular command or antenna.
 
-Source/receiver positions and output bounds containing ``inf`` are resolved
-against each grid when it is built. The declaration retains its symbolic
-coordinates, so reusing it with a different grid spacing or domain does not
-freeze the first build's resolved position. This refers to independent full
-model builds; ``geometry_fixed`` and study reuse do not change an existing
-grid's discretisation.
+Source and receiver positions and output bounds containing ``inf`` are resolved
+when the grid is built. With MPI domain decomposition, an in-plane ``inf``
+coordinate in a 2D model refers to the full domain, not a rank's local grid.
+The declaration retains its symbolic coordinates, so an independent build
+with a different grid spacing or domain resolves them again. Neither
+``geometry_fixed`` nor study reuse changes an existing grid's discretisation.
 
 ``str(user_object)`` is a readable, hash-command-style diagnostic, not a general
 API-to-input-file exporter. In particular, omitted optional fields do not

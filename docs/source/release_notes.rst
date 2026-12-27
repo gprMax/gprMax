@@ -68,6 +68,17 @@ Discrete plane waves
 Execution
 ---------
 
+* CUDA and Metal now support :doc:`impedance_surfaces` on 2D TE/TM and 3D main
+  grids, including direct eigenmode ports, virtual guides and uniformly
+  extruded walls in longitudinal PML. The boundary update keeps each
+  wall's pole histories on the GPU. Existing CPU inputs work with
+  ``gpu=[0]`` on a supported CUDA device or ``metal=True`` on Apple silicon
+  in single precision.
+* In 2D models with MPI domain decomposition, ``inf`` now resolves to the
+  global domain face on a partitioned in-plane axis. Previously, the local
+  grid size could truncate geometry or output regions and misplace sources
+  or receivers. Rerun affected models. Models using ``inf`` only on the
+  invariant axis are unaffected.
 * Metal far-field (KSIR and equivalent-current) frequency-domain collection no
   longer spends most of its time in Python: whether each kernel argument is a
   buffer view is now cached per type, instead of being tested with ``hasattr``
