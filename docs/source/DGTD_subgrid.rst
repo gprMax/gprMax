@@ -203,6 +203,12 @@ requires memory and setup time, even for a small DGTD region.
 
    region.add(g.DGTDSolver(mesh_refinement=True))
 
+For :ref:`dgtd-hp`, also set ``hp_refinement=True`` on the solver. One
+P2 pilot then guides the mesh and the local polynomial degrees. The
+Yee interface stays at the maximum field order. For more than one DGTD
+region, supply explicit order maps or a geometry-only policy with
+``pilot=False`` and leave mesh refinement disabled.
+
 To inspect the matched mesh before solving, run the following command.
 
 .. code-block:: console

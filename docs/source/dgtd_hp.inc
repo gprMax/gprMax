@@ -1,0 +1,190 @@
+.. _dgtd-hp:
+
+Local field order and hp refinement
+===================================
+
+Use smaller elements (h) to fit a short geometric feature or resolve a
+rapid field variation. Use a higher polynomial degree (p) on larger
+elements that still have a smooth but under-resolved field. Keep the
+geometry order (q) fixed when comparing field orders on a curved boundary.
+
+For a first run on a mesh with a uniform P3 reference, use
+
+.. code-block:: python
+
+   import gprMax as g
+
+   region.add(g.DGTDMesh(preset="normal", max_frequency=3e9, geometry_order=2))
+   region.add(g.DGTDSolver(
+       field_order=3,
+       hp_refinement=g.DGTDHPRefinement(min_order=2, refine_fraction=0.35),
+   ))
+
+This chooses P2 or P3 on the original mesh. Add
+``mesh_refinement=True`` to the same solver to allow local remeshing.
+The two decisions share one short P2 pilot per pass. Use only
+``mesh_refinement=True`` for the original P1 pilot and uniform production
+degree. Neither pilot advances the production clock. The final mesh and
+degrees stay fixed throughout the transient.
+
+A pilot samples up to 33 field states. It measures the energy lost by
+projecting P2 fields onto P1 in each physical cell, and the jumps of
+tangential electric and magnetic fields on shared faces. Normal field
+jumps at dielectric interfaces do not enter this jump term. A large
+unresolved fraction flags a cell for possible h refinement. Among
+smoother cells, the selection favors a large inradius relative to the
+local wavelength and a strong residual. Results transfer to the
+nearest pilot element of the same material. Quiet or unsampled regions
+use the optical size estimate. The scores are heuristics. Check the
+quantity of interest against a finer reference over the same physical
+time and frequency band.
+
+.. figure:: ../../testing/dgtd/hp_refinement/ground.png
+   :alt: P2 and P3 triangles around a pipe and the background-subtracted receiver signal
+
+   A 1.5 GHz buried-pipe experiment with a 1.60 to 2.50 ns receiver gate.
+   Keeping at least P2 reduced the relative echo error from 13.93% to
+   0.90% against the same P4 reference. The P2–P3 run used 11,892 active
+   field unknowns. Uniform P3 used 13,680 and gave a smaller error of
+   0.19%. The P3 cells around the outside cover the absorbing layer.
+
+DGTDHPRefinement
+----------------
+
+``hp_refinement=True`` is shorthand for ``g.DGTDHPRefinement()``.
+``field_order`` sets the maximum polynomial degree (P1 through P4).
+Use the following controls to adjust the policy.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 16 59
+
+   * - Argument
+     - Default
+     - Meaning
+   * - ``min_order``
+     - ``None``
+     - Automatic selection uses P2 for a P3 or P4 ceiling and P1 otherwise. Explicit maps allow P1 by default.
+   * - ``refine_fraction``
+     - ``0.2``
+     - Fraction of unprotected cells eligible for promotion to the maximum degree, rounded up. A frequency constraint can raise more cells.
+   * - ``smoothness_threshold``
+     - ``0.1``
+     - Maximum unresolved energy or jump fraction for promotion. Higher values allow less smooth cells to receive a higher order.
+   * - ``max_dof_ratio``
+     - ``1.0``
+     - Upper bound on active field unknowns divided by those of the uniform maximum order on the same mesh. The budget includes protected cells. It excludes auxiliary histories and workspace.
+   * - ``resolve_frequency``
+     - ``None``
+     - Optional positive frequency in Hz for automatic selection. Require ten polynomial intervals per wavelength using local edge lengths and material properties at this frequency. Check other frequencies separately in dispersive media.
+   * - ``pilot``
+     - ``True``
+     - Set to ``False`` for geometry and wave-speed ranking alone. A separately requested mesh refinement still uses its P1 pilot.
+   * - ``orders``
+     - ``None``
+     - Integer vector in physical mesh order, or a callable returning that vector. Supplying it disables automatic degree selection. Use a callable if the mesh may change.
+   * - ``protect``
+     - ``None``
+     - Optional callable returning one boolean per physical element. True forces the maximum degree, including for explicit maps.
+
+Both callbacks receive an array of shape ``(K, 3)`` containing mapped
+element centres in metres. In a 2D model the invariant coordinate is
+zero. For example, to choose the degree explicitly and protect a feed
+neighbourhood in the xy plane, use
+
+.. code-block:: python
+
+   import numpy as np
+
+   def order_map(xyz):
+       return np.where(xyz[:, 0] < 0.04, 2, 3)
+
+   def near_feed(xyz):
+       return np.linalg.norm(xyz[:, :2] - [0.03, 0.05], axis=1) < 0.01
+
+   policy = g.DGTDHPRefinement(orders=order_map, protect=near_feed)
+   region.add(g.DGTDSolver(field_order=3, hp_refinement=policy))
+
+The solver reserves the maximum degree on Yee contacts, virtual
+guides, absorbing layers and selected boundary or port cells. The
+standalone planar solver projects voltage terminal rows and their
+current lifts together. An infeasible degree budget or frequency floor
+raises an error. When reducing an automatic map to meet a budget, the
+solver demotes lower priority cells first. The separate
+``DGTDMeshRefinement.max_work_ratio`` limits estimated work per physical
+second, accounting for local step levels. If this rejects a candidate
+mesh, the pilot still chooses p on the last accepted mesh.
+Use ``indicator="auto"`` for a joint field pilot.
+
+On a fixed imported ``.msh`` use the p policy alone. For CAD models,
+including STEP solids, a joint pilot can request a new conforming mesh.
+For a scan with ``geometry_fixed=True``, the first shot determines the
+mesh and order map. Protect the whole scan path or select a map from a
+representative run if the first shot illuminates only part of the scene.
+Keep terrain seeds fixed. A remesh can reassign heterogeneous material
+bins because the cell centres move.
+
+Storage, performance and diagnostics
+-------------------------------------
+
+Both sides of a mixed interface share the same physical geometry and
+flux. Let :math:`B` interpolate a local polynomial onto the maximum-order
+nodes and :math:`M` be the physical element mass matrix. The restriction
+
+.. math::
+
+   R = (B^T M B)^{-1} B^T M
+
+is the mass adjoint of the inclusion. The compact planar operator is
+:math:`R A B`. The expanded form projects the rate with :math:`B R`
+after source and material contributions. The two forms agree for
+fields in the selected polynomial space. Local stability limits are
+computed after choosing degrees and before assigning time tiers.
+
+* Standalone 2D time stepping uses a compact sparse operator and compact
+  field storage. Assembly still constructs the maximum-order operator.
+* Tetrahedra and coupled grids retain the maximum-order field layout.
+  Standalone native-precision CUDA tetrahedra with reduced cells and
+  no dynamic wall histories pack RK residuals and AB field histories.
+  Mixed precision and dynamic walls use the expanded update.
+* CPU and CUDA support the policy in single-process runs. A coupled pilot
+  requires one DGTD region. Metal and distributed domain decomposition
+  do not support hp. Allow for pilot, assembly and transfer costs when
+  measuring runtime. Fewer active unknowns need not reduce elapsed time.
+
+Geometry-only output shows provisional ``FieldOrder`` and
+``OrderProtected`` cell arrays in VTKHDF. Boundary facets have order zero.
+This preview skips the field pilot and any remeshing. In the solution
+file inspect ``hp`` under the DGTD output group. For a standalone run use
+
+.. code-block:: python
+
+   import h5py
+
+   with h5py.File("model.h5") as f:
+       hp = f["dgtd/hp"]
+       print(np.unique(hp["orders"][:], return_counts=True))
+       print(hp.attrs["storage"], hp.attrs["dof_ratio"])
+
+``node_offsets`` counts active nodes before each element and includes
+the final total. ``priority``, ``smoothness`` and ``protected`` describe
+the selection. Higher ``smoothness`` values indicate a less resolved
+field. Explicit policies leave both score arrays at zero.
+``final_fields`` always uses the maximum-order interpolation nodes.
+``order_floor`` and ``order_ceiling`` record the allowed range.
+``min_order`` and ``max_order`` are the actual extremes.
+``active_dofs`` and ``full_dofs`` count field components. The planar
+output also records sparse operator bytes and auxiliary DOFs. Where
+packed CUDA histories are available, ``history_bytes``,
+``full_history_bytes`` and ``transfer_bytes`` give their storage costs.
+A field pilot adds residuals, jump fractions and sample locations to
+``mesh_refinement/pass_1`` and any subsequent passes.
+
+Reproducible cavity, scattering, antenna and ground experiments are in
+``testing/dgtd/hp_refinement``. The buried-pipe figure can be regenerated
+from the repository root with
+
+.. code-block:: console
+
+   python -m testing.dgtd.hp_refinement.ground --output runs/pipe --cases hp_floor
+   python -m testing.dgtd.hp_refinement.plot_ground runs/pipe/hp_floor_present.h5

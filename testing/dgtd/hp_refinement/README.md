@@ -1,0 +1,62 @@
+# Static hp refinement in DGTD
+
+Use a short pilot to choose where to reduce mesh size (h) or change field order (p). The production solve starts from zero on the selected conforming mesh. Orders stay fixed throughout a shot. The solver keeps its previous uniform behavior unless you enable a refinement policy.
+
+```python
+import gprMax as g
+
+region.add(g.DGTDSolver(
+    field_order=3,
+    hp_refinement=g.DGTDHPRefinement(min_order=2, refine_fraction=0.35),
+    mesh_refinement=g.DGTDMeshRefinement(max_work_ratio=1.5),
+))
+```
+
+Start with a uniform reference and a p-only run on the same mesh. Add mesh refinement for short features or a large unresolved field fraction. Keep geometry order, excitation and time window fixed. Measure receiver, port or scattering errors, including phase where applicable. A lower active DOF count alone gives no guarantee of a faster or more accurate solution.
+
+## Implementation and verification
+
+| Batch | Capability | Checks |
+|---|---|---|
+| HP1 | Shared traces and physical mass restriction on affine and curved cells | [All P1–P4 face pairings, orientations and energy tests](../../../tests/dgtd/test_hp_core.py) |
+| HP2 | Compact triangular TM and TE operators, auxiliary states and monitors | [Planar regression tests](../../../tests/dgtd/test_hp_planar.py) and [cavity and interface sweeps](planar.md) |
+| HP3 | P2 pilot with a mass-weighted polynomial tail and tangential field jumps | [Transfer and pilot tests](../../../tests/dgtd/test_hp_selection.py) |
+| HP4 | Local degree maps, h marks, DOF and work limits, wavelength and region controls | [Policy controls](../../../docs/source/dgtd_hp.inc) and [buried-pipe comparisons](ground.md) |
+| HP5 | Tetrahedral mixed-order evolution with physical mass projection and local stability estimates | [Volume tests](../../../tests/dgtd/test_hp_volume.py) and [36 cavity solves](volume.csv) |
+| HP6 | CUDA projection, packed native tetrahedral time histories and mixed precision | [Packed kernels](../../../gprMax/dgtd/hp_volume.py) checked against OpenMP, including curved three-tier cases |
+| HP7 | Yee coupling, aperture protection, LTS-Verlet and LTS-AB3 | [Coupled power, reversal and scan tests](../../../tests/dgtd/test_hp_coupled.py) and [modal cut tests](../../../tests/dgtd/test_hp_ports.py) |
+| HP8 | Application comparisons with fixed windows and numerical or analytical references | [Antenna S11](antenna.md), [PEC sphere versus Mie](sphere.md) and [homogeneous and seeded soil](ground.md) |
+
+Run the focused tests from the repository root with compiled DGTD extensions. CAD cases need Gmsh and the STEP example uses the STEP extra. The second command needs CUDA.
+
+```console
+python -m pytest tests/dgtd/test_hp_*.py -m "not gpu"
+python -m pytest tests/dgtd/test_hp_*.py -m gpu
+```
+
+## Where to use P3 on a graded mesh
+
+[volume.py](volume.py) splits each graded hexahedron into six tetrahedra and evolves a unit-speed TM110 mode of the unit PEC cube through a quarter period. Both horizontal axes use the coordinate map (s + s²)/2. The vertical coordinate is uniform. The initial field is projected with a degree-12 quadrature rule. The relative error uses all six field components and physical volume weights. Both mixed layouts use P3 on one third of the tetrahedra ranked by inradius and P2 elsewhere.
+
+| Tetrahedra | Mixed field DOFs | P3 on small cells | P3 on large cells | Uniform P2 | Uniform P3 |
+|---|---:|---:|---:|---:|---:|
+| 48 | 3,840 | 5.092% | 3.224% | 5.233% | 1.232% |
+| 162 | 12,960 | 1.715% | 0.866% | 1.714% | 0.274% |
+| 384 | 30,720 | 0.729% | 0.425% | 0.734% | 0.088% |
+
+On the finest mesh the larger-cell policy took 70 RK steps and the smaller-cell policy took 106. Halving the time step left both errors unchanged to the displayed precision. Uniform P3 had 46,080 active field DOFs and still gave the lowest error of these four choices. The [full data](volume.csv) include uniform P1 and P4 and a second solve at half the step for every case.
+
+```console
+python -m testing.dgtd.hp_refinement.volume --output runs/hp/volume.csv
+```
+
+## Reading the results
+
+* [The planar report](planar.md) covers graded TM and TE cavities and oblique packets crossing an artificial P3/P2 interface.
+* [The sphere report](sphere.md) includes two uniform P2 mesh controls and a sweep of the promotion fraction.
+* [The inset antenna report](antenna.md) compares complex reflection at a fixed 50 Ω port. Its board-protection experiment checks how much the feed and substrate influence the result.
+* [The ground report](ground.md) uses a conducting pipe in homogeneous soil and a lossy insert beneath seeded soil. Compare target and background using the same subtraction gate.
+
+![Field order on the remeshed buried-pipe problem and the subtracted receiver trace](ground.png)
+
+Standalone planar solves store the reduced field vector. Tetrahedra and coupled solvers retain expanded nodal fields for the common trace and existing observation kernels. Some CUDA time histories are packed separately. Timing includes system load and setup, which varied across these runs. For a deployment decision repeat the timings on dedicated hardware and compare the fastest controls satisfying the same error limit.

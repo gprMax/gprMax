@@ -153,6 +153,10 @@ Geometry and numerical controls
   restarts at zero field. ``DGTDConvergence`` tests field energy per metre
   and changes in complex spectra during standalone time integration.
   Check spatial convergence separately by varying mesh spacing and p.
+* For :ref:`dgtd-hp`, set ``hp_refinement=True`` on the solver.
+  This uses a P2 pilot for local field orders and supports combined
+  remeshing. The standalone planar solver packs the field nodes and
+  material histories for time stepping on CPU and CUDA.
 
 Four-sided Yee coupling
 =======================

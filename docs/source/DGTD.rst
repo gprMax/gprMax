@@ -1309,6 +1309,8 @@ returning the scene.
    g.run(scenes=[make_scene()], outputfile="monopole_cuda",
          gpu=[0], gpu_precision="double")
 
+.. include:: dgtd_hp.inc
+
 .. _dgtd-mesh-refinement:
 
 Automatic mesh refinement
@@ -1828,6 +1830,9 @@ Add this command when changing the polynomial representation, time update or bac
    * - ``mesh_refinement``
      - ``False``
      - ``True`` runs one automatic pilot. Pass a ``DGTDMeshRefinement`` object to change the controls.
+   * - ``hp_refinement``
+     - ``None``
+     - ``True`` or ``DGTDHPRefinement(...)`` selects local polynomial orders up to ``field_order``. See :ref:`dgtd-hp`.
    * - ``rcs_incident_floor_db``
      - ``-40``
      - Finite, nonpositive incident power threshold in dB relative to the full-band peak. Applies to native DGTD RCS.
