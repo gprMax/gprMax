@@ -59,6 +59,25 @@ def _local_materials(grid, region):
     return local.materials
 
 
+def _reprice_scan(op, children):
+    """Coupled scans reuse the operator directly, bypassing hp.configure."""
+    hp = getattr(op, "hp", None)
+    if hp is None or hp.selection is None or not config.get_model_config().reuse_geometry():
+        return
+    from .hp_work import reprice
+
+    hp.selection, hp.estimates = reprice(
+        op,
+        op.spec.hp_refinement,
+        hp.orders,
+        hp.selection,
+        hp.estimates,
+        fast=hp.fast,
+        objects=children,
+        pml=None,
+    )
+
+
 class DGGeometry:
     """Mesh and coupling operators shared by geometry-only and time-domain runs."""
 
@@ -232,6 +251,7 @@ class DGGeometry:
             children = stepped_objects(
                 [*children, *controls], None, config.get_model_config().model_num
             )
+        _reprice_scan(self.op, children)
         self.children = children
         self.dipoles = point_sources(
             self.op, children, {w.ID: w for w in grid.waveforms}, self.dt, verlet=True

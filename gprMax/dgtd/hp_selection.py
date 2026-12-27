@@ -1,12 +1,18 @@
 """Field smoothness, candidate refinement and order selection before a DGTD solve."""
 
 from dataclasses import dataclass
+from math import comb
 
 import numpy as np
 from scipy.spatial import cKDTree
 
+from .bulk import _element_lengths
 from .geometry import face_geometry, map_points, mass_matrices
 from .reference import Simplex
+
+# Keep a small background weight in cells the sampled pulse hasn't reached.
+# The pilot density is scaled to a volume-weighted mean of one.
+PILOT_PRIOR = 0.01
 
 
 def automatic_hp(solver):
@@ -40,21 +46,71 @@ class Indicators:
     residual: np.ndarray
     smoothness: np.ndarray
     jump_fraction: np.ndarray
+    volume: np.ndarray | None = None
+    step_limit: np.ndarray | None = None
+    degree: int = 2
+    h_score: np.ndarray | None = None
 
-    def h_marks(self, threshold, fraction):
+    @property
+    def mark_scores(self):
+        """Return the actual h-ranking quantity for the refinement report."""
+        return self.residual if self.h_score is None else self.h_score
+
+    def h_marks(self, threshold, fraction, *, policy=None):
         """Only request smaller elements for a resolved signal with a large tail or jump."""
         count = int(np.ceil(fraction * len(self.residual)))
-        score = np.where(self.smoothness > threshold, self.residual, 0.0)
+        self.h_score = None
+        if getattr(policy, "selector", None) == "cost":
+            score = np.where(self.smoothness > threshold, self._h_efficiency(), 0.0)
+            self.h_score = score
+        else:
+            score = np.where(self.smoothness > threshold, self.residual, 0.0)
         ids = np.argsort(-score, kind="stable")[:count]
         return ids[score[ids] > 0]
 
+    def _h_efficiency(self):
+        """Rank local isotropic splits against one extra polynomial degree.
+
+        Halving h leaves half the squared error of a jump layer and
+        2**(-2*(p+1)) of a smooth truncation error. One p increment
+        reduces just the smooth part, following unit-phase Taylor decay.
+        A split costs 2**dim children with twice as many time steps.
+        The alternative costs a denser local operator and a faster clock.
+        These local estimates only rank marks. The remesher separately
+        checks the actual candidate mesh and global clock budget.
+        """
+        p, dim = self.degree, self.centers.shape[1]
+        smooth = 1 - self.smoothness
+        h_gain = 0.5 * self.smoothness + smooth * (1 - 2.0 ** (-2 * (p + 1)))
+        p_gain = smooth * (1 - (p + 2.0) ** -2)
+        node_ratio = comb(p + 1 + dim, dim) / comb(p + dim, dim)
+        h_eff = h_gain / (2 ** (dim + 1) - 1)
+        p_eff = p_gain / ((node_ratio * (p + 2) / (p + 1)) ** 2 - 1)
+        # Discount cells where a cheaper p increment also works well.
+        # A short local step makes every added child more expensive.
+        clock = 1.0 if self.step_limit is None else self.step_limit
+        return self.residual**2 * clock * h_eff * (h_eff / (h_eff + p_eff))
+
     def report(self):
-        return dict(
+        data = dict(
             hp_centers=self.centers,
             hp_residual=self.residual,
             hp_smoothness=self.smoothness,
             hp_jump_fraction=self.jump_fraction,
         )
+        if self.h_score is not None:
+            data["hp_h_score"] = self.h_score
+        return data
+
+    def _neighbors(self, op):
+        """Find the closest matching-material pilot samples in physical coordinates."""
+        centers, materials = _centers(op), _materials(op)
+        for group in np.unique(self.materials):
+            source = np.flatnonzero(self.materials == group)
+            dest = np.flatnonzero(materials == group)
+            if len(dest):
+                nearest = source[cKDTree(self.centers[source]).query(centers[dest])[1]]
+                yield dest, nearest
 
     def transfer(self, op, priority):
         """Transfer from the nearest physical pilot cell of the same material.
@@ -66,13 +122,7 @@ class Indicators:
         peak = self.residual.max(initial=0.0)
         if not peak:
             return priority, smoothness
-        centers, materials = _centers(op), _materials(op)
-        for group in np.unique(self.materials):
-            source = np.flatnonzero(self.materials == group)
-            dest = np.flatnonzero(materials == group)
-            if not len(dest):
-                continue
-            nearest = source[cKDTree(self.centers[source]).query(centers[dest])[1]]
+        for dest, nearest in self._neighbors(op):
             smoothness[dest] = self.smoothness[nearest]
             # Give both local wavelength and measured residual a vote.
             # The square root softens spikes around concentrated sources.
@@ -192,7 +242,61 @@ class Sensor:
             np.sqrt(self.volume * (tail + jump)),
             np.maximum(np.minimum(tail / scale, 1), jump_fraction),
             jump_fraction,
+            volume=self.volume.copy(),
+            step_limit=self.op.dt_limits[self.ids],
+            degree=self.op.ref.order,
         )
+
+
+def error_estimates(op, policy, pilot=None):
+    """Predict the reducible integrated squared field error for degrees 0..P.
+
+    For a smooth wave, the first omitted Taylor term on an interval
+    spanning half an element scales as theta**(p+1)/(p+1)!. Use the long
+    edge bound for accuracy, including mapped geometry. The inradius
+    belongs to the clock estimate and can be tiny on a long thin cell.
+    Without a requested frequency normalize the largest transit time to
+    unit phase. The table is a dimensionless ranking proxy, not a bound.
+    """
+    if hasattr(op, "perimeter"):
+        volume = op.mass.sum(axis=(1, 2))
+    else:
+        volume = op.ref.mass.sum() / np.abs(np.linalg.det(op.inverse))
+        if op.curved is not None:
+            volume[op.curved.ids] = op.curved.mass.sum(axis=(1, 2))
+    weight = volume / volume.sum()
+    smoothness = np.zeros(op.k)
+    if pilot is not None and pilot.residual.max(initial=0.0) > 0:
+        # Transfer a density, not a cell integral. A coarse pilot cell
+        # covering many production cells must not multiply its influence.
+        # The uniform prior retains coverage outside the sampled pulse.
+        measure = np.ones_like(pilot.residual) if pilot.volume is None else pilot.volume
+        density = (pilot.residual / pilot.residual.max()) ** 2 / measure
+        density /= np.average(density, weights=measure)
+        for dest, nearest in pilot._neighbors(op):
+            smoothness[dest] = pilot.smoothness[nearest]
+            reducible = np.maximum(1 - smoothness[dest], np.finfo(float).eps)
+            weight[dest] *= (PILOT_PRIOR + density[nearest]) * reducible
+
+    length = _element_lengths(op)
+    if policy.resolve_frequency is None:
+        transit = length / np.sqrt(op.medium[:, 0] * op.medium[:, 1])
+        theta = transit / transit.max()
+    else:
+        # Use the same dispersive and anisotropic wavelength as the hard
+        # resolution floor. Ten intervals per wavelength imply theta < 2
+        # throughout the supported P1..P6 range.
+        theta = np.empty(op.k)
+        frequency = np.array([policy.resolve_frequency], dtype=float)
+        for group in np.unique(op.bulk.groups):
+            mask = op.bulk.groups == group
+            theta[mask] = np.pi * length[mask] * op.bulk._inverse_wavelength(group, frequency)[0]
+    errors = np.empty((op.k, op.spec.order + 1))
+    term = np.sqrt(weight)
+    for p in range(op.spec.order + 1):
+        term = term * theta / (p + 1)
+        errors[:, p] = term**2
+    return errors, smoothness
 
 
 def _optical_size(op):

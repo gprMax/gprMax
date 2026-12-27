@@ -227,6 +227,10 @@ class DGTDHPRefinement:
     With automatic orders, resolve_frequency requests at least ten
     polynomial intervals per wavelength at that frequency in Hz.
     A protect callback can pin extra elements to the maximum degree.
+    selector="cost" allocates automatic degrees by estimated squared
+    error reduction per unit of work. The default work budget matches
+    the legacy selector. Set max_work_ratio to a fraction of predicted
+    uniform maximum-degree work on the same mesh to override that budget.
     """
 
     min_order: int | None = None
@@ -237,6 +241,8 @@ class DGTDHPRefinement:
     pilot: bool = True
     resolve_frequency: float | None = None
     protect: object | None = None
+    selector: str = "legacy"
+    max_work_ratio: float | None = None
 
     def minimum(self, maximum):
         """Avoid P1 phase and attenuation errors on automatic runs at P3 and above."""
@@ -245,6 +251,18 @@ class DGTDHPRefinement:
         return 2 if self.orders is None and maximum >= 3 else 1
 
     def __post_init__(self):
+        if self.selector not in ("legacy", "cost"):
+            raise ValueError("DGTD hp selector must be 'legacy' or 'cost'")
+        if self.selector == "cost" and self.orders is not None:
+            raise ValueError("DGTD hp selector='cost' requires automatic orders")
+        ratio = self.max_work_ratio
+        if ratio is not None and (
+            self.selector != "cost"
+            or isinstance(ratio, bool)
+            or not isinstance(ratio, Real)
+            or not 0 < ratio <= 1
+        ):
+            raise ValueError("DGTD hp max_work_ratio requires selector='cost' and a value in (0, 1]")
         if self.min_order is not None and (
             isinstance(self.min_order, bool)
             or not isinstance(self.min_order, (int, np.integer))

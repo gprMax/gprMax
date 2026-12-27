@@ -524,7 +524,7 @@ def _prepare(spec, materials, children, *, cached_mesh=None, targets=None, pilot
     if spec.hp_refinement is not None:
         from .hp import configure
 
-        hp = configure(op, children, pml.elements, pilot=pilot)
+        hp = configure(op, children, pml.elements, pilot=pilot, pml=pml)
         # The remeshing work budget must price the same nodal widths that
         # the production kernel will actually advance.
         if (

@@ -197,13 +197,13 @@ def _budget(op, policy, orders, priority, mask):
         minimum = np.maximum(minimum, required.astype(np.int32))
         np.maximum(orders, minimum, out=orders)
     if policy.max_dof_ratio == 1:
-        return
+        return minimum
     dim = 2 if hasattr(op, "perimeter") else 3
     counts = np.array([comb(p + dim, dim) for p in range(op.spec.order + 1)])
     limit = int(np.floor(op.k * op.n * policy.max_dof_ratio + 1e-9))
     excess = counts[orders].sum() - limit
     if excess <= 0:
-        return
+        return minimum
     if policy.orders is not None:
         raise ValueError("Explicit DGTD hp degrees and protected cells exceed max_dof_ratio")
     # Lower the least important elements first. Revisit them one degree
@@ -219,11 +219,11 @@ def _budget(op, policy, orders, priority, mask):
         orders[ids[:end]] -= 1
         excess -= saved[end - 1]
         if excess <= 0:
-            return
+            return minimum
     raise ValueError("DGTD hp min_order, resolution and protected cells cannot fit max_dof_ratio")
 
 
-def configure(op, objects, pml_elements=(), *, protected=(), pilot=None):
+def configure(op, objects, pml_elements=(), *, protected=(), pilot=None, pml=None):
     """Choose one space for the production solve before planning local clocks."""
     policy = getattr(op.spec, "hp_refinement", None)
     op.hp = None
@@ -239,8 +239,11 @@ def configure(op, objects, pml_elements=(), *, protected=(), pilot=None):
         mask[: op.physical_count] |= extra
     mesh = getattr(op, "mesh", None)
     saved = mesh.get("_hp") if isinstance(mesh, dict) else getattr(mesh, "_hp", None)
+    selection, estimates = None, {}
     if saved is not None and pilot is None:
-        orders, priority, smoothness, strategy = saved
+        orders, priority, smoothness, strategy = saved[:4]
+        if len(saved) > 4:
+            selection, estimates = saved[4:]
         orders = orders.copy()
         if np.any(orders[mask] != op.spec.order):
             raise ValueError("Fixed hp mesh cannot move protected regions to lower-order cells")
@@ -251,8 +254,22 @@ def configure(op, objects, pml_elements=(), *, protected=(), pilot=None):
     else:
         orders, priority, smoothness = recommend(op, policy, pilot, protected=mask)
         strategy = "pilot" if pilot is not None else "geometry"
-    _budget(op, policy, orders, priority, mask)
+    minimum = _budget(op, policy, orders, priority, mask)
+    if selection is not None:
+        from .hp_work import reprice
+
+        selection, estimates = reprice(
+            op, policy, orders, selection, estimates, fast=fast, objects=objects, pml=pml
+        )
+    elif policy.selector == "cost" and (saved is None or pilot is not None):
+        from .hp_allocate import allocate
+
+        minimum[mask] = op.spec.order
+        orders, priority, smoothness, selection, estimates = allocate(
+            op, policy, orders, minimum, mask, pilot, fast, objects, pml
+        )
     op.hp = hp = Space(op, orders, priority, smoothness, mask, strategy)
+    hp.selection, hp.estimates = selection, estimates
     hp.fast, hp.points = fast, points
     op.dt_limits = op.element_step_limits()
     op.dt_limit = op.dt_limits.min()
@@ -268,6 +285,10 @@ def preview(vtk, op, counts):
     for key, data in (("FieldOrder", hp.orders), ("OrderProtected", hp.protected)):
         vtk.add_cell_data(key, np.pad(data[:cells].astype(np.uint8), (0, boundary)))
     vtk.add_field_data("hp_strategy", [hp.strategy])
+    if hp.selection is not None:
+        vtk.add_field_data("hp_selector", ["cost"])
+        for field, key in (("EstimatedWork", "element_work"), ("LegacyOrder", "legacy_orders")):
+            vtk.add_cell_data(field, np.pad(hp.estimates[key][:cells], (0, boundary)))
 
 
 def write_hp(group, op):
@@ -276,6 +297,8 @@ def write_hp(group, op):
     if hp is None:
         return
     saved = (hp.orders, hp.priority, hp.smoothness, hp.strategy)
+    if hp.selection is not None:
+        saved += (hp.selection, hp.estimates)
     if isinstance(op.mesh, dict):
         op.mesh["_hp"] = saved
     else:
@@ -297,10 +320,15 @@ def write_hp(group, op):
         protected_elements=int(hp.protected.sum()),
     )
     if policy.orders is None:
+        out.attrs["selector"] = policy.selector
         out.attrs["refine_fraction"] = policy.refine_fraction
         out.attrs["smoothness_threshold"] = policy.smoothness_threshold
         if policy.resolve_frequency is not None:
             out.attrs["resolve_frequency_Hz"] = policy.resolve_frequency
+    if hp.selection is not None:
+        out.attrs.update(hp.selection)
+        for key, values in hp.estimates.items():
+            out.create_dataset(key, data=values, compression="gzip", shuffle=True)
     for key, values in (
         ("orders", hp.orders),
         ("node_offsets", hp.offsets),

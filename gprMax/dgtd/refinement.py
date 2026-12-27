@@ -154,6 +154,7 @@ class Pilot:
         if self.hp is not None or not hasattr(backend, "gpuarray"):
             return self
         from types import SimpleNamespace
+
         from .cuda_observations import bind_pilot
 
         accumulate = bind_pilot(backend, self, Z0)
@@ -204,8 +205,8 @@ class Pilot:
     def marks(self, fraction):
         if self.hp is not None:
             self.indicators = self.sensor.finish()
-            ranks = self.indicators.h_marks(self.hp.smoothness_threshold, fraction)
-            return self.ids[ranks], self.indicators.residual[ranks]
+            ranks = self.indicators.h_marks(self.hp.smoothness_threshold, fraction, policy=self.hp)
+            return self.ids[ranks], self.indicators.mark_scores[ranks]
         tolerance = 1e-10
         if self.device_sample is not None:
             self.accumulated[:] = self.device_sums.get()
@@ -353,14 +354,18 @@ def local_targets(policy, spec, base, pilot, ids, number):
 
 
 def cost(mesh_plan):
-    """Estimate storage-width weighted updates per second of simulated time.
+    """Compare base and candidate work per second of simulated time.
 
-    An expanded kernel still updates all the nodes of its parent space.
-    This guard excludes extra projection, history and mesh generation costs.
+    Cost-based hp uses the same arithmetic and step model for degree
+    selection and remeshing. Otherwise count storage-width weighted
+    updates, including the parent nodes of expanded kernels. These
+    estimates exclude projection, history and mesh generation overhead.
     """
     strides = mesh_plan.strides
     op = mesh_plan.op
     hp = getattr(op, "hp", None)
+    if getattr(hp, "selection", None) is not None:
+        return hp.selection["predicted_work"]
     if strides is not None and getattr(hp, "points", None):
         from .field_monitors import FieldLocator
 
@@ -375,6 +380,23 @@ def cost(mesh_plan):
     else:
         updates = op.k if strides is None else (1.0 / strides).sum()
     return float(updates / mesh_plan.dt)
+
+
+def prepare_candidate(prepare, proposed, indicators, report, hp_policy):
+    """Reject an infeasible h proposal while preserving the last admissible mesh.
+
+    The base mesh and the final allocation are prepared outside this guard.
+    Their budget errors and all other input or simulation errors still propagate.
+    """
+    from .hp_allocate import InfeasibleWorkBudget
+
+    try:
+        return prepare(proposed) if indicators is None else prepare(proposed, pilot=indicators)
+    except InfeasibleWorkBudget as exc:
+        report.update(reason="candidate hp work budget exceeded", hp_budget_error=str(exc))
+        if hp_policy is not None and hp_policy.max_work_ratio is not None:
+            report["hp_max_work_ratio"] = hp_policy.max_work_ratio
+        return None
 
 
 def refine(policy, spec, base, simulate, prepare):
@@ -420,9 +442,11 @@ def refine(policy, spec, base, simulate, prepare):
                 break
             proposed = added if targets is None else np.vstack((targets, added))
             del pilot
-            candidate = (
-                prepare(proposed) if indicators is None else prepare(proposed, pilot=indicators)
+            candidate = prepare_candidate(
+                prepare, proposed, indicators, report, getattr(spec, "hp_refinement", None)
             )
+            if candidate is None:
+                break
             work = cost(candidate) / initial_cost
             report.update(
                 candidate_tetrahedra=candidate.op.k,

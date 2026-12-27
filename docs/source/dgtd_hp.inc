@@ -87,6 +87,12 @@ Use the following controls to adjust the policy.
    * - ``protect``
      - ``None``
      - Optional callable returning one boolean per physical element. True forces the maximum degree, including for explicit maps.
+   * - ``selector``
+     - ``"legacy"``
+     - Keep the original optical-size and residual ranking or choose ``"cost"`` for estimated squared error reduction per unit of work. The latter requires automatic orders.
+   * - ``max_work_ratio``
+     - ``None``
+     - For ``selector="cost"``, a positive fraction up to one of the estimated uniform maximum-degree work on this mesh. Omit it to match the legacy work estimate.
 
 Both callbacks receive an array of shape ``(K, 3)`` containing mapped
 element centres in metres. In a 2D model the invariant coordinate is
@@ -124,6 +130,53 @@ mesh and order map. Protect the whole scan path or select a map from a
 representative run if the first shot illuminates only part of the scene.
 Keep terrain seeds fixed. A remesh can reassign heterogeneous material
 bins because the cell centres move.
+
+Choosing orders by estimated error reduction
+--------------------------------------------
+
+For a standalone model, start with a matched comparison on the same
+mesh. Keep the pilot, order limits and promotion fraction identical.
+
+.. code-block:: python
+
+   policy = g.DGTDHPRefinement(
+       selector="cost", min_order=2, refine_fraction=1 / 3,
+   )
+   region.add(g.DGTDSolver(field_order=6, hp_refinement=policy))
+
+This policy first computes the legacy map including protected elements,
+the wavelength floor and the DOF limit. Its predicted work sets the budget.
+To set a different budget, add ``max_work_ratio=0.30`` to the hp policy.
+This example then allows 30% of estimated uniform P6 work, including
+mandatory cells. A very tight budget can be infeasible. The separate
+mesh policy limits the growth in work, cell count and step count from
+the starting mesh. A proposed remesh that cannot meet the hp work limit
+is rejected. An infeasible starting mesh raises an error.
+
+The error estimate uses the first omitted Taylor term for a smooth wave.
+The phase across half the longest edge comes from ``resolve_frequency``
+when supplied. Otherwise, the longest optical transit time sets a scale
+of one radian. The squared term is weighted by element volume or area.
+Pilot data additionally weight it by the local residual energy density
+and the fraction attributed to smooth fields. A background weight of
+1% of mean residual density retains some coverage outside a pulse.
+A completely quiet pilot uses geometry alone. With joint remeshing,
+rough cells are ranked by estimated benefit of halving h, discounted
+where a degree increase offers a cheaper improvement.
+
+The selector tries several global step limits. At each one it ranks
+successive degree increases by the estimated reduction in squared error
+per extra unit of work. Work counts volume derivatives, face lifts and
+updates per simulated second, using local time tiers where applicable.
+It recomputes the actual limiting clock of each trial map before checking
+the budgets. The feasible map with the lowest estimated error wins.
+The legacy map is also a candidate if it fits.
+
+The search is greedy. Both error and work are estimates. Check a receiver
+trace or the field against a reference, especially near a sharp front.
+The work model omits pilot and setup time, backend padding, auxiliary
+histories, host time-step rounding and device overhead. A lower estimate
+can still give a slower run, particularly with expanded field storage.
 
 Higher orders in smooth regions
 --------------------------------
@@ -220,6 +273,21 @@ field. Explicit policies leave both score arrays at zero.
 ``final_fields`` always uses the maximum-order interpolation nodes.
 ``order_floor`` and ``order_ceiling`` record the allowed range.
 ``min_order`` and ``max_order`` are the actual extremes.
+
+For ``selector="cost"``, compare ``predicted_work``, ``legacy_work`` and
+``uniform_work`` with ``work_budget``. The ratio ``work_ratio`` uses uniform
+work as its denominator. The corresponding ``predicted_error``,
+``legacy_error`` and ``uniform_error`` are dimensionless ranking estimates
+on this mesh. Compare them only for a common pilot and normalization.
+The arrays ``legacy_orders``, ``element_work``, ``squared_error`` and
+``gain_per_work`` give cell-level diagnostics. The last array estimates
+the benefit of one further degree before eligibility and budget checks.
+``priority`` normalizes it by the largest value. VTKHDF preview adds
+``LegacyOrder`` and ``EstimatedWork``. Reused scans preserve the original
+selection and record ``current_element_work``, ``current_work``,
+``current_uniform_work``, ``current_work_ratio`` and ``current_over_budget``
+for the new shot. A moving dipole can change the time tiers.
+
 ``active_dofs`` and ``full_dofs`` count field components. The planar
 output also records sparse operator bytes and auxiliary DOFs. Where
 packed CUDA histories are available, ``volume_bytes`` and

@@ -7,7 +7,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from .hp_selection import Sensor
-from .refinement import cost
+from .refinement import cost, prepare_candidate
 
 logger = logging.getLogger(__name__)
 
@@ -83,9 +83,11 @@ class Pilot2D:
             self.scores[:] = self.device_scores.get()
         if self.hp is not None:
             self.indicators = self.sensor.finish()
-            ids = self.indicators.h_marks(self.hp.smoothness_threshold, self.policy.fraction)
+            ids = self.indicators.h_marks(
+                self.hp.smoothness_threshold, self.policy.fraction, policy=self.hp
+            )
             self.marked = self.sensor.ids[ids]
-            self.scores[self.sensor.ids] = self.indicators.residual
+            self.scores[self.sensor.ids] = self.indicators.mark_scores
             self.centers[self.sensor.ids] = self.indicators.centers
         else:
             scores = np.where(self.eligible, self.scores, 0)
@@ -145,9 +147,11 @@ def refine2d(policy, base, simulate, prepare):
                 else (np.vstack((targets[0], points)), np.r_[targets[1], sizes])
             )
             del pilot
-            candidate = (
-                prepare(proposed) if indicators is None else prepare(proposed, pilot=indicators)
+            candidate = prepare_candidate(
+                prepare, proposed, indicators, report, getattr(base.op.spec, "hp_refinement", None)
             )
+            if candidate is None:
+                break
             work = cost(candidate) / cost(base)
             report.update(
                 candidate_triangles=candidate.op.k,

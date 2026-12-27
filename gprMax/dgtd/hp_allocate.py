@@ -1,0 +1,167 @@
+"""Allocate local field degrees under arithmetic and storage budgets.
+
+At a fixed global step, cells have independent additive costs, including
+dyadic tier crossings. Compare several feasible clock ceilings rather than
+charging the first promotion alone for slowing the entire domain.
+"""
+
+from math import comb
+
+import numpy as np
+
+from .hp_selection import error_estimates
+from .hp_work import WorkModel
+
+
+class InfeasibleWorkBudget(ValueError):
+    """Required degrees exceed the work limit on a candidate mesh."""
+
+
+def _proposal(model, errors, minimum, eligible, slots, counts, clock, work_limit, node_limit):
+    """Rank incremental promotions, preserving prerequisite degrees and ceilings."""
+    top = model.maximum
+    orders = minimum.copy()
+    # Use the same tolerance as the final guard. Subtracting the starting
+    # work can lose a few ulps when a promotion fits exactly.
+    remaining = work_limit * (1 + 1e-12) - model.at_rate(orders, clock).sum()
+    if remaining <= 0:
+        return orders
+    room = node_limit - counts[orders].sum()
+    if room <= 0:
+        return orders
+
+    # Degree-major order breaks equal-score ties at the lower degree, then
+    # at the lower cell number. A higher promotion cannot bypass a lower one.
+    scores = np.full((top + 1, len(orders)), np.inf)
+    costs = np.zeros_like(scores)
+    prev = model.at_rate(1, clock)
+    for p in range(2, top + 1):
+        current = model.at_rate(p, clock)
+        costs[p] = current - prev
+        prev = current
+        gain = errors[:, p - 1] - errors[:, p]
+        valid = (model.rate[:, p] <= clock) & (gain > 0)
+        if p == top:
+            valid &= eligible
+        score = np.minimum(scores[p - 1], gain / costs[p])
+        scores[p] = np.where(minimum >= p, np.inf, np.where(valid, score, 0.0))
+
+    degree, cell = np.nonzero(np.isfinite(scores) & (scores > 0))
+    rank = np.argsort(-scores[degree, cell], kind="stable")
+    degree, cell = degree[rank], cell[rank]
+    # The cap applies to optional promotions only. Mandatory PML, terminal
+    # and frequency floors are already present in the starting allocation.
+    allow = (degree < top) | (np.cumsum(degree == top) <= slots)
+    degree, cell = degree[allow], cell[allow]
+    extra = costs[degree, cell]
+    nodes = counts[degree] - counts[degree - 1]
+    limit = min(
+        np.searchsorted(np.cumsum(extra), remaining, side="right"),
+        np.searchsorted(np.cumsum(nodes), room, side="right"),
+    )
+    orders += np.bincount(cell[:limit], minlength=len(orders)).astype(orders.dtype, copy=False)
+    remaining -= extra[:limit].sum()
+    room -= nodes[:limit].sum()
+    # An expensive rejected upgrade can leave room for a few cheaper ones.
+    # Reconsider only promotions which still have their prerequisites.
+    if limit < len(cell):
+        cheapest, smallest = extra[limit:].min(), nodes[limit:].min()
+        for j in range(limit, len(cell)):
+            if remaining < cheapest or room < smallest:
+                break
+            k = cell[j]
+            if degree[j] == orders[k] + 1 and extra[j] <= remaining and nodes[j] <= room:
+                orders[k] += 1
+                remaining -= extra[j]
+                room -= nodes[j]
+    return orders
+
+
+def choose(model, errors, minimum, legacy, eligible, slots, counts, work_limit, node_limit):
+    """Return the least estimated error of the feasible greedy maps and controls."""
+    cells = model.cells
+    clock_floor = model.rate[cells, minimum].max()
+    clocks = np.unique(
+        np.maximum(
+            clock_floor,
+            np.r_[model.rate[cells, legacy].max(), model.rate[:, 1:].max(axis=0)],
+        )
+    )
+    # On graded meshes the critical cell can move after a promotion.
+    # Sample an attainable intermediate rate in each gap without trying
+    # every possible clock (which would make setup quadratic).
+    extra = []
+    rates = model.rate[:, 1:]
+    for low, high in zip(clocks[:-1], clocks[1:]):
+        middle = rates.max(where=rates <= np.sqrt(low) * np.sqrt(high), initial=low)
+        if low < middle < high:
+            extra.append(middle)
+    clocks = np.union1d(clocks, extra)
+    best = None
+    key = (np.inf, np.inf)
+
+    # A different clock can move cells to slower tiers. Always reprice
+    # the *actual* map, even when a trial clock was deliberately faster.
+    def consider(orders):
+        nonlocal best, key
+        if counts[orders].sum() > node_limit:
+            return
+        work = model.total(orders)
+        if work > work_limit * (1 + 1e-12):
+            return
+        criterion = (float(errors[cells, orders].sum()), work)
+        if criterion < key:
+            best, key = orders, criterion
+
+    consider(legacy)
+    consider(minimum)
+    for clock in clocks:
+        candidate = _proposal(
+            model, errors, minimum, eligible, slots, counts, clock, work_limit, node_limit
+        )
+        consider(candidate)
+    if best is None:
+        raise InfeasibleWorkBudget(
+            "No DGTD hp allocation found within max_work_ratio. Check min_order, "
+            "protected cells and the resolution floor."
+        )
+    return best.copy()
+
+
+def allocate(op, policy, legacy, minimum, protected, pilot, fast, objects, pml):
+    """Select a static space and retain only the per-cell data needed for auditing."""
+    model = WorkModel(op, policy, fast=fast, objects=objects, pml=pml)
+    errors, smoothness = error_estimates(op, policy, pilot)
+    top = op.spec.order
+    dim = 2 if hasattr(op, "perimeter") else 3
+    counts = np.array([comb(p + dim, dim) for p in range(top + 1)])
+    nodes = int(np.floor(op.k * op.n * policy.max_dof_ratio + 1e-9))
+    eligible = ~protected & (smoothness <= policy.smoothness_threshold)
+    slots = int(np.ceil((~protected).sum() * policy.refine_fraction))
+    uniform = model.total(np.full(op.k, top))
+    reference = model.total(legacy)
+    budget = reference if policy.max_work_ratio is None else uniform * policy.max_work_ratio
+    orders = choose(model, errors, minimum, legacy, eligible, slots, counts, budget, nodes)
+    cells = model.cells
+    work = model.local(orders)
+    predicted = errors[cells, orders]
+    gain = np.maximum(0.0, predicted - errors[cells, np.minimum(orders + 1, top)])
+    efficiency = gain / model.marginal(orders)
+    priority = efficiency / (efficiency.max(initial=0.0) or 1.0)
+    selection = dict(
+        predicted_work=work.sum(),
+        legacy_work=reference,
+        uniform_work=uniform,
+        work_budget=budget,
+        work_ratio=work.sum() / uniform,
+        budget_source="legacy" if policy.max_work_ratio is None else "uniform_fraction",
+        predicted_error=np.sqrt(predicted.sum()),
+        legacy_error=np.sqrt(errors[cells, legacy].sum()),
+        uniform_error=np.sqrt(errors[:, top].sum()),
+    )
+    if policy.max_work_ratio is not None:
+        selection["max_work_ratio"] = policy.max_work_ratio
+    estimates = dict(
+        legacy_orders=legacy, element_work=work, squared_error=predicted, gain_per_work=efficiency
+    )
+    return orders, priority, smoothness, selection, estimates

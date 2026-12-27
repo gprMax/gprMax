@@ -21,7 +21,7 @@ from .hp_selection import needs_pilot
 from .lts import dyadic_strides
 from .mesh2d import read_mesh_2d, write_mesh_2d, write_preview_2d
 from .operator2d import DGOperator2D
-from .runtime import _local_materials
+from .runtime import _local_materials, _reprice_scan
 
 logger = logging.getLogger(__name__)
 
@@ -367,6 +367,8 @@ class DGTDRuntime2D:
 
     def _bind_native(self, grid):
         children = getattr(grid, "dgtd_case_children", grid.dgtd_region.runtime_children)
+        # Voltage gaps pin planar clocks. Scan offsets only move line sources and probes.
+        _reprice_scan(self.geometry.op, children)
         if not children:
             return
         from gprMax.user_objects.cmds_output import Snapshot

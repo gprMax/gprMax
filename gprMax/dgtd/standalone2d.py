@@ -140,7 +140,8 @@ def _prepare(spec, materials, objects, cached=None, targets=None, *, pilot=None)
 
         protected = protected_planar(op, objects, terminals=False)
         hp = configure(
-            op, objects, np.flatnonzero(op.pml_nodes.any(axis=1)), pilot=pilot, protected=protected
+            op, objects, np.flatnonzero(op.pml_nodes.any(axis=1)), pilot=pilot,
+            protected=protected, pml=rates,
         )
         hp.storage = "compact"
     limits = op.element_step_limits(rates.sum(axis=2).max(axis=1))
