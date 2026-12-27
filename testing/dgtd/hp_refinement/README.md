@@ -18,6 +18,8 @@ Start with a uniform reference and a p-only run on the same mesh. Add mesh refin
 
 Use `g.DGTDHPRefinement(selector="cost", min_order=2, refine_fraction=1/3)` to allocate the estimated work of the existing hp policy by predicted squared error reduction. For an explicit fraction of uniform maximum-degree work, set `max_work_ratio` on that same object. The [selector study](selection.md) compares these choices against legacy hp and uniform P5 and P6, including measured field errors and timings.
 
+The [optimization study](optimized.md) tests GPU calibration, mixed-face costs, pilot reuse and receiver or port weighting. It includes paired timings, errors and [configuration examples](../../../docs/source/dgtd_hp.inc). Existing runs keep their previous settings.
+
 ## Higher orders and CUDA
 
 Standalone CPU and CUDA domains accept **P5 and P6** in 2D and 3D. On a smooth graded cavity, assigning P6 to the largest third of the tetrahedra and P5 elsewhere reduced error by 6.26–7.64 times compared with the reverse placement at equal DOFs. Uniform P6 was more accurate. See the [accuracy, runtime and storage measurements](high-order.md) for the placement study, planar comparisons and CUDA controls.
