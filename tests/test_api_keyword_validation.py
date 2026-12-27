@@ -22,14 +22,24 @@ COMMANDS = [
 ]
 
 
-def test_solver_comparison_covers_public_api():
+@pytest.fixture(scope="module")
+def solver_comparison():
     table = Path(__file__).resolve().parents[1] / "docs/source/_includes/solver_api.csv"
     with table.open(encoding="utf-8", newline="") as stream:
         rows = list(csv.DictReader(stream))
+    assert len({row["Public name"] for row in rows}) == len(rows)
+    return {row["Public name"]: row for row in rows}
+
+
+def test_solver_comparison_covers_public_api(solver_comparison):
     public = {k: obj for k, obj in vars(gprMax).items() if callable(obj) and not k.startswith("_")}
-    assert sorted(row["Public name"] for row in rows) == sorted(public)
-    for row in rows:
-        name = row["Public name"]
+    assert solver_comparison.keys() == public.keys()
+    columns = ("FDTD", "Standalone 3D", "Standalone 2D", "Yee host", "Patch 3D", "Patch 2D")
+    statuses = {"Accepted", "Restricted", "Ignored", "Rejected", "Nested", "N/A"}
+    for name, row in solver_comparison.items():
+        assert row["Notes"], name
+        for column in columns:
+            assert row[column] in statuses, (name, column)
         obj = public[name]
         signature = inspect.signature(obj)
         plain = signature.replace(
@@ -37,9 +47,61 @@ def test_solver_comparison_covers_public_api():
             return_annotation=signature.empty,
         )
         assert row["Call signature"] == f"{name}{plain}"
-        allowed = getattr(obj, "_allowed_kwargs", None)
-        if allowed is not None:
+        allowed = {
+            p.name for p in signature.parameters.values()
+            if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)
+        }
+        if obj is gprMax.ObjectState:
+            # Study-specific overrides are passed through **parameters.
+            assert allowed <= set(row["Accepted keyword names"].split(", "))
+        else:
+            allowed.update(getattr(obj, "_allowed_kwargs", None) or ())
             assert row["Accepted keyword names"] == ", ".join(sorted(allowed)), name
+
+
+@pytest.mark.parametrize("column", ["FDTD", "Yee host", "Standalone 3D", "Standalone 2D"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "DGTDMesh", "DGTDSolver", "DGTDMeshRefinement", "DGTDHPRefinement",
+        "MagneticAveraging", "DispersiveAveraging",
+    ],
+)
+def test_solver_comparison_matches_scene_preview(solver_comparison, column, name):
+    scene = gprMax.Scene()
+    domain = gprMax.DGTDDomain if column.startswith("Standalone") else gprMax.Domain
+    scene.add(domain((0.04, 0.04, float("inf") if column == "Standalone 2D" else 0.04)))
+    scene.add(gprMax.Discretisation((0.001,) * 3))
+    scene.add(gprMax.TimeWindow(time=1e-9))
+    scene.add(gprMax.PMLThickness(0))
+    scene.add(gprMax.Waveform(wave_type="ricker", amp=1, freq=2e9, id="w"))
+    if column == "Yee host":
+        scene.add(gprMax.SubGridDGTD((0.01,) * 3, (0.02,) * 3, id="insert"))
+    scene.add(getattr(gprMax, name)())
+    report = scene.validate()
+    if any(item.startswith(name) for item in report.ignored):
+        assert solver_comparison[name][column] == "Ignored"
+        with pytest.raises(ValueError, match="strict=True"):
+            scene.validate(strict=True)
+    else:
+        assert solver_comparison[name][column] in {"Accepted", "Restricted"}
+
+
+def test_solver_comparison_matches_patch_commands(solver_comparison):
+    from gprMax.dgtd.user_objects import _bulk_types, _host_types, _volume_radiation, native_objects
+    from gprMax.user_objects.user_objects import GeometryUserObject
+
+    # A frill can be parsed as a native source, but it cannot run with the
+    # Verlet integrators required by the coupling.
+    available = {*native_objects(), *_bulk_types(), *_host_types()} - {gprMax.MagneticFrillSource}
+    for cls in COMMANDS:
+        if issubclass(cls, GeometryUserObject):
+            continue
+        row = solver_comparison[cls.__name__]
+        assert (row["Patch 3D"] in {"Accepted", "Restricted"}) == (cls in available), cls
+    for cls in _volume_radiation():
+        row = solver_comparison[cls.__name__]
+        assert row["Patch 2D"] == row["Standalone 2D"] == "Rejected", cls
 
 
 @pytest.mark.parametrize("command", COMMANDS, ids=lambda cls: cls.__name__)

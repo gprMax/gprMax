@@ -13,6 +13,10 @@ centered interior traces, local damping within port absorbers and an
 alternating trace at the Yee boundary. See :doc:`DGTD_subgrid_theory`
 for the coupled equations.
 
+.. contents:: On this page
+   :local:
+   :depth: 1
+
 Maxwell fields on a tetrahedron
 ===============================
 
@@ -114,13 +118,13 @@ the material commands specify the following equations.
 
    \tau_m \dot P_{im}+P_{im}
      &=\epsilon_0\Delta\epsilon_{im} E_i
-       &&\text{(Debye)},\\
+       \qquad \text{(Debye)},\\
    \ddot P_{im}+2\delta_m\dot P_{im}+\omega_m^2 P_{im}
      &=\epsilon_0\Delta\epsilon_{im}\omega_m^2 E_i
-       &&\text{(Lorentz)},\\
+       \qquad \text{(Lorentz)},\\
    \ddot P_{im}+\alpha_m\dot P_{im}
      &=\epsilon_0\omega_m^2 E_i
-       &&\text{(Drude)}.
+       \qquad \text{(Drude)}.
 
 The magnetic equation uses the directional permeability and magnetic
 conductivity. Each component's inverse mass scales its volume curl and
@@ -171,6 +175,76 @@ For a scalar impedance wall in the Laplace domain,
 law introduces local history variables at each wall trace. Their linear
 update uses a matrix exponential. See :doc:`impedance_surfaces_theory` for
 the impedance model.
+
+.. _dgtd-planar-theory:
+
+Fields and fluxes on triangles
+==============================
+
+For a :ref:`two-dimensional model <dgtd-2d>` choose the cyclic
+coordinate order :math:`(u,v,w)` so that :math:`w` is invariant.
+
+The two polarizations share a scalar and vector form. In TM set
+:math:`S=E_w`, :math:`V=(H_u,H_v)` and :math:`s=+1`. In TE set
+:math:`S=H_w`, :math:`V=(E_u,E_v)` and :math:`s=-1`.
+The lossless, source-free volume terms are
+
+.. math::
+
+   m_S \partial_t S = s (\partial_u V_v - \partial_v V_u), \qquad
+   m_V \partial_t V = s (-\partial_v S, \partial_u S).
+
+The constitutive factors :math:`m_S` and :math:`m_V` are the permittivity
+on electric components and the permeability on magnetic components.
+Along an edge with unit outward normal :math:`n` use the tangent
+:math:`t=(-n_v,n_u)`. The traces are :math:`S` and :math:`t\cdot V`,
+and the outward power density is :math:`-s S (t\cdot V)`. Both sides
+use the same tangent to evaluate the jump. A standalone mesh uses an
+impedance-weighted upwind flux. The numerical operator includes the
+edge correction lifted by the inverse physical mass.
+
+.. _dgtd-wall-theory:
+
+Surface impedance on an edge
+----------------------------
+
+Let :math:`\mathbf n` point out of the retained triangle,
+:math:`\mathbf t` run counterclockwise along its edge and
+:math:`\mathbf w` denote the invariant axis. The current
+:math:`-\mathbf n\times\mathbf H` and tangential electric field reduce to
+a pair of signed scalars,
+
+.. math::
+
+    (e,q) =
+    \begin{cases}
+        (E_w,-H_t) & \mathrm{TM},\\
+        (E_t,H_w)  & \mathrm{TE}.
+    \end{cases}
+
+The product :math:`e q` gives the outward power flux in W/m².
+Both schemes use the edge quadrature, local tangent and physical edge
+measure of the DG curl, including on curved edges. Each quadrature point
+has its own state :math:`x` for the passive law
+
+.. math::
+
+    e^* = D q^* + C x, \qquad \dot{x}=A x + B q^*.
+
+For a standalone solve, the outgoing characteristic
+:math:`e+Zq` of the local medium with wave impedance :math:`Z` gives
+
+.. math::
+
+    q^* = \frac{e + Z q - C x}{Z+D}.
+
+RK4 and Adams–Bashforth advance the state with the triangle's fields.
+The local step limit includes the spectral radius of
+:math:`A-BC/(Z+D)`. Stiff fits can require small steps. Constant
+resistances enter the flux directly and have no history.
+
+For the user inputs see :ref:`dgtd-impedance2d`. For the update
+inside a Yee subgrid see :ref:`dgtd-wall-verlet`.
 
 Explicit time integration
 =========================

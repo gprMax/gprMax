@@ -19,22 +19,30 @@ GUIDES = ROOT / "docs" / "source"
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    "guide,outputs",
+    "guide,section,outputs",
     [
-        ("impedance_surfaces", ["cu.h5", "pec.h5"]),
-        ("eigenmode_port", ["guide.h5", "guide_sparameters.csv"]),
-        ("eigenmode_tracking", ["tracked.h5"]),
-        pytest.param("DGTD", ["small_cavity.h5"], marks=pytest.mark.slow),
-        pytest.param("DGTD_2D", ["planar.h5"], marks=pytest.mark.slow),
-        ("DGTD_subgrid", ["sphere_native.h5"]),
-        ("dgtd_scan", ["survey.dgtd.scan.json"]),
-        pytest.param("solver_api", ["yee.h5", "dgtd.h5"], marks=pytest.mark.slow),
+        ("impedance_surfaces", None, ["cu.h5", "pec.h5"]),
+        ("eigenmode_port", None, ["guide.h5", "guide_sparameters.csv"]),
+        ("eigenmode_tracking", None, ["tracked.h5"]),
+        pytest.param("DGTD", None, ["small_cavity.h5"], marks=pytest.mark.slow),
+        pytest.param("DGTD", "dgtd-planar-pulse", ["planar.h5"], marks=pytest.mark.slow),
+        ("DGTD_subgrid", None, ["sphere_native.h5"]),
+        ("DGTD_subgrid", "dgtd-scan", ["survey.dgtd.scan.json"]),
+        ("solver_api", None, ["cells.vtkhdf", "dgtd.dgtd.vtkhdf", "coupled.dgtd.vtkhdf"]),
+        pytest.param(
+            "solver_api",
+            "solver-shared-model",
+            ["yee.h5", "dgtd.h5", "coarse_yee.h5", "coarse_dgtd.h5"],
+            marks=pytest.mark.slow,
+        ),
     ],
 )
-def test_first_program_is_self_contained(guide, outputs, tmp_path):
+def test_first_program_is_self_contained(guide, section, outputs, tmp_path):
     if guide.lower().startswith("dgtd") or guide == "solver_api":
         pytest.importorskip("gmsh")
     source = (GUIDES / f"{guide}.rst").read_text(encoding="utf-8")
+    if section:
+        source = source.split(f".. _{section}:", 1)[1]
     match = re.search(r"^\.\. code-block:: python\n\n((?:[ \t]+.*\n|\n)+)", source, re.M)
     assert match and "literalinclude::" not in source[:match.start()]
     code = dedent(match[1])
@@ -53,11 +61,21 @@ def test_first_program_is_self_contained(guide, outputs, tmp_path):
     subprocess.run([sys.executable, str(script)], cwd=tmp_path, env=env, check=True)
     for name in outputs:
         assert (tmp_path / name).stat().st_size > 0
-    if guide == "dgtd_scan":
+    if section == "dgtd-scan":
         shots = json.loads((tmp_path / outputs[0]).read_text())["shots"]
         assert [shot["clear_rows"] for shot in shots] == [4, 3, 2]
         assert [shot["profile"] for shot in shots] == ["broadband", "compact", "none"]
-    if guide == "solver_api":
+    if guide == "solver_api" and section is None:
+        with h5py.File(tmp_path / "cells.vtkhdf") as cells:
+            assert cells["VTKHDF/CellData/Material"].shape == (1, 30, 40)
+        for filename, size in [("dgtd.dgtd.vtkhdf", [0.16, 0.12]), ("coupled.dgtd.vtkhdf", [0.064, 0.064])]:
+            with h5py.File(tmp_path / filename) as mesh:
+                np.testing.assert_allclose(np.ptp(mesh["VTKHDF/Points"][:, :2], axis=0), size)
+        with h5py.File(tmp_path / "coupled.dgtd.vtkhdf") as patch:
+            data = patch["VTKHDF/FieldData"]
+            np.testing.assert_array_equal(data["yee_subgrid_lower"][:].ravel(), [12, 7, 0])
+            np.testing.assert_array_equal(data["yee_subgrid_upper"][:].ravel(), [28, 23, 1])
+    if section == "solver-shared-model":
         coarse = _probe_difference(tmp_path, "coarse_")
         fine = _probe_difference(tmp_path, "")
         # Compare physical probe traces over a common time interval, not indices.

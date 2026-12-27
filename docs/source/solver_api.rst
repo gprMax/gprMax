@@ -1,13 +1,192 @@
-Switching between FDTD and DGTD
-================================
+Choosing between FDTD, DGTD and a DGTD subgrid
+==============================================
 
-Switch a scene
---------------
+A circular conductor is easy to describe by its centre and radius.
+How closely the numerical boundary follows that circle depends on the
+mesh. In the three models below the cylinder, transmitter (Tx) and
+receiver (Rx) stay in the same physical positions.
 
-Try a shared, two-dimensional model before converting a larger simulation.
-This Python script runs both solvers and reads the results. Install gprMax
-and Gmsh, then run it in an empty directory. The domain constructor is
-the only change to the input. Repeat at a second spacing to see how the agreement changes.
+.. figure:: ../../images_shared/solver_meshes.png
+   :alt: A cylinder on square Yee cells, on triangles and on a triangular patch inside a square grid.
+
+   The same 160 mm by 120 mm section in all three solvers. Blue lines
+   mark the structured Yee grid. Green lines mark unstructured triangles.
+   The orange box is the coupling interface. The dark region is a perfect
+   electric conductor (PEC).
+
+* **Finite-difference time-domain (FDTD)** places electric and magnetic
+  field components at staggered locations on a regular grid of Yee cells. This is a good first choice
+  for large, grid-aligned structures and voxel data.
+* **Discontinuous Galerkin time-domain (DGTD)** fits triangles in 2D
+  or tetrahedra in 3D to the geometry. Each element carries a polynomial approximation of the
+  fields. Use it when curved or oblique boundaries matter throughout
+  the model.
+* **FDTD with a DGTD subgrid** keeps the Yee grid outside an inserted
+  region. Use it when a local feature such as a feed or a buried pipe
+  needs a fitted mesh. Allow room around the feature for the two grids
+  to exchange fields.
+
+For an existing script, go to :ref:`solver-migration`. To check a
+particular input, see the :ref:`command table <solver-commands>` or download the
+:download:`full command matrix <_includes/solver_api.csv>`.
+
+.. contents:: On this page
+   :local:
+   :depth: 1
+
+.. _solver-mesh-preview:
+
+Preview the same cylinder on three meshes
+------------------------------------------
+
+Run this program in an empty directory with gprMax and Gmsh installed.
+All distances in the code are in metres. The cylinder extends along
+the invariant z axis. The transmitter and receiver stay outside the patch.
+The first run writes a per-cell material view. The other two write
+the fitted mesh automatically. No time stepping is needed.
+
+.. code-block:: python
+
+   from math import inf
+   import gprMax as g
+
+   def cylinder_model(method):
+       model = g.Scene()
+       size = (0.160, 0.120, inf)
+       step = (0.004,) * 3
+       model.add(g.DomainMode("TM"))
+       model.add(g.Discretisation(p1=step))
+       model.add(g.PMLThickness(thickness_m=0.016))
+       model.add(g.TimeWindow(time=1e-9))
+       model.add(g.Waveform(wave_type="ricker", amp=1, freq=3e9, id="pulse"))
+       model.add(g.HertzianDipole((0.028, 0.060, inf), "z", "pulse"))
+       model.add(g.Rx((0.132, 0.060, inf), outputs=["Ez"]))
+
+       # The owner of the cylinder changes with the discretisation.
+       if method == "dgtd":
+           region = g.DGTDDomain(p1=size)
+       else:
+           model.add(g.Domain(p1=size))
+           region = model
+           if method == "coupled":
+               region = g.SubGridDGTD(p1=(0.048, 0.028, 0),
+                                      p2=(0.112, 0.092, inf), id="insert")
+
+       region.add(g.Cylinder(p1=(0.080, 0.060, 0), p2=(0.080, 0.060, inf),
+                             r=0.018, material_id="pec"))
+       if method == "fdtd":
+           model.add(g.GeometryView(p1=(0, 0, 0), p2=size, dl=step,
+                                    filename="cells", output_type="n"))
+       else:
+           region.add(g.DGTDMesh("coarse", max_frequency=6e9,
+                                 max_size=0.008, geometry_order=1))
+           model.add(region)
+       return model
+
+   for method in ("fdtd", "dgtd", "coupled"):
+       g.run(scenes=[cylinder_model(method)], outputfile=method, geometry_only=True)
+
+Open ``cells.vtkhdf``, ``dgtd.dgtd.vtkhdf`` and ``coupled.dgtd.vtkhdf``
+in ParaView. Select a surface with edges to inspect the mesh. For the
+DGTD cases you can also open the corresponding ``.msh`` files in Gmsh.
+The :download:`plotting script <../plots/solver_meshes.py>` reads all
+three VTKHDF files from the current directory.
+
+.. figure:: ../../images_shared/solver_mesh_detail.png
+   :alt: Enlarged cylinder contours with the original circle overlaid on the staircase and two polygonal boundaries.
+
+   The dashed line is the requested 18 mm radius. The Yee material
+   view shows whole cells. It does not show the individual staggered
+   field samples. The DG meshes here use straight edges
+   (``geometry_order=1``) so the chords are visible. Increase the
+   geometry order to fit the curvature more closely.
+
+To run the three models, change ``geometry_only=True`` to
+``geometry_only=False``. Read ``rxs/rx1/Ez`` in ``fdtd.h5``, ``dgtd.h5``
+and ``coupled.h5``. Compare the fields on their physical time axes as
+shown in :ref:`solver-shared-model`.
+
+.. _solver-migration:
+
+Migrate an existing Yee model
+------------------------------
+
+Start from the original dimensions and material assignments. A mesh
+defines where the fields are sampled. Changing the solver does not
+recover a smooth CAD surface from a set of occupied voxels.
+
+Changing just the domain works when every command is shared, as in the
+:ref:`free-space calculation <solver-shared-model>` below. In the cylinder
+example, first remove the Yee-only ``GeometryView``. DGTD writes its own
+mesh preview. Check the :ref:`command table <solver-commands>` for other inputs.
+
+For a 2D model, give the invariant axis an infinite extent and specify
+``DomainMode("TM")`` or ``DomainMode("TE")``. Set the duration in seconds
+with ``TimeWindow(time=...)``. Call ``scene.validate()`` on the original
+and converted models and compare the :ref:`settings <solver-preflight>`
+before running them.
+
+To use DGTD throughout the model
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+#. Replace ``g.Domain(p1=size)`` with ``g.DGTDDomain(p1=size)``.
+   Keep ``Discretisation`` initially. Its spacing gives physical meaning
+   to dipole strengths and absorber cell counts. For a first run with
+   shared inputs, the other supported objects can stay on the scene.
+#. Define the geometry in metres. A ``Cylinder`` preserves the radius.
+   If the FDTD input reads voxel data, return to the original shapes,
+   STEP assembly or Gmsh geometry. See :ref:`dgtd-import`.
+#. Choose a design frequency that covers the signal band. Set
+   ``DGTDMesh`` for the element sizes and ``DGTDSolver`` for the field
+   order and time integrator. An explicit mesh takes over sizing from
+   ``Discretisation``. Strict validation can flag this unused sizing role
+   even when the spacing still sets the dipole strength. Refine each
+   mesh independently and compare a physical measurement.
+#. Preview the mesh. Check small gaps, material interfaces and the
+   outer absorbing layer. A point source on a material boundary can be
+   ambiguous on a fitted mesh. Move it into the intended material.
+   Continue with :doc:`DGTD`.
+
+To use DGTD only around the target
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+#. Keep ``Domain``, ``Discretisation``, the outer PML and the time window
+   on the Yee scene. Place the patch corners on Yee grid planes. For
+   example, 48 and 112 mm are planes 12 and 28 of a 4 mm grid.
+#. Move the cylinder into ``SubGridDGTD``. Give the patch its own
+   ``DGTDMesh`` and add the patch to the scene. Leave the transmitter
+   and receiver on the host in this example. Do not also draw the
+   cylinder on the host. If you move a dipole into the patch, specify
+   its :ref:`DGTD moment <solver-units>`. The patch does not convert its
+   amplitude using the host spacing.
+#. Match the background material across the interface. In the example
+   both sides are air. For a buried pipe fill the patch with the same
+   soil as the host before adding the pipe. Leave enough exterior
+   Yee rows for the selected matching profile.
+#. Run an empty patch as a control. Compare its reflected signal with
+   a uniform Yee run, then restore the object. See :doc:`DGTD_subgrid`
+   for the matching profiles, scan checks and output locations.
+
+To return to FDTD
+^^^^^^^^^^^^^^^^^
+
+Use ``Domain`` and choose a Yee spacing that resolves both the shortest
+wavelength and the smallest feature of interest. Move geometry, sources
+and receivers from ``DGTDDomain`` or ``SubGridDGTD`` onto the scene before
+removing the container. Check the source units again.
+For CAD, voxelise the original assembly with :doc:`inc_STEPtoVoxel`.
+Remove unused DG controls or check the ignored settings in the preview.
+
+.. _solver-shared-model:
+
+Compare two solvers at fixed physical times
+-------------------------------------------
+
+The cylinder preview shows how each solver represents a boundary.
+Now remove the cylinder and ask a simpler question. Does the pulse
+reach the receiver at the same time and with the same amplitude when
+only the domain constructor changes? This program uses automatic DGTD
+mesh sizing. Run it in a fresh directory.
 
 Both models launch a z-directed pulse in air and record ``Ez`` 40 mm
 away. The explicit spacing gives both models the same dipole conversion
@@ -67,6 +246,8 @@ The interpolation uses only the shared time interval. A zero reference
 trace makes this relative measure undefined. Check the active components
 and extend the window if the wave has yet to reach the probe.
 
+.. _solver-preflight:
+
 What to check before changing the domain
 ----------------------------------------
 
@@ -76,6 +257,7 @@ material interfaces and the actual port boundaries can still fail during a
 build. Run a small model through output before starting a scan.
 
 .. list-table:: Changes that affect a shared model
+   :class: api-parameters
    :header-rows: 1
    :widths: 25 38 37
 
@@ -158,221 +340,6 @@ A ``user_values`` array without times must match the number of samples
 exactly. Neither convention preserves the pulse duration across changes
 in step size.
 
-Use the :download:`API comparison table <_includes/solver_api.csv>` for
-the accepted parameters and restrictions in 3D, 2D and coupled models.
-
-.. _solver-sphere-comparison:
-
-Which solver would you use for a metal sphere?
-----------------------------------------------
-
-Suppose you need the radar cross section (RCS) of a perfectly conducting
-sphere in air from 2 to 5 GHz. You want the angular pattern to agree with
-the analytical Mie solution to within **2% RMS** across the band. Is it worth
-meshing the whole domain, or just the sphere's surroundings?
-
-We ran the same scattering experiment three ways. The sphere has a radius
-of 16 mm and sits at the centre of a 120 mm cube. In FDTD its radius spans
-only 6.4 cells, so the grid gives it a stepped outline. The other two
-models fit curved tetrahedron faces to the sphere.
-
-.. list-table:: Three runs per configuration on one NVIDIA TITAN RTX, median values
-   :header-rows: 1
-   :widths: 20 33 16 14 17
-
-   * - Solver
-     - Spatial resolution
-     - RCS error
-     - Solve
-     - Total run
-   * - FDTD
-     - 48 × 48 × 48 cells, 2.5 mm
-     - 33.987%
-     - 1.023 s
-     - 1.709 s
-   * - DGTD
-     - 11,218 tetrahedra
-     - 0.247%
-     - 6.336 s
-     - 10.670 s
-   * - FDTD with a DGTD subgrid
-     - Same Yee grid with 1,242 tetrahedra in a 40 mm cube
-     - 1.069%
-     - 2.804 s
-     - 13.070 s
-
-**On this GPU, choose standalone DGTD.** Both fitted meshes met the
-2% target. The subgrid advanced the fields more than twice as fast as
-standalone DGTD, but setting up the coupled model took enough time to
-reverse the result overall. If you need less than 1% error, only standalone
-DGTD met that target here.
-
-**On the CPU, the subgrid was the faster choice at 2%.** In a
-:download:`single CPU run per model <_includes/solver_sphere_cpu.csv>`
-with two OpenMP threads on an Intel Xeon Silver 4210, the errors agreed
-with the GPU results to the precision shown. FDTD took 1.32 s overall,
-the subgrid 49.52 s and standalone DGTD 305.48 s. The subgrid is worth
-trying when a small, detailed region sits inside a large regular grid.
-Measure the total time again for your own hardware and recording window.
-
-**For a quick first look, try FDTD.** We also ran a separate CUDA
-study changing only ``Discretisation`` in the FDTD model.
-The error fell to 17.07% at 1.25 mm and 8.34% at 0.625 mm. The finest
-grid used 64 times as many cells as the original grid. The
-:download:`FDTD resolution study <_includes/solver_sphere_fdtd_spacing.csv>`
-shows each run. Compare solvers at your required accuracy before choosing
-one for a long study.
-
-.. figure:: ../../images_shared/solver_sphere_comparison.png
-   :alt: At 3.5 GHz both fitted meshes track the Mie curve. Across seven frequencies the error stays below 0.5% for DGTD and 2% for the subgrid.
-
-   Left, the scattering pattern from forward (0°) to backward (180°) in
-   the horizontal plane. Right, the relative error over both planes on
-   a logarithmic scale. The figure shows the first CUDA run of each model.
-
-Reproduce the comparison
-^^^^^^^^^^^^^^^^^^^^^^^^
-
-From the repository root or a workspace created with
-``python -m gprMax.examples copy``, run the following command.
-Omit ``--gpu 0`` for a CPU run and ``--repeat 3`` for a single pass.
-
-.. code-block:: console
-
-   python examples/rcs/pec_sphere/compare_solvers.py --gpu 0 --repeat 3 --output sphere-comparison
-
-Use a fresh output directory for each comparison. The script writes an
-HDF5 file for each run, a plot and ``timings.csv``.
-You can also save :download:`compare_solvers.py <../../examples/rcs/pec_sphere/compare_solvers.py>`
-and its helper :download:`plot_pec_sphere_rcs.py <../../examples/rcs/pec_sphere/plot_pec_sphere_rcs.py>`
-in the same directory. The :download:`measurements behind the table <_includes/solver_sphere_timings.csv>`
-include the errors at each frequency.
-
-The script imports ``gprMax as g`` and ``numpy as np``. Call
-``build_scene("fdtd")``, ``build_scene("dgtd")`` or ``build_scene("hybrid")``
-to get a single model. The three share the excitation and observation
-surfaces. For the subgrid, put the sphere **inside the patch** so only DGTD represents
-its surface. In the standalone model the extra vacuum box keeps the
-plane-wave injection elements clear of the absorbing layer.
-
-.. literalinclude:: ../../examples/rcs/pec_sphere/compare_solvers.py
-   :language: python
-   :start-at: CASES =
-   :end-at: return scene
-
-How the comparison works
-^^^^^^^^^^^^^^^^^^^^^^^^
-
-* **Excitation and output.** A 3.5 GHz Ricker pulse travels along +x
-  with the electric field along z. Each model uses a 15 mm absorbing
-  layer, a 1.6 ns requested window and the same closed 80 mm near-to-far
-  surface. The Yee clock rounds the last sample up to 1.6033 ns.
-* **Mesh and stepping.** Both DGTD regions use the ``coarse`` preset
-  at 6 GHz with quadratic fields and geometry (P2/Q2). Standalone DGTD
-  uses LTS-AB3. The subgrid uses LTS-Verlet with broadband interface
-  matching. These runs use fixed meshes. See :ref:`dgtd-monopole-refinement`
-  to try local mesh refinement.
-* **Accuracy.** At each of seven frequencies spaced 0.5 GHz apart, take
-  61 directions at 3° intervals in each of the x-y and x-z planes.
-  Compare the two cuts with the perpendicular and parallel Mie solutions
-  respectively. Use linear RCS in square metres for this calculation.
-  The table reports the root mean square of the seven relative errors,
-  giving each frequency equal weight.
-
-  .. math::
-
-     e_f = \frac{\lVert \sigma_f - \sigma_f^{\mathrm{Mie}}\rVert_2}
-                 {\lVert \sigma_f^{\mathrm{Mie}}\rVert_2},
-     \qquad \mathrm{error}\,(\%) = 100 \sqrt{\frac{1}{7}\sum_f e_f^2}.
-
-* **Timing.** For the table, each model ran three times in double precision with two
-  OpenMP threads, Gmsh 4.15.2 and a warm CUDA kernel cache. **Solve**
-  uses the solver's ``time_loop_seconds`` attribute in the :doc:`output`
-  file. **Total run** measures the entire ``g.run`` call, including
-  mesh generation, setup, solving, far-field evaluation and writing the
-  file. Mie evaluation and plotting happen outside both timers.
-  Hardware, mesh generation and first-use compilation can change the times.
-
-Choosing for other models
--------------------------
-
-.. list-table::
-   :widths: 28 31 41
-   :header-rows: 1
-
-   * - Model
-     - Start with
-     - What to check
-   * - Layered soil, a voxel survey, or a large regular grid
-     - ``Domain`` for FDTD
-     - Check cells per shortest material wavelength, the smallest gap
-       and the staircase error at curved interfaces.
-   * - A curved or oblique interface, a thin fitted feature, or a STEP assembly
-     - ``DGTDDomain`` for DGTD
-     - Check part boundaries, element quality, local sizes and polynomial
-       orders. Small elements and high orders can limit the time step.
-   * - A small detailed region inside a much larger Yee grid
-     - ``Domain`` with ``SubGridDGTD``
-     - Check the interface restrictions in :doc:`DGTD_subgrid`.
-       The host controls the run and the output clock.
-   * - A model invariant along one axis
-     - Either domain with an infinite extent and ``DomainMode``
-     - Choose TE or TM from the source polarization. Confirm the model,
-       material variation and requested components fit the reduction.
-
-For a first comparison use the same physical time, excitation band and
-probe coordinates. Refine the grid or mesh independently until the quantity
-of interest changes less than your tolerance. Then compare run time and
-memory at that accuracy. Equal cell and element counts have different costs.
-
-The :ref:`standard installation <installation-pypi>` includes Gmsh on
-x86-64 Linux and Windows and on Intel and Apple Silicon Macs. A build
-on ARM Linux skips this dependency. If Gmsh is missing, FDTD still runs.
-Starting a model with ``DGTDDomain`` or ``SubGridDGTD`` raises an
-``ImportError`` with installation instructions.
-
-What happens to each command?
-------------------------------
-
-.. list-table::
-   :header-rows: 1
-   :widths: 32 34 34
-
-   * - Scene declaration
-     - FDTD
-     - Standalone DGTD
-   * - ``TimeWindow``, ``Waveform``, ``Material``, common solid primitives,
-       dipoles, ``Rx``, ``Snapshot``, ``EigenmodePort``
-     - Yee cells, edges and faces
-     - Fitted elements and field interpolation. Check the comparison
-       table for material, port and output restrictions.
-   * - ``Discretisation``
-     - Sets cell spacing. A missing value can be inferred as described below.
-     - Reference spacing for physical conversions and automatic mesh sizing.
-       An explicit mesh disables only the sizing role.
-   * - ``DGTDMesh``, ``DGTDSolver`` added to the scene
-     - Ignored with a warning
-     - Control element size, order, time integration and precision.
-       Omitted choices use reported defaults.
-   * - ``MagneticAveraging``, ``DispersiveAveraging``
-     - Apply Yee averaging controls
-     - Ignored with a warning
-   * - ``PMLThickness``, ``TimeStepStabilityFactor``
-     - Grid layers and a fraction of the Yee stability limit
-     - Absorbing layer depth and a fraction of the DGTD stability limit
-   * - ``Convergence``
-     - Optional early stopping on a supported standalone grid
-     - Optional early stopping for a supported standalone domain
-   * - STEP solids
-     - Voxelize with ``STEPtoVoxel``, then read the saved grid
-     - Add ``STEPGeometry`` to the domain to mesh the CAD interfaces
-
-A solver-specific numerical control may become inactive. A physical
-feature without a supported representation raises an error. For example,
-a DGTD scene containing a legacy virtual guide must move the termination
-settings onto ``EigenmodePort``. Check the CSV before moving a specialized
-source, boundary, material law or output between domains.
-
 Preview the selected settings
 -----------------------------
 
@@ -387,16 +354,17 @@ sample. A physical window rounds up to a whole interval, so that sample
 can be slightly later than the requested end. On DGTD the mesh determines
 the time step. The terminal reports the sample budget after meshing.
 
-For example, these two numerical controls can stay on a shared scene.
+Use the ``model`` function in :ref:`solver-shared-model` to check
+which numerical controls each solver uses.
 
 .. code-block:: python
 
-    scene = model(g.DGTDDomain)
-    scene.add(g.DGTDMesh(max_frequency=12e9, max_size=0.003))
-    scene.add(g.DGTDSolver(field_order=3, time_integrator="rk4"))
-    report = scene.validate()
-    print(report)
-    print(report.settings, report.defaults, report.ignored)
+    for domain in (g.Domain, g.DGTDDomain):
+        scene = model(domain)
+        scene.add(g.DGTDMesh(max_frequency=12e9, max_size=0.003))
+        scene.add(g.DGTDSolver(field_order=3, time_integrator="rk4"))
+        report = scene.validate()
+        print(domain.__name__, report.settings, report.defaults, report.ignored)
 
 On DGTD these declarations choose the mesh and time integrator. On FDTD
 they are inactive and the existing Yee spacing still determines the grid.
@@ -421,6 +389,8 @@ The run report includes field precision. ``cpu_precision`` and
 uses ``DGTDSolver(precision=...)``. On CPU and CUDA the native DG fields
 use double precision. Mixed precision stores the fields in single precision
 and evaluates operators in double precision. Metal uses single precision.
+
+.. _solver-units:
 
 Shared units and defaults
 -------------------------
@@ -454,10 +424,12 @@ Shared units and defaults
   ``(mx/dx, my/dy, mz/dz)``. In native DGTD it follows ``m_vec``.
   The preview shows the normalized vector. DGTD preserves physical scan
   increments. Yee steps are rounded to cells and reported in metres.
-* The electric dipole current is multiplied by one edge length to give
-  the DGTD moment. The magnetic dipole already specifies a moment. In 2D
-  both moments are divided by the invariant thickness. These conversions
-  preserve the waveform for other sources.
+* For standalone DGTD with a reference spacing, gprMax multiplies the
+  electric dipole current by one edge length to obtain its moment. The
+  magnetic dipole already specifies a moment. In 2D both moments are
+  divided by the invariant thickness. Inside a DGTD patch or on a
+  standalone domain without a reference spacing, supply the moments
+  directly. See :ref:`dgtd-point-dipoles` for units and source placement.
 * Use ``TimeWindow(time=...)`` to compare the same physical duration.
   ``TimeStepStabilityFactor`` scales each solver's own default step.
   The DGTD report shows the factor and the resulting Courant number.
@@ -495,13 +467,6 @@ native DGTD conventions apply, including integrated dipole moments and
 mesh-based PML counts and zero PML when omitted. Two corners allow a
 translated domain. For a Yee model containing a DGTD patch use
 :doc:`DGTD_subgrid`.
-
-STEP input remains solver-specific. Add ``STEPGeometry`` directly to
-``DGTDDomain`` or ``SubGridDGTD`` to mesh the original CAD solids and
-interfaces. For FDTD, use the :doc:`inc_STEPtoVoxel` toolbox and
-``GeometryObjectsRead``.
-Compare part assignments, scale, rotation centre and final bounds when
-using the same CAD model in both workflows.
 
 .. _shared-convergence:
 
@@ -642,3 +607,331 @@ to compare the two solvers on a dielectric-filled parallel-plate input
 guide. The script puts the input port first at an air-to-dielectric cut
 and then at the exterior face. It compares both results with the analytic
 reflection from a second, physical junction 24 mm inside the device.
+
+.. _solver-sphere-comparison:
+
+Which solver would you use for a metal sphere?
+----------------------------------------------
+
+Suppose you need the radar cross section (RCS) of a perfectly conducting
+sphere in air from 2 to 5 GHz. You want the angular pattern to agree with
+the analytical Mie solution to within **2% RMS** across the band. Is it worth
+meshing the whole domain, or just the sphere's surroundings?
+
+We ran the same scattering experiment three ways. The sphere has a radius
+of 16 mm and sits at the centre of a 120 mm cube. In FDTD its radius spans
+only 6.4 cells, so the grid gives it a stepped outline. The other two
+models fit curved tetrahedron faces to the sphere.
+
+.. list-table:: Three runs per configuration on one NVIDIA TITAN RTX, median values
+   :class: api-parameters
+   :header-rows: 1
+   :widths: 20 33 16 14 17
+
+   * - Solver
+     - Spatial resolution
+     - RCS error
+     - Solve
+     - Total run
+   * - FDTD
+     - 48 × 48 × 48 cells, 2.5 mm
+     - 33.987%
+     - 1.023 s
+     - 1.709 s
+   * - DGTD
+     - 11,218 tetrahedra
+     - 0.247%
+     - 6.336 s
+     - 10.670 s
+   * - FDTD with a DGTD subgrid
+     - Same Yee grid with 1,242 tetrahedra in a 40 mm cube
+     - 1.069%
+     - 2.804 s
+     - 13.070 s
+
+**On this GPU, choose standalone DGTD.** Both fitted meshes met the
+2% target. The subgrid advanced the fields more than twice as fast as
+standalone DGTD, but setting up the coupled model took enough time to
+reverse the result overall. If you need less than 1% error, only standalone
+DGTD met that target here.
+
+**On the CPU, the subgrid was the faster choice at 2%.** In a
+:download:`single CPU run per model <_includes/solver_sphere_cpu.csv>`
+with two OpenMP threads on an Intel Xeon Silver 4210, the errors agreed
+with the GPU results to the precision shown. FDTD took 1.32 s overall,
+the subgrid 49.52 s and standalone DGTD 305.48 s. The subgrid is worth
+trying when a small, detailed region sits inside a large regular grid.
+Measure the total time again for your own hardware and recording window.
+
+**For a quick first look, try FDTD.** We also ran a separate CUDA
+study changing only ``Discretisation`` in the FDTD model.
+The error fell to 17.07% at 1.25 mm and 8.34% at 0.625 mm. The finest
+grid used 64 times as many cells as the original grid. The
+:download:`FDTD resolution study <_includes/solver_sphere_fdtd_spacing.csv>`
+shows each run. Compare solvers at your required accuracy before choosing
+one for a long study.
+
+.. figure:: ../../images_shared/solver_sphere_comparison.png
+   :alt: At 3.5 GHz both fitted meshes track the Mie curve. Across seven frequencies the error stays below 0.5% for DGTD and 2% for the subgrid.
+
+   Left, the scattering pattern from forward (0°) to backward (180°) in
+   the horizontal plane. Right, the relative error over both planes on
+   a logarithmic scale. The figure shows the first CUDA run of each model.
+
+Reproduce the comparison
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+From the repository root or a workspace created with
+``python -m gprMax.examples copy``, run the following command.
+Omit ``--gpu 0`` for a CPU run and ``--repeat 3`` for a single pass.
+
+.. code-block:: console
+
+   python examples/rcs/pec_sphere/compare_solvers.py --gpu 0 --repeat 3 --output sphere-comparison
+
+Use a fresh output directory for each comparison. The script writes an
+HDF5 file for each run, a plot and ``timings.csv``.
+You can also save :download:`compare_solvers.py <../../examples/rcs/pec_sphere/compare_solvers.py>`
+and its helper :download:`plot_pec_sphere_rcs.py <../../examples/rcs/pec_sphere/plot_pec_sphere_rcs.py>`
+in the same directory. The :download:`measurements behind the table <_includes/solver_sphere_timings.csv>`
+include the errors at each frequency.
+
+The script imports ``gprMax as g`` and ``numpy as np``. Call
+``build_scene("fdtd")``, ``build_scene("dgtd")`` or ``build_scene("hybrid")``
+to get a single model. The three share the excitation and observation
+surfaces. For the subgrid, put the sphere **inside the patch** so only DGTD represents
+its surface. In the standalone model the extra vacuum box keeps the
+plane-wave injection elements clear of the absorbing layer.
+
+.. literalinclude:: ../../examples/rcs/pec_sphere/compare_solvers.py
+   :language: python
+   :start-at: CASES =
+   :end-at: return scene
+
+How the comparison works
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+* **Excitation and output.** A 3.5 GHz Ricker pulse travels along +x
+  with the electric field along z. Each model uses a 15 mm absorbing
+  layer, a 1.6 ns requested window and the same closed 80 mm near-to-far
+  surface. The Yee clock rounds the last sample up to 1.6033 ns.
+* **Mesh and stepping.** Both DGTD regions use the ``coarse`` preset
+  at 6 GHz with quadratic fields and geometry (P2/Q2). Standalone DGTD
+  uses LTS-AB3. The subgrid uses LTS-Verlet with broadband interface
+  matching. These runs use fixed meshes. See :ref:`dgtd-monopole-refinement`
+  to try local mesh refinement.
+* **Accuracy.** At each of seven frequencies spaced 0.5 GHz apart, take
+  61 directions at 3° intervals in each of the x-y and x-z planes.
+  Compare the two cuts with the perpendicular and parallel Mie solutions
+  respectively. Use linear RCS in square metres for this calculation.
+  The table reports the root mean square of the seven relative errors,
+  giving each frequency equal weight.
+
+  .. math::
+
+     e_f = \frac{\lVert \sigma_f - \sigma_f^{\mathrm{Mie}}\rVert_2}
+                 {\lVert \sigma_f^{\mathrm{Mie}}\rVert_2},
+     \qquad \mathrm{error}\,(\%) = 100 \sqrt{\frac{1}{7}\sum_f e_f^2}.
+
+* **Timing.** For the table, each model ran three times in double precision with two
+  OpenMP threads, Gmsh 4.15.2 and a warm CUDA kernel cache. **Solve**
+  uses the solver's ``time_loop_seconds`` attribute in the :doc:`output`
+  file. **Total run** measures the entire ``g.run`` call, including
+  mesh generation, setup, solving, far-field evaluation and writing the
+  file. Mie evaluation and plotting happen outside both timers.
+  Hardware, mesh generation and first-use compilation can change the times.
+
+.. _solver-commands:
+
+Where does each command go?
+---------------------------
+
+Choose the column for the object receiving the command. For standalone
+FDTD or DGTD, start with ``scene.add(...)``. A coupled model uses **both**
+of the last two columns. The **Yee host** column describes ``scene.add(...)``
+and **Inside patch** describes ``patch.add(...)`` on a ``SubGridDGTD``.
+Placing a command at coordinates inside the patch does not transfer it to
+the patch.
+
+* **Accepted** means the solver uses the command. Some entries name its
+  effect or the required owner instead.
+* **Restricted** means the solver accepts only some configurations. The
+  :download:`command map <_includes/solver_api.csv>` lists the conditions.
+* **Ignored** means the setting appears in ``scene.validate().ignored``
+  and a normal run warns. Pass ``strict=True`` to ``validate`` or ``run``
+  to turn this into an error.
+* **Rejected** means the placement or feature is unsupported. A check
+  may happen when adding the object, preparing the model or running it.
+  A successful preview does not check every physical constraint.
+
+.. list-table:: Domain, mesh and time controls
+   :class: api-parameters
+   :header-rows: 1
+   :widths: 30 14 21 15 20
+
+   * - Command
+     - FDTD
+     - Standalone DGTD
+     - Yee host
+     - Inside patch
+   * - ``Domain``
+     - Required
+     - Rejected
+     - Required
+     - Rejected
+   * - ``DGTDDomain``
+     - Rejected
+     - Required
+     - Rejected
+     - Rejected
+   * - ``SubGridDGTD``
+     - Makes a coupled model
+     - Rejected
+     - One per patch
+     - Rejected
+   * - ``Discretisation``
+     - Cell sizes
+     - Reference spacing and automatic mesh sizing
+     - Cell sizes
+     - Rejected
+   * - ``DGTDMesh``, ``DGTDSolver``
+     - Ignored
+     - Scene or domain
+     - Ignored
+     - Accepted
+   * - ``DGTDMeshRefinement``, ``DGTDHPRefinement``
+     - Ignored
+     - Scene or solver
+     - Ignored
+     - In the patch solver only
+   * - ``TimeWindow``
+     - Accepted
+     - Accepted
+     - Controls both grids
+     - Rejected
+   * - ``TimeStepStabilityFactor``
+     - Yee step
+     - Scales default Courant factor
+     - Yee step
+     - Rejected
+   * - ``Convergence``
+     - Restricted
+     - Scene or solver
+     - Rejected
+     - Rejected
+
+On a bounded standalone DGTD domain an explicit ``DGTDMesh`` or a fixed
+``.msh`` file disables the mesh sizing role of ``Discretisation``. Its
+physical conversions still apply. The preview reports the unused sizing
+role, so strict mode can flag even this partial change. Avoid combining
+``TimeStepStabilityFactor`` with an explicit ``DGTDSolver(courant=...)``
+on a standalone domain.
+
+.. list-table:: Geometry, boundary conditions, sources and outputs
+   :class: api-parameters
+   :header-rows: 1
+   :widths: 30 14 21 15 20
+
+   * - Command
+     - FDTD
+     - Standalone DGTD
+     - Yee host
+     - Inside patch
+   * - ``GmshGeometry``, ``STEPGeometry``
+     - Rejected
+     - Domain only
+     - Rejected
+     - Accepted
+   * - ``Box``, ``Material``
+     - Accepted
+     - Accepted
+     - Accepted
+     - Accepted
+   * - ``Edge``, ``MagneticEdge``, ``GeometryObjectsRead``, ``GeometryView``
+     - Accepted
+     - Rejected
+     - Accepted
+     - Rejected
+   * - ``MagneticAveraging``, ``DispersiveAveraging``
+     - Accepted
+     - Ignored
+     - Accepted
+     - Rejected
+   * - ``PMLThickness``
+     - Outer grid
+     - Outer domain
+     - Outer grid
+     - Rejected
+   * - ``Waveform``, ``ExcitationFile``
+     - Accepted
+     - Accepted
+     - Accepted
+     - Shared with host
+   * - ``HertzianDipole``, ``MagneticDipole``
+     - Yee source
+     - Check reference spacing
+     - Yee source
+     - Native DGTD moment
+   * - ``Rx``, ``RxArray``, ``Snapshot``
+     - Yee fields
+     - DGTD fields
+     - Yee fields
+     - DGTD fields
+   * - ``EigenmodePort``
+     - Restricted
+     - Restricted
+     - Restricted
+     - Restricted
+   * - ``VirtualWaveguide``
+     - Restricted
+     - Rejected
+     - Restricted
+     - Rejected
+
+For a matched DGTD guide use ``EigenmodePort(matched=True, ...)``. Check
+the 2D and 3D restrictions before moving an aperture, terminal network or
+far-field request.
+
+.. rubric:: Check a patch mesh before running
+
+This preview configures a 3 GHz mesh and second-order fields on one
+patch. The two settings use the patch ID as a prefix in the report.
+
+.. code-block:: python
+
+   import gprMax as g
+
+   scene = g.Scene()
+   scene.add(g.Domain((0.09,) * 3))
+   scene.add(g.Discretisation((0.003,) * 3))
+   scene.add(g.PMLThickness(4))
+   scene.add(g.TimeWindow(time=1e-9))
+   scene.add(g.Waveform(wave_type="ricker", amp=1, freq=1e9, id="pulse"))
+
+   patch = g.SubGridDGTD((0.024,) * 3, (0.048,) * 3, id="insert")
+   patch.add(g.DGTDMesh(max_frequency=3e9))
+   patch.add(g.DGTDSolver(field_order=2))
+   scene.add(patch)
+
+   report = scene.validate(strict=True)
+   print(report.settings["insert.DGTDMesh"])
+   print(report.settings["insert.DGTDSolver"])
+
+Moving the two ``patch.add(...)`` calls to ``scene.add(...)`` makes
+strict validation fail. Without strict mode the host ignores both
+commands and the patch uses its own defaults. The constructor arguments
+``SubGridDGTD(..., mesh=..., solver=...)`` are equivalent to adding the
+two settings to the patch.
+
+.. rubric:: Look up any public command
+
+:download:`Download the complete command map (CSV) <_includes/solver_api.csv>`
+and filter **Public name**. The map separates 2D and 3D for standalone
+DGTD and for patches. **Restricted** means that only certain options,
+dimensions, geometries or backends work. Check **Notes** for these limits,
+the required owner and differences in units. **Nested** means to pass the
+object as an argument to another command. **N/A** covers cases outside that
+column, including result types and post-processing helpers.
+
+The last columns give the call signature, accepted keyword names and
+source locations. A valid keyword can still have solver-specific limits.

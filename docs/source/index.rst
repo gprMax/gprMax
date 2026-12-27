@@ -2,9 +2,9 @@
 gprMax User Guide
 *****************
 
-Start with :doc:`inc_README` to install gprMax. For a first Python
-simulation, :doc:`solver_api` runs the same pulse on a Yee grid and a
-triangular mesh, then compares the recorded fields.
+Start with :doc:`inc_README` to install gprMax. To choose a solver,
+:doc:`solver_api` shows the same cylinder on three meshes and explains
+how to move an existing model between them.
 
 .. toctree::
     :maxdepth: 2
@@ -24,7 +24,6 @@ triangular mesh, then compares the recorded fields.
 
     input_hash_cmds
     input_api
-    solver_api
     helix
     sources_ports
     studies
@@ -33,13 +32,13 @@ triangular mesh, then compares the recorded fields.
 
 .. toctree::
     :maxdepth: 2
-    :caption: DGTD and subgrids
+    :caption: Solver choice and DGTD
 
+    solver_api
     DGTD
-    DGTD_2D
     DGTD_subgrid
-    dgtd_examples
-    dgtd_cuda_modes
+    DGTD_theory
+    DGTD_subgrid_theory
 
 .. toctree::
     :maxdepth: 2
@@ -51,10 +50,8 @@ triangular mesh, then compares the recorded fields.
 
 .. toctree::
     :maxdepth: 1
-    :caption: Theory and validation
+    :caption: Impedance and port theory
 
-    DGTD_theory
-    DGTD_subgrid_theory
     impedance_surfaces_theory
     eigenmode_port_theory
     eigenmode_tracking_theory

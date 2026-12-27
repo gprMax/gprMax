@@ -529,8 +529,9 @@ def test_closed_yee_ntff_requires_the_driven_dg_volume_inside():
 
     region = g.SubGridDGTD((0.06,) * 3, (0.09,) * 3, id="device")
     link = SimpleNamespace(lo=np.full(3, 6), hi=np.full(3, 9))
+    feed = SimpleNamespace(ID="feed", amp=1)
     grid = SimpleNamespace(
-        dl=(0.01,) * 3, dgtd_region=region, dgtd_geometry=SimpleNamespace(link=link)
+        dl=(0.01,) * 3, dgtd_region=region, dgtd_geometry=SimpleNamespace(link=link), waveforms=[feed]
     )
     model = SimpleNamespace(G=grid, subgrids=[])
     closure = ResolvedKSIRClosure("closed", (), (), True, True)
@@ -549,6 +550,8 @@ def test_closed_yee_ntff_requires_the_driven_dg_volume_inside():
     check(3, 12)
     with pytest.raises(ValueError, match="device"):
         check(12, 18)
+    feed.amp = 0
+    check(12, 18)  # A terminated port no longer drives the patch.
 
 
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")

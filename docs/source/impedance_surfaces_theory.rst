@@ -14,8 +14,9 @@ excluded from the field solve.
 The derivation follows a wall from its continuous impedance to its FDTD
 update, then evaluates that update at a port frequency. This last step
 gives the eigenmode solver the same discrete surface response as the
-time-domain guide. For the public API and a copper waveguide example,
-see :doc:`impedance_surfaces`.
+time-domain guide. See :ref:`impedance-parameters` for the API,
+:ref:`impedance-fields` for a worked storage example and
+:ref:`impedance-waveguides` for a copper guide measurement.
 
 The `published HTML guide <https://docs.gprmax.com/en/latest/impedance_surfaces_theory.html>`_
 renders the equations and cross-references in full.
@@ -403,8 +404,21 @@ Rasterized topology
 The final cell ownership determines excluded volumes after all ordinary
 geometry overwrites. Sheet faces are stored separately so a plate does
 not displace dielectric. A face inside an excluded volume contributes
-no surface current. A coincident outer face of a volume already carries
-its impedance and cannot also carry a different one.
+no surface current. An exposed face of a volume already carries its
+impedance. If a sheet occupies that face, both surface IDs must agree.
+
+The local electric-field construction has four independent occupancy
+bits and four adjacency bits. The first four identify retained cells.
+Each of the others indicates whether a sheet cuts the link to the next
+quadrant in cyclic order. The regression test in
+``tests/impedance_surfaces/test_impedance_voxel_topology.py`` checks all
+:math:`2^4 \times 2^4 = 256` pairs of masks. It checks coverage of every
+retained quadrant exactly once, connectivity across uncut links and
+the component count. Several masks yield the same components because
+a cut beside an excluded cell blocks an already absent link.
+This test covers the local partition. Global constraints on geometry,
+sources, port windows and PMLs are given in :ref:`impedance-geometry`
+and :ref:`impedance-setup`.
 
 Yee degrees of freedom
 ----------------------
@@ -430,16 +444,17 @@ normal points into that sector. Adjacent half lengths with equal normal
 and impedance combine. A connected sector has at most two ends. Each
 equation owns separate material polarization and surface-current states.
 
-The normal magnetic field on a sheet has two independent half-cell
-samples. Each uses the permeability and magnetic conductivity of its
+When the component is active, the normal magnetic field on a sheet
+has two independent half-cell samples. Each uses the permeability and magnetic conductivity of its
 own cell. Halving the magnetic mass and its circulation leaves the
 usual Faraday coefficient. The electric update takes only the half
 path on its own side. Thus the signed incidence of each electric and
 magnetic pair is the negative transpose in the companion curl, after
 accounting for the dual measures.
 
-The first electric sector and lower-coordinate magnetic side occupy
-the Yee arrays. Extra fields are sparse. For a regular H sample that
+The first electric sector and lower-coordinate magnetic side normally
+occupy the Yee arrays. A sector clamped by PEC takes precedence in the
+primary electric slot. Additional fields use sparse storage. For a regular H sample that
 needs the other E, add the signed curl coefficient times
 :math:`E_{\mathrm{other}}-E_{\mathrm{first}}` after the dense update.
 Each additional H sample instead gathers its complete curl from the
@@ -473,16 +488,17 @@ Polarization histories use only the retained areas; repeated quadrants of
 the same material share a history with their areas summed.
 
 Each retained quadrant also contributes half-line magnetic-circulation
-segments. Duplicate segments are coalesced. Every metal/dielectric face
-adjacent to the electric edge creates a surface-current port, so one electric
-edge at a staircase corner can own more than one independent ADE state. The
-edge is shared, but there is one port per adjacent face and per surface model.
+segments. Within a sector, the compiler sums coincident contributions.
+For the surface currents it groups segments by surface model and
+oriented normal. The two adjacent half segments along a uniform flat
+wall therefore produce one current port. A change in model or normal
+can give the same electric equation two independent port histories.
 
-Interior H components are assigned zero update coefficients. At an interface,
-the normal H degree of freedom remains associated with the retained material;
-tangential boundary action is supplied by the surface current. The local
-face-connectivity checks above ensure that this clipped update is compiled
-only for an unambiguous manifold boundary.
+Interior H components have zero update coefficients. At an exposed
+volume face the normal H degree of freedom belongs to the retained
+material. The surface current supplies the tangential boundary action.
+Disconnected sectors have separate equations even when they share a
+geometric edge.
 
 Contacts with PEC and PMC volumes
 ---------------------------------
@@ -491,10 +507,13 @@ Isotropic PEC, PMC, and surface-impedance volumes may coexist and touch.
 Custom materials with infinite electric or magnetic conductivity receive the
 same treatment as the built-in ``pec`` and ``pmc`` materials.
 
-If any incident quadrant is PEC, the shared tangential E component is forced
-to zero and has no surface-impedance update or surface-current state. This
-precedence is independent of the drawing order of adjacent volumes. An
-existing PEC component constraint is also preserved. A diagonal PEC/SIBC
+A PEC quadrant clamps the tangential E of its connected sector to
+zero. That sector has no surface update or current history. With
+a sheet between the PEC and the opposite side, the disconnected
+side can retain a live tangential field. Without a sheet, a PEC
+contact clamps the shared edge. Existing PEC component constraints
+also persist, independently of adjacent volume drawing order.
+A diagonal PEC/SIBC
 contact with two separating retained quadrants produces an aggregated warning
 with a count and up to three example Yee-edge coordinates. Face-sharing
 PEC/SIBC contacts do not produce this warning.
@@ -512,13 +531,6 @@ Directional PEC/PMC material mixtures at the impedance boundary are rejected:
 their averaged voxel material does not retain the directional information
 needed by this compiler. Use isotropic conductor volumes for these contacts.
 
-The runnable example
-``examples/features/impedance_surface/pec_pmc_contacts/pec_pmc_contacts.py`` places a copper
-SIBC block between PEC and PMC volumes. It writes a geometry view and electric
-field traces at the PEC, PMC, and exposed SIBC contacts::
-
-    python examples/features/impedance_surface/pec_pmc_contacts/pec_pmc_contacts.py --output-dir results/contacts
-
 Domain symmetry planes
 ----------------------
 
@@ -534,13 +546,8 @@ The reduced electric area gives the same update as the full mirrored geometry
 with odd tangential H. Surface-current ports also use their physical lengths;
 reported surface areas describe the modeled portion of the geometry.
 
-The contact example can cut all three conductor volumes at the ``x0`` plane
-and add a receiver on that plane::
-
-    python examples/features/impedance_surface/pec_pmc_contacts/pec_pmc_contacts.py --symmetry pmc --output-dir results/symmetry
-
-Use ``--symmetry pec`` for the corresponding PEC plane. The ordinary source,
-PML, and solver restrictions in :doc:`impedance_surfaces` still apply.
+See :ref:`impedance-contacts` for a runnable contact example with
+both PEC and PMC symmetry options.
 
 Sparse locally implicit FDTD algorithm
 ======================================
@@ -720,6 +727,8 @@ the historical records remain available.
 The derivation, scope, recorded results, and precision-sensitive reproducer
 are in ``testing/validation/impedance_surface/stability_report.md``.
 
+.. _impedance-storage:
+
 Packed data and update order
 ----------------------------
 
@@ -747,24 +756,33 @@ a sheet's split normal H sample, and sources in excluded volume cells.
 It checks the source locations during compilation and again after a scan
 or study changes their positions.
 
-Each boundary electric edge and all of its port-state slices have one owner.
-The Cython implementation can therefore use OpenMP ``prange`` without atomics
-or cross-edge state races. The one or two histories on an edge are thread-local
-scalars. Runtime work and state storage scale linearly with boundary area and
-the selected Foster order, rather than conductor volume:
+Each boundary electric equation and all of its port histories have
+one owner. The Cython implementation can therefore use OpenMP
+``prange`` without atomics. For :math:`N_E` active boundary equations,
+let :math:`N_K` count their current ports and :math:`p_k` be the
+selected order of the model at port :math:`k`. With :math:`b` bytes per
+real value, the wall history and additional field storage are
 
 .. math::
 
-   \text{work}\sim O(N_{\Gamma,E}+N_{\Gamma,K}\overline N_p),
-   \qquad
-   \text{state}\sim O(N_{\Gamma,K}\overline N_p),
+   M_{\mathrm{wall}} = b \sum_{k=1}^{N_K} p_k, \qquad
+   M_{\mathrm{extra}} = b (N_{E,\mathrm{extra}}+N_{H,\mathrm{extra}}).
 
-where :math:`N_{\Gamma,E}` counts the retained boundary electric rows,
-:math:`N_{\Gamma,K}` is the number of local surface-current ports and
-:math:`\overline N_p` is their average selected pole count. Shared model
-coefficient storage is also linear in pole count. The optimized representation
-therefore avoids both the former quadratic dense-matrix arithmetic and its
-second per-port state buffer.
+:math:`N_{E,\mathrm{extra}}` and :math:`N_{H,\mathrm{extra}}` count only
+the fields outside the standard Yee arrays. For an unconstrained
+electric edge with :math:`r` connected sectors, its contribution is
+:math:`\max(0,r-1)`. A sheet contributes one extra H sample for each
+face on which the normal component is active. A constrained sample
+can still be stored for side-specific output.
+
+The scalar electric solve and wall recurrence cost
+:math:`O(N_E+\sum_k p_k)` operations per step. A frequency-independent
+wall has :math:`p_k=0`. Fitted models share their pole coefficients.
+The storage expressions exclude sparse geometry, coefficient tables,
+bulk polarization, PML and output buffers. The initial memory estimate
+counts potential edges and ports before neighbouring faces merge, so it
+can exceed the final allocation on a smooth wall. See
+:ref:`impedance-fields` for a comparison against the model build log.
 
 Exact surface-ADE reduction for FDFD
 ====================================
@@ -1481,7 +1499,7 @@ The main implementation files are:
 .. list-table:: Surface-impedance implementation files
    :class: api-parameters
    :header-rows: 1
-   :widths: 42 58
+   :widths: 49 51
 
    * - Module
      - Responsibility

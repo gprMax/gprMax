@@ -1,17 +1,20 @@
 .. _eigenmode-theory:
 
-*********************************************
-Eigenmode ports: theory and numerical methods
-*********************************************
+**********************
+Eigenmode port theory
+**********************
 
-A broadband port needs a field pattern for each channel at each frequency.
-During setup, a finite-difference frequency-domain (FDFD) solve gives the
-electric and magnetic fields on the same staggered grid as the time-domain
-model. Their relative magnitude and phase determine both the wave the port
-launches and how its monitor separates incident from outgoing waves.
+The source and monitor use the same transverse electric and magnetic
+fields. A finite-difference frequency-domain (FDFD) solve on the sampled
+cross-section gives those fields at each anchor. Their relative phase
+and magnitude determine both the launched waveform and the separation
+of incident and outgoing waves.
 
-The `published HTML guide <https://docs.gprmax.com/en/latest/eigenmode_port_theory.html>`_
-renders the equations and cross-references in full.
+Choose the scalar or vector eigenproblem for your model. For the signs
+of phase and attenuation, see :ref:`eigenmode-conventions`. For the
+power normalization and scattering data in a run, compare
+:ref:`eigenmode-power` with :ref:`eigenmode-results`. The
+:doc:`eigenmode_port` guide includes complete Python models.
 
 .. contents:: On this page
    :local:
@@ -20,7 +23,7 @@ renders the equations and cross-references in full.
 Waveguide cross-section and frequency conventions
 =================================================
 
-gprMax uses two finite-difference frequency-domain eigenmode solvers:
+The dimension of the cross-section determines the eigenproblem.
 
 .. list-table::
    :class: api-parameters
@@ -30,10 +33,10 @@ gprMax uses two finite-difference frequency-domain eigenmode solvers:
      - Modal cross-section
      - Solver
    * - 2D TM or TE
-     - One physical transverse coordinate
+     - :ref:`One physical transverse coordinate <eigenmode-scalar-operator>`
      - ``FDFD_1D_mode_solver``
    * - 3D
-     - Two physical transverse coordinates
+     - :ref:`Two physical transverse coordinates <eigenmode-vector-operator>`
      - ``FDFD_2D_mode_solver``
 
 Both solvers operate directly on component-sampled Yee grids, accept complex
@@ -107,6 +110,8 @@ physical-frequency response, rather than the exact FDTD ADE transfer.
 Dispersive materials therefore retain a time-discretization mismatch in
 their pole response that should be checked by convergence.
 
+.. _eigenmode-scalar-operator:
+
 Scalar eigenproblem for a 2D model
 ==================================
 
@@ -115,8 +120,8 @@ by eigenmode sources in gprMax 2D TM and TE domains.
 
 .. _eigenmode-1d-coordinates:
 
-1D Coordinates and Yee Shapes
------------------------------
+1D coordinates and Yee grid shapes
+----------------------------------
 
 The local basis is ``(t, a, w)``:
 
@@ -162,8 +167,8 @@ The TM reduction solves the node-sampled scalar field ``E_a`` and reconstructs
 ``H_a`` and reconstructs ``E_t`` and ``E_w``. No derivative is taken through
 gprMax's artificial one-cell TM or two-cell TE invariant-axis thickness.
 
-1D Inputs
----------
+1D solver inputs
+----------------
 
 The constructor signature is:
 
@@ -244,7 +249,7 @@ The constructor signature is:
     metres. Enables conversion from the longitudinal difference symbol to
     the phase propagation constant. See :ref:`eigenmode-frequency-symbols`.
 
-1D Eigenproblem and Constraints
+1D eigenproblem and constraints
 -------------------------------
 
 The solver constructs a node-to-cell difference operator ``D_nc`` and its
@@ -290,7 +295,7 @@ After the reduced sparse eigenproblem is solved, the eigenvectors are expanded
 back to their full node or cell arrays and every constrained field component
 is explicitly zeroed.
 
-1D Field Reconstruction
+1D field reconstruction
 -----------------------
 
 For TM, the selected ``E_a`` eigenvector gives:
@@ -311,7 +316,7 @@ The other three field components are identically zero for the selected 2D
 polarization. The reconstructed electric fields are in V/m and magnetic
 fields are in A/m.
 
-1D Normalisation and Phase Alignment
+1D normalization and phase alignment
 ------------------------------------
 
 Each propagating mode is normalised to one watt per metre of invariant-axis
@@ -336,8 +341,8 @@ reconstructed before normalisation. Each complex mode is then phase-rotated
 to a deterministic real-profile convention used for tracking and, for a
 propagating source anchor, FDTD injection.
 
-1D gprMax Integration
----------------------
+Applying the 1D solution to a port
+----------------------------------
 
 ``EigenmodeSource`` samples component materials from the mode's live invariant
 layer, supplies the corresponding PEC/PMC masks, and maps the returned line
@@ -350,6 +355,8 @@ Modes are selected using the same shift-invert convention as the full-vector
 2D solver. ``plot_fields`` writes one row per computed mode with line plots of
 all three active fields, including their node- or cell-sampled locations.
 
+.. _eigenmode-vector-operator:
+
 Full-vector eigenproblem for a 3D model
 =======================================
 
@@ -359,8 +366,8 @@ coordinates.
 
 .. _eigenmode-2d-coordinates:
 
-2D Coordinates and Yee Shapes
------------------------------
+2D coordinates and Yee grid shapes
+----------------------------------
 
 The solver works in a local coordinate system rather than the global gprMax
 ``x``, ``y`` and ``z`` axes:
@@ -438,8 +445,8 @@ longitudinal fields ``E_w`` and ``H_w`` are still reconstructed because they
 are part of the full-vector mode solution, but the TF/SF correction kernels use
 only the tangential/transverse modal components.
 
-2D Inputs
----------
+2D solver inputs
+----------------
 
 The constructor signature is:
 
@@ -526,7 +533,7 @@ The constructor signature is:
     metres. Enables conversion from the longitudinal difference symbol to
     the phase propagation constant. See :ref:`eigenmode-frequency-symbols`.
 
-2D Array Ordering
+2D array ordering
 -----------------
 
 All component arrays are flattened with Fortran order:
@@ -592,7 +599,7 @@ The physics is carried by removed/constrained degrees of freedom, not by the
 placeholder value. Large finite values such as ``1e8`` or ``1e10`` are ordinary
 finite material values and are intentionally not treated as PEC.
 
-2D Eigenproblem
+2D eigenproblem
 ---------------
 
 The solver constructs rectangular sparse derivative matrices between true Yee
@@ -649,8 +656,8 @@ The checks in :ref:`tracking-anchor-residuals` evaluate its discrete field
 equations, and :doc:`eigenmode_tracking_theory` describes how mesh and window
 comparisons test its sensitivity to the port cross-section.
 
-2D Degree-of-Freedom Reduction
-------------------------------
+Eliminating constrained degrees of freedom
+------------------------------------------
 
 PEC constraints are applied by removing constrained transverse electric degrees
 of freedom from the eigenproblem:
@@ -713,7 +720,7 @@ longitudinal degrees of freedom. Constrained entries receive zero inverse
 values so that no division by ``np.inf`` or placeholder data affects the
 reconstructed fields.
 
-2D Field Reconstruction
+2D field reconstruction
 -----------------------
 
 After solving the eigenproblem, the solver reconstructs:
@@ -733,7 +740,7 @@ Magnetic fields are converted to physical A/m using ``eta0``:
 The solver then zeroes all constrained fields to ensure returned modal fields
 satisfy the enforced constraints exactly.
 
-2D Normalisation and Phase Alignment
+2D normalization and phase alignment
 ------------------------------------
 
 Propagating modes are normalised to carry one watt of time-average power.
@@ -754,8 +761,8 @@ phase-rotated to a deterministic real-profile convention. This makes plotted,
 tracked, and (for propagating source anchors) injected fields easier to
 compare.
 
-2D gprMax Integration
----------------------
+Applying the 2D solution to a port
+----------------------------------
 
 ``sources.py`` extracts complex material tensors from ``G.ID`` after the Yee
 grid has been built. This is the correct integration point because ``G.ID`` is
@@ -802,18 +809,20 @@ slots. The Cython injection kernels consume the transverse components with
 their native staggered shapes; longitudinal modal fields are stored but are not
 used for TF/SF source corrections.
 
+.. _eigenmode-source-theory:
+
 From solved fields to a broadband source
 ========================================
 
-This section connects the FDFD solvers described above to the complete
-eigenmode band/port/excitation workflow. It fixes the phasor and propagation signs,
-shows how a solved mode becomes real FDTD update terms, and describes the
-single-frequency, in-phase/quadrature (I/Q), and broadband synthesis paths.
+The source must turn the complex fields at the anchors into real
+tangential fields at staggered FDTD times and positions. The phasor
+convention fixes the signs used for propagation, attenuation and the
+in-phase and quadrature (I/Q) components of the incident wave.
 
 .. _eigenmode-conventions:
 
-Phasor, Fourier, and Propagation Conventions
---------------------------------------------
+Phasor, Fourier and propagation conventions
+-------------------------------------------
 
 gprMax advances real fields in time. Whenever a complex frequency-domain
 field is used, it follows the electrical-engineering convention
@@ -914,8 +923,8 @@ This gives :math:`\alpha=-k_0\operatorname{Im}(n)\simeq
 117.6\ \mathrm{m}^{-1}`. The field magnitude after 0.5 mm is approximately
 ``exp(-alpha * 0.5e-3) = 0.943``.
 
-Build-Time Workflow
--------------------
+Preparing the source
+--------------------
 
 The source is prepared after geometry construction, when material IDs already
 refer to their final Yee-component locations. The workflow is:
@@ -952,8 +961,8 @@ frequency interpolation, not to overwrite fields throughout the guide.
 
 .. _eigenmode-power:
 
-Mode Selection, Fields, and Power
----------------------------------
+Mode selection, fields and power
+--------------------------------
 
 Port mode numbers are one-based. The sparse shift-invert solver targets
 eigenvalues near a material-derived guess and returns an ordered list at
@@ -1008,7 +1017,7 @@ negative global direction retains the electric profile and reverses the
 magnetic orientation in the TF/SF updates, as required for the opposite
 Poynting vector.
 
-Global Phase and the Real-Only Test
+Global phase and the real-only test
 -----------------------------------
 
 An eigenvector has arbitrary complex phase. Before deciding how to inject a
@@ -1039,7 +1048,7 @@ waveform. The H waveform is evaluated with its Yee half-time-step and
 half-normal-cell phase delay. This path avoids unnecessary FFT preparation for
 ordinary lossless fixed-profile modes.
 
-Why Complex Modes Need I/Q Injection
+Why complex modes need I/Q injection
 ------------------------------------
 
 A single real scalar waveform cannot reproduce a general complex spatial
@@ -1077,7 +1086,7 @@ fixed-profile approximation: use multiple solve frequencies when the modal
 shape or propagation constant varies appreciably across the waveform
 bandwidth.
 
-Spectrum and Piecewise-Linear Modal Interpolation
+Spectrum and piecewise-linear modal interpolation
 -------------------------------------------------
 
 For the automatic waveform, gprMax first forms the requested smooth spectral
@@ -1151,7 +1160,7 @@ is the amplitude factor that restores unit power. Invalid or nearly
 zero interpolated power is an error because a finite fallback would no longer
 represent the requested one-watt incident wave.
 
-Yee Time and Space Staggering
+Yee time and space staggering
 -----------------------------
 
 Electric and magnetic fields are offset by half a time step and their
@@ -1196,7 +1205,7 @@ produces a warning that the requested excitation has been changed. Use a
 band-limited waveform; for a finite frequency band,
 ``EigenmodeExcitation(..., waveform='auto')`` synthesizes one automatically.
 
-TF/SF Injection into the FDTD Updates
+TF/SF injection into the FDTD updates
 -------------------------------------
 
 The source plane is a total-field/scattered-field interface. In continuous
@@ -1345,21 +1354,19 @@ on accelerator and MPI backends remains unsupported.
 Modal reception and scattering coefficients
 ===========================================
 
-Exactly one global band and zero or more distinct port/mode excitations may
-exist whenever modal ports are used. During FDTD time stepping, excitation may be omitted only when every
-port has a passive matched guide. That form writes raw modal spectra but no S
-matrix. Every ``EigenmodePort`` owns one monitor at its reference plane; each
-selected excitation additionally applies a TF/SF source. Port indices are
-one-based and unique, and each port carries an explicit tuple of monitored
-mode indices. Every excitation selects one of the modes listed by its port.
-All ports accumulate the common DFT bins from ``EigenmodeBand``. Exactly one
-active channel permits S-parameter normalization; a simultaneous driven state
-writes the decomposed waves and active reflection ratios for the driven
-channels. A complete S matrix requires independent excitations.
-Automatic ports share one candidate-frequency list, but tracking, retained
-source/reference masks, and fallback policies are resolved independently for
-each port and mode. Ports with explicit anchors retain their individually
-requested candidate frequencies.
+Each port measures the Fourier components of the fields at its
+reference plane. All ports sample the output frequencies of one
+``EigenmodeBand``. Automatic ports share candidate frequencies, while
+ports with explicit anchors retain their own lists. Each port resolves
+the tracked modes, validity masks and any fallback independently.
+
+A single driven channel supplies the incident reference for one
+column of the S matrix. Simultaneous drives give active reflection
+ratios for that combined state. To recover the complete matrix, use
+:ref:`independent excitations <eigenmode-study>`. A passive FDTD run
+requires a matched guide at every modal port and writes the raw spectra
+without an S matrix.
+
 For each requested frequency :math:`f_q`, let :math:`x_n` be a sampled
 field component at step :math:`n` and :math:`X_q^{(n)}` the complex
 Fourier sum accumulated before that sample. The recursive update is
@@ -1558,8 +1565,8 @@ structure. The power adapter applies the power-normalization and power-matrix
 masks, so generalized below-cutoff coefficients do not enter gain,
 accepted-power, or energy-balance normalization.
 
-Understanding Lossy-Mode Results
---------------------------------
+Interpreting a lossy mode
+-------------------------
 
 For a passive lossy mode, users should expect:
 
@@ -1692,8 +1699,7 @@ Material and sampling assumptions
   intervals of usable fields. The pulse synthesis discards DC and Nyquist
   bins and warns when they contain significant energy.
 
-Use automatic tracking for degenerate modes, anisotropic materials and
-guides with open transverse boundaries. The :doc:`eigenmode_tracking`
-examples show how to check branch identity, window sensitivity and forward
-power before interpreting a scattering coefficient. See :doc:`eigenmode_port`
-for port placement and measurement setup.
+The :ref:`tracking checks <tracking-open-guide>` test window sensitivity
+separately from the :ref:`power-wave validity checks <eigenmode-results>`.
+For the discretization and measurement settings to vary in a convergence
+study, see :ref:`eigenmode-convergence`.

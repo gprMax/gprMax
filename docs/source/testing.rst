@@ -89,19 +89,19 @@ full sweep. The buried-pipe tests run one shot from each survey.
      - Study
      - Automated checks
    * - Eigenmode ports
-     - :doc:`eigenmode_port_examples`
+     - :ref:`eigenmode-port-examples`
      - ``testing/eigenmode/ports``
      - ``tests/eigenmode/ports``
    * - Mode tracking
-     - :doc:`eigenmode_tracking_examples`
+     - :ref:`eigenmode-tracking-examples`
      - ``testing/validation/eigenmode_tracking``
      - ``tests/eigenmode/tracking``
    * - Impedance walls
-     - :doc:`impedance_waveguides`
+     - :ref:`impedance-waveguides`
      - ``testing/validation/impedance_surface``
      - ``tests/impedance_surfaces``
    * - DGTD and subgrids
-     - :doc:`dgtd_examples`
+     - :ref:`Standalone <dgtd-pipe>` and :ref:`coupled pipe <dgtd-subgrid-pipe>`
      - ``testing/dgtd``
      - ``tests/dgtd``
 

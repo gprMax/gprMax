@@ -2,23 +2,33 @@
 Using a DGTD subgrid
 ********************
 
-Use a ``SubGridDGTD`` to fit a tetrahedral mesh around a localized object
-while keeping the rest of the scene on the Cartesian Yee grid. The
-tetrahedra exchange tangential fields with the Yee grid at the six faces
-of a rectangular box. The electric edges on the box and their adjacent
-Yee magnetic samples share the finest DG time step. By default,
-tetrahedra with a less restrictive stability limit can use longer steps.
+Start with :doc:`solver_api` to compare the three meshes and
+:ref:`check which commands belong on each grid <solver-commands>`.
+Choose a subgrid when a local feature needs a fitted mesh and most
+of the domain can stay Cartesian. For a mesh covering the entire
+domain, see :doc:`DGTD`.
 
-The Yee scene supplies the exterior absorbing boundary. A source can
-illuminate the object from the main grid or excite it at a feed in the
-DG mesh. Use the :ref:`DGTD argument tables <dgtd-api-reference>` for
-the constructors and :doc:`DGTD_subgrid_theory` for the field exchange
-and energy balance.
+The Yee grid surrounds a rectangular patch of triangles in 2D or
+a box of tetrahedra in 3D. A source or probe belongs to the region
+that contains it. Both grids use the same global coordinates. The
+host owns the outer absorbing layers and the output clock.
 
-See :doc:`DGTD_2D` for coupling a triangular region to a TM or TE Yee grid.
+After the first run, try a :ref:`buried pipe survey <dgtd-subgrid-pipe>`,
+a :ref:`horn antenna <dgtd-subgrid-horn>` or a :ref:`plane-wave
+scattering calculation <dgtd-subgrid-plane-wave>`.
+See :ref:`dgtd-args-subgrid` for the constructor and
+:doc:`DGTD_subgrid_theory` for the field exchange and energy balance.
+The first program is self-contained. Later comparisons use the
+supplied example files.
 
-A first example with a dielectric sphere illuminated by a dipole
-================================================================
+.. contents:: On this page
+   :local:
+   :depth: 1
+
+.. _dgtd-subgrid-sphere:
+
+First run with a dielectric sphere
+==================================
 
 Run this complete CPU model in a writable directory with gprMax and
 Gmsh installed. The host uses cubic 3 mm Yee cells. A 12 mm DGTD box
@@ -82,18 +92,30 @@ the incident pulse alignment and extend the time window before using
 the difference as a frequency response.
 
 Compare interface matching and material loss
-============================================
+--------------------------------------------
 
-From the repository root, install gprMax with ``python -m pip install -e .``.
-The :ref:`standard installation <installation-pypi>` includes Gmsh on
-supported platforms. For NVIDIA CUDA use ``python -m pip install -e ".[cuda]"``
-with the gprMax CUDA toolchain. On an Apple Silicon Mac, install the Metal
-extra with ``python -m pip install -e ".[metal]"``.
+Run the ``examples.*`` commands from the directory containing ``examples/``.
+Use a source checkout or create a writable copy once.
 
-The following LTS-Verlet examples run a lossless sphere with automatic matching,
-geometric masses and phase correction, then a sphere with electric
-conductivity of 0.005 S/m. The default backend is Cython/OpenMP.
-Append ``--gpu 0`` for CUDA or ``--metal`` for Apple Metal.
+.. code-block:: console
+
+   python -m gprMax.examples copy coupled-work
+   cd coupled-work
+
+Commands using ``testing/`` reproduce validation studies. Run those
+from the root of a source checkout.
+
+The command-line model imports the sphere and air box from
+``examples/dgtd_subgrid/dielectric_sphere/dgtd_sphere.geo``. It uses
+200 host samples, quadratic fields and a curved sphere. The first
+program builds the geometry directly and uses 85 samples and linear
+fields. Expect the command-line runs to take longer.
+
+Run the lossless sphere with automatic matching, geometric masses and
+phase correction, then give the sphere an electric conductivity of
+0.005 S/m. Each comparison uses LTS-Verlet. The default backend is
+Cython/OpenMP. With the corresponding accelerator installed, append
+``--gpu 0`` for CUDA or ``--metal`` for Apple Metal.
 
 On CPU and CUDA the DGTD fields use double precision. The Yee fields
 follow ``cpu_precision`` or ``gpu_precision`` in ``g.run`` and default to
@@ -114,16 +136,12 @@ Both grids share the host progress bar.
    python -m examples.dgtd_subgrid.dielectric_sphere.dgtd_sphere --integrator lts-verlet --interface-matching broadband-phase --output sphere_phase
    python -m examples.dgtd_subgrid.dielectric_sphere.dgtd_sphere --integrator lts-verlet --conductivity 0.005 --output sphere_lossy
 
-These command-line runs import the air box and sphere from
-``examples/dgtd_subgrid/dielectric_sphere/dgtd_sphere.geo``. The Python script
-above builds the geometry directly and uses a shorter time window.
-
 .. _dgtd-subgrid-metal:
 
 Running on Apple Silicon
-------------------------
+^^^^^^^^^^^^^^^^^^^^^^^^
 
-From the repository root, run the sphere example on the Apple GPU.
+From the same directory, run the sphere example on the Apple GPU.
 
 .. code-block:: console
 
@@ -145,11 +163,13 @@ materials, and all interface matching profiles with Verlet or LTS-Verlet.
 For a standalone tetrahedral model, see :ref:`dgtd-domain-metal`.
 
 Reading the result
-------------------
+^^^^^^^^^^^^^^^^^^
 
-The command-line example writes ``sphere.h5``. Its ``/dgtd`` group
-contains the mesh, integration settings and measurements owned by the
-subgrid. Read the two z components at the host sampling interval.
+The first CPU command in the matching comparison writes ``sphere.h5``.
+For the Metal run, change the filename below to ``sphere_metal.h5``.
+The ``/dgtd`` group contains the mesh, integration settings and
+measurements owned by the subgrid. Read the two z components at the
+host sampling interval.
 
 .. code-block:: python
 
@@ -181,7 +201,7 @@ the default example. The ``/dgtd`` attributes ``yee_electric_loss_rate`` and
 edge. The material parameters appear in ``constitutive_axes_xyz``.
 
 Add a ``HertzianDipole`` or ``MagneticDipole`` to the subgrid to drive
-the DG fields at a point. See :doc:`dgtd_dipoles` for the source units
+the DG fields at a point. See :ref:`dgtd-point-dipoles` for the source units
 and a scan using ``SrcSteps``.
 
 Add ``Rx``, ``RxArray`` or ``Snapshot`` to the subgrid to sample its
@@ -199,6 +219,8 @@ probes can remain in place.
 ``id="near"`` writes ``scan_snaps/near/field.h5``. The same directory
 rule applies to triangular and tetrahedral patches and to VTKHDF.
 Each snapshot uses its filename's basename in the assigned directory.
+
+.. _dgtd-subgrid-box:
 
 Placing and meshing the box
 ===========================
@@ -228,8 +250,8 @@ Placing and meshing the box
    Each matched coupling surface needs four straight Cartesian edges.
    The interior mesh follows the material geometry in either case.
 
-For the sphere above, ``DGTDMesh(geometry_order="auto")`` gives
-quadratic geometry with P2 fields. On generated meshes P1 uses linear
+For the command-line sphere model, ``DGTDMesh(geometry_order="auto")``
+gives quadratic geometry with P2 fields. On generated meshes P1 uses linear
 geometry and P3 or P4 uses cubic geometry. Choose ``geometry_order=1``,
 ``2`` or ``3`` to control the fit independently of the field order. A saved
 ``.msh`` keeps its own order. The object can have curved faces while every
@@ -244,6 +266,8 @@ host time step, geometry order and ``match_yee`` choice stay fixed. The accepted
 has its own DGTD substep count. The production run starts with fresh
 fields and material, port and PML histories. The additional pilot host
 requires memory and setup time, even for a small DGTD region.
+To try this with P2 fields in the first sphere program, replace its
+existing ``DGTDSolver`` declaration with the following line.
 
 .. code-block:: python
 
@@ -296,8 +320,123 @@ supply the bounds when ``p1`` and ``p2`` are both omitted.
    The sphere facets can be refined independently of the rectangular
    coupling mesh. The illustration uses a 1 mm Yee lattice.
 
+Several regions on one grid
+----------------------------
+
+Run ``python -m examples.dgtd_subgrid.multiple_patches.dgtd_patches`` to place two
+separate inserts on a common Yee grid. Each insert has its own operators,
+local time steps and receivers. The host advances once per time step.
+Allow a clear gap larger than the sum of the two selected exterior widths,
+including the matching rows. Use ``interface_matching="none"`` for a
+one-cell exterior on each side when wider matching profiles would overlap.
+Pilot mesh refinement and EigenmodeStudy require a single insert.
+
+With several inserts the HDF5 groups are ``/dgtd/<id>``, for example
+``/dgtd/near/rxs/rx1/Ez``. Pass that grid path to the trace reader.
+Geometry previews have names such as ``run.dgtd.near.vtkhdf``. A single
+insert retains the original ``/dgtd`` group and filenames.
+
+.. _dgtd-2d-coupling:
+
+Four-sided Yee coupling
+=======================
+
+Use an ordinary 2D FDTD scene with ``Domain`` and ``Discretisation``.
+Add the patch to the scene and declare the interior geometry on the patch.
+To adapt the :ref:`buried conductor <dgtd-buried-cylinder>`, use a
+360 mm square Yee domain with a 5 mm spacing and a 45 mm outer PML.
+Keep the soil on the host. Fill the patch with that same soil before
+placing the cylinder. The following fragment assumes that ``scene``
+already contains that host and the ``soil`` material.
+
+.. code-block:: python
+
+    a, b = (0.135, 0.060, 0), (0.225, 0.150, inf)
+    patch = g.SubGridDGTD(p1=a, p2=b, id="target", interface_matching="auto")
+    patch.add(g.Box(p1=a, p2=b, material_id="soil"))
+    patch.add(g.Cylinder(p1=(0.18, 0.105, 0), p2=(0.18, 0.105, inf),
+                         r=0.02, material_id="pec"))
+    patch.add(g.DGTDMesh(max_frequency=2e9, geometry_order=2, match_yee=False))
+    patch.add(g.DGTDSolver(field_order=2, time_integrator="lts-verlet"))
+    scene.add(patch)
+
+Place all four sides on Yee grid lines. The adjacent DG elements and
+exterior Yee halo must agree locally. Use a passive isotropic medium or
+:ref:`two layers separated by a grid line <dgtd-layers>`. The host owns the
+outer PML and the sampling clock. Both ``verlet`` and ``lts-verlet`` use a
+centered interior flux and alternating interface traces. The default is
+``lts-verlet``. For TM the electric trace is linear between Yee endpoints.
+For TE the tangential electric trace is constant on each Yee edge. Integrals
+over each overlap give the drive and its power-adjoint feedback.
+``match_yee=True`` requests one mesh edge per Yee interval. Independent
+edge lengths are allowed by default.
+
+.. _dgtd-2d-interface-matching:
+
+Reducing reflection at the four sides
+--------------------------------------
+
+The default ``interface_matching="auto"`` tries the following profiles in
+order. The same profile applies to all four sides and both integration
+schedules. A narrower profile can fit closer to a source, material
+interface, boundary or PML. For a fixed-geometry scan, ``"auto-scan"``
+chooses a :ref:`common profile for all shots <dgtd-scan>`.
+
+.. list-table:: Planar interface profiles
+   :class: api-parameters
+   :widths: 23 18 59
+   :header-rows: 1
+
+   * - Profile
+     - Exterior Yee rows
+     - Correction
+   * - ``"broadband"``
+     - 4
+     - Adjust the Yee masses and couple neighboring electric traces along each side.
+   * - ``"compact"``
+     - 3
+     - Adjust the Yee masses.
+   * - ``"none"``
+     - 1
+     - Use geometric overlap integrals and clipped dual areas.
+
+The fitted profiles require P2 fields, a square in-plane Yee lattice at
+the full 2D Courant step, and a nondispersive host. The interface medium
+must be vacuum or a nonmagnetic dielectric with relative permittivity 4,
+zero magnetic loss and :math:`0 \leq \sigma \Delta \leq 5\times10^{-5}`
+S. For a 5 mm cell this includes soil with conductivity up to 0.01 S/m.
+The invariant-axis spacing does not enter the fit. Other materials and
+orders can use ``"none"``. An explicit request for an unavailable profile
+raises an error. The ``"broadband-phase"`` correction is specific to 3D.
+During adaptive refinement the P1 pilot uses geometric coupling. Each
+P2 candidate and the final solve use the requested matching policy.
+
+TM uses a separate fit for the axial electric vertices, with the three
+exterior quarter cells counted at each corner. TE uses the electric edges
+on each side. The broadband correction takes first differences along
+each side, leaving shared TM corner vertices unchanged. Applying the
+correction and its transpose in opposite directions preserves the power
+pairing. The correction is fitted to reduce artificial reflections over a
+pulse bandwidth. Individual frequencies and near-field samples can still
+show larger errors.
+
+Inspect the ``/dgtd`` attributes ``interface_matching_requested``,
+``interface_matching``, ``interface_matching_rows`` and
+``interface_matching_reason`` to confirm the selected profile. Matched
+runs also store the coefficients, sample indices, masses and geometric
+fractions in ``/dgtd/yee_storage``. Its ``trace_weight`` attribute is
+zero for compact matching.
+
+For the equations behind the planar trace, see :ref:`dgtd-2d-transfer`.
+For an end-to-end comparison, see :ref:`dgtd-cylinder-comparison`.
+
+.. _dgtd-subgrid-media:
+
+Material interfaces and dispersive media
+========================================
+
 Conductivity, anisotropy and electric dispersion
-=================================================
+-------------------------------------------------
 
 The DG volume accepts finite nonnegative ``se`` in S/m and ``sm`` in
 Ω/m. To give a material a frequency-dependent permittivity, define
@@ -305,8 +444,9 @@ its high-frequency ``er`` and attach one or more Debye, Lorentz or
 Drude poles. Assign one material ID for an isotropic medium or three
 IDs in global x, y, z order for diagonal anisotropy.
 
-For example, replace the ``Material`` and ``Sphere`` declarations above
-with these lines to make the axial response of the sphere dispersive.
+In the :ref:`first sphere program <dgtd-subgrid-sphere>`, replace the
+``Material`` and ``Sphere`` declarations with these lines to make the
+axial response of the sphere dispersive.
 The z-directed source excites both Debye poles.
 
 .. code-block:: python
@@ -323,11 +463,14 @@ For the CAD version pass
 to ``GmshGeometry``. The :ref:`material argument tables <dgtd-api-reference>`
 list the pole parameters. A DG material can extend to a coupling face.
 
-For a homogeneous conductive medium, assign the same material to both
-grids. In the native sphere example, set the Ricker frequency to
-``freq=3e9`` to resolve the shorter wavelength at the same Yee spacing.
-Replace the region's material and sphere declarations with the following
-lines to test an empty box in a conductive dielectric.
+For a homogeneous conductive medium, return to the
+:ref:`first sphere program <dgtd-subgrid-sphere>` and assign the same
+material to both grids. Set the Ricker frequency to ``freq=3e9`` to
+resolve the shorter wavelength at the same Yee spacing. Replace
+``TimeWindow(iterations=85)`` with ``TimeWindow(iterations=200)``.
+The original window ends near 0.49 ns, before the main pulse reaches
+the exterior receiver in soil. Replace the region's material and
+sphere declarations with the following lines to test an empty box.
 
 .. code-block:: python
 
@@ -335,7 +478,9 @@ lines to test an empty box in a conductive dielectric.
    scene.add(g.Box(p1=(0.0,) * 3, p2=(0.090,) * 3, material_id="soil"))
    region.add(g.Box(p1=(0.036,) * 3, p2=(0.048,) * 3, material_id="soil"))
 
-The subgrid can use a material ID from the main scene. In this example
+The subgrid can use a material ID from the main scene. In a CPU run
+the largest absolute ``Ez`` samples occurred near 0.57 ns inside the
+box and 0.70 ns at the exterior receiver. In this example
 ``"auto"`` can select a conductive profile. Set ``interface_matching="none"``
 to keep geometric Whitney coupling with the same physical loss.
 
@@ -368,21 +513,114 @@ and ``se`` coincide with a conductive calibration.
 For the background assumptions used by the source and the observation
 surface see :ref:`dgtd-scattered-plane-wave`.
 
-Several regions on one grid
-----------------------------
+Driving the dispersive sphere from a terminal
+---------------------------------------------
 
-Run ``python -m examples.dgtd_subgrid.multiple_patches.dgtd_patches`` to place two
-separate inserts on a common Yee grid. Each insert has its own operators,
-local time steps and receivers. The host advances once per time step.
-Allow a clear gap larger than the sum of the two selected exterior widths,
-including the matching rows. Use ``interface_matching="none"`` for a
-one-cell exterior on each side when wider matching profiles would overlap.
-Pilot mesh refinement and EigenmodeStudy require a single insert.
+Start with the sphere containing the ``transverse`` and ``axial`` materials
+in air. Remove the ``Waveform`` and ``HertzianDipole`` on the main scene.
+Add this voltage source after the sphere declaration and keep both receivers.
 
-With several inserts the HDF5 groups are ``/dgtd/<id>``, for example
-``/dgtd/near/rxs/rx1/Ez``. Pass that grid path to the trace reader.
-Geometry previews have names such as ``run.dgtd.near.vtkhdf``. A single
-insert retains the original ``/dgtd`` group and filenames.
+.. code-block:: python
+
+   region.add(g.Waveform(id="pulse", wave_type="ricker", amp=1, freq=6e9))
+   region.add(g.VoltageSource(p1=(0.042,) * 3, polarisation="z",
+                              resistance=500, waveform_id="pulse", id="feed"))
+
+See :ref:`dgtd-voltage-feed` for the voltage and current conventions.
+The 500 Ω source uses the tetrahedron containing its centre as the gap.
+For a physical feed with a fixed extent, use ``gap`` to name a meshed
+volume. Read the terminal voltage from ``/dgtd/ports/feed/Vtotal``.
+
+The solver updates the current, conductivity and polarization together
+at the electric midpoint. Set ``resistance=0`` to impose the waveform
+at each active fine-step endpoint. Voltage and current are recorded at
+the same host times, including the final sample. Both subgrid methods
+default to P2 and a DG Courant factor of 0.75.
+
+.. _dgtd-layers:
+
+Crossing an air–soil boundary with a DGTD subgrid
+-------------------------------------------------
+
+A shallow target can lie too close to the surface to fit a subgrid
+entirely in the soil. Several parallel material boundaries can pass through
+a 3D box or a 2D TM or TE patch. Each must coincide with a Yee grid
+plane strictly inside the box. Layers may be lossy or electrically dispersive.
+For rough terrain inside a patch, see :ref:`dgtd-terrain`.
+
+Building the two layers
+^^^^^^^^^^^^^^^^^^^^^^^
+
+Keep the soil on the main grid, including inside the footprint of the
+insert. Add the portion of the soil inside the box to the DGTD geometry
+as well. The rest defaults to free space. In this 3D example the surface
+is at 80 mm, which is plane 16 on a 5 mm grid.
+
+.. code-block:: python
+
+   scene.add(g.Material(id="soil", er=4, mr=1, se=0.01, sm=0))
+   scene.add(g.Box(p1=(0, 0, 0), p2=(0.16, 0.08, 0.16), material_id="soil"))
+   lo, hi = (0.06,) * 3, (0.10,) * 3
+   patch = g.SubGridDGTD(p1=lo, p2=hi, id="shallow")
+   patch.add(g.Box(p1=lo, p2=(0.10, 0.08, 0.10), material_id="soil"))
+   patch.add(g.Cylinder(p1=(0.08, 0.07, 0.07), p2=(0.08, 0.07, 0.09),
+                        r=0.005, material_id="pec"))
+   patch.add(g.DGTDMesh(preset="coarse", max_frequency=4e9))
+   patch.add(g.DGTDSolver(field_order=2, time_integrator="lts-verlet"))
+   scene.add(patch)
+
+The cylinder belongs only to the DG mesh. To run the complete example,
+choose a mode and compare the coupled model to a full Yee grid. Start
+with the cylinder omitted to isolate the effects of the interface.
+
+.. code-block:: console
+
+   python -m examples.dgtd_subgrid.layers.dgtd_layers --mode TM --empty
+   python -m examples.dgtd_subgrid.layers.dgtd_layers --mode TM --empty --yee
+   python -m examples.dgtd_subgrid.layers.dgtd_layers --mode TE
+   python -m examples.dgtd_subgrid.layers.dgtd_layers --mode 3D
+
+The first receiver records the transmitted pulse in soil and the second
+records the field in air on the source side. Compare the same component
+and time samples in both runs. With the target present, a voxelized
+reference cylinder can differ appreciably from the meshed one. Check
+convergence before interpreting the scattered field.
+
+Interface checks
+^^^^^^^^^^^^^^^^
+
+* Use passive isotropic media with positive permittivity and
+  permeability and finite nonnegative conductivities. Keep material
+  averaging enabled on the host. For dispersive soils enable
+  ``g.DispersiveAveraging(True)`` and match the pole laws on each side.
+* Extend each layer through the one-cell exterior of the subgrid.
+  Keep other targets, sources and PMLs out of that exterior. Targets
+  inside the insert must leave the coupling boundary intact.
+* Split the DG boundary at the plane. Each coupling triangle or edge
+  must lie in one layer and its element must match the local host
+  material. Other mesh vertices can be independent of the host grid.
+* Use automatic selection or ``interface_matching="none"``. Both use
+  geometric Whitney coupling. The fitted homogeneous profiles cannot
+  cross a material boundary.
+
+Shared samples use the local Yee material. At the plane, tangential
+electric and normal magnetic samples use the host's mixed material,
+including its magnetic averaging rule. Because the plane lies strictly
+inside the box, clipping a dual cell at the exterior removes equal
+fractions from its two layers. The same remaining volume multiplies
+storage and conductivity. The exchange keeps the power-adjoint pairing
+and uses a midpoint loss update for each distinct local rate. A transverse
+edge on a dispersive interface carries the oscillators of each adjacent
+material, weighted by its share of high-frequency electric storage.
+
+Inspect the ``/dgtd`` HDF5 attributes ``yee_layer_axis``,
+``yee_layer_index`` and ``yee_layer_materials`` to verify the inferred
+planes. The index counts grid intervals from the origin. It is a scalar
+for a single plane and an ordered vector for a stack. The JSON array
+of material IDs lists the lower-coordinate side first.
+``yee_electric_loss_rate`` and ``yee_magnetic_loss_rate`` contain the
+sorted distinct rates in inverse seconds on the shared samples. They
+remain scalars for a homogeneous exterior.
 
 .. _dgtd-subgrid-integrator:
 
@@ -457,15 +695,798 @@ criterion. Validate at the production step. When investigating a suspected
 time alias, a supplementary time-step comparison can distinguish a folded
 frequency from a physical resonance by changing the sampling frequency.
 
-Check the interface and the solution
-====================================
+.. _dgtd-interface-matching:
 
-Use the first guide to choose a coupling profile. The second shows how
-to measure antenna radiation and scattering through the interface and
-how to check for late-time growth.
+Reducing reflection at the interface
+=====================================
 
-.. toctree::
-   :maxdepth: 1
+This section describes the six faces of a 3D box. For TM and TE in a
+plane see :ref:`dgtd-2d-interface-matching`.
 
-   dgtd_matching
-   dgtd_subgrid_cases
+Even in vacuum, the same tangential electric field can produce different
+magnetic responses on the two grids. This mismatch reflects part of the
+incident wave. To reduce the return, gprMax adjusts electric and magnetic
+masses in the Yee cells next to each face. Set ``interface_matching``
+on ``SubGridDGTD`` to choose the correction. The separate
+``DGTDMesh(match_yee=...)`` setting controls boundary triangulation.
+
+.. list-table:: Available matching options
+   :class: api-parameters
+   :header-rows: 1
+   :widths: 26 11 15 15 16 17
+
+   * - Profile
+     - Yee rows
+     - Impedance matching
+     - Transverse correction
+     - Edge and corner matching
+     - Transmission phase correction
+   * - ``"auto"``
+     - 1–4
+     - Automatic
+     - Automatic
+     - Automatic
+     - —
+   * - ``"auto-scan"``
+     - 1–4
+     - Common
+     - Common
+     - Common
+     - —
+   * - ``"none"``
+     - 1
+     - —
+     - —
+     - —
+     - —
+   * - ``"compact"``
+     - 3
+     - ✓
+     - —
+     - —
+     - —
+   * - ``"broadband"``
+     - 4
+     - ✓
+     - ✓
+     - ✓
+     - —
+   * - ``"broadband-phase"``
+     - 4
+     - ✓
+     - ✓
+     - ✓
+     - ✓
+
+In vacuum the default ``"auto"`` tries ``"broadband"`` first, then ``"compact"``,
+then ``"none"``. It checks all six faces and uses one profile for the
+whole box. A moving source can change the selection between shots on
+a reused mesh. Use ``"auto-scan"`` to :ref:`choose a common profile across
+shots <dgtd-scan>`. For a controlled comparison, request a profile explicitly.
+The solver then reports an error if that profile cannot be used.
+
+.. code-block:: python
+
+   region = g.SubGridDGTD(
+       p1=(0.036,) * 3, p2=(0.048,) * 3, interface_matching="broadband"
+   )
+   region.add(g.DGTDMesh(max_frequency=8e9, match_yee=False))
+   region.add(g.DGTDSolver(field_order=2))
+
+* Use ``"none"`` for the geometric Whitney reference. Even this option
+  requires one eligible exterior layer.
+* Use ``"compact"`` when only three rows are available. It adjusts the
+  diagonal masses and keeps the original Whitney trace.
+* Use ``"broadband"`` for general scattering. It also corrects the
+  tangential fields passed to Whitney interpolation and the magnetic
+  return, with separate weights for face interiors, edges and corners.
+  One fixed set of coefficients covers the pulse. The calibration
+  targets 6–10 Yee cells per wavelength. Reflection can still increase
+  near a deep angular minimum.
+* Use ``"broadband-phase"`` to reduce the phase advance through a finite
+  box for near-axial waves. It applies an additional delay to the mean
+  and two slopes of each tangential field across a face patch. This
+  couples samples within a patch in one host step. For oblique incidence
+  or backscatter, compare with ``"broadband"`` on the same mesh. The
+  phase correction can increase the error and is never automatic.
+
+The matching network works with both Verlet methods. Under LTS-Verlet,
+the shared electric edges and adjoining magnetic samples still exchange
+fields at every fine step. The remaining exterior rows keep the host
+step. A slower tetrahedron inside the box does not change the matching
+profile. The two automatic choices are independent. ``time_integrator``
+selects the DG stepping method and ``interface_matching`` selects the
+profile allowed by the Yee host.
+
+Matching requires a cubic, nondispersive Yee host at the full 3-D
+Courant step. For a reduced host step, ``"auto"`` selects ``"none"``.
+For the explicit matched profiles, leave the indicated number
+of homogeneous, lossless, isotropic cells with :math:`\epsilon_r=\mu_r=1`
+between every box face and the boundary or PML.
+A material with these properties can have any name. A dielectric target
+can sit inside the DG box. Keep Yee sources, ports, TF/SF and NTFF
+surfaces, impedance surfaces, SAR samples and Yee subgrids clear of
+the matched layers. The solver checks the surrounding solid cells,
+staggered material IDs and the samples read by the outermost curls.
+
+For electric conductivity, ``"auto"`` looks up a spatial calibration in
+``gprMax/dgtd/material_matching.py``. The keys are relative permittivity,
+conductivity times cell width in siemens, and the cube width in cells.
+The experimental entries apply to P2 cubes four or six cells wide with
+:math:`\mu_r=1`, zero magnetic conductivity and the same medium touching
+the interface on both sides. For example, 0.01 S/m at 3 mm has the same
+key as 0.015 S/m at 2 mm. The selection tries an eligible four-row fit,
+then an eligible three-row fit, subject to the same clearance checks.
+Missing entries, failed calibration comparisons and insufficient clearance
+give geometric Whitney coupling. There is no interpolation or runtime
+optimisation. The one-cell exterior must still be valid. The calibration
+uses homogeneous inserts. Accuracy with other meshes, targets and sources
+can differ from the measured results.
+
+The CPU, CUDA and Metal bulk updates use a private copy of the material index
+array. Physical material IDs remain unchanged. The modified masses enter
+the usual exchange bound, so the exchange coefficient and fine step count
+can change. Interference between faces and the target can still increase the error of a finite
+scattering calculation. Place field probes beyond all matched rows when
+comparing with an unmodified Yee field. Within those rows the conserved
+magnetic flux uses the local mass weights.
+
+In the HDF5 output, ``/dgtd`` records the requested option in
+``interface_matching_requested``, the actual profile in ``interface_matching``
+and the selection reason in ``interface_matching_reason``. The attributes
+``interface_matching_version``, ``interface_matching_rows`` and
+``phase_correction`` identify the calibration, exterior width and phase
+model (``"none"`` or ``"aperture"``). The one-cell reference has no
+``yee_storage`` group.
+
+For a matched interface, ``/dgtd/yee_storage`` contains the four-column
+``rows`` array and the component-major indices, masses and exterior
+fractions for each field (``E_ids``, ``E_mass``, ``E_fraction`` and their
+``H`` counterparts). Both broadband options use
+``yee_trace="transverse-whitney"`` and also record ``perimeter_rows``,
+``edge_rows``, ``aperture``, ``transverse`` and ``edge_transverse``.
+Conductive profiles are reported as ``"material-3"`` or ``"material-4"``.
+They use the same trace type and record ``aperture`` and ``transverse``.
+These names are output labels. Select them through ``"auto"``.
+
+For ``"broadband-phase"``, the diagonal masses give the base term.
+Each line in ``E_lines`` has a zero-based patch index in ``E_groups``
+and three coefficients in ``E_projection``. The patch blocks are in
+``E_additions``. The H arrays follow the same convention. The difference
+weights are in ``phase_weights`` and the slope factors in ``aperture_slopes``.
+See :ref:`dgtd-interface-matching-theory` for their definitions.
+
+Choosing a profile for a finite box
+-----------------------------------
+
+The archived empty subgrid test used uniform Verlet. It compares
+the complex electric field with a
+uniform Yee run at seven frequencies spanning 6–10 cells per wavelength.
+Two upstream planes measure the relative field difference. It includes
+returns from the far face, edges and corners. Two downstream planes
+measure the transmission phase relative to the Yee field.
+
+.. figure:: ../../testing/dgtd/subgrid_interface_matching/figures/comparison.png
+   :alt: Upstream field residuals and transmission phase errors at normal and 45 degree incidence for each matching profile.
+
+   The vacuum insert spans 8 by 10 by 10 Yee cells and contains 4,800
+   P2 tetrahedra. The automatic setting selected broadband matching
+   at both angles.
+
+At normal incidence, ``"broadband"`` reduced the RMS upstream residual
+from 11.340% with Whitney coupling to 3.160%. Adding the phase correction
+reduced the RMS transmission phase error from 3.774° to 0.235° and
+raised the upstream residual slightly to 3.261%. At 45°,
+``"compact"`` gave the lowest upstream residual (0.730%) and
+``"broadband"`` gave the smallest phase error (0.079°).
+
+.. code-block:: console
+
+   python -m testing.dgtd.subgrid_interface_matching.compare --gpu 0 --output runs/subgrid_interface_matching/comparison
+   python -m testing.dgtd.subgrid_interface_matching.plot --runs runs/subgrid_interface_matching/comparison --output runs/subgrid_interface_matching/comparison
+
+.. _dgtd-subgrid-surveys:
+
+Scanning over a subgrid
+=======================
+
+.. _dgtd-subgrid-pipe:
+
+Locate a buried pipe
+--------------------
+
+Keep the antennas on a 5 mm Yee grid and fit the conducting pipe
+inside a triangular mesh. The boundary between the grids is entirely
+in soil. The first command records a single A-scan over the pipe.
+The second moves both antennas through nine positions.
+
+.. code-block:: console
+
+   python -m examples.dgtd_subgrid.buried_pipe.run --single --output runs/coupled_centre
+   python -m examples.dgtd_subgrid.buried_pipe.run --output runs/coupled_pipe
+
+Inspect ``trace.png`` in the first directory. Look for the positive
+return in the 1.65–2.40 ns gate. In the second directory, compare
+``picks.csv`` with the apex of the reflection in ``scan.png``.
+
+.. figure:: ../../examples/dgtd_subgrid/buried_pipe/results/scan.png
+   :alt: Antennas on the Yee grid above a triangular region containing the pipe
+
+   FDTD with a DGTD subgrid. Only the neighbourhood of the pipe uses
+   triangles. At the midpoint of 180 mm, the crest arrives at 1.852 ns.
+
+The :ref:`standalone pipe survey <dgtd-pipe>` gives 1.850 ns. The
+difference is small for these particular models. Refine the meshes
+before interpreting the amplitudes. To isolate a reflection from
+the interface, repeat the survey without the pipe and keep the
+subgrid in place.
+
+.. _dgtd-scan:
+
+Previewing the matching profile for a scan
+------------------------------------------
+
+Moving a transmitter closer to a DGTD box can leave too few unaffected
+Yee rows for a fitted interface. The default ``interface_matching="auto"``
+chooses a profile independently for each shot. To check the entire
+trajectory before solving, use ``geometry_fixed=True`` and
+``geometry_only=True`` with two or more shots.
+
+.. code-block:: python
+
+   import json
+   from math import inf
+   from pathlib import Path
+
+   import gprMax as g
+
+   def scene(matching="auto"):
+       model = g.Scene()
+       model.add(g.DomainMode(mode="TM"))
+       model.add(g.Domain(p1=(0.12, 0.12, inf)))
+       model.add(g.Discretisation(p1=(0.005,) * 3))
+       model.add(g.PMLThickness(thickness=3))
+       model.add(g.TimeWindow(iterations=64))
+       model.add(g.Waveform(wave_type="ricker", amp=1, freq=3e9, id="pulse"))
+       model.add(g.HertzianDipole(p1=(0.025, 0.035, inf), polarisation="z",
+                                 waveform_id="pulse"))
+       model.add(g.SrcSteps(p1=(0.005, 0, 0)))
+       model.add(g.Rx(p1=(0.09, 0.06, inf), outputs=["Ez"]))
+
+       patch = g.SubGridDGTD(p1=(0.05, 0.05, 0), p2=(0.07, 0.07, inf),
+                             interface_matching=matching)
+       patch.add(g.DGTDMesh(preset="coarser", max_frequency=6e9))
+       patch.add(g.DGTDSolver(field_order=2, time_integrator="lts-verlet"))
+       model.add(patch)
+       return model
+
+   g.run(scenes=[scene()], outputfile="survey", n=3,
+         geometry_fixed=True, geometry_only=True)
+   report = json.loads(Path("survey.dgtd.scan.json").read_text())
+   for shot in report["shots"]:
+       print(shot["shot"], shot["nearest_source"], shot["clear_rows"], shot["profile"])
+
+The example moves a source one cell towards a vacuum patch between shots.
+For the TE and 3D variants, see
+``examples/dgtd_subgrid/scan/dgtd_scan.py``.
+
+.. list-table:: Expected profile choices
+   :header-rows: 1
+
+   * - Shot
+     - Clear rows
+     - ``"auto"``
+     - ``"auto-scan"``
+   * - 1
+     - 4
+     - ``broadband``
+     - ``none``
+   * - 2
+     - 3
+     - ``compact``
+     - ``none``
+   * - 3
+     - 2
+     - ``none``
+     - ``none``
+
+Holding the profile fixed
+^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Choose ``interface_matching="auto-scan"`` when comparing shots that should
+share one coupling stencil. The solver takes the widest eligible
+automatic profile that fits every requested position. In the example
+only the one-row geometric profile fits shot 3. Requesting only the
+first two shots would allow the three-row compact profile for both.
+
+.. code-block:: python
+
+   g.run(scenes=[scene(matching="auto-scan")], outputfile="common",
+         n=3, geometry_fixed=True)
+
+The selection uses the host material, time step, polynomial order and
+clearance checks for the relevant :ref:`3D <dgtd-interface-matching>` or
+:ref:`2D <dgtd-2d-interface-matching>` solver. It also works for a
+:ref:`layered interface <dgtd-layers>`. Each live position is checked
+again before the mesh is reused. With ``"auto-scan"``, an intersection
+with the mandatory one-cell exterior fails before any shot is solved.
+Explicit profiles remain strict and never fall back. A multi-shot
+common selection requires fixed geometry.
+
+Reading the forecast and output
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The geometry preview writes one ``.dgtd.scan.json`` file alongside the
+numbered mesh outputs. The forecast covers the requested shot range,
+including a restart specified by ``i``. Shot numbers start at one.
+
+* ``clear_rows`` counts the largest number of exterior rows that leave
+  the nearest host source or terminal outside the expanded box. A
+  source on the outer edge of a stencil conflicts with it. For a
+  source offset along several axes, the largest axial separation from
+  the box determines the clearance. The source index is in Yee cells.
+* ``nearest_source`` identifies one limiting source. Both fields are
+  ``null`` when the scene has no host point source or terminal. Only
+  host electric and magnetic dipoles follow ``SrcSteps``. Absolute
+  ``GPRStudy`` positions take precedence. Receivers and native DG
+  drives do not occupy the Yee matching rows.
+* ``profile`` and ``rows`` describe the profile that fits this shot under
+  the requested policy before enforcing a common choice. ``reason``
+  records material or time-step restrictions and obstacles encountered
+  when trying wider stencils, including PMLs and fixed surfaces.
+  ``selected_profile`` includes any common selection. A missing valid
+  profile appears as ``null``.
+* ``clearance_changes`` and ``profile_changes`` list shots that differ
+  from their predecessor. ``limiting_shot`` identifies the first shot
+  with minimum source clearance. ``common_profile`` is the widest
+  eligible choice shared by all shots.
+
+In each HDF5 file, inspect ``/dgtd`` attributes
+``interface_matching_requested``, ``interface_matching`` and
+``interface_matching_reason`` for the request, actual profile and
+selection reason. Multi-shot ``"auto-scan"`` solves also record
+``interface_matching_per_shot`` and ``interface_matching_limiting_shot``.
+When a host source or terminal is present,
+``interface_matching_nearest_source`` and ``interface_matching_clear_rows``
+describe its position on that shot.
+
+.. _dgtd-coupled-scan:
+
+Coupled scan
+------------
+
+The coupled model uses the host scan increments, rounded to Yee cells.
+The dipole below excites the field inside the DG subgrid. The second
+probe measures the transmitted field on the main grid.
+
+.. code-block:: python
+
+   import gprMax as g
+
+   scene = g.Scene()
+   scene.add(g.Domain(p1=(0.12,) * 3))
+   scene.add(g.Discretisation(p1=(0.005,) * 3))
+   scene.add(g.PMLThickness(thickness=3))
+   scene.add(g.TimeWindow(iterations=60))
+   scene.add(g.Waveform(wave_type="ricker", amp=0.005, freq=6e9, id="pulse"))
+   scene.add(g.SrcSteps((0.005, 0, 0)))
+   region = g.SubGridDGTD((0.05,) * 3, (0.07,) * 3)
+   region.add(g.DGTDMesh(preset="coarser", max_frequency=6e9, match_yee=True))
+   region.add(g.HertzianDipole((0.055, 0.057, 0.058), "z", "pulse"))
+   region.add(g.Rx((0.060, 0.063, 0.064), id="inner", outputs=["Ez"]))
+   scene.add(region)
+   scene.add(g.Rx((0.08, 0.06, 0.06), id="outer", outputs=["Ez"]))
+   g.run(scenes=[scene], n=3, geometry_fixed=True, outputfile="scan")
+
+See :ref:`dgtd-shot-data` for the receiver locations and time axis
+recorded for each shot.
+
+A driven antenna inside the subgrid
+===================================
+
+The coupled monopole example places a coaxial feed, ground disk, pin
+and near-to-far-field monitor on the subgrid. A native eigenmode port
+launches a pulse up the coax. The DGTD subgrid passes the radiation
+to the surrounding Yee grid, whose PML absorbs it.
+
+.. code-block:: console
+
+   python -m examples.dgtd.coaxial_monopole.run_dgtd --coupled --output .
+
+Use ``--integrator verlet`` and a separate output directory to compare
+uniform stepping with the LTS-Verlet default on the same antenna. Add
+``--through`` for a two-port line with an analytic transmission phase.
+In an archived four-level P2 run, this line used 8,105, 2,873, 2,065 and 2,630 elements
+at :math:`h,2h,4h,8h` respectively. The maximum transmission phase
+error was 0.0482° compared with 0.0494° for uniform Verlet.
+
+The Python version below uses the same antenna builder and writes
+the same output filename. If you run both, change the output stem
+in the Python script and in the reader. The command-line driver
+enables a mesh refinement pilot by default.
+Add ``--no-mesh-refinement`` to that command to compare with the
+unrefined mesh in this script.
+
+.. code-block:: python
+
+   import gprMax as g
+   from examples.dgtd.coaxial_monopole.monopole import add_monopole, point
+
+   scene = g.Scene()
+   # The host sets the outer dimensions, Yee cell size and absorbing boundary.
+   scene.add(g.Domain(p1=(0.096,) * 3))
+   scene.add(g.Discretisation(p1=(0.002,) * 3))
+   scene.add(g.TimeStepStabilityFactor(f=0.5))
+   scene.add(g.TimeWindow(time=1.2e-9))
+   scene.add(g.OMPThreads(n=4))
+   scene.add(g.PMLThickness(thickness=6))
+
+   # The subgrid owns the fitted geometry, numerical feed, NTFF surface and mesh.
+   subgrid = g.SubGridDGTD(id="feed", p1=point(-30, -30, -30),
+                          p2=point(30, 30, 30))
+   add_monopole(subgrid)
+   scene.add(subgrid)
+   g.run(scenes=[scene], outputfile="dgtd_subgrid",
+         cpu_precision="double", gpu_precision="double")
+
+In this drawing, ``point(0, 0, 0)`` is the centre of the ground disk,
+48 mm along each global axis. The 60 mm subgrid extends from 18 to 78 mm
+on each axis of the 96 mm Yee box. As both endpoints are multiples of the
+2 mm host spacing, each face lands on a grid plane.
+
+When adapting a standalone device, pass the subgrid to the same geometry
+and feed builder (here ``add_monopole(subgrid)``). Add each device solid
+once, on the subgrid, so Gmsh can partition it before meshing. A solid
+added to the main scene follows the Yee rasterization path. The coax's
+backing PML still terminates its shielded feed. The outer radiation PML
+now belongs to the host, where ``thickness=6`` means six Yee cells,
+or 12 mm.
+
+A shielded guide inside the subgrid can also use the :ref:`eigenmode port <dgtd-eigenmode-port>`.
+Add the band, port and excitation to the subgrid. Point the port normal into
+the device. Use ``EigenmodePort(..., matched=True)`` to generate the
+feed extension and its absorber. Use ``matched=False`` to leave the
+physical feed intact. To change guide settings, pass a dictionary on
+the subgrid port, for example ``matched={"length_cells": 40}``. DGTD
+subgrids reject separate ``VirtualWaveguide`` declarations. Their use
+on a Yee grid is deprecated and will end in gprMax 5.0.
+
+Native rational loads also belong to the subgrid. Add
+``NetworkTerminal`` at the DG gap and select its admittance with
+``network_id``. A model declared on the Yee host is available to its DGTD subgrid.
+The source and receiver use the modal fields on the DG triangles. With
+``element_order="auto"`` the aperture order is one on a P1 subgrid and two
+on P2 through P4 subgrids. Set ``element_order="match"`` on the port to
+follow the subgrid order. The same ``symmetry`` and ``mode_polarizations``
+options apply as in a standalone DGTD domain. A port inherits the full
+DG face geometry at every field order. The Yee host exchanges fields
+with the subgrid at the box faces. Read the modal datasets under
+``dgtd/eigenmode_ports/portN`` and the tracking diagnostics under
+``dgtd/eigenmode_ports/portN/modal_basis``.
+
+Read the feed response
+----------------------
+
+The coupled run writes one HDF5 file, ``dgtd_subgrid.h5``. The
+``dgtd`` group identifies the host and field order and contains the
+measurements made inside the subgrid. The example below reads the seven
+requested reflection samples and checks the dimensions of the angular cut.
+
+.. code-block:: python
+
+   import h5py
+   import numpy as np
+
+   with h5py.File("dgtd_subgrid.h5") as out:
+       subgrid = out["dgtd"]
+       print(subgrid.attrs["yee_host"], subgrid.attrs["order"])
+       port = subgrid["eigenmode_ports/port1"]
+       frequency = port["frequency"][:]
+       valid = port["power_wave_valid_S"][0, :].astype(bool)
+       keep = valid & (frequency >= 3e9) & (frequency <= 6e9)
+       s11 = port["S"][0, :][keep]
+       print(np.column_stack((frequency[keep] / 1e9, 20 * np.log10(abs(s11)))))
+       cut = subgrid["ntff/box/frequency/ff/far_field/cut"]
+       print(cut["fields/Etheta"].shape)
+
+Plot the radiation pattern as in :ref:`dgtd-read-monopole`, using the transform
+under ``subgrid["ntff/box/frequency/ff"]``.
+
+The geometry-only mesh shows the physical device. A solved model
+with a matched eigenmode port also records the generated elements in
+``dgtd/matched_guides/portN``. To drive several ports in turn, place the
+port definitions and excitation on one subgrid and use ``EigenmodeStudy``
+as in :doc:`DGTD`. Give each requested transform a distinct ID. Embedded
+patterns can come from the DG monitor or from a host monitor between the
+exterior layer and the PML. A closed host surface measuring radiation
+from a DG source must enclose the entire subgrid, including when Gmsh
+supplies the box bounds.
+
+.. _dgtd-subgrid-horn:
+
+Measure a horn inside the subgrid
+---------------------------------
+
+Preview the two meshes before running the 3D model. The horn flare
+should fit inside the DGTD box and the outer Yee grid must have room
+for the absorber.
+
+.. code-block:: console
+
+   python -m examples.dgtd_subgrid.horn.dgtd_horn --hybrid --geometry-only --output runs/horn/preview
+   python -m examples.dgtd_subgrid.horn.plot_mesh runs/horn/preview.dgtd.vtkhdf
+
+.. figure:: ../../examples/dgtd_subgrid/horn/figures/mesh.png
+   :alt: Coupled horn mesh preview showing host, subgrid interface and horn walls
+
+   In the horn preview, check that the aperture and walls are inside the
+   DGTD box and that the exterior grid has room for its absorber.
+
+The WR-90 horn example uses a matched port and records radiation on
+the DG mesh. Add ``--yee-ntff`` for an exterior Yee Ramahi monitor or
+``--yee-ntff equivalent-current`` for the Yee equivalent-current transform.
+
+.. code-block:: console
+
+   python -m examples.dgtd_subgrid.horn.dgtd_horn --hybrid --gpu 0 --output horn_hybrid
+   python -m examples.dgtd_subgrid.horn.dgtd_horn --hybrid --metal --output horn_hybrid_metal
+   python -m examples.dgtd_subgrid.horn.dgtd_horn --hybrid --copper --integrator lts-verlet --gpu 0 --output horn_copper
+
+For finite wall conductivity, register a surface impedance on the
+subgrid and map a physical surface to it. For example, pair
+``GmshGeometry(..., boundaries={"metal": "copper"})`` with
+
+.. code-block:: python
+
+   subgrid.add(g.SurfaceImpedance(id="copper", preset="copper",
+                                  fit_frequency_range=(1e9, 10e9), fit_order=3))
+
+The resulting fitted wall history advances with the DG fields.
+The horn's ``--copper`` option applies a four-pole fit over 8–12 GHz
+to the flare, the guide and its virtual extension. The six box faces
+retain their Yee coupling. In this lossy guide, read
+``coefficient_valid_S`` for a complex amplitude comparison. Check
+``power_wave_valid_S`` separately before using a squared magnitude
+as a power fraction. At frequencies where the guide fails this check,
+gain and efficiency are stored as ``NaN``. The radiation pattern and
+directivity remain available. See :doc:`impedance_surfaces` for the
+fitting controls.
+
+.. _dgtd-subgrid-plane-wave:
+
+Illuminating a DGTD subgrid with a plane wave
+=============================================
+
+Add the waveform and plane wave to the **Yee scene**. Enclose the
+subgrid in the total-field region and keep the injection surfaces clear
+of the box and its exterior layer. On a 162 mm host with 3 mm cells and a DG box
+from 54 to 108 mm, for example, these commands place the injection faces
+at 30 and 132 mm.
+
+.. code-block:: python
+
+   scene.add(g.Waveform(wave_type="ricker", amp=1, freq=3.5e9, id="pulse"))
+   scene.add(g.DiscretePlaneWaveAxial(p1=(0.030,) * 3, p2=(0.132,) * 3,
+                                      axis="x", psi=90, waveform_id="pulse"))
+
+A Yee monitor outside the total-field/scattered-field box can sample the
+scattered field directly. Normalize the radar cross section (RCS) with
+the incident plane-wave spectrum.
+
+You can also place a TF/SF source inside the DG region with
+``subgrid.add(g.DiscretePlaneWaveAngles(...))``. Set the injection box
+inside the coupling boundary. The DG elements inside this box then carry
+the total field. Its scattered field propagates outward through the DG
+elements and into the Yee host. A native NTFF surface between the TF/SF
+box and the coupling boundary can record ``outputs=["rcs"]`` directly.
+The angles, polarization, material and meshing requirements are the same
+as for the :ref:`standalone source <dgtd-scattered-plane-wave>`.
+
+Measure a PEC sphere from the Yee grid
+--------------------------------------
+
+The sphere example places the monitor outside the DGTD box.
+Run the coupled model and plot both principal planes using the same
+Mie reference as the :ref:`standalone calculation <dgtd-sphere>`.
+
+.. code-block:: console
+
+   python -m examples.dgtd_subgrid.pec_sphere.run_dgtd --output runs/coupled_sphere
+   python -m examples.dgtd.pec_sphere.plot_rcs runs/coupled_sphere/dgtd_subgrid_p2.h5
+
+.. figure:: ../../examples/dgtd_subgrid/pec_sphere/figures/rcs.png
+   :alt: Two cuts measured in the surrounding Cartesian mesh
+
+   The subgrid calculation measures on the Yee grid. Its error includes
+   propagation through the coupling surface and the host grid.
+
+Vary the order and matching profile
+-----------------------------------
+
+The following studies require a source checkout. Keep the host and
+measurement surface fixed when changing the patch.
+
+The order study compares P1 through P4 against Mie theory. LTS-Verlet
+keeps the shared electric edges on the fine clock. Each run starts from
+the coarse preset and requests one automatic refinement pass. The
+selected meshes can differ between runs. The driver records the pilot
+decision, curved element count, time tiers, RCS errors and timing in
+``manifest.json``. Use a new output directory for each comparison.
+
+.. code-block:: console
+
+   python -m testing.dgtd.pec_sphere.run_orders --modes subgrid --gpu 0 --output runs/subgrid_pec_sphere/orders
+   python -m testing.dgtd.pec_sphere.run_orders --modes subgrid --linear-controls --output runs/subgrid_pec_sphere/cpu
+   python -m testing.dgtd.pec_sphere.plot_orders --mode subgrid --runs runs/subgrid_pec_sphere/orders runs/subgrid_pec_sphere/cpu --output runs/subgrid_pec_sphere/figures
+
+.. figure:: ../../testing/dgtd/subgrid_pec_sphere/figures/orders.png
+   :alt: Error against Mie theory and the distribution of local steps for the DGTD subgrid
+
+   P2/Q2 achieved the lowest band RMS error (0.879%) in the subgrid
+   sweep. The subgrid results include propagation on the Yee grid
+   and transmission through the interface. Each run allowed four
+   levels, and the meshes used two.
+
+.. figure:: ../../testing/dgtd/subgrid_pec_sphere/figures/geometry.png
+   :alt: Error and production solve times for linear and automatic geometry
+
+   With P2 fields, switching from Q1 to automatic geometry reduced the
+   error from 5.216% to 0.879%. The refinement pilot chose different
+   meshes for the two geometries. CPU and CUDA timings come from single
+   runs on a shared machine.
+
+For the :ref:`standalone order study <dgtd-sphere-orders>` in
+``examples/dgtd/pec_sphere``, use ``--modes standalone subgrid`` to
+exercise both domains with automatic local time stepping. Omit
+``--gpu 0`` in either study to use OpenMP.
+
+The separate PEC sphere matching benchmark compares all five settings and a
+3:1 refined Yee subgrid against Mie theory. All six runs use a 2.5 mm
+Yee host at full Courant, the same plane wave and the same observation
+cuts. Run the sweep in a fresh directory. Omit ``--gpu 0`` to use the CPU.
+
+.. code-block:: console
+
+   python -m testing.dgtd.subgrid_pec_sphere.run_matching --gpu 0 --output runs/subgrid_pec_sphere/matching
+   python -m testing.dgtd.subgrid_pec_sphere.plot --runs runs/subgrid_pec_sphere/matching --output runs/subgrid_pec_sphere/matching
+
+.. figure:: ../../testing/dgtd/subgrid_pec_sphere/figures/comparison.png
+   :alt: Angular and band RMS errors for each matching setting, with H-plane RCS and its difference from Mie theory.
+
+   LTS-Verlet comparison for a 16 mm radius PEC sphere.
+   Each frequency uses 61
+   angles in each of two planes. The relative error uses linear RCS.
+   The lower panels show the H-plane cut and its error in dB.
+
+All five pilots selected the same P2/Q2 mesh. Of its 1,372 tetrahedra,
+489 were curved. LTS-Verlet advanced 404 electric elements at the fine
+step and 968 at twice that step. The RMS of the seven angular
+errors from 2 to 5 GHz fell from 2.162% with ``"none"`` to 1.170% with
+``"compact"``, 0.879% with ``"broadband"`` and 0.843% with
+``"broadband-phase"``. The separate ``"auto"`` run selected
+``"broadband"`` and reproduced its RCS at every sampled angle and
+frequency. The 3:1 refined Yee subgrid gave 9.121% RMS error.
+
+For a dielectric Mie comparison, run the DGTD driver with
+``--dielectric 4 --conductivity 0.1`` for a conductive sphere, or
+``--dielectric 2 --debye 2 40`` for a sphere with a Debye increment of
+2 and relaxation time of 40 ps. The plotter reads the constitutive law
+from the HDF5 file. Use a separate directory for each material.
+
+.. code-block:: console
+
+   python -m examples.dgtd_subgrid.pec_sphere.run_dgtd --gpu 0 --dielectric 2 --debye 2 40 --output runs/subgrid_pec_sphere/debye
+   python -m testing.dgtd.subgrid_pec_sphere.plot --runs runs/subgrid_pec_sphere/debye --output runs/subgrid_pec_sphere/debye
+
+In the archived dielectric tests with P2 fields on 2,916 straight-sided
+tetrahedra, the band RMS errors with uniform
+Verlet were 5.444% for the conductive case and 5.932% for the Debye
+case. With two-level LTS-Verlet on the same meshes, they were 6.595% and
+7.365%, respectively. The relative differences in complex far fields
+between the two time integrators were 0.557% and 0.754%.
+
+.. _dgtd-subgrid-ringdown:
+
+Field energy after the source switches off
+==========================================
+
+Use a source checkout for the stability studies in this section.
+Run the commands from the directory containing ``testing/``.
+
+A short pulse excites a 60 mm closed PEC cavity. After the source
+switches off, the fields repeatedly cross the subgrid boundary.
+A sphere of radius 6 mm inside a 24 mm DGTD box exercises the curved
+operators and broadband interface. The default refinement pilot retained
+the coarse mesh of 1,674 P2/Q2 tetrahedra. Of these, 367 were
+curved. LTS-Verlet used 40 fine steps per full-Courant Yee step.
+
+.. code-block:: console
+
+   python -m testing.dgtd.subgrid_stability.run_orders --gpu 0 --orders 2 --steps 50000 --interval 100 --output runs/cavity_sphere
+   python -m testing.dgtd.subgrid_stability.plot_orders --runs runs/cavity_sphere --output runs/cavity_sphere
+
+.. figure:: ../../testing/dgtd/subgrid_stability/figures/sphere_energy.png
+   :alt: Field energy and discrete invariant in the cavity with a curved sphere
+
+   The field energy oscillates after the pulse. The peak sampled
+   relative deviation of the corrected invariant from the 2–6 ns median
+   was :math:`8.99\times 10^{-15}` over 50,000 host steps.
+   Each panel uses its own median and vertical scale.
+
+Vacuum cavity with different interface settings
+-----------------------------------------------
+
+The archived cavity study compares all five interface settings at full
+Courant on the same mesh of 384 P2 tetrahedra. The vacuum box spans
+eight host cells along each axis, so the phase correction acts at
+full strength. Each run checks the field energy and the time-discrete
+invariant. The invariant includes the step-size correction.
+
+.. code-block:: console
+
+   python -m testing.dgtd.subgrid_stability.run_matching --gpu 0 --output runs/subgrid_stability/matching
+   python -m testing.dgtd.subgrid_stability.plot --matching --runs runs/subgrid_stability/matching --output runs/subgrid_stability/matching
+
+.. figure:: ../../testing/dgtd/subgrid_stability/figures/stability_matching.png
+   :alt: Changes in field energy and the discrete invariant in a full-Courant vacuum cavity for each matching profile.
+
+   Each profile ran for 50,000 host steps (288.875 ns) in double
+   precision on CUDA. Both rows show changes relative to the
+   corresponding 2–6 ns median. The separate ``"auto"`` run
+   selected ``"broadband"`` and reproduced its energy record.
+
+From 2 ns onward, the largest sampled relative deviation of the invariant
+was :math:`5.77\times 10^{-15}` across all five runs. For
+``"broadband-phase"``, the monitor includes the projected electric
+and magnetic energies and the deviation reached
+:math:`3.00\times 10^{-15}`. These measurements apply to the closed
+lossless cavity over the recorded interval.
+
+Longer runs with Whitney coupling
+---------------------------------
+
+The archived long runs use the original two-cell box with
+``--interface-matching none``. At
+this width the phase correction would vanish. The first run uses
+vacuum, the second places a 3 mm lossless cube of relative permittivity
+4 inside the DG box, and the third uses a uniform Yee grid in vacuum.
+
+.. code-block:: console
+
+   python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --lts-levels 2
+   python testing/dgtd/subgrid_stability/run_dgtd.py --gpu 0 --lts-levels 2 --loaded
+   python testing/dgtd/subgrid_stability/run_fdtd.py --gpu 0
+   python testing/dgtd/subgrid_stability/plot.py --runs runs/subgrid_stability --output runs/subgrid_stability
+
+.. figure:: ../../testing/dgtd/subgrid_stability/figures/stability_lts.png
+   :alt: Ringdown energy histories for the vacuum and dielectric-loaded cavities.
+
+   The vacuum traces overlap near 0.278 nJ. Circles mark the Yee
+   reference. The dielectric case uses a different pulse and stores
+   about 0.114 nJ. All runs span 500,000 host steps (1.444 µs) in
+   double precision on CUDA.
+
+The field energy counts the DG volume once and clips the Yee dual
+volumes at the subgrid boundary. The maximum sampled relative
+deviation of the invariant from the
+2–6 ns median was :math:`1.33\times 10^{-15}` in vacuum and
+:math:`2.66\times 10^{-15}` with the dielectric.
+In the Yee-only control it was :math:`8.88\times 10^{-16}`. This check
+applies to closed, lossless, nondispersive models with centered fluxes.
+
+The two-level LTS-Verlet run used the longer step on 24 of 168
+tetrahedra in the dielectric case. On these two-cell meshes,
+``--host-courant 1`` activates the exchange filter. The loaded case
+then reached 2.889 µs with maximum deviations of
+:math:`1.67\times 10^{-15}` for Verlet and
+:math:`2.55\times 10^{-14}` for LTS-Verlet. Use a fresh output directory
+for each comparison and pass the same ``--integrator`` to both DGTD
+runs and the plotting script.
+
+To exercise all four levels, add ``--graded`` to the vacuum DGTD
+run. In a full-Courant P2 test, 6, 9, 354 and 33 tetrahedra used
+:math:`h,2h,4h,8h` respectively. Each Yee half step contained 112
+fine steps. Over 50,000 Yee steps (288.875 ns), the maximum relative
+deviation of the invariant was :math:`6.44\times 10^{-15}`.
+The median field energy over the final 4 ns was 0.0333% above
+the 2–6 ns median.

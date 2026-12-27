@@ -1021,7 +1021,7 @@ any dataset outside the copied traces, ``--remove-files`` or
 ``removefiles=True`` raises an error before replacing the destination or
 deleting any input.
 
-For the coupled example in :doc:`dgtd_dipoles`, the following reads both
+For the :ref:`coupled scan <dgtd-coupled-scan>`, the following reads both
 the native probe and the Yee probe.
 
 .. code-block:: python

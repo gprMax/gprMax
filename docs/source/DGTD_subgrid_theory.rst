@@ -10,6 +10,10 @@ grid advances on the host clock. The :doc:`DGTD_subgrid` guide describes
 the geometry and the :doc:`DGTD_theory` chapter defines the nodal
 element operators.
 
+.. contents:: On this page
+   :local:
+   :depth: 1
+
 Interior DG fluxes
 ==================
 
@@ -91,6 +95,20 @@ edges and corners. For related treatments see the mass-compatible
 nonconforming projection of `Kozdon and Wilcox <https://arxiv.org/abs/1410.5746>`_
 and the three-dimensional Yee power balance of `Bekmambetova, Zhang and Triverio
 <https://doi.org/10.1109/TAP.2018.2869617>`_.
+
+.. _dgtd-2d-transfer:
+
+Tangential traces in two dimensions
+===================================
+
+In :ref:`a planar patch <dgtd-2d-coupling>` a side is a line.
+For TM the shared electric field varies linearly between adjacent
+Yee vertices. For TE the component along the side is constant on
+each Yee edge. On a nonmatching mesh each DG edge can overlap several
+Yee intervals. Integrating over the overlaps gives the electric drive
+for the DG elements. The transpose of the same coupling matrix returns
+the magnetic contribution to the Yee update. Using the same intervals
+in both directions preserves the interface power balance.
 
 Time stepping at the subgrid boundary
 =====================================
@@ -729,6 +747,21 @@ matrix is fixed during the run. The magnetic rate becomes
 :math:`r_H-L_Hv` and the current driving the wall memory is the
 trace of the corrected magnetic midpoint. The lift includes magnetic
 conductivity and any coordinate stretch in the port absorber.
+
+.. _dgtd-wall-verlet:
+
+Impedance along a planar edge
+-----------------------------
+
+The :ref:`planar impedance condition <dgtd-wall-theory>` relates
+the tangential electric field to the surface current at each edge
+quadrature point.
+
+In a coupled solve, each Verlet magnetic half step evaluates the current
+and wall state at its midpoint. A local linear solve includes all
+impedance edges of the same triangle and its magnetic conductivity.
+Local time stepping places those triangles and their immediate neighbours
+on the finest tier so the history advances once per magnetic half step.
 
 Plane waves and modal ports
 ============================
