@@ -30,31 +30,38 @@ reflection and transmission from 4 to 6 GHz. Port 1 drives mode 1. Port 2
 is a passive matched load. Both ports measure modes 1 and 2 at 21
 frequencies during the same run.
 
+Place the two port planes **exactly at the dielectric discontinuities**.
+The core starts at x = 30 mm and ends at x = 270 mm. Both ports face
+into the slab. A five-cell perfectly matched layer (PML) surrounds all
+four sides of the main grid. Air separates the core from every PML.
+
 **Matching is automatic.** Just set ``matched=True`` on each port.
-gprMax builds each
-auxiliary grid from the port cross-section, couples it to the main grid
-and adds its absorbing layer. It also places the launch plane inside
-the guide for the excited port.
+gprMax samples the cross-section on the device side of the port, builds
+a separate uniform guide, couples it to the main grid and adds its own
+absorber. It also places the launch plane inside the driven guide.
 
 .. figure:: ../../images_shared/straight_waveguide_geometry.png
-   :alt: The main grid contains a dielectric slab between the driven port at x = 0 and the passive port at x = 240 mm. The pulse travels to the right.
+   :alt: A finite dielectric slab in air. The two matched ports coincide with the slab ends at x = 30 and 270 mm. A PML surrounds the main grid on all four sides.
    :width: 100%
 
-   **Main grid.** The pulse travels through the 20 mm dielectric core
-   from port 1 (orange) to port 2 (green). The main grid has absorbing
-   layers only at the top and bottom, leaving both port faces clear.
+   **Main grid.** The orange and green lines mark the matched port planes.
+   The core ends 25 mm before the left and right PMLs and stays 35 mm
+   from the top and bottom PMLs. The pulse travels from left to right.
 
 .. figure:: ../../images_shared/straight_waveguide_auxiliary.png
    :alt: Two separate auxiliary grids measured from their port planes. The left grid launches the pulse 12 mm behind port 1. The right grid receives it at port 2. A PML terminates each outer end.
    :width: 100%
 
-   **Auxiliary grids.** gprMax creates both when you enable matching.
-   Each coloured line
-   corresponds to the same port in the main grid above. Distance is zero
-   at the port and increases outwards. The dashed line marks the automatic
-   launch plane. Both guides use the default 30 cells, including 12 cells
-   of perfectly matched layer (PML). These dimensions are shown for
-   reference. You only define the main grid, ports and excitation.
+   **Auxiliary grids.** Distance starts at each coloured port plane and
+   increases outwards. The dashed line marks the automatic launch plane.
+   Each guide has 30 cells including 12 PML cells by default. These grids
+   have their own storage. The air beyond the slab ends on the main grid
+   stays in place.
+
+The port planes replace the two open ends with matched continuations.
+The measured S11 therefore tests the match of the uniform guide. To
+measure reflection from a physical dielectric end in air, leave that
+end open and place the measurement plane inside the uniform guide.
 
 Run this 2D TM model in a writable directory with gprMax installed.
 
@@ -66,17 +73,17 @@ Run this 2D TM model in a writable directory with gprMax installed.
 
    scene = g.Scene()
    scene.add(g.DomainMode("TM"))
-   scene.add(g.Domain((0.24, 0.10, inf)))
+   scene.add(g.Domain((0.30, 0.10, inf)))
    scene.add(g.Discretisation((0.001,) * 3))
-   scene.add(g.PMLThickness(thickness=(0, 5, 0, 0, 5, 0)))  # Main grid only
+   scene.add(g.PMLThickness(thickness=(5, 5, 0, 5, 5, 0)))  # Main grid only
    scene.add(g.TimeWindow(time=5e-9))
    scene.add(g.Material(er=9, se=0, mr=1, sm=0, id="slab_core"))
    scene.add(g.Box(
-       p1=(0, 0.04, 0), p2=(0.24, 0.06, inf), material_id="slab_core",
+       p1=(0.03, 0.04, 0), p2=(0.27, 0.06, inf), material_id="slab_core",
    ))
 
    scene.add(g.EigenmodeBand(id="band", fmin=4e9, fmax=6e9, points=21))
-   for port, x, direction in [(1, 0, "+"), (2, 0.24, "-")]:
+   for port, x, direction in [(1, 0.03, "+"), (2, 0.27, "-")]:
        scene.add(g.EigenmodePort(
            port=port, p1=(x, 0.005, 0), p2=(x, 0.095, inf),
            direction=direction, modes=(1, 2), anchors="auto",
@@ -100,7 +107,7 @@ Run this 2D TM model in a writable directory with gprMax installed.
 **Read the result.** The script reports mode-1 reflection (S11) and
 transmission (S21) over the whole band. A uniform guide should transmit
 nearly all the incident power. In a single-precision CPU run, S21 stayed
-within 0.00005 dB of zero and S11 peaked at −94.85 dB. Small reflections
+within 0.000061 dB of zero and S11 peaked at −94.72 dB. Small reflections
 are sensitive to mesh spacing, recording time and the termination.
 
 **Follow the pulse.** ``waveform="auto"`` creates a broadband pulse for
@@ -378,7 +385,7 @@ EigenmodePort arguments
 .. code-block:: python
 
    gprMax.EigenmodePort(
-       port=1, p1=(0, 0.005, 0), p2=(0, 0.095, float("inf")),
+       port=1, p1=(0.03, 0.005, 0), p2=(0.03, 0.095, float("inf")),
        direction="+", modes=(1, 2), anchors="auto", plot_fields=None,
        tracking="auto", matched=True,
    )
@@ -450,8 +457,8 @@ Hash command: #eigenmode_port
 
 .. code-block:: none
 
-   #eigenmode_port: 1 0 0.005 0 0 0.095 inf + 1,2 auto matched=true
-   #eigenmode_port: 2 0.24 0.005 0 0.24 0.095 inf - 1,2 auto matched=true
+   #eigenmode_port: 1 0.03 0.005 0 0.03 0.095 inf + 1,2 auto matched=true
+   #eigenmode_port: 2 0.27 0.005 0 0.27 0.095 inf - 1,2 auto matched=true
 
 Use ``inf`` for an invariant extent and comma-separated mode indices such as
 ``1,2``. Specify ``auto`` or space-separated modal anchor frequencies. The
@@ -1390,7 +1397,7 @@ Example 1: a broadband pulse between matched ports
 
 This version of the :ref:`first two-port model <eigenmode-first-model>`
 adds three point receivers and twelve field snapshots. The two matched
-ports at x = 0 and 240 mm provide the modal measurements. The receivers
+ports at x = 30 and 270 mm provide the modal measurements. The receivers
 and snapshots show where the pulse travels.
 
 ``Snapshot(..., fileext=".h5")`` requests the HDF5 field arrays consumed by
@@ -1418,7 +1425,7 @@ power-wave checks for both modes.
    :width: 85%
 
    Mode 1 transmits through the uniform guide. The strongest reflection
-   was −94.85 dB. The two mode-2 traces range from about −189 to −150 dB.
+   was −94.72 dB. The two mode-2 traces range from about −168 to −143 dB.
    At these levels numerical noise can dominate. The lower panel shows
    how the 40 modal solves at port 1 relate to the 21 measured frequencies.
 
@@ -1426,9 +1433,9 @@ power-wave checks for both modes.
    :alt: Three receiver traces and twelve Ez field snapshots show the broadband pulse crossing the guide between matched ports.
    :width: 100%
 
-   The pulse reaches the receivers at x = 80, 140 and 200 mm in turn.
-   The snapshots show the main grid between port 1 (orange) and port 2
-   (green). The pulse exits into the matched guide at port 2.
+   The pulse reaches the receivers at x = 110, 170 and 230 mm in turn.
+   The snapshots show the full main grid. The orange and green lines
+   mark the slab ends. The pulse exits into the matched guide at port 2.
 
 Try ``mode=2`` in the excitation, or refine the mesh and compare S11/S21.
 Temporarily requesting ``modes=(1, 2, 3, 4)`` exposes artificial aperture box

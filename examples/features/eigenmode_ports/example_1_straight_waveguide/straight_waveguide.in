@@ -1,35 +1,35 @@
 #title: Example 1 - broadband transmission between two matched eigenmode ports
 
 #domain_mode: TM
-#domain: 0.24 0.10 inf
+#domain: 0.30 0.10 inf
 #dx_dy_dz: 0.001 0.001 0.001
 #time_window: 5e-9
-## The matched ports supply their own absorbers in x. Keep PML only in y.
-#pml_cells: 0 5 0 0 5 0
+## PML surrounds the main grid. Air separates the core from all four sides.
+#pml_cells: 5 5 0 5 5 0
 
 #material: 9 0 1 0 slab_core
 
-#box: 0 0.04 0 0.24 0.06 inf slab_core
+#box: 0.03 0.04 0 0.27 0.06 inf slab_core
 
-## The apertures include 35 mm of air on each side of the 20 mm core.
+## Each port sits at a core end. Its aperture includes 35 mm of air on either side of the core.
 ## Both ports monitor two modes. Only the left port launches a pulse.
 #eigenmode_band: eigenmode_band 4e9 6e9 21
-#eigenmode_port: 1 0 0.005 0 0 0.095 inf + 1,2 auto matched=true
-#eigenmode_port: 2 0.24 0.005 0 0.24 0.095 inf - 1,2 auto matched=true
+#eigenmode_port: 1 0.03 0.005 0 0.03 0.095 inf + 1,2 auto matched=true
+#eigenmode_port: 2 0.27 0.005 0 0.27 0.095 inf - 1,2 auto matched=true
 #eigenmode_excitation: 1 1 auto y
-#rx: 0.08 0.05 inf
-#rx: 0.14 0.05 inf
-#rx: 0.20 0.05 inf
+#rx: 0.11 0.05 inf
+#rx: 0.17 0.05 inf
+#rx: 0.23 0.05 inf
 
-#snapshot: 0 0 0 0.24 0.10 inf 0.001 0.001 0.001 8.5e-10 straight_waveguide_850ps.h5
-#snapshot: 0 0 0 0.24 0.10 inf 0.001 0.001 0.001 1.1e-9 straight_waveguide_1100ps.h5
-#snapshot: 0 0 0 0.24 0.10 inf 0.001 0.001 0.001 1.35e-9 straight_waveguide_1350ps.h5
-#snapshot: 0 0 0 0.24 0.10 inf 0.001 0.001 0.001 1.6e-9 straight_waveguide_1600ps.h5
-#snapshot: 0 0 0 0.24 0.10 inf 0.001 0.001 0.001 1.9e-9 straight_waveguide_1900ps.h5
-#snapshot: 0 0 0 0.24 0.10 inf 0.001 0.001 0.001 2.2e-9 straight_waveguide_2200ps.h5
-#snapshot: 0 0 0 0.24 0.10 inf 0.001 0.001 0.001 2.5e-9 straight_waveguide_2500ps.h5
-#snapshot: 0 0 0 0.24 0.10 inf 0.001 0.001 0.001 2.8e-9 straight_waveguide_2800ps.h5
-#snapshot: 0 0 0 0.24 0.10 inf 0.001 0.001 0.001 3.1e-9 straight_waveguide_3100ps.h5
-#snapshot: 0 0 0 0.24 0.10 inf 0.001 0.001 0.001 3.4e-9 straight_waveguide_3400ps.h5
-#snapshot: 0 0 0 0.24 0.10 inf 0.001 0.001 0.001 3.65e-9 straight_waveguide_3650ps.h5
-#snapshot: 0 0 0 0.24 0.10 inf 0.001 0.001 0.001 4.2e-9 straight_waveguide_4200ps.h5
+#snapshot: 0 0 0 0.30 0.10 inf 0.001 0.001 0.001 8.5e-10 straight_waveguide_850ps.h5
+#snapshot: 0 0 0 0.30 0.10 inf 0.001 0.001 0.001 1.1e-9 straight_waveguide_1100ps.h5
+#snapshot: 0 0 0 0.30 0.10 inf 0.001 0.001 0.001 1.35e-9 straight_waveguide_1350ps.h5
+#snapshot: 0 0 0 0.30 0.10 inf 0.001 0.001 0.001 1.6e-9 straight_waveguide_1600ps.h5
+#snapshot: 0 0 0 0.30 0.10 inf 0.001 0.001 0.001 1.9e-9 straight_waveguide_1900ps.h5
+#snapshot: 0 0 0 0.30 0.10 inf 0.001 0.001 0.001 2.2e-9 straight_waveguide_2200ps.h5
+#snapshot: 0 0 0 0.30 0.10 inf 0.001 0.001 0.001 2.5e-9 straight_waveguide_2500ps.h5
+#snapshot: 0 0 0 0.30 0.10 inf 0.001 0.001 0.001 2.8e-9 straight_waveguide_2800ps.h5
+#snapshot: 0 0 0 0.30 0.10 inf 0.001 0.001 0.001 3.1e-9 straight_waveguide_3100ps.h5
+#snapshot: 0 0 0 0.30 0.10 inf 0.001 0.001 0.001 3.4e-9 straight_waveguide_3400ps.h5
+#snapshot: 0 0 0 0.30 0.10 inf 0.001 0.001 0.001 3.65e-9 straight_waveguide_3650ps.h5
+#snapshot: 0 0 0 0.30 0.10 inf 0.001 0.001 0.001 4.2e-9 straight_waveguide_4200ps.h5

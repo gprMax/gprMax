@@ -17,6 +17,8 @@ run the following commands in order. A writable copy of the full
 Open ``example_1_straight_waveguide/`` beside this file. The first command
 plots the port fields and automatic pulse. The second launches mode 1
 at port 1 and measures two modes at each end of a straight guide.
+The ports coincide with the two dielectric discontinuities. Air separates
+the slab from the absorbing layers on all four sides of the main grid.
 Set ``matched=True`` on both ports and gprMax builds and couples the
 auxiliary grids, adds a PML to each and sets up the launch at port 1.
 Use ``anchors="auto"`` for automatic selection of modal solve frequencies.

@@ -611,10 +611,19 @@ def _copy_straight_example(tmp_path, *, modes="1,2", narrow=False):
 
 
 @pytest.mark.parametrize("narrow", [False, True], ids=["matched", "evanescent-guard"])
-def test_straight_example_auto_ports_share_broadband_anchors(tmp_path, narrow):
+def test_straight_example_auto_ports_share_broadband_anchors(tmp_path, narrow, monkeypatch):
     inputfile = _copy_straight_example(tmp_path, narrow=narrow)
     outputfile = tmp_path / "straight_shared_anchors"
 
+    grids = []
+    original_build = FDTDGrid.build
+
+    def capture_grid(grid):
+        original_build(grid)
+        if grid.virtual_waveguide_specs:
+            grids.append(grid)
+
+    monkeypatch.setattr(FDTDGrid, "build", capture_grid)
     gprMax.run(
         inputfile=inputfile,
         n=1,
@@ -622,10 +631,21 @@ def test_straight_example_auto_ports_share_broadband_anchors(tmp_path, narrow):
         hide_progress_bars=True,
     )
 
+    (grid,) = grids
+    assert tuple(grid.pmls["thickness"].values()) == (5, 5, 0, 5, 5, 0)
+    assert all(grid.virtual_waveguide_specs[i].matched for i in (1, 2))
+    materials = {material.ID: material.numID for material in grid.materials}
+    # Air lies behind each abrupt slab end. The matched port samples the
+    # device-side dielectric for Ez on that plane, without averaging in air.
+    expected = np.full((300, 100), materials["free_space"])
+    expected[30:270, 40:60] = materials["slab_core"]
+    np.testing.assert_array_equal(grid.solid[:, :, 0], expected)
+    assert np.all(grid.ID[grid.IDlookup["Ez"], [30, 270], 50, 0] == materials["slab_core"])
+
     with h5py.File(outputfile.with_suffix(".h5"), "r") as output:
         port1 = output["eigenmode_ports/port1"]
         port2 = output["eigenmode_ports/port2"]
-        assert (port1.attrs["PlaneIndex"], port2.attrs["PlaneIndex"]) == (0, 240)
+        assert (port1.attrs["PlaneIndex"], port2.attrs["PlaneIndex"]) == (30, 270)
         assert (port1.attrs["Direction"], port2.attrs["Direction"]) == ("+", "-")
         assert port1.attrs["ResolvedAnchorPolicy"] == "auto_broadband"
         expected_policy = "auto_mixed_mode_policies" if narrow else "auto_broadband"

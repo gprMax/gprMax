@@ -23,9 +23,10 @@ PML and sets up the launch inside the guide at port 1. Both ports use
 
 .. figure:: ../../images_shared/straight_waveguide_geometry.png
     :width: 700 px
-    :alt: A straight slab between matched ports at x = 0 and 240 mm.
+    :alt: A dielectric slab in air. Matched ports sit at the discontinuities at x = 30 and 270 mm.
 
-    The pulse travels from port 1 to port 2 across the main grid.
+    Air separates the slab from all four main-grid PMLs. The pulse
+    travels from port 1 to port 2.
     See the :ref:`first two-port model <eigenmode-first-model>` for
     the auxiliary guides attached to these planes.
 

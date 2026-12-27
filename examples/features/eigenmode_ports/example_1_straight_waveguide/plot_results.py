@@ -36,24 +36,35 @@ def _pulse(ax, start, end, label):
 
 
 def plot_geometry(path: Path):
-    """Show the user-defined main grid and its two port reference planes."""
-    fig, ax = plt.subplots(figsize=(10.8, 5.1), layout="constrained")
-    ax.add_patch(Rectangle((0, 40), 240, 20, facecolor=CORE))
+    """Draw just the main grid, with both matched planes at the ends of the slab."""
+    fig, ax = plt.subplots(figsize=(11.5, 4.55), layout="constrained")
+    ax.add_patch(Rectangle((30, 40), 240, 20, facecolor=CORE))
     for y in (0, 95):
-        ax.add_patch(Rectangle((0, y), 240, 5, facecolor=PML))
-        ax.text(120, y + 2.5, "Transverse PML", ha="center", va="center", fontsize=9, color=INK)
+        ax.add_patch(Rectangle((0, y), 300, 5, facecolor=PML))
+        ax.text(150, y + 2.5, "PML", ha="center", va="center", fontsize=9, color=INK)
+    for x in (0, 295):
+        ax.add_patch(Rectangle((x, 5), 5, 90, facecolor=PML))
+        ax.text(x + 2.5, 50, "PML", ha="center", va="center", rotation=90, fontsize=9, color=INK)
 
-    for x, color, label, align in (
-        (0, ORANGE, "Port 1   ·   driven", "left"),
-        (240, GREEN, "Port 2   ·   passive", "right"),
+    for x, color, label, gap_center in (
+        (30, ORANGE, "Port 1   ·   driven", 17.5),
+        (270, GREEN, "Port 2   ·   passive", 282.5),
     ):
-        ax.plot([x, x], [5, 95], color=color, lw=4, solid_capstyle="butt", clip_on=False, zorder=4)
-        ax.text(x, 105, label, ha=align, color=color, weight="bold")
+        ax.plot([x, x], [5, 95], color=color, lw=3.5, solid_capstyle="butt")
+        ax.text(x, 106, label, ha="center", color=color, weight="bold")
+        ax.text(gap_center, 50, "Air", ha="center", va="center", color=INK)
+        ax.annotate(
+            "",
+            (gap_center + 12.5, 30),
+            (gap_center - 12.5, 30),
+            arrowprops={"arrowstyle": "<->", "color": INK},
+        )
+        ax.text(gap_center, 23, "25 mm", ha="center", color=INK, fontsize=9)
 
-    ax.text(120, 105, "Main grid", ha="center", color=INK, weight="bold")
-    ax.text(120, 76, "Air cladding", ha="center", color=INK)
+    ax.text(150, 106, "Main grid", ha="center", color=INK, weight="bold")
+    ax.text(150, 76, "Air cladding", ha="center", color=INK)
     ax.text(
-        59,
+        90,
         50,
         r"Dielectric core, $\varepsilon_r = 9$",
         ha="center",
@@ -61,15 +72,15 @@ def plot_geometry(path: Path):
         color=INK,
         weight="bold",
     )
-    _pulse(ax, 112, 222, "4–6 GHz pulse")
-    ax.annotate("", (100, 40), (100, 5), arrowprops={"arrowstyle": "<->", "color": INK})
-    ax.text(104, 22.5, "35 mm of air", va="center", color=INK)
+    _pulse(ax, 150, 252, "4–6 GHz pulse")
+    ax.annotate("", (130, 40), (130, 5), arrowprops={"arrowstyle": "<->", "color": INK})
+    ax.text(134, 22.5, "35 mm of air", va="center", color=INK)
     ax.set(
-        xlim=(0, 240),
+        xlim=(0, 300),
         ylim=(0, 100),
         xlabel="x (mm)",
         ylabel="y (mm)",
-        xticks=[0, 60, 120, 180, 240],
+        xticks=[0, 30, 90, 150, 210, 270, 300],
         yticks=[0, 20, 40, 60, 80, 100],
     )
     ax.set_aspect("equal", adjustable="box")
@@ -287,9 +298,9 @@ def plot_field_snapshots(
             interpolation="nearest",
             aspect="equal",
         )
-        axis.plot([0, 0], [5, 95], color=ORANGE, lw=2, clip_on=False)
-        axis.plot([240, 240], [5, 95], color=GREEN, lw=2, clip_on=False)
-        axis.set_xticks([0, 60, 120, 180, 240])
+        axis.plot([30, 30], [5, 95], color=ORANGE, lw=2, clip_on=False)
+        axis.plot([270, 270], [5, 95], color=GREEN, lw=2, clip_on=False)
+        axis.set_xticks([0, 75, 150, 225, 300])
         axis.set_title(f"t = {time_ns:.2f} ns")
         axis.set_xlabel("x (mm)")
         axis.set_ylabel("y (mm)")
