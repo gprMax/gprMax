@@ -43,6 +43,7 @@ args_defaults = {
     "geometry_only": False,
     "geometry_fixed": False,
     "allow_underresolved": False,
+    "strict": False,
     "study": None,
     "write_processed": False,
     "show_progress_bars": False,
@@ -145,6 +146,10 @@ def _existing_input_file(value: str) -> Path:
     return path
 
 
+class _DefaultPrecision(str):
+    """Distinguish an omitted precision from an explicit request for single."""
+
+
 def run(
     scenes=args_defaults["scenes"],
     inputfile=args_defaults["inputfile"],
@@ -156,8 +161,8 @@ def run(
     gpu=args_defaults["gpu"],
     opencl=args_defaults["opencl"],
     metal=args_defaults["metal"],
-    cpu_precision=args_defaults["cpu_precision"],
-    gpu_precision=args_defaults["gpu_precision"],
+    cpu_precision=_DefaultPrecision(args_defaults["cpu_precision"]),
+    gpu_precision=_DefaultPrecision(args_defaults["gpu_precision"]),
     subgrid=args_defaults["subgrid"],
     autotranslate=args_defaults["autotranslate"],
     geometry_only=args_defaults["geometry_only"],
@@ -170,12 +175,16 @@ def run(
     log_file=args_defaults["log_file"],
     log_all_ranks=args_defaults["log_all_ranks"],
     allow_underresolved=args_defaults["allow_underresolved"],
+    strict=args_defaults["strict"],
 ):
     """Entry point for application programming interface (API).
 
     Runs the simulation for the given list of scenes.
 
     Args:
+        strict: if True, reject inactive scene settings on the selected
+            domain. Normally they produce a warning. Automatic numerical
+            settings are reported in either mode.
         scenes: list of complete Scene definitions. A single entry is reused
             for all n runs, equivalently to [scene] * n; it is rebuilt unless
             geometry_fixed=True. A list with multiple entries supplies one
@@ -284,9 +293,17 @@ def run(
             "log_file": log_file,
             "log_all_ranks": log_all_ranks,
             "allow_underresolved": allow_underresolved,
+            "strict": strict,
         }
     )
 
+    args._explicit_precision = {}
+    for key in ("cpu_precision", "gpu_precision"):
+        value = getattr(args, key)
+        if isinstance(value, _DefaultPrecision):
+            setattr(args, key, str(value))
+        else:
+            args._explicit_precision[key] = value
     return run_main(args)
 
 
@@ -430,6 +447,10 @@ def run_main(args):
         log_all_ranks=args.log_all_ranks,
     )
     config.sim_config = config.SimulationConfig(args)
+    if getattr(args, "scenes", None):
+        from .scene_settings import prepare_run
+
+        prepare_run(config.sim_config)
 
     # MPI taskfarm running with (OpenMP/CUDA/OpenCL)
     if config.sim_config.args.taskfarm:

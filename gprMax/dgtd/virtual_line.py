@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .traces2d import port_line
-from .virtual_guide import configurations
+from .virtual_guide import matched_ports
 
 
 @dataclass
@@ -23,15 +23,13 @@ class LineGuide:
 
 def line_guides(objects, mode):
     """Resolve the reference cuts before building or reusing the mesh."""
-    ports = {o.kwargs["port"]: o for o in objects if type(o).__name__ == "EigenmodePort"}
     result = {}
-    for number, (options, length, pml, clearance) in configurations(objects).items():
-        if options.get("open_aperture") or "launch_offset" in options:
-            raise ValueError(
-                "A virtual line guide requires a closed port and sets its launch offset"
-            )
-        a, b, sign = port_line(ports[number], mode)
-        result[number] = tuple(a), tuple(b), sign, length, pml, clearance
+    for port in matched_ports(objects):
+        a, b, sign = port_line(port, mode)
+        spec = port.matched
+        result[spec.port] = (
+            tuple(a), tuple(b), sign, spec.length_cells, spec.pml_cells, spec.source_clearance_cells
+        )
     return result
 
 
@@ -47,11 +45,11 @@ def _reference(mesh, lower, upper, sign, physical):
         (on.sum(axis=1)[:, None] == 2) & ~on & (sign * (xy[..., axis] - a[axis]) > tol)
     )
     if not len(owners):
-        raise ValueError("VirtualWaveguide requires a conformal device-side port edge")
+        raise ValueError("A matched port requires a conformal device-side port edge")
     nodes = mesh.tri_nodes[owners][mesh.bary.T[faces] < 1e-10].reshape(len(owners), -1)
     points = mesh.points[nodes]
     if not np.allclose(points[..., axis], a[axis], rtol=0, atol=tol):
-        raise ValueError("A virtual port needs a straight line aperture")
+        raise ValueError("A matched port needs a straight line aperture")
     nodes = np.take_along_axis(nodes, points[..., t].argsort(axis=1), axis=1)
     order = mesh.points[nodes[:, 0], t].argsort()
     nodes, owners = nodes[order], owners[order]
@@ -60,7 +58,7 @@ def _reference(mesh, lower, upper, sign, physical):
         or abs(mesh.points[nodes[0, 0], t] - a[t]) > tol
         or abs(mesh.points[nodes[-1, -1], t] - b[t]) > tol
     ):
-        raise ValueError("A virtual line aperture must have a complete, conformal partition")
+        raise ValueError("A matched line aperture must have a complete, conformal partition")
     rims = []
     for end in (nodes[0, 0], nodes[-1, -1]):
         # Ignore the wall being replaced, and any wall on the disconnected rear side.
@@ -68,7 +66,7 @@ def _reference(mesh, lower, upper, sign, physical):
         forward = sign * (mesh.points[mesh.edge, axis] - a[axis])
         tags = set(mesh.edge_group[side & (forward.max(axis=1) > tol)])
         if len(tags) != 1 or "yee" in tags:
-            raise ValueError("A virtual line guide needs a unique physical wall at each rim")
+            raise ValueError("A matched line port needs a unique physical wall at each rim")
         rims.append(tags.pop())
     return axis, owners, nodes, tuple(rims)
 
@@ -111,7 +109,7 @@ def attach_virtual_lines(mesh):
         for i, edge in enumerate(nodes[:, [0, -1]]):
             key = tuple(sorted(edge))
             if key in mesh.virtual_seams:
-                raise ValueError("VirtualWaveguide apertures overlap")
+                raise ValueError("Matched port apertures overlap")
             mesh.virtual_seams[key] = (owners[i], start + 2 * i)
         mesh.tri_nodes = np.vstack((mesh.tri_nodes, tri))
         copied = np.tile(np.repeat(owners, 2), length)

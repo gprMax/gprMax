@@ -2,6 +2,8 @@
 
 import numpy as np
 
+from ..convergence import TransientMonitor
+
 
 def _drive_end(ports, waves, times, tolerance, dipoles=()):
     """Latest significant prescribed sample, including propagation across the TF/SF box."""
@@ -39,13 +41,6 @@ def _drive_end(ports, waves, times, tolerance, dipoles=()):
     return end
 
 
-def _relative_change(norm, previous_norm, difference):
-    # Each channel has its own floor at spectral nulls.
-    scale = np.maximum(norm, previous_norm)
-    floor = np.maximum(1e-12 * scale.max(axis=0), np.finfo(float).tiny)
-    return float(np.max(difference / np.maximum(scale, floor)))
-
-
 def _device_current_norms(surface):
     return (
         not getattr(surface, "ksir", False)
@@ -54,7 +49,7 @@ def _device_current_norms(surface):
     )
 
 
-class ConvergenceMonitor:
+class ConvergenceMonitor(TransientMonitor):
 
     def __init__(self, spec, op, backend, ports, waves, ntff, probes, dt, steps, dipoles=()):
         self.spec, self.dt = spec, dt
@@ -202,46 +197,9 @@ class ConvergenceMonitor:
             for name, values in (("J", currents.electric_current), ("M", currents.magnetic_current)):
                 yield ("surface", i, name), (values * w).reshape(len(values), 1, -1)
 
-    def check(self, i, fields):
-        energy = self.energy(fields)
-        self.peak_energy = max(self.peak_energy, energy)
-        residual = energy / self.peak_energy if self.peak_energy else 1.0
-        change, excited = 0.0, False
-        for key, current in self.spectra(i):
-            old = self.previous.get(key)
-            norm = np.linalg.norm(current, axis=-1)
-            excited |= bool(norm.any())
-            if old is None:
-                change = np.inf
-            else:
-                delta = np.linalg.norm(current - old, axis=-1)
-                change = max(change, _relative_change(norm, np.linalg.norm(old, axis=-1), delta))
-            if not np.isfinite(current).all() or not np.isfinite(energy):
-                raise FloatingPointError("Nonfinite DGTD field or spectrum during convergence check")
-            self.previous[key] = current
+    def device_norms(self):
+        """Read reduced surface norms instead of downloading each CUDA phasor."""
         for surface in self.surfaces:
             if _device_current_norms(surface):
                 norms, first = surface.total.norms(surface)
-                norm, old_norm, delta = norms.transpose(2, 0, 1)
-                excited |= bool(norm.any())
-                if first:
-                    change = np.inf
-                else:
-                    change = max(change, _relative_change(norm, old_norm, delta))
-        if not np.isfinite(energy):
-            raise FloatingPointError("Nonfinite DGTD field or spectrum during convergence check")
-        passed = (self.start * self.dt >= self.eligible and excited and self.peak_energy > 0
-                  and residual <= self.spec.energy_tolerance and change <= self.spec.dft_tolerance)
-        self.streak = self.streak + 1 if passed else 0
-        self.history.append((i * self.dt, energy, residual, change, self.streak))
-        self.start = i
-        return self.streak >= self.spec.consecutive
-
-    def write(self, group, steps, count, converged):
-        group.attrs.update(reason="converged" if converged else "time_window", requested_samples=steps,
-                           completed_samples=count, eligible_after_s=self.eligible,
-                           check_interval_s=self.stride * self.dt, consecutive=self.spec.consecutive,
-                           energy_tolerance=self.spec.energy_tolerance, dft_tolerance=self.spec.dft_tolerance)
-        group["frequencies_Hz"] = self.frequencies
-        for j, name in enumerate(("time_s", "field_energy_J", "relative_energy", "relative_dft_change", "consecutive_passes")):
-            group[name] = np.asarray([row[j] for row in self.history])
+                yield (*norms.transpose(2, 0, 1), first)

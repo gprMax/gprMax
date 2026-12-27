@@ -16,7 +16,7 @@ from .hp_selection import _centers
 
 def _receivers(op, objects):
     from gprMax.user_objects.cmds_multiuse import Rx, RxArray
-    from .current_loop import CURRENTS, current_row, loop_size
+    from .current_loop import CURRENTS, current_row, loop_center, loop_size
     from .field_monitors import FieldLocator, array_points
     from .monitors2d import _point
 
@@ -43,7 +43,8 @@ def _receivers(op, objects):
                 width = (3 if planar else 6) * op.n
                 for field in obj.outputs:
                     if field in CURRENTS:
-                        row = current_row(op, points[0], field, lengths, locator=locator)
+                        center = loop_center(obj, points[0], field)
+                        row = current_row(op, center, field, lengths, locator=locator)
                         yield row.indices // width, row.data**2
                 if all(field in CURRENTS for field in obj.outputs):
                     continue

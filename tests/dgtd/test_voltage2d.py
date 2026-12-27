@@ -81,11 +81,9 @@ def _patch(tmp_path, name, resistance, *, gpu=None):
         patch.add(g.EigenmodeBand(id="band", fmin=0.5e9, fmax=11.5e9, points=3))
         patch.add(
             g.EigenmodePort(
-                port=1, p1=(0.055, 0.05, np.inf), p2=(0.055, 0.07, np.inf), direction="+", modes=1
+                port=1, p1=(0.055, 0.05, np.inf), p2=(0.055, 0.07, np.inf), direction="+", modes=1,
+                matched={"length_cells": 17, "pml_cells": 9, "source_clearance_cells": 3},
             )
-        )
-        patch.add(
-            g.VirtualWaveguide(port=1, length_cells=17, pml_cells=9, source_clearance_cells=3)
         )
         patch.add(g.EigenmodeExcitation(port=1, mode=1, waveform="drive"))
     scene.add(patch)
@@ -112,7 +110,7 @@ def _patch(tmp_path, name, resistance, *, gpu=None):
                 assert feed["time_current"][0] > 0
         else:
             assert "dgtd/virtual_guides/port1" in h
-            assert h["dgtd/eigenmode_ports/port1"].attrs["Termination"] == "VirtualWaveguide"
+            assert h["dgtd/eigenmode_ports/port1"].attrs["Termination"] == "Matched"
         return fields
 
 

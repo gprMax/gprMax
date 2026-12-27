@@ -16,6 +16,7 @@ from gprMax import config
 from gprMax.user_objects import cmds_multiuse as multi
 from gprMax.user_objects import cmds_output as output
 
+from . import diagnostics
 from .backends import OpenMP
 from .plane_wave import PLANE_WAVES, PlaneWave, bind_plane_waves
 from .rk4 import RK_A, RK_B, RK_C
@@ -380,8 +381,16 @@ def _coordinator(comm, dims, backend, op, medium, children, pml, h5):
         for request in absorption:
             request.sample(fields, index)
 
+        if bar is not None:
+            bar.update()
+
+    diagnostics.observations(
+        monitors, None, None, dipoles=len(sources.loads if planar else sources),
+        waves=len(incident), ports=0, terminals=0, surfaces=len(radiation.monitors),
+    )
     start = perf_counter()
-    _solve(comm, data, sample, (sparse, counts), (full, volumes))
+    with diagnostics.progress(steps) as bar:
+        _solve(comm, data, sample, (sparse, counts), (full, volumes))
     group.attrs["time_loop_seconds"] = perf_counter() - start
     if not np.isfinite(fields).all():
         raise FloatingPointError("Nonfinite field in distributed DGTD solution")

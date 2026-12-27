@@ -1,7 +1,6 @@
 """Physical mesh, oriented traces, local wave speeds and impedance histories."""
 
 import hashlib
-import importlib.util
 import json
 import subprocess
 import sys
@@ -22,6 +21,7 @@ from gprMax.dispersion import (
 from gprMax.impedance_surfaces import SurfaceImpedanceModel
 from gprMax.materials import DispersiveMaterial
 
+from . import check_mesh_worker, require_gmsh
 from .bulk import BulkMedia, mapped_materials, register_axes
 from .geometry import CurvedElements, geometry_basis
 from .reference import ReferenceTet
@@ -88,8 +88,7 @@ def read_mesh(spec, dl=None, *, materials=(), export=False, targets=None):
 
         return read_mesh_2d(spec, dl=dl, materials=materials, targets=targets)
     register_axes(spec, materials)
-    if importlib.util.find_spec("gmsh") is None:
-        raise ImportError("Install the DGTD extra with python -m pip install 'gprMax[dgtd]'")
+    require_gmsh()
     # Gmsh options, loaded CAD models and the current model are process-global.
     # An input .geo can also Include other files. Leave the caller's session alone.
     with tempfile.TemporaryDirectory() as tmp:
@@ -139,8 +138,7 @@ def read_mesh(spec, dl=None, *, materials=(), export=False, targets=None):
                 text=True,
                 cwd=spec.geometry.parent if spec.geometry else tmp,
             )
-            if result.returncode:
-                raise ValueError(f"Gmsh failed for {spec.geometry}: {result.stderr.strip()}")
+            check_mesh_worker(result, f"Gmsh failed for {spec.geometry or 'native solids'}")
             with np.load(output, allow_pickle=False) as archive:
                 data = dict(archive)
             if export:
@@ -250,7 +248,7 @@ class DGOperator:
             seam = mesh.get("virtual_seams", {}).get(key)
             if seam is not None:
                 if condition == "yee":
-                    raise ValueError("An internal virtual guide cannot replace a Yee coupling face")
+                    raise ValueError("An internal matched port cannot replace a Yee coupling face")
                 if condition not in (None, "pec", "interface"):
                     cap = wall_models.get(condition) if isinstance(condition, str) else condition
                     # An exterior conducting cap is replaced by the port. A
@@ -262,7 +260,7 @@ class DGOperator:
                         or cap.is_pmc
                     ):
                         raise ValueError(
-                            "A virtual port requires an open cut or an exterior conducting end face"
+                            "A matched port requires an open cut or an exterior conducting end face"
                         )
                 for k, f in sides:
                     if k not in seam:

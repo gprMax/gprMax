@@ -1019,6 +1019,11 @@ class EigenmodePortMonitor:
         self.response_type = "driven" if self.is_source else "passive"
 
     def finalise(self, grid):
+        self.result = self.project_waves(grid)
+        return self.result
+
+    def project_waves(self, grid):
+        """Decompose the current DFTs without publishing an intermediate result."""
         nf, nm = self.electric_dft.shape
         complex_dtype = np.dtype(config.sim_config.dtypes["complex"])
         component_epsilon, condition_limit = _coefficient_precision_limits(complex_dtype)
@@ -1095,7 +1100,7 @@ class EigenmodePortMonitor:
             & np.asarray(self.power_matrix_valid, dtype=bool)[np.newaxis, :]
         )
 
-        self.result = EigenmodePortResult(
+        return EigenmodePortResult(
             frequency=self.frequency.copy(),
             incident=incident,
             outgoing=outgoing,
@@ -1103,7 +1108,6 @@ class EigenmodePortMonitor:
             condition_number=condition,
             coefficient_valid=coefficient_valid,
         )
-        return self.result
 
     def write_hdf5(self, base_group):
         group = base_group.create_group(f"eigenmode_ports/port{self.port_index}")

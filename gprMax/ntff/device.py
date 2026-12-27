@@ -97,6 +97,13 @@ class _ComponentRecord:
     inside_index: npt.NDArray[np.int32]
     outside_index: npt.NDArray[np.int32]
     device: Dict[str, object]
+    history_size: int = 0
+    incident_sample: int = -1
+
+    def buffer_size(self, name):
+        # Single-point incident monitors have no outside DFT. Reuse that
+        # slot for the optional time history without another kernel launch.
+        return self.history_size if self.history_size and name == "outside_real" else self.total
 
     @property
     def total(self) -> int:
@@ -167,6 +174,9 @@ class _DeviceKSIRCollector:
                 if reference_index < 0 or reference_index > limits.max:
                     raise ValueError("KSIR incident plane-wave reference index exceeds device " "int32 indexing")
                 component_records = []
+                history_size = monitor.iterations if monitor._incident_samples is not None else 0
+                if history_size > limits.max:
+                    raise ValueError("KSIR incident history exceeds device int32 indexing")
                 indices = np.asarray([reference_index], dtype=np.int32)
                 for axis, component in enumerate(ELECTRIC_COMPONENTS):
                     record = _ComponentRecord(
@@ -177,6 +187,7 @@ class _DeviceKSIRCollector:
                         inside_index=indices,
                         outside_index=indices,
                         device={},
+                        history_size=history_size,
                     )
                     self._allocate(record)
                     record.device["field"] = plane_wave.E_fields_dev[axis]
@@ -211,6 +222,8 @@ class _DeviceKSIRCollector:
         for monitor, records in self.incident_records:
             multiplier = monitor.device_incident_sampling_multiplier(iteration)
             for record in records:
+                if record.history_size:
+                    record.incident_sample = iteration
                 self._accumulate(record, record.device["field"], multiplier)
 
     def observe_magnetic(self, iteration: int) -> None:
@@ -233,7 +246,9 @@ class _DeviceKSIRCollector:
                 dtype=monitor.complex_dtype,
             )
             for axis, record in enumerate(records):
-                inside_real, inside_imag, _, _ = self._download(record)
+                inside_real, inside_imag, outside_real, _ = self._download(record)
+                if record.history_size:
+                    monitor._incident_samples[:, axis] = outside_real
                 incident[:, axis].real = np.asarray(inside_real).reshape(record.shape)[:, 0]
                 incident[:, axis].imag = np.asarray(inside_imag).reshape(record.shape)[:, 0]
             monitor.load_device_incident_electric(incident)
@@ -259,7 +274,7 @@ class CUDAKSIRCollector(_DeviceKSIRCollector):
         record.device["multiplier_real"] = self.gpuarray.empty(record.nfrequencies, self.real_dtype)
         record.device["multiplier_imag"] = self.gpuarray.empty(record.nfrequencies, self.real_dtype)
         for name in ("inside_real", "inside_imag", "outside_real", "outside_imag"):
-            record.device[name] = self.gpuarray.zeros(record.total, self.real_dtype)
+            record.device[name] = self.gpuarray.zeros(record.buffer_size(name), self.real_dtype)
 
     def _accumulate(self, record, field, multiplier) -> None:
         real = np.asarray(multiplier.real, dtype=self.real_dtype)
@@ -284,6 +299,7 @@ class CUDAKSIRCollector(_DeviceKSIRCollector):
             record.device["inside_imag"].gpudata,
             record.device["outside_real"].gpudata,
             record.device["outside_imag"].gpudata,
+            np.int32(record.incident_sample),
             block=(128, 1, 1),
             grid=((record.total + 127) // 128, 1, 1),
         )
@@ -1018,7 +1034,7 @@ class OpenCLKSIRCollector(_DeviceKSIRCollector):
         record.device["multiplier_real"] = self.clarray.empty(self.queue, record.nfrequencies, self.real_dtype)
         record.device["multiplier_imag"] = self.clarray.empty(self.queue, record.nfrequencies, self.real_dtype)
         for name in ("inside_real", "inside_imag", "outside_real", "outside_imag"):
-            record.device[name] = self.clarray.zeros(self.queue, record.total, self.real_dtype)
+            record.device[name] = self.clarray.zeros(self.queue, record.buffer_size(name), self.real_dtype)
 
     def _accumulate(self, record, field, multiplier) -> None:
         # ``multiplier`` is complex, so its ``.real`` and ``.imag`` views
@@ -1048,6 +1064,7 @@ class OpenCLKSIRCollector(_DeviceKSIRCollector):
             record.device["inside_imag"].data,
             record.device["outside_real"].data,
             record.device["outside_imag"].data,
+            np.int32(record.incident_sample),
         )
 
     def _download(self, record):
@@ -1414,9 +1431,8 @@ class MetalKSIRCollector(_DeviceKSIRCollector):
     def _allocate(self, record: _ComponentRecord) -> None:
         record.device["inside_index"] = self._buffer(record.inside_index)
         record.device["outside_index"] = self._buffer(record.outside_index)
-        zeros = np.zeros(record.total, dtype=self.real_dtype)
         for name in ("inside_real", "inside_imag", "outside_real", "outside_imag"):
-            record.device[name] = self._buffer(zeros)
+            record.device[name] = self._buffer(np.zeros(record.buffer_size(name), dtype=self.real_dtype))
 
     def _accumulate(self, record, field, multiplier) -> None:
         total = self._buffer(np.asarray((record.total,), dtype=np.int32))
@@ -1438,6 +1454,7 @@ class MetalKSIRCollector(_DeviceKSIRCollector):
             record.device["inside_imag"],
             record.device["outside_real"],
             record.device["outside_imag"],
+            self._buffer(np.asarray((record.incident_sample,), dtype=np.int32)),
         )
         for index, buffer in enumerate(buffers):
             mtl_buffer, offset = _metal_buffer_binding(buffer)
@@ -1458,10 +1475,9 @@ class MetalKSIRCollector(_DeviceKSIRCollector):
         self.queue.submit(command)
 
     def _download(self, record):
-        nbytes = record.total * self.real_dtype.itemsize
         return tuple(
             np.frombuffer(
-                record.device[name].contents().as_buffer(nbytes),
+                record.device[name].contents().as_buffer(record.buffer_size(name) * self.real_dtype.itemsize),
                 dtype=self.real_dtype,
             ).copy()
             for name in ("inside_real", "inside_imag", "outside_real", "outside_imag")

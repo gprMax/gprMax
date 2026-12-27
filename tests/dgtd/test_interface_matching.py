@@ -76,6 +76,7 @@ def _mesh():
 def _auto_scene(
     monkeypatch, factor, er, integrator, options, moving=False, source_x=2, *, se=0, sm=0
 ):
+    monkeypatch.setattr("gprMax.dgtd.require_gmsh", lambda: None)
     monkeypatch.setattr("gprMax.dgtd.runtime.read_mesh", lambda *args, **kwargs: _mesh())
     scene = g.Scene()
     for obj in (

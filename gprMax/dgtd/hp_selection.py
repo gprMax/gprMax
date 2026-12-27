@@ -17,7 +17,7 @@ PILOT_PRIOR = 0.01
 
 def automatic_hp(solver):
     """An explicit order map or a geometry-only policy needs no field pilot."""
-    hp = getattr(solver, "hp_refinement", None)
+    hp = solver.hp_refinement
     return bool(hp and hp.orders is None and hp.pilot)
 
 

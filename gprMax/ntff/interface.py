@@ -19,7 +19,7 @@
 
 import logging
 import warnings
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Mapping, Optional, Sequence
 
@@ -170,6 +170,7 @@ class KSIRFrequencyTransformSpec:
     window: str = "rectangular"
     save_surface_dft: bool = True
     plane_wave_index: Optional[int] = None
+    rcs_incident_floor_db: Optional[float] = field(default=None, kw_only=True)
 
     @property
     def formulation(self) -> str:
@@ -186,6 +187,7 @@ class NTFFFrequencyTransformSpec:
     window: str = "rectangular"
     save_surface_dft: bool = True
     plane_wave_index: Optional[int] = None
+    rcs_incident_floor_db: Optional[float] = field(default=None, kw_only=True)
 
     @property
     def formulation(self) -> str:
@@ -339,6 +341,7 @@ class KSIRFarFieldResult:
     radiation_metrics: Optional["KSIRRadiationMetrics"]
     port_metrics: Optional["KSIRPortMetrics"]
     range_normalized: bool = True
+    rcs_valid: Optional[npt.NDArray[np.bool_]] = None
 
 
 @dataclass(frozen=True)
@@ -1723,7 +1726,7 @@ class NTFFCompiledOutputs:
                 incident_power = np.sum(np.abs(incident) ** 2, axis=1)
                 tangential_squared = 2 * impedance * intensity
                 rcs = np.full(tangential_squared.shape, np.nan, dtype=monitor.real_dtype)
-                valid = incident_power > 0
+                valid = monitor.rcs_valid if monitor.rcs_valid is not None else incident_power > 0
                 rcs[valid] = 4 * np.pi * tangential_squared[valid] / incident_power[valid, np.newaxis]
                 fields["rcs"] = _readonly(rcs)
         return KSIRFarFieldResult(
@@ -1736,6 +1739,7 @@ class NTFFCompiledOutputs:
             origin=compiled_surface.origin,
             radiation_metrics=radiation_metrics,
             port_metrics=port_metrics,
+            rcs_valid=monitor.rcs_valid if "rcs" in spec.outputs else None,
         )
 
     def _write_surface_metadata(self, group, compiled: _CompiledSurface):
@@ -1970,6 +1974,7 @@ class NTFFCompiledOutputs:
                     termination_group.attrs["side"] = medium.termination.side
                     termination_group.attrs["position"] = medium.termination.position
             if monitor.plane_wave_metadata is not None:
+                monitor.write_rcs_metadata(group)
                 plane_wave_group = group.create_group("plane_wave")
                 for name, value in monitor.plane_wave_metadata.items():
                     plane_wave_group.attrs[name] = value
@@ -2006,6 +2011,8 @@ class NTFFCompiledOutputs:
             transform = self.transforms[spec.transform_id]
             parent = base_group[f"ntff/{transform.surface_id}/frequency/{spec.transform_id}"].require_group("far_field")
             group = parent.create_group(spec.output_id)
+            if result.rcs_valid is not None:
+                group["rcs_valid"] = parent.parent["rcs_valid"]
             group.attrs["coordinate_system"] = "spherical"
             group.attrs["range_normalized"] = True
             if spec.transform_id in self.layered_media:
@@ -2752,6 +2759,7 @@ def compile_ntff_outputs(model, grid) -> Optional[NTFFCompiledOutputs]:
             origin=compiled.origin,
             window=transform.window,
             save_surface_dft=transform.save_surface_dft,
+            rcs_incident_floor_db=transform.rcs_incident_floor_db,
             exterior_index_bounds=compiled.pml_limits,
             closure=compiled.closure,
             wave_speed=exterior_wave_speed,

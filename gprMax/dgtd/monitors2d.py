@@ -7,7 +7,7 @@ import numpy as np
 from gprMax.user_objects import cmds_multiuse as multi
 from gprMax.user_objects.cmds_output import Snapshot
 
-from .current_loop import CURRENTS, current_row, loop_size
+from .current_loop import CURRENTS, current_row, loop_center, loop_size
 from .field_monitors import FieldSnapshot, array_points, components
 from .point_sources import stepped_objects as stepped_objects
 from .study import scaled_waveform
@@ -141,6 +141,7 @@ class FieldMonitors2D:
         self.receivers, self.snapshots = [], {}
         self.study_receivers = {}
         self.current_loops = {}
+        self.current_centers = {}
         self.current_rows = {}
         self.current_projection = None
         self.snapshot_state = None
@@ -172,7 +173,9 @@ class FieldMonitors2D:
                 self.current_loops[i] = lengths
                 for field in fields:
                     if field in CURRENTS:
-                        self.current_rows[i, field] = current_row(op, points[0], field, lengths)
+                        center = loop_center(obj, points[0], field)
+                        self.current_centers[i, field] = center
+                        self.current_rows[i, field] = current_row(op, center, field, lengths)
             if hasattr(obj, "_dgtd_record"):
                 self.study_receivers[len(self.receivers)] = (obj._study_id, obj._dgtd_record)
             self.receivers.extend((point, getattr(obj, "id", None), fields) for point in points)
@@ -285,3 +288,4 @@ class FieldMonitors2D:
                 ds.attrs.update(SampleInterval=self.dt, TimeSampleOffset=0.0, Quantity=f)
                 if f in CURRENTS:
                     ds.attrs["Units"] = "A"
+                    ds.attrs["CurrentLoopCenter_m"] = self.current_centers[i - 1, f]

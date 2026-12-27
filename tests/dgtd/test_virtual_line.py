@@ -39,7 +39,7 @@ def test_complex_robin_dispersion(family):
         fem.solve(0.4e9, 1)
 
 
-def _scene(order=2, wall=None):
+def _scene(order=2, wall=None, *, profile=None, default_receiver=False):
     scene = g.Scene()
     scene.add(g.OMPThreads(n=1))
     scene.add(g.DomainMode(mode="TE"))
@@ -53,7 +53,15 @@ def _scene(order=2, wall=None):
     if wall:
         domain.add(g.SurfaceImpedance(id="lining", resistance=wall))
         domain.add(g.Plate(p1=(0, 0, 0), p2=(0.22, 0, np.inf), material_id="lining"))
+    dimensions = {"length_cells": 16, "pml_cells": 9, "source_clearance_cells": 3}
+    if profile:
+        domain.add(g.PMLFormulation("UPML", id=profile))
     for n, x, side in [(1, 0.01, "+"), (2, 0.21, "-")]:
+        matched = dimensions.copy()
+        if n == 1 and profile:
+            matched["pml_profile"] = profile
+        if n == 2 and default_receiver:
+            matched = True
         domain.add(
             g.EigenmodePort(
                 port=n,
@@ -62,10 +70,8 @@ def _scene(order=2, wall=None):
                 direction=side,
                 modes=1,
                 verification="full",
+                matched=matched,
             )
-        )
-        domain.add(
-            g.VirtualWaveguide(port=n, length_cells=16, pml_cells=9, source_clearance_cells=3)
         )
     domain.add(g.EigenmodeExcitation(port=1, mode=1, waveform="tone"))
     # A disconnected physical rear strip overlaps the auxiliary coordinates.
@@ -75,19 +81,29 @@ def _scene(order=2, wall=None):
 
 
 @needs_gmsh
-@pytest.mark.parametrize("order, wall", [(1, None), (2, 10.0), (3, None)])
-def test_virtual_through_line(tmp_path, order, wall):
+@pytest.mark.parametrize("order, wall, profile", [(1, None, None), (2, 10.0, "feed"), (3, None, "feed")])
+def test_virtual_through_line(tmp_path, order, wall, profile):
     g.run(
-        scenes=[_scene(order, wall)],
+        scenes=[_scene(order, wall, profile=profile, default_receiver=bool(profile))],
         outputfile=tmp_path / "line",
         hide_progress_bars=True,
         log_level=40,
     )
     with h5py.File(tmp_path / "line.h5") as h:
         a, b = (h[f"eigenmode_ports/port{i}"] for i in [1, 2])
-        for port in (a, b):
-            assert port.attrs["Termination"] == "VirtualWaveguide"
-            assert port.attrs["PMLCells"] == 9
+        np.testing.assert_array_equal(h["dgtd"].attrs["pml_thickness_m"], np.zeros(6))
+        if profile:
+            assert h["dgtd/pml"].attrs["port1_profile"] == "feed"
+            assert "port2_profile" not in h["dgtd/pml"].attrs
+        for number, port in enumerate((a, b), start=1):
+            length, depth, gap = (30, 12, 6) if profile and number == 2 else (16, 9, 3)
+            spacing = port.attrs["AxialSpacing_m"]
+            assert port.attrs["Termination"] == "Matched"
+            assert port.attrs["LengthCells"] == length
+            assert port.attrs["PMLCells"] == depth
+            assert port.attrs["SourceClearanceCells"] == gap
+            assert port.attrs["PMLThickness_m"] == pytest.approx(depth * spacing)
+            assert port.attrs["LaunchOffset_m"] == pytest.approx((length - depth - gap) * spacing)
             assert port["verification/mesh_passed"][:].all()
         assert np.linalg.norm(h["rxs/rx2/Hz"][:]) > 0
         np.testing.assert_array_equal(h["rxs/rx1/Hz"][:], 0)

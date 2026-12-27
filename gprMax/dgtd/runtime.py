@@ -1,6 +1,5 @@
 """Advance a tetrahedral DGTD subgrid and its adjacent Yee magnetic samples."""
 
-import logging
 import math
 import tempfile
 from copy import copy
@@ -20,8 +19,6 @@ from .hp import bind_projection, configure, write_hp
 from .hp_selection import needs_pilot
 from .mesh_output import MeshOutput
 from .operator import DGOperator, read_mesh
-
-logger = logging.getLogger(__name__)
 
 
 def _local_materials(grid, region):
@@ -48,12 +45,14 @@ def _local_materials(grid, region):
     from .terrain import prepare_materials
     from .user_objects import mixing_types
 
-    for obj in region.bulk_children:
-        if not isinstance(obj, (*mixing_types(), MaterialDensity)):
+    bulk = region.bulk_children
+    deferred = (*mixing_types(), MaterialDensity)
+    for obj in bulk:
+        if not isinstance(obj, deferred):
             obj.build(local)
     if getattr(grid, "dgtd", None) is not None:
-        prepare_materials(grid.dgtd, local, region.bulk_children, getattr(grid, "mixingmodels", ()))
-    for obj in region.bulk_children:
+        prepare_materials(grid.dgtd, local, bulk, getattr(grid, "mixingmodels", ()))
+    for obj in bulk:
         if isinstance(obj, MaterialDensity):
             obj.build(local)
     return local.materials
@@ -128,7 +127,8 @@ class DGGeometry:
         eps0 = config.sim_config.em_consts["e0"]
         from .virtual_guide import attach_virtual_guides
 
-        attach_virtual_guides(mesh, spec, region.runtime_children)
+        children = region.runtime_children
+        attach_virtual_guides(mesh, spec, children)
         self.op = op = DGOperator(
             mesh, spec, materials, grid.surface_impedance_models, eps0, config.m0
         )
@@ -137,7 +137,7 @@ class DGGeometry:
         # Preserve impedance indices for the aperture solver and the wall
         # midpoint maps. Interior faces and ideal walls use centered traces.
         op.wall[:, :, 0][(op.plus[:, :, 0] >= -2) & (op.wall[:, :, 0] == 0)] = -1
-        configure(op, region.runtime_children, pilot=pilot)
+        configure(op, children, pilot=pilot)
         self.mesh_output = MeshOutput(
             region.id, mesh, spec, op, materials, grid.surface_impedance_models
         )
@@ -153,20 +153,13 @@ class DGGeometry:
         spec, region, op = grid.dgtd, grid.dgtd_region, self.op
         eps0 = config.sim_config.em_consts["e0"]
         self.link = YeeCoupling(op, grid, eps0)
-        if self.link.requested_profile in ("auto", "auto-scan"):
-            logger.info(
-                "DGTD automatic interface matching selected %s (%s)",
-                self.link.profile,
-                self.link.selection_reason,
-            )
         edge_omega = self.link.prepare_exchange(op, grid.dt)
         # Reserve room for the DG volume curl as well as the shared edges.
         # All subgrid integrators advance the edge subsystem on the fine clock.
         edge_dt_limit = spec.courant / edge_omega
-        op.pml_profiles = Profiles(region.runtime_children)
-        peak, fast = backing_profile(
-            op, region.runtime_children, protect_apertures=op.hp is not None
-        )
+        children = region.runtime_children
+        op.pml_profiles = Profiles(children)
+        peak, fast = backing_profile(op, children, protect_apertures=op.hp is not None)
         limit = min(op.dt_limit, edge_dt_limit, backing_jump_limit(op, fast))
         if peak.any():
             limit = min(limit, 1 / peak.max())
@@ -183,7 +176,7 @@ class DGGeometry:
                 op,
                 grid.dt / (2 * even_steps),
                 fast=fast,
-                objects=region.runtime_children,
+                objects=children,
                 max_stride=max_stride,
             )
             if op.hp is not None:
@@ -228,14 +221,6 @@ class DGGeometry:
             )
         self.native_output = None
         self._base_strides = self.strides
-        logger.info(
-            "DGTD %s: %d tetrahedra, P%d, %d substeps per Yee half step, dt=%g s",
-            grid.name,
-            op.k,
-            spec.order,
-            self.steps,
-            self.dt,
-        )
 
     def prepare_shot(self, grid):
         """Place native drives and probes even when the mesh and coupling are reused."""
@@ -243,7 +228,9 @@ class DGGeometry:
 
         from .point_sources import point_sources, stepped_objects
 
-        children = getattr(grid, "dgtd_case_children", grid.dgtd_region.runtime_children)
+        children = getattr(grid, "dgtd_case_children", None)
+        if children is None:
+            children = grid.dgtd_region.runtime_children
         if children and (np.any(grid.srcsteps) or np.any(grid.rxsteps)):
             # Follow the snapped host displacement. Leave the input declarations
             # untouched so a skipped shot or a repeated scene uses the same origin.
@@ -265,11 +252,6 @@ class DGGeometry:
                 for source in self.dipoles:
                     self.strides[source.elements] = 1
             self.metadata["slow_tetrahedra"] = int(np.count_nonzero(self.strides > 1))
-            logger.info(
-                "DGTD subgrid LTS: %d of %d electric elements use a step above h",
-                self.metadata["slow_tetrahedra"],
-                self.op.k,
-            )
 
     def write_hdf5(self, group, backend):
         self.mesh_output.write(group)
@@ -316,10 +298,11 @@ class DGTDRuntime:
             self.line_e = link.storage.e.bind_lines(grid, link, backend, magnetic=False)
             self.line_h = link.storage.h.bind_lines(grid, link, backend, magnetic=True)
         region = grid.dgtd_region
-        if self.pilot is not None or region.runtime_children:
+        has_children = bool(region.runtime_children)
+        if self.pilot is not None or has_children:
             self.sample_count, self.iterations = 0, grid.iterations
             self.native_fields = volume.reshape((op.k, op.n, 6))
-        if region.runtime_children:
+        if has_children:
             from gprMax.user_objects import cmds_multiuse as multi
             from gprMax.user_objects import cmds_output as output
 

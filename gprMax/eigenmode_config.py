@@ -443,6 +443,7 @@ class EigenmodePortSpec:
         dict | tuple[float, float, float]
         | tuple[tuple[float, float, float], tuple[float, float, float]]
     ) = field(default_factory=dict)
+    allow_virtual_waveguide: bool = True
 
     @property
     def anchor_policy(self) -> str:
@@ -493,3 +494,5 @@ class VirtualWaveguideSpec:
     pml_cells: int = 12
     source_clearance_cells: int = 6
     profile_id: str | None = None
+    # Only EigenmodePort(matched=...) uses a one-sided device trace.
+    matched: bool = False

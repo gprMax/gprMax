@@ -463,7 +463,7 @@ class SimulationConfig:
             }  # pyopencl device device(s); compiler options
 
             # Suppress CompilerWarning (sub-class of UserWarning)
-            warnings.filterwarnings("ignore", category=UserWarning)
+            warnings.filterwarnings("ignore", category=UserWarning, module=r"pyopencl(\.|$)")
 
             # Suppress unused variable warnings on gcc
             # if sys.platform != 'win32': self.devices['compiler_opts'] = ['-w']

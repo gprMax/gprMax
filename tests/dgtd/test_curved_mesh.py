@@ -193,9 +193,11 @@ def test_curved_virtual_guide_conformity(tmp_path, q, tet, tri):
     spec = _RegionSpec(geo, geometry_order=q)
     mesh = read_mesh(spec)
     wall_count = len(mesh["tri"])
-    virtual = g.VirtualWaveguide(port=1, length_cells=10, pml_cells=4, source_clearance_cells=2)
-    port = g.EigenmodePort(port=1, direction="+", modes=1, p1=(-1, -1, 0), p2=(1, 1, 0))
-    attach_virtual_guides(mesh, spec, [port, virtual])
+    port = g.EigenmodePort(
+        port=1, direction="+", modes=1, p1=(-1, -1, 0), p2=(1, 1, 0),
+        matched={"length_cells": 10, "pml_cells": 4, "source_clearance_cells": 2},
+    )
+    attach_virtual_guides(mesh, spec, [port])
     assert len(mesh[tet]) == len(mesh["tet"])
     assert len(mesh[tri]) == len(mesh["tri"])
     _validate_geometry_nodes(mesh, q)

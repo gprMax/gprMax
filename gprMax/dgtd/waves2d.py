@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from gprMax.ntff.conventions import engineering_dft
+from gprMax.ntff.conventions import engineering_dft, incident_power_reference
 from gprMax.ntff.evaluator import project_cartesian_to_spherical, spherical_directions
 from gprMax.ntff.frequency_domain import _window
 from gprMax.ntff.interface import validate_identifier
@@ -286,16 +286,11 @@ class _ContourDFT:
                 samples, self.frequencies, self.dt, window=self.window[:count]
             )
             power = abs(spectrum) ** 2
-            peak = max(
-                power.max(),
-                abs(self.dt * np.fft.rfft(samples * self.window[:count], n=4 * count)).max() ** 2,
+            peak, relative_db = incident_power_reference(
+                power, samples, self.window[:count], self.dt
             )
-            if not np.isfinite(peak) or not np.isfinite(power).all():
-                raise FloatingPointError("Nonfinite 2D DGTD incident spectrum")
-            with np.errstate(divide="ignore"):
-                relative_db = (
-                    10 * np.log10(power / peak) if peak > 0 else np.full_like(power, -np.inf)
-                )
+            if transform.rcs_incident_floor_db is not None:
+                incident_floor_db = transform.rcs_incident_floor_db
             valid = relative_db >= incident_floor_db
             group["incident_electric"] = spectrum[:, None] * wave.electric
             group["incident_electric"].attrs["position"] = xyz(reference, self.plane)

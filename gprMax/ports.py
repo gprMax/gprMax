@@ -1059,7 +1059,23 @@ class RationalNetworkPortOutput:
         )
         self.background_conductance = self.background_conductivity * self.area / self.dl
 
-        full_frequency = np.fft.rfftfreq(grid.iterations, d=grid.dt)
+        self._prepare_spectrum(grid, grid.iterations)
+        self.dt = float(grid.dt)
+        if hasattr(grid, "local_to_global"):
+            self.source_position = np.asarray(
+                grid.local_to_global(self.terminal.coord), dtype=np.float64
+            )
+        else:
+            self.source_position = np.asarray(
+                self.terminal.coord * np.asarray((grid.dx, grid.dy, grid.dz)),
+                dtype=np.float64,
+            )
+        self.prepared = True
+
+    def _prepare_spectrum(self, grid: "FDTDGrid", count: int) -> None:
+        """Match native FFT bins and mesh limits to the completed history."""
+        self.aligned_samples = count
+        full_frequency = np.fft.rfftfreq(count, d=grid.dt)
         cells, limiting_material = minimum_wavelength_sampling(grid, full_frequency)
         mesh_valid_full = cells >= self.minimum_wavelength_cells
         positive_invalid = np.flatnonzero((full_frequency > 0) & ~mesh_valid_full)
@@ -1078,18 +1094,7 @@ class RationalNetworkPortOutput:
         self.nyquist_frequency = float(1 / (2 * grid.dt))
         self.mesh_frequency_limit = float(full_frequency[last_mesh_index])
         self.limiting_material = str(limiting_material[limiting_index])
-        self.independent_frequency_resolution = float(1 / (grid.iterations * grid.dt))
-        self.dt = float(grid.dt)
-        if hasattr(grid, "local_to_global"):
-            self.source_position = np.asarray(
-                grid.local_to_global(self.terminal.coord), dtype=np.float64
-            )
-        else:
-            self.source_position = np.asarray(
-                self.terminal.coord * np.asarray((grid.dx, grid.dy, grid.dz)),
-                dtype=np.float64,
-            )
-        self.prepared = True
+        self.independent_frequency_resolution = float(1 / (count * grid.dt))
 
     def reset_run_state(self) -> None:
         """Clear derived output before a reused-geometry source-study case."""
@@ -1099,16 +1104,23 @@ class RationalNetworkPortOutput:
     def finalise(self, grid: "FDTDGrid") -> RationalNetworkPortResult:
         if not self.prepared:
             self.prepare(grid)
+        count = grid.iterations
+        if getattr(grid, "convergence", None) is not None:
+            count = grid.completed_iterations
+            if not 2 <= count <= grid.iterations:
+                raise ValueError(f"NetworkPort {self.output_id!r} requires at least two completed iterations")
+            if self.aligned_samples != count:
+                self._prepare_spectrum(grid, count)
         real_dtype = np.dtype(config.sim_config.dtypes["float_or_double"])
         complex_dtype = np.dtype(config.sim_config.dtypes["complex"])
         total_voltage = np.asarray(
-            0.5 * (self.terminal.voltage[:-1] + self.terminal.voltage[1:]),
+            0.5 * (self.terminal.voltage[:count] + self.terminal.voltage[1 : count + 1]),
             dtype=real_dtype,
         )
-        generator_voltage = np.asarray(self.terminal.generator_voltage, dtype=real_dtype)
-        network_current = np.asarray(self.terminal.network_current, dtype=real_dtype)
+        generator_voltage = np.asarray(self.terminal.generator_voltage[:count], dtype=real_dtype)
+        network_current = np.asarray(self.terminal.network_current[:count], dtype=real_dtype)
         time = np.asarray(
-            (np.arange(grid.iterations, dtype=real_dtype) + real_dtype.type(0.5)) * grid.dt,
+            (np.arange(count, dtype=real_dtype) + real_dtype.type(0.5)) * grid.dt,
             dtype=real_dtype,
         )
 
@@ -1515,9 +1527,16 @@ class VoltageSourcePortMonitor:
                 f"Voltage-source port {self.output_id!r} hard source has no terminal-current samples"
             )
 
+        self._prepare_spectrum(grid, grid.iterations)
+        self.set_output_context(grid)
+        self.prepared = True
+
+    def _prepare_spectrum(self, grid: "FDTDGrid", count: int) -> None:
+        """Set the native frequency grid and mesh limits for the recorded window."""
+
         # Hard voltages include the prescribed E(0). Finite-resistance ports
         # still pair adjacent E samples at half steps and need N-1 samples.
-        nsamples = grid.iterations if self.hard_source else grid.iterations - 1
+        nsamples = count if self.hard_source else count - 1
         self.aligned_samples = nsamples
         full_frequency = np.fft.rfftfreq(nsamples, d=grid.dt)
         cells, limiting_material = minimum_wavelength_sampling(grid, full_frequency)
@@ -1559,16 +1578,27 @@ class VoltageSourcePortMonitor:
                 f"{self.nyquist_frequency:g} Hz."
             )
         log(message)
-        self.set_output_context(grid)
-        self.prepared = True
 
     def finalise(self, grid: "FDTDGrid") -> VoltageSourcePortResult:
         """Calculate voltage waves, corrected S11, Zin, and Yin."""
 
         if not self.prepared:
             self.prepare(grid)
+        count = grid.iterations
+        if getattr(grid, "convergence", None) is not None:
+            count = grid.completed_iterations
+            if not 2 <= count <= grid.iterations:
+                raise ValueError(
+                    f"Voltage-source port {self.output_id!r} needs at least two completed "
+                    "iterations within the requested time window"
+                )
+            # Early stopping changes native FFT bins, the even/odd Nyquist
+            # case, and the per-frequency wavelength mask. Rebuild all three
+            # before transforming this run's prefix, including on grid reuse.
+            if self.aligned_samples != (count if self.hard_source else count - 1):
+                self._prepare_spectrum(grid, count)
         if self.hard_source:
-            return self._finalise_hard_source(grid)
+            return self._finalise_hard_source(grid, count)
         if not np.array_equal(self.receiver.coord, self.source.coord):
             raise RuntimeError(
                 f"Voltage-source port {self.output_id!r} receiver moved away from its source"
@@ -1582,7 +1612,7 @@ class VoltageSourcePortMonitor:
                 f"Voltage-source port {self.output_id!r} receiver history has the wrong length"
             )
 
-        integer_voltage = np.asarray(-self.dl * electric, dtype=real_dtype)
+        integer_voltage = np.asarray(-self.dl * electric[:count], dtype=real_dtype)
         total_voltage = np.asarray(
             0.5 * (integer_voltage[:-1] + integer_voltage[1:]), dtype=real_dtype
         )
@@ -1703,7 +1733,7 @@ class VoltageSourcePortMonitor:
         current_component = f"I{self.source.polarisation}"
         return np.asarray(self.receiver.outputs[current_component], dtype=real_dtype)
 
-    def _finalise_hard_source(self, grid: "FDTDGrid") -> VoltageSourcePortResult:
+    def _finalise_hard_source(self, grid: "FDTDGrid", count: int) -> VoltageSourcePortResult:
         """Derive a delta-gap port from prescribed voltage and loop current."""
 
         if not np.array_equal(self.receiver.coord, self.source.coord):
@@ -1724,8 +1754,8 @@ class VoltageSourcePortMonitor:
         # may contain the entire drive of a hard impulse, so retain it.
         # Separate transform offsets preserve the half-step phase without
         # the cosine attenuation introduced by time-domain averaging.
-        total_voltage = np.asarray(-self.dl * electric, dtype=real_dtype)
-        loop_current = np.asarray(loop_half, dtype=real_dtype)
+        total_voltage = np.asarray(-self.dl * electric[:count], dtype=real_dtype)
+        loop_current = np.asarray(loop_half[:count], dtype=real_dtype)
         generator_voltage = total_voltage.copy()
         self.hard_voltage_time_offset = 0.0
         self.hard_current_time_offset = float(-0.5 * grid.dt)

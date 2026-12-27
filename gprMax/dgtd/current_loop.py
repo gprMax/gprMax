@@ -13,15 +13,30 @@ def loop_size(obj, outputs):
         if value is not None:
             raise ValueError("DGTD current_loop requires at least one Ix, Iy or Iz output")
         return None
+    if value is None:
+        value = getattr(obj, "_dgtd_reference_spacing", None)
     lengths = np.asarray(value, dtype=float)
     if lengths.ndim == 0:
         lengths = np.repeat(lengths, 3)
     if lengths.shape != (3,) or not np.all(np.isfinite(lengths) & (lengths > 0)):
         raise ValueError(
             "DGTD Ix, Iy and Iz require current_loop as a positive length or three "
-            "positive x, y and z lengths in metres"
+            "positive x, y and z lengths in metres, or a standalone Discretisation"
         )
     return lengths
+
+
+def loop_center(obj, point, output):
+    """Yee circulation is centred on the positive half-edge for each component.
+
+    An explicitly dimensioned DG probe is centred on the requested point.
+    """
+    center = np.array(point, dtype=float, copy=True)
+    spacing = getattr(obj, "_dgtd_reference_spacing", None)
+    if spacing is not None and obj.current_loop is None:
+        axis = CURRENTS.index(output)
+        center[axis] += 0.5 * spacing[axis]
+    return center
 
 
 def _cuts(op, ends):

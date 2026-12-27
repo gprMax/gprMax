@@ -3,12 +3,14 @@
 import numpy as np
 
 
-def _stencil_dtype(real):
+def _stencil_dtype(real, *, split=False):
     """Layout shared by NumPy and the CUDA and Metal Stencil structs."""
+    # A finite sheet rim can see both traces of a normal H sample.
+    terms = 5 if split else 4
     return np.dtype(
         [
-            ("h_offset", np.int64, 4),
-            ("h_component", np.int32, 4),
+            ("h_offset", np.int64, terms),
+            ("h_component", np.int32, terms),
             ("component", np.int32),
             ("h_count", np.int32),
             ("order", np.int32, 2),
@@ -21,7 +23,8 @@ def _stencil_dtype(real):
             ("start_p", np.int32),
             ("start_delta", np.int32),
             ("start_pml", np.int32),
-            ("h_weight", real, 4),
+            *([("start_split", np.int32)] if split else []),
+            ("h_weight", real, terms),
             ("g_over_z", real, 2),
             ("inv_z", real, 2),
             ("runtime", real, 2),
@@ -39,19 +42,28 @@ def _stencils(system, shape):
     """
     edges = system.edge_info
     index = np.ravel_multi_index(edges[:, 1:4].T, shape)
-    data = np.zeros(system.edge_count, dtype=_stencil_dtype(system.edge_runtime.dtype))
+    split = getattr(system, "split", None)
+    layout = _stencil_dtype(system.edge_runtime.dtype, split=split is not None)
+    data = np.zeros(system.edge_count, dtype=layout)
     data["component"] = edges[:, 0]
+    if split is not None:
+        data["component"][split.edge_trace >= 0] = 3
     data["runtime"] = system.edge_runtime
     data["h_count"] = edges[:, 5]
-    if np.any(edges[:, 5] > 4):
-        raise ValueError("A Yee edge has at most four magnetic circulation samples")
-    for term in range(4):
+    terms = data["h_component"].shape[1]
+    if np.any(edges[:, 5] > terms):
+        raise ValueError(f"A Yee edge has at most {terms} magnetic circulation samples")
+    for term in range(terms):
         rows = np.flatnonzero(edges[:, 5] > term)
         h = edges[rows, 4] + term
         info = system.h_info[h]
         data["h_component"][rows, term] = info[:, 0]
         data["h_offset"][rows, term] = np.ravel_multi_index(info[:, 1:].T, shape) - index[rows]
         data["h_weight"][rows, term] = system.h_weight[h]
+        if split is not None:
+            secondary = rows[split.h_trace[h] >= 0]
+            data["h_component"][secondary, term] = 3
+            data["h_offset"][secondary, term] = 0
     for port in range(2):
         rows = np.flatnonzero(edges[:, 7] > port)
         p = edges[rows, 6] + port
@@ -130,3 +142,21 @@ def _scratch_rows(stencils, mask, start_field):
     sizes = stencils["size"][mask]
     stencils[start_field][mask] = np.cumsum(sizes) - sizes
     return np.flatnonzero(np.repeat(mask, stencils["size"])).astype(np.int32)
+
+
+def _split_traces(system, stencils, rows):
+    """Build a compact E/H trace table only for rows using a secondary field.
+
+    The physical cell stays in the packed row for ordinary H neighbours.
+    Secondary indices vary by lane, so keep them outside the shared stencil.
+    """
+    split = system.split
+    mask = (stencils["component"] == 3) | (stencils["h_component"] == 3).any(axis=1)
+    selected = rows[_scratch_rows(stencils, mask, "start_split")]
+    edges = system.edge_info[selected]
+    traces = np.full((len(selected), 6), -1, dtype=np.int32)
+    traces[:, 0] = split.edge_trace[selected]
+    for term in range(5):
+        valid = edges[:, 5] > term
+        traces[valid, term + 1] = split.h_trace[edges[valid, 4] + term]
+    return traces

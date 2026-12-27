@@ -71,7 +71,7 @@ def _create_sample_dataset(group, name, samples):
     return dataset
 
 
-def _write_source_excitation(group, source, grid):
+def _write_source_excitation(group, source, grid, *, iterations=None):
     """Write the exact scalar excitation history consumed by a local source.
 
     The time offset refers to the physical Yee time of sample zero. Source
@@ -81,7 +81,8 @@ def _write_source_excitation(group, source, grid):
     """
 
     source_type = type(source).__name__
-    iterations = int(grid.iterations)
+    if iterations is None:
+        iterations = int(grid.iterations)
     dt = float(grid.dt)
     excitation = group.create_group("excitation")
     excitation.attrs["SchemaVersion"] = SOURCE_EXCITATION_SCHEMA_VERSION
@@ -258,7 +259,8 @@ def write_hdf5_outputfile(outputfile: Path, title: str, model: Model):
     with h5py.File(outputfile, "w") as f:
         f.attrs["gprMax"] = __version__
         f.attrs["Title"] = title
-        f.attrs["Iterations"] = model.iterations
+        if getattr(model.G, "convergence", None) is None:
+            f.attrs["Iterations"] = model.iterations
         f.attrs["srcsteps"] = model.srcsteps
         f.attrs["rxsteps"] = model.rxsteps
         write_hd5_data(f, model.G)
@@ -312,6 +314,10 @@ def _write_surface_impedance_metadata(basegrp, grid) -> None:
     parent.attrs["FDTDTimeStep"] = float(grid.dt)
 
     system = getattr(grid, "impedance_surfaces", None)
+    split = getattr(system, "split", None)
+    parent.attrs["SheetFaceCount"] = len(getattr(grid, "impedance_sheets", {}))
+    parent.attrs["ExtraElectricSamples"] = split.extra_e.size if split is not None else 0
+    parent.attrs["ExtraMagneticSamples"] = split.extra_h.size if split is not None else 0
     used_ids = set(getattr(system, "model_ids", ()))
     for index, model in enumerate(models.values(), start=1):
         group = parent.create_group(f"model{index}")
@@ -392,6 +398,19 @@ def write_hd5_data(basegrp, grid: FDTDGrid, is_subgrid: bool = False):
     basegrp.attrs["nx_ny_nz"] = (grid.nx, grid.ny, grid.nz)
     basegrp.attrs["dx_dy_dz"] = (grid.dx, grid.dy, grid.dz)
     basegrp.attrs["dt"] = grid.dt
+    # A reused grid keeps its original allocation and requested time window.
+    # Only the completed prefix belongs to this run, even when a previous
+    # shot left nonzero data in the remainder of the receiver arrays.
+    convergence = getattr(grid, "convergence", None)
+    count = None
+    if convergence is not None:
+        count = grid.completed_iterations
+        if not 1 <= count <= grid.iterations:
+            raise ValueError("FDTD completed sample count is outside its requested time window")
+        basegrp.attrs["Iterations"] = count
+        convergence.write(
+            basegrp.create_group("convergence"), grid.iterations, count, convergence.converged
+        )
     basegrp.attrs["SourceExcitationSchemaVersion"] = SOURCE_EXCITATION_SCHEMA_VERSION
     basegrp.attrs["ReceiverTimingSchemaVersion"] = RECEIVER_TIMING_SCHEMA_VERSION
     excited_network_terminals = [
@@ -477,7 +496,7 @@ def write_hd5_data(basegrp, grid: FDTDGrid, is_subgrid: bool = False):
         grp.attrs["Position"] = _global_position(
             grid, src.xcoord, src.ycoord, src.zcoord, is_subgrid
         )
-        _write_source_excitation(grp, src, grid)
+        _write_source_excitation(grp, src, grid, iterations=count)
 
     # Create group for transmission lines; add positional data, line resistance and
     # line discretisation attributes; write arrays for line voltages and currents
@@ -590,10 +609,14 @@ def write_hd5_data(basegrp, grid: FDTDGrid, is_subgrid: bool = False):
             continue
 
         for output in rx.outputs:
-            dataset = grp.create_dataset(output, data=rx.outputs[output])
+            dataset = grp.create_dataset(output, data=rx.outputs[output][:count])
             dataset.attrs["SampleInterval"] = float(grid.dt)
             dataset.attrs["TimeSampleOffset"] = _receiver_time_offset(output, grid.dt)
             dataset.attrs["Quantity"] = output
+            if output in getattr(rx, "impedance_fields", {}):
+                from .impedance_outputs import write_receiver_fields
+
+                write_receiver_fields(basegrp, grid, rx, dataset, count)
 
     # Managed reusable outputs own their grouped schema. Standalone monitors
     # may write themselves when they are not owned by a grouped writer.

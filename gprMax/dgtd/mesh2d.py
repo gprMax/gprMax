@@ -1,7 +1,6 @@
 """Generate, validate and publish triangular DGTD meshes in the physical plane."""
 
 import hashlib
-import importlib.util
 import json
 import subprocess
 import sys
@@ -17,7 +16,7 @@ from gprMax._version import __version__
 from gprMax.vtkhdf_filehandlers.vtk_unstructured_grid import VtkUnstructuredGrid
 from gprMax.vtkhdf_filehandlers.vtkhdf import VtkCellType
 
-from . import SUBGRID_INTEGRATORS, _RegionSpec
+from . import SUBGRID_INTEGRATORS, _RegionSpec, check_mesh_worker, require_gmsh
 from .bulk import mapped_materials, register_axes
 from .operator import _sizing_options
 
@@ -99,8 +98,7 @@ def _targets(targets, spec, uv):
 def _generate(spec, options, targets, uv):
     # Gmsh sessions and CAD includes are process-global. Keep the caller's
     # session intact, and keep large CAD and refinement arrays outside argv.
-    if importlib.util.find_spec("gmsh") is None:
-        raise ImportError("Install the DGTD extra with python -m pip install 'gprMax[dgtd]'")
+    require_gmsh()
     with TemporaryDirectory() as tmp:
         inputs = Path(tmp) / "options.json"
         output = Path(tmp) / "mesh.npz"
@@ -123,9 +121,7 @@ def _generate(spec, options, targets, uv):
             text=True,
             cwd=spec.geometry.parent if spec.geometry else tmp,
         )
-        if result.returncode:
-            source = spec.geometry or "native planar solids"
-            raise ValueError(f"Gmsh failed for {source}: {result.stderr.strip()}")
+        check_mesh_worker(result, f"Gmsh failed for {spec.geometry or 'native planar solids'}")
         with np.load(output, allow_pickle=False) as archive:
             data = dict(archive)
         data["msh_file"] = output.with_suffix(".msh").read_bytes()

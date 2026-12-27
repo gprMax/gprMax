@@ -5,24 +5,15 @@ from scipy import sparse
 
 from .bulk import pole_matrices
 from .pml_profiles import Profiles, slabs
-from .traces2d import port_line
 
 
 def pml_profile(op, objects, thickness, *, virtual_only=False):
     """Return nodal stretch rates in 1/s. Stretch only the two physical axes."""
-    from gprMax.user_objects.cmds_multiuse import EigenmodePort
-
     widths = np.array(thickness, dtype=float, copy=True).reshape(2, 3)
     op.pml_profiles = profiles = Profiles(objects)
     op.pml_slabs = [] if virtual_only else slabs(objects, profiles, op.mode)
     u, v, w = op.axes
     widths[:, w] = 0
-    for obj in objects:
-        if not virtual_only and isinstance(obj, EigenmodePort) and "pml_backing" in obj.kwargs:
-            a, b, sign = port_line(obj, op.mode)
-            axis = (u, v)[np.flatnonzero(a == b)[0]]
-            side = int(sign < 0)
-            widths[side, axis] = max(widths[side, axis], obj.kwargs["pml_backing"])
     lo, hi = np.asarray(op.spec.bounds)[:, [u, v]]
     if np.any(widths[:, [u, v]].sum(axis=0) >= hi - lo):
         raise ValueError("Opposing 2D PMLs must leave a physical interior")

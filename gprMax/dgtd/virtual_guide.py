@@ -30,30 +30,50 @@ def write_guide_ranges(group, op):
         )
 
 
-def configurations(objects):
-    ports = {o.kwargs["port"]: o.kwargs for o in objects if type(o).__name__ == "EigenmodePort"}
-    guides = {}
+def reject_legacy_guide(obj):
+    """Keep the legacy FDTD declaration out of all DGTD input paths."""
+    from gprMax.user_objects.cmds_multiuse import VirtualWaveguide
+
+    if not isinstance(obj, VirtualWaveguide):
+        return
+    raise ValueError(
+        "VirtualWaveguide is FDTD-only and will be removed in gprMax 5.0. In DGTD use "
+        "EigenmodePort(..., matched=True) or put the guide settings in matched={...}."
+    )
+
+
+def matched_ports(objects):
+    """Yield port declarations that own an auxiliary guide."""
+    from gprMax.user_objects.cmds_multiuse import EigenmodePort
+
+    ports = set()
     for obj in objects:
-        if type(obj).__name__ != "VirtualWaveguide":
-            continue
-        spec = obj.specification()
-        port = spec.port
-        if port not in ports or port in guides:
-            raise ValueError(f"DG VirtualWaveguide requires a unique existing port, got {port}")
-        if "pml_backing" in ports[port]:
-            raise ValueError("Choose either VirtualWaveguide or physical pml_backing for one port")
-        guides[port] = (ports[port], spec.length_cells, spec.pml_cells, spec.source_clearance_cells)
+        reject_legacy_guide(obj)
+        if isinstance(obj, EigenmodePort):
+            number = obj.kwargs["port"]
+            if number in ports:
+                raise ValueError(f"Duplicate DGTD EigenmodePort number {number}")
+            ports.add(number)
+            if obj.matched:
+                yield obj
+
+
+def configurations(objects):
+    guides = {}
+    for owner in matched_ports(objects):
+        spec = owner.matched
+        guides[spec.port] = (owner.kwargs, spec.length_cells, spec.pml_cells, spec.source_clearance_cells)
     return guides
 
 
 def _aperture(mesh, physical_count, port):
     corners = np.asarray([port["p1"], port["p2"]], dtype=float)
     if corners.shape != (2, 3) or not np.isfinite(corners).all():
-        raise ValueError("A virtual port requires two finite corners")
+        raise ValueError("A matched port requires two finite corners")
     lo, hi = corners.min(axis=0), corners.max(axis=0)
     normals = np.flatnonzero(lo == hi)
     if len(normals) != 1 or port["direction"] not in ("+", "-"):
-        raise ValueError("A virtual port requires an axis-aligned aperture and signed direction")
+        raise ValueError("A matched port requires an axis-aligned aperture and signed direction")
     axis = normals[0]
     sign = 1 if port["direction"] == "+" else -1
     tol = np.max(hi - lo) * 1e-8
@@ -62,7 +82,7 @@ def _aperture(mesh, physical_count, port):
     on = ((xyz >= lo - tol) & (xyz <= hi + tol)).all(axis=2)
     owner = np.flatnonzero((on.sum(axis=1) == 3) & ((xyz[:, :, axis] - lo[axis]) * sign > tol).any(axis=1))
     if not len(owner):
-        raise ValueError("VirtualWaveguide needs a conformal port plane on the device side")
+        raise ValueError("A matched port needs a conformal port plane on the device side")
     faces = np.argmin(on[owner], axis=1)
     triangles = tet[owner][on[owner]].reshape(-1, 3)
     return owner, faces, triangles, axis, sign, lo, hi, tol
@@ -83,7 +103,7 @@ def _extrude_geometry(mesh, owners, faces, ids, layers, offset, lo, hi, tol):
     xyz = mesh["vertices"]
     base = np.unique(tet[owners[:, None], ref.faces[faces]])
     if np.any((xyz[base] < lo - tol) | (xyz[base] > hi + tol)):
-        raise ValueError("High-order virtual port nodes must lie in the planar aperture")
+        raise ValueError("High-order matched port nodes must lie in the planar aperture")
 
     # Represent a barycentric node by a sorted tuple of corner IDs with
     # repetitions. For example, (a, a, b) is one third of the way from a to b.
@@ -150,7 +170,7 @@ def attach_virtual_guides(mesh, spec, objects):
         local = local.reshape(-1, 3)
         edges, counts = np.unique(base[:, [[0, 1], [1, 2], [0, 2]]].reshape(-1, 2), axis=0, return_counts=True)
         if np.any(counts > 2):
-            raise ValueError("Nonmanifold virtual port aperture")
+            raise ValueError("Nonmanifold matched port aperture")
         rim = edges[counts == 1]
         rim_ids = set(map(tuple, rim))
         rim_laws = defaultdict(set)
@@ -170,7 +190,7 @@ def attach_virtual_guides(mesh, spec, objects):
             points = vertices[edge][:, plane]
             border = (np.abs(points - lo[plane]) < tol).all(axis=0) | (np.abs(points - hi[plane]) < tol).all(axis=0)
             if len(labels) > 1 or (not labels and not border.any()):
-                raise ValueError("Virtual port perimeter must follow a conductor wall or an aperture edge")
+                raise ValueError("Matched port perimeter must follow a conductor wall or an aperture edge")
             side_labels.append(next(iter(labels), pec))
         rim = np.searchsorted(ids, rim)
         spacing = float(np.median(np.linalg.norm(vertices[edges[:, 1]] - vertices[edges[:, 0]], axis=1)))
@@ -202,7 +222,7 @@ def attach_virtual_guides(mesh, spec, objects):
         for i, (face, k) in enumerate(zip(base, owners)):
             key = tuple(face)
             if key in seams:
-                raise ValueError("VirtualWaveguide apertures overlap")
+                raise ValueError("Matched port apertures overlap")
             seams[key] = (k, start + i)
         guides[number] = Guide(
             np.arange(start, len(mesh["tet"])), (owners, faces, triangles), spacing, length, pml, clearance

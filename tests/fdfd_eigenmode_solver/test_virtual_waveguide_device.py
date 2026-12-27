@@ -20,6 +20,7 @@
 import inspect
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import h5py
 import numpy as np
@@ -29,6 +30,7 @@ from numpy.testing import assert_allclose
 import gprMax
 import gprMax.config as config
 from gprMax.cuda_opencl import knl_eigenmode, knl_virtual_waveguide
+from gprMax.eigenmode_config import VirtualWaveguideSpec
 from gprMax.eigenmode_ports import DFT_PHASE_REANCHOR_INTERVAL
 from gprMax.updates import cuda_updates, metal_updates, opencl_updates
 from gprMax.updates.cuda_updates import CUDAUpdates
@@ -110,7 +112,7 @@ def test_rear_clear_dispatch_covers_only_the_aperture_prism(
     assert expected < int(np.prod(size + 1))
 
 
-def _validation_guide(size, nu, nv):
+def _validation_guide(size, nu, nv, *, matched=False):
     guide = RuntimeVirtualWaveguide.__new__(RuntimeVirtualWaveguide)
     guide.reduced = None
     guide.transverse_axes = (0, 1)
@@ -119,7 +121,9 @@ def _validation_guide(size, nu, nv):
         materials=[SimpleNamespace(numID=0, ID="free_space", poles=0)],
     )
     guide.port = SimpleNamespace(invariant_axis=None)
-    guide.spec = SimpleNamespace(
+    guide.spec = VirtualWaveguideSpec(
+        port=1,
+        matched=matched,
         length_cells=6,
         pml_cells=2,
         source_clearance_cells=1,
@@ -130,6 +134,7 @@ def _validation_guide(size, nu, nv):
     guide.nu = nu
     guide.nv = nv
     guide.mpi = False
+    guide._impedance_window_edges = ()
     guide._adjacent_component_ids = lambda: (np.zeros(1), np.zeros(1))
     guide._adjacent_solids = lambda: (np.zeros(1), np.zeros(1))
     guide._component_cross_section = lambda: np.zeros(1, dtype=np.uint32)
@@ -154,6 +159,63 @@ def test_device_validation_still_rejects_oversized_compact_dispatch(monkeypatch)
 
     with pytest.raises(ValueError, match="device indexing exceeds"):
         guide._validate()
+
+
+@pytest.mark.parametrize("solver", ["cuda", "metal", "opencl"])
+@pytest.mark.parametrize("plane,direction", [(0, 1), (16, -1)])
+def test_device_reduced_exterior_port_validation(monkeypatch, solver, plane, direction):
+    monkeypatch.setattr(config, "sim_config", SimpleNamespace(general={"solver": solver}))
+    guide = _validation_guide(size=(1, 8, 16), nu=1, nv=6, matched=True)
+    guide.reduced = SimpleNamespace(invariant_axis=0)
+    guide.port.invariant_axis = 0
+    guide.plane_index = plane
+    guide.direction_sign = direction
+    guide.main_grid._matched_apertures = {1}
+    if solver == "opencl":
+        with pytest.raises(ValueError, match="non-distributed CPU, CUDA or Metal"):
+            guide._validate()
+    else:
+        guide._validate()
+        assert guide._one_sided and guide.exterior
+        assert guide._rear_clear_points(magnetic=False) == 0
+        assert guide._rear_clear_points(magnetic=True) == 0
+
+
+@pytest.mark.parametrize("backend", [CUDAUpdates, MetalUpdates])
+@pytest.mark.parametrize("rear_points", [0, 8])
+def test_aperture_history_update_is_independent_of_rear_clear(backend, rear_points):
+    """Exercise the device launch order without requiring a GPU."""
+    events = []
+    updates = backend.__new__(backend)
+    updates.grid = Mock()
+    guide = SimpleNamespace(
+        aux_updates=Mock(),
+        aux_grid=Mock(),
+        nu=1,
+        nv=3,
+        _dispersive_aperture=True,
+        _impedance_edges=(),
+        _rear_clear_points=lambda *, magnetic: rear_points,
+    )
+    updates._virtual_scalars = lambda *args: ()
+    updates.dispersive_apertures = SimpleNamespace(
+        save=lambda *args: events.append("save"),
+        update=lambda *args: events.append("update"),
+    )
+
+    def launch(kernel, *args):
+        events.append(kernel)
+
+    if backend is CUDAUpdates:
+        updates._virtual_launch = launch
+        updates.couple_virtual_electric_dev = "couple"
+        updates.clear_virtual_electric_dev = "clear"
+    else:
+        updates._dispatch_1d = launch
+        updates.pso_virtual_electric = "couple"
+        updates.pso_virtual_clear_electric = "clear"
+    updates._update_virtual_waveguide_electric(guide, 0)
+    assert events == ["save", "couple", *(["clear"] if rear_points else []), "update"]
 
 
 @pytest.mark.parametrize(

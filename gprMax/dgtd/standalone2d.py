@@ -16,6 +16,7 @@ from gprMax.user_objects import cmds_multiuse as multi
 from gprMax.user_objects import cmds_output as output
 from gprMax.user_objects import cmds_singleuse as single
 
+from . import diagnostics
 from .backends import field_precision
 from .bulk import register_axes
 from .convergence import ConvergenceMonitor
@@ -101,7 +102,9 @@ class _Stopping(ConvergenceMonitor):
             t = self.dt * np.arange(self.offset, count)
             phase = np.exp(-2j * np.pi * self.frequencies[:, None] * t)
             data = self.probes.read(self.offset, count).reshape(len(t), -1)
-            self.dft += self.dt * (phase @ data)
+            # The previous checkpoint still references the preceding array.
+            # Updating it in place would make every receiver delta zero.
+            self.dft = self.dft + self.dt * (phase @ data)
             self.offset = count
             yield "receivers", self.dft[..., None]
 
@@ -267,33 +270,41 @@ def _advance(backend, op, medium, objects, plan, h5):
     # (snapshot, stopping check or final state) always flushes pending work.
     batch = max(1, 16 // plan.ticks)
     converged = False
+    if plan.pilot is None:
+        diagnostics.observations(
+            probes, stopping, plan.strides, dipoles=len(sources.loads), waves=len(waves.waves),
+            ports=len(ports.modal), terminals=len(ports.terminals.bound), surfaces=len(waves.monitors),
+        )
     tic = perf_counter()
-    for i in range(steps):
-        if stepper.expand is not None:
-            stepper.expand()
-        check = stopping and i and i % stopping.stride == 0
-        state = None
-        snapshot = i in probes.snapshots and not probes.device_snapshots
-        sample = full_sample and (plan.pilot is None or plan.pilot.needs_fields(i))
-        if sample or (check and not device_energy) or snapshot or i + 1 == steps:
-            state = stepper.fields(expanded=True)
-        if plan.pilot is not None:
-            plan.pilot.sample(state)
-        else:
-            probes.sample(state, i)
-            ports.sample(state, i)
-            waves.sample(state, i)
-            for request in absorption:
-                request.sample(field_state, i)
-            if check:
-                converged = stopping.check(i, field_state if device_energy else state)
-        if converged or i + 1 == steps:
-            if plan.pilot is None:
-                stepper.final_current()
-            break
-        stepper.step()
-        if hasattr(backend, "submit") and (i + 1) % batch == 0:
-            backend.submit()
+    with diagnostics.progress(steps, pilot=plan.pilot) as bar:
+        for i in range(steps):
+            if stepper.expand is not None:
+                stepper.expand()
+            check = stopping and i and i % stopping.stride == 0
+            state = None
+            snapshot = i in probes.snapshots and not probes.device_snapshots
+            sample = full_sample and (plan.pilot is None or plan.pilot.needs_fields(i))
+            if sample or (check and not device_energy) or snapshot or i + 1 == steps:
+                state = stepper.fields(expanded=True)
+            if plan.pilot is not None:
+                plan.pilot.sample(state)
+            else:
+                probes.sample(state, i)
+                ports.sample(state, i)
+                waves.sample(state, i)
+                for request in absorption:
+                    request.sample(field_state, i)
+                if check:
+                    converged = stopping.check(i, field_state if device_energy else state)
+            if bar is not None:
+                diagnostics.sample_completed(bar, converged)
+            if converged or i + 1 == steps:
+                if plan.pilot is None:
+                    stepper.final_current()
+                break
+            stepper.step()
+            if hasattr(backend, "submit") and (i + 1) % batch == 0:
+                backend.submit()
     if state is None:  # An on-device convergence check ended the run early.
         state = stepper.fields()
     if not np.isfinite(state).all():
@@ -365,6 +376,7 @@ def run_domain_2d(region, spec, medium, children, model_config, solver, cached_m
         plan = _refine(region, spec, medium, objects, plan, model_config, solver)
         plan.op.mesh.refinement = plan.refinement
     op, medium = plan.op, plan.medium
+    diagnostics.clocks(plan, plan.widths)
     path = Path(model_config.output_file_path_ext)
     path.parent.mkdir(parents=True, exist_ok=True)
     objects = case_objects(objects, medium, spec.mode, config.sim_config.current_model)
@@ -372,17 +384,8 @@ def run_domain_2d(region, spec, medium, children, model_config, solver, cached_m
     plan.ports.export(model_config.output_file_path)
     if config.sim_config.geometry_only:
         write_preview_2d(path.with_suffix(".dgtd.msh"), op.mesh, spec, op=op, dt=plan.dt)
+        logger.info("Written DGTD geometry to %s", path.with_suffix(".dgtd.msh"))
         return op.mesh
-    logger.info(
-        "%s DGTD P%d Q%d, %d triangles, %d samples, dt=%g s, %s",
-        op.mode.mode,
-        spec.order,
-        op.geometry_order,
-        op.k,
-        medium.iterations,
-        medium.dt,
-        solver,
-    )
     with NamedTemporaryFile(suffix=".h5", dir=path.parent, delete=False) as tmp:
         temporary = Path(tmp.name)
     try:
@@ -391,6 +394,8 @@ def run_domain_2d(region, spec, medium, children, model_config, solver, cached_m
                 dt=medium.dt, Iterations=medium.iterations, Title=medium.title, Mode=op.mode.mode
             )
             group = h5.create_group("dgtd")
+            if medium.reference_spacing is not None:
+                group.attrs["reference_spacing_m"] = medium.reference_spacing
             write_mesh_2d(group, op.mesh, op.wall_models)
             if getattr(op, "hp", None) is not None:
                 from .hp import write_hp
@@ -413,8 +418,11 @@ def run_domain_2d(region, spec, medium, children, model_config, solver, cached_m
                 group["element_time_stride"] = plan.strides
             if plan.refinement is not None:
                 write_report(group, plan.refinement)
+            diagnostics.backend(backend, op, model_config)
             _solve(op, medium, objects, plan, h5, model_config, solver, advance=advance or _advance)
+            diagnostics.finished(group, h5.attrs["Iterations"], group.attrs["time_loop_seconds"])
         temporary.replace(path)
+        logger.info("Written DGTD results to %s", path)
     finally:
         temporary.unlink(missing_ok=True)
     return op.mesh

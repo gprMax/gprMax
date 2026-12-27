@@ -15,6 +15,7 @@ from gprMax.dgtd.evolution2d import pml_profile
 from gprMax.dgtd.mesh2d import read_mesh_2d
 from gprMax.dgtd.operator2d import DGOperator2D
 from gprMax.dgtd.ports2d import LineApertureFEM, Ports2D
+from gprMax.dgtd.standalone import _pml_thickness
 from gprMax.dgtd.waves2d import Waves2D, cylindrical_far_field, embedded_lines
 from gprMax.materials import Material
 from gprMax.mode2d import mode2d_geometry
@@ -79,14 +80,16 @@ def _operator(monkeypatch, family, commands):
     materials = [Material(0, "free_space")]
     mesh = read_mesh_2d(spec, materials=materials)
     op = DGOperator2D(mesh, spec, materials, {}, epsilon_0, mu_0)
-    pml_profile(op, commands, np.zeros((2, 3)))
+    pml_profile(op, commands, _pml_thickness(commands, op))
     return op
 
 
 @needs_gmsh
 @pytest.mark.parametrize("family", ["TM", "TE"])
 def test_signed_modal_launch_and_measurement(monkeypatch, tmp_path, family):
+    depth = 0.06
     objects = [
+        g.PMLThickness(thickness_m=(depth, 0, 0, depth, 0, 0)),
         g.EigenmodeBand(id="band", fmin=805e6, fmax=1280e6, points=3),
         g.EigenmodeExcitation(port=1, mode=1),
         g.EigenmodeFieldOutput(filename="line"),
@@ -100,7 +103,7 @@ def test_signed_modal_launch_and_measurement(monkeypatch, tmp_path, family):
                 direction=direction,
                 modes=2,
                 element_order="match",
-                pml_backing=0.06,
+                launch_offset=0.4 * depth,
             )
         )
     op = _operator(monkeypatch, family, objects)
@@ -132,6 +135,9 @@ def test_signed_modal_launch_and_measurement(monkeypatch, tmp_path, family):
     with h5py.File(tmp_path / "results.h5", "w") as h5:
         ports.write(h5, 1)
         group = h5["eigenmode_ports/port2"]
+        assert group.attrs["Termination"] == "Domain boundary"
+        assert group.attrs["PMLThickness_m"] == 0
+        assert group.attrs["LaunchOffset_m"] == pytest.approx(0.024)
         assert group.attrs["PowerUnits"] == "W/m"
         assert group.attrs["CrossSectionGeometryOrder"] == 3
         assert group.attrs["CrossSectionFEMOrder"] == 2
@@ -240,6 +246,8 @@ def test_two_port_tem_transmission(tmp_path, metal, request):
     domain.add(g.DGTDMesh(max_frequency=1.55e9, geometry_order=2))
     domain.add(g.DGTDSolver(field_order=2))
     domain.add(g.EigenmodeBand(id="band", fmin=0.8e9, fmax=1.3e9, points=5))
+    depth = 0.072
+    domain.add(g.PMLThickness(thickness_m=(depth, 0, 0, depth, 0, 0)))
     for n, x, direction in ((1, 0.15, "+"), (2, 0.27, "-")):
         domain.add(
             g.EigenmodePort(
@@ -249,7 +257,7 @@ def test_two_port_tem_transmission(tmp_path, metal, request):
                 direction=direction,
                 modes=1,
                 element_order="match",
-                pml_backing=0.072,
+                launch_offset=0.4 * depth,
             )
         )
     drive = g.EigenmodeExcitation(port=1, mode=1)
@@ -275,6 +283,9 @@ def test_two_port_tem_transmission(tmp_path, metal, request):
         np.testing.assert_allclose(loaded.s[:, 1 - i, i], expected, atol=0.003)
     with h5py.File(tmp_path / "guide1.h5") as h5:
         assert h5["dgtd"].attrs["backend"] == ("Metal" if metal else "OpenMP")
+        np.testing.assert_allclose(
+            h5["dgtd"].attrs["pml_thickness_m"], [depth, 0, 0, depth, 0, 0]
+        )
         assert not h5["study"].attrs["GeometryReused"]
         source, receiver = (h5[f"eigenmode_ports/port{i}"] for i in (1, 2))
         assert source["valid_S11"][:].all() and receiver["valid_S21"][:].all()
@@ -327,6 +338,7 @@ def test_pec_cylinder_width_against_cylindrical_harmonics(tmp_path, metal, reque
     )
     domain.add(g.NTFFSurface(p1=(0.115, 0.115, np.inf), p2=(0.385, 0.385, np.inf), id="box"))
     domain.add(g.NTFFFrequencyTransform(surface_id="box", id="s", frequencies=[1.1e9]))
+    domain.add(g.NTFFFrequencyTransform("box", "weak", [1.5e9], rcs_incident_floor_db=-0.01))
     phi = [0, 45, 90, 135, 180]
     domain.add(g.NTFFFarField(theta=90, phi=phi, transform_id="s", outputs=["scattering_width"]))
     g.run(
@@ -341,6 +353,9 @@ def test_pec_cylinder_width_against_cylindrical_harmonics(tmp_path, metal, reque
         assert h5["dgtd"].attrs["backend"] == ("Metal" if metal else "OpenMP")
         transform = h5["ntff/box/frequency/s"]
         assert transform.attrs["scattering_width_incident_floor_db"] == -32
+        weak = h5["ntff/box/frequency/weak"]
+        assert weak.attrs["scattering_width_incident_floor_db"] == -0.01
+        assert not weak["scattering_width_valid"][0]
         assert transform["scattering_width_valid"][0]
         measured = transform["far_field/ff1/fields/scattering_width"][0]
     k = 2 * np.pi * 1.1e9 / c

@@ -143,6 +143,9 @@ def list_receivers(filename: str | Path) -> dict[str, tuple[str, ...]]:
         def visitor(name, item):
             if not isinstance(item, h5py.Group) or "/rxs/rx" not in f"/{name}":
                 return
+            # Side traces mirror the receiver paths but do not describe additional probes.
+            if name.startswith("impedance_fields/"):
+                return
             components = tuple(sorted(key for key in item.keys() if key in allowed))
             if components:
                 result["/" + name.strip("/")] = components

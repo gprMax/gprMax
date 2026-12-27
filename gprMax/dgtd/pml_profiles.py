@@ -7,7 +7,7 @@ from scipy.constants import epsilon_0
 
 from gprMax.ntff.interface import validate_identifier
 from gprMax.pml import CFSParameter
-from gprMax.user_objects.cmds_multiuse import PMLCFS, PMLSlab, VirtualWaveguide
+from gprMax.user_objects.cmds_multiuse import PMLCFS, PMLSlab
 from gprMax.user_objects.cmds_singleuse import PMLFormulation
 
 
@@ -85,7 +85,7 @@ class Profile:
 
 
 class Profiles:
-    """Resolve the domain, virtual guide and internal slab profile names once."""
+    """Resolve the domain, matched port and internal slab profile names once."""
 
     def __init__(self, objects):
         named, terms = set(), {}
@@ -105,12 +105,13 @@ class Profiles:
         self.default = self.by_id[None]
         for key in self.by_id.keys() - {None}:
             validate_identifier("DGTD PML profile", key)
+        from .virtual_guide import matched_ports
+
         self.ports = {}
-        for obj in objects:
-            if isinstance(obj, VirtualWaveguide):
-                spec = obj.specification()
-                self.ports[spec.port] = spec.profile_id
-                self.get(spec.profile_id)
+        for obj in matched_ports(objects):
+            spec = obj.matched
+            self.ports[spec.port] = spec.profile_id
+            self.get(spec.profile_id)
 
     def get(self, key):
         if key not in self.by_id:

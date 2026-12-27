@@ -498,6 +498,7 @@ class Model:
 
         grid = self.G
         if getattr(grid, "dgtd", None) is not None:
+            from gprMax.dgtd.diagnostics import coupled
             from gprMax.dgtd.patches import contexts, validate_clearance
 
             # Include the HSG coupling surfaces in the choice of interface width.
@@ -529,6 +530,7 @@ class Model:
                         grid.dgtd_scan.record(grid.dgtd_geometry, config.sim_config.current_model)
                     if grid.dgtd.mode is None:
                         grid.dgtd_geometry.prepare_shot(grid)
+                    coupled(grid)
             validate_clearance(grid)
         # Check the actual moved sources and the resolved DG mesh bounds.
         if grid.ntff_monitors:
@@ -853,6 +855,7 @@ class Model:
             or self.G.port_monitors
             or self.G.eigenmodeports
             or self.G.sar_monitors
+            or getattr(self.G, "convergence", None) is not None
             or any(grid.eigenmodeports for grid in self.subgrids)
             or getattr(self.G, "dgtd_geometry", None) is not None
         ):

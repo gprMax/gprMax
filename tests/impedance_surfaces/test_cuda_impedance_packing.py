@@ -9,7 +9,7 @@ import pytest
 from gprMax import config
 from gprMax.impedance_surfaces import ImpedanceSurfaceSystem
 from gprMax.updates.cuda_impedance import CUDAImpedance
-from gprMax.updates.impedance_packing import _pack_edges, _scratch_rows
+from gprMax.updates.impedance_packing import _pack_edges, _scratch_rows, _split_traces
 from gprMax.updates.metal_impedance import MetalImpedance, upload
 
 SHAPE = (3, 75, 4)
@@ -124,6 +124,48 @@ def test_static_boundary_has_no_device_history_for_sentinel_storage():
     stencils, _, _, _, y, p = _pack_edges(system, SHAPE)
     assert not np.any(stencils["order"]) and not np.any(stencils["poles"])
     assert y.size == p.size == 0
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_split_trace_ids_follow_packed_lanes_without_changing_dense_offsets(dtype):
+    system = _boundary(dtype)
+    # Two geometrically coincident edges own independent electric fields.
+    # Another rim edge sees both traces of a normal H as its last two samples.
+    system.edge_info[3, :4] = system.edge_info[2, :4]
+    system.h_info[6:8] = system.h_info[4:6]
+    system.edge_info[5, 4:6] = (len(system.h_info), 5)
+    system.h_info = np.vstack((system.h_info, system.h_info[[9, 10, 11, 12, 12]]))
+    system.h_weight = np.append(system.h_weight, np.ones(5, dtype=dtype))
+    trace = np.full(system.edge_count, -1, dtype=np.int32)
+    trace[[3, 7, 20, 62]] = [2, 3, 0, 1]
+    h_trace = np.full(len(system.h_info), -1, dtype=np.int32)
+    h_trace[-1] = 0
+    system.split = SimpleNamespace(edge_trace=trace, h_trace=h_trace)
+    stencils, _, cells, rows, y, p = _pack_edges(system, SHAPE)
+    table = _split_traces(system, stencils, rows)
+    assert table.shape == (5, 6)
+    np.testing.assert_array_equal(np.sort(y), np.arange(len(system.state_y)))
+    np.testing.assert_array_equal(np.sort(p), np.arange(len(system.state_p)))
+    for s in stencils:
+        for lane in range(s["size"]):
+            row = s["start"] + lane
+            edge = system.edge_info[rows[row]]
+            mapped = s["start_split"] + lane
+            if trace[rows[row]] >= 0:
+                assert s["component"] == 3
+                assert table[mapped, 0] == trace[rows[row]]
+            else:
+                assert s["component"] == edge[0]
+            for term in range(edge[5]):
+                h = edge[4] + term
+                if h_trace[h] >= 0:
+                    assert s["h_component"][term] == 3
+                    assert table[mapped, term + 1] == h_trace[h]
+                else:
+                    sample = system.h_info[h]
+                    assert s["h_component"][term] == sample[0]
+                    assert cells[row] + s["h_offset"][term] == np.ravel_multi_index(sample[1:], SHAPE)
 
 
 @pytest.mark.unit

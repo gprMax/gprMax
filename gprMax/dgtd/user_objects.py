@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..convergence import Convergence
 from . import (
     MAX_FIELD_ORDER,
     STANDALONE_INTEGRATORS,
@@ -123,7 +124,7 @@ class DGTDMesh:
         if frequency is None:
             raise ValueError(
                 "DGTD mesh needs max_frequency in Hz, a band-limited Waveform, "
-                "an EigenmodeBand, NTFF frequencies or DGTDConvergence frequencies"
+                "an EigenmodeBand, NTFF frequencies or Convergence frequencies"
             )
         return _MeshSizing(
             max_frequency=frequency,
@@ -138,37 +139,6 @@ class DGTDMesh:
             boundary_size=self.boundary_size,
             preset=self.preset,
         )
-
-
-@dataclass(frozen=True)
-class DGTDConvergence:
-    """Stop a standalone transient after its field energy and complex spectra settle."""
-
-    dft_tolerance: float = 1e-3
-    energy_tolerance: float = 1e-6
-    interval: float | None = None
-    consecutive: int = 3
-    min_time: float = 0.0
-    frequencies: tuple[float, ...] = ()
-
-    def __post_init__(self):
-        for name in ("dft_tolerance", "energy_tolerance"):
-            if not 0 < getattr(self, name) < 1:
-                raise ValueError(f"{name} must be a fraction between zero and one")
-        if self.interval is not None and not (np.isfinite(self.interval) and self.interval > 0):
-            raise ValueError("DGTD convergence interval must be positive seconds")
-        if not np.isfinite(self.min_time) or self.min_time < 0:
-            raise ValueError("DGTD convergence min_time must be nonnegative seconds")
-        if (
-            isinstance(self.consecutive, bool)
-            or not isinstance(self.consecutive, (int, np.integer))
-            or self.consecutive < 1
-        ):
-            raise ValueError("DGTD convergence consecutive must be a positive integer")
-        f = np.asarray(self.frequencies, dtype=float)
-        if f.ndim != 1 or not np.isfinite(f).all() or np.any(f <= 0):
-            raise ValueError("DGTD convergence frequencies must be positive frequencies in Hz")
-        object.__setattr__(self, "frequencies", tuple(np.unique(f)))
 
 
 @dataclass(frozen=True)
@@ -394,7 +364,7 @@ class DGTDSolver:
     time_integrator: str = "auto"
     courant: float | None = None
     backend: str = "auto"
-    convergence: DGTDConvergence | None = None
+    convergence: Convergence | None = None
     rcs_incident_floor_db: float = -40.0
     lts_levels: int = 4
     mesh_refinement: bool | DGTDMeshRefinement = False
@@ -414,8 +384,8 @@ class DGTDSolver:
                 raise ValueError("DGTD field orders above 4 require CPU or CUDA")
             if self.time_integrator in SUBGRID_INTEGRATORS:
                 raise ValueError("DGTD field orders above 4 require a standalone domain")
-        if self.convergence is not None and not isinstance(self.convergence, DGTDConvergence):
-            raise TypeError("DGTDSolver convergence requires DGTDConvergence")
+        if self.convergence is not None and not isinstance(self.convergence, Convergence):
+            raise TypeError("DGTDSolver convergence requires Convergence")
         if self.precision not in ("native", "mixed"):
             raise ValueError("DGTDSolver precision must be native or mixed")
         if self.precision == "mixed" and self.backend == "metal":
@@ -456,6 +426,11 @@ class DGTDSolver:
         ):
             raise ValueError("DGTD rcs_incident_floor_db must be finite and at most zero")
 
+    @property
+    def _device(self):
+        """Map the documented Cython implementation name to its run device."""
+        return "cpu" if self.backend == "cython" else self.backend
+
 
 def _frequency(objects, convergence=None):
     from gprMax.user_objects.cmds_multiuse import EigenmodeBand, Waveform
@@ -469,7 +444,7 @@ def _frequency(objects, convergence=None):
             candidates.extend(np.atleast_1d(obj.frequencies))
         elif isinstance(obj, Waveform):
             kind = obj.kwargs.get("wave_type", "").lower()
-            if kind in ("user", "impulse"):
+            if kind in ("user", "impulse") or obj.kwargs.get("amp") == 0:
                 continue
             # Reserve bandwidth for transients, consistent with gprMax's
             # conservative four-carrier-frequency dispersion check for sinusoids.
@@ -540,7 +515,9 @@ def resolve_dg_mode(requested_mode, bounds, *, host_mode=None):
 
 
 class _Region:
-    def __init__(self, p1=None, p2=None, id="dgtd"):
+    interface_matching = "none"
+
+    def __init__(self, p1, p2, id, *, mesh, solver):
         from gprMax.subgrids.user_objects import validate_subgrid_id
 
         validate_subgrid_id(id)
@@ -565,10 +542,20 @@ class _Region:
         self.solver = DGTDSolver()
         self.children = []
         self._declarations = set()
+        for obj, cls in ((mesh, DGTDMesh), (solver, DGTDSolver)):
+            if obj is not None:
+                if not isinstance(obj, cls):
+                    raise TypeError(
+                        f"{type(self).__name__} expected {cls.__name__}, got {type(obj).__name__}"
+                    )
+                self.add(obj)
 
     def add(self, obj):
         from gprMax.user_objects.user_objects import GeometryUserObject, UserObject
 
+        from .virtual_guide import reject_legacy_guide
+
+        reject_legacy_guide(obj)
         if isinstance(obj, STEPGeometry) and isinstance(self.geometry, STEPGeometry):
             if obj == self.geometry or obj in self.step_instances:
                 raise ValueError("Duplicate STEPGeometry placement")
@@ -612,6 +599,8 @@ class _Region:
         return list(definitions.values())
 
     def make_spec(self, objects=(), *, scene_geometry=(), mode=None, host_mode=None):
+        from gprMax.user_objects import cmds_multiuse as multi
+
         from .native_ports import validate_modal_options
         from .plane_wave import PLANE_WAVES, box_planes
 
@@ -620,6 +609,11 @@ class _Region:
         _validate_receiver_trace(self.solver.receiver_trace, plane)
         integrator = self._time_integrator()
         port_objects = (*objects, *self.children) if isinstance(self, DGTDDomain) else self.children
+        for obj in port_objects:
+            if isinstance(obj, (multi.HertzianDipole, multi.MagneticDipole)):
+                multi._require_complete_source_time_window(obj, obj.start, obj.stop)
+                if obj.start is not None and not 0 <= obj.start < obj.stop:
+                    raise ValueError("DGTD dipoles require 0 <= start < stop")
         if self.solver.convergence is not None and isinstance(self, SubGridDGTD):
             raise ValueError(
                 "DGTD convergence stopping requires a standalone domain; the Yee host owns the subgrid clock"
@@ -628,12 +622,11 @@ class _Region:
         if plane is None:
             validate_modal_options(port_objects, self.solver.field_order)
         else:
-            from gprMax.user_objects import cmds_multiuse as multi
             from gprMax.user_objects.cmds_output import NetworkPort, NTFFAntennaPorts
 
             from .virtual_line import line_guides
 
-            if getattr(self, "interface_matching", "none") == "broadband-phase":
+            if self.interface_matching == "broadband-phase":
                 raise ValueError("DGTD interface_matching='broadband-phase' is only available in 3D")
             unsupported = (
                 multi.SymmetryBoundary,
@@ -666,6 +659,10 @@ class _Region:
                 "Declare ordered solids together on the scene or together on the DG region"
             )
         solids = self.solids or [_solid_definition(obj) for obj in scene_geometry]
+        if solids:
+            from .solid_aliases import resolve_solid_walls
+
+            solids = resolve_solid_walls(solids, (*objects, *self.children))
         if any(kind in ("FractalBox", "AddSurfaceRoughness", "AddSurfaceWater", "AddGrass")
                for kind, _ in solids):
             from .terrain import prepare_shapes
@@ -777,7 +774,7 @@ class _Region:
             mesh_sizing=sizing,
             match_yee=self.mesh.match_yee,
             geometry_order=self.mesh.geometry_order,
-            interface_matching=getattr(self, "interface_matching", "none"),
+            interface_matching=self.interface_matching,
             receiver_trace=self.solver.receiver_trace,
             bounds=bounds,
             mode=plane,
@@ -789,44 +786,51 @@ class _Region:
     @property
     def host_children(self):
         """Boundary fits and waveforms shared with the owning Yee grid."""
-        from gprMax.user_objects.cmds_multiuse import ExcitationFile, SurfaceImpedance, Waveform
-
-        return [
-            obj for obj in self.children if isinstance(obj, (ExcitationFile, SurfaceImpedance, Waveform))
-        ]
+        types = _host_types()
+        return [obj for obj in self.children if isinstance(obj, types)]
 
     @property
     def bulk_children(self):
-        from gprMax.user_objects import cmds_multiuse as multi
-
-        types = (
-            multi.Material,
-            multi.MaterialFromDatabase,
-            multi.MaterialDensity,
-            multi.AddDebyeDispersion,
-            multi.AddLorentzDispersion,
-            multi.AddDrudeDispersion,
-            *mixing_types(),
-        )
+        types = _bulk_types()
         return sorted(
             (obj for obj in self.children if isinstance(obj, types)), key=lambda obj: obj.order
         )
 
     @property
     def runtime_children(self):
-        definitions = self.host_children + self.bulk_children
-        return [obj for obj in self.children if obj not in definitions]
+        # Classify each declaration once. Searching the definition lists for
+        # each receiver compares every pair of objects in a large scan.
+        definitions = _host_types() + _bulk_types()
+        return [obj for obj in self.children if not isinstance(obj, definitions)]
 
     def attach(self, grid, backend, objects, *, host_mode=None):
         if backend == "metal" and self.solver.hp_refinement is not None:
             raise ValueError("DGTD hp refinement requires CPU or CUDA")
-        requested = self.solver.backend
-        if requested == "cython":
-            requested = "cpu"
+        requested = self.solver._device
         if requested not in ("auto", backend):
             raise ValueError(f"DGTD region {self.id!r} requests {requested} on a {backend} host")
         grid.dgtd_region = self
         grid.dgtd = self.make_spec(objects, host_mode=host_mode)
+
+
+def _host_types():
+    from gprMax.user_objects.cmds_multiuse import ExcitationFile, SurfaceImpedance, Waveform
+
+    return (ExcitationFile, SurfaceImpedance, Waveform)
+
+
+def _bulk_types():
+    from gprMax.user_objects import cmds_multiuse as multi
+
+    return (
+        multi.Material,
+        multi.MaterialFromDatabase,
+        multi.MaterialDensity,
+        multi.AddDebyeDispersion,
+        multi.AddLorentzDispersion,
+        multi.AddDrudeDispersion,
+        *mixing_types(),
+    )
 
 
 def mixing_types():
@@ -883,7 +887,6 @@ def native_objects():
         multi.NetworkTerminal,
         multi.NetworkExcitation,
         output.NetworkPort,
-        multi.VirtualWaveguide,
         multi.EigenmodeExcitation,
         multi.EigenmodeBand,
         output.NTFFAntennaPorts,
@@ -901,7 +904,24 @@ def native_objects():
 
 
 class DGTDDomain(_Region):
-    """Standalone domain in global metres. One infinite upper extent selects triangles."""
+    """Standalone DGTD domain in global metres.
+
+    Like Domain, one argument gives the size from the origin. With two
+    arguments, p1 and p2 are the lower and upper corners. One infinite
+    upper extent selects triangles. Omit both corners for a Gmsh file.
+
+    Keep a scene-level Discretisation when switching a Yee model to DGTD
+    to retain cell-based source and absorber conventions. Without it,
+    native DGTD source moments and mesh-based sizing apply. Optional mesh
+    and solver settings are equivalent to adding them to the domain.
+    """
+
+    def __init__(self, p1=None, p2=None, id="dgtd", *, mesh=None, solver=None):
+        if p1 is not None and p2 is None:
+            from gprMax.user_objects.cmds_singleuse import _validate_real_triple
+
+            p1, p2 = (0.0, 0.0, 0.0), _validate_real_triple("DGTDDomain", p1, "domain sizes")
+        super().__init__(p1, p2, id, mesh=mesh, solver=solver)
 
     def _time_integrator(self):
         choice = self.solver.time_integrator
@@ -946,8 +966,10 @@ class SubGridDGTD(_Region):
     DGTDMesh(match_yee=...) controls boundary triangulation independently.
     """
 
-    def __init__(self, p1=None, p2=None, id="dgtd", *, interface_matching="auto"):
-        super().__init__(p1, p2, id)
+    def __init__(
+        self, p1=None, p2=None, id="dgtd", *, interface_matching="auto", mesh=None, solver=None
+    ):
+        super().__init__(p1, p2, id, mesh=mesh, solver=solver)
         _validate_interface_matching(interface_matching)
         self.interface_matching = interface_matching
 

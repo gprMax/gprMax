@@ -27,8 +27,9 @@ Electromagnetic wave propagation simulation software.
 import gprMax.config as config
 
 from ._version import __version__
+from .convergence import Convergence
+from .convergence import Convergence as DGTDConvergence
 from .dgtd.user_objects import (
-    DGTDConvergence,
     DGTDDomain,
     DGTDHPRefinement,
     DGTDMesh,

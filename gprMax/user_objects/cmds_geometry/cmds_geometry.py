@@ -29,14 +29,13 @@ def validate_surface_impedance_geometry_materials(
     materials,
     *,
     geometry,
-    cell_volume=True,
+    has_faces=True,
     directional=False,
 ):
     """Validate use of surface-impedance markers by a geometry object.
 
-    A scalar surface impedance owns the boundary of one opaque voxel volume.
-    It therefore cannot be assigned directionally and cannot be attached to a
-    zero-thickness face or edge, where fields exist on both sides.
+    Scalar impedance can terminate a volume or both sides of an opaque
+    sheet. A line alone has no surface on which to impose this condition.
 
     Returns:
         bool: ``True`` when the geometry uses a surface impedance.
@@ -49,10 +48,10 @@ def validate_surface_impedance_geometry_materials(
         return False
 
     IDs = ", ".join(repr(material.surface_impedance_id) for material in impedance_materials)
-    if not cell_volume:
+    if not has_faces:
         raise ValueError(
-            f"{geometry} surface-impedance material {IDs} requires a closed, "
-            "cell-occupying volume; sheet and edge geometry are unsupported"
+            f"{geometry} surface-impedance material {IDs} requires a surface "
+            "with nonzero area. Use a plate or volume instead of an edge."
         )
     if directional or len(materials) != 1:
         raise ValueError(
@@ -67,7 +66,7 @@ def resolve_geometry_materials(
     material_ids,
     *,
     geometry,
-    cell_volume=True,
+    has_faces=True,
     directional=False,
     directional_count=3,
 ):
@@ -97,11 +96,11 @@ def resolve_geometry_materials(
         raise ValueError(f"{geometry} material(s) {missing} do not exist")
 
     surface_models = [value for kind, value in resolved if kind == "surface"]
-    if surface_models and not cell_volume:
+    if surface_models and not has_faces:
         IDs = ", ".join(repr(model.ID) for model in surface_models)
         raise ValueError(
-            f"{geometry} surface-impedance material {IDs} requires a closed, "
-            "cell-occupying volume; sheet and edge geometry are unsupported"
+            f"{geometry} surface-impedance material {IDs} requires a surface "
+            "with nonzero area. Use a plate or volume instead of an edge."
         )
     if surface_models and (directional or len(requested) != 1):
         raise ValueError(
@@ -124,7 +123,7 @@ def resolve_geometry_materials(
     validate_surface_impedance_geometry_materials(
         materials,
         geometry=geometry,
-        cell_volume=cell_volume,
+        has_faces=has_faces,
         directional=directional,
     )
     return materials

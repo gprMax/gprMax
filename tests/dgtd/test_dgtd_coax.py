@@ -51,7 +51,8 @@ def test_native_solids_use_p2_by_default(owner):
             p2=(0.004, 0.004, 0),
             direction="+",
             modes=(1,),
-            pml_backing=0.005,
+            matched=False,
+            launch_offset=0.002,
         )
     )
     spec = domain.make_spec()

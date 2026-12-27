@@ -316,6 +316,16 @@ def initialise_eigenmode_ports(grid):
     grid.eigenmodesources.extend(additional_sources)
 
 
+def matched_component_plane(normal_axis, plane, direction, component):
+    """Return the Yee material plane for a component of a matched aperture.
+
+    Tangential E and normal H live on the aperture. Normal E and tangential
+    H live half a step into the device, in the cell below a minus port.
+    """
+    cell_centred = component == normal_axis or (component >= 3 and component != normal_axis + 3)
+    return plane - 1 if direction == "-" and cell_centred else plane
+
+
 class EigenmodeSource(Source):
     """Holds data for an eigenmode source and prepares material slices.
 
@@ -1000,6 +1010,10 @@ class EigenmodeSource(Source):
             local_index = self._surface_local_index(coordinate)
             if not self._index_in_shape(local_index, electric_shapes[local_axis]):
                 continue
+            if tuple(edge[:4]) in system.split_edges:
+                raise ValueError(
+                    "Keep impedance sheets and diagonal impedance contacts outside the modal window"
+                )
             if window_pec[local_axis][local_index]:
                 clamped_rows += 1
                 continue
@@ -2726,12 +2740,13 @@ class EigenmodeSource(Source):
         for local_axis, global_axis in enumerate(local_to_global):
             component = global_axis if electric else global_axis + 3
             shape = self._expected_local_field_shapes(field_kind)[local_axis]
+            normal_index = self._material_plane(G, self.global_plane_index, component)
             local_values = np.zeros(shape, dtype=np.complex128)
             local_count = np.zeros(shape, dtype=np.int32)
 
             for u, v in np.ndindex(shape):
                 coordinate = np.zeros(3, dtype=np.int32)
-                coordinate[self.normal_axis] = self.global_plane_index
+                coordinate[self.normal_axis] = normal_index
                 coordinate[self.transverse_axes[0]] = self.global_transverse_start[0] + u
                 coordinate[self.transverse_axes[1]] = self.global_transverse_start[1] + v
                 if G.get_rank_from_coordinate(coordinate) != G.rank:
@@ -2754,8 +2769,9 @@ class EigenmodeSource(Source):
                 missing = int(np.count_nonzero(count == 0))
                 duplicate = int(np.count_nonzero(count > 1))
                 raise RuntimeError(
-                    "MPI eigenmode material slice has invalid ownership for "
-                    f"component {component}: {missing} missing and {duplicate} "
+                    f"MPI eigenmode port {self.port_index} material slice has invalid ownership "
+                    f"for component {component} at plane {normal_index}: "
+                    f"{missing} missing and {duplicate} "
                     "duplicate sample(s)."
                 )
             tensors.append(values)
@@ -2783,10 +2799,15 @@ class EigenmodeSource(Source):
             return slice(u0, u1), slice(v0, v1 + 1)
         return slice(u0, u1), slice(v0, v1)
 
+    def _material_plane(self, G, plane, component):
+        if self.port_index not in getattr(G, "_matched_apertures", ()):
+            return plane
+        return matched_component_plane(self.normal_axis, plane, self.direction, component)
+
     def _slice_local_component_ids(self, G, component, local_axis, field_kind):
         u_slice, v_slice = self._local_component_ranges(local_axis, field_kind)
         grid_slices = [slice(None), slice(None), slice(None)]
-        grid_slices[self.normal_axis] = self.plane_index
+        grid_slices[self.normal_axis] = self._material_plane(G, self.plane_index, component)
         grid_slices[self.transverse_axes[0]] = u_slice
         grid_slices[self.transverse_axes[1]] = v_slice
         return G.ID[(component, *grid_slices)]

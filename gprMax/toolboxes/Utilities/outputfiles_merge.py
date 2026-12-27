@@ -54,6 +54,8 @@ DG_SHOT_ATTRIBUTES = (
     "mesh_sha256",
 )
 MERGED_OUTPUT_SCHEMA_VERSION = 2
+# A moving receiver may cross a sheet, or map to a different rxN in another run.
+IMPEDANCE_TRACE_ATTRIBUTES = frozenset(("RegionMask", "ExtraTraces"))
 
 
 def _grid_group(output, grid_path="/"):
@@ -279,11 +281,18 @@ def _validate_receiver_dataset(reference, candidate, path, filename, iterations,
             f"{candidate.dtype} != {reference.dtype}"
         )
 
-    if set(candidate.attrs) != set(reference.attrs):
+    attributes = set(candidate.attrs) - IMPEDANCE_TRACE_ATTRIBUTES
+    if attributes != set(reference.attrs) - IMPEDANCE_TRACE_ATTRIBUTES:
         raise ValueError(f"Receiver metadata differs for {path} in {filename}")
-    for name, value in reference.attrs.items():
-        if not _values_equal(value, candidate.attrs[name]):
+    for name in attributes:
+        if not _values_equal(reference.attrs[name], candidate.attrs[name]):
             raise ValueError(f"Receiver metadata {name} differs for {path} in {filename}")
+    if IMPEDANCE_TRACE_ATTRIBUTES.intersection(candidate.attrs):
+        grid = candidate.parent.parent.parent
+        relative = candidate.name[len(grid.name):].lstrip("/")
+        extra = grid.get(f"impedance_fields/{relative}")
+        if not isinstance(extra, h5py.Dataset) or candidate.attrs.get("ExtraTraces") != extra.name:
+            raise ValueError(f"Invalid ExtraTraces link for {path} in {filename}")
 
     if "SampleInterval" in candidate.attrs:
         sample_interval = float(candidate.attrs["SampleInterval"])
@@ -301,6 +310,80 @@ def _validate_receiver_dataset(reference, candidate, path, filename, iterations,
             quantity = quantity.decode(errors="replace")
         if str(quantity) != output:
             raise ValueError(f"Invalid Quantity metadata for {path} in {filename}")
+
+
+def _collect_impedance_traces(grid, paths, index, masks, metadata):
+    """Validate each supplementary channel and map it to the merged receiver identity."""
+    fields = grid.get("impedance_fields")
+    if fields is None:
+        return
+    if not metadata:
+        metadata.update(fields.attrs)
+    elif set(fields.attrs) != set(metadata) or any(
+        not _values_equal(fields.attrs[key], value) for key, value in metadata.items()
+    ):
+        raise ValueError(f"Inconsistent impedance field metadata in {grid.file.filename}")
+    inverse = {source: destination for destination, source in paths.items()}
+
+    def collect(path, extra):
+        if not isinstance(extra, h5py.Dataset):
+            return
+        rxpath, _, component = path.rpartition("/")
+        primary = grid.get(path)
+        invalid = f"Invalid impedance trace {extra.name} in {grid.file.filename}"
+        if (
+            rxpath not in inverse
+            or not isinstance(primary, h5py.Dataset)
+            or not receiver_recorded(primary.parent)
+            or primary.attrs.get("ExtraTraces") != extra.name
+            or extra.attrs.get("PrimaryDataset") != primary.name
+            or "RegionMask" not in primary.attrs
+            or "RegionMasks" not in extra.attrs
+            or primary.ndim != 1
+            or extra.dtype != primary.dtype
+            or extra.ndim != 2
+            or extra.shape[0] != primary.shape[0]
+            or not 1 <= extra.shape[1] <= 3
+        ):
+            raise ValueError(invalid)
+        for key in ("SampleInterval", "TimeSampleOffset"):
+            if key not in extra.attrs or not _values_equal(extra.attrs[key], primary.attrs.get(key)):
+                raise ValueError(f"{invalid} ({key})")
+        sides = np.asarray(extra.attrs["RegionMasks"])
+        if sides.shape != (extra.shape[1],):
+            raise ValueError(invalid)
+        regions = np.r_[primary.attrs["RegionMask"], sides]
+        if regions.shape != (extra.shape[1] + 1,) or not np.issubdtype(regions.dtype, np.integer):
+            raise ValueError(invalid)
+        occupied = 0
+        for region in regions:
+            if not 0 < region <= (3 if component.startswith("H") else 15) or occupied & int(region):
+                raise ValueError(invalid)
+            occupied |= int(region)
+        masks.setdefault(f"{inverse[rxpath]}/{component}", {})[index] = regions
+
+    fields.visititems(collect)
+
+
+def _create_impedance_trace(fields, path, primary, masks):
+    """Keep the ordinary B-scan matrix and add a side axis for split samples."""
+    count = max(map(len, masks.values()))
+    layout = np.zeros((primary.shape[1], count), dtype=np.uint8)
+    for index, row in masks.items():
+        layout[index, : len(row)] = row
+    extra = fields.create_dataset(
+        path,
+        shape=(*primary.shape, count - 1),
+        dtype=primary.dtype,
+        fillvalue=np.nan,
+        track_order=True,
+    )
+    extra.attrs["PrimaryDataset"] = primary.name
+    extra.attrs["RegionMasks"] = layout[:, 1:]
+    for key in ("SampleInterval", "TimeSampleOffset"):
+        extra.attrs[key] = primary.attrs[key]
+    primary.attrs["RegionMask"] = layout[:, 0]
+    primary.attrs["ExtraTraces"] = extra.name
 
 
 def _voltage_trace_paths(grid):
@@ -834,7 +917,9 @@ def merge_files(outputfiles, merged_outputfile=None, removefiles=False):
 
         # Validate every input before creating/truncating the destination.
         receiver_mappings = []
-        for outputfile in outputfiles:
+        impedance_masks = {path: {} for path in grid_paths}
+        impedance_metadata = {path: {} for path in grid_paths}
+        for index, outputfile in enumerate(outputfiles):
             file_mapping = {}
             with h5py.File(outputfile, "r") as source:
                 if _output_grid_paths(source) != grid_paths:
@@ -847,6 +932,13 @@ def merge_files(outputfiles, merged_outputfile=None, removefiles=False):
                         _grid_group(source, grid_path),
                         grid_path,
                         outputfile,
+                    )
+                    _collect_impedance_traces(
+                        _grid_group(source, grid_path),
+                        file_mapping[grid_path],
+                        index,
+                        impedance_masks[grid_path],
+                        impedance_metadata[grid_path],
                     )
             receiver_mappings.append(file_mapping)
 
@@ -885,6 +977,9 @@ def merge_files(outputfiles, merged_outputfile=None, removefiles=False):
                     "MergedContent"
                 ] = "real_time_domain_receivers_and_terminal_voltages"
                 destination_grid.attrs["ntraces"] = len(outputfiles)
+                if impedance_masks[grid_path]:
+                    fields = destination_grid.create_group("impedance_fields")
+                    fields.attrs.update(impedance_metadata[grid_path])
 
                 for rxpath in receiver_catalogue(source_grid):
                     source_rx = source_grid[rxpath]
@@ -902,6 +997,7 @@ def merge_files(outputfiles, merged_outputfile=None, removefiles=False):
                     with h5py.File(outputfiles[template_index], "r") as template_source:
                         template_rx = _grid_group(template_source, grid_path)[template_path]
                         for output, dataset in template_rx.items():
+                            path = f"{rxpath}/{output}"
                             dtype = dataset.dtype
                             if not np.issubdtype(dtype, np.floating):
                                 dtype = np.float64
@@ -910,9 +1006,19 @@ def merge_files(outputfiles, merged_outputfile=None, removefiles=False):
                                 shape=(dataset.shape[0], len(outputfiles)),
                                 dtype=dtype,
                                 fillvalue=np.nan,
+                                # Dense attribute storage allows large per-run mask arrays.
+                                track_order=path in impedance_masks[grid_path],
                             )
                             for name, value in dataset.attrs.items():
-                                merged_dataset.attrs[name] = value
+                                if name not in IMPEDANCE_TRACE_ATTRIBUTES:
+                                    merged_dataset.attrs[name] = value
+                            if path in impedance_masks[grid_path]:
+                                _create_impedance_trace(
+                                    destination_grid["impedance_fields"],
+                                    path,
+                                    merged_dataset,
+                                    impedance_masks[grid_path][path],
+                                )
                 _create_voltage_outputs(destination_grid, source_grid, outputfiles)
                 _create_trace_metadata(destination_grid, source_grid, outputfiles)
 
@@ -930,9 +1036,13 @@ def merge_files(outputfiles, merged_outputfile=None, removefiles=False):
                             if not selection[(grid_path, rxpath)][0][index]:
                                 continue
                             for output in source_grid[source_rxpath]:
-                                destination_grid[f"{rxpath}/{output}"][:, index] = source_grid[
-                                    f"{source_rxpath}/{output}"
-                                ][:]
+                                path = f"{rxpath}/{output}"
+                                primary = source_grid[f"{source_rxpath}/{output}"]
+                                destination_grid[path][:, index] = primary[:]
+                                if "ExtraTraces" in primary.attrs:
+                                    extra = source[primary.attrs["ExtraTraces"]]
+                                    merged_extra = destination_grid[f"impedance_fields/{path}"]
+                                    merged_extra[:, index, : extra.shape[1]] = extra[:]
 
     if removefiles:
         for outputfile in outputfiles:

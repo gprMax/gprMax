@@ -30,7 +30,7 @@ extern "C" __global__ void accumulate_ntff(
     const $REAL* __restrict__ multiplier_imag,
     const $REAL* __restrict__ field,
     $REAL* inside_real, $REAL* inside_imag,
-    $REAL* outside_real, $REAL* outside_imag)
+    $REAL* outside_real, $REAL* outside_imag, int incident_sample)
 """
     ),
     "args_opencl": Template(
@@ -44,7 +44,7 @@ __kernel void accumulate_ntff(
     int field_offset,
     __global const $REAL* restrict field,
     __global $REAL* inside_real, __global $REAL* inside_imag,
-    __global $REAL* outside_real, __global $REAL* outside_imag)
+    __global $REAL* outside_real, __global $REAL* outside_imag, int incident_sample)
 """
     ),
     "args_metal": Template(
@@ -58,6 +58,7 @@ kernel void accumulate_ntff(
     device const $REAL* field,
     device $REAL* inside_real, device $REAL* inside_imag,
     device $REAL* outside_real, device $REAL* outside_imag,
+    device const int& incident_sample,
     uint i [[thread_position_in_grid]])
 """
     ),
@@ -67,13 +68,19 @@ kernel void accumulate_ntff(
         int frequency = i / npatches;
         int patch = i - frequency * npatches;
         $REAL inside_value = field[$FIELD_OFFSET + inside_index[patch]];
-        $REAL outside_value = field[$FIELD_OFFSET + outside_index[patch]];
         $REAL real_weight = multiplier_real[frequency];
         $REAL imag_weight = multiplier_imag[frequency];
         inside_real[i] += real_weight * inside_value;
         inside_imag[i] += imag_weight * inside_value;
-        outside_real[i] += real_weight * outside_value;
-        outside_imag[i] += imag_weight * outside_value;
+        if (incident_sample >= 0) {
+            // An incident reference has one point and no outside field.
+            // Retain its raw time sample once for full-band RCS validation.
+            if (i == 0) outside_real[incident_sample] = inside_value;
+        } else {
+            $REAL outside_value = field[$FIELD_OFFSET + outside_index[patch]];
+            outside_real[i] += real_weight * outside_value;
+            outside_imag[i] += imag_weight * outside_value;
+        }
     }
 """
     ),

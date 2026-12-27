@@ -1,7 +1,6 @@
 """Verlet subcycling for planar DGTD patches embedded in a Yee host."""
 
 import json
-import logging
 import math
 import tempfile
 from functools import partial
@@ -22,8 +21,6 @@ from .lts import dyadic_strides
 from .mesh2d import read_mesh_2d, write_mesh_2d, write_preview_2d
 from .operator2d import DGOperator2D
 from .runtime import _local_materials, _reprice_scan
-
-logger = logging.getLogger(__name__)
 
 
 def _clock(op, host_dt, edge_limit):
@@ -109,18 +106,19 @@ class DGGeometry2D:
             config.sim_config.em_consts["e0"],
             config.m0,
         )
+        children = region.runtime_children
         if self.op.virtual_guides:
             from .evolution2d import pml_profile
 
             _, self.op.guide_rates = pml_profile(
-                self.op, region.runtime_children, np.zeros((2, 3)), virtual_only=True
+                self.op, children, np.zeros((2, 3)), virtual_only=True
             )
         if spec.hp_refinement is not None:
             configure(
                 self.op,
-                region.runtime_children,
+                children,
                 pml_elements=np.flatnonzero(self.op.pml_nodes.any(axis=1)),
-                protected=protected_planar(self.op, region.runtime_children),
+                protected=protected_planar(self.op, children),
                 pilot=pilot,
             )
         self.integrator = spec.time_integrator
@@ -179,14 +177,6 @@ class DGGeometry2D:
         )
         if self.strides is not None:
             self.metadata["slow_triangles"] = np.count_nonzero(self.strides > 1)
-        logger.info(
-            "DGTD %s: %d triangles, P%d, %d substeps per Yee half step, dt=%g s",
-            op.mode.mode,
-            op.k,
-            spec.order,
-            self.steps,
-            self.dt,
-        )
 
     def write_hdf5(self, group, backend):
         write_mesh_2d(group, self.mesh, self.op.wall_models)
@@ -246,11 +236,11 @@ def _guide_blocks(op):
             for group in np.unique(op.bulk.groups[cells])
             for law in op.bulk.axes[group]
         ):
-            raise ValueError("A coupled 2D virtual guide requires lossless nondispersive fill")
+            raise ValueError("A coupled 2D matched port requires lossless nondispersive fill")
         # Quantize roundoff differences of equal axial levels before grouping.
         peak = rates.max()
         if peak <= 0:
-            raise ValueError("A 2D virtual guide needs a nonzero absorbing layer")
+            raise ValueError("A 2D matched port needs a nonzero absorbing layer")
         levels = np.round(rates / peak, 12)
         for value in np.unique(levels[levels > 0]):
             d = value * peak
@@ -366,7 +356,9 @@ class DGTDRuntime2D:
             self.submit()
 
     def _bind_native(self, grid):
-        children = getattr(grid, "dgtd_case_children", grid.dgtd_region.runtime_children)
+        children = getattr(grid, "dgtd_case_children", None)
+        if children is None:
+            children = grid.dgtd_region.runtime_children
         # Voltage gaps pin planar clocks. Scan offsets only move line sources and probes.
         _reprice_scan(self.geometry.op, children)
         if not children:

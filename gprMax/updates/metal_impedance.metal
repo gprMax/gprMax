@@ -5,11 +5,14 @@ using namespace metal;
 // Match impedance_packing._stencil_dtype(float32), including signed offsets
 // to samples in a virtual guide's upper padding layer.
 struct Stencil {
-    long h_offset[4];
-    int h_component[4], component, h_count;
+    long h_offset[H_TERMS];
+    int h_component[H_TERMS], component, h_count;
     int order[2], coefficient[2], poles, frozen;
     int start, size, start_y, start_p, start_delta, start_pml;
-    float h_weight[4], g_over_z[2], inv_z[2], runtime[2], pml_scale;
+#if SPLIT
+    int start_split;
+#endif
+    float h_weight[H_TERMS], g_over_z[2], inv_z[2], runtime[2], pml_scale;
 };
 static_assert(sizeof(Stencil) == STENCIL_BYTES, "Incompatible impedance stencil layout");
 
@@ -17,6 +20,54 @@ inline device float *electric(int c, device float *x, device float *y, device fl
 {
     return c == 0 ? x : (c == 1 ? y : z);
 }
+
+#if SPLIT
+// Each magnetic target is owned by one thread, even at a multi-sheet edge.
+kernel void split_magnetic(device const ulong *targets, device const float *factors,
+                           device const ulong *sources, device const float *weights,
+                           device const float *extra_e, device float *extra_h,
+                           device const float *ex, device const float *ey, device const float *ez,
+                           device float *hx, device float *hy, device float *hz,
+                           uint i [[thread_position_in_grid]])
+{
+    const ulong stride = FIELD_STRIDE;
+    const ulong t = targets[i];
+    device float *h = t < stride ? hx + t :
+                      t < 2 * stride ? hy + (t - stride) :
+                      t < 3 * stride ? hz + (t - 2 * stride) : extra_h + (t - 3 * stride);
+    float value = factors[i] * *h;
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        const ulong k = 8ul * i + j;
+        if (weights[k] == 0) continue;
+        const ulong e = sources[k];
+        float sample = e < stride ? ex[e] :
+                       e < 2 * stride ? ey[e - stride] :
+                       e < 3 * stride ? ez[e - 2 * stride] : extra_e[e - 3 * stride];
+        value += weights[k] * sample;
+    }
+    *h = value;
+}
+
+// Dense Ex..Hz blocks followed by the independent E and H side samples.
+kernel void sample_split_fields(constant ulong &base, constant ulong &first_extra_h,
+                                device const ulong *sources, device float *values,
+                                device const float *ex, device const float *ey, device const float *ez,
+                                device const float *hx, device const float *hy, device const float *hz,
+                                device const float *extra_e, device const float *extra_h,
+                                uint i [[thread_position_in_grid]])
+{
+    const ulong stride = FIELD_STRIDE;
+    const ulong p = sources[i];
+    values[base + i] = p < stride ? ex[p] :
+                       p < 2 * stride ? ey[p - stride] :
+                       p < 3 * stride ? ez[p - 2 * stride] :
+                       p < 4 * stride ? hx[p - 3 * stride] :
+                       p < 5 * stride ? hy[p - 4 * stride] :
+                       p < 6 * stride ? hz[p - 5 * stride] :
+                       p < first_extra_h ? extra_e[p - 6 * stride] : extra_h[p - first_extra_h];
+}
+#endif
 
 #if PML_EDGES
 kernel void save_pml(device const int2 *edges, device const CELL_INDEX *cell,
@@ -44,6 +95,9 @@ kernel void advance(device const int2 *schedule, device const Stencil *table,
 #if DRIVEN_EDGES
                     device float *delta_e,
 #endif
+#if SPLIT
+                    device const int *traces, device float *extra_e, device const float *extra_h,
+#endif
                     device float *ex, device float *ey, device float *ez,
                     device const float *hx, device const float *hy, device const float *hz,
                     uint i [[thread_position_in_grid]])
@@ -55,7 +109,12 @@ kernel void advance(device const int2 *schedule, device const Stencil *table,
     int lane = task.y + int(i & 31);
     if (lane >= s.size) return;
     CELL_INDEX pos = cell[s.start + lane];
+#if SPLIT
+    const ulong trace = 6ul * (s.start_split + lane);
+    device float *e = s.component == 3 ? extra_e + traces[trace] : electric(s.component, ex, ey, ez) + pos;
+#else
     device float *e = electric(s.component, ex, ey, ez) + pos;
+#endif
     float previous = *e, delta = 0;
 #if DRIVEN_EDGES
     if (s.start_delta >= 0) {
@@ -79,9 +138,15 @@ kernel void advance(device const int2 *schedule, device const Stencil *table,
 #endif
     float circulation = 0;
     #pragma unroll
-    for (int j = 0; j < 4; ++j) {
+    for (int j = 0; j < H_TERMS; ++j) {
         if (j < s.h_count) {
             int c = s.h_component[j];
+#if SPLIT
+            if (c == 3) {
+                circulation += s.h_weight[j] * extra_h[traces[trace + j + 1]];
+                continue;
+            }
+#endif
             device const float *h = c == 0 ? hx : (c == 1 ? hy : hz);
             circulation += s.h_weight[j] * h[long(pos) + s.h_offset[j]];
         }

@@ -45,7 +45,7 @@ def _position(baseline, parameters, mode, key):
     return tuple(map(float, position))
 
 
-def _drive(obj, parameters, active, medium, key):
+def _drive(obj, parameters, active, medium, key, *, source_scale):
     """Resolve the original waveform ID and interval on the actual mesh clock."""
     scale = float(parameters.get("scale", 1.0))
     if not np.isfinite(scale):
@@ -60,7 +60,7 @@ def _drive(obj, parameters, active, medium, key):
     stop = medium.timewindow if stop is None else float(stop)
     if not 0 <= start < stop <= medium.timewindow:
         raise ValueError(f"Study object {key!r} requires 0 <= start < stop <= the model time window")
-    obj._dgtd_scale = scale
+    obj._dgtd_scale = source_scale * scale
     obj.waveform_id = waveform_id
     # Leave an unwindowed source unwindowed. In particular the plane-wave
     # quadrature needs the final interpolation sample past the last output.
@@ -95,6 +95,8 @@ def case_objects(objects, medium, mode, index):
         baseline = study.registry[key]
         obj = copy(baseline)
         obj.kwargs = baseline.kwargs.copy()
+        if hasattr(item, "_dgtd_reference_spacing"):
+            obj._dgtd_reference_spacing = item._dgtd_reference_spacing
         children.append(obj)
         parameters = states.get(key, {})
         record = resolved[key] = dict(type=type(obj).__name__)
@@ -105,7 +107,10 @@ def case_objects(objects, medium, mode, index):
             obj._dgtd_record = record["record"] = parameters.get("record", True)
             continue
         active = parameters.get("active", key in states)
-        record.update(_drive(obj, parameters, active, medium, key))
+        # A Yee dipole's unit conversion lives on the private build object.
+        # Keep the user-specified case gain separate in the study metadata.
+        source_scale = getattr(item, "_dgtd_scale", 1.0)
+        record.update(_drive(obj, parameters, active, medium, key, source_scale=source_scale))
         if hasattr(obj, "terminal_id"):
             record["terminal_id"] = obj.terminal_id
         if isinstance(obj, PLANE_WAVES):
@@ -116,6 +121,11 @@ def case_objects(objects, medium, mode, index):
                     record[name] = obj.kwargs[name]
             direction, electric = wave_axes(obj)
             record.update(direction=direction, electric_polarisation=electric)
+            # Match Yee's theta, phi ordering and signed vector azimuth.
+            record["actual_angles"] = np.rad2deg([
+                np.arctan2(np.hypot(*direction[:2]), direction[2]),
+                np.arctan2(direction[1], direction[0]),
+            ])
     study._current_resolved_case = {"case_id": case.id, "objects": _jsonable(resolved)}
     return children
 

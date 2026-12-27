@@ -76,6 +76,8 @@ class CUDAUpdates(Updates[CUDAGrid]):
     """Defines update functions for GPU-based (CUDA) solver."""
 
     impedance = None
+    _update_split_magnetic = None
+    _split_outputs = None
     modal_corrections = None
 
     def __init__(self, G: CUDAGrid, shared=None):
@@ -144,7 +146,7 @@ class CUDAUpdates(Updates[CUDAGrid]):
         self._set_macros()
         self._set_field_knls()
         surfaces = getattr(self.grid, "impedance_surfaces", None)
-        if surfaces is not None and surfaces.edge_count:
+        if surfaces is not None and (surfaces.edge_count or self.grid.split_outputs is not None):
             self._set_impedance_knls()
         if "pmc" in self.grid.symmetry_boundaries.values():
             self._set_symmetry_boundary_knl()
@@ -517,6 +519,19 @@ class CUDAUpdates(Updates[CUDAGrid]):
 
         projections, driven = modal_projections(self.grid)
         self.impedance = CUDAImpedance(self, driven=driven)
+        self._update_split_magnetic = self.impedance.magnetic
+        plan = self.grid.split_outputs
+        if plan is not None:
+            from .cuda_impedance import CUDASplitOutputs
+
+            needed = self.grid.split_output_device_bytes
+            free = self.drv.mem_get_info()[0]
+            if needed > free:
+                logger.warning(
+                    "Split field outputs require %s on CUDA, with %s free.",
+                    humanize.naturalsize(needed), humanize.naturalsize(free),
+                )
+            self._split_outputs = CUDASplitOutputs(self, plan)
         if projections:
             self.modal_corrections = ModalCorrections(self, projections)
 
@@ -1326,6 +1341,8 @@ class CUDAUpdates(Updates[CUDAGrid]):
 
     def store_outputs(self, iteration):
         """Stores field component values for every receiver."""
+        if self._split_outputs is not None:
+            self._split_outputs.store(iteration)
         if self.grid.rxs:
             self.store_outputs_dev(
                 np.int32(len(self.grid.rxs)),
@@ -1430,6 +1447,8 @@ class CUDAUpdates(Updates[CUDAGrid]):
             block=self.grid.tpb,
             grid=self.grid.bpg,
         )
+        if self._update_split_magnetic is not None:
+            self._update_split_magnetic()
 
     def observe_ntff_electric(self, iteration):
         """Collect electric frequency- and time-domain KSIR data on CUDA."""
@@ -1672,6 +1691,8 @@ class CUDAUpdates(Updates[CUDAGrid]):
             *aux_h,
         )
         nrear = guide._rear_clear_points(magnetic=True)
+        if not nrear:
+            return
         self._virtual_launch(
             self.clear_virtual_magnetic_dev,
             nrear,
@@ -1721,16 +1742,16 @@ class CUDAUpdates(Updates[CUDAGrid]):
             *aux_fields,
         )
         nrear = guide._rear_clear_points(magnetic=False)
-        self._virtual_launch(
-            self.clear_virtual_electric_dev,
-            nrear,
-            *self._virtual_scalars(guide, nrear),
-            *(field.gpudata for field in (self.grid.Ex_dev, self.grid.Ey_dev, self.grid.Ez_dev)),
-            *(
-                field.gpudata
-                for field in (guide.aux_grid.Ex_dev, guide.aux_grid.Ey_dev, guide.aux_grid.Ez_dev)
-            ),
-        )
+        # An exterior port has no rear cells. Its aperture still needs
+        # the material update and must publish the corrected E to both grids.
+        if nrear:
+            self._virtual_launch(
+                self.clear_virtual_electric_dev,
+                nrear,
+                *self._virtual_scalars(guide, nrear),
+                *main_fields[:3],
+                *aux_fields[:3],
+            )
         if guide._dispersive_aperture:
             self.dispersive_apertures.update(guide, main_fields, aux_fields)
         if guide._impedance_edges:
@@ -3057,18 +3078,10 @@ class CUDAUpdates(Updates[CUDAGrid]):
         self.iterstart.record()
         self.iterstart.synchronize()
 
-    def calculate_memory_used(self, iteration):
-        """Calculates memory used on last iteration.
-
-        Args:
-            iteration: int for iteration number.
-
-        Returns:
-            Memory (RAM) used on GPU.
-        """
-        if iteration == self.grid.iterations - 1:
-            # Total minus free memory in current context
-            return self.drv.mem_get_info()[1] - self.drv.mem_get_info()[0]
+    def calculate_memory_used(self):
+        """Return memory in use in the current context when stepping ends."""
+        free, total = self.drv.mem_get_info()
+        return total - free
 
     def calculate_solve_time(self):
         """Calculates solving time for model."""
@@ -3078,6 +3091,8 @@ class CUDAUpdates(Updates[CUDAGrid]):
 
     def finalise(self):
         """Copies data from GPU back to CPU to save to file(s)."""
+        if self._split_outputs is not None:
+            self._split_outputs.download()
         if self.impedance is not None:
             self.impedance.download()
         for guide in getattr(self.grid, "virtual_waveguides", ()):

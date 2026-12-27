@@ -61,6 +61,12 @@ def _solve(path, scene, precision, device=None, *, repeat=False, peaks=None):
                 histories[index, "surface"] = system.state_y
             if system.state_p.size:
                 histories[index, "bulk"] = system.state_p
+            split = getattr(system, "split", None)
+            if split is not None:
+                if split.extra_e.size:
+                    histories[index, "extra_e"] = split.extra_e
+                if split.extra_h.size:
+                    histories[index, "extra_h"] = split.extra_h
         if peaks is None:
             solve(solver, iterator)
         else:
@@ -112,14 +118,23 @@ def _solve(path, scene, precision, device=None, *, repeat=False, peaks=None):
     return runs
 
 
-def _compare(tmp_path, factory, device, precision, *, repeat=False, modal=None, ringdown=False):
+def _compare(
+    tmp_path, factory, device, precision, *, repeat=False, modal=None, ringdown=False, split_fields=()
+):
     """Compare every stored time sample, including symmetry-null components."""
     backend = "metal" if "metal" in device else "cuda"
-    peaks = {} if ringdown and backend == "metal" else None
-    dt, orders, fields, modes, states = _solve(tmp_path / "cpu", factory(), precision, peaks=peaks)[
-        0
-    ]
+    # Split TE fields can decay by four orders of magnitude. Compare their
+    # float32 residual to a double reference to avoid measuring cancellation
+    # between two different float32 roundoff errors.
+    split_ringdown = split_fields and ringdown and precision == "single"
+    peaks = {} if ringdown and (backend == "metal" or split_ringdown) else None
+    reference_precision = "double" if split_ringdown else precision
+    dt, orders, fields, modes, states = _solve(
+        tmp_path / "cpu", factory(), reference_precision, peaks=peaks
+    )[0]
     assert bool(modes) == bool(modal)
+    for name in split_fields:
+        assert (0, name) in states
     if modal:
         assert ("port1/S" in modes) == (modal == "active")
         wave = max(np.max(np.abs(modes[f"port1/{name}"])) for name in ("incident", "outgoing"))
@@ -133,7 +148,8 @@ def _compare(tmp_path, factory, device, precision, *, repeat=False, modal=None, 
     ):
         assert gpu_dt == dt
         assert gpu_orders == orders
-        assert actual.dtype == fields.dtype == (np.float32 if precision == "single" else np.float64)
+        assert actual.dtype == (np.float32 if precision == "single" else np.float64)
+        assert fields.dtype == (np.float32 if reference_precision == "single" else np.float64)
         error = np.abs(actual - fields).reshape(len(fields), 2, 3, -1).max(axis=(2, 3))
         np.testing.assert_array_less(error, tolerance * np.maximum(scale, 1e-20))
         assert gpu_states.keys() == states.keys()
@@ -207,6 +223,50 @@ def test_mixed_orders_and_geometry_reset(tmp_path, device, precision):
     assert orders == [0, 0, 1, 4, 8, 16, 32, 64]
 
 
+def _split_wall(mode, diagonal):
+    scene = g.Scene()
+    depth = 0.026 if mode == "3D" else np.inf
+    z = 0.012 if mode == "3D" else np.inf
+    if mode != "3D":
+        scene.add(g.DomainMode(mode=mode))
+    scene.add(g.Domain(p1=(0.030, 0.028, depth)))
+    scene.add(g.Discretisation(p1=(0.001,) * 3))
+    scene.add(g.OMPThreads(1))
+    scene.add(g.PMLThickness(thickness=4))
+    scene.add(g.TimeWindow(iterations=160))
+    scene.add(g.Waveform(wave_type="ricker", amp=1, freq=15e9, id="pulse"))
+    scene.add(g.SurfaceImpedance(id="wall", conductivity=1e4, fit_frequency_range=(1e9, 200e9), fit_order=4))
+    if diagonal:
+        for lo, hi in ((0.010, 0.015), (0.015, 0.020)):
+            scene.add(g.Box(p1=(lo, lo, 0.008), p2=(hi, hi, 0.018), material_id="wall"))
+    else:
+        lo, hi = (0.008, 0.018) if mode == "3D" else (0, np.inf)
+        scene.add(g.Plate(p1=(0.015, 0.008, lo), p2=(0.015, 0.020, hi), material_id="wall"))
+    source = g.MagneticDipole if mode == "TE" else g.HertzianDipole
+    scene.add(source(p1=(0.008, 0.016, z), polarisation="z", waveform_id="pulse"))
+    for x, y in ((0.011, 0.017), (0.019, 0.013)):
+        scene.add(g.Rx(p1=(x, y, z)))
+    return scene
+
+
+@_device_cases(
+    "mode,diagonal,precision",
+    [
+        ("3D", True, "double"),
+        ("3D", False, "single"),
+        ("TM", False, "double"),
+        ("TE", False, "single"),
+        ("TE", False, "double"),
+    ],
+)
+def test_split_impedance_fields_and_reset(tmp_path, device, mode, diagonal, precision):
+    expected = ("extra_e",) if diagonal or mode == "TE" else ("extra_e", "extra_h")
+    _compare(
+        tmp_path, partial(_split_wall, mode, diagonal), device, precision,
+        repeat=True, split_fields=expected, ringdown=mode == "TE" and precision == "single",
+    )
+
+
 @_device_cases(
     "mode,invariant,normal,law,host,precision",
     [
@@ -250,7 +310,7 @@ def test_dispersive_contact_and_pml(tmp_path, device, host, axis, precision):
     _compare(tmp_path, factory, device, precision, ringdown=host == "debye")
 
 
-@pytest.mark.parametrize("virtual", [False, True])
+@pytest.mark.parametrize("virtual", [False, True, "matched"])
 @_device_cases(
     "mode,direction,precision",
     [
@@ -260,7 +320,7 @@ def test_dispersive_contact_and_pml(tmp_path, device, host, axis, precision):
     ],
 )
 def test_impedance_modal_launch(tmp_path, device, mode, direction, precision, virtual):
-    common = dict(active=True, direction=direction, virtual=virtual, steps=240)
+    common = dict(active=True, direction=direction, virtual=bool(virtual), steps=240)
     if mode == "3D":
         factory = partial(guide_scene, normal_axis=1, resistance="copper", **common)
     else:
@@ -272,7 +332,19 @@ def test_impedance_modal_launch(tmp_path, device, mode, direction, precision, vi
             resistance="foster",
             **common,
         )
-    _compare(tmp_path, factory, device, precision, modal="active")
+
+    def make_scene():
+        scene = factory()
+        if virtual == "matched":
+            objects = scene.grid_objects
+            guide = next(o for o in objects if isinstance(o, g.VirtualWaveguide))
+            objects.remove(guide)
+            settings = {k: v for k, v in guide.kwargs.items() if k != "port"}
+            port = next(o for o in objects if isinstance(o, g.EigenmodePort))
+            objects[objects.index(port)] = g.EigenmodePort(**port.kwargs, matched=settings)
+        return scene
+
+    _compare(tmp_path, make_scene, device, precision, modal="active")
 
 
 @_device_cases("mode,virtual,precision", [("TM", False, "double"), ("TE", True, "double")])

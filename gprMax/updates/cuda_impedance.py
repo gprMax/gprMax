@@ -16,7 +16,7 @@ import numpy as np
 
 from gprMax import config
 
-from .impedance_packing import _pack_edges, _scratch_rows
+from .impedance_packing import _pack_edges, _scratch_rows, _split_traces
 
 
 _KERNEL = Template(
@@ -25,17 +25,70 @@ typedef $REAL real;
 typedef $INDEX field_index;
 
 struct Stencil {
-    long long h_offset[4];
-    int h_component[4], component, h_count;
+    long long h_offset[$TERMS];
+    int h_component[$TERMS], component, h_count;
     int order[2], coefficient[2], poles, frozen;
     int start, size, start_y, start_p, start_delta, start_pml;
-    real h_weight[4], g_over_z[2], inv_z[2], runtime[2], pml_scale;
+#if $SPLIT
+    int start_split;
+#endif
+    real h_weight[$TERMS], g_over_z[2], inv_z[2], runtime[2], pml_scale;
 };
 static_assert(sizeof(Stencil) == $BYTES, "Unexpected CUDA stencil layout");
 
 __device__ __forceinline__ real *electric(int axis, real *x, real *y, real *z) {
     return axis == 0 ? x : (axis == 1 ? y : z);
 }
+
+#if $SPLIT
+// The plan owns each target once, including bulk samples requiring
+// corrections from several disconnected sectors. No atomics are needed.
+__global__ void split_magnetic(int n, const long long *targets, const real *factors,
+                               const long long *sources, const real *weights,
+                               const real *extra_e, real *extra_h,
+                               const real *ex, const real *ey, const real *ez,
+                               real *hx, real *hy, real *hz) {
+    const size_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const size_t stride = ${STRIDE}ULL;
+    const size_t t = targets[i];
+    real *h = t < stride ? hx + t :
+              t < 2 * stride ? hy + (t - stride) :
+              t < 3 * stride ? hz + (t - 2 * stride) : extra_h + (t - 3 * stride);
+    real value = factors[i] * *h;
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        const size_t k = 8 * i + j;
+        if (weights[k] == 0) continue;
+        const size_t e = sources[k];
+        real sample = e < stride ? ex[e] :
+                      e < 2 * stride ? ey[e - stride] :
+                      e < 3 * stride ? ez[e - 2 * stride] : extra_e[e - 3 * stride];
+        value += weights[k] * sample;
+    }
+    *h = value;
+}
+
+// The first six blocks address ordinary Ex..Hz. The two variable-length
+// tails address independent E and H samples at coincident geometric points.
+__global__ void sample_split_fields(size_t n, size_t base, size_t first_extra_h,
+                                    const long long *sources, real *values,
+                                    const real *ex, const real *ey, const real *ez,
+                                    const real *hx, const real *hy, const real *hz,
+                                    const real *extra_e, const real *extra_h) {
+    const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const size_t stride = ${STRIDE}ULL;
+    const size_t p = sources[i];
+    values[base + i] = p < stride ? ex[p] :
+                       p < 2 * stride ? ey[p - stride] :
+                       p < 3 * stride ? ez[p - 2 * stride] :
+                       p < 4 * stride ? hx[p - 3 * stride] :
+                       p < 5 * stride ? hy[p - 4 * stride] :
+                       p < 6 * stride ? hz[p - 5 * stride] :
+                       p < first_extra_h ? extra_e[p - 6 * stride] : extra_h[p - first_extra_h];
+}
+#endif
 
 __global__ void save_pml(int n, const int2 *edges, const field_index *cell,
                          real *ex, real *ey, real *ez, real *old_e) {
@@ -51,6 +104,9 @@ __global__ void advance(int warps, int pole_count, const int2 *schedule, const S
                         const field_index *cell,
                         const real *f, const real *q, real *y,
                         const real *pole, real *polarization, const real *old_e, real *delta_e,
+#if $SPLIT
+                        const int *traces, real *extra_e, const real *extra_h,
+#endif
                         real *ex, real *ey, real *ez,
                         const real *hx, const real *hy, const real *hz) {
     const int warp = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
@@ -61,7 +117,12 @@ __global__ void advance(int warps, int pole_count, const int2 *schedule, const S
     if (lane >= s.size) return;
     const int row = s.start + lane;
     const field_index pos = cell[row];
+#if $SPLIT
+    const size_t trace = 6ull * (s.start_split + lane);
+    real *e = s.component == 3 ? extra_e + traces[trace] : electric(s.component, ex, ey, ez) + pos;
+#else
     real *e = electric(s.component, ex, ey, ez) + pos;
+#endif
     real delta = 0;
 #if $MODAL
     if (s.start_delta >= 0) {
@@ -86,9 +147,15 @@ __global__ void advance(int warps, int pole_count, const int2 *schedule, const S
 #endif
     real circulation = 0;
     #pragma unroll
-    for (int j = 0; j < 4; ++j) {
+    for (int j = 0; j < $TERMS; ++j) {
         if (j < s.h_count) {
             const int axis = s.h_component[j];
+#if $SPLIT
+            if (axis == 3) {
+                circulation += s.h_weight[j] * extra_h[traces[trace + j + 1]];
+                continue;
+            }
+#endif
             const real *h = axis == 0 ? hx : (axis == 1 ? hy : hz);
             circulation += s.h_weight[j] * h[(long long)pos + s.h_offset[j]];
         }
@@ -143,6 +210,56 @@ __global__ void advance(int warps, int pole_count, const int2 *schedule, const S
 )
 
 
+class CUDASplitOutputs:
+    """Gather requested side fields in the same stream as the Yee steps."""
+
+    def __init__(self, updates, plan):
+        grid, wall = updates.grid, updates.impedance
+        kernel = wall.module.get_function("sample_split_fields")
+        kernel.prepare("QQQ" + "P" * 10)
+        first_h = 6 * grid.Ex.size + wall.system.split.extra_e.size
+        fields = [getattr(grid, name + "_dev") for name in ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz")]
+        addresses = tuple(
+            a.gpudata if a is not None else 0 for a in (*fields, wall._extra_e, wall._extra_h)
+        )
+        self._buffers = []
+
+        def bind(batch):
+            count = batch.sources.size
+            sources = grid.gpuarray.to_gpu(np.ascontiguousarray(batch.sources, dtype=np.int64))
+            values = grid.gpuarray.to_gpu(batch.values)
+            self._buffers.append((batch, sources, values))
+            blocks = ((count + 127) // 128, 1, 1)
+
+            def gather(row):
+                kernel.prepared_call(
+                    blocks, (128, 1, 1), count, row * count, first_h,
+                    sources.gpudata, values.gpudata, *addresses,
+                )
+
+            return gather
+
+        self.receivers = bind(plan.receivers) if plan.receivers is not None else None
+        self.snapshots = {i: bind(batch) for i, batch in plan.snapshots.items()}
+
+    def store(self, iteration):
+        if self.receivers is not None:
+            self.receivers(iteration)
+        snapshot = self.snapshots.get(iteration)
+        if snapshot is not None:
+            snapshot(0)
+
+    def download(self):
+        for batch, _, values in self._buffers:
+            values.get(ary=batch.values)
+
+    def download_receivers(self, start, stop):
+        """Copy only the receiver rows used by the current convergence check."""
+        if self.receivers is not None and start < stop:
+            batch, _, values = self._buffers[0]
+            values[start:stop].get(ary=batch.values[start:stop])
+
+
 class CUDAImpedance:
     """Bind one sparse device solve, including optional PML and modal forcing.
 
@@ -155,13 +272,14 @@ class CUDAImpedance:
         grid = updates.grid
         self.system = system = grid.impedance_surfaces
         self.delta_e = None
-        self._pml = self._advance = None
-        if system is None or not system.edge_count:
+        self._pml = self._advance = self.magnetic = None
+        if system is None or (not system.edge_count and getattr(grid, "split_outputs", None) is None):
             return
         stencils, schedule, cells, rows, self._y_map, self._p_map = _pack_edges(
             system, grid.Ex.shape, driven
         )
         dtype = grid.Ex.dtype
+        split = getattr(system, "split", None)
         wide = grid.Ex.size > np.iinfo(np.uint32).max
         pml = _scratch_rows(stencils, stencils["pml_scale"] != 0, "start_pml")
         self.delta_rows = rows[_scratch_rows(stencils, stencils["start_delta"] == 0, "start_delta")]
@@ -175,9 +293,30 @@ class CUDAImpedance:
             FOSTER=int(bool(self._y_map.size)),
             PORTS=2 if stencils["order"][:, 1].any() else 1,
             POLES=int(bool(self._p_map.size)),
+            SPLIT=int(split is not None),
+            TERMS=stencils["h_component"].shape[1],
+            STRIDE=grid.Ex.size,
         )
         self.module = updates.source_module(source, options=config.sim_config.devices["nvcc_opts"])
         upload = grid.gpuarray.to_gpu
+        fields = [getattr(grid, name + "_dev") for name in ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz")]
+        self._split_args = ()
+        if split is not None:
+            self._extra_e = upload(split.extra_e) if split.extra_e.size else None
+            self._extra_h = upload(split.extra_h) if split.extra_h.size else None
+            # Fully clamped sheets can still supply normal H samples to
+            # receivers or snapshots. There is no electric kernel to launch.
+            if not system.edge_count:
+                return
+            traces = _split_traces(system, stencils, rows)
+            self._split_args = (upload(traces) if traces.size else None, self._extra_e, self._extra_h)
+            plan = split.magnetic_plan(grid)
+            n = len(plan[0])
+            if n:
+                self._magnetic_plan = tuple(upload(np.ascontiguousarray(a)) for a in plan)
+                self.magnetic = self._bind(
+                    "split_magnetic", n, (n,), *self._magnetic_plan, self._extra_e, self._extra_h, *fields
+                )
         self._cells = upload(cells.astype(np.uint64 if wide else np.uint32))
         self._schedule = upload(schedule)
         self._stencils = upload(stencils.view(np.uint8))
@@ -192,7 +331,6 @@ class CUDAImpedance:
         if self.delta_rows.size:
             self.delta_e = grid.gpuarray.zeros(self.delta_rows.size, dtype)
 
-        fields = [getattr(grid, name + "_dev") for name in ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz")]
         if pml.size:
             pairs = np.column_stack((pml, system.edge_info[rows[pml], 0]))
             self._pml_edges = upload(pairs)
@@ -220,6 +358,7 @@ class CUDAImpedance:
             self._p,
             self._old,
             self.delta_e,
+            *self._split_args,
             *fields,
         )
 
@@ -249,3 +388,8 @@ class CUDAImpedance:
             self.system.state_y[self._y_map] = self._y.get()
         if self._p is not None:
             self.system.state_p[self._p_map] = self._p.get().T
+        if self._split_args:
+            if self._extra_e is not None:
+                self.system.split.extra_e[:] = self._extra_e.get()
+            if self._extra_h is not None:
+                self.system.split.extra_h[:] = self._extra_h.get()

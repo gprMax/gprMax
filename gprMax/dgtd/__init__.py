@@ -17,6 +17,31 @@ BROADBAND_PROFILES = tuple(p.name for p in PROFILES.values() if p.transverse)
 INTERFACE_MATCHING = ("auto", "auto-scan", *PROFILES)
 
 
+def require_gmsh() -> None:
+    """Check availability without starting a native Gmsh session in the caller."""
+    from importlib.util import find_spec
+
+    if find_spec("gmsh") is None:
+        raise ImportError(
+            "DGTD requires the Gmsh Python module. Install gmsh>=4.11 from PyPI "
+            "or your platform's Gmsh SDK. FDTD runs without Gmsh."
+        )
+
+
+def check_mesh_worker(result, context):
+    """Distinguish a missing Linux GLU runtime from an invalid geometry."""
+    if not result.returncode:
+        return
+    detail = result.stderr.strip() or f"worker exited with status {result.returncode}"
+    if "OSError:" in detail and "libGLU.so" in detail:
+        raise ImportError(
+            "DGTD could not load Gmsh because the GLU runtime (libGLU.so) is unavailable. "
+            "Install your distribution's GLU package (libglu1-mesa on Debian/Ubuntu). "
+            "FDTD runs without Gmsh."
+        )
+    raise ValueError(f"{context}: {detail}")
+
+
 def _validate_interface_matching(value):
     if not isinstance(value, str) or value not in INTERFACE_MATCHING:
         raise ValueError(f"DGTD interface_matching must be one of {INTERFACE_MATCHING}")
@@ -32,6 +57,10 @@ def _validate_receiver_trace(value, mode=None):
 def _validate_lts_levels(value):
     if isinstance(value, bool) or not isinstance(value, Integral) or not 1 <= value <= 4:
         raise ValueError("DGTD lts_levels must be an integer from 1 through 4")
+
+
+def _default_courant(integrator):
+    return 0.25 if integrator in ("ab3", "lts-ab3") else 0.75
 
 
 def _validate_courant(value):
@@ -171,9 +200,7 @@ class _RegionSpec:
         if self.time_integrator not in STANDALONE_INTEGRATORS + SUBGRID_INTEGRATORS:
             raise ValueError("DGTD time_integrator must be rk4, ab3, lts-ab3, verlet or lts-verlet")
         if self.courant is None:
-            object.__setattr__(
-                self, "courant", 0.25 if self.time_integrator in ("ab3", "lts-ab3") else 0.75
-            )
+            object.__setattr__(self, "courant", _default_courant(self.time_integrator))
         _validate_courant(self.courant)
         _validate_lts_levels(self.lts_levels)
         _validate_interface_matching(self.interface_matching)

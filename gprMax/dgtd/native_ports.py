@@ -184,15 +184,10 @@ def validate_modal_options(objects, field_order=4):
     from .vector_modes import port_order
     from .virtual_guide import configurations
 
-    virtual = configurations(objects)
+    configurations(objects)
     for obj in objects:
         if type(obj).__name__ == "EigenmodePort":
             p = obj.kwargs
-            opened = p.get("open_aperture", False)
-            if opened and p["port"] in virtual:
-                raise ValueError("An open DG guide cannot use a VirtualWaveguide")
-            if "launch_offset" in p and "pml_backing" not in p and not opened:
-                raise ValueError("launch_offset requires a PML-backed numerical port")
             mode_indices(p["modes"])
             port_order(p.get("element_order", "auto"), field_order)
             order = symmetry_order(p.get("symmetry", "auto"))
@@ -201,8 +196,6 @@ def validate_modal_options(objects, field_order=4):
                     "DGTD mode_polarizations requires automatic symmetry detection or "
                     "a Cnv or Cn aperture with n >= 3"
                 )
-            if not opened and "pml_backing" not in p and p["port"] not in virtual:
-                raise ValueError("DGTD EigenmodePort requires VirtualWaveguide or pml_backing")
             if p.get("tracking", "auto") != "auto" or p.get("verification", "fast") not in ("fast", "full"):
                 raise ValueError("DG vector ports require automatic FEM tracking and fast or full verification")
 
@@ -536,7 +529,7 @@ class NativePorts:
 
     def __init__(
         self,
-        scene,
+        objects,
         op,
         backend,
         state,
@@ -550,7 +543,6 @@ class NativePorts:
         verlet=False,
         layout=None,
     ):
-        objects = getattr(scene, "children", scene)
         validate_modal_options(objects)
         by_type = {}
         for obj in objects:

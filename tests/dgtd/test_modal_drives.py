@@ -129,6 +129,8 @@ def test_planar_transient_superposition(tmp_path, mixed_cuda, request):
         domain.add(g.DGTDSolver(field_order=1, precision="mixed" if accelerated else "native"))
         domain.add(g.EigenmodeBand(id="band", fmin=1e9, fmax=1e9, points=1))
         domain.add(g.Waveform(wave_type="sine", amp=1, freq=1e9, id="tone"))
+        depth = 0.08
+        domain.add(g.PMLThickness(thickness_m=(depth, 0, 0, 0, 0, 0)))
         domain.add(
             g.EigenmodePort(
                 port=1,
@@ -136,7 +138,8 @@ def test_planar_transient_superposition(tmp_path, mixed_cuda, request):
                 p2=(0.21, 0.2, np.inf),
                 direction="+",
                 modes=3,
-                pml_backing=0.08,
+                matched=False,
+                launch_offset=0.4 * depth,
             )
         )
         domain.add(g.Rx(p1=(0.31, 0.055, np.inf), outputs=["Hz"]))

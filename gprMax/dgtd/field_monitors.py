@@ -12,7 +12,7 @@ from gprMax.user_objects.cmds_multiuse import Rx, RxArray
 from gprMax.user_objects.cmds_output import Snapshot
 from gprMax.vtkhdf_filehandlers.vtk_image_data import VtkImageData
 
-from .current_loop import CURRENTS, current_row, loop_size
+from .current_loop import CURRENTS, current_row, loop_center, loop_size
 from .geometry import control_points, reference_points
 from .native_ports import _Projection, _row
 
@@ -142,6 +142,7 @@ class FieldMonitors:
         self.receivers = []
         self.study_receivers = {}
         self.current_loops = {}
+        self.current_centers = {}
         self.snapshots = {}
         self.projection = None
         requested = [obj for obj in objects if isinstance(obj, (Rx, RxArray, Snapshot))]
@@ -174,7 +175,9 @@ class FieldMonitors:
                 for f in fields:
                     if f in CURRENTS:
                         self.current_loops[len(self.receivers)] = lengths
-                        rows.append(current_row(op, point, f, lengths, locator=locator, pml=pml_cells))
+                        center = loop_center(obj, point, f)
+                        self.current_centers[len(self.receivers), f] = center
+                        rows.append(current_row(op, center, f, lengths, locator=locator, pml=pml_cells))
                     else:
                         rows.append(_row(offsets + COMPONENTS.index(f), w, op.size))
         if rows:
@@ -214,6 +217,7 @@ class FieldMonitors:
                     ds.attrs.update(SampleInterval=self.dt, TimeSampleOffset=0.0, Quantity=field)
                     if field in CURRENTS:
                         ds.attrs["Units"] = "A"
+                        ds.attrs["CurrentLoopCenter_m"] = self.current_centers[i, field]
 
 
 class FieldSnapshot:

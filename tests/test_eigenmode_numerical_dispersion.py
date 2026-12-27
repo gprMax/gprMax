@@ -291,6 +291,7 @@ def test_source_surface_row_uses_same_discrete_frequency_as_bulk_curls(polarizat
     grid.surface_impedance_models = {"wall": SurfaceImpedanceModel("wall", D=resistance)}
     grid.impedance_surfaces = SimpleNamespace(
         model_ids=("wall",),
+        split_edges=set(),
         edge_info=np.array([[0, 1, 2, 2, 0, 2, 0, 1]], dtype=np.int32),
         edge_fraction=np.array([0.5]),
         edge_params=np.array([[a_plus, a_minus]]),

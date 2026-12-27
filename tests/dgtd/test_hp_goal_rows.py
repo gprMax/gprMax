@@ -104,7 +104,8 @@ def test_modal_goal_uses_reference_plane_and_combines_with_array(planar):
         ).op
         op.spec = replace(op.spec, hp_refinement=policy)
     else:
-        op = cube(4, 3)
+        # Place the first interior x cut at .125, as in the planar mesh.
+        op = cube(4, 3, grade=1.25)
         op.spec.hp_refinement = policy
     # The reference is at x=.375. The launch plane is separate at x=.125.
     port = g.EigenmodePort(
@@ -113,11 +114,11 @@ def test_modal_goal_uses_reference_plane_and_combines_with_array(planar):
         p2=(0.375, 1, np.inf if planar else 1),
         modes=(1,),
         direction="+",
-        pml_backing=0.1,
         launch_offset=0.25,
     )
-    protected = protected_planar(op, [port]) if planar else ()
-    hp = configure(op, [port], protected=protected)
+    objects = [port, g.PMLThickness(thickness_m=(0.1, 0, 0, 0, 0, 0))]
+    protected = protected_planar(op, objects) if planar else ()
+    hp = configure(op, objects, protected=protected)
     seed = hp.estimates["goal_seed"]
     cut = np.count_nonzero(op.xyz[:, :, 0] == 0.375, axis=1) == (2 if planar else 3)
     if not planar:
@@ -128,7 +129,7 @@ def test_modal_goal_uses_reference_plane_and_combines_with_array(planar):
     assert seed.sum() == pytest.approx(1.0)
     z = np.inf if planar else 0.25
     array = g.RxArray(p1=(0.79, 0.2, z), p2=(0.79, 0.8, z), dl=(0, 0.3, 0))
-    combined, merged, _ = influence(op, [port, array], replace(policy, goal="all"))
+    combined, merged, _ = influence(op, [*objects, array], replace(policy, goal="all"))
     np.testing.assert_allclose(merged[cut], seed[cut] * 0.5)
     assert merged[~cut].sum() == pytest.approx(0.5)
     assert np.isfinite(combined).all()

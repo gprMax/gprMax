@@ -539,7 +539,8 @@ cpdef Py_ssize_t build_triangle(
     np.int8_t[:, :, :, ::1] rigidH,
     np.uint32_t[:, :, :, ::1] ID,
     object tag_data=None,
-    unsigned int tag_id=0
+    unsigned int tag_id=0,
+    object sheet_faces=None,
 ):
     """
     Builds triangles and triangular prisms which sets values in the solid,
@@ -652,14 +653,23 @@ cpdef Py_ssize_t build_triangle(
             if inside:
                 if thicknesscells == 0:
                     if normal == 'x':
-                        build_face_yz(levelcells, i, j, numIDy, numIDz,
-                                      rigidE, rigidH, ID)
+                        if sheet_faces is not None:
+                            sheet_faces.append((0, levelcells, i, j))
+                        else:
+                            build_face_yz(levelcells, i, j, numIDy, numIDz,
+                                          rigidE, rigidH, ID)
                     elif normal == 'y':
-                        build_face_xz(i, levelcells, j, numIDx, numIDz,
-                                      rigidE, rigidH, ID)
+                        if sheet_faces is not None:
+                            sheet_faces.append((1, i, levelcells, j))
+                        else:
+                            build_face_xz(i, levelcells, j, numIDx, numIDz,
+                                          rigidE, rigidH, ID)
                     elif normal == 'z':
-                        build_face_xy(i, j, levelcells, numIDx, numIDy,
-                                      rigidE, rigidH, ID)
+                        if sheet_faces is not None:
+                            sheet_faces.append((2, i, j, levelcells))
+                        else:
+                            build_face_xy(i, j, levelcells, numIDx, numIDy,
+                                          rigidE, rigidH, ID)
                     occupied += 1
                 else:
                     for k in range(levelcells, stopcells):
@@ -714,7 +724,8 @@ cpdef Py_ssize_t build_cylindrical_sector(
     np.int8_t[:, :, :, ::1] rigidH,
     np.uint32_t[:, :, :, ::1] ID,
     object tag_data=None,
-    unsigned int tag_id=0
+    unsigned int tag_id=0,
+    object sheet_faces=None,
 ):
     """
     Builds cylindrical sectors which sets values in the solid, rigid and ID
@@ -783,8 +794,11 @@ cpdef Py_ssize_t build_cylindrical_sector(
                 rel1, rel2 = (y + 0.5 - ctr1cell) * dy, (z + 0.5 - ctr2cell) * dz
                 if is_inside_sector(rel1, rel2, 0, 0, sectorstartangle, sectorangle, radius):
                     if thicknesscells == 0:
-                        build_face_yz(levelcells, y, z, numIDy, numIDz,
-                                      rigidE, rigidH, ID)
+                        if sheet_faces is not None:
+                            sheet_faces.append((0, levelcells, y, z))
+                        else:
+                            build_face_yz(levelcells, y, z, numIDy, numIDz,
+                                          rigidE, rigidH, ID)
                         occupied += 1
                     else:
                         for x in range(levelcells, min(levelcells + thicknesscells, solid.shape[0])):
@@ -821,8 +835,11 @@ cpdef Py_ssize_t build_cylindrical_sector(
                 rel1, rel2 = (x + 0.5 - ctr1cell) * dx, (z + 0.5 - ctr2cell) * dz
                 if is_inside_sector(rel1, rel2, 0, 0, sectorstartangle, sectorangle, radius):
                     if thicknesscells == 0:
-                        build_face_xz(x, levelcells, z, numIDx, numIDz,
-                                      rigidE, rigidH, ID)
+                        if sheet_faces is not None:
+                            sheet_faces.append((1, x, levelcells, z))
+                        else:
+                            build_face_xz(x, levelcells, z, numIDx, numIDz,
+                                          rigidE, rigidH, ID)
                         occupied += 1
                     else:
                         for y in range(levelcells, min(levelcells + thicknesscells, solid.shape[1])):
@@ -859,8 +876,11 @@ cpdef Py_ssize_t build_cylindrical_sector(
                 rel1, rel2 = (x + 0.5 - ctr1cell) * dx, (y + 0.5 - ctr2cell) * dy
                 if is_inside_sector(rel1, rel2, 0, 0, sectorstartangle, sectorangle, radius):
                     if thicknesscells == 0:
-                        build_face_xy(x, y, levelcells, numIDx, numIDy,
-                                      rigidE, rigidH, ID)
+                        if sheet_faces is not None:
+                            sheet_faces.append((2, x, y, levelcells))
+                        else:
+                            build_face_xy(x, y, levelcells, numIDx, numIDy,
+                                          rigidE, rigidH, ID)
                         occupied += 1
                     else:
                         for z in range(levelcells, min(levelcells + thicknesscells, solid.shape[2])):

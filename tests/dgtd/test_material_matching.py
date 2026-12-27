@@ -34,7 +34,11 @@ def test_auto_reproduces_conductive_fit(tmp_path, er, n, backend, request):
         lattice = mesh(size=np.full(3, 4), spacing=dx, midpoint=8)
         lattice["tet_names"] = np.array(["medium"])
         path = tmp_path / name
-        with patch("gprMax.dgtd.runtime.read_mesh", return_value=lattice), context:
+        with (
+            patch("gprMax.dgtd.require_gmsh"),
+            patch("gprMax.dgtd.runtime.read_mesh", return_value=lattice),
+            context,
+        ):
             g.run(
                 scenes=[scene],
                 outputfile=path,

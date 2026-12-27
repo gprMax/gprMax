@@ -152,10 +152,14 @@ def test_modal_antenna_power_counts_external_drives(tmp_path):
         np.testing.assert_allclose(acc, 2.8125)
 
 
-def scattering_objects(frequency):
+def scattering_objects(frequency, override=None, ksir=False):
     surface = g.NTFFSurface(p1=(0.05,) * 3, p2=(0.95,) * 3, id="box")
-    transform = g.NTFFFrequencyTransform("box", "f", [frequency], plane_wave_index=0)
-    request = g.NTFFFarField(theta=(0, 90), phi=(0, 0), transform_id="f", outputs=("rcs",), id="ff")
+    transform_type = g.KSIRFrequencyTransform if ksir else g.NTFFFrequencyTransform
+    far_type = g.KSIRFarField if ksir else g.NTFFFarField
+    transform = transform_type(
+        "box", "f", [frequency], plane_wave_index=0, rcs_incident_floor_db=override
+    )
+    request = far_type(theta=(0, 90), phi=(0, 0), transform_id="f", outputs=("rcs",), id="ff")
     wave = SimpleNamespace(
         lo=np.full(3, 0.2),
         hi=np.full(3, 0.8),
@@ -168,10 +172,20 @@ def scattering_objects(frequency):
     return [surface, transform, request], wave
 
 
-@pytest.mark.parametrize("frequency,floor,valid", [(1, -40, True), (2, -40, False), (2, -60, True)])
-def test_single_bin_rcs_uses_full_band_reference(tmp_path, frequency, floor, valid):
+@pytest.mark.parametrize(
+    "frequency,floor,override,valid",
+    [
+        (1, -40, None, True),
+        (2, -40, None, False),
+        (2, -60, None, True),
+        (2, -40, -60, True),
+        (2, -60, 0, False),
+    ],
+)
+@pytest.mark.parametrize("ksir", [False, True])
+def test_single_bin_rcs_uses_full_band_reference(tmp_path, frequency, floor, override, valid, ksir):
     op = cube()
-    objects, wave = scattering_objects(frequency)
+    objects, wave = scattering_objects(frequency, override, ksir)
     trans = NativeNTFF(op, objects, 1 / 32, 64, [wave], incident_floor_db=floor)
     rng = np.random.default_rng(12)
     sample = rng.normal(size=(op.physical_count, op.n, 6))
@@ -181,6 +195,7 @@ def test_single_bin_rcs_uses_full_band_reference(tmp_path, frequency, floor, val
         trans.write(out)
         group = out["ntff/box/frequency/f"]
         assert group["rcs_valid"][0] == valid
+        assert group.attrs["rcs_incident_floor_db"] == (floor if override is None else override)
         far = group["far_field/ff"]
         assert np.isfinite(far["fields/rcs"][:]).all() == valid
         np.testing.assert_allclose(far["rcs_co"][:] + far["rcs_cross"][:], far["fields/rcs"][:])

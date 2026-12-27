@@ -1165,7 +1165,7 @@ def _run(
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 @pytest.mark.parametrize(
     "courant,inner_limit,seed", [(0.5, 0.03, 1), (1.0, 0.20, 1), (1.0, 0.20, 54)]
 )
@@ -1207,7 +1207,7 @@ def _single_cell_mesh(tmp_path):
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 @pytest.mark.parametrize("integrator", ["auto", "verlet"])
 def test_full_courant_high_permittivity_p4_subgrid(tmp_path, integrator):
     # The slow dielectric alone allows one substep, which destabilizes Verlet.
@@ -1231,7 +1231,7 @@ def test_full_courant_high_permittivity_p4_subgrid(tmp_path, integrator):
 
 @pytest.mark.integration
 @pytest.mark.gpu
-@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 @pytest.mark.parametrize("single_cell", [False, True], ids=["vacuum", "high_er"])
 def test_full_courant_subgrid_exchange_cpu_cuda(tmp_path, gpu_device, single_cell):
     options = dict(timestep_factor=1.0)
@@ -1254,7 +1254,7 @@ def test_full_courant_subgrid_exchange_cpu_cuda(tmp_path, gpu_device, single_cel
 
 @pytest.mark.integration
 @pytest.mark.gpu
-@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 def test_subgrid_quartic_vacuum_cpu_cuda(tmp_path, gpu_device):
     geo = tmp_path / "box.geo"
     geo.write_text(BOX)
@@ -1269,7 +1269,7 @@ def test_subgrid_quartic_vacuum_cpu_cuda(tmp_path, gpu_device):
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 def test_pulse_through_gmsh_box_and_scattering_back_to_yee(tmp_path):
     geo = tmp_path / "box.geo"
     geo.write_text(BOX)
@@ -1283,7 +1283,7 @@ def test_pulse_through_gmsh_box_and_scattering_back_to_yee(tmp_path):
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 def test_conductive_subgrid_attenuates_the_transmitted_pulse(tmp_path):
     geo = tmp_path / "box.geo"
     geo.write_text(BOX)
@@ -1295,7 +1295,7 @@ def test_conductive_subgrid_attenuates_the_transmitted_pulse(tmp_path):
 
 @pytest.mark.integration
 @pytest.mark.gpu
-@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 def test_conductive_subgrid_cpu_cuda(tmp_path, gpu_device):
     geo = tmp_path / "box.geo"
     geo.write_text(BOX)
@@ -1307,7 +1307,7 @@ def test_conductive_subgrid_cpu_cuda(tmp_path, gpu_device):
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 def test_opaque_pec_hole_in_gmsh_volume(tmp_path):
     geo = tmp_path / "hollow.geo"
     geo.write_text(
@@ -1335,7 +1335,7 @@ def test_opaque_pec_hole_in_gmsh_volume(tmp_path):
 
 @pytest.mark.integration
 @pytest.mark.gpu
-@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 @pytest.mark.parametrize("sizing", [None, 15e9], ids=["cad", "physics"])
 def test_p4_subgrid_subcycling_cpu_cuda(tmp_path, gpu_device, sizing):
     geo = tmp_path / "box.geo"
@@ -1351,7 +1351,7 @@ def test_p4_subgrid_subcycling_cpu_cuda(tmp_path, gpu_device, sizing):
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 @pytest.mark.parametrize("sizing", [None, 12e9])
 def test_gmsh_matching_faces_and_geometry_only_roundtrip(tmp_path, sizing):
     geo = tmp_path / "sheet.geo"
@@ -1380,7 +1380,7 @@ def test_gmsh_matching_faces_and_geometry_only_roundtrip(tmp_path, sizing):
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 @pytest.mark.parametrize("method", ["auto", "verlet"])
 def test_subgrid_fitted_impedance_sheet_relative_to_pec(tmp_path, method):
     geo = tmp_path / "sheet.geo"
@@ -1400,7 +1400,7 @@ def test_subgrid_fitted_impedance_sheet_relative_to_pec(tmp_path, method):
 
 @pytest.mark.integration
 @pytest.mark.gpu
-@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 @pytest.mark.parametrize("method", ["verlet", "lts-verlet"])
 def test_two_sided_fitted_copper_cpu_cuda_and_reused_mesh(tmp_path, gpu_device, method):
     geo = tmp_path / "sheet.geo"
@@ -1419,7 +1419,7 @@ def test_two_sided_fitted_copper_cpu_cuda_and_reused_mesh(tmp_path, gpu_device, 
 
 @pytest.mark.integration
 @pytest.mark.gpu
-@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 @pytest.mark.parametrize("method", ["verlet", "lts-verlet"])
 def test_two_sided_fitted_copper_metal(tmp_path, metal_dgtd_device, method):
     geo = tmp_path / "sheet.geo"

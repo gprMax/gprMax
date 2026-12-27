@@ -238,9 +238,16 @@ def test_direct_material_preserves_last_object_wins_and_cavities(geometry_grid):
     ),
     ids=("plate", "edge", "magnetic-edge", "triangle", "sector"),
 )
-def test_sheet_and_edge_geometry_reject_surface_impedance(geometry_grid, sheet):
-    with pytest.raises(ValueError, match="closed, cell-occupying volume"):
-        sheet.build(geometry_grid)
+def test_surface_impedance_requires_a_face_and_preserves_both_cells(geometry_grid, sheet):
+    if isinstance(sheet, (Edge, MagneticEdge)):
+        with pytest.raises(ValueError, match="nonzero area"):
+            sheet.build(geometry_grid)
+        return
+    before = geometry_grid.solid.copy()
+    sheet.build(geometry_grid)
+    assert set(geometry_grid.impedance_sheets.values()) == {"wall"}
+    assert all(a == 2 and k == 10 for a, i, j, k in geometry_grid.impedance_sheets)
+    np.testing.assert_array_equal(geometry_grid.solid, before)
 
 
 @pytest.mark.parametrize("upper_x", (0.006, 0.0064))

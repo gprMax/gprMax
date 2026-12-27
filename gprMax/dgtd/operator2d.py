@@ -69,7 +69,7 @@ def _topology(mesh):
             label = tags.get(key)
             if key in seams:
                 if label == "yee":
-                    raise ValueError("A virtual aperture cannot replace a Yee coupling edge")
+                    raise ValueError("A matched aperture cannot replace a Yee coupling edge")
                 if k not in seams[key]:
                     walls[k, f] = "pec"  # Cap the disconnected physical rear trace.
                     continue

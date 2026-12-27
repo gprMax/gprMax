@@ -93,6 +93,7 @@ def test_tm_snapshot_spans_full_invariant_thickness(tmp_path):
 def test_3d_snapshot_with_inf_is_rejected(tmp_path):
     scene = _scene()
     scene.add(gprMax.Domain(p1=(0.02, 0.02, 0.02)))
+    scene.add(gprMax.PMLThickness(thickness=0))
     scene.add(
         gprMax.Snapshot(
             p1=(0, 0, INF), p2=(0.02, 0.02, INF), dl=(1e-3, 1e-3, 1e-3), filename="snap", time=5e-13
@@ -139,6 +140,7 @@ def test_non_finite_step_is_rejected_in_2d(tmp_path, dl):
 def test_non_finite_step_is_rejected_in_3d(tmp_path):
     scene = _scene()
     scene.add(gprMax.Domain(p1=(0.02, 0.02, 0.02)))
+    scene.add(gprMax.PMLThickness(thickness=0))
     scene.add(
         gprMax.Snapshot(
             p1=(0, 0, 0), p2=(0.02, 0.02, 0.02), dl=(1e-3, 1e-3, INF), filename="snap", time=5e-13

@@ -137,7 +137,6 @@ class Plate(GeometryUserObject):
             grid,
             materialsrequested,
             geometry=self.params_str(),
-            cell_volume=False,
             directional="material_id" not in self.kwargs,
             directional_count=2,
         )
@@ -145,7 +144,17 @@ class Plate(GeometryUserObject):
         occupied = 0
 
         # yz-plane plate
-        if xs == xf:
+        if hasattr(materials[0], "surface_impedance_id"):
+            from itertools import product
+
+            from gprMax.impedance_traces import register_sheet_faces
+
+            normal = next(i for i in range(3) if p1[i] == p2[i])
+            spans = (range(lo, max(hi, lo + 1)) for lo, hi in zip(p1, p2))
+            occupied = register_sheet_faces(
+                grid, materials[0].surface_impedance_id, ((normal, *cell) for cell in product(*spans))
+            )
+        elif xs == xf:
             # Isotropic case
             if len(materials) == 1:
                 numIDx = numIDy = numIDz = materials[0].numID

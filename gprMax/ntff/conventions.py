@@ -27,6 +27,7 @@ These signs are part of the public data contract, not configurable options.
 """
 
 import operator
+from numbers import Real
 from typing import Optional
 
 import numpy as np
@@ -35,6 +36,32 @@ import numpy.typing as npt
 PHASOR_TIME_DEPENDENCE = "exp(+j*omega*t)"
 FORWARD_TRANSFORM_KERNEL = "exp(-j*omega*t)"
 OUTGOING_GREEN_RADIAL_FACTOR = "exp(-j*k*R)"
+
+
+def validate_rcs_incident_floor_db(value):
+    """Return a transform's optional incident power cutoff in dB."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, Real) or not np.isfinite(value) or value > 0:
+        raise ValueError("rcs_incident_floor_db must be finite and at most zero")
+    return float(value)
+
+
+def incident_power_reference(power, samples, window, dt):
+    """Measure illumination against the whole band, even for a single requested bin.
+
+    Include the exact requested powers alongside the fourfold oversampled
+    FFT. For Yee illumination sum the three electric component powers at
+    each frequency before finding the peak.
+    """
+    values = np.asarray(samples).reshape(len(samples), -1)
+    fft = dt * np.fft.rfft(values * window[:, None], n=4 * len(values), axis=0)
+    peak = max(np.sum(np.abs(fft) ** 2, axis=1).max(), power.max())
+    if not np.isfinite(peak) or not np.isfinite(power).all():
+        raise FloatingPointError("Nonfinite incident spectrum")
+    with np.errstate(divide="ignore"):
+        relative_db = 10 * np.log10(power / peak) if peak > 0 else np.full_like(power, -np.inf)
+    return peak, relative_db
 
 
 def engineering_dft(

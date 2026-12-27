@@ -93,3 +93,27 @@ def test_dynamic_impedance_memory_is_linear_in_port_and_model_poles(monkeypatch)
     assert (
         _isolated_voxel_impedance_bytes(3) - _isolated_voxel_impedance_bytes(0) == expected_growth
     )
+
+
+def test_diagonal_contact_adds_trace_maps_and_magnetic_plan(monkeypatch):
+    grid = _grid(monkeypatch, order=0)
+    grid.solid[2, 1, 1] = 1
+    joined = grid.mem_est_basic()
+    grid.solid[2, 1, 1] = 0
+    grid.solid[2, 2, 1] = 1
+    # Two isolated voxels, one secondary E and at most four H corrections.
+    extra = 24 * (1 + 4) * 4 + 8 + 4 * 9 * (8 + 8)
+    assert grid.mem_est_basic() - joined == extra
+
+
+def test_sheet_only_counts_both_faces_and_independent_fields(monkeypatch):
+    grid = _grid(monkeypatch, order=None)
+    baseline = grid.mem_est_basic()
+    grid.surface_impedance_models = {"foil": SimpleNamespace(order=0)}
+    grid.impedance_sheets[(0, 1, 1, 1)] = "foil"
+    static = grid.mem_est_basic()
+    extra = (8 * 6 + 4) * 4 + 5 * 8 + 17 * 9 * (8 + 8)
+    assert static > baseline + extra
+    grid.surface_impedance_models["foil"].order = 3
+    # Eight ports on one face, three poles and two shared coefficient tables.
+    assert grid.mem_est_basic() - static == (8 * 3 + 2 * (3 - 1) - 1) * 8

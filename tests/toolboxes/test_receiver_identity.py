@@ -93,6 +93,67 @@ def test_merge_and_export_follow_identity_and_positions(permuted, tmp_path, reve
         )
 
 
+def _add_sheet_sides(path, receiver, masks):
+    from types import SimpleNamespace
+
+    from gprMax.impedance_outputs import write_receiver_fields
+
+    with h5py.File(path, "r+") as output:
+        primary = output[f"rxs/{receiver}/Ez"]
+        primary.attrs["Quantity"] = "Ez"
+        if masks:
+            sides = np.asarray(masks, dtype=np.uint8)
+            values = primary[:][:, None] * sides[None, 1:]
+            rx = SimpleNamespace(impedance_fields={"Ez": (sides, values)})
+            grid = SimpleNamespace(dl=output.attrs["dx_dy_dz"])
+            write_receiver_fields(output, grid, rx, primary, len(primary))
+
+
+def test_sheet_sides_merge_by_receiver_identity_and_position(permuted, tmp_path):
+    # The same named probe moves from bulk to a sheet, then to a four-way crossing.
+    bulk = write_output(tmp_path / "bulk.h5", new=True)
+    _add_sheet_sides(bulk, "rx1", ())
+    _add_sheet_sides(permuted[1], "rx2", (9, 6))
+    _add_sheet_sides(permuted[0], "rx1", (1, 2, 4, 8))
+    files = [bulk, permuted[1], permuted[0]]
+    for path in files:
+        assert list(list_receivers(path)) == ["/rxs/rx1", "/rxs/rx2"]
+        assert load_receiver(path, "name:zulu", "Ez").samples[2] == 10
+        assert marimo_receivers(load_file(path)) == ["rx1", "rx2"]
+    merged = merge_files(files, tmp_path / "scan.h5", removefiles=True)
+    assert all(not path.exists() for path in files)
+    np.testing.assert_array_equal(get_output_data(merged, 1, "Ez")[0][2], [10, 10, 10])
+    with h5py.File(merged) as output:
+        primary = output["rxs/rx1/Ez"]
+        extra = output[primary.attrs["ExtraTraces"]]
+        assert extra.name == "/impedance_fields/rxs/rx1/Ez"
+        assert extra.attrs["PrimaryDataset"] == primary.name
+        assert extra.attrs["TimeSampleOffset"] == primary.attrs["TimeSampleOffset"]
+        assert extra.attrs["SampleInterval"] == primary.attrs["SampleInterval"]
+        assert extra.shape == (32, 3, 3)
+        np.testing.assert_array_equal(primary.attrs["RegionMask"], [0, 9, 1])
+        np.testing.assert_array_equal(extra.attrs["RegionMasks"], [[0, 0, 0], [6, 0, 0], [2, 4, 8]])
+        assert np.isnan(extra[:, 0]).all() and np.isnan(extra[:, 1, 1:]).all()
+        np.testing.assert_array_equal(extra[2, 1, 0], 60)
+        np.testing.assert_array_equal(extra[2, 2], [20, 40, 80])
+        assert "ExtraTraces" not in output["rxs/rx2/Ez"].attrs
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_bad_sheet_link_preserves_originals(tmp_path, missing):
+    path = write_output(tmp_path / "scan1.h5")
+    _add_sheet_sides(path, "rx1", (9, 6))
+    with h5py.File(path, "r+") as output:
+        if missing:
+            del output["impedance_fields/rxs/rx1/Ez"]
+        else:
+            output["impedance_fields/rxs/rx1/Ez"].attrs["PrimaryDataset"] = "/rxs/rx2/Ez"
+    merged = tmp_path / "scan.h5"
+    with pytest.raises(ValueError, match="ExtraTraces|impedance trace"):
+        merge_files([path], merged, removefiles=True)
+    assert path.exists() and not merged.exists()
+
+
 def test_marimo_stack_and_live_reader_follow_first_identity(permuted):
     files = [load_file(path) for path in permuted]
     result = stack_traces(files, "Ez", "rx1")

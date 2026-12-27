@@ -193,6 +193,8 @@ class MetalUpdates(Updates[MetalGrid]):
     """Defines update functions for Apple Metal-based solver."""
 
     impedance = None
+    _update_split_magnetic = None
+    _split_outputs = None
     modal_corrections = None
 
     def __init__(self, G: MetalGrid, shared=None):
@@ -267,7 +269,7 @@ class MetalUpdates(Updates[MetalGrid]):
         # Initialise arrays on device, prepare kernels, and get kernel functions
         self._set_macros()
         self._set_field_knls()
-        if surfaces is not None and surfaces.edge_count:
+        if surfaces is not None and (surfaces.edge_count or self.grid.split_outputs is not None):
             self._set_impedance_knls()
         if "pmc" in self.grid.symmetry_boundaries.values():
             self._set_symmetry_boundary_knl()
@@ -774,6 +776,12 @@ class MetalUpdates(Updates[MetalGrid]):
 
         projections, driven = modal_projections(self.grid)
         self.impedance = MetalImpedance(self, driven=driven)
+        self._update_split_magnetic = self.impedance.magnetic
+        plan = self.grid.split_outputs
+        if plan is not None:
+            from .metal_impedance import MetalSplitOutputs
+
+            self._split_outputs = MetalSplitOutputs(self, plan)
         if projections:
             self.modal_corrections = ModalCorrections(self, projections)
 
@@ -889,6 +897,8 @@ class MetalUpdates(Updates[MetalGrid]):
         Args:
             iteration: int for iteration number.
         """
+        if self._split_outputs is not None:
+            self._split_outputs.store(self, iteration)
         if self.grid.rxs:
             self.cmdbuffer_store_outputs = self.cmdqueue.commandBuffer()
             self.cmpencoder_store_outputs = self.cmdbuffer_store_outputs.computeCommandEncoder()
@@ -1227,6 +1237,8 @@ class MetalUpdates(Updates[MetalGrid]):
             nface,
         )
         nrear = guide._rear_clear_points(magnetic=True)
+        if not nrear:
+            return
         self._dispatch_1d(
             self.pso_virtual_clear_magnetic,
             self._virtual_scalars(guide, nrear),
@@ -1271,19 +1283,15 @@ class MetalUpdates(Updates[MetalGrid]):
             nface,
         )
         nrear = guide._rear_clear_points(magnetic=False)
-        self._dispatch_1d(
-            self.pso_virtual_clear_electric,
-            self._virtual_scalars(guide, nrear),
-            (
-                self.grid.Ex_dev,
-                self.grid.Ey_dev,
-                self.grid.Ez_dev,
-                guide.aux_grid.Ex_dev,
-                guide.aux_grid.Ey_dev,
-                guide.aux_grid.Ez_dev,
-            ),
-            nrear,
-        )
+        # An exterior port has no rear cells. Its aperture still needs
+        # the material update and must publish the corrected E to both grids.
+        if nrear:
+            self._dispatch_1d(
+                self.pso_virtual_clear_electric,
+                self._virtual_scalars(guide, nrear),
+                (*main_fields[:3], *aux_fields[:3]),
+                nrear,
+            )
         if guide._dispersive_aperture:
             self.dispersive_apertures.update(self, guide, main_fields, aux_fields)
         if guide._impedance_edges:
@@ -1318,6 +1326,8 @@ class MetalUpdates(Updates[MetalGrid]):
         self.cmpencoderH.dispatchThreads_threadsPerThreadgroup_(self.grid.tptg, self.grid.tgs)
         self.cmpencoderH.endEncoding()
         self.cmdqueue.submit(self.cmdbufferH)
+        if self._update_split_magnetic is not None:
+            self._update_split_magnetic()
 
     def update_magnetic_pml(self):
         """Updates magnetic field components with the PML correction."""
@@ -1941,6 +1951,8 @@ class MetalUpdates(Updates[MetalGrid]):
     def finalise(self):
         """Copies data from compute device back to CPU to save to file(s)."""
         self.cmdqueue.synchronise()
+        if self._split_outputs is not None:
+            self._split_outputs.download()
         if self.impedance is not None:
             self.impedance.download()
         for guide in getattr(self.grid, "virtual_waveguides", ()):

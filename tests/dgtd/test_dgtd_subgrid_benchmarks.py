@@ -398,6 +398,7 @@ def test_archived_matching_cavity_uses_the_full_delay_and_same_clock():
 @pytest.mark.integration
 def test_wide_cavity_conserves_energy_with_nonzero_projected_delay(tmp_path, monkeypatch):
     lattice = matching.mesh(size=np.full(3, 4), spacing=0.006, midpoint=5)
+    monkeypatch.setattr("gprMax.dgtd.require_gmsh", lambda: None)
     monkeypatch.setattr("gprMax.dgtd.runtime.read_mesh", lambda *args, **kwargs: lattice)
     report = run(
         tmp_path, 2, 160, 5, wide=True, host_courant=1.0, interface_matching="broadband-phase"

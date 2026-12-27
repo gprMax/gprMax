@@ -126,9 +126,11 @@ def test_copper_virtual_guide_exports_attenuating_te10(tmp_path):
     )
     region.add(g.EigenmodeBand(id="band", fmin=frequency, fmax=frequency, points=1))
     region.add(
-        g.EigenmodePort(port=1, direction="+", modes=(1,), p1=(0, 0, 0), p2=(width, height, 0))
+        g.EigenmodePort(
+            port=1, direction="+", modes=(1,), p1=(0, 0, 0), p2=(width, height, 0),
+            matched={"length_cells": 10, "pml_cells": 4, "source_clearance_cells": 2},
+        )
     )
-    region.add(g.VirtualWaveguide(port=1, length_cells=10, pml_cells=4, source_clearance_cells=2))
     region.add(g.EigenmodeFieldOutput(filename="copper", ports=(1,)))
     scene = g.Scene()
     scene.add(g.TimeWindow(iterations=4))
@@ -267,15 +269,14 @@ def _second_mode_guide(virtual, *, square=False):
     fill = Material(0, "fill")
     fill.se = 0.08
     spec = SimpleNamespace(order=2, materials={}, boundaries={}, courant=0.7)
-    backing = {} if virtual else dict(pml_backing=0.018, launch_offset=0.005)
+    options = (
+        {"matched": {"length_cells": 14, "pml_cells": 7, "source_clearance_cells": 3}}
+        if virtual else {"matched": False, "launch_offset": 0.005}
+    )
     port = g.EigenmodePort(
-        port=1, direction="+", modes=2, p1=(0, 0, 0.03), p2=(a, b, 0.03), **backing
+        port=1, direction="+", modes=2, p1=(0, 0, 0.03), p2=(a, b, 0.03), **options
     )
     objects = [port]
-    if virtual:
-        objects.append(
-            g.VirtualWaveguide(port=1, length_cells=14, pml_cells=7, source_clearance_cells=3)
-        )
     attach_virtual_guides(mesh, spec, objects)
     op = DGOperator(mesh, spec, [fill], {}, epsilon_0, mu_0)
     return op, objects, fill, a, b
@@ -317,22 +318,16 @@ def test_second_mode_port_reference_and_network_column(tmp_path, virtual):
     op, objects, fill, a, b = _second_mode_guide(virtual)
     port, freq = objects[0], 14.5e9
     if not virtual:
-        # Passive, physically drawn backing can set a tighter CFL than the geometry.
+        # An ordinary domain absorber still limits the step independently of the port.
+        from gprMax.dgtd.native_pml import NativePML
+
         thickness = 1e-5
-        thin = g.EigenmodePort(
-            port=1,
-            direction="+",
-            modes=(1,),
-            p1=(0, 0, 0.03),
-            p2=(a, b, 0.03),
-            pml_backing=thickness,
-            launch_offset=0.005,
-        )
-        dt_cap = rk_step_limit(op, [thin])
+        layer = NativePML(op, [0, 0, thickness, 0, 0, 0])
+        dt_cap = min(rk_step_limit(op, objects), layer.dt_limit)
         expected = thickness * np.sqrt(epsilon_0 * mu_0) / (-2 * np.log(1e-6))
         assert dt_cap < op.dt_limit
         np.testing.assert_allclose(dt_cap, expected, atol=0)
-        np.testing.assert_allclose(ab_step_limits(op, [thin]).min(), 0.35 * expected, atol=0)
+        np.testing.assert_allclose(ab_step_limits(op, objects, layer).min(), 0.35 * expected, atol=0)
     signal = SimpleNamespace(freq=freq, calculate_value=lambda t, dt: np.cos(2 * np.pi * freq * t))
     band = g.EigenmodeBand(id="test", fmin=freq, fmax=freq, points=1)
     drive = g.EigenmodeExcitation(port=1, mode=2, waveform="tone")
@@ -392,10 +387,13 @@ def test_second_mode_port_reference_and_network_column(tmp_path, virtual):
         assert basis["native_from_channel"].shape[0] == 1
         assert np.max(output["modal_basis/native_residual"][:]) < 1e-7
         if virtual:
-            assert output.attrs["Termination"] == "VirtualWaveguide"
+            assert output.attrs["Termination"] == "Matched"
             spacing = output.attrs["AxialSpacing_m"]
             np.testing.assert_allclose(output.attrs["PMLThickness_m"], 7 * spacing)
             np.testing.assert_allclose(output.attrs["LaunchOffset_m"], 4 * spacing)
+        else:
+            assert output.attrs["Termination"] == "Domain boundary"
+            assert output.attrs["PMLThickness_m"] == 0
         assert output.attrs["ExcitationMode"] == 2
         assert output["S"].shape == (2, 1) and output["coefficient_valid_S"][:].all()
         assert not output["power_wave_valid_S"][:].any()

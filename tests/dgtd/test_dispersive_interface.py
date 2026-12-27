@@ -144,7 +144,7 @@ def _run(path, law, gpu=None, *, precision="double"):
     poles = _add_dispersion(scene, law, "medium")
     lattice = mesh(size=np.full(3, 2), spacing=2 * dx, midpoint=4)
     lattice["tet_names"] = np.array(["medium"])
-    with patch("gprMax.dgtd.runtime.read_mesh", return_value=lattice):
+    with patch("gprMax.dgtd.require_gmsh"), patch("gprMax.dgtd.runtime.read_mesh", return_value=lattice):
         g.run(
             scenes=[scene],
             outputfile=path,

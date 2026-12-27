@@ -190,7 +190,7 @@ class LinePort:
         self.launch_offset = float(p.get("launch_offset", 0))
         if not np.isfinite(self.launch_offset) or self.launch_offset < 0:
             raise ValueError("2D DGTD port launch_offset must be finite and nonnegative")
-        self.pml_thickness = float(p.get("pml_backing", 0))
+        self.pml_thickness = 0.0
         self.band, self.dt = band, dt
         self.virtual_guide = guide = op.virtual_guides.get(self.number)
         a, b, sign = port_line(obj, op.mode)
@@ -310,13 +310,11 @@ class LinePort:
         return v, i, (v + i) / 2, (v - i) / 2, np.isfinite(v) & np.isfinite(i), self.impedance
 
     def write_termination(self, group):
-        group.attrs["Termination"] = (
-            "Cartesian PML backing" if self.pml_thickness else "Domain boundary"
-        )
+        group.attrs["Termination"] = "Domain boundary"
         if self.virtual_guide is not None:
             guide = self.virtual_guide
             group.attrs.update(
-                Termination="VirtualWaveguide",
+                Termination="Matched",
                 AxialSpacing_m=guide.spacing,
                 LengthCells=guide.length,
                 PMLCells=guide.pml,

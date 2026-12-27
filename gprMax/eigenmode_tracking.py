@@ -1083,12 +1083,16 @@ def normalize_polarizations(value, groups, normal_axis, invariant_axis=None, *, 
 def parse_port_options(tokens):
     """Remove explicit key=value options before parsing the legacy anchor tail."""
     positional, options = [], {}
+    guide_options = {
+        "length_cells": int, "pml_cells": int, "source_clearance_cells": int, "pml_profile": str
+    }
     for token in tokens:
         if "=" not in token:
             positional.append(token)
             continue
         key, value = token.split("=", 1)
         scalar_options = {
+            **guide_options,
             "tracking": str,
             "verification": str,
             "residual_tolerance": float,
@@ -1106,12 +1110,13 @@ def parse_port_options(tokens):
             "midpoint_tolerance": float,
             "max_solves": int,
         }
-        if key not in ("degenerate", "mode_polarizations", "midpoint_refinement", *scalar_options) or key in options:
+        boolean_options = ("midpoint_refinement", "matched")
+        if key not in ("degenerate", "mode_polarizations", *boolean_options, *scalar_options) or key in options:
             raise ValueError(f"Unknown or repeated eigenmode port option {key!r}.")
         try:
             if key in scalar_options:
                 options[key] = scalar_options[key](value)
-            elif key == "midpoint_refinement":
+            elif key in boolean_options:
                 value_lower = value.lower()
                 if value_lower not in ("true", "false"):
                     raise ValueError("Expected true or false.")
@@ -1137,6 +1142,13 @@ def parse_port_options(tokens):
                 options[key] = directions
         except (ValueError, TypeError) as exc:
             raise ValueError(f"Invalid eigenmode port {key}: {value!r}. {exc}") from exc
+    guide = {k: options.pop(k) for k in guide_options if k in options}
+    if guide:
+        if options.get("matched") is not True:
+            raise ValueError("Guide settings on #eigenmode_port require matched=true.")
+        if guide.get("pml_profile", "").lower() == "none":
+            guide["pml_profile"] = None
+        options["matched"] = guide
     return positional, options
 
 

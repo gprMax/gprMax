@@ -160,7 +160,7 @@ def _scattering_scene(method, *, dielectric=False):
 
 
 @pytest.mark.parametrize("method", ["rk4", "ab3", "lts-ab3", "verlet", "lts-verlet"])
-@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 @pytest.mark.parametrize(
     "device",
     [None, pytest.param("cuda", marks=pytest.mark.gpu), pytest.param("metal", marks=pytest.mark.gpu)],
@@ -237,7 +237,7 @@ def test_scattering_receivers_and_rcs(tmp_path, method, device, request):
 
 @pytest.mark.gpu
 @pytest.mark.integration
-@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires the optional DGTD mesher")
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 @pytest.mark.usefixtures("metal_dgtd_device")
 def test_metal_dielectric_rcs(tmp_path):
     """Compare a nonzero angular scattering pattern with the double-precision solve."""

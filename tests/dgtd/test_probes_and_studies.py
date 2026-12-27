@@ -66,11 +66,9 @@ def run_study(tmp_path, method, gpu=None, *, metal=None):
     for number, z, direction in ((1, 0, "+"), (2, 0.015, "-")):
         region.add(
             g.EigenmodePort(
-                port=number, direction=direction, modes=(1,), p1=(0, 0, z), p2=(0.02286, 0.01016, z)
+                port=number, direction=direction, modes=(1,), p1=(0, 0, z), p2=(0.02286, 0.01016, z),
+                matched={"length_cells": 10, "pml_cells": 4, "source_clearance_cells": 2},
             )
-        )
-        region.add(
-            g.VirtualWaveguide(port=number, length_cells=10, pml_cells=4, source_clearance_cells=2)
         )
     excitation = g.EigenmodeExcitation(port=1, mode=1, waveform="auto")
     region.add(excitation)
@@ -239,10 +237,8 @@ def _coupled_guide(
                 p2=(0.060, 0.052, z),
                 element_order="match" if order == 3 else "auto",
                 mode_solver=mode_solver,
+                matched={"length_cells": 10, "pml_cells": 4, "source_clearance_cells": 2},
             )
-        )
-        region.add(
-            g.VirtualWaveguide(port=number, length_cells=10, pml_cells=4, source_clearance_cells=2)
         )
     scene.add(region)
     if geometry_only:
@@ -293,7 +289,7 @@ def _coupled_guide(
             assert h["study"].attrs["GeometryReused"] == (number == 2)
             for i, _, _ in guides:
                 port = dg[f"eigenmode_ports/port{i}"]
-                assert port.attrs["Termination"] == "VirtualWaveguide"
+                assert port.attrs["Termination"] == "Matched"
                 assert port.attrs["CrossSectionFEMOrder"] == order
                 assert port.attrs["CrossSectionModeSolver"] == mode_solver
                 assert port.attrs["IsSource"] == (i == number)

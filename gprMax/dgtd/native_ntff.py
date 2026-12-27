@@ -10,7 +10,7 @@ from gprMax.ntff.antenna import (
     radiation_intensity,
     spherical_quadrature,
 )
-from gprMax.ntff.conventions import engineering_dft
+from gprMax.ntff.conventions import engineering_dft, incident_power_reference
 from gprMax.ntff.equivalent_currents import (
     EquivalentCurrentPhasors,
     evaluate_love_currents,
@@ -645,21 +645,16 @@ class NativeNTFF:
                     time_offset=times[0],
                 )
                 incident_power = np.abs(spectrum) ** 2
-                # A weak single requested bin still needs a full-band reference.
-                fft = monitor.dt * np.fft.rfft(samples * monitor.window, n=4 * len(times))
-                peak = max(abs(fft).max() ** 2, incident_power.max())
-                if not np.isfinite(peak) or not np.isfinite(incident_power).all():
-                    raise FloatingPointError("Nonfinite DGTD incident spectrum")
-                with np.errstate(divide="ignore"):
-                    relative_db = (
-                        10 * np.log10(incident_power / peak)
-                        if peak > 0
-                        else np.full_like(incident_power, -np.inf)
-                    )
-                valid = (relative_db >= self.incident_floor_db) & self.single_source
+                peak, relative_db = incident_power_reference(
+                    incident_power, samples, monitor.window, monitor.dt
+                )
+                floor = transform.rcs_incident_floor_db
+                if floor is None:
+                    floor = self.incident_floor_db
+                valid = (relative_db >= floor) & self.single_source
                 group["incident_relative_power_db"] = relative_db
                 group["rcs_valid"] = valid
-                group.attrs["rcs_incident_floor_db"] = self.incident_floor_db
+                group.attrs["rcs_incident_floor_db"] = floor
                 group.attrs["incident_peak_spectral_power"] = peak
                 group["incident_electric"] = spectrum[:, None] * wave.electric
                 group["incident_electric"].attrs["position"] = reference

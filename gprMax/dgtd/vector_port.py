@@ -1,4 +1,4 @@
-"""PML-backed DG modal port on a material-conformal triangular aperture."""
+"""DG modal port on a material-conformal triangular aperture."""
 
 import numpy as np
 from scipy import linalg, sparse
@@ -21,12 +21,15 @@ from .port_verification import (
 from .vector_modes import ApertureFEM, port_order
 
 
-def backing_elements(op, k, f, faces, lo, hi, axis, sign, tol):
-    """Find the connected conducting-wall backing behind an internal port cut."""
+def _launch_section(op, k, f, lo, hi, direction, offset, tol):
+    """Validate just the shielded section between two physical port cuts."""
+    axis = np.flatnonzero(direction)[0]
+    sign = direction[axis]
+    shift = direction * offset
+    end, _, _ = _trace(op, lo - shift, hi - shift, -direction, tol)
     axes = np.flatnonzero(hi > lo)
-    # The backing component is isolated by PEC sidewalls and the selected cut.
     neighbors = op.plus[:, :, 0] // op.n
-    blocked = set(k)
+    blocked = set(k).union(end)
     seen = set()
     pending = list(neighbors[k, f])
     while pending:
@@ -37,17 +40,18 @@ def backing_elements(op, k, f, faces, lo, hi, axis, sign, tol):
         pending.extend(neighbors[elem])
     backing = np.array(sorted(seen))
     if not len(backing):
-        raise ValueError("The port cut has no backing volume")
+        raise ValueError("The launch and reference planes must enclose a feed section")
     back_xyz = (op.xyz if op.geometry_nodes is None else op.geometry_nodes)[backing]
     backing_faces = op.plus[backing, :, 0]
     exterior = backing_faces < 0
     if np.any(backing_faces[exterior] != -1):
-        raise ValueError("Port backing requires PEC or passive impedance conductor walls")
+        raise ValueError("Port launch section requires PEC or passive impedance conductor walls")
     if np.any((back_xyz[:, :, axis] - lo[axis]) * sign > tol) or np.any(
         (back_xyz[:, :, axes] < lo[axes] - tol) | (back_xyz[:, :, axes] > hi[axes] + tol)
     ):
-        raise ValueError("Port backing must be a straight shielded feed")
-    return backing
+        raise ValueError("Port launch section must be a straight shielded feed")
+    validate_uniform_backing(op, k, f, backing, axis)
+    return np.union1d(backing, end)
 
 
 def validate_uniform_backing(op, owners, faces, backing, axis):
@@ -74,7 +78,7 @@ def validate_uniform_backing(op, owners, faces, backing, axis):
         raise ValueError("Port backing requires an axially uniform material cross section")
 
 
-def _rim_laws(op, faces, ids, axis, window=None):
+def _rim_laws(op, faces, ids, axis, window=None, *, matched_sign=None):
     """Identify conducting sidewalls longitudinal to the port at each rim edge."""
     pairs = [[0, 1], [1, 2], [2, 0]]
     edges, counts = np.unique(
@@ -90,6 +94,11 @@ def _rim_laws(op, faces, ids, axis, window=None):
     wk, wf = np.nonzero(op.plus[:, :, 0] == -1)
     triangles = op.tets[wk[:, None], fv[wf]]
     side = np.max(np.abs(op.vertices[triangles, axis] - plane), axis=1) > tol
+    if matched_sign is not None:
+        # The matched extension replaces the physical rear trace. Only its
+        # walls and the device side may contribute an aperture rim law.
+        outward = matched_sign * (op.vertices[triangles, axis] - plane)
+        side &= (wk >= op.physical_count) | (outward.max(axis=1) > tol)
     for k, f, triangle in zip(wk[side], wf[side], triangles[side]):
         for edge in np.sort(triangle[pairs], axis=1):
             key = tuple(edge)
@@ -156,10 +165,10 @@ def _window_edges(op, triangles, axes, lo, hi, tol):
     return np.logical_or.reduce(touches)
 
 
-def _open_cells(op, cells, faces):
+def _trace_cells(op, cells, faces):
     opposite = op.plus[cells, faces, 0] // op.n
     if np.any(op.bulk.law_ids[cells] != op.bulk.law_ids[opposite]):
-        raise ValueError("An open aperture needs matching material across its full reference cut")
+        raise ValueError("A port needs matching material across its full reference cut")
     return np.union1d(cells, opposite)
 
 
@@ -183,11 +192,11 @@ def _window_check(name, op, k, faces, lower, upper, direction, tol, axes, axis, 
         geometry=None if nodes is None else nodes[..., axes],
     )
     edge = _window_edges(op, triangles, axes, lower, upper, tol)
-    return VerificationMesh(name, trial, crop=crop, edge=edge), _open_cells(op, cells, normal)
+    return VerificationMesh(name, trial, crop=crop, edge=edge), _trace_cells(op, cells, normal)
 
 
 class _PortGeometry:
-    """Resolve both types of modal feed before selecting the time step."""
+    """Resolve a domain cut or a matched extension before selecting the time step."""
 
     def __init__(self, op, p):
         self.corners = np.asarray((p["p1"], p["p2"]), dtype=float)
@@ -204,27 +213,22 @@ class _PortGeometry:
         direction = np.eye(3)[axis] * sign
         tol = np.max(hi - lo) * 1e-8
         self.virtual_guide = guide = op.virtual_guides.get(int(p["port"]))
-        if p.get("open_aperture"):
+        if guide is None:
+            # An inline cut samples the physical domain. Its outer walls,
+            # absorbers and any devices beyond the feed remain untouched.
             self.reference = _trace(op, lo, hi, direction, tol)
-            self.elements = np.empty(0, dtype=int)
+            k, f, _ = self.reference
+            self.elements = _trace_cells(op, k, f)
             self.launch_offset = float(p.get("launch_offset", 0))
+            if self.launch_offset and not p.get("open_aperture"):
+                section = _launch_section(op, k, f, lo, hi, direction, self.launch_offset, tol)
+                self.elements = np.union1d(self.elements, section)
             self.pml = NativePML(op, np.zeros((2, 3)))
             return
-        if guide is None:
-            if "pml_backing" not in p:
-                raise ValueError(
-                    "DG eigenmode port requires a physical backing or VirtualWaveguide"
-                )
-            k, f, faces = _trace(op, lo, hi, direction, tol)
-            backing = backing_elements(op, k, f, faces, lo, hi, axis, sign, tol)
-            width, self.launch_offset = float(p["pml_backing"]), float(p["launch_offset"])
-        else:
-            k, f, faces = guide.reference
-            backing = guide.elements
-            width = guide.spacing * guide.pml
-            self.launch_offset = guide.spacing * (guide.length - guide.pml - guide.clearance)
-        if guide is None:
-            validate_uniform_backing(op, k, f, backing, axis)
+        k, f, faces = guide.reference
+        backing = guide.elements
+        width = guide.spacing * guide.pml
+        self.launch_offset = guide.spacing * (guide.length - guide.pml - guide.clearance)
         if width + self.launch_offset >= np.ptp(op.xyz[backing, :, axis]) + tol:
             raise ValueError("Port launch plane must lie between the reference plane and its PML")
         widths = np.zeros((2, 3))
@@ -255,14 +259,14 @@ def backing_profile(op, objects, *, protect_apertures=False):
                 direction = np.eye(3)[layout.axis] * sign
                 tol = np.max(hi - lo) * 1e-8
                 k, f, _ = layout.reference
-                fast[_open_cells(op, k, f)] = True
+                fast[_trace_cells(op, k, f)] = True
                 for _, lower, upper in padded_windows(lo, hi):
                     k, f, _ = _trace(op, lower, upper, direction, tol)
-                    fast[_open_cells(op, k, f)] = True
+                    fast[_trace_cells(op, k, f)] = True
                 if layout.launch_offset:
                     shift = layout.launch_offset * direction
                     k, f, _ = _trace(op, lo - shift, hi - shift, direction, tol)
-                    fast[_open_cells(op, k, f)] = True
+                    fast[_trace_cells(op, k, f)] = True
     return peak, fast
 
 
@@ -407,7 +411,10 @@ class VectorPort:
         self.open_aperture = p.get("open_aperture", False)
         self.verification = p.get("verification", "fast")
         self.checks = []
-        wall_laws = _rim_laws(op, faces, ids, axis, (lo, hi) if self.open_aperture else None)
+        wall_laws = _rim_laws(
+            op, faces, ids, axis, (lo, hi) if self.open_aperture else None,
+            matched_sign=sign if guide is not None else None,
+        )
         bulk = getattr(op, "bulk", None)
         frequency_tensors = None
         if bulk is not None and np.any(bulk.special[k]):
@@ -434,9 +441,10 @@ class VectorPort:
         checks, edge = [], None
         if self.verification == "full":
             checks.append(refine_triangles(fem, op.vertices[ids][:, axes], wall_laws, cut))
-        self.elements = np.unique(k)
+        # A physical port samples both sides even when this case is passive.
+        # An auxiliary guide has its own PML, separate from the domain.
+        self.elements = layout.elements if guide is None else np.unique(k)
         if self.open_aperture:
-            self.elements = _open_cells(op, k, f)
             edge = (fem.mass, _window_edges(op, faces, axes, lo, hi, tol))
             for name, lower, upper in padded_windows(lo, hi):
                 trial, cells = _window_check(
@@ -447,8 +455,7 @@ class VectorPort:
         self.geometry_order = op.geometry_order
         self.mode_unknowns = len(fem.free)
         self.transverse_unknowns = int(np.searchsorted(fem.free, fem.ne))
-        # The backing includes every potential launch face and its PML, even
-        # for a passive port whose launch sheet need not be explicitly meshed.
+        # Keep the launch section on the same clock when a study changes drives.
         self.backing_elements = layout.elements
         mass = fem.mass
         nodes = 6 * (k[:, None] * op.n + op.ref.faces[f])
@@ -680,11 +687,11 @@ class VectorPort:
                 self.lifts.append((_lift(backend, rhs, row), drive_samples))
 
     def write_termination(self, group):
-        group.attrs["Termination"] = "Domain boundary" if self.open_aperture else "Cartesian PML backing"
+        group.attrs["Termination"] = "Domain boundary"
         if self.virtual_guide is not None:
             guide = self.virtual_guide
             group.attrs.update(
-                Termination="VirtualWaveguide",
+                Termination="Matched",
                 AxialSpacing_m=guide.spacing,
                 LengthCells=guide.length,
                 PMLCells=guide.pml,

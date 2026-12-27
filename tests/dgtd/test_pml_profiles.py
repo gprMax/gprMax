@@ -86,12 +86,9 @@ def test_interior_slab_inherits_domain_or_selects_named_profile():
         ([g.PMLFormulation("HORIPML")], "UPML"),
         (
             [
-                g.VirtualWaveguide(
-                    port=1,
-                    length_cells=14,
-                    pml_cells=7,
-                    source_clearance_cells=3,
-                    pml_profile="missing",
+                g.EigenmodePort(
+                    port=1, direction="+", modes=1, p1=(0, 0, 0), p2=(1, 1, 0),
+                    matched={"pml_profile": "missing"},
                 )
             ],
             "Unknown DGTD PML",
@@ -118,9 +115,8 @@ def test_named_virtual_port_profile_sets_three_dimensional_clock():
     from tests.dgtd.test_dgtd_vector_modes import _second_mode_guide
 
     op, objects, *_ = _second_mode_guide(True)
-    objects[1] = g.VirtualWaveguide(
-        port=1, length_cells=14, pml_cells=7, source_clearance_cells=3, pml_profile="guide"
-    )
+    matched = {**objects[0].kwargs["matched"], "pml_profile": "guide"}
+    objects[0] = g.EigenmodePort(**{**objects[0].kwargs, "matched": matched})
     objects.append(profile("guide", sigmamax=1.0))
     op.pml_profiles = Profiles(objects)
     peak, fast = backing_profile(op, objects)
@@ -137,9 +133,9 @@ def test_named_virtual_port_profile_two_dimensional(monkeypatch):
         monkeypatch,
         "TM",
         [
-            g.EigenmodePort(port=1, direction="+", modes=1, p1=(0, 0, np.inf), p2=(0, 0.4, np.inf)),
-            g.VirtualWaveguide(
-                port=1, length_cells=14, pml_cells=7, source_clearance_cells=3, pml_profile="guide"
+            g.EigenmodePort(
+                port=1, direction="+", modes=1, p1=(0, 0, np.inf), p2=(0, 0.4, np.inf),
+                matched={"length_cells": 14, "pml_cells": 7, "source_clearance_cells": 3, "pml_profile": "guide"},
             ),
             profile("guide", sigmamax=1.0),
         ],
@@ -222,12 +218,8 @@ def test_slab_cuda_matches_cpu(tmp_path, mode, gpu_device):
 def test_named_guide_profile_through_line(tmp_path):
     from tests.dgtd.test_virtual_line import _scene as line
 
-    scene = line(order=1)
+    scene = line(order=1, profile="first")
     domain = scene.dgtd_domain
-    for obj in domain.children:
-        if isinstance(obj, g.VirtualWaveguide) and obj.kwargs["port"] == 1:
-            obj.kwargs["pml_profile"] = "first"
-    domain.add(g.PMLFormulation("UPML", id="first"))
     domain.add(profile("first", order="quartic"))
     g.run(scenes=[scene], outputfile=tmp_path / "line", hide_progress_bars=True, log_level=40)
     with h5py.File(tmp_path / "line.h5") as h5:

@@ -11,6 +11,8 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
+from . import check_mesh_worker
+
 
 def _cache_path(step, options, planar):
     if not step["cache_dir"]:
@@ -57,9 +59,7 @@ def _run(directory, cmd, stage):
     result = subprocess.run(
         [sys.executable, "-P", *cmd], cwd=directory, env=env, text=True, capture_output=True
     )
-    if result.returncode:
-        detail = result.stderr.strip() or f"worker exited with status {result.returncode}"
-        raise ValueError(f"STEP {stage} failed: {detail}")
+    check_mesh_worker(result, f"STEP {stage} failed")
 
 
 def write_report(path, assembly, cache_hit, op, dt, yee_grid, *, field_order, mesh_hash):

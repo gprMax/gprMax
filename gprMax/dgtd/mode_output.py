@@ -124,8 +124,6 @@ def export_port_fields(objects, op, dt, output_prefix, *, preview=None):
     prefix.parent.mkdir(parents=True, exist_ok=True)
     for index in sorted(selected):
         obj = ports[index]
-        if index not in op.virtual_guides and "pml_backing" not in obj.kwargs and not obj.kwargs.get("open_aperture"):
-            raise ValueError("EigenmodeFieldOutput requires a numerical port with a terminated guide")
         solved[index] = VectorPort(obj, None, band, op, None, None, None, dt, 0, {}, fields_only=True)
     for request in requests:
         _write(prefix.parent / (request.filename + ".modes.h5"), [solved[i] for i in (request.ports or sorted(ports))])

@@ -159,8 +159,34 @@ class Study:
                 state.parameters = _validated_state_parameters(state.parameters)
 
     @classmethod
-    def from_csv(cls, type: str, path: Union[str, Path]) -> "Study":
-        """Read a sparse, wide study table from CSV."""
+    def from_csv(
+        cls, type: Optional[Union[str, Path]] = None, path: Optional[Union[str, Path]] = None
+    ) -> "Study":
+        """Read a sparse, wide study table with its original source metadata.
+
+        Use ``Study.from_csv("gpr", path)`` or ``GPRStudy.from_csv(path)``.
+        Subclasses also accept the explicit type when it matches the class.
+        """
+
+        if cls is Study:
+            if type is None or path is None:
+                raise TypeError("Study.from_csv requires both a study type and a CSV path")
+            kinds = {
+                kind: study
+                for study in (GPRStudy, SourceStudy, PortStudy, EigenmodeStudy, PlaneWaveStudy)
+                for kind in study.supported_types
+            }
+            study_class = kinds.get(str(type).strip().lower())
+            if study_class is None:
+                raise ValueError(f"Study type '{type}' is not supported. Choose from {', '.join(kinds)}.")
+        else:
+            if path is None:
+                path, type = type, None
+            if path is None:
+                raise TypeError(f"{cls.__name__}.from_csv requires a CSV path")
+            if type is not None and str(type).strip().lower() not in cls.supported_types:
+                raise ValueError(f"{cls.__name__}.from_csv cannot load a '{type}' study")
+            study_class = cls
 
         path = Path(path).expanduser().resolve()
         text = read_input_text(path)
@@ -242,15 +268,7 @@ class Study:
             case_rows.setdefault(case_id, []).append(ObjectState(object_id, **parameters))
 
         cases = [StudyCase(case_id, states) for case_id, states in case_rows.items()]
-        if str(type).strip().lower() == "port":
-            return PortStudy(cases, source_path=path, source_text=text)
-        if str(type).strip().lower() == "eigenmode":
-            return EigenmodeStudy(cases, source_path=path, source_text=text)
-        if str(type).strip().lower() == "plane_wave":
-            return PlaneWaveStudy(cases, source_path=path, source_text=text)
-        if str(type).strip().lower() == "source":
-            return SourceStudy(cases, source_path=path, source_text=text)
-        return cls(type, cases, source_path=path, source_text=text)
+        return study_class(cases, source_path=path, source_text=text)
 
     def bind_scene(self, scene) -> None:
         """Assign stable IDs and resolve API object references before build."""
@@ -612,8 +630,14 @@ class Study:
 class GPRStudy(Study):
     """Convenience API for a ``gpr`` study."""
 
-    def __init__(self, cases: Sequence[StudyCase]):
-        super().__init__("gpr", cases)
+    def __init__(
+        self,
+        cases: Sequence[StudyCase],
+        *,
+        source_path: Optional[Union[str, Path]] = None,
+        source_text: Optional[str] = None,
+    ):
+        super().__init__("gpr", cases, source_path=source_path, source_text=source_text)
 
 
 class SourceStudy(Study):
@@ -1121,6 +1145,41 @@ class PortStudyResult:
     valid_s_source: npt.NDArray[np.bool_]
     valid_s: npt.NDArray[np.bool_]
     output_file: Path
+
+    @classmethod
+    def from_hdf5(cls, filename: Union[str, Path]) -> "PortStudyResult":
+        """Load a voltage-port aggregate, preserving masks and any missing case columns."""
+
+        path = Path(filename).expanduser().resolve()
+        with h5py.File(path, "r") as source:
+            if source.attrs.get("StudyType", "") != "port":
+                raise ValueError(f"{path!s} is not an aggregate PortStudy output")
+
+            def dataset(name, shape=None):
+                data = source.get(name)
+                if not isinstance(data, h5py.Dataset):
+                    raise ValueError(f"PortStudy output '{path}' is missing dataset '{name}'")
+                if (shape is None and data.ndim != 1) or (shape is not None and data.shape != shape):
+                    raise ValueError(f"PortStudy output '{path}' has invalid shape {data.shape} for '{name}'")
+                return data
+
+            frequency = dataset("frequency")[...]
+            port_ids = tuple(dataset("port_ids").asstr()[...])
+            nports = len(port_ids)
+            matrix_shape = (len(frequency), nports, nports)
+            return cls(
+                frequency=frequency,
+                port_ids=port_ids,
+                source_ids=tuple(dataset("source_ids", (nports,)).asstr()[...]),
+                case_ids=tuple(dataset("case_ids", (nports,)).asstr()[...]),
+                reference_impedance=dataset("reference_impedance", (nports,))[...],
+                gap_correction=dataset("gap_correction_c", (len(frequency), nports))[...],
+                s_source=dataset("S_source", matrix_shape)[...],
+                s=dataset("S", matrix_shape)[...],
+                valid_s_source=dataset("valid_S_source", matrix_shape)[...].astype(bool),
+                valid_s=dataset("valid_S", matrix_shape)[...].astype(bool),
+                output_file=path,
+            )
 
 
 class PortStudy(Study):
@@ -1884,20 +1943,39 @@ class ArrayCodebook:
         )
 
     def to_json(self, *, indent: Optional[int] = 2) -> str:
-        """Serialize the complete canonical codebook as JSON."""
+        """Return JSON text suitable for :meth:`from_json_text`."""
 
         return json.dumps(self.to_definition(), indent=indent, sort_keys=True)
 
-    @classmethod
-    def from_json(cls, filename: Union[str, Path]) -> "ArrayCodebook":
-        """Load and strictly validate a versioned JSON array codebook."""
+    def write_json(self, filename: Union[str, Path], *, indent: Optional[int] = 2) -> Path:
+        """Write the canonical UTF-8 codebook for :meth:`from_json` and return its path."""
 
         path = Path(filename).expanduser().resolve()
-        text = read_input_text(path)
+        path.write_text(self.to_json(indent=indent), encoding="utf-8")
+        return path
+
+    @classmethod
+    def from_json(cls, filename: Union[str, Path]) -> "ArrayCodebook":
+        """Read a versioned JSON array codebook from a file."""
+
+        path = Path(filename).expanduser().resolve()
+        return cls._parse_json(read_input_text(path), path)
+
+    @classmethod
+    def from_json_text(cls, text: str) -> "ArrayCodebook":
+        """Read a versioned JSON array codebook from a string."""
+
+        if not isinstance(text, str):
+            raise TypeError("ArrayCodebook.from_json_text requires a JSON string")
+        return cls._parse_json(text, None)
+
+    @classmethod
+    def _parse_json(cls, text: str, path: Optional[Path]) -> "ArrayCodebook":
         try:
             definition = json.loads(text)
         except json.JSONDecodeError as exc:
-            raise ValueError(f"Array codebook {path!s} is not valid JSON: {exc}") from exc
+            location = "" if path is None else f" {path!s}"
+            raise ValueError(f"Array codebook{location} is not valid JSON: {exc}") from exc
         if not isinstance(definition, dict):
             raise ValueError("Array codebook root must be a JSON object")
         allowed = {"schema", "description", "embedded_far_fields", "states"}

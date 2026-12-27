@@ -81,9 +81,13 @@ def _inputs(objects, medium):
             continue
         kind = type(obj).__name__
         params = obj.kwargs.copy()
+        if isinstance(obj, multi.EigenmodePort) and obj.matched:
+            params["matched"] = obj.matched
         # Linear scan stepping overrides point without changing kwargs.
         if hasattr(obj, "point"):
             params["p1"] = obj.point
+        if isinstance(obj, multi.DiscretePlaneWaveVector) and hasattr(obj, "_dgtd_reference_spacing"):
+            params["reference_spacing_m"] = obj._dgtd_reference_spacing
         if isinstance(obj, sources):
             drives.append((kind, params, getattr(obj, "_dgtd_scale", 1.0)))
         else:

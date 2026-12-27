@@ -46,6 +46,7 @@ def sparse_fixture(stretch=2, sign="plus"):
     coordinate[stretch] = 4
     system = SimpleNamespace(
         edge_count=1,
+        split_edges=frozenset(),
         edge_info=np.asarray([[component, *coordinate, 0, 0, 0, 1]]),
         port_info=np.asarray([[0, 0]]),
         model_Z0=np.asarray([np.inf]),
@@ -56,6 +57,13 @@ def sparse_fixture(stretch=2, sign="plus"):
         edge_runtime=np.zeros((1, 2)),
     )
     return grid, system, stretch, normal, component, coordinate
+
+
+def test_split_edge_cannot_enter_a_stretched_slab():
+    grid, system, _, _, component, point = sparse_fixture(0, "minus")
+    system.split_edges = {(component, *point)}
+    with pytest.raises(ValueError, match="outside PML slabs"):
+        prepare_impedance_pml(grid, system)
 
 
 @pytest.mark.parametrize("stretch", range(3))

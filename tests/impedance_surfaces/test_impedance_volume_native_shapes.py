@@ -108,7 +108,7 @@ def _scene(kind: str) -> gprMax.Scene:
 @pytest.mark.integration
 @pytest.mark.parametrize(
     "kind",
-    ("box", "sphere", "ellipsoid", "cylinder", "cone", "sector", "prism"),
+    ("box", "sphere", "ellipsoid", "cylinder", "oblique_cylinder", "cone", "sector", "prism"),
 )
 def test_native_volumetric_shape_compiles_to_sparse_impedance_boundary(kind, tmp_path, monkeypatch):
     import gprMax.impedance_surfaces as implementation
@@ -154,23 +154,7 @@ def test_native_volumetric_shape_compiles_to_sparse_impedance_boundary(kind, tmp
     assert np.count_nonzero(grid.ID[3:] == sentinels["volume-void"]) > 0
     for component, i, j, k, *_ in system.edge_info:
         assert grid.ID[component, i, j, k] == sentinels["surface-hold"]
-
-
-@pytest.mark.integration
-def test_non_manifold_oblique_cylinder_voxelisation_is_rejected(tmp_path):
-    """A thin oblique cylinder can leave diagonally touching occupied cells.
-
-    There is no unique closed boundary normal at the resulting Yee edge, so
-    silently compiling it would create an ambiguous surface-current port.
-    """
-
-    with pytest.raises(
-        ValueError, match="impedance-volume voxel topology is non-manifold at a Yee edge"
-    ):
-        gprMax.run(
-            scenes=[_scene("oblique_cylinder")],
-            outputfile=tmp_path / "oblique_cylinder",
-            geometry_only=True,
-            hide_progress_bars=True,
-            cpu_precision="double",
-        )
+    if kind == "oblique_cylinder":
+        # A diagonal staircase shares coordinates, never surface histories.
+        assert system.split.extra_e.size
+        assert not system.split.extra_h.size

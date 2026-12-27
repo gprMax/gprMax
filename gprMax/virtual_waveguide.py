@@ -38,6 +38,7 @@ from gprMax.modal_window import (
     release_pmc_edges,
 )
 from gprMax.mode2d import mode2d_geometry
+from gprMax.sources import matched_component_plane
 from gprMax.updates.cpu_updates import CPUUpdates
 
 logger = logging.getLogger(__name__)
@@ -176,7 +177,13 @@ class VirtualWaveguide:
             getattr(self.main_grid, "global_size", self.main_grid.size), dtype=object
         )
         normal_cells = int(domain_size[self.normal_axis])
-        if not 1 <= self.plane_index < normal_cells:
+        # Only inline matched ports get a one-sided material stencil. Legacy
+        # VirtualWaveguide declarations always use both adjacent Yee slices.
+        self._one_sided = self.spec.matched and self.spec.port in getattr(
+            self.main_grid, "_matched_apertures", ()
+        )
+        self.exterior = self.plane_index in (0, normal_cells)
+        if not 0 <= self.plane_index <= normal_cells or (self.exterior and not self._one_sided):
             raise ValueError("A virtual-waveguide aperture must be an internal Yee plane.")
         transverse_sizes = dict(zip(self.transverse_axes, (self.nu, self.nv)))
         if any(
@@ -202,17 +209,8 @@ class VirtualWaveguide:
 
         if self.mpi:
             self._prepare_mpi_cross_section()
-
-        first_ids, second_ids = self._adjacent_component_ids()
-        first_solid, second_solid = self._adjacent_solids()
-        if not np.array_equal(first_solid, second_solid) or not np.array_equal(
-            first_ids, second_ids
-        ):
-            raise ValueError(
-                "A virtual-waveguide aperture must lie in a locally uniform guide: "
-                "cell materials or interior Yee-component IDs differ across the "
-                f"{port_plane_label(self.normal_axis, self.plane_index)} split."
-            )
+        if not self._one_sided:
+            self._require_uniform_guide()
 
         material_ids = np.unique(self._component_cross_section())
         materials = self._mpi_materials if self.mpi else self.main_grid.materials
@@ -227,6 +225,21 @@ class VirtualWaveguide:
                 "requires the non-distributed CPU, CUDA or Metal solver."
             )
         self._validate_impedance_cross_section()
+        if self._one_sided and self._impedance_window_edges:
+            # The sparse wall update still uses a two-sided host stencil.
+            self._require_uniform_guide()
+
+    def _require_uniform_guide(self):
+        first_ids, second_ids = self._adjacent_component_ids()
+        first_solid, second_solid = self._adjacent_solids()
+        if not np.array_equal(first_solid, second_solid) or not np.array_equal(
+            first_ids, second_ids
+        ):
+            raise ValueError(
+                "A virtual-waveguide aperture must lie in a locally uniform guide: "
+                "cell materials or interior Yee-component IDs differ across the "
+                f"{port_plane_label(self.normal_axis, self.plane_index)} split."
+            )
 
     def _validate_impedance_cross_section(self):
         """Limit sparse guide coupling to propagation-invariant surface impedance."""
@@ -247,13 +260,23 @@ class VirtualWaveguide:
         local_axes = (*self.transverse_axes, self.normal_axis)
         for index, edge in enumerate(system.edge_info):
             coordinate = edge[1:4]
-            if coordinate[self.normal_axis] != self.plane_index:
+            component = int(edge[0])
+            plane = self._component_plane(component) if self.exterior else self.plane_index
+            if coordinate[self.normal_axis] != plane:
                 continue
             u, v = coordinate[list(self.transverse_axes)]
-            mask = window_pec[local_axes.index(int(edge[0]))]
+            mask = window_pec[local_axes.index(component)]
             local_index = (int(u - self.u0), int(v - self.v0))
             if not all(0 <= value < size for value, size in zip(local_index, mask.shape)):
                 continue
+            if tuple(edge[:4]) in system.split_edges:
+                raise ValueError(
+                    "Keep impedance sheets and diagonal impedance contacts outside the modal window"
+                )
+            if self.exterior:
+                raise ValueError(
+                    "A matched port with surface-impedance edges needs an internal Yee plane."
+                )
             window_edges.append(index)
             if mask[local_index]:
                 # The dense guide/coupling kernels leave tangential rim E
@@ -545,6 +568,10 @@ class VirtualWaveguide:
         domain_size = getattr(self.main_grid, "global_size", self.main_grid.size)
         normal_cells = int(domain_size[self.normal_axis])
         if self.direction_sign < 0:
+            if self.plane_index == normal_cells:
+                # The far boundary itself is the aperture, so even its
+                # normal H belongs to the retained domain.
+                return 0
             normal_points = normal_cells - self.plane_index + int(magnetic)
         else:
             normal_points = self.plane_index
@@ -611,28 +638,34 @@ class VirtualWaveguide:
             grid.ID[:, self.u0 + 1 : self.u1, self.v0 + 1 : self.v1, p],
         )
 
+    def _component_plane(self, component):
+        if not self._one_sided:
+            return self.plane_index
+        return matched_component_plane(
+            self.normal_axis, self.plane_index, self.port.direction, component
+        )
+
     def _component_cross_section(self):
         if self.mpi:
             return self._mpi_component_ids
-        grid = self.main_grid
-        p = self.plane_index
-        if self.normal_axis == 0:
-            return grid.ID[:, p, self.u0 : self.u1 + 1, self.v0 : self.v1 + 1]
-        if self.normal_axis == 1:
-            return grid.ID[:, self.u0 : self.u1 + 1, p, self.v0 : self.v1 + 1]
-        return grid.ID[:, self.u0 : self.u1 + 1, self.v0 : self.v1 + 1, p]
+        ids = np.moveaxis(self.main_grid.ID, self.normal_axis + 1, 1)
+        if not self._one_sided:
+            return ids[:, self.plane_index, self.u0 : self.u1 + 1, self.v0 : self.v1 + 1]
+        planes = [self._component_plane(component) for component in range(6)]
+        return ids[np.arange(6), planes, self.u0 : self.u1 + 1, self.v0 : self.v1 + 1]
+
+    def _solid_plane(self):
+        if self._one_sided:
+            return self._component_plane(self.normal_axis)
+        # The legacy extension represents the detached cell behind the port.
+        return self.plane_index if self.direction_sign < 0 else self.plane_index - 1
 
     def _solid_cross_section(self):
         if self.mpi:
             return self._mpi_solid_ids
-        grid = self.main_grid
-        # The detached side is represented by the auxiliary guide.
-        cell = self.plane_index if self.direction_sign < 0 else self.plane_index - 1
-        if self.normal_axis == 0:
-            return grid.solid[cell, self.u0 : self.u1, self.v0 : self.v1]
-        if self.normal_axis == 1:
-            return grid.solid[self.u0 : self.u1, cell, self.v0 : self.v1]
-        return grid.solid[self.u0 : self.u1, self.v0 : self.v1, cell]
+        solid = np.moveaxis(self.main_grid.solid, self.normal_axis, 0)
+        cell = self._solid_plane()
+        return solid[cell, self.u0 : self.u1, self.v0 : self.v1]
 
     def _prepare_mpi_cross_section(self):
         """Collect one global material cross-section on every rank.
@@ -698,7 +731,9 @@ class VirtualWaveguide:
             grid.comm.Allreduce(local_count, count, op=MPI.SUM)
             if np.any(count != 1):
                 raise RuntimeError(
-                    "MPI virtual-waveguide cross-section samples must have exactly one owner."
+                    f"MPI port {self.spec.port} cross-section samples at "
+                    f"{port_plane_label(self.normal_axis, normal_index)} "
+                    "must have exactly one owner."
                 )
             return (values - 1).astype(np.uint32)
 
@@ -706,32 +741,33 @@ class VirtualWaveguide:
         component_ids = np.empty((6, *component_shape), dtype=np.uint32)
         for component in range(6):
             component_ids[component] = collect(
-                component, self.plane_index, self.u0, self.v0, component_shape
+                component, self._component_plane(component), self.u0, self.v0, component_shape
             )
         self._mpi_component_ids = component_ids
 
-        interior_shape = (self.nu - 1, self.nv - 1)
-        adjacent_ids = []
-        for normal_index in (self.plane_index - 1, self.plane_index):
-            ids = np.empty((6, *interior_shape), dtype=np.uint32)
-            for component in range(6):
-                ids[component] = collect(
-                    component,
-                    normal_index,
-                    self.u0 + 1,
-                    self.v0 + 1,
-                    interior_shape,
-                )
-            adjacent_ids.append(ids)
-        self._mpi_adjacent_ids = tuple(adjacent_ids)
-
         solid_shape = (self.nu, self.nv)
-        self._mpi_adjacent_solid = tuple(
-            collect(None, normal_index, self.u0, self.v0, solid_shape)
-            for normal_index in (self.plane_index - 1, self.plane_index)
-        )
-        detached_cell = self.plane_index if self.direction_sign < 0 else self.plane_index - 1
-        self._mpi_solid_ids = collect(None, detached_cell, self.u0, self.v0, solid_shape)
+        cell = self._solid_plane()
+        self._mpi_solid_ids = collect(None, cell, self.u0, self.v0, solid_shape)
+        if not self._one_sided:
+            interior_shape = (self.nu - 1, self.nv - 1)
+            adjacent_ids = []
+            for normal_index in (self.plane_index - 1, self.plane_index):
+                ids = np.empty((6, *interior_shape), dtype=np.uint32)
+                for component in range(6):
+                    ids[component] = collect(
+                        component,
+                        normal_index,
+                        self.u0 + 1,
+                        self.v0 + 1,
+                        interior_shape,
+                    )
+                adjacent_ids.append(ids)
+            self._mpi_adjacent_ids = tuple(adjacent_ids)
+            self._mpi_adjacent_solid = tuple(
+                self._mpi_solid_ids if normal_index == cell
+                else collect(None, normal_index, self.u0, self.v0, solid_shape)
+                for normal_index in (self.plane_index - 1, self.plane_index)
+            )
 
         h_points = self.nu * self.nv
         h_points += (self.nu + 1) * self.nv
@@ -959,6 +995,11 @@ class VirtualWaveguide:
             self.main_grid.lower_extent + self.main_grid.size,
             dtype=np.int32,
         )
+        # The final rank also owns the exterior tangential E and normal H
+        # samples at N. Interior partitions retain their half-open bounds.
+        axis = self.normal_axis
+        if self.plane_index == upper[axis] == self.main_grid.global_size[axis]:
+            upper[axis] += 1
         return lower, upper
 
     def _mpi_component_sheet(self, component, normal_index, u_points, v_points, output):
@@ -1180,6 +1221,8 @@ class VirtualWaveguide:
             self.nv,
             aux_sheet(self.transverse_axes[1], aperture, self.nu + 1, self.nv),
         )
+        if self.exterior:
+            return
         main_normal_index = self.plane_index if self.direction_sign < 0 else self.plane_index - 1
         self._write_mpi_component_sheet(
             self.normal_axis,
@@ -1242,21 +1285,7 @@ class VirtualWaveguide:
                 self.nu + 1, self.nv
             )
             h_v = self._mpi_h_global[normal_points + u_points :].reshape(self.nu, self.nv + 1)
-            couple_virtual_waveguide_electric_aperture(
-                config.get_model_config().ompthreads,
-                self.normal_axis,
-                self.direction_sign,
-                self.aux_grid.updatecoeffsE,
-                self.aux_grid.ID,
-                h_u,
-                h_v,
-                self.aux_grid.Ex,
-                self.aux_grid.Ey,
-                self.aux_grid.Ez,
-                self.aux_grid.Hx,
-                self.aux_grid.Hy,
-                self.aux_grid.Hz,
-            )
+            self._advance_aperture_electric(h_u, h_v)
             self._deposit_mpi_aperture_electric()
             self._clear_mpi_rear_electric()
             return
@@ -1268,6 +1297,8 @@ class VirtualWaveguide:
             from gprMax.virtual_waveguide_2d import couple_electric
 
             couple_electric(self)
+        elif self.exterior:
+            self._couple_exterior_electric()
         else:
             self._couple_electric_3d()
         self._complete_dispersive_aperture(old_aperture_fields)
@@ -1275,6 +1306,43 @@ class VirtualWaveguide:
             self._copy_impedance_aperture_magnetic()
             self.aux_updates.update_impedance_surfaces()
             self._deposit_impedance_aperture_electric()
+
+    def _advance_aperture_electric(self, h_u, h_v):
+        """Close the auxiliary curl with the two device-side H sheets."""
+        aux = self.aux_grid
+        couple_virtual_waveguide_electric_aperture(
+            config.get_model_config().ompthreads,
+            self.normal_axis,
+            self.direction_sign,
+            aux.updatecoeffsE,
+            aux.ID,
+            h_u,
+            h_v,
+            aux.Ex,
+            aux.Ey,
+            aux.Ez,
+            aux.Hx,
+            aux.Hy,
+            aux.Hz,
+        )
+
+    def _couple_exterior_electric(self):
+        """Share tangential E only. The rear normal E belongs entirely to the guide."""
+        main, aux = self.main_grid, self.aux_grid
+        normal, plane = self.normal_axis, self.plane_index
+        cross = plane - 1 if self.direction_sign < 0 else plane
+        aperture = 0 if self.direction_sign < 0 else self.spec.length_cells
+        u, v = self.transverse_axes
+        h = main.Hx, main.Hy, main.Hz
+        h_u = np.moveaxis(h[u], normal, 0)[cross, self.u0 : self.u1 + 1, self.v0 : self.v1]
+        h_v = np.moveaxis(h[v], normal, 0)[cross, self.u0 : self.u1, self.v0 : self.v1 + 1]
+        self._advance_aperture_electric(np.ascontiguousarray(h_u), np.ascontiguousarray(h_v))
+        target = main.Ex, main.Ey, main.Ez
+        source = aux.Ex, aux.Ey, aux.Ez
+        for component, nu, nv in ((u, self.nu, self.nv + 1), (v, self.nu + 1, self.nv)):
+            dst = np.moveaxis(target[component], normal, 0)
+            src = np.moveaxis(source[component], normal, 0)
+            dst[plane, self.u0 : self.u0 + nu, self.v0 : self.v0 + nv] = src[aperture, :nu, :nv]
 
     def _couple_electric_3d(self):
         couple_virtual_waveguide_electric(
@@ -1337,8 +1405,9 @@ def initialise_virtual_waveguides(grid):
             if guide.aux_source is not None
             else ", passive"
         )
-        logger.info(
-            f"Virtual waveguide for eigenmode port {port_number}: "
-            f"{spec.length_cells} cells long, {spec.pml_cells} PML cells"
-            f"{source_description}."
+        label = (
+            f"Matched port {port_number} uses an auxiliary guide "
+            if spec.matched
+            else f"Virtual waveguide for eigenmode port {port_number}: "
         )
+        logger.info(f"{label}{spec.length_cells} cells long, {spec.pml_cells} PML cells{source_description}.")

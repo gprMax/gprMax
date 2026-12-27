@@ -74,7 +74,7 @@ def test_geometry_only_checks_port_controls(owner, control, error):
             p2=(0.004, 0.004, 0),
             direction="+",
             modes=(1,),
-            pml_backing=0.001,
+            matched=True,
             **control,
         )
     )

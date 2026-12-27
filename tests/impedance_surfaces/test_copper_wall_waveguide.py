@@ -45,6 +45,8 @@ from testing.validation.impedance_surface.validate_copper_wall_waveguide import 
     SOURCE_X,
     TIME_WINDOW,
     VALIDATION_POINTS,
+    _check_anchors,
+    _exact_anchor_neff,
     analyse_s21,
     build_scene,
     continuum_beta,
@@ -108,6 +110,27 @@ def test_copper_benchmark_is_above_cutoff_and_causally_isolated():
         )
         == 7
     )
+
+
+def test_adaptive_anchors_preserve_exact_source_solves_and_reject_stale_grids():
+    requested = np.asarray(SOURCE_ANCHORS)
+    adaptive = np.asarray((105e9, 115e9, 102.5e9, 107.5e9))
+    anchors = np.sort(np.concatenate((requested, adaptive)))
+    port = {
+        "anchors": anchors,
+        "requested_anchors": requested,
+        "adaptive_anchors": adaptive,
+        "anchor_neff": anchors / 1e12 - 1e-4j,
+        "anchor_valid": np.ones(anchors.size, dtype=bool),
+        "anchor_reference_valid": np.ones(anchors.size, dtype=bool),
+    }
+    _check_anchors(port, SOURCE_ANCHORS)
+    np.testing.assert_array_equal(_exact_anchor_neff(port, requested), requested / 1e12 - 1e-4j)
+    # A stale requested grid cannot be repaired by a later refinement.
+    with pytest.raises(RuntimeError, match="stale FDFD anchors"):
+        _check_anchors(port, anchors)
+    with pytest.raises(RuntimeError, match="stale FDFD anchors"):
+        _check_anchors(dict(port, anchors=anchors[1:]), SOURCE_ANCHORS)
 
 
 def test_copper_impedance_drives_equal_first_order_loss_and_phase_shift():
@@ -265,6 +288,7 @@ def test_copper_wall_waveguide_fdfd_and_fdtd_outputs(tmp_path):
     assert summary["modal_dft_points"] == 31
     assert summary["source_modal_anchor_points"] == 35
     assert summary["passive_modal_anchor_points"] == 11
+    assert set(summary["adaptive_anchors_hz_by_port"]) == {"port1", "port2", "port3"}
     assert summary["fdtd_integration_duration_s"] >= TIME_WINDOW
     assert summary["wall_return_margin_s"] > 80e-12
     assert set(summary["acceptance"]["checks"]) == {

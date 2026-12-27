@@ -53,6 +53,11 @@ def wave_axes(obj):
                 or np.any(direction != np.rint(direction))
             ):
                 raise ValueError("m_vec must contain three finite integers and have nonzero length")
+            # Equal phase increments on unequal Yee edges correspond to
+            # different physical wave numbers. Native DG uses physical axes.
+            spacing = getattr(obj, "_dgtd_reference_spacing", None)
+            if spacing is not None:
+                direction = direction / spacing
         phi = np.arctan2(direction[1], direction[0])
         theta = np.arctan2(np.hypot(*direction[:2]), direction[2])
     psi = p["psi"]

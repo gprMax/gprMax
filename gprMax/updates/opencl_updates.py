@@ -1984,6 +1984,8 @@ class OpenCLUpdates(Updates[OpenCLGrid]):
             *aux_h,
         )
         nrear = guide._rear_clear_points(magnetic=True)
+        if not nrear:
+            return
         self._virtual_launch(
             self.clear_virtual_magnetic_dev,
             nrear,
@@ -2025,6 +2027,8 @@ class OpenCLUpdates(Updates[OpenCLGrid]):
             *aux_fields,
         )
         nrear = guide._rear_clear_points(magnetic=False)
+        if not nrear:
+            return
         self._virtual_launch(
             self.clear_virtual_electric_dev,
             nrear,
