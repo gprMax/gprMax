@@ -791,6 +791,7 @@ def run_domain(scene, model_config, cached_mesh=None, *, mpi_comm=None):
             )
             diagnostics.backend(backend, op, model_config)
             _solve(op, medium, children, pml, h5, model_config, solver, advance=advance)
+            h5.attrs["time_loop_seconds"] = group.attrs["time_loop_seconds"]
             diagnostics.finished(group, h5.attrs["Iterations"], group.attrs["time_loop_seconds"])
         temporary.replace(path)
         logger.info("Written DGTD results to %s", path)

@@ -259,6 +259,8 @@ def write_hdf5_outputfile(outputfile: Path, title: str, model: Model):
     with h5py.File(outputfile, "w") as f:
         f.attrs["gprMax"] = __version__
         f.attrs["Title"] = title
+        if getattr(model, "time_loop_seconds", None) is not None:
+            f.attrs["time_loop_seconds"] = model.time_loop_seconds
         if getattr(model.G, "convergence", None) is None:
             f.attrs["Iterations"] = model.iterations
         f.attrs["srcsteps"] = model.srcsteps

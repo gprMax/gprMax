@@ -20,7 +20,7 @@ class Guide:
 def write_guide_ranges(group, op):
     """Identify auxiliary tetrahedra within the solved mesh for visualization."""
     for number, guide in op.virtual_guides.items():
-        port = group.create_group(f"virtual_guides/port{number}")
+        port = group.create_group(f"matched_guides/port{number}")
         port.attrs.update(
             first_tetrahedron=int(guide.elements[0]),
             tetrahedra=len(guide.elements),

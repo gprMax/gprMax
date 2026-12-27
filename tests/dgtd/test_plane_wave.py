@@ -111,7 +111,7 @@ def _scattering_scene(method, *, dielectric=False):
         scene.add(g.PMLThickness(thickness=4))
     region_type = g.SubGridDGTD if coupled else g.DGTDDomain
     region = region_type((0.03,) * 3, (0.06,) * 3)
-    stopping = None if coupled else g.DGTDConvergence(interval=2e-11)
+    stopping = None if coupled else g.Convergence(interval=2e-11)
     region.add(g.DGTDSolver(time_integrator=method, convergence=stopping))
     region.add(g.DGTDMesh("coarse", min_size=0.003, max_size=0.005))
     region.add(g.MaterialFromDatabase(database="fundamental", material="vacuum", id="background"))

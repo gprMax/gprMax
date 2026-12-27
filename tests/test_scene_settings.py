@@ -97,7 +97,7 @@ def test_domain_selects_controls_without_mutating_the_input():
 @pytest.mark.parametrize("policies_first", [False, True])
 def test_refinement_and_convergence_shortcuts(policies_first):
     policies = [g.DGTDMeshRefinement(), g.DGTDHPRefinement(pilot=False),
-                g.DGTDConvergence(frequencies=(1e9,))]
+                g.Convergence(frequencies=(1e9,))]
     controls = [g.DGTDSolver(field_order=3), *policies, g.Rx((0.004, 0.004, inf), outputs=["Ez"])]
     if policies_first:
         controls.reverse()
@@ -118,7 +118,7 @@ def test_refinement_and_convergence_shortcuts(policies_first):
     (g.DGTDSolver(), g.DGTDSolver()),
     (g.DGTDSolver(hp_refinement=True), g.DGTDHPRefinement()),
     (g.DGTDMeshRefinement(), g.DGTDMeshRefinement()),
-    (g.DGTDConvergence(), g.DGTDSolver(convergence=g.DGTDConvergence())),
+    (g.Convergence(), g.DGTDSolver(convergence=g.Convergence())),
 ])
 def test_duplicate_active_commands_fail(duplicate):
     with pytest.raises(ValueError, match="Duplicate"):
@@ -326,7 +326,95 @@ def test_patch_settings_are_owned_by_patch():
     assert patch.mesh is mesh and patch.solver is solver
     assert "P1" in report.settings["local.DGTDSolver"]
     assert "3e+09" in report.settings["local.DGTDMesh"]
+    assert "match_yee=False" in report.settings["local.DGTDMesh"]
+    assert "auto" in report.defaults["local.interface_matching"]
     assert len(report.ignored) == 2
+
+
+@pytest.mark.parametrize("domain", [g.Domain, g.DGTDDomain])
+@pytest.mark.parametrize("window", [
+    g.TimeWindow(time=0), g.TimeWindow(time=np.nan), g.TimeWindow(iterations=False),
+    g.TimeWindow(iterations=1.5), g.TimeWindow(),
+])
+def test_invalid_window_fails_during_preview(domain, window):
+    scene = g.Scene()
+    for command in (domain((0.04,) * 3), g.Discretisation((0.001,) * 3), window):
+        scene.add(command)
+    with pytest.raises(ValueError, match="time_window"):
+        scene.validate()
+
+
+def test_rounded_grid_and_requested_window_match_yee_output(tmp_path, capsys):
+    scene = _yee_domain(
+        (0.0404, 0.0397, inf), g.PMLThickness(0), g.OMPThreads(1),
+        g.Rx((0.005, 0.005, inf), outputs=["Ez"]),
+    )
+    report = scene.validate(strict=True)
+    assert "(0.04, 0.04, 0.001) m rounded from" in report.defaults["Yee grid size"]
+    assert report.settings["TimeWindow"] == "5 samples"
+    with pytest.warns(SceneSettingsWarning, match="Yee grid size"):
+        g.run(scenes=[scene], outputfile=tmp_path / "rounded", log_level=20, hide_progress_bars=True)
+    assert "Domain size: 0.04 x 0.04 x 0.001m" in capsys.readouterr().out
+    with h5py.File(tmp_path / "rounded.h5") as result:
+        assert report.settings["Yee samples"] == result.attrs["Iterations"]
+        assert report.settings["Last Yee sample (s)"] == 4 * result.attrs["dt"]
+
+
+@pytest.mark.parametrize("method", ["rk4", "ab3"])
+def test_uniform_integrator_ignores_custom_lts_levels_and_reports_factor(method):
+    scene = scene_for(g.DGTDDomain, g.TimeStepStabilityFactor(0.5),
+                      g.DGTDSolver(time_integrator=method, lts_levels=2))
+    report = scene.validate()
+    assert report.settings["TimeStepStabilityFactor"] == 0.5
+    expected = 0.375 if method == "rk4" else 0.125
+    assert f"courant={expected}" in report.settings["DGTDSolver"]
+    assert report.settings["TimeWindow"] == "2e-11 s"
+    assert "Yee samples" not in report.settings
+    assert any("DGTDSolver.lts_levels=2" in item for item in report.ignored)
+    with pytest.raises(ValueError, match="lts_levels"):
+        scene.validate(strict=True)
+
+
+def test_coupled_solver_reports_requested_profile_and_uniform_step():
+    scene = scene_for(g.Domain)
+    scene.add(g.SubGridDGTD(
+        (0.002, 0.002, 0), (0.008, 0.008, inf), id="patch", interface_matching="none",
+        solver=g.DGTDSolver(time_integrator="verlet", lts_levels=1),
+    ))
+    report = scene.validate()
+    assert report.settings["patch.interface_matching"] == "none"
+    assert "patch.interface_matching" not in report.defaults
+    assert any("patch.DGTDSolver.lts_levels=1" in item for item in report.ignored)
+
+
+@pytest.mark.parametrize("domain,requested,active", [
+    (g.Domain, "UPML", "HORIPML"), (g.DGTDDomain, "HORIPML", "UPML"),
+])
+def test_combined_pml_fallback_retains_depth_and_input(domain, requested, active):
+    props = g.PMLProps(formulation=requested, thickness=3)
+    scene = g.Scene()
+    for obj in (domain((0.04,) * 3), g.Discretisation((0.001,) * 3),
+                props, g.TimeWindow(iterations=3)):
+        scene.add(obj)
+    report = scene.validate()
+    assert report.settings["PMLFormulation"] == active
+    assert any(requested in item for item in report.ignored)
+    key = "PMLThickness" if domain is g.DGTDDomain else "PML depths"
+    assert report.settings[key] == "(0.003, 0.003, 0.003, 0.003, 0.003, 0.003) m"
+    assert props in scene.single_use_objects and props.pml_formulation.formulation == requested
+    with pytest.raises(ValueError, match="PMLFormulation"):
+        scene.validate(strict=True)
+
+
+def test_dgtd_preview_does_not_emit_setup_logs(caplog):
+    scene = g.Scene()
+    for obj in (g.DGTDDomain((0.04,) * 3), g.Discretisation((0.001,) * 3), g.TimeWindow(iterations=1)):
+        scene.add(obj)
+    with caplog.at_level("INFO", logger="gprMax.dgtd"):
+        report = scene.validate()
+    assert "nominal free-space frequency" in report.defaults["DGTDMesh"]
+    assert report.settings["TimeWindow"] == "1 sample"
+    assert not any(record.name.startswith("gprMax.dgtd.portable") for record in caplog.records)
 
 
 @pytest.mark.integration

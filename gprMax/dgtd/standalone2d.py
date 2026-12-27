@@ -408,6 +408,11 @@ def run_domain_2d(region, spec, medium, children, model_config, solver, cached_m
                 backend=backend,
                 field_precision=field_precision(backend),
                 time_integrator=spec.time_integrator,
+                courant=spec.courant,
+                lts_levels=spec.lts_levels if spec.time_integrator == "lts-ab3" else 1,
+                element_dt_limit=op.dt_limit,
+                nodes_per_element=op.n,
+                physical_triangles=op.physical_count,
                 dt=medium.dt,
                 integration_dt=plan.dt,
                 field_components=op.components,
@@ -416,10 +421,12 @@ def run_domain_2d(region, spec, medium, children, model_config, solver, cached_m
             )
             if plan.strides is not None:
                 group["element_time_stride"] = plan.strides
+                group.attrs["slow_triangles"] = np.count_nonzero(plan.strides > 1)
             if plan.refinement is not None:
                 write_report(group, plan.refinement)
             diagnostics.backend(backend, op, model_config)
             _solve(op, medium, objects, plan, h5, model_config, solver, advance=advance or _advance)
+            h5.attrs["time_loop_seconds"] = group.attrs["time_loop_seconds"]
             diagnostics.finished(group, h5.attrs["Iterations"], group.attrs["time_loop_seconds"])
         temporary.replace(path)
         logger.info("Written DGTD results to %s", path)

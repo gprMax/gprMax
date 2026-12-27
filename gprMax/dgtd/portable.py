@@ -63,7 +63,7 @@ def _check_dimensions(region, spacing, mode):
     return axis
 
 
-def prepare_scene(scene):
+def prepare_scene(scene, *, preview=False):
     """Resolve optional common controls without changing reusable declarations.
 
     Keep source and monitor identity through study binding. Only the lists
@@ -111,10 +111,11 @@ def prepare_scene(scene):
         objects = (*prepared.single_use_objects, *region.children)
         mode = next((o.requested_mode for o in objects if isinstance(o, single.DomainMode)), None)
         axis = _check_dimensions(region, spacing, mode)
-        prepare_mesh(prepared, region, spacing, axis)
-        logger.info(
-            "DGTD using reference Yee spacing %s m for dipole strengths and PML counts. "
-            "Geometry, scan positions and time steps follow the DG mesh.",
-            spacing,
-        )
+        prepare_mesh(prepared, region, spacing, axis, preview=preview)
+        if not preview:
+            logger.info(
+                "DGTD using reference Yee spacing %s m for dipole strengths and PML counts. "
+                "Geometry, scan positions and time steps follow the DG mesh.",
+                spacing,
+            )
     return prepared, spacing

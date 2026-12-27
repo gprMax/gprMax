@@ -652,10 +652,12 @@ class SurfaceImpedance(GridUserObject):
     idealised broadband boundary rather than a complete physical material
     model and emits a warning when built. ``resistance=float('inf')`` selects
     the exact voxel-face PMC limit with zero tangential surface admittance.
-    Passive impedance walls can continue uniformly along a PML absorption
-    direction. Domain and CPU virtual-guide PML support heterogeneous isotropic
-    retained hosts, including loss and electric dispersion, with each constituent uniformly
-    extruded through the slab. Virtual apertures advance independent bulk
+    On FDTD main grids, keep sheets and diagonal contacts outside PML slabs
+    and modal windows. Passive volume walls can continue through a PML
+    with a uniform cross-section along the absorption direction. On CPU,
+    CUDA and Metal, domain PML and matched ports support heterogeneous
+    isotropic hosts, including loss and electric dispersion. Extrude each
+    constituent uniformly through the slab. Matched ports advance independent bulk
     polarization and surface-current histories with the coupled electric field.
 
     Args:
@@ -3074,7 +3076,9 @@ class EigenmodePort(GridUserObject):
             Enables full mesh and wider-window checks. Leave room for a
             window 1.5 times as wide. Terminate the domain separately.
         matched (bool or dict): True attaches a guide using the device-side
-            material at this plane. Supply a dictionary to set ``length_cells``
+            material at this plane. FDTD ports crossing impedance walls need
+            an internal plane with the same cross-section on both sides.
+            Supply a dictionary to set ``length_cells``
             (30), ``pml_cells`` (12), ``source_clearance_cells`` (6) or
             ``pml_profile`` (None). False keeps a physical feed. Omit this
             argument when using a legacy FDTD ``VirtualWaveguide``.
@@ -3606,7 +3610,7 @@ def _validate_eigenmode_dft_frequencies(label, frequencies):
 
 
 def build_passive_eigenmode_ports(grid):
-    """Build undriven ports for geometry inspection or passive virtual guides."""
+    """Build undriven ports for geometry inspection or passive matched loads."""
 
     band = grid.eigenmodeband
     band.significant_range = (band.fmin, band.fmax)

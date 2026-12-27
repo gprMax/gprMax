@@ -72,7 +72,7 @@ def _box(q, *, source=False, bowed_wall=False, tagged_caps=False):
 
 def _monitor(op, backend):
     return ConvergenceMonitor(
-        g.DGTDConvergence(frequencies=(1.0,), interval=0.1),
+        g.Convergence(frequencies=(1.0,), interval=0.1),
         op,
         backend,
         SimpleNamespace(modal=[], lumped=[], networks=[]),

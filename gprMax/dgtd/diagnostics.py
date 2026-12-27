@@ -82,6 +82,17 @@ def mesh(op, *, label="DGTD"):
     hp = getattr(op, "hp", None)
     nodes = op.k * op.n if hp is None else int(hp.offsets[-1])
     geometry = getattr(op, "geometry_order", 1)
+    bounds = op.spec.bounds
+    if bounds is None:
+        # A standalone Gmsh volume can supply its own coordinates. Leave
+        # auxiliary guides out of the reported physical model.
+        xyz = op.xyz[: op.physical_count]
+        bounds = xyz.min(axis=(0, 1)), xyz.max(axis=(0, 1))
+    limits = ", ".join(
+        f"{axis}=[{lo:g}, {hi:g}]" if np.isfinite(hi) else f"{axis} invariant"
+        for axis, lo, hi in zip("xyz", *bounds)
+    )
+    logger.info("%s bounds in metres, %s", label, limits)
     logger.info(
         "%s mesh, %d %s, geometry order %d, %d field degrees of freedom",
         label, op.k, "triangles" if planar else "tetrahedra", geometry, nodes * (3 if planar else 6),
@@ -111,6 +122,12 @@ def clocks(plan, pml_widths):
         "DGTD output, %d samples every %.9g s from 0 to %.9g s",
         medium.iterations, medium.dt, (medium.iterations - 1) * medium.dt,
     )
+    stride = round(medium.dt / plan.dt)
+    if stride > 1:
+        logger.info(
+            "DGTD local stepping, %d fine steps per output interval, up to %d fine steps",
+            stride, stride * (medium.iterations - 1),
+        )
     if np.any(pml_widths):
         lower, upper = np.asarray(pml_widths).reshape(2, 3)
         logger.info(
@@ -136,6 +153,12 @@ def coupled(grid):
     logger.info(
         "%s uses %s, %d substeps of %.9g s per Yee half step, interface matching %s",
         label, geometry.integrator, geometry.steps, geometry.dt, geometry.link.profile,
+    )
+    rows = geometry.link.halo
+    logger.info(
+        "%s coupling, %d exterior Yee %s, host step %.9g s, element limit %.9g s, edge limit %.9g s",
+        label, rows, "row" if rows == 1 else "rows", grid.dt,
+        geometry.op.dt_limit, geometry.metadata["edge_dt_limit"],
     )
     if geometry.strides is not None:
         logger.info("%s elements by time stride, %s", label, _histogram(geometry.strides, "x"))

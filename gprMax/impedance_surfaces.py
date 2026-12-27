@@ -614,13 +614,17 @@ def _assign_magnetic_component_ids(grid, owner, void_numid: int) -> None:
 
 
 def _check_plane_wave_compatibility(
-    plane_waves: Iterable, boundary_keys: set[tuple[int, int, int, int]]
+    plane_waves: Iterable,
+    boundary_keys: set[tuple[int, int, int, int]],
+    invariant_axis: int | None = None,
 ) -> None:
     """Require a homogeneous DPW whose TFSF box clears the impedance boundary."""
 
     if not plane_waves:
         return
-    boundary_coordinates = np.asarray([(i, j, k) for _, i, j, k in boundary_keys], dtype=np.int32)
+    boundary_coordinates = np.asarray(
+        [(i, j, k) for _, i, j, k in boundary_keys], dtype=np.int32
+    ).reshape(-1, 3)
     for plane_wave in plane_waves:
         # The axial DPW samples the completed grid along its propagation
         # line when it is initialised.  An opaque impedance volume on
@@ -634,14 +638,21 @@ def _check_plane_wave_compatibility(
             )
         corners = np.asarray(plane_wave.corners, dtype=np.int32)
         lower, upper = corners[:3], corners[3:]
-        if not (np.all(boundary_coordinates > lower) and np.all(boundary_coordinates < upper)):
+        inside = np.all((boundary_coordinates > lower) & (boundary_coordinates < upper), axis=0)
+        if invariant_axis is not None:
+            # The 2D TFSF box spans the live layer (TM 0..1, TE 1..1).
+            # Only the in-plane axes have injection faces to clear.
+            inside[invariant_axis] = True
+        if not inside.all():
             raise ValueError(
-                "an impedance volume illuminated by a plane wave must lie strictly "
+                "an impedance boundary illuminated by a plane wave must lie strictly "
                 "inside its TFSF box"
             )
 
 
-def _check_supported_configuration(grid, boundary_keys: set[tuple[int, int, int, int]]) -> None:
+def _check_supported_configuration(
+    grid, boundary_keys: set[tuple[int, int, int, int]], invariant_axis: int | None = None
+) -> None:
     if config.sim_config.general["solver"] not in ("cpu", "cuda", "metal"):
         raise ValueError("impedance volumes require the CPU, CUDA or Metal solver")
     from gprMax.subgrids.grid import SubGridBaseGrid
@@ -654,12 +665,26 @@ def _check_supported_configuration(grid, boundary_keys: set[tuple[int, int, int,
         raise ValueError("impedance volumes are not yet supported in subgridded models")
     if grid.thinwires:
         raise ValueError("impedance volumes cannot yet share a grid with thin wires")
-    _check_plane_wave_compatibility(grid.discreteplanewaves, boundary_keys)
+    _check_plane_wave_compatibility(grid.discreteplanewaves, boundary_keys, invariant_axis)
+    validate_impedance_sources(grid, boundary_keys)
+
+
+def validate_impedance_sources(grid, boundary_keys=None) -> None:
+    """Check source locations at compilation and after a scan or study moves them."""
+    from gprMax.impedance_pml import _edge_cells
+
+    def check_interior(key):
+        material = grid.materials[int(grid.ID[key])]
+        if getattr(material, "impedance_role", None) == "volume-void":
+            raise ValueError(
+                f"A source or network terminal lies inside an opaque impedance volume at {key[1:]}"
+            )
 
     for source in getattr(grid, "magneticdipoles", ()):
         key = ("xyz".index(source.polarisation.lower()), *map(int, source.coord))
         if key in getattr(grid, "impedance_sheets", {}):
             raise ValueError("A magnetic dipole overlaps an impedance sheet's normal H sample")
+        check_interior((3 + key[0], *key[1:]))
 
     writers: Iterable = (
         list(grid.voltagesources)
@@ -672,7 +697,17 @@ def _check_supported_configuration(grid, boundary_keys: set[tuple[int, int, int,
         coord = getattr(writer, "coord", None)
         if polarisation in ("x", "y", "z") and coord is not None:
             key = ("xyz".index(polarisation), *(int(value) for value in coord))
-            if key in boundary_keys:
+            check_interior(key)
+            if boundary_keys is not None:
+                on_wall = key in boundary_keys
+            else:
+                # Avoid retaining the complete Python set of boundary edges
+                # between shots. Four incident cells suffice for a volume.
+                on_wall = key in grid.impedance_surfaces.split_edges or any(
+                    int(grid.solid[cell]) in grid.impedance_marker_models
+                    for cell in _edge_cells(grid, key[0], key[1:])
+                )
+            if on_wall:
                 raise ValueError("an electric source/network terminal overlaps an impedance edge")
 
 
@@ -1379,7 +1414,7 @@ def compile_impedance_surfaces(grid) -> ImpedanceSurfaceSystem | None:
                 if not secondary:
                     target[coord] = hold.numID
 
-    _check_supported_configuration(grid, boundary_keys)
+    _check_supported_configuration(grid, boundary_keys, reduced.invariant_axis if reduced else None)
 
     marker_ids = np.asarray(tuple(grid.impedance_marker_models), dtype=np.uint32)
     for component in range(6):

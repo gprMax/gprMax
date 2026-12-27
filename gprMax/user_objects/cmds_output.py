@@ -2366,7 +2366,7 @@ class KSIRAntennaPorts(OutputUserObject):
             Active eigenmode sources cannot use this conventional terminal
             gain-normalisation path; use :class:`NTFFAntennaPorts` instead.
             This restriction does not prohibit raw KSIR field reconstruction
-            on a compatible closed surface around a virtual-guide-fed antenna.
+            on a compatible closed surface around a matched-port-fed antenna.
 
     The complete set is required for an unambiguous coherent accepted-power
     balance. A source with zero waveform amplitude is still a terminated port

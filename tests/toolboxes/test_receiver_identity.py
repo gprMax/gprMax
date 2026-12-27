@@ -310,6 +310,63 @@ def test_receiver_catalogue_empty_grid(tmp_path):
         assert catalogue.ordinals == {}
 
 
+def test_reframe_ignores_only_solver_duration(tmp_path, monkeypatch):
+    from shutil import which
+    from types import SimpleNamespace
+
+    pytest.importorskip("reframe")
+    import reframe.utility.sanity as sn
+    from reframe.core.exceptions import SanityError
+    from reframe_tests.tests import regression_checks as checks
+
+    monkeypatch.setattr(checks, "runtime", lambda: SimpleNamespace(system=SimpleNamespace(name="local")))
+    paths = [tmp_path / "first.h5", tmp_path / "second.h5"]
+    position = np.array([1.0, np.nan, 3.0])
+    for i, path in enumerate(paths):
+        with h5py.File(path, "w") as out:
+            out.attrs.update(Iterations=3, time_loop_seconds=0.5 + i)
+            out.create_dataset("rxs/rx1/Ex", data=[0.1, 0.2, 0.3]).attrs["Position"] = position
+            dg = out.create_group("dgtd")
+            dg.attrs.update(dt=0.01, time_loop_seconds=0.5 + i)
+            rx = dg.create_dataset("rxs/rx1/Ez", data=[0.1, 0.2, 0.3])
+            rx.attrs["Position"] = [1.0, 2.0, 3.0]
+            out["trace_metadata/time_loop_seconds"] = [1.0, 2.0 + i]
+
+    check = checks.H5RegressionCheck(*paths)
+    assert check._comparison_options() == [
+        "--exclude-attribute", "/", "--exclude-attribute", "/dgtd",
+        "--exclude-path", "/trace_metadata/time_loop_seconds",
+    ]
+    if which("h5diff"):
+        assert sn.evaluate(check.run())
+    for path, name in [("/", "Iterations"), ("/dgtd", "dt"), ("/dgtd/rxs/rx1/Ez", "Position")]:
+        with h5py.File(paths[0], "a") as changed:
+            attrs = changed[path].attrs
+            original = attrs[name]
+            attrs[name] = original + 1
+        with pytest.raises(SanityError, match="Different HDF5 metadata"):
+            check.run()
+        with h5py.File(paths[0], "a") as changed:
+            changed[path].attrs[name] = original
+    if which("h5diff"):
+        # Root timing exclusions must leave receiver attributes visible to h5diff.
+        # Change a finite coordinate and the NaN coordinate independently.
+        for index in (0, 1):
+            altered = position.copy()
+            altered[index] = 42.0
+            with h5py.File(paths[0], "a") as changed:
+                changed["rxs/rx1/Ex"].attrs["Position"] = altered
+            with pytest.raises(SanityError):
+                sn.evaluate(check.run())
+        with h5py.File(paths[0], "a") as changed:
+            changed["rxs/rx1/Ex"].attrs["Position"] = position
+        assert sn.evaluate(check.run())
+        with h5py.File(paths[0], "a") as changed:
+            changed["dgtd/rxs/rx1/Ez"][0] = 42.0
+        with pytest.raises(SanityError):
+            sn.evaluate(check.run())
+
+
 def test_reframe_resolves_paths_after_files_exist(permuted, monkeypatch):
     from types import SimpleNamespace
 

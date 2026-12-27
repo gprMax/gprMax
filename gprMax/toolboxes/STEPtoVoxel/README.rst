@@ -553,14 +553,16 @@ Load the marker and translate it by the same ``import_origin`` used for
 
 The CAD plane has a very small export tolerance in its normal direction. The
 code above collapses that thickness to the nearest Yee-grid plane. Inspect the
-selected slice and, if necessary, move it one cell into a uniform section of
-the coaxial guide. The ``axis`` supplied by the marker is reliable, but the
-normal sign is not a source-polarity convention.
+selected slice and check that the aperture includes the coaxial cross-section.
+Use the marker's ``axis`` to identify the plane and choose the launch direction
+toward the device. The CAD normal sign does not determine source polarity.
 
-The resulting ``port_p1`` and ``port_p2`` can define an eigenmode port or
-another source appropriate to the feed. See :doc:`eigenmode_port` for modal
-port and virtual-waveguide excitation. A CAD marker deliberately does not
-choose this physics on behalf of the user.
+Use ``port_p1`` and ``port_p2`` as the corners of an ``EigenmodePort``. If the
+feed ends at the CAD plane, set ``matched=True`` on the port. For ordinary
+FDTD volume materials the port samples the first cell on the device side,
+so there is no need to extend the guide behind the marker. A direct port
+instead requires a uniform cross-section on both sides of the plane. See
+:doc:`eigenmode_port` for excitation and impedance-wall requirements.
 
 Limitations
 -----------

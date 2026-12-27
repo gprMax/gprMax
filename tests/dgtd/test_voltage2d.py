@@ -109,7 +109,7 @@ def _patch(tmp_path, name, resistance, *, gpu=None):
                 np.testing.assert_allclose(v, vg, atol=1e-12)
                 assert feed["time_current"][0] > 0
         else:
-            assert "dgtd/virtual_guides/port1" in h
+            assert "dgtd/matched_guides/port1" in h
             assert h["dgtd/eigenmode_ports/port1"].attrs["Termination"] == "Matched"
         return fields
 

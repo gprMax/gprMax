@@ -190,7 +190,7 @@ On Apple Silicon, run the standalone and embedded DGTD horns with Metal.
 The standalone and embedded models fit the PEC walls with Gmsh triangles.
 The embedded model couples the DG air box to a 2 mm Yee host. The full Yee
 reference uses 0.635 × 0.635 × 1 mm cells and a staircase flare. Its open
-aperture at the last axial cell is 41.91 × 31.75 mm. The virtual waveguide
+aperture at the last axial cell is 41.91 × 31.75 mm. The matched port
 also clears the feed-width column behind the port. In the DG and FEM models
 the finite feed has a PEC back and exterior air behind it. These differences
 matter when comparing a deep reflection minimum or a rear radiation null.

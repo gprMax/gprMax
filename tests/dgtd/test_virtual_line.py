@@ -107,7 +107,7 @@ def test_virtual_through_line(tmp_path, order, wall, profile):
             assert port["verification/mesh_passed"][:].all()
         assert np.linalg.norm(h["rxs/rx2/Hz"][:]) > 0
         np.testing.assert_array_equal(h["rxs/rx1/Hz"][:], 0)
-        seam = h["dgtd/virtual_guides/port1/reference_edges"][:]
+        seam = h["dgtd/matched_guides/port1/reference_edges"][:]
         physical = h["dgtd"].attrs["physical_triangles"]
         assert (seam[:, 2] < physical).all() and (seam[:, 3] >= physical).all()
         assert abs(a["outgoing"][0, 0] / a["incident"][0, 0]) < 0.005

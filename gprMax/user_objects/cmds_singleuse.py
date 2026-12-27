@@ -399,9 +399,9 @@ class Domain(ModelUserObject):
         if not (model.nx > 0 and model.ny > 0 and model.nz > 0):
             raise ValueError(f"{self} requires at least one cell in every dimension")
 
+        x, y, z = (n * h for n, h in zip((model.nx, model.ny, model.nz), model.dl))
         logger.info(
-            f"Domain size: {domain_size[0]:g} x {domain_size[1]:g} x "
-            + f"{domain_size[2]:g}m ({model.nx:d} x {model.ny:d} x {model.nz:d} = "
+            f"Domain size: {x:g} x {y:g} x {z:g}m ({model.nx:d} x {model.ny:d} x {model.nz:d} = "
             + f"{(model.cells):g} cells)"
         )
 
@@ -578,7 +578,9 @@ class TimeWindow(ModelUserObject):
         self.time = time
         self.iterations = iterations
 
-    def build(self, model: Model):
+    def _resolve(self, dt=None):
+        """Resolve duration and sample count. DGTD determines dt after meshing."""
+
         if self.time is not None:
             if (
                 isinstance(self.time, bool)
@@ -587,24 +589,22 @@ class TimeWindow(ModelUserObject):
                 or self.time <= 0
             ):
                 raise ValueError(f"{self} time must be finite and greater than zero")
-            model.timewindow = self.time
-            model.iterations = int(np.ceil(self.time / model.dt)) + 1
-        elif self.iterations is not None:
-            if (
-                isinstance(self.iterations, bool)
-                or not isinstance(self.iterations, Integral)
-                or self.iterations <= 0
-            ):
-                raise ValueError(f"{self} iterations must be a positive integer")
-
-            # The +/- 1 used in calculating the number of iterations is
-            # to account for the fact that the solver (iterations) loop
-            # runs from 0 to < G.iterations
-            model.timewindow = (int(self.iterations) - 1) * model.dt
-            model.iterations = int(self.iterations)
-        else:
+            # The initial sample at t=0 is included in the count.
+            return self.time, None if dt is None else int(np.ceil(self.time / dt)) + 1
+        if self.iterations is None:
             raise ValueError(f"{self} specify a time or number of iterations")
+        if (
+            isinstance(self.iterations, bool)
+            or not isinstance(self.iterations, Integral)
+            or self.iterations <= 0
+        ):
+            raise ValueError(f"{self} iterations must be a positive integer")
+        iterations = int(self.iterations)
+        duration = None if dt is None else (iterations - 1) * dt
+        return duration, iterations
 
+    def build(self, model: Model):
+        model.timewindow, model.iterations = self._resolve(model.dt)
         if self.time is not None and self.iterations is not None:
             logger.warning(
                 f"{self.params_str()} Time and iterations were both specified, using 'time'"

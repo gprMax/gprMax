@@ -404,7 +404,7 @@ An :class:`gprMax.EigenmodeStudy` constructs the complete modal S matrix by
 exciting one declared ``(port, mode)`` channel per case. The geometry, Yee
 arrays, FDFD modal solutions, phase-aligned anchor fields, and modal power
 normalisation are prepared once. Between cases gprMax clears the main and
-virtual-waveguide fields, PML histories, modal DFT accumulators, recursive DFT
+auxiliary guide fields, PML histories, modal DFT accumulators, recursive DFT
 phases, and derived S data before selecting the next cached modal basis.
 
 Every declared mode on every :class:`gprMax.EigenmodePort` must appear in
@@ -649,8 +649,8 @@ direction from each case file.
 
     On Yee grids, GPR and SourceStudy
     objects remain main-grid only. Eigenmode studies support the owning main
-    grid or subgrid and reset direct and virtual-waveguide modal state
-    explicitly. Plane-wave studies use a main-grid TFSF source but may enclose
+    grid or subgrid and reset the modal state of both physical
+    and matched ports. Plane-wave studies use a main-grid TFSF source but may enclose
     complete subgrids.
 
 .. _study-worked-examples:

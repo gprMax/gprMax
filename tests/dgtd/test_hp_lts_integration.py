@@ -106,7 +106,7 @@ def test_expanded_only_features_reject_lts_profile(tmp_path, feature):
     if feature == "mixed":
         options["precision"] = "mixed"
     if feature == "convergence":
-        options["convergence"] = g.DGTDConvergence()
+        options["convergence"] = g.Convergence()
     scene = _domain(POLICY, **options)
     if feature == "snapshot":
         scene.dgtd_domain.add(

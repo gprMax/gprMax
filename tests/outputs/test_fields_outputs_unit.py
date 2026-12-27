@@ -339,6 +339,13 @@ class TestWriteOutputFileTopLevel:
         attrs, _ = read_h5(written)
         assert attrs["Title"] == "A test model"
 
+    def test_preserves_unrounded_solver_seconds_when_available(self, model, tmp_path, read_h5):
+        path = tmp_path / "timed.h5"
+        model.time_loop_seconds = 0.123456789123
+        write_hdf5_outputfile(path, "timed", model)
+        attrs, _ = read_h5(path)
+        assert attrs["time_loop_seconds"] == model.time_loop_seconds
+
     def test_records_the_iteration_count(self, written, read_h5):
         """Expects ``Iterations`` from the *model*, since it is the model that
         owns the time window."""

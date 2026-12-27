@@ -67,16 +67,18 @@ def _prepare_pml(scene, region, spacing, invariant_axis):
             "or use PMLThickness(thickness=0) for a closed domain."
         )
     scene.add(PMLThickness(thickness_m=widths))
-    logger.info("DGTD Cartesian UPML depths inside the domain (m) %s", widths)
+    return widths
 
 
-def prepare_mesh(scene, region, spacing, invariant_axis):
+def prepare_mesh(scene, region, spacing, invariant_axis, *, preview=False):
     """Apply Yee spacing in metres to a copied scene with a bounded DGTDDomain.
 
     Explicit DG mesh controls take precedence. A supplied Gmsh mesh keeps its
     original elements. Either way, PML counts still refer to the Yee spacing.
     """
-    _prepare_pml(scene, region, spacing, invariant_axis)
+    widths = _prepare_pml(scene, region, spacing, invariant_axis)
+    if not preview:
+        logger.info("DGTD Cartesian UPML depths inside the domain (m) %s", widths)
     if "mesh" in region._declarations:
         return
     geometry = region.geometry
@@ -90,10 +92,11 @@ def prepare_mesh(scene, region, spacing, invariant_axis):
     frequency = _frequency(objects, region.solver.convergence)
     if frequency is None:
         frequency = c / (5 * max_size)
-        logger.warning(
-            "No source or analysis band declared. DGTD uses a nominal free-space mesh "
-            "frequency of %g Hz from Discretisation. Specify DGTDMesh(max_frequency=...) "
-            "to set the design band explicitly.",
-            frequency,
-        )
+        if not preview:
+            logger.warning(
+                "No source or analysis band declared. DGTD uses a nominal free-space mesh "
+                "frequency of %g Hz from Discretisation. Specify DGTDMesh(max_frequency=...) "
+                "to set the design band explicitly.",
+                frequency,
+            )
     region.add(DGTDMesh(max_frequency=frequency, max_size=max_size))

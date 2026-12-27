@@ -1468,7 +1468,7 @@ Saved tracking diagnostics and indexing
 =======================================
 
 The shared resolved bank is reused by sources, receivers, cached studies,
-virtual guides, and plots. Geometry-only runs can inspect dispersion and E/H
+matched guides, and plots. Geometry-only runs can inspect dispersion and E/H
 profiles without time stepping. Diagnostic markers distinguish questionable
 retained profiles from missing or invalid profiles; they do not alter the
 underlying anchor masks.

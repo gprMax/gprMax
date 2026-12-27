@@ -67,6 +67,21 @@ def _find(items, cls):
 
 def _default_formulation(scene, report, dg):
     """Only simple scene-level formulation choices can fall back to a native default."""
+    # The deprecated combined declaration must behave like its two commands.
+    # In particular, retain the physical thickness when changing formulation.
+    combined = [obj for obj in scene.single_use_objects if isinstance(obj, single.PMLProps)]
+    if len(combined) > 1:
+        raise ValueError("Duplicate PMLProps on the scene")
+    if combined:
+        props = combined[0]
+        scene = copy(scene)
+        scene.single_use_objects = [o for o in scene.single_use_objects if o is not props]
+        if props.pml_thickness is not None:
+            if _find(scene.single_use_objects, single.PMLThickness) is not None:
+                raise ValueError("Specify only one PML thickness on the scene")
+            scene.single_use_objects.append(props.pml_thickness)
+        if props.pml_formulation is not None:
+            scene.grid_objects = [*scene.grid_objects, props.pml_formulation]
     extra = scene.dgtd_domain.children if dg else ()
     objects = (*scene.grid_objects, *extra)
     choices = [o for o in objects if isinstance(o, single.PMLFormulation) and o.id is None]
@@ -86,7 +101,7 @@ def _default_formulation(scene, report, dg):
     return prepared
 
 
-def _note_options(report, objects, dg, spacing=None, prefix="", *, axis=None):
+def _note_options(report, objects, dg, spacing=None, prefix="", *, axis=None, dt=None):
     arrays = 0
     for obj in objects:
         opts = getattr(obj, "kwargs", {})
@@ -138,8 +153,18 @@ def _note_options(report, objects, dg, spacing=None, prefix="", *, axis=None):
                     prefix + "DiscretePlaneWaveVector",
                     f"normal={vector} from " + ("m_vec / spacing" if spacing else "native m_vec"),
                 )
-        if isinstance(obj, single.TimeWindow) and obj.time is not None and obj.iterations is not None:
-            report.ignore(f"TimeWindow.iterations={obj.iterations} (using time={obj.time} s)")
+        if isinstance(obj, single.TimeWindow):
+            duration, count = obj._resolve(dt)
+            if obj.time is not None:
+                requested = f"{duration:g} s"
+            else:
+                requested = "1 sample" if count == 1 else f"{count} samples"
+            report.record("TimeWindow", requested)
+            if dt is not None:
+                report.record("Yee samples", count)
+                report.record("Last Yee sample (s)", (count - 1) * dt)
+            if obj.time is not None and obj.iterations is not None:
+                report.ignore(f"TimeWindow.iterations={obj.iterations} (using time={obj.time} s)")
         if isinstance(obj, multi.EigenmodeExcitation):
             for field_name in ("frequency", "frequencies"):
                 if field_name in opts:
@@ -189,6 +214,8 @@ def _note_mesh(report, region, objects, *, explicit_mesh, prefix="", device=None
     summary = f"field_order={solver.field_order} (P{solver.field_order}), time_integrator={integrator}, courant={courant:g}"
     if integrator.startswith("lts-"):
         summary += f", lts_levels={solver.lts_levels}"
+    elif solver.lts_levels != DGTDSolver.lts_levels:
+        report.ignore(f"{name}.lts_levels={solver.lts_levels} ({integrator} uses uniform stepping)")
     if solver.precision == "mixed":
         precision = "mixed (FP32 fields, FP64 operators)"
     elif device is None:
@@ -212,6 +239,14 @@ def _note_mesh(report, region, objects, *, explicit_mesh, prefix="", device=None
             report.record(name + ".time_integrator", integrator, automatic=True)
         if solver.courant is None:
             report.record(name + ".courant", courant, automatic=True)
+    if prefix:
+        profile = region.interface_matching
+        automatic = profile in ("auto", "auto-scan")
+        report.record(
+            prefix + "interface_matching",
+            f"{profile} (profile selected after meshing)" if automatic else profile,
+            automatic=automatic,
+        )
 
     imported = isinstance(region.geometry, GmshGeometry) and Path(region.geometry.path).suffix.lower() == ".msh"
     if imported:
@@ -220,15 +255,20 @@ def _note_mesh(report, region, objects, *, explicit_mesh, prefix="", device=None
     if mesh.preset is None:
         report.record(prefix + "DGTDMesh", "CAD sizing")
         return
-    frequency = mesh.max_frequency
-    if frequency is None:
-        frequency = _frequency((*objects, *region.children), solver.convergence)
+    inferred = None
+    if mesh.max_frequency is None or not explicit_mesh:
+        inferred = _frequency((*objects, *region.children), solver.convergence)
+    frequency = mesh.max_frequency if mesh.max_frequency is not None else inferred
     sizing = mesh.sizing(frequency)
     order = min(solver.field_order, 3) if mesh.geometry_order == "auto" else mesh.geometry_order
     description = (
         f"preset={mesh.preset}, max_frequency={sizing.max_frequency:g} Hz, "
         f"elements_per_wavelength={sizing.elements_per_wavelength:g}, geometry_order={order}"
     )
+    if not explicit_mesh and inferred is None:
+        description += ", nominal free-space frequency from Discretisation"
+    if prefix:
+        description += f", match_yee={mesh.match_yee}"
     for key in ("min_size", "max_size", "boundary_size"):
         length = getattr(mesh, key)
         if length is not None:
@@ -245,11 +285,12 @@ def _note_boundaries(report, objects, dg, axis, default_thickness, spacing, *, g
     )
     if props and props.pml_formulation:
         formulation = props.pml_formulation
-    thickness = _find(objects, single.PMLThickness)
+    thicknesses = [o for o in objects if isinstance(o, single.PMLThickness)]
     if props and props.pml_thickness:
-        thickness = props.pml_thickness
-    if thickness is None:
-        thickness = single.PMLThickness(0 if dg and spacing is None else 10)
+        thicknesses.append(props.pml_thickness)
+    if len(thicknesses) > 1:
+        raise ValueError("Specify only one PML thickness across the scene and domain")
+    thickness = thicknesses[0] if thicknesses else single.PMLThickness(0 if dg and spacing is None else 10)
     if dg and thickness.thickness_m is not None:
         widths = list(thickness.thickness_m)
         units = "m"
@@ -403,7 +444,8 @@ def _resolve_dg(scene, report, device, preview):
     for obj in scene.single_use_objects:
         if isinstance(obj, (single.MagneticAveraging, single.DispersiveAveraging)):
             report.ignore(f"{type(obj).__name__} (Yee smoothing)")
-    scene, spacing = prepare_scene(scene)
+    factor = _find(scene.single_use_objects, single.TimeStepStabilityFactor)
+    scene, spacing = prepare_scene(scene, preview=preview)
     region = scene.dgtd_domain
     objects = _objects(scene)
     if _find(objects, single.TimeWindow) is None:
@@ -413,6 +455,8 @@ def _resolve_dg(scene, report, device, preview):
     plane = resolve_dg_mode(requested, None if region.p1 is None else (region.p1, region.p2))
     axis = plane.invariant_axis if plane else None
     report.record("DomainMode", plane.mode if plane else "3D", automatic=mode is None)
+    if factor is not None:
+        report.record("TimeStepStabilityFactor", factor.stability_factor)
     if spacing is not None:
         # This is a private copy produced by prepare_scene. Its single-use
         # spacing and time-step controls have already been consumed.
@@ -491,6 +535,10 @@ def _resolve_yee(scene, report, device, preview):
     effective = "3D" if axis is None else f"2D {requested or 'TM'}{'xyz'[axis]}"
     report.record("DomainMode", effective, automatic=mode is None or implicit_plane)
     report.record("Grid cells", counts)
+    actual = tuple(n * step for n, step in zip(counts, spacing))
+    rounded = not np.allclose(actual, size, rtol=1e-9, atol=0)
+    description = f"{actual} m" + (f" rounded from {tuple(size)} m" if rounded else "")
+    report.record("Yee grid size", description, automatic=rounded)
     scene = _shared_convergence(scene, report, yee_axis=axis)
     commands = scene.single_use_objects
     factor = _find(commands, single.TimeStepStabilityFactor)
@@ -515,7 +563,7 @@ def _resolve_yee(scene, report, device, preview):
         report, (*commands, *scene.grid_objects), False, axis, _implicit_thickness(commands),
         spacing, grid_counts=counts,
     )
-    _note_options(report, (*commands, *scene.grid_objects), False, spacing, axis=axis)
+    _note_options(report, (*commands, *scene.grid_objects), False, spacing, axis=axis, dt=dt)
     for region in scene.dgtd_regions:
         prefix = f"{region.id}."
         _note_geometry(report, region.solids, prefix)

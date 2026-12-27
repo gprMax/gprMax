@@ -408,7 +408,7 @@ def test_fixed_hp_scan_observations(tmp_path):
     region.solver = replace(
         region.solver,
         hp_refinement=True,
-        convergence=g.DGTDConvergence(frequencies=(2e9,), interval=1e-11, min_time=1e-9),
+        convergence=g.Convergence(frequencies=(2e9,), interval=1e-11, min_time=1e-9),
     )
     scene.add(g.SrcSteps(p1=(0.01, 0, 0)))
     scene.add(g.RxSteps(p1=(0.01, 0, 0)))

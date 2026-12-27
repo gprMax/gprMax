@@ -76,6 +76,7 @@ class Model:
         self.dt_mod = 1.0  # Time step stability factor
 
         self.iteration = 0  # Current iteration number
+        self.time_loop_seconds = None
 
         self.G = self._create_grid()
         self.subgrids: List[SubGridBaseGrid] = []
@@ -453,6 +454,12 @@ class Model:
 
         # Positions are now final for this run
         for grid in grids:
+            if getattr(grid, "impedance_surfaces", None) is not None and (
+                any(grid.srcsteps) or config.sim_config.study is not None
+            ):
+                from gprMax.impedance_surfaces import validate_impedance_sources
+
+                validate_impedance_sources(grid)
             grid.refresh_stepped_labels()
 
         for grid in grids:
@@ -696,8 +703,7 @@ class Model:
                 for grid in grids
             ):
                 raise ValueError(
-                    "EigenmodeBand, EigenmodePort, EigenmodeExcitation, and "
-                    "VirtualWaveguide cannot "
+                    "EigenmodeBand, EigenmodePort and EigenmodeExcitation cannot "
                     "be used with geometry_fixed when more "
                     "than one model is requested (n > 1) - their modal DFT "
                     "accumulators, recursive phase state, and derived "
@@ -937,6 +943,7 @@ class Model:
 
         # Run solver
         solver.solve(iterator)
+        self.time_loop_seconds = solver.solvetime
 
         # Write output data, i.e. field data for receivers and snapshots to file(s)
         self.write_output_data()

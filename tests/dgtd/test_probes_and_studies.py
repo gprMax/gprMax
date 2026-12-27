@@ -288,6 +288,10 @@ def _coupled_guide(
                 assert dg.attrs["backend"] == "Metal"
             assert h["study"].attrs["GeometryReused"] == (number == 2)
             for i, _, _ in guides:
+                guide = dg[f"matched_guides/port{i}"]
+                assert guide.attrs["axial_layers"] == 10
+                assert guide.attrs["pml_layers"] == 4
+                assert guide.attrs["tetrahedra"] > 0
                 port = dg[f"eigenmode_ports/port{i}"]
                 assert port.attrs["Termination"] == "Matched"
                 assert port.attrs["CrossSectionFEMOrder"] == order

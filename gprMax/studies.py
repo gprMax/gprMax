@@ -2407,7 +2407,7 @@ class EigenmodeStudy(Study):
 
     All transverse modal anchor problems are solved during the first geometry
     build.  Later cases only synthesize an injection from those cached bases,
-    clear modal/virtual-guide state, and select a new active ``(port, mode)``.
+    clear modal and auxiliary guide state, and select a new active ``(port, mode)``.
     """
 
     supported_types = ("eigenmode",)

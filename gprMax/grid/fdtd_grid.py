@@ -1409,7 +1409,7 @@ class FDTDGrid:
             ) != set(self.virtual_waveguide_specs):
                 raise ValueError(
                     "Eigenmode ports require at least one EigenmodeExcitation, unless "
-                    "every port has a passive VirtualWaveguide or the run is geometry-only."
+                    "every port is matched (matched=True) or the run is geometry-only."
                 )
             from gprMax.user_objects.cmds_multiuse import build_passive_eigenmode_ports
 
@@ -1988,11 +1988,13 @@ class FDTDGrid:
                     c, d = cells[:, 1:, :-1], cells[:, 1:, 1:]
                     extra_e += np.count_nonzero((a == d) & (b == c) & (a != b))
             if extra_e:
-                # Edge and H trace maps, upper-face coordinates and extra
-                # E/H fields. Each magnetic plan row stores one target and
-                # eight sources, each paired with a scalar coefficient.
+                # Edge and H trace maps, upper-face coordinates and materials,
+                # sector masks and extra E/H fields. Each magnetic plan row
+                # stores one target and eight sources with scalar coefficients.
                 edges = sum(count for _, count, _ in records)
                 impedancearrays += ((1 + terms) * edges + 4 * faces) * np.dtype(np.int32).itemsize
+                impedancearrays += faces * np.dtype(np.intp).itemsize
+                impedancearrays += 2 * extra_e * np.dtype(np.uint8).itemsize
                 impedancearrays += (extra_e + faces) * real_size
                 impedancearrays += (4 * extra_e + faces) * 9 * (np.dtype(np.int64).itemsize + real_size)
 

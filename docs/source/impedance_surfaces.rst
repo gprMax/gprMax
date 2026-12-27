@@ -185,7 +185,8 @@ Opaque sheets
 
 Use ``Plate`` for a flat wall with zero geometric thickness. A ``Triangle``
 with ``thickness=0`` and a ``CylindricalSector`` with equal extents also
-accept an impedance. For example, this screen lies on the plane
+accept an impedance. All three sheet shapes must lie in a plane normal to
+the x, y or z axis. For example, this screen lies on the plane
 :math:`x=12` mm.
 
 .. code-block:: python
@@ -212,12 +213,16 @@ a different material model.
 
 Keep a cell on each side of the sheet. In 2D, span the full invariant
 dimension. Keep sheets and diagonal contacts outside PML slabs and modal
-windows. A source on an impedance edge cannot prescribe its field. Place
-probes in the adjacent cells to distinguish the two sides. For a probe
-directly on the sheet, see :ref:`impedance-split-output` for the extra
+windows. Place probes in the adjacent cells to distinguish the two sides.
+For a probe directly on the sheet, see :ref:`impedance-split-output` for the extra
 field traces and their side labels. A PEC backing constrains the field
 on its own side. A magnetic dipole or explicit PMC ``MagneticEdge``
 cannot drive or clamp an ambiguous normal sample.
+
+Keep electric sources and network terminals off the boundary's tangential
+electric edges. Keep all sources and terminals out of the opaque interior
+of a volume. gprMax checks the final positions for each shot, including
+after ``SrcSteps`` or a ``GPRStudy`` moves a dipole.
 
 To reuse a wall in another scene, keep the geometry export and its paired
 JSON material database together. ``GeometryObjectsRead`` restores the
@@ -354,7 +359,9 @@ The following configurations are unsupported.
 An axial discrete plane wave is unsupported because it samples the completed
 geometry to construct its layered auxiliary line. A homogeneous vector/angle
 discrete plane wave is supported only when the complete impedance boundary is
-strictly inside its total-field/scattered-field box.
+strictly inside its total-field/scattered-field box. In 2D this clearance
+applies to both in-plane axes. Use ``float("inf")`` on the invariant axis
+for both corners of the box.
 
 .. _sibc-port-aperture:
 .. _choosing-the-port-aperture-for-an-impedance-guide:
@@ -392,7 +399,7 @@ at least one grid cell into the opaque metal beyond that surface.
    **Rectangular waveguide.** Include the air opening and one cell of metal
    beyond each of the four inner wall surfaces. If the rectangle ends at
    the air opening, its PEC edges remove the wall loss from the port mode
-   and from any virtual guide attached to that port.
+   and from the auxiliary guide when ``matched=True``.
 
 .. figure:: ../../images_shared/sibc_eigenmode_cylindrical_guide.png
    :alt: Cylindrical SIBC waveguide inside a rectangular modal window with opaque padding around the curved wall.
@@ -435,15 +442,15 @@ The following limits affect how you draw the termination.
   ``DispersiveAveraging(enabled=True)`` to sample the bulk and wall
   interfaces consistently.
 * **Material limits.** Active impedance walls and anisotropic material at
-  a wall inside the PML are unsupported. In a virtual guide the isotropy
-  requirement applies to the materials in which the fields are calculated. Electric and
+  a wall inside the PML are unsupported. In a matched port's auxiliary
+  guide, all materials in the field region must be isotropic. Electric and
   magnetic conductivities must be finite and nonnegative. High-frequency
   relative permittivity and permeability must be finite and positive.
   Ordinary loss and electrical dispersion (Debye, Lorentz, Drude or their
   mixtures) are allowed under these conditions.
 * **PMC symmetry cuts.** Use a direct port and a domain PML when a perfect
   magnetic conductor (PMC) symmetry plane cuts through the open part of the port or a wall carrying
-  surface current. A virtual guide cannot handle that cut. Its edge can
+  surface current. A matched port cannot handle that cut. Its edge can
   meet a PMC plane only where every affected electric sample lies in PEC
   or inside an opaque impedance volume. In 2D apply the port-edge rule
   along the physical transverse direction.

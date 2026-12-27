@@ -56,8 +56,10 @@ and ``yee`` are reserved.
   Supply only the regions where fields are solved. A wall on an interior
   edge separates the two retained regions.
 * Keep the conductor inside the DGTD region and away from the absorbing
-  layer. A coupled patch still needs its exterior Yee interface. A line
-  ``EigenmodePort`` needs PEC or PMC at its endpoints.
+  layer. A coupled patch still needs its exterior Yee interface.
+* Each endpoint of a closed line ``EigenmodePort`` must meet a single
+  PEC, PMC or impedance wall. Place open line endpoints in the interior
+  with enough clearance for the wider verification windows.
 
 Numerical treatment
 ===================

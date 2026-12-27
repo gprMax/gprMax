@@ -441,18 +441,22 @@ See :doc:`impedance_surfaces` for model selection, geometry, and troubleshooting
 
 .. note::
 
-    SIBC supports 3-D and 2-D TE/TM on CPU, CUDA and Metal with cell-occupying
-    geometry. In 2-D, extrude geometry through the full invariant dimension.
-    Pass the ``#surface_impedance`` ID directly as
-    the sole material identifier of ``#box``, ``#sphere``, ``#ellipsoid``,
-    ``#cylinder``, ``#cone``, or a finite-thickness ``#triangle`` or
-    ``#cylindrical_sector``. Sheets, lines, zero-thickness patches, and
-    directional material assignments are rejected. The implementation does
-    not yet support MPI, subgrids, OpenCL, or thin wires.
+    FDTD supports opaque volumes and sheets on the main grid in 3-D and
+    2-D TE/TM on CPU, CUDA and Metal. In 2-D, extrude geometry through
+    the full invariant dimension. Use the ``#surface_impedance`` ID as
+    the sole material identifier. Supported volumes include ``#box``,
+    ``#sphere``, ``#ellipsoid``, ``#cylinder``, ``#cone`` and finite-thickness
+    ``#triangle`` and ``#cylindrical_sector``. For a grid-aligned sheet, use ``#plate``,
+    a zero-thickness ``#triangle`` or a ``#cylindrical_sector`` with equal
+    extents. Keep a cell on both sides. Keep sheets and diagonal volume
+    contacts outside PML slabs and modal windows. Lines, directional
+    assignments, MPI domain decomposition, subgrids, OpenCL and thin wires
+    are unsupported for FDTD impedance boundaries.
     PEC/PMC symmetry contacts and supported dispersive retained dielectrics
     are described in :doc:`impedance_surfaces`. Axial discrete plane waves
     are unsupported. A homogeneous vector/angle plane wave is allowed only
     when the complete impedance boundary lies strictly inside its TFSF box.
+    In 2-D this clearance applies to the two in-plane axes.
     The common-metal presets describe thick, homogeneous bulk metal in the
     local good-conductor regime. They are not optical Drude--Lorentz data and
     are not valid for thin films, rough surfaces, nanoscale conductors, or
@@ -460,12 +464,13 @@ See :doc:`impedance_surfaces` for model selection, geometry, and troubleshooting
 
     Direct 3-D and 2-D TE/TM ``#eigenmode_port`` planes are supported when the impedance
     boundary is propagation-invariant through the modal plane and the modal
-    window contains its required boundary field components. Every modal
-    window has a PEC rim, with or without a virtual waveguide: tangential
-    electric fields there are zero, replacing any SIBC rows on the rim.
-    Extend the window at least one opaque voxel beyond a wall to retain its
-    surface impedance and loss. The FDFD operator uses the exact time-discrete
-    ADE response and clipped Yee Ampere rows for the retained interior walls.
+    window contains its required boundary field components. The artificial
+    PEC rim sets tangential electric fields to zero and removes any SIBC
+    rows there. Extend the window at least one opaque voxel beyond a wall
+    to retain its surface impedance and loss. A direct 3-D port on a PMC
+    symmetry plane can retain live SIBC rows on that edge. The FDFD
+    operator uses the exact time-discrete ADE response and clipped Yee
+    Ampere rows for the retained interior walls.
     Keep every eigenmode anchor and its trapezoidal bilinear-warped evaluation
     frequency inside the surface model's declared fit band; extrapolation is
     rejected. The bulk operator uses the Yee temporal and longitudinal
@@ -483,14 +488,14 @@ See :doc:`impedance_surfaces` for model selection, geometry, and troubleshooting
     materials may be heterogeneous, lossy, and electrically dispersive.
     Each must be isotropic, with positive finite high-frequency permittivity
     and permeability and finite nonnegative conductivities. The surface
-    model may also be dispersive. Domain PML and virtual guides support
+    model may also be dispersive. Domain PML and matched ports support
     these hosts on CPU, CUDA and Metal main grids. See :ref:`sibc-pml` for
     the slab-coverage and aperture requirements.
 
     ``#surface_impedance: wall resistance inf`` selects an exact PMC on the
     voxel face. It retains the clipped H circulation and electric dual area
     with zero surface admittance. This also supports longitudinal PML and
-    virtual waveguides under the same restrictions.
+    matched ports under the same restrictions.
 
 #material_from_database:
 ------------------------
@@ -2380,7 +2385,7 @@ magnetic halo exchange.
 A matched guide places the modal source outside the main FDTD domain.
 A closed equivalent-current or KSIR NTFF surface may
 therefore enclose the antenna and its physical feed aperture without omitting
-a face. The integration surface must not intersect the virtual aperture.
+a face. The integration surface must not intersect the matched port aperture.
 
 .. _hash-eigenmode-field-output:
 

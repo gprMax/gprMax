@@ -101,8 +101,8 @@ def test_diagonal_contact_adds_trace_maps_and_magnetic_plan(monkeypatch):
     joined = grid.mem_est_basic()
     grid.solid[2, 1, 1] = 0
     grid.solid[2, 2, 1] = 1
-    # Two isolated voxels, one secondary E and at most four H corrections.
-    extra = 24 * (1 + 4) * 4 + 8 + 4 * 9 * (8 + 8)
+    # Two isolated voxels, one secondary E, two masks and up to four H corrections.
+    extra = 24 * (1 + 4) * 4 + 8 + 2 + 4 * 9 * (8 + 8)
     assert grid.mem_est_basic() - joined == extra
 
 
@@ -112,8 +112,13 @@ def test_sheet_only_counts_both_faces_and_independent_fields(monkeypatch):
     grid.surface_impedance_models = {"foil": SimpleNamespace(order=0)}
     grid.impedance_sheets[(0, 1, 1, 1)] = "foil"
     static = grid.mem_est_basic()
+    owner = 4 * 4 * 4 * 4
+    edges = 8 * (28 * 4 + 10 * 8)
+    ports = 8 * (2 * 4 + 2 + 4 * 8)
+    model_and_sentinels = 2 * 4 + 4 * 8
     extra = (8 * 6 + 4) * 4 + 5 * 8 + 17 * 9 * (8 + 8)
-    assert static > baseline + extra
+    extra += 4 * 2 + np.dtype(np.intp).itemsize  # mask pairs and upper material
+    assert static - baseline == owner + edges + ports + model_and_sentinels + extra
     grid.surface_impedance_models["foil"].order = 3
     # Eight ports on one face, three poles and two shared coefficient tables.
     assert grid.mem_est_basic() - static == (8 * 3 + 2 * (3 - 1) - 1) * 8

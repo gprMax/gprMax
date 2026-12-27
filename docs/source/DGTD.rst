@@ -1164,7 +1164,7 @@ adds the backing tetrahedra after reading this mesh. The HDF5 output includes
 the device and all auxiliary guides in global metres. To plot the device, use
 the first ``dgtd.attrs["physical_tetrahedra"]`` entries of ``dgtd/tet``.
 To plot one guide, use the zero-based ``first_tetrahedron`` and ``tetrahedra``
-attributes under ``dgtd/virtual_guides/portN`` to slice the same array.
+attributes under ``dgtd/matched_guides/portN`` to slice the same array.
 On each DGTD ``eigenmode_ports/portN`` group, the ``Termination`` attribute
 is ``"Matched"`` for an auxiliary guide and ``"Domain boundary"`` for a
 physical feed.
@@ -1335,7 +1335,7 @@ NTFF monitor supplies its three radiation frequencies.
    scene.add(g.Convergence(
        dft_tolerance=1e-3, energy_tolerance=1e-6, consecutive=3))
 
-For a DGTD-only input, ``DGTDSolver(convergence=g.DGTDConvergence(...))``
+For a DGTD-only input, ``DGTDSolver(convergence=g.Convergence(...))``
 also selects this policy. Use one form per scene. See :ref:`shared-convergence`
 for frequency inference and the corresponding Yee outputs.
 
@@ -1378,9 +1378,12 @@ returning the scene.
 Automatic mesh refinement
 =========================
 
-To concentrate elements around an excited feature, enable
-``mesh_refinement`` on the solver. Keep your chosen mesh preset and
-explicit size controls on the region. For example, the inset antenna uses
+The :ref:`monopole example <dgtd-monopole-refinement>` adds
+``DGTDMeshRefinement`` directly to the scene. You can also set
+``mesh_refinement`` on ``DGTDSolver`` for a standalone domain or a
+coupled patch. Choose one location for the policy. Keep your chosen
+mesh preset and explicit size controls on the region. For example, the
+inset antenna uses
 
 .. code-block:: python
 
@@ -1565,14 +1568,14 @@ guide. It recorded 14,911 samples over 1.2 ns. All seven requested
 frequencies passed both validity checks, with :math:`S_{11}` of −8.16 dB
 at 6 GHz. The exact mesh and time step may vary with the Gmsh version.
 
-The separate
+An earlier run of the separate
 :download:`monopole benchmark <../../testing/dgtd/coaxial_monopole/run_dgtd.py>`
-starts with coarse sizing, runs the refinement pilot and advances P2/Q2
-elements with up to four LTS-AB3 levels. The pilot accepted a mesh of
-23,671 tetrahedra. At 6 GHz the native port reflection was −8.15 dB.
-That corresponds to 15.3% of the incident power returning to the
+used a physical feed section with a PML termination. Its pilot accepted
+a mesh of 23,671 tetrahedra. The reflection of −8.15 dB at 6 GHz
+corresponds to 15.3% of the incident power returning to the
 feed, since the reflected power fraction is :math:`|S_{11}|^2`. The rest
-of the incident power enters the device.
+of the incident power enters the device. For the current matched feed,
+see the :ref:`refinement example <dgtd-monopole-refinement>`.
 
 If a requested frequency is missing, inspect its validity flag, the incident
 pulse spectrum and the modal propagation constant in ``beta_rad_per_m``.
@@ -1839,7 +1842,7 @@ Use this command for native solids, STEP assemblies or a ``.geo`` file. A ``.msh
      - In increasing resolution: ``extremely_coarse``, ``extra_coarse``, ``coarser``, ``coarse``, ``normal``, ``fine``, ``finer``, ``extra_fine``, ``extremely_fine``. ``very_coarse`` and ``very_fine`` are aliases for the corresponding ``extra_`` presets.
    * - ``max_frequency``
      - Inferred
-     - Highest frequency to resolve, in Hz. By default gprMax takes the maximum of eigenmode-band limits, NTFF frequencies, explicit ``DGTDConvergence`` frequencies and four times the characteristic frequency of eligible waveforms. Set it explicitly when the model supplies none of these.
+     - Highest frequency to resolve, in Hz. By default gprMax takes the maximum of eigenmode-band limits, NTFF frequencies, explicit ``Convergence`` frequencies and four times the characteristic frequency of eligible waveforms. Set it explicitly when the model supplies none of these.
    * - ``elements_per_wavelength``
      - Preset
      - Positive target number of bulk edges per material phase wavelength.
@@ -1897,7 +1900,7 @@ Add this command when changing the polynomial representation, time update or bac
      - Choose ``"mixed"`` for FP32 standalone CPU or CUDA fields with FP64 arithmetic. See :ref:`dgtd-mixed-precision`.
    * - ``convergence``
      - ``None``
-     - Optional ``DGTDConvergence`` policy for a standalone domain. A coupled DGTD subgrid follows its Yee host through the host time window.
+     - Optional ``Convergence`` policy for a standalone domain. A coupled DGTD subgrid follows its Yee host through the host time window.
    * - ``mesh_refinement``
      - ``False``
      - ``True`` runs one automatic pilot. Pass a ``DGTDMeshRefinement`` object to change the controls.
@@ -1916,7 +1919,9 @@ Add this command when changing the polynomial representation, time update or bac
 DGTDMeshRefinement
 ------------------
 
-Use with ``DGTDSolver(mesh_refinement=...)``. See :ref:`dgtd-mesh-refinement`.
+Add the policy to a standalone scene as in
+:ref:`dgtd-monopole-refinement` or pass it to
+``DGTDSolver(mesh_refinement=...)``. See :ref:`dgtd-mesh-refinement`.
 
 .. list-table::
    :header-rows: 1
@@ -1947,8 +1952,8 @@ Use with ``DGTDSolver(mesh_refinement=...)``. See :ref:`dgtd-mesh-refinement`.
      - ``2.0``
      - Factor of at least one. Limits the candidate's element count, inverse fine step and estimated DG element updates per simulated second relative to the original mesh. Each limit applies separately. The estimate accounts for local strides. Meshing, pilot cost and actual elapsed time are outside this estimate.
 
-DGTDConvergence
----------------
+Convergence
+-----------
 
 .. list-table::
    :header-rows: 1

@@ -276,7 +276,7 @@ def test_amr_scan_snapshot_and_stopping(tmp_path, metal, request):
     region = scene.dgtd_domain
     region.solver = replace(
         region.solver,
-        convergence=g.DGTDConvergence(
+        convergence=g.Convergence(
             frequencies=(1e9,),
             interval=1e-10,
             min_time=1e-9,

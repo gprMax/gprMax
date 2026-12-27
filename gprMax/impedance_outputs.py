@@ -11,6 +11,7 @@ from itertools import product
 
 import numpy as np
 
+from . import config
 from .snapshots import YEE_OFFSETS, _snapshot_axis_strides
 
 
@@ -25,6 +26,10 @@ class FieldBatch:
         self.sources = np.asarray(sources, dtype=np.int64)
         self.values = np.zeros((samples, len(sources)), dtype=grid.Ex.dtype)
         self._parts = []
+        # Device gathers consume the encoded addresses directly. Only the
+        # CPU needs per-field index and destination arrays for these samples.
+        if config.sim_config.general["solver"] in ("cuda", "metal"):
+            return
         start = 0
         for field in (*[getattr(grid, name) for name in YEE_OFFSETS], split.extra_e, split.extra_h):
             cols = np.flatnonzero((self.sources >= start) & (self.sources < start + field.size))

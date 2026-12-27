@@ -75,6 +75,14 @@ sample, including the initial fields. Use ``hide_progress_bars=True``
 for a plain text log. See :ref:`dgtd-terminal-progress` for the local
 time stepping, convergence and coupled simulation summaries.
 
+In a standalone output file, the ``/dgtd`` attributes ``dt`` and
+``integration_dt`` give the sample interval and fine step in seconds.
+``courant`` records the selected factor and ``lts_levels`` gives the
+configured number of levels, or one for uniform stepping. For LTS-AB3,
+``element_time_stride`` lists the step multiplier of each triangle and
+``slow_triangles`` counts triangles with multipliers greater than one.
+``physical_triangles`` excludes matched guide extensions.
+
 Running on Apple Silicon
 ========================
 
@@ -157,7 +165,7 @@ Geometry and numerical controls
   for a closed PEC cavity.
 * ``DGTDMeshRefinement`` controls a P1 pilot, local refinement targets and
   the maximum ratio of work to the original mesh. Each accepted remesh
-  restarts at zero field. ``DGTDConvergence`` tests field energy per metre
+  restarts at zero field. ``Convergence`` tests field energy per metre
   and changes in complex spectra during standalone time integration.
   Check spatial convergence separately by varying mesh spacing and p.
 * For :ref:`dgtd-hp`, set ``hp_refinement=True`` on the solver.
@@ -303,7 +311,7 @@ including its end walls. A layer is as thick as the median aperture edge
 length. The remote PML absorbs waves travelling away from the device.
 Only the reference line connects to the device. A remaining physical
 trace behind the port is capped by PEC. Receivers sample the physical
-mesh even where coordinates coincide. The ``virtual_guides`` group gives
+mesh even where coordinates coincide. The ``matched_guides`` group gives
 the auxiliary triangle ranges. A coupled patch requires a lossless,
 nondispersive guide fill and a seam inside the patch.
 

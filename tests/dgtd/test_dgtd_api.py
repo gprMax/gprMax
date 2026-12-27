@@ -60,9 +60,6 @@ def test_region_classifies_children_without_comparing_declarations(owner, monkey
     assert region.runtime_children == [receiver, source]
     if owner is g.SubGridDGTD:
         region.attach(SimpleNamespace(), "cpu", ())
-    else:
-        assert g.DGTDConvergence is g.Convergence
-        assert g.DGTDSolver(convergence=g.Convergence()).convergence == g.DGTDConvergence()
 
 
 def test_solver_defaults_are_resolved_by_the_domain():
@@ -447,7 +444,7 @@ def test_mesh_sizing_includes_receiver_convergence_band(tmp_path):
     owner = g.DGTDDomain()
     owner.add(g.GmshGeometry(geo, length_scale=0.001))
     owner.add(g.Rx(p1=(0.001,) * 3, outputs=["Ex"]))
-    owner.add(g.DGTDSolver(convergence=g.DGTDConvergence(frequencies=(1e9, 6e9))))
+    owner.add(g.DGTDSolver(convergence=g.Convergence(frequencies=(1e9, 6e9))))
     assert owner.make_spec().mesh_sizing.max_frequency == 6e9
     owner.add(g.Waveform(wave_type="ricker", amp=1, freq=2e9, id="pulse"))
     assert owner.make_spec().mesh_sizing.max_frequency == 8e9

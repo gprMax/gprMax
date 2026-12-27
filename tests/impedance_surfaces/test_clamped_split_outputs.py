@@ -41,6 +41,9 @@ def test_fully_clamped_sheet_retains_native_samples(tmp_path, monkeypatch, reque
         system.split.extra_h.fill(4)
         plan = prepare(grid)
         assert (plan is None) == (case == "no_request")
+        if plan is not None:
+            for batch in (plan.receivers, *plan.snapshots.values()):
+                assert bool(batch._parts) == (backend == "cpu")
         return plan
 
     monkeypatch.setattr(impedance_outputs, "prepare_split_outputs", seed)

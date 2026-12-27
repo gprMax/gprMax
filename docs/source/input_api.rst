@@ -47,7 +47,14 @@ documented command syntax when writing an input file.
 
 .. note::
 
-    In prior versions of gprMax (<4) the input file could be scripted using Python inserted between two commands (`#python:` and `#end_python:`). This feature is now deprecated and will be removed entirely in later versions. Users are encouraged to move to the new Python API. Antenna models can still be inserted between `#python:` and `#end_python:` commands but will need to make a small change to their input file. An example of this is provided in `examples/gpr/antennas/gssi_1500/antenna_like_GSSI_1500_fs.in`. Alternatively a switch to the Python API can be made using the adjacent `examples/gpr/antennas/gssi_1500/antenna_like_GSSI_1500_fs.py` example.
+    Embedded ``#python:`` blocks are deprecated. To build an antenna from
+    toolbox objects, use the Python API as in
+    :download:`antenna_like_GSSI_1500_fs.py <../../examples/gpr/antennas/gssi_1500/antenna_like_GSSI_1500_fs.py>`.
+    The standalone
+    :download:`antenna_like_GSSI_1500_fs.in <../../examples/gpr/antennas/gssi_1500/antenna_like_GSSI_1500_fs.in>`
+    defines the same antenna at 1 mm resolution using native hash commands.
+    The Python model uses a 250 mm domain along y and the hash model uses
+    188 mm. Use equal domain sizes when comparing their receiver traces.
 
 Example
 =======

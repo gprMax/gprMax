@@ -155,3 +155,99 @@ def test_sheet_rejects_ambiguous_normal_magnetic_edge(tmp_path):
             scenes=[scene], outputfile=tmp_path / "magnetic_edge", geometry_only=True,
             cpu_precision="double", hide_progress_bars=True, log_level=50,
         )
+
+
+@pytest.mark.parametrize(
+    "motion,plate,component,x,message",
+    [
+        ("fixed", False, "Ez", 9, "inside an opaque impedance volume"),
+        ("fixed", False, "Hx", 9, "inside an opaque impedance volume"),
+        ("scan", True, "Ez", 8, "impedance edge"),
+        ("reuse", True, "Hx", 8, "normal H"),
+        ("reuse", False, "Ez", 8, "impedance edge"),
+        ("study", True, "Ez", 8, "impedance edge"),
+        ("study", False, "Hx", 9, "inside an opaque impedance volume"),
+    ],
+)
+def test_source_on_opaque_wall_rejected_at_final_position(
+    tmp_path, motion, plate, component, x, message
+):
+    scene = g.Scene()
+    shape = g.Plate if plate else g.Box
+    dipole = g.HertzianDipole if component == "Ez" else g.MagneticDipole
+    target = (x * 0.001, 0.008, 0.008)
+    start = target if motion == "fixed" else (0.007, 0.008, 0.008)
+    source = dipole(start, component[1], "pulse")
+    for obj in (
+        g.Domain((0.016,) * 3), g.Discretisation((0.001,) * 3),
+        g.TimeWindow(iterations=2), g.OMPThreads(1), g.PMLThickness(0),
+        g.SurfaceImpedance(id="wall", resistance=20),
+        shape(
+            p1=(0.008, 0.003, 0.003), p2=(0.008 if plate else 0.010, 0.013, 0.013),
+            material_id="wall",
+        ),
+        g.Waveform(wave_type="ricker", amp=1, freq=16e9, id="pulse"),
+        source,
+    ):
+        scene.add(obj)
+    options = {}
+    if motion == "study":
+        options["study"] = g.GPRStudy([
+            g.StudyCase("start", []),
+            g.StudyCase("wall", [g.ObjectState(source, position=target)]),
+        ])
+    elif motion != "fixed":
+        scene.add(g.SrcSteps(((x - 7) * 0.001, 0, 0)))
+        options.update(n=2, geometry_fixed=motion == "reuse")
+    with pytest.raises(ValueError, match=message):
+        g.run(
+            scenes=[scene], outputfile=tmp_path / "wall",
+            hide_progress_bars=True, log_level=50, **options,
+        )
+
+
+@pytest.mark.parametrize("mode,axis", [("TM", 2), ("TE", 1)])
+def test_2d_plane_wave_clears_closed_wall_in_physical_plane(tmp_path, mode, axis):
+    """An enclosed cavity stays dark and scatters just like a solid conductor."""
+
+    def point(x, y, z=np.inf):
+        return tuple(np.roll((x, y, z), axis - 2))
+
+    def solve(name, *, sheets, touching=False):
+        scene = g.Scene()
+        lo, hi = 0.009, 0.015
+        wave = dict(
+            p1=point(lo if touching else 0.005, 0.005), p2=point(0.019, 0.019),
+            psi=90, waveform_id="pulse",
+        )
+        for obj in (
+            g.Domain(point(0.024, 0.024)), g.DomainMode(mode), g.Discretisation((0.001,) * 3),
+            g.TimeWindow(iterations=100), g.OMPThreads(1), g.PMLThickness(2),
+            g.SurfaceImpedance(id="wall", resistance=20),
+            g.Waveform(wave_type="ricker", amp=1, freq=15e9, id="pulse"),
+            g.DiscretePlaneWaveVector(m_vec=(1, 0, 0), **wave) if sheets
+            else g.DiscretePlaneWaveAngles(theta=90, phi=0, **wave),
+            g.Rx(point(0.004, 0.011)), g.Rx(point(0.012, 0.012)),
+        ):
+            scene.add(obj)
+        if sheets:
+            for side in (lo, hi):
+                scene.add(g.Plate(p1=point(side, lo, 0), p2=point(side, hi), material_id="wall"))
+                scene.add(g.Plate(p1=point(lo, side, 0), p2=point(hi, side), material_id="wall"))
+        else:
+            scene.add(g.Box(p1=point(lo, lo, 0), p2=point(hi, hi), material_id="wall"))
+        g.run(
+            scenes=[scene], outputfile=tmp_path / name, cpu_precision="double",
+            hide_progress_bars=True, log_level=50,
+        )
+        with h5py.File(tmp_path / f"{name}.h5") as result:
+            return np.array([[v[:] for v in rx.values()] for rx in result["rxs"].values()])
+
+    reference = solve("volume", sheets=False)
+    screen = solve("sheets", sheets=True)
+    peak = np.max(abs(reference[0]))
+    assert peak > 0.1
+    np.testing.assert_allclose(screen[0], reference[0], atol=1e-12 * peak, rtol=1e-12)
+    assert np.max(abs(screen[1])) < 1e-12 * peak
+    with pytest.raises(ValueError, match="strictly inside its TFSF box"):
+        solve("touching", sheets=True, touching=True)

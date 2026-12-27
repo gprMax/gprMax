@@ -19,6 +19,13 @@ The output file has the following HDF5 attributes at the root (``/``):
 - ``gprMax`` is the version number of gprMax used to create the output
 - ``Title`` is the title of the model
 - ``Iterations`` is the number of completed iterations, including when a run stops early.
+- ``time_loop_seconds`` is the elapsed solver time in seconds for this run.
+  It excludes model setup, mesh refinement pilots and file writing. For
+  FDTD it includes coupled DGTD patches, finalising field collectors and
+  any end-of-loop transfers from the device. With MPI, the FDTD value is
+  the coordinator's elapsed time. Standalone DGTD includes final field
+  synchronisation and stores the same value at the root and on ``/dgtd``.
+  Use ``Iterations`` and ``dt`` to compare simulated durations across runs.
 - ``nx_ny_nz`` is a tuple containing the number of cells in each direction of the model
 - ``dx_dy_dz`` is a tuple containing the spatial discretisation, i.e. :math:`\Delta x`, :math:`\Delta y`, :math:`\Delta z`
 - ``dt`` is the time step of the model, i.e. :math:`\Delta t`
@@ -1039,6 +1046,10 @@ across shots and preserves its offset. A raw coupled file stores the fine
 solver step in ``/dgtd`` attribute ``dt``. Its probes and terminals use
 ``host_dt``. In the merged file ``/dgtd`` attribute ``dt`` gives this
 output interval.
+
+When a B-scan includes timed runs, ``/trace_metadata/time_loop_seconds``
+stores one solver duration per column in input order. A missing duration
+appears as NaN. The merged file has no single run time at the root.
 
 The ``trace_metadata`` group under each grid records the ordered filenames
 and ``rxs/rxN/Position`` in metres for every shot. Under

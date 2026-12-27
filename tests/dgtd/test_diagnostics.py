@@ -44,8 +44,19 @@ def test_completed_progress_and_output_clock(mode, shape, tmp_path, capsys):
         label = "2D TMz" if mode == "TM" else "3D"
         assert f"Standalone DGTD {label} transient" in output
         assert shape in output and "field order P1" in output
+        assert "DGTD bounds in metres, x=[0, 0.012], y=[0, 0.012]" in output
+        assert ("z invariant" in output) is (mode == "TM")
         assert f"integration step {result['dgtd'].attrs['integration_dt']:.9g} s" in output
         assert f"3 samples every {result.attrs['dt']:.9g} s" in output
+        assert "2 fine steps per output interval, up to 4 fine steps" in output
+        dg = result["dgtd"]
+        assert result.attrs["time_loop_seconds"] == dg.attrs["time_loop_seconds"] > 0
+        assert dg.attrs["lts_levels"] == 2
+        assert dg.attrs["courant"] == 0.25
+        assert dg.attrs["element_dt_limit"] > 0
+        assert dg.attrs["nodes_per_element"] == (3 if mode == "TM" else 4)
+        assert dg.attrs[f"physical_{shape}"] == dg.attrs[shape]
+        assert dg.attrs[f"slow_{shape}"] == (dg["element_time_stride"][:] > 1).sum()
         assert "elements by time stride" in output
         assert "dipoles=1" in output and "receivers=1" in output
         assert "|---> DGTD" in output and "3/3" in output
@@ -85,6 +96,7 @@ def test_early_stop_counts_last_sample_and_logs_original_budget(domain, tmp_path
     g.run(scenes=[scene], outputfile=tmp_path / "early", log_level=20)
     output = capsys.readouterr().out
     with h5py.File(tmp_path / "early.h5") as h5:
+        assert h5.attrs["time_loop_seconds"] > 0
         report = h5["dgtd/convergence" if domain is g.DGTDDomain else "convergence"]
         n = report.attrs["completed_samples"]
         counts = f"{report.attrs['completed_samples']}/{report.attrs['requested_samples']}"
@@ -131,8 +143,43 @@ def test_coupled_region_uses_host_bar(tmp_path, capsys):
     g.run(scenes=[scene], outputfile=tmp_path / "coupled", log_level=20, cpu_precision="double")
     output = capsys.readouterr().out
     assert "DGTD region" in output and output.count("per Yee half step, interface matching") == 1
+    with h5py.File(tmp_path / "coupled.h5") as result:
+        assert result.attrs["time_loop_seconds"] > 0
+        attrs = result["dgtd"].attrs
+        assert f"host step {attrs['host_dt']:.9g} s" in output
+        assert f"element limit {attrs['element_dt_limit']:.9g} s" in output
+        assert f"edge limit {attrs['edge_dt_limit']:.9g} s" in output
     assert "|---> DGTD" not in output
     assert any("|--->" in line and "36/36" in line for line in output.splitlines())
+
+
+@pytest.mark.integration
+def test_coupled_te_profile_and_clock_match_recorded_mesh(tmp_path, capsys):
+    pytest.importorskip("gmsh")
+    z = float("inf")
+    patch = g.SubGridDGTD(
+        (0.04, 0.04, 0), (0.08, 0.08, z), id="target",
+        mesh=g.DGTDMesh("coarser", max_frequency=6e9, geometry_order=1),
+    )
+    scene = g.Scene()
+    for obj in (
+        g.Domain((0.12, 0.12, z)), g.DomainMode("TE"), g.Discretisation((0.005,) * 3),
+        g.TimeWindow(iterations=4), g.PMLThickness(3), g.OMPThreads(1), patch,
+        g.Waveform(wave_type="ricker", amp=1, freq=2e9, id="pulse"),
+        g.MagneticDipole((0.015, 0.06, z), "z", "pulse"),
+        g.Rx((0.105, 0.06, z), outputs=["Hz"]),
+    ):
+        scene.add(obj)
+    g.run(scenes=[scene], outputfile=tmp_path / "te", log_level=20)
+    output = capsys.readouterr().out
+    assert "DGTD region target bounds in metres, x=[0.04, 0.08], y=[0.04, 0.08], z invariant" in output
+    assert "|---> DGTD" not in output
+    assert any("|--->" in line and "4/4" in line for line in output.splitlines())
+    with h5py.File(tmp_path / "te.h5") as result:
+        attrs = result["dgtd"].attrs
+        assert f"automatic interface matching selected {attrs['interface_matching']}" in output
+        assert f"{attrs['interface_matching_rows']} exterior Yee rows" in output
+        assert f"edge limit {attrs['edge_dt_limit']:.9g} s" in output
 
 
 def test_cached_study_case_and_mpi_header(monkeypatch, caplog):

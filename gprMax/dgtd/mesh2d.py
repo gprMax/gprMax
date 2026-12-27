@@ -270,7 +270,7 @@ def write_mesh_2d(group, mesh: TriangleMesh, wall_models=None):
     if getattr(mesh, "virtual_guides", None):
         group.attrs["physical_triangles"] = mesh.physical_count
         for number, guide in mesh.virtual_guides.items():
-            aux = group.create_group(f"virtual_guides/port{number}")
+            aux = group.create_group(f"matched_guides/port{number}")
             # Disambiguate the physical rear trace and auxiliary strip on
             # nonmanifold reference edges in the saved connectivity.
             pairs = [

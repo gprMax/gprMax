@@ -44,7 +44,7 @@ def test_convergence_band_and_symmetry_with_deprecated_pml():
     scene.add(g.PMLProps(formulation="UPML", thickness=4))
     scene.add(g.SymmetryBoundary(face="ymax", type="pmc"))
     region.add(g.PMLCFS(sigmascalingprofile="quartic"))
-    region.add(g.DGTDSolver(convergence=g.DGTDConvergence(frequencies=(2e9,))))
+    region.add(g.DGTDSolver(convergence=g.Convergence(frequencies=(2e9,))))
     prepare_mesh(scene, region, (0.001, 0.002, 0.003), None)
     assert region.mesh.max_frequency == 2e9
     objects = _objects(scene)

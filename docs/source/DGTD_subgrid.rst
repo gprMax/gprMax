@@ -46,6 +46,12 @@ single precision. The sphere example selects double precision on both
 grids for CPU and CUDA comparisons. Metal uses single precision on both
 grids.
 
+At ``log_level=20`` the terminal shows the selected matching profile and
+the number of exterior Yee rows it uses. Compare the element and shared
+edge step limits with the host step to see why a patch needs substeps.
+The solver fits a whole number of substeps into each Yee half step.
+Both grids share the host progress bar.
+
 .. code-block:: console
 
    python -m examples.features.subgrids.dgtd_sphere --integrator lts-verlet --output sphere
@@ -734,7 +740,7 @@ under ``subgrid["ntff/box/frequency/ff"]``.
 
 The geometry-only mesh shows the physical device. A solved model
 with a matched eigenmode port also records the generated elements in
-``dgtd/virtual_guides/portN``. To drive several ports in turn, place the
+``dgtd/matched_guides/portN``. To drive several ports in turn, place the
 port definitions and excitation on one subgrid and use ``EigenmodeStudy``
 as in :doc:`DGTD`. Give each requested transform a distinct ID. Embedded
 patterns can come from the DG monitor or from a host monitor between the

@@ -1,6 +1,7 @@
-"""No public model command may silently swallow an unknown keyword."""
+"""Check accepted keywords and the published solver comparison against the API."""
 
 import ast
+import csv
 import inspect
 from pathlib import Path
 
@@ -19,6 +20,26 @@ COMMANDS = [
     for _, cls in inspect.getmembers(gprMax, inspect.isclass)
     if issubclass(cls, UserObject) and not inspect.isabstract(cls)
 ]
+
+
+def test_solver_comparison_covers_public_api():
+    table = Path(__file__).resolve().parents[1] / "docs/source/_includes/solver_api.csv"
+    with table.open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    public = {k: obj for k, obj in vars(gprMax).items() if callable(obj) and not k.startswith("_")}
+    assert sorted(row["Public name"] for row in rows) == sorted(public)
+    for row in rows:
+        name = row["Public name"]
+        obj = public[name]
+        signature = inspect.signature(obj)
+        plain = signature.replace(
+            parameters=[p.replace(annotation=p.empty) for p in signature.parameters.values()],
+            return_annotation=signature.empty,
+        )
+        assert row["Call signature"] == f"{name}{plain}"
+        allowed = getattr(obj, "_allowed_kwargs", None)
+        if allowed is not None:
+            assert row["Accepted keyword names"] == ", ".join(sorted(allowed)), name
 
 
 @pytest.mark.parametrize("command", COMMANDS, ids=lambda cls: cls.__name__)

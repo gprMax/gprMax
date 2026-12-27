@@ -64,6 +64,17 @@ def _files(tmp_path, **kwargs):
     return files
 
 
+def test_standalone_timing_survives_merging_old_and_new_outputs(tmp_path):
+    files = _files(tmp_path, host=False, native=True)
+    with h5py.File(files[0], "a") as old, h5py.File(files[1], "a") as new:
+        old["dgtd"].attrs["time_loop_seconds"] = 1.0
+        new.attrs["time_loop_seconds"] = new["dgtd"].attrs["time_loop_seconds"] = 2.0
+    with h5py.File(merge_files(files)) as out:
+        assert "time_loop_seconds" not in out.attrs
+        assert "time_loop_seconds" not in out["dgtd"].attrs
+        np.testing.assert_array_equal(out["trace_metadata/time_loop_seconds"][:], [1.0, 2.0])
+
+
 @pytest.mark.parametrize("host,native", [(False, True), (True, False), (True, True)])
 def test_dgtd_trace_namespaces_and_matching(tmp_path, host, native):
     files = _files(tmp_path, host=host, native=native)

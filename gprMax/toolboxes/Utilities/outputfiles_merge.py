@@ -757,6 +757,20 @@ def _write_trace_metadata(destination_grid, source_grid, index, filename, receiv
     """Write acquisition positions for one B-scan column."""
 
     metadata = destination_grid["trace_metadata"]
+    if source_grid.name == "/":
+        elapsed = source_grid.attrs.get("time_loop_seconds")
+        if elapsed is None and "dgtd" in source_grid:
+            # Older standalone files reported the timer only on the DGTD group.
+            elapsed = source_grid["dgtd"].attrs.get("time_loop_seconds")
+        if elapsed is not None:
+            if "time_loop_seconds" not in metadata:
+                metadata.create_dataset(
+                    "time_loop_seconds",
+                    shape=metadata["InputFiles"].shape,
+                    dtype=np.float64,
+                    fillvalue=np.nan,
+                )
+            metadata["time_loop_seconds"][index] = elapsed
     if _native_grid(source_grid.name):
         for key in DG_SHOT_ATTRIBUTES:
             if key in source_grid.attrs:
@@ -970,6 +984,9 @@ def merge_files(outputfiles, merged_outputfile=None, removefiles=False):
                             destination_grid.attrs[key] = source_grid.attrs[key]
                 else:
                     destination_grid.attrs.update(source_grid.attrs)
+                    # The first run's time cannot represent the whole scan.
+                    if "time_loop_seconds" in destination_grid.attrs:
+                        del destination_grid.attrs["time_loop_seconds"]
                 destination_grid.attrs.update(_trace_parameters(source_grid))
                 destination_grid.attrs["MergedOutput"] = True
                 destination_grid.attrs["MergedOutputSchemaVersion"] = MERGED_OUTPUT_SCHEMA_VERSION

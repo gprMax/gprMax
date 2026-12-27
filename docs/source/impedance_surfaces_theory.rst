@@ -741,9 +741,11 @@ rows. The ordinary electric update preserves a boundary value without
 applying a full-cell curl, and zeros interior fields. After the magnetic
 update and its source corrections, the ordinary electric stages and electric
 source corrections run. The sparse impedance update then replaces every held
-boundary E value with the locally implicit result. This makes the impedance
-row authoritative and prevents a hard source from silently overwriting it;
-explicit electric-edge overlaps are rejected during compilation.
+boundary E value with the locally implicit result. To prevent conflicting
+updates, gprMax rejects electric sources on these rows, magnetic dipoles on
+a sheet's split normal H sample, and sources in excluded volume cells.
+It checks the source locations during compilation and again after a scan
+or study changes their positions.
 
 Each boundary electric edge and all of its port-state slices have one owner.
 The Cython implementation can therefore use OpenMP ``prange`` without atomics
@@ -949,7 +951,7 @@ crosses the cut. This distinction matters for attenuation in a half-guide.
 For a rectangular impedance guide, extend the port one cell into the opaque
 wall beyond the inner aperture bounds ``guide_y0``, ``guide_y1``, ``guide_z0``,
 and ``guide_z1``. Here ``dy`` and ``dz`` are the transverse cell sizes. This
-keeps the SIBC wall inside the port's PEC rim, with or without a virtual guide:
+keeps the SIBC wall inside the port's PEC rim for both direct and matched ports.
 
 .. code-block:: python
 
@@ -1108,7 +1110,7 @@ are in ``testing/validation/sibc_based_pmc/README.md``.
 
 .. _impedance-pml-theory:
 
-PML and virtual-guide coupling
+PML and matched port coupling
 ==============================
 
 The supported extrusion, host, and aperture requirements are in
@@ -1125,7 +1127,7 @@ Yee staggering, and allocates independent surface histories.
 
 Modal excitation supplies its missing longitudinal circulation to the
 implicit surface solve and its ADE history. This applies to direct and
-virtual-guide sources, including exact PMC, whose tangential electric field
+matched ports, including exact PMC, whose tangential electric field
 need not vanish. See :ref:`eigenmode-virtual-coupling` for the aperture's
 shared E/H samples and propagation-direction signs.
 
@@ -1186,9 +1188,10 @@ are checked against independent mirrored bulk grids in
 are compared with a simultaneous dense solve in
 ``tests/impedance_surfaces/test_lossy_dispersive_pml.py``. The copper microstrip
 comparison is ``testing/validation/impedance_surface/validate_microstrip_pml.py``.
-CPU, CUDA and Metal virtual guides extrude the complete retained-area
-conductivity and bulk pole coefficients, with independent polarization and Foster histories on
-every auxiliary edge. Their ordinary dispersive aperture samples use the
+On CPU, CUDA and Metal, a matched port's auxiliary guide copies the full
+retained-area conductivity and bulk pole coefficients along the guide.
+Each auxiliary edge has independent polarization and Foster histories.
+The ordinary dispersive aperture samples use the
 same bulk ADE recurrence as the continuous grid. Comparisons in
 ``tests/test_virtual_waveguide_impedance.py`` cover lossy, Debye, Lorentz,
 and Drude contacts, mixed hosts, both precisions, rotated 3D and TE/TM
@@ -1206,7 +1209,7 @@ artificial PEC rim, a complete SIBC wall on the rim takes the PEC condition
 in both the port and the attached auxiliary guide. The physical-continuation
 tests cover one or both walls on that rim, active and passive ports, all three
 normals, and both propagation directions. Opaque padding beyond a physical
-wall retains its surface equation in both direct and virtual ports.
+wall retains its surface equation in both direct and matched ports.
 
 A direct port can retain a live SIBC row on a magnetic symmetry cut. The
 auxiliary waveguide supports a PMC-facing edge only when every affected
@@ -1250,7 +1253,7 @@ beyond floating-point tolerance. It checks the analytical quadratic in
 ``(omega * epsilon0)**2`` over all positive frequencies, including terminal
 samples and the full profile before MPI partitioning. The error identifies
 the slab/profile and sample, reports its parameters, and suggests a repair.
-Boundary, internal, and virtual-guide absorbers share this check. Explicit
+Boundary, internal, and auxiliary guide absorbers share this check. Explicit
 ``sigmamax=0`` remains zero; only ``None`` requests automatic conductivity.
 Passing this check excludes the demonstrated failure mechanism, rather than
 certifying stability for every geometry and material.
@@ -1545,7 +1548,7 @@ source and PML contributions enter the solved field before its history
 update. This produces the same linear correction as applying a solved
 increment to both the electric field and its histories on the CPU.
 
-Virtual guides share the main grid's CUDA context or Metal command queue.
+Auxiliary guides share the main grid's CUDA context or Metal command queue.
 The auxiliary grid reads the missing magnetic samples from the main grid and publishes
 the completed electric samples at the aperture. Those edges are held
 in the main grid to avoid a second update. The sparse fields and pole

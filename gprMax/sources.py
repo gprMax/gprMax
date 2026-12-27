@@ -1087,7 +1087,7 @@ class EigenmodeSource(Source):
                 "Eigenmode port %s uses a PEC window boundary, replacing %s "
                 "SIBC electric rows on its rim. Extend the window into opaque "
                 "padding to retain the impedance and loss of a wall on that rim. "
-                "A virtual guide uses the same PEC boundary.",
+                "A matched port uses the same PEC boundary in its auxiliary guide.",
                 self.port_index,
                 clamped_rows,
             )

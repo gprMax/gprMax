@@ -130,7 +130,7 @@ class VirtualWaveguide:
             for before, after, excluded in zip(rim, released, inactive)
         ):
             raise ValueError(
-                "Virtual waveguides do not support a port whose aperture is cut by a PMC "
+                "The auxiliary guide cannot be used when the aperture is cut by a PMC "
                 f"symmetry boundary (window edge {', '.join(edges)}): the auxiliary guide "
                 "closes that edge with PEC. Continue the feed guide into the PML instead. "
                 "A window edge on a PMC face is accepted only where physical PEC or "
@@ -159,18 +159,18 @@ class VirtualWaveguide:
         if self.reduced:
             if self.mpi or config.sim_config.general["solver"] not in ("cpu", "cuda", "metal"):
                 raise ValueError(
-                    "2D virtual waveguides require the non-distributed CPU, CUDA or Metal solver."
+                    "2D auxiliary guides require the non-distributed CPU, CUDA or Metal solver."
                 )
             if self.port.invariant_axis != self.reduced.invariant_axis:
-                raise ValueError("Virtual-waveguide port must use the model's invariant axis.")
+                raise ValueError("The port must use the model's invariant axis.")
         if self.spec.pml_cells < 2:
-            raise ValueError("A virtual-waveguide PML must contain at least two cells.")
+            raise ValueError("An auxiliary guide PML must contain at least two cells.")
         if self.spec.source_clearance_cells < 1:
-            raise ValueError("Virtual-waveguide source clearance must be at least one cell.")
+            raise ValueError("Auxiliary guide source clearance must be at least one cell.")
         minimum_length = self.spec.pml_cells + self.spec.source_clearance_cells + 3
         if self.spec.length_cells < minimum_length:
             raise ValueError(
-                "Virtual-waveguide length must be at least PML cells + source "
+                "Auxiliary guide length must be at least PML cells + source "
                 f"clearance + 3 cells ({minimum_length} cells for this request)."
             )
         domain_size = np.asarray(
@@ -192,7 +192,7 @@ class VirtualWaveguide:
             if not self.reduced or axis != self.reduced.invariant_axis
         ):
             raise ValueError(
-                "A virtual-waveguide cross-section must be at least two cells "
+                "An auxiliary guide cross-section must be at least two cells "
                 "along each transverse axis."
             )
         int32_max = np.iinfo(np.int32).max
@@ -205,7 +205,7 @@ class VirtualWaveguide:
             self._rear_clear_points(magnetic=False),
         )
         if config.sim_config.general["solver"] != "cpu" and max(device_counts) > int32_max:
-            raise ValueError("Virtual-waveguide device indexing exceeds the signed 32-bit range.")
+            raise ValueError("Auxiliary guide device indexing exceeds the signed 32-bit range.")
 
         if self.mpi:
             self._prepare_mpi_cross_section()
@@ -221,7 +221,7 @@ class VirtualWaveguide:
         ]
         if dispersive and (self.mpi or config.sim_config.general["solver"] not in ("cpu", "cuda", "metal")):
             raise ValueError(
-                f"Dispersive virtual-waveguide aperture coupling for {', '.join(dispersive)} "
+                f"Dispersive aperture coupling for {', '.join(dispersive)} "
                 "requires the non-distributed CPU, CUDA or Metal solver."
             )
         self._validate_impedance_cross_section()
@@ -236,7 +236,7 @@ class VirtualWaveguide:
             first_ids, second_ids
         ):
             raise ValueError(
-                "A virtual-waveguide aperture must lie in a locally uniform guide: "
+                "This aperture requires a locally uniform guide: "
                 "cell materials or interior Yee-component IDs differ across the "
                 f"{port_plane_label(self.normal_axis, self.plane_index)} split."
             )
@@ -250,7 +250,7 @@ class VirtualWaveguide:
             return
         if self.mpi or config.sim_config.general["solver"] not in ("cpu", "cuda", "metal"):
             raise ValueError(
-                "Surface-impedance virtual waveguides require the non-distributed CPU, CUDA or Metal solver."
+                "Auxiliary guides with surface impedance require the non-distributed CPU, CUDA or Metal solver."
             )
         selected, window_edges = [], []
         invariant_local = (
@@ -285,7 +285,7 @@ class VirtualWaveguide:
             ports = slice(int(edge[6]), int(edge[6] + edge[7]))
             if np.any(system.port_normal[ports, 0] == self.normal_axis):
                 raise ValueError(
-                    "Surface-impedance virtual-waveguide walls must be propagation-invariant."
+                    "Surface-impedance walls in the auxiliary guide must be propagation-invariant."
                 )
             selected.append(index)
 
@@ -310,7 +310,7 @@ class VirtualWaveguide:
                 or material.mr <= 0
             ):
                 raise ValueError(
-                    "Surface-impedance virtual waveguides require isotropic retained materials "
+                    "Auxiliary guides with surface impedance require isotropic retained materials "
                     "with finite nonnegative conductivities and positive finite er and mr."
                 )
 
@@ -784,7 +784,7 @@ class VirtualWaveguide:
             profile = grid.pmls["profiles"][self.spec.profile_id]
         except KeyError as exc:
             raise ValueError(
-                f"Virtual waveguide on port {self.spec.port} refers to unknown "
+                f"Eigenmode port {self.spec.port} refers to unknown "
                 f"PML profile {self.spec.profile_id!r}."
             ) from exc
         if profile["formulation"] is None:
@@ -809,7 +809,7 @@ class VirtualWaveguide:
         elif solver == "metal":
             from gprMax.grid.metal_grid import MetalGrid as AuxiliaryGrid
         else:
-            raise ValueError(f"Unsupported virtual-waveguide backend: {solver}")
+            raise ValueError(f"Unsupported auxiliary guide backend: {solver}")
         aux = AuxiliaryGrid()
         aux.name = f"virtual_waveguide_port_{self.spec.port}"
         aux.size[:] = 1
@@ -862,8 +862,9 @@ class VirtualWaveguide:
         try:
             aux._build_pmls()
         except ValueError as exc:
+            label = "Matched port" if self.spec.matched else "Virtual waveguide port"
             raise ValueError(
-                f"Virtual waveguide port {self.spec.port}, PML profile "
+                f"{label} {self.spec.port}, PML profile "
                 f"{self.spec.profile_id!r}: {exc}"
             ) from exc
         if self.reduced:
@@ -974,7 +975,7 @@ class VirtualWaveguide:
         elif solver == "metal":
             from gprMax.updates.metal_updates import MetalUpdates as AuxiliaryUpdates
         else:
-            raise ValueError(f"Unsupported virtual-waveguide device backend: {solver}")
+            raise ValueError(f"Unsupported auxiliary guide device backend: {solver}")
         self.aux_updates = AuxiliaryUpdates(self.aux_grid, shared=parent_updates)
         # Always refresh these arrays: a geometry-reuse run creates a new
         # accelerator context/queue, while Python attributes from the former

@@ -143,7 +143,14 @@ Call ``scene.validate()`` before a large calculation. It returns a
 ``SceneReport`` after checking the domain and numerical declarations without
 allocating fields or generating a mesh. Import ``SceneReport`` and
 ``SceneSettingsWarning`` from ``gprMax.scene_settings``.
-For example, these two declarations can stay in both input files.
+
+The preview checks the requested time or iteration count on both domains.
+On a Yee grid it also gives the sample budget and the time of the last
+sample. A physical window rounds up to a whole interval, so that sample
+can be slightly later than the requested end. On DGTD the mesh determines
+the time step. The terminal reports the sample budget after meshing.
+
+For example, these two numerical controls can stay on a shared scene.
 
 .. code-block:: python
 
@@ -159,6 +166,9 @@ they are inactive and the existing Yee spacing still determines the grid.
 The order in which you add commands to the scene does not affect this
 selection. Assign each active setting once, either on the scene or on the
 domain. Add the settings for a coupled patch to its own ``SubGridDGTD``.
+When the patch uses ``interface_matching="auto"``, the preview reports
+the policy. The terminal and output file give the selected profile once
+the mesh and clearance to nearby objects are known.
 
 ``run`` issues a grouped ``SceneSettingsWarning`` for a Python scene when
 it supplies numerical defaults or ignores a setting. The warning includes
@@ -185,6 +195,8 @@ Shared units and defaults
   Yee domain with one cell along one axis selects TM. An explicit
   ``DomainMode("3D")`` in that case triggers an ignored-setting warning.
   Use at least two cells along every active axis.
+  If the extent rounds to a different size on a Yee grid, the settings
+  warning shows the requested and realized dimensions in metres.
 * With ``Discretisation``, automatic DGTD sizing uses the normal P2
   preset and limits element size to twice the smallest active spacing.
   The design band also limits size in each material. A nonzero analytical
@@ -208,6 +220,9 @@ Shared units and defaults
   preserve the waveform for other sources.
 * Use ``TimeWindow(time=...)`` to compare the same physical duration.
   ``TimeStepStabilityFactor`` scales each solver's own default step.
+  The DGTD report shows the factor and the resulting Courant number.
+  A nondefault ``lts_levels`` has no effect with ``rk4``, ``ab3`` or
+  ``verlet`` and triggers an ignored-setting warning.
   Interpolate receiver traces using their ``SampleInterval`` and
   ``TimeSampleOffset`` attributes before comparing. DGTD records the
   reference spacing in ``/dgtd`` as ``reference_spacing_m``.
@@ -304,9 +319,9 @@ Read ``Iterations`` for the completed sample count. The HDF5 group
 ``reason`` (``converged`` or ``time_window``), requested and completed
 counts, frequencies, check times, energy, DFT changes and the pass history.
 See :doc:`output` for the timing of the recorded quantities.
-``DGTDConvergence`` is an alias for this policy. A policy nested inside
-``DGTDSolver`` is specific to DGTD and follows the same frequency
-inference rules as a scene-level policy.
+
+A policy nested inside ``DGTDSolver`` is specific to DGTD and follows
+the same frequency inference rules as a scene-level policy.
 
 Use a standalone grid. On FDTD, convergence supports receivers, 3D voltage
 terminals, passive networks with optional excitation, eigenmode ports and
