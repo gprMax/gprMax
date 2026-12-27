@@ -93,8 +93,8 @@ resistive or fitted dispersive walls must be uniform across the internal
 port plane. The HDF5 file under ``results/matched_port_2d`` contains the
 field traces at ``rxs/rx1`` and reflection at ``eigenmode_ports/port1/S``.
 
-``pec_pmc_contacts.py`` demonstrates
-contacts with PEC/legacy PMC volumes and domain symmetry planes.
+``pec_pmc_contacts.py`` places a copper block in contact with PEC and PMC
+volumes and optionally cuts the model at a symmetry plane.
 
 The user guide starts with the copper example and explains API choices,
 geometry, timestep controls, and supported PML configurations. Its separate

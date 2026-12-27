@@ -1,5 +1,5 @@
 {
-  "started_utc": "2026-12-27T17:10:14.038980+00:00",
+  "started_utc": "2026-12-27T18:12:35.860905+00:00",
   "status": "complete",
   "modes": 16,
   "spacing_mm": 0.25,
@@ -47,8 +47,8 @@
       }
     ],
     "automatic_groups": "1,2;7,8;9,10;11,12",
-    "maximum_residual": 2.0411605056268154e-14,
-    "minimum_real_neff": 1.8942053842302438,
+    "maximum_residual": 2.8481232027813104e-14,
+    "minimum_real_neff": 1.894205384230243,
     "plots": [
       "dielectric_square_dispersion.png",
       "dielectric_square_E_modes.png",
@@ -66,17 +66,17 @@
     "gprMax/eigenmode_tracking.py": "3332f9a46ad99ac0f53ee759c675228862fc700c1970dccec0a5dbfff7f573cc",
     "gprMax/eigenmode_symmetry.py": "7feddaf38056edede3b65407aaaca99039e3c67f112be66fa0b8247740965d8a",
     "gprMax/eigenmode_config.py": "f4c00c2c2682dcf23029d782c3b1ab64ae9ffe79f1550e61c4b5b440310e201a",
-    "gprMax/sources.py": "083755f58703662678db483dbc1fd12f77e23e742f2ba4840b00a9ed521347d8",
+    "gprMax/sources.py": "3fdbc6cec2767f0a57cbdf3b6edafe076fa3b0ccc91a2a41e6d74b908e17ead8",
     "gprMax/fdfd_eigenmode_solver/fdfd_2d_mode_solver.py": "14d6aacb28572245da6e11fe80df41d6d7b0d06989aa5f85ec43934b9f905232",
     "gprMax/fdfd_eigenmode_solver/surface_impedance_operator.py": "24baa590d527568701638b8a25a2f026e4d62f80936c8a5fdc751636ce7f6bca",
     "examples/features/eigenmode_tracking/plot_results.py": "735470618f522a9ba333d053d3f849f4b8e1328e2b829a3a7c08c9052fc653b4",
     "examples/features/eigenmode_tracking/example_8_C4v_square_dielectric/tracked_modes.py": "820d11512732f0f7f3efb58a68f65a80ec07fbf86cf01bf06a4de25cf14e00b1",
-    "examples/features/eigenmode_tracking/gallery.py": "237ed160712568db1965c06aaca7279f8cdf97bf25f0ad67894367008d7a4d32"
+    "examples/features/eigenmode_tracking/gallery.py": "69dc2ab670a48a0e053e57525026faac4707a9bb67e72fd5857423e9dc9a80c2"
   },
   "validation": {
     "all_anchor_validity_masks": true,
-    "minimum_balanced_power": 1.2182280320553702,
-    "maximum_combined_residual": 2.0411605056268154e-14,
+    "minimum_balanced_power": 1.2182280320553704,
+    "maximum_combined_residual": 2.8481232027813104e-14,
     "unresolved_tracking_intervals": 0,
     "confinement_flags": [],
     "separation_rejected_trials": [],
@@ -91,7 +91,7 @@
       40500000000.0,
       41000000000.0
     ],
-    "raw_bank_sha256": "84489eb749147d8f7e167ba4bd102168c7b06a9e4ca074a9c297711f873ba5c9"
+    "raw_bank_sha256": "8459606b3e366e580a2a082aaabc69cd2db339781c920499b010ad5b8353809a"
   },
-  "regenerated_utc": "2026-12-27T17:16:23.371000+00:00"
+  "regenerated_utc": "2026-12-27T18:15:49.620203+00:00"
 }

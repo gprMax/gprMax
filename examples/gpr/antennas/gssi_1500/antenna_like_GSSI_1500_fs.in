@@ -3,9 +3,98 @@
 #dx_dy_dz: 0.001 0.001 0.001
 #time_window: 6e-9
 
-#python:
-from gprMax.toolboxes.GPRAntennaModels.GSSI import antenna_like_GSSI_1500
-gssi_objects = antenna_like_GSSI_1500(0.125, 0.094, 0.100, resolution=0.001)
-for obj in gssi_objects:
-    print(obj.__str__())
-#end_python:
+## Free-space GSSI-like model at 1 mm resolution. Coordinates are in metres.
+## For a parameterised antenna use antenna_like_GSSI_1500_fs.py.
+#material: 1.58 0.428 1 0 absorber1
+#material: 3 0 1 0 absorber2
+#material: 3 0 1 0 pcb
+#material: 2.35 0 1 0 hdpe
+#material: 3 1.0810810810810811 1 0 rxres
+
+## Case, shield and absorber layers
+#box: 0.040 0.040 0.104 0.210 0.148 0.147 hdpe
+#box: 0.042 0.042 0.104 0.208 0.146 0.145 free_space
+#box: 0.065 0.042 0.104 0.185 0.146 0.131 pec
+#box: 0.067 0.044 0.104 0.124 0.144 0.128 absorber2
+#box: 0.070 0.047 0.104 0.121 0.141 0.129 absorber1
+#box: 0.126 0.044 0.104 0.183 0.144 0.128 absorber2
+#box: 0.129 0.047 0.104 0.180 0.141 0.129 absorber1
+
+## Receiver and transmitter circuit boards
+#box: 0.070 0.047 0.104 0.121 0.141 0.106 pcb
+#box: 0.129 0.047 0.104 0.180 0.141 0.106 pcb
+
+## Staircased bowtie arms on the two circuit boards
+#plate: 0.085 0.079 0.104 0.105 0.080 0.104 pec
+#plate: 0.085 0.107 0.104 0.105 0.108 0.104 pec
+#plate: 0.144 0.079 0.104 0.164 0.080 0.104 pec
+#plate: 0.144 0.107 0.104 0.164 0.108 0.104 pec
+#plate: 0.086 0.080 0.104 0.104 0.081 0.104 pec
+#plate: 0.086 0.106 0.104 0.104 0.107 0.104 pec
+#plate: 0.145 0.080 0.104 0.163 0.081 0.104 pec
+#plate: 0.145 0.106 0.104 0.163 0.107 0.104 pec
+#plate: 0.087 0.081 0.104 0.103 0.082 0.104 pec
+#plate: 0.087 0.105 0.104 0.103 0.106 0.104 pec
+#plate: 0.146 0.081 0.104 0.162 0.082 0.104 pec
+#plate: 0.146 0.105 0.104 0.162 0.106 0.104 pec
+#plate: 0.087 0.082 0.104 0.103 0.083 0.104 pec
+#plate: 0.087 0.104 0.104 0.103 0.105 0.104 pec
+#plate: 0.146 0.082 0.104 0.162 0.083 0.104 pec
+#plate: 0.146 0.104 0.104 0.162 0.105 0.104 pec
+#plate: 0.088 0.083 0.104 0.102 0.084 0.104 pec
+#plate: 0.088 0.103 0.104 0.102 0.104 0.104 pec
+#plate: 0.147 0.083 0.104 0.161 0.084 0.104 pec
+#plate: 0.147 0.103 0.104 0.161 0.104 0.104 pec
+#plate: 0.089 0.084 0.104 0.101 0.085 0.104 pec
+#plate: 0.089 0.102 0.104 0.101 0.103 0.104 pec
+#plate: 0.148 0.084 0.104 0.160 0.085 0.104 pec
+#plate: 0.148 0.102 0.104 0.160 0.103 0.104 pec
+#plate: 0.089 0.085 0.104 0.101 0.086 0.104 pec
+#plate: 0.089 0.101 0.104 0.101 0.102 0.104 pec
+#plate: 0.148 0.085 0.104 0.160 0.086 0.104 pec
+#plate: 0.148 0.101 0.104 0.160 0.102 0.104 pec
+#plate: 0.090 0.086 0.104 0.100 0.087 0.104 pec
+#plate: 0.090 0.100 0.104 0.100 0.101 0.104 pec
+#plate: 0.149 0.086 0.104 0.159 0.087 0.104 pec
+#plate: 0.149 0.100 0.104 0.159 0.101 0.104 pec
+#plate: 0.091 0.087 0.104 0.099 0.088 0.104 pec
+#plate: 0.091 0.099 0.104 0.099 0.100 0.104 pec
+#plate: 0.150 0.087 0.104 0.158 0.088 0.104 pec
+#plate: 0.150 0.099 0.104 0.158 0.100 0.104 pec
+#plate: 0.092 0.088 0.104 0.098 0.089 0.104 pec
+#plate: 0.092 0.098 0.104 0.098 0.099 0.104 pec
+#plate: 0.151 0.088 0.104 0.157 0.089 0.104 pec
+#plate: 0.151 0.098 0.104 0.157 0.099 0.104 pec
+#plate: 0.092 0.089 0.104 0.098 0.090 0.104 pec
+#plate: 0.092 0.097 0.104 0.098 0.098 0.104 pec
+#plate: 0.151 0.089 0.104 0.157 0.090 0.104 pec
+#plate: 0.151 0.097 0.104 0.157 0.098 0.104 pec
+#plate: 0.093 0.090 0.104 0.097 0.091 0.104 pec
+#plate: 0.093 0.096 0.104 0.097 0.097 0.104 pec
+#plate: 0.152 0.090 0.104 0.156 0.091 0.104 pec
+#plate: 0.152 0.096 0.104 0.156 0.097 0.104 pec
+#plate: 0.094 0.091 0.104 0.096 0.092 0.104 pec
+#plate: 0.094 0.095 0.104 0.096 0.096 0.104 pec
+#plate: 0.153 0.091 0.104 0.155 0.092 0.104 pec
+#plate: 0.153 0.095 0.104 0.155 0.096 0.104 pec
+#plate: 0.084 0.108 0.104 0.106 0.123 0.104 pec
+#plate: 0.143 0.108 0.104 0.165 0.123 0.104 pec
+
+## Conducting edges adjacent to each feed gap
+#edge: 0.095 0.092 0.104 0.095 0.093 0.104 pec
+#edge: 0.095 0.094 0.104 0.095 0.095 0.104 pec
+#edge: 0.154 0.092 0.104 0.154 0.093 0.104 pec
+#edge: 0.154 0.094 0.104 0.154 0.095 0.104 pec
+
+## Rectangular bowtie patches
+#plate: 0.084 0.064 0.104 0.106 0.079 0.104 pec
+#plate: 0.143 0.064 0.104 0.165 0.079 0.104 pec
+
+## Protective skid
+#box: 0.040 0.040 0.100 0.210 0.148 0.104 hdpe
+
+## Transmit across the right gap and measure Ey across the loaded left gap.
+#waveform: gaussian 1 1.71e9 my_gaussian
+#voltage_source: y 0.154 0.093 0.104 230 my_gaussian
+#edge: 0.095 0.093 0.104 0.095 0.094 0.104 rxres
+#rx: 0.095 0.093 0.104 rxbowtie Ey

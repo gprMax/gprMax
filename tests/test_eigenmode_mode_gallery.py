@@ -27,7 +27,11 @@ def test_sixteen_undriven_tracked_modes(tmp_path, monkeypatch, material, shape):
 
     monkeypatch.setattr(Solver, 'solve', forbid_time_stepping)
     case = f'{material}_{shape}'
-    scene = _example('gallery').build_scene(case, spacing=.0005)
+    # The open dielectric window is 60 mm wide. A 0.625 mm cell keeps
+    # every interface on-grid and resolves the highest band with six
+    # cells per wavelength in the core. Keep the finer copper-wall grid.
+    spacing = 0.000625 if material == 'dielectric' else 0.0005
+    scene = _example('gallery').build_scene(case, spacing=spacing)
     assert not any(isinstance(obj, gprMax.EigenmodeExcitation) for obj in scene.grid_objects)
     port = next(obj for obj in scene.grid_objects if isinstance(obj, gprMax.EigenmodePort))
     assert not port.kwargs.get("matched")

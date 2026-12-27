@@ -35,6 +35,39 @@ def test_example_categories_are_available():
 
 
 @pytest.mark.unit
+def test_gssi_native_input_matches_toolbox_antenna():
+    from gprMax import Box, Edge, Plate
+    from gprMax.hash_cmds_file import get_user_objects
+    from gprMax.toolboxes.GPRAntennaModels.GSSI import antenna_like_GSSI_1500
+
+    root = Path(__file__).resolve().parents[2] / "examples"
+    path = root / "gpr/antennas/gssi_1500/antenna_like_GSSI_1500_fs.in"
+    commands = path.read_text(encoding="utf-8").splitlines()
+    actual = get_user_objects([s for s in commands if s and not s.startswith("##")])
+    expected = antenna_like_GSSI_1500(0.125, 0.094, 0.100, resolution=0.001)
+
+    # The parser groups sources before geometry. Preserve the drawing order of
+    # the overlapping solids, plates, and edges when comparing the two models.
+    def antenna_objects(objects):
+        geometry = (Box, Plate, Edge)
+        types = {type(obj) for obj in expected}
+        other = [obj for obj in objects if type(obj) in types and not isinstance(obj, geometry)]
+        return sorted(other, key=lambda obj: obj.hash) + [
+            obj for obj in objects if isinstance(obj, geometry)
+        ]
+
+    parsed, reference = antenna_objects(actual), antenna_objects(expected)
+    assert len(parsed) == len(reference)
+    for obj, model in zip(parsed, reference):
+        assert type(obj) is type(model)
+        for key, value in model.kwargs.items():
+            if key in ("p1", "p2"):
+                assert obj.kwargs[key] == pytest.approx(value, abs=1e-12)
+            else:
+                assert obj.kwargs[key] == value
+
+
+@pytest.mark.unit
 def test_copy_examples_uses_versioned_default_and_preserves_layout(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
