@@ -24,7 +24,7 @@ from numpy.testing import assert_allclose
 from scipy.constants import c
 
 import gprMax
-from testing.validation.mie_pec import pec_mie_amplitudes, pec_sphere_bistatic_rcs
+from examples.rcs.mie_pec import pec_mie_amplitudes, pec_sphere_bistatic_rcs
 
 pytestmark = pytest.mark.integration
 

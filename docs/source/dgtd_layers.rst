@@ -36,10 +36,10 @@ with the cylinder omitted to isolate the effects of the interface.
 
 .. code-block:: console
 
-   python -m examples.features.subgrids.dgtd_layers --mode TM --empty
-   python -m examples.features.subgrids.dgtd_layers --mode TM --empty --yee
-   python -m examples.features.subgrids.dgtd_layers --mode TE
-   python -m examples.features.subgrids.dgtd_layers --mode 3D
+   python -m examples.dgtd_subgrid.layers.dgtd_layers --mode TM --empty
+   python -m examples.dgtd_subgrid.layers.dgtd_layers --mode TM --empty --yee
+   python -m examples.dgtd_subgrid.layers.dgtd_layers --mode TE
+   python -m examples.dgtd_subgrid.layers.dgtd_layers --mode 3D
 
 The first receiver records the transmitted pulse in soil and the second
 records the field in air on the source side. Compare the same component

@@ -178,7 +178,7 @@ def test_cuda_direct_fp32_or_dynamic_wall(tmp_path, gpu_device, method, wall):
 
 def test_graded_cube_error_and_step_budget():
     """Give P3 to the larger third of a graded mesh for a smooth TM110 mode."""
-    from testing.dgtd.hp_refinement.volume import run
+    from testing.dgtd.hp_refinement.volume.run import run
 
     small = run(2, "small", 1)
     large = run(2, "large", 1)
@@ -206,7 +206,7 @@ def test_compact_p5_p6_standalone(tmp_path, method, gpu_device):
 @pytest.mark.skipif(not (find_spec("OCP") or find_spec("OCC")), reason="requires STEP extras")
 def test_step_section_scan_keeps_hp_map(tmp_path):
     from dataclasses import replace
-    from examples.features.subgrids.dgtd_step import scene
+    from examples.dgtd.step_assembly.dgtd_step import scene
 
     model = scene("TM", cache_dir=tmp_path / "cache")
     region = model.dgtd_domain

@@ -8,6 +8,7 @@ import numpy as np
 
 import gprMax
 from gprMax.grid.fdtd_grid import FDTDGrid
+from examples.features.impedance_surface.matched_port_2d.matched_port_2d import add_walls
 
 FIELDS = ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz")
 DL = 1e-3
@@ -120,28 +121,14 @@ def scene_2d(
             ))
         add_bulk_host(scene, host_kind)
         scene.add(gprMax.Box(p1=point(0, 0), p2=point(length, 13, np.inf), material_id="host"))
-    surface = (
-        gprMax.SurfaceImpedance(
-            id="wall", conductivity=1e4, fit_frequency_range=(1e9, 200e9), fit_order=4
-        )
-        if resistance == "foster"
-        else None
-        if resistance == "pec"
-        else gprMax.SurfaceImpedance(id="wall", resistance=resistance)
-    )
-    if surface is not None:
-        scene.add(surface)
-    else:
+    if resistance == "pec":
         scene.add(gprMax.TimeStepStabilityFactor(f=0.99))
-    for lower, upper in ((2, 5), (21, 24)):
-        scene.add(
-            gprMax.Box(
-                p1=point(0, lower),
-                p2=point(length, upper, np.inf),
-                material_id="pec" if resistance == "pec" else "wall",
-                averaging="n",
-            )
-        )
+        for lower, upper in ((2, 5), (21, 24)):
+            scene.add(gprMax.Box(
+                p1=point(0, lower), p2=point(length, upper, np.inf), material_id="pec", averaging="n"
+            ))
+    else:
+        add_walls(scene, point, length, resistance)
     scene.add(
         gprMax.Waveform(
             wave_type="contsine" if active else "gaussian", amp=1.0, freq=frequency, id="pulse"

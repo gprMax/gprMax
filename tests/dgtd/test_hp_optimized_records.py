@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2] / "testing" / "dgtd" / "hp_refinement"
+ROOT = Path(__file__).resolve().parents[2] / "testing" / "dgtd" / "hp_refinement" / "optimization" / "results"
 
 
 def _measurements(label):

@@ -42,6 +42,7 @@ from gprMax.user_objects.cmds_output import (
 )
 
 from . import ksir, layered_ntff
+from .radiation_sources import active_drives, check_enclosure
 from .geometry import control_points, reference_points
 from .saved_ntff import write_conventions
 from .symmetry import Completion
@@ -331,7 +332,8 @@ class _SurfaceDFT(_SurfaceTrace):
         enclosed = [
             i
             for i, wave in enumerate(incident)
-            if np.all(np.asarray(surface.lower_bound) < wave.lo)
+            if getattr(wave, "active", True)
+            and np.all(np.asarray(surface.lower_bound) < wave.lo)
             and np.all(np.asarray(surface.upper_bound) > wave.hi)
         ]
         index = transform.plane_wave_index
@@ -477,6 +479,7 @@ class NativeNTFF:
         incident=(),
         *,
         pml_nodes=(),
+        waveforms=None,
         other_sources=False,
         incident_floor_db=-40.0,
         nthreads=1,
@@ -493,6 +496,9 @@ class NativeNTFF:
                     result[obj.ID] = obj
             return result
 
+        drives = tuple(active_drives(children, waveforms))
+        active_planes = sum(getattr(wave, "active", True) for wave in incident)
+        self.single_source = active_planes == 1 and not drives and not other_sources
         surfaces, self.transforms = named(NTFFSurface), named(KSIRFrequencyTransform)
         backgrounds = named(NTFFLayeredBackground)
         time_transforms = named(NTFFLayeredTimeTransform)
@@ -573,21 +579,21 @@ class NativeNTFF:
                     ):
                         raise ValueError("Exterior metrics require two open layered half-spaces")
                     if "rcs" in outputs and (
-                        len(incident) != 1
-                        or monitor.incident is None
-                        or other_sources
-                        or monitor.images.active
+                        not self.single_source or monitor.incident is None or monitor.images.active
                     ):
                         raise ValueError(
                             "DGTD RCS requires exactly one enclosed TF/SF source and no other excitation"
                         )
                     requests[identifier] = theta, phi, outputs
         self.incident_floor_db = incident_floor_db
-        self.single_source = len(incident) == 1 and not other_sources
+        for monitor in self.monitors.values():
+            check_enclosure(monitor.surface, drives)
 
         def make_trace(surface, derivative, transform):
             medium = None if transform is None else time_media[transform.ID]
-            return _SurfaceTrace(op, surface, pml_nodes, derivative=derivative, medium=medium)
+            trace = _SurfaceTrace(op, surface, pml_nodes, derivative=derivative, medium=medium)
+            check_enclosure(trace.surface, drives)
+            return trace
 
         self.time_monitors = compile_observers(children, surfaces, make_trace, dt, steps, nthreads)
         self.active = bool(self.monitors or self.time_monitors)

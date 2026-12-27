@@ -368,6 +368,7 @@ class DGTDRuntime2D:
 
         from .monitors2d import FieldMonitors2D, LineSources, stepped_objects
         from .ports2d import Ports2D
+        from .radiation_sources import has_external_drive
         from .waves2d import Waves2D
 
         op = self.geometry.op
@@ -385,13 +386,14 @@ class DGTDRuntime2D:
             waveforms,
             grid.dt,
             grid.iterations,
+            other_sources=has_external_drive(grid, waveforms),
             incident_floor_db=grid.dgtd_region.solver.rcs_incident_floor_db,
         )
         lines = LineSources(op, children, waveforms, self.dt)
         if self.pilot is None:
             ports.export(model.output_file_path, region_id=grid.dgtd_region.id)
             directory = (
-                model.set_snapshots_dir()
+                model.set_snapshots_dir() / grid.dgtd_region.id
                 if any(isinstance(o, Snapshot) for o in children)
                 else None
             )

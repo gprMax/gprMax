@@ -99,6 +99,8 @@ class _DeviceSARCollector:
             components = []
             for component, monitor_indices in monitor.edge_flat_indices.items():
                 indices = np.asarray(monitor_indices)
+                if not indices.size:  # All selected edges may belong to secondary traces.
+                    continue
                 if indices.size > limits.max or np.any(indices < 0) or np.any(indices > limits.max):
                     raise ValueError("SAR device edge indices exceed signed int32 indexing")
                 total = int(indices.size) * int(monitor.frequencies.size)
@@ -133,11 +135,12 @@ class _DeviceSARCollector:
             multiplier = record.monitor.device_sampling_multiplier(iteration)
             self._upload_multiplier(record, multiplier)
             for component in record.components:
-                self._accumulate(
-                    record,
-                    component,
-                    getattr(self.grid, f"{component.component}_dev"),
+                field = (
+                    self.updates.impedance._extra_e
+                    if component.component.endswith("_extra")
+                    else getattr(self.grid, f"{component.component}_dev")
                 )
+                self._accumulate(record, component, field)
 
     def finalise(self) -> None:
         for record in self.records:

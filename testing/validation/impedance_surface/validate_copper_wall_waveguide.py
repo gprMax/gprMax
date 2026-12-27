@@ -36,6 +36,13 @@ import numpy as np
 from scipy.constants import c, epsilon_0, mu_0
 
 import gprMax
+from examples.features.impedance_surface.rectangular_waveguide_comparison.run_comparison import (
+    GUIDE_LOWER,
+    GUIDE_UPPER,
+    WALL_OUTER_LOWER,
+    WALL_OUTER_UPPER,
+    wall_boxes,
+)
 from gprMax.impedance_surfaces import MAX_SIBC_TIMESTEP_FACTOR, SurfaceImpedanceModel
 from gprMax.surface_impedance_presets import (
     get_metal_surface_preset,
@@ -54,10 +61,6 @@ PML_CELLS = 3
 TIME_WINDOW = 0.500e-9
 GUIDE_WIDTH = 0.0016
 GUIDE_HEIGHT = 0.0008
-GUIDE_LOWER = (0.0006, 0.0006)
-GUIDE_UPPER = (0.0022, 0.0014)
-WALL_OUTER_LOWER = (0.0004, 0.0004)
-WALL_OUTER_UPPER = (0.0024, 0.0016)
 WALL_X = (4 * DL, 2096 * DL)
 SOURCE_X = 0.090
 PORT1_X = 0.105
@@ -277,22 +280,6 @@ def theoretical_phase_rad(
     return -beta * float(propagation_length)
 
 
-def _wall_boxes() -> tuple[tuple[tuple[float, ...], tuple[float, ...]], ...]:
-    """Return the four opaque boxes forming the rectangular guide walls."""
-
-    x0, x1 = WALL_X
-    y0, z0 = WALL_OUTER_LOWER
-    y1, z1 = WALL_OUTER_UPPER
-    yi0, zi0 = GUIDE_LOWER
-    yi1, zi1 = GUIDE_UPPER
-    return (
-        ((x0, y0, z0), (x1, yi0, z1)),
-        ((x0, yi1, z0), (x1, y1, z1)),
-        ((x0, yi0, z0), (x1, yi1, zi0)),
-        ((x0, yi0, zi1), (x1, yi1, z1)),
-    )
-
-
 def build_scene(threads: int = 4) -> gprMax.Scene:
     """Return one causally isolated copper-wall waveguide scene."""
 
@@ -309,7 +296,7 @@ def build_scene(threads: int = 4) -> gprMax.Scene:
     scene.add(gprMax.PMLThickness(thickness=PML_CELLS))
     scene.add(gprMax.OMPThreads(n=threads))
     scene.add(wall_surface_impedance())
-    for lower, upper in _wall_boxes():
+    for lower, upper in wall_boxes(WALL_X):
         scene.add(
             gprMax.Box(
                 p1=lower,

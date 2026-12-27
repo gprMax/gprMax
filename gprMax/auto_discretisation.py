@@ -197,11 +197,9 @@ def _padding(scene):
             if values.shape not in ((1,), (6,)) or values.dtype.kind not in "iu" or np.any(values < 0):
                 raise ValueError("PMLThickness requires one or six non-negative integer cell counts")
             counts[:] = values
-    for obj in scene.grid_objects:
-        if isinstance(obj, multi.SymmetryBoundary):
-            face = obj.kwargs.get("face")
-            if face in obj.VALID_FACES:
-                counts[obj.VALID_FACES.index(face)] = 0
+    symmetry = (o.kwargs.get("face") for o in scene.grid_objects if isinstance(o, multi.SymmetryBoundary))
+    disabled = single.PMLThickness.disabled_indices(None, symmetry)
+    widths[disabled] = counts[disabled] = 0
     return widths, counts
 
 

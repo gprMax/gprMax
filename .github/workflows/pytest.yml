@@ -26,7 +26,7 @@ jobs:
   dgtd-tests:
     name: DGTD CPU tests
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       OMP_NUM_THREADS: "2"
     steps:
@@ -45,7 +45,7 @@ jobs:
           python -m pip install --editable ".[mpi,step]"
           python -c "import gmsh; gmsh.initialize(); gmsh.finalize()"
       - name: Run DGTD CPU tests
-        run: python -m pytest -m "not gpu" tests/dgtd --durations=20
+        run: python -m pytest -m "not gpu" tests/dgtd tests/test_guide_examples.py --durations=20
 
   cpu-tests:
     name: CPU tests
@@ -78,4 +78,4 @@ jobs:
           python -m pip install --editable ".[mpi,step]"
 
       - name: Run remaining CPU integration tests
-        run: python -m pytest --ignore=tests/dgtd -m "not unit and not gpu and not slow" --durations=20
+        run: python -m pytest --ignore=tests/dgtd --ignore=tests/test_guide_examples.py -m "not unit and not gpu and not slow" --durations=20

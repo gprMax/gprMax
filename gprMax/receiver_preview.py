@@ -36,10 +36,16 @@ def _yee_axis(lo, hi, requested, cell):
     return count, first, last, pitch, rounded
 
 
-def _dg_axis(lo, hi, step):
+def _dg_axis(lo, hi, step, i, key):
     """Match dgtd.field_monitors.array_points including its endpoint tolerance."""
-    if hi < lo or step < 0 or (hi > lo and step == 0):
-        return None
+    axis = "xyz"[i]
+    if hi < lo:
+        raise ValueError(f"DGTD {key} needs ordered bounds on {axis}, with p2[{i}] >= p1[{i}]")
+    if step < 0 or (hi > lo and step == 0):
+        raise ValueError(
+            f"DGTD {key} has dl[{i}]={step:g} on {axis}. Use positive spacing in metres "
+            "on each varying axis and zero on fixed axes."
+        )
     if hi == lo:
         return 1, lo, lo, 0.0, False
     intervals = (hi - lo) / step
@@ -50,15 +56,19 @@ def _dg_axis(lo, hi, step):
 
 
 def note_array(report, obj, *, dg, spacing, axis, key):
-    """Preview one RxArray in constant space, leaving build validation intact."""
+    """Validate DGTD sampling choices and preview the lattice in constant space."""
     def defer():
         report.record(key, "Receiver bounds and spacing will be resolved at build time")
 
     try:
         values = np.asarray((obj.lower_point, obj.upper_point, obj.dl), dtype=float)
-    except (TypeError, ValueError, OverflowError):
+    except (TypeError, ValueError, OverflowError) as exc:
+        if dg:
+            raise ValueError(f"DGTD {key} needs numeric xyz triples for p1, p2 and dl") from exc
         return defer()
     if values.shape != (3, 3) or np.isnan(values).any() or not np.isfinite(values[2]).all():
+        if dg:
+            raise ValueError(f"DGTD {key} needs valid xyz bounds and three finite dl values")
         return defer()
     if not dg and spacing is None:
         return defer()
@@ -67,8 +77,16 @@ def note_array(report, obj, *, dg, spacing, axis, key):
     rows = []
     for i, (lo, hi, step) in enumerate(values.T.tolist()):
         if i == axis and dg and step != 0:
-            return defer()
+            raise ValueError(
+                f"DGTD {key} cannot step along the invariant {'xyz'[i]} axis. "
+                f"Set dl[{i}]=0 (currently {step:g} m)."
+            )
         if math.isinf(lo) or math.isinf(hi):
+            if dg and (i != axis or lo == -math.inf or hi == -math.inf):
+                raise ValueError(
+                    f"DGTD {key} needs finite bounds on {'xyz'[i]}. "
+                    "Use inf only on the invariant axis of a 2D domain."
+                )
             if i == axis and lo == hi == math.inf:
                 # A DG domain may use a nonzero origin. Only the mesh owns
                 # its invariant coordinate. Yee uses layer 0 in TM, 1 in TE.
@@ -83,7 +101,7 @@ def note_array(report, obj, *, dg, spacing, axis, key):
                     hi = settings["Grid cells"][i] * spacing[i]
             else:
                 return defer()
-        row = _dg_axis(lo, hi, step) if dg else _yee_axis(lo, hi, step, spacing[i])
+        row = _dg_axis(lo, hi, step, i, key) if dg else _yee_axis(lo, hi, step, spacing[i])
         if row is None:
             return defer()
         rows.append(row)

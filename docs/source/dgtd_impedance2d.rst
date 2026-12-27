@@ -121,9 +121,9 @@ model's frequency dependence.
 
 .. code-block:: console
 
-    python -m examples.features.subgrids.dgtd_impedance_2d --mode TM
-    python -m examples.features.subgrids.dgtd_impedance_2d --mode TE --coupled
-    python -m examples.features.subgrids.dgtd_impedance_2d --mode TM --copper
+    python -m examples.dgtd.impedance_cylinder.dgtd_impedance_2d --mode TM
+    python -m examples.dgtd.impedance_cylinder.dgtd_impedance_2d --mode TE --coupled
+    python -m examples.dgtd.impedance_cylinder.dgtd_impedance_2d --mode TM --copper
 
 The regression tests in ``tests/dgtd/test_impedance2d.py`` also check
 complex reflection from a plane termination, energy balance for several

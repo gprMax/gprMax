@@ -12,11 +12,11 @@ from gprMax.dgtd.hp import configure
 from gprMax.dgtd.hp_calibration import LTSCalibration, load_profile
 from gprMax.dgtd.hp_lts_work import optimize_schedule
 from gprMax.dgtd.hp_work import WorkModel
-from testing.dgtd.hp_refinement.volume import cube
+from testing.dgtd.hp_refinement.volume.run import cube
 
 PROFILE = (
     Path(__file__).resolve().parents[2]
-    / "testing/dgtd/hp_refinement/calibration-lts-titan-rtx.json"
+    / "testing/dgtd/hp_refinement/lts/results/calibration-lts-titan-rtx.json"
 )
 BASE = DGTDHPRefinement(selector="cost", cost_profile=PROFILE, min_order=2, refine_fraction=1 / 3)
 
@@ -146,7 +146,7 @@ def test_auto_level_cap_requires_correct_profile():
         replace(BASE, auto_lts_levels="yes")
     with pytest.raises(ValueError, match="auto_lts_levels"):
         replace(BASE, cost_profile=None, auto_lts_levels=True)
-    rk = PROFILE.with_name("calibration-titan-rtx.json")
+    rk = PROFILE.parents[2] / "optimization" / "results" / "calibration-titan-rtx.json"
     with pytest.raises(ValueError, match="auto_lts_levels"):
         WorkModel(cube(1, 6), replace(BASE, auto_lts_levels=True, cost_profile=rk))
 

@@ -25,29 +25,39 @@ triangular mesh, then compares the recorded fields.
     input_hash_cmds
     input_api
     solver_api
-    DGTD
-    DGTD_2D
-    DGTD_subgrid
-    dgtd_step
-    dgtd_cuda_modes
-    dgtd_dipoles
-    dgtd_impedance2d
-    dgtd_layers
-    dgtd_terrain
-    dgtd_scan
-    DGTD_theory
-    DGTD_subgrid_theory
     helix
     sources_ports
     studies
     material_databases
+    output
+
+.. toctree::
+    :maxdepth: 2
+    :caption: DGTD and subgrids
+
+    DGTD
+    DGTD_2D
+    DGTD_subgrid
+    dgtd_examples
+    dgtd_cuda_modes
+
+.. toctree::
+    :maxdepth: 2
+    :caption: Impedance surfaces and modal ports
+
     impedance_surfaces
     eigenmode_port
     eigenmode_tracking
+
+.. toctree::
+    :maxdepth: 1
+    :caption: Theory and validation
+
+    DGTD_theory
+    DGTD_subgrid_theory
     impedance_surfaces_theory
     eigenmode_port_theory
     eigenmode_tracking_theory
-    output
 
 .. toctree::
     :maxdepth: 2

@@ -22,7 +22,7 @@ Matplotlib installed.
 
 .. code-block:: console
 
-   python -m examples.features.subgrids.dgtd_ground --seed 42 --output ground
+   python -m examples.dgtd.ground.dgtd_ground --seed 42 --output ground
 
 Open ``ground.png`` to see the actual triangle assignments written to
 ``ground.h5``. This short run illustrates the geometry. It has reflective

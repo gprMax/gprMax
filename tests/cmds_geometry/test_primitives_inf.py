@@ -132,6 +132,7 @@ def test_cylinder_spans_full_tm_invariant_axis(monkeypatch, tmp_path):
 def test_cylinder_3d_with_inf_is_rejected(monkeypatch, tmp_path):
     scene = _scene_with_diel()
     scene.add(gprMax.Domain(p1=(0.02, 0.02, 0.02)))
+    scene.add(gprMax.PMLThickness(thickness=0))
     scene.add(
         gprMax.Cylinder(p1=(0.01, 0.01, INF), p2=(0.01, 0.01, INF), r=0.005, material_id="diel")
     )
@@ -149,6 +150,7 @@ def test_cone_3d_with_inf_is_rejected(monkeypatch, tmp_path):
     guard (non-invariant cross-section, see test_cone_rejected_in_2d_mode)."""
     scene = _scene_with_diel()
     scene.add(gprMax.Domain(p1=(0.02, 0.02, 0.02)))
+    scene.add(gprMax.PMLThickness(thickness=0))
     scene.add(
         gprMax.Cone(
             p1=(0.01, 0.01, INF), p2=(0.01, 0.01, INF), r1=0.002, r2=0.008, material_id="diel"
@@ -164,6 +166,7 @@ def test_cone_rejected_in_2d_mode(monkeypatch, tmp_path, mode):
     scene = _scene_with_diel()
     scene.add(gprMax.DomainMode(mode=mode))
     scene.add(gprMax.Domain(p1=(0.02, 0.02, INF)))
+    scene.add(gprMax.PMLThickness(thickness=0))
     scene.add(
         gprMax.Cone(
             p1=(0.01, 0.01, INF), p2=(0.01, 0.01, INF), r1=0.002, r2=0.008, material_id="diel"
@@ -180,6 +183,7 @@ def test_cone_rejected_in_2d_mode(monkeypatch, tmp_path, mode):
 def test_edge_3d_with_inf_is_rejected(monkeypatch, tmp_path):
     scene = _scene_with_diel()
     scene.add(gprMax.Domain(p1=(0.01, 0.01, 0.01)))
+    scene.add(gprMax.PMLThickness(thickness=0))
     scene.add(gprMax.Edge(p1=(0.005, 0.005, -INF), p2=(0.005, 0.005, INF), material_id="diel"))
 
     with pytest.raises(ValueError, match="2D"):
@@ -227,6 +231,7 @@ def test_edge_rejected_in_tm_when_not_along_invariant_axis(monkeypatch, tmp_path
     scene = _scene_with_diel()
     scene.add(gprMax.DomainMode(mode="TM"))
     scene.add(gprMax.Domain(p1=(0.02, 0.02, INF)))
+    scene.add(gprMax.PMLThickness(thickness=0))
     scene.add(gprMax.Edge(p1=(0.004, 0.0, 0.0), p2=(0.004, 0.02, 0.0), material_id="diel"))
 
     with pytest.raises(ValueError, match="invariant axis"):
@@ -237,6 +242,7 @@ def test_edge_rejected_in_te_when_along_invariant_axis(monkeypatch, tmp_path):
     scene = _scene_with_diel()
     scene.add(gprMax.DomainMode(mode="TE"))
     scene.add(gprMax.Domain(p1=(0.02, 0.02, INF)))
+    scene.add(gprMax.PMLThickness(thickness=0))
     scene.add(gprMax.Edge(p1=(0.004, 0.004, 0.0), p2=(0.004, 0.004, 0.002), material_id="diel"))
 
     with pytest.raises(ValueError, match="invariant axis"):
@@ -252,6 +258,7 @@ def test_plate_3d_with_inf_is_rejected(monkeypatch, tmp_path):
     guard (see test_plate_rejected_in_2d_mode)."""
     scene = _scene_with_diel()
     scene.add(gprMax.Domain(p1=(0.01, 0.01, 0.01)))
+    scene.add(gprMax.PMLThickness(thickness=0))
     scene.add(gprMax.Plate(p1=(INF, INF, 0.005), p2=(INF, INF, 0.005), material_id="diel"))
 
     with pytest.raises(ValueError, match="2D"):
@@ -263,6 +270,7 @@ def test_plate_rejected_in_2d_mode_when_normal_to_invariant_axis(monkeypatch, tm
     scene = _scene_with_diel()
     scene.add(gprMax.DomainMode(mode=mode))
     scene.add(gprMax.Domain(p1=(0.01, 0.01, INF)))
+    scene.add(gprMax.PMLThickness(thickness=0))
     scene.add(gprMax.Plate(p1=(0.002, 0.002, 0), p2=(0.008, 0.008, 0), material_id="diel"))
 
     with pytest.raises(ValueError, match="2D"):

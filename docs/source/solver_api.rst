@@ -1,6 +1,166 @@
 Switching between FDTD and DGTD
 ================================
 
+Switch a scene
+--------------
+
+Try a shared, two-dimensional model before converting a larger simulation.
+This Python script runs both solvers and reads the results. Install gprMax
+and Gmsh, then run it in an empty directory. The domain constructor is
+the only change to the input. Repeat at a second spacing to see how the agreement changes.
+
+Both models launch a z-directed pulse in air and record ``Ez`` 40 mm
+away. The explicit spacing gives both models the same dipole conversion
+and a 20 mm absorbing layer on each active face. A physical time window
+keeps the requested duration fixed. The final sample times can differ.
+
+.. code-block:: python
+
+   from math import inf
+   import gprMax as g
+   import h5py
+   import numpy as np
+
+   def model(domain, *, duration=1e-9, spacing=0.002, **domain_settings):
+       scene = g.Scene()
+       scene.add(domain(p1=(0.160, 0.120, inf), **domain_settings))
+       scene.add(g.DomainMode("TM"))
+       scene.add(g.Discretisation(p1=(spacing,) * 3))
+       scene.add(g.PMLThickness(thickness_m=0.020))
+       scene.add(g.TimeWindow(time=duration))
+       scene.add(g.Waveform(wave_type="ricker", amp=1, freq=3e9, id="pulse"))
+       scene.add(g.HertzianDipole(p1=(0.060, 0.060, inf),
+                                  polarisation="z", waveform_id="pulse"))
+       scene.add(g.Rx(p1=(0.100, 0.060, inf), outputs=["Ez"], id="probe"))
+       return scene
+
+   def probe(path):
+       with h5py.File(path, "r") as out:
+           field = out["rxs/rx1/Ez"]
+           dt = field.attrs["SampleInterval"]
+           times = field.attrs["TimeSampleOffset"] + np.arange(field.size) * dt
+           return times, field[:]
+
+   def compare(spacing, prefix):
+       def run(domain, name):
+           stem = prefix + name
+           g.run(scenes=[model(domain, spacing=spacing)], outputfile=stem,
+                 hide_progress_bars=True)
+           return probe(stem + ".h5")
+
+       t, yee = run(g.Domain, "yee")
+       td, dgtd = run(g.DGTDDomain, "dgtd")
+       keep = (td[0] <= t) & (t <= td[-1])
+       diff = yee[keep] - np.interp(t[keep], td, dgtd)
+       return np.linalg.norm(diff) / np.linalg.norm(yee[keep])
+
+   print("4 mm relative L2 difference", compare(0.004, "coarse_"))
+   print("2 mm relative L2 difference", compare(0.002, ""))
+
+**Check the comparison.** Inspect ``coarse_yee.h5`` and ``coarse_dgtd.h5``
+for the 4 mm run, then ``yee.h5`` and ``dgtd.h5`` for the 2 mm run.
+The layers stay 20 mm thick while the spacing halves.
+A CPU run gave relative differences of 0.0094 and 0.0024 respectively.
+The decrease shows closer agreement at this probe as the two
+meshes are refined. It does not measure either solver's absolute error.
+The interpolation uses only the shared time interval. A zero reference
+trace makes this relative measure undefined. Check the active components
+and extend the window if the wave has yet to reach the probe.
+
+What to check before changing the domain
+----------------------------------------
+
+Call ``scene.validate()`` on both versions. Examine the effective spacing,
+PML and ignored options. Preview checks the declarations. Source placement,
+material interfaces and the actual port boundaries can still fail during a
+build. Run a small model through output before starting a scan.
+
+.. list-table:: Changes that affect a shared model
+   :header-rows: 1
+   :widths: 25 38 37
+
+   * - Input
+     - What can change
+     - Portable choice
+   * - A one-cell finite thickness
+     - Yee can infer a 2D model. DGTD treats finite bounds as 3D.
+     - Use ``inf`` along the invariant axis and set TM or TE explicitly.
+   * - No ``Discretisation``
+     - Yee infers spacing and defaults to a ten-cell PML. Native DGTD
+       defaults to a closed box. Dipole strength conventions also change.
+     - Give all three spacings and specify the absorbing layers.
+   * - A PML count without a spacing
+     - A Yee count and a count of median DGTD mesh edges can give
+       different depths. The DGTD layers may fill the entire domain.
+     - Supply the spacing or specify depths in metres that fit the grid.
+   * - Current outputs without a spacing
+     - A Yee cell defines a current loop. A DGTD mesh supplies no
+       unique rectangular loop.
+     - Specify the reference spacing for both solvers. In a native
+       DGTD model give ``Rx`` explicit ``current_loop`` dimensions.
+   * - Metric PML on an anisotropic grid
+     - Yee requires whole-cell depths on active faces. Both solvers
+       disregard invariant and symmetry faces.
+     - Use a scalar that fits every active spacing or six depths in
+       the order x0, y0, z0, xmax, ymax, zmax.
+   * - Sampled input without a time axis
+     - A list of amplitudes can have the wrong length on the new clock.
+       A file without times can move a pulse even when both runs succeed.
+     - Give ``Waveform`` its ``user_time`` array in seconds. For
+       ``ExcitationFile`` use an explicit leading ``time`` column in seconds.
+   * - A line of receivers
+     - DGTD preview rejects a positive invariant step, an implicit
+       step on a varying axis or an infinite active endpoint.
+     - Use finite active endpoints and positive steps on varying axes.
+       For a line along x use ``dl=(dx, 0, 0)`` with fixed y and z.
+   * - A dipole on a material interface
+     - A valid Yee edge can correspond to an ambiguous DGTD point.
+     - Put the source strictly inside one material and away from the PML.
+   * - An eigenmode port
+     - A truncated Yee aperture can have endpoints away from physical walls.
+       A closed DGTD aperture needs identifiable rims.
+     - Span real walls or design an open aperture with full verification
+       and clearance for the larger windows.
+   * - A closed radiation surface
+     - A point source on or outside the surface invalidates a closed
+       antenna measurement. The solvers check the source position.
+     - Enclose each radiator and keep the integration surface in a
+       homogeneous source-free region.
+
+Keep a measured pulse on the same clock
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Suppose a measurement contains one sample every 2 ps. Use the measured
+times even if the number of values happens to match the current model.
+The peak in this example stays at 6 ps on either solver's input time
+axis. The sampled fields can still differ if the time step is too large
+to resolve the pulse.
+
+.. code-block:: python
+
+   import gprMax as g
+   import numpy as np
+
+   samples = np.array([0.0, 0.1, 0.5, 1.0, 0.5, 0.1, 0.0])
+   seconds = np.arange(samples.size) * 2e-12
+   pulse = g.Waveform(wave_type="user", id="measured",
+                      user_values=samples, user_time=seconds)
+
+   # An equivalent input for ExcitationFile
+   np.savetxt("pulse.txt", np.column_stack((seconds, samples)),
+              header="time measured", comments="")
+
+Add either ``pulse`` or ``g.ExcitationFile(filepath="pulse.txt")`` to
+the scene and refer to ``waveform_id="measured"`` on the source. Specify
+a design frequency for mesh sizing when the signal has no analytic band.
+Without times, a file is padded or truncated to the simulation clock.
+A ``user_values`` array without times must match the number of samples
+exactly. Neither convention preserves the pulse duration across changes
+in step size.
+
+Use the :download:`API comparison table <_includes/solver_api.csv>` for
+the accepted parameters and restrictions in 3D, 2D and coupled models.
+
 .. _solver-sphere-comparison:
 
 Which solver would you use for a metal sphere?
@@ -171,61 +331,6 @@ on ARM Linux skips this dependency. If Gmsh is missing, FDTD still runs.
 Starting a model with ``DGTDDomain`` or ``SubGridDGTD`` raises an
 ``ImportError`` with installation instructions.
 
-Switch a scene
---------------
-
-Choose the domain when building the scene. For the shared subset of the
-Python API, a single change selects the solver. Keep geometry, physical
-inputs, receivers and output requests on the scene.
-
-.. code-block:: python
-
-    from math import inf
-    import gprMax as g
-
-    def model(domain, *, duration=1e-9, **domain_settings):
-        scene = g.Scene()
-        scene.add(domain(p1=(0.160, 0.120, inf), **domain_settings))
-        scene.add(g.DomainMode("TM"))
-        scene.add(g.Discretisation(p1=(0.002,) * 3))
-        scene.add(g.PMLThickness(thickness=10))
-        scene.add(g.TimeWindow(time=duration))
-        scene.add(g.Waveform(wave_type="ricker", amp=1, freq=3e9, id="pulse"))
-        scene.add(g.HertzianDipole(p1=(0.060, 0.060, inf),
-                                   polarisation="z", waveform_id="pulse"))
-        scene.add(g.Rx(p1=(0.100, 0.060, inf), outputs=["Ez"], id="probe"))
-        return scene
-
-    g.run(scenes=[model(g.Domain)], outputfile="yee")
-    g.run(scenes=[model(g.DGTDDomain)], outputfile="dgtd")
-
-Both runs write the same receiver component. Each solver chooses its own
-time step, so compare the samples at common times. Here we interpolate the
-DGTD trace onto the Yee sample times within the overlap.
-
-.. code-block:: python
-
-    import h5py
-    import numpy as np
-
-    def probe(path):
-        with h5py.File(path, "r") as out:
-            field = out["rxs/rx1/Ez"]
-            dt = field.attrs["SampleInterval"]
-            times = field.attrs["TimeSampleOffset"] + np.arange(field.size) * dt
-            return times, field[:]
-
-    t, yee = probe("yee.h5")
-    td, dgtd = probe("dgtd.h5")
-    keep = (td[0] <= t) & (t <= td[-1])
-    diff = yee[keep] - np.interp(t[keep], td, dgtd)
-    print("Relative L2 difference", np.linalg.norm(diff) / np.linalg.norm(yee[keep]))
-
-See the :download:`API comparison table <_includes/solver_api.csv>` for
-each public name, its counterpart, accepted parameters and restrictions
-in 3D, 2D and a coupled Yee model. The table describes input support.
-Compare accuracy and convergence separately for each solver.
-
 What happens to each command?
 ------------------------------
 
@@ -335,7 +440,10 @@ Shared units and defaults
   waveform contributes four times its frequency. When no band is available
   a warning gives the nominal free-space frequency used for sizing.
   Geometry remains conformal.
-* The default PML has ten cells on each active, unsymmetrized face.
+* On Yee and on DGTD with a reference spacing, the default PML has ten
+  cells on each active, unsymmetrized face. Without a reference spacing,
+  standalone DGTD defaults to zero PML thickness. An explicit count then
+  measures median mesh edge lengths.
   ``PMLThickness`` converts counts to physical depth per axis using the
   reference spacing. DGTD uses Cartesian UPML within the domain. Set zero
   thickness for a closed PEC domain. A simple unnamed scene-level
@@ -528,8 +636,8 @@ independent input medium from geometry it replaces. See
 backend limits and for CAD geometry support.
 
 From a source checkout, run
-``python -m examples.features.eigenmode_ports.matched_contact`` or download
-:download:`matched_contact.py <../../examples/features/eigenmode_ports/matched_contact.py>`
+``python -m examples.features.eigenmode_ports.matched_contact.matched_contact`` or download
+:download:`matched_contact.py <../../examples/features/eigenmode_ports/matched_contact/matched_contact.py>`
 to compare the two solvers on a dielectric-filled parallel-plate input
 guide. The script puts the input port first at an air-to-dielectric cut
 and then at the exterior face. It compares both results with the analytic

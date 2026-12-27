@@ -673,6 +673,7 @@ class AbsorptionReference:
                     self._source_samples,
                     self.frequencies,
                     source_dt,
+                    time_offset=getattr(self, "_source_time_offset", 0.0),
                     window=source_window,
                 ),
                 dtype=self.complex_dtype,
@@ -910,16 +911,29 @@ class SARMonitor(AbsorptionReference):
         self.edge_flat_indices = {}
         self.cell_edge_indices = {}
         self.edge_coordinates = {}
+        shape = (grid.nx + 1, grid.ny + 1, grid.nz + 1)
+        stride = np.prod(shape)
+        origins = np.ravel_multi_index(self.sampling_cells.T, shape)
+        system = getattr(grid, "impedance_surfaces", None)
         for component, offsets in self.edge_offsets.items():
-            expanded = (self.sampling_cells[:, np.newaxis, :] + offsets[np.newaxis, :, :]).reshape(
-                -1, 3
-            )
-            unique, inverse = np.unique(expanded, axis=0, return_inverse=True)
-            self.edge_coordinates[component] = np.asarray(unique, dtype=np.int32)
-            self.edge_flat_indices[component] = np.asarray(
-                np.ravel_multi_index(unique.T, (grid.nx + 1, grid.ny + 1, grid.nz + 1)),
-                dtype=np.int64,
-            )
+            addresses = origins[:, np.newaxis] + np.ravel_multi_index(offsets.T, shape)
+            # Two cells may share a coordinate but see opposite sides of a
+            # sheet. Resolve their traces before deduplicating samples.
+            if getattr(system, "split", None) is not None:
+                from gprMax.impedance_outputs import resolve_absorption_edges
+
+                resolve_absorption_edges(system, component, offsets, addresses, shape)
+            unique, inverse = np.unique(addresses, return_inverse=True)
+            unique = np.asarray(unique, dtype=np.int64)
+            count = np.searchsorted(unique, stride)
+            primary = unique[:count]
+            self.edge_coordinates[component] = np.asarray(
+                np.unravel_index(primary, shape), dtype=np.int32
+            ).T
+            self.edge_flat_indices[component] = primary
+            if count < unique.size:
+                unique[count:] -= stride
+                self.edge_flat_indices[component + "_extra"] = unique[count:]
             self.cell_edge_indices[component] = inverse.reshape(self.sampling_cells.shape[0], 4)
         self.cell_material_loss = _material_loss_conductivity(
             grid, self.cell_material_ids, self.frequencies
@@ -1063,7 +1077,12 @@ class SARMonitor(AbsorptionReference):
         multiplier = self.device_sampling_multiplier(iteration)
         fields = {"Ex": Ex, "Ey": Ey, "Ez": Ez}
         for component, indices in self.edge_flat_indices.items():
-            flat = np.ascontiguousarray(fields[component], dtype=self.real_dtype).ravel()
+            field = (
+                self.grid.impedance_surfaces.split.extra_e
+                if component.endswith("_extra")
+                else fields[component]
+            )
+            flat = np.ascontiguousarray(field, dtype=self.real_dtype).ravel()
             if _accumulate_sparse_dft is not None:
                 _accumulate_sparse_dft(
                     self.nthreads,
@@ -1138,7 +1157,11 @@ class SARMonitor(AbsorptionReference):
         else:
             for component in getattr(self, "edge_offsets", EDGE_OFFSETS):
                 edge_indices = self.cell_edge_indices[component]
-                cell_field = np.mean(self.accumulators[component][:, edge_indices], axis=2)
+                dft = self.accumulators[component]
+                extra = self.accumulators.get(component + "_extra")
+                if extra is not None:
+                    dft = np.concatenate((dft, extra), axis=1)
+                cell_field = np.mean(dft[:, edge_indices], axis=2)
                 loss = self.cell_material_loss
                 if loss.ndim == 3:
                     loss = loss["xyz".index(component[1])]

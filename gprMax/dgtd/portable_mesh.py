@@ -52,13 +52,8 @@ def _prepare_pml(scene, region, spacing, invariant_axis):
     Profiles([o for o in objects if isinstance(o, (PMLFormulation, PMLCFS))])
     declaration = declarations[0] if declarations else PMLThickness(thickness=10)
     widths = _physical_thickness(declaration, spacing)
-    if invariant_axis is not None:
-        widths[invariant_axis::3] = 0
-    for obj in objects:
-        if isinstance(obj, SymmetryBoundary):
-            face = obj.kwargs.get("face")
-            if face in obj.VALID_FACES:
-                widths[obj.VALID_FACES.index(face)] = 0
+    symmetry = (o.kwargs.get("face") for o in objects if isinstance(o, SymmetryBoundary))
+    widths[declaration.disabled_indices(invariant_axis, symmetry)] = 0
 
     extent = np.subtract(region.p2, region.p1)
     if np.any(widths[:3] + widths[3:] >= extent):

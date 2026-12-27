@@ -771,6 +771,12 @@ def _validate_ntff_subgrid_enclosure(model, compiled_surfaces) -> None:
             _check_subgrid_bounds(surface_id, lower, upper, *box)
 
 
+def active_yee_drive(source, waveforms):
+    """A bound study case may disable a drive or select a different waveform."""
+    wave = waveforms.get(getattr(source, "waveformID", None), getattr(source, "waveform", None))
+    return getattr(source, "study_scale", 1.0) != 0 and getattr(wave, "amp", 1.0) != 0
+
+
 def validate_ntff_source_enclosure(model, grid) -> None:
     """Require every active NTFF monitor to enclose impressed sources.
 
@@ -802,23 +808,21 @@ def validate_ntff_source_enclosure(model, grid) -> None:
             region = grid.dgtd_region
             lo, hi = link.lo * grid.dl, link.hi * grid.dl
             _check_subgrid_bounds(monitor.name, lower, upper, region.id, lo, hi)
-            # A disjoint closed monitor cannot contain any native DG drive.
-            # These sources never appear in the Yee source lists below.
-            if not external and not open_faces and not _boxes_overlap(lower, upper, lo, hi):
-                from gprMax.dgtd.plane_wave import PLANE_WAVES
-                from gprMax.user_objects import cmds_multiuse as multi
+            from gprMax.dgtd.radiation_sources import active_drives, has_external_drive
 
-                drives = (
-                    *PLANE_WAVES,
-                    multi.HertzianDipole,
-                    multi.MagneticDipole,
-                    multi.VoltageSource,
-                    multi.TransmissionLine,
-                    multi.NetworkExcitation,
-                    multi.EigenmodeExcitation,
+            waveforms = {w.ID: w for w in grid.waveforms}
+            if getattr(monitor, "associated_plane_wave", None) is not None:
+                monitor.single_source = len(grid.discreteplanewaves) == 1 and not has_external_drive(
+                    grid, waveforms, host_monitor=True
                 )
+                if monitor.requests_rcs and not monitor.single_source:
+                    raise ValueError(
+                        "Coupled RCS requires one enclosed TF/SF source and no other excitation"
+                    )
+            # Native sources do not appear in the Yee source lists below.
+            if not external and not open_faces and not _boxes_overlap(lower, upper, lo, hi):
                 children = getattr(grid, "dgtd_case_children", region.runtime_children)
-                if any(isinstance(obj, drives) for obj in children):
+                if any(active_drives(children, waveforms, include_planes=True)):
                     raise ValueError(
                         f"NTFF monitor {monitor.name!r} must enclose driven DGTD subgrid {region.id!r}."
                     )
@@ -827,8 +831,11 @@ def validate_ntff_source_enclosure(model, grid) -> None:
         offenders = []
         for source_grid in (model.G, *model.subgrids):
             grid_name = "main grid" if source_grid is model.G else f"subgrid {source_grid.name!r}"
+            waveforms = {w.ID: w for w in getattr(source_grid, "waveforms", ())}
             for collection_name, field_prefix in source_groups:
                 for source in getattr(source_grid, collection_name, ()):
+                    if not active_yee_drive(source, waveforms):
+                        continue
                     component = f"{field_prefix}{source.polarisation}"
                     local_position = np.asarray(source.coord, dtype=np.float64) + np.asarray(
                         COMPONENT_OFFSETS[component], dtype=np.float64
@@ -852,7 +859,7 @@ def validate_ntff_source_enclosure(model, grid) -> None:
                         )
 
             for source in getattr(source_grid, "networkterminals", ()):
-                if not source.excited:
+                if not source.excited or not active_yee_drive(source, waveforms):
                     continue
                 component = f"E{source.polarisation}"
                 local_position = np.asarray(source.coord, dtype=np.float64) + np.asarray(
@@ -2788,6 +2795,7 @@ def compile_ntff_outputs(model, grid) -> Optional[NTFFCompiledOutputs]:
         )
         monitor.managed_output = True
         grid.ntff_monitors.append(monitor)
+        monitor.requests_rcs = any("rcs" in request.outputs for request in related)
         writer.frequency_monitors[transform_id] = monitor
 
     for owner in getattr(grid, "ksir_request_owners", {}).values():

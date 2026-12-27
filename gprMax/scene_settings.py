@@ -105,6 +105,12 @@ def _note_options(report, objects, dg, spacing=None, prefix="", *, axis=None, dt
     arrays = 0
     for obj in objects:
         opts = getattr(obj, "kwargs", {})
+        if isinstance(obj, multi.Waveform) and "user_values" in opts and "user_time" not in opts:
+            report.record(
+                f"{prefix}Waveform[{opts.get('id')}].user_time",
+                "simulation time step. Supply user_time in seconds to preserve pulse timing across solvers",
+                automatic=True,
+            )
         if isinstance(obj, multi.RxArray):
             from .receiver_preview import note_array
 
@@ -172,14 +178,23 @@ def _note_options(report, objects, dg, spacing=None, prefix="", *, axis=None, dt
                         f"{prefix}EigenmodeExcitation.{field_name} "
                         "(use EigenmodePort.anchors or EigenmodeBand.frequencies)"
                     )
+        if isinstance(obj, multi.Rx):
+            if not dg and obj.current_loop is not None:
+                raise ValueError(
+                    "Rx current_loop is only available on DGTD meshes. To share a Yee current "
+                    "probe with standalone DGTD, omit current_loop and specify Discretisation."
+                )
+            if dg:
+                from .dgtd.current_loop import loop_size
+
+                fields = obj.outputs if obj.outputs is not None else ()
+                lengths = loop_size(obj, fields, reference_spacing=spacing)
+                if lengths is not None and obj.current_loop is None:
+                    report.record(prefix + "Rx.current_loop", f"{spacing} m, Yee edge centred", automatic=True)
         if not dg:
             continue
         if isinstance(obj, multi.DiscretePlaneWaveAngles) and "max_angle_diff" in opts:
             report.ignore(f"{prefix}DiscretePlaneWaveAngles.max_angle_diff (exact incidence on DGTD)")
-        if spacing is not None and isinstance(obj, multi.Rx) and obj.current_loop is None and any(
-            k in ("Ix", "Iy", "Iz") for k in (obj.outputs if obj.outputs is not None else ())
-        ):
-            report.record("Rx.current_loop", f"{spacing} m, Yee edge centred", automatic=True)
         if isinstance(obj, (multi.HertzianDipole, multi.MagneticDipole)):
             report.record(
                 prefix + "Dipole units",
@@ -291,20 +306,24 @@ def _note_boundaries(report, objects, dg, axis, default_thickness, spacing, *, g
     if len(thicknesses) > 1:
         raise ValueError("Specify only one PML thickness across the scene and domain")
     thickness = thicknesses[0] if thicknesses else single.PMLThickness(0 if dg and spacing is None else 10)
+    symmetry = (o.kwargs.get("face") for o in objects if isinstance(o, multi.SymmetryBoundary))
+    disabled = thickness.disabled_indices(axis, symmetry)
     if dg and thickness.thickness_m is not None:
         widths = list(thickness.thickness_m)
         units = "m"
     else:
-        values = thickness.validated_counts(spacing)
+        values = thickness.validated_counts(spacing, disabled=disabled)
         widths = list(np.broadcast_to(values, (6,)))
         units = "median mesh edges" if dg else "cells"
-    if axis is not None:
-        widths[axis] = widths[axis + 3] = 0
-    for obj in objects:
-        if isinstance(obj, multi.SymmetryBoundary):
-            face = obj.kwargs.get("face")
-            if face in obj.VALID_FACES:
-                widths[obj.VALID_FACES.index(face)] = 0
+    for i in disabled:
+        widths[i] = 0
+    if dg and spacing is None and thickness.thickness_m is None and any(widths):
+        report.record(
+            "PML depth per count",
+            "median edge length after meshing. Use thickness_m in metres or provide "
+            "Discretisation to fix the physical depth before meshing",
+            automatic=True,
+        )
     if grid_counts is not None and any(
         widths[i] + widths[i + 3] >= count for i, count in enumerate(grid_counts)
     ):

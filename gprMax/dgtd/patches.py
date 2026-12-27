@@ -7,7 +7,9 @@ from types import SimpleNamespace
 def attach_regions(grid, regions, backend, objects, host_mode):
     """Keep the original single-region grid API for the first region."""
     grid.dgtd_extra = []
-    for index, region in enumerate(regions):
+    # The current region changes as each runtime is bound. Keep all declarations visible.
+    grid.dgtd_regions = tuple(regions)
+    for index, region in enumerate(grid.dgtd_regions):
         owner = grid if index == 0 else SimpleNamespace()
         region.attach(owner, backend, objects, host_mode=host_mode)
         if index:

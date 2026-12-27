@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 import gprMax as g
-from examples.features.subgrids.dgtd_layers import scene
+from examples.dgtd_subgrid.layers.dgtd_layers import scene
 from gprMax.cython.yee_cell_build import build_electric_components, build_magnetic_components
 from gprMax.dgtd import _RegionSpec
 from gprMax.dgtd.backends import OpenMP

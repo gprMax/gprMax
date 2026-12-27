@@ -61,7 +61,7 @@ between the subgrid and the main-grid boundary/PML.
 
     yee_scene.add(g.TimeStepStabilityFactor(f=0.5))
     subgrid = g.SubGridDGTD(id="inclusion")
-    subgrid.add(g.GmshGeometry("examples/features/subgrids/dgtd_sphere.geo",
+    subgrid.add(g.GmshGeometry("examples/dgtd_subgrid/dielectric_sphere/dgtd_sphere.geo",
                              length_scale=1e-3))
     subgrid.add(g.Material(id="dielectric", er=4, mr=1, se=0, sm=0))
     subgrid.add(g.DGTDMesh(preset="normal", max_frequency=18e9, match_yee=True))
@@ -166,7 +166,7 @@ In a coupled model the Yee host owns the exterior PML.
 Horn antenna verification
 """""""""""""""""""""""""
 
-The standalone driver in ``testing/dgtd/horn/run_dgtd.py`` defines a
+The standalone driver in ``examples/dgtd/horn/run_dgtd.py`` defines a
 22.86 × 10.16 mm air-filled rectangular feed and a 30 mm linear flare ending
 at a 42 × 32 mm aperture. The dominant mode propagates along +z,
 with its E-plane in yz and H-plane in xz. The DGTD eigenmode port solves the aperture on its triangular mesh
@@ -176,16 +176,16 @@ store complex feed reflection from 8 to 12 GHz and full-sphere patterns at
 
 .. code-block:: console
 
-    python testing/dgtd/horn/run_dgtd.py --gpu 0 --output runs/horn
-    python -m examples.features.subgrids.dgtd_horn --gpu 0 --hybrid --output horn_five_band_hybrid
-    python testing/dgtd/horn/run_fdtd.py --gpu 0 --output runs/horn
+    python examples/dgtd/horn/run_dgtd.py --gpu 0 --output runs/horn
+    python -m examples.dgtd_subgrid.horn.dgtd_horn --gpu 0 --hybrid --output horn_five_band_hybrid
+    python examples/dgtd/horn/run_fdtd.py --gpu 0 --output runs/horn
 
 On Apple Silicon, run the standalone and embedded DGTD horns with Metal.
 
 .. code-block:: console
 
-    python -m examples.features.subgrids.dgtd_horn --metal --output horn_metal
-    python -m examples.features.subgrids.dgtd_horn --hybrid --metal --output horn_hybrid_metal
+    python -m examples.dgtd_subgrid.horn.dgtd_horn --metal --output horn_metal
+    python -m examples.dgtd_subgrid.horn.dgtd_horn --hybrid --metal --output horn_hybrid_metal
 
 The standalone and embedded models fit the PEC walls with Gmsh triangles.
 The embedded model couples the DG air box to a 2 mm Yee host. The full Yee
@@ -198,7 +198,7 @@ matter when comparing a deep reflection minimum or a rear radiation null.
 The COMSOL RF reference uses quadratic Nédélec fields, cubic geometry
 and a spherical PML. Adaptive refinement at 8.4 GHz sets the mesh for
 the ten-frequency sweep. The comparison uses absolute directivity and
-the common feed reference plane. See ``testing/dgtd/horn`` for the 5°
+the common feed reference plane. See ``examples/dgtd/horn`` for the 5°
 cuts, complex reflection, mesh checks and solve times.
 
 Setting up a DGTD subgrid
@@ -310,7 +310,7 @@ minimum signed inverse condition number of the tetrahedra before and
 after volume optimization.
 
 Preview an interface-matched mesh in Gmsh with
-``python -m examples.features.subgrids.dgtd_sphere --match-yee --geometry-only --output sphere``,
+``python -m examples.dgtd_subgrid.dielectric_sphere.dgtd_sphere --match-yee --geometry-only --output sphere``,
 then open ``sphere.dgtd.msh``. Run the example on CUDA with
-``python -m examples.features.subgrids.dgtd_sphere --gpu 0 --order 4``.
+``python -m examples.dgtd_subgrid.dielectric_sphere.dgtd_sphere --gpu 0 --order 4``.
 Replace ``--gpu 0`` with ``--metal`` for Apple Silicon or omit it for OpenMP.

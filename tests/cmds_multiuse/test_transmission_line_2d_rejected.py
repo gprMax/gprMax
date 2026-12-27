@@ -54,6 +54,7 @@ def test_transmission_line_rejected_in_2d_mode(tmp_path, mode, polarisation):
     scene = _base_scene()
     scene.add(gprMax.DomainMode(mode=mode))
     scene.add(gprMax.Domain(p1=(0.02, 0.02, INF)))
+    scene.add(gprMax.PMLThickness(thickness=0))
     scene.add(
         gprMax.TransmissionLine(
             polarisation=polarisation, p1=(0.01, 0.01, 0.0), resistance=50, waveform_id="w"

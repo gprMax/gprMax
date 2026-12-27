@@ -3,7 +3,7 @@
 For routine development and the standard CPU CI selection:
 
 ```sh
-python -m pytest tests/impedance_surfaces tests/test_virtual_waveguide_impedance.py -m "not slow and not gpu" --durations=20
+python -m pytest tests/impedance_surfaces tests/eigenmode/ports/test_virtual_waveguide_impedance.py -m "not slow and not gpu" --durations=20
 ```
 
 On a CUDA host, compare the CPU and CUDA field traces and complex modal
@@ -37,7 +37,7 @@ tolerances throughout the run.
 For the complete validation, including every parameter combination:
 
 ```sh
-python -m pytest tests/impedance_surfaces tests/test_virtual_waveguide_impedance.py --durations=20
+python -m pytest tests/impedance_surfaces tests/eigenmode/ports/test_virtual_waveguide_impedance.py --durations=20
 ```
 
 The `slow` selection retains the full copper-waveguide validation, the
@@ -50,7 +50,7 @@ all three surface laws across the appropriate matrices. Unfiltered runs
 still execute every case. No physical observation windows are shortened.
 
 The lossy/dispersive virtual-guide comparisons in
-`tests/test_virtual_waveguide_impedance.py` also keep their extra rotated
+`tests/eigenmode/ports/test_virtual_waveguide_impedance.py` also keep their extra rotated
 MRIPML cases under `slow`; routine cases retain all four host laws in both
 precisions, plus reduced TE/TM and active-source comparisons.
 

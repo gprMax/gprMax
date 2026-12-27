@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 @contextmanager
 def progress(steps, *, pilot=None):
     """Count completed samples on the output clock, including t=0."""
-    if pilot is not None or not config.sim_config.general.get("progressbars", False):
+    if pilot is not None or not getattr(config.sim_config, "general", {}).get("progressbars", False):
         yield None
         return
     with tqdm(

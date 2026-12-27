@@ -9,7 +9,7 @@ accelerator environment failures** in 715 seconds. All selected CPU checks passe
 The exact selection was:
 
 ```text
-python -m pytest tests/impedance_surfaces tests/pml tests/test_virtual_waveguide_impedance.py tests/test_virtual_waveguide_coupling.py tests/test_virtual_waveguide_integration.py tests/cmds_multiuse/test_virtual_waveguide_commands.py tests/cmds_multiuse/test_eigenmode_source_2d.py tests/fdfd_eigenmode_solver --ignore=tests/pml/test_opencl_pml_geometry_fixed.py --ignore=tests/pml/test_opencl_pml_range_solve.py --ignore=tests/fdfd_eigenmode_solver/test_virtual_waveguide_device.py -k "not device" -q --basetemp=.pytest_cache/sibc-regression
+python -m pytest tests/impedance_surfaces tests/pml tests/eigenmode/ports/test_virtual_waveguide_impedance.py tests/eigenmode/ports/test_virtual_waveguide_coupling.py tests/eigenmode/ports/test_virtual_waveguide_integration.py tests/cmds_multiuse/test_virtual_waveguide_commands.py tests/cmds_multiuse/test_eigenmode_source_2d.py tests/fdfd_eigenmode_solver --ignore=tests/pml/test_opencl_pml_geometry_fixed.py --ignore=tests/pml/test_opencl_pml_range_solve.py --ignore=tests/fdfd_eigenmode_solver/test_virtual_waveguide_device.py -k "not device" -q --basetemp=.pytest_cache/sibc-regression
 ```
 
 - The 12 skips require MPI and parallel HDF5, unavailable in this environment.
@@ -45,8 +45,8 @@ Both guide examples ran for their default 1,200 steps. The current commands
 use the inline matched port.
 
 ```text
-python examples/features/impedance_surface/matched_port_2d.py --mode TM --wall pmc
-python examples/features/impedance_surface/matched_port_2d.py --mode TE --wall foster
+python examples/features/impedance_surface/matched_port_2d/matched_port_2d.py --mode TM --wall pmc
+python examples/features/impedance_surface/matched_port_2d/matched_port_2d.py --mode TE --wall foster
 ```
 
 The separate analytical instability reproduction also passed:
@@ -70,7 +70,7 @@ After applying the repository's Black/isort settings, **270 tests passed** in
 212 seconds with this selection:
 
 ```text
-python -m pytest tests/impedance_surfaces/test_2d_sibc.py tests/impedance_surfaces/test_automatic_timestep.py tests/impedance_surfaces/test_pmc_api.py tests/impedance_surfaces/test_legacy_pmc_warning.py tests/pml/test_profile_guard.py tests/test_virtual_waveguide_impedance.py tests/fdfd_eigenmode_solver/test_fdfd_1d_mode_solver.py -q
+python -m pytest tests/impedance_surfaces/test_2d_sibc.py tests/impedance_surfaces/test_automatic_timestep.py tests/impedance_surfaces/test_pmc_api.py tests/impedance_surfaces/test_legacy_pmc_warning.py tests/pml/test_profile_guard.py tests/eigenmode/ports/test_virtual_waveguide_impedance.py tests/fdfd_eigenmode_solver/test_fdfd_1d_mode_solver.py -q
 ```
 
 All applicable staged pre-commit hooks passed: whitespace, end-of-file,

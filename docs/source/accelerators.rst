@@ -392,8 +392,8 @@ a checkout, install the Metal extra. The standard installation includes Gmsh.
 .. code-block:: console
 
     $ python -m pip install -e ".[metal]"
-    $ python -m examples.features.subgrids.dgtd_horn --metal --output horn_metal
-    $ python -m examples.features.subgrids.dgtd_sphere --metal --output sphere_metal
+    $ python -m examples.dgtd_subgrid.horn.dgtd_horn --metal --output horn_metal
+    $ python -m examples.dgtd_subgrid.dielectric_sphere.dgtd_sphere --metal --output sphere_metal
 
 In Python, use ``gprMax.run(..., metal=True)`` for a
 :ref:`standalone domain <dgtd-domain-metal>` or a

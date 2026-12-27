@@ -13,6 +13,83 @@ DEVICES = ["cpu", *[pytest.param(b, marks=pytest.mark.gpu) for b in ("cuda", "me
 
 
 @pytest.mark.parametrize("backend", DEVICES)
+@pytest.mark.parametrize("mode,axis", [("TM", 0), ("TE", 1), ("3D", 2)])
+def test_absorption_samples_only_the_incident_sector(tmp_path, request, backend, mode, axis):
+    """The tagged high side should match its own wall without any receivers."""
+    options = backend_options(request, backend, "single")
+
+    def solve(name, high, plate):
+        scene = _wall(mode, axis, high, plate, tag="target", receivers=False)
+        scene.add(g.MaterialDensity(density=1000, material_ids="host"))
+        for monitor, output in ((g.SAR, "loss"), (g.Radiometry, "power")):
+            scene.add(monitor(frequencies=(14e9,), waveform_id="pulse", tags="target", id=output))
+        g.run(
+            scenes=[scene], outputfile=tmp_path / name,
+            hide_progress_bars=True, log_level=50, **options,
+        )
+        with h5py.File(tmp_path / f"{name}.h5") as result:
+            sar, power = result["sar/loss"], result["radiometry/power"]
+            assert sar["valid"][0] and power["valid"][0]
+            adjacent = sar["cell_indices"][:, axis] == 12
+            values = sar["sar"][0, adjacent]
+            np.testing.assert_allclose(
+                power["absorbed_power_density"][0, adjacent], 1000 * values, rtol=1e-6,
+            )
+            return values
+
+    reference = solve("volume", high=True, plate=False)
+    lit = solve("lit", high=True, plate=True)
+    dark = solve("dark", high=False, plate=True)
+    peak = np.max(reference)
+    assert peak > 0
+    np.testing.assert_allclose(lit, reference, atol=2e-5 * peak, rtol=2e-5)
+    assert np.max(dark) < 1e-10 * peak
+
+
+@pytest.mark.parametrize("high", [False, True])
+def test_absorption_at_diagonal_impedance_contact(tmp_path, high):
+    """Two disconnected lossy cells share the same geometric Ez coordinate."""
+    scene = g.Scene()
+    source = 0.015 if high else 0.005
+    for obj in (
+        g.Domain((0.020, 0.020, np.inf)), g.Discretisation((0.001,) * 3), g.DomainMode("TM"),
+        g.TimeWindow(iterations=160), g.OMPThreads(1), g.PMLThickness(0),
+        g.SurfaceImpedance(id="wall", resistance=300, plot_fit=False),
+        g.Waveform(wave_type="ricker", amp=1, freq=16e9, id="pulse"),
+        g.Material(id="host", er=1.5, mr=1, se=0.05, sm=0),
+        g.MaterialDensity(density=1000, material_ids="host"),
+        g.Box(p1=(0, 0, 0), p2=(0.020, 0.020, np.inf), material_id="pec"),
+        g.Box(p1=(0.001, 0.001, 0), p2=(0.010, 0.010, np.inf), material_id="host", tag="target"),
+        g.Box(p1=(0.010, 0.010, 0), p2=(0.019, 0.019, np.inf), material_id="host", tag="target"),
+        g.Box(p1=(0.001, 0.010, 0), p2=(0.010, 0.019, np.inf), material_id="wall"),
+        g.Box(p1=(0.010, 0.001, 0), p2=(0.019, 0.010, np.inf), material_id="wall"),
+        g.HertzianDipole((source, source, np.inf), "z", "pulse"),
+        g.Rx(p1=(0.010, 0.010, np.inf), outputs=["Ez"]),
+        g.SAR(frequencies=(14e9,), waveform_id="pulse", tags="target", id="loss"),
+        g.Radiometry(frequencies=(14e9,), waveform_id="pulse", tags="target", id="power"),
+    ):
+        scene.add(obj)
+    g.run(
+        scenes=[scene], outputfile=tmp_path / "diagonal",
+        cpu_precision="double", hide_progress_bars=True, log_level=50,
+    )
+    with h5py.File(tmp_path / "diagonal.h5") as result:
+        primary = result["rxs/rx1/Ez"]
+        secondary = result[primary.attrs["ExtraTraces"]]
+        traces = np.column_stack((primary[:], secondary[:]))
+        assert np.max(abs(traces[:, int(high)])) > 0
+        assert np.max(abs(traces[:, int(not high)])) == 0
+        for group, quantity in (("sar/loss", "sar"), ("radiometry/power", "absorbed_power_density")):
+            output = result[group]
+            assert output["valid"][0]
+            x, y = output["cell_indices"][:, :2].T
+            corner = (x == y) & ((x == 9) | (x == 10))
+            values = output[quantity][0, corner]
+            assert values[int(high)] > 0
+            assert values[int(not high)] == 0
+
+
+@pytest.mark.parametrize("backend", DEVICES)
 @pytest.mark.parametrize("high", [False, True])
 def test_snapshot_and_receiver_keep_both_sides(tmp_path, request, backend, high):
     options = backend_options(request, backend, "single")
@@ -54,9 +131,10 @@ def test_snapshot_and_receiver_keep_both_sides(tmp_path, request, backend, high)
 
 
 def test_four_regions_at_a_sheet_crossing(tmp_path):
-    scene = _wall("TM", 0, True, True, steps=80)
+    scene = _wall("TM", 0, True, True, steps=80, tag="target")
     scene.add(g.Plate(p1=(0, 0.012, 0), p2=(0.024, 0.012, np.inf), material_id="wall"))
     scene.add(g.Rx(p1=(0.012, 0.012, np.inf), outputs=["Ez"]))
+    scene.add(g.Radiometry(frequencies=(14e9,), waveform_id="pulse", tags="target", id="power"))
     g.run(
         scenes=[scene], outputfile=tmp_path / "cross",
         hide_progress_bars=True, log_level=50, cpu_precision="double",
@@ -71,6 +149,12 @@ def test_four_regions_at_a_sheet_crossing(tmp_path):
         assert peak > 0
         assert np.max(abs(first[:])) < 1e-12 * peak
         assert np.max(abs(extra[:, 1:])) < 1e-12 * peak
+        output = result["radiometry/power"]
+        assert output["valid"][0]
+        x, y = output["cell_indices"][:, :2].T
+        power = output["absorbed_power_density"][0]
+        assert power[(x == 12) & (y == 11)].item() > 0
+        assert power[(x == 12) & (y == 12)].item() == 0
 
 
 def test_partial_coarse_snapshot_uses_the_last_cells_full_stencil(tmp_path):

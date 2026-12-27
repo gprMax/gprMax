@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 
 import gprMax as g
-from testing.dgtd.hp_refinement.lts_application import PROFILE
-from testing.dgtd.hp_refinement.optimized import PROFILE as RK4_PROFILE
+from testing.dgtd.hp_refinement.lts.lts_application import PROFILE
+from testing.dgtd.hp_refinement.optimization.run import PROFILE as RK4_PROFILE
 from tests.dgtd.test_mesh_refinement import requires_gmsh, run, scene_for
 
 pytestmark = requires_gmsh

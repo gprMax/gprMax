@@ -22,12 +22,12 @@ import pytest
 from numpy.testing import assert_allclose
 from scipy.constants import c
 
-from testing.validation.mie_dielectric import (
+from examples.rcs.mie_dielectric import (
     dielectric_mie_coefficients,
     dielectric_sphere_absorption_cross_section,
     dielectric_sphere_bistatic_rcs,
 )
-from testing.validation.mie_pec import (
+from examples.rcs.mie_pec import (
     pec_mie_amplitudes,
     pec_mie_coefficients,
     pec_sphere_bistatic_rcs,

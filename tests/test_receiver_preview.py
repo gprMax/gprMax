@@ -76,11 +76,88 @@ def test_huge_lattice_is_described_without_allocating_points(dg):
 
 @pytest.mark.parametrize("dg", [False, True])
 @pytest.mark.parametrize("end, step", [(inf, 1), (np.nan, 1), (0.5, -1), (2, inf)])
-def test_ambiguous_declarations_defer_to_normal_build_validation(dg, end, step):
+def test_array_preview_checks_dgtd_bounds_and_leaves_yee_build_validation_intact(dg, end, step):
     array = g.RxArray((1, 1, 1), (end, 1, 1), (step, 0, 0))
+    if dg:
+        with pytest.raises(ValueError, match="DGTD RxArray"):
+            preview(array, dg=dg)
+        return
     report = preview(array, dg=dg)
     assert "build time" in report.settings["RxArray"]
     assert not report.defaults
+
+
+def _receiver_scene(domain, receiver, *, axis=2, mode="TM", spacing=True):
+    scene = g.Scene()
+    extent = [0.04] * 3
+    if axis is not None:
+        extent[axis] = inf
+        scene.add(g.DomainMode(mode))
+    scene.add(domain(p1=tuple(extent)))
+    if spacing:
+        scene.add(g.Discretisation((0.001,) * 3))
+    scene.add(g.PMLThickness(0))
+    scene.add(g.TimeWindow(iterations=8))
+    scene.add(g.Waveform(wave_type="ricker", amp=1, freq=3e9, id="pulse"))
+    scene.add(receiver)
+    return scene
+
+
+@pytest.mark.parametrize("axis", range(3))
+@pytest.mark.parametrize("mode", ["TM", "TE"])
+def test_domain_switch_previews_invariant_array_steps(axis, mode):
+    def rotated(values):
+        return tuple(np.roll(values, axis + 1))
+
+    ends = rotated((0.022, 0.02, inf)), rotated((0.028, 0.02, inf))
+    full = g.RxArray(*ends, dl=(0.002,) * 3)
+    assert "count=4," in _receiver_scene(g.Domain, full, axis=axis, mode=mode).validate().settings["RxArray[1]"]
+    with pytest.raises(ValueError, match=rf"invariant {'xyz'[axis]} axis.*dl\[{axis}\]=0"):
+        _receiver_scene(g.DGTDDomain, full, axis=axis, mode=mode).validate()
+
+    portable = g.RxArray(*ends, dl=rotated((0.002, 0, 0)))
+    for domain in (g.Domain, g.DGTDDomain):
+        report = _receiver_scene(domain, portable, axis=axis, mode=mode).validate()
+        assert "count=4," in report.settings["RxArray[1]"]
+    assert full.dl == (0.002,) * 3
+
+
+@pytest.mark.parametrize("end, step, count, reason", [
+    (0.028, 0, 7, "positive spacing"),
+    (inf, 0.001, 19, "finite bounds on x"),
+])
+def test_domain_switch_previews_yee_array_shortcuts(end, step, count, reason):
+    array = g.RxArray((0.022, 0.02, inf), (end, 0.02, inf), (step, 0, 0))
+    report = _receiver_scene(g.Domain, array).validate()
+    assert f"count={count}," in report.settings["RxArray[1]"]
+    with pytest.raises(ValueError, match=reason):
+        _receiver_scene(g.DGTDDomain, array).validate()
+
+
+@pytest.mark.parametrize("axis", [2, None])
+def test_domain_switch_previews_current_loop_dimensions(axis):
+    point = (0.022, 0.020, inf if axis is not None else 0.020)
+    current = g.Rx(point, outputs=["Iz"])
+    _receiver_scene(g.Domain, current, axis=axis, spacing=False).validate()
+    with pytest.raises(ValueError, match="current_loop.*Discretisation"):
+        _receiver_scene(g.DGTDDomain, current, axis=axis, spacing=False).validate()
+    for domain in (g.Domain, g.DGTDDomain):
+        report = _receiver_scene(domain, current, axis=axis).validate()
+        assert ("Rx.current_loop" in report.defaults) == (domain is g.DGTDDomain)
+    assert current.current_loop is None and not hasattr(current, "_dgtd_reference_spacing")
+
+    explicit = g.Rx(point, outputs=["Iz"], current_loop=0.001)
+    report = _receiver_scene(g.DGTDDomain, explicit, axis=axis, spacing=False).validate()
+    assert "Rx.current_loop" not in report.defaults
+    with pytest.raises(ValueError, match="omit current_loop and specify Discretisation"):
+        _receiver_scene(g.Domain, explicit, axis=axis).validate()
+
+
+@pytest.mark.parametrize("outputs, lengths", [(["Ex"], 0.001), (["Ix"], (0, 0.001, 0.001))])
+def test_dgtd_preview_rejects_invalid_current_loops(outputs, lengths):
+    rx = g.Rx((0.022, 0.02, inf), outputs=outputs, current_loop=lengths)
+    with pytest.raises(ValueError, match="current_loop"):
+        _receiver_scene(g.DGTDDomain, rx).validate()
 
 
 @pytest.mark.parametrize("domain", [g.Domain, g.DGTDDomain])

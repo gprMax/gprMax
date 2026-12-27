@@ -12,19 +12,40 @@ trajectory before solving, use ``geometry_fixed=True`` and
 .. code-block:: python
 
    import json
+   from math import inf
    from pathlib import Path
 
    import gprMax as g
-   from examples.features.subgrids.dgtd_scan import scene
 
-   g.run(scenes=[scene("TM")], outputfile="survey", n=3,
+   def scene(matching="auto"):
+       model = g.Scene()
+       model.add(g.DomainMode(mode="TM"))
+       model.add(g.Domain(p1=(0.12, 0.12, inf)))
+       model.add(g.Discretisation(p1=(0.005,) * 3))
+       model.add(g.PMLThickness(thickness=3))
+       model.add(g.TimeWindow(iterations=64))
+       model.add(g.Waveform(wave_type="ricker", amp=1, freq=3e9, id="pulse"))
+       model.add(g.HertzianDipole(p1=(0.025, 0.035, inf), polarisation="z",
+                                 waveform_id="pulse"))
+       model.add(g.SrcSteps(p1=(0.005, 0, 0)))
+       model.add(g.Rx(p1=(0.09, 0.06, inf), outputs=["Ez"]))
+
+       patch = g.SubGridDGTD(p1=(0.05, 0.05, 0), p2=(0.07, 0.07, inf),
+                             interface_matching=matching)
+       patch.add(g.DGTDMesh(preset="coarser", max_frequency=6e9))
+       patch.add(g.DGTDSolver(field_order=2, time_integrator="lts-verlet"))
+       model.add(patch)
+       return model
+
+   g.run(scenes=[scene()], outputfile="survey", n=3,
          geometry_fixed=True, geometry_only=True)
    report = json.loads(Path("survey.dgtd.scan.json").read_text())
    for shot in report["shots"]:
        print(shot["shot"], shot["nearest_source"], shot["clear_rows"], shot["profile"])
 
 The example moves a source one cell towards a vacuum patch between shots.
-The same example accepts ``"TE"`` and ``"3D"``.
+For the TE and 3D variants, see
+``examples/dgtd_subgrid/scan/dgtd_scan.py``.
 
 .. list-table:: Expected profile choices
    :header-rows: 1
@@ -57,7 +78,7 @@ first two shots would allow the three-row compact profile for both.
 
 .. code-block:: python
 
-   g.run(scenes=[scene("TM", matching="auto-scan")], outputfile="common",
+   g.run(scenes=[scene(matching="auto-scan")], outputfile="common",
          n=3, geometry_fixed=True)
 
 The selection uses the host material, time step, polynomial order and

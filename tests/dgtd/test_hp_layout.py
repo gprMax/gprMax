@@ -11,7 +11,7 @@ from gprMax.dgtd.hp import configure
 from gprMax.dgtd.hp_volume import PackedVolume
 from gprMax.dgtd.native_ports import _row
 from gprMax.dgtd.standalone import _compact_eligible
-from testing.dgtd.hp_refinement.volume import cube
+from testing.dgtd.hp_refinement.volume.run import cube
 
 
 def test_sparse_sources_observations_and_export(tmp_path):
@@ -57,7 +57,7 @@ def test_diagnostics_require_expanded_fields():
 
 
 def test_smooth_mode_on_larger_tetrahedra():
-    from testing.dgtd.hp_refinement.volume import run
+    from testing.dgtd.hp_refinement.volume.run import run
 
     small = run(2, "small56", 1)
     large = run(2, "large56", 1)

@@ -31,10 +31,6 @@ material, PEC, or PMC boundaries.
 
     Yee-staggered active field components of the fundamental 2D TM dielectric-slab mode.
 
-The complete regression and directionality matrix is kept separately under
-``testing/regression/eigenmode_sources``; it is not intended as introductory
-user material.
-
 Surface-impedance walls
 =======================
 

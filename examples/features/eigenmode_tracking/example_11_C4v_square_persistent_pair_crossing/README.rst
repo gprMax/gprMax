@@ -9,9 +9,11 @@ deliberately mixed. The plots compare tracked profiles and propagation
 constants with analytical solutions. This is an axial-permittivity sweep,
 not a dispersive frequency sweep.
 
-Run from the repository root::
+With gprMax installed, run from the directory containing ``examples/``.
 
-   python examples/features/eigenmode_tracking/example_11_C4v_square_persistent_pair_crossing/tracked_modes.py
+.. code-block:: console
+
+   python -m examples.features.eigenmode_tracking.example_11_C4v_square_persistent_pair_crossing.tracked_modes
 
 Use ``--spacing-mm`` for the native geometry mesh and ``--output`` for a
 fresh directory. Recorded plots are separate from fresh outputs.

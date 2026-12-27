@@ -20,14 +20,16 @@ from . import diagnostics
 from .backends import field_precision
 from .bulk import register_axes
 from .convergence import ConvergenceMonitor
-from .evolution2d import Evolution2D, pml_profile
+from .evolution2d import Evolution2D, check_pml_mesh, pml_profile
 from .lts import dyadic_strides
 from .mesh2d import read_mesh_2d, write_mesh_2d, write_preview_2d
 from .monitors2d import FieldMonitors2D, LineSources, stepped_objects
 from .operator2d import DGOperator2D
+from .point_sources import interval_currents
 from .ports2d import Ports2D
 from .refinement import pilot_objects, pilot_settings, pilot_steps, write_report
 from .refinement2d import Pilot2D, refine2d
+from .rk4 import RK_C
 from .standalone import _pml_thickness, _solve
 from .study import case_objects, write_case
 from .stepping2d import PlanarStepper
@@ -64,21 +66,41 @@ class _Stopping(ConvergenceMonitor):
         self.offset = 0
         threshold = 0.1 * min(spec.dft_tolerance, np.sqrt(spec.energy_tolerance))
 
-        def last(values, delay=0):
+        def last(values, delay=0, dt=self.dt):
             amplitude = np.abs(values)
+            if not np.isfinite(amplitude).all():
+                raise ValueError("Nonfinite DGTD drive in convergence check")
             ids = np.flatnonzero(amplitude > threshold * amplitude.max(initial=0))
             if len(ids):
-                self.eligible = max(self.eligible, delay + self.dt * ids[-1])
+                self.eligible = max(self.eligible, delay + dt * ids[-1])
 
+        # A gate can open and close strictly between two receiver samples.
+        # Without a gate, use the same quadrature and RK startup as the solver.
+        dt = sources.dt
+        ticks = round(self.dt / dt)
+        intervals = (steps - 1) * ticks
+        startup = intervals if op.spec.time_integrator == "rk4" else 2 * ticks
         for _, _, _, wave, start, stop, _, _ in sources.loads:
-            last(
-                [
-                    wave.calculate_value(t - start, self.dt) if start <= t <= stop else 0
-                    for t in np.arange(steps) * self.dt
-                ]
-            )
+            if np.isfinite(stop):
+                self.eligible = max(self.eligible, stop)
+            else:
+                values = interval_currents(wave, start, stop, dt, intervals, startup, planar=True)
+                last(values, delay=dt, dt=dt)
         for terminal in ports.terminals.bound:
-            last([terminal.voltage(t) for t in np.arange(steps) * self.dt])
+            if np.isfinite(terminal.stop):
+                self.eligible = max(self.eligible, terminal.stop)
+                continue
+            # Resistive gaps use two split relaxations. Hard gaps impose the
+            # voltage on RK stages and at interval endpoints.
+            values = np.empty(intervals)
+            for i in range(intervals):
+                if terminal.R:
+                    phases = (0.25, 0.75)
+                else:
+                    phases = (*RK_C, 1.0) if i < startup else (0.0, 1.0)
+                values[i] = max(abs(terminal.voltage((i + c) * dt)) for c in phases)
+            last(values, delay=dt, dt=dt)
+        self.eligible = np.ceil(self.eligible / self.dt) * self.dt
         for port in ports.modal:
             if port.drive_signals is not None:
                 last(np.abs(port.drive_signals).max(axis=0))
@@ -122,6 +144,7 @@ def _prepare(spec, materials, objects, cached=None, targets=None, *, pilot=None)
             materials=medium.materials,
             targets=targets,
             wall_models=medium.surface_impedance_models,
+            pml_widths=_pml_thickness(objects, None),
         )
     else:
         mesh = cached
@@ -137,6 +160,7 @@ def _prepare(spec, materials, objects, cached=None, targets=None, *, pilot=None)
     if op.yee:
         raise ValueError("Standalone DGTD cannot contain a Yee interface")
     widths, rates = pml_profile(op, objects, _pml_thickness(objects, op))
+    check_pml_mesh(op, widths)
     if spec.hp_refinement is not None:
         from .hp import configure
         from .hp_coupled import protected_planar
@@ -189,6 +213,7 @@ def _bind(plan, objects):
     medium, op = plan.medium, plan.op
     waveforms = {w.ID: w for w in medium.waveforms}
     plan.sources = LineSources(op, objects, waveforms, plan.dt)
+    plan.sources.assign_fast_elements(plan.strides)
     plan.waves = Waves2D(
         op,
         objects,
@@ -220,7 +245,8 @@ def _advance(backend, op, medium, objects, plan, h5):
     probes = FieldMonitors2D(op, objects, medium.dt, steps, directory)
     sources, ports, waves = plan.sources, plan.ports, plan.waves
     absorption = [] if plan.pilot is not None else bind_absorption(
-        op, objects, medium, waves.waves, plan.dt
+        op, objects, medium, waves.waves, plan.dt,
+        ab_startup=2 * plan.ticks if plan.strides is not None else None,
     )
     incident = []
     if waves.waves:

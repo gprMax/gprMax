@@ -6,9 +6,11 @@ polarized fundamental branches. Their raw eigenvalue ranks exchange over
 12.8–16.1 GHz. The geometry-only run exports both branches and their E/H
 profiles, with no excitation or time stepping.
 
-Run from the repository root::
+With gprMax installed, run from the directory containing ``examples/``.
 
-   python examples/features/eigenmode_tracking/example_10_anisotropic_frequency_crossing/tracked_modes.py
+.. code-block:: console
+
+   python -m examples.features.eigenmode_tracking.example_10_anisotropic_frequency_crossing.tracked_modes
 
 Use ``--spacing-mm`` for the native geometry mesh and ``--output`` for a
 fresh directory. Recorded plots are separate from fresh outputs.

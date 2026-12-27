@@ -7,12 +7,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-STYLES = {
-    "none": ("Whitney (none)", "#475569", "o--"),
-    "compact": ("Compact", "#ca6507", "s-"),
-    "broadband": ("Broadband (auto)", "#1566b0", "^-"),
-    "broadband-phase": ("Broadband-phase", "#08795f", "D-"),
-}
+from examples.dgtd._shared.matching import STYLES
 
 
 def plot(source, output):

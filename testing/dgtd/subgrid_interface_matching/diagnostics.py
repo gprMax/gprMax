@@ -11,10 +11,10 @@ import numpy as np
 
 import gprMax as g
 from gprMax.dgtd.coupling import YeeCoupling, _quadrature
-from testing.dgtd.pec_sphere.sampling import FREQ
-from testing.dgtd.runner import add_interface_matching, add_lts_levels
-from testing.dgtd.subgrid_pec_sphere.host import INNER_LO, SPACING, build_host
-from testing.dgtd.subgrid_pec_sphere.run_dgtd import build_scene
+from examples.dgtd.pec_sphere.sampling import FREQ
+from examples.dgtd._shared.runner import add_interface_matching, add_lts_levels
+from examples.dgtd_subgrid.pec_sphere.host import INNER_LO, SPACING, build_host
+from examples.dgtd_subgrid.pec_sphere.run_dgtd import build_scene
 
 
 def write_rows(path, rows):

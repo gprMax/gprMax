@@ -171,3 +171,149 @@ def test_switch_domain_with_matched_tem_ports(tmp_path):
     for column in (yee, dg):
         np.testing.assert_allclose(column, expected, atol=0.005)
     np.testing.assert_allclose(np.abs(yee), np.abs(dg), atol=0.001)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("domain", [g.Domain, g.DGTDDomain])
+def test_matched_dielectric_contact(tmp_path, domain):
+    """The downstream step reflects one ninth of the incident TEM power."""
+    from examples.features.eigenmode_ports.matched_contact.matched_contact import solve
+
+    internal = solve(domain, 0.003, tmp_path / "internal")
+    exterior = solve(domain, 0.0, tmp_path / "exterior")
+    for s11, s21 in (internal, exterior):
+        assert abs(s11) == pytest.approx(1 / 3, abs=0.005)
+        assert abs(s11) ** 2 + abs(s21) ** 2 == pytest.approx(1, abs=0.005)
+    np.testing.assert_allclose(np.abs(internal), np.abs(exterior), atol=0.001)
+
+
+def _sampled_model(domain, drive, *, depth=0):
+    return _scene(domain((0.04, 0.04, np.inf)), [
+        g.Discretisation((0.001, 0.001, 0.003)),
+        g.PMLThickness(thickness_m=depth),
+        g.TimeWindow(time=4e-11),
+        g.OMPThreads(2),
+        drive,
+        g.HertzianDipole((0.016, 0.02, np.inf), "z", "pulse"),
+        g.Rx((0.022, 0.02, np.inf), id="probe", outputs=["Ez"]),
+    ])
+
+
+@pytest.mark.parametrize("domain", [g.Domain, g.DGTDDomain])
+def test_metric_pml_checks_only_active_faces(tmp_path, domain):
+    pulse = g.Waveform(wave_type="ricker", amp=1, freq=3e9, id="pulse")
+    scene = _sampled_model(domain, pulse, depth=0.004)
+    report = scene.validate().settings
+    key = "PML depths" if domain is g.Domain else "PMLThickness"
+    assert report[key] == "(0.004, 0.004, 0, 0.004, 0.004, 0) m"
+    _solve(scene, tmp_path / "metric", "Ez")
+    if domain is g.Domain:
+        with pytest.raises(ValueError, match="align with the Yee-cell faces"):
+            _sampled_model(domain, pulse, depth=0.0045).validate()
+
+
+@pytest.mark.parametrize("domain", [g.Domain, g.DGTDDomain])
+def test_sampled_pulse_requires_matching_clock_or_times(tmp_path, domain):
+    values = np.zeros(18)
+    values[10] = 1
+    untimed = g.Waveform(wave_type="user", user_values=values, id="pulse")
+    scene = _sampled_model(domain, untimed)
+    assert "Waveform[pulse].user_time" in scene.validate().defaults
+    if domain is g.Domain:
+        times, _ = _solve(scene, tmp_path / "implicit", "Ez")
+        assert times.size == values.size
+    else:
+        with pytest.raises(ValueError, match=r"18 user_values.*requires \d+ samples at dt=.*user_time in seconds"):
+            _solve(scene, tmp_path / "implicit", "Ez")
+    times = np.arange(values.size) * 0.001 / (c * np.sqrt(2))
+    timed = g.Waveform(wave_type="user", user_values=values, user_time=times, id="pulse")
+    scene = _sampled_model(domain, timed)
+    assert "Waveform[pulse].user_time" not in scene.validate().defaults
+    _solve(scene, tmp_path / "explicit", "Ez")
+
+
+@pytest.mark.parametrize("timed", [True, False])
+def test_file_pulse_physical_time_across_solvers(tmp_path, monkeypatch, timed):
+    times = np.arange(13) * 2.35e-12
+    samples = np.zeros(times.size)
+    samples[10] = 1
+    path = tmp_path / "drive.txt"
+    table = np.column_stack((times, samples)) if timed else samples
+    np.savetxt(path, table, header="time pulse" if timed else "pulse", comments="")
+    peaks = []
+    build = g.ExcitationFile.build
+
+    def observe(self, grid):
+        build(self, grid)
+        waveform = grid.waveforms[-1].userfunc
+        peaks.append(waveform.x[np.argmax(waveform.y)])
+
+    monkeypatch.setattr(g.ExcitationFile, "build", observe)
+    for domain in (g.Domain, g.DGTDDomain):
+        scene = _sampled_model(domain, g.ExcitationFile(filepath=str(path)))
+        if timed:
+            _solve(scene, tmp_path / domain.__name__, "Ez")
+        else:
+            with pytest.warns(UserWarning, match="leading 'time' column.*dt=.*seconds"):
+                _solve(scene, tmp_path / domain.__name__, "Ez")
+    if timed:
+        np.testing.assert_allclose(peaks, [times[10]] * 2, atol=0)
+    else:
+        assert peaks[0] > 2 * peaks[1]
+
+
+def test_single_cell_extent_needs_an_explicit_invariant_axis():
+    def model(domain, height):
+        return _scene(domain((0.04, 0.04, height)), [
+            g.Discretisation((0.001,) * 3),
+            g.PMLThickness(0),
+            g.TimeWindow(iterations=8),
+            g.Waveform(wave_type="ricker", amp=1, freq=3e9, id="pulse"),
+        ])
+
+    model(g.Domain, 0.001).validate()
+    with pytest.raises(ValueError, match="at least two cells.*use inf"):
+        model(g.DGTDDomain, 0.001).validate()
+    for domain in (g.Domain, g.DGTDDomain):
+        model(domain, np.inf).validate()
+
+
+def test_count_without_spacing_reports_mesh_dependent_depth(tmp_path):
+    def model(domain):
+        return _scene(domain((0.04, 0.04, np.inf)), [
+            g.TimeWindow(iterations=8),
+            g.PMLThickness(10),
+            g.Waveform(wave_type="ricker", amp=1, freq=3e9, id="pulse"),
+            g.HertzianDipole((0.016, 0.02, np.inf), "z", "pulse"),
+        ])
+
+    assert "cells" in model(g.Domain).validate().settings["PMLThickness"]
+    dg = model(g.DGTDDomain)
+    assert "thickness_m" in dg.validate().defaults["PML depth per count"]
+    with pytest.raises(ValueError, match="physical interior.*thickness_m"):
+        g.run(scenes=[dg], outputfile=tmp_path / "depth", log_level=40)
+
+
+def test_yee_edge_on_material_interface_is_ambiguous_for_a_dgtd_dipole(tmp_path):
+    def model(domain, x):
+        extent = (0.024,) * 3
+        return _scene(domain(extent), [
+            g.Discretisation((0.002,) * 3),
+            g.TimeWindow(iterations=8),
+            g.PMLThickness(0),
+            g.OMPThreads(2),
+            g.Material(id="core", er=2.5, mr=1, se=0, sm=0),
+            g.Box(p1=(0.010, 0, 0), p2=extent, material_id="core"),
+            g.Waveform(wave_type="ricker", amp=1, freq=3e9, id="pulse"),
+            g.HertzianDipole((x, 0.012, 0.012), "z", "pulse"),
+        ])
+
+    def solve(domain, x):
+        scene = model(domain, x)
+        scene.validate()
+        g.run(scenes=[scene], outputfile=tmp_path / domain.__name__, log_level=40)
+
+    solve(g.Domain, 0.010)
+    with pytest.raises(ValueError, match="material interface.*inside one material"):
+        solve(g.DGTDDomain, 0.010)
+    solve(g.DGTDDomain, 0.012)

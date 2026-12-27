@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 from scipy.constants import epsilon_0
 
-from testing.dgtd.pec_sphere.sampling import (
+from examples.dgtd.pec_sphere.sampling import (
     ANGLE,
     FREQ,
     RADIUS,
@@ -24,9 +24,9 @@ from testing.dgtd.pec_sphere.sampling import (
     relative_error,
     rms,
 )
-from testing.dgtd.subgrid_pec_sphere.host import default_courant
-from testing.validation.mie_dielectric import dielectric_sphere_bistatic_rcs
-from testing.validation.mie_pec import pec_sphere_bistatic_rcs
+from examples.dgtd_subgrid.pec_sphere.host import default_courant
+from examples.rcs.mie_dielectric import dielectric_sphere_bistatic_rcs
+from examples.rcs.mie_pec import pec_sphere_bistatic_rcs
 
 METHODS = {
     "dgtd_subgrid": "DGTD subgrid",
@@ -256,7 +256,7 @@ def angular_errors(data, method):
 
 def plot_matching(data, path):
     """Show the two-plane error and resolve the overlapping H-plane traces."""
-    from testing.dgtd.subgrid_interface_matching.plot import STYLES
+    from examples.dgtd._shared.matching import STYLES
 
     styles = {**STYLES, "fdtd_hsg": ("Refined Yee (3:1)", "#935c99", "v--")}
     np.testing.assert_allclose(data.auto_m2, data.broadband_m2, rtol=1e-9, atol=1e-16)

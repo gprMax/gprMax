@@ -46,6 +46,7 @@ examples/features/eigenmode_tracking/**/results/
 examples/features/eigenmode_tracking/results/
 examples/features/impedance_surface/**/*.csv
 examples/features/impedance_surface/**/*.png
+!examples/features/impedance_surface/*/figures/*.png
 examples/**/*_eigenmode_*.png
 gprMax/toolboxes/STEPtoVoxel/examples/**/output/
 

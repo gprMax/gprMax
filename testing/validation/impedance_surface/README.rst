@@ -8,6 +8,12 @@ data, a PNG comparison, and a machine-readable ``summary.json``. Solver HDF5
 files are retained only below an ignored ``_cache`` directory for optional
 ``--reuse`` analysis.
 
+For a first run, see the
+`surface-impedance examples <../../../examples/features/impedance_surface/README.rst>`_.
+The validation runs share the matched guide's wall construction and the
+rectangular guide's cross-section with the examples. They use independent
+source, receiver and termination configurations for the comparisons.
+
 The general SIBC/PML and virtual-waveguide extension is summarized in
 `pml_virtual_report.md <pml_virtual_report.md>`_, including the coupled
 update, supported scope, physical comparisons, and a native second-order
@@ -421,3 +427,51 @@ The directory also contains its corresponding CSV table. Pass
 ``--output-dir`` to select a different location, and ``--reuse`` to regenerate
 CSV, PNG, and JSON results from an existing compatible local cache without
 repeating the FDTD run.
+
+Screen and oblique cylinder
+---------------------------
+
+The `3D scattering example <../../../examples/features/impedance_surface/screen_3d/README.rst>`_
+compares an air reference, a copper plate and a tilted copper cylinder on
+the same time grid. From the repository root, run both backends with
+separate output directories.
+
+.. code-block:: console
+
+   python examples/features/impedance_surface/screen_3d/screen_3d.py --output-dir results/air_screen_cpu
+   python examples/features/impedance_surface/screen_3d/screen_3d.py --gpu 0 --output-dir results/air_screen_cuda
+
+.. list-table:: Single-precision reference on a 64 by 52 by 48 grid
+   :header-rows: 1
+
+   * - Target
+     - Peak relative to air
+     - Peak time (ps)
+     - Extra E / H samples
+   * - Air
+     - 1.000000
+     - 232.6
+     - 0 / 0
+   * - Screen
+     - 0.296347
+     - 276.5
+     - 1732 / 896
+   * - Oblique cylinder
+     - 0.702888
+     - 242.1
+     - 6 / 0
+
+The screen blocks direct transmission. The delayed peak includes
+diffraction around its rim. The peak ratio depends on the probe, source
+and geometry and should not be interpreted as a material transmission
+coefficient. The second receiver sits on the screen. In ``screen.h5``,
+``rxs/rx2/Ez`` records the source side (mask 9, peak 0.08946 V/m).
+Follow its ``ExtraTraces`` attribute to the far side (mask 6, peak
+0.007391 V/m). The script prints both peaks using the stored masks.
+
+Across 474 samples the maximum CPU to CUDA difference was below 0.0006%
+of each first-receiver peak and 0.0024% of each screen-side peak.
+The screen solve took 1.36 s on a two-thread CPU and 0.204 s on a
+TITAN RTX. The cylinder took 1.29 s and 0.200 s, respectively. These
+individual solver timings exclude model construction and depend on
+hardware and load.

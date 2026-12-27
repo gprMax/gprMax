@@ -141,20 +141,36 @@ def _assert_examples_are_available(workspace: Path) -> None:
     copied = copy_examples(workspace)
     assert (copied / "examples" / "gpr" / "basic" / "cylinder_Ascan_2D.in").is_file()
     features = copied / "examples" / "features"
-    assert (features / "impedance_surface" / "screen_3d.py").is_file()
-    assert (features / "impedance_surface" / "matched_port_2d.py").is_file()
+    for case in ("screen_3d", "matched_port_2d", "copper_cylinder_2d", "pec_pmc_contacts"):
+        folder = features / "impedance_surface" / case
+        assert (folder / f"{case}.py").is_file()
+        assert (folder / "README.rst").is_file()
+        assert (folder / "plot_results.py").is_file()
+        assert (folder / "figures" / "traces.png").is_file()
+    guide = features / "impedance_surface" / "rectangular_waveguide_comparison"
+    assert (guide / "figures" / "comparison.png").is_file()
     assert (features / "eigenmode_ports" / "example_7_auto_degenerate_te11" / "auto_degenerate_te11.in").is_file()
+    assert (features / "eigenmode_ports" / "matched_contact" / "matched_contact.py").is_file()
     assert not list(features.rglob("*_EigenmodeExcitation.png"))
     # These scripts share helpers with other examples. Their imports must
     # work in a copied tree without the developer-only testing package.
     for number in (10, 11):
         (script,) = (features / "eigenmode_tracking").glob(f"example_{number}_*/tracked_modes.py")
         subprocess.run([sys.executable, str(script), "--help"], cwd=copied, check=True)
-    subgrids = features / "subgrids"
-    for model in ("dgtd_horn", "dgtd_sphere"):
-        assert (subgrids / f"{model}.py").is_file()
-        assert (subgrids / f"{model}.geo").is_file()
-    assert (subgrids / "dgtd_horn_hybrid.geo").is_file()
+    standalone = copied / "examples" / "dgtd"
+    coupled = copied / "examples" / "dgtd_subgrid"
+    for category in (standalone, coupled):
+        assert (category / "buried_pipe" / "run.py").is_file()
+        assert (category / "pec_sphere" / "figures" / "rcs.png").is_file()
+        subprocess.run(
+            [sys.executable, str(category / "pec_sphere" / "run_dgtd.py"), "--help"],
+            cwd=copied,
+            check=True,
+        )
+    for folder, model in (("horn", "dgtd_horn"), ("dielectric_sphere", "dgtd_sphere")):
+        assert (coupled / folder / f"{model}.py").is_file()
+        assert (coupled / folder / f"{model}.geo").is_file()
+    assert (coupled / "horn" / "dgtd_horn_hybrid.geo").is_file()
 
 
 def _assert_matlab_utilities_are_available() -> None:

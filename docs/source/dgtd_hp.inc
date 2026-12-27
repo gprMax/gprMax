@@ -39,7 +39,7 @@ use the optical size estimate. The scores are heuristics. Check the
 quantity of interest against a finer reference over the same physical
 time and frequency band.
 
-.. figure:: ../../testing/dgtd/hp_refinement/ground.png
+.. figure:: ../../testing/dgtd/hp_refinement/ground/results/ground.png
    :alt: P2 and P3 triangles around a pipe and the background-subtracted receiver signal
 
    A 1.5 GHz buried-pipe experiment with a 1.60 to 2.50 ns receiver gate.
@@ -214,7 +214,7 @@ and repeat after changing hardware or the compact Maxwell kernels.
 
 .. code-block:: console
 
-   python -m testing.dgtd.hp_refinement.calibrate --gpu 0 --output runs/hp/device.json
+   python -m testing.dgtd.hp_refinement.optimization.calibrate --gpu 0 --output runs/hp/device.json
 
 The JSON profile contains timings for P1 through P6, an overhead for
 each active degree, and the incremental cost of each directed trace
@@ -261,7 +261,7 @@ isolation and then validates them on complete AB3 schedules.
 
 .. code-block:: console
 
-   python -m testing.dgtd.hp_refinement.calibrate_lts --gpu 0 --output runs/hp/lts.json
+   python -m testing.dgtd.hp_refinement.lts.calibrate_lts --gpu 0 --output runs/hp/lts.json
 
 .. code-block:: python
 
@@ -368,7 +368,7 @@ cost of the entire run. Geometry still uses at most cubic maps. The
 port eigenproblem supports orders up to four. Select ``element_order="auto"``
 or an explicit order up to four on a P5 or P6 model.
 
-.. figure:: ../../testing/dgtd/hp_refinement/high-order.png
+.. figure:: ../../testing/dgtd/hp_refinement/high_order/results/high-order.png
    :alt: Field error and CUDA time for uniform and locally promoted orders on a graded cube
 
    In a smooth cavity mode on 1,296 tetrahedra, both mixed maps had
@@ -474,5 +474,5 @@ from the repository root with
 
 .. code-block:: console
 
-   python -m testing.dgtd.hp_refinement.ground --output runs/pipe --cases hp_floor
-   python -m testing.dgtd.hp_refinement.plot_ground runs/pipe/hp_floor_present.h5
+   python -m testing.dgtd.hp_refinement.ground.run --output runs/pipe --cases hp_floor
+   python -m testing.dgtd.hp_refinement.ground.plot_ground runs/pipe/hp_floor_present.h5

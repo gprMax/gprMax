@@ -96,7 +96,7 @@ def test_aperture_can_use_higher_order_trace():
 
 
 def test_smooth_cavity_p_convergence():
-    from testing.dgtd.hp_refinement.volume import run
+    from testing.dgtd.hp_refinement.volume.run import run
 
     # A single cube split into six tetrahedra. Compare the full TM110
     # solution at one quarter period using the stable step of each degree.

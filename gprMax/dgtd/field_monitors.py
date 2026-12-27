@@ -61,7 +61,10 @@ class FieldLocator:
         if np.any((bary <= 1e-10) & boundary):
             raise ValueError(f"{description} lies on a wall or domain boundary")
         if np.unique(op.bulk.law_ids[cells]).size != 1:
-            raise ValueError(f"{description} lies on a material interface")
+            raise ValueError(
+                f"{description} lies on a material interface. Move it strictly inside one material "
+                "so the DGTD load has a unique constitutive law."
+            )
 
     @staticmethod
     def _validate(points):
@@ -244,7 +247,8 @@ class FieldSnapshot:
         ext = obj.file_extension or ".vtkhdf"
         if ext not in (".h5", ".vtkhdf"):
             raise ValueError("DG snapshot fileext must be .h5 or .vtkhdf")
-        path = Path(directory) / obj.filename
+        # As on Yee, the run (and, for a patch, its region) owns the directory.
+        path = Path(directory) / Path(obj.filename).name
         self.path = path.with_suffix(ext) if path.suffix in (".h5", ".vtkhdf") else path.with_name(path.name + ext)
 
     def write(self, data, backend=None, *, active=COMPONENTS):

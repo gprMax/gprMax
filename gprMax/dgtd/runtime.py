@@ -311,9 +311,11 @@ class DGTDRuntime:
             from .native_ntff import NativeNTFF
             from .native_ports import NativePorts
             from .plane_wave import bind_plane_waves
+            from .radiation_sources import has_external_drive
 
             children = geometry.children
             self.modal_region_id = region.id
+            waveforms = {w.ID: w for w in grid.waveforms}
             self.ports = NativePorts(
                 children,
                 op,
@@ -322,7 +324,7 @@ class DGTDRuntime:
                 rhs[: op.size],
                 grid.dt,
                 grid.iterations,
-                {w.ID: w for w in grid.waveforms},
+                waveforms,
                 integration_dt=self.dt,
                 network_models=getattr(grid, "rationalnetworkmodels", None),
                 verlet=True,
@@ -331,23 +333,6 @@ class DGTDRuntime:
             for source in geometry.dipoles:
                 source.check_pml(op, absorber_nodes)
                 dipoles.append(source.bind(backend, rhs[: op.size]))
-            other_sources = (
-                self.ports.has_port_source
-                or bool(dipoles)
-                or any(
-                    (
-                        grid.voltagesources,
-                        grid.hertziandipoles,
-                        grid.magneticdipoles,
-                        grid.transmissionlines,
-                        grid.magneticfrillsources,
-                        grid.networkexcitation_specs,
-                        grid.discreteplanewaves,
-                        grid.eigenmodesources,
-                        grid.eigenmodeexcitations,
-                    )
-                )
-            )
             if not self.ports.all:
                 self.ports = None
             self.incident = bind_plane_waves(
@@ -355,7 +340,7 @@ class DGTDRuntime:
                 op,
                 backend,
                 rhs[: op.size],
-                {w.ID: w for w in grid.waveforms},
+                waveforms,
                 self.dt,
                 grid.iterations * grid.dt,
                 pml_nodes=absorber_nodes,
@@ -371,7 +356,8 @@ class DGTDRuntime:
                 grid.iterations,
                 self.incident,
                 pml_nodes=absorber_nodes,
-                other_sources=other_sources,
+                waveforms=waveforms,
+                other_sources=has_external_drive(grid, waveforms),
                 incident_floor_db=region.solver.rcs_incident_floor_db,
                 nthreads=getattr(backend, "threads", 1),
             )

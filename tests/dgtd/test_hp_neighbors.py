@@ -11,8 +11,8 @@ from gprMax.dgtd.hp import configure
 from gprMax.dgtd.hp_calibration import Calibration
 from gprMax.dgtd.hp_neighbors import _prefix_work, refine
 from gprMax.dgtd.hp_work import WorkModel
-from testing.dgtd.hp_refinement.neighbors_planar import compare
-from testing.dgtd.hp_refinement.volume import cube
+from testing.dgtd.hp_refinement.optimization.neighbors_planar import compare
+from testing.dgtd.hp_refinement.volume.run import cube
 from tests.dgtd.test_standalone2d import _pair
 
 

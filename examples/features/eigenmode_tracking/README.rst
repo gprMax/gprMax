@@ -1,50 +1,104 @@
 Eigenmode tracking examples
 ===========================
 
-All eleven galleries use the default automatic tracker. The twelve modal
-banks passed their numerical and reference checks, with no unresolved
-intervals. Each gallery manifest includes source hashes and validation
-results. The copper guides show confinement warnings at the artificial
-edge of the aperture. Compare larger windows before using those modes
-for quantitative results.
+Track the modes of a guide without driving a pulse. A frequency-domain
+solver computes the transverse fields at several frequencies. The tracker
+follows each mode from one frequency to the next, even when two eigenvalues
+exchange order. To measure reflection or transmission with time stepping,
+use the `driven port examples <../eigenmode_ports/README.rst>`_.
 
-The first nine undriven geometry-only cases cover every PEC/copper/dielectric and
-rectangular/square/cylindrical combination. Each script automatically tracks
-at least sixteen channels and writes native modal fields, real/imaginary
-propagation curves, and full electric and magnetic field galleries.
+First run
+---------
 
-* `Example 1: PEC rectangular <example_1_C2v_rectangular_PEC/README.rst>`_
-* `Example 2: PEC square <example_2_C4v_square_PEC/README.rst>`_
-* `Example 3: PEC cylindrical <example_3_C4v_cylindrical_PEC/README.rst>`_
-* `Example 4: Copper rectangular <example_4_C2v_rectangular_copper/README.rst>`_
-* `Example 5: Copper square <example_5_C4v_square_copper/README.rst>`_
-* `Example 6: Copper cylindrical <example_6_C4v_cylindrical_copper/README.rst>`_
-* `Example 7: Dielectric rectangular <example_7_C2v_rectangular_dielectric/README.rst>`_
-* `Example 8: Dielectric square <example_8_C4v_square_dielectric/README.rst>`_
-* `Example 9: Dielectric cylindrical <example_9_C4v_cylindrical_dielectric/README.rst>`_
+Install this branch of gprMax and run the command from the directory
+containing ``examples/``. You can use a copy of the full ``examples/``
+tree. The cases share a plotting module, and case 10 uses frequency anchors
+from the port examples.
 
-Run from the repository root::
+.. code-block:: console
 
-   python examples/features/eigenmode_tracking/example_1_C2v_rectangular_PEC/tracked_modes.py
+   python -m examples.features.eigenmode_tracking.example_1_C2v_rectangular_PEC.tracked_modes --modes 4 --spacing-mm 0.5 --output first_modes
 
-The default spacing is 0.25 mm. ``--spacing-mm``, ``--modes``, and
-``--verification full`` control refinement, mode count, and additional checks.
-``--output`` selects a fresh result directory. The recorded galleries are
-separate from fresh run outputs. Source hashes and run settings are retained
-with each gallery. Hashes describe original run-file bytes before Git
-normalizes text line endings. Dielectric-core apertures have distant artificial PEC rims;
-these examples are not analytical validation. Cylindrical symmetry labels
-refer to the sampled Cartesian problem.
+This solves four modes of a rectangular guide with perfectly conducting
+walls on a 0.5 mm mesh. Open ``first_modes/`` in your working directory.
 
-Crossing examples
+#. Inspect ``pec_rectangular_E_modes.png`` and ``pec_rectangular_H_modes.png``.
+   Look at the orientation and number of field lobes for each channel.
+#. Follow the same channel in ``pec_rectangular_dispersion.png``. The
+   curves show the real and imaginary parts of its effective index
+   at five frequencies between 39 and 41 GHz.
+#. For the native fields, open ``pec_rectangular.modes.h5`` at ``ports/1``.
+   The run settings and diagnostics are in ``manifest.json``.
+
+Use Python in the same working directory to read the first channel.
+Rows correspond to frequencies and columns to tracked modes.
+
+.. code-block:: python
+
+   import h5py
+
+   with h5py.File("first_modes/pec_rectangular.modes.h5") as results:
+       port = results["ports/1"]
+       print(port["mode_indices"][:])
+       print(port["frequencies"][:] / 1e9)
+       print(port["neff"][:, 0])
+
+For this coarse run, the first mode's effective index increases from
+about 0.986 to 0.988 over the band.
+
+Choose a fresh ``--output`` directory for each run. Cases 1–9 default to
+16 modes and 0.25 mm spacing. Use ``--profiles`` for plots at every anchor
+or ``--verification full`` for additional checks.
+
+Compare guides
+--------------
+
+Each link includes a runnable command and recorded plots. Compare a row
+to change geometry or a column to change material.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Material
+     - Rectangular
+     - Square
+     - Cylindrical
+   * - PEC
+     - `1. PEC rectangle <example_1_C2v_rectangular_PEC/README.rst>`_
+     - `2. PEC square <example_2_C4v_square_PEC/README.rst>`_
+     - `3. PEC cylinder <example_3_C4v_cylindrical_PEC/README.rst>`_
+   * - Copper
+     - `4. Copper rectangle <example_4_C2v_rectangular_copper/README.rst>`_
+     - `5. Copper square <example_5_C4v_square_copper/README.rst>`_
+     - `6. Copper cylinder <example_6_C4v_cylindrical_copper/README.rst>`_
+   * - Dielectric
+     - `7. Dielectric rectangle <example_7_C2v_rectangular_dielectric/README.rst>`_
+     - `8. Dielectric square <example_8_C4v_square_dielectric/README.rst>`_
+     - `9. Dielectric cylinder <example_9_C4v_cylindrical_dielectric/README.rst>`_
+
+The copper cases report confinement warnings at the artificial aperture
+edge. Compare larger windows before using the fields quantitatively. The
+dielectric cores also have a finite window with a distant artificial PEC
+rim. For cylinders the symmetry labels describe the sampled Cartesian mesh.
+
+Follow a crossing
 -----------------
 
-* `Example 10: two polarized branches cross in frequency <example_10_anisotropic_frequency_crossing/README.rst>`_.
-* `Example 11: persistent doublets cross as axial permittivity changes <example_11_C4v_square_persistent_pair_crossing/README.rst>`_.
+* `10. Frequency crossing <example_10_anisotropic_frequency_crossing/README.rst>`_
+  follows two orthogonal polarizations in a rectangular anisotropic guide.
+  Compare field orientation on either side of the crossing.
+* `11. Permittivity crossing <example_11_C4v_square_persistent_pair_crossing/README.rst>`_
+  uses eight channels before and after a crossing of two persistent pairs.
+  A separate sweep varies the axial permittivity at 20 GHz and compares
+  the tracked modes with analytical solutions.
 
-These focused crossing cases use two and eight channels. Example 11 combines
-geometry-only port snapshots with an undriven material-parameter FDFD sweep
-and an independent analytical comparison.
+Recorded results and checks
+---------------------------
 
-Numbered folders include descriptive geometry/material names. Recorded
-metadata identifies the executed sources, including the tracking implementation.
+Recorded galleries stay in each case's ``gallery/`` directory. Their
+manifests record validation results and source hashes from the original
+run, before Git normalizes line endings. The twelve recorded modal banks
+passed their numerical and reference checks with no unresolved intervals.
+These checks do not establish convergence of the mesh or aperture.
+Additional validation scripts live in ``testing/validation/eigenmode_tracking``
+in a source checkout. You can run the examples without that directory.

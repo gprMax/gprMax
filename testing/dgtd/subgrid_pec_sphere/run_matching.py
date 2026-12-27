@@ -6,11 +6,15 @@ import os
 import sys
 from pathlib import Path
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
 import h5py
 
 from gprMax.dgtd import INTERFACE_MATCHING
-from testing.dgtd.runner import run_case
-from testing.dgtd.subgrid_pec_sphere import run_dgtd, run_fdtd
+from examples.dgtd._shared.runner import run_case
+from examples.dgtd_subgrid.pec_sphere import run_dgtd
+from testing.dgtd.subgrid_pec_sphere import run_fdtd
 
 
 def run(output, gpu, refine=True):

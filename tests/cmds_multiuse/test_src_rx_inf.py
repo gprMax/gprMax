@@ -62,6 +62,7 @@ def test_3d_source_with_inf_is_rejected(monkeypatch, tmp_path):
     scene = gprMax.Scene()
     scene.add(gprMax.Discretisation(p1=(dl, dl, dl)))
     scene.add(gprMax.Domain(p1=(0.01, 0.01, 0.01)))
+    scene.add(gprMax.PMLThickness(thickness=0))
     scene.add(gprMax.TimeWindow(time=1e-12))
     scene.add(gprMax.Waveform(wave_type="ricker", amp=1, freq=10e9, id="mypulse"))
     scene.add(
@@ -77,6 +78,7 @@ def test_3d_rx_with_inf_is_rejected(monkeypatch, tmp_path):
     scene = gprMax.Scene()
     scene.add(gprMax.Discretisation(p1=(dl, dl, dl)))
     scene.add(gprMax.Domain(p1=(0.01, 0.01, 0.01)))
+    scene.add(gprMax.PMLThickness(thickness=0))
     scene.add(gprMax.TimeWindow(time=1e-12))
     scene.add(gprMax.Rx(p1=(INF, 0.005, 0.005)))
 

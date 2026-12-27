@@ -22,9 +22,9 @@ From the repository root, run one of the following commands.
 
 .. code-block:: bash
 
-   python examples/features/subgrids/dgtd_step.py --output patch
-   python examples/features/subgrids/dgtd_step.py --sheets --output thin
-   python examples/features/subgrids/dgtd_step.py --coupled --mode TE --output section
+   python examples/dgtd/step_assembly/dgtd_step.py --output patch
+   python examples/dgtd/step_assembly/dgtd_step.py --sheets --output thin
+   python examples/dgtd/step_assembly/dgtd_step.py --coupled --mode TE --output section
 
 The example uses ``PROBE_FED.stp`` and ``materials.csv`` from
 ``gprMax/toolboxes/STEPtoVoxel/examples/patch_antenna``. Its materials are

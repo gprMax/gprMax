@@ -51,7 +51,11 @@ def _rims(trace, opened=False):
             walls.append("pec")
             continue
         if len(tags) != 1 or not tags <= {"pec", "pmc", *op.wall_models}:
-            raise ValueError("Line aperture endpoints need unambiguous PEC, PMC or impedance walls")
+            raise ValueError(
+                "Line aperture endpoints need unambiguous PEC, PMC or impedance walls. "
+                "A PML edge cannot serve as a rim. For an open guide use open_aperture=True "
+                "with full verification and leave space for wider windows outside both endpoints."
+            )
         tag = tags.pop()
         walls.append(op.wall_models.get(tag, tag))
     return tuple(walls)

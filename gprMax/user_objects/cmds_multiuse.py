@@ -288,6 +288,13 @@ class ExcitationFile(GridUserObject):
         else:
             waveformtime = np.arange(grid.iterations, dtype=np.float64) * grid.dt
             timestr = "simulation time array"
+            warnings.warn(
+                f"ExcitationFile has no leading 'time' column. Samples use the simulation "
+                f"time step dt={grid.dt:.9g} s and are padded or truncated to {grid.iterations} "
+                "samples. Add a leading 'time' column in seconds to preserve pulse timing "
+                "when changing grids or solvers.",
+                stacklevel=2,
+            )
 
         for i, waveformID in enumerate(waveformIDs):
             if any(x.ID == waveformID for x in grid.waveforms):
@@ -533,6 +540,13 @@ class Waveform(GridUserObject):
                             self.params_str() + " 'user_time' must be a real numeric array."
                         ) from exc
                 else:
+                    if uservalues.size != grid.iterations:
+                        raise ValueError(
+                            f"Waveform {w.ID!r} has {uservalues.size} user_values samples. "
+                            f"The simulation requires {grid.iterations} samples at dt={grid.dt:.9g} s. "
+                            "Supply user_time in seconds with the same length as user_values "
+                            "to interpolate onto the simulation clock."
+                        )
                     waveformtime = np.arange(grid.iterations, dtype=np.float64) * grid.dt
 
                 if waveformtime.ndim != 1 or waveformtime.size != uservalues.size:

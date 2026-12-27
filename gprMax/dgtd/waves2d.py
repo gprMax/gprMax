@@ -19,6 +19,7 @@ from gprMax.user_objects.cmds_output import (
 )
 
 from .plane_wave import PLANE_WAVES, PlaneWave, wave_axes
+from .radiation_sources import active_drives, check_enclosure
 from .saved_ntff import write_conventions
 from .study import scaled_waveform
 from .traces2d import LineDFT, LineTrace, in_plane, port_line, rectangle
@@ -109,6 +110,7 @@ class PlaneWave2D:
             raise ValueError("DGTD plane-wave start and stop must specify a positive time interval")
         self.dt = dt
         wave = scaled_waveform(obj, waveforms[p["waveform_id"]])
+        self.active = getattr(wave, "amp", 1.0) != 0
         self.table = np.array([wave.calculate_value(i * dt, dt) for i in range(steps + 2)])
         if not np.isfinite(self.table).all():
             raise ValueError("Plane-wave waveform contains nonfinite values")
@@ -218,13 +220,14 @@ class _ContourDFT:
             or np.unique(f).size != len(f)
         ):
             raise ValueError("2D DGTD NTFF needs unique positive frequencies up to Nyquist")
-        if any(np.any(lo >= wave.lo) or np.any(hi <= wave.hi) for wave in waves):
+        active = [i for i, wave in enumerate(waves) if wave.active]
+        if any(np.any(lo >= waves[i].lo) or np.any(hi <= waves[i].hi) for i in active):
             raise ValueError("2D DGTD NTFF must strictly enclose every TF/SF contour")
         i = transform.plane_wave_index
-        if i is not None and (not isinstance(i, (int, np.integer)) or not 0 <= i < len(waves)):
+        if i is not None and (not isinstance(i, (int, np.integer)) or i not in active):
             raise ValueError("Unknown DGTD NTFF plane_wave_index")
-        if i is None and len(waves) == 1:
-            i = 0
+        if i is None and len(active) == 1:
+            i = active[0]
         self.wave = None if i is None else waves[i]
         if getattr(self.wave, "profile", None) is not None:
             raise ValueError("Scattering-width normalization requires lossless homogeneous illumination")
@@ -291,7 +294,7 @@ class _ContourDFT:
             )
             if transform.rcs_incident_floor_db is not None:
                 incident_floor_db = transform.rcs_incident_floor_db
-            valid = relative_db >= incident_floor_db
+            valid = (relative_db >= incident_floor_db) & self.single_source
             group["incident_electric"] = spectrum[:, None] * wave.electric
             group["incident_electric"].attrs["position"] = xyz(reference, self.plane)
             group["incident_relative_power_db"] = relative_db
@@ -354,17 +357,13 @@ class _ContourDFT:
 class Waves2D:
     """Stage-time incidents and streaming native DG contour DFTs."""
 
-    def __init__(self, op, objects, waveforms, dt, steps, *, incident_floor_db=-40.0):
+    def __init__(self, op, objects, waveforms, dt, steps, *, incident_floor_db=-40.0, other_sources=False):
         self.incident_floor_db = incident_floor_db
         self.waves = [
             PlaneWave2D(o, op, waveforms, dt, steps) for o in objects if isinstance(o, PLANE_WAVES)
         ]
-        single = len(self.waves) == 1 and not any(
-            type(o).__name__ in (
-                "HertzianDipole", "MagneticDipole", "EigenmodeExcitation", "VoltageSource"
-            )
-            for o in objects
-        )
+        drives = tuple(active_drives(objects, waveforms))
+        single = sum(w.active for w in self.waves) == 1 and not drives and not other_sources
         surfaces, self.monitors = {}, {}
         for obj in objects:
             if isinstance(obj, NTFFSurface):
@@ -385,6 +384,9 @@ class Waves2D:
                 if obj.transform_id not in self.monitors:
                     raise ValueError(f"Unknown NTFF transform {obj.transform_id}")
                 self.monitors[obj.transform_id].request(obj, single)
+        for monitor in self.monitors.values():
+            monitor.single_source = single
+            check_enclosure(surfaces[monitor.transform.surface_id], drives, op.axes[:2])
 
     @property
     def frequencies(self):

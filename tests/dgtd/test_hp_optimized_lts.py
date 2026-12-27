@@ -11,7 +11,7 @@ import gprMax as g
 import gprMax.config as config
 from gprMax.dgtd.hp import configure
 from gprMax.dgtd.lts import ab_step_limits, dyadic_strides
-from testing.dgtd.hp_refinement.optimized_lts import PROFILE, _integrate, _operator, _pack, study
+from testing.dgtd.hp_refinement.lts.optimized_lts import PROFILE, _integrate, _operator, _pack, study
 
 
 @pytest.mark.parametrize("grade,maximum", [(1, 1), (2, 2), (4, 4), (8, 8)])

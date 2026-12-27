@@ -191,3 +191,10 @@ def test_cached_study_case_and_mpi_header(monkeypatch, caplog):
         diagnostics.start(SimpleNamespace(mode=None), medium, True, 4)
     assert "Model 2/2, source study case right, Scan" in caplog.text
     assert "reusing the tetrahedral mesh" in caplog.text and "4 MPI ranks" in caplog.text
+
+
+@pytest.mark.parametrize("simulation", [None, SimpleNamespace()])
+def test_progress_without_simulation_settings(monkeypatch, simulation):
+    monkeypatch.setattr(config, "sim_config", simulation)
+    with diagnostics.progress(5) as bar:
+        assert bar is None

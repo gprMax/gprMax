@@ -663,6 +663,8 @@ class KSIRFrequencyDomainMonitor:
         self.rcs_incident_floor_db = validate_rcs_incident_floor_db(rcs_incident_floor_db)
         self._incident_samples = None
         self.rcs_valid = None
+        self.requests_rcs = False
+        self.single_source = True
         self._incident_phase = np.ones(self.frequencies.size, dtype=self.complex_dtype)
         self._incident_step = _dft_phase_at_time(self.frequencies, self.dt, self.complex_dtype)
         self._incident_next_iteration = 0
@@ -1308,7 +1310,9 @@ class KSIRFrequencyDomainMonitor:
                 self.window_values[: self.iterations],
                 self.dt,
             )
-            self.rcs_valid = _readonly(self.incident_relative_power_db >= self.rcs_incident_floor_db)
+            self.rcs_valid = _readonly(
+                (self.incident_relative_power_db >= self.rcs_incident_floor_db) & self.single_source
+            )
             self._incident_samples = None
 
         fields: Dict[str, npt.NDArray[np.complexfloating]] = {}

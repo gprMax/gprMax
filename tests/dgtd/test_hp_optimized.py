@@ -11,8 +11,8 @@ from gprMax.dgtd.hp import configure
 from gprMax.dgtd.hp_goal import _transport, influence
 from gprMax.dgtd.hp_selection import Indicators, _centers, _materials
 from gprMax.dgtd.hp_work import WorkModel
-from testing.dgtd.hp_refinement.optimized import PROFILE, study
-from testing.dgtd.hp_refinement.volume import cube
+from testing.dgtd.hp_refinement.optimization.run import PROFILE, study
+from testing.dgtd.hp_refinement.volume.run import cube
 from tests.dgtd.test_mesh_refinement import requires_gmsh, run, scene_for
 from tests.dgtd.test_standalone2d import _pair
 
@@ -58,7 +58,7 @@ def test_profile_rejects_wrong_integrator_or_dimension():
 @pytest.mark.parametrize("n", [2, 3, 4])
 @pytest.mark.parametrize("goal", [None, "receivers"])
 def test_arithmetic_budget_has_fallback(n, goal):
-    from testing.dgtd.hp_refinement.selection import pilot
+    from testing.dgtd.hp_refinement.selection.run import pilot
 
     op = cube(n, 6)
     indicators = pilot(n, 1)

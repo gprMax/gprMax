@@ -14,25 +14,25 @@ The 130–150 GHz measurement band uses a 32 GHz transition on each side.
 The 98–182 GHz excitation thus stays between the first two guide cutoffs,
 near 94 and 187 GHz, throughout automatic mode tracking.
 
-It demonstrates three finite-conductivity effects:
+Three finite-conductivity effects are visible in the output.
 
-* the impedance-aware FDFD solve returns a complex effective index;
+* the impedance-aware FDFD solve returns a complex effective index.
 * :math:`-k_0\operatorname{Im}(n_\mathrm{eff})` gives positive conductor
-  attenuation under gprMax's :math:`e^{-j\beta x}` convention;
+  attenuation under gprMax's :math:`e^{-j\beta x}` convention.
 * tangential :math:`E_z` is zero at a PEC side wall but small and non-zero at
   the copper wall.
 
 Run
 ===
 
-From the repository root with gprMax installed in the active environment:
+Run from the directory containing ``examples/`` with gprMax installed.
 
 .. code-block:: console
 
     python examples/features/impedance_surface/rectangular_waveguide_comparison/run_comparison.py --threads 4
     python examples/features/impedance_surface/rectangular_waveguide_comparison/plot_results.py
 
-To build only the geometry and write the FDFD modal-field figures:
+To inspect the FDFD modal fields first, run the geometry preview.
 
 .. code-block:: console
 
@@ -51,14 +51,17 @@ The inferred copper attenuation was 5.43967 dB/m. The peak wall-to-centre
 electric-field ratio was zero for PEC and 0.000241457 for copper.
 The plot retains the independent anchor grids selected for each wall.
 
+.. image:: figures/comparison.png
+   :alt: Effective index, attenuation and tangential field for copper and PEC walls
+
 Material syntax
 ===============
 
 The fit range is mandatory for a
 metal preset, while ``fit_order='auto'`` selects the smallest order meeting
-the requested tolerance. A geometry-only run always writes the fit diagnostic;
+the requested tolerance. A geometry-only run always writes the fit diagnostic.
 ``plot_fit=False`` suppresses that diagnostic during a full FDTD run, while
-``plot_fit=True`` writes it for both run types:
+``plot_fit=True`` writes it for both run types.
 
 .. code-block:: python
 
@@ -77,7 +80,7 @@ the requested tolerance. A geometry-only run always writes the fit diagnostic;
         averaging='n',
     ))
 
-The equivalent hash definitions are:
+The same inputs can be given in a hash file.
 
 .. code-block:: text
 
@@ -101,8 +104,8 @@ This example ends its walls one retained cell before each x PML, and the
 110 ps record ends before an end reflection can return to a receiver. It
 demonstrates the local wall law. Uniform impedance walls can extend through
 longitudinal PML or a matched port under the host-material and coverage
-requirements in the surface-impedance guide. See ``../matched_port_2d.py``
-for a driven matched port.
+requirements in the surface-impedance guide. See the
+`matched port example <../matched_port_2d/README.rst>`_ for a driven guide.
 
 The two modal-field PNGs choose their own colour/vector scales. Use the
 normalized receiver trace in the combined comparison for the quantitative

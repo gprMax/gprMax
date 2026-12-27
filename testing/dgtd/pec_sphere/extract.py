@@ -8,9 +8,9 @@ import numpy as np
 from matplotlib.collections import LineCollection, PolyCollection
 from matplotlib.patches import Circle
 from .plot import case_label, plot
-from testing.validation.mie_pec import pec_sphere_bistatic_rcs
+from examples.rcs.mie_pec import pec_sphere_bistatic_rcs
 import matplotlib.pyplot as plt
-from testing.dgtd.pec_sphere.sampling import (
+from examples.dgtd.pec_sphere.sampling import (
     ANGLE,
     FREQ,
     RADIUS,

@@ -11,7 +11,7 @@ from gprMax.dgtd.operator2d import ReferenceTri
 from gprMax.dgtd.ports2d import _line_fem, _profiles, _reciprocal_rows
 from gprMax.dgtd.traces2d import LineTrace
 from gprMax.dgtd.vector_modes import port_order
-from testing.dgtd.hp_refinement.planar import build, cavity
+from testing.dgtd.hp_refinement.planar.run import build, cavity
 
 from .test_hp_planar import _system
 from .test_standalone2d import _pair, requires_gmsh

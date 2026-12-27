@@ -1,5 +1,7 @@
 # PEC sphere in standalone DGTD
 
+For one calculation, follow the [runnable sphere model](../../../examples/dgtd/pec_sphere/README.md). The comparisons below use the same scene builder.
+
 **P4/Q3 gave the lowest band RMS RCS error, 0.054%, in this LTS-AB3 order sweep.** A z-polarized Ricker plane wave centered at 3.5 GHz travels along +x and illuminates a 16 mm radius PEC sphere in vacuum. The standalone domain is a 90 mm cube with a 15 mm PML. A 40 mm total-field/scattered-field box injects the pulse. A 42 mm near-to-far-field box records the scattered field over 2.4 ns. A 50 mm vacuum partition keeps injection elements clear of the absorber.
 
 ![Frequency-dependent angular RCS error and actual local time steps](figures/orders.png)
@@ -36,7 +38,7 @@ python -m testing.dgtd.pec_sphere.plot_orders --mode standalone --runs runs/pec_
 
 The plotter puts the tables and figure in `standalone/` under the first run directory. Use `--output DIRECTORY` to write them directly to another directory. With no `--runs`, it reads the checked-in tables in `results/` and redraws `figures/orders.png`.
 
-For a single case, run `python -m testing.dgtd.pec_sphere.run_dgtd --order 2 --gpu 0`. Use `--geometry-order 1` for straight tetrahedra, `--no-mesh-refinement` to disable the pilot or `--empty` for a vacuum control. Use a separate output directory for each case.
+For a single case, run `python -m examples.dgtd.pec_sphere.run_dgtd --order 2 --gpu 0`. Use `--geometry-order 1` for straight tetrahedra, `--no-mesh-refinement` to disable the pilot or `--empty` for a vacuum control. Use a separate output directory for each case.
 
 ## Fixed-spacing control
 
@@ -49,7 +51,7 @@ Run `python -m testing.dgtd.pec_sphere.plot` to redraw the spacing and angular c
 ```powershell
 foreach ($p in 1, 2) {
     foreach ($h in 8, 6, 4) {
-        python -m testing.dgtd.pec_sphere.run_dgtd --order $p --size-mm $h --integrator rk4 --geometry-order 1 --no-mesh-refinement --gpu 0 --output runs/sphere_sweep
+        python -m examples.dgtd.pec_sphere.run_dgtd --order $p --size-mm $h --integrator rk4 --geometry-order 1 --no-mesh-refinement --gpu 0 --output runs/sphere_sweep
     }
 }
 foreach ($h in 1.5, 1, 0.75) {

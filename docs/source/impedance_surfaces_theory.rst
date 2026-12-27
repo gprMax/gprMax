@@ -513,11 +513,11 @@ their averaged voxel material does not retain the directional information
 needed by this compiler. Use isotropic conductor volumes for these contacts.
 
 The runnable example
-``examples/features/impedance_surface/pec_pmc_contacts.py`` places a copper
+``examples/features/impedance_surface/pec_pmc_contacts/pec_pmc_contacts.py`` places a copper
 SIBC block between PEC and PMC volumes. It writes a geometry view and electric
 field traces at the PEC, PMC, and exposed SIBC contacts::
 
-    python examples/features/impedance_surface/pec_pmc_contacts.py --output-dir results/contacts
+    python examples/features/impedance_surface/pec_pmc_contacts/pec_pmc_contacts.py --output-dir results/contacts
 
 Domain symmetry planes
 ----------------------
@@ -537,7 +537,7 @@ reported surface areas describe the modeled portion of the geometry.
 The contact example can cut all three conductor volumes at the ``x0`` plane
 and add a receiver on that plane::
 
-    python examples/features/impedance_surface/pec_pmc_contacts.py --symmetry pmc --output-dir results/symmetry
+    python examples/features/impedance_surface/pec_pmc_contacts/pec_pmc_contacts.py --symmetry pmc --output-dir results/symmetry
 
 Use ``--symmetry pec`` for the corresponding PEC plane. The ordinary source,
 PML, and solver restrictions in :doc:`impedance_surfaces` still apply.
@@ -1193,7 +1193,7 @@ retained-area conductivity and bulk pole coefficients along the guide.
 Each auxiliary edge has independent polarization and Foster histories.
 The ordinary dispersive aperture samples use the
 same bulk ADE recurrence as the continuous grid. Comparisons in
-``tests/test_virtual_waveguide_impedance.py`` cover lossy, Debye, Lorentz,
+``tests/eigenmode/ports/test_virtual_waveguide_impedance.py`` cover lossy, Debye, Lorentz,
 and Drude contacts, mixed hosts, both precisions, rotated 3D and TE/TM
 guides, and active excitation. The comparison fixes the PML profile in both
 models: cropping opaque padding otherwise changes the cross-section average
@@ -1216,7 +1216,7 @@ auxiliary waveguide supports a PMC-facing edge only when every affected
 electric sample is already inactive in physical PEC or excluded opaque
 interior. A live SIBC boundary sample must evolve its current and therefore
 does not meet that condition. The half- and full-guide comparisons are in
-``tests/test_eigenmode_port_pmc_symmetry.py``.
+``tests/eigenmode/ports/test_eigenmode_port_pmc_symmetry.py``.
 
 The profile audit retained in
 ``testing/validation/impedance_surface/results/sibc_pml/profile_audit.json``

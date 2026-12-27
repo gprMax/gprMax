@@ -24,7 +24,7 @@ import numpy as np
 from scipy.constants import c
 
 import gprMax
-from testing.validation.mie_pec import pec_sphere_bistatic_rcs
+from examples.rcs.mie_pec import pec_sphere_bistatic_rcs
 
 matplotlib.use("Agg")
 from matplotlib import pyplot as plt  # noqa: E402

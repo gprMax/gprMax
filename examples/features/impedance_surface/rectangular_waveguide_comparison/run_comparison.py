@@ -45,10 +45,10 @@ COPPER_MODEL_ID = "copper_wall"
 FIT_TOLERANCE = 2e-3
 
 
-def wall_boxes() -> tuple[tuple[tuple[float, ...], tuple[float, ...]], ...]:
+def wall_boxes(axial_bounds=WALL_X) -> tuple[tuple[tuple[float, ...], tuple[float, ...]], ...]:
     """Return the four thick boxes forming the rectangular guide wall."""
 
-    x0, x1 = WALL_X
+    x0, x1 = axial_bounds
     y0, z0 = WALL_OUTER_LOWER
     y1, z1 = WALL_OUTER_UPPER
     yi0, zi0 = GUIDE_LOWER

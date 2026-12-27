@@ -8,17 +8,18 @@ import pytest
 
 pd = pytest.importorskip("pandas", reason="DGTD comparison tables use pandas")
 
-from testing.dgtd.pec_sphere.sampling import ANGLE, FREQ, relative_error, rms
+from examples.dgtd.pec_sphere.sampling import ANGLE, FREQ, relative_error, rms
 from testing.dgtd.subgrid_pec_sphere.plot import mie_cuts
 
-ROOT = Path(__file__).resolve().parents[2] / "testing" / "dgtd"
+REPO = Path(__file__).resolve().parents[2]
+ROOT = REPO / "examples" / "dgtd"
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize("p,q", [(1, 1), (2, 2), (3, 3), (4, 3)])
 def test_sphere_uses_matched_geometry_and_local_steps(p, q):
-    from testing.dgtd.pec_sphere import run_dgtd as standalone
-    from testing.dgtd.subgrid_pec_sphere import run_dgtd as coupled
+    from examples.dgtd.pec_sphere import run_dgtd as standalone
+    from examples.dgtd_subgrid.pec_sphere import run_dgtd as coupled
 
     for region, method in (
         (standalone.build_scene(order=p).dgtd_domain, "lts-ab3"),
@@ -33,9 +34,9 @@ def test_sphere_uses_matched_geometry_and_local_steps(p, q):
 
 @pytest.mark.unit
 def test_antenna_benchmarks_run_the_refinement_pilot():
-    from testing.dgtd.coaxial_monopole import run_dgtd as coax
-    from testing.dgtd.horn import run_dgtd as horn
-    from testing.dgtd.microstrip_patch import run_dgtd as patch
+    from examples.dgtd.coaxial_monopole import run_dgtd as coax
+    from examples.dgtd.horn import run_dgtd as horn
+    from examples.dgtd.microstrip_patch import run_dgtd as patch
 
     for case in (coax, horn, patch):
         region = case.build_scene().dgtd_domain
@@ -53,7 +54,7 @@ def test_antenna_benchmarks_run_the_refinement_pilot():
     "case,method", [("pec_sphere", "lts-ab3"), ("subgrid_pec_sphere", "lts-verlet")]
 )
 def test_adaptive_order_study(case, method):
-    folder = ROOT / case / "results"
+    folder = REPO / "testing" / "dgtd" / case / "results"
     data = pd.read_csv(folder / "orders.csv", float_precision="round_trip")
     cuts = pd.read_csv(folder / "orders_rcs.csv", float_precision="round_trip")
     theory = mie_cuts(None)
@@ -84,7 +85,7 @@ def test_adaptive_order_study(case, method):
 
 @pytest.mark.unit
 def test_curved_lts_energy_record():
-    folder = ROOT / "subgrid_stability" / "results"
+    folder = REPO / "testing" / "dgtd" / "subgrid_stability" / "results"
     summary = pd.read_csv(folder / "sphere_summary.csv", float_precision="round_trip")
     traces = pd.read_csv(folder / "sphere_energy.csv", float_precision="round_trip")
     assert len(summary) > 0
@@ -245,7 +246,7 @@ def test_comsol_reference_matches_checked_mesh(case, filename):
 
 @pytest.mark.unit
 def test_coaxial_waveguide_references():
-    from testing.dgtd.coax_impedance import renormalize, vacuum_coax_impedance
+    from examples.dgtd._shared.coax_impedance import renormalize, vacuum_coax_impedance
 
     z = vacuum_coax_impedance(2.0, 4.6)
     assert z == pytest.approx(50.0, rel=0.002)
@@ -283,7 +284,7 @@ def test_horn_sampled_errors():
 
 @pytest.mark.unit
 def test_patch_port_uses_quadratic_boundary_edges():
-    from testing.dgtd.microstrip_patch.plot import P, edge_curves
+    from examples.dgtd.microstrip_patch.plot import P, edge_curves
 
     with np.load(ROOT / "microstrip_patch" / "results" / "geometry.npz") as mesh:
         edges = mesh["dgtd_edges"]

@@ -18,7 +18,7 @@ from gprMax.dgtd.lts import (
 )
 from gprMax.dgtd.reference import ReferenceTet
 from gprMax.dgtd.rk4 import RK_A, RK_B
-from testing.dgtd.hp_refinement.volume import cube
+from testing.dgtd.hp_refinement.volume.run import cube
 
 
 def _problem(order, levels):

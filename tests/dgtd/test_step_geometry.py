@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import gprMax as g
-from examples.features.subgrids.dgtd_step import ASSEMBLY, scene
+from examples.dgtd.step_assembly.dgtd_step import ASSEMBLY, scene
 from gprMax.dgtd.operator import read_mesh
 
 STEP = ASSEMBLY / "PROBE_FED.stp"

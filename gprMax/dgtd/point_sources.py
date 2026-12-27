@@ -10,6 +10,7 @@ from gprMax.user_objects import cmds_singleuse as single
 from .field_monitors import COMPONENTS, FieldLocator
 from .geometry import mass_matrices
 from .native_ports import _lift, _row
+from .rk4 import RK_A, RK_B, RK_C
 from .study import scaled_waveform
 
 
@@ -51,6 +52,59 @@ def point_sources(op, objects, waveforms, dt, *, verlet=False):
         return []
     locator = FieldLocator(op)
     return [PointSource(locator, obj, waveforms, dt, verlet) for obj in sources]
+
+
+def current_moment(wave, start, stop, dt, time, step=0.0):
+    """Instantaneous current or mean over a gated AB interval or Verlet shear."""
+    if not step:
+        return wave.calculate_value(time - start, dt) if start <= time <= stop else 0.0
+    # An impulse has a second discontinuity one integration step after onset.
+    # Clip both edges before quadrature, even when the gate spans many steps.
+    if getattr(wave, "type", None) == "impulse":
+        stop = min(stop, start + dt)
+    left, right = max(time, start), min(time + step, stop)
+    if right <= left:
+        return 0.0
+    # A two-point Gauss rule integrates a cubic on the active interval.
+    midpoint = (left + right) / 2 - start
+    radius = (right - left) * (3**0.5 / 6)
+    return (right - left) / (2 * step) * (
+        wave.calculate_value(midpoint - radius, dt) + wave.calculate_value(midpoint + radius, dt)
+    )
+
+
+def line_current(wave, start, stop, dt, time, interval=None):
+    """Keep smooth RK stage values, integrating partial gates on the fine clock."""
+    if interval is not None:
+        if getattr(wave, "type", None) == "impulse":
+            stop = min(stop, start + dt)
+        if interval >= stop or interval + dt <= start:
+            return 0.0
+        if interval < start or interval + dt > stop:
+            return current_moment(wave, start, stop, dt, interval, dt)
+    return current_moment(wave, start, stop, dt, time)
+
+
+def interval_currents(wave, start, stop, dt, intervals, startup, *, planar):
+    """Mean applied load for each fine step, including low-storage RK startup."""
+    samples = np.empty(intervals)
+    for i in range(intervals):
+        time = i * dt
+        if i < startup:
+            mean = residual = 0.0
+            for a, b, c in zip(RK_A, RK_B, RK_C):
+                stage = time + c * dt
+                value = (
+                    line_current(wave, start, stop, dt, stage, time)
+                    if planar
+                    else current_moment(wave, start, stop, dt, stage)
+                )
+                residual = a * residual + value
+                mean += b * residual
+        else:
+            mean = current_moment(wave, start, stop, dt, time, dt)
+        samples[i] = mean
+    return samples
 
 
 class PointSource:
@@ -109,25 +163,11 @@ class PointSource:
         return source
 
     def value(self, time):
-        if self.start <= time <= self.stop:
-            return self.wave.calculate_value(time - self.start, self.dt)
-        return 0.0
+        return self.drive(time)
 
     def drive(self, time, step=0.0):
         """Instantaneous RK drive or mean over an AB interval or Verlet shear."""
-        if not step:
-            return self.value(time)
-        left, right = max(time, self.start), min(time + step, self.stop)
-        if right <= left:
-            return 0.0
-        # A two-point Gauss rule integrates a cubic on the active interval.
-        midpoint = (left + right) / 2
-        radius = (right - left) * (3**0.5 / 6)
-        return (
-            (right - left)
-            / (2 * step)
-            * (self.value(midpoint - radius) + self.value(midpoint + radius))
-        )
+        return current_moment(self.wave, self.start, self.stop, self.dt, time, step)
 
     def stage(self, time, step=0.0):
         self.add(self.drive(time, step))

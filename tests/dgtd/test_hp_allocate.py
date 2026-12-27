@@ -12,8 +12,8 @@ from gprMax.dgtd.hp import configure, preview, write_hp
 from gprMax.dgtd.hp_allocate import InfeasibleWorkBudget, choose
 from gprMax.dgtd.hp_selection import Indicators, error_estimates
 from gprMax.dgtd.hp_work import WorkModel
-from testing.dgtd.hp_refinement.selection import cases
-from testing.dgtd.hp_refinement.volume import _advance_cpu, cube
+from testing.dgtd.hp_refinement.selection.run import cases
+from testing.dgtd.hp_refinement.volume.run import _advance_cpu, cube
 from tests.dgtd.test_hp_coupled import _run, requires_gmsh
 from tests.dgtd.test_standalone2d import _pair
 

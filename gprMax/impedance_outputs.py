@@ -168,6 +168,33 @@ def _region(name, direction):
     return sum(1 << q for q, (x, y) in enumerate(signs) if x * b >= 0 and y * c >= 0)
 
 
+def resolve_absorption_edges(system, name, offsets, addresses, shape):
+    """Give a tagged cell's secondary E traces addresses after the Yee array.
+
+    Each column of the stencil is sorted in cell order before substitution.
+    Look up only split edges incident on that quadrant, including both
+    copies of a collapsed TE offset. A crossing may have four traces.
+    """
+    split = system.split
+    rows = np.flatnonzero(
+        (split.edge_trace >= 0) & (system.edge_info[:, 0] == "xyz".index(name[1]))
+    )
+    if not rows.size or not addresses.size:
+        return
+    slots = split.edge_trace[rows]
+    masks = split.masks[slots, 1]
+    locations = np.ravel_multi_index(system.edge_info[rows, 1:4].T, shape)
+    stride = np.prod(shape)
+    for column, offset in enumerate(offsets):
+        selected = np.flatnonzero(masks & _region(name, 1 - 2 * offset))
+        edges = addresses[:, column]
+        cells = np.searchsorted(edges, locations[selected])
+        inside = cells < edges.size
+        cells, selected = cells[inside], selected[inside]
+        match = edges[cells] == locations[selected]
+        edges[cells[match]] = stride + slots[selected[match]]
+
+
 def collocate_split_fields(snap):
     """Replace primary contributions by the incident side of each output cell.
 

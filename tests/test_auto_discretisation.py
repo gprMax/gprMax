@@ -141,3 +141,18 @@ def test_thickness_refines_only_the_normal_axis(shape):
     dx, dy, dz = infer_spacing(scene)
     assert dx == dy > 0.001
     assert dz == pytest.approx(0.00025)
+
+
+def test_unused_metric_face_does_not_refine_the_grid():
+    def settings(depth):
+        scene = _scene((0.04,) * 3)
+        scene.add(g.SymmetryBoundary(face="x0", type="pec"))
+        scene.add(g.PMLThickness(thickness_m=(depth,) + (0.004,) * 5))
+        scene.add(g.TimeWindow(iterations=5))
+        scene.add(g.HertzianDipole((0.02,) * 3, "z", "pulse"))
+        return scene.validate().settings
+
+    baseline = settings(0)
+    assert baseline["Grid cells"][0] == 20
+    # This width on an active face would force 40000 cells along x.
+    assert settings(0.004123) == baseline

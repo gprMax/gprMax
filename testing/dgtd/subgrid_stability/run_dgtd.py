@@ -17,7 +17,7 @@ from gprMax import config
 from gprMax.dgtd.backends import OpenMP
 from gprMax.dgtd.geometry import face_geometry, jacobians, mass_matrices, quadrature
 from gprMax.solvers import Solver
-from testing.dgtd.runner import add_interface_matching, add_lts_levels
+from examples.dgtd._shared.runner import add_interface_matching, add_lts_levels
 
 
 def _exterior_fractions(shape, link):

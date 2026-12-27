@@ -188,6 +188,7 @@ class PlaneWave:
             raise ValueError("DGTD plane-wave start and stop must specify a positive time interval")
         self.dt = dt
         wave = scaled_waveform(obj, waveforms[p["waveform_id"]])
+        self.active = getattr(wave, "amp", 1.0) != 0
         self.table = np.array(
             [wave.calculate_value(i * dt, dt) for i in range(2 + int(np.ceil(duration / dt)))]
         )

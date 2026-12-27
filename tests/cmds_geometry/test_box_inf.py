@@ -70,6 +70,7 @@ def _scene_with_diel(dl=1e-3):
 def test_3d_box_with_inf_is_rejected(monkeypatch, tmp_path):
     scene = _scene_with_diel()
     scene.add(gprMax.Domain(p1=(0.01, 0.01, 0.01)))
+    scene.add(gprMax.PMLThickness(thickness=0))
     scene.add(gprMax.Box(p1=(0, 0, INF), p2=(0.005, 0.005, INF), material_id="diel"))
 
     with pytest.raises(ValueError, match="2D"):

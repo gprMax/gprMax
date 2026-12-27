@@ -14,20 +14,23 @@ built after the anisotropic fill to preserve shared wall samples. The probe
 is off the bore centre at x = 10 mm, y = 6 mm so it sees both polarizations;
 TE02 has an Ex node at the centre.
 
-Run from the repository root::
+With gprMax installed, run from the directory containing ``examples/``.
 
-   python examples/features/eigenmode_ports/example_8_C2v_square_anisotropic_crossing/auto_mode_crossing.py --geometry-only
-   python examples/features/eigenmode_ports/example_8_C2v_square_anisotropic_crossing/auto_mode_crossing.py --mode 3
-   python examples/features/eigenmode_ports/example_8_C2v_square_anisotropic_crossing/plot_results.py --mode 3
-   python examples/features/eigenmode_ports/example_8_C2v_square_anisotropic_crossing/auto_mode_crossing.py --mode 4
-   python examples/features/eigenmode_ports/example_8_C2v_square_anisotropic_crossing/plot_results.py --mode 4
+.. code-block:: console
+
+   python -m examples.features.eigenmode_ports.example_8_C2v_square_anisotropic_crossing.auto_mode_crossing --geometry-only --output crossing_preview
+   python -m examples.features.eigenmode_ports.example_8_C2v_square_anisotropic_crossing.auto_mode_crossing --mode 3 --output crossing_3
+   python -m examples.features.eigenmode_ports.example_8_C2v_square_anisotropic_crossing.plot_results --mode 3 --input crossing_3
+   python -m examples.features.eigenmode_ports.example_8_C2v_square_anisotropic_crossing.auto_mode_crossing --mode 4 --output crossing_4
+   python -m examples.features.eigenmode_ports.example_8_C2v_square_anisotropic_crossing.plot_results --mode 4 --input crossing_4
 
 Geometry-only figures show stable tracked profiles while dispersion curves
 cross. Full runs measure modal reflection and transmission over 13.1–15.8 GHz.
 The plotter shows co- and cross-channel S11/S21 and the interior probe's Ex/Ey
-traces, and marks the crossing inferred from the retained anchors. Change only
-``--mode`` between the two launched polarizations. Use ``--output`` on the
-runner and ``--input`` on the plotter for a custom output stem.
+traces, and marks the crossing inferred from the retained anchors. The matching
+``--output`` and ``--input`` stems put ``crossing_3_results.png`` and
+``crossing_4_results.png`` in your working directory, keeping the recorded
+plots below intact.
 
 Recorded simulation plots
 -------------------------

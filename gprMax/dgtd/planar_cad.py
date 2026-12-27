@@ -265,9 +265,16 @@ def _graded_mesh(gmsh, options):
             mask = bands == band
             trees.append((sizes[mask].min(), cKDTree(marks[mask, :3])))
     slope = sizing["growth_rate"] - 1
+    layers = options.get("pml_layers", ())
 
     def target(dim, tag, x, y, z, cad_size):
         size = min(factor * cad_size, limits.get((dim, tag), maximum), maximum)
+        # Aim for at least one element through a metric absorber. Limit
+        # automatic refinement to two halvings even for a vanishing width.
+        floor = size / 4
+        for axis, face, width in layers:
+            distance = max(0, abs((x, y, z)[axis] - face) - width)
+            size = min(size, max(floor, width + slope * distance))
         for base, tree in trees:
             if size <= base:
                 break

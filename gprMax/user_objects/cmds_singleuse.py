@@ -755,10 +755,18 @@ class PMLThickness(ModelUserObject):
         self.thickness = thickness
         self.thickness_m = thickness_m
 
-    def validated_counts(self, spacing=None):
+    @staticmethod
+    def disabled_indices(axis, symmetry_faces):
+        """Indices in the common (x0, y0, z0, xmax, ymax, zmax) order."""
+        faces = set(symmetry_faces)
+        return [i for i, face in enumerate(PML.boundaryIDs) if i % 3 == axis or face in faces]
+
+    def validated_counts(self, spacing=None, *, disabled=()):
         """Validate count input or convert physical depths on a given Yee grid."""
         if self.thickness_m is not None:
-            counts = np.asarray(self.thickness_m) / np.tile(spacing, 2)
+            depths = np.array(self.thickness_m)
+            depths[list(disabled)] = 0
+            counts = depths / np.tile(spacing, 2)
             if not np.allclose(counts, np.rint(counts), rtol=0, atol=1e-7):
                 raise ValueError("Metric PML thickness must align with the Yee-cell faces")
             return tuple(int(value) for value in np.rint(counts))
@@ -790,7 +798,14 @@ class PMLThickness(ModelUserObject):
         return thickness_values
 
     def build(self, model: Model):
-        thickness_values = self.validated_counts(model.G.dl if self.thickness_m is not None else None)
+        mode = config.get_model_config().mode
+        invariant_letter = mode[-1] if mode.startswith("2D") else None
+        axis = "xyz".index(invariant_letter) if invariant_letter is not None else None
+        disabled = self.disabled_indices(axis, model.G.requested_symmetry_boundaries)
+        disabled_faces = {PML.boundaryIDs[i] for i in disabled}
+        thickness_values = self.validated_counts(
+            model.G.dl if self.thickness_m is not None else None, disabled=disabled
+        )
         canonical_thickness = (
             thickness_values[0] if len(thickness_values) == 1 else thickness_values
         )
@@ -816,13 +831,6 @@ class PMLThickness(ModelUserObject):
             "ymax": tymax,
             "zmax": tzmax,
         }
-        disabled_faces = set()
-        mode = config.get_model_config().mode
-        invariant_letter = mode[-1] if mode.startswith("2D") else None
-        if invariant_letter is not None:
-            disabled_faces.update((f"{invariant_letter}0", f"{invariant_letter}max"))
-        disabled_faces.update(model.G.requested_symmetry_boundaries)
-
         if disabled_faces:
             for face in PML.boundaryIDs:
                 if face not in disabled_faces:

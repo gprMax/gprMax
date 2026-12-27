@@ -37,6 +37,67 @@ infinite extent defaults to TM. All finite DGTD bounds retain the 3D solver.
      - Ez, Hx, Hy
      - Ex, Ey, Hz
 
+Measure travel time between two probes
+======================================
+
+Run this script with gprMax and Gmsh installed. It launches a line
+source in air at x = 30 mm. The probes are 10 and 30 mm from the
+source. Each outer absorbing layer is 10 mm deep. The infinite upper
+z coordinate selects the invariant direction. TM places the electric
+field along that direction.
+
+.. code-block:: python
+
+   from math import inf
+   import gprMax as g
+   import h5py
+   import numpy as np
+
+   s = g.Scene()
+   s.add(g.DGTDDomain(p1=(0.080, 0.060, inf)))
+   s.add(g.DomainMode("TM"))
+   s.add(g.TimeWindow(time=0.85e-9))
+   s.add(g.DGTDMesh(max_frequency=16e9, geometry_order=1))
+   s.add(g.PMLThickness(thickness_m=0.010))
+   s.add(g.Waveform(wave_type="ricker", amp=1, freq=4e9, id="pulse"))
+   s.add(g.HertzianDipole(p1=(0.030, 0.030, inf),
+                          polarisation="z", waveform_id="pulse"))
+   for x in (0.040, 0.060):
+       s.add(g.Rx(p1=(x, 0.030, inf), outputs=["Ez"]))
+   g.run(scenes=[s], outputfile="planar", hide_progress_bars=True)
+
+   with h5py.File("planar.h5", "r") as out:
+       for name in ("rx1", "rx2"):
+           ez = out["rxs/" + name + "/Ez"]
+           peak = np.argmax(np.abs(ez[:]))
+           time = ez.attrs["TimeSampleOffset"] + peak * ez.attrs["SampleInterval"]
+           print(name, "time of peak |Ez| (ps)", time * 1e12)
+
+**Check the delay.** Light in air takes about 67 ps to travel the extra
+20 mm. A CPU run placed the peaks near 363 and 431 ps. Use their
+difference because the pulse has a nonzero time delay. Near fields
+and the changing pulse shape can shift the maxima. For a precise
+velocity estimate, compare phase or correlate the traces after
+isolating the direct wave.
+
+**Check the absorbing layer.** Extend the recording after the pulse
+has passed. A steadily growing field in passive air is a warning sign.
+Refine the mesh through the layer and compare the late trace before
+using a long record. A stable short run alone cannot verify the
+absorber.
+
+**Try TE.** Change the mode to ``"TE"``, replace ``HertzianDipole``
+with ``MagneticDipole`` and replace ``Ez`` with ``Hz`` in both the
+receiver and the reader. This changes the source units and polarization.
+Compare delays before comparing amplitudes.
+
+A buried conductor beneath a soil interface
+===========================================
+
+The following model adds a conductive dielectric, a round PEC target,
+curved geometry and a refinement pass. A disk in this plane is a
+cylinder extending along the invariant direction.
+
 .. code-block:: python
 
     from math import inf
@@ -155,14 +216,22 @@ Geometry and numerical controls
   electric and magnetic conductivity, and Debye, Lorentz or Drude poles.
 * ``DGTDSolver`` accepts ``rk4``, ``ab3`` or ``lts-ab3`` for standalone
   runs. The default is ``lts-ab3``. Local time stepping uses powers of two
-  and a short RK startup. The integrated polynomial for each rate spans
+  and a short RK startup. Every triangle sharing a line source advances
+  on the fine step, including the triangles on either side of a shared
+  edge. A delayed pulse can start between two saved samples. Convergence
+  waits for the scheduled excitation. The integrated polynomial for each rate spans
   the subintervals of the local step. The spatial operator is assembled
   once as a sparse matrix. Fields and polarization histories advance on
   OpenMP, CUDA or Metal. The Metal fields are single precision.
 * Use ``PMLThickness(thickness_m=...)`` in metres. The invariant pair of
   sides is disabled. The four physical sides use Cartesian coordinate
   stretching, including both stretches at a corner. Specify zero thickness
-  for a closed PEC cavity.
+  for a closed PEC cavity. In a generated planar mesh, a thin metric
+  layer can introduce an extra mesh line or local refinement at its
+  entrance. In an imported mesh, check that the outer edges have
+  adjoining triangles fully inside the layer. If no such triangle
+  exists on a side, refine there or increase the thickness before
+  rerunning. Check late-time decay separately.
 * ``DGTDMeshRefinement`` controls a P1 pilot, local refinement targets and
   the maximum ratio of work to the original mesh. Each accepted remesh
   restarts at zero field. ``Convergence`` tests field energy per metre
@@ -339,7 +408,10 @@ compatible with the selected fields. Place the closed total-field contour
 and the near-to-far-field contour in a homogeneous lossless exterior away
 from the absorber. For a single incident wave use ``NTFFFarField`` with
 ``outputs=("scattering_width",)`` and in-plane observation directions.
-The resulting ``fields/scattering_width`` is in metres.
+The resulting ``fields/scattering_width`` is in metres. In a coupled
+model, the host and all other patches must have no additional active
+drives. For a transmitting line source, use field components instead
+and keep the source strictly inside the observation contour.
 Set ``rcs_incident_floor_db`` on ``NTFFFrequencyTransform`` to override the
 solver's incident power threshold for this contour. The default is −40 dB
 relative to the full-band peak. Read ``scattering_width_valid`` to identify
@@ -352,8 +424,8 @@ From the repository root with gprMax installed, run
 
 .. code-block:: console
 
-    python -m examples.features.subgrids.dgtd_cylinder_2d --solver subgrid --mode TE
-    python -m examples.features.subgrids.dgtd_cylinder_2d --compare --output cylinder_2d
+    python -m examples.dgtd.buried_cylinder.dgtd_cylinder_2d --solver subgrid --mode TE
+    python -m examples.dgtd.buried_cylinder.dgtd_cylinder_2d --compare --output cylinder_2d
 
 Append ``--gpu 0`` for CUDA or ``--metal`` for Apple Silicon.
 The three Yee cells between the patch and lower PML allow ``"compact"``

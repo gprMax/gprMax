@@ -8,7 +8,7 @@ import pytest
 
 import gprMax as g
 from gprMax.convergence_surfaces import sync_surface_dfts
-from tests.test_eigenmode_study import _two_aperture_array_scene
+from tests.eigenmode.ports.test_eigenmode_study import _two_aperture_array_scene
 from tests.test_plane_wave_study import _rcs_scene
 from tests.updates.test_hard_source_timing_solve import BACKENDS, backend_options
 

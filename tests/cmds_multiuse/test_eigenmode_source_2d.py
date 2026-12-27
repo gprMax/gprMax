@@ -541,46 +541,24 @@ def test_2d_eigenmode_builds_for_every_invariant_axis(tmp_path, mode, invariant_
 @pytest.mark.parametrize(
     ("relative_path", "snapshot_count"),
     [
-        (
-            Path("straight_waveguide/2d_tm/dielectric_waveguide/dielectric_waveguide.in"),
-            6,
-        ),
-        (
-            Path("straight_waveguide/2d_te/dielectric_waveguide/dielectric_waveguide.in"),
-            6,
-        ),
-        (Path("bending_waveguide/2d_tm/small_bend/small_bend.in"), 4),
-        (Path("bending_waveguide/2d_tm/medium_bend/medium_bend.in"), 4),
-        (Path("bending_waveguide/2d_tm/large_bend/large_bend.in"), 4),
-        (Path("bending_waveguide/2d_te/small_bend/small_bend.in"), 4),
-        (Path("bending_waveguide/2d_te/medium_bend/medium_bend.in"), 4),
-        (Path("bending_waveguide/2d_te/large_bend/large_bend.in"), 4),
-        (Path("loss_comparison/nonlossy/nonlossy.in"), 4),
-        (Path("loss_comparison/lossy/lossy.in"), 4),
-        (Path("broadband_vs_single_frequency/broadband/broadband.in"), 4),
-        (
-            Path("broadband_vs_single_frequency/single_frequency/single_frequency.in"),
-            4,
-        ),
+        ("straight_waveguide/2d_tm_dielectric.in", 6),
+        ("straight_waveguide/2d_tm_single_frequency.in", 4),
+        ("straight_waveguide/2d_te_dielectric.in", 6),
+        ("bending_waveguide/2d_tm/small_bend.in", 4),
+        ("bending_waveguide/2d_tm/medium_bend.in", 4),
+        ("bending_waveguide/2d_tm/large_bend.in", 4),
+        ("bending_waveguide/2d_te/small_bend.in", 4),
+        ("bending_waveguide/2d_te/medium_bend.in", 4),
+        ("bending_waveguide/2d_te/large_bend.in", 4),
+        ("loss_comparison/nonlossy.in", 4),
+        ("loss_comparison/lossy.in", 4),
     ],
 )
 def test_2d_regression_example_builds(tmp_path, monkeypatch, relative_path, snapshot_count):
-    source = REPOSITORY_ROOT / "testing" / "regression" / "eigenmode_sources" / relative_path
+    source = REPOSITORY_ROOT / "testing/eigenmode/ports/cases" / relative_path
     copied_input = tmp_path / source.name
-    # Exercise all example geometries and anchors without repeatedly rendering
-    # their large multi-anchor figures. The plot-control tests below retain
-    # real PNG rendering and verify the default/explicit plotting behaviour.
-    lines = []
-    for line in source.read_text().splitlines():
-        if line.startswith(("#eigenmode_port:", "#eigenmode_excitation:")):
-            tokens = line.split()
-            if tokens[-1] in ("y", "n"):
-                tokens[-1] = "n"
-            else:
-                tokens.append("n")
-            line = " ".join(tokens)
-        lines.append(line)
-    copied_input.write_text("\n".join(lines) + "\n")
+    # Run the committed hash commands unchanged, keeping all side effects local.
+    copied_input.write_bytes(source.read_bytes())
 
     grids = []
     original_build = FDTDGrid.build

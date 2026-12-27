@@ -23,6 +23,16 @@ files and Python API models can be found together.
     organised by antenna family. The ``wire_dipole`` example keeps its
     transmission-line and voltage-port feeds together for comparison.
 
+``dgtd/``
+    Standalone triangular and tetrahedral models. Start with
+    `the pipe survey <dgtd/buried_pipe/README.md>`_ or browse the
+    `standalone cases <dgtd/README.md>`_.
+
+``dgtd_subgrid/``
+    A Cartesian grid with one or more local DGTD meshes. The
+    `subgrid cases <dgtd_subgrid/README.md>`_ include GPR, antennas
+    and scattering with the observation surface on the host grid.
+
 ``features/``
     Small models demonstrating solver or model-building features independently
     of a particular application. This includes eigenmode sources, plane waves,
@@ -33,8 +43,10 @@ files and Python API models can be found together.
     paths and commands are modernised.
 
 Equivalent text input and Python API versions of a model are stored in the
-same directory wherever both are available. Simulation outputs and generated
-geometry or plotting files should not be committed to this directory.
+same directory wherever both are available. Keep full solver output, mesh previews and logs in a separate run
+directory. Include a small figure or compact table when it helps a reader
+recognise a successful run. Keep performance sweeps and convergence reports
+in the source checkout under ``testing/``.
 
 Radar cross-section examples
 ============================

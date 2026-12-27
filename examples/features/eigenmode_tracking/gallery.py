@@ -1,7 +1,8 @@
 """Geometry-only tracking galleries for PEC, copper and open dielectric guides.
 
-Run from the repository root. Each case writes a native Yee-field HDF5 bank,
-dispersion curves, and electric/magnetic galleries at the middle anchor.
+Run from the directory containing examples/. Each case writes a native
+Yee-field HDF5 bank, dispersion curves, and electric and magnetic field
+galleries at the middle anchor.
 """
 import argparse
 import hashlib

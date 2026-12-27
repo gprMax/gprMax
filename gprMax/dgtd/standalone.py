@@ -111,7 +111,10 @@ def _pml_thickness(children, op):
     counts = np.atleast_1d(obj.thickness)
     if counts.shape not in ((1,), (6,)) or counts.dtype.kind not in "iu" or np.any(counts < 0):
         raise ValueError("PMLThickness requires one or six nonnegative integer counts")
-    # No lattice exists. A legacy count measures median tetrahedral edge lengths.
+    if op is None:
+        # Before meshing, only metric declarations can constrain the mesh.
+        return None
+    # No lattice exists. A legacy count measures median element edge lengths.
     from itertools import combinations
 
     physical = op.xyz[: op.physical_count]
@@ -220,7 +223,7 @@ def _advance(backend, op, medium, children, pml, h5):
         steps,
         incident,
         pml_nodes=absorber_nodes,
-        other_sources=ports.has_port_source or bool(dipoles),
+        waveforms=waveforms,
         incident_floor_db=medium.rcs_incident_floor_db,
         nthreads=getattr(backend, "threads", 1),
     )
@@ -251,9 +254,6 @@ def _advance(backend, op, medium, children, pml, h5):
             op, backend, state, children, dt, steps, directory, pml_nodes=absorber_nodes,
             layout=layout,
         )
-    )
-    absorption = [] if pilot is not None else bind_absorption(
-        op, children, medium, incident, h, pml_nodes=absorber_nodes
     )
     if plan:
         ports.assign_fast_elements(op, plan)
@@ -312,6 +312,10 @@ def _advance(backend, op, medium, children, pml, h5):
                 h5["dgtd/hp"].attrs.update(
                     tier_bytes=stepper.tier_bytes, register_bytes=stepper.register_bytes
                 )
+    absorption = [] if pilot is not None else bind_absorption(
+        op, children, medium, incident, h, pml_nodes=absorber_nodes,
+        ab_startup=stepper.startup_ticks if plan else None,
+    )
     integrator = RK4Stepper(
         maxwell, rk, ports, drives_on_mesh, bulk, dynamic_wall=bool(op.history_size), pml=pml_stage
     )

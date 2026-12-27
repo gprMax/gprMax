@@ -67,7 +67,7 @@ the CPU Yee host. From the repository root, use
 from pathlib import Path
 
 import gprMax as g
-from examples.features.subgrids.dgtd_cylinder_2d import scene
+from examples.dgtd.buried_cylinder.dgtd_cylinder_2d import scene
 
 for backend in ("cpu", "metal"):
     folder = Path("cylinder_" + backend)

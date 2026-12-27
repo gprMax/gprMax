@@ -179,8 +179,48 @@ def _map_names(names, mapping, kind):
     return np.array([mapping.get(name, name) for name in unique], dtype=str)[indices]
 
 
+def _fit_pml(options, spec, uv, widths):
+    """Fit metric UPML entrances that are finer than the requested mesh."""
+    sizing = options["sizing"]
+    # Match the wall sizing in planar_cad._limits. A coarser bulk target
+    # does not require splitting an already resolved boundary strip.
+    bulk = max((m["bulk_target_m"] for m in sizing["media"].values()), default=np.inf)
+    target = min(
+        sizing["max_size"] or np.inf,
+        sizing["boundary_size"] or np.inf,
+        sizing["interface_factor"] * bulk,
+    )
+    bounds = np.asarray(spec.bounds)[:, uv]
+    widths = np.asarray(widths).reshape(2, 3)[:, uv]
+    if np.any(widths.sum(axis=0) >= np.ptp(bounds, axis=0)):
+        return  # pml_profile reports the conflicting widths before stepping.
+    cad = options["solid_cad"]
+    layers = []
+    planes = []
+    for side, i in zip(*np.nonzero((widths > 0) & (widths < target))):
+        width = widths[side, i] / spec.length_scale
+        axis = uv[i]
+        # Limit new CAD features to three halvings of the nominal target.
+        # This bounds the extra grading even when growth_rate is one.
+        if cad is not None and widths[side, i] >= target / 8:
+            # As for internal slabs, split the native CAD at the entrance
+            # without adding an interface material or a wall.
+            a, b = np.array(cad["bounds"])[:, uv].astype(float)
+            a[i] = b[i] = a[i] + width if side == 0 else b[i] - width
+            planes.append((a.tolist(), b.tolist()))
+        else:
+            # Keep external CAD intact. Also avoid introducing extremely
+            # narrow CAD strips that can force global mesh refinement.
+            face = (bounds[side, i] - spec.origin[axis]) / spec.length_scale
+            layers.append((axis, face, width))
+    if planes:
+        options["solid_cad"] = dict(cad, planes=[*cad["planes"], *planes])
+    if layers:
+        options["pml_layers"] = layers
+
+
 def read_mesh_2d(
-    spec: _RegionSpec, *, dl=None, materials=(), targets=None, wall_models=()
+    spec: _RegionSpec, *, dl=None, materials=(), targets=None, wall_models=(), pml_widths=None
 ) -> TriangleMesh:
     """Build an oriented planar mesh, mapping physical names to material and wall IDs.
 
@@ -211,6 +251,8 @@ def read_mesh_2d(
         options["spacing"][axis] = 1.0
     if spec.mesh_sizing and (spec.geometry is None or spec.geometry.suffix.lower() == ".geo"):
         options["sizing"] = _sizing_options(spec, materials)
+        if pml_widths is not None and np.any(pml_widths):
+            _fit_pml(options, spec, uv, pml_widths)
     data = _generate(spec, options, targets, uv)
     vertices = data["vertices"] * spec.length_scale + spec.origin
     tri = data["tri_nodes"]

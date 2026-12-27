@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from testing.dgtd.hp_refinement.selection_planar import compare, pilot_fields, problem
+from testing.dgtd.hp_refinement.selection.selection_planar import compare, pilot_fields, problem
 
 
 @pytest.mark.parametrize("case,n,method", [("TM", 3, "rk4"), ("TE", 4, "lts-ab3")])

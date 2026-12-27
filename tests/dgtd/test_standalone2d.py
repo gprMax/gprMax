@@ -13,7 +13,8 @@ from scipy.sparse.linalg import expm_multiply
 import gprMax as g
 from gprMax.dgtd import _RegionSpec
 from gprMax.dgtd.backends import OpenMP
-from gprMax.dgtd.evolution2d import Evolution2D
+from gprMax.dgtd.evolution2d import Evolution2D, _stretch_matrices, check_pml_mesh, pml_profile
+from gprMax.dgtd.mesh2d import _fit_pml
 from gprMax.dgtd.monitors2d import LineSources
 from gprMax.dgtd.operator2d import DGOperator2D
 from gprMax.dgtd.stepping2d import PlanarStepper
@@ -70,6 +71,108 @@ def test_energy_and_integrated_source(family, p):
     np.testing.assert_allclose((op.mass @ rhs).sum(axis=1)[:, op.scalar], [-1.25, -1.25])
     with pytest.raises(ValueError, match="inactive"):
         LineSources(op, [kind((0.5, 0.5, np.inf), "x", "drive")], {"drive": wave}, 0.01)
+
+
+@pytest.mark.parametrize("family", ["TM", "TE"])
+def test_planar_pml_passive_spectrum(family):
+    """A P1 layer cutting each triangle must not introduce a growing mode."""
+    op = _pair(family, "rk4", p=1)
+    _, rates = pml_profile(op, [], (0.2, 0, 0, 0, 0, 0))
+    matrix = Evolution2D(op, rates).matrix
+    # Small dimensionless problem. The old nodal product gave Re(lambda)
+    # about +1.77 for TM, independent of the choice of time integrator.
+    spectrum = np.linalg.eigvals(matrix.toarray())
+    assert spectrum.real.max() < 1e-6
+    assert spectrum.real.min() < -1
+
+
+def test_planar_pml_requires_positive_interior():
+    op = _pair("TM", "rk4", p=1)
+    with pytest.raises(ValueError, match="physical interior.*y layers.*thickness_m.*Discretisation"):
+        pml_profile(op, [], (0, 0.5, 0, 0, 0.5, 0))
+
+
+def test_planar_pml_fits_only_unresolved_physical_layers():
+    spec = _pair("TM", "rk4", p=2).spec
+    cad = dict(bounds=spec.bounds, planes=[])
+    sizing = dict(
+        media={"free_space": {"bulk_target_m": 0.2}},
+        max_size=0.125,
+        boundary_size=None,
+        interface_factor=0.5,
+    )
+    options = dict(solid_cad=cad, sizing=sizing)
+    # The y strip is already resolved at the wall, z is invariant, and an
+    # extremely small x1 width must not introduce a sliver in the CAD.
+    _fit_pml(options, spec, [0, 1], (0.025, 0.12, 0.025, 1e-12, 0, 0.025))
+    assert options["solid_cad"]["planes"] == [([0.025, 0], [0.025, 1])]
+    assert options["pml_layers"] == [(0, 1, 1e-12)]
+    assert cad["planes"] == []
+
+
+def test_planar_pml_unresolved_fixed_mesh():
+    op = _pair("TM", "rk4", p=2)
+    widths, _ = pml_profile(op, [], (0, 0, 0, 0.1, 0, 0))
+    with pytest.raises(ValueError, match="x1.*no complete triangle.*Refine"):
+        check_pml_mesh(op, widths)
+
+
+def test_planar_pml_weighted_mass():
+    """Integrate two cubic stretches and their product over a unit square."""
+    op = _pair("TM", "rk4", p=1)
+    op.spec = replace(op.spec, bounds=((0, 0, 0), (2, 2, np.inf)))
+    _, rates = pml_profile(op, [], (1, 1, 0, 0, 0, 0))
+    cells, du, dv, product = next(_stretch_matrices(op, rates, np.arange(op.k)))
+    for matrix, integral in ((du, 8), (dv, 8), (product, 64)):
+        weighted = op.mass[cells] @ matrix
+        np.testing.assert_allclose(weighted, weighted.transpose(0, 2, 1), atol=1e-12)
+        assert np.linalg.eigvalsh(weighted).min() > 0
+        assert weighted.sum() == pytest.approx(integral)
+
+
+@requires_gmsh
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "family, method, levels, order, size, width, frequency",
+    [
+        ("TM", "lts-ab3", 4, 1, 0.012, 0.02, 3e9),
+        ("TM", "lts-ab3", 1, 1, 0.012, 0.02, 3e9),
+        ("TM", "rk4", 1, 1, 0.012, 0.02, 3e9),
+        ("TM", "lts-ab3", 4, 1, 0.012, 0.0, 3e9),  # closed PEC control
+        ("TM", "lts-ab3", 4, 1, 0.008, 0.02, 3e9),
+        ("TM", "lts-ab3", 4, 2, 0.012, 0.02, 3e9),
+        ("TE", "lts-ab3", 4, 1, 0.012, 0.02, 3e9),
+        # The complete 4 mm layer used to lie inside a single row of P2 cells.
+        pytest.param("TM", "lts-ab3", 4, 2, 0.022, 0.004, 1.5e9, marks=pytest.mark.slow),
+    ],
+)
+def test_planar_pml_passive_ringdown(tmp_path, family, method, levels, order, size, width, frequency):
+    """Check coarse absorbers against time-step, mesh and PEC controls."""
+    scene = g.Scene()
+    scene.add(g.OMPThreads(2))
+    scene.add(g.DGTDDomain(p1=(0.10, 0.08, np.inf)))
+    scene.add(g.DomainMode(family))
+    scene.add(g.DGTDMesh(max_frequency=frequency, geometry_order=1, max_size=size))
+    scene.add(g.DGTDSolver(field_order=order, time_integrator=method, lts_levels=levels))
+    scene.add(g.PMLThickness(thickness_m=width))
+    scene.add(g.TimeWindow(time=8e-9))
+    scene.add(g.Waveform(wave_type="ricker", amp=1, freq=0.75e9, id="pulse"))
+    source, component = (g.HertzianDipole, "Ez") if family == "TM" else (g.MagneticDipole, "Hz")
+    scene.add(source((0.04, 0.04, np.inf), "z", "pulse", start=0, stop=4e-9))
+    scene.add(g.Rx((0.06, 0.04, np.inf), outputs=[component]))
+    path = tmp_path / "ringdown"
+    g.run(scenes=[scene], outputfile=path, log_level=40, hide_progress_bars=True)
+    with h5py.File(path.with_suffix(".h5")) as h5:
+        trace = abs(h5[f"rxs/rx1/{component}"][:])
+        time = h5.attrs["dt"] * np.arange(trace.size)
+        assert np.isfinite(h5["dgtd/final_fields"][:]).all()
+    peak = trace[time < 4e-9].max()
+    assert np.isfinite(trace).all() and peak > 0
+    ratio = trace[time >= 7e-9].max() / peak
+    if width:
+        assert ratio < 0.001
+    else:
+        assert 0.001 < ratio < 0.1
 
 
 @pytest.mark.parametrize("family", ["TM", "TE"])

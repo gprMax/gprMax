@@ -60,7 +60,7 @@ class _Rows:
             if hasattr(backend, "planar_matrix"):
                 self.start = backend.kernel("planar_start", size, *args[:-1], backend.zeros(size))
 
-    def refresh(self, forcing, time):
+    def refresh(self, forcing, time, interval=None, *, ab=False):
         if forcing is not None:
             values = forcing if self.ids is None else forcing[self.ids]
             if isinstance(self.bias, np.ndarray):
@@ -69,7 +69,7 @@ class _Rows:
                 self.bias.set(values)
         self.evaluate()
         if self.inject is not None:
-            self.inject(time)
+            self.inject(time, interval, ab=ab)
         if self.constraint is not None:
             self.constraint(time)
 
@@ -168,7 +168,7 @@ class PlanarStepper:
         """Save each tier's first-stage rate at the start of its own interval."""
         for a, b, c in zip(RK_A, RK_B, RK_C):
             for tier in self.tiers:
-                tier.refresh(None, time + c * self.dt)
+                tier.refresh(None, time + c * self.dt, time)
             # Finish every curl before changing any donor state.
             for tier in self.tiers:
                 save = c == 0 and self.tick % tier.stride == 0
@@ -190,7 +190,7 @@ class PlanarStepper:
                 # All rows due on this tick must see the same state.
                 for tier in self.tiers:
                     if self.tick % tier.stride == 0:
-                        tier.refresh(self.drive, time)
+                        tier.refresh(self.drive, time, time, ab=not startup and tier.stride == 1)
                 for tier in self.tiers:
                     tier.update(self.tick % tier.stride, 0.0 if startup else self.dt)
             if not self.tiers or startup:
@@ -200,7 +200,7 @@ class PlanarStepper:
                         self.terminals.constrain(stage_time)
                     if self.sources:
                         self.system.drive(self.drive, self.sources, stage_time)
-                    self.rk.refresh(self.drive, stage_time)
+                    self.rk.refresh(self.drive, stage_time, time)
                     self.stage(a, b, self.dt)
             if self.terminals:
                 self.terminals.relax(time + 0.75 * self.dt)

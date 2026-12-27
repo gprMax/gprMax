@@ -11,8 +11,8 @@ from gprMax.dgtd.field_monitors import FieldLocator
 from gprMax.dgtd.hp import configure
 from gprMax.dgtd.hp_coupled import protected_planar
 from gprMax.dgtd.hp_goal import influence
-from testing.dgtd.hp_refinement.planar import build
-from testing.dgtd.hp_refinement.volume import cube
+from testing.dgtd.hp_refinement.planar.run import build
+from testing.dgtd.hp_refinement.volume.run import cube
 
 
 def _plane():

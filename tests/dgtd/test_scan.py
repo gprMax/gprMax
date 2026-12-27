@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 import gprMax as g
-from examples.features.subgrids.dgtd_scan import scene
+from examples.dgtd_subgrid.scan.dgtd_scan import scene
 from gprMax.dgtd.coupling2d import YeeCoupling2D
 from gprMax.dgtd.scan import MatchingScan
 from tests.dgtd.test_coupling2d import _patch

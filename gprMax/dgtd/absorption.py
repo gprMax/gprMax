@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from gprMax.ntff.conventions import FORWARD_TRANSFORM_KERNEL, PHASOR_TIME_DEPENDENCE
+from gprMax.ntff.frequency_domain import _window
 from gprMax.ntff.interface import validate_identifier
 from gprMax.sar import (
     AbsorptionReference,
@@ -21,17 +22,18 @@ from gprMax.user_objects.cmds_output import SAR, Radiometry
 
 from .geometry import map_points, mass_matrices
 from .plane_wave import PLANE_WAVES
+from .point_sources import interval_currents
 from .study import scaled_waveform
 
 
-def bind_absorption(op, objects, medium, waves, integration_dt, *, pml_nodes=(), host=None):
+def bind_absorption(op, objects, medium, waves, integration_dt, *, pml_nodes=(), host=None, ab_startup=None):
     """Build independent requests on the same clock as native field receivers."""
     requests = SimpleNamespace(sar_specs=[], radiometry_specs=[])
     for obj in objects:
         if isinstance(obj, (SAR, Radiometry)):
             obj.build(None, requests)
     return [
-        ElementAbsorption(op, spec, objects, medium, waves, integration_dt, pml_nodes, host)
+        ElementAbsorption(op, spec, objects, medium, waves, integration_dt, pml_nodes, host, ab_startup)
         for spec in (*requests.sar_specs, *requests.radiometry_specs)
     ]
 
@@ -86,7 +88,7 @@ class ElementAbsorption(AbsorptionReference):
     real_dtype = np.float64
     complex_dtype = np.complex128
 
-    def __init__(self, op, spec, objects, medium, waves, integration_dt, pml_nodes, host):
+    def __init__(self, op, spec, objects, medium, waves, integration_dt, pml_nodes, host, ab_startup=None):
         self.planar = hasattr(op, "components")
         self.is_sar = isinstance(spec, SARSpec)
         self.kind = "sar" if self.is_sar else "radiometry"
@@ -113,7 +115,7 @@ class ElementAbsorption(AbsorptionReference):
                 "to retain invalid frequencies with NaN results."
             )
         self._select_elements(op, pml_nodes)
-        self._bind_reference(objects, waveforms, waves, integration_dt, host)
+        self._bind_reference(objects, waveforms, waves, integration_dt, host, ab_startup)
         self.total = self.accumulate = self.result = None
         self.output = SimpleNamespace(result=None)
         spec.owner._monitor = self.output
@@ -166,7 +168,7 @@ class ElementAbsorption(AbsorptionReference):
             raise ValueError("DGTD absorption exceeds the device index range")
         self.indices = indices.ravel().astype(np.int32)
 
-    def _bind_reference(self, objects, waveforms, waves, integration_dt, host):
+    def _bind_reference(self, objects, waveforms, waves, integration_dt, host, ab_startup):
         if self.port_id is not None:
             validate_identifier("DGTD absorption port", self.port_id)
             return
@@ -224,9 +226,30 @@ class ElementAbsorption(AbsorptionReference):
             return
         start = obj.kwargs.get("start") or 0.0
         stop = obj.kwargs.get("stop") or np.inf
+        if ab_startup is not None and isinstance(obj, (multi.HertzianDipole, multi.MagneticDipole)):
+            self._ab_reference(wave, start, stop, integration_dt, ab_startup)
+            return
         self._source_samples = np.array(
             [wave.calculate_value(t - start, integration_dt) if start <= t <= stop else 0.0 for t in times]
         )
+
+    def _ab_reference(self, wave, start, stop, dt, startup):
+        """Transform applied fine-interval moments, including the RK startup."""
+        self._source_dt = dt
+        self._source_ticks = round(self.grid_dt / dt)
+        intervals = (len(self.window) - 1) * self._source_ticks
+        # A mean belongs at the interval midpoint. Sampling a doubled grid
+        # here preserves the physical endpoints of both Hann tapers.
+        self._source_time_offset = dt / 2
+        self._source_window = _window(self.window_name, 2 * intervals + 1, self.real_dtype)[1::2]
+        self._source_samples = interval_currents(
+            wave, start, stop, dt, intervals, startup, planar=self.planar
+        )
+        if not self._source_samples.any():
+            raise ValueError(
+                f"DGTD {self.kind} cannot normalise to {self.waveform_id!r}: no nonzero "
+                "applied current in the time window. Check the waveform, gate and integration step."
+            )
 
     def _incident_admittance(self):
         if hasattr(self, "admittance"):
@@ -305,7 +328,12 @@ class ElementAbsorption(AbsorptionReference):
                 mesh_valid=self.mesh_valid,
             )
         else:
-            self._source_samples = self._source_samples[:count]
+            if hasattr(self, "_source_ticks"):
+                intervals = (count - 1) * self._source_ticks
+                self._source_samples = self._source_samples[:intervals]
+                self._source_window = self._source_window[:intervals]
+            else:
+                self._source_samples = self._source_samples[:count]
             self.window = self.window[:count]
         source, db, source_valid, valid, scale, normalising, incident, flux = self._normalisation_data()
         absorbed = self._integrate() * np.abs(scale[:, None]) ** 2

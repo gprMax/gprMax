@@ -7,9 +7,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from testing.dgtd.hp_refinement.lts_protected import POLICIES, RADII_MM, RECEIVERS, SOURCE, protect
+from testing.dgtd.hp_refinement.lts.lts_protected import POLICIES, RADII_MM, RECEIVERS, SOURCE, protect
 
-ROOT = Path(__file__).resolve().parents[2] / "testing" / "dgtd" / "hp_refinement"
+ROOT = Path(__file__).resolve().parents[2] / "testing" / "dgtd" / "hp_refinement" / "lts" / "results"
 
 
 def test_source_and_near_probe_mask():

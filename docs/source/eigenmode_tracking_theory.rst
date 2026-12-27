@@ -705,7 +705,7 @@ The :ref:`group illustration <tracking-native-group-figure>` shows every
 supported embedding, and the :ref:`centre illustration <tracking-port-centres-figure>`
 distinguishes inactive exterior from active air padding. Both figures can be
 regenerated from the repository root with
-``python -m testing.eigenmode_support.symmetry.illustrate_native_groups``.
+``python -m testing.eigenmode.symmetry.illustrate_native_groups``.
 The generator verifies each sampled pattern with the runtime detector before
 writing the SVG and PNG assets.
 
@@ -1668,27 +1668,26 @@ Validation has two groups under ``testing/validation/eigenmode_tracking/``.
 and an open dielectric cylinder with independent analytical fields and
 propagation constants. ``branch_crossing`` compares two persistent doublets
 in a uniformly anisotropic square PEC bore through an exact continuum crossing.
-Numerical regression cases are available under ``testing/eigenmode_support``
+Numerical regression cases are available under ``testing/eigenmode``
 and ``tests``.
 
 To repeat the focused configuration, tracking, plotting, and integration checks:
 
 .. code-block:: console
 
-   python -m pytest tests/test_eigenmode_degenerate.py tests/test_eigenmode_degenerate_integration.py tests/test_eigenmode_config.py
+   python -m pytest tests/eigenmode/tracking/test_eigenmode_degenerate.py tests/eigenmode/tracking/test_eigenmode_degenerate_integration.py tests/eigenmode/ports/test_eigenmode_config.py
 
 The optional tracking and two-port tutorial checks are:
 
 .. code-block:: console
 
-   python -m pytest tests/test_eigenmode_auto_tracking.py tests/test_eigenmode_tracking_examples.py
+   python -m pytest tests/eigenmode/tracking/test_eigenmode_auto_tracking.py tests/eigenmode/tracking/test_eigenmode_tracking_examples.py
 
-Use ``testing/eigenmode_support/ports/degenerate_eigenmode_ports.py`` for its executable
-circular-guide validation model. Ordinary source, dispersion, and
-virtual-guide regressions are under ``tests/fdfd_eigenmode_solver`` and
-``testing/regression/eigenmode_sources``. The recorded broad CPU run excluded
-accelerator tests and skipped cases requiring MPI/parallel HDF5; it is not
-GPU validation evidence.
+Use ``testing/eigenmode/ports/degenerate_eigenmode_ports.py`` for its executable
+circular-guide validation model. For source and propagation checks, see
+``tests/fdfd_eigenmode_solver`` and ``testing/eigenmode/ports``.
+The recorded CPU run excluded accelerator tests and skipped cases
+requiring MPI or parallel HDF5.
 
 For SIBC-backed guides, the boundary, PMC, PML-profile, and long-run evidence
 belongs to :doc:`impedance_surfaces_theory`. Output layouts and modal
@@ -1699,7 +1698,7 @@ Tests of association and crossing recovery
 ------------------------------------------
 
 The controlled algebraic checks in
-``python -m testing.eigenmode_support.subspaces.persistent_mode_groups --output results.json``
+``python -m testing.eigenmode.subspaces.persistent_mode_groups --output results.json``
 cover a pair crossed by one mode, two crossing pairs, a resolved crossing
 inside the broad candidate gap, a four-dimensional degeneracy, and safe
 recovery at a fully mixed exact crossing. These are association tests, not
@@ -1711,7 +1710,7 @@ For evolving subspaces, halving the anchor spacing halves the historical
 projection error in the controlled crossing cases.
 
 For broader checks and tracked-branch plots, run
-``python -m testing.eigenmode_support.subspaces.expanded_mode_tracking --output results/tracking``.
+``python -m testing.eigenmode.subspaces.expanded_mode_tracking --output results/tracking``.
 This adds multiple simultaneous and repeated crossings, higher-dimensional
 groups, resolved splitting, complex eigenvalues with nonorthogonal fields,
 and avoided crossings under randomized bases and different reference anchors.
@@ -1725,7 +1724,7 @@ fundamentals. The material sweeps are independent constitutive models at
 coincidences include deliberately rotated eigensolver bases to exercise
 whole-cluster recovery.
 
-``python -m testing.eigenmode_support.subspaces.general_subspace_tracking --output results/subspaces``
+``python -m testing.eigenmode.subspaces.general_subspace_tracking --output results/subspaces``
 adds a square metallic-guide pair crossing, an inhomogeneous anisotropic
 dielectric-loaded square PEC guide with crossing hybrid doublets, a square
 dielectric core in air inside a finite port window, and a persistent metallic
@@ -1906,7 +1905,7 @@ Reproduce the three PEC analytical comparisons with::
 
 ``plot_pec_comparison.py`` renders compact comparisons from a JSON report
 and its original field archive. Numerical regression fixtures remain under
-``testing/eigenmode_support``; they are not additional validation galleries.
+``testing/eigenmode``; they are not additional validation galleries.
 Check the independent analytical fields and related tracking code with::
 
-   python -m pytest tests/test_tracking_analytical_references.py tests/test_eigenmode_expanded_validation.py tests/test_waveguide_modal_profiles.py tests/test_cylindrical_modal_profiles.py
+   python -m pytest tests/eigenmode/tracking/test_tracking_analytical_references.py tests/eigenmode/tracking/test_eigenmode_expanded_validation.py tests/eigenmode/ports/test_waveguide_modal_profiles.py tests/eigenmode/ports/test_cylindrical_modal_profiles.py

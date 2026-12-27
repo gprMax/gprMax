@@ -13,7 +13,7 @@ import pytest
 from gprMax.eigenmode_tracking import _physical_enclosure, _refined_solver
 from gprMax.fdfd_eigenmode_solver.fdfd_2d_mode_solver import FDFD_2D_mode_solver
 from gprMax.modal_window import pec_electric_masks, release_pmc_edges
-from testing.eigenmode_support.validate_fdfd_eigenmodes import (
+from testing.eigenmode.validate_fdfd_eigenmodes import (
     _configured_solver_constants,
     _homogeneous_2d_arrays,
 )

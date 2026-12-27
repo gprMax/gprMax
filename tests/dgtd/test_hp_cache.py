@@ -13,7 +13,7 @@ from gprMax.dgtd.bulk import BulkMedia
 from gprMax.dgtd.hp_cache import evolve_pilot
 from gprMax.dgtd.refinement import Pilot
 from gprMax.materials import DispersiveMaterial
-from testing.dgtd.hp_refinement.volume import cube
+from testing.dgtd.hp_refinement.volume.run import cube
 from tests.dgtd.test_hp_coupled import _run
 from tests.dgtd.test_mesh_refinement import requires_gmsh, run, scene_for
 from tests.dgtd.test_standalone2d import _scene

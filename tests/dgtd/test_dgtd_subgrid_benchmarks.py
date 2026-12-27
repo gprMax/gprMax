@@ -14,10 +14,10 @@ pd = pytest.importorskip("pandas", reason="validation plot scripts require panda
 from testing.dgtd import compare_integrators
 from testing.dgtd.subgrid_interface_matching import compare as matching
 from testing.dgtd.subgrid_pec_sphere import plot as sphere
-from testing.dgtd.subgrid_pec_sphere.run_dgtd import build_scene
+from examples.dgtd_subgrid.pec_sphere.run_dgtd import build_scene
 from testing.dgtd.subgrid_stability import plot as cavity
 from testing.dgtd.subgrid_stability.run_dgtd import run
-from testing.validation.mie_dielectric import dielectric_sphere_bistatic_rcs
+from examples.rcs.mie_dielectric import dielectric_sphere_bistatic_rcs
 
 
 @pytest.mark.unit
@@ -122,7 +122,7 @@ def test_clock_comparison_rejects_mismatched_runs(tmp_path, monkeypatch):
 @pytest.mark.unit
 @pytest.mark.parametrize("method", ["rk4", "ab3", "lts-ab3", "verlet", "lts-verlet"])
 def test_copper_horn_retains_method_and_exterior(method):
-    from examples.features.subgrids.dgtd_horn import build_scene as horn
+    from examples.dgtd_subgrid.horn.dgtd_horn import build_scene as horn
 
     hybrid = method.endswith("verlet")
     scene = horn(hybrid=hybrid, integrator=method, copper=True, lts_levels=3)
@@ -137,7 +137,7 @@ def test_copper_horn_retains_method_and_exterior(method):
 
 @pytest.mark.unit
 def test_horn_comparison_checks_observation_grid(monkeypatch):
-    from testing.dgtd.horn import spectra
+    from examples.dgtd.horn import spectra
 
     data = dict(
         port_f=np.linspace(8e9, 12e9, 41),
@@ -158,7 +158,7 @@ def test_horn_comparison_checks_observation_grid(monkeypatch):
 
 @pytest.mark.unit
 def test_passive_patch_rejects_growing_mode_with_valid_port_flags():
-    from testing.dgtd.microstrip_patch.plot import S_HZ, port_samples
+    from examples.dgtd.microstrip_patch.plot import S_HZ, port_samples
 
     mask = np.ones((1, len(S_HZ)), bool)
     data = dict(

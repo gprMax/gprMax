@@ -9,7 +9,7 @@ from gprMax.user_objects.cmds_output import Snapshot
 
 from .current_loop import CURRENTS, current_row, loop_center, loop_size
 from .field_monitors import FieldSnapshot, array_points, components
-from .point_sources import stepped_objects as stepped_objects
+from .point_sources import current_moment, line_current, stepped_objects as stepped_objects
 from .study import scaled_waveform
 
 
@@ -40,7 +40,9 @@ def _source_cells(op, uv):
     for vertex, value in zip(corners, bary[0, active]):
         local[op.mesh.tri[ids] == vertex] = value
     if len(np.unique(op.bulk.law_ids[ids])) != 1:
-        raise ValueError("A DGTD line source cannot lie on a material interface")
+        raise ValueError(
+            "A DGTD line source cannot lie on a material interface. Place it strictly inside one material."
+        )
     if np.any((op.plus[ids] < 0) & (local == 0)):
         raise ValueError("A DGTD line source cannot lie on a wall")
     return ids, local
@@ -88,6 +90,12 @@ class LineSources:
                 )
             )
 
+    def assign_fast_elements(self, strides):
+        """Refresh every part of a shared line load on the integration clock."""
+        if strides is not None:
+            for cells, *_ in self.loads:
+                strides[cells] = 1
+
     def add(self, rhs, time):
         for ids, component, weight, wave, start, stop, _, _ in self.loads:
             if start <= time <= stop:
@@ -113,10 +121,24 @@ class LineSources:
             if row.nnz:
                 loads.append((_lift(backend, rhs, row), wave, start, stop))
 
-        def inject(time):
-            for add, wave, start, stop in loads:
-                if start <= time <= stop:
-                    add(wave.calculate_value(time - start, self.dt))
+        history = [(0.0, 0.0)] * len(loads)
+
+        def inject(time, interval=None, *, ab=False):
+            for i, (add, wave, start, stop) in enumerate(loads):
+                if ab:
+                    # The fine tier applies (23 f_n - 16 f_{n-1} + 5 f_{n-2}) / 12
+                    # to the entire RHS. Solve for the scalar rate that gives
+                    # exactly this interval's current, including at RK handoff.
+                    previous, older = history[i]
+                    mean = current_moment(wave, start, stop, self.dt, time, self.dt)
+                    value = (12 * mean + 16 * previous - 5 * older) / 23
+                else:
+                    value = line_current(wave, start, stop, self.dt, time, interval)
+                if ids is not None and time == interval:
+                    # Metal saves the first RK stage directly into the AB tier.
+                    history[i] = value, history[i][0]
+                if value:
+                    add(value)
 
         return inject if loads else None
 

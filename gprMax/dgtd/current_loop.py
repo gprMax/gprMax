@@ -7,14 +7,14 @@ from .native_ports import _row
 CURRENTS = ("Ix", "Iy", "Iz")
 
 
-def loop_size(obj, outputs):
+def loop_size(obj, outputs, *, reference_spacing=None):
     value = getattr(obj, "current_loop", None)
     if not set(outputs).intersection(CURRENTS):
         if value is not None:
             raise ValueError("DGTD current_loop requires at least one Ix, Iy or Iz output")
         return None
     if value is None:
-        value = getattr(obj, "_dgtd_reference_spacing", None)
+        value = getattr(obj, "_dgtd_reference_spacing", reference_spacing)
     lengths = np.asarray(value, dtype=float)
     if lengths.ndim == 0:
         lengths = np.repeat(lengths, 3)

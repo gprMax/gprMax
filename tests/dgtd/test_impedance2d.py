@@ -274,7 +274,7 @@ def test_standalone_copper(tmp_path, mode, method):
 @pytest.mark.parametrize("mode", ["TM", "TE"])
 @pytest.mark.parametrize("coupled", [False, True])
 def test_resistive_cylinder_scattering_width(tmp_path, mode, coupled):
-    from examples.features.subgrids.dgtd_impedance_2d import analytic_width, scene
+    from examples.dgtd.impedance_cylinder.dgtd_impedance_2d import analytic_width, scene
 
     path = tmp_path / "cylinder"
     g.run(

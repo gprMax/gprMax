@@ -79,8 +79,7 @@ def bind_sources(backend, op, rhs, sources, *, lines=None, ids=None, active=None
     from .waves2d import Waves2D
 
     actions = []
-    if lines and lines.loads:
-        actions.append(lines.bind(backend, op, rhs, ids=ids, active=active))
+    line = lines.bind(backend, op, rhs, ids=ids, active=active) if lines and lines.loads else None
     for source in sources:
         if isinstance(source, Ports2D):
             for port in source.modal:
@@ -93,8 +92,10 @@ def bind_sources(backend, op, rhs, sources, *, lines=None, ids=None, active=None
             raise TypeError(f"Unsupported Metal DGTD source {type(source).__name__}")
     actions = tuple(action for action in actions if action is not None)
 
-    def inject(time):
+    def inject(time, interval=None, *, ab=False):
+        if line is not None:
+            line(time, interval, ab=ab)
         for action in actions:
             action(time)
 
-    return inject if actions else None
+    return inject if actions or line is not None else None

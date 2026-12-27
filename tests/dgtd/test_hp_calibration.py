@@ -11,11 +11,11 @@ import pytest
 import gprMax as g
 from gprMax.dgtd.hp_calibration import Calibration, load_profile
 from gprMax.dgtd.hp_work import WorkModel
-from testing.dgtd.hp_refinement import calibrate
-from testing.dgtd.hp_refinement.volume import cube
+from testing.dgtd.hp_refinement.optimization import calibrate
+from testing.dgtd.hp_refinement.volume.run import cube
 
 
-PROFILE = Path(calibrate.__file__).with_name("calibration-titan-rtx.json")
+PROFILE = Path(calibrate.__file__).parent / "results" / "calibration-titan-rtx.json"
 
 
 def _data():

@@ -13,11 +13,11 @@ from gprMax.dgtd.hp_calibration import LTSCalibration, load_profile
 from gprMax.dgtd.hp_lts_work import optimize_schedule
 from gprMax.dgtd.hp_work import WorkModel
 from gprMax.dgtd.lts import ab_step_limits, dyadic_strides
-from testing.dgtd.hp_refinement import calibrate_lts
-from testing.dgtd.hp_refinement.volume import cube
+from testing.dgtd.hp_refinement.lts import calibrate_lts
+from testing.dgtd.hp_refinement.volume.run import cube
 
 
-PROFILE = Path(calibrate_lts.__file__).with_name("calibration-lts-titan-rtx.json")
+PROFILE = Path(calibrate_lts.__file__).parent / "results" / "calibration-lts-titan-rtx.json"
 
 
 @pytest.mark.gpu

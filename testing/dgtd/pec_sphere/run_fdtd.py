@@ -6,11 +6,11 @@ import sys
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from testing.dgtd.runner import case_parser
+from examples.dgtd._shared.runner import case_parser
 
 import numpy as np
 import gprMax as g
-from testing.dgtd.pec_sphere.sampling import run_sphere
+from examples.dgtd.pec_sphere.sampling import run_sphere
 
 
 def build_scene(size):

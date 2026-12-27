@@ -12,7 +12,7 @@ import gprMax as g
 from gprMax.dgtd.hp import configure, write_hp
 from gprMax.dgtd.hp_work import WorkModel, reprice
 from gprMax.dgtd.lts import ab_step_limits, dyadic_strides
-from testing.dgtd.hp_refinement.volume import cube
+from testing.dgtd.hp_refinement.volume.run import cube
 from tests.dgtd.test_curved_maxwell import _mesh
 from tests.dgtd.test_standalone2d import _pair, requires_gmsh
 

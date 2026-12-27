@@ -300,7 +300,7 @@ def _coordinator(comm, dims, backend, op, medium, children, pml, h5):
             steps,
             incident,
             pml_nodes=pml_nodes,
-            other_sources=bool(sources),
+            waveforms=waveforms,
             incident_floor_db=medium.rcs_incident_floor_db,
             nthreads=backend.threads,
         )

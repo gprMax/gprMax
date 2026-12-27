@@ -257,3 +257,55 @@ def test_closed_enclosure_checks_physical_walls(tmp_path):
     ]:  # PMC sheet on box
         with pytest.raises(ValueError, match="strictly enclose"):
             enclosure(lo, hi)
+
+
+@pytest.mark.parametrize("time_domain", [True, False])
+@pytest.mark.parametrize("drive", [g.HertzianDipole, g.MagneticDipole])
+def test_closed_surface_encloses_active_dipoles(time_domain, drive):
+    op = cube()
+    request = (
+        g.NTFFTimeFarField(90, 0, "box") if time_domain
+        else g.NTFFFrequencyTransform("box", "freq", [0.1])
+    )
+
+    def observer(x, *, omit=(), scale=1):
+        source = drive((x, 0.5, 0.5), "z", "pulse")
+        source._dgtd_scale = scale
+        surface = g.NTFFSurface((0.2,) * 3, (0.8,) * 3, "box", omit_faces=omit)
+        return NativeNTFF(op, [surface, request, source], 0.025, 400)
+
+    for x in (0.1, 0.2, 0.8, 0.9):
+        with pytest.raises(ValueError, match="must strictly enclose"):
+            observer(x)
+    assert observer(0.5).active
+    assert observer(0.1, scale=0).active
+    if time_domain:
+        with pytest.raises(ValueError, match="time-domain NTFF requires a closed surface"):
+            observer(0.1, omit=("x0",))
+    else:
+        assert observer(0.1, omit=("x0",)).active
+
+
+def test_disabled_plane_does_not_change_the_source_index():
+    objects, wave = scattering_objects(1)
+    disabled = SimpleNamespace(**vars(wave), active=False)
+    observer = NativeNTFF(cube(), objects, 0.1, 5, [wave, disabled])
+    assert observer.single_source
+    assert observer.monitors["f"].incident is wave
+    with pytest.raises(ValueError, match="plane_wave_index"):
+        NativeNTFF(cube(), objects, 0.1, 5, [disabled, wave])
+
+
+def test_closed_surface_checks_only_driven_network_terminals():
+    terminal = g.NetworkTerminal((0.1, 0.5, 0.5), "z", "load", "feed")
+    excitation = g.NetworkExcitation("feed", "pulse")
+    children = [
+        g.NTFFSurface((0.2,) * 3, (0.8,) * 3, "box"),
+        g.NTFFFrequencyTransform("box", "freq", [0.1]),
+        terminal,
+    ]
+    assert NativeNTFF(cube(), children, 0.025, 400).active
+    with pytest.raises(ValueError, match="strictly enclose NetworkTerminal"):
+        NativeNTFF(cube(), [excitation, *children], 0.025, 400)
+    excitation._dgtd_scale = 0
+    assert NativeNTFF(cube(), [excitation, *children], 0.025, 400).active

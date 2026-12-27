@@ -175,12 +175,13 @@ class DGOperator2D:
         if not np.isfinite(self.dt_limit) or self.dt_limit <= 0:
             raise ValueError("Invalid time step on DGTD triangle mesh")
 
-    def map(self, bary):
+    def map(self, bary, cells=slice(None)):
         """Return coordinates and reference tangent rows at common barycentric points."""
         if self.geometry_order == 1:
-            jac = self.xyz[:, 1:] - self.xyz[:, :1]
-            return bary @ self.xyz, np.broadcast_to(jac[:, None], (self.k, len(bary), 2, 2))
-        return triangle_map(self.geometry_nodes, bary)
+            xyz = self.xyz[cells]
+            jac = xyz[:, 1:] - xyz[:, :1]
+            return bary @ xyz, np.broadcast_to(jac[:, None], (len(xyz), len(bary), 2, 2))
+        return triangle_map(self.geometry_nodes[cells], bary)
 
     def locate(self, uv):
         """Return a containing triangle (-1 for a hole) and barycentric coordinates."""

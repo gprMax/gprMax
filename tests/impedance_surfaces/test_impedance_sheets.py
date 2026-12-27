@@ -9,7 +9,7 @@ import gprMax as g
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("suppress_sibc_fit_plots")]
 
 
-def _wall(mode, axis, high, plate, steps=220):
+def _wall(mode, axis, high, plate, steps=220, tag=None, receivers=True):
     scene = g.Scene()
     polarisation = (axis + 2) % 3
     thickness = 0.016 if mode == "3D" else np.inf
@@ -27,7 +27,7 @@ def _wall(mode, axis, high, plate, steps=220):
         g.SurfaceImpedance(id="wall", conductivity=1e4, fit_frequency_range=(1e9, 200e9), fit_order=4),
         g.Waveform(wave_type="ricker", amp=1, freq=16e9, id="pulse"),
         g.Material(id="host", er=1.6, mr=1.2, se=0.01, sm=0),
-        g.Box(p1=point(0.012, 0, 0), p2=point(0.024, 0.018, thickness), material_id="host"),
+        g.Box(p1=point(0.012, 0, 0), p2=point(0.024, 0.018, thickness), material_id="host", tag=tag),
     ):
         scene.add(obj)
     # PEC end caps keep the wall away from exterior faces in all modes.
@@ -47,8 +47,9 @@ def _wall(mode, axis, high, plate, steps=220):
     source = g.MagneticDipole if mode == "TE" else g.HertzianDipole
     sign = 1 if high else -1
     scene.add(source(point(0.012 + sign * 0.006, 0.009, thickness / 2), "xyz"[polarisation], "pulse"))
-    for side in (1, -1):
-        scene.add(g.Rx(p1=point(0.012 + side * sign * 0.003, 0.009, thickness / 2)))
+    if receivers:
+        for side in (1, -1):
+            scene.add(g.Rx(p1=point(0.012 + side * sign * 0.003, 0.009, thickness / 2)))
     return scene
 
 

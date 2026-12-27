@@ -37,7 +37,7 @@ from gprMax.updates.cuda_updates import CUDAUpdates
 from gprMax.updates.metal_updates import MetalUpdates
 from gprMax.updates.opencl_updates import OpenCLUpdates
 from gprMax.virtual_waveguide import VirtualWaveguide as RuntimeVirtualWaveguide
-from tests.test_virtual_waveguide_integration import _uniform_waveguide_scene
+from tests.eigenmode.ports.test_virtual_waveguide_integration import _uniform_waveguide_scene
 
 try:
     import Metal

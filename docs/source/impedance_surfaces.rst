@@ -26,30 +26,81 @@ renders the shared parameter table that GitHub's source preview cannot expand.
 First copper model
 ==================
 
-Compare the same rectangular guide with PEC and copper walls. For copper,
-the surface current produces a tangential electric field at the wall and
-attenuates the travelling mode. The PEC case provides a reference for both
-effects.
+How much does a copper obstacle change a reflected pulse? This script runs
+the same two-dimensional FDTD model twice. The first run uses a perfect
+electric conductor (PEC). The second fits a copper surface impedance.
+Save the whole block in a Python file and run it in an empty directory
+with gprMax installed. All lengths are in metres and all times in seconds.
 
-In this fragment, ``scene`` contains the domain and mesh. The coordinates
-``lower`` and ``upper`` are opposite corners of a finite-thickness wall.
-The complete script below supplies the geometry.
-Lengths are in metres, frequencies in Hz, and conductivity in S/m.
+The z-directed source launches a pulse from x = 30 mm. A probe at 45 mm
+records the incident wave and the return from the front of the block
+at 60 mm. The 4 mm gaps above and below the block let the wave diffract
+around its ends. Only the left and right boundaries absorb outgoing waves.
 
 .. code-block:: python
 
-   scene.add(gprMax.SurfaceImpedance(
-       id="copper_wall", preset="copper",
-       fit_frequency_range=(80e9, 200e9),
-       fit_order="auto", fit_tolerance=2e-3, plot_fit=True,
-   ))
-   scene.add(gprMax.Box(
-       p1=lower, p2=upper, material_id="copper_wall", averaging="n",
-   ))
+   from math import inf
+   import gprMax as g
+   import h5py
+   import numpy as np
 
-The model measures 130--150 GHz. The wider 80--200 GHz fit covers its pulse
-and modal anchors; a fit band is the range over which the boundary model is
-accurate, not the list of output frequencies. gprMax also checks the
+   def trace(wall):
+       s = g.Scene()
+       s.add(g.Domain(p1=(0.080, 0.040, inf)))
+       s.add(g.DomainMode("TM"))
+       s.add(g.Discretisation(p1=(0.001,) * 3))
+       s.add(g.PMLThickness(thickness=(8, 0, 0, 8, 0, 0)))
+       s.add(g.TimeStepStabilityFactor(0.99))
+       s.add(g.TimeWindow(time=1.5e-9))
+       if wall == "cu":
+           s.add(g.SurfaceImpedance(
+               id="cu", preset="copper", fit_frequency_range=(1e9, 15e9),
+               fit_order="auto", fit_tolerance=2e-3, plot_fit=False,
+           ))
+       s.add(g.Box(p1=(0.060, 0.004, 0), p2=(0.064, 0.036, inf),
+                   material_id=wall, averaging="n"))
+       s.add(g.Waveform(wave_type="ricker", amp=1, freq=5e9, id="pulse"))
+       s.add(g.HertzianDipole(p1=(0.030, 0.020, inf),
+                              polarisation="z", waveform_id="pulse"))
+       s.add(g.Rx(p1=(0.045, 0.020, inf), outputs=["Ez"]))
+       g.run(scenes=[s], outputfile=wall, cpu_precision="double",
+             hide_progress_bars=True)
+       with h5py.File(wall + ".h5", "r") as out:
+           field = out["rxs/rx1/Ez"]
+           return field[:], field.attrs["SampleInterval"]
+
+   pec, dt_pec = trace("pec")
+   cu, dt_cu = trace("cu")
+   assert dt_pec == dt_cu and len(pec) == len(cu)
+   print("Peak PEC field (V/m)", np.max(np.abs(pec)))
+   print("Peak change (V/m)", np.max(np.abs(cu - pec)))
+
+**Check the result.** The two files are ``pec.h5`` and ``cu.h5``.
+Both traces should be finite. One double-precision CPU run gave a peak
+field near 16,000 V/m and a peak change near 1.1 V/m. Copper is a good
+conductor, so a small difference is expected. The difference also
+includes diffraction and subsequent reflections. It measures the
+change at this probe. Estimating power loss requires a separate measurement.
+
+**Why set the step in both runs?** The impedance model automatically
+reduces the stability factor to at most 0.99. Giving the PEC run the
+same factor aligns the two sampling grids for subtraction. If you
+change the grid or solver, compare at common physical times.
+
+**Try one change.** Move the front of the block from 60 to 55 mm in
+both runs. The return now travels 10 mm less. Compare the onset of the
+difference signal, allowing about 33 ps for this change in air. Keep
+the drive and the probe outside the conductor and the absorbing layer.
+
+Measuring attenuation in a copper waveguide
+===========================================
+
+For a modal loss measurement use a uniform rectangular guide and compare
+the complex propagation constants. The copper response is fitted
+over a wider band than the requested output frequencies.
+
+The model measures 130--150 GHz. The 80--200 GHz fit covers its pulse
+and modal anchors. gprMax also checks the
 discrete-time response at the modal anchor frequencies. If that check reports an
 out-of-band frequency, follow :ref:`impedance-fit-band-help` rather than
 ignoring the warning or forcing a lower fit order.
@@ -199,7 +250,7 @@ For a complete 3D comparison with air and an oblique copper cylinder, run
 
 .. code-block:: console
 
-   python examples/features/impedance_surface/screen_3d.py
+   python examples/features/impedance_surface/screen_3d/screen_3d.py
 
 The on-axis receiver behind the finite copper screen measures a peak
 electric field about 0.296 times the air reference. This includes waves
@@ -218,6 +269,24 @@ For a probe directly on the sheet, see :ref:`impedance-split-output` for the ext
 field traces and their side labels. A PEC backing constrains the field
 on its own side. A magnetic dipole or explicit PMC ``MagneticEdge``
 cannot drive or clamp an ambiguous normal sample.
+
+**Measuring absorption next to a sheet.** SAR and radiometry use the
+electric field on the side facing each tagged cell. Two neighbouring
+cells can share an edge coordinate and see different tangential fields.
+A receiver on that edge is optional. To check a shield, close the ends
+with conductors and compare tagged cells on the two sides. A finite
+sheet with exposed ends allows energy to travel around them. Volume
+absorption measures loss in the material filling each cell and excludes
+power dissipated in the sheet itself.
+
+**Measuring current near a sheet.** A single-cell ``Ix``, ``Iy`` or
+``Iz`` loop reads the primary magnetic samples. A leg crossing a
+sheet can encounter two different fields at the same coordinate.
+For a contour crossing the sheet, record the magnetic components
+and inspect their ``ExtraTraces`` datasets. Integrate each part of
+the contour using the field on its own side. A leg divided exactly
+in half gives each side half the weight. Place the entire loop in
+one medium when you need a one-sided current.
 
 Keep electric sources and network terminals off the boundary's tangential
 electric edges. Keep all sources and terminals out of the opaque interior
@@ -274,8 +343,8 @@ Run the contact example to inspect its geometry and contact-field traces:
 
 .. code-block:: console
 
-   python examples/features/impedance_surface/pec_pmc_contacts.py --output-dir results/contacts
-   python examples/features/impedance_surface/pec_pmc_contacts.py --symmetry pmc --output-dir results/symmetry
+   python examples/features/impedance_surface/pec_pmc_contacts/pec_pmc_contacts.py --output-dir results/contacts
+   python examples/features/impedance_surface/pec_pmc_contacts/pec_pmc_contacts.py --symmetry pmc --output-dir results/symmetry
 
 Use ``--symmetry pec`` for the corresponding PEC plane.
 
@@ -341,7 +410,7 @@ For a 2D A-scan over a buried copper cylinder, run
 
 .. code-block:: console
 
-   python examples/features/impedance_surface/copper_cylinder_2d.py --mode TM --metal
+   python examples/features/impedance_surface/copper_cylinder_2d/copper_cylinder_2d.py --mode TM --metal
 
 Use ``--mode TE`` for a magnetic line source and an axial H receiver.
 Replace ``--metal`` with ``--gpu 0`` for CUDA or omit the device flag for CPU.
@@ -363,214 +432,14 @@ strictly inside its total-field/scattered-field box. In 2D this clearance
 applies to both in-plane axes. Use ``float("inf")`` on the invariant axis
 for both corners of the box.
 
-.. _sibc-port-aperture:
-.. _choosing-the-port-aperture-for-an-impedance-guide:
+Measure loss in a waveguide
+===========================
 
-Where to place the port and how large to make it
-================================================
+Once the wall material and mesh are set, check the port aperture and
+termination. Compare the transmitted power to an otherwise identical
+perfectly conducting guide.
 
-Place the port across a straight part of the guide. Look along the direction
-the wave travels. The port aperture is the rectangular area in which gprMax
-calculates the mode, shown by the dashed line in the figures. The port cannot
-sit at an end cap or a step where the wall or the material beside it changes
-between the grid cells immediately before and after the port plane.
+.. toctree::
+   :maxdepth: 1
 
-The artificial edge of the rectangle acts as a perfect electric conductor
-(PEC). A lossy wall exactly on that edge therefore contributes no wall loss
-there in the port calculation. The same happens wherever a wall needs a
-field sample outside the rectangle. gprMax reports this replacement when it builds the model. To include a wall's loss, extend the rectangle
-at least one grid cell into the opaque metal beyond that surface.
-
-.. figure:: ../../images_shared/sibc_eigenmode_microstrip.png
-   :alt: Microstrip cross-section with a rectangular modal window cutting across a copper SIBC ground plane.
-   :width: 90%
-
-   **Microstrip.** Include the strip, the substrate and the air around the
-   strip where the field spreads out. Extend the rectangle below the top of
-   the ground plane. Its sides can cut through a wide ground plane, but a
-   narrow window omits some ground loss and fringing field. Keep the metal
-   dimensions fixed and widen only the port. Compare the real and imaginary
-   parts of the effective index and the measured reflection and transmission.
-
-.. figure:: ../../images_shared/sibc_eigenmode_rectangular_guide.png
-   :alt: Rectangular SIBC waveguide with a modal window extending into opaque metal beyond each wall.
-   :width: 80%
-
-   **Rectangular waveguide.** Include the air opening and one cell of metal
-   beyond each of the four inner wall surfaces. If the rectangle ends at
-   the air opening, its PEC edges remove the wall loss from the port mode
-   and from the auxiliary guide when ``matched=True``.
-
-.. figure:: ../../images_shared/sibc_eigenmode_cylindrical_guide.png
-   :alt: Cylindrical SIBC waveguide inside a rectangular modal window with opaque padding around the curved wall.
-   :width: 75%
-
-   **Cylindrical waveguide.** Fit the circular opening inside the rectangle
-   and leave metal between the curved wall and each side of the rectangle.
-   The grid represents the curve as steps. Refine the transverse mesh and
-   compare the mode and S-parameters to see how much those steps matter.
-
-.. _sibc-pml:
-.. _continuing-the-guide-into-an-absorber:
-
-How to end the guide without a strong reflection
-================================================
-
-If the guide ends before the absorbing layer, a pulse can reflect from its
-end and return to the port during the measurement. For a guide
-that should continue beyond the model, choose one of two terminations.
-
-* **Domain PML.** Draw the straight guide through the perfectly matched layer (PML)
-  to the outer boundary. Leave no gap at that end. For a microstrip, carry
-  the finite-thickness strip, ground, substrate and air through the layer
-  with the same cross-section. Keep the metal ends clear of any side PML.
-* **Matched port.** Set ``matched=True`` on the
-  :ref:`eigenmode port <virtual-waveguide>`.
-  gprMax copies the port cross-section into an auxiliary guide. A port
-  intersecting surface-impedance edges must lie on an internal Yee plane
-  with uniform walls and host materials on both sides. Any wall loss omitted
-  at the port rim is also omitted from the extension.
-
-The following limits affect how you draw the termination.
-
-* **Changes inside the PML.** A wall cannot end, turn across the absorption
-  direction, change impedance or meet a step inside the layer. Keep the
-  cross-section unchanged along each direction in which the PML absorbs,
-  including the neighbouring cells used by the field update. Different
-  materials can still sit side by side, as air and substrate do in a
-  microstrip. For a dispersive substrate, use
-  ``DispersiveAveraging(enabled=True)`` to sample the bulk and wall
-  interfaces consistently.
-* **Material limits.** Active impedance walls and anisotropic material at
-  a wall inside the PML are unsupported. In a matched port's auxiliary
-  guide, all materials in the field region must be isotropic. Electric and
-  magnetic conductivities must be finite and nonnegative. High-frequency
-  relative permittivity and permeability must be finite and positive.
-  Ordinary loss and electrical dispersion (Debye, Lorentz, Drude or their
-  mixtures) are allowed under these conditions.
-* **PMC symmetry cuts.** Use a direct port and a domain PML when a perfect
-  magnetic conductor (PMC) symmetry plane cuts through the open part of the port or a wall carrying
-  surface current. A matched port cannot handle that cut. Its edge can
-  meet a PMC plane only where every affected electric sample lies in PEC
-  or inside an opaque impedance volume. In 2D apply the port-edge rule
-  along the physical transverse direction.
-* **Internal absorbers.** If you draw a ``PMLSlab`` inside the model,
-  extend it sideways into the metal. A slab that stops exactly at the wall
-  can miss electric or magnetic samples and be rejected.
-
-These terminations use the CPU, CUDA or Metal main grid. Subgrids and MPI
-domain decomposition are unsupported for this coupling. The usual
-source clearance and surface fit-band limits still apply. For runnable
-2D port examples and a microstrip comparison with a longer line, use
-
-.. code-block:: console
-
-   python examples/features/impedance_surface/matched_port_2d.py --mode TM --wall pmc
-   python examples/features/impedance_surface/matched_port_2d.py --mode TE --wall foster --metal
-   python -m testing.validation.impedance_surface.validate_microstrip_pml --host all
-
-.. _custom-pml-errors:
-
-If a custom PML profile is rejected
------------------------------------
-
-HORIPML and MRIPML allow one or two CFS terms for this coupling. Some
-two-term HORIPML profiles are unstable. If the build reports an unstable
-profile at an electric or magnetic sample, use one CFS term. Reducing the
-time step cannot fix that profile. For the specific two-term case with unit
-kappa and an unshifted first factor, :ref:`pml-higher-order-stability` gives
-the conditions for setting the second alpha grading to ``1.1 * sigma1``.
-Passing the profile check alone cannot establish stability for every geometry
-and material. Use ``None`` for automatic PML conductivity. An explicit zero
-sets the conductivity to zero. The coupling equations and comparisons with
-physical guide extensions are in :ref:`impedance-pml-theory`.
-
-.. _checking-the-fit-and-the-measured-response:
-
-How to check wall loss, reflection and transmission
-===================================================
-
-1. **Check the wall model before running FDTD.** For a fitted wall such as
-   copper, the fit plot compares the impedance used in the simulation with
-   the target surface impedance. Look for agreement over the frequencies
-   where the pulse carries energy and at every port anchor (a frequency where
-   the port mode is solved). If the build
-   reports a frequency outside the fit band, follow
-   :ref:`impedance-fit-band-help`. The output file records the fitted model,
-   coefficients and time step in :ref:`impedance-output`.
-2. **Check where the loss comes from.** View the port field on the grid
-   geometry. Widen the port with the metal geometry fixed and compare the
-   attenuation. A change can mean the smaller port cut off lossy wall or
-   fringing field. Then refine the mesh with the port size fixed to check
-   the wall shape. To test the fitted impedance or the interpolation of port
-   fields between anchors, tighten the fit tolerance or add anchors in
-   separate runs. Compare each run with the original to see which change affects the loss.
-3. **Check the time record before reading the S-parameters.** Record long
-   enough for the pulse and the guide response to decay. Look for a second
-   pulse returning from the feed end. If it falls inside the measurement
-   window, the reported reflection includes that return. For power-wave
-   reflection and transmission, use only frequencies where the power-validity
-   mask is true and the scattering coefficient is finite. See
-   :ref:`eigenmode-results` for the output fields.
-
-Interpreting build and measurement problems
--------------------------------------------
-
-``non-passive on the discrete band``
-    The fitted wall has negative resistance at a frequency checked by the
-    time-domain solver. For a passive model, report this fit failure with
-    the model input and fit band.
-
-.. _impedance-fit-band-help:
-
-``frequency is outside ... fit band``
-    Widen the preset or conductivity fit band to include the reported
-    frequency. Each anchor must fit inside the band both at its physical
-    frequency and at the frequency used by the discrete-time impedance
-    model (the bilinear-warped frequency). Near the Nyquist limit the
-    latter can be much higher. A smaller time step reduces the difference.
-
-``Keep impedance sheets and diagonal impedance contacts outside ...``
-    Move the sheet or contact out of the absorbing slab or port
-    cross-section. A uniform volume wall can continue through a compatible
-    PML and intersect a compatible port as described above.
-
-``must have at least one retained cell`` or PML intersection
-    If the wall reaches an ordinary domain edge, move it inward to leave
-    at least one cell outside the impedance volume. A wall may meet a
-    declared PEC or PMC symmetry face or run straight through an end PML.
-    For a wall inside a PML, check the material and slab limits in
-    :ref:`sibc-pml`.
-
-``eigenmodes require a propagation-invariant boundary``
-    Move the port away from the step or end cap. The grid cells on either
-    side of the port plane must show the same wall and surrounding material.
-    Check the size of the port rectangle against :ref:`sibc-port-aperture`.
-
-Unexpected gain or positive ``Im(n_eff)``
-    For a passive forward mode, wall loss gives a negative imaginary part
-    of the effective index with the :math:`e^{+j\omega t}` and
-    :math:`e^{-j\beta w}` convention. Check that you selected the forward
-    mode and used the same sign convention in your comparison. Also check
-    that the surface impedance is passive and the wall normal points from
-    the metal into the dielectric.
-
-Large source-plane reflection
-    Look for a pulse returning from the end of the guide. If it reaches
-    the port inside the measurement window, check the termination in
-    :ref:`sibc-pml`. If the reflection persists, check that the source and
-    monitor anchors span the pulse band, the guide is straight and uniform
-    at the port, and the port rectangle leaves room for the wall and field.
-    Refine the mesh and compare again.
-
-Metal result disagrees with measurement
-    Metal presets assume a smooth, thick conductor. Thin plating and surface
-    roughness are outside that model. Check whether the real conductor is
-    several skin depths thick and whether its temperature, purity, alloy
-    composition and magnetic permeability match the assumed material.
-
-
-.. seealso::
-
-   :doc:`impedance_surfaces_theory` contains the boundary and ADE equations,
-   clipped-field update, stability analysis, and validation evidence.
+   impedance_waveguides

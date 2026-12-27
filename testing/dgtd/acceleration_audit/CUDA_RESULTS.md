@@ -119,9 +119,9 @@ nsys profile --cuda-memory-usage=true --cuda-graph-trace=node -t cuda --sample=n
 nsys stats --report cuda_gpu_kern_sum --format csv "$OUT/all.nsys-rep"
 for i in 0 1 2 3
 do
-    python -m testing.dgtd.pec_sphere.run_dgtd --gpu 0 --order 2 --geometry-order 2 --integrator lts-ab3 --no-mesh-refinement --output "$OUT/standalone-$i"
-    python -m testing.dgtd.subgrid_pec_sphere.run_dgtd --gpu 0 --order 2 --geometry-order 2 --integrator lts-verlet --mesh-refinement --output "$OUT/refined-$i"
-    python -m testing.dgtd.subgrid_pec_sphere.run_dgtd --gpu 0 --order 2 --geometry-order 2 --integrator lts-verlet --no-mesh-refinement --output "$OUT/plain-$i"
+    python -m examples.dgtd.pec_sphere.run_dgtd --gpu 0 --order 2 --geometry-order 2 --integrator lts-ab3 --no-mesh-refinement --output "$OUT/standalone-$i"
+    python -m examples.dgtd_subgrid.pec_sphere.run_dgtd --gpu 0 --order 2 --geometry-order 2 --integrator lts-verlet --mesh-refinement --output "$OUT/refined-$i"
+    python -m examples.dgtd_subgrid.pec_sphere.run_dgtd --gpu 0 --order 2 --geometry-order 2 --integrator lts-verlet --no-mesh-refinement --output "$OUT/plain-$i"
 done
 python "$A/compare_outputs.py" "$BEFORE/standalone-1/dg_p2_coarse.h5" "$OUT/standalone-1/dg_p2_coarse.h5"
 python setup.py bdist_wheel --dist-dir "$OUT/dist"
