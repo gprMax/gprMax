@@ -20,6 +20,8 @@ Use `g.DGTDHPRefinement(selector="cost", min_order=2, refine_fraction=1/3)` to a
 
 The [optimization study](optimized.md) tests GPU calibration, mixed-face costs, pilot reuse and receiver or port weighting. It includes paired timings, errors and [configuration examples](../../../docs/source/dgtd_hp.inc). Existing runs keep their previous settings.
 
+The [LTS-AB3 study](calibrated-lts.md) measures history and trace costs, tests automatic time-tier limits and compares CUDA hp with uniform P5 and P6.
+
 ## Higher orders and CUDA
 
 Standalone CPU and CUDA domains accept **P5 and P6** in 2D and 3D. On a smooth graded cavity, assigning P6 to the largest third of the tetrahedra and P5 elsewhere reduced error by 6.26–7.64 times compared with the reverse placement at equal DOFs. Uniform P6 was more accurate. See the [accuracy, runtime and storage measurements](high-order.md) for the placement study, planar comparisons and CUDA controls.

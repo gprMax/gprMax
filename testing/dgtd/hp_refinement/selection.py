@@ -22,9 +22,9 @@ from gprMax.dgtd.hp_work import WorkModel
 from testing.dgtd.hp_refinement.volume import _advance_cpu, cube, evaluate, exact
 
 
-def pilot(n, m):
+def pilot(n, m, *, grade=1):
     """Sample a separate P2 solve. The selector never sees the exact final field."""
-    op = cube(n, 2)
+    op = cube(n, 2, grade=grade)
     x, w = quadrature(3, 12)
     initial = np.linalg.solve(op.ref.mass, op.ref.basis(x).T * w) @ exact(x @ op.xyz, 0, m)
     t = 1 / (2 * np.sqrt(m * m + 1))

@@ -21,10 +21,15 @@ from gprMax.dgtd.rk4 import RK_A, RK_B
 from gprMax.materials import Material
 
 
-def cube(n, order):
-    """Split each graded Cartesian cell on its low-to-high body diagonal."""
+def cube(n, order, *, grade=1):
+    """Split each graded Cartesian cell on its low-to-high body diagonal.
+
+    A grade above one narrows the first x and y strips for multirate tests.
+    """
     s = np.linspace(0.0, 1.0, n + 1)
     x = s * (0.5 + 0.5 * s)
+    if n > 1:
+        x[1] /= grade
     vertices = np.array(list(product(x, x, s)))
     strides = np.array([(n + 1) ** 2, n + 1, 1])
     tet = np.array(
