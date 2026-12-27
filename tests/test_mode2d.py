@@ -19,7 +19,7 @@
 
 import pytest
 
-from gprMax.mode2d import mode2d_geometry
+from gprMax.mode2d import mode2d_code, mode2d_geometry
 
 
 @pytest.mark.parametrize(
@@ -45,3 +45,24 @@ def test_mode2d_geometry(mode, axis, live, electric, magnetic, strides):
 
 def test_mode2d_geometry_returns_none_for_3d():
     assert mode2d_geometry("3D") is None
+
+
+@pytest.mark.parametrize(
+    "mode,expected",
+    (
+        ("3D", -1),
+        ("2D TMx", 0),
+        ("2D TMy", 1),
+        ("2D TMz", 2),
+        ("2D TEx", 3),
+        ("2D TEy", 4),
+        ("2D TEz", 5),
+    ),
+)
+def test_mode2d_code(mode, expected):
+    assert mode2d_code(mode) == expected
+
+
+def test_mode2d_code_rejects_invalid_2d_mode():
+    with pytest.raises(ValueError):
+        mode2d_code("2D XX")

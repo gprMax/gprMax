@@ -85,29 +85,35 @@ update_electric = {
     int y_ID = (int)((ID_offset % ID_plane) / (size_t)$NZ_ID);
     int z_ID = (int)((ID_offset % ID_plane) % (size_t)$NZ_ID);
 
-    // Ex component
+#if MODE2D == -1 || MODE2D == 0 || MODE2D == 4 || MODE2D == 5
+    // Ex component (live in 3D, TMx, TEy, TEz)
     if ((NY != 1 || NZ != 1) && x >= 0 && x < NX && y > 0 && y < NY && z > 0 && z < NZ) {
         int materialEx = ID[IDX4D_ID(0,x_ID,y_ID,z_ID)];
         Ex[IDX3D_FIELDS(x,y,z)] = updatecoeffsE[IDX2D_MAT(materialEx,0)] * Ex[IDX3D_FIELDS(x,y,z)] +
                                     updatecoeffsE[IDX2D_MAT(materialEx,2)] * (Hz[IDX3D_FIELDS(x,y,z)] - Hz[IDX3D_FIELDS(x,y-1,z)]) -
                                 updatecoeffsE[IDX2D_MAT(materialEx,3)] * (Hy[IDX3D_FIELDS(x,y,z)] - Hy[IDX3D_FIELDS(x,y,z-1)]);
     }
+#endif
 
-    // Ey component
+#if MODE2D == -1 || MODE2D == 1 || MODE2D == 3 || MODE2D == 5
+    // Ey component (live in 3D, TMy, TEx, TEz)
     if ((NX != 1 || NZ != 1) && x > 0 && x < NX && y >= 0 && y < NY && z > 0 && z < NZ) {
         int materialEy = ID[IDX4D_ID(1,x_ID,y_ID,z_ID)];
         Ey[IDX3D_FIELDS(x,y,z)] = updatecoeffsE[IDX2D_MAT(materialEy,0)] * Ey[IDX3D_FIELDS(x,y,z)] +
                                     updatecoeffsE[IDX2D_MAT(materialEy,3)] * (Hx[IDX3D_FIELDS(x,y,z)] - Hx[IDX3D_FIELDS(x,y,z-1)]) -
                                     updatecoeffsE[IDX2D_MAT(materialEy,1)] * (Hz[IDX3D_FIELDS(x,y,z)] - Hz[IDX3D_FIELDS(x-1,y,z)]);
     }
+#endif
 
-    // Ez component
+#if MODE2D == -1 || MODE2D == 2 || MODE2D == 3 || MODE2D == 4
+    // Ez component (live in 3D, TMz, TEx, TEy)
     if ((NX != 1 || NY != 1) && x > 0 && x < NX && y > 0 && y < NY && z >= 0 && z < NZ) {
         int materialEz = ID[IDX4D_ID(2,x_ID,y_ID,z_ID)];
         Ez[IDX3D_FIELDS(x,y,z)] = updatecoeffsE[IDX2D_MAT(materialEz,0)] * Ez[IDX3D_FIELDS(x,y,z)] +
                                     updatecoeffsE[IDX2D_MAT(materialEz,1)] * (Hy[IDX3D_FIELDS(x,y,z)] - Hy[IDX3D_FIELDS(x-1,y,z)]) -
                                     updatecoeffsE[IDX2D_MAT(materialEz,2)] * (Hx[IDX3D_FIELDS(x,y,z)] - Hx[IDX3D_FIELDS(x,y-1,z)]);
     }
+#endif
     """
     ),
 }
@@ -180,31 +186,56 @@ update_magnetic = {
     int y_ID = (int)((ID_offset % ID_plane) / (size_t)$NZ_ID);
     int z_ID = (int)((ID_offset % ID_plane) % (size_t)$NZ_ID);
 
+#if MODE2D == -1 || MODE2D == 1 || MODE2D == 2 || MODE2D == 3
     // Hx component. Include both own-axis domain walls; PMC symmetry uses
     // the lower-wall value, while the ordinary outer-wall result remains
     // mathematically inert because its tangential E values are zero.
+    // Live in 3D, TMy, TMz, TEx. In TEx update only the interior cells
+    // (x > 0 && x < NX), matching the CPU's prange(1, nx). At the enforced
+    // 2-cell invariant thickness this is exactly x == 1.
+#if MODE2D == 3
+    if (x > 0 && x < NX && y >= 0 && y < NY && z >= 0 && z < NZ) {
+#else
     if (NX != 1 && x >= 0 && x <= NX && y >= 0 && y < NY && z >= 0 && z < NZ) {
+#endif
         int materialHx = ID[IDX4D_ID(3,x_ID,y_ID,z_ID)];
         Hx[IDX3D_FIELDS(x,y,z)] = updatecoeffsH[IDX2D_MAT(materialHx,0)] * Hx[IDX3D_FIELDS(x,y,z)] -
                                     updatecoeffsH[IDX2D_MAT(materialHx,2)] * (Ez[IDX3D_FIELDS(x,y+1,z)] - Ez[IDX3D_FIELDS(x,y,z)]) +
                                     updatecoeffsH[IDX2D_MAT(materialHx,3)] * (Ey[IDX3D_FIELDS(x,y,z+1)] - Ey[IDX3D_FIELDS(x,y,z)]);
     }
+#endif
 
+#if MODE2D == -1 || MODE2D == 0 || MODE2D == 2 || MODE2D == 4
     // Hy component - include both own-axis domain walls.
+    // Live in 3D, TMx, TMz, TEy. In TEy update only the interior cells
+    // (y > 0 && y < NY), matching the CPU's prange(1, ny).
+#if MODE2D == 4
+    if (x >= 0 && x < NX && y > 0 && y < NY && z >= 0 && z < NZ) {
+#else
     if (NY != 1 && x >= 0 && x < NX && y >= 0 && y <= NY && z >= 0 && z < NZ) {
+#endif
         int materialHy = ID[IDX4D_ID(4,x_ID,y_ID,z_ID)];
         Hy[IDX3D_FIELDS(x,y,z)] = updatecoeffsH[IDX2D_MAT(materialHy,0)] * Hy[IDX3D_FIELDS(x,y,z)] -
                                     updatecoeffsH[IDX2D_MAT(materialHy,3)] * (Ex[IDX3D_FIELDS(x,y,z+1)] - Ex[IDX3D_FIELDS(x,y,z)]) +
                                     updatecoeffsH[IDX2D_MAT(materialHy,1)] * (Ez[IDX3D_FIELDS(x+1,y,z)] - Ez[IDX3D_FIELDS(x,y,z)]);
     }
+#endif
 
+#if MODE2D == -1 || MODE2D == 0 || MODE2D == 1 || MODE2D == 5
     // Hz component - include both own-axis domain walls.
+    // Live in 3D, TMx, TMy, TEz. In TEz update only the interior cells
+    // (z > 0 && z < NZ), matching the CPU's prange(1, nz).
+#if MODE2D == 5
+    if (x >= 0 && x < NX && y >= 0 && y < NY && z > 0 && z < NZ) {
+#else
     if (NZ != 1 && x >= 0 && x < NX && y >= 0 && y < NY && z >= 0 && z <= NZ) {
+#endif
         int materialHz = ID[IDX4D_ID(5,x_ID,y_ID,z_ID)];
         Hz[IDX3D_FIELDS(x,y,z)] = updatecoeffsH[IDX2D_MAT(materialHz,0)] * Hz[IDX3D_FIELDS(x,y,z)] -
                                     updatecoeffsH[IDX2D_MAT(materialHz,1)] * (Ey[IDX3D_FIELDS(x+1,y,z)] - Ey[IDX3D_FIELDS(x,y,z)]) +
                                     updatecoeffsH[IDX2D_MAT(materialHz,2)] * (Ex[IDX3D_FIELDS(x,y+1,z)] - Ex[IDX3D_FIELDS(x,y,z)]);
     }
+#endif
     """
     ),
 }
@@ -304,7 +335,8 @@ update_electric_dispersive_A = {
     int y_T = (int)((T_offset % T_plane) / (size_t)$NZ_T);
     int z_T = (int)((T_offset % T_plane) % (size_t)$NZ_T);
 
-    // Ex component
+#if MODE2D == -1 || MODE2D == 0 || MODE2D == 4 || MODE2D == 5
+    // Ex component (live in 3D, TMx, TEy, TEz)
     if ((NY != 1 || NZ != 1) && x >= 0 && x < NX && y > 0 && y < NY && z > 0 && z < NZ) {
         int materialEx = ID[IDX4D_ID(0,x_ID,y_ID,z_ID)];
         $REAL phi = 0;
@@ -319,8 +351,10 @@ update_electric_dispersive_A = {
                                     updatecoeffsE[IDX2D_MAT(materialEx,3)] * (Hy[IDX3D_FIELDS(x,y,z)] - Hy[IDX3D_FIELDS(x,y,z-1)]) -
                                     updatecoeffsE[IDX2D_MAT(materialEx,4)] * phi;
     }
+#endif
 
-    // Ey component
+#if MODE2D == -1 || MODE2D == 1 || MODE2D == 3 || MODE2D == 5
+    // Ey component (live in 3D, TMy, TEx, TEz)
     if ((NX != 1 || NZ != 1) && x > 0 && x < NX && y >= 0 && y < NY && z > 0 && z < NZ) {
         int materialEy = ID[IDX4D_ID(1,x_ID,y_ID,z_ID)];
         $REAL phi = 0;
@@ -335,8 +369,10 @@ update_electric_dispersive_A = {
                                     updatecoeffsE[IDX2D_MAT(materialEy,1)] * (Hz[IDX3D_FIELDS(x,y,z)] - Hz[IDX3D_FIELDS(x-1,y,z)]) -
                                     updatecoeffsE[IDX2D_MAT(materialEy,4)] * phi;
     }
+#endif
 
-    // Ez component
+#if MODE2D == -1 || MODE2D == 2 || MODE2D == 3 || MODE2D == 4
+    // Ez component (live in 3D, TMz, TEx, TEy)
     if ((NX != 1 || NY != 1) && x > 0 && x < NX && y > 0 && y < NY && z >= 0 && z < NZ) {
         int materialEz = ID[IDX4D_ID(2,x_ID,y_ID,z_ID)];
         $REAL phi = 0;
@@ -351,6 +387,7 @@ update_electric_dispersive_A = {
                                     updatecoeffsE[IDX2D_MAT(materialEz,2)] * (Hx[IDX3D_FIELDS(x,y,z)] - Hx[IDX3D_FIELDS(x,y-1,z)]) -
                                     updatecoeffsE[IDX2D_MAT(materialEz,4)] * phi;
     }
+#endif
     """
     ),
 }
@@ -441,7 +478,8 @@ update_electric_dispersive_B = {
     int y_T = (int)((T_offset % T_plane) / (size_t)$NZ_T);
     int z_T = (int)((T_offset % T_plane) % (size_t)$NZ_T);
 
-    // Ex component
+#if MODE2D == -1 || MODE2D == 0 || MODE2D == 4 || MODE2D == 5
+    // Ex component (live in 3D, TMx, TEy, TEz)
     if ((NY != 1 || NZ != 1) && x >= 0 && x < NX && y > 0 && y < NY && z > 0 && z < NZ) {
         int materialEx = ID[IDX4D_ID(0,x_ID,y_ID,z_ID)];
         for (int pole = 0; pole < MAXPOLES; pole++) {
@@ -450,8 +488,10 @@ update_electric_dispersive_B = {
                 GPRMAX_CRMUL(updatecoeffsdispersive[IDX2D_MATDISP(materialEx,2+(pole*3))], Ex[IDX3D_FIELDS(x,y,z)]));
         }
     }
+#endif
 
-    // Ey component
+#if MODE2D == -1 || MODE2D == 1 || MODE2D == 3 || MODE2D == 5
+    // Ey component (live in 3D, TMy, TEx, TEz)
     if ((NX != 1 || NZ != 1) && x > 0 && x < NX && y >= 0 && y < NY && z > 0 && z < NZ) {
         int materialEy = ID[IDX4D_ID(1,x_ID,y_ID,z_ID)];
         for (int pole = 0; pole < MAXPOLES; pole++) {
@@ -460,8 +500,10 @@ update_electric_dispersive_B = {
                 GPRMAX_CRMUL(updatecoeffsdispersive[IDX2D_MATDISP(materialEy,2+(pole*3))], Ey[IDX3D_FIELDS(x,y,z)]));
         }
     }
+#endif
 
-    // Ez component
+#if MODE2D == -1 || MODE2D == 2 || MODE2D == 3 || MODE2D == 4
+    // Ez component (live in 3D, TMz, TEx, TEy)
     if ((NX != 1 || NY != 1) && x > 0 && x < NX && y > 0 && y < NY && z >= 0 && z < NZ) {
         int materialEz = ID[IDX4D_ID(2,x_ID,y_ID,z_ID)];
         for (int pole = 0; pole < MAXPOLES; pole++) {
@@ -470,22 +512,7 @@ update_electric_dispersive_B = {
                 GPRMAX_CRMUL(updatecoeffsdispersive[IDX2D_MATDISP(materialEz,2+(pole*3))], Ez[IDX3D_FIELDS(x,y,z)]));
         }
     }
+#endif
     """
     ),
 }
-       
-  
-    
-    
-                                    
-                       
-   
-       
-        
-        
-       
-  
-   
-    
-
-  
