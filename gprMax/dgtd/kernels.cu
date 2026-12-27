@@ -1,4 +1,10 @@
 /* maxwell.h is prepended by the existing PyCUDA SourceModule compiler. */
+#ifdef DG_TILE_NODES
+#define DG_LOCAL_NODES DG_TILE_NODES
+#else
+#define DG_LOCAL_NODES DG_MAX_TET_NODES
+#endif
+
 // One block per cell with a shared restriction, or a mapped restriction for
 // each cell. All threads read the old rate before any new value is written.
 __global__ void hp_project(int count, int n, int m, int width, int mapped,
@@ -6,7 +12,7 @@ __global__ void hp_project(int count, int n, int m, int width, int mapped,
 {
     int lane = threadIdx.x, component = lane % width, node = lane / width;
     int base = cells[blockIdx.x] * n * width;
-    __shared__ double reduced[35 * 6];
+    __shared__ double reduced[DG_LOCAL_NODES * 6];
     if (node < m) {
         const double *row = down + (mapped * blockIdx.x * m + node) * n;
         double value = 0;
@@ -44,7 +50,7 @@ __global__ void hp_update(int count, int n, const int4 *rules, const double *tab
         }
         return;
     }
-    __shared__ double delta[35 * 6];
+    __shared__ double delta[DG_LOCAL_NODES * 6];
     if (node < r.y) {
         const double *row = table + r.w + node * n;
         double rate = 0., value = 0.;
@@ -111,7 +117,7 @@ __global__ void planar_ab(int count, const int *ids, double *state, const double
 }
 
 // One block per tetrahedron. All 6*n threads read v before updating it.
-__global__ void native_pml(int count, int nodes, const int *cells, const int *elements,
+__global__ void native_pml(int count, int nodes, const int *cells, const int *start_nodes,
     const double *loss, const int *offsets, const double *matrices,
     const double *state, double *rhs, double *q, double *past, double *older,
     int ab, double a, double b, double dt)
@@ -121,11 +127,11 @@ __global__ void native_pml(int count, int nodes, const int *cells, const int *el
 #else
     const int n = nodes;
 #endif
-    __shared__ double v[6*35];
+    __shared__ double v[6*DG_LOCAL_NODES];
     int i = threadIdx.x, k = cells[blockIdx.x];
     v[i] = dg_pml_value(12*n*k+i,q,past,older,ab);
     __syncthreads();
-    dg_pml_node(i,n,k,elements,loss,offsets,matrices,state,rhs,v,q,past,older,ab,a,b,dt);
+    dg_pml_node(i,n,k,start_nodes[k],loss,offsets,matrices,state,rhs,v,q,past,older,ab,a,b,dt);
 }
 
 __global__ void native_verlet_pml(int count, int n, int axis, const int *elements,
@@ -438,7 +444,7 @@ __global__ void native_network_midpoint(int count, const double *voltage, const 
     }
 }
 
-/* Each warp evaluates the Maxwell right-hand side of one tetrahedron. */
+/* One warp per tetrahedron through P4. P5/P6 use one whole block. */
 #define DG_TILE_ARGS(T) int count, const int *elements, const int *nodes, const int *plus, \
     const double *geometry, const double *weights, const double *medium, const int *walls, \
     const double *coeff, const double *diff, const double *lift, const double *inverse, \
@@ -447,42 +453,25 @@ __global__ void native_network_midpoint(int count, const double *voltage, const 
     diff, lift, inverse, state, yee, rhs, history, scratch, stage
 
 extern "C++" {
-// Equispaced P2 nodes are the barycentric pairs 00,01,...,33.
-__device__ __constant__ int dg_p2_ends[10][2] = {{0, 0}, {0, 1}, {0, 2}, {0, 3}, {1, 1},
-                                                 {1, 2}, {1, 3}, {2, 2}, {2, 3}, {3, 3}};
-__device__ __constant__ int dg_tri_vertex[3] = {0, 3, 5}, dg_tri_opposite_edge[3] = {4, 2, 1};
-__device__ __constant__ double2 dg_p2_lift_pair[4] = {{0, 0}, {10, -4}, {-2, 5}, {-1.5, 9}};
-
-__device__ __forceinline__ int dg_p2_node(int a, int b)
-{
-    const int lo = min(a, b);
-    return (lo * (7 - lo)) / 2 + max(a, b);
-}
-
-__device__ __forceinline__ double dg_nodal_curl(const double *grad, int node, int c)
-{
-    const int offset = 6 * node + (c < 3 ? 3 : 0);
-    return grad[2 * (offset + (c + 2) % 3) + 1] - grad[2 * (offset + (c + 1) % 3)];
-}
-
 template <int N, int F, typename T, typename Pair>
 __device__ __forceinline__ void dg_tile(DG_TILE_ARGS(T))
 {
     const int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    if (tid >= count)
-        return; // count is a multiple of the warp size
-    const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
-    const int k = elements ? elements[tid / 32] : tid / 32;
-    constexpr int derivative_nodes = N == 10 ? 4 : N;
-    __shared__ double fields[4][6 * N], gradients[4][12 * derivative_nodes], fluxes[4][24 * F];
-    __shared__ double lift_base[4][N == 10 ? 96 : 1];
-    double *u = fields[warp], *grad = gradients[warp], *flux = fluxes[warp];
+    if (tid >= count) return;  // Only complete warps or blocks return.
+    // Match CUDA.tiled_maxwell. P6 needs ~17 KiB of shared memory per cell.
+    constexpr int threads = N > 35 ? 256 : 32;
+    constexpr int slots = threads == 32 ? 4 : 1;
+    const int lane = threadIdx.x % threads, slot = threadIdx.x / threads;
+    const int k = elements ? elements[tid / threads] : tid / threads;
+    __shared__ double fields[slots][6 * N];
+    __shared__ double fluxes[slots][24 * F];
+    double *u = fields[slot], *flux = fluxes[slot];
     const double *metric = inverse + 9 * k, *mat = medium + 5 * k;
-    for (int d = lane; d < 6 * N; d += 32)
+    for (int d = lane; d < 6 * N; d += threads)
         u[d] = state[6 * N * k + d];
-    __syncwarp();
+    if (threads == 32) __syncwarp(); else __syncthreads();
 
-    for (int q = lane; q < 4 * F; q += 32) {
+    for (int q = lane; q < 4 * F; q += threads) {
         const int id = 4 * F * k + q, face = id / F, neighbor = plus[id];
         double *out = flux + 6 * q;
         if (neighbor >= 0) {
@@ -492,101 +481,16 @@ __device__ __forceinline__ void dg_tile(DG_TILE_ARGS(T))
             const Pair *pair = reinterpret_cast<const Pair *>(v);
             const Pair v01 = pair[0], v23 = pair[1], v45 = pair[2];
             double de[3] = {v01.x - own[0], v01.y - own[1], v23.x - own[2]};
-            double dh[3] = {own[3] - v23.y, own[4] - v45.x, own[5] - v45.y}, electric_flux[3];
-            const double en = n[0] * de[0] + n[1] * de[1] + n[2] * de[2];
-#pragma unroll
-            for (int c = 0; c < 3; ++c) {
-                const int a = (c + 1) % 3, b = (c + 2) % 3;
-                const double electric_jump = weights[2 * face] * (de[c] - n[c] * en);
-                const double current_jump = weights[2 * face + 1] * (n[b] * dh[a] - n[a] * dh[b]);
-                const bool centered = walls[3 * face] < 0;
-                out[c] = centered ? current_jump : electric_jump + current_jump;
-                electric_flux[c] = centered ? electric_jump : out[c];
-            }
-#pragma unroll
-            for (int c = 0; c < 3; ++c) {
-                const int a = (c + 1) % 3, b = (c + 2) % 3;
-                out[3 + c] = mat[4] * (n[b] * electric_flux[a] - n[a] * electric_flux[b]);
-            }
+            double dh[3] = {own[3] - v23.y, own[4] - v45.x, own[5] - v45.y};
+            dg_tiled_flux(de, dh, n, weights + 2 * face, mat[4], walls[3 * face] < 0, out);
         } else {
             const double *v = neighbor <= -3 ? yee + 3 * (-3 - neighbor) : u;
             dg_point_flux(N, face, id % F, neighbor, geometry + 4 * face, medium, walls, coeff,
                           u + 6 * nodes[q], v, out, history, scratch, stage);
         }
     }
-    // Differentiate each scalar once in reference space. Its two transverse
-    // derivatives suffice for curl; the affine transform is outside the sum.
-    for (int d = lane; d < 6 * derivative_nodes; d += 32) {
-        const int i = d / 6, c = d % 6, a = (c + 1) % 3, b = (c + 2) % 3;
-        double r = 0, s = 0, t = 0;
-        if (N == 10) {
-            // The curl of a quadratic is affine. At vertex i the derivative
-            // of its nodal interpolant w.r.t. barycentric coordinate j is
-            // 4*u_ij-u_jj. Subtract the lambda_0 derivative for r,s,t.
-            const double base = 4 * u[6 * dg_p2_node(i, 0) + c] - u[c];
-            r = 4 * u[6 * dg_p2_node(i, 1) + c] - u[6 * 4 + c] - base;
-            s = 4 * u[6 * dg_p2_node(i, 2) + c] - u[6 * 7 + c] - base;
-            t = 4 * u[6 * dg_p2_node(i, 3) + c] - u[6 * 9 + c] - base;
-        } else {
-#pragma unroll
-            for (int j = 0; j < N; ++j) {
-                const double value = u[6 * j + c];
-                r += diff[j * N + i] * value;
-                s += diff[(N + j) * N + i] * value;
-                t += diff[(2 * N + j) * N + i] * value;
-            }
-        }
-        grad[2 * d] = metric[a] * r + metric[3 + a] * s + metric[6 + a] * t;
-        grad[2 * d + 1] = metric[b] * r + metric[3 + b] * s + metric[6 + b] * t;
-    }
-    __syncwarp();
-    if (N == 10) {
-        // The P2 lift on a face depends only on the vertex sum, the edge
-        // midpoint sum, and one opposite vertex/edge pair. Form the four
-        // common terms once per face and field component.
-        if (lane < 24) {
-            const int face = lane / 6, c = lane % 6;
-            const double *v = flux + 36 * face + c;
-            const double vertices = v[0] + v[18] + v[30], edges = v[6] + v[12] + v[24];
-            double *base = lift_base[warp] + 24 * face + c;
-            base[0] = 10 * edges;
-            base[6] = 4 * edges - vertices;
-            base[12] = 1.25 * vertices - 3.5 * edges;
-            base[18] = 0.5 * vertices + 2 * edges;
-        }
-        __syncwarp();
-    }
-    for (int d = lane; d < 6 * N; d += 32) {
-        const int i = d / 6, c = d % 6;
-        double curl;
-        if (N == 10) {
-            curl =
-                0.5 * (dg_nodal_curl(grad, dg_p2_ends[i][0], c) + dg_nodal_curl(grad, dg_p2_ends[i][1], c));
-        } else {
-            curl = dg_nodal_curl(grad, i, c);
-        }
-        double value = c < 3 ? curl : -curl;
-        if (N == 10) {
-            const int va = dg_p2_ends[i][0], vb = dg_p2_ends[i][1];
-#pragma unroll
-            for (int f = 0; f < 4; ++f) {
-                const int kind = va == vb ? (va == f ? 0 : 1) : (va == f || vb == f ? 2 : 3);
-                const int vertex = kind == 0 ? 0 : kind == 3 ? 6 - va - vb - f : va == f ? vb : va;
-                const int local = vertex - (vertex > f);
-                const double2 weight = dg_p2_lift_pair[kind];
-                const double *v = flux + 36 * f + c;
-                value += lift_base[warp][24 * f + 6 * kind + c] + weight.x * v[6 * dg_tri_vertex[local]] +
-                         weight.y * v[6 * dg_tri_opposite_edge[local]];
-            }
-        } else {
-#pragma unroll
-            for (int q = 0; q < 4 * F; ++q)
-                value += lift[q * N + i] * flux[6 * q + c];
-        }
-        value = mat[c < 3 ? 0 : 1] * value - mat[c < 3 ? 2 : 3] * u[d];
-        const int id = 6 * N * k + d;
-        rhs[id] = value;
-    }
+    dg_tiled_volume<N, F, threads, slots>(
+        lane, slot, metric, mat, diff, lift, u, flux, rhs + 6 * N * k);
 }
 }
 #ifdef DG_MIXED
@@ -606,6 +510,12 @@ DG_ORDER(20,10)
 #endif
 #if !defined(DG_TILE_NODES) || DG_TILE_NODES == 35
 DG_ORDER(35,15)
+#endif
+#if !defined(DG_TILE_NODES) || DG_TILE_NODES == 56
+DG_ORDER(56,21)
+#endif
+#if !defined(DG_TILE_NODES) || DG_TILE_NODES == 84
+DG_ORDER(84,28)
 #endif
 
 __global__ void rk_wall_finish(int count, int np, int nf, const int *ids, const int *nodes, const int *plus,

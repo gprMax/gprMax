@@ -121,6 +121,22 @@ def _pml_thickness(children, op):
     return np.broadcast_to(counts, (6,)) * length
 
 
+def _compact_eligible(op, medium, children):
+    """Some diagnostics and modal apertures still index the common nodal grid."""
+    expanded = (
+        multi.EigenmodePort, output.NTFFSurface, output.Snapshot, output.SAR, output.Radiometry,
+    )
+    return (
+        op.curved is None
+        and not mixed_mode(op)
+        and not op.history_size
+        and not op.yee
+        and getattr(medium, "pilot", None) is None
+        and getattr(medium, "convergence", None) is None
+        and not any(isinstance(obj, expanded) for obj in children)
+    )
+
+
 def _advance(backend, op, medium, children, pml, h5):
     from .absorption import bind_absorption
     from .field_monitors import FieldMonitors
@@ -133,33 +149,35 @@ def _advance(backend, op, medium, children, pml, h5):
     pilot = getattr(medium, "pilot", None)
     if pilot is None:
         h5["dgtd"].attrs["integration_dt"] = h
-    rhs = backend.zeros(op.size)
     mixed_fields = None
-    packed = None
+    compact = layout = packed = None
     hp = getattr(op, "hp", None)
+    cuda_hp = (
+        hp is not None and hp.active and isinstance(backend, CUDA)
+        and not op.history_size and not mixed_mode(op)
+    )
+    if cuda_hp and hp.storage == "compact":
+        from .hp_maxwell import CompactMaxwell
+        from .hp_volume import PackedVolume
+
+        layout = PackedVolume(op)
+        compact = CompactMaxwell(backend, op)
+    size = layout.size if layout is not None else op.size
+    rhs = backend.zeros(size)
     if mixed_mode(op):
         from .precision import mixed_volume
 
         state, rk, mixed_fields = mixed_volume(backend, op, medium, children, pml, rhs, h5)
-    elif hp is not None and hp.active and isinstance(backend, CUDA) and not op.history_size:
-        # Dynamic impedance kernels read expanded histories at face nodes.
+    elif cuda_hp and layout is None:
         from .hp_volume import PackedStages
 
         state = backend.zeros(op.size)
         packed = PackedStages(backend, op, state, rhs)
         rk = packed.rk()
-        if h5 is not None and "dgtd/hp" in h5:
-            histories = 3 if plan else 1
-            h5["dgtd/hp"].attrs.update(
-                history_storage="compact",
-                history_bytes=8 * histories * packed.size,
-                full_history_bytes=8 * histories * op.size,
-                transfer_bytes=packed.table_bytes,
-            )
     else:
-        state, residual = backend.zeros(op.size), backend.zeros(op.size)
+        state, residual = backend.zeros(size), backend.zeros(size)
         rk = backend.integrator(state, residual, rhs)
-    if hp is not None and hp.active and packed is None:
+    if hp is not None and hp.active and not cuda_hp:
         from .hp import bind_projection
 
         project = bind_projection(backend, op, rhs, 6)
@@ -172,12 +190,14 @@ def _advance(backend, op, medium, children, pml, h5):
                 update(a, b, dt)
 
     waveforms = {wave.ID: wave for wave in medium.waveforms}
-    ports = NativePorts(children, op, backend, state, rhs, dt, steps, waveforms, integration_dt=h)
+    ports = NativePorts(
+        children, op, backend, state, rhs, dt, steps, waveforms, integration_dt=h, layout=layout
+    )
     absorber_nodes = ports.assert_outside_pml(op, pml.node_ids)
     dipoles = point_sources(op, children, waveforms, h)
     for source in dipoles:
         source.check_pml(op, absorber_nodes)
-    dipoles = [source.bind(backend, rhs) for source in dipoles]
+    dipoles = [source.bind(backend, rhs, layout=layout) for source in dipoles]
     incident = bind_plane_waves(
         children,
         op,
@@ -188,6 +208,7 @@ def _advance(backend, op, medium, children, pml, h5):
         steps * dt,
         ab=plan,
         pml_nodes=absorber_nodes,
+        layout=layout,
     )
     ntff = NativeNTFF(
         op,
@@ -200,17 +221,21 @@ def _advance(backend, op, medium, children, pml, h5):
         incident_floor_db=medium.rcs_incident_floor_db,
         nthreads=getattr(backend, "threads", 1),
     )
-    pml_stage = pml.bind(backend, state, rhs)
+    pml_stage = pml.bind(backend, state, rhs, layout=layout)
     drive = backend.zeros(1)
     # CUDA can use warp-local fluxes and Metal allocates shared scratch only
     # for meshes that need the general, two-dispatch operator.
     separate_flux = isinstance(backend, OpenMP) or (isinstance(backend, CUDA) and plan and op.history_size)
     flux = backend.zeros(op.k * 4 * op.nf * 6) if separate_flux else None
     wall_storage = [backend.zeros(max(1, op.history_size)) for _ in range(2)]
-    maxwell = backend.maxwell(
-        op, state, drive, None if isinstance(backend, CUDA) else flux, rhs, wall_storage
-    )
-    fields = state.reshape((op.k, op.n, 6))
+    if compact is None:
+        maxwell = backend.maxwell(
+            op, state, drive, None if isinstance(backend, CUDA) else flux, rhs, wall_storage
+        )
+        fields = state.reshape((op.k, op.n, 6))
+    else:
+        maxwell = compact.bind(state, drive, rhs)
+        fields = state
     directory = (
         config.get_model_config().set_snapshots_dir()
         if any(isinstance(o, output.Snapshot) for o in children)
@@ -220,7 +245,8 @@ def _advance(backend, op, medium, children, pml, h5):
         pilot.bind(backend)
         if pilot is not None
         else FieldMonitors(
-            op, backend, state, children, dt, steps, directory, pml_nodes=absorber_nodes
+            op, backend, state, children, dt, steps, directory, pml_nodes=absorber_nodes,
+            layout=layout,
         )
     )
     absorption = [] if pilot is not None else bind_absorption(
@@ -233,11 +259,11 @@ def _advance(backend, op, medium, children, pml, h5):
     drives_on_mesh = [*incident, *dipoles]
     # Bind material groups only after terminal gaps have been assigned to
     # the fine tier, so polarization and fields always advance together.
-    bulk = op.bulk.bind(backend, op, state, rhs, plan) if op.bulk.blocks else None
+    bulk = op.bulk.bind(backend, op, state, rhs, plan, layout=layout) if op.bulk.blocks else None
     if plan:
         stepper = ABStepper(
             backend, op, plan, state, rhs, drive, flux, wall_storage,
-            mixed_fields=mixed_fields, packed=packed,
+            mixed_fields=mixed_fields, packed=packed, compact=compact,
         )
         pml.bind_ab(backend, op, stepper, plan, rhs)
         for port in ports.modal:
@@ -266,6 +292,25 @@ def _advance(backend, op, medium, children, pml, h5):
         h5["dgtd"].attrs["slow_tetrahedra"] = slow
         if plan.steps > 1:
             logger.info("DGTD LTS: %d of %d tetrahedra use a step above h=%g s", slow, op.k, h)
+    if cuda_hp and h5 is not None and "dgtd/hp" in h5:
+        # Volume vectors only. Account separately for geometry, face and
+        # transfer tables. ADE, PML and tier registers depend on the case.
+        histories, vectors = (3, 3) if plan else (1, 2)
+        store = compact if compact is not None else packed
+        h5["dgtd/hp"].attrs.update(
+            history_storage="compact",
+            history_bytes=8 * histories * store.size,
+            full_history_bytes=8 * histories * op.size,
+            transfer_bytes=compact.transfer_bytes if compact is not None else packed.table_bytes,
+            volume_bytes=8 * (vectors * size + histories * store.size),
+            full_volume_bytes=8 * (vectors + histories) * op.size,
+        )
+        if compact is not None:
+            h5["dgtd/hp"].attrs["maxwell_table_bytes"] = compact.table_bytes
+            if plan:
+                h5["dgtd/hp"].attrs.update(
+                    tier_bytes=stepper.tier_bytes, register_bytes=stepper.register_bytes
+                )
     integrator = RK4Stepper(
         maxwell, rk, ports, drives_on_mesh, bulk, dynamic_wall=bool(op.history_size), pml=pml_stage
     )
@@ -387,7 +432,10 @@ def _advance(backend, op, medium, children, pml, h5):
     embedded = ntff.write(h5, selections)
     if study is not None:
         write_case(study, children, h5, config.sim_config.current_model, embedded)
-    h5["dgtd"].create_dataset("final_fields", data=final, compression="gzip", shuffle=True)
+    if layout is None:
+        h5["dgtd"].create_dataset("final_fields", data=final, compression="gzip", shuffle=True)
+    else:
+        layout.write(h5["dgtd"], final)
 
 
 def _solve(op, medium, children, pml, h5, model_config, solver, *, advance=None):
@@ -476,7 +524,15 @@ def _prepare(spec, materials, children, *, cached_mesh=None, targets=None, pilot
     if spec.hp_refinement is not None:
         from .hp import configure
 
-        configure(op, children, pml.elements, pilot=pilot)
+        hp = configure(op, children, pml.elements, pilot=pilot)
+        # The remeshing work budget must price the same nodal widths that
+        # the production kernel will actually advance.
+        if (
+            hp.active
+            and config.sim_config.general["solver"] == "cuda"
+            and _compact_eligible(op, medium, children)
+        ):
+            hp.storage = "compact"
     if len(pml.node_ids):
         lower = op.xyz[: op.physical_count].min(axis=(0, 1)) + pml.thickness[0]
         upper = op.xyz[: op.physical_count].max(axis=(0, 1)) - pml.thickness[1]
@@ -583,6 +639,8 @@ def run_domain(scene, model_config, cached_mesh=None, *, mpi_comm=None):
         mode=mode,
     )
     advance = None
+    if solver == "metal" and spec.order > 4:
+        raise ValueError("DGTD field orders above P4 require CPU or CUDA")
     if spec.hp_refinement is not None and (mpi_comm is not None or solver == "metal"):
         raise ValueError("DGTD hp refinement requires single-process CPU or CUDA")
     if mpi_comm is not None:

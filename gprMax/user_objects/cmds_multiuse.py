@@ -2960,8 +2960,9 @@ class EigenmodePort(GridUserObject):
         mode_solver: "cpu" (default) or "cuda" for a 3D DGTD vector port.
             CUDA requires Electromagnetics-FEM with CuPy and NVIDIA cuDSS.
         element_order: DGTD aperture order. "auto" uses the smaller of 2 and
-            the volume order. "match" uses the volume order. An integer can
-            select any order from 1 through the volume order.
+            the volume order. "match" uses the volume order for P1 through
+            P4. An integer can select any order from 1 through the smaller
+            of 4 and the volume order.
         symmetry: DGTD aperture symmetry. "auto" checks the rim and material
             distribution. Require "C1", "Cs", "Cn" or "Cnv" with integer n >= 2,
             or None to disable symmetry-assisted pairing.

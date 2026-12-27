@@ -134,7 +134,9 @@ def array_points(obj):
 
 class FieldMonitors:
 
-    def __init__(self, op, backend, state, objects, dt, steps, directory, *, pml_nodes=()):
+    def __init__(
+        self, op, backend, state, objects, dt, steps, directory, *, pml_nodes=(), layout=None
+    ):
         self.backend = backend
         self.dt = dt
         self.receivers = []
@@ -176,6 +178,8 @@ class FieldMonitors:
                     else:
                         rows.append(_row(offsets + COMPONENTS.index(f), w, op.size))
         if rows:
+            if layout is not None:
+                rows = [layout.row(row) for row in rows]
             self.projection = _Projection(backend, state, rows, steps)
 
     def sample(self, fields, index):

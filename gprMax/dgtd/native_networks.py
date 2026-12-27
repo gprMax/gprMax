@@ -52,6 +52,7 @@ def bind_networks(
     host_models=None,
     *,
     verlet=False,
+    layout=None,
 ):
     models = network_models(objects.get("RationalNetwork", ()))
     if host_models:
@@ -83,6 +84,7 @@ def bind_networks(
                 iterations,
                 h,
                 verlet=verlet,
+                layout=layout,
             )
         )
     return ports
@@ -132,10 +134,13 @@ class NetworkGap:
         h,
         *,
         verlet=False,
+        layout=None,
     ):
         self.obj, self.model, self.output = obj, model, output
         self.dt, self.h = dt, h
         self.elements, self.length, voltage, lift, self.beta = _terminal_rows(op, obj)
+        if layout is not None:
+            voltage, lift = layout.row(voltage), layout.row(lift, lift=True)
         self.voltage_row, self.lift = voltage, lift
         self.drive_id = drive.waveform_id if drive else ""
         if drive and self.drive_id not in waveforms:

@@ -101,10 +101,11 @@ class PointSource:
         if len(pml_nodes) and np.intersect1d(self.elements, pml_nodes // op.n).size:
             raise ValueError(f"DGTD dipole {self.position} overlaps a PML element")
 
-    def bind(self, backend, rhs):
+    def bind(self, backend, rhs, *, layout=None):
         """Keep device arrays on the solver instance, separate from reused geometry."""
         source = copy(self)
-        source.add = _lift(backend, rhs, self.row)
+        row = self.row if layout is None else layout.row(self.row, lift=True)
+        source.add = _lift(backend, rhs, row)
         return source
 
     def value(self, time):

@@ -10,6 +10,7 @@ from gprMax.mode2d import Mode2DGeometry
 
 from .matching import PROFILES
 
+MAX_FIELD_ORDER = 6
 STANDALONE_INTEGRATORS = ("rk4", "ab3", "lts-ab3")
 SUBGRID_INTEGRATORS = ("verlet", "lts-verlet")
 BROADBAND_PROFILES = tuple(p.name for p in PROFILES.values() if p.transverse)
@@ -157,9 +158,11 @@ class _RegionSpec:
         if (
             isinstance(self.order, bool)
             or not isinstance(self.order, Integral)
-            or not 1 <= self.order <= 4
+            or not 1 <= self.order <= MAX_FIELD_ORDER
         ):
-            raise ValueError("DGTD order must be an integer from 1 through 4")
+            raise ValueError(f"DGTD order must be an integer from 1 through {MAX_FIELD_ORDER}")
+        if self.order > 4 and self.time_integrator in SUBGRID_INTEGRATORS:
+            raise ValueError("DGTD field orders above 4 require a standalone domain")
         imported = self.geometry is not None and Path(self.geometry).suffix.lower() == ".msh"
         if self.geometry_order == "auto" and not imported:
             object.__setattr__(self, "geometry_order", min(self.order, 3))

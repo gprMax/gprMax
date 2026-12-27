@@ -274,6 +274,7 @@ class _Lumped:
         verlet,
         *,
         rows=None,
+        layout=None,
     ):
         self.obj = obj
         self.frill = None
@@ -301,6 +302,8 @@ class _Lumped:
             )
         self.ref = self.R or self.ref or 50.0
         self.elements, self.length, V, lift, self.beta = rows or _terminal_rows(op, obj)
+        if layout is not None:
+            V, lift = layout.row(V), layout.row(lift, lift=True)
         self.voltage_row, self.lift = V, lift
         self.projection = _Projection(backend, state, [V], iterations)
         if obj.waveform_id not in waveforms:
@@ -545,6 +548,7 @@ class NativePorts:
         integration_dt=None,
         network_models=None,
         verlet=False,
+        layout=None,
     ):
         objects = getattr(scene, "children", scene)
         validate_modal_options(objects)
@@ -609,6 +613,7 @@ class NativePorts:
                     waveforms,
                     integration_dt,
                     verlet,
+                    layout=layout,
                 )
                 self.lumped.append(term)
         from .native_networks import bind_networks
@@ -625,6 +630,7 @@ class NativePorts:
             integration_dt,
             network_models,
             verlet=verlet,
+            layout=layout,
         )
         voltage_ids = {p.name.split("/")[-1] for p in self.lumped if not p.tl}
         if any(p.output and p.obj.ID in voltage_ids for p in self.networks):

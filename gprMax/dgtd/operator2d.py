@@ -14,7 +14,7 @@ from scipy.sparse import coo_matrix
 
 from gprMax.impedance_surfaces import SurfaceImpedanceModel
 
-from . import SUBGRID_INTEGRATORS
+from . import MAX_FIELD_ORDER, SUBGRID_INTEGRATORS
 from .bulk import BulkMedia
 from .geometry import quadrature
 from .impedance2d import collect_samples, wall_rates
@@ -26,6 +26,8 @@ class ReferenceTri(Simplex):
     """Nodal derivatives and counterclockwise edge nodes opposite each vertex."""
 
     def __init__(self, order):
+        if not 1 <= order <= MAX_FIELD_ORDER:
+            raise ValueError(f"DGTD triangular order must be in [1, {MAX_FIELD_ORDER}]")
         super().__init__(order, 2)
         self.edge = Simplex(order, 1)
         self.faces = np.array(
@@ -202,6 +204,18 @@ class DGOperator2D:
     def _volume(self):
         """Integrate mapped mass and test-function times physical trial derivatives."""
         ref = self.ref
+        if self.geometry_order == 1 and ref.order >= 5:
+            # For an affine cell the metric is constant. Use the exact
+            # simplex mass and avoid a (cell, quadrature, node) workspace
+            # and a dense mass inversion per cell at high field order.
+            jac = self.xyz[:, 1:] - self.xyz[:, :1]
+            det = np.linalg.det(jac)
+            if np.any(det <= 0) or not np.isfinite(det).all():
+                raise ValueError("Nonpositive Jacobian on a DGTD triangle")
+            self.mass = det[:, None, None] * ref.mass
+            self.mass_inverse = np.linalg.inv(ref.mass) / det[:, None, None]
+            return np.einsum("kai,imn->akmn", np.linalg.inv(jac), ref.derivative)
+
         bary, weight = quadrature(2, 2 * (ref.order + self.geometry_order))
         basis = ref.basis(bary)
         _, jac = self.map(bary)

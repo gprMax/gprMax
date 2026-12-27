@@ -403,7 +403,7 @@ class BulkMedia:
                 terminals.material(ids, params, aux, partial(bind(instant), 0.0))
         return electric, magnetic, histories
 
-    def bind(self, backend, op, state, rhs, plan=None):
+    def bind(self, backend, op, state, rhs, plan=None, *, layout=None):
         """Bind each active material component, split by its local clock."""
         from .backends import OpenMP
 
@@ -424,7 +424,10 @@ class BulkMedia:
                 elements = self.groups == group
                 if plan:
                     elements &= plan.strides == stride
-                nodes = np.flatnonzero(elements)[:, None] * op.n + np.arange(op.n)
+                if layout is None:
+                    nodes = np.flatnonzero(elements)[:, None] * op.n + np.arange(op.n)
+                else:
+                    nodes = layout.nodes(elements)
                 ids = (6 * nodes.reshape(-1, 1) + components).astype(np.int32).ravel()
                 if not len(ids):
                     continue

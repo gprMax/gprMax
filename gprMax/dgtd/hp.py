@@ -14,6 +14,7 @@ from math import comb
 import numpy as np
 from scipy import sparse
 
+from . import MAX_FIELD_ORDER
 from .geometry import map_points, mass_matrices
 from .reference import Simplex
 
@@ -21,7 +22,7 @@ from .reference import Simplex
 @lru_cache(None)
 def transfer(dim, low, high):
     """Exact inclusion and mass projection on an affine simplex, including faces."""
-    if not 1 <= low <= high <= 4 or dim not in (1, 2, 3):
+    if not 1 <= low <= high <= MAX_FIELD_ORDER or dim not in (1, 2, 3):
         raise ValueError("Invalid DGTD hp simplex degrees")
     coarse, fine = Simplex(low, dim), Simplex(high, dim)
     B = coarse.basis(fine.nodes)
@@ -70,7 +71,7 @@ class Space:
         self.protected, self.strategy = protected, strategy
         self.n = op.n
         self.active = bool((orders != op.spec.order).any())
-        counts = np.array([comb(p + dim, dim) for p in range(5)])
+        counts = np.array([comb(p + dim, dim) for p in range(op.spec.order + 1)])
         self.offsets = np.r_[0, np.cumsum(counts[orders])]
         self.blocks = list(_blocks(op, orders, dim))
         self.storage = "expanded"
@@ -198,7 +199,7 @@ def _budget(op, policy, orders, priority, mask):
     if policy.max_dof_ratio == 1:
         return
     dim = 2 if hasattr(op, "perimeter") else 3
-    counts = np.array([comb(p + dim, dim) for p in range(5)])
+    counts = np.array([comb(p + dim, dim) for p in range(op.spec.order + 1)])
     limit = int(np.floor(op.k * op.n * policy.max_dof_ratio + 1e-9))
     excess = counts[orders].sum() - limit
     if excess <= 0:

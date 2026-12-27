@@ -215,6 +215,8 @@ class CUDA(CUDAKernels):
         source = (
             (here / "maxwell.h").read_text(encoding="utf-8")
             + "\n"
+            + (here / "maxwell_tile.h").read_text(encoding="utf-8")
+            + "\n"
             + (here / "kernels.cu").read_text()
         )
         real = "float" if updater.grid.Ex.dtype == np.float32 else "double"
@@ -254,12 +256,15 @@ class CUDA(CUDAKernels):
         return self._tables[op]
 
     def tiled_maxwell(self, op, state, drive, rhs, wall_storage, *, elements=None):
-        """One warp per tetrahedron, optionally restricted to a static-wall time tier."""
+        """One warp or one block per tetrahedron, optionally restricted to a time tier."""
         tables = self.tile_tables(op)
         coeff = self.buffer(op.wall_coeff)
+        # Match dg_tile in kernels.cu. At P5 and P6 each field vector has
+        # at least 336 entries per cell, so 256*K fits the same index bound.
+        threads = 256 if op.n > 35 else 32
         tile = self.ab_kernel(
             ("mixed_tile_" if state.dtype == np.float32 else "maxwell_tile_") + str(op.n),
-            32 * (op.k if elements is None else elements.size),
+            threads * (op.k if elements is None else elements.size),
             "P" * 16 + "i",
             0 if elements is None else elements,
             tables["nodes"],
@@ -276,6 +281,7 @@ class CUDA(CUDAKernels):
             drive,
             rhs,
             *wall_storage,
+            block_size=max(128, threads),
         )
         face_ids = np.flatnonzero(np.repeat(op.wall[:, :, 1].ravel() > 0, op.nf)).astype(np.int32)
         finish = None

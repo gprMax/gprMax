@@ -26,7 +26,7 @@ from gprMax.surface_impedance_presets import (
 )
 
 
-@pytest.mark.parametrize("p", [1, 2, 3, 4])
+@pytest.mark.parametrize("p", [1, 2, 3, 4, 5, 6])
 def test_reference_polynomial_exactness_and_discrete_integration_by_parts(p):
     ref = ReferenceTet(p)
     xyz = ref.nodes[:, 1:]
@@ -43,7 +43,7 @@ def test_reference_polynomial_exactness_and_discrete_integration_by_parts(p):
         np.testing.assert_allclose(md + md.T, surface, atol=4e-14)
 
 
-@pytest.mark.parametrize("p", [1, 2, 3, 4])
+@pytest.mark.parametrize("p", [1, 2, 3, 4, 5, 6])
 def test_ab_trace_bound_covers_unequal_face_masses(p):
     from scipy.linalg import eigvalsh
 
@@ -78,7 +78,7 @@ def _two_tets(p, wall, eps0=1.0, mu0=1.0):
     return DGOperator(mesh, spec, [Material(0, "air")], {}, eps0, mu0)
 
 
-@pytest.mark.parametrize("order", [1, 2, 3, 4])
+@pytest.mark.parametrize("order", [1, 2, 3, 4, 5, 6])
 def test_projected_corner_damping_is_positive_in_the_mass_norm(order):
     from gprMax.dgtd.native_pml import NativePML
 

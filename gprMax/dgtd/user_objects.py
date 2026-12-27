@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from . import (
+    MAX_FIELD_ORDER,
     STANDALONE_INTEGRATORS,
     SUBGRID_INTEGRATORS,
     _geometry_origin,
@@ -238,7 +239,7 @@ class DGTDHPRefinement:
     protect: object | None = None
 
     def minimum(self, maximum):
-        """Avoid P1 phase and attenuation errors on automatic P3/P4 runs."""
+        """Avoid P1 phase and attenuation errors on automatic runs at P3 and above."""
         if self.min_order is not None:
             return int(self.min_order)
         return 2 if self.orders is None and maximum >= 3 else 1
@@ -247,9 +248,9 @@ class DGTDHPRefinement:
         if self.min_order is not None and (
             isinstance(self.min_order, bool)
             or not isinstance(self.min_order, (int, np.integer))
-            or not 1 <= self.min_order <= 4
+            or not 1 <= self.min_order <= MAX_FIELD_ORDER
         ):
-            raise ValueError("DGTD hp min_order must be an integer from 1 through 4")
+            raise ValueError(f"DGTD hp min_order must be an integer from 1 through {MAX_FIELD_ORDER}")
         if not isinstance(self.pilot, bool):
             raise TypeError("DGTD hp pilot must be a boolean")
         if self.protect is not None and not callable(self.protect):
@@ -273,17 +274,22 @@ class DGTDHPRefinement:
                 values.dtype.kind not in "iu"
                 or values.ndim != 1
                 or not values.size
-                or np.any(values < self.minimum(4))
-                or np.any(values > 4)
+                or np.any(values < self.minimum(MAX_FIELD_ORDER))
+                or np.any(values > MAX_FIELD_ORDER)
                 or any(isinstance(v, (bool, np.bool_)) for v in self.orders)
             ):
-                raise ValueError("DGTD hp orders require integer degrees in [min_order, 4]")
+                raise ValueError(
+                    f"DGTD hp orders require integer degrees in [min_order, {MAX_FIELD_ORDER}]"
+                )
             object.__setattr__(self, "orders", tuple(map(int, values)))
 
 
 @dataclass(frozen=True)
 class DGTDSolver:
-    """Field degree (P1 through P4) and explicit time integration.
+    """Field degree and explicit time integration.
+
+    Standalone CPU and CUDA domains support P1 through P6.
+    Yee subgrids and Metal support P1 through P4.
 
     The default selects LTS-AB3 for a standalone domain and LTS-Verlet for a
     DGTD subgrid, independently of the objects in the region. For lts-ab3
@@ -318,9 +324,14 @@ class DGTDSolver:
         if (
             isinstance(self.field_order, bool)
             or not isinstance(self.field_order, (int, np.integer))
-            or not 1 <= self.field_order <= 4
+            or not 1 <= self.field_order <= MAX_FIELD_ORDER
         ):
-            raise ValueError("DGTD field_order must be an integer from 1 through 4")
+            raise ValueError(f"DGTD field_order must be an integer from 1 through {MAX_FIELD_ORDER}")
+        if self.field_order > 4:
+            if self.backend == "metal":
+                raise ValueError("DGTD field orders above 4 require CPU or CUDA")
+            if self.time_integrator in SUBGRID_INTEGRATORS:
+                raise ValueError("DGTD field orders above 4 require a standalone domain")
         if self.convergence is not None and not isinstance(self.convergence, DGTDConvergence):
             raise TypeError("DGTDSolver convergence requires DGTDConvergence")
         if self.precision not in ("native", "mixed"):

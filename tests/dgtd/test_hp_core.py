@@ -90,7 +90,7 @@ def test_order_map_and_protected_budget():
         dict(orders=[1, 2.1]),
         dict(orders=[-1]),
         dict(min_order=True),
-        dict(min_order=5),
+        dict(min_order=7),
         dict(smoothness_threshold=0),
         dict(max_dof_ratio=np.nan),
         dict(refine_fraction=1.1),
@@ -155,7 +155,7 @@ def test_hp_resolution_and_automatic_floor(dim):
 
 
 @pytest.mark.gpu
-@pytest.mark.parametrize("orders", [(1, 3, 4), (3, 1, 2), (4, 2, 2)])
+@pytest.mark.parametrize("orders", [(1, 3, 4), (3, 1, 2), (4, 2, 2), (5, 6, 1)])
 def test_packed_curved_trajectories(gpu_device, monkeypatch, orders):
     from types import SimpleNamespace
     from pycuda import driver, gpuarray
@@ -166,7 +166,7 @@ def test_packed_curved_trajectories(gpu_device, monkeypatch, orders):
     from gprMax.dgtd.lts import ABStepper
     from gprMax.dgtd.rk4 import RK_A, RK_B, RK_C
 
-    op = _mesh(4, 3)
+    op = _mesh(max(4, *orders), 3)
     op.spec.hp_refinement = g.DGTDHPRefinement(orders=orders)
     hp = configure(op, [])
     op.prepare_walls(2e-4, RK_C)

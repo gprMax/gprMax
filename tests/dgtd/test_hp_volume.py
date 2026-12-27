@@ -12,10 +12,13 @@ from gprMax.dgtd.hp import transfer
 pytestmark = pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 
 
-def _run(path, method, order, orders, *, precision="native", gpu=None, debye=False, wall=False):
+def _run(
+    path, method, order, orders, *, precision="native", gpu=None, debye=False, wall=False,
+    iterations=40,
+):
     scene = g.Scene()
     scene.add(g.OMPThreads(n=1))
-    scene.add(g.TimeWindow(iterations=40))
+    scene.add(g.TimeWindow(iterations=iterations))
     domain = g.DGTDDomain((0, 0, 0), (0.06, 0.05, 0.06))
     scene.add(domain)
     policy = g.DGTDHPRefinement(orders=orders) if orders is not None else None
@@ -54,6 +57,14 @@ def _run(path, method, order, orders, *, precision="native", gpu=None, debye=Fal
             assert hp.attrs["active_dofs"] == 6 * hp["node_offsets"][-1]
             assert hp.attrs["dof_ratio"] < 1
             if gpu and precision == "native" and not wall:
+                assert hp.attrs["storage"] == "compact"
+                assert hp.attrs["maxwell_table_bytes"] > hp.attrs["transfer_bytes"]
+                vectors = 3 if method == "rk4" else 6
+                assert hp.attrs["volume_bytes"] == 8 * vectors * hp.attrs["active_dofs"]
+                assert hp.attrs["full_volume_bytes"] == 8 * vectors * fields.size
+                if method != "rk4":
+                    assert hp.attrs["tier_bytes"] > 0
+                    assert hp.attrs["register_bytes"] >= 0
                 assert hp.attrs["history_storage"] == "compact"
                 assert hp.attrs["history_bytes"] < hp.attrs["full_history_bytes"]
                 assert hp.attrs["transfer_bytes"] > 0
@@ -170,6 +181,19 @@ def test_graded_cube_error_and_step_budget():
     assert large["field_error"] < 0.7 * small["field_error"]
     assert 0.98 < large["energy_ratio"] < 1.0
     assert check["field_error"] == pytest.approx(large["field_error"], rel=1e-5)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("method", ["rk4", "lts-ab3"])
+def test_compact_p5_p6_standalone(tmp_path, method, gpu_device):
+    def order_map(xyz):
+        return np.where(xyz[:, 0] < 0.03, 5, 6)
+
+    dt, u, v = _run(tmp_path / "cpu", method, 6, order_map, iterations=10)
+    h, w, y = _run(tmp_path / "device", method, 6, order_map, gpu=[gpu_device], iterations=10)
+    assert dt == h
+    assert np.linalg.norm(w - u) < 2e-10 * np.linalg.norm(u)
+    assert np.linalg.norm(y - v) < 2e-10 * np.linalg.norm(v)
 
 
 @pytest.mark.skipif(not (find_spec("OCP") or find_spec("OCC")), reason="requires STEP extras")

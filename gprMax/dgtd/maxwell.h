@@ -1,6 +1,8 @@
 /* Matrix-free Maxwell operators shared by the OpenMP and CUDA implementations. */
 #ifndef GPRMAX_DGTD_MAXWELL_H
 #define GPRMAX_DGTD_MAXWELL_H
+/* P6 has binomial(6+3, 3) = 84 nodes. Keep in sync with MAX_FIELD_ORDER. */
+#define DG_MAX_TET_NODES 84
 #ifdef __CUDACC__
 #define DG_INLINE static __device__ __forceinline__
 #else
@@ -53,12 +55,12 @@ DG_INLINE double dg_pml_product(int n, const double *matrices, int offset,
 
 /* v' = r - (D_y+D_z)v - w, w' = D_yz v. Only v is shared between
  * nodes, so one local copy lets us advance both histories in place. */
-DG_INLINE void dg_pml_node(int i, int n, int k, const int *elements,
+DG_INLINE void dg_pml_node(int i, int n, int k, int start_node,
     const double *loss, const int *offsets, const double *matrices,
     const double *state, double *rhs, const double *local_v, double *q,
     double *past, double *older, int ab, double a, double b, double dt)
 {
-    int c = i%3, node = i/6, j = 6*n*elements[k]+i, p = 12*n*k+i;
+    int c = i%3, node = i/6, j = 6*start_node+i, p = 12*n*k+i;
     const int *d = offsets + 6*k;
     const double *v = local_v + i%6;
     double gamma = loss[2*k+(i%6)/3]*state[j];
@@ -82,10 +84,10 @@ DG_INLINE void dg_pml_cell(int k, int n, const int *elements,
     const double *state, double *rhs, double *q, double *past, double *older,
     int ab, double a, double b, double dt)
 {
-    double v[6*35];  /* P1 through P4 */
+    double v[6*DG_MAX_TET_NODES];
     for (int i=0; i<6*n; ++i) v[i] = dg_pml_value(12*n*k+i,q,past,older,ab);
     for (int i=0; i<6*n; ++i)
-        dg_pml_node(i,n,k,elements,loss,offsets,matrices,state,rhs,v,q,past,older,ab,a,b,dt);
+        dg_pml_node(i,n,k,n*elements[k],loss,offsets,matrices,state,rhs,v,q,past,older,ab,a,b,dt);
 }
 #endif
 

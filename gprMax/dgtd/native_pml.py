@@ -30,8 +30,29 @@ def _cubature(ref, degree=3):
     weight = np.prod(np.meshgrid(*weights, indexing="ij"), axis=0).ravel() / 6
     basis = ref.basis(xyz)
     dual = np.linalg.solve(ref.mass, basis.T * weight).T
-    projection = (dual[:, :, None] * basis[:, None, :]).reshape(len(weight), -1)
-    return xyz, projection
+    return xyz, _projector(dual, basis)
+
+
+def _projector(test, trial):
+    """Apply the weighted product of two quadrature tables to a batch of profiles."""
+    points, n = trial.shape
+    # The dense table amortizes well at low order. At P6 on a cubic map
+    # it can exceed 350 MiB. Bound scratch there by multiplying in batches.
+    limit = (32 << 20) // trial.itemsize
+    if points * n * n <= limit:
+        table = (test[:, :, None] * trial[:, None, :]).reshape(points, -1)
+        return lambda profiles: profiles @ table
+
+    batch = max(1, limit // (points * n))
+
+    def apply(profiles):
+        result = np.empty((len(profiles), n, n))
+        for start in range(0, len(profiles), batch):
+            rows = slice(start, start + batch)
+            result[rows] = test.T @ (profiles[rows, :, None] * trial)
+        return result.reshape(len(profiles), n * n)
+
+    return apply
 
 
 class NativePML:
@@ -138,7 +159,7 @@ class NativePML:
                 order = 2 * self.ref.order + 2 * self.degree * q + 3 * (q - 1)
                 points, weights = quadrature(3, order)
                 basis = self.ref.basis(points)
-                project = (basis[:, :, None] * basis[:, None, :]).reshape(len(points), -1)
+                project = _projector(basis, basis)
             else:
                 points, project = _cubature(self.ref, self.degree)
             batch = max(1, min(256, 65536 // len(points)))
@@ -154,12 +175,12 @@ class NativePML:
                 values[pair] = rates[i, :, (j + 1) % 3] * rates[i, :, (j + 2) % 3]
                 if use_map:
                     det = abs(np.linalg.det(jacobians(self.op, elements, points)))
-                    integrals = (values * weights * det[rows]) @ project
+                    integrals = project(values * weights * det[rows])
                     mass = mass_matrices(self.op, elements)
                     matrices = np.linalg.solve(mass[rows], integrals.reshape(-1, self.n, self.n))
                     blocks[offsets[part][rows, axis] // self.n**2] = matrices.reshape(len(rows), -1)
                 else:
-                    blocks[offsets[part][rows, axis] // self.n**2] = values @ project
+                    blocks[offsets[part][rows, axis] // self.n**2] = project(values)
         return offsets, blocks.reshape(-1, self.n, self.n)
 
     def _curl(self, backend, cells, state, rhs, past, older=None):
@@ -181,13 +202,23 @@ class NativePML:
             block_size=6 * self.n,
         )
 
-    def bind(self, backend, state, rhs, *, operators=None):
+    def bind(self, backend, state, rhs, *, operators=None, layout=None):
         if not len(self.elements):
             return None
+        # Older OpenMP builds have fixed P4 scratch and no capacity marker.
+        if isinstance(backend, OpenMP) and self.n > getattr(backend.kernels, "MAX_TET_NODES", 35):
+            raise RuntimeError("Rebuild the DGTD Cython extension for high-order OpenMP PML")
         offsets, matrices = self._operators() if operators is None else operators
         if not isinstance(backend, OpenMP):
             matrices = matrices.transpose(0, 2, 1)
-        self.tables = tuple(map(backend.buffer, (self.elements, self.loss, offsets, matrices)))
+        # CUDA accepts first-node indices. PML cells always have full order,
+        # but their neighbours can consume fewer nodes in a packed volume.
+        indices = self.elements
+        if layout is not None:
+            indices = layout.starts(self.elements)
+        elif hasattr(state, "gpudata"):
+            indices = self.n * self.elements
+        self.tables = tuple(map(backend.buffer, (indices, self.loss, offsets, matrices)))
         self.q = backend.zeros(12 * len(self.node_ids))
         cells = np.arange(len(self.elements), dtype=np.int32)
         return self._curl(backend, cells, state, rhs, backend.zeros(self.q.size))

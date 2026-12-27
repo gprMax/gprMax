@@ -165,7 +165,9 @@ class IncidentProfile:
         return total * (self.dt / step)
 
 
-def bind_volume_profile(wave, op, backend, rhs, k, sign, xyz, lift, normal, et, nh, penalty):
+def bind_volume_profile(
+    wave, op, backend, rhs, k, sign, xyz, lift, normal, et, nh, penalty, *, layout=None
+):
     """Lift the two independent incident amplitudes with the local face impedance."""
     from scipy.sparse import coo_matrix
 
@@ -189,7 +191,8 @@ def bind_volume_profile(wave, op, backend, rhs, k, sign, xyz, lift, normal, et, 
         shape=(len(ids) * op.n * 6, profile.trace[0].size),
     ).tocsr()
     matrix.eliminate_zeros()
-    dofs = (ids[:, None] * op.n * 6 + np.arange(op.n * 6)).astype(np.int32).ravel()
+    starts = ids * op.n if layout is None else layout.starts(ids)
+    dofs = (starts[:, None] * 6 + np.arange(op.n * 6)).astype(np.int32).ravel()
     if isinstance(rhs, np.ndarray):
 
         def stage(t, step=0.0):

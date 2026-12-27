@@ -13,6 +13,7 @@ from scipy.constants import c, epsilon_0, mu_0
 from scipy.sparse.csgraph import connected_components, dijkstra
 from scipy.sparse.linalg import LinearOperator, eigs, splu
 
+from . import MAX_FIELD_ORDER
 from .coupling import _quadrature
 from .port_projection import _TRACES, _derivatives, curved_nodes, triangle_map
 from .port_symmetry import ApertureSymmetry, PlanarGroup
@@ -44,14 +45,18 @@ def _candidate_count(xp, values, center, half_loss, count, current, dimension):
 
 def port_order(value, field_order):
     """Nq has polynomial superdegree q on the reference triangle and needs at least a Pq trace."""
+    # The aperture eigenproblem has its own degree limit, independent of
+    # the higher-degree Maxwell trace on the volume side of the port.
+    maximum = min(field_order, 4)
     if isinstance(value, str):
         if value == "auto":
             return min(field_order, 2)
-        if value == "match":
+        if value == "match" and field_order <= maximum:
             return field_order
-    if isinstance(value, (int, np.integer)) and not isinstance(value, bool) and 1 <= value <= field_order:
+    if isinstance(value, (int, np.integer)) and not isinstance(value, bool) and 1 <= value <= maximum:
         return int(value)
-    raise ValueError(f"DGTD element_order must be 'auto', 'match' or an integer from 1 to {field_order}")
+    options = "'auto', 'match'" if field_order <= maximum else "'auto'"
+    raise ValueError(f"DGTD element_order must be {options} or an integer from 1 to {maximum}")
 
 
 @dataclass
@@ -118,8 +123,8 @@ class ApertureFEM:
         geometry=None,
     ):
         p_trace = (isqrt(8 * len(bary) + 1) - 3) // 2
-        if not 1 <= p_trace <= 4 or (p_trace + 1) * (p_trace + 2) // 2 != len(bary):
-            raise ValueError("Aperture samples must span a P1 to P4 triangular trace")
+        if not 1 <= p_trace <= MAX_FIELD_ORDER or (p_trace + 1) * (p_trace + 2) // 2 != len(bary):
+            raise ValueError(f"Aperture samples must span a P1 to P{MAX_FIELD_ORDER} triangular trace")
         self.order = port_order(order, p_trace)
         self.ref = Simplex(self.order, 2)
         self.trace = Simplex(p_trace, 2)

@@ -360,8 +360,58 @@ def _trace_pairs(op, strides, groups):
                     yield donor, receiver, _components(shared, 6)
 
 
+def _compact_trace_pairs(op, strides, groups):
+    """Select complete native donor faces independently of the receiving degree."""
+    from .reference import multiindices
+
+    if len(groups) == 1:
+        return
+    # Each interior face appears once on each side. Work from the donor
+    # side since the neighbor map itself is in maximum-degree coordinates.
+    other = op.plus[:, :, 0] // op.n
+    cells, faces = np.nonzero((other >= 0) & (strides[:, None] != strides[other.clip(min=0)]))
+    sources = strides[cells]
+    targets = strides[other[cells, faces]]
+    orders = op.hp.orders[cells]
+    local = {
+        p: np.stack([np.flatnonzero(axis == 0) for axis in multiindices(p, 3).T])
+        for p in np.unique(orders)
+    }
+    for donor in groups:
+        for receiver in groups:
+            pair = (sources == donor) & (targets == receiver)
+            if not pair.any():
+                continue
+            shared = []
+            for degree in np.unique(orders[pair]):
+                take = pair & (orders == degree)
+                ids = op.hp.offsets[cells[take], None] + local[degree][faces[take]]
+                shared.append(ids.ravel())
+            # Vertices and edges can be shared by multiple faces. Register
+            # each component just once, avoiding races in phase accumulation.
+            nodes = np.unique(np.concatenate(shared)).astype(np.int32)
+            yield donor, receiver, _components(nodes, 6)
+
+
+def _compact_tiers(op, strides):
+    """Index equal-sized, contiguous chunks for the existing CUDA tier kernels."""
+    # Merge runs of adjacent cells on the same clock. Global AB3 then
+    # needs just one index regardless of degree or mesh size.
+    starts = np.r_[0, np.flatnonzero(strides[1:] != strides[:-1]) + 1]
+    counts = np.diff(op.hp.offsets[np.r_[starts, len(strides)]])
+    # The largest common chunk divides every run's starting offset. Even
+    # when it is one node, this needs only one index per six components.
+    chunk = int(np.gcd.reduce(counts))
+    return 6 * chunk, np.repeat(strides[starts], counts // chunk)
+
+
 class ABStepper:
-    """Batch operations on resident buffers. Only shared face traces cross time tiers."""
+    """Batch operations on resident buffers. Only shared traces cross time tiers.
+
+    A compact Maxwell operator shares native-degree fields, rates and
+    histories. In the expanded driver, packed stages compress only the
+    histories and keep the common-degree grid for field access.
+    """
 
     def __init__(
         self,
@@ -376,7 +426,18 @@ class ABStepper:
         *,
         mixed_fields=None,
         packed=None,
+        compact=None,
     ):
+        if compact is not None:
+            if packed is not None or mixed_fields is not None:
+                raise ValueError("Compact DGTD fields require native compact histories")
+            size = 6 * int(op.hp.offsets[-1])
+            if state.size != size or rhs.size != size or size > np.iinfo(np.int32).max:
+                raise ValueError("Invalid compact DGTD field buffer size")
+            if compact is True:
+                from .hp_maxwell import CompactMaxwell
+
+                compact = CompactMaxwell(backend, op)
         self.dt = plan.dt
         self.steps = plan.steps
         self.startup_ticks_done = 0
@@ -411,12 +472,31 @@ class ABStepper:
                 "ab_mean", indices.size, "PPPPPii", indices, state, past1, past2, self.mean, ratio
             )
 
-        maxwell = TierMaxwell(backend, op, flux, rhs, wall_storage)
+        if compact is not None:
+            width, levels = _compact_tiers(op, plan.strides)
+            # Count resident integrator tables separately from Maxwell's
+            # receiver lists and field histories. Each chunk occurs once.
+            self.tier_bytes = levels.size * np.dtype(np.int32).itemsize
+            self.register_bytes = 0
+        else:
+            maxwell = TierMaxwell(backend, op, flux, rhs, wall_storage)
         self.groups = {}
         for stride in map(int, np.unique(plan.strides)):
             group = np.flatnonzero(plan.strides == stride).astype(np.int32)
-            actions = maxwell.bind(group, self.mean, trace, stride * self.dt, history=history)
-            if packed is not None:
+            if compact is not None:
+                actions = [compact.bind(self.mean, trace, rhs, elements=group)]
+            else:
+                actions = maxwell.bind(group, self.mean, trace, stride * self.dt, history=history)
+            if compact is not None:
+                ids = backend.buffer(np.flatnonzero(levels == stride).astype(np.int32))
+                args = ids, width, state, past1, past2
+                predict_tier = bind("tier_mean", width * ids.size, "PiPPPP", *args, self.mean)
+                advance = bind("tier_step", width * ids.size, "PiPPPPd", *args, rhs)
+
+                def predict(phase, action=predict_tier):
+                    action()
+
+            elif packed is not None:
                 predict, advance = packed_tier(group)
             elif mixed is not None:
                 dofs = backend.buffer(_components(group, 6 * op.n))
@@ -431,7 +511,9 @@ class ABStepper:
             # Consumers append body forces and material rates after this
             # constructor. Project their sum just before the field update.
             advance_project = (
-                None if packed is not None else bind_projection(backend, op, rhs, 6, elements=group)
+                None
+                if compact is not None or packed is not None
+                else bind_projection(backend, op, rhs, 6, elements=group)
             )
             if advance_project is not None:
 
@@ -447,7 +529,12 @@ class ABStepper:
         # the shared mean buffer when that particular receiver is due.
         phase_actions = {s: [] for s in self.groups}
         publish = {s: [] for s in self.groups}
-        for donor, receiver, ids in _trace_pairs(op, plan.strides, self.groups):
+        pairs = _compact_trace_pairs if compact is not None else _trace_pairs
+        for donor, receiver, ids in pairs(op, plan.strides, self.groups):
+            if compact is not None:
+                self.tier_bytes += ids.nbytes
+                if donor < receiver:
+                    self.register_bytes += ids.size * np.dtype(np.float64).itemsize
             indices = backend.buffer(ids)
             if donor > receiver:
                 ratio = donor // receiver

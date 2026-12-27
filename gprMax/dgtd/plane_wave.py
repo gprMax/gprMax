@@ -139,7 +139,7 @@ def _metal_incident(backend, wave, delay, matrix, dofs, rhs):
 
 
 class PlaneWave:
-    def __init__(self, obj, op, backend, rhs, waveforms, dt, duration, pml_nodes):
+    def __init__(self, obj, op, backend, rhs, waveforms, dt, duration, pml_nodes, *, layout=None):
         p = obj.kwargs
         _validate_dpw_precompute(obj, p.get("precompute", True))
         if any(key in p for key in ("termination", "pml_cells", "pml_order", "pml_r0_db")):
@@ -209,7 +209,8 @@ class PlaneWave:
             from .incident_profile import bind_volume_profile
 
             self.stage = bind_volume_profile(
-                self, op, backend, rhs, k, sign, face_xyz, lift, normal, et, nh, penalty
+                self, op, backend, rhs, k, sign, face_xyz, lift, normal, et, nh, penalty,
+                layout=layout,
             )
             return
         dq = (penalty * et + nh) / (2 * z)
@@ -231,7 +232,8 @@ class PlaneWave:
             shape=(len(ids) * op.n * 6, len(delay)),
         ).tocsr()
         matrix.eliminate_zeros()
-        dofs = (ids[:, None] * op.n * 6 + np.arange(op.n * 6)).astype(np.int32).ravel()
+        starts = ids * op.n if layout is None else layout.starts(ids)
+        dofs = (starts[:, None] * 6 + np.arange(op.n * 6)).astype(np.int32).ravel()
         if hasattr(rhs, "gpudata"):
             from pycuda.elementwise import ElementwiseKernel
 
@@ -331,7 +333,9 @@ class PlaneWave:
         return integral * (self.dt / step)
 
 
-def bind_plane_waves(children, op, backend, rhs, waveforms, dt, duration, *, ab=None, pml_nodes=()):
+def bind_plane_waves(
+    children, op, backend, rhs, waveforms, dt, duration, *, ab=None, pml_nodes=(), layout=None
+):
     declarations = [obj for obj in children if isinstance(obj, PLANE_WAVES)]
     if not declarations:
         return []
@@ -345,7 +349,8 @@ def bind_plane_waves(children, op, backend, rhs, waveforms, dt, duration, *, ab=
                         f"Eigenmode port {port['port']} aperture intersects a DGTD TF/SF face"
                     )
     waves = [
-        PlaneWave(obj, op, backend, rhs, waveforms, dt, duration, pml_nodes) for obj in declarations
+        PlaneWave(obj, op, backend, rhs, waveforms, dt, duration, pml_nodes, layout=layout)
+        for obj in declarations
     ]
     if ab is not None:
         for wave in waves:
