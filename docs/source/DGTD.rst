@@ -2543,8 +2543,8 @@ used to renormalize coaxial reflection to a specified reference such as 50 Ω.
 CUDA mode solves for 3D DGTD ports
 ----------------------------------
 
-Set ``mode_solver="cuda"`` on a 3D DGTD ``EigenmodePort`` to use refined
-shift-and-invert Arnoldi with NVIDIA cuDSS. This option controls the
+Set ``mode_solver="cuda"`` on a 3D DGTD ``EigenmodePort`` to use the native
+CUDA aperture solver in gprMax. This option controls the
 frequency-domain aperture calculation. The ``gpu`` argument to ``g.run``
 controls time stepping separately. The default aperture solver is
 ``"cpu"``, including when time stepping runs on a GPU. FDTD ports and
@@ -2553,26 +2553,20 @@ controls time stepping separately. The default aperture solver is
 Installation and use
 ^^^^^^^^^^^^^^^^^^^^
 
-The optional adapter uses the resident Arnoldi and cuDSS interfaces of
-Electromagnetics-FEM 2.0.1. It was tested with revision ``dda467f``,
-CUDA 13, CuPy 14 and cuDSS 0.8. The adapter uses private modules, so check
-the port tests when changing that dependency. For a local checkout use
-the matching extra for your CUDA installation, for example
+Use the same PyCUDA installation as for CUDA time stepping. The CUDA toolkit
+must provide ``nvcc`` and a loadable cuSPARSE library with the generic
+``SpSV`` interface. The port solver needs no separate finite-element package.
+From a gprMax checkout, install the CUDA extra and run the port tests.
 
 .. code-block:: bash
 
    python -m pip install ".[cuda]"
-   python -m pip install '/path/to/Electromagnetics-FEM[cuda13]'
-   python -c 'from fem.common.gpu import require_available; require_available()'
-   python -c 'from fem.common._gpu_resident_arnoldi import probe_resident_available as check; check()'
-   python -m pytest tests/dgtd/test_cuda_port_modes.py tests/dgtd/test_port_dielectric.py
+   python -m pytest tests/dgtd/test_cuda_port*.py tests/dgtd/test_port_dielectric.py --gpu-device 0
 
-The FEM package also offers a ``cuda12`` extra. Use one CUDA major version
-for CuPy, cuDSS and the loaded runtime libraries. If several GPUs are
-available, ``CUDA_VISIBLE_DEVICES`` can restrict the process to one.
-The mode solver follows the CUDA time stepper's device selection when
-present. Otherwise it uses the active CUDA device. It restores a surrounding
-PyCUDA context. Missing dependencies and failed solves raise errors.
+The mode solver follows the time stepper's CUDA device selection. Otherwise
+it uses the current PyCUDA context or device 0 if there is no context.
+It restores the caller's context on exit. Use ``CUDA_VISIBLE_DEVICES`` to
+limit the visible devices. Missing libraries and failed solves raise errors.
 
 In an existing waveguide model, supply the port on a meshed aperture and
 keep the usual band, tracking and termination settings. For example,
@@ -2586,12 +2580,17 @@ keep the usual band, tracking and termination settings. For example,
        element_order=2, mode_solver="cuda",
    ))
 
-Each frequency has one complex sparse factorization, reused across Arnoldi
-restarts. The shifted solves, basis, refined Ritz vectors and residual
-checks run on the device. The CPU assembles the aperture matrices, checks
-the full eigenpairs again, constructs physical fields and tracks the modes.
-For small apertures, initialization and transfers can cost more than a
-CPU solve. Compare several warmed frequencies on the intended mesh.
+At each frequency SciPy factors one shifted sparse matrix on the CPU.
+gprMax uploads the two triangular factors and their permutations once.
+The GPU reuses the cuSPARSE solve plans across Arnoldi steps, restarts and
+candidate expansions. The GPU stores the transverse basis, applies the
+operator, reorthogonalizes each new vector and forms the refined trial
+loads. The CPU solves the small projected problems, checks the residuals
+of the recovered mixed fields, constructs physical fields and tracks modes.
+Sparse triangular solves expose different amounts of parallel work on
+different meshes. Even with a warmed CUDA context, the CPU can be faster.
+Compare several frequencies on the intended mesh and hardware before
+selecting the solver for a long sweep.
 
 Inspect ``CrossSectionModeSolver``, ``CrossSectionModeAlgorithm``, ``CrossSectionUnknowns`` and
 ``CrossSectionTransverseUnknowns`` in the port output to confirm the
@@ -2645,9 +2644,16 @@ The usual cutoff checks, weak Gauss diagnostics and mode tracking still
 apply. The port model assumes a uniform guide along the propagation axis.
 A periodic Bloch cell requires its own volume formulation.
 
-For small apertures of at most 90 transverse unknowns, the GPU solves
-the complete reduced eigenproblem. Larger cuts use Arnoldi. Lossy guides
-can have a dominant mode far from the real axis. Both sparse solvers
+For up to 90 transverse unknowns, the GPU applies the shifted solves
+and the CPU diagonalizes the full reduced matrix. Larger cuts use
+restarted block Arnoldi. Given :math:`T V_m = V_{m+p} \bar H`, each
+refined Ritz vector minimizes :math:`\|(\bar H-\mu \bar I)y\|_2` over
+unit vectors :math:`y`, where :math:`\bar I` is the identity padded with
+zero rows. The smallest right singular vectors give the coefficients
+of the trial loads :math:`V_m y`. A repeated root uses independent
+singular vectors so that both polarizations remain available.
+
+Lossy guides can have a dominant mode far from the real axis. Both sparse solvers
 centre their searches over the material loss range and expand the set of
 candidates when the current search radius is too small. Expansion reuses
 the sparse factorization and stops with an error if the workspace limit

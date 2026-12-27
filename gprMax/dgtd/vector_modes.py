@@ -20,7 +20,7 @@ from .port_symmetry import ApertureSymmetry, PlanarGroup
 from .reference import Simplex, bernstein, multiindices
 
 
-def _candidate_count(xp, values, center, half_loss, count, current, dimension):
+def _candidate_count(values, center, half_loss, count, current, dimension):
     """Expand nearest-root searches to cover a lossy material's expected branches.
 
     The distance to the kth rightmost candidate only sets the real span.
@@ -29,13 +29,13 @@ def _candidate_count(xp, values, center, half_loss, count, current, dimension):
     """
     if half_loss == 0:
         return current
-    finite = values[xp.isfinite(values)]
+    finite = values[np.isfinite(values)]
     if len(finite) >= count:
-        cutoff = xp.sort(finite.real)[-count]
-        radius = xp.hypot(center.real - cutoff, half_loss)
-        if bool(xp.max(xp.abs(finite - center)) >= radius * (1 - 1e-10)):
+        cutoff = np.sort(finite.real)[-count]
+        radius = np.hypot(center.real - cutoff, half_loss)
+        if np.max(np.abs(finite - center)) >= radius * (1 - 1e-10):
             return current
-    # Limit the batched SVD workspace for large cuts. A small residual
+    # Limit the projected workspace for large cuts. A small residual
     # cannot certify that the requested set of modes was found.
     limit = min(dimension - 2, max(64, count + 16))
     if current >= limit:
@@ -465,7 +465,7 @@ class ApertureFEM:
                 )
                 values = center + 1 / roots
                 needed = _candidate_count(
-                    np, values, center, half_loss, count, candidates, lhs.shape[0]
+                    values, center, half_loss, count, candidates, lhs.shape[0]
                 )
                 if needed == candidates:
                     break

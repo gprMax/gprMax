@@ -66,6 +66,10 @@ DGTD and Yee–DGTD subgrids
   Domain and port absorbers integrate their damping profiles over the
   tetrahedra. The mesh reader accepts signed physical group tags returned
   by Gmsh 4.11 for reversed surfaces.
+* Set ``mode_solver="cuda"`` on a 3D DGTD ``EigenmodePort`` to solve the
+  aperture modes with gprMax's :ref:`native CUDA solver <dgtd-cuda-modes>`.
+  Larger apertures use refined shift-and-invert Arnoldi. The port solver
+  defaults to CPU and can be selected independently of time stepping.
 * :ref:`Local field order <dgtd-hp>` supports P5 and P6 on standalone
   CPU and CUDA models. Native CUDA runs on eligible affine tetrahedra
   store fields and time histories at the local degree and transfer

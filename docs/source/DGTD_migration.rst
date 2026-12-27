@@ -575,6 +575,10 @@ for initial solves. ``EigenmodeExcitation.frequency`` and
 ``tracking="legacy"`` for the older FDTD tracking method. Manual degenerate
 groups select that method unless automatic tracking is requested explicitly.
 DGTD uses its own finite-element tracking and verification settings.
+For a 3D DGTD aperture, set ``mode_solver="cuda"`` on the port to use
+the :ref:`native CUDA mode solver <dgtd-cuda-modes>`. The default is CPU,
+even when you pass ``gpu=[0]`` to ``g.run`` for time stepping. Omit
+``mode_solver`` on FDTD and 2D DGTD ports.
 
 On a standalone Yee grid, CPU, CUDA and Metal support 2D matched guides and
 passive surface-impedance walls. An aperture crossing an impedance wall

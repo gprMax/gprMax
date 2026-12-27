@@ -64,12 +64,22 @@ def test_dielectric_guide_against_theory(order):
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("order", [1, 2])
-def test_cuda_dielectric_guide_against_theory_and_cpu(order, gpu_device):
-    cp = pytest.importorskip("cupy")
-    pytest.importorskip("fem.common._gpu_resident_arnoldi")
+def test_cuda_dielectric_guide_against_theory_and_cpu(order, gpu_device, monkeypatch):
+    import pycuda.driver as driver
+
+    import gprMax.config as config
+
+    monkeypatch.setattr(config, "sim_config", None, raising=False)
     reference = _sweep(order, "cpu")
-    with cp.cuda.Device(gpu_device):
+    previous = driver.Context.get_current()
+    context = driver.Device(gpu_device).make_context()
+    try:
         actual = _sweep(order, "cuda")
+        assert driver.Context.get_current() == context
+    finally:
+        context.pop()
+        context.detach()
+    assert driver.Context.get_current() == previous
     # Match each root once. TE20 and TE01 have the same exact cutoff.
     for measured, expected in zip(actual, reference):
         rows, cols = linear_sum_assignment(abs(measured[:, None] - expected))
