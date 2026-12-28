@@ -443,11 +443,11 @@ class CUDATimeDomainKSIRCollector:
             np.int32(record.neffective_patches),
             np.int32(record.output_length),
             np.int32(sample_index),
-            record.device["surface"][surface_slot].gpudata,
-            record.device["normal_derivative"][surface_slot].gpudata,
-            time_surfaces[0].gpudata,
-            time_surfaces[1].gpudata,
-            time_surfaces[2].gpudata,
+            record.device["surface"][surface_slot],
+            record.device["normal_derivative"][surface_slot],
+            time_surfaces[0],
+            time_surfaces[1],
+            time_surfaces[2],
             coefficients[0],
             coefficients[1],
             coefficients[2],
@@ -498,8 +498,9 @@ class CUDATimeDomainKSIRCollector:
     def observe_magnetic(self, iteration: int) -> None:
         self._observe(iteration, MAGNETIC_COMPONENTS)
 
-    def _deposit_endpoint(self, record: _TimeComponentRecord) -> None:
-        iterations = record.monitor.iterations
+    def _deposit_endpoint(self, record: _TimeComponentRecord, iterations=None) -> None:
+        if iterations is None:
+            iterations = record.monitor.iterations
         if record.observed != iterations:
             raise RuntimeError(
                 f"device KSIR component {record.component} received " f"{record.observed} of {iterations} samples"
@@ -714,6 +715,21 @@ class _LayeredEquivalentCurrentTimeCollector(_EquivalentCurrentTimeCollector):
 
     def _layered_metadata(self, record: _EquivalentCurrentTimeRecord):
         monitor = record.monitor
+        result = self._layered_deposition_metadata(record)
+        for kind, components in (
+            ("electric", ELECTRIC_COMPONENTS),
+            ("magnetic", MAGNETIC_COMPONENTS),
+        ):
+            for axis, component in zip("xyz", components):
+                count, stencil = self._packed_component_stencil(monitor, component, record.max_samples)
+                result[f"{kind}_count_{axis}"] = count
+                result[f"{kind}_stencil_{axis}"] = stencil
+
+        return result
+
+    def _layered_deposition_metadata(self, record):
+        """Pack the response trains shared by staggered and collocated observers."""
+        monitor = record.monitor
         limits = np.iinfo(np.int32)
         result = {
             "normals": np.ascontiguousarray(monitor.normals, dtype=self.real_dtype),
@@ -728,15 +744,6 @@ class _LayeredEquivalentCurrentTimeCollector(_EquivalentCurrentTimeCollector):
             "inverse_eps_ratio": np.ascontiguousarray(monitor._inverse_eps_ratio.ravel(), dtype=self.real_dtype),
             "inverse_mu_ratio": np.ascontiguousarray(monitor._inverse_mu_ratio.ravel(), dtype=self.real_dtype),
         }
-        for kind, components in (
-            ("electric", ELECTRIC_COMPONENTS),
-            ("magnetic", MAGNETIC_COMPONENTS),
-        ):
-            for axis, component in zip("xyz", components):
-                count, stencil = self._packed_component_stencil(monitor, component, record.max_samples)
-                result[f"{kind}_count_{axis}"] = count
-                result[f"{kind}_stencil_{axis}"] = stencil
-
         integer_metadata = {
             "row_template": monitor._row_template,
             "row_integer_shift": monitor._row_integer_shift,
@@ -931,8 +938,8 @@ class CUDALayeredEquivalentCurrentTimeCollector(
             np.int32(record.monitor._time_origin_step),
             np.int32(magnetic_current),
             self.real_scalar(1 / record.monitor.dt),
-            current.gpudata,
-            previous.gpudata,
+            current,
+            previous,
             d["local_basis"].gpudata,
             d["cos_theta"].gpudata,
             d["sin_theta"].gpudata,

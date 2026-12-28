@@ -154,6 +154,58 @@ def test_direct_time_projection_cuda(tmp_path, gpu_device):
         context.detach()
 
 
+@pytest.mark.gpu
+@pytest.mark.parametrize("count", [1, 2, 23])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_cuda_time_history_stays_on_device(tmp_path, gpu_device, count, dtype, monkeypatch):
+    """Check first, centred and final derivatives, including an early stop."""
+    from pycuda import driver, gpuarray
+
+    op = cube()
+    objects = [
+        g.NTFFSurface((0.1,) * 3, (0.9,) * 3, "box"),
+        g.KSIRTimeRx((3, 0.5, 0.5), "box", outputs=["Ey", "Hz"], time_origin="first_arrival"),
+    ]
+    groups = ["time/rx1"]
+    if count > 2:
+        objects.append(g.NTFFTimeFarField(64, 22, "box"))
+        groups.append("time_far_field/ff1")
+    fields = np.random.default_rng(16).normal(size=(count, op.physical_count, op.n, 6)).astype(dtype)
+    steps = count if count == 2 else 40
+    reference = NativeNTFF(op, objects, 0.1, steps)
+    monitor = NativeNTFF(op, objects, 0.1, steps)
+    context = driver.Device(gpu_device).make_context()
+    try:
+        with monkeypatch.context() as spy:
+            def unexpected(*args, **kwargs):
+                pytest.fail("DGTD time observer read a field during stepping")
+
+            spy.setattr(gpuarray.GPUArray, "get", unexpected)
+            for i, state in enumerate(fields):
+                reference.record(state.astype(float), i * 0.1)
+                monitor.record(gpuarray.to_gpu(state), i * 0.1)
+            if count == steps:
+                with pytest.raises(ValueError, match="configured sample count"):
+                    monitor.record(gpuarray.to_gpu(fields[-1]), count * 0.1)
+        with h5py.File(tmp_path / "time.h5", "w") as out:
+            reference.write(out.create_group("cpu"))
+            monitor.write(out.create_group("cuda"))
+            for path in groups:
+                cpu = out["cpu/ntff/box/" + path]
+                cuda = out["cuda/ntff/box/" + path]
+                assert cuda.attrs["collection_backend"] == "cuda_device"
+                np.testing.assert_array_equal(cuda["times"][:], cpu["times"][:])
+                for component in cpu["fields"]:
+                    expected = cpu["fields"][component][:]
+                    np.testing.assert_allclose(
+                        cuda["fields"][component][:], expected,
+                        rtol=2e-12, atol=2e-13 * abs(expected).max(),
+                    )
+    finally:
+        context.pop()
+        context.detach()
+
+
 @pytest.mark.parametrize("obj", _time_objects()[1:6] + _time_objects()[-1:])
 def test_planar_time_and_ksir_requests_are_explicitly_rejected(obj):
     domain = g.DGTDDomain((0, 0, 0), (1, 1, np.inf))
@@ -163,7 +215,8 @@ def test_planar_time_and_ksir_requests_are_explicitly_rejected(obj):
 
 
 @pytest.mark.parametrize("method", ["rk4", "verlet"])
-def test_public_radiation_scene(method, tmp_path):
+@pytest.mark.parametrize("cuda", [False, pytest.param(True, marks=pytest.mark.gpu)])
+def test_public_radiation_scene(method, tmp_path, request, cuda):
     pytest.importorskip("gmsh")
     from tests.dgtd.test_plane_wave import _scattering_scene
 
@@ -186,6 +239,7 @@ def test_public_radiation_scene(method, tmp_path):
         hide_progress_bars=True,
         log_level=40,
         cpu_precision="double",
+        **({"gpu": [request.getfixturevalue("gpu_device")], "gpu_precision": "double"} if cuda else {}),
     )
     with h5py.File(path.with_suffix(".h5")) as h5:
         root = h5["dgtd"] if method == "verlet" else h5

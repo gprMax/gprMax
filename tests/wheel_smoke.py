@@ -102,9 +102,12 @@ def _assert_only_wheel_payload_is_installed() -> None:
     assert not list(cython_dir.glob("*.pyx"))
     assert not list(cython_dir.glob("*.c"))
     assert not list(package.rglob("*.pxd"))
-    # The DGTD CUDA solver compiles both resources at runtime.
-    assert (package / "dgtd" / "maxwell.h").is_file()
-    assert (package / "dgtd" / "kernels.cu").is_file()
+    # The DGTD CUDA solver compiles these resources at runtime.
+    for source in (
+        "maxwell.h", "maxwell_tile.h", "kernels.cu", "hp_maxwell.cu",
+        "observations.cu", "cuda2d.cu", "time_ntff.cu",
+    ):
+        assert (package / "dgtd" / source).is_file(), source
     for library in ("boundary", "integrators", "maxwell", "observations", "sources", "spectrum", "subgrid"):
         assert (package / "dgtd" / f"{library}.metal").is_file()
     for shader in ("metal_impedance.metal", "metal_modal.metal"):

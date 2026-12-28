@@ -94,6 +94,22 @@ def test_images_enclose_mirrored_receivers_and_reject_open_face():
 
 
 def test_time_far_agrees_with_completed_frequency_transform(tmp_path):
+    _time_far(tmp_path)
+
+
+@pytest.mark.gpu
+def test_cuda_time_far_with_images(tmp_path, gpu_device):
+    from pycuda import driver, gpuarray
+
+    context = driver.Device(gpu_device).make_context()
+    try:
+        _time_far(tmp_path, gpuarray.to_gpu)
+    finally:
+        context.pop()
+        context.detach()
+
+
+def _time_far(tmp_path, convert=lambda field: field):
     op, children = _observer()
     children.extend(
         [
@@ -107,7 +123,7 @@ def test_time_far_agrees_with_completed_frequency_transform(tmp_path):
     fields = np.random.default_rng(19).normal(size=(6, op.n, 6))
     for index in range(400):
         time = index * dt
-        observer.record(fields * np.exp(-(((time - 5) / 0.75) ** 2)), time)
+        observer.record(convert(fields * np.exp(-(((time - 5) / 0.75) ** 2))), time)
     with h5py.File(tmp_path / "time.h5", "w") as h5:
         observer.write(h5)
         root = h5["ntff/box"]

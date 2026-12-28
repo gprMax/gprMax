@@ -18,30 +18,6 @@ from gprMax.user_objects import cmds_output as output
 from .ksir import Receiver
 
 
-def _bind_samples(fields, indices):
-    """Return a host view of only the requested element rows at the current time."""
-    if hasattr(fields, "gpudata"):
-        import pycuda.gpuarray as ga
-        from pycuda.elementwise import ElementwiseKernel
-
-        ids = ga.to_gpu(np.ascontiguousarray(indices, np.int32))
-        buffer = ga.empty(indices.size, fields.dtype)
-        gather = ElementwiseKernel(
-            "double *out, const int *ids, const double *field",
-            "out[i] = field[ids[i]]",
-            "dgtd_surface_samples",
-        )
-
-        def sample(state):
-            gather(buffer, ids, state)
-            return buffer.get()
-
-        return sample
-
-    # The Metal field implements __array__ using synchronised shared storage.
-    return lambda state: np.asarray(state).reshape(-1)[indices]
-
-
 def _metadata(group, monitor, result):
     group.attrs.update(
         solver="DGTD",
@@ -72,7 +48,7 @@ def _far_components(monitor, result):
 
 
 class TimeSurface:
-    """Share a trace and a host gather between observers on one physical box."""
+    """Share a trace and its projection between observers on one physical box."""
 
     def __init__(self, trace, dt, steps, nthreads):
         self.trace = trace
@@ -81,7 +57,7 @@ class TimeSurface:
         self.far = []
         self.minimum_samples = 1
         self.count = 0
-        self.sample = None
+        self.device = None
 
     def add_receiver(self, obj):
         t = self.trace
@@ -155,10 +131,18 @@ class TimeSurface:
         self.far.append((monitor, outputs, transform))
 
     def record(self, fields):
-        if self.sample is None:
-            self.sample = _bind_samples(fields, self.trace.indices)
+        if self.count >= self.steps:
+            raise ValueError("DGTD time-domain surface exceeded its configured sample count")
+        if not self.count and hasattr(fields, "gpudata"):
+            from .cuda_time_ntff import TimeProjection
+
+            self.device = TimeProjection(self, fields.dtype)
+        if self.device is not None:
+            self.device.record(fields, self.count)
+            self.count += 1
+            return
         t = self.trace
-        nodal = self.sample(fields).reshape(-1, t.n, 6)
+        nodal = np.asarray(fields).reshape(-1)[t.indices].reshape(-1, t.n, 6)
         if not np.isfinite(nodal).all():
             raise FloatingPointError("Nonfinite DGTD time-domain surface samples")
         # A sparse multiplication projects all six traces. Matrix columns are
@@ -186,6 +170,9 @@ class TimeSurface:
         self.count += 1
 
     def write(self, root):
+        if self.device is not None:
+            self.device.download(self.count)
+            self.device = None
         parent = root.require_group(f"ntff/{self.trace.surface.ID}")
         for receiver, monitor in self.receivers:
             result = monitor.finish_collocated(self.count)

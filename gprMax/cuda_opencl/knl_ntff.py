@@ -652,7 +652,7 @@ _LAYERED_EQUIVALENT_CURRENT_DEPOSIT_BODY = Template(
     if ($CONDITION) {
         int output_offset = direction * output_length;
         int ratio_offset = direction * npatches;
-        $REAL half_step = magnetic_current ? ($REAL)0.5 : ($REAL)0;
+        $REAL half_step = ($COLLOCATED || magnetic_current) ? ($REAL)0.5 : ($REAL)0;
         $PATCH_BEGIN
             int vector = patch * 3;
             $REAL gx = (current[vector] - previous[vector]) * inverse_dt;
@@ -742,7 +742,9 @@ _LAYERED_EQUIVALENT_CURRENT_DEPOSIT_BODY = Template(
 )
 
 
-def build_layered_equivalent_current_time_kernel_source(c_real: str, backend: str) -> str:
+def build_layered_equivalent_current_time_kernel_source(
+    c_real: str, backend: str, *, collocated: bool = False
+) -> str:
     """Render gather and layered delayed-deposition kernels for accelerators."""
 
     if c_real not in ("float", "double"):
@@ -786,6 +788,7 @@ def build_layered_equivalent_current_time_kernel_source(c_real: str, backend: st
     gather_body = _EQUIVALENT_CURRENT_GATHER_BODY.substitute(REAL=c_real, INDEX=gather_index)
     deposit = _LAYERED_EQUIVALENT_CURRENT_DEPOSIT_ARGS[backend].substitute(REAL=c_real)
     deposit_body = _LAYERED_EQUIVALENT_CURRENT_DEPOSIT_BODY.substitute(
+        COLLOCATED=int(collocated),
         REAL=c_real,
         INDEX=deposit_index,
         CONDITION=deposit_condition,
