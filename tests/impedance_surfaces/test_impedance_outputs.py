@@ -11,6 +11,11 @@ from tests.updates.test_hard_source_timing_solve import backend_options
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("suppress_sibc_fit_plots")]
 DEVICES = ["cpu", *[pytest.param(b, marks=pytest.mark.gpu) for b in ("cuda", "metal")]]
 
+# The split H correction subtracts the dense curl contribution. Fused
+# multiply-add can leave roundoff on the dark side. Scale the field bound
+# by the driven trace and square it for SAR and absorbed power.
+ISOLATION_RTOL = 1e-12
+
 
 @pytest.mark.parametrize("backend", DEVICES)
 @pytest.mark.parametrize("mode,axis", [("TM", 0), ("TE", 1), ("3D", 2)])
@@ -77,16 +82,18 @@ def test_absorption_at_diagonal_impedance_contact(tmp_path, high):
         primary = result["rxs/rx1/Ez"]
         secondary = result[primary.attrs["ExtraTraces"]]
         traces = np.column_stack((primary[:], secondary[:]))
-        assert np.max(abs(traces[:, int(high)])) > 0
-        assert np.max(abs(traces[:, int(not high)])) == 0
+        peak = np.max(abs(traces[:, int(high)]))
+        assert np.isfinite(peak) and peak > 0
+        assert np.max(abs(traces[:, int(not high)])) < ISOLATION_RTOL * peak
         for group, quantity in (("sar/loss", "sar"), ("radiometry/power", "absorbed_power_density")):
             output = result[group]
             assert output["valid"][0]
             x, y = output["cell_indices"][:, :2].T
             corner = (x == y) & ((x == 9) | (x == 10))
             values = output[quantity][0, corner]
-            assert values[int(high)] > 0
-            assert values[int(not high)] == 0
+            lit = values[int(high)]
+            assert np.isfinite(lit) and lit > 0
+            assert 0 <= values[int(not high)] < ISOLATION_RTOL**2 * lit
 
 
 @pytest.mark.parametrize("backend", DEVICES)
@@ -146,15 +153,16 @@ def test_four_regions_at_a_sheet_crossing(tmp_path):
         np.testing.assert_array_equal(extra.attrs["RegionMasks"], [2, 4, 8])
         # The source is on the high-x, low-y side of the crossing.
         peak = np.max(abs(extra[:, 0]))
-        assert peak > 0
-        assert np.max(abs(first[:])) < 1e-12 * peak
-        assert np.max(abs(extra[:, 1:])) < 1e-12 * peak
+        assert np.isfinite(peak) and peak > 0
+        assert np.max(abs(first[:])) < ISOLATION_RTOL * peak
+        assert np.max(abs(extra[:, 1:])) < ISOLATION_RTOL * peak
         output = result["radiometry/power"]
         assert output["valid"][0]
         x, y = output["cell_indices"][:, :2].T
         power = output["absorbed_power_density"][0]
-        assert power[(x == 12) & (y == 11)].item() > 0
-        assert power[(x == 12) & (y == 12)].item() == 0
+        lit = power[(x == 12) & (y == 11)].item()
+        assert np.isfinite(lit) and lit > 0
+        assert 0 <= power[(x == 12) & (y == 12)].item() < ISOLATION_RTOL**2 * lit
 
 
 def test_partial_coarse_snapshot_uses_the_last_cells_full_stencil(tmp_path):
