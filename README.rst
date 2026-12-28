@@ -18,50 +18,11 @@ What is gprMax?
 ===============
 
 `gprMax <https://www.gprmax.org>`_ is open-source computational electromagnetics
-software that solves Maxwell's equations using the finite-difference
-time-domain (FDTD) method. It supports two- and three-dimensional models
-through both a Python API and a text-based input-file interface.
-
-The Python API now also supports the discontinuous Galerkin time-domain
-(DGTD) method. Use **standalone DGTD** to mesh the entire model with
-triangles in 2D or tetrahedra in 3D. Use **DGTD subgrids within FDTD**
-to fit a mesh around curved targets or fine details while keeping the
-surrounding region on a regular Yee grid.
-
-Both approaches support **automatic physics-informed meshing**, with
-element sizes determined by the local wavelength, material properties,
-interfaces and geometric curvature. Enable automatic mesh refinement to
-run a short pilot simulation that identifies where smaller elements are
-needed. You can also vary the polynomial order locally to concentrate
-work where the fields change most rapidly.
-
-Standalone DGTD supports field orders **P1–P6** on CPU, NVIDIA CUDA and
-Apple Metal. DGTD subgrids within FDTD support **P1–P4** on all three
-backends. Both approaches support **up to four levels of local time
-stepping**, allowing different parts of the mesh to advance at different
-time steps. Linear, quadratic and cubic geometry can be selected
-independently of the field order.
-
-Standalone DGTD and DGTD subgrids share much of the **existing FDTD
-Python API**, allowing users to reuse material definitions, sources,
-ports and measurement configurations across solvers. Supported features
-include lossy, anisotropic and dispersive materials, surface impedance
-boundary conditions, electric and magnetic dipoles, plane-wave excitation,
-voltage and transmission-line ports, rational network models and eigenmode
-ports. Both approaches also support field receivers, snapshots, S-parameter
-extraction, near-to-far-field transformations, antenna radiation patterns
-and radar cross section calculations, subject to the dimensional and
-placement requirements of each solver.
-
-`Switching between FDTD and DGTD
-<https://docs.gprmax.com/en/latest/DGTD_migration.html>`_ shows which lines
-to change in a Yee model and compares all three solvers against the Mie
-solution for a conducting sphere. The
-`standalone DGTD guide <https://docs.gprmax.com/en/latest/DGTD.html>`_
-and `DGTD subgrid guide <https://docs.gprmax.com/en/latest/DGTD_subgrid.html>`_
-start with runnable examples. The
-`DGTD API reference <https://docs.gprmax.com/en/latest/DGTD_API_reference.html>`_
-lists the available commands and their defaults.
+software that solves Maxwell's equations using the **finite-difference
+time-domain (FDTD)** method. You can build two- and three-dimensional FDTD
+models using the Python API or a text-based input file. The Python API also
+supports the discontinuous Galerkin time-domain (DGTD) method for standalone
+simulations and for subgrids within FDTD models.
 
 The software originated in research on the forward problem of ground-penetrating
 radar in the 1990s. Antonis Giannopoulos created the original gprMax code and
@@ -122,6 +83,46 @@ key features include:
 gprMax is currently released under the `GNU General Public License v3 or higher <http://www.gnu.org/copyleft/gpl.html>`_.
 
 gprMax is principally written in `Python <https://www.python.org>`_ 3 with performance-critical parts written in `Cython <http://cython.org>`_. It includes accelerators for CPU using `OpenMP <http://www.openmp.org>`_, CPU/GPU using `OpenCL <https://www.khronos.org/api/opencl>`_, GPU using `NVIDIA CUDA <https://developer.nvidia.com/cuda-zone>`_, and GPU using `Apple Metal <https://developer.apple.com/metal/>`_ on macOS with M-series chips. Additionally, MPI support (using `mpi4py <https://mpi4py.readthedocs.io/en/stable/>`_) enables larger scale (multi-node) simulations. There is more information about the different acceleration approaches in the performance section of the documentation.
+
+DGTD modelling options
+----------------------
+
+Use **standalone DGTD** to mesh the entire model with triangles in 2D or
+tetrahedra in 3D. Use **DGTD subgrids within FDTD** to fit a mesh around
+curved targets or fine details while keeping the surrounding region on a
+regular Yee grid.
+
+Both approaches support **automatic physics-informed meshing**, which sets
+element sizes based on the local wavelength, material properties, interfaces
+and geometric curvature. If you enable automatic refinement, a short pilot
+simulation identifies where smaller elements are needed. On CPU, NVIDIA
+CUDA and Apple Metal, you can vary the polynomial order of the fields
+locally (**P1–P6** for standalone DGTD and **P1–P4** for DGTD subgrids).
+You can choose linear, quadratic or cubic geometry independently of the
+field order. Both approaches support **up to four levels of local time
+stepping**, so different regions of the mesh can advance with different
+time steps.
+
+Standalone DGTD and DGTD subgrids share much of the **existing FDTD
+Python API**, allowing users to reuse material definitions, sources,
+ports and measurement configurations across solvers. Supported features
+include lossy, anisotropic and dispersive materials, surface impedance
+boundary conditions, electric and magnetic dipoles, plane-wave excitation,
+voltage and transmission-line ports, rational network models and eigenmode
+ports. Both approaches also support field receivers, snapshots, S-parameter
+extraction, near-to-far-field transformations, antenna radiation patterns
+and radar cross section calculations, subject to the dimensional and
+placement requirements of each solver.
+
+`Switching between FDTD and DGTD
+<https://docs.gprmax.com/en/latest/DGTD_migration.html>`_ shows which lines
+to change in a Yee model and compares all three solvers against the Mie
+solution for a conducting sphere. The
+`standalone DGTD guide <https://docs.gprmax.com/en/latest/DGTD.html>`_
+and `DGTD subgrid guide <https://docs.gprmax.com/en/latest/DGTD_subgrid.html>`_
+start with runnable examples. The
+`DGTD API reference <https://docs.gprmax.com/en/latest/DGTD_API_reference.html>`_
+lists the available commands and their defaults.
 
 Using gprMax? Cite us
 ---------------------
