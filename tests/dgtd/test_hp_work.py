@@ -185,21 +185,30 @@ def test_fixed_planar_mesh_keeps_first_shot_diagnostics_on_disk(tmp_path):
 @pytest.mark.integration
 @requires_gmsh
 @pytest.mark.parametrize("planar", [False, True])
-def test_coupled_scan_reprices_frozen_map(tmp_path, planar):
+def test_coupled_scan_reprices_frozen_map(tmp_path, planar, monkeypatch):
     from tests.dgtd.test_dgtd_point_sources import _coupled, _run
     from tests.dgtd.test_hp_planar import _coupled_gap
 
     if planar:
         scene = _coupled_gap(False)
+        policy = g.DGTDHPRefinement(selector="cost", pilot=False)
     else:
+        from testing.dgtd.subgrid_interface_matching.compare import mesh
+
+        # Gmsh can put both shots in cells already on the fine clock. On a
+        # uniform lattice each shot lies on an interior face shared by two
+        # cells. Allow just one interior promotion so each shot pins a P1 cell.
+        lattice = mesh(size=np.full(3, 4), spacing=0.005, midpoint=12)
+        monkeypatch.setattr("gprMax.dgtd.runtime.read_mesh", lambda *args, **kwargs: lattice)
+        policy = g.DGTDHPRefinement(
+            selector="cost", pilot=False, refine_fraction=1 / len(lattice["tet"])
+        )
         scene, patch = _coupled()
         scene.add(g.SrcSteps((0.005, 0, 0)))
         patch.add(g.HertzianDipole((0.055, 0.057, 0.058), "z", "pulse"))
         patch.add(g.Rx((0.06, 0.063, 0.064), outputs=["Ez"]))
     patch = scene.dgtd_region
-    patch.solver = replace(
-        patch.solver, field_order=2, hp_refinement=g.DGTDHPRefinement(selector="cost", pilot=False)
-    )
+    patch.solver = replace(patch.solver, field_order=2, hp_refinement=policy)
     _run(scene, tmp_path / "scan", 2)
     with h5py.File(tmp_path / "scan1.h5") as first, h5py.File(tmp_path / "scan2.h5") as second:
         a, b = first["dgtd/hp"], second["dgtd/hp"]
@@ -210,10 +219,15 @@ def test_coupled_scan_reprices_frozen_map(tmp_path, planar):
         if planar:
             assert b.attrs["current_work"] == pytest.approx(a.attrs["predicted_work"])
         else:
-            # Only elements at the initial and new positions can change clocks.
+            # The P2 seam sets the clock. Unpinned P1 cells of the same
+            # size can take a stride of two because the CFL ratio is 9/4.
             old, new = [shot["dgtd/point_sources/src1/elements"][:] for shot in (first, second)]
-            assert not np.array_equal(old, new)
-            delta = b["current_element_work"][:] - a["element_work"][:]
-            assert np.any(delta)
-            assert np.all(np.isin(np.flatnonzero(delta < 0), old))
-            assert np.all(np.isin(np.flatnonzero(delta > 0), new))
+            orders = a["orders"][:]
+            released = old[orders[old] == 1]
+            pinned = new[orders[new] == 1]
+            assert released.size and pinned.size
+            assert np.intersect1d(old, new).size == 0
+            expected = a["element_work"][:]
+            expected[released] /= 2
+            expected[pinned] *= 2
+            np.testing.assert_array_equal(b["current_element_work"][:], expected)
