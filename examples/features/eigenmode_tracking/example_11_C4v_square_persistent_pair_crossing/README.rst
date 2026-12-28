@@ -20,19 +20,19 @@ fresh directory. Recorded plots are separate from fresh outputs.
 
 .. image:: gallery/propagation_constants.png
    :width: 100%
-   :alt: propagation constants.png
+   :alt: Propagation constants of the two doublets cross as axial permittivity increases. A second panel compares errors on two meshes.
 
 .. image:: gallery/modal_profiles.png
    :width: 100%
-   :alt: modal profiles.png
+   :alt: Numerical and analytical longitudinal fields of the TE and TM doublets.
 
 .. image:: gallery/before_crossing_E_modes.png
    :width: 100%
-   :alt: before crossing E modes.png
+   :alt: Electric fields of eight modes at axial relative permittivity 2.3.
 
 .. image:: gallery/after_crossing_E_modes.png
    :width: 100%
-   :alt: after crossing E modes.png
+   :alt: Electric fields of eight modes at axial relative permittivity 2.7.
 
 .. image:: gallery/before_crossing_H_modes.png
    :width: 100%

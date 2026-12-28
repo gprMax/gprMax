@@ -134,6 +134,7 @@ and residual checks decide whether their fields may be combined. Increasing
 Configure tracking and verification
 ===================================
 
+The following snippets use ``import gprMax`` and an existing ``scene``.
 Pass these arguments to ``gprMax.EigenmodePort`` along with the
 :ref:`port geometry and direction <eigenmode-aperture-settings>`.
 Start with the defaults. If a field changes when you enlarge the
@@ -150,7 +151,7 @@ adjusting numerical tolerances.
      - Use
    * - ``modes``
      - Required
-     - Public channel indices, or a positive integer count. With automatic tracking these labels refer to the anchor nearest the band center, then follow the matched fields. Internal partners do not add public channels.
+     - Public channel indices, or a positive integer count. With automatic tracking these labels refer to the anchor nearest the band centre, then follow the matched fields. Internal partners do not add public channels.
    * - ``anchors``
      - ``"auto"``
      - Initial solve frequencies in Hz. One positive frequency fixes the basis. With an increasing sequence or automatic selection, the tracker can insert solves to resolve ambiguous assignments or interpolation errors.
@@ -184,8 +185,9 @@ Advanced thresholds and limits
 Most users can leave these settings at their defaults. Inspect the fields and
 geometry before relaxing a threshold to suppress a warning. Pass
 ``tracking_config=gprMax.EigenmodeTrackingConfig(...)`` or a mapping to
-override the defaults below. Omitted fields keep their defaults. Thresholds are dimensionless. Integer controls count candidates, refinement
-steps or additional solves. Automatic tracking uses the full configuration.
+override individual defaults. Thresholds are dimensionless. Integer controls
+count candidates, refinement steps or additional solves. Automatic tracking
+uses the full configuration.
 Legacy degenerate groups also use the mixed-mode residual tolerance.
 Thresholds must be finite and in ``(0, 1]``; ``extra_candidates`` and
 ``max_depth`` are nonnegative integers, and ``max_solves`` is a positive integer.
@@ -943,6 +945,15 @@ Gallery numbers refer to that directory, separately from the driven
 port examples. Choose a guide below or jump to
 :ref:`the two crossing studies <tracking-crossing-examples>`.
 
+Run the commands from the directory containing a writable copy of
+``examples/`` with gprMax installed. Keep the directory structure intact.
+The individual scripts below import the shared
+:download:`plotter <../../examples/features/eigenmode_tracking/plot_results.py>`.
+Galleries 1–9 also use the
+:download:`common model builder <../../examples/features/eigenmode_tracking/gallery.py>`
+and Gallery 11 uses a separate
+:download:`permittivity sweep <../../examples/features/eigenmode_tracking/example_11_C4v_square_persistent_pair_crossing/parameter_sweep.py>`.
+
 Choose a geometry and material
 --------------------------------
 
@@ -994,11 +1005,12 @@ modal banks passed the numerical and reference checks with no unresolved
 tracking intervals. In each copper example, the tracker flagged all 80
 mode and frequency combinations as ``unbound_suspect`` because the field
 reached the artificial edge. Increase the window and compare the results
-before interpreting these modes. The gallery manifests preserve the flags. Numerical validity alone does not
-establish aperture convergence or an exact continuum modal identity.
+before interpreting these modes. The gallery manifests preserve the flags.
+Numerical validity alone does not establish aperture convergence or an
+exact continuum modal identity.
 
 For a quick look, solve four modes of the rectangular PEC guide
-on a 0.5 mm mesh. Run from the directory containing ``examples/``.
+on a 0.5 mm mesh.
 
 .. code-block:: console
 
@@ -1020,8 +1032,12 @@ of ``neff`` correspond to frequency anchors and the columns to channels.
        print(port["neff"][:, 0])
 
 The first channel's effective index increases from about 0.986 to
-0.988 between 39 and 41 GHz on this mesh. To reproduce the recorded
-resolution and mode count, omit ``--spacing-mm`` and ``--modes``. Select
+0.988 between 39 and 41 GHz on this mesh. The tracker also keeps mode 5
+as a partner of mode 4. This gives ``mode_tracking/candidate_indices``
+five columns while ``neff`` has the four requested channels.
+
+To reproduce the recorded resolution and mode count, omit
+``--spacing-mm`` and ``--modes``. Select
 a fresh ``--output`` directory for each run. Add ``--verification full``
 for convergence checks. In the copper and dielectric cases the script
 leaves room outside the original aperture to test windows enlarged by
@@ -1030,8 +1046,8 @@ Read ``confinement_counts`` and ``reason_counts`` for each case in
 ``manifest.json``. Copper supports the wider windows, but automatic
 mesh verification is unavailable for surface-impedance rows.
 Rerun with smaller ``--spacing-mm`` to check mesh sensitivity separately.
-For quantitative comparisons with analytical
-solutions see :ref:`eigenmode_tracking_validation_catalog`.
+For quantitative comparisons with analytical solutions, see
+:ref:`eigenmode_tracking_validation_catalog`.
 
 Recorded common modes
 -----------------------
@@ -1257,6 +1273,15 @@ To regenerate both galleries, run these commands.
 Gallery 10: Two polarized branches crossing in frequency
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+The 16 × 8 mm rectangular PEC bore has relative permittivity
+``diag(2.25, 1, 1)``. On the default mesh, midpoint refinement added
+eight anchors to the 19 prescribed frequencies. The field plots show
+the 14.45 GHz reference anchor. In ``frequency_crossing.modes.h5``,
+compare the first and last rows of ``ports/1/mode_tracking/candidate_indices``.
+The solver slots change from ``[0, 1]`` at 12.8 GHz to ``[1, 0]`` at
+16.1 GHz. At both ends, mode 1 is polarized along y and mode 2 along x.
+The columns of ``ports/1/neff`` follow these polarizations through the crossing.
+
 .. figure:: ../../examples/features/eigenmode_tracking/example_10_anisotropic_frequency_crossing/gallery/frequency_crossing_dispersion.png
    :width: 100%
    :alt: Phase-index branches crossing in the anisotropic guide.
@@ -1280,23 +1305,19 @@ Gallery 11: Persistent doublets crossing in a square guide
 
 .. figure:: ../../examples/features/eigenmode_tracking/example_11_C4v_square_persistent_pair_crossing/gallery/propagation_constants.png
    :width: 100%
-   :alt: propagation constants.png
+   :alt: Propagation constants of the two doublets cross as axial permittivity increases. A second panel compares errors on two meshes.
 
 .. figure:: ../../examples/features/eigenmode_tracking/example_11_C4v_square_persistent_pair_crossing/gallery/modal_profiles.png
    :width: 100%
-   :alt: modal profiles.png
+   :alt: Numerical and analytical longitudinal fields of the TE and TM doublets.
 
 .. figure:: ../../examples/features/eigenmode_tracking/example_11_C4v_square_persistent_pair_crossing/gallery/before_crossing_E_modes.png
    :width: 100%
-   :alt: before crossing E modes.png
+   :alt: Electric fields of eight modes at axial relative permittivity 2.3.
 
 .. figure:: ../../examples/features/eigenmode_tracking/example_11_C4v_square_persistent_pair_crossing/gallery/after_crossing_E_modes.png
    :width: 100%
-   :alt: after crossing E modes.png
-
-:download:`Executable script <../../examples/features/eigenmode_tracking/example_11_C4v_square_persistent_pair_crossing/tracked_modes.py>`
-
-:download:`Recorded run metadata <../../examples/features/eigenmode_tracking/example_11_C4v_square_persistent_pair_crossing/gallery/manifest.json>`
+   :alt: Electric fields of eight modes at axial relative permittivity 2.7.
 
 .. figure:: ../../examples/features/eigenmode_tracking/example_11_C4v_square_persistent_pair_crossing/gallery/before_crossing_H_modes.png
    :width: 100%
@@ -1305,3 +1326,7 @@ Gallery 11: Persistent doublets crossing in a square guide
 .. figure:: ../../examples/features/eigenmode_tracking/example_11_C4v_square_persistent_pair_crossing/gallery/after_crossing_H_modes.png
    :width: 100%
    :alt: Magnetic fields after the crossing.
+
+:download:`Executable script <../../examples/features/eigenmode_tracking/example_11_C4v_square_persistent_pair_crossing/tracked_modes.py>`
+
+:download:`Recorded run metadata <../../examples/features/eigenmode_tracking/example_11_C4v_square_persistent_pair_crossing/gallery/manifest.json>`

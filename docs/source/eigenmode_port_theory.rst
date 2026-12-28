@@ -1260,15 +1260,16 @@ the two derivatives need not be negative adjoints at a clipped wall.
 
 In a reduced 2D guide the modal window spans the invariant storage
 dimension. Its artificial PEC constraint applies only at the two physical
-transverse ends. If an SIBC wall lies on an artificial edge, or its magnetic
-stencil extends outside the window, the complete affected row takes the PEC
-condition. Opaque padding beyond the wall retains the SIBC equation.
+transverse ends. An SIBC electric row on an artificial edge takes the PEC
+condition. Include at least one opaque cell beyond the wall to retain its
+surface admittance. For an interior row, gprMax rejects a window that
+omits a magnetic sample needed by the clipped circulation.
 
 CPU, CUDA and Metal matched guides support all 2D TE/TM orientations.
 At an internal matched aperture the auxiliary guide continues the
 device-side wall and retained medium uniformly through its own PML.
 Both direct and matched-port sources apply the modal forcing and ADE
-correction to the surface rows. See :ref:`sibc-pml` for setup and
+correction to the surface rows. See :ref:`sibc-port-aperture` for setup and
 :ref:`impedance-pml-theory` for the coupled update.
 
 .. _eigenmode-virtual-coupling:

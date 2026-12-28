@@ -154,9 +154,10 @@ To recreate the figures, save the optional
 :download:`plotter <../../examples/features/eigenmode_ports/example_1_straight_waveguide/plot_results.py>`
 beside the output files and run ``python plot_results.py``.
 
-To measure the reverse direction, change the excitation to port 2 and
-save under another name. The new source supplies the second column of
-the two-port mode-1 scattering matrix.
+To measure the reverse direction, change only the excitation port to 2.
+Keep both port directions fixed. Use a new output stem, update the CSV
+filename and print ``S{port}2`` in the last line. The second run gives
+S12 and S22, the second column of the mode-1 scattering matrix.
 
 .. _eigenmode-port-placement:
 
@@ -342,9 +343,9 @@ Band, port and excitation parameters
 ====================================
 
 Add all three objects to the same scene as the materials and geometry.
-The snippets below show the arguments for each object. For complete
-simulations, see the :ref:`worked port models <eigenmode-port-examples>`
-at the end of this guide.
+The snippets below use ``import gprMax`` and show the arguments for
+each object. For complete simulations, see the
+:ref:`worked port models <eigenmode-port-examples>` at the end of this guide.
 
 * :ref:`EigenmodeBand <eigenmode-band-settings>` sets the measurement frequencies.
 * :ref:`EigenmodePort <eigenmode-aperture-settings>` selects the aperture and monitored channels.
@@ -691,9 +692,10 @@ use MPI with the CPU solver. Three limits affect the choice of model.
   subgrid ports and their matched guides require CPU or CUDA and cannot
   run with MPI.
 * **Impedance walls.** Matched SIBC ports require an internal plane on the
-  CPU, CUDA or Metal main grid without MPI. If a PMC symmetry cut crosses the live aperture,
-  use a direct port and continue the physical guide into the domain PML.
-  See :ref:`sibc-pml`.
+  CPU, CUDA or Metal main grid without MPI. Include the lossy walls
+  :ref:`inside the port aperture <sibc-port-aperture>`. If a PMC symmetry
+  cut crosses the live aperture, use a direct port and
+  :ref:`continue the physical guide through the domain PML <sibc-pml>`.
 * **Reusable studies.** ``EigenmodeStudy`` uses a fixed model across its
   excitation cases. Check the study restrictions in :doc:`input_api`
   before using a single-run configuration for a complete matrix.
@@ -795,14 +797,17 @@ the auxiliary guide and its PML automatically.
 For a passive SIBC wall in 3D or reduced 2D TE/TM, place the matched
 port on an internal Yee plane. The wall and its filling can end exactly
 at that plane. The auxiliary guide continues the device-side wall and
-medium, even when the main grid contains air behind the port. This works
-on CPU, CUDA and Metal without MPI. The :ref:`legacy FDTD declaration
-<legacy-virtual-waveguide>` still requires a uniform section across the cut.
+medium, even when the main grid contains air behind the port. The
+:ref:`legacy FDTD declaration <legacy-virtual-waveguide>` still requires
+a uniform section across the cut.
 
-If the window cuts through a ground plane, the artificial PEC edge
-omits part of the lossy surface. Enlarge the window to check the effect
-on attenuation and reflection. See :ref:`sibc-pml` for the wall and
-host-material requirements.
+Use isotropic materials throughout the field region of a matched SIBC
+aperture. The high-frequency relative permittivity and permeability must
+be finite and positive, and both conductivities finite and nonnegative.
+For a dispersive substrate, add ``gprMax.DispersiveAveraging(enabled=True)``
+to the scene. See :ref:`sibc-port-aperture` for how to include the lossy
+wall in the window. If the sides of the window cut through a wide ground
+plane, enlarge the window and compare attenuation and reflection.
 
 A matched guide accepts a window edge on a PMC symmetry face only if all
 affected electric samples lie in physical PEC or in the excluded interior
@@ -936,8 +941,9 @@ To migrate, remove the separate guide and enable matching on the port.
 For example, replace ``VirtualWaveguide(port=1, length_cells=40)`` with
 ``matched={"length_cells": 40}`` on port 1. In a hash file, remove
 ``#virtual_waveguide: 1 40`` and append ``matched=true length_cells=40`` to
-the ``#eigenmode_port`` line for port 1. This selects device-side sampling
-and permits a flush cut for ordinary volume materials.
+the ``#eigenmode_port`` line for port 1. This selects device-side sampling.
+Both ordinary volumes and :ref:`surface-impedance walls <sibc-port-aperture>` can
+end at an internal matched plane.
 
 .. _eigenmode-coherent-drive:
 

@@ -1287,13 +1287,13 @@ lies strictly inside. This uses the same refinement budget. The monitor
 still requires a valid power basis. A bin left inside an unresolved
 transition can therefore retain a modal coefficient without a power wave.
 
-If a finite
-residual remains above tolerance at a refinement limit, automatic anchors
-retain the tracked profiles and issue a warning. A single centre profile
-could lose the propagating part of that mode. Check the flagged intervals
-before interpreting scattering data. With multiple explicit anchors, an
-unresolved interpolation still raises an error. Nonfinite residuals and
-ambiguous mode assignments still follow the tracking failure policy.
+If a finite residual remains above tolerance at a refinement limit,
+automatic anchors retain the tracked profiles and issue a warning.
+A single centre profile could lose the propagating part of that mode.
+Check the flagged intervals before interpreting scattering data. With
+multiple explicit anchors, an unresolved interpolation still raises an
+error. Nonfinite residuals and ambiguous mode assignments still follow
+the tracking failure policy.
 
 7. Assess confinement and source eligibility
 ============================================
@@ -1484,8 +1484,11 @@ missing or invalid ones. They leave the anchor masks unchanged.
 
 The following conventions apply to version 1 of ``mode_tracking``.
 
-* Attributes identify the tracking/verification policy, source revision,
-  reference-anchor index, verification solve count, and detected groups.
+* Attributes identify the tracking and verification policies, reference
+  anchor, verification solve count and detected groups. ``SourceRevision``
+  identifies the reference revision of ``fdfd_mode_tracking`` used by
+  gprMax. Record the gprMax version and source commit separately to
+  reproduce a run.
 * ``candidate_indices`` records zero-based solver slots after subspace
   recovery and assignment to tracked labels; public mode labels remain one-based.
   Hidden partners can appear in the internal mapping without becoming public
@@ -1495,9 +1498,12 @@ The following conventions apply to version 1 of ``mode_tracking``.
 * ``tracking_overlaps``, ``eigenpair_residuals``, ``field_residuals``,
   ``combined_residuals``, and ``numerical_valid`` preserve assignment and
   numerical evidence.
-* ``requested_frequencies``, ``adaptive_frequencies``, and the
-  ``unresolved_interval_*`` datasets record sampling and remaining identity
-  gaps.
+* ``requested_frequencies`` lists the initial solver frequencies, including
+  any initial passband subdivision. ``adaptive_frequencies`` lists later
+  additions. Index the rows of the final tracking arrays using
+  ``CandidateAnchorFrequencies`` in the simulation port attributes or
+  ``frequencies`` in the native port export. The ``unresolved_interval_*``
+  datasets record remaining gaps in branch identification.
 * ``anchor_quality`` records public mode/frequency rows with residuals,
   edge fraction, numerical validity, confinement, artifact suspicion, and
   reason strings. Detailed per-comparison candidate, overlap, beta-drift, and

@@ -7,13 +7,18 @@ With gprMax installed, run from the directory containing ``examples/``.
 
    python -m examples.features.eigenmode_tracking.example_1_C2v_rectangular_PEC.tracked_modes
 
-The script performs a geometry-only run, tracks at least sixteen modes, and
-writes native E/H fields, electric and magnetic galleries, and real and imaginary
-parts of the effective index. It automatically detects C2v. No excitation
-or time stepping is used. The default spacing is 0.25 mm. Use ``--spacing-mm``
-for mesh refinement, ``--modes`` for the requested channel count, or
-``--output`` for a fresh result directory. Internal partners can complete a
-persistent degenerate group.
+This geometry-only run uses a 20 × 10 mm rectangular bore. By default it
+exports 16 modes at five frequencies from 39 to 41 GHz on a 0.25 mm mesh.
+It saves native E/H fields, plots of both field families at 40 GHz and the
+real and imaginary parts of the effective index.
+
+The tracker detected C2v symmetry on the sampled Yee grid.
+The last degenerate group spans modes 15–18. The tracker keeps modes
+17 and 18 internally to complete the group. The field plots and exported
+profiles show the 16 requested channels.
+
+Use ``--modes`` to change the number of channels, ``--spacing-mm`` to refine
+the mesh and ``--output`` to select a fresh result directory.
 
 The bore is vacuum-filled and bounded by PEC walls.
 

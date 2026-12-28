@@ -22,6 +22,9 @@ port examples use automatic anchors and matched terminations.
 
 This solves four modes of a rectangular guide with perfectly conducting
 walls on a 0.5 mm mesh. Open ``first_modes/`` in your working directory.
+The geometry-only galleries omit the source and PML. A warning about
+reflections beyond the port applies to time-domain S-parameters. These
+runs stop after computing the modes.
 
 #. Inspect ``pec_rectangular_E_modes.png`` and ``pec_rectangular_H_modes.png``.
    Look at the orientation and number of field lobes for each channel.
@@ -45,7 +48,9 @@ Rows correspond to frequencies and columns to tracked modes.
        print(port["neff"][:, 0])
 
 For this coarse run, the first mode's effective index increases from
-about 0.986 to 0.988 over the band.
+about 0.986 to 0.988 over the band. The tracker keeps mode 5 internally
+as a partner of mode 4. The ``mode_tracking/candidate_indices`` array
+therefore has five columns while ``neff`` has the four requested channels.
 
 Choose a fresh ``--output`` directory for each run. Cases 1–9 default to
 16 modes and 0.25 mm spacing. Use ``--profiles`` for plots at every anchor

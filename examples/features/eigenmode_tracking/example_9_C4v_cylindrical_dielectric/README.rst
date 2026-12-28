@@ -1,4 +1,4 @@
-Example 9: DIELECTRIC cylindrical tracked modes
+Example 9: Dielectric cylindrical tracked modes
 ===============================================
 
 With gprMax installed, run from the directory containing ``examples/``.
@@ -7,16 +7,19 @@ With gprMax installed, run from the directory containing ``examples/``.
 
    python -m examples.features.eigenmode_tracking.example_9_C4v_cylindrical_dielectric.tracked_modes
 
-The script performs a geometry-only run, tracks at least sixteen modes, and
-writes native E/H fields, electric and magnetic galleries, and real and imaginary
-parts of the effective index. It automatically detects C4v on the square Yee mesh. No excitation
-or time stepping is used. The default spacing is 0.25 mm. Use ``--spacing-mm``
-for mesh refinement, ``--modes`` for the requested channel count, or
-``--output`` for a fresh result directory. Internal partners can complete a
-persistent degenerate group.
+This geometry-only run uses a 20 mm diameter cylindrical core. By default
+it exports 16 modes at five frequencies from 39 to 41 GHz on a 0.25 mm
+mesh. It saves native E/H fields, plots of both field families at 40 GHz
+and the real and imaginary parts of the effective index.
+
+The tracker detected C4v symmetry on the sampled Yee grid.
+
+Use ``--modes`` to change the number of channels, ``--spacing-mm`` to refine
+the mesh and ``--output`` to select a fresh result directory.
 
 The dielectric core has εr = 4 and is surrounded by air. Its finite port
-aperture has an artificial PEC rim; inspect convergence when enlarging it.
+aperture has an artificial PEC rim. Use ``--verification full`` to compare
+profiles in larger windows.
 
 Recorded geometry-only gallery
 ------------------------------
