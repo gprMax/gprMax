@@ -1,6 +1,7 @@
 """Geometry-first DG Maxwell model with no owning Yee grid."""
 
 import logging
+from contextlib import contextmanager
 from copy import copy
 from dataclasses import replace
 from pathlib import Path
@@ -478,6 +479,13 @@ def _solve(op, medium, children, pml, h5, model_config, solver, *, advance=None)
             backend.queue.drain()
             backend._mapped.clear()
         return
+    with cuda_backend(op, model_config) as backend:
+        advance(backend, op, medium, children, pml, h5)
+
+
+@contextmanager
+def cuda_backend(op, model_config):
+    """Own one CUDA context for a standalone domain or local MPI partition."""
     from pycuda import gpuarray
     from pycuda.compiler import SourceModule
 
@@ -490,7 +498,7 @@ def _solve(op, medium, children, pml, h5, model_config, solver, *, advance=None)
         )
         backend = CUDA(SimpleNamespace(grid=grid, source_module=SourceModule))
         try:
-            advance(backend, op, medium, children, pml, h5)
+            yield backend
         finally:
             del backend
     finally:

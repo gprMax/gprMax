@@ -177,6 +177,19 @@ __global__ void verlet_wall(int count, const int *rows, const double *maps,
     if (i < count) dg_verlet_wall(i, rows, maps, current, state, scratch, commit);
 }
 
+// Staged MPI exchanges pack only requested traces, in the peer's receive order.
+__global__ void mpi_gather(int count, const int *ids, const double *state, double *buffer)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) buffer[i] = state[ids[i]];
+}
+
+__global__ void mpi_scatter(int count, const int *ids, const double *buffer, double *state)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) state[ids[i]] = buffer[i];
+}
+
 __global__ void add_indexed(int count, const int *indices, const double *values, double *dst)
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x;

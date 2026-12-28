@@ -17,7 +17,7 @@ from gprMax.user_objects import cmds_multiuse as multi
 from gprMax.user_objects import cmds_output as output
 
 from . import diagnostics
-from .backends import OpenMP
+from .backends import CUDA, OpenMP
 from .plane_wave import PLANE_WAVES, PlaneWave, bind_plane_waves
 from .rk4 import RK_A, RK_B, RK_C
 
@@ -26,8 +26,21 @@ def run_case(comm, scene, model_config, cached):
     """Keep meshing, waveform evaluation and all HDF5 activity on rank zero."""
     from .standalone import run_domain
 
-    if config.sim_config.general["solver"] != "cpu":
-        raise ValueError("Distributed DGTD requires the CPU backend")
+    solver = config.sim_config.general["solver"]
+    if solver == "cuda":
+        from mpi4py import MPI
+
+        local = comm.Split_type(MPI.COMM_TYPE_SHARED, key=comm.rank)
+        try:
+            ids = config._requested_device_ids(config.sim_config.args.gpu)
+            if not ids:
+                ids = list(config.sim_config.devices["devs"])
+            device = ids[local.rank % len(ids)]
+        finally:
+            local.Free()
+        model_config.device.update(dev=config.sim_config.set_model_device(device), deviceID=device)
+    elif solver != "cpu":
+        raise ValueError("Distributed DGTD requires the CPU or CUDA backend")
     if comm.rank == 0:
         return run_domain(scene, model_config, cached, mpi_comm=comm)
     if not config.sim_config.geometry_only:
@@ -232,6 +245,7 @@ def _planar_parts(op, plan, owned, owner):
         matrix.indices[:] = lookup[matrix.indices]
         matrix.resize(len(rows), len(all_rows))
         local = SimpleNamespace(
+            n=op.n,
             matrix=matrix,
             size=len(rows),
             history_size=0,
@@ -263,12 +277,19 @@ def _volume_parts(op, pml, owned, owner):
 
 
 def _coordinator(comm, dims, backend, op, medium, children, pml, h5):
+    from gprMax.utilities.host_info import set_omp_threads
+
     from .absorption import bind_absorption
     from .field_monitors import FieldMonitors
     from .monitors2d import FieldMonitors2D
     from .native_ntff import NativeNTFF
     from .point_sources import point_sources
 
+    # Global observers consume the requested host entries in global mesh order.
+    # Only the local partition is advanced with the coordinator's CUDA context.
+    device_backend = backend if isinstance(backend, CUDA) else None
+    if device_backend is not None:
+        backend = OpenMP(config.get_model_config().ompthreads or set_omp_threads())
     planar = hasattr(op, "components")
     if not planar and op.curved is not None:
         raise ValueError("Distributed 3D DGTD requires affine tetrahedra (geometry_order=1)")
@@ -361,7 +382,7 @@ def _coordinator(comm, dims, backend, op, medium, children, pml, h5):
         )
 
     group = h5["dgtd"]
-    group.attrs.update(integration_dt=dt, backend="MPI+OpenMP")
+    group.attrs.update(integration_dt=dt, backend="MPI+CUDA" if device_backend else "MPI+OpenMP")
     meta = group.create_group("mpi")
     meta.attrs.update(ranks=comm.size, partitions=dims, partitioning="balanced centroid cuts")
     meta["element_rank"] = owner
@@ -395,7 +416,9 @@ def _coordinator(comm, dims, backend, op, medium, children, pml, h5):
     )
     start = perf_counter()
     with diagnostics.progress(steps) as bar:
-        _solve(comm, data, sample, (sparse, counts), (full, volumes))
+        devices = _solve(comm, data, sample, (sparse, counts), (full, volumes), device_backend)
+    if devices is not None:
+        meta.attrs["cuda_device_ids"] = devices
     group.attrs["time_loop_seconds"] = perf_counter() - start
     if not np.isfinite(fields).all():
         raise FloatingPointError("Nonfinite field in distributed DGTD solution")
@@ -425,24 +448,58 @@ def _sheet_drive(sheets, rhs, time):
         rhs[ids] += matrix @ values
 
 
-def _solve(comm, data=None, sample=None, sparse=None, full=None):
-    """Integrate local fields with the same low-storage RK4 stages as one rank."""
-    from mpi4py import MPI
+def _solve(comm, data=None, sample=None, sparse=None, full=None, backend=None):
+    from .standalone import cuda_backend
 
     part = comm.scatter(data, root=0)
     if data is not None:
         data.clear()  # Rank zero no longer needs the other ranks' operator blocks.
+    integrate = partial(_integrate, comm, part, sample, sparse, full)
+    if config.sim_config.general["solver"] == "cuda":
+        model_config = config.get_model_config()
+        devices = comm.gather(model_config.device["deviceID"], root=0)
+        if backend is None:
+            with cuda_backend(part.op, model_config) as worker:
+                integrate(worker)
+        else:
+            integrate(backend)
+        return devices
+    integrate(OpenMP(part.threads))
+
+
+def _integrate(comm, part, sample, sparse, full, backend):
+    """Integrate local fields with the same low-storage RK4 stages as one rank."""
+    from mpi4py import MPI
+
+    device = isinstance(backend, CUDA)
     op = part.op
-    backend = OpenMP(part.threads)
-    if part.planar:
-        traces = np.zeros((op.matrix.shape[1], 1))
-    else:
-        traces = np.zeros((len(op.face_medium) * op.n, 6))
-    state = traces.ravel()[: op.size]
+    width = 1 if part.planar else 6
+    size = op.matrix.shape[1] if part.planar else len(op.face_medium) * op.n * width
+    traces = backend.zeros(size)
+    state = traces[: op.size]
     residual, rhs = backend.zeros(op.size), backend.zeros(op.size)
     update = backend.integrator(state, residual, rhs)
+    if device:
+        from .cuda_distributed import Transfers, bind_sources
+
+        transfers = Transfers(backend, traces, part, width)
+        inject = bind_sources(backend, part, rhs)
+    else:
+        host = traces.reshape(-1, width)
+
+        def inject(i, stage, time):
+            if not part.planar:
+                _sheet_drive(part.sheets, rhs, time)
+            for indices, weights, signal in part.loads:
+                rhs[indices] += signal[i, stage] * weights
+
     pml = None
-    if part.planar:
+    if part.planar and device:
+        evaluate = backend.matrix(op.matrix, traces, rhs)
+
+        def stage_rhs(stage, time, a, b):
+            evaluate()
+    elif part.planar:
         matrix = op.matrix
         drive = backend.zeros(op.size)
         evaluate = partial(
@@ -451,7 +508,7 @@ def _solve(comm, data=None, sample=None, sparse=None, full=None):
             matrix.indptr,
             matrix.indices,
             matrix.data,
-            traces.ravel(),
+            traces,
             drive,
             rhs,
         )
@@ -464,7 +521,7 @@ def _solve(comm, data=None, sample=None, sparse=None, full=None):
             evaluate()
     else:
         flux = backend.zeros(op.k * 4 * op.nf * 6)
-        maxwell = backend.maxwell(op, traces.ravel(), backend.zeros(1), flux, rhs)
+        maxwell = backend.maxwell(op, traces, backend.zeros(1), flux, rhs)
         bulk = op.bulk.bind(backend, op, state, rhs)
         if part.pml is not None:
             layer, operators = part.pml
@@ -475,39 +532,45 @@ def _solve(comm, data=None, sample=None, sparse=None, full=None):
             if pml is not None:
                 pml(a, b, part.dt)
             bulk.stage(a, b, part.dt)
-            _sheet_drive(part.sheets, rhs, time)
 
     # Reuse contiguous peer buffers. Distinct faces can read the same trace node.
-    width = traces.shape[1]
     incoming = {r: np.empty((len(ids), width)) for r, ids in part.recv.items()}
     outgoing = {r: np.empty((len(ids), width)) for r, ids in part.send.items()}
 
     def exchange():
         requests = [comm.Irecv(buf, source=peer) for peer, buf in incoming.items()]
         for peer, buf in outgoing.items():
-            np.take(traces, part.send[peer], axis=0, out=buf)
+            if device:
+                transfers.pack(peer, buf)
+            else:
+                np.take(host, part.send[peer], axis=0, out=buf)
             requests.append(comm.Isend(buf, dest=peer))
         MPI.Request.Waitall(requests)
         for peer, buf in incoming.items():
-            traces[part.recv[peer]] = buf
+            if device:
+                transfers.unpack(peer, buf)
+            else:
+                host[part.recv[peer]] = buf
 
     sparse_output = None if sparse is None else [sparse[0], sparse[1], MPI.DOUBLE]
     full_output = None if full is None else [full[0], full[1], MPI.DOUBLE]
     for i in range(part.steps):
         all_fields = i in part.full
         if all_fields:
-            comm.Gatherv(state[: op.volume], full_output, root=0)
+            volume = state[: op.volume]
+            comm.Gatherv(volume.get() if device else volume, full_output, root=0)
         elif part.observe:
-            comm.Gatherv(state[part.observed], sparse_output, root=0)
+            values = transfers.observe() if device else state[part.observed]
+            comm.Gatherv(values, sparse_output, root=0)
         if sample is not None:
             sample(i, all_fields)
         if i + 1 == part.steps:
             break
         for stage, (a, b, c) in enumerate(zip(RK_A, RK_B, RK_C)):
             exchange()
-            stage_rhs(stage, i * part.dt + c * part.dt, a, b)
-            for indices, weights, signal in part.loads:
-                rhs[indices] += signal[i, stage] * weights
+            time = i * part.dt + c * part.dt
+            stage_rhs(stage, time, a, b)
+            inject(i, stage, time)
             update(a, b, part.dt)
         if op.history_size:
             # The final call commits only local fitted-wall memory.

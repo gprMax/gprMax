@@ -1,6 +1,7 @@
-"""Run a pulsed dipole through a conducting sample on several CPU ranks.
+"""Run a pulsed dipole through a conducting sample on CPU or CUDA ranks.
 
     mpiexec -n 2 python -m examples.dgtd.mpi.dgtd_mpi --output sample
+    mpiexec -n 2 python -m examples.dgtd.mpi.dgtd_mpi --output sample_gpu --gpu 0 1
 
 Running the script without an MPI launcher gives a serial reference.
 """
@@ -56,12 +57,14 @@ if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path("dgtd_mpi"))
     parser.add_argument("--threads", type=int, default=1, help="OpenMP threads per rank")
+    parser.add_argument("--gpu", type=int, nargs="+", help="CUDA device IDs in node-local rank order")
     args = parser.parse_args()
     ranks = MPI.COMM_WORLD.size
     g.run(
         scenes=[scene(args.threads)],
         outputfile=args.output,
         mpi=(ranks, 1, 1) if ranks > 1 else None,
+        gpu=args.gpu,
         cpu_precision="double",
         hide_progress_bars=True,
     )

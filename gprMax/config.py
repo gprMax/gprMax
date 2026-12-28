@@ -77,6 +77,12 @@ def _resolve_device_id(devs) -> int:
                     none was requested.
     """
 
+    deviceIDs = _requested_device_ids(devs)
+    return deviceIDs[0] if deviceIDs else 0
+
+
+def _requested_device_ids(devs):
+    """Flatten both the API and the CLI device selections in user order."""
     deviceIDs = []
     if isinstance(devs, list):
         for element in devs:
@@ -85,7 +91,7 @@ def _resolve_device_id(devs) -> int:
             else:
                 deviceIDs.append(element)
 
-    return deviceIDs[0] if deviceIDs else 0
+    return deviceIDs
 
 
 def _uses_only_equal_resolution_subgrids(scenes) -> bool:
