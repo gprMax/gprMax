@@ -555,28 +555,31 @@ class NativePorts:
                 raise ValueError("Native DG eigenmode ports require one EigenmodeBand")
             band = _band(by_type["EigenmodeBand"][0], dt)
             drives = group_drives(by_type.get("EigenmodeExcitation", ()))
+            from .cuda_port_modes import port_context
             from .vector_port import VectorPort
 
             numbers = set()
-            for obj in by_type.get("EigenmodePort", []):
-                number = int(obj.kwargs["port"])
-                if number in numbers or number <= 0:
-                    raise ValueError("DG eigenmode port numbers must be unique and positive")
-                numbers.add(number)
-                self.modal.append(
-                    VectorPort(
-                        obj,
-                        drives.pop(number, ()),
-                        band,
-                        op,
-                        backend,
-                        state,
-                        rhs,
-                        dt,
-                        iterations,
-                        waveforms,
+            ports = by_type.get("EigenmodePort", [])
+            with port_context(ports):
+                for obj in ports:
+                    number = int(obj.kwargs["port"])
+                    if number in numbers or number <= 0:
+                        raise ValueError("DG eigenmode port numbers must be unique and positive")
+                    numbers.add(number)
+                    self.modal.append(
+                        VectorPort(
+                            obj,
+                            drives.pop(number, ()),
+                            band,
+                            op,
+                            backend,
+                            state,
+                            rhs,
+                            dt,
+                            iterations,
+                            waveforms,
+                        )
                     )
-                )
             if drives:
                 raise ValueError(f"Unknown excited DG eigenmode ports {sorted(drives)}")
         for name in ("VoltageSource", "TransmissionLine", "MagneticFrillSource"):

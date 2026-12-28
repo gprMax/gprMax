@@ -25,7 +25,6 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import numpy as np
-import numpy.typing as npt
 
 import gprMax.config as config
 
@@ -221,6 +220,17 @@ def initialise_eigenmode_ports(grid):
     ports = [*grid.eigenmodesources, *grid.eigenmodereceivers]
     if not ports:
         return
+    if any(getattr(port, "aperture_solver", "cpu") == "cuda" for port in ports):
+        # Modal setup precedes time stepping. Share one temporary context
+        # across ports, including adaptive retries and verification solves.
+        from gprMax.dgtd.cuda_port_modes import _runtime_context
+
+        with _runtime_context():
+            return _initialise_port_banks(grid, ports)
+    _initialise_port_banks(grid, ports)
+
+
+def _initialise_port_banks(grid, ports):
     grid.eigenmodeports.clear()
     band = grid.eigenmodeband
     for port in ports:
@@ -360,6 +370,7 @@ class EigenmodeSource(Source):
         from gprMax.eigenmode_config import EigenmodeTrackingConfig
 
         self.tracking = "legacy"
+        self.aperture_solver = "cpu"
         self.verification = "fast"
         self.tracking_config = EigenmodeTrackingConfig()
         self.tracking_diagnostics = None
@@ -1976,6 +1987,7 @@ class EigenmodeSource(Source):
             fdtd_dt=G.dt,
             propagation_spacing=G.dl[self.normal_axis],
             pmc_edges=self.pmc_symmetry_edges(G),
+            mode_solver=self.aperture_solver,
         )
         solver.symmetry_origin = tuple(
             start * G.dl[axis] for start, axis in zip(self.transverse_start, self.transverse_axes)
@@ -2009,6 +2021,7 @@ class EigenmodeSource(Source):
             dt=G.dl[self.physical_transverse_axis],
             mode_index=(self.mode_count or self.mode_index) - 1,
             polarization=self.domain_polarization,
+            mode_solver=self.aperture_solver,
             fdtd_dt=G.dt,
             propagation_spacing=G.dl[self.normal_axis],
             surface_boundary=project_surface_boundary_1d(

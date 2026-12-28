@@ -92,7 +92,8 @@ class ShiftedSolve:
 
     def _prepare(self, stack):
         from pycuda import driver
-        from pycuda.compiler import SourceModule
+
+        from .cuda_port_modes import aperture_module
 
         context = driver.Context.get_current()
         if context is None:
@@ -165,7 +166,7 @@ class ShiftedSolve:
         # then gather Pc U^-1 L^-1 Pr b with the forward column permutation.
         rows = upload(np.argsort(lu.perm_r), np.int32)
         cols = upload(lu.perm_c, np.int32)
-        kernel = SourceModule(_GATHER).get_function("gather")
+        kernel = aperture_module(_GATHER).get_function("gather")
         kernel.prepare("iPPP")
         gather = partial(kernel.prepared_call, ((n + 127) // 128, 1), (128, 1, 1), n)
 

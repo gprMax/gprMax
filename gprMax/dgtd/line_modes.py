@@ -3,9 +3,10 @@
 from dataclasses import dataclass
 
 import numpy as np
-from scipy import linalg
+from scipy import linalg, sparse
 from scipy.optimize import linear_sum_assignment
 
+from gprMax.eigenmode_tracking import field_products
 from gprMax.impedance_surfaces import SurfaceImpedanceModel
 
 from .reference import Simplex
@@ -155,8 +156,42 @@ class LineApertureFEM:
         discrete = np.allclose(self.edges, mirrored, rtol=0, atol=1e-10 * self.length)
         return "Cs", "Cs" if discrete else "C1"
 
-    def solve(self, frequency, count, residual_tolerance=1e-7):
+    def _cuda_shift(self, omega, coefficients, loads):
+        """Locate the rightmost beta² branches scaled by the aperture width squared."""
+        from .cuda_port_modes import DIRECT_LIMIT
+
+        density, normal, transverse = coefficients.T
+        bulk = (omega * self.length) ** 2 * density / transverse
+        target = bulk.real.max()
+        loss = bulk.imag
+        # Small direct solves retain all roots, whatever the shift.
+        if loads and len(self.free) > DIRECT_LIMIT:
+            # A reactive rim can bind a mode far above the bulk spectrum.
+            # Bound its real Rayleigh quotient on each half of the line:
+            # |u(end)|² <= 2 ||u||² / L + 2 ||u|| ||u'||. Complete the
+            # square against the negative transverse stiffness.
+            rim = max(0, max(load.real for load in loads.values()))
+            if rim > 0 and normal.real.min() > 0 and transverse.real.min() > 0:
+                bound = 2 * rim / self.length + rim**2 / normal.real.min()
+                target = self.length**2 * (
+                    omega**2 * (density.real / transverse.real).max()
+                    + bound / transverse.real.min()
+                )
+            # A bound mode decays as exp(-load*x/normal) into a homogeneous
+            # half-space. Include its estimated loss in the search interval.
+            surface = [
+                bulk[i] + (self.length * load) ** 2 / (normal[i] * transverse[i])
+                for i, load in loads.items()
+                if (load / normal[i]).real > 0
+            ]
+            loss = np.r_[bulk, surface].imag
+        center = 1.03 * target + 0.01 + 0.5j * (loss.min() + loss.max())
+        return center, 0.5 * np.ptp(loss)
+
+    def solve(self, frequency, count, residual_tolerance=1e-7, *, mode_solver="cpu"):
         """Solve for beta at a fixed frequency, with exp(+i omega t - i beta n)."""
+        if mode_solver not in ("cpu", "cuda"):
+            raise ValueError("mode_solver must be 'cpu' or 'cuda'")
         if count < 1 or count > len(self.free):
             raise ValueError("Refine the line aperture for the requested mode count")
         if not np.isfinite(frequency) or frequency <= 0:
@@ -167,6 +202,13 @@ class LineApertureFEM:
         density, normal, transverse = coefficients.T
 
         def assemble(local):
+            if mode_solver == "cuda":
+                rows = np.broadcast_to(self.nodes[:, :, None], local.shape).ravel()
+                columns = np.broadcast_to(self.nodes[:, None, :], local.shape).ravel()
+                matrix = sparse.csr_matrix(
+                    (local.ravel(), (rows, columns)), shape=(self.ndof, self.ndof)
+                )
+                return matrix[self.free][:, self.free]
             matrix = np.zeros((self.ndof, self.ndof), complex)
             np.add.at(matrix, (self.nodes[:, :, None], self.nodes[:, None, :]), local)
             return matrix[np.ix_(self.free, self.free)]
@@ -177,14 +219,30 @@ class LineApertureFEM:
         b = assemble(transverse[:, None, None] * self.mass)
         # For exp(+i omega t), the outward Robin flux is -i omega E/Z
         # (TM) or -i omega Z H (TE). Each line endpoint has unit measure.
+        loads = {}
         for index, wall in zip((0, -1), self.walls):
             if isinstance(wall, SurfaceImpedanceModel):
                 wall.require_fit_frequency(frequency, purpose="DGTD line port")
                 z = complex(wall.impedance(frequency))
                 if not np.isfinite(z) or (self.tm and z == 0):
                     raise ValueError("Singular impedance at a DGTD line port rim")
-                a[index, index] -= 1j * omega * (1 / z if self.tm else z)
-        if not a.imag.any() and not b.imag.any() and np.all(coefficients.real > 0):
+                load = -1j * omega * (1 / z if self.tm else z)
+                a[index, index] += load
+                loads[index] = load
+        if mode_solver == "cuda":
+            from .cuda_port_modes import solve_port_modes
+
+            center, half_loss = self._cuda_shift(omega, coefficients, loads)
+            values, vectors = solve_port_modes(
+                a * self.length**2, b, len(self.free), center,
+                count, residual_tolerance, half_loss,
+            )
+            values /= self.length**2
+            # On a real symmetric pencil the complex shift leaves roundoff
+            # in beta^2. Its sign must never reverse a forward travelling wave.
+            if not a.data.imag.any() and not b.data.imag.any() and np.all(coefficients.real > 0):
+                values = values.real
+        elif not a.imag.any() and not b.imag.any() and np.all(coefficients.real > 0):
             values, vectors = linalg.eigh(
                 a.real, b.real, subset_by_index=(len(b) - count, len(b) - 1)
             )
@@ -245,10 +303,16 @@ class LineApertureFEM:
             parity,
         )
 
-    def track(self, previous, current):
+    def track(self, previous, current, *, mode_solver="cpu"):
         """Associate scalar profiles by physical overlap and align their complex phase."""
         a, b = ((f.electric if self.tm else f.magnetic) for f in (previous, current))
-        dot = np.einsum("meq,eqr,ner->mn", a.conj(), self.mass, b)
+        if mode_solver == "cuda":
+            weighted = np.einsum("eqr,ner->neq", self.mass, b)
+            dot = field_products(
+                a.reshape(len(a), -1).T, weighted.reshape(len(b), -1).T, mode_solver
+            )
+        else:
+            dot = np.einsum("meq,eqr,ner->mn", a.conj(), self.mass, b)
         norms = [np.einsum("meq,eqr,mer->m", u.conj(), self.mass, u).real for u in (a, b)]
         overlap = abs(dot) / np.sqrt(norms[0][:, None] * norms[1])
         if previous.symmetry == current.symmetry == "Cs":

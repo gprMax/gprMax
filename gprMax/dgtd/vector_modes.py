@@ -43,6 +43,36 @@ def _candidate_count(values, center, half_loss, count, current, dimension):
     return min(2 * current, limit)
 
 
+def _rim_ritz_values(lhs, rhs, transverse):
+    """Estimate outlying beta² values when an inductive rim nearly cancels axial mass.
+
+    Stack the transverse mass rows above the static equations. Applying
+    A C^-1 to transverse loads recovers the unshifted finite spectrum. A
+    small projection locates distant poles without a dense Schur complement.
+    These values only choose the shift. Both solvers still check the full
+    pencil on every reported eigenpair.
+    """
+    constraints = sparse.vstack((rhs[:transverse], lhs[transverse:]), format="csc")
+    try:
+        factor = splu(constraints)
+    except RuntimeError as exc:
+        raise ValueError("Singular inductive port rim. Refine the aperture mesh.") from exc
+    a = lhs[:transverse, :transverse]
+
+    def apply(loads):
+        padded = np.zeros((lhs.shape[0], loads.shape[1]), complex)
+        padded[:transverse] = loads
+        return a @ factor.solve(padded)[:transverse]
+
+    blocks = [np.random.default_rng(0).standard_normal((transverse, 2))]
+    for _ in range(8):
+        trial = apply(blocks[-1])
+        scale = np.linalg.norm(trial, axis=0)
+        blocks.append(trial / np.where(scale > 0, scale, 1))
+    basis = linalg.orth(np.column_stack(blocks))
+    return linalg.eigvals(basis.conj().T @ apply(basis))
+
+
 def port_order(value, field_order):
     """Nq has polynomial superdegree q on the reference triangle and needs at least a Pq trace."""
     # The aperture eigenproblem has its own degree limit, independent of
@@ -176,12 +206,17 @@ class ApertureFEM:
             xy, t, edges, counts, wall_impedances, symmetry, edge_nodes, centres
         )
         self.robin = []
+        # A boundary edge has exactly one adjacent material triangle.
+        face = np.empty(len(edges), int)
+        face[self.edge] = np.arange(len(t))[:, None]
+        self.rim_faces = []
         pec = counts == 1
         for i in np.flatnonzero(pec):
             a, b = edges[i]
             law = wall_impedances.get((a, b))
             if law is not None:
                 self.robin.append((i, np.linalg.norm(xy[b] - xy[a]), law))
+                self.rim_faces.append(face[i])
                 pec[i] = False
         self._number_dofs(len(points), edges, pec, counts == 1)
         self._build_shapes()
@@ -369,6 +404,31 @@ class ApertureFEM:
         i, j = np.broadcast_arrays(rows[:, :, None], cols[:, None, :])
         return sparse.coo_matrix((local.ravel(), (i.ravel(), j.ravel())), shape=shape).tocsc()
 
+    def _rim_search(self, omega, eps, mu, impedance, lhs, rhs, transverse, center, half_loss):
+        """Extend the bulk search interval for waves localized on an impedance wall."""
+        z = np.asarray(impedance)[:, None]
+        # Scaled decay constants of the two half-space polarizations.
+        electric = -1j * omega * self.length * mu_0 * mu[self.rim_faces] / z
+        magnetic = -1j * omega * self.length * epsilon_0 * eps[self.rim_faces] * z
+        decay = np.concatenate((electric, magnetic))
+        # A decay length longer than the aperture is covered by the bulk search.
+        localized = decay[decay.real > 1]
+        if not localized.size:
+            return center, half_loss
+        # beta² gains one squared decay constant per transverse direction.
+        # Allow two at a corner. Include the imaginary spread in the search.
+        target = center.real + 2 * 1.03 * localized.real.max() ** 2
+        spread = 4 * localized.real * localized.imag
+        lower = center.imag - half_loss + min(0, spread.min())
+        upper = center.imag + half_loss + max(0, spread.max())
+        if np.any(magnetic.real > 1):
+            poles = _rim_ritz_values(lhs, rhs, transverse)
+            right = poles[poles.real > 0]
+            if len(right):
+                target = max(target, 1.03 * right.real.max())
+                lower = min(lower, right.imag.min())
+        return target + 0.5j * (lower + upper), 0.5 * (upper - lower)
+
     def solve(self, frequency, count, residual_tolerance=1e-7, *, mode_solver="cpu"):
         omega = 2 * np.pi * frequency
         if self.frequency_tensors is None:
@@ -404,7 +464,7 @@ class ApertureFEM:
             stiffness - k2 * eps[:, 2, None, None] * dot(self.scalar, self.scalar), n, n, (nv, nv)
         )
         if self.robin:
-            coeff = []
+            impedances = []
             for index, length, law in self.robin:
                 if hasattr(law, "impedance"):
                     law.require_fit_frequency(frequency, purpose="DGTD eigenmode port")
@@ -413,7 +473,7 @@ class ApertureFEM:
                     impedance = complex(law)
                 if impedance == 0 or not np.isfinite(impedance):
                     raise ValueError("Use PEC for zero impedance and finite impedance on a modal rim")
-                coeff.append(1j * omega * mu_0 * self.length / impedance)
+                impedances.append(impedance)
             edge, lengths, _ = zip(*self.robin)
             length = np.asarray(lengths)
             et, ez = self.et_line[list(edge)], self.ez_line[list(edge)]
@@ -422,7 +482,7 @@ class ApertureFEM:
                 axial = _line_mass(self.order) * length[:, None, None]
             else:
                 transverse, axial = self.et_mass, self.ez_mass
-            coeff = np.asarray(coeff)[:, None, None]
+            coeff = 1j * omega * mu_0 * self.length / np.asarray(impedances)[:, None, None]
             A -= self.matrix(coeff * transverse, et, et, (ne, ne))
             Q += self.matrix(coeff * axial, ez, ez, (nv, nv))
         # The bottom block enforces the longitudinal equation without introducing
@@ -440,10 +500,21 @@ class ApertureFEM:
         target = material_k2.real.max() * 1.03 + 0.01
         center = target + 0.5j * (material_k2.imag.min() + material_k2.imag.max())
         half_loss = 0.5 * np.ptp(material_k2.imag)
+        transverse = int(np.searchsorted(self.free, ne))
+        if self.robin:
+            from .cuda_port_modes import DIRECT_LIMIT
+
+            iterative = (
+                transverse > DIRECT_LIMIT if mode_solver == "cuda"
+                else lhs.shape[0] >= max(90, count + 4)
+            )
+            if iterative:
+                center, half_loss = self._rim_search(
+                    omega, eps, mu, impedances, lhs, rhs, transverse, center, half_loss
+                )
         if mode_solver == "cuda":
             from .cuda_port_modes import solve_port_modes
 
-            transverse = int(np.searchsorted(self.free, ne))
             values, vectors = solve_port_modes(
                 lhs, rhs, transverse, center, count, residual_tolerance, half_loss
             )

@@ -141,7 +141,6 @@ class EigenmodeBandpassWaveform:
         frequencies = np.fft.rfftfreq(padded_count, d=self.dt)
         if frequencies.size < 3:
             raise ValueError('The time window is too short to construct an eigenmode bandpass waveform.')
-        frequency_step = frequencies[1]
         nyquist = frequencies[-1]
         if fmax >= nyquist:
             raise ValueError(
@@ -444,6 +443,7 @@ class EigenmodePortSpec:
         | tuple[tuple[float, float, float], tuple[float, float, float]]
     ) = field(default_factory=dict)
     allow_virtual_waveguide: bool = True
+    mode_solver: str = 'cpu'
 
     @property
     def anchor_policy(self) -> str:

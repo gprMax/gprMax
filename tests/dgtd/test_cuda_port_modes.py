@@ -11,7 +11,9 @@ from scipy.constants import epsilon_0, mu_0
 
 import gprMax as g
 from gprMax.dgtd.cuda_port_modes import DIRECT_LIMIT, _TransverseOperator
+from gprMax.dgtd.line_modes import LineApertureFEM
 from gprMax.dgtd.mode_output import export_port_fields
+from gprMax.mode2d import mode2d_geometry
 from tests.dgtd.test_dgtd_vector_modes import _second_mode_guide, rectangle
 
 
@@ -40,10 +42,33 @@ def test_transverse_basis_full_residual():
 def test_port_solver_selection():
     with pytest.raises(ValueError, match="mode_solver"):
         g.EigenmodePort(mode_solver="invalid")
-    region = g.DGTDDomain((0, 0, 0), (1, 1, np.inf))
-    region.add(g.EigenmodePort(mode_solver="cuda"))
-    with pytest.raises(ValueError, match="3D DGTD"):
-        region.make_spec()
+    fem = LineApertureFEM([[0.0, 0.1]], (epsilon_0, mu_0), mode2d_geometry("2D TEz"), 2)
+    with pytest.raises(ValueError, match="mode_solver"):
+        fem.solve(1e9, 1, mode_solver="invalid")
+
+
+@pytest.mark.parametrize("impedance", [0.02 + 0.02j, 1 - 100j, 7 - 10j, 1 + 2000j])
+@pytest.mark.parametrize("solver", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+def test_vector_reactive_rim_mode_order(solver, impedance, monkeypatch, request):
+    """A capacitive or inductive rim can move modes far beyond the bulk shift."""
+    from gprMax.dgtd import cuda_port_modes
+
+    if solver == "cuda":
+        request.getfixturevalue("aperture_context")
+    fem = rectangle(6, 4, resistance=impedance)
+    assert np.searchsorted(fem.free, fem.ne) > DIRECT_LIMIT
+
+    # Capture the assembled pencil before applying any shift. Solving this
+    # small dense reference directly also covers the unshifted axial poles.
+    def dense(lhs, rhs, *args):
+        return linalg.eig(lhs.toarray(), rhs.toarray())
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cuda_port_modes, "solve_port_modes", dense)
+        reference = fem.solve(10e9, 4, mode_solver="cuda")
+    actual = fem.solve(10e9, 4, mode_solver=solver)
+    np.testing.assert_allclose(actual.beta, reference.beta, rtol=1e-7)
+    assert np.max(actual.residual) < 1e-7
 
 
 @pytest.mark.parametrize(
@@ -99,6 +124,36 @@ def aperture_context(gpu_device, monkeypatch):
         context.pop()
         context.detach()
     assert driver.Context.get_current() == previous
+
+
+@pytest.mark.gpu
+def test_cuda_modules_reused_only_within_port_bank(monkeypatch, aperture_context):
+    from pycuda import compiler
+
+    from gprMax.dgtd.cuda_port_basis import _KERNELS
+    from gprMax.dgtd.cuda_port_modes import _runtime_context, port_context
+    from gprMax.dgtd.cuda_port_sparse import _GATHER
+
+    compiled = []
+    compile_module = compiler.SourceModule
+
+    def record(source, *args, **kwargs):
+        # PyCUDA may also compile its own elementwise fill kernel here.
+        if source in (_GATHER, _KERNELS):
+            compiled.append(source)
+        return compile_module(source, *args, **kwargs)
+
+    monkeypatch.setattr(compiler, "SourceModule", record)
+    fem = rectangle(3, 2, lossy=True)
+    ports = [g.EigenmodePort(mode_solver="cpu"), g.EigenmodePort(mode_solver="cuda")]
+    with port_context(ports):
+        fem.solve(10e9, 2, mode_solver="cuda")
+        with _runtime_context():
+            fem.solve(11e9, 2, mode_solver="cuda")
+        assert compiled == [_GATHER, _KERNELS]
+    with port_context(ports):
+        fem.solve(10e9, 2, mode_solver="cuda")
+    assert compiled == [_GATHER, _KERNELS] * 2
 
 
 @pytest.mark.gpu
@@ -168,6 +223,92 @@ def test_direct_solve_all_transverse_roots():
     result = fem.solve(10e9, 4, mode_solver="cuda")
     np.testing.assert_allclose(result.beta, reference.beta, rtol=1e-7)
     assert max(result.residual) < 1e-8
+
+
+@pytest.mark.gpu
+@pytest.mark.usefixtures("aperture_context")
+@pytest.mark.parametrize("family", ["TE", "TM"])
+@pytest.mark.parametrize("cells", [12, 42])
+def test_cuda_line_modes(family, cells):
+    from gprMax.impedance_surfaces import SurfaceImpedanceModel
+
+    x = np.linspace(0, 0.2, cells + 1)
+    edges = np.column_stack((x[:-1], x[1:]))
+    mode = mode2d_geometry(f"2D {family}z")
+    for lossy in (False, True):
+        media = (epsilon_0, mu_0)
+        walls = ("pec", "pec")
+        if lossy:
+            wall = SurfaceImpedanceModel(
+                "rim", A=[[-4e9]], B=[1], C=[4e10], D=40, fit_fmin_hz=0.5e9, fit_fmax_hz=2e9
+            )
+            walls = (wall, wall)
+            media = (epsilon_0 * (2 - 0.2j), mu_0)
+        fem = LineApertureFEM(edges, media, mode, 3, walls=walls)
+        cpu = fem.solve(1e9, 4)
+        cuda = fem.solve(1e9, 4, mode_solver="cuda")
+        np.testing.assert_allclose(cuda.beta, cpu.beta, rtol=1e-8)
+        np.testing.assert_allclose(cuda.electric, cpu.electric, rtol=1e-7, atol=1e-8)
+        np.testing.assert_allclose(cuda.magnetic, cpu.magnetic, rtol=1e-7, atol=1e-8)
+        np.testing.assert_array_equal(cuda.power_valid, cpu.power_valid)
+        np.testing.assert_array_equal(cuda.mirror_parity, cpu.mirror_parity)
+        assert max(cuda.residual) < 1e-8
+
+
+@pytest.mark.gpu
+@pytest.mark.usefixtures("aperture_context")
+def test_cuda_line_keeps_lossy_surface_branch():
+    from gprMax.impedance_surfaces import SurfaceImpedanceModel
+
+    # The first root is a capacitive-rim mode. Searching only near the bulk
+    # wavenumber returns three well-converged but incorrectly numbered modes.
+    wall = SurfaceImpedanceModel("rim", A=[[-1e7]], B=[1], C=[6e10], D=7)
+    x = np.linspace(0, 0.2, 81)
+    fem = LineApertureFEM(
+        np.column_stack((x[:-1], x[1:])), (epsilon_0, mu_0), mode2d_geometry("2D TMz"), 3,
+        walls=(wall, "pec"),
+    )
+    cpu = fem.solve(1e9, 3)
+    assert cpu.beta[0].real > 500
+    cuda = fem.solve(1e9, 3, mode_solver="cuda")
+    np.testing.assert_allclose(cuda.beta, cpu.beta, rtol=1e-8)
+
+
+@pytest.mark.gpu
+@pytest.mark.usefixtures("aperture_context")
+def test_cuda_line_port_verification(tmp_path, monkeypatch):
+    pytest.importorskip("gmsh")
+    solves = []
+    solve = LineApertureFEM.solve
+
+    def record(self, *args, **kwargs):
+        solves.append((self.ndof, kwargs.get("mode_solver")))
+        return solve(self, *args, **kwargs)
+
+    monkeypatch.setattr(LineApertureFEM, "solve", record)
+    scene = g.Scene()
+    scene.add(g.OMPThreads(n=1))
+    scene.add(g.DomainMode(mode="TE"))
+    scene.add(g.TimeWindow(iterations=2))
+    guide = g.DGTDDomain(p1=(0, 0, 0), p2=(np.inf, 0.24, 0.08))
+    scene.add(guide)
+    guide.add(g.DGTDMesh(max_frequency=1e9, geometry_order=3))
+    guide.add(g.DGTDSolver(field_order=2))
+    guide.add(g.EigenmodeBand(id="band", fmin=0.8e9, fmax=1e9, points=2))
+    guide.add(g.EigenmodePort(
+        port=1, p1=(np.inf, 0.1, 0), p2=(np.inf, 0.1, 0.08), direction="+",
+        modes=1, mode_solver="cuda", verification="full", anchors=(0.9e9,),
+    ))
+    guide.add(g.EigenmodeFieldOutput(filename="guide_modes"))
+    g.run(scenes=[scene], geometry_only=True, outputfile=tmp_path / "run", log_level=40)
+    assert {backend for _, backend in solves} == {"cuda"}
+    assert len({size for size, _ in solves}) == 2
+    assert len(solves) >= 5
+    with h5py.File(tmp_path / "guide_modes.modes.h5") as output:
+        port = output["ports/1"]
+        assert port.attrs["CrossSectionModeSolver"] == "cuda"
+        assert port["verification/passed"][:].all()
+        np.testing.assert_array_equal(port["power_wave_valid"][:], True)
 
 
 @pytest.mark.gpu

@@ -122,9 +122,12 @@ def export_port_fields(objects, op, dt, output_prefix, *, preview=None):
     solved = {}
     prefix = Path(output_prefix)
     prefix.parent.mkdir(parents=True, exist_ok=True)
-    for index in sorted(selected):
-        obj = ports[index]
-        solved[index] = VectorPort(obj, None, band, op, None, None, None, dt, 0, {}, fields_only=True)
+    from .cuda_port_modes import port_context
+
+    with port_context(ports[index] for index in selected):
+        for index in sorted(selected):
+            obj = ports[index]
+            solved[index] = VectorPort(obj, None, band, op, None, None, None, dt, 0, {}, fields_only=True)
     for request in requests:
         _write(prefix.parent / (request.filename + ".modes.h5"), [solved[i] for i in (request.ports or sorted(ports))])
     for number in sorted(plotting):

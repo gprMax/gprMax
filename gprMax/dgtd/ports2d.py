@@ -143,7 +143,12 @@ def _solve_band(fem, options, band, ntrack, check_solves=0):
     if not np.isfinite(extra).all() or np.any((extra < band.fmin) | (extra > band.fmax)):
         raise ValueError("2D port anchors must lie in the measurement band")
     config = EigenmodeTrackingConfig.from_value(options.get("tracking_config"))
+    mode_solver = options.get("mode_solver", "cpu")
     count = min(ntrack + config.extra_candidates, len(fem.free))
+    if mode_solver == "cuda":
+        from .cuda_port_modes import mode_capacity
+
+        count = min(count, mode_capacity(len(fem.free)))
     if count < ntrack:
         raise ValueError("Refine the line aperture to resolve the requested mode count")
     requested = np.union1d(frequencies, extra)
@@ -159,9 +164,9 @@ def _solve_band(fem, options, band, ntrack, check_solves=0):
         budget -= 1
         if budget < 0:
             raise ValueError("2D DGTD port exceeded tracking_config.max_solves")
-        frame = fem.solve(f, count, config.residual_tolerance)
+        frame = fem.solve(f, count, config.residual_tolerance, mode_solver=mode_solver)
         if previous is not None:
-            frame = fem.track(previous, frame)
+            frame = fem.track(previous, frame, mode_solver=mode_solver)
             if frame.overlap[:ntrack].min() < config.tracking_overlap:
                 if (
                     depth >= config.max_depth
@@ -213,6 +218,7 @@ class LinePort:
             if np.any(np.diff(op.bulk.law_ids[cut.cells], axis=0)):
                 raise ValueError("Line port cuts need matching material on the two traces")
         self.fem = fem = _line_fem(trace, p)
+        self.mode_solver = p.get("mode_solver", "cpu")
         self.verification = p.get("verification", "fast")
         self.open_aperture = p.get("open_aperture", False)
         if launch is not trace and rim_keys(_rims(launch, self.open_aperture)) != rim_keys(
@@ -243,7 +249,7 @@ class LinePort:
             config = EigenmodeTrackingConfig.from_value(p.get("tracking_config"))
             for frequency in self.frequencies:
                 frame = solved[frequency]
-                info = verify_frame(checks, frame, config, selection, edge=edge)
+                info = verify_frame(checks, frame, config, selection, self.mode_solver, edge)
                 self.checks.append(info)
                 frame.power_valid[selection] &= info["passed"]
         # In TE the signed tangent reverses with the port normal. Choose
@@ -331,7 +337,21 @@ class LinePort:
 
     def write_diagnostics(self, group):
         write_verification(group, self)
+        unknowns = len(self.fem.free)
+        algorithm = "dense"
+        if self.mode_solver == "cuda":
+            from .cuda_port_modes import DIRECT_LIMIT
+
+            algorithm = (
+                "transverse-direct"
+                if unknowns <= DIRECT_LIMIT
+                else "transverse-refined-arnoldi"
+            )
         group.attrs.update(
+            CrossSectionModeSolver=self.mode_solver,
+            CrossSectionModeAlgorithm=algorithm,
+            CrossSectionUnknowns=unknowns,
+            CrossSectionTransverseUnknowns=unknowns,
             CrossSectionFEMOrder=self.element_order,
             CrossSectionGeometryOrder=self.geometry_order,
             CrossSectionElement=f"P{self.element_order} line",
@@ -393,15 +413,20 @@ class Ports2D:
         if ports:
             band = _band(bands[0], dt)
             self.frequencies = np.asarray(band.dft_frequencies)
-            for key, obj in ports.items():
-                channels = drives.get(key, ())
-                if any(d.mode not in mode_indices(obj.kwargs["modes"]) for d in channels):
-                    raise ValueError(
-                        "A 2D eigenmode excitation must select a mode included at its port"
+            from .cuda_port_modes import port_context
+
+            with port_context(ports.values()):
+                for key, obj in ports.items():
+                    channels = drives.get(key, ())
+                    if any(d.mode not in mode_indices(obj.kwargs["modes"]) for d in channels):
+                        raise ValueError(
+                            "A 2D eigenmode excitation must select a mode included at its port"
+                        )
+                    self.modal.append(
+                        LinePort(
+                            op, obj, channels, band, waveforms, dt, steps, fields_only=fields_only
+                        )
                     )
-                self.modal.append(
-                    LinePort(op, obj, channels, band, waveforms, dt, steps, fields_only=fields_only)
-                )
 
     def bind_device(self, state):
         return all(port.dft.bind_device(state) for port in self.modal)

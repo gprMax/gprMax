@@ -30,30 +30,57 @@ def test_interleaved_equal_moduli_preserve_both_polarizations():
 
 
 @pytest.mark.gpu
-@pytest.mark.parametrize("closed", [False, True])
-def test_device_block_arnoldi_relation(gpu_device, closed):
+@pytest.mark.parametrize("deflated, shape", [(0, (66, 64)), (1, (65, 64)), (2, (2, 2))])
+def test_device_block_arnoldi_relation(gpu_device, deflated, shape):
     from pycuda import driver
 
     context = driver.Device(gpu_device).make_context()
     try:
         n = 257
-        diagonal = np.ones(n) if closed else np.arange(1, n + 1) + 0.2j
+        diagonal = np.ones(n) if deflated == 2 else np.arange(1, n + 1) + 0.2j
         a = sparse.diags(diagonal, format="csc", dtype=complex)
         rows = sparse.eye(n, format="csr")
         rng = np.random.default_rng(12)
-        seeds, _ = linalg.qr(
-            rng.standard_normal((n, 2)) + 1j * rng.standard_normal((n, 2)), mode="economic"
-        )
+        initial = rng.standard_normal((n, 2)) + 1j * rng.standard_normal((n, 2))
+        if deflated == 1:
+            initial[:, 0] = np.eye(n, 1)[:, 0]  # Already invariant, second seed must keep expanding.
+        seeds, _ = linalg.qr(initial, mode="economic")
         with ShiftedSolve(a) as factor:
             basis = ArnoldiBasis(rows, factor)
             h = basis.expand(seeds.T, 64)
-            assert h.shape == ((2, 2) if closed else (66, 64))
+            assert h.shape == shape
             q = basis.q[: h.shape[0]].get().T
             np.testing.assert_allclose(q.conj().T @ q, np.eye(len(h)), atol=1e-13)
             np.testing.assert_allclose(q @ h, q[:, : h.shape[1]] / diagonal[:, None], atol=1e-13)
             _, y = _refined_ritz(h, 2)
             np.testing.assert_allclose(basis.lift(y), q[:, : h.shape[1]] @ y, atol=1e-13)
+            loads, fields = basis.recover_trials(y)
+            np.testing.assert_allclose(fields * diagonal[:, None], loads.get().T, atol=1e-13)
             del basis
     finally:
         context.pop()
         context.detach()
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("n", [24, 201])
+def test_nearest_port_roots(gpu_device, n, monkeypatch):
+    """A Yee shift can lie between the desired modes on a constrained cut."""
+    import pycuda.driver as driver
+
+    import gprMax.config as config
+    from gprMax.dgtd.cuda_port_modes import solve_port_modes
+
+    monkeypatch.setattr(config, "sim_config", None, raising=False)
+    a = sparse.diags(np.arange(1, n + 2), format="lil", dtype=complex)
+    a[-1, 10] = 2j
+    a = a.tocsc()
+    b = sparse.diags(np.r_[np.ones(n), 0.0], format="csc")
+    context = driver.Device(gpu_device).make_context()
+    try:
+        values, fields = solve_port_modes(a, b, n, 10.6, 3, 1e-8, nearest=True)
+    finally:
+        context.pop()
+        context.detach()
+    np.testing.assert_allclose(values, [11, 10, 12], atol=1e-10)
+    np.testing.assert_allclose(a @ fields, (b @ fields) * values, atol=1e-8)

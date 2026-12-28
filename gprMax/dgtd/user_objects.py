@@ -639,8 +639,6 @@ class _Region:
                 NTFFAntennaPorts,
             )
             for obj in port_objects:
-                if isinstance(obj, multi.EigenmodePort) and "mode_solver" in obj.kwargs:
-                    raise ValueError("mode_solver requires a 3D DGTD vector port")
                 if isinstance(obj, unsupported) or type(obj) in _volume_radiation():
                     raise ValueError(f"{type(obj).__name__} requires 3D DGTD")
                 if (

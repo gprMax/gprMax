@@ -60,6 +60,9 @@ class FDFD_1D_mode_solver:
     by c. ``operator_neff`` controls field reconstruction; public
     ``complex_neff`` is phase beta / k0.
 
+    ``mode_solver="cuda"`` opts into the native CUDA shift-invert solver.
+    The default is ``"cpu"``. Near-full spectra still use dense SciPy.
+
     After :meth:`solve`, ``raw_powers`` contains the complex Poynting power
     before normalization. ``forward_power_metrics`` is its real part divided
     by a positive, E/H-balanced transverse field norm; ``power_valid`` applies
@@ -106,7 +109,11 @@ class FDFD_1D_mode_solver:
         fdtd_dt=None,
         propagation_spacing=None,
         surface_boundary=None,
+        mode_solver="cpu",
     ):
+        if mode_solver not in ("cpu", "cuda"):
+            raise ValueError("FDFD mode_solver must be 'cpu' or 'cuda'")
+        self.mode_solver = mode_solver
         self.epsilon0 = config.sim_config.em_consts["e0"]
         self.mu0 = config.sim_config.em_consts["m0"]
         self.c = config.sim_config.em_consts["c"]
@@ -310,11 +317,28 @@ class FDFD_1D_mode_solver:
                 f"Not enough unconstrained scalar DOFs ({size}) to solve {self.num_modes} modes."
             )
 
+        shift = self.guess
+        if size > self.num_modes + 1 and self.num_modes > 1:
+            # A uniform TEM field can put the material shift exactly on
+            # an eigenvalue. Even a successful LU then loses accuracy in
+            # the other candidates. Test the constant field on the actual
+            # free rows, including the half-cell wall stencils.
+            eps = np.finfo(float).eps
+            scale = max(1.0, abs(shift))
+            if np.max(np.abs(reduced @ np.ones(size) - shift)) <= np.sqrt(eps) * scale:
+                # Separate the pole by about 1e-4 of the index-squared
+                # scale. Only the inverse iteration uses this shift.
+                shift -= eps**0.25 * scale
+
         if size <= self.num_modes + 1:
             values, vectors = eig(reduced.toarray())
             order = np.argsort(np.abs(values - self.guess))[: self.num_modes]
             values = values[order]
             vectors = vectors[:, order]
+        elif self.mode_solver == "cuda":
+            from .cuda_modes import solve_cuda_modes
+
+            values, vectors = solve_cuda_modes(reduced, shift, self.num_modes)
         else:
             # ARPACK otherwise creates an implicit random starting vector.
             # That makes an identical port solve depend on unrelated prior
@@ -323,18 +347,6 @@ class FDFD_1D_mode_solver:
             # Use a local deterministic vector without mutating NumPy's
             # global random state.
             v0 = np.random.default_rng(0).standard_normal(size)
-            shift = self.guess
-            if self.num_modes > 1:
-                # A uniform TEM field can put the material shift exactly on
-                # an eigenvalue. Even a successful LU then loses accuracy in
-                # the other candidates. Test the constant field on the actual
-                # free rows, including the half-cell wall stencils.
-                eps = np.finfo(float).eps
-                scale = max(1.0, abs(shift))
-                if np.max(np.abs(reduced @ np.ones(size) - shift)) <= np.sqrt(eps) * scale:
-                    # Separate the pole by about 1e-4 of the index-squared
-                    # scale. Only the inverse iteration uses this shift.
-                    shift -= eps**0.25 * scale
             try:
                 values, vectors = eigs(
                     reduced,

@@ -11,6 +11,8 @@ import numpy as np
 from scipy.constants import c
 from scipy.optimize import linear_sum_assignment
 
+from gprMax.eigenmode_tracking import field_products
+
 from .line_modes import LineApertureFEM
 from .port_projection import _TRACES
 from .vector_modes import ApertureFEM
@@ -61,13 +63,14 @@ class VerificationMesh:
 
     def compare(self, base, config, mode_solver="cpu"):
         """Measure beta drift and squared field overlap for each original mode."""
-        options = {"mode_solver": mode_solver} if isinstance(self.fem, ApertureFEM) else {}
-        trial = self.fem.solve(base.frequency, len(base.beta), config.residual_tolerance, **options)
+        trial = self.fem.solve(
+            base.frequency, len(base.beta), config.residual_tolerance, mode_solver=mode_solver
+        )
         mass = self.fem.mass if self.crop is None else self.fem.mass[self.crop]
         root = np.linalg.cholesky(mass).swapaxes(-1, -2)
         a = _features(base, self.lift, None, root)
         b = _features(trial, None, self.crop, root)
-        scores = abs(a.conj().T @ b) ** 2
+        scores = abs(field_products(a, b, mode_solver)) ** 2
         idx, other = linear_sum_assignment(-scores)
         overlap = scores[idx, other]
         beta = trial.beta[other]

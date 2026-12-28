@@ -428,6 +428,7 @@ def test_small_reduced_system_uses_dense_eigensolve():
 
 def test_sparse_eigensolve_retries_perturbed_singular_shift():
     solver = object.__new__(FDFD_2D_mode_solver)
+    solver.mode_solver = "cpu"
     solver.num_modes = 1
     solver.guess = -4.0
     matrix = diags((-4.0, -2.0, -1.0), format="csr")

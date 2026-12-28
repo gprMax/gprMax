@@ -141,7 +141,24 @@ def _span_members(reference, candidates, indices, margin):
     return selected, float(np.clip(np.min(singular) ** 2, 0.0, 1.0))
 
 
-def _assign_step(old_vectors, new_vectors, old_values, new_values, config, prediction):
+def field_products(left, right, mode_solver):
+    """Compute modal inner products, keeping small, transfer-bound banks on CPU."""
+    samples, old = left.shape
+    new = right.shape[1]
+    if (
+        mode_solver == "cuda" and min(old, new) >= 32
+        and samples * old * new >= 2**24
+        and samples <= np.iinfo(np.int32).max and old <= 65535
+    ):
+        from gprMax.dgtd.cuda_port_basis import field_products as cuda_field_products
+
+        return cuda_field_products(left, right)
+    return left.conj().T @ right
+
+
+def _assign_step(
+    old_vectors, new_vectors, old_values, new_values, config, prediction, *, mode_solver="cpu"
+):
     """Assign persistent subgroups and individual modes, with abstention."""
     count = old_vectors.shape[1]
     result = np.full(count, -1, dtype=int)
@@ -204,11 +221,10 @@ def _assign_step(old_vectors, new_vectors, old_values, new_values, config, predi
     new_remaining = np.asarray([i for i in range(len(new_values)) if i not in occupied], dtype=int)
     if not len(old_remaining) or not len(new_remaining):
         return result, scores
-    overlap = np.clip(
-        abs(old_vectors[:, old_remaining].conj().T @ new_vectors[:, new_remaining]) ** 2,
-        0.0,
-        1.0,
+    products = field_products(
+        old_vectors[:, old_remaining], new_vectors[:, new_remaining], mode_solver
     )
+    overlap = np.clip(abs(products) ** 2, 0.0, 1.0)
     drift = abs(new_values[new_remaining][None, :] - prediction[old_remaining, None])
     drift /= np.maximum(1.0, abs(old_values[old_remaining]))[:, None]
     cost = 1.0 - overlap + 0.1 * np.minimum(drift**2, 4.0)
@@ -327,6 +343,7 @@ def _recover_crossing_subspaces(solvers, frequencies, centre, impedance, config)
                     assigned, _ = _assign_step(
                         old[:, members], new[:, columns], old_values,
                         np.asarray(solver.eigenvalues)[columns], config, old_values,
+                        mode_solver=getattr(solver, "mode_solver", "cpu"),
                     )
                     continuing = any(set(members) == set(g) for g in recovered_groups[previous])
                     if np.all(assigned >= 0) and not continuing:
@@ -478,7 +495,8 @@ def track_solver_bank(owner, frequencies, solvers, mode_count):
                     )
             new_values = np.asarray(solvers[current].eigenvalues)
             assigned, score = _assign_step(
-                old_vectors, vectors[current], old_values, new_values, config, prediction
+                old_vectors, vectors[current], old_values, new_values, config, prediction,
+                mode_solver=getattr(owner, "aperture_solver", "cpu"),
             )
             assigned[(assigned >= 0) & ~valid[current][np.maximum(assigned, 0)]] = -1
             if np.any(assigned < 0):
@@ -597,6 +615,7 @@ def _refined_solver(solver, factor=2):
             fdtd_dt=solver.fdtd_dt,
             propagation_spacing=solver.propagation_spacing,
             pmc_edges=getattr(solver, "pmc_edges", ()),
+            mode_solver=solver.mode_solver,
             **values,
         )
         refined.retain_tracking_operator = True
@@ -624,6 +643,7 @@ def _refined_solver(solver, factor=2):
             guess=solver.guess,
             fdtd_dt=solver.fdtd_dt,
             propagation_spacing=solver.propagation_spacing,
+            mode_solver=solver.mode_solver,
             **values,
         )
     refined.calculate_diagnostics = True
@@ -1095,6 +1115,7 @@ def parse_port_options(tokens):
             **guide_options,
             "tracking": str,
             "verification": str,
+            "mode_solver": str,
             "residual_tolerance": float,
             "beta_drift_tolerance": float,
             "verification_overlap": float,

@@ -3077,7 +3077,8 @@ class EigenmodePort(GridUserObject):
             :class:`gprMax.EigenmodeTrackingConfig` or a mapping of its field names
             to values; omitted fields keep their defaults (default None, all
             defaults).
-        mode_solver: "cpu" (default) or "cuda" for a 3D DGTD vector port.
+        mode_solver: "cpu" (default) or "cuda" for the FDTD or DGTD aperture
+            eigenproblem. The time stepping backend is selected separately.
             The native CUDA solver uses PyCUDA and the toolkit's cuSPARSE library.
         element_order: DGTD aperture order. "auto" uses the smaller of 2 and
             the volume order. "match" uses the volume order for P1 through
@@ -3157,7 +3158,6 @@ class EigenmodePort(GridUserObject):
             "launch_offset",
             "element_order",
             "symmetry",
-            "mode_solver",
         } & self.kwargs.keys()
         if dg_options:
             raise ValueError(f"{', '.join(sorted(dg_options))} are DGTD port options")
@@ -3266,6 +3266,7 @@ class EigenmodePort(GridUserObject):
             degenerate=degenerate,
             mode_polarizations=mode_polarizations,
             allow_virtual_waveguide=self.matched is None,
+            mode_solver=self.kwargs.get("mode_solver", "cpu"),
         )
         if self.matched:
             _register_guide(grid, self.matched, self)
@@ -3593,6 +3594,7 @@ def build_eigenmode_runtime_ports(grid):
             runtime.spectral_threshold = band.spectral_threshold
             runtime.drive_specs = ()
         runtime.anchor_policy = port.anchor_policy
+        runtime.aperture_solver = port.mode_solver
         runtime.tracking = port.tracking
         runtime.verification = port.verification
         runtime.tracking_config = port.tracking_config
@@ -3639,6 +3641,7 @@ def build_passive_eigenmode_ports(grid):
         runtime = grid.eigenmodereceivers[-1]
         runtime.mode_indices = port.modes
         runtime.anchor_policy = port.anchor_policy
+        runtime.aperture_solver = port.mode_solver
         runtime.tracking = port.tracking
         runtime.verification = port.verification
         runtime.tracking_config = port.tracking_config
