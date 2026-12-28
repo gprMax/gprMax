@@ -207,10 +207,10 @@ Convergence
      - Expected input
    * - ``dft_tolerance``
      - ``1e-3``
-     - Maximum fractional change of a complex spectral amplitude between checkpoints. NTFF uses the area-weighted norm of each surface-current distribution.
+     - Maximum fractional change of a complex spectral amplitude between checkpoints. In 3D, NTFF uses the area-weighted norm of each surface-current distribution. KSIR checks each field component and its normal derivative separately.
    * - ``energy_tolerance``
      - ``1e-6``
-     - Upper bound on the ratio of current field energy to its sampled peak. The integral includes physical and auxiliary guide tetrahedra and uses the instantaneous permittivity and permeability tensors. Material, wall and circuit auxiliary-state energies are separate from this diagnostic.
+     - Upper bound on the ratio of current field energy to its sampled peak. The integral includes physical and auxiliary guide elements and uses the instantaneous permittivity and permeability. The solver reports joules in 3D and joules per metre in 2D. Material, wall and circuit auxiliary-state energies are separate from this diagnostic.
    * - ``interval``, ``consecutive``
      - One period / ``3``
      - Positive interval in seconds between checks and number of successive passing intervals.
@@ -219,7 +219,7 @@ Convergence
      - Earliest time in seconds at which a qualifying interval may start. Set this to cover the propagation delay or ring-down of interest.
    * - ``frequencies``
      - Inferred
-     - Frequencies in Hz for receivers and lumped-terminal traces. Eigenmode and NTFF monitors always use their own frequency lists. A model with only receivers or lumped ports must supply a list.
+     - Frequencies in Hz for receiver and terminal traces. Eigenmode, NTFF and KSIR monitors use their own frequency lists. A model with only receivers or lumped ports must supply a list. Explicit frequencies require a receiver or recorded terminal.
 
 Mesh, field order and CAD imports
 =================================
@@ -269,7 +269,7 @@ Use this command for native solids, STEP assemblies or a ``.geo`` file. A ``.msh
      - In increasing resolution: ``extremely_coarse``, ``extra_coarse``, ``coarser``, ``coarse``, ``normal``, ``fine``, ``finer``, ``extra_fine``, ``extremely_fine``. ``very_coarse`` and ``very_fine`` are aliases for the corresponding ``extra_`` presets.
    * - ``max_frequency``
      - Inferred
-     - Highest frequency to resolve, in Hz. By default gprMax takes the maximum of eigenmode-band limits, NTFF frequencies, explicit ``Convergence`` frequencies and four times the characteristic frequency of eligible waveforms. Set it explicitly when the model supplies none of these.
+     - Highest frequency to resolve, in Hz. By default gprMax takes the maximum of eigenmode-band limits, NTFF, KSIR, SAR and radiometry frequencies, explicit ``Convergence`` frequencies and four times the frequency of nonzero analytical waveforms. Impulses and user waveforms supply no band. Set this explicitly if no band is available.
    * - ``elements_per_wavelength``
      - Preset
      - Positive target number of bulk edges per material phase wavelength.
@@ -377,13 +377,13 @@ See :ref:`dgtd-mesh-refinement`.
      - Positive seconds. Automatic sizing uses the source timing, frequency or modal bandwidth and a propagation estimate. The pilot stops within its available record.
    * - ``indicator``
      - ``"auto"``
-     - Automatic selection uses magnetic divergence for standalone domains and field gradients for subgrids. It maps marks onto nearby open PEC edges or a closed PEC surface where available. Explicit ``"divergence"`` or ``"gradient"`` applies sizes at cell centres.
+     - In 2D the default uses peak field gradients. Any indicator places marks on adjoining wall edges when present. In 3D the default uses magnetic divergence for standalone domains and field gradients for subgrids, with projection onto nearby open PEC edges or a closed PEC surface where available. Explicit ``"divergence"`` or ``"gradient"`` keeps 3D marks at cell centres.
    * - ``fraction``
      - ``0.01``
      - Fraction of eligible pilot cells to select, in (0, 1].
    * - ``target_size``
      - ``None``
-     - Positive local size in metres. Automatic selection uses 40% of the wall target in a standalone domain and 60% in a subgrid. Subsequent automatic targets shrink by 20% per pass. The ``min_size`` floor still applies.
+     - Positive local size in metres. In 2D the first automatic target is :math:`0.7\sqrt{2A}` for the nearest original triangle of area :math:`A`. In 3D it is 40% of the wall target in a standalone domain and 60% in a subgrid. Subsequent automatic targets shrink by 20% per pass. The ``min_size`` floor still applies.
    * - ``max_work_ratio``
      - ``2.0``
      - Factor of at least one. Limits the candidate's element count, inverse fine step and estimated DG element updates per simulated second relative to the original mesh. Each limit applies separately. The estimate accounts for local strides. Meshing, pilot cost and actual elapsed time are outside this estimate.

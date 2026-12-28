@@ -2,11 +2,11 @@
 Theory of the Yee–DGTD interface
 ********************************
 
-Ampère's law on the tangential electric edges of the DG box uses the
-adjacent exterior Yee magnetic samples. Those samples, the shared
-electric edges and the tetrahedral fields normally advance on the fine clock.
-Each magnetic sample has one evolving value. The rest of the Yee
-grid advances on the host clock. The :doc:`DGTD_subgrid` guide describes
+At the boundary of a DGTD patch, Ampère's law couples the shared
+electric samples to the adjacent exterior Yee magnetic samples and
+the DG magnetic trace. These interface samples advance on the fine
+clock. The DG elements can use several local time steps. The rest of
+the Yee grid advances on the host clock. The :doc:`DGTD_subgrid` guide describes
 the geometry and the :doc:`DGTD_theory` chapter defines the nodal
 element operators.
 
@@ -46,9 +46,9 @@ magnetic rates depend on the electric field, apart from local
 conductivity and polarization terms.
 
 Local sources and loads enter the appropriate electric or magnetic
-update. The absorber behind a modal port also damps tangential jumps
-within that layer. Neither changes the set of Yee samples used at the
-six outer faces.
+update. In 3D the absorber behind a modal port also damps tangential
+jumps within that layer. Neither changes the set of Yee samples used
+at the six outer faces.
 
 Projecting the electric field and returning the magnetic current
 ================================================================
@@ -110,6 +110,33 @@ for the DG elements. The transpose of the same coupling matrix returns
 the magnetic contribution to the Yee update. Using the same intervals
 in both directions preserves the interface power balance.
 
+For a coordinate :math:`\xi\in[0,1]` along one Yee interval, the
+interpolation weights are :math:`(1-\xi,\xi)` for TM and :math:`(1)`
+for TE. Let :math:`A` be the in-plane area of a Yee cell. Before
+matching, each shared electric sample has exterior dual area
+:math:`A/2`, except at a TM corner where three exterior quarter cells
+give :math:`3A/4`. A normal TM magnetic sample on a side has area
+:math:`A/2`. In TE the axial magnetic sample lies at a cell centre.
+
+The :ref:`planar profiles <dgtd-2d-interface-matching>` use separate
+mass tables for each polarization and exterior medium. In the
+:ref:`mass notation below <dgtd-interface-matching-theory>`, TM uses
+:math:`C,M,R` and TE uses :math:`C,M,B`. The compact profile changes
+only the masses. The broadband profile also transforms the shared
+electric vector by
+
+.. math::
+
+   S = I + w D^T D ,
+
+where :math:`D` takes first differences between consecutive samples
+on the same side. TM omits pairs containing a corner vertex. TE uses
+the distinct tangential edges on each side. The transform preserves
+constant traces because :math:`D\mathbf 1=0`. Apply :math:`S^T` to
+the magnetic return before dividing by the electric mass. The
+:ref:`two-target model <dgtd-targets>` uses :math:`w=0.05`. The
+``trace_weight`` attribute of ``/dgtd/yee_storage`` records this value.
+
 Time stepping at the subgrid boundary
 =====================================
 
@@ -142,8 +169,11 @@ therefore limits the fine step using the DG Courant factor
    h_{\rm lim} = \min(h_{\rm DG}, h_\Gamma, h_{\rm port}).
 
 Here :math:`h_{\rm DG}` includes the element sizes, field order, wave
-speeds, conductivity and pole rates. The port backing limit
-:math:`h_{\rm port}` applies when a port is present. Given the host step
+speeds, conductivity and pole rates. The separate 3D port limit
+:math:`h_{\rm port}` takes the smaller of the jump-damping limit and
+the reciprocal of the largest positive backing damping rate. In 2D
+the clock uses only the element and shared-edge limits. Without a
+separate limit use :math:`h_{\rm port}=\infty`. Given the host step
 :math:`\Delta t`, the subgrid chooses equal substeps per host half step,
 
 .. math::
@@ -245,6 +275,10 @@ shared-edge step limit applies even when the filter is inactive.
 
 Matching the exterior Yee masses
 --------------------------------
+
+This section treats a three-dimensional box. The
+:ref:`planar profiles <dgtd-2d-transfer>` share the mass convention
+but use their own coefficients and a one-dimensional trace transform.
 
 Use the Yee spacing as length unit and divide each mass by its homogeneous
 full-cell value. At a flat face with exterior :math:`x<0`, the three compact rows
@@ -568,23 +602,24 @@ the damping over the field update of duration :math:`\tau` gives
 
    u_{\rm new}=\frac{(1-r\tau/2)u_{\rm old}+\tau F}{1+r\tau/2} .
 
-Each magnetic update has :math:`\tau=h/2` and the electric update
-has :math:`\tau=h`. Multiplying the difference equation by the midpoint
+For the fine group each magnetic update has :math:`\tau=h/2` and
+the electric update has :math:`\tau=h`. An electric group of stride
+:math:`s` uses :math:`\tau=sh`. Multiplying the difference equation by the midpoint
 value :math:`\bar u=(u_{\rm old}+u_{\rm new})/2` gives the local
 dissipative contribution :math:`-r\tau\bar u^2` to the change in
 :math:`u^2/2`.
 
-At the interface the exterior Yee medium is homogeneous and isotropic.
+In a homogeneous isotropic exterior the same law applies on every face.
 The same fraction of each dual volume multiplies the high-frequency
 storage, conductivity and polarization current. The rates above therefore
 apply to clipped electric edges, including those at box creases. On every
 fine tick, center electric loss on the sum of the exterior curl and DG
-return current. Center
-magnetic loss on each fine Faraday half kick. The two slow exterior impulses
+return current. Center magnetic loss on each fine Faraday half step.
+The two slow exterior impulses
 and the filtered midpoint readout add no further damping. This local
 dissipation identity does not establish stability of the full coupled scheme.
 
-For a conductive matching profile the fitted electric storage multiplies
+For a 3D conductive matching profile the fitted electric storage multiplies
 the conductivity by the same factor. The slow Yee update scales the curl
 coefficient and leaves the field decay coefficient unchanged. The
 magnetic masses stay geometric. The fitted tangential map acts on the
@@ -634,6 +669,23 @@ values per pole per shared edge, with the second slot inactive for Debye.
 The pole states advance once per fine electric step in both Verlet
 schedules. Requiring the same material law on the DG faces includes
 the pole rates in the existing DG step estimate.
+
+At a :ref:`grid-aligned layer boundary <dgtd-layers>`, each coupling
+facet lies in a single slab. Shared samples use the local staggered Yee
+material, including the host average for a tangential electric or
+normal magnetic sample on the layer plane. Clipping at a perpendicular
+patch face retains equal fractions of both adjacent slabs. For a shared
+electric edge between slabs with high-frequency relative permittivities
+:math:`\epsilon_1,\epsilon_2`, the contribution of slab :math:`i` to
+the normalized polarization forcing has weight
+
+.. math::
+
+   \frac{\epsilon_i}{\epsilon_1+\epsilon_2}.
+
+Each pole retains its own recurrence matrix. This permits different
+pole families on opposite sides of the layer plane. Layered interfaces
+use geometric masses and the unmodified trace.
 
 The host Yee recurrence still updates the ordinary exterior samples.
 At shared edges the fine solution replaces the provisional Yee electric
@@ -773,7 +825,14 @@ over these intervals. The modal drive samples its launch signal at each
 interval midpoint. An integer counter locates the substeps relative
 to the host sample time.
 
-In a modal backing PML, centered DG traces alone can excite growing
+For a planar matched guide the fill must be lossless and nondispersive.
+The solver implements the single-axis stretch :math:`1+d/s` with
+damping rate :math:`d` and Laplace variable :math:`s`. The tangential
+components acquire a local decay rate :math:`d`. The normal component
+has the factor :math:`s/(s+d)=1-d/(s+d)`, which uses one auxiliary
+state. Both use the local midpoint update on the fine tier.
+
+In a 3D modal backing PML, centered DG traces alone can excite growing
 grid modes. On faces internal to the absorbing layer and its ideal end
 and side walls, add the upwind jump penalty from :doc:`DGTD_theory`.
 This penalty depends on the field being updated. Use a trial rate to

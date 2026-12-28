@@ -17,6 +17,37 @@ ROOT = REPO / "examples" / "dgtd"
 
 
 @pytest.mark.unit
+def test_sphere_plot_checks_only_the_selected_rcs_frequency(tmp_path):
+    from examples.dgtd.pec_sphere.plot_rcs import plot_rcs
+    from examples.dgtd.pec_sphere.sampling import read_rcs
+
+    path = tmp_path / "sphere.h5"
+    with h5py.File(path, "w") as h:
+        band = h.create_group("ntff/box/frequency/band")
+        band["frequencies"] = FREQ
+        band["rcs_valid"] = np.ones(len(FREQ), dtype=bool)
+        cuts = band.create_group("far_field/cuts")
+        angle = np.deg2rad(ANGLE)
+        c, s, z = np.cos(angle), np.sin(angle), np.zeros_like(angle)
+        cuts["directions"] = np.vstack((np.column_stack((c, s, z)), np.column_stack((c, z, s))))
+        fields = cuts.create_group("fields")
+        for name in ("Etheta", "Ephi", "rcs"):
+            fields[name] = np.ones((len(FREQ), 2 * len(ANGLE)))
+        # A weak incident bin masks the normalized RCS, while raw fields remain finite.
+        band["rcs_valid"][0] = False
+        fields["rcs"][0] = np.nan
+        with pytest.raises(ValueError, match="Invalid sphere RCS"):
+            read_rcs(h)
+
+    plot_rcs(path)
+    assert (tmp_path / "rcs.png").stat().st_size > 0
+    with h5py.File(path, "r+") as h:
+        h["ntff/box/frequency/band/rcs_valid"][list(FREQ).index(3.5e9)] = False
+    with pytest.raises(ValueError, match="too weak at 3.5 GHz"):
+        plot_rcs(path)
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("p,q", [(1, 1), (2, 2), (3, 3), (4, 3)])
 def test_sphere_uses_matched_geometry_and_local_steps(p, q):
     from examples.dgtd.pec_sphere import run_dgtd as standalone

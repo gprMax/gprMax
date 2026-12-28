@@ -410,12 +410,13 @@ Shared units and defaults
   Use at least two cells along every active axis.
   If the extent rounds to a different size on a Yee grid, the settings
   warning shows the requested and realized dimensions in metres.
-* With ``Discretisation``, automatic DGTD sizing uses the normal P2
-  preset and limits element size to twice the smallest active spacing.
-  The design band also limits size in each material. A nonzero analytical
-  waveform contributes four times its frequency. When no band is available
-  a warning gives the nominal free-space frequency used for sizing.
-  Geometry remains conformal.
+* With ``Discretisation``, automatic DGTD sizing uses the ``normal`` preset
+  and limits element size to twice the smallest active spacing
+  :math:`\Delta_{\min}`. The :ref:`design band <dgtd-args-mesh>` also
+  limits size in each material. When no band is available, a warning
+  gives the nominal free-space frequency :math:`c/(10\Delta_{\min})` used
+  for sizing. An explicit ``DGTDMesh`` or an imported ``.msh`` takes
+  precedence over automatic sizing.
 * On Yee and on DGTD with a reference spacing, the default PML has ten
   cells on each active, unsymmetrized face. Without a reference spacing,
   standalone DGTD defaults to zero PML thickness. An explicit count then
@@ -583,7 +584,8 @@ even when you pass ``gpu=[0]`` to ``g.run`` for time stepping. Omit
 On a standalone Yee grid, CPU, CUDA and Metal support 2D matched guides and
 passive surface-impedance walls. A matched aperture crossing an impedance
 wall must lie on an internal plane. The wall and filling can end at that
-plane. See :ref:`sibc-pml` for the material and placement requirements.
+plane. See :ref:`virtual-waveguide` for the supported materials and
+:ref:`sibc-port-aperture` for the size of the modal window.
 
 Before switching from a legacy FDTD model, remove each separate
 ``g.VirtualWaveguide(...)`` declaration and set ``matched=True`` on the

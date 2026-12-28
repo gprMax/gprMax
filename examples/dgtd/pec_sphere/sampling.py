@@ -80,16 +80,18 @@ def read_fields(h, prefix="", *, azimuth=0, polar_angle=90):
     return e.reshape(len(FREQ), 2, len(ANGLE), 2)
 
 
-def read_rcs(h, *, azimuth=0, polar_angle=90):
+def read_rcs(h, *, azimuth=0, polar_angle=90, index=None):
+    """Validate the whole band for benchmarks or just the requested cut for plotting."""
     fields = read_fields(h, azimuth=azimuth, polar_angle=polar_angle)
     values = h["ntff/box/frequency/band/far_field/cuts/fields/rcs"][:]
-    if (
-        values.shape != (len(FREQ), 2 * len(ANGLE))
-        or not np.isfinite(values).all()
-        or np.any(values < 0)
-    ):
+    if values.shape != (len(FREQ), 2 * len(ANGLE)):
+        raise ValueError("Incomplete sphere RCS cut")
+    values = values.reshape(fields.shape[:-1])
+    if index is not None:
+        values = values[index]
+    if not np.isfinite(values).all() or np.any(values < 0):
         raise ValueError("Invalid sphere RCS cut")
-    return values.reshape(fields.shape[:-1])
+    return values
 
 
 def solve_time(folder, case):

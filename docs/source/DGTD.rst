@@ -306,11 +306,11 @@ a configuration like the following in a guide with a 0.1 m transverse span.
 .. code-block:: python
 
     domain.add(g.EigenmodePort(
-        port=1, p1=(0, 0, 0), p2=(0, 0.1, float("inf")), direction="+", modes=1,
+        port=1, p1=(0, 0, inf), p2=(0, 0.1, inf), direction="+", modes=1,
         matched={"length_cells": 24, "pml_cells": 10, "source_clearance_cells": 5},
     ))
 
-As in :doc:`DGTD`, set all guide options on ``EigenmodePort``. DGTD rejects
+Set all guide options on ``EigenmodePort``. DGTD rejects
 the separate ``VirtualWaveguide`` used in legacy FDTD models. That FDTD
 declaration will be removed in gprMax 5.0.
 
@@ -363,11 +363,12 @@ Install the Metal extra with
 ``python -m pip install -e ".[metal]"``. For either a standalone
 domain or a Yee grid containing a DGTD patch, select the device in
 ``g.run``. Leave ``DGTDSolver(backend="auto")`` at its default or set
-``backend="metal"`` explicitly.
+``backend="metal"`` explicitly. For the :ref:`buried cylinder <dgtd-ascan>`,
+replace the final ``g.run`` call with
 
 .. code-block:: python
 
-    g.run(scenes=[scene], outputfile="cylinder_tm_metal", metal=True)
+    g.run(scenes=[scene()], outputfile="cylinder_tm_metal", metal=True)
 
 Check the ``backend`` and ``field_precision`` attributes on the ``/dgtd``
 group in the output file. A Metal solve reports ``Metal`` and ``single``.
@@ -1108,22 +1109,23 @@ also selects this policy. Use one form per scene. See :ref:`shared-convergence`
 for frequency inference and the corresponding Yee outputs.
 
 The solver checks two quantities. It compares the complex DFT at successive
-checkpoints for each port wave and for the tangential currents on each NTFF
-surface. It also integrates electric and magnetic field energy over the
-tetrahedra and compares it to the highest energy observed at a checkpoint.
+checkpoints for the monitored receiver and terminal traces, port waves and
+radiation surfaces. It also integrates electric and magnetic field energy
+over the mesh and compares it to the highest energy observed at a checkpoint.
 Both ratios must meet their tolerances for the specified number of consecutive
 intervals after the drive has decayed. For dipoles and driven terminals,
 an explicit stop time delays eligibility through the gate. Otherwise
 the solver checks the applied Runge–Kutta stages and Adams–Bashforth
 intervals, including pulses between recorded samples. A requested snapshot
 delays stopping until its output time. The default check interval is one
-period of the lowest positive monitored frequency. A receiver or lumped
-terminal can specify its frequencies directly, for example
-``frequencies=(3e9, 4.5e9, 6e9)``.
+period of the lowest positive monitored frequency. For a scene with only
+receivers or lumped terminals, supply frequencies in Hz on the policy,
+for example ``scene.add(g.Convergence(frequencies=(3e9, 4.5e9, 6e9)))``.
 
 In the HDF5 file, ``Iterations`` gives the number of samples actually recorded.
 ``dgtd/convergence`` records the stop reason, requested and completed sample
-counts, checkpoint times, field energy in joules and both convergence ratios.
+counts, checkpoint times, field energy (``field_energy_J`` in 3D or
+``field_energy_J_per_m`` in 2D) and both convergence ratios.
 Port spectra and receiver histories use the completed record. A tapered NTFF
 window keeps the weights defined by the requested maximum duration. For
 bounded transients, a rectangular window makes the convergence comparison
@@ -1249,16 +1251,21 @@ mesh preset and explicit size controls on the region. For example, the
    region.add(g.DGTDSolver(mesh_refinement=True))
 
 During ``g.run``, the solver builds the requested mesh and runs a short
-P1 pilot on the ``extremely_coarse`` preset. It samples up to 33 field
-states, ranks the physical tetrahedra and uses the strongest 1% to
-set local sizes. The pilot keeps the production geometry order, CAD and
-meshing frequency, even when the production fields have higher degree.
-On a curved cell, the score uses physical volume weights for the mapped
-derivatives. Marks for a curved PEC edge or surface use the geometry
-nodes to follow the wall.
-Auxiliary guides and the main DG absorbing layers are excluded from ranking.
-A standalone pilot uses RK4. A DGTD subgrid uses LTS-Verlet on a separate
-copy of its Yee host, with the same host excitation and time step.
+P1 pilot on the ``extremely_coarse`` preset. The pilot keeps the production
+geometry order, CAD and meshing frequency. By default it selects the
+strongest 1% of eligible elements, excluding auxiliary guides and the main
+DG absorbing layers. A standalone pilot uses RK4. A DGTD subgrid uses
+LTS-Verlet on a separate copy of its Yee host, with the same host
+excitation and time step.
+
+* In 2D, the pilot tracks the peak gradient of the energy-scaled fields
+  across all pilot samples, weighted by the square root of triangle area.
+  A marked triangle at a wall places its target on the wall edge.
+* In 3D, the pilot takes the RMS of the indicator over up to 33 field
+  samples. The default indicator is magnetic divergence for a standalone
+  domain and field gradient for a subgrid. Curved cells use physical
+  volume weights for the mapped derivatives. Marks for a curved PEC
+  edge or surface use the geometry nodes to follow the wall.
 
 Gmsh regenerates the original CAD with local targets in addition to the
 requested production sizes. The solver checks the resulting element count,
@@ -1284,19 +1291,21 @@ Use a time window in seconds for equal-duration comparisons.
    region.add(g.DGTDSolver(mesh_refinement=refinement))
 
 Use this solver declaration in place of the first one. Local refinement
-requires native solids or a ``.geo`` file with a physics sizing preset.
+requires a mesh preset and geometry that Gmsh can regenerate from native
+solids, a ``.geo`` file or a STEP model.
 A fixed ``.msh`` file and CAD-only sizing cannot be refined. Geometry-only
 previews show the requested mesh before the pilot.
 
 In HDF5, ``/dgtd/mesh_refinement`` records the original mesh hash,
-tetrahedron count, smallest integration step, work limit and total
+element count, smallest integration step, work limit and total
 refinement time. Each ``pass_1``, ``pass_2``, … subgroup gives the
 acceptance decision and reason. A completed pilot records its elapsed
 wall time in ``pilot_seconds`` and stores the marked
-cell centres in ``marked_centers`` and their RMS ``scores``. The
-``targets`` dataset lists the added points as (x, y, z, size), all in
-global metres. The mesh arrays directly under ``/dgtd`` belong to the
-production solve.
+cell centres in ``marked_centers`` and their ``scores``. Each row of
+``targets`` gives the coordinates followed by the local size, all in
+metres. An xy model stores (x, y, size) and a 3D model stores
+(x, y, z, size). The mesh arrays directly under ``/dgtd`` belong to
+the production solve.
 
 .. _dgtd-mpi:
 
@@ -3219,8 +3228,11 @@ magnetic half-step. For the axial electric drive the same amplitude works
 on both grids. The axial magnetic Yee dipole moment is the integrated DG
 strength multiplied by the invariant cell spacing.
 
-The reference is the standalone DGTD echo with the ``fine`` mesh preset,
-P3 fields, Q3 geometry and adaptive mesh refinement. The comparison reports
+The script extends the 3 ns demonstration to 4.6 ns and uses the ``fine``
+mesh preset for the standalone reference. It keeps P3 fields, Q3 geometry
+and adaptive mesh refinement. In TE the physical source and receiver
+positions move by 2.5 mm along both x and y to align with the 5 mm grid's
+cell centres. The comparison reports
 relative L2 differences for 1 mm FDTD, 5 mm FDTD and the 5 mm Yee grid with
 a P2 Q2 DGTD subgrid. The difference plots use the peak absolute reference
 echo for each polarization. The analytic infinite-cylinder test in
@@ -3800,6 +3812,10 @@ quadratic Nédélec fields and cubic geometry. A boundary mode analysis
 at 6 GHz supplies the fundamental TEM mode of the coax to its Numeric
 waveguide port. The gprMax solvers compute their own port modes.
 gprMax FDTD maps the same conductor dimensions to a 0.5 mm Yee grid.
+The FDTD comparison drivers for the monopole, patch and horn retain
+:ref:`the legacy guide declaration <legacy-virtual-waveguide>` to reproduce
+the archived reference models. For a new model, use ``matched=True``
+on ``EigenmodePort``.
 The Yee driver uses 1–18 GHz for automatic tracking. A mode ambiguity
 below 1 GHz can then be trimmed from the lower spectral guard while
 retaining broadband coverage of every comparison frequency.
@@ -3956,8 +3972,9 @@ On Apple Silicon, run the standalone and embedded DGTD horns with Metal.
 The standalone and embedded models fit the PEC walls with Gmsh triangles.
 The embedded model couples the DG air box to a 2 mm Yee host. The full Yee
 reference uses 0.635 × 0.635 × 1 mm cells and a staircase flare. Its open
-aperture at the last axial cell is 41.91 × 31.75 mm. The matched port
-also clears the feed-width column behind the port. In the DG and FEM models
+aperture at the last axial cell is 41.91 × 31.75 mm. Its legacy
+``VirtualWaveguide`` clears the feed-width column behind the port.
+In the DG and FEM models
 the finite feed has a PEC back and exterior air behind it. These differences
 matter when comparing a deep reflection minimum or a rear radiation null.
 

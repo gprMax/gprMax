@@ -19,12 +19,12 @@ def plot_rcs(filename):
     """Read the two principal cuts for the default +x incidence and z polarisation."""
     index = list(FREQ).index(3.5e9)
     with h5py.File(filename) as h:
-        cuts = read_rcs(h)[index]
         band = h["ntff/box/frequency/band"]
         for group in (band, band["far_field/cuts"], band["far_field/cuts/fields"]):
             for key in ("rcs_valid", "incident_power_valid"):
                 if key in group and not np.all(group[key][index]):
                     raise ValueError("The incident wave is too weak at 3.5 GHz for a valid cut")
+        cuts = read_rcs(h, index=index)
 
     fig, axes = plt.subplots(1, 2, figsize=(9, 3.7), layout="constrained", sharey=True)
     for ax, data, plane, polarisation in zip(

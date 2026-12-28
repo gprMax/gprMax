@@ -317,10 +317,12 @@ constraints still apply, and the complete coupled spectrum also depends
 on the material laws and the time partition.
 
 Local AB3 assigns a stride :math:`s\in\{1,2,4,8\}` to each element,
-limited by the requested number of levels and its step estimate. Let
-:math:`S` denote the largest stride actually used. The first :math:`2S`
-fine steps use RK4. Each level saves its own history every :math:`sh`,
-so all levels have three equally spaced field samples when AB3 begins.
+limited by the requested number of levels and its step estimate. The 3D
+solver starts with :math:`2S` RK4 fine steps, where :math:`S` is the
+largest stride actually used. The standalone 2D solver uses RK4 for the
+first two output intervals, even if the slowest level is empty. Each
+level saves its own history every :math:`sh`, so all levels have three
+equally spaced field samples when AB3 begins.
 
 Consider a face whose slower trace has samples
 :math:`U_0,U_{-1},U_{-2}` spaced by :math:`sh`. For a step ratio
@@ -391,25 +393,31 @@ Convergence of a pulsed response
 
 At a checkpoint the standalone solver integrates the instantaneous field energy
 using the same nodal basis as the Maxwell update. If :math:`u_{K,c}` contains
-the nodal values of field component :math:`c` on tetrahedron :math:`K`, then
+the nodal values of field component :math:`c` on element :math:`K`, then
 
 .. math::
 
-   W = \tfrac12 \sum_{K,c} |\det J_K|\, m_{K,c}\,
-            u_{K,c}^{T} M_{\mathrm{ref}} u_{K,c}.
+   W = \tfrac12 \sum_{K,c} m_{K,c}\, u_{K,c}^{T} M_K u_{K,c},
+   \qquad (M_K)_{ij} = \int_{\widehat K}
+      \ell_i\ell_j\,|\det J_K|\,d\boldsymbol\xi .
 
-Here :math:`M_{\mathrm{ref}}` is the reference tetrahedron mass matrix and
-:math:`m_{K,c}` is the instantaneous directional permittivity or permeability.
-The sum includes the absorber and virtual feed elements. For a dispersive
-material this quantity measures the field contribution to energy.
+Here :math:`m_{K,c}` is the instantaneous directional permittivity or
+permeability. On an affine element the physical mass matrix reduces to
+:math:`M_K=|\det J_K|M_{\mathrm{ref}}`. On a curved element the Jacobian
+varies across the element and enters the mass integration. The sum
+includes the absorber and virtual feed elements. A triangle mesh gives
+energy per unit length along the invariant axis. For a dispersive material
+this quantity measures the field contribution to energy.
 
 For a monitored complex spectrum :math:`F_j(f)` at checkpoint :math:`j`,
 the solver compares the norm of :math:`F_j-F_{j-1}` with the larger of the
 two spectral norms at the same frequency. A relative floor of :math:`10^{-12}`
-of the channel's band peak regularizes spectral nulls. Eigenmode ports use
-incident and outgoing waves. NTFF surfaces use the area-weighted spatial
-norm of each tangential equivalent-current distribution. The solver takes
-the largest fractional change over channels and frequencies. A check passes
+of the channel's band peak regularizes spectral nulls. The solver checks
+receiver and terminal traces and the incident and outgoing waves at
+eigenmode ports. In 3D, NTFF uses the area-weighted spatial norm of each
+tangential equivalent-current distribution. KSIR checks each field
+component and its normal derivative separately on the surface. The solver
+takes the largest fractional change over channels and frequencies. A check passes
 when this change and :math:`W_j/\max_{k\le j}W_k` both meet their tolerances.
 A sequence of passing checks terminates the solve after the excitation
 has decayed. See :doc:`DGTD` for the stopping policy and HDF5 diagnostics.

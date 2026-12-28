@@ -373,7 +373,7 @@ same soil as the host before placing either object. See
 
 Place all four sides on Yee grid lines. The adjacent DG elements and
 exterior Yee halo must agree locally. Use a passive isotropic medium or
-:ref:`two layers separated by a grid line <dgtd-layers>`. The host owns the
+:ref:`layers separated by parallel grid lines <dgtd-layers>`. The host owns the
 outer PML and the sampling clock. Both ``verlet`` and ``lts-verlet`` use a
 centered interior flux and alternating interface traces. The default is
 ``lts-verlet``. For TM the electric trace is linear between Yee endpoints.
@@ -403,7 +403,7 @@ chooses a :ref:`common profile for all shots <dgtd-scan>`.
      - Correction
    * - ``"broadband"``
      - 4
-     - Adjust the Yee masses and couple neighboring electric traces along each side.
+     - Adjust the Yee masses and couple neighbouring electric traces along each side.
    * - ``"compact"``
      - 3
      - Adjust the Yee masses.
@@ -552,9 +552,9 @@ Interface checks
 * Split the DG boundary at the plane. Each coupling triangle or edge
   must lie in one layer and its element must match the local host
   material. Other mesh vertices can be independent of the host grid.
-* Use automatic selection or ``interface_matching="none"``. Both use
-  geometric Whitney coupling. The fitted homogeneous profiles cannot
-  cross a material boundary.
+* Use ``"auto"``, ``"auto-scan"`` or ``"none"`` for ``interface_matching``.
+  All three select geometric Whitney coupling here. The fitted homogeneous
+  profiles cannot cross a material boundary.
 
 Shared samples use the local Yee material. At the plane, tangential
 electric and normal magnetic samples use the host's mixed material,
@@ -581,10 +581,11 @@ Time steps and field order
 ==========================
 
 The :ref:`first model <dgtd-targets>` uses the default full host Courant step.
-The DG solver has its own stability estimate, scaled by ``DGTDSolver(courant=...)`` (default
-0.75). It takes an integer number of fine substeps in each Yee half
-step. Smaller tetrahedra, a higher polynomial order, port backing or
-faster material response can increase that count. On curved tetrahedra
+The DG solver scales its own stability estimate by the ``courant`` argument
+of ``DGTDSolver`` (default 0.75). It takes an integer number of fine
+substeps in each Yee half step. Smaller elements, a higher polynomial
+order, port backing or faster material response can increase that count.
+On curved tetrahedra
 the empirical :ref:`wave step estimate <dgtd-curved-cfl>` also accounts
 for increases in the trace and gradient bounds. Choose P1 through P4
 with ``field_order``. The default is P2.
@@ -594,18 +595,20 @@ oscillate. For example, a high-permittivity dielectric can slow waves
 inside the box while the surrounding Yee cells remain in vacuum. In
 that case the edge limit can require extra substeps. The ``/dgtd``
 attributes ``edge_dt_limit`` and ``element_dt_limit`` give the interface
-and minimum tetrahedral limits in seconds. The actual
+and minimum element limits in seconds. The actual
 substep ``dt`` can be shorter to satisfy the other limits and divide
 the Yee half step evenly.
 
 ``DGTDSolver(time_integrator="auto")`` selects local time stepping with
 Störmer–Verlet (``"lts-verlet"``) for every DGTD subgrid. For a uniform
 DG step, select ``"verlet"``. Both methods support all interface matching
-profiles and the same materials, sources, ports, walls and monitors. Both use the
-Whitney trace and alternating flux on all six box faces. The
-interior DG flux is centered, with local jump damping inside a modal
-port's backing PML. The main grid controls the run duration through
-``TimeWindow``.
+profiles and the same materials, sources, ports, walls and monitors.
+Both use alternating fluxes on the four sides of a planar patch or the
+six faces of a box. The interior DG flux is centred. In 3D a modal
+port's backing PML adds local jump damping. A :ref:`planar matched
+port <dgtd-2d>` uses a lossless, nondispersive guide fill with the
+port line inside the patch. The main grid controls the run duration
+through ``TimeWindow``.
 
 The following declaration makes the subgrid defaults explicit.
 
@@ -628,13 +631,14 @@ Each terminal, including a hard source or a
 rational load, keeps its whole gap on the fine step. Both sides of a
 local plane-wave sheet also use the fine step. A modal port keeps its
 backing and reference plane on this step. The solver includes the face
-neighbors of magnetic loss, impedance walls and port backings in the
+neighbours of magnetic loss, impedance walls and port backings in the
 fine group so each magnetic history advances exactly once per update.
 
-Check ``/dgtd/element_time_stride`` for each tetrahedron's electric
-step multiplier. The ``lts_levels`` attribute gives the configured
-limit and ``slow_tetrahedra`` counts entries greater than one. Some
-levels may be empty. The solver rounds the fine step count per Yee
+For LTS-Verlet, ``/dgtd/element_time_stride`` gives each element's
+electric step multiplier. The ``lts_levels`` attribute gives the configured
+limit. The number of elements with a multiplier greater than one is
+``slow_triangles`` in 2D and ``slow_tetrahedra`` in 3D. Some levels
+may be empty. The solver rounds the fine step count per Yee
 half step up to a multiple of the largest active stride. With only
 one group the solver uses ordinary Verlet. Neighbor updates and this
 rounding can cost more than the larger steps save. Compare accuracy
@@ -687,16 +691,20 @@ Read the individual dataset's ``SampleInterval`` and ``TimeSampleOffset``
 when comparing traces. See :ref:`dgtd-coupled-scan` for both receivers
 in one model.
 
-The ``coupling`` and ``time_integrator`` attributes read
-``"dgtd_subgrid"`` and ``"lts-verlet"``. The attribute ``dt`` on the
-file gives the Yee step. On ``/dgtd`` both ``dt`` and ``integration_dt``
-give the fine DG step. The other interface attributes record
+In the :ref:`two-target example <dgtd-targets>` the ``/dgtd`` attributes
+``coupling`` and ``time_integrator`` read ``"dgtd_subgrid"`` and
+``"lts-verlet"``. The file's ``dt`` gives the Yee step. On ``/dgtd`` both
+``dt`` and ``integration_dt`` give the fine DG step. The interface records
 ``interior_flux="centered"``, ``interface_flux="alternating"``,
-``interface_time="symmetric"`` and ``yee_trace="transverse-whitney"`` for
-the default 3D configuration. The ``/dgtd`` attributes ``yee_electric_loss_rate`` and
+``interface_time="symmetric"`` and ``yee_trace="linear"`` for TM.
+TE uses ``"constant"``. In 3D the trace is ``"whitney"`` or
+``"transverse-whitney"`` depending on the selected matching profile.
+
+The ``/dgtd`` attributes ``yee_electric_loss_rate`` and
 ``yee_magnetic_loss_rate`` give the interface damping rates in inverse seconds.
-``yee_electric_poles`` counts the electric polarization poles per shared
-edge. The material parameters appear in ``constitutive_axes_xyz``.
+``yee_electric_poles`` gives the largest number of electric polarization
+poles on any shared edge. The material parameters appear in
+``constitutive_axes_xyz``.
 
 Add a ``HertzianDipole`` or ``MagneticDipole`` to the subgrid to drive
 the DG fields at a point. See :ref:`dgtd-point-dipoles` for the source units
@@ -990,10 +998,12 @@ the near patch, 0.90 ns in the far patch and 1.06 ns at the Yee receiver.
 Place a shallow cylinder below an air–soil boundary
 ----------------------------------------------------
 
-Use a 160 mm cube of air with a 5 mm Yee lattice. The soil surface
-is at 80 mm, on plane 16. The patch spans 60 to 100 mm along each
-axis, so the surface passes through the middle of the patch. The
-:ref:`layer checks <dgtd-layers>` apply to both media.
+The 3D version uses a 160 mm cube with a 5 mm Yee lattice. The soil
+fills the lower half up to y = 80 mm, on plane 16. The patch spans
+60 to 100 mm along each axis, so the surface passes through its centre.
+The TM and TE versions use the same cross-section in the x–y plane
+and extend the cylinder along z. The :ref:`layer checks <dgtd-layers>`
+apply to both media.
 
 .. code-block:: python
 
@@ -1016,14 +1026,20 @@ with the cylinder omitted to isolate the effects of the interface.
 
    python -m examples.dgtd_subgrid.layers.dgtd_layers --mode TM --empty
    python -m examples.dgtd_subgrid.layers.dgtd_layers --mode TM --empty --yee
-   python -m examples.dgtd_subgrid.layers.dgtd_layers --mode TE
-   python -m examples.dgtd_subgrid.layers.dgtd_layers --mode 3D
+   python -m examples.dgtd_subgrid.layers.dgtd_layers --mode TM
+   python -m examples.dgtd_subgrid.layers.dgtd_layers --mode TM --yee
 
-The first receiver records the transmitted pulse in soil and the second
-records the field in air on the source side. Compare the same component
-and time samples in both runs. With the target present, a voxelized
-reference cylinder can differ appreciably from the meshed one. Check
-convergence before interpreting the scattered field.
+The first receiver records the transmitted pulse in soil. The peak
+absolute ``rxs/rx1/Ez`` fell from about 1,275 V/m in
+``coupled_TM_layers.h5`` to 502 V/m in ``coupled_TM_target.h5``.
+At the second receiver in air, subtract the empty trace from the
+target trace to isolate the cylinder response. Use the corresponding
+Yee control for ``yee_TM_target.h5``. A 5 mm grid represents the
+10 mm diameter with just two cells, so check mesh convergence before
+interpreting differences between the two echoes.
+
+Replace ``--mode TM`` with ``--mode TE`` to record ``Hz`` or with
+``--mode 3D`` to model a finite cylinder and record ``Ez``.
 
 .. _dgtd-subgrid-cad:
 
@@ -1078,10 +1094,16 @@ host sampling interval.
        print(dg.attrs["interface_matching"], dg.attrs["interface_matching_reason"])
        print(dg.attrs["interface_matching_rows"], dg.attrs["phase_correction"])
        print(dg.attrs["tetrahedra"], dg.attrs["substeps_per_half_step"])
-       inside = dg["rxs/rx1/Ez"][:]
-       transmitted = out["rxs/rx1/Ez"][:]
-       time_ns = np.arange(len(inside)) * out.attrs["dt"] * 1e9
-       print(time_ns.shape, inside.shape, transmitted.shape)
+       for field in (dg["rxs/rx1/Ez"], out["rxs/rx1/Ez"]):
+           peak = np.argmax(np.abs(field[:]))
+           time = field.attrs["TimeSampleOffset"] + peak * field.attrs["SampleInterval"]
+           print(field.name, abs(field[peak]), "V/m at", time * 1e9, "ns")
+
+With automatic matching, the internal and downstream probes reach
+their largest absolute fields at about 0.28 ns and 0.35 ns. Compare
+``sphere.h5`` with ``sphere_unmatched.h5`` and ``sphere_phase.h5`` to
+see how the coupling changes the transmitted pulse. Compare only
+``sphere.h5`` and ``sphere_lossy.h5`` to isolate the effect of conductivity.
 
 Inspect the imported mesh
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
