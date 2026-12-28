@@ -1,5 +1,7 @@
 """Complex sparse shift-invert solves on a PyCUDA context."""
 
+import ctypes as ct
+
 import numpy as np
 import pytest
 from scipy import sparse
@@ -25,6 +27,15 @@ def cuda(gpu_device):
 def test_shifted_solve_pivoting_and_phase(cuda, monkeypatch):
     from pycuda import driver
 
+    lib = cuda_port_sparse._cusparse()
+    solve = lib.cusparseSpSV_solve
+
+    def checked_solve(handle, op, alpha, *args):
+        # Catch an unaligned host double2 before it faults inside Windows cuSPARSE.
+        assert ct.cast(alpha, ct.c_void_p).value % 16 == 0
+        return solve(handle, op, alpha, *args)
+
+    monkeypatch.setattr(lib, "cusparseSpSV_solve", checked_solve)
     rng = np.random.default_rng(102)
     n = 257  # Include a partial CUDA block.
     matrix = sparse.diags(
