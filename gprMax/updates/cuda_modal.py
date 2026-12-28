@@ -11,13 +11,18 @@ from .modal_geometry import aperture_copies, dispersive_rows, modal_rows as moda
 
 _KERNELS = Template(
     """
-__global__ void modal_delta(int count, int basis_offset, $REAL envelope,
+__global__ void modal_delta(int count, int stride, int bases, $REAL amplitude, const $REAL *weights,
                             const int2 *rows, const $REAL *scale,
                             const $REAL *profiles, $REAL *delta_e) {
     $CUDA_IDX
     if (i >= count) return;
     int2 row = rows[i];
-    delta_e[row.x] += scale[i] * envelope * profiles[basis_offset + row.y];
+    $REAL delta = delta_e[row.x];
+    for (int b = 0; b < bases; ++b) {
+        $REAL envelope = weights ? weights[b] : amplitude;
+        if (envelope != 0) delta += scale[i] * envelope * profiles[b * stride + row.y];
+    }
+    delta_e[row.x] = delta;
 }
 
 __global__ void aperture_copy(int count, const size_t *rows,
@@ -61,17 +66,19 @@ class ModalCorrections:
         for source, (rows, scale) in projections.items():
             rows[:, 0] = slots[rows[:, 0]]
             self.sources[source] = upload(rows), upload(scale)
-        self.kernel = _kernel(updates, "modal_delta", "ii" + updates.grid.Ex.dtype.char + "PPPP")
+        self.kernel = _kernel(updates, "modal_delta", "iii" + updates.grid.Ex.dtype.char + "PPPPP")
 
-    def add(self, source, basis_offset, envelope):
+    def add(self, source, stride, bases, amplitude, weights):
         if source not in self.sources:
             return
         rows, scale = self.sources[source]
         _launch(
             self.kernel,
             scale.size,
-            basis_offset,
-            envelope,
+            stride,
+            bases,
+            amplitude,
+            weights,
             rows.gpudata,
             scale.gpudata,
             source.device_magnetic_profiles.gpudata,

@@ -29,6 +29,7 @@ from numpy.testing import assert_allclose
 
 import gprMax
 import gprMax.config as config
+from gprMax import eigenmode_device
 from gprMax.cuda_opencl import knl_eigenmode, knl_virtual_waveguide
 from gprMax.eigenmode_config import VirtualWaveguideSpec
 from gprMax.eigenmode_ports import DFT_PHASE_REANCHOR_INTERVAL
@@ -286,7 +287,59 @@ def _broadband_virtual_waveguide_scene():
     return scene
 
 
-def _long_broadband_virtual_waveguide_scene():
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_cuda_modal_envelope_budget(dtype):
+    # 80 real profile bases, with both E and H, fit in a single transfer.
+    shape = eigenmode_device._cuda_envelope_shape(SimpleNamespace(shape=(40, 2, 2121)), dtype)
+    assert shape == (2121, 2, 2, 40)
+    long = eigenmode_device._cuda_envelope_shape(SimpleNamespace(shape=(64, 2, 1_000_000)), dtype)
+    assert np.prod(long) * np.dtype(dtype).itemsize <= eigenmode_device._CUDA_ENVELOPE_BYTES
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_cuda_modal_envelope_blocks(gpu_device, monkeypatch, dtype):
+    """Check gated, out-of-order and partial-block reads of both drive rows."""
+    from pycuda import driver
+
+    values = np.arange(3 * 2 * 11, dtype=dtype).reshape(3, 2, 11)
+    source = SimpleNamespace(
+        broadband_e_envelopes=values,
+        broadband_h_envelopes=-values - 1,
+        _source_is_active=lambda time: 1.0 <= time <= 4.5,
+    )
+    row_bytes = 2 * 6 * values.itemsize
+    monkeypatch.setattr(eigenmode_device, "_CUDA_ENVELOPE_BYTES", 3 * row_bytes + 1)
+    starts = []
+    upload = eigenmode_device._CUDAEnvelopes._upload
+
+    def record(block, source, first):
+        starts.append(first)
+        upload(block, source, first)
+
+    monkeypatch.setattr(eigenmode_device._CUDAEnvelopes, "_upload", record)
+    context = driver.Device(gpu_device).make_context()
+    try:
+        envelopes = eigenmode_device._CUDAEnvelopes(source, dtype)
+        assert envelopes.device.nbytes == 3 * row_bytes
+        actual = np.empty(6, dtype=dtype)
+        for i in (*range(12), 3, 2, 9):
+            for magnetic in (False, True):
+                pointer = envelopes.weights(source, i, magnetic, 0.5)
+                if not 2 <= i <= 9:
+                    assert pointer is None
+                    continue
+                driver.memcpy_dtoh(actual, pointer)
+                expected = values if magnetic else source.broadband_h_envelopes
+                np.testing.assert_array_equal(actual, expected[:, :, i].T.ravel())
+        assert starts == [0, 3, 6, 9, 3, 0, 9]
+        del envelopes
+    finally:
+        context.pop()
+        context.detach()
+
+
+def _long_broadband_virtual_waveguide_scene(mode_solver="cpu"):
     """Broadband case that runs past the DFT phase re-anchors at 1024 and 2048.
 
     The automatic band transitions give a pulse that has decayed long before
@@ -302,6 +355,10 @@ def _long_broadband_virtual_waveguide_scene():
     )
     time_window.time = None
     time_window.iterations = 2600
+    # Both modes share the same frequencies. On CUDA each channel updates
+    # its own phase accumulator and both must reset at the same iteration.
+    port = next(obj for obj in scene.grid_objects if isinstance(obj, gprMax.EigenmodePort))
+    port.kwargs.update(modes=(1, 2), mode_solver=mode_solver)
     band = next(obj for obj in scene.grid_objects if isinstance(obj, gprMax.EigenmodeBand))
     band.kwargs["transition"] = 1e9
     return scene
@@ -424,6 +481,9 @@ def test_device_virtual_waveguide_matches_cpu_across_phase_reanchors(
     tmp_path, request, monkeypatch, backend
 ):
     device_options, device_precision = _device_options(request, backend)
+    if backend == "cuda":
+        # Force multiple envelope transfers around both phase re-anchors.
+        monkeypatch.setattr(eigenmode_device, "_CUDA_ENVELOPE_BYTES", 4096)
     updates_module = {"cuda": cuda_updates, "opencl": opencl_updates, "metal": metal_updates}[
         backend
     ]
@@ -459,8 +519,9 @@ def test_device_virtual_waveguide_matches_cpu_across_phase_reanchors(
         hide_progress_bars=True,
         log_level=30,
     )
+    mode_solver = "cuda" if backend == "cuda" else "cpu"
     gprMax.run(
-        scenes=[_long_broadband_virtual_waveguide_scene()],
+        scenes=[_long_broadband_virtual_waveguide_scene(mode_solver)],
         outputfile=device_path,
         gpu_precision=device_precision,
         hide_progress_bars=True,
@@ -470,6 +531,8 @@ def test_device_virtual_waveguide_matches_cpu_across_phase_reanchors(
 
     assert reanchored_at == [1024, 2048]
     assert in_flight == [0, 0]
+    with h5py.File(device_path.with_suffix(".h5")) as output:
+        assert output["eigenmode_ports/port1"].attrs["CrossSectionModeSolver"] == mode_solver
     cpu = _port_results(cpu_path)
     device = _port_results(device_path)
     incident_scale = max(float(np.max(np.abs(cpu["incident"]))), 1e-20)

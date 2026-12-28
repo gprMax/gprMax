@@ -24,6 +24,56 @@ import numpy as np
 from gprMax import config
 from gprMax.eigenmode_ports import DFT_PHASE_REANCHOR_INTERVAL, _dft_phase_at_time
 
+# Budget per driven source, including both the E and H quadratures.
+_CUDA_ENVELOPE_BYTES = 8 << 20
+
+
+def _cuda_envelope_shape(values, dtype):
+    anchors, quadratures, samples = values.shape
+    row_bytes = 2 * anchors * quadratures * np.dtype(dtype).itemsize
+    rows = min(samples, max(1, _CUDA_ENVELOPE_BYTES // row_bytes))
+    return rows, 2, quadratures, anchors
+
+
+class _CUDAEnvelopes:
+    """Contiguous pairs of E and H profile weights, shared by both Yee updates."""
+
+    def __init__(self, source, dtype):
+        from pycuda import gpuarray
+
+        values = source.broadband_e_envelopes
+        if values.shape != source.broadband_h_envelopes.shape or values.shape[1] != 2:
+            raise ValueError("Broadband eigenmode E and H envelopes must have matching I/Q rows")
+        self.steps = values.shape[2]
+        self.bases = 2 * values.shape[0]
+        shape = _cuda_envelope_shape(values, dtype)
+        self.device = gpuarray.empty(shape, dtype)
+        self.rows = shape[0]
+        self.first = -self.rows
+        if self.rows == self.steps:
+            self._upload(source, 0)
+
+    def _upload(self, source, first):
+        stop = min(first + self.rows, self.steps)
+        block = self.device[:stop - first]
+        # Each launch walks quadrature first, then anchor, matching the order
+        # of eigenmode_source_profiles. Never transpose the entire long run.
+        packed = np.empty(block.shape, block.dtype)
+        packed[:, 0] = source.broadband_e_envelopes[:, :, first:stop].transpose(2, 1, 0)
+        packed[:, 1] = source.broadband_h_envelopes[:, :, first:stop].transpose(2, 1, 0)
+        block.set(packed)
+        self.first = first
+
+    def weights(self, source, iteration, magnetic, dt):
+        if not 0 <= iteration < self.steps or not source._source_is_active(iteration * dt):
+            return None
+        if not self.first <= iteration < self.first + self.rows:
+            self._upload(source, iteration - iteration % self.rows)
+        offset = (iteration - self.first) * self.device.strides[0]
+        # Magnetic updates use incident E. Electric updates and the modal
+        # surface-impedance correction use the same incident H row.
+        return int(self.device.gpudata) + offset + (0 if magnetic else self.device.strides[1])
+
 
 def _padded_components(components, nu, nv, dtype):
     result = np.zeros((3, nu + 1, nv + 1), dtype=dtype)
@@ -123,6 +173,10 @@ def prepare_device_eigenmode_source(source, backend, *, queue=None, dev=None):
     )
     source.device_electric_profiles = uploaded["electric"]
     source.device_magnetic_profiles = uploaded["magnetic"]
+    if backend == "cuda":
+        source.device_envelopes = (
+            _CUDAEnvelopes(source, electric.dtype) if source.broadband_e_envelopes is not None else None
+        )
 
 
 def prepare_device_eigenmode_monitor(monitor, backend, *, queue=None, dev=None):
@@ -140,6 +194,11 @@ def prepare_device_eigenmode_monitor(monitor, backend, *, queue=None, dev=None):
         "electric_dft": monitor.electric_dft,
         "magnetic_dft": monitor.magnetic_dft,
     }
+    if backend == "cuda":
+        # Independent frequency/mode blocks each own their phase accumulator.
+        # Sharing a writable phase across mode blocks would race.
+        for name in ("electric_phase", "magnetic_phase"):
+            complex_arrays[name] = np.repeat(complex_arrays[name], monitor.electric_dft.shape[1])
     if max(np.asarray(values).size for values in complex_arrays.values()) > np.iinfo(np.int32).max:
         raise ValueError("Eigenmode monitor arrays exceed the signed 32-bit index range.")
     arrays = {}
@@ -224,6 +283,10 @@ def reanchor_device_eigenmode_monitor(monitor, grid, backend):
         (monitor._next_iteration + 0.5) * grid.dt,
         monitor.magnetic_phase.dtype,
     )
+    if backend == "cuda":
+        modes = monitor.electric_dft.shape[1]
+        electric = np.repeat(electric, modes)
+        magnetic = np.repeat(magnetic, modes)
     arrays = monitor.device_arrays
     _replace_device_array(
         arrays["electric_phase_real"], np.asarray(electric.real, dtype=dtype), backend

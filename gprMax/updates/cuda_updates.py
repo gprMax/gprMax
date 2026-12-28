@@ -544,6 +544,16 @@ class CUDAUpdates(Updates[CUDAGrid]):
         self.grid.htod_mat_coeff_arrays()
         for source in self.grid.eigenmodesources:
             prepare_device_eigenmode_source(source, "cuda")
+        # Adaptive anchor counts are known only after the grid memory estimate.
+        blocks = [
+            s.device_envelopes.device.nbytes
+            for s in self.grid.eigenmodesources if s.device_envelopes is not None
+        ]
+        if blocks:
+            logger.info(
+                "[%s] Broadband modal envelopes use %s on CUDA and up to %s for host staging.",
+                self.grid.name, humanize.naturalsize(sum(blocks)), humanize.naturalsize(max(blocks)),
+            )
         self.eigenmode_tpb = (128, 1, 1)
         magnetic = self._build_knl(
             knl_eigenmode.update_eigenmode_magnetic,
@@ -559,12 +569,15 @@ class CUDAUpdates(Updates[CUDAGrid]):
         )
         module = self.source_module(electric, options=config.sim_config.devices["nvcc_opts"])
         self.update_eigenmode_electric_dev = module.get_function("update_eigenmode_electric")
+        for kernel in (self.update_eigenmode_magnetic_dev, self.update_eigenmode_electric_dev):
+            kernel.prepare("i" * 9 + self.grid.Ex.dtype.char + "P" * 7)
 
     def _set_eigenmode_monitor_knl(self):
         """Upload modal projection bases and compile the DFT kernel."""
 
         for monitor in self.grid.eigenmodeports:
             prepare_device_eigenmode_monitor(monitor, "cuda")
+            monitor.cuda_dft_args = self._eigenmode_dft_arguments(monitor)
         source = self._build_knl(
             knl_eigenmode.accumulate_eigenmode_dft,
             self.subs_name_args,
@@ -572,6 +585,41 @@ class CUDAUpdates(Updates[CUDAGrid]):
         )
         module = self.source_module(source, options=config.sim_config.devices["nvcc_opts"])
         self.accumulate_eigenmode_dft_dev = module.get_function("accumulate_eigenmode_dft")
+        self.accumulate_eigenmode_dft_dev.prepare(
+            "i" * 10 + self.grid.Ex.dtype.char * 2 + "i" + "P" * 24
+        )
+
+    def _eigenmode_dft_arguments(self, monitor):
+        """Bind one launch per aperture. All pointers remain valid for this run."""
+        owner = monitor.owner
+        nf, nm = monitor.electric_dft.shape
+        arrays = monitor.device_arrays
+        buffers = (
+            "electric_phase", "magnetic_phase", "phase_step",
+            "conj_eu", "conj_ev", "conj_hu", "conj_hv", "electric_dft", "magnetic_dft",
+        )
+        return (
+            (nf * nm, 1, 1),
+            (128, 1, 1),
+            nf,
+            nm,
+            owner.normal_axis,
+            1 if owner.direction == "+" else -1,
+            monitor.magnetic_side,
+            *owner.transverse_start,
+            *owner.transverse_stop,
+            owner.plane_index,
+            self.grid.dt,
+            monitor.measure,
+            monitor.handedness,
+            *(arrays[f"{name}_{part}"].gpudata for name in buffers for part in ("real", "imag")),
+            self.grid.Ex_dev.gpudata,
+            self.grid.Ey_dev.gpudata,
+            self.grid.Ez_dev.gpudata,
+            self.grid.Hx_dev.gpudata,
+            self.grid.Hy_dev.gpudata,
+            self.grid.Hz_dev.gpudata,
+        )
 
     def _set_virtual_waveguide_knls(self):
         """Compile aperture coupling kernels for auxiliary device grids."""
@@ -1474,57 +1522,13 @@ class CUDAUpdates(Updates[CUDAGrid]):
     def observe_eigenmode_ports(self, iteration):
         """Project modal port fields and accumulate DFTs on CUDA."""
 
-        real = config.sim_config.dtypes["float_or_double"]
         for monitor in self.grid.eigenmodeports:
             if iteration != monitor._next_iteration:
                 raise RuntimeError(
                     f"expected eigenmode DFT iteration {monitor._next_iteration}, "
                     f"received {iteration}"
                 )
-            owner = monitor.owner
-            arrays = monitor.device_arrays
-            nf, nm = monitor.electric_dft.shape
-            self.accumulate_eigenmode_dft_dev(
-                np.int32(nf),
-                np.int32(nm),
-                np.int32(owner.normal_axis),
-                np.int32(1 if owner.direction == "+" else -1),
-                np.int32(monitor.magnetic_side),
-                np.int32(owner.transverse_start[0]),
-                np.int32(owner.transverse_start[1]),
-                np.int32(owner.transverse_stop[0]),
-                np.int32(owner.transverse_stop[1]),
-                np.int32(owner.plane_index),
-                real(self.grid.dt),
-                real(monitor.measure),
-                np.int32(monitor.handedness),
-                arrays["electric_phase_real"].gpudata,
-                arrays["electric_phase_imag"].gpudata,
-                arrays["magnetic_phase_real"].gpudata,
-                arrays["magnetic_phase_imag"].gpudata,
-                arrays["phase_step_real"].gpudata,
-                arrays["phase_step_imag"].gpudata,
-                arrays["conj_eu_real"].gpudata,
-                arrays["conj_eu_imag"].gpudata,
-                arrays["conj_ev_real"].gpudata,
-                arrays["conj_ev_imag"].gpudata,
-                arrays["conj_hu_real"].gpudata,
-                arrays["conj_hu_imag"].gpudata,
-                arrays["conj_hv_real"].gpudata,
-                arrays["conj_hv_imag"].gpudata,
-                arrays["electric_dft_real"].gpudata,
-                arrays["electric_dft_imag"].gpudata,
-                arrays["magnetic_dft_real"].gpudata,
-                arrays["magnetic_dft_imag"].gpudata,
-                self.grid.Ex_dev.gpudata,
-                self.grid.Ey_dev.gpudata,
-                self.grid.Ez_dev.gpudata,
-                self.grid.Hx_dev.gpudata,
-                self.grid.Hy_dev.gpudata,
-                self.grid.Hz_dev.gpudata,
-                block=(128, 1, 1),
-                grid=(int(np.ceil(nf / 128)), 1, 1),
-            )
+            self.accumulate_eigenmode_dft_dev.prepared_call(*monitor.cuda_dft_args)
             monitor._next_iteration += 1
             reanchor_device_eigenmode_monitor(monitor, self.grid, "cuda")
 
@@ -1598,42 +1602,51 @@ class CUDAUpdates(Updates[CUDAGrid]):
             )
 
     def _launch_eigenmode_source(self, source, iteration, magnetic):
-        nu, nv = np.asarray(source.transverse_stop) - np.asarray(source.transverse_start)
-        npoints = int((nu + 1) * (nv + 1))
+        profiles = source.device_electric_profiles if magnetic else source.device_magnetic_profiles
+        npoints = profiles.shape[2] * profiles.shape[3]
         block = self.eigenmode_tpb
-        launch_grid = (int(np.ceil(npoints / block[0])), 1, 1)
+        launch_grid = ((npoints + block[0] - 1) // block[0], 1, 1)
         kernel = (
             self.update_eigenmode_magnetic_dev if magnetic else self.update_eigenmode_electric_dev
         )
-        profiles = source.device_electric_profiles if magnetic else source.device_magnetic_profiles
         fields = (
             (self.grid.Hx_dev, self.grid.Hy_dev, self.grid.Hz_dev)
             if magnetic
             else (self.grid.Ex_dev, self.grid.Ey_dev, self.grid.Ez_dev)
         )
         coefficients = self.grid.updatecoeffsH_dev if magnetic else self.grid.updatecoeffsE_dev
-        real = config.sim_config.dtypes["float_or_double"]
-        for basis, envelope in eigenmode_source_envelopes(source, self.grid, iteration, magnetic):
-            kernel(
-                np.int32(npoints),
-                np.int32(source.normal_axis),
-                np.int32(1 if source.direction == "+" else -1),
-                np.int32(source.transverse_start[0]),
-                np.int32(source.transverse_start[1]),
-                np.int32(source.transverse_stop[0]),
-                np.int32(source.transverse_stop[1]),
-                np.int32(source.plane_index),
-                np.int32(basis),
-                real(envelope),
-                profiles.gpudata,
-                coefficients.gpudata,
-                self.grid.ID_dev.gpudata,
-                *(field.gpudata for field in fields),
-                block=block,
-                grid=launch_grid,
-            )
-            if not magnetic and self.modal_corrections is not None:
-                self.modal_corrections.add(source, basis * 3 * npoints, real(envelope))
+        envelopes = source.device_envelopes
+        if envelopes is None:
+            single = next(eigenmode_source_envelopes(source, self.grid, iteration, magnetic), None)
+            if single is None:
+                return
+            bases, amplitude, weights = 1, single[1], 0
+        else:
+            weights = envelopes.weights(source, iteration, magnetic, self.grid.dt)
+            if weights is None:
+                return
+            bases, amplitude = envelopes.bases, 0.0
+        kernel.prepared_call(
+            launch_grid,
+            block,
+            npoints,
+            source.normal_axis,
+            1 if source.direction == "+" else -1,
+            source.transverse_start[0],
+            source.transverse_start[1],
+            source.transverse_stop[0],
+            source.transverse_stop[1],
+            source.plane_index,
+            bases,
+            amplitude,
+            weights,
+            profiles.gpudata,
+            coefficients.gpudata,
+            self.grid.ID_dev.gpudata,
+            *(field.gpudata for field in fields),
+        )
+        if not magnetic and self.modal_corrections is not None:
+            self.modal_corrections.add(source, 3 * npoints, bases, amplitude, weights)
 
     def update_eigenmode_sources_magnetic(self, iteration):
         for source in self.grid.eigenmodesources:
