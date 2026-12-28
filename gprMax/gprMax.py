@@ -41,6 +41,8 @@ args_defaults = {
     "subgrid": False,
     "autotranslate": False,
     "geometry_only": False,
+    "dry_run": False,
+    "report_json": None,
     "geometry_fixed": False,
     "allow_underresolved": False,
     "study": None,
@@ -104,6 +106,12 @@ help_msg = {
     "geometry_only": (
         "(bool, opt): Build a model and produce any geometry views but do not run the simulation."
     ),
+    "dry_run": (
+        "(bool, opt): Build and validate the model and print a pre-flight summary without stepping the solver."
+    ),
+    "report_json": (
+        "(str, opt): Write the structured pre-flight model diagnostic report to a JSON file."
+    ),
     "geometry_fixed": (
         "(bool, opt): Run a series of models where the geometry does not change between models."
     ),
@@ -159,6 +167,8 @@ def run(
     subgrid=args_defaults["subgrid"],
     autotranslate=args_defaults["autotranslate"],
     geometry_only=args_defaults["geometry_only"],
+    dry_run=args_defaults["dry_run"],
+    report_json=args_defaults["report_json"],
     geometry_fixed=args_defaults["geometry_fixed"],
     study=args_defaults["study"],
     write_processed=args_defaults["write_processed"],
@@ -266,6 +276,8 @@ def run(
             "subgrid": subgrid,
             "autotranslate": autotranslate,
             "geometry_only": geometry_only,
+            "dry_run": dry_run,
+            "report_json": report_json,
             "geometry_fixed": geometry_fixed,
             "study": study,
             "write_processed": write_processed,
@@ -333,6 +345,18 @@ def cli():
         action="store_true",
         default=args_defaults["geometry_only"],
         help=help_msg["geometry_only"],
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=args_defaults["dry_run"],
+        help=help_msg["dry_run"],
+    )
+    parser.add_argument(
+        "--report-json",
+        type=str,
+        default=args_defaults["report_json"],
+        help=help_msg["report_json"],
     )
     parser.add_argument(
         "--geometry-fixed",
