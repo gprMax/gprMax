@@ -30,6 +30,61 @@ reflection and transmission from 4 to 6 GHz. Port 1 drives mode 1. Port 2
 is a passive matched load. Both ports measure modes 1 and 2 at 21
 frequencies during the same run.
 
+Save this complete 2D TM model as ``straight_waveguide.py`` and run
+``python straight_waveguide.py`` in a writable directory with gprMax
+installed. This run records the receiver traces, field snapshots and
+S-parameters shown below.
+
+.. code-block:: python
+
+   import csv
+   from math import inf
+   import gprMax as g
+
+   scene = g.Scene()
+   scene.add(g.Title(name="Example 1 - broadband transmission between two matched eigenmode ports"))
+   scene.add(g.DomainMode("TM"))
+   scene.add(g.Domain((0.30, 0.10, inf)))
+   scene.add(g.Discretisation((0.001,) * 3))
+   scene.add(g.PMLThickness(thickness=(5, 5, 0, 5, 5, 0)))  # Main grid only
+   scene.add(g.TimeWindow(time=5e-9))
+   scene.add(g.Material(er=9, se=0, mr=1, sm=0, id="slab_core"))
+   scene.add(g.Box(
+       p1=(0.03, 0.04, 0), p2=(0.27, 0.06, inf), material_id="slab_core",
+   ))
+
+   scene.add(g.EigenmodeBand(id="eigenmode_band", fmin=4e9, fmax=6e9, points=21))
+   for port, x, direction in [(1, 0.03, "+"), (2, 0.27, "-")]:
+       scene.add(g.EigenmodePort(
+           port=port, p1=(x, 0.005, 0), p2=(x, 0.095, inf),
+           direction=direction, modes=(1, 2), anchors="auto",
+           matched=True,  # Automatically attach and terminate this guide
+       ))
+   scene.add(g.EigenmodeExcitation(port=1, mode=1, waveform="auto"))
+
+   # Sample the pulse on the centreline and across the full main grid.
+   for x in (0.11, 0.17, 0.23):
+       scene.add(g.Rx(p1=(x, 0.05, inf)))
+   for time_ps in (850, 1100, 1350, 1600, 1900, 2200, 2500, 2800, 3100, 3400, 3650, 4200):
+       scene.add(g.Snapshot(
+           p1=(0, 0, 0), p2=(0.30, 0.10, inf), dl=(0.001,) * 3,
+           time=time_ps * 1e-12, filename=f"straight_waveguide_{time_ps}ps",
+           fileext=".h5",
+       ))
+   g.run(scenes=[scene], outputfile="straight_waveguide", hide_progress_bars=True)
+
+   with open("straight_waveguide_sparameters.csv", newline="") as stream:
+       rows = list(csv.DictReader(stream))
+   for port in ("1", "2"):
+       channel = [r for r in rows if r["destination_port"] == port
+                  and r["destination_mode"] == "1"]
+       if len(channel) != 21 or not all(
+           r["coefficient_valid"] == r["power_wave_valid"] == "1" for r in channel
+       ):
+           raise ValueError(f"Check the validity masks for port {port}")
+       db = [float(r["S_magnitude_db"]) for r in channel]
+       print(f"S{port}1 ranges from {min(db):.6f} to {max(db):.6f} dB")
+
 Place the two port planes **exactly at the dielectric discontinuities**.
 The core starts at x = 30 mm and ends at x = 270 mm. Both ports face
 into the slab. A five-cell perfectly matched layer (PML) surrounds all
@@ -63,8 +118,7 @@ absorber. It also places the launch plane inside the driven guide.
    :width: 100%
 
    **Field propagation.** The pulse reaches the receivers at x = 110, 170 and 230 mm in turn.
-   The snapshots from :ref:`Example 1 <eigenmode-port-straight>` show
-   the full main grid. The orange and green lines
+   The twelve snapshots show the full main grid. The orange and green lines
    mark the slab ends. The pulse exits into the matched guide at port 2.
 
 .. figure:: ../../images_shared/straight_waveguide_sparameters.png
@@ -81,47 +135,6 @@ The measured S11 therefore tests the match of the uniform guide. To
 measure reflection from a physical dielectric end in air, leave that
 end open and place the measurement plane inside the uniform guide.
 
-Run this 2D TM model in a writable directory with gprMax installed.
-
-.. code-block:: python
-
-   import csv
-   from math import inf
-   import gprMax as g
-
-   scene = g.Scene()
-   scene.add(g.DomainMode("TM"))
-   scene.add(g.Domain((0.30, 0.10, inf)))
-   scene.add(g.Discretisation((0.001,) * 3))
-   scene.add(g.PMLThickness(thickness=(5, 5, 0, 5, 5, 0)))  # Main grid only
-   scene.add(g.TimeWindow(time=5e-9))
-   scene.add(g.Material(er=9, se=0, mr=1, sm=0, id="slab_core"))
-   scene.add(g.Box(
-       p1=(0.03, 0.04, 0), p2=(0.27, 0.06, inf), material_id="slab_core",
-   ))
-
-   scene.add(g.EigenmodeBand(id="band", fmin=4e9, fmax=6e9, points=21))
-   for port, x, direction in [(1, 0.03, "+"), (2, 0.27, "-")]:
-       scene.add(g.EigenmodePort(
-           port=port, p1=(x, 0.005, 0), p2=(x, 0.095, inf),
-           direction=direction, modes=(1, 2), anchors="auto",
-           matched=True,  # Automatically attach and terminate this guide
-       ))
-   scene.add(g.EigenmodeExcitation(port=1, mode=1, waveform="auto"))
-   g.run(scenes=[scene], outputfile="straight_waveguide", hide_progress_bars=True)
-
-   with open("straight_waveguide_sparameters.csv", newline="") as stream:
-       rows = list(csv.DictReader(stream))
-   for port in ("1", "2"):
-       channel = [r for r in rows if r["destination_port"] == port
-                  and r["destination_mode"] == "1"]
-       if len(channel) != 21 or not all(
-           r["coefficient_valid"] == r["power_wave_valid"] == "1" for r in channel
-       ):
-           raise ValueError(f"Check the validity masks for port {port}")
-       db = [float(r["S_magnitude_db"]) for r in channel]
-       print(f"S{port}1 ranges from {min(db):.6f} to {max(db):.6f} dB")
-
 **Read the result.** The script reports mode-1 reflection (S11) and
 transmission (S21) over the whole band. A uniform guide should transmit
 nearly all the incident power. In a single-precision CPU run, S21 stayed
@@ -134,9 +147,12 @@ modal fields. Automatic tracking follows each mode as frequency changes
 and refines intervals where the interpolated fields need more accuracy.
 The monitor still reports the 21 frequencies set by ``EigenmodeBand``.
 With ``matched=True``, the pulse starts inside the first auxiliary guide
-and the transmitted wave leaves through the second. To reproduce
-the figures above, run :ref:`Example 1 <eigenmode-port-straight>`,
-which also saves the receiver traces and snapshots.
+and the transmitted wave leaves through the second. Open
+``straight_waveguide.h5`` to read the three ``Ez`` traces under ``rxs``.
+The twelve field files are in ``straight_waveguide_snaps/``.
+To recreate the figures, save the optional
+:download:`plotter <../../examples/features/eigenmode_ports/example_1_straight_waveguide/plot_results.py>`
+beside the output files and run ``python plot_results.py``.
 
 To measure the reverse direction, change the excitation to port 2 and
 save under another name. The new source supplies the second column of
@@ -326,6 +342,9 @@ Band, port and excitation parameters
 ====================================
 
 Add all three objects to the same scene as the materials and geometry.
+The snippets below show the arguments for each object. For complete
+simulations, see the :ref:`worked port models <eigenmode-port-examples>`
+at the end of this guide.
 
 * :ref:`EigenmodeBand <eigenmode-band-settings>` sets the measurement frequencies.
 * :ref:`EigenmodePort <eigenmode-aperture-settings>` selects the aperture and monitored channels.
@@ -593,8 +612,10 @@ shared electric-field sample?** Electric fields are stored on the edges of
 grid cells, so an air cell and a PEC cell can share a sample. If PEC wins, the
 electric field at that sample is held at zero. If air wins, it can be nonzero.
 
-Example 7 first fills the region with PEC, then carves out an air bore. The
-following rules explain what happens at the bore wall:
+The :ref:`circular guide in Example 7 <eigenmode-port-circular>` starts
+with a PEC block and carves out an air bore. The order of construction
+and the averaging setting determine which material sets the field at
+the wall.
 
 .. list-table:: Which material wins at the shared wall samples?
    :class: api-parameters
@@ -611,9 +632,9 @@ following rules explain what happens at the bore wall:
        samples that it touches. The later object can overwrite the earlier
        PEC assignment there.
    * - Air or dielectric fill first, then PEC walls
-     - **PEC wins where the walls write their samples.** Example 8 uses this
-       order for its anisotropic fill, which assigns directional materials
-       without averaging.
+     - **PEC wins where the walls write their samples.** The
+       :ref:`anisotropic guide in Example 8 <eigenmode-port-crossing>` uses
+       this order for its directional fill without averaging.
 
 Thus, ``averaging="n"`` means direct assignment: the later object wins at the
 samples it writes. With ``averaging="y"``, the remaining neighbouring PEC cells
@@ -634,8 +655,8 @@ perfectly round; check mesh convergence for the intended physical geometry.
 For unexpectedly large reflection in a uniform guide, also check frequency
 anchor spacing, PML thickness, and recording duration.
 
-The automatic circular-pair and anisotropic-crossing demonstrations are
-:ref:`eigenmode-example-7` and :ref:`eigenmode-example-8` in the tracking guide.
+The tracking guide shows the :ref:`two polarizations <eigenmode-example-7>`
+and the :ref:`branch crossing <eigenmode-example-8>` in these models.
 
 Direct eigenmode ports inside an HSG subgrid
 --------------------------------------------
@@ -1432,11 +1453,9 @@ on a small reflected signal.
 Example 1: a broadband pulse between matched ports
 --------------------------------------------------
 
-This version of the :ref:`first two-port model <eigenmode-first-model>`
-adds three point receivers and twelve field snapshots. The two matched
-ports at x = 30 and 270 mm provide the modal measurements. The receivers
-and snapshots produce the field plot alongside the matched-port diagrams
-in the :ref:`first two-port model <eigenmode-first-model>`.
+The :ref:`first two-port model <eigenmode-first-model>` above includes
+the complete simulation. The packaged version also accepts command-line
+options for a geometry preview, GPU selection and output location.
 
 ``Snapshot(..., fileext=".h5")`` requests the HDF5 field arrays consumed by
 the plotter. Set the extension explicitly in the Python API; the snapshot

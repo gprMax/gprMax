@@ -9,10 +9,11 @@ For a fitted region inside a Cartesian grid, see the
 :ref:`two-target subgrid <dgtd-targets>`. To adapt a Yee model,
 see :doc:`DGTD_migration` and the :ref:`command table <solver-commands>`.
 
-For a worked application, try a :ref:`buried pipe survey <dgtd-pipe>`,
-a :ref:`coaxial monopole <dgtd-antenna>` or :ref:`scattering from a PEC
-sphere <dgtd-sphere>`. See :ref:`dgtd-api-reference` for the arguments
-and :doc:`DGTD_theory` for the equations and stability limits.
+Use the sections after the first run to choose materials, mesh settings,
+sources and outputs. The :ref:`examples at the end of this page
+<dgtd-examples>` include surveys, antenna models and scattering studies.
+See :ref:`dgtd-api-reference` for the arguments and :doc:`DGTD_theory`
+for the equations and stability limits.
 
 .. contents:: On this page
    :local:
@@ -37,12 +38,50 @@ calculation gives the axial electric field :math:`E_z`.
    has a 20 mm radius and its crown lies 60 mm below the surface. A 40 mm
    absorbing layer (PML) surrounds all four sides.
 
-Run this :download:`complete script <../../examples/dgtd/buried_cylinder/run.py>`
-in a writable directory with gprMax and Gmsh installed. Coordinates
-are in metres. The mesh and receiver trace go into ``cylinder.h5``.
+Save the complete block below as ``cylinder.py`` and run
+``python cylinder.py`` in a writable directory with gprMax and Gmsh
+installed. Coordinates are in metres. The mesh and receiver trace go
+into ``cylinder.h5``.
 
-.. literalinclude:: ../../examples/dgtd/buried_cylinder/run.py
-   :language: python
+.. code-block:: python
+
+   """Record a 2D TM A-scan above a buried metal cylinder using standalone DGTD."""
+
+   from math import inf
+
+   import gprMax as g
+
+
+   def scene(target=True):
+       """Omit the cylinder with target=False to record a background trace."""
+       model = g.Scene()
+       model.add(g.DomainMode("TM"))
+       model.add(g.OMPThreads(2))
+       model.add(g.TimeWindow(time=3.2e-9))
+       model.add(g.Material(id="soil", er=4, se=0.01, mr=1, sm=0))
+
+       # The upper half is air. The cylinder extends along the invariant z axis.
+       domain = g.DGTDDomain(p1=(0, 0, 0), p2=(0.36, 0.36, inf))
+       domain.add(g.Box(p1=(0, 0, 0), p2=(0.36, 0.18, inf), material_id="soil"))
+       if target:
+           domain.add(g.Cylinder(p1=(0.18, 0.10, 0), p2=(0.18, 0.10, inf), r=0.02, material_id="pec"))
+       domain.add(g.PMLThickness(thickness_m=0.04))
+
+       # Start with a fitted mesh and let a short pilot refine it locally.
+       domain.add(g.DGTDMesh(preset="coarse", max_frequency=2.4e9, geometry_order=2))
+       refinement = g.DGTDMeshRefinement(fraction=0.05, target_size=0.006)
+       domain.add(g.DGTDSolver(field_order=2, time_integrator="lts-ab3", mesh_refinement=refinement))
+       model.add(domain)
+
+       # Keep the transmitter and receiver 20 mm above the soil.
+       model.add(g.Waveform(wave_type="ricker", amp=1, freq=1.5e9, id="pulse"))
+       model.add(g.HertzianDipole(p1=(0.16, 0.20, inf), polarisation="z", waveform_id="pulse"))
+       model.add(g.Rx(p1=(0.20, 0.20, inf), outputs=["Ez"]))
+       return model
+
+
+   if __name__ == "__main__":
+       g.run(scenes=[scene()], outputfile="cylinder", hide_progress_bars=True)
 
 **Choose the starting mesh.** The :ref:`coarse preset <dgtd-mesh-presets>`
 targets four elements per wavelength in each material at 2.4 GHz.
@@ -69,23 +108,35 @@ Read the A-scan
    the direct wave and the ground reflection. A later crest near
    1.85 ns reaches about 437 V/m.
 
-Use the receiver's own clock. The fine integration step can be shorter
-than the interval between saved samples.
+To inspect the mesh and the A-scan together, run this block beside
+``cylinder.h5``. The mesh uses six nodes per triangle. Visit the three
+corners and the three intervening edge nodes in perimeter order.
+Use the receiver's own clock for the trace. The fine integration step
+can be shorter than the interval between saved samples.
 
 .. code-block:: python
 
    import h5py
-   import numpy as np
    import matplotlib.pyplot as plt
+   import numpy as np
+   from matplotlib.collections import PolyCollection
 
+   fig, (mesh, trace) = plt.subplots(1, 2, figsize=(10, 4), layout="constrained")
    with h5py.File("cylinder.h5") as out:
+       dg = out["dgtd"]
+       points = 1000 * dg["vertices"][:, :2]
+       cells = dg["tri6"][:][:, [0, 3, 1, 4, 2, 5]]
+       mesh.add_collection(PolyCollection(points[cells], facecolors="none",
+                                          edgecolors="teal", linewidths=0.4))
+       mesh.autoscale_view()
+       mesh.set(aspect="equal", xlabel="x (mm)", ylabel="y (mm)")
+       print("Triangles before", dg["mesh_refinement"].attrs["base_triangles"])
+       print("Triangles after", dg.attrs["triangles"])
+
        ez = out["rxs/rx1/Ez"]
        t = ez.attrs["TimeSampleOffset"] + np.arange(ez.size) * ez.attrs["SampleInterval"]
-       plt.plot(1e9 * t, ez[:])
-       print("Triangles before", out["dgtd/mesh_refinement"].attrs["base_triangles"])
-       print("Triangles after", out["dgtd"].attrs["triangles"])
-   plt.xlabel("Time (ns)")
-   plt.ylabel("Ez (V/m)")
+       trace.plot(1e9 * t, ez[:])
+       trace.set(xlabel="Time (ns)", ylabel="Ez (V/m)")
    plt.show()
 
 **Check the return.** Rerun with ``scene(target=False)`` and a different
@@ -95,94 +146,13 @@ different sample intervals. In this run the difference peaked at about
 455 V/m near 1.85 ns. To check spatial resolution, change just the preset
 to ``"normal"`` and compare the two echoes.
 
-**Reproduce the figures.** The :download:`plotter <../../examples/dgtd/_shared/plot_ascan.py>`
-reads the final curved mesh from ``/dgtd/vertices`` and ``/dgtd/tri6``.
-The crosses come from ``/dgtd/mesh_refinement/pass_1/targets``.
-A geometry-only preview skips the pilot. With Matplotlib installed,
-run the following commands from a source checkout or a writable copy
-created with ``python -m gprMax.examples copy dgtd-work``.
-
-.. code-block:: console
-
-   python -m examples.dgtd.buried_cylinder.run
-   python -m examples.dgtd._shared.plot_ascan cylinder.h5
-
-The plots are ``cylinder_mesh.png`` and ``cylinder_ascan.png``. To compare
+For the annotated figures above, save the optional
+:download:`plotter <../../examples/dgtd/_shared/plot_ascan.py>`
+beside the output and run ``python plot_ascan.py cylinder.h5``.
+It marks the refinement targets from ``/dgtd/mesh_refinement/pass_1/targets``.
+A geometry-only preview skips the pilot. To compare
 the cost of a full mesh with a local patch, try the
 :ref:`same two-object shot on three grids <dgtd-targets-comparison>`.
-
-.. _dgtd-cavity:
-
-A closed three-dimensional cavity
-=================================
-
-What does a probe see when a short pulse reflects from metal walls?
-This complete script builds a 12 mm cube of air with perfectly conducting
-walls. Run it in a writable directory with gprMax and Gmsh installed.
-The mesh generator uses the dimensions in the script. No input files
-are needed.
-
-The source and receiver are 4 mm apart along x. A z-directed dipole
-drives the field and the receiver records its z component. The design
-frequency sets the spatial resolution. The 6 GHz pulse sets the
-excitation. Linear geometry is sufficient for the six flat faces.
-The fields are quadratic within each tetrahedron.
-
-.. code-block:: python
-
-   import gprMax as g
-   import h5py
-   import numpy as np
-
-   s = g.Scene()
-   s.add(g.DGTDDomain(p1=(0.012, 0.012, 0.012)))
-   s.add(g.DGTDMesh(max_frequency=18e9, geometry_order=1))
-   s.add(g.DGTDSolver(field_order=2, time_integrator="lts-ab3"))
-   s.add(g.PMLThickness(thickness=0))
-   s.add(g.TimeWindow(time=0.60e-9))
-   s.add(g.Waveform(wave_type="ricker", amp=1, freq=6e9, id="pulse"))
-   s.add(g.HertzianDipole(p1=(0.004, 0.006, 0.006),
-                          polarisation="z", waveform_id="pulse"))
-   s.add(g.Rx(p1=(0.008, 0.006, 0.006), outputs=["Ez"], id="probe"))
-   g.run(scenes=[s], outputfile="small_cavity", hide_progress_bars=True)
-
-   with h5py.File("small_cavity.h5", "r") as out:
-       ez = out["rxs/rx1/Ez"]
-       print("Recorded samples", ez.size)
-       print("Sample spacing (s)", ez.attrs["SampleInterval"])
-       print("Integration step (s)", out["dgtd"].attrs["integration_dt"])
-       print("Peak |Ez| (V/m)", np.max(np.abs(ez[:])))
-
-**Check the result.** The script writes ``small_cavity.h5``. Look for
-a nonzero, finite peak and a sample interval eight times the fine step
-with the default four levels. One CPU run recorded 1,735 samples.
-Meshing can change the count. Use the dataset timing attributes when
-constructing a time axis. The integration step tells you how often the
-fastest elements advance.
-
-**Interpret the waveform.** Zero PML thickness closes the box. The
-reflected waves remain in the cavity, so decay to zero would be the
-wrong stopping test. With no reference spacing the native 3D electric
-source specifies current moment in A m. Increasing or decreasing the
-mesh size leaves the prescribed moment unchanged.
-
-**Try a refinement.** Increase ``max_frequency`` to ``24e9``, save to
-another filename in both the run and the reader, and compare the
-traces on the same time axis. Keep the physical pulse fixed. The
-comparison tests sensitivity to spatial resolution. It does not
-establish a universal error bound.
-
-**Working with the supplied models.** The two-dimensional pulse
-below is also self-contained. For commands using ``examples/``, run
-from the root of a source checkout or make a writable copy once.
-
-.. code-block:: console
-
-   python -m gprMax.examples copy dgtd-work
-   cd dgtd-work
-
-Commands using ``testing/`` reproduce validation or performance studies
-and require the root of a source checkout.
 
 .. _dgtd-2d:
 
@@ -195,8 +165,10 @@ or embed a ``SubGridDGTD`` in a two-dimensional Yee domain. Both use three
 fields per interpolation node and numerical fluxes on the three edges of
 each triangle. The Yee live layer belongs to the host grid only.
 
-Start with a transverse magnetic (TM) pulse or a transverse electric
-(TE) pulse. For coupling to a Yee grid, see :ref:`dgtd-2d-coupling`.
+Compare transverse magnetic (TM) and transverse electric (TE) pulses
+with :ref:`two probes in air <dgtd-planar-pulse>` or a
+:ref:`buried conductor <dgtd-buried-cylinder>`. For coupling to a Yee
+grid, see :ref:`dgtd-2d-coupling`.
 The :ref:`planar equations <dgtd-planar-theory>` explain how the three
 active components are advanced.
 
@@ -228,147 +200,6 @@ infinite extent defaults to TM. All finite DGTD bounds retain the 3D solver.
      - x, y
      - Ez, Hx, Hy
      - Ex, Ey, Hz
-
-.. _dgtd-planar-pulse:
-
-Measure travel time between two probes
---------------------------------------
-
-Run this script with gprMax and Gmsh installed. It launches a line
-source in air at x = 30 mm. The probes are 10 and 30 mm from the
-source. Each outer absorbing layer is 10 mm deep. The infinite upper
-z coordinate selects the invariant direction. TM places the electric
-field along that direction.
-
-.. code-block:: python
-
-   from math import inf
-   import gprMax as g
-   import h5py
-   import numpy as np
-
-   s = g.Scene()
-   s.add(g.DGTDDomain(p1=(0.080, 0.060, inf)))
-   s.add(g.DomainMode("TM"))
-   s.add(g.TimeWindow(time=0.85e-9))
-   s.add(g.DGTDMesh(max_frequency=16e9, geometry_order=1))
-   s.add(g.PMLThickness(thickness_m=0.010))
-   s.add(g.Waveform(wave_type="ricker", amp=1, freq=4e9, id="pulse"))
-   s.add(g.HertzianDipole(p1=(0.030, 0.030, inf),
-                          polarisation="z", waveform_id="pulse"))
-   for x in (0.040, 0.060):
-       s.add(g.Rx(p1=(x, 0.030, inf), outputs=["Ez"]))
-   g.run(scenes=[s], outputfile="planar", hide_progress_bars=True)
-
-   with h5py.File("planar.h5", "r") as out:
-       for name in ("rx1", "rx2"):
-           ez = out["rxs/" + name + "/Ez"]
-           peak = np.argmax(np.abs(ez[:]))
-           time = ez.attrs["TimeSampleOffset"] + peak * ez.attrs["SampleInterval"]
-           print(name, "time of peak |Ez| (ps)", time * 1e12)
-
-**Check the delay.** Light in air takes about 67 ps to travel the extra
-20 mm. A CPU run placed the peaks near 363 and 431 ps. Use their
-difference because the pulse has a nonzero time delay. Near fields
-and the changing pulse shape can shift the maxima. For a precise
-velocity estimate, compare phase or correlate the traces after
-isolating the direct wave.
-
-**Check the absorbing layer.** Extend the recording after the pulse
-has passed. A steadily growing field in passive air is a warning sign.
-Refine the mesh through the layer and compare the late trace before
-using a long record. A stable short run alone cannot verify the
-absorber.
-
-**Try TE.** Change the mode to ``"TE"``, replace ``HertzianDipole``
-with ``MagneticDipole`` and replace ``Ez`` with ``Hz`` in both the
-receiver and the reader. This changes the source units and polarization.
-Compare delays before comparing amplitudes.
-
-.. _dgtd-buried-cylinder:
-
-A buried conductor beneath a soil interface
--------------------------------------------
-
-The following model adds a conductive dielectric, a round PEC target,
-curved geometry and a refinement pass. A disk in this plane is a
-cylinder extending along the invariant direction.
-
-.. code-block:: python
-
-    from math import inf
-
-    import gprMax as g
-
-    scene = g.Scene()
-    scene.add(g.DomainMode(mode="TM"))
-    scene.add(g.TimeWindow(time=3e-9))
-    scene.add(g.Material(id="soil", er=4, mr=1, se=0.01, sm=0))
-
-    dg = g.DGTDDomain(p1=(0, 0, 0), p2=(0.36, 0.36, inf))
-    dg.add(g.DGTDMesh(max_frequency=2e9, geometry_order=3))
-    dg.add(g.DGTDSolver(field_order=3, mesh_refinement=True))
-    dg.add(g.PMLThickness(thickness_m=0.045))
-    dg.add(g.Box(p1=(0, 0, 0), p2=(0.36, 0.18, inf), material_id="soil"))
-    dg.add(g.Cylinder(p1=(0.18, 0.105, 0), p2=(0.18, 0.105, inf),
-                      r=0.02, material_id="pec"))
-    dg.add(g.Waveform(wave_type="ricker", amp=1, freq=1e9, id="pulse"))
-    dg.add(g.HertzianDipole(p1=(0.13, 0.22, inf), polarisation="z", waveform_id="pulse"))
-    dg.add(g.Rx(p1=(0.23, 0.22, inf), outputs=["Ez"]))
-    scene.add(dg)
-    g.run(scenes=[scene], outputfile="cylinder_tm")
-
-For TEz change ``DomainMode`` to ``"TE"``, use a z-directed
-``MagneticDipole`` and request ``Hz``. The source represents an infinite
-line. Its amplitude is the transverse integral of the impressed current.
-The load uses the inverse physical triangle mass and is shared between
-incident elements at a common edge or vertex. Keep the drive away from
-walls, material discontinuities and the PML.
-
-With ``log_level=20``, check the polarisation and invariant axis in the
-model header, followed by the triangle count, element orders and time
-steps. Each tick of the standalone progress bar represents one output
-sample, including the initial fields. Use ``hide_progress_bars=True``
-for a plain text log. See :ref:`dgtd-terminal-progress` for the local
-time stepping, convergence and coupled simulation summaries.
-
-In a standalone output file, the ``/dgtd`` attributes ``dt`` and
-``integration_dt`` give the sample interval and fine step in seconds.
-``courant`` records the selected factor and ``lts_levels`` gives the
-configured number of levels, or one for uniform stepping. For LTS-AB3,
-``element_time_stride`` lists the step multiplier of each triangle and
-``slow_triangles`` counts triangles with multipliers greater than one.
-``physical_triangles`` excludes matched guide extensions.
-
-.. _dgtd-cylinder-comparison:
-
-Reproducing the cylinder comparison
------------------------------------
-
-From the directory containing ``examples/``, run the TE case and the
-comparison across solvers.
-
-.. code-block:: console
-
-    python -m examples.dgtd.buried_cylinder.dgtd_cylinder_2d --solver subgrid --mode TE
-    python -m examples.dgtd.buried_cylinder.dgtd_cylinder_2d --compare --output cylinder_2d
-
-Append ``--gpu 0`` for CUDA or ``--metal`` for Apple Silicon.
-The three Yee cells between the patch and lower PML allow ``"compact"``
-matching. Add ``--interface-matching none`` to run the geometric control.
-The comparison subtracts a separate background run for each discretization,
-including the empty patch in the coupled control. It aligns the physical
-coordinates of the Yee cell-centred Hz samples and accounts for the
-magnetic half-step. For the axial electric drive the same amplitude works
-on both grids. The axial magnetic Yee dipole moment is the integrated DG
-strength multiplied by the invariant cell spacing.
-
-The reference is the standalone DGTD echo with the ``fine`` mesh preset,
-P3 fields, Q3 geometry and adaptive mesh refinement. The comparison reports
-relative L2 differences for 1 mm FDTD, 5 mm FDTD and the 5 mm Yee grid with
-a P2 Q2 DGTD subgrid. The difference plots use the peak absolute reference
-echo for each polarization. The analytic infinite-cylinder test in
-``tests/dgtd/test_ports2d.py`` provides a separate check in free space.
 
 Geometry and numerical controls
 -------------------------------
@@ -421,6 +252,21 @@ Geometry and numerical controls
 
 Diagnostics, ports and scattering
 ----------------------------------
+
+With ``log_level=20``, check the polarisation and invariant axis in the
+model header, followed by the triangle count, element orders and time
+steps. Each tick of the standalone progress bar represents one output
+sample, including the initial fields. Use ``hide_progress_bars=True``
+for a plain text log. See :ref:`dgtd-terminal-progress` for the local
+time stepping, convergence and coupled simulation summaries.
+
+In a standalone output file, the ``/dgtd`` attributes ``dt`` and
+``integration_dt`` give the sample interval and fine step in seconds.
+``courant`` records the selected factor and ``lts_levels`` gives the
+configured number of levels, or one for uniform stepping. For LTS-AB3,
+``element_time_stride`` lists the step multiplier of each triangle and
+``slow_triangles`` counts triangles with multipliers greater than one.
+``physical_triangles`` excludes matched guide extensions.
 
 Use global xyz positions, with ``inf`` on the invariant axis for a point.
 Give ``RxArray`` a zero step on that axis. A ``Snapshot`` contains a single
@@ -541,9 +387,8 @@ GPU work than updating the fields. Compare timings on your own mesh.
 Materials, geometry and CAD
 ===========================
 
-The next sections use a :ref:`coax-fed monopole <dgtd-antenna>` to
-illustrate how to define solids, control the mesh and absorb outgoing
-waves. To try the fragments, open
+The code fragments for solids, meshing and absorbing layers use the
+:ref:`coax-fed monopole <dgtd-antenna>`. To try the settings, open
 ``examples/dgtd/coaxial_monopole/monopole.py``. Its ``make_scene()``
 function creates a 60 mm air box named ``domain``. The helper
 ``add_monopole(region)`` receives that domain as ``region`` and adds
@@ -647,15 +492,8 @@ The monopole uses this rule to form its coaxial feed in four operations.
 #. Fill the centre of the bore with a 2 mm radius metal pin that projects
    above the disk. The annular space between pin and housing carries the wave.
 
-.. figure:: ../../testing/dgtd/pec_sphere/figures/meshes.png
-   :alt: The same conducting sphere represented by three Yee grids and by three fitted DG surface meshes.
-
-   The same geometry decision is visible on a sphere. The top row shows
-   sections through occupied Yee cells. The bottom row shows the triangular
-   surface of the excluded metal volume. The panels show the effect of
-   changing the surface resolution with the DG field order fixed at P2.
-   This archived sweep used linear geometry. For scattering errors with
-   curved elements, see :ref:`solver-sphere-comparison`.
+See the :ref:`sphere meshes <dgtd-sphere-orders>` for a comparison of
+fitted surfaces and staircased Yee cells.
 
 .. list-table:: Geometry accepted by a DG region
    :class: api-parameters
@@ -766,55 +604,8 @@ In a source checkout use ``python -m pip install -e ".[step]"``.
 The STEP reader and Gmsh run in
 separate processes so that their OpenCASCADE libraries can coexist.
 
-A first preview
-^^^^^^^^^^^^^^^
-
-From the directory containing ``examples/``, choose a solid assembly,
-sheet model or coupled TE cross-section.
-
-.. code-block:: bash
-
-   python -m examples.dgtd.step_assembly.dgtd_step --output patch
-   python -m examples.dgtd.step_assembly.dgtd_step --sheets --output thin
-   python -m examples.dgtd.step_assembly.dgtd_step --coupled --mode TE --output section
-
-The example uses ``PROBE_FED.stp`` and ``materials.csv`` from
-``gprMax/toolboxes/STEPtoVoxel/examples/patch_antenna``. Its materials are
-illustrative. To build the complete antenna in a standalone air box use
-
-.. code-block:: python
-
-   from pathlib import Path
-   import gprMax as g
-
-   folder = Path("gprMax/toolboxes/STEPtoVoxel/examples/patch_antenna")
-   scene = g.Scene()
-   scene.add(g.TimeWindow(iterations=2))
-   region = g.DGTDDomain((0.020, 0.020, 0.020), (0.044, 0.044, 0.028))
-   region.add(g.STEPGeometry(
-       folder / "PROBE_FED.stp", folder / "materials.csv",
-       origin=(0.032, 0.032, 0.024), cache_dir=".mesh-cache",
-   ))
-   region.add(g.DGTDMesh(max_frequency=12e9, max_size=0.002, geometry_order=2))
-   region.add(g.DGTDSolver(field_order=2, time_integrator="rk4"))
-   scene.add(region)
-   g.run(scenes=[scene], outputfile=Path("patch"), geometry_only=True)
-
-Open ``patch.dgtd.vtkhdf`` in ParaView to check the placement in metres.
-``patch.dgtd.msh`` contains the named physical groups and placed coordinates
-in millimetres. To reuse this fixed mesh with ``GmshGeometry`` use
-``length_scale=1e-3`` and leave its origin at zero. Supply the material
-definitions separately and use the same exterior boundary conditions.
-
-Inspect ``patch.dgtd.step.json`` before a long run. It records the part IDs,
-material priorities, bounds, marker positions, CAD area or volume by
-material, element count and smallest Gmsh Jacobian determinant in SI units.
-``min_det_jac_element`` is a Gmsh tag. ``limiting_cell_index`` indexes the
-solver's element array from zero. These can identify different cells.
-``integration_dt_s`` is the selected fine step. In a subgrid, multiply
-``substeps_per_half_step`` by two to obtain the fine steps per Yee period.
-Time-domain output includes ``step_assembly`` (JSON) and ``step_cache_hit``
-on the ``/dgtd`` group.
+See the :ref:`probe-fed antenna preview <dgtd-step-preview>` for a
+solid assembly, a sheet model and a two-dimensional section.
 
 Placement, material priorities and boundaries
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -862,7 +653,7 @@ confidence. Check the assignments against the CAD model before meshing.
   reported time steps as well as element counts.
 * Keep port, source and receiver markers excluded in the assignments.
   Their bounds, bounding-box centres and identifiable normal axes are
-  available in the report. For the example, ``port1`` is centred at
+  available in the report. In the :ref:`preview <dgtd-step-preview>`, ``port1`` is centred at
   (32, 34, 21.457) mm. Add the drive, termination and measurements
   explicitly. A geometry preview alone cannot establish antenna impedance
   or radiation performance.
@@ -871,8 +662,9 @@ Sections and repeated runs
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 For a planar model use a single infinite upper extent and set ``section``
-to the global cut coordinate in metres along that axis. For instance, use
-z = 0.023746 m in this example to cut the substrate and coax. The patch
+to the global cut coordinate in metres along that axis. For instance, the
+:ref:`antenna preview <dgtd-step-preview>` uses z = 0.023746 m to cut
+the substrate and coax. The patch
 and ground are outside that plane. The solver assumes the resulting cross
 section extends uniformly along z. Avoid tangential cuts and coincident
 part boundaries. Omit ``section`` in 3D.
@@ -960,17 +752,8 @@ identify the wall edges. The JSON dataset ``impedance_models`` records
 the coefficients and fit information of each used law. The group
 attribute ``impedance_sha256`` gives the corresponding model hashes.
 
-The example illuminates a circular cylinder with a pulse and compares
-the 1.1 GHz scattering width in metres with a cylindrical harmonic
-solution at five observation angles. The analytic solution uses the
-wall impedance at that frequency. For copper this includes the fitted
-model's frequency dependence.
-
-.. code-block:: console
-
-    python -m examples.dgtd.impedance_cylinder.dgtd_impedance_2d --mode TM
-    python -m examples.dgtd.impedance_cylinder.dgtd_impedance_2d --mode TE --coupled
-    python -m examples.dgtd.impedance_cylinder.dgtd_impedance_2d --mode TM --copper
+Compare the calculated scattering width with a harmonic solution
+in the :ref:`impedance cylinder example <dgtd-impedance-cylinder>`.
 
 The regression tests in ``tests/dgtd/test_impedance2d.py`` also check
 complex reflection from a plane termination, energy balance for several
@@ -1103,21 +886,8 @@ a smaller ``courant`` for strongly curved or poorly shaped cells.
 Preview and mesh data
 ^^^^^^^^^^^^^^^^^^^^^
 
-Preview the :ref:`monopole <dgtd-antenna>` from the directory containing
-``examples/``. This writes the physical mesh for Gmsh and ParaView
-without advancing any fields.
-
-.. code-block:: console
-
-   python -m examples.dgtd.coaxial_monopole.monopole --geometry-only --output monopole_preview
-
-Open ``monopole_preview.dgtd.vtkhdf`` in ParaView and click **Apply**.
-Choose **Surface With Edges** and use **Slice** through the feed axis.
-Alternatively, open ``monopole_preview.dgtd.msh`` in Gmsh.
-Look for a continuous ring of vacuum elements around the pin at
-the port and an opening into the air above the disk, as in the monopole
-mesh figure. A closed opening or a missing ring indicates a geometry or
-material assignment to fix before solving.
+Follow the :ref:`monopole mesh preview <dgtd-monopole-preview>` to
+inspect a feed in ParaView or Gmsh before running a transient.
 
 Both ``DGTDDomain`` and ``SubGridDGTD`` write a VTKHDF unstructured grid
 in global metres with ``geometry_only=True``. To see a PEC object inside
@@ -1359,20 +1129,69 @@ window keeps the weights defined by the requested maximum duration. For
 bounded transients, a rectangular window makes the convergence comparison
 particularly easy to interpret.
 
-The following call runs the :ref:`monopole <dgtd-antenna>` on CUDA
-with its default P2 solver. Use the CUDA installation described in :doc:`accelerators`.
-On CPU, omit ``gpu=[0]``. To try
-P3 on the same quadratic geometry, set ``geometry_order=2`` in the
-existing ``DGTDMesh`` declaration and add
-``domain.add(g.DGTDSolver(field_order=3))`` inside ``make_scene`` before
-returning the scene.
+To run on CUDA, pass ``gpu=[0]`` to ``g.run`` for device zero.
+See :doc:`accelerators` for installation and the :ref:`monopole
+<dgtd-monopole-gpu>` for a complete call.
 
-.. code-block:: python
+.. _dgtd-terminal-progress:
 
-   import gprMax as g
-   from examples.dgtd.coaxial_monopole.monopole import make_scene
+Reading the terminal output
+---------------------------
 
-   g.run(scenes=[make_scene()], outputfile="monopole_cuda", gpu=[0])
+Pass ``log_level=20`` to ``g.run`` for a summary of each model. Check the
+physical bounds in metres, element count, geometry order, field order
+and field degrees of freedom after meshing. A matched port may add
+elements in its auxiliary guide.
+The summary separates those elements from the physical domain. For a
+study, the header identifies the active case and reports mesh reuse.
+
+The standalone progress bar counts output samples, including the initial
+fields at time zero. With local time stepping, one output interval can
+contain several integration steps. The terminal shows the number of fine
+steps per output interval and the maximum number over the requested run.
+For example, an element with stride
+``x4`` advances every four integration steps. The terminal lists how many
+elements use each stride. In a coupled simulation the progress bar counts
+Yee steps. Each DGTD region reports its own substeps per Yee half step.
+
+When ``Convergence`` ends the run early, the bar closes at the completed
+sample count. The summary compares that count with the requested window
+and reports the last relative energy and change in the complex DFT.
+The ``/dgtd/convergence`` group stores the check history. The
+``time_loop_seconds`` attribute on ``/dgtd`` measures stepping time
+separately from meshing and file output.
+
+Use ``hide_progress_bars=True`` to keep the log without a live bar.
+At log levels above 20, use ``show_progress_bars=True`` to request the
+bar independently. Geometry previews and internal refinement pilots
+have no transient bar. In a distributed solve only rank zero displays it.
+
+.. _dgtd-domain-metal:
+
+Running on Apple Silicon
+------------------------
+
+Install the Metal extra for Apple GPU support. In a source checkout,
+use ``python -m pip install -e ".[metal]"``. Pass ``metal=True`` to ``g.run``
+and leave ``DGTDSolver(backend="auto")`` at its default or select
+``backend="metal"``. See the :ref:`monopole <dgtd-monopole-gpu>` and
+:ref:`horn <dgtd-horn>` for both GPU options.
+
+Metal advances the DGTD fields in single precision with RK4, AB3 or
+LTS-AB3. It supports P1 through P4 on straight and curved tetrahedra,
+including dispersive materials, impedance walls, Cartesian PML, plane
+waves, lumped terminals, rational networks and modal waveguide ports.
+The GPU also computes refinement indicators, snapshot interpolation,
+field energy, modal spectra and near-to-far-field integrals.
+
+The CPU handles geometry, Gmsh meshing, port eigenmode construction,
+waveform generation, final port and study calculations and HDF5 output.
+Metal sums the modal spectra and radiation integrals in blocks. The CPU
+combines those blocks in double precision to limit rounding error.
+Check ``backend="Metal"`` and ``field_precision="single"`` in the
+``/dgtd`` group of the output file. For a double-precision comparison,
+run the same mesh on CPU or CUDA with the default DGTD precision.
+See :ref:`dgtd-subgrid-metal` for a DG region inside a Yee grid.
 
 .. _dgtd-mixed-precision:
 
@@ -1422,7 +1241,7 @@ The :ref:`monopole example <dgtd-monopole-refinement>` adds
 ``mesh_refinement`` on ``DGTDSolver`` for a standalone domain or a
 coupled patch. Choose one location for the policy. Keep your chosen
 mesh preset and explicit size controls on the region. For example, the
-inset antenna uses
+:ref:`inset-fed patch <dgtd-inset-refinement>` uses
 
 .. code-block:: python
 
@@ -1448,27 +1267,6 @@ last accepted mesh if the pilot has no localized signal, the proposed
 mesh is unchanged or a budget is exceeded. The final simulation starts
 from zero with the requested field order, time integrator, loads and
 monitors. With fixed geometry, subsequent shots reuse that mesh.
-
-.. figure:: ../../examples/dgtd/mesh_refinement/figures/pilot.png
-   :alt: Inset-fed patch, pilot marks and selected open PEC edges
-
-   The pilot found both inner ends of the feed slots. The dashed boxes
-   count hits after the solve.
-
-.. figure:: ../../examples/dgtd/mesh_refinement/figures/mesh.png
-   :alt: Original and automatically refined meshes around the two slots
-
-   In this archived example the local element count more than tripled.
-   The entire mesh grew by 5.7% and the smallest step decreased from
-   0.0314 to 0.0186 ps.
-
-To repeat the comparison on CUDA, run both commands from the
-directory containing ``examples/``.
-
-.. code-block:: console
-
-   python -m examples.dgtd.mesh_refinement.run_dgtd --gpu 0
-   python -m examples.dgtd.mesh_refinement.plot --runs runs/mesh_refinement
 
 The local scores identify field variation. Check convergence of the
 quantity you need, such as a complex port response or a radiation pattern.
@@ -1505,12 +1303,9 @@ production solve.
 Distributed CPU time stepping
 -----------------------------
 
-Run a standalone DGTD scene with ``mpi4py`` and an MPI launcher. The
-example uses two ranks on one mesh. Each rank advances its own elements.
-
-.. code-block:: console
-
-   mpiexec -n 2 python -m examples.dgtd.mpi.dgtd_mpi --output sample
+Run a standalone DGTD scene with ``mpi4py`` and an MPI launcher.
+Each rank advances its own elements. For a comparison with a serial
+run, see :ref:`the lossy slab example <dgtd-mpi-example>`.
 
 Choose ``DGTDSolver(time_integrator="rk4")`` and pass ``mpi=(2, 1, 1)``
 to ``gprMax.run`` on each process. This divides the mesh into two groups
@@ -1601,25 +1396,10 @@ sampling conventions.
 Standalone scan
 ---------------
 
-This example moves a magnetic dipole and a pair of probes together
-through a 20 mm air-filled PEC cavity. Gmsh meshes the box once for
-the scan.
-
-.. code-block:: python
-
-   import gprMax as g
-
-   scene = g.Scene()
-   scene.add(g.TimeWindow(time=0.5e-9))
-   scene.add(g.Waveform(wave_type="ricker", amp=1.0, freq=6e9, id="pulse"))
-   scene.add(g.SrcSteps((0.0011, 0, 0)))
-   scene.add(g.RxSteps((0.0011, 0, 0)))
-   box = g.DGTDDomain((0, 0, 0), (0.02, 0.02, 0.02))
-   box.add(g.DGTDMesh(preset="coarser", max_frequency=6e9))
-   box.add(g.MagneticDipole((0.007, 0.01, 0.01), "x", "pulse"))
-   box.add(g.RxArray((0.012, 0.01, 0.01), (0.015, 0.01, 0.01), (0.003, 0, 0)))
-   scene.add(box)
-   g.run(scenes=[scene], n=3, geometry_fixed=True, outputfile="cavity")
+Use ``SrcSteps`` and ``RxSteps`` to move a transmitter and receivers
+between shots. See the :ref:`moving dipole <dgtd-moving-dipole>` for a
+three-shot scan and the :ref:`buried pipe survey <dgtd-pipe>` for a
+B-scan.
 
 The initial shot uses the declared points. Each successive shot adds one
 increment to the previous positions. ``SrcSteps`` translates the dipoles,
@@ -1652,7 +1432,7 @@ For a B-scan, see :ref:`dgtd-bscan-merge`.
 Field probes and snapshots
 --------------------------
 
-See :ref:`dgtd-point-dipoles` for a moving electric or magnetic dipole and
+See :ref:`dgtd-moving-dipole` for a moving magnetic dipole and
 receiver arrays in a fixed mesh.
 
 To examine the field at a feed, place an ``Rx`` at its physical coordinates in
@@ -1680,40 +1460,6 @@ that fit between its bounds at the requested spacing. Values inside metal cutout
 mesh are NaN. Open the VTKHDF file from the run's ``_snaps`` directory in
 ParaView, or select ``fileext=".h5"`` to read component arrays with h5py.
 
-.. _dgtd-pipe:
-
-Locate a buried pipe
---------------------
-
-Run from the directory containing ``examples/``. Use a fresh output
-directory for each run. A single transmission gives an A-scan. Moving
-both antennas along a line gives a B-scan. The 1.5 GHz pulse illuminates
-a conducting pipe whose crown lies 60 mm below the soil surface.
-
-.. code-block:: console
-
-   python -m examples.dgtd.buried_pipe.run --single --output runs/centre
-   python -m examples.dgtd.buried_pipe.run --output runs/pipe
-
-Use ``trace.png`` to identify the positive return in the 1.65–2.40 ns gate.
-The second command saves the centre trace in ``center_trace.csv`` and the
-picks for all nine shots in ``picks.csv``.
-
-.. figure:: ../../examples/dgtd/buried_pipe/results/scan.png
-   :alt: Standalone triangular mesh survey with centre trace and nine-position radargram
-
-   Standalone DGTD. The earliest gated return occurs at a midpoint of
-   180 mm, directly above the pipe. Its crest arrives at 1.850 ns.
-
-Subtract the delay to the peak of the source pulse before interpreting
-the time as travel time. The two models use different spatial sampling
-and time integration. Compare the arrival and position first. Refine
-the meshes before comparing absolute amplitudes.
-
-Compare with the :ref:`same pipe in a DGTD subgrid <dgtd-subgrid-pipe>`.
-For rough terrain, use the following procedure to preview the surface
-before adding a target.
-
 .. _dgtd-terrain:
 
 Building soil, surface water and grass
@@ -1730,49 +1476,12 @@ Use a variable soil when the question involves changes in moisture,
 surface texture or clutter. A random realization is a synthetic scenario.
 A measured site needs measured parameters and a comparison against data.
 
-Inspect a cross-section
+Choosing soil materials
 ^^^^^^^^^^^^^^^^^^^^^^^
 
-With the DGTD dependencies and Matplotlib installed, run this command
-from the directory containing ``examples/``.
-
-.. code-block:: console
-
-   python -m examples.dgtd.ground.dgtd_ground --seed 42 --output ground
-
-Open ``ground.png`` to see the actual triangle assignments written to
-``ground.h5``. This short run illustrates the geometry. It has reflective
-walls and a four-sample time window. For a radar trace, choose a pulse,
-absorbing boundaries and a time window long enough for the return.
-
-The example uses five material bins with volumetric water fractions of
-7, 11, 15, 19 and 23 percent. These are the midpoints of equal intervals
-spanning 5 to 25 percent. The Peplinski model converts texture, density and
-moisture into the electrical parameters of each bin.
-
-For this texture and density, the real part of the soil's relative
-permittivity at 1 GHz rises from 6.01 in the driest bin to 16.20 in
-the wettest. A pulse generally travels more slowly in the wetter
-patches. The model also changes the conductivity and includes a
-frequency-dependent response for water. The colours show which law
-each element uses. They do not indicate the strength of a radar echo.
-
-.. code-block:: python
-
-   from math import inf
-   import gprMax as g
-
-   region = g.DGTDDomain((0, 0, 0), (0.40, 0.18, inf))
-   region.add(g.DGTDMesh(max_frequency=1.3e9, max_size=0.006, terrain_intervals=32))
-   region.add(g.SoilPeplinski(
-       id="soil", sand_fraction=0.50, clay_fraction=0.20,
-       bulk_density=1.5, sand_density=2.66,
-       water_fraction_lower=0.05, water_fraction_upper=0.25,
-   ))
-   region.add(g.FractalBox(
-       id="ground", p1=(0, 0, 0), p2=(0.40, 0.10, inf), mixing_model_id="soil",
-       n_materials=5, frac_dim=1.5, weighting=(1, 1, 1), seed=42,
-   ))
+Use ``SoilPeplinski`` to assign a range of water fractions to a
+``FractalBox``. The :ref:`ground preview <dgtd-ground-preview>` shows
+how to create the region and inspect the resulting material assignments.
 
 The material selection can also use ``MaterialList`` for a supplied
 collection of media, ``MaterialRange`` for a range of bulk properties
@@ -1791,16 +1500,9 @@ by Gmsh.
 Shape the surface
 ^^^^^^^^^^^^^^^^^
 
-.. code-block:: python
-
-   face = dict(p1=(0, 0.10, 0), p2=(0.40, 0.10, inf), fractal_box_id="ground")
-   region.add(g.AddSurfaceRoughness(
-       **face, frac_dim=1.3, weighting=(1, 1), limits=(0.082, 0.118), seed=43,
-   ))
-   region.add(g.AddSurfaceWater(**face, depth=0.099))
-   region.add(g.AddGrass(
-       **face, frac_dim=1.5, limits=(0.127, 0.152), n_blades=15, seed=44,
-   ))
+Use ``AddSurfaceRoughness``, ``AddSurfaceWater`` and ``AddGrass`` on the
+same face of a ``FractalBox``. See the :ref:`surface declarations
+<dgtd-ground-preview>` for a two-dimensional section.
 
 * Roughness uses a separate random height pattern on one complete box
   face. The limits give absolute coordinates in metres. In 3D a
@@ -1863,237 +1565,17 @@ objects that share a ``tri_group``. The preview also includes ``TagID``.
 Use tags on filled volumes with one bulk material. Use the physical
 surface groups to distinguish walls.
 
-.. _dgtd-antenna:
+.. _dgtd-feeds:
 
 Antennas and feeds
 ==================
 
-A coax-fed monopole with a radiation pattern
---------------------------------------------
+The :ref:`coaxial monopole <dgtd-antenna>`, :ref:`microstrip patch
+<dgtd-microstrip>` and :ref:`WR-90 horn <dgtd-horn>` show how the
+feed geometry affects the measured reflection and radiation pattern.
 
-The example models a coaxial feed passing through a metal ground disk.
-Its centre conductor extends 12 mm above the disk to form the monopole.
-The two outputs are the reflection at the feed from 3 to 6 GHz and the
-radiation pattern at 3, 4.5 and 6 GHz. Run the baseline first, then
-:ref:`refine the mesh <dgtd-monopole-refinement>` and check how much
-the reflection changes.
-
-The :ref:`standard installation <installation-pypi>` includes Gmsh for
-DGTD meshing on x86-64 Linux and Windows and on Intel and Apple Silicon
-Macs. Run the baseline on the CPU from the directory containing
-``examples/``.
-
-.. code-block:: console
-
-   python -m examples.dgtd.coaxial_monopole.monopole
-
-You can also
-:download:`download monopole.py <../../examples/dgtd/coaxial_monopole/monopole.py>`
-and run ``python monopole.py`` in its directory. Either command writes
-``monopole.h5`` to the working directory. To see the mesh before running
-the time steps, use the mesh preview in :ref:`dgtd-first-mesh`.
-
-Read the script from ``make_scene()``. It sets the recording time and the
-outer box. ``add_monopole(domain)`` puts the conductors, source, measuring
-surface and mesh settings into that box. Finally, ``g.run`` builds the
-mesh and advances the fields. Within ``add_monopole``, ``region`` is the
-domain passed in. All gprMax coordinates are in metres. The helper
-``point(x, y, z)`` accepts drawing coordinates in millimetres measured
-from the centre of the ground disk and translates them into global metres.
-
-.. literalinclude:: ../../examples/dgtd/coaxial_monopole/monopole.py
-   :language: python
-   :start-at: import numpy
-
-To inspect this run, go to :ref:`dgtd-read-monopole`. To build your own
-model, first define the materials. Draw each solid or sheet and assign
-its material by ID. Add the feed, the absorbing layers and the surfaces
-where you want to record fields. With those features in place,
-``DGTDMesh`` sets the element sizes and ``g.run`` calls Gmsh to mesh the
-geometry before the time integration begins. The earlier sections on
-materials and meshing use this model for their code fragments.
-
-.. figure:: ../../images_shared/dgtd_coax_monopole_mesh.png
-   :alt: Axial sections of the straight coax mesh and the finite-ground monopole mesh. Orange segments mark the reference planes.
-
-   Sections through the simulated meshes. In the left panel the annulus
-   carries the wave between two reference planes. In the right panel the
-   annulus opens at the ground disk and the mesh continues into the radiation
-   region. The white conductors contain no field elements.
-
-.. _dgtd-monopole-refinement:
-
-Refining the monopole mesh
-^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Keep ``monopole.h5`` as a reference. Build a fresh copy of the scene
-and add ``DGTDMeshRefinement`` before calling ``g.run``. This keeps the
-same feed, coarse mesh preset, P2 fields and 1.2 ns recording window.
-Run both snippets in the directory containing ``monopole.h5``.
-If you downloaded only the example file, use
-``from monopole import make_scene`` instead.
-
-.. code-block:: python
-
-   import gprMax as g
-   from examples.dgtd.coaxial_monopole.monopole import make_scene
-
-   scene = make_scene()
-   scene.add(g.DGTDMeshRefinement(
-       fraction=0.01, max_passes=1, max_work_ratio=2.0,
-   ))
-   g.run(scenes=[scene], outputfile="monopole_refined")
-
-These are the defaults for one pass. A short P1 simulation ranks the
-tetrahedra by the RMS divergence of the magnetic field, excluding the PML
-and the auxiliary matched guide from the ranking. The top 1% guide local
-sizing in Gmsh. With ``max_work_ratio=2.0``, the solver rejects a mesh
-that more than doubles the element count, the number of fine steps per
-second of simulated time or the estimated work. The final simulation
-starts with zero fields. A geometry-only preview skips the pilot.
-
-To run on the first CUDA device, add ``gpu=[0]`` to ``g.run`` in both
-the baseline and refined runs.
-
-Check the decision and compare the reflection at 6 GHz on both meshes.
-The port stores additional frequencies for mode tracking, so select the
-frequency by value and check the validity flags.
-
-.. code-block:: python
-
-   import h5py
-   import numpy as np
-
-   for name in ("monopole", "monopole_refined"):
-       with h5py.File(name + ".h5", "r") as out:
-           mesh = out["dgtd"]
-           if "mesh_refinement" in mesh:
-               trial = mesh["mesh_refinement/pass_1"]
-               print("Pass 1", trial.attrs["reason"])
-               if trial.attrs["accepted"]:
-                   print("Marked", len(trial["marked_centers"]), "of", trial.attrs["eligible"])
-                   print("Local target in metres", trial["targets"][0, 3])
-           port = out["eigenmode_ports/port1"]
-           i = np.flatnonzero(np.isclose(port["frequency"][:], 6e9)).item()
-           if not (port["power_wave_valid_S"][0, i]
-                   and port["coefficient_valid_S"][0, i]):
-               raise ValueError(f"Invalid reflection at 6 GHz in {name}")
-           s11_db = 20 * np.log10(abs(port["S"][0, i]))
-           print(name, mesh.attrs["physical_tetrahedra"], out.attrs["Iterations"],
-                 f"{s11_db:.3f} dB")
-
-On an NVIDIA TITAN RTX with Gmsh 4.15.2, the pilot marked 22 of
-2,132 eligible tetrahedra and set a 2 mm local size on nearby conductor
-surfaces. The solver accepted this mesh. Both runs used 12,240 additional
-tetrahedra in the matched guide.
-
-.. list-table:: Matched monopole over 1.2 ns
-   :header-rows: 1
-
-   * - Mesh
-     - Physical tetrahedra
-     - Output samples
-     - Stepping time
-     - :math:`S_{11}` at 6 GHz
-   * - Baseline
-     - 19,665
-     - 14,911
-     - 285.20 s
-     - −8.156 dB
-   * - One pass
-     - 19,759
-     - 17,738
-     - 326.18 s
-     - −8.155 dB
-
-Only 94 physical tetrahedra were added, but the smaller stable time
-step required 19% more samples. The pilot and remeshing took another
-18.74 s. Across all seven frequencies from 3 to 6 GHz, the largest
-change in reflection magnitude was 0.0011 dB. This measures sensitivity
-to one refinement pass. Check the radiation pattern separately if it
-determines your design.
-
-Increase ``fraction`` to mark more of the pilot mesh or set ``target_size``
-in metres to control the local size. Increase ``max_passes`` to repeat
-the procedure. If a candidate exceeds ``max_work_ratio``, the solver
-keeps the last accepted mesh. The ratio limits estimated work, so time
-the complete run including the pilot when comparing costs. See
-:ref:`dgtd-mesh-refinement` for the indicators and per-pass diagnostics.
-
-.. _dgtd-terminal-progress:
-
-Reading the terminal output
-^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Pass ``log_level=20`` to ``g.run`` for a summary of each model. Check the
-physical bounds in metres, element count, geometry order, field order
-and field degrees of freedom after meshing. A matched port may add
-elements in its auxiliary guide.
-The summary separates those elements from the physical domain. For a
-study, the header identifies the active case and reports mesh reuse.
-
-The standalone progress bar counts output samples, including the initial
-fields at time zero. With local time stepping, one output interval can
-contain several integration steps. The terminal shows the number of fine
-steps per output interval and the maximum number over the requested run.
-For example, an element with stride
-``x4`` advances every four integration steps. The terminal lists how many
-elements use each stride. In a coupled simulation the progress bar counts
-Yee steps. Each DGTD region reports its own substeps per Yee half step.
-
-When ``Convergence`` ends the run early, the bar closes at the completed
-sample count. The summary compares that count with the requested window
-and reports the last relative energy and change in the complex DFT.
-The ``/dgtd/convergence`` group stores the check history. The
-``time_loop_seconds`` attribute on ``/dgtd`` measures stepping time
-separately from meshing and file output.
-
-Use ``hide_progress_bars=True`` to keep the log without a live bar.
-At log levels above 20, use ``show_progress_bars=True`` to request the
-bar independently. Geometry previews and internal refinement pilots
-have no transient bar. In a distributed solve only rank zero displays it.
-
-.. _dgtd-domain-metal:
-
-Running on Apple Silicon
-^^^^^^^^^^^^^^^^^^^^^^^^
-
-Install the Metal extra for Apple GPU support. In a source checkout,
-use ``python -m pip install -e ".[metal]"``. Run the standalone horn
-from the directory containing ``examples/``.
-
-.. code-block:: console
-
-   python -m examples.dgtd_subgrid.horn.dgtd_horn --metal --output horn_metal
-
-To run the monopole above, pass ``metal=True`` to ``g.run``.
-Leave ``DGTDSolver(backend="auto")`` at its default or set ``backend="metal"``.
-
-.. code-block:: python
-
-   import gprMax as g
-   from examples.dgtd.coaxial_monopole.monopole import make_scene
-
-   g.run(scenes=[make_scene()], outputfile="monopole_metal", metal=True)
-
-Metal advances the DGTD fields in single precision with RK4, AB3 or
-LTS-AB3. It supports P1 through P4 on straight and curved tetrahedra,
-including dispersive materials, impedance walls, Cartesian PML, plane
-waves, lumped terminals, rational networks and modal waveguide ports.
-The GPU also computes refinement indicators, snapshot interpolation,
-field energy, modal spectra and near-to-far-field integrals.
-
-The CPU handles geometry, Gmsh meshing, port eigenmode construction,
-waveform generation, final port and study calculations and HDF5 output.
-Metal sums the modal spectra and radiation integrals in blocks. The CPU
-combines those blocks in double precision to limit rounding error.
-Check ``backend="Metal"`` and ``field_precision="single"`` in the
-``/dgtd`` group of the output file. For a double-precision comparison,
-run the same mesh on CPU or CUDA with the default DGTD precision.
-See :ref:`dgtd-subgrid-metal` for a DG region inside a Yee grid.
-
-Feed
-----
+Choosing a feed
+---------------
 
 Choose the feed according to where you want to measure reflection. A
 short antenna gap gives one voltage and one current. A cross section of
@@ -2271,7 +1753,7 @@ mode solver and its memory requirements.
 Coaxial feed in the monopole example
 """"""""""""""""""""""""""""""""""""
 
-The worked monopole uses a reference plane 6 mm below the ground disk.
+The :ref:`monopole <dgtd-antenna>` uses a reference plane 6 mm below the ground disk.
 The fundamental coaxial mode is transverse electromagnetic (TEM). Both
 fields lie in the cross section. Integrating the electric field from pin
 to shield gives the voltage. The voltage and modal power determine the
@@ -2293,7 +1775,7 @@ The script sets ``PORT_Z_MM = -6`` and ends the coax bore and pin at
 the reference plane. With ``matched=True`` the port continues that section,
 places the source in the extension and terminates the far end in a PML.
 Native CAD inserts the reference cut before meshing. An imported mesh
-must already contain the cut. Earlier benchmark plots on this page used
+must already contain the cut. The :ref:`archived comparisons <dgtd-results>` used
 a physically meshed feed extension and a dedicated absorber.
 
 The script requests seven output frequencies from 3 to 6 GHz within a
@@ -2791,56 +2273,6 @@ The power-wave validity masks identify usable bins. The embedded complex
 fields retain their relative phases, so another set of scan weights can be
 evaluated from the same study.
 
-.. _dgtd-horn:
-
-Check a WR-90 horn
-------------------
-
-The standalone driver in ``examples/dgtd/horn/run_dgtd.py`` defines a
-22.86 × 10.16 mm air-filled rectangular feed and a 30 mm linear flare ending
-at a 42 × 32 mm aperture. The dominant mode propagates along +z,
-with its E-plane in yz and H-plane in xz. The DGTD eigenmode port solves the aperture on its triangular mesh
-and uses a matched guide for termination. These commands run the broadband 3 ns models and
-store complex feed reflection from 8 to 12 GHz and full-sphere patterns at
-8, 9, 10, 11 and 12 GHz. Omit ``--gpu 0`` for Cython/OpenMP.
-
-.. code-block:: console
-
-    python -m examples.dgtd.horn.run_dgtd --gpu 0 --output runs/horn
-    python -m examples.dgtd_subgrid.horn.dgtd_horn --gpu 0 --hybrid --output horn_five_band_hybrid
-    python -m examples.dgtd.horn.run_fdtd --gpu 0 --output runs/horn
-
-On Apple Silicon, run the standalone and embedded DGTD horns with Metal.
-
-.. code-block:: console
-
-    python -m examples.dgtd_subgrid.horn.dgtd_horn --metal --output horn_metal
-    python -m examples.dgtd_subgrid.horn.dgtd_horn --hybrid --metal --output horn_hybrid_metal
-
-The standalone and embedded models fit the PEC walls with Gmsh triangles.
-The embedded model couples the DG air box to a 2 mm Yee host. The full Yee
-reference uses 0.635 × 0.635 × 1 mm cells and a staircase flare. Its open
-aperture at the last axial cell is 41.91 × 31.75 mm. The matched port
-also clears the feed-width column behind the port. In the DG and FEM models
-the finite feed has a PEC back and exterior air behind it. These differences
-matter when comparing a deep reflection minimum or a rear radiation null.
-
-The archived Yee reference uses automatic tracking with midpoint
-refinement. The solver added 16 mode solves and kept 24 propagating
-anchors. All 41 reflection samples passed the coefficient and power
-checks. The lowest sampled :math:`S_{11}` occurs at 8.4 GHz in all three
-solvers, with −40.61 dB for FDTD, −39.68 dB for DGTD and −39.34 dB for
-COMSOL.
-
-The COMSOL RF reference uses quadratic Nédélec fields, cubic geometry
-and a spherical PML. Adaptive refinement at 8.4 GHz sets the mesh for
-the ten-frequency sweep. The comparison uses absolute directivity and
-the common feed reference plane. See ``examples/dgtd/horn`` for the 5°
-cuts, complex reflection, mesh checks and solve times.
-
-See :ref:`dgtd-subgrid-horn` to measure radiation on the surrounding
-Yee mesh. For the monopole and microstrip patch, see :ref:`dgtd-results`.
-
 .. _dgtd-scattering:
 
 Plane waves, absorbers and radiation
@@ -2908,80 +2340,8 @@ cross-polar axis. The two components sum to total RCS.
 The incident mask measures illumination bandwidth. To measure numerical
 scattering at a deep null, repeat the run with the target replaced by the
 background material and compare both polarizations at the same angles.
-The sphere driver accepts ``--empty`` and records the maximum residual RCS
+The :ref:`sphere driver <dgtd-sphere>` accepts ``--empty`` and records the maximum residual RCS
 in each cut pair for every valid frequency.
-
-The PEC sphere driver uses an axial wave travelling along +x with electric
-polarization along +z. Its 40 mm TF/SF box encloses the 32 mm diameter
-sphere. A concentric 42 mm NTFF box records the scattered field for
-comparison with :ref:`Mie theory <dgtd-mie-reference>`.
-
-.. _dgtd-sphere:
-
-Measure the scattering from a conducting sphere
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Run these commands from the workspace containing ``examples/``. The
-solver saves the complex fields and the shared plotter compares both
-principal cuts with the Mie series at 3.5 GHz.
-
-.. code-block:: console
-
-   python -m examples.dgtd.pec_sphere.run_dgtd --output runs/sphere
-   python -m examples.dgtd.pec_sphere.plot_rcs runs/sphere/dg_p2_coarse.h5
-
-Open ``runs/sphere/rcs.png``. Zero degrees points along the incident wave.
-The last sample is backscatter. For the same sphere surrounded by a Yee
-grid, see :ref:`dgtd-subgrid-plane-wave`.
-
-.. figure:: ../../examples/dgtd/pec_sphere/figures/rcs.png
-   :alt: Two cuts through the standalone sphere scattering pattern
-
-   Standalone DGTD measures the scattered field immediately outside the
-   plane-wave injection surface.
-
-.. _dgtd-sphere-orders:
-
-Comparing field and geometry orders
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-From the directory containing ``examples/``, run the command below for
-P2 fields on quadratic geometry with an 8 mm bulk mesh cap. It writes
-``runs/pec_sphere/dg_p2_8mm.h5``. Pass ``--geometry-order 1`` with a new
-``--output`` directory for a straight-sided control. To vary only the field
-order, keep ``--geometry-order`` fixed for both runs.
-The :download:`DGTD sphere driver <../../examples/dgtd/pec_sphere/run_dgtd.py>` sets
-up the source and geometry. The :download:`sampling code <../../examples/dgtd/pec_sphere/sampling.py>`
-defines both observation planes and reads the RCS in square metres.
-For a DGTD subgrid inside a Yee host, see :ref:`dgtd-subgrid-plane-wave`.
-
-.. code-block:: console
-
-   python -m examples.dgtd.pec_sphere.run_dgtd --size-mm 8 --gpu 0
-
-The order study in ``testing/dgtd/pec_sphere`` starts from the coarse mesh
-preset and runs P1 through P4. Each run uses the default refinement pilot
-and LTS-AB3 with up to four levels. Add ``--linear-controls`` for Q1 controls
-and ``--no-refinement`` to hold the corner mesh fixed. Use a fresh output
-directory for each study and omit ``--gpu 0`` for OpenMP.
-
-.. code-block:: console
-
-   python -m testing.dgtd.pec_sphere.run_orders --modes standalone --gpu 0 --output runs/pec_sphere/orders
-   python -m testing.dgtd.pec_sphere.plot_orders --mode standalone --runs runs/pec_sphere/orders --output runs/pec_sphere/figures
-
-Check ``manifest.json`` for completed cases, field and geometry orders,
-the number of curved cells, local step counts, solve time and RCS error
-against Mie theory. The companion study in ``testing/dgtd/subgrid_pec_sphere``
-compares the same geometry choices in a Yee host.
-
-.. figure:: ../../testing/dgtd/pec_sphere/figures/orders.png
-   :alt: Angular RCS errors and local step populations for field orders one through four
-
-   Standalone sphere with LTS-AB3. The band RMS error fell from 5.479% at
-   P1/Q1 to 0.296% at P2/Q2. On the same 7,094-element cubic mesh, P3/Q3
-   gave 0.152% and P4/Q3 gave 0.054%. The right panel counts tetrahedra
-   at each occupied step size.
 
 Absorbing boundaries
 --------------------
@@ -3255,185 +2615,6 @@ gain calculation counts a copy of each reduced-domain port in every image.
 RCS normalization needs a full model. For a layered transform, use
 reflection planes perpendicular to the material interfaces.
 
-.. _dgtd-results:
-
-Antenna reflection and radiation patterns
-=========================================
-
-Start with the :ref:`monopole <dgtd-antenna>`. To inspect the archived
-data before running a full model, use ``python -m examples.dgtd.coaxial_monopole.plot``
-from the directory containing ``examples/``. The first calculation below
-uses your own HDF5 output.
-
-.. _dgtd-read-monopole:
-
-Inspect the output
-------------------
-
-The run writes the port response and radiation cuts to ``monopole.h5``.
-For reflection, read the complex :math:`S_{11}` at frequencies where the port
-has a propagating mode and enough incident signal for a meaningful ratio.
-Check both ``power_wave_valid_S`` and ``coefficient_valid_S``. For radiation, read
-the two polarization components, combine their magnitudes and scale each
-angular cut to its own peak.
-
-.. code-block:: python
-
-   import h5py
-   import numpy as np
-
-   with h5py.File("monopole.h5") as out:
-       mesh = out["dgtd"]
-       print(mesh.attrs["order"], mesh.attrs["geometry_order"], mesh.attrs["time_integrator"])
-       print(mesh.attrs["tetrahedra"], mesh.attrs["curved_tetrahedra"], mesh.attrs["mesh_sha256"])
-       port = out["eigenmode_ports/port1"]
-       freq = port["frequency"][:]
-       keep = (freq >= 3e9) & (freq <= 6e9)
-       keep &= port["power_wave_valid_S"][0, :].astype(bool)
-       keep &= port["coefficient_valid_S"][0, :].astype(bool)
-       keep &= np.isfinite(port["S"][0, :])
-       s11 = port["S"][0, :][keep]
-       print(np.column_stack((freq[keep] / 1e9, 20 * np.log10(abs(s11)))))
-       transform = out["ntff/box/frequency/ff"]
-       cut_freq = transform["frequencies"][:]
-       cut = transform["far_field/cut"]
-       theta = cut["theta"][:]
-       field = np.hypot(abs(cut["fields/Etheta"][:]), abs(cut["fields/Ephi"][:]))
-       pattern = field / field.max(axis=1, keepdims=True)
-
-The supplied example requests seven reflection samples and a ``pattern``
-array of shape ``(3, 37)``. A CUDA run of this example with automatic
-mode tracking used 19,665 physical tetrahedra and 12,240 in the matched
-guide. It recorded 14,911 samples over 1.2 ns. All seven requested
-frequencies passed both validity checks, with :math:`S_{11}` of −8.16 dB
-at 6 GHz. The exact mesh and time step may vary with the Gmsh version.
-
-An earlier run of the separate
-:download:`monopole benchmark <../../examples/dgtd/coaxial_monopole/run_dgtd.py>`
-used a physical feed section with a PML termination. Its pilot accepted
-a mesh of 23,671 tetrahedra. The reflection of −8.15 dB at 6 GHz
-corresponds to 15.3% of the incident power returning to the
-feed, since the reflected power fraction is :math:`|S_{11}|^2`. The rest
-of the incident power enters the device. For the current matched feed,
-see the :ref:`refinement example <dgtd-monopole-refinement>`.
-
-If a requested frequency is missing, inspect its validity flag, the incident
-pulse spectrum and the modal propagation constant in ``beta_rad_per_m``.
-An evanescent mode or weak incident signal can invalidate a power ratio.
-Mode tracking can add samples outside the measurement band. For example,
-the 18 GHz sample in this benchmark fails the power check. All seven
-requested frequencies from 3 to 6 GHz pass both masks.
-
-To view the pattern from the arrays above, plot one curve per frequency.
-Zero dB marks the strongest direction of each cut. This plot compares
-pattern shape. Absolute gain requires a power normalization.
-
-.. code-block:: python
-
-   import matplotlib.pyplot as plt
-
-   for f, amplitude in zip(cut_freq, pattern):
-       plt.plot(theta, 20 * np.log10(np.maximum(amplitude, 1e-6)), label=f"{f/1e9:g} GHz")
-   plt.xlabel("Polar angle from +z (degrees)")
-   plt.ylabel("Normalized field magnitude (dB)")
-   plt.ylim(-40, 1)
-   plt.legend()
-   plt.show()
-
-The printed reflection uses the numerical port impedance. The archived
-comparison below uses a common 50 Ω reference for all three solvers. COMSOL uses
-quadratic Nédélec fields and cubic geometry. A boundary mode analysis
-at 6 GHz supplies the fundamental TEM mode of the coax to its Numeric
-waveguide port. The gprMax solvers compute their own port modes.
-gprMax FDTD maps the same conductor dimensions to a 0.5 mm Yee grid.
-The Yee driver uses 1–18 GHz for automatic tracking. A mode ambiguity
-below 1 GHz can then be trimmed from the lower spectral guard while
-retaining broadband coverage of every comparison frequency.
-Across seven frequencies, the largest differences from COMSOL in
-:math:`|S_{11}|` expressed in dB are 4.55 dB for FDTD and 0.050 dB for
-DGTD. Each radiation cut is normalized to its own maximum. At 3, 4.5
-and 6 GHz the relative :math:`L^2` errors in linear cut amplitude are
-14.59%, 27.14% and 9.31% for FDTD and 0.135%, 0.175% and 0.241% for DGTD.
-The :download:`mesh comparison <../../examples/dgtd/coaxial_monopole/results/summary.json>`
-records three adaptive refinements at 6 GHz and checks at all three
-radiation frequencies.
-
-.. figure:: ../../examples/dgtd/coaxial_monopole/figures/monopole_s11.png
-   :alt: Magnitude and unwrapped phase of monopole S11 from 3 to 6 GHz.
-
-   Monopole :math:`S_{11}` at the 50 Ω feed plane. The seven frequencies
-   are identical for COMSOL, gprMax FDTD and gprMax DGTD.
-
-.. figure:: ../../examples/dgtd/coaxial_monopole/figures/monopole.png
-   :alt: Normalized monopole patterns from COMSOL, gprMax FDTD and gprMax DGTD.
-
-   Normalized electric-field magnitude in the :math:`\phi=0^\circ`
-   plane at 3, 4.5 and 6 GHz.
-
-Inspect the :download:`complex reflection samples <../../examples/dgtd/coaxial_monopole/results/monopole_s11.csv>`,
-:download:`angular samples <../../examples/dgtd/coaxial_monopole/results/monopole_patterns.csv>`
-and :download:`exported COMSOL reflection and field samples <../../examples/dgtd/coaxial_monopole/results/comsol_monopole_cut.csv>`.
-
-A microstrip patch antenna on a finite substrate
--------------------------------------------------
-
-The :download:`microstrip model <../../examples/dgtd/microstrip_patch/run_dgtd.py>`
-adds a lossy dielectric substrate between a finite PEC ground plane and a
-rectangular PEC radiator. A coaxial probe connects to the radiator through
-the substrate. COMSOL and gprMax DGTD build the antenna from the same
-:download:`solid dimensions <../../examples/dgtd/microstrip_patch/geometry.json>`.
-gprMax FDTD maps those dimensions to a 0.5 mm Yee grid. The feed
-cross-sections show how the three solvers represent the circular bore.
-All three solvers excite the fundamental coaxial mode. COMSOL uses
-a Numeric waveguide port with a boundary mode analysis at 3.7 GHz.
-We convert the reflected wave ratios to a common 50 Ω reference.
-The pilot refined the P2/Q2 model from 32,267 to 34,054 tetrahedra,
-including 3,872 curved elements. The LTS-AB3 solve used four local
-step sizes over 5 ns. Run either gprMax solver from the directory
-containing ``examples/``.
-
-.. code-block:: console
-
-   python -m examples.dgtd.microstrip_patch.run_dgtd --gpu 0
-   python -m examples.dgtd.microstrip_patch.run_fdtd --gpu 0
-
-.. figure:: ../../examples/dgtd/microstrip_patch/figures/mesh.png
-   :alt: Antenna plan and the COMSOL, gprMax FDTD and gprMax DGTD port cross-sections.
-
-   The feed lies at the cross in the top view. The circles in the three
-   port views mark the specified radii of the pin and shield bore.
-   The COMSOL view joins the corner vertices of the cubic mesh.
-   The DGTD view traces the quadratic edges of the solved mesh.
-
-.. figure:: ../../examples/dgtd/microstrip_patch/figures/reflection.png
-   :alt: Input reflection for COMSOL, gprMax FDTD and gprMax DGTD across 3 to 5.5 GHz.
-
-   The solvers report reflection at the same feed plane and 50 Ω
-   reference impedance. The lowest sampled reflection is −35.36 dB at
-   3.700 GHz in COMSOL, −20.93 dB at 3.700 GHz in gprMax FDTD and
-   −38.48 dB at 3.725 GHz in gprMax DGTD. Over all 23 frequencies
-   the RMS difference in complex reflection from COMSOL is 0.0761
-   for gprMax FDTD and 0.0768 for gprMax DGTD.
-
-COMSOL used 145,023 tetrahedra after three refinements at 3.7 GHz.
-Repeating six samples on the preceding mesh gave a maximum change
-in complex :math:`S_{11}` of 0.00084 near the minimum and a change of
-0.01170 at 5.5 GHz.
-The :download:`mesh comparison <../../examples/dgtd/microstrip_patch/results/summary.json>`
-lists each check.
-
-.. figure:: ../../examples/dgtd/microstrip_patch/figures/patterns.png
-   :alt: Principal-plane radiation patterns from all three solvers at three frequencies.
-
-   Total far-field magnitude in the xz and yz planes. Each pair of cuts
-   shares a normalization at a given frequency. At 3.75 GHz the relative
-   :math:`L^2` difference from COMSOL over both cuts is 1.69% for gprMax
-   FDTD and 0.39% for gprMax DGTD. The
-   :download:`angular samples <../../examples/dgtd/microstrip_patch/results/patterns.csv>`
-   contain eleven frequencies. The
-   :download:`complex reflection samples <../../examples/dgtd/microstrip_patch/results/s11.csv>`
-   include the finer sweep around resonance.
-
 .. _dgtd-hp:
 
 Local field order and hp refinement
@@ -3477,14 +2658,8 @@ use the optical size estimate. The scores are heuristics. Check the
 quantity of interest against a finer reference over the same physical
 time and frequency band.
 
-.. figure:: ../../testing/dgtd/hp_refinement/ground/results/ground.png
-   :alt: P2 and P3 triangles around a pipe and the background-subtracted receiver signal
-
-   A 1.5 GHz buried-pipe experiment with a 1.60 to 2.50 ns receiver gate.
-   Keeping at least P2 reduced the relative echo error from 13.93% to
-   0.90% against the same P4 reference. The P2–P3 run used 11,892 active
-   field unknowns. Uniform P3 used 13,680 and gave a smaller error of
-   0.19%. The P3 cells around the outside cover the absorbing layer.
+The :ref:`buried-pipe comparison <dgtd-hp-examples>` measures how
+the minimum field order affects the received echo.
 
 .. _dgtd-hp-settings:
 
@@ -3809,14 +2984,8 @@ cost of the entire run. Geometry still uses at most cubic maps. The
 port eigenproblem supports orders up to four. Select ``element_order="auto"``
 or an explicit order up to four on a P5 or P6 model.
 
-.. figure:: ../../testing/dgtd/hp_refinement/high_order/results/high-order.png
-   :alt: Field error and CUDA time for uniform and locally promoted orders on a graded cube
-
-   In a smooth cavity mode on 1,296 tetrahedra, both mixed maps had
-   508,032 field unknowns. Putting P6 on the largest third reduced the
-   relative field error from 5.72 × 10⁻⁷ to 7.48 × 10⁻⁸ and took 377 RK
-   steps instead of 513. Uniform P6 had lower error and used 653,184
-   unknowns. The timings exclude setup and file output.
+See the :ref:`graded cavity <dgtd-hp-examples>` for the effect of
+placing P6 on the largest tetrahedra.
 
 When updating an existing source checkout, rebuild the Cython extensions
 with ``python setup.py build_ext --inplace --force`` before using P5 or P6.
@@ -3910,6 +3079,941 @@ driver allocations.
 A field pilot adds residuals, jump fractions and sample locations to
 ``mesh_refinement/pass_1`` and any subsequent passes.
 
+.. _dgtd-examples:
+
+Examples
+========
+
+.. contents:: In this section
+   :local:
+   :depth: 2
+
+Run the ``examples.*`` commands from the directory containing ``examples/``.
+Use a source checkout or create a writable copy once.
+
+.. code-block:: console
+
+   python -m gprMax.examples copy dgtd-work
+   cd dgtd-work
+
+Commands using ``testing/`` reproduce validation or performance studies
+and require the root of a source checkout.
+
+.. _dgtd-planar-pulse:
+
+Measure travel time between two probes
+--------------------------------------
+
+Run this script with gprMax and Gmsh installed. It launches a line
+source in air at x = 30 mm. The probes are 10 and 30 mm from the
+source. Each outer absorbing layer is 10 mm deep. The infinite upper
+z coordinate selects the invariant direction. TM places the electric
+field along that direction.
+
+.. code-block:: python
+
+   from math import inf
+   import gprMax as g
+   import h5py
+   import numpy as np
+
+   s = g.Scene()
+   s.add(g.DGTDDomain(p1=(0.080, 0.060, inf)))
+   s.add(g.DomainMode("TM"))
+   s.add(g.TimeWindow(time=0.85e-9))
+   s.add(g.DGTDMesh(max_frequency=16e9, geometry_order=1))
+   s.add(g.PMLThickness(thickness_m=0.010))
+   s.add(g.Waveform(wave_type="ricker", amp=1, freq=4e9, id="pulse"))
+   s.add(g.HertzianDipole(p1=(0.030, 0.030, inf),
+                          polarisation="z", waveform_id="pulse"))
+   for x in (0.040, 0.060):
+       s.add(g.Rx(p1=(x, 0.030, inf), outputs=["Ez"]))
+   g.run(scenes=[s], outputfile="planar", hide_progress_bars=True)
+
+   with h5py.File("planar.h5", "r") as out:
+       for name in ("rx1", "rx2"):
+           ez = out["rxs/" + name + "/Ez"]
+           peak = np.argmax(np.abs(ez[:]))
+           time = ez.attrs["TimeSampleOffset"] + peak * ez.attrs["SampleInterval"]
+           print(name, "time of peak |Ez| (ps)", time * 1e12)
+
+**Check the delay.** Light in air takes about 67 ps to travel the extra
+20 mm. A CPU run placed the peaks near 363 and 431 ps. Use their
+difference because the pulse has a nonzero time delay. Near fields
+and the changing pulse shape can shift the maxima. For a precise
+velocity estimate, compare phase or correlate the traces after
+isolating the direct wave.
+
+**Check the absorbing layer.** Extend the recording after the pulse
+has passed. A steadily growing field in passive air is a warning sign.
+Refine the mesh through the layer and compare the late trace before
+using a long record. A stable short run alone cannot verify the
+absorber.
+
+**Try TE.** Change the mode to ``"TE"``, replace ``HertzianDipole``
+with ``MagneticDipole`` and replace ``Ez`` with ``Hz`` in both the
+receiver and the reader. This changes the source units and polarization.
+Compare delays before comparing amplitudes.
+
+.. _dgtd-buried-cylinder:
+
+A buried conductor beneath a soil interface
+-------------------------------------------
+
+This comparison uses a different shot from the :ref:`first A-scan
+<dgtd-ascan>`. The transmitter and receiver are 100 mm apart and 40 mm
+above the soil. The source launches a 1 GHz pulse. A disk in this plane
+represents a cylinder extending along the invariant direction.
+
+.. code-block:: python
+
+    from math import inf
+
+    import gprMax as g
+
+    scene = g.Scene()
+    scene.add(g.DomainMode(mode="TM"))
+    scene.add(g.TimeWindow(time=3e-9))
+    scene.add(g.Material(id="soil", er=4, mr=1, se=0.01, sm=0))
+
+    dg = g.DGTDDomain(p1=(0, 0, 0), p2=(0.36, 0.36, inf))
+    dg.add(g.DGTDMesh(max_frequency=2e9, geometry_order=3))
+    dg.add(g.DGTDSolver(field_order=3, mesh_refinement=True))
+    dg.add(g.PMLThickness(thickness_m=0.045))
+    dg.add(g.Box(p1=(0, 0, 0), p2=(0.36, 0.18, inf), material_id="soil"))
+    dg.add(g.Cylinder(p1=(0.18, 0.105, 0), p2=(0.18, 0.105, inf),
+                      r=0.02, material_id="pec"))
+    dg.add(g.Waveform(wave_type="ricker", amp=1, freq=1e9, id="pulse"))
+    dg.add(g.HertzianDipole(p1=(0.13, 0.22, inf), polarisation="z", waveform_id="pulse"))
+    dg.add(g.Rx(p1=(0.23, 0.22, inf), outputs=["Ez"]))
+    scene.add(dg)
+    g.run(scenes=[scene], outputfile="cylinder_tm")
+
+For TEz change ``DomainMode`` to ``"TE"``, use a z-directed
+``MagneticDipole`` and request ``Hz``. The source represents an infinite
+line. Its amplitude is the transverse integral of the impressed current.
+The load uses the inverse physical triangle mass and is shared between
+incident elements at a common edge or vertex. Keep the drive away from
+walls, material discontinuities and the PML.
+
+.. _dgtd-cylinder-comparison:
+
+Reproducing the cylinder comparison
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+From the directory containing ``examples/``, run the TE case and the
+comparison across solvers.
+
+.. code-block:: console
+
+    python -m examples.dgtd.buried_cylinder.dgtd_cylinder_2d --solver subgrid --mode TE
+    python -m examples.dgtd.buried_cylinder.dgtd_cylinder_2d --compare --output cylinder_2d
+
+Append ``--gpu 0`` for CUDA or ``--metal`` for Apple Silicon.
+The three Yee cells between the patch and lower PML allow ``"compact"``
+matching. Add ``--interface-matching none`` to run the geometric control.
+The comparison subtracts a separate background run for each discretization,
+including the empty patch in the coupled control. It aligns the physical
+coordinates of the Yee cell-centred Hz samples and accounts for the
+magnetic half-step. For the axial electric drive the same amplitude works
+on both grids. The axial magnetic Yee dipole moment is the integrated DG
+strength multiplied by the invariant cell spacing.
+
+The reference is the standalone DGTD echo with the ``fine`` mesh preset,
+P3 fields, Q3 geometry and adaptive mesh refinement. The comparison reports
+relative L2 differences for 1 mm FDTD, 5 mm FDTD and the 5 mm Yee grid with
+a P2 Q2 DGTD subgrid. The difference plots use the peak absolute reference
+echo for each polarization. The analytic infinite-cylinder test in
+``tests/dgtd/test_ports2d.py`` provides a separate check in free space.
+
+.. _dgtd-moving-dipole:
+
+Move a magnetic dipole and two probes
+-------------------------------------
+
+This example moves a magnetic dipole and a pair of probes together
+through a 20 mm air-filled PEC cavity. Gmsh meshes the box once for
+the scan.
+
+.. code-block:: python
+
+   import gprMax as g
+
+   scene = g.Scene()
+   scene.add(g.TimeWindow(time=0.5e-9))
+   scene.add(g.Waveform(wave_type="ricker", amp=1.0, freq=6e9, id="pulse"))
+   scene.add(g.SrcSteps((0.0011, 0, 0)))
+   scene.add(g.RxSteps((0.0011, 0, 0)))
+   box = g.DGTDDomain((0, 0, 0), (0.02, 0.02, 0.02))
+   box.add(g.DGTDMesh(preset="coarser", max_frequency=6e9))
+   box.add(g.MagneticDipole((0.007, 0.01, 0.01), "x", "pulse"))
+   box.add(g.RxArray((0.012, 0.01, 0.01), (0.015, 0.01, 0.01), (0.003, 0, 0)))
+   scene.add(box)
+   g.run(scenes=[scene], n=3, geometry_fixed=True, outputfile="cavity")
+
+Inspect ``cavity1.h5`` through ``cavity3.h5`` using the
+:ref:`per-shot metadata <dgtd-shot-data>`. The three source positions
+are 7.0, 8.1 and 9.2 mm along x.
+
+.. _dgtd-pipe:
+
+Locate a buried pipe
+--------------------
+
+Run from the directory containing ``examples/``. Use a fresh output
+directory for each run. A single transmission gives an A-scan. Moving
+both antennas along a line gives a B-scan. The 1.5 GHz pulse illuminates
+a conducting pipe whose crown lies 60 mm below the soil surface.
+
+.. code-block:: console
+
+   python -m examples.dgtd.buried_pipe.run --single --output runs/centre
+   python -m examples.dgtd.buried_pipe.run --output runs/pipe
+
+Use ``trace.png`` to identify the positive return in the 1.65–2.40 ns gate.
+The second command saves the centre trace in ``center_trace.csv`` and the
+picks for all nine shots in ``picks.csv``.
+
+.. figure:: ../../examples/dgtd/buried_pipe/results/scan.png
+   :alt: Standalone triangular mesh survey with centre trace and nine-position radargram
+
+   Standalone DGTD. The earliest gated return occurs at a midpoint of
+   180 mm, directly above the pipe. Its crest arrives at 1.850 ns.
+
+Subtract the delay to the peak of the source pulse before interpreting
+the time as travel time. Compare with the :ref:`same pipe in a DGTD
+subgrid <dgtd-subgrid-pipe>`. The two models use different spatial sampling
+and time integration. Compare the arrival and position first. Refine
+the meshes before comparing absolute amplitudes.
+
+.. _dgtd-ground-preview:
+
+Inspect a soil surface with water and grass
+-------------------------------------------
+
+With the DGTD dependencies and Matplotlib installed, run this command
+from the directory containing ``examples/``.
+
+.. code-block:: console
+
+   python -m examples.dgtd.ground.dgtd_ground --seed 42 --output ground
+
+Open ``ground.png`` to see the actual triangle assignments written to
+``ground.h5``. This short run illustrates the geometry. It has reflective
+walls and a four-sample time window. For a radar trace, choose a pulse,
+absorbing boundaries and a time window long enough for the return.
+
+The example uses five material bins with volumetric water fractions of
+7, 11, 15, 19 and 23 percent. These are the midpoints of equal intervals
+spanning 5 to 25 percent. The Peplinski model converts texture, density and
+moisture into the electrical parameters of each bin.
+
+For this texture and density, the real part of the soil's relative
+permittivity at 1 GHz rises from 6.01 in the driest bin to 16.20 in
+the wettest. A pulse generally travels more slowly in the wetter
+patches. The model also changes the conductivity and includes a
+frequency-dependent response for water. The colours show which law
+each element uses. They do not indicate the strength of a radar echo.
+
+The following declarations build the soil in the
+:ref:`ground model <dgtd-terrain>`. Keep the seed fixed when comparing
+mesh settings.
+
+.. code-block:: python
+
+   from math import inf
+   import gprMax as g
+
+   region = g.DGTDDomain((0, 0, 0), (0.40, 0.18, inf))
+   region.add(g.DGTDMesh(max_frequency=1.3e9, max_size=0.006, terrain_intervals=32))
+   region.add(g.SoilPeplinski(
+       id="soil", sand_fraction=0.50, clay_fraction=0.20,
+       bulk_density=1.5, sand_density=2.66,
+       water_fraction_lower=0.05, water_fraction_upper=0.25,
+   ))
+   region.add(g.FractalBox(
+       id="ground", p1=(0, 0, 0), p2=(0.40, 0.10, inf), mixing_model_id="soil",
+       n_materials=5, frac_dim=1.5, weighting=(1, 1, 1), seed=42,
+   ))
+
+Apply the roughness, water and grass to the upper face of the same box.
+
+.. code-block:: python
+
+   face = dict(p1=(0, 0.10, 0), p2=(0.40, 0.10, inf), fractal_box_id="ground")
+   region.add(g.AddSurfaceRoughness(
+       **face, frac_dim=1.3, weighting=(1, 1), limits=(0.082, 0.118), seed=43,
+   ))
+   region.add(g.AddSurfaceWater(**face, depth=0.099))
+   region.add(g.AddGrass(
+       **face, frac_dim=1.5, limits=(0.127, 0.152), n_blades=15, seed=44,
+   ))
+
+.. _dgtd-step-preview:
+
+Preview a probe-fed STEP assembly
+---------------------------------
+
+Install the :ref:`STEP reader <dgtd-step>` before running these previews.
+
+From the directory containing ``examples/``, choose a solid assembly,
+sheet model or coupled TE cross-section.
+
+.. code-block:: bash
+
+   python -m examples.dgtd.step_assembly.dgtd_step --output patch
+   python -m examples.dgtd.step_assembly.dgtd_step --sheets --output thin
+   python -m examples.dgtd.step_assembly.dgtd_step --coupled --mode TE --output section
+
+The example uses ``PROBE_FED.stp`` and ``materials.csv`` from
+``gprMax/toolboxes/STEPtoVoxel/examples/patch_antenna``. Its materials are
+illustrative. To build the complete antenna in a standalone air box use
+
+.. code-block:: python
+
+   from pathlib import Path
+   import gprMax as g
+
+   folder = Path(g.__file__).parent / "toolboxes/STEPtoVoxel/examples/patch_antenna"
+   scene = g.Scene()
+   scene.add(g.TimeWindow(iterations=2))
+   region = g.DGTDDomain((0.020, 0.020, 0.020), (0.044, 0.044, 0.028))
+   region.add(g.STEPGeometry(
+       folder / "PROBE_FED.stp", folder / "materials.csv",
+       origin=(0.032, 0.032, 0.024), cache_dir=".mesh-cache",
+   ))
+   region.add(g.DGTDMesh(max_frequency=12e9, max_size=0.002, geometry_order=2))
+   region.add(g.DGTDSolver(field_order=2, time_integrator="rk4"))
+   scene.add(region)
+   g.run(scenes=[scene], outputfile=Path("patch"), geometry_only=True)
+
+Open ``patch.dgtd.vtkhdf`` in ParaView to check the placement in metres.
+``patch.dgtd.msh`` contains the named physical groups and placed coordinates
+in millimetres. To reuse this fixed mesh with ``GmshGeometry`` use
+``length_scale=1e-3`` and leave its origin at zero. Supply the material
+definitions separately and use the same exterior boundary conditions.
+
+Inspect ``patch.dgtd.step.json`` before a long run. It records the part IDs,
+material priorities, bounds, marker positions, CAD area or volume by
+material, element count and smallest Gmsh Jacobian determinant in SI units.
+``min_det_jac_element`` is a Gmsh tag. ``limiting_cell_index`` indexes the
+solver's element array from zero. These can identify different cells.
+``integration_dt_s`` is the selected fine step. In a subgrid, multiply
+``substeps_per_half_step`` by two to obtain the fine steps per Yee period.
+Time-domain output includes ``step_assembly`` (JSON) and ``step_cache_hit``
+on the ``/dgtd`` group.
+
+.. _dgtd-impedance-cylinder:
+
+Measure scattering from an impedance cylinder
+---------------------------------------------
+
+Illuminate a cylinder with a pulse and compare its 1.1 GHz scattering
+width in metres with a cylindrical harmonic solution at five observation
+angles. The analytic solution uses the same :ref:`wall impedance
+<dgtd-impedance2d>` at that frequency, including the fitted frequency
+dependence for copper.
+
+.. code-block:: console
+
+    python -m examples.dgtd.impedance_cylinder.dgtd_impedance_2d --mode TM --output cylinder_resistive
+    python -m examples.dgtd.impedance_cylinder.dgtd_impedance_2d --mode TE --coupled --output cylinder_coupled
+    python -m examples.dgtd.impedance_cylinder.dgtd_impedance_2d --mode TM --copper --output cylinder_copper
+
+The first two cases use a constant 188 Ω wall. The third fits copper.
+Compare the simulated and analytical widths printed for each angle.
+
+.. _dgtd-sphere:
+
+Measure the scattering from a conducting sphere
+-----------------------------------------------
+
+The PEC sphere driver uses an axial wave travelling along +x with electric
+polarization along +z. Its 40 mm TF/SF box encloses the 32 mm diameter
+sphere. A concentric 42 mm NTFF box records the scattered field for
+comparison with :ref:`Mie theory <dgtd-mie-reference>`.
+
+Run these commands from the workspace containing ``examples/``. The
+solver saves the complex fields and the shared plotter compares both
+principal cuts with the Mie series at 3.5 GHz.
+
+.. code-block:: console
+
+   python -m examples.dgtd.pec_sphere.run_dgtd --output runs/sphere
+   python -m examples.dgtd.pec_sphere.plot_rcs runs/sphere/dg_p2_coarse.h5
+
+Open ``runs/sphere/rcs.png``. Zero degrees points along the incident wave.
+The last sample is backscatter. For the same sphere surrounded by a Yee
+grid, see :ref:`dgtd-subgrid-plane-wave`.
+
+.. figure:: ../../examples/dgtd/pec_sphere/figures/rcs.png
+   :alt: Two cuts through the standalone sphere scattering pattern
+
+   Standalone DGTD measures the scattered field immediately outside the
+   plane-wave injection surface.
+
+.. _dgtd-sphere-orders:
+
+Comparing field and geometry orders
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+.. figure:: ../../testing/dgtd/pec_sphere/figures/meshes.png
+   :alt: The same conducting sphere represented by three Yee grids and by three fitted DG surface meshes.
+
+   The same geometry decision is visible on a sphere. The top row shows
+   sections through occupied Yee cells. The bottom row shows the triangular
+   surface of the excluded metal volume. The panels show the effect of
+   changing the surface resolution with the DG field order fixed at P2.
+   This archived sweep used linear geometry. For scattering errors with
+   curved elements, see :ref:`solver-sphere-comparison`.
+
+From the directory containing ``examples/``, run the command below for
+P2 fields on quadratic geometry with an 8 mm bulk mesh cap. It writes
+``runs/pec_sphere/dg_p2_8mm.h5``. Pass ``--geometry-order 1`` with a new
+``--output`` directory for a straight-sided control. To vary only the field
+order, keep ``--geometry-order`` fixed for both runs.
+The :download:`DGTD sphere driver <../../examples/dgtd/pec_sphere/run_dgtd.py>` sets
+up the source and geometry. The :download:`sampling code <../../examples/dgtd/pec_sphere/sampling.py>`
+defines both observation planes and reads the RCS in square metres.
+For a DGTD subgrid inside a Yee host, see :ref:`dgtd-subgrid-plane-wave`.
+
+.. code-block:: console
+
+   python -m examples.dgtd.pec_sphere.run_dgtd --size-mm 8 --gpu 0
+
+The order study in ``testing/dgtd/pec_sphere`` starts from the coarse mesh
+preset and runs P1 through P4. Each run uses the default refinement pilot
+and LTS-AB3 with up to four levels. Add ``--linear-controls`` for Q1 controls
+and ``--no-refinement`` to hold the corner mesh fixed. Use a fresh output
+directory for each study and omit ``--gpu 0`` for OpenMP.
+
+.. code-block:: console
+
+   python -m testing.dgtd.pec_sphere.run_orders --modes standalone --gpu 0 --output runs/pec_sphere/orders
+   python -m testing.dgtd.pec_sphere.plot_orders --mode standalone --runs runs/pec_sphere/orders --output runs/pec_sphere/figures
+
+Check ``manifest.json`` for completed cases, field and geometry orders,
+the number of curved cells, local step counts, solve time and RCS error
+against Mie theory. The companion study in ``testing/dgtd/subgrid_pec_sphere``
+compares the same geometry choices in a Yee host.
+
+.. figure:: ../../testing/dgtd/pec_sphere/figures/orders.png
+   :alt: Angular RCS errors and local step populations for field orders one through four
+
+   Standalone sphere with LTS-AB3. The band RMS error fell from 5.479% at
+   P1/Q1 to 0.296% at P2/Q2. On the same 7,094-element cubic mesh, P3/Q3
+   gave 0.152% and P4/Q3 gave 0.054%. The right panel counts tetrahedra
+   at each occupied step size.
+
+.. _dgtd-antenna:
+
+A coax-fed monopole with a radiation pattern
+--------------------------------------------
+
+The example models a coaxial feed passing through a metal ground disk.
+Its centre conductor extends 12 mm above the disk to form the monopole.
+The two outputs are the reflection at the feed from 3 to 6 GHz and the
+radiation pattern at 3, 4.5 and 6 GHz. Run the baseline first, then
+:ref:`refine the mesh <dgtd-monopole-refinement>` and check how much
+the reflection changes.
+
+The :ref:`standard installation <installation-pypi>` includes Gmsh for
+DGTD meshing on x86-64 Linux and Windows and on Intel and Apple Silicon
+Macs. Run the baseline on the CPU from the directory containing
+``examples/``.
+
+.. code-block:: console
+
+   python -m examples.dgtd.coaxial_monopole.monopole
+
+You can also
+:download:`download monopole.py <../../examples/dgtd/coaxial_monopole/monopole.py>`
+and run ``python monopole.py`` in its directory. Either command writes
+``monopole.h5`` to the working directory. To see the mesh before running
+the time steps, use the :ref:`mesh preview <dgtd-monopole-preview>`.
+
+Read the script from ``make_scene()``. It sets the recording time and the
+outer box. ``add_monopole(domain)`` puts the conductors, source, measuring
+surface and mesh settings into that box. Finally, ``g.run`` builds the
+mesh and advances the fields. Within ``add_monopole``, ``region`` is the
+domain passed in. All gprMax coordinates are in metres. The helper
+``point(x, y, z)`` accepts drawing coordinates in millimetres measured
+from the centre of the ground disk and translates them into global metres.
+
+.. literalinclude:: ../../examples/dgtd/coaxial_monopole/monopole.py
+   :language: python
+   :start-at: import numpy
+
+To inspect this run, go to :ref:`dgtd-read-monopole`. To build your own
+model, first define the materials. Draw each solid or sheet and assign
+its material by ID. Add the feed, the absorbing layers and the surfaces
+where you want to record fields. With those features in place,
+``DGTDMesh`` sets the element sizes and ``g.run`` calls Gmsh to mesh the
+geometry before the time integration begins. The earlier sections on
+materials and meshing use this model for their code fragments.
+
+.. _dgtd-monopole-preview:
+
+Check the coaxial mesh
+^^^^^^^^^^^^^^^^^^^^^^
+
+Save a :ref:`geometry preview <dgtd-first-mesh>` for Gmsh and ParaView
+without advancing any fields.
+
+.. code-block:: console
+
+   python -m examples.dgtd.coaxial_monopole.monopole --geometry-only --output monopole_preview
+
+Open ``monopole_preview.dgtd.vtkhdf`` in ParaView and click **Apply**.
+Choose **Surface With Edges** and use **Slice** through the feed axis.
+Alternatively, open ``monopole_preview.dgtd.msh`` in Gmsh.
+Look for a continuous ring of vacuum elements around the pin at
+the port and an opening into the air above the disk, as in the monopole
+mesh figure. A closed opening or a missing ring indicates a geometry or
+material assignment to fix before solving.
+
+.. figure:: ../../images_shared/dgtd_coax_monopole_mesh.png
+   :alt: Axial sections of the straight coax mesh and the finite-ground monopole mesh. Orange segments mark the reference planes.
+
+   Sections through the simulated meshes. In the left panel the annulus
+   carries the wave between two reference planes. In the right panel the
+   annulus opens at the ground disk and the mesh continues into the radiation
+   region. The white conductors contain no field elements.
+
+.. _dgtd-monopole-refinement:
+
+Refining the monopole mesh
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Keep ``monopole.h5`` as a reference. Build a fresh copy of the scene
+and add ``DGTDMeshRefinement`` before calling ``g.run``. This keeps the
+same feed, coarse mesh preset, P2 fields and 1.2 ns recording window.
+Run both snippets in the directory containing ``monopole.h5``.
+If you downloaded only the example file, use
+``from monopole import make_scene`` instead.
+
+.. code-block:: python
+
+   import gprMax as g
+   from examples.dgtd.coaxial_monopole.monopole import make_scene
+
+   scene = make_scene()
+   scene.add(g.DGTDMeshRefinement(
+       fraction=0.01, max_passes=1, max_work_ratio=2.0,
+   ))
+   g.run(scenes=[scene], outputfile="monopole_refined")
+
+These are the defaults for one pass. A short P1 simulation ranks the
+tetrahedra by the RMS divergence of the magnetic field, excluding the PML
+and the auxiliary matched guide from the ranking. The top 1% guide local
+sizing in Gmsh. With ``max_work_ratio=2.0``, the solver rejects a mesh
+that more than doubles the element count, the number of fine steps per
+second of simulated time or the estimated work. The final simulation
+starts with zero fields. A geometry-only preview skips the pilot.
+
+To run on the first CUDA device, add ``gpu=[0]`` to ``g.run`` in both
+the baseline and refined runs.
+
+Check the decision and compare the reflection at 6 GHz on both meshes.
+The port stores additional frequencies for mode tracking, so select the
+frequency by value and check the validity flags.
+
+.. code-block:: python
+
+   import h5py
+   import numpy as np
+
+   for name in ("monopole", "monopole_refined"):
+       with h5py.File(name + ".h5", "r") as out:
+           mesh = out["dgtd"]
+           if "mesh_refinement" in mesh:
+               trial = mesh["mesh_refinement/pass_1"]
+               print("Pass 1", trial.attrs["reason"])
+               if trial.attrs["accepted"]:
+                   print("Marked", len(trial["marked_centers"]), "of", trial.attrs["eligible"])
+                   print("Local target in metres", trial["targets"][0, 3])
+           port = out["eigenmode_ports/port1"]
+           i = np.flatnonzero(np.isclose(port["frequency"][:], 6e9)).item()
+           if not (port["power_wave_valid_S"][0, i]
+                   and port["coefficient_valid_S"][0, i]):
+               raise ValueError(f"Invalid reflection at 6 GHz in {name}")
+           s11_db = 20 * np.log10(abs(port["S"][0, i]))
+           print(name, mesh.attrs["physical_tetrahedra"], out.attrs["Iterations"],
+                 f"{s11_db:.3f} dB")
+
+On an NVIDIA TITAN RTX with Gmsh 4.15.2, the pilot marked 22 of
+2,132 eligible tetrahedra and set a 2 mm local size on nearby conductor
+surfaces. The solver accepted this mesh. Both runs used 12,240 additional
+tetrahedra in the matched guide.
+
+.. list-table:: Matched monopole over 1.2 ns
+   :header-rows: 1
+
+   * - Mesh
+     - Physical tetrahedra
+     - Output samples
+     - Stepping time
+     - :math:`S_{11}` at 6 GHz
+   * - Baseline
+     - 19,665
+     - 14,911
+     - 285.20 s
+     - −8.156 dB
+   * - One pass
+     - 19,759
+     - 17,738
+     - 326.18 s
+     - −8.155 dB
+
+Only 94 physical tetrahedra were added, but the smaller stable time
+step required 19% more samples. The pilot and remeshing took another
+18.74 s. Across all seven frequencies from 3 to 6 GHz, the largest
+change in reflection magnitude was 0.0011 dB. This measures sensitivity
+to one refinement pass. Check the radiation pattern separately if it
+determines your design.
+
+Increase ``fraction`` to mark more of the pilot mesh or set ``target_size``
+in metres to control the local size. Increase ``max_passes`` to repeat
+the procedure. If a candidate exceeds ``max_work_ratio``, the solver
+keeps the last accepted mesh. The ratio limits estimated work, so time
+the complete run including the pilot when comparing costs. See
+:ref:`dgtd-mesh-refinement` for the indicators and per-pass diagnostics.
+
+.. _dgtd-monopole-gpu:
+
+Run the monopole on CUDA or Metal
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The following call runs the :ref:`monopole <dgtd-antenna>` on CUDA
+with its default P2 solver. Use the CUDA installation described in :doc:`accelerators`.
+On CPU, omit ``gpu=[0]``. To try
+P3 on the same quadratic geometry, set ``geometry_order=2`` in the
+existing ``DGTDMesh`` declaration and add
+``domain.add(g.DGTDSolver(field_order=3))`` inside ``make_scene`` before
+returning the scene.
+
+.. code-block:: python
+
+   import gprMax as g
+   from examples.dgtd.coaxial_monopole.monopole import make_scene
+
+   g.run(scenes=[make_scene()], outputfile="monopole_cuda", gpu=[0])
+
+On Apple Silicon, install the :ref:`Metal extra <dgtd-domain-metal>`.
+Use ``metal=True`` for a single-precision run.
+
+.. code-block:: python
+
+   import gprMax as g
+   from examples.dgtd.coaxial_monopole.monopole import make_scene
+
+   g.run(scenes=[make_scene()], outputfile="monopole_metal", metal=True)
+
+.. _dgtd-results:
+
+Antenna reflection and radiation patterns
+-----------------------------------------
+
+Start with the :ref:`monopole <dgtd-antenna>`. To inspect the archived
+data before running a full model, use ``python -m examples.dgtd.coaxial_monopole.plot``
+from the directory containing ``examples/``. The first calculation below
+uses your own HDF5 output.
+
+.. _dgtd-read-monopole:
+
+Inspect the monopole output
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The run writes the port response and radiation cuts to ``monopole.h5``.
+For reflection, read the complex :math:`S_{11}` at frequencies where the port
+has a propagating mode and enough incident signal for a meaningful ratio.
+Check both ``power_wave_valid_S`` and ``coefficient_valid_S``. For radiation, read
+the two polarization components, combine their magnitudes and scale each
+angular cut to its own peak.
+
+.. code-block:: python
+
+   import h5py
+   import numpy as np
+
+   with h5py.File("monopole.h5") as out:
+       mesh = out["dgtd"]
+       print(mesh.attrs["order"], mesh.attrs["geometry_order"], mesh.attrs["time_integrator"])
+       print(mesh.attrs["tetrahedra"], mesh.attrs["curved_tetrahedra"], mesh.attrs["mesh_sha256"])
+       port = out["eigenmode_ports/port1"]
+       freq = port["frequency"][:]
+       keep = (freq >= 3e9) & (freq <= 6e9)
+       keep &= port["power_wave_valid_S"][0, :].astype(bool)
+       keep &= port["coefficient_valid_S"][0, :].astype(bool)
+       keep &= np.isfinite(port["S"][0, :])
+       s11 = port["S"][0, :][keep]
+       print(np.column_stack((freq[keep] / 1e9, 20 * np.log10(abs(s11)))))
+       transform = out["ntff/box/frequency/ff"]
+       cut_freq = transform["frequencies"][:]
+       cut = transform["far_field/cut"]
+       theta = cut["theta"][:]
+       field = np.hypot(abs(cut["fields/Etheta"][:]), abs(cut["fields/Ephi"][:]))
+       pattern = field / field.max(axis=1, keepdims=True)
+
+The supplied example requests seven reflection samples and a ``pattern``
+array of shape ``(3, 37)``. A CUDA run of this example with automatic
+mode tracking used 19,665 physical tetrahedra and 12,240 in the matched
+guide. It recorded 14,911 samples over 1.2 ns. All seven requested
+frequencies passed both validity checks, with :math:`S_{11}` of −8.16 dB
+at 6 GHz. The exact mesh and time step may vary with the Gmsh version.
+
+An earlier run of the separate
+:download:`monopole benchmark <../../examples/dgtd/coaxial_monopole/run_dgtd.py>`
+used a physical feed section with a PML termination. Its pilot accepted
+a mesh of 23,671 tetrahedra. The reflection of −8.15 dB at 6 GHz
+corresponds to 15.3% of the incident power returning to the
+feed, since the reflected power fraction is :math:`|S_{11}|^2`. The rest
+of the incident power enters the device. For the current matched feed,
+see the :ref:`refinement example <dgtd-monopole-refinement>`.
+
+If a requested frequency is missing, inspect its validity flag, the incident
+pulse spectrum and the modal propagation constant in ``beta_rad_per_m``.
+An evanescent mode or weak incident signal can invalidate a power ratio.
+Mode tracking can add samples outside the measurement band. For example,
+the 18 GHz sample in this benchmark fails the power check. All seven
+requested frequencies from 3 to 6 GHz pass both masks.
+
+To view the pattern from the arrays above, plot one curve per frequency.
+Zero dB marks the strongest direction of each cut. This plot compares
+pattern shape. Absolute gain requires a power normalization.
+
+.. code-block:: python
+
+   import matplotlib.pyplot as plt
+
+   for f, amplitude in zip(cut_freq, pattern):
+       plt.plot(theta, 20 * np.log10(np.maximum(amplitude, 1e-6)), label=f"{f/1e9:g} GHz")
+   plt.xlabel("Polar angle from +z (degrees)")
+   plt.ylabel("Normalized field magnitude (dB)")
+   plt.ylim(-40, 1)
+   plt.legend()
+   plt.show()
+
+The printed reflection uses the numerical port impedance. The archived
+comparison below uses a common 50 Ω reference for all three solvers. COMSOL uses
+quadratic Nédélec fields and cubic geometry. A boundary mode analysis
+at 6 GHz supplies the fundamental TEM mode of the coax to its Numeric
+waveguide port. The gprMax solvers compute their own port modes.
+gprMax FDTD maps the same conductor dimensions to a 0.5 mm Yee grid.
+The Yee driver uses 1–18 GHz for automatic tracking. A mode ambiguity
+below 1 GHz can then be trimmed from the lower spectral guard while
+retaining broadband coverage of every comparison frequency.
+Across seven frequencies, the largest differences from COMSOL in
+:math:`|S_{11}|` expressed in dB are 4.55 dB for FDTD and 0.050 dB for
+DGTD. Each radiation cut is normalized to its own maximum. At 3, 4.5
+and 6 GHz the relative :math:`L^2` errors in linear cut amplitude are
+14.59%, 27.14% and 9.31% for FDTD and 0.135%, 0.175% and 0.241% for DGTD.
+The :download:`mesh comparison <../../examples/dgtd/coaxial_monopole/results/summary.json>`
+records three adaptive refinements at 6 GHz and checks at all three
+radiation frequencies.
+
+.. figure:: ../../examples/dgtd/coaxial_monopole/figures/monopole_s11.png
+   :alt: Magnitude and unwrapped phase of monopole S11 from 3 to 6 GHz.
+
+   Monopole :math:`S_{11}` at the 50 Ω feed plane. The seven frequencies
+   are identical for COMSOL, gprMax FDTD and gprMax DGTD.
+
+.. figure:: ../../examples/dgtd/coaxial_monopole/figures/monopole.png
+   :alt: Normalized monopole patterns from COMSOL, gprMax FDTD and gprMax DGTD.
+
+   Normalized electric-field magnitude in the :math:`\phi=0^\circ`
+   plane at 3, 4.5 and 6 GHz.
+
+Inspect the :download:`complex reflection samples <../../examples/dgtd/coaxial_monopole/results/monopole_s11.csv>`,
+:download:`angular samples <../../examples/dgtd/coaxial_monopole/results/monopole_patterns.csv>`
+and :download:`exported COMSOL reflection and field samples <../../examples/dgtd/coaxial_monopole/results/comsol_monopole_cut.csv>`.
+
+.. _dgtd-microstrip:
+
+A microstrip patch antenna on a finite substrate
+------------------------------------------------
+
+The :download:`microstrip model <../../examples/dgtd/microstrip_patch/run_dgtd.py>`
+adds a lossy dielectric substrate between a finite PEC ground plane and a
+rectangular PEC radiator. A coaxial probe connects to the radiator through
+the substrate. COMSOL and gprMax DGTD build the antenna from the same
+:download:`solid dimensions <../../examples/dgtd/microstrip_patch/geometry.json>`.
+gprMax FDTD maps those dimensions to a 0.5 mm Yee grid. The feed
+cross-sections show how the three solvers represent the circular bore.
+All three solvers excite the fundamental coaxial mode. COMSOL uses
+a Numeric waveguide port with a boundary mode analysis at 3.7 GHz.
+We convert the reflected wave ratios to a common 50 Ω reference.
+The pilot refined the P2/Q2 model from 32,267 to 34,054 tetrahedra,
+including 3,872 curved elements. The LTS-AB3 solve used four local
+step sizes over 5 ns.
+
+To view the saved comparisons, run
+``python -m examples.dgtd.microstrip_patch.plot``. Open
+``figures/microstrip_patch/mesh.png`` to inspect the feed, then check
+``reflection.png`` and ``patterns.png``. To regenerate the results, run
+both solvers and plot their outputs. Omit ``--gpu 0`` for CPU runs.
+
+.. code-block:: console
+
+   python -m examples.dgtd.microstrip_patch.run_dgtd --gpu 0
+   python -m examples.dgtd.microstrip_patch.run_fdtd --gpu 0
+   python -m examples.dgtd.microstrip_patch.plot --runs runs/microstrip_patch
+
+.. figure:: ../../examples/dgtd/microstrip_patch/figures/mesh.png
+   :alt: Antenna plan and the COMSOL, gprMax FDTD and gprMax DGTD port cross-sections.
+
+   The feed lies at the cross in the top view. The circles in the three
+   port views mark the specified radii of the pin and shield bore.
+   The COMSOL view joins the corner vertices of the cubic mesh.
+   The DGTD view traces the quadratic edges of the solved mesh.
+
+.. figure:: ../../examples/dgtd/microstrip_patch/figures/reflection.png
+   :alt: Input reflection for COMSOL, gprMax FDTD and gprMax DGTD across 3 to 5.5 GHz.
+
+   The solvers report reflection at the same feed plane and 50 Ω
+   reference impedance. The lowest sampled reflection is −35.36 dB at
+   3.700 GHz in COMSOL, −20.93 dB at 3.700 GHz in gprMax FDTD and
+   −38.48 dB at 3.725 GHz in gprMax DGTD. Over all 23 frequencies
+   the RMS difference in complex reflection from COMSOL is 0.0761
+   for gprMax FDTD and 0.0768 for gprMax DGTD.
+
+COMSOL used 145,023 tetrahedra after three refinements at 3.7 GHz.
+Repeating six samples on the preceding mesh gave a maximum change
+in complex :math:`S_{11}` of 0.00084 near the minimum and a change of
+0.01170 at 5.5 GHz.
+The :download:`mesh comparison <../../examples/dgtd/microstrip_patch/results/summary.json>`
+lists each check.
+
+.. figure:: ../../examples/dgtd/microstrip_patch/figures/patterns.png
+   :alt: Principal-plane radiation patterns from all three solvers at three frequencies.
+
+   Total far-field magnitude in the xz and yz planes. Each pair of cuts
+   shares a normalization at a given frequency. At 3.75 GHz the relative
+   :math:`L^2` difference from COMSOL over both cuts is 1.69% for gprMax
+   FDTD and 0.39% for gprMax DGTD. The
+   :download:`angular samples <../../examples/dgtd/microstrip_patch/results/patterns.csv>`
+   contain eleven frequencies. The
+   :download:`complex reflection samples <../../examples/dgtd/microstrip_patch/results/s11.csv>`
+   include the finer sweep around resonance.
+
+.. _dgtd-inset-refinement:
+
+Refine the mesh around an inset feed
+------------------------------------
+
+Compare a fine mesh with the same model after :ref:`automatic refinement
+<dgtd-mesh-refinement>`. Two narrow slots flank the feed strip. Check
+where the pilot adds resolution and how the local changes affect the
+smallest stable time step.
+
+.. figure:: ../../examples/dgtd/mesh_refinement/figures/pilot.png
+   :alt: Inset-fed patch, pilot marks and selected open PEC edges
+
+   The pilot found both inner ends of the feed slots. The dashed boxes
+   count hits after the solve.
+
+.. figure:: ../../examples/dgtd/mesh_refinement/figures/mesh.png
+   :alt: Original and automatically refined meshes around the two slots
+
+   In this archived example the local element count more than tripled.
+   The entire mesh grew by 5.7% and the smallest step decreased from
+   0.0314 to 0.0186 ps.
+
+To repeat the comparison on CUDA, run both commands from the
+directory containing ``examples/``.
+
+.. code-block:: console
+
+   python -m examples.dgtd.mesh_refinement.run_dgtd --gpu 0
+   python -m examples.dgtd.mesh_refinement.plot --runs runs/mesh_refinement
+
+.. _dgtd-horn:
+
+Check a WR-90 horn
+------------------
+
+The standalone driver in ``examples/dgtd/horn/run_dgtd.py`` defines a
+22.86 × 10.16 mm air-filled rectangular feed and a 30 mm linear flare ending
+at a 42 × 32 mm aperture. The dominant mode propagates along +z,
+with its E-plane in yz and H-plane in xz. The DGTD eigenmode port solves the aperture on its triangular mesh
+and uses a matched guide for termination. These commands run the broadband 3 ns models and
+store complex feed reflection from 8 to 12 GHz and full-sphere patterns at
+8, 9, 10, 11 and 12 GHz. Omit ``--gpu 0`` for Cython/OpenMP.
+
+.. code-block:: console
+
+    python -m examples.dgtd.horn.run_dgtd --gpu 0 --output runs/horn
+    python -m examples.dgtd_subgrid.horn.dgtd_horn --gpu 0 --hybrid --output horn_five_band_hybrid
+    python -m examples.dgtd.horn.run_fdtd --gpu 0 --output runs/horn
+
+On Apple Silicon, run the standalone and embedded DGTD horns with Metal.
+
+.. code-block:: console
+
+    python -m examples.dgtd_subgrid.horn.dgtd_horn --metal --output horn_metal
+    python -m examples.dgtd_subgrid.horn.dgtd_horn --hybrid --metal --output horn_hybrid_metal
+
+The standalone and embedded models fit the PEC walls with Gmsh triangles.
+The embedded model couples the DG air box to a 2 mm Yee host. The full Yee
+reference uses 0.635 × 0.635 × 1 mm cells and a staircase flare. Its open
+aperture at the last axial cell is 41.91 × 31.75 mm. The matched port
+also clears the feed-width column behind the port. In the DG and FEM models
+the finite feed has a PEC back and exterior air behind it. These differences
+matter when comparing a deep reflection minimum or a rear radiation null.
+
+The archived Yee reference uses automatic tracking with midpoint
+refinement. The solver added 16 mode solves and kept 24 propagating
+anchors. All 41 reflection samples passed the coefficient and power
+checks. The lowest sampled :math:`S_{11}` occurs at 8.4 GHz in all three
+solvers, with −40.61 dB for FDTD, −39.68 dB for DGTD and −39.34 dB for
+COMSOL.
+
+The COMSOL RF reference uses quadratic Nédélec fields, cubic geometry
+and a spherical PML. Adaptive refinement at 8.4 GHz sets the mesh for
+the ten-frequency sweep. The comparison uses absolute directivity and
+the common feed reference plane. See ``examples/dgtd/horn`` for the 5°
+cuts, complex reflection, mesh checks and solve times.
+
+See :ref:`dgtd-subgrid-horn` to measure radiation on the surrounding
+Yee mesh. For coaxial feeds, compare the :ref:`monopole <dgtd-results>`
+and :ref:`microstrip patch <dgtd-microstrip>`.
+
+.. _dgtd-mpi-example:
+
+Distribute a lossy slab simulation across two ranks
+---------------------------------------------------
+
+A pulsed dipole illuminates a conductive slab. With an MPI runtime and
+``mpi4py`` installed, run the serial case and a :ref:`distributed solve
+<dgtd-mpi>` on the same mesh.
+
+.. code-block:: console
+
+   python -m examples.dgtd.mpi.dgtd_mpi --output serial
+   mpiexec -n 2 python -m examples.dgtd.mpi.dgtd_mpi --output sample
+
+Compare ``rxs/rx1/Ez`` in ``serial.h5`` and ``sample.h5``. Inspect
+``dgtd/mpi/element_rank`` in ``sample.h5`` to see how the two ranks
+divide the tetrahedra.
+
+.. _dgtd-hp-examples:
+
+Compare local field orders in a pipe survey and a cavity
+--------------------------------------------------------
+
+Use :ref:`hp refinement <dgtd-hp>` to vary the polynomial degree
+across a mesh. The first comparison checks the echo from a buried pipe.
+The second checks field accuracy and cost in a smooth cavity mode.
+
+.. figure:: ../../testing/dgtd/hp_refinement/ground/results/ground.png
+   :alt: P2 and P3 triangles around a pipe and the background-subtracted receiver signal
+
+   A 1.5 GHz buried-pipe experiment with a 1.60 to 2.50 ns receiver gate.
+   Keeping at least P2 reduced the relative echo error from 13.93% to
+   0.90% against the same P4 reference. The P2–P3 run used 11,892 active
+   field unknowns. Uniform P3 used 13,680 and gave a smaller error of
+   0.19%. The P3 cells around the outside cover the absorbing layer.
+
 Reproducible cavity, scattering, antenna and ground experiments are in
 ``testing/dgtd/hp_refinement``. The buried-pipe figure can be regenerated
 from the repository root with
@@ -3918,3 +4022,12 @@ from the repository root with
 
    python -m testing.dgtd.hp_refinement.ground.run --output runs/pipe --cases hp_floor
    python -m testing.dgtd.hp_refinement.ground.plot_ground runs/pipe/hp_floor_present.h5
+
+.. figure:: ../../testing/dgtd/hp_refinement/high_order/results/high-order.png
+   :alt: Field error and CUDA time for uniform and locally promoted orders on a graded cube
+
+   In a smooth cavity mode on 1,296 tetrahedra, both mixed maps had
+   508,032 field unknowns. Putting P6 on the largest third reduced the
+   relative field error from 5.72 × 10⁻⁷ to 7.48 × 10⁻⁸ and took 377 RK
+   steps instead of 513. Uniform P6 had lower error and used 653,184
+   unknowns. The timings exclude setup and file output.

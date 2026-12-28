@@ -97,10 +97,9 @@ Choose a surface model
 
 Use a named metal or measured bulk conductivity for a frequency-dependent
 wall. Use a constant resistance for a frequency-independent boundary or
-an exact magnetic wall. The
-Python fragments below assume ``import gprMax as g`` and an existing
-``scene``. Run the example commands from the directory containing
-``examples/``.
+an exact magnetic wall. The Python fragments in this section assume
+``import gprMax as g`` and an existing ``scene``. For complete models, see
+the :ref:`worked examples <impedance-examples>` at the end of this guide.
 
 .. begin surface_impedance_parameters
 
@@ -259,8 +258,6 @@ dielectric smoothing cannot represent the wall. For transmission through a thin
 film or coupling between its faces, use a model that resolves the
 fields through the layer.
 
-.. _impedance-contacts:
-
 Check placement and contacts
 ----------------------------
 
@@ -294,15 +291,8 @@ Check placement and contacts
    reflected geometry. Cutting through a volume at the symmetry plane
    creates no end cap.
 
-To see the three contact probes, run the CPU case and plot its fields.
-The last command places the block against a PMC symmetry plane and writes
-a separate result. Use ``--symmetry pec`` for PEC symmetry.
-
-.. code-block:: console
-
-   python examples/features/impedance_surface/pec_pmc_contacts/pec_pmc_contacts.py
-   python examples/features/impedance_surface/pec_pmc_contacts/plot_results.py
-   python examples/features/impedance_surface/pec_pmc_contacts/pec_pmc_contacts.py --symmetry pmc --output-dir results/symmetry
+The :ref:`copper contact example <impedance-contacts>` compares probes
+on PEC and PMC contacts with a probe on the exposed copper face.
 
 To reuse a wall, keep the exported geometry and its paired JSON material
 database together. ``GeometryObjectsRead`` restores the original surface ID.
@@ -395,51 +385,14 @@ A matched port also advances its own auxiliary guide. See
 :ref:`impedance-output` for the stored model and :ref:`impedance-storage`
 for the update and storage formulas.
 
-Read both sides of a screen
----------------------------
+Choose a field sample
+---------------------
 
-Run the 3D screen comparison and plot its two receiver traces.
-
-.. code-block:: console
-
-   python examples/features/impedance_surface/screen_3d/screen_3d.py
-   python examples/features/impedance_surface/screen_3d/plot_results.py
-
-The screen spans 32 by 28 cells. It adds 896 magnetic values, one per
-face. Its interior tangential edges add
-:math:`32 \times 27 + 31 \times 28 = 1732` electric values.
-The oblique solid cylinder adds six electric values at diagonal contacts
-and no magnetic values. These counts depend on the geometry and
-polarization. Adding receivers only changes which values are recorded.
-
-The first receiver is behind the screen. Its peak field is about 0.296
-times the air reference. The signal includes diffraction around the rim.
-The second receiver is on the sheet. Follow its ``ExtraTraces`` attribute
-to read all the signals at that coordinate.
-
-.. code-block:: python
-
-   import h5py
-   import numpy as np
-
-   with h5py.File("results/screen_3d/screen.h5", "r") as result:
-       field = result["rxs/rx2/Ez"]
-       extra = result[field.attrs["ExtraTraces"]]
-       masks = [field.attrs["RegionMask"], *extra.attrs["RegionMasks"]]
-       for mask, trace in zip(masks, np.column_stack((field[:], extra[:])).T):
-           print("Region", mask, "peak |Ez| (V/m)", np.max(np.abs(trace)))
-
-.. figure:: ../../examples/features/impedance_surface/screen_3d/figures/traces.png
-   :alt: On-axis receiver signals and the two independent traces on the copper sheet.
-   :width: 90%
-
-   The lower plot shows both fields on the screen. For this orientation
-   mask 9 faces the source and mask 6 faces away. Their peak magnitudes
-   are about 0.0895 and 0.00739 V/m.
-
-An ordinary probe has no ``ExtraTraces`` attribute.
-See :ref:`impedance-split-output` for the mask convention and snapshot
-layout.
+At a split edge or face, an ordinary receiver dataset holds the primary
+trace. Its ``ExtraTraces`` attribute points to the other traces at the same
+coordinate. The :ref:`screen example <impedance-screen>` shows how to
+read both sides. See :ref:`impedance-split-output` for the region masks
+and snapshot layout.
 
 **Current and absorption.** A single-cell ``Ix``, ``Iy`` or ``Iz`` loop
 reads the primary magnetic samples. Keep the loop on one side. For a
@@ -510,80 +463,17 @@ DGTD solver uses a separate implementation. Define the surface inside the
 DGTD region. See :ref:`3D antenna models <dgtd-antenna>`,
 :ref:`dgtd-impedance2d` and the :ref:`coupled horn <dgtd-subgrid-horn>`.
 
-For a 2D FDTD A-scan above a buried copper cylinder, run both
-polarizations and compare the pulse shapes. Add ``--gpu 0`` or
-``--metal`` to either solver command to change backend.
-
-.. code-block:: console
-
-   python examples/features/impedance_surface/copper_cylinder_2d/copper_cylinder_2d.py --mode TM
-   python examples/features/impedance_surface/copper_cylinder_2d/copper_cylinder_2d.py --mode TE
-   python examples/features/impedance_surface/copper_cylinder_2d/plot_results.py
-
-.. _impedance-waveguides:
+The :ref:`buried cylinder example <impedance-cylinder>` runs on the CPU,
+CUDA or Apple Metal.
 
 Measure wall loss in a waveguide
 =================================
 
-Run a copper guide and a PEC control
-------------------------------------
-
-Measure the transmission of the TE10 mode through 12 mm of rectangular
-waveguide. The four walls end at the two matched ports, at x = 2 mm
-and 14 mm. Air separates each port from the domain PML by 1.2 mm.
-The PEC control uses the same 1.6 × 0.8 mm bore, 0.1 mm cells, time
-step and 350 ps record as the copper guide.
-
-Both modal windows extend two cells into the three-cell walls. This
-places the artificial PEC rim inside opaque metal, leaving the inner
-copper surfaces in the mode solve. The 80–200 GHz copper fit covers
-the pulse and its modal anchors. See :ref:`impedance-fit-band-help`
-if the solver reports a frequency outside the fit.
-
-#. Preview the TE10 fields. Look in
-   ``results/rectangular_waveguide_comparison/`` for the copper fit and
-   both ``*_eigenmode_fields.png`` files. Check that the field stays
-   inside the bore.
-
-   .. code-block:: console
-
-      python examples/features/impedance_surface/rectangular_waveguide_comparison/run_comparison.py --geometry-only
-
-#. Run both guides and plot the measured transmission and wall field.
-
-   .. code-block:: console
-
-      python examples/features/impedance_surface/rectangular_waveguide_comparison/run_comparison.py
-      python examples/features/impedance_surface/rectangular_waveguide_comparison/plot_results.py
-
-#. Open ``rectangular_waveguide_eigenmode_comparison.png`` in the results
-   directory. The plotter checks the power-wave and coefficient masks
-   for both ports before comparing the five measurements from 130 to
-   150 GHz. Both guides started with six automatic anchors. Midpoint
-   refinement brought the total to 15 for PEC and 17 for copper.
-
-To isolate the copper loss, divide the copper transmission by the PEC
-transmission at the same frequency. For a port separation :math:`L` in
-metres, the attenuation in dB/m is
-
-.. math::
-
-   \alpha_{\rm dB/m} = -\frac{20}{L}\log_{10}
-   \left|\frac{S_{21,\rm Cu}}{S_{21,\rm PEC}}\right|.
-
-At 140 GHz the copper guide gave :math:`S_{21}` of −0.06528 dB.
-The ratio gave 5.43991 dB/m, close to the 5.43967 dB/m predicted from
-the complex effective index. Peak :math:`S_{11}` stayed below −85 dB
-in both guides. For a longer validation line, see the TE10 benchmark
-in :doc:`impedance_surfaces_theory`.
-
-.. figure:: ../../examples/features/impedance_surface/rectangular_waveguide_comparison/figures/comparison.png
-   :alt: Copper and PEC transmission, measured and predicted copper attenuation, and the wall field.
-   :width: 90%
-
-   The measured copper attenuation follows the modal prediction. At the
-   midpoint of the guide the peak tangential electric field on the copper
-   wall was :math:`2.43\times10^{-4}` of the centre peak. On PEC it was zero.
+Choose an aperture that includes the lossy walls and a termination that
+keeps reflections away from the measurement. The
+:ref:`2D matched guide <impedance-matched-guide>` compares four wall
+models. The :ref:`3D copper guide <impedance-waveguides>` uses a PEC
+control to measure attenuation per metre.
 
 .. _sibc-port-aperture:
 .. _choosing-the-port-aperture-for-an-impedance-guide:
@@ -667,36 +557,6 @@ window. Loss omitted at the PEC rim is also omitted from the extension.
   inside an opaque impedance volume. In 2D this rule applies along the
   physical transverse direction.
 
-The 2D matched example places port 1 at the start of the walls and
-port 2 at their end, 80 mm away. Each port window extends 4 mm into
-the walls. Port 1 launches an automatic pulse. The two ports measure
-reflection and transmission at 17 frequencies from 18 to 26 GHz. Run
-the four TM cases from the directory containing ``examples/``.
-
-.. code-block:: console
-
-   python examples/features/impedance_surface/matched_port_2d/matched_port_2d.py
-   python examples/features/impedance_surface/matched_port_2d/plot_results.py
-
-.. figure:: ../../examples/features/impedance_surface/matched_port_2d/figures/traces.png
-   :width: 100%
-   :alt: Two matched ports at impedance wall ends and the resulting TM transmission and reflection
-
-   Air separates the finite walls from the main-grid PML. At 22 GHz the
-   guide loses 0.2384 dB with a 5 Ω wall, 0.1460 dB with a four-pole
-   Foster fit for a 10,000 S/m conductor and 0.0018 dB with copper.
-   The copper and lossless PMC transmission curves nearly overlap.
-
-Each port starts with eight automatic anchors. Midpoint refinement
-adds up to eleven more in these runs. The table reports the final count
-at port 1. To compare the other polarization, append ``--mode TE`` to
-both commands. See the :download:`model <../../examples/features/impedance_surface/matched_port_2d/matched_port_2d.py>`
-and :download:`plotter <../../examples/features/impedance_surface/matched_port_2d/plot_results.py>`.
-
-For a comparison with a longer microstrip reference line, run
-``python -m testing.validation.impedance_surface.validate_microstrip_pml --host all``
-from a source checkout.
-
 .. _custom-pml-errors:
 
 Check a custom PML profile
@@ -746,3 +606,199 @@ model. The latter can be much higher near Nyquist. Widen the fit band
 to include the reported frequency or reduce the time step to bring the
 two frequencies closer. Check the fit again. See
 :ref:`impedance-metal-theory` for the frequency mapping.
+
+.. _impedance-examples:
+
+Worked surface impedance examples
+=================================
+
+Run these commands from the directory containing ``examples/`` with
+gprMax installed. Each model writes to its own folder under ``results/``.
+Use the default output locations so the plotting scripts can find
+the files.
+
+.. _impedance-cylinder:
+
+Compare polarizations above a buried copper cylinder
+----------------------------------------------------
+
+For a 2D FDTD A-scan above a buried copper cylinder, run both
+polarizations and compare the pulse shapes. Add ``--gpu 0`` or
+``--metal`` to either solver command to change backend.
+
+.. code-block:: console
+
+   python examples/features/impedance_surface/copper_cylinder_2d/copper_cylinder_2d.py --mode TM
+   python examples/features/impedance_surface/copper_cylinder_2d/copper_cylinder_2d.py --mode TE
+   python examples/features/impedance_surface/copper_cylinder_2d/plot_results.py
+
+Open ``results/copper_cylinder_2d/traces.png``. Compare arrival times
+and pulse shapes. The TM run records the axial electric field and
+the TE run records the axial magnetic field, so their peak amplitudes
+have different units.
+
+.. _impedance-contacts:
+
+Probe copper in contact with PEC and PMC
+----------------------------------------
+
+Place a copper block between PEC and PMC volumes. Run the CPU case and
+plot the electric field at both contacts and on the exposed copper face.
+The last command places the block against a PMC symmetry plane and writes
+a separate result. Use ``--symmetry pec`` for PEC symmetry.
+
+.. code-block:: console
+
+   python examples/features/impedance_surface/pec_pmc_contacts/pec_pmc_contacts.py
+   python examples/features/impedance_surface/pec_pmc_contacts/plot_results.py
+   python examples/features/impedance_surface/pec_pmc_contacts/pec_pmc_contacts.py --symmetry pmc --output-dir results/symmetry
+
+In ``results/pec_pmc_contacts/traces.png`` the two contact probes
+record zero tangential electric field in this geometry. The exposed
+copper face has a nonzero response. The symmetry run adds a fourth
+probe on the symmetry plane.
+
+.. _impedance-screen:
+
+Read both sides of a screen
+---------------------------
+
+Run the 3D screen comparison and plot its two receiver traces.
+
+.. code-block:: console
+
+   python examples/features/impedance_surface/screen_3d/screen_3d.py
+   python examples/features/impedance_surface/screen_3d/plot_results.py
+
+The screen spans 32 by 28 cells. It adds 896 magnetic values, one per
+face. Its interior tangential edges add
+:math:`32 \times 27 + 31 \times 28 = 1732` electric values.
+The oblique solid cylinder adds six electric values at diagonal contacts
+and no magnetic values. These counts depend on the geometry and
+polarization. Adding receivers only changes which values are recorded.
+
+The first receiver is behind the screen. Its peak field is about 0.296
+times the air reference. The signal includes diffraction around the rim.
+The second receiver is on the sheet. Follow its ``ExtraTraces`` attribute
+to read all the signals at that coordinate.
+
+.. code-block:: python
+
+   import h5py
+   import numpy as np
+
+   with h5py.File("results/screen_3d/screen.h5", "r") as result:
+       field = result["rxs/rx2/Ez"]
+       extra = result[field.attrs["ExtraTraces"]]
+       masks = [field.attrs["RegionMask"], *extra.attrs["RegionMasks"]]
+       for mask, trace in zip(masks, np.column_stack((field[:], extra[:])).T):
+           print("Region", mask, "peak |Ez| (V/m)", np.max(np.abs(trace)))
+
+.. figure:: ../../examples/features/impedance_surface/screen_3d/figures/traces.png
+   :alt: On-axis receiver signals and the two independent traces on the copper sheet.
+   :width: 90%
+
+   The lower plot shows both fields on the screen. For this orientation
+   mask 9 faces the source and mask 6 faces away. Their peak magnitudes
+   are about 0.0895 and 0.00739 V/m.
+
+An ordinary probe has no ``ExtraTraces`` attribute.
+See :ref:`impedance-split-output` for the mask convention and snapshot
+layout.
+
+.. _impedance-matched-guide:
+
+Compare four walls in a 2D matched guide
+----------------------------------------
+
+The 2D guide has port 1 at the start of the walls and
+port 2 at their end, 80 mm away. Each port window extends 4 mm into
+the walls. Port 1 launches an automatic pulse. The two ports measure
+reflection and transmission at 17 frequencies from 18 to 26 GHz. Run
+the four TM cases together.
+
+.. code-block:: console
+
+   python examples/features/impedance_surface/matched_port_2d/matched_port_2d.py
+   python examples/features/impedance_surface/matched_port_2d/plot_results.py
+
+.. figure:: ../../examples/features/impedance_surface/matched_port_2d/figures/traces.png
+   :width: 100%
+   :alt: Two matched ports at impedance wall ends and the resulting TM transmission and reflection
+
+   Air separates the finite walls from the main-grid PML. At 22 GHz the
+   guide loses 0.2384 dB with a 5 Ω wall, 0.1460 dB with a four-pole
+   Foster fit for a 10,000 S/m conductor and 0.0018 dB with copper.
+   The copper and lossless PMC transmission curves nearly overlap.
+
+Each port starts with eight automatic anchors. Midpoint refinement
+adds up to eleven more in these runs. The table reports the final count
+at port 1. To compare the other polarization, append ``--mode TE`` to
+both commands. See the :download:`model <../../examples/features/impedance_surface/matched_port_2d/matched_port_2d.py>`
+and :download:`plotter <../../examples/features/impedance_surface/matched_port_2d/plot_results.py>`.
+
+For a comparison with a longer microstrip reference line, run
+``python -m testing.validation.impedance_surface.validate_microstrip_pml --host all``
+from a source checkout.
+
+.. _impedance-waveguides:
+
+Run a copper guide and a PEC control
+------------------------------------
+
+Measure the transmission of the TE10 mode through 12 mm of rectangular
+waveguide. The four walls end at the two matched ports, at x = 2 mm
+and 14 mm. Air separates each port from the domain PML by 1.2 mm.
+The PEC control uses the same 1.6 × 0.8 mm bore, 0.1 mm cells, time
+step and 350 ps record as the copper guide.
+
+Both modal windows extend two cells into the three-cell walls. This
+places the artificial PEC rim inside opaque metal, leaving the inner
+copper surfaces in the mode solve. The 80–200 GHz copper fit covers
+the pulse and its modal anchors. See :ref:`impedance-fit-band-help`
+if the solver reports a frequency outside the fit.
+
+#. Preview the TE10 fields. Look in
+   ``results/rectangular_waveguide_comparison/`` for the copper fit and
+   both ``*_eigenmode_fields.png`` files. Check that the field stays
+   inside the bore.
+
+   .. code-block:: console
+
+      python examples/features/impedance_surface/rectangular_waveguide_comparison/run_comparison.py --geometry-only
+
+#. Run both guides and plot the measured transmission and wall field.
+
+   .. code-block:: console
+
+      python examples/features/impedance_surface/rectangular_waveguide_comparison/run_comparison.py
+      python examples/features/impedance_surface/rectangular_waveguide_comparison/plot_results.py
+
+#. Open ``rectangular_waveguide_eigenmode_comparison.png`` in the results
+   directory. The plotter checks the power-wave and coefficient masks
+   for both ports before comparing the five measurements from 130 to
+   150 GHz. Both guides started with six automatic anchors. Midpoint
+   refinement brought the total to 15 for PEC and 17 for copper.
+
+To isolate the copper loss, divide the copper transmission by the PEC
+transmission at the same frequency. For a port separation :math:`L` in
+metres, the attenuation in dB/m is
+
+.. math::
+
+   \alpha_{\rm dB/m} = -\frac{20}{L}\log_{10}
+   \left|\frac{S_{21,\rm Cu}}{S_{21,\rm PEC}}\right|.
+
+At 140 GHz the copper guide gave :math:`S_{21}` of −0.06528 dB.
+The ratio gave 5.43991 dB/m, close to the 5.43967 dB/m predicted from
+the complex effective index. Peak :math:`S_{11}` stayed below −85 dB
+in both guides. For a longer validation line, see the TE10 benchmark
+in :doc:`impedance_surfaces_theory`.
+
+.. figure:: ../../examples/features/impedance_surface/rectangular_waveguide_comparison/figures/comparison.png
+   :alt: Copper and PEC transmission, measured and predicted copper attenuation, and the wall field.
+   :width: 90%
+
+   The measured copper attenuation follows the modal prediction. At the
+   midpoint of the guide the peak tangential electric field on the copper
+   wall was :math:`2.43\times10^{-4}` of the centre peak. On PEC it was zero.

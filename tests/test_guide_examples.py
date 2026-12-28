@@ -22,22 +22,36 @@ ASCANS = {
 }
 
 
-def _first_program(guide, section):
+def _run_guide_block(guide, section, tmp_path, index=0):
     source = (GUIDES / f"{guide}.rst").read_text(encoding="utf-8")
     if section:
         source = source.split(f".. _{section}:", 1)[1]
-    match = re.search(
+    blocks = re.findall(
         r"^\.\. (code-block:: python|literalinclude:: .+)\n((?:[ \t]+.*\n|\n)*)", source, re.M
     )
-    assert match, f"No program in {guide} {section or ''}"
-    directive, body = match.groups()
-    if section is None and guide in ASCANS:
-        # Verify that the guide publishes the complete script without any slicing options.
-        assert directive == f"literalinclude:: {ASCANS[guide]}"
-        assert body.strip() == ":language: python"
-        return (GUIDES / ASCANS[guide]).read_text(encoding="utf-8")
+    assert len(blocks) > index, f"Missing program in {guide} {section or ''}"
+    directive, body = blocks[index]
     assert directive == "code-block:: python" and body.strip()
-    return dedent(body)
+    code = dedent(body).strip() + "\n"
+    if section is None and guide in ASCANS and index == 0:
+        # Readers can copy the script from the RST itself. Keep it identical
+        # to the packaged example, but always execute the text in the guide.
+        assert code == (GUIDES / ASCANS[guide]).read_text(encoding="utf-8")
+    local_packages = {"examples", "tests", "testing"}
+    for node in ast.walk(ast.parse(code)):
+        if isinstance(node, ast.ImportFrom):
+            assert (node.module or "").split(".")[0] not in local_packages
+        if isinstance(node, ast.Import):
+            assert all(alias.name.split(".")[0] not in local_packages for alias in node.names)
+    script = tmp_path / f"block_{index}.py"
+    script.write_text(code, encoding="utf-8")
+    # Use this checkout even when another editable installation exists.
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(ROOT), env.get("PYTHONPATH"))))
+    env["MPLBACKEND"] = "Agg"
+    return subprocess.run(
+        [sys.executable, str(script)], cwd=tmp_path, env=env, check=True, text=True, stdout=subprocess.PIPE
+    )
 
 
 @pytest.mark.integration
@@ -48,10 +62,8 @@ def _first_program(guide, section):
         ("eigenmode_port", None, ["straight_waveguide.h5", "straight_waveguide_sparameters.csv"]),
         ("eigenmode_tracking", None, ["tracked.h5"]),
         ("DGTD", None, ["cylinder.h5"]),
-        pytest.param("DGTD", "dgtd-cavity", ["small_cavity.h5"], marks=pytest.mark.slow),
         pytest.param("DGTD", "dgtd-planar-pulse", ["planar.h5"], marks=pytest.mark.slow),
         ("DGTD_subgrid", None, ["targets.h5"]),
-        ("DGTD_subgrid", "dgtd-subgrid-sphere", ["sphere_native.h5"]),
         ("DGTD_subgrid", "dgtd-scan", ["survey.dgtd.scan.json"]),
         ("DGTD_API_reference", None, []),
         ("DGTD_migration", None, ["cells.vtkhdf", "dgtd.dgtd.vtkhdf", "coupled.dgtd.vtkhdf"]),
@@ -66,22 +78,7 @@ def _first_program(guide, section):
 def test_first_program_is_self_contained(guide, section, outputs, tmp_path):
     if guide.lower().startswith("dgtd"):
         pytest.importorskip("gmsh")
-    code = _first_program(guide, section)
-    local_packages = {"examples", "tests", "testing"}
-    for node in ast.walk(ast.parse(code)):
-        if isinstance(node, ast.ImportFrom):
-            assert (node.module or "").split(".")[0] not in local_packages
-        if isinstance(node, ast.Import):
-            assert all(alias.name.split(".")[0] not in local_packages for alias in node.names)
-    script = tmp_path / "first_run.py"
-    script.write_text(code, encoding="utf-8")
-    # A subprocess in the temporary directory must use this checkout even
-    # when another editable installation exists in the development environment.
-    env = os.environ.copy()
-    env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(ROOT), env.get("PYTHONPATH"))))
-    result = subprocess.run(
-        [sys.executable, str(script)], cwd=tmp_path, env=env, check=True, text=True, stdout=subprocess.PIPE
-    )
+    result = _run_guide_block(guide, section, tmp_path)
     if guide == "DGTD_API_reference":
         assert "geometry_order=3" in result.stdout
         assert "field_order=3" in result.stdout
@@ -90,6 +87,20 @@ def test_first_program_is_self_contained(guide, section, outputs, tmp_path):
     if section is None and guide in ASCANS:
         with h5py.File(tmp_path / outputs[0]) as out:
             _check_ascan(out, coupled=guide == "DGTD_subgrid")
+        # The mesh and trace plot needs only the HDF5 file from the first block.
+        _run_guide_block(guide, section, tmp_path, index=1)
+    if guide == "eigenmode_port":
+        with h5py.File(tmp_path / "straight_waveguide.h5") as out:
+            shape = tuple(out.attrs["nx_ny_nz"])
+            assert len(out["rxs"]) == 3
+            for rx, x in zip(out["rxs"].values(), (0.11, 0.17, 0.23), strict=True):
+                np.testing.assert_allclose(rx.attrs["Position"][:2], [x, 0.05])
+                assert np.max(np.abs(rx["Ez"][:])) > 0
+        snapshots = list((tmp_path / "straight_waveguide_snaps").glob("*.h5"))
+        assert len(snapshots) == 12
+        for path in snapshots:
+            with h5py.File(path) as snapshot:
+                assert snapshot["Ez"].shape == shape
     if section == "dgtd-scan":
         shots = json.loads((tmp_path / outputs[0]).read_text())["shots"]
         assert [shot["clear_rows"] for shot in shots] == [4, 3, 2]

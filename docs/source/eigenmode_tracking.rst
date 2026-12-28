@@ -89,7 +89,8 @@ intervals at either port. The anchor count can change with refinement.
 
 **Try one change.** Set ``plot_fields=True`` on both ports and check the
 one- and two-lobe patterns. To test resolution, halve the cell size
-and double the two nonzero PML counts so the absorber stays 10 mm deep.
+and double the nonzero PML counts to keep 10 mm of absorber along x
+and 5 mm along y.
 Compare the effective indices at common frequencies. Stable labels
 and converged propagation constants answer different questions.
 
@@ -545,8 +546,10 @@ integrated across the aperture; local arrows need not all be parallel. gprMax
 aligns that direction at every retained frequency anchor. Geometry-only plots,
 single-anchor and broadband sources, monitors, studies, and matched guides
 all use the same aligned fields. Set ``plot_fields=True`` to also write the
-standard modal pictures during a full run. Example 7 shows the two tracked
-TE11 profiles.
+standard modal pictures during a full run. Compare the
+:ref:`two tracked TE11 profiles <eigenmode-port-circular>` in the port
+guide with the :ref:`circular-guide simulation <eigenmode-example-7>`
+at the end of this guide.
 
 For a legacy group without prescribed directions, inspect the fields at the
 reference anchor to see what each channel launches. If an asymmetry splits
@@ -782,9 +785,11 @@ The equations and exact decision rules are in
 Driven simulations with two polarizations
 =========================================
 
-Choose the :ref:`circular guide <eigenmode-example-7>` to follow two modes
-that stay degenerate, or the :ref:`anisotropic guide <eigenmode-example-8>`
-to follow two distinct branches through a crossing.
+These simulations use port examples 7 and 8. Choose the
+:ref:`circular guide <eigenmode-example-7>` to follow two modes that stay
+degenerate, or the :ref:`anisotropic guide <eigenmode-example-8>` to follow
+two distinct branches through a crossing. To study fields without
+launching a pulse, skip to the :ref:`undriven field galleries <tracked-mode-gallery>`.
 
 Run from the directory containing ``examples/`` with this version of
 gprMax installed. Inspect the geometry preview first. Each full run
