@@ -40,52 +40,12 @@ see :doc:`DGTD_API_reference`.
 Preview the same cylinder on three meshes
 ------------------------------------------
 
-Run this program in an empty directory with gprMax and Gmsh installed.
-All distances in the code are in metres. The cylinder extends along
-the invariant z axis. The transmitter and receiver stay outside the subgrid.
-The first run writes a per-cell material view. The other two write
-the fitted mesh automatically. No time stepping is needed.
-
-.. code-block:: python
-
-   from math import inf
-   import gprMax as g
-
-   def cylinder_model(method):
-       model = g.Scene()
-       size = (0.160, 0.120, inf)
-       step = (0.004,) * 3
-       model.add(g.DomainMode("TM"))
-       model.add(g.Discretisation(p1=step))
-       model.add(g.PMLThickness(thickness_m=0.016))
-       model.add(g.TimeWindow(time=1e-9))
-       model.add(g.Waveform(wave_type="ricker", amp=1, freq=3e9, id="pulse"))
-       model.add(g.HertzianDipole((0.028, 0.060, inf), "z", "pulse"))
-       model.add(g.Rx((0.132, 0.060, inf), outputs=["Ez"]))
-
-       # The owner of the cylinder changes with the discretisation.
-       if method == "dgtd":
-           region = g.DGTDDomain(p1=size)
-       else:
-           model.add(g.Domain(p1=size))
-           region = model
-           if method == "coupled":
-               region = g.SubGridDGTD(p1=(0.048, 0.028, 0),
-                                      p2=(0.112, 0.092, inf), id="insert")
-
-       region.add(g.Cylinder(p1=(0.080, 0.060, 0), p2=(0.080, 0.060, inf),
-                             r=0.018, material_id="pec"))
-       if method == "fdtd":
-           model.add(g.GeometryView(p1=(0, 0, 0), p2=size, dl=step,
-                                    filename="cells", output_type="n"))
-       else:
-           region.add(g.DGTDMesh("coarse", max_frequency=6e9,
-                                 max_size=0.008, geometry_order=1))
-           model.add(region)
-       return model
-
-   for method in ("fdtd", "dgtd", "coupled"):
-       g.run(scenes=[cylinder_model(method)], outputfile=method, geometry_only=True)
+Start with the :ref:`FDTD script below <solver-migration>`. Apply the
+standalone DGTD and subgrid diffs to separate copies of that script.
+To preview the meshes without time stepping, set ``geometry_only=True``
+in each run. Use ``geometry_order=1`` for the two fitted meshes to
+reproduce the straight edges in the figures. Run all three models in
+the same directory with gprMax and Gmsh installed.
 
 Open ``cells.vtkhdf``, ``dgtd.dgtd.vtkhdf`` and ``coupled.dgtd.vtkhdf``
 in ParaView. Select a surface with edges to inspect the mesh. For the
@@ -102,97 +62,379 @@ three VTKHDF files from the current directory.
    (``geometry_order=1``) so the chords are visible. Increase the
    geometry order to fit the curvature more closely.
 
-To run the three models, change ``geometry_only=True`` to
-``geometry_only=False``. Read ``rxs/rx1/Ez`` in ``fdtd.h5``, ``dgtd.h5``
-and ``coupled.h5``. Compare the fields on their physical time axes as
-shown in :ref:`solver-shared-model`.
-
 .. _solver-migration:
 
 Migrate an existing Yee model
 ------------------------------
 
-Start from the original dimensions and material assignments. A mesh
-defines where the fields are sampled. Changing the solver does not
-recover a smooth CAD surface from a set of occupied voxels.
+Run the FDTD script once. Then make a copy and choose **either standalone
+DGTD or a DGTD subgrid**. Each diff shows only the lines to change.
+Remove the lines marked ``-`` and add those marked ``+``. Omit the markers
+when copying lines into Python.
 
-Changing just the domain works when every command is shared, as in the
-:ref:`free-space calculation <solver-shared-model>` below. In the cylinder
-example, first remove the Yee-only ``GeometryView``. DGTD writes its own
-mesh preview. Check the :ref:`command table <solver-commands>` for other inputs.
+All distances are in metres. The cylinder extends along the invariant
+z axis, marked by ``inf``. The transmitter and receiver stay in the same
+positions in all three runs. A time window in seconds keeps the duration
+fixed even when the solvers take different time steps.
 
-For a 2D model, give the invariant axis an infinite extent and specify
-``DomainMode("TM")`` or ``DomainMode("TE")``. Set the duration in seconds
-with ``TimeWindow(time=...)``. Call ``scene.validate()`` on the original
-and converted models and compare the :ref:`settings <solver-preflight>`
-before running them.
+.. code-block:: python
+
+   from math import inf
+   import gprMax as g
+
+   size = (0.160, 0.120, inf)
+   step = (0.004,) * 3
+   scene = g.Scene()
+   scene.add(g.Domain(p1=size))
+   scene.add(g.DomainMode("TM"))
+   scene.add(g.Discretisation(p1=step))
+   scene.add(g.PMLThickness(thickness_m=0.016))
+   scene.add(g.TimeWindow(time=1e-9))
+
+   scene.add(g.Waveform(wave_type="ricker", amp=1, freq=3e9, id="pulse"))
+   scene.add(g.HertzianDipole((0.028, 0.060, inf), "z", "pulse"))
+   scene.add(g.Rx((0.132, 0.060, inf), outputs=["Ez"]))
+
+   cylinder = g.Cylinder(p1=(0.080, 0.060, 0), p2=(0.080, 0.060, inf),
+                         r=0.018, material_id="pec")
+   scene.add(cylinder)
+   scene.add(g.GeometryView(p1=(0, 0, 0), p2=size, dl=step,
+                            filename="cells", output_type="n"))
+
+   print(scene.validate())
+   g.run(scenes=[scene], outputfile="fdtd", geometry_only=False)
+
+Compare the :ref:`settings <solver-preflight>` printed by
+``scene.validate()`` on each run. This example uses TM fields and records
+``Ez`` at ``rxs/rx1/Ez`` in ``fdtd.h5``, ``dgtd.h5`` and ``coupled.h5``.
+For TE fields, use ``DomainMode("TE")`` and choose a compatible source
+and receiver component.
 
 To use DGTD throughout the model
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-#. Replace ``g.Domain(p1=size)`` with ``g.DGTDDomain(p1=size)``.
-   Keep ``Discretisation`` initially. Its spacing gives physical meaning
-   to dipole strengths and absorber cell counts. For a first run with
-   shared inputs, the other supported objects can stay on the scene.
-#. Define the geometry in metres. A ``Cylinder`` preserves the radius.
-   If the FDTD input reads voxel data, return to the original shapes,
-   STEP assembly or Gmsh geometry. See :ref:`dgtd-import`.
-#. Choose a design frequency that covers the signal band. Set
-   ``DGTDMesh`` for the element sizes and ``DGTDSolver`` for the field
-   order and time integrator. An explicit mesh takes over sizing from
-   ``Discretisation``. Strict validation can flag this unused sizing role
-   even when the spacing still sets the dipole strength. Refine each
-   mesh independently and compare a physical measurement.
-#. Preview the mesh. Check small gaps, material interfaces and the
-   outer absorbing layer. A point source on a material boundary can be
-   ambiguous on a fitted mesh. Move it into the intended material.
-   Continue with :doc:`DGTD`.
+Replace the domain and the Yee material view. DGTD writes its own mesh.
+The cylinder, source and receiver stay on the scene. The new output name
+keeps the original ``fdtd.h5`` for comparison.
+
+.. code-block:: diff
+
+   - scene.add(g.Domain(p1=size))
+   + scene.add(g.DGTDDomain(p1=size))  # Required for standalone DGTD.
+
+   - scene.add(g.GeometryView(p1=(0, 0, 0), p2=size, dl=step,
+   -                          filename="cells", output_type="n"))
+   + scene.add(g.DGTDMesh("coarse", max_frequency=6e9, max_size=0.008,
+   +                      geometry_order=2))  # Optional. Overrides automatic sizing.
+   + scene.add(g.DGTDSolver(  # Optional. Defaults to P2 and LTS-AB3.
+   +     field_order=2, time_integrator="lts-ab3"))
+
+   - g.run(scenes=[scene], outputfile="fdtd", geometry_only=False)
+   + g.run(scenes=[scene], outputfile="dgtd", geometry_only=False)
+
+For the simplest switch, remove the Yee-only ``GeometryView`` and omit
+both optional calls. gprMax sizes the mesh automatically and uses
+**P2 elements with LTS-AB3**. ``scene.validate()`` previews these choices
+and ``g.run()`` reports the settings it selected. For this 3 GHz Ricker
+pulse, automatic sizing uses the ``normal`` preset at 12 GHz. The optional
+mesh above uses ``coarse`` at 6 GHz, so expect a different triangle count.
+
+If all commands are shared, changing the domain alone is enough.
+See the :ref:`free-space calculation <solver-shared-model>` and the
+:ref:`command table <solver-commands>`. An explicit ``DGTDMesh`` takes
+over element sizing. Choose a design frequency that covers your signal
+band. Keep ``Discretisation`` for the dipole strength and any PML depths
+given in cells. Strict validation can flag the unused sizing role.
+
+The cylinder retains its 18 mm radius because we reused the original
+shape. For voxel inputs, recover the original shapes, STEP assembly or
+Gmsh geometry before meshing. See :ref:`dgtd-import`. Preview small gaps,
+material interfaces and the outer absorbing layer. Move any point source
+on an ambiguous interface into the intended material. See :doc:`DGTD`.
 
 To use DGTD only around the target
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-#. Keep ``Domain``, ``Discretisation``, the outer PML and the time window
-   on the Yee scene. Place the subgrid corners on Yee grid planes. For
-   example, 48 and 112 mm are planes 12 and 28 of a 4 mm grid.
-#. Move the cylinder into ``SubGridDGTD``. Give the subgrid its own
-   ``DGTDMesh`` and add the subgrid to the scene. Leave the transmitter
-   and receiver on the host in this example. Do not also draw the
-   cylinder on the host. If you move a dipole into the subgrid, specify
-   its :ref:`DGTD moment <solver-units>`. The subgrid does not convert its
-   amplitude using the host spacing.
-#. Match the background material across the interface. In the example
-   both sides are air. For a buried pipe fill the subgrid with the same
-   soil as the host before adding the pipe. Leave enough exterior
-   Yee rows for the selected matching profile.
-#. Run an empty subgrid as a control. Compare its reflected signal with
-   a uniform Yee run, then restore the object. See :doc:`DGTD_subgrid`
-   for the matching profiles, scan checks and output locations.
+Start from the original FDTD script. Keep ``g.Domain``, the transmitter
+and the receiver on the Yee grid. Move the cylinder into the subgrid
+and add the subgrid to the scene. Remove the material view to keep
+the original ``cells.vtkhdf``.
+
+.. code-block:: diff
+
+   - scene.add(cylinder)
+   - scene.add(g.GeometryView(p1=(0, 0, 0), p2=size, dl=step,
+   -                          filename="cells", output_type="n"))
+   + insert = g.SubGridDGTD(p1=(0.048, 0.028, 0),
+   +                        p2=(0.112, 0.092, inf), id="insert")  # Required.
+   + insert.add(cylinder)  # Required for the target run.
+   + insert.add(g.DGTDMesh("coarse", max_frequency=6e9, max_size=0.008,
+   +                       geometry_order=2))  # Optional. Overrides automatic sizing.
+   + insert.add(g.DGTDSolver(  # Optional. Defaults to P2 and LTS-Verlet.
+   +     field_order=2, time_integrator="lts-verlet"))
+   + scene.add(insert)  # Required to couple the subgrid to the Yee grid.
+
+   - g.run(scenes=[scene], outputfile="fdtd", geometry_only=False)
+   + g.run(scenes=[scene], outputfile="coupled", geometry_only=False)
+
+Without the two optional calls, gprMax again selects ``normal`` at 12 GHz
+for this pulse and uses **P2 elements with LTS-Verlet** in the subgrid.
+Look for ``insert.DGTDMesh``
+and ``insert.DGTDSolver`` in the settings report. The Yee grid keeps
+its original spacing and time step.
+
+Both conversions use a single initial mesh. To let a short pilot run
+identify where smaller elements would help, add ``mesh_refinement=True``
+to either ``DGTDSolver`` call. See :ref:`dgtd-mesh-refinement`.
+
+Place the subgrid corners on Yee grid planes. Here the x coordinates
+of 48 and 112 mm correspond to planes 12 and 28 on the 4 mm grid.
+Air fills both sides of the interface. For a buried pipe, fill the
+subgrid with the same soil as the host before adding the pipe.
+Leave enough exterior Yee rows for the selected matching profile.
+If you move a dipole into the subgrid, specify its
+:ref:`DGTD moment <solver-units>`. The subgrid does not convert its
+amplitude using the host spacing. See :doc:`DGTD_subgrid` for matching
+profiles, scan checks and output locations.
 
 For :ref:`several subgrids on one Yee grid <dgtd-multiple-subgrids>`,
 add a separate ``SubGridDGTD`` for each region. Give each one a unique
 ID and leave enough space between them for both matching stencils.
 Keep a single ``TimeWindow`` on the host.
 
+**Check the empty subgrid.** Make these changes to a copy of the
+original FDTD script to run it without the cylinder.
+
+.. code-block:: diff
+
+   - scene.add(cylinder)
+   - scene.add(g.GeometryView(p1=(0, 0, 0), p2=size, dl=step,
+   -                          filename="cells", output_type="n"))
+
+   - g.run(scenes=[scene], outputfile="fdtd", geometry_only=False)
+   + g.run(scenes=[scene], outputfile="yee_empty", geometry_only=False)
+
+In a copy of the subgrid script, remove the cylinder but keep the insert.
+
+.. code-block:: diff
+
+   - insert.add(cylinder)  # Required for the target run.
+
+   - g.run(scenes=[scene], outputfile="coupled", geometry_only=False)
+   + g.run(scenes=[scene], outputfile="coupled_empty", geometry_only=False)
+
+Both runs sample ``Ez`` at the same Yee time steps. Compare the traces
+after running both scripts.
+
+.. code-block:: python
+
+   import h5py
+   import numpy as np
+
+   with h5py.File("yee_empty.h5") as output:
+       reference = output["rxs/rx1/Ez"][:]
+   with h5py.File("coupled_empty.h5") as output:
+       difference = output["rxs/rx1/Ez"][:] - reference
+
+   relative_difference = np.linalg.norm(difference) / np.linalg.norm(reference)
+   print(f"Relative trace difference = {relative_difference:.2%}")
+
+The receiver is beyond the insert, so this measures the change in the
+transmitted pulse. To check reflections, place a probe on the transmitter
+side in both runs.
+
 To return to FDTD
 ^^^^^^^^^^^^^^^^^
 
-Use ``Domain`` and choose a Yee spacing that resolves both the shortest
-wavelength and the smallest feature of interest. Move geometry, sources
-and receivers from ``DGTDDomain`` or ``SubGridDGTD`` onto the scene before
-removing the container. Check the source units again.
+Reverse the diff for your chosen solver. Remove its ``+`` lines and
+restore its ``-`` lines. For standalone DGTD this restores ``g.Domain``.
+For a subgrid it puts the cylinder back on the Yee scene.
+
+Before running the restored script, change the output name so you can
+compare the receiver trace with the original.
+
+.. code-block:: diff
+
+   - g.run(scenes=[scene], outputfile="fdtd", geometry_only=False)
+   + g.run(scenes=[scene], outputfile="yee_restored", geometry_only=False)
+
+.. code-block:: python
+
+   import h5py
+   import numpy as np
+
+   with h5py.File("fdtd.h5") as original, h5py.File("yee_restored.h5") as restored:
+       np.testing.assert_allclose(original["rxs/rx1/Ez"][:], restored["rxs/rx1/Ez"][:])
+
+If you placed sources or receivers inside a DGTD region, move them back
+onto the scene and check the source units again. Choose a Yee spacing
+that resolves the shortest wavelength and the smallest feature of interest.
 For CAD, voxelise the original assembly with :doc:`inc_STEPtoVoxel`.
-Remove unused DG controls or check the ignored settings in the preview.
+When comparing different solvers, refine each mesh independently and
+compare a physical measurement at :ref:`common times <solver-shared-model>`.
+
+.. _solver-sphere-comparison:
+
+Check sphere scattering against Mie theory
+------------------------------------------
+
+How much accuracy can you gain by fitting only the region around the
+target? To measure this, we replace the 2D cylinder with a 3D perfectly
+conducting sphere of radius 16 mm in air. Mie theory gives an analytical
+reference for its radar cross section (RCS) from 2 to 5 GHz.
+
+For this sphere, adding a **DGTD subgrid** reduced the root mean square
+(RMS) error across the band from **8.3090% to 0.0899%** while keeping
+the surrounding Yee grid. **Standalone DGTD** gave the lowest RMS error
+at **0.0409%**. Both fitted models met the accuracy targets.
+
+.. list-table:: Relative error in linear RCS over both principal planes
+   :class: api-parameters
+   :header-rows: 1
+   :widths: 25 33 14 16 12
+
+   * - Model
+     - Mesh
+     - Band RMS
+     - Worst frequency error
+     - Result
+   * - FDTD
+     - 0.625 mm Yee cells
+     - 8.3090%
+     - 10.4353%
+     - Fail
+   * - DGTD
+     - 14,913 curved and straight tetrahedra
+     - 0.0409%
+     - 0.0705%
+     - Pass
+   * - FDTD with a DGTD subgrid
+     - 0.625 mm Yee cells and 1,260 tetrahedra in a 40 mm cube
+     - 0.0899%
+     - 0.1384%
+     - Pass
+
+.. figure:: ../../images_shared/solver_sphere_comparison.png
+   :alt: The fitted models follow the Mie pattern at 5 GHz and stay below the 0.2 percent error limit at all seven frequencies.
+
+   At 5 GHz the two fitted solutions nearly coincide with the Mie
+   curve in the x-y plane. The logarithmic plot on the right separates
+   their errors. The dashed line marks the limit at each frequency.
+
+The test requires an RMS error of **at most 0.1%**
+across seven frequencies and an error of **at most 0.2% at each
+frequency**. The second limit catches a large error at a single
+frequency that the average could hide. Standalone DGTD had its largest
+error at 2 GHz. The coupled model had its largest error at 5 GHz,
+where the exterior grid has the fewest cells per wavelength.
+
+Why refine the surrounding grid?
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+In FDTD the curved wall follows the steps of the Yee cells. In the
+coupled model the tetrahedra follow the wall, but the scattered wave
+still crosses the coupling interface and travels through Yee cells
+to the measurement surface. Refining only the sphere mesh can leave
+a substantial error in the recorded pattern.
+
+To test this, keep the DGTD mesh settings fixed and halve the Yee
+spacing from 1.25 to 0.625 mm. The coupled RMS error falls from
+**0.2826% to 0.0899%**. The largest error falls from 0.4350% to
+0.1384%. Over the same refinement, the FDTD RMS error falls from
+16.9640% to 8.3090%. The smaller cells also shorten the Yee time
+step. This test measures the combined effect of refining the host
+and the interface.
+
+The fine host contains eight times as many cells as the coarse host
+before adding the DGTD subgrid. For this single sphere, standalone DGTD
+gives the smallest error. A subgrid is useful when the rest of an
+existing Yee model needs to stay on its Cartesian grid. Check both
+resolutions against the accuracy your measurement requires.
+
+Reproduce the comparison
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+Run from a source checkout or a workspace created with
+``python -m gprMax.examples copy``. Choose a new output directory.
+The fine Yee grid has 192 cells along each axis. Omit ``--gpu 0``
+for CPU execution. Omit ``--check-resolution`` to skip the two
+coarser controls.
+
+.. code-block:: console
+
+   python examples/rcs/pec_sphere/compare_solvers.py --gpu 0 --check-resolution --output sphere-comparison
+
+Alternatively, save :download:`compare_solvers.py <../../examples/rcs/pec_sphere/compare_solvers.py>`
+and :download:`plot_pec_sphere_rcs.py <../../examples/rcs/pec_sphere/plot_pec_sphere_rcs.py>`
+in the same directory and run the first script there. The script reports
+a pass or fail for each configuration. A failed accuracy check still
+produces output so you can examine where the error arises.
+
+* ``timings.csv`` contains the solve time, elapsed time and errors for
+  each run. Use ``--repeat 3`` to measure median times on your hardware.
+* ``angular_rcs.csv`` contains the first run of each configuration and
+  the Mie reference in square metres. Compare it with the
+  :download:`recorded angular data <_includes/solver_sphere_rcs.csv>`.
+* ``solver_sphere_comparison.png`` compares the three main models.
+
+The recorded calculations used double precision on NVIDIA TITAN RTX
+GPUs with Gmsh 4.15.2. Changing the mesh generator or its version can
+change the elements and the measured errors.
+
+What stays fixed across the three models?
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The sphere is centred in a 120 mm cube with a 15 mm absorbing layer.
+A 3.5 GHz Ricker pulse travels along +x with electric field along z.
+A 70 mm total-field/scattered-field box encloses the target. An 80 mm
+near-to-far-field surface records the scattered wave. Each run requests
+2.4 ns of physical time. The solver determines the time step.
+
+Both fitted models use cubic fields and cubic geometry (P3/Q3) with
+a 7 GHz mesh design frequency. In standalone DGTD the vacuum partition
+keeps injection elements clear of the absorber. In the coupled model
+the sphere belongs to the subgrid. The host supplies the plane wave and
+the monitor. The subgrid uses :ref:`broadband phase matching
+<dgtd-interface-matching>`. These placements are visible in the scene
+builder below.
+
+.. literalinclude:: ../../examples/rcs/pec_sphere/compare_solvers.py
+   :language: python
+   :start-at: CASES =
+   :end-at: return scene
+
+How the errors are calculated
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+At each frequency, sample the x-y and x-z planes from forward (0°)
+to backward (180°) scattering in 3° steps. Compare the 61 directions
+in each plane with the perpendicular and parallel Mie solutions,
+respectively. Concatenate the two cuts into one 122-component vector
+:math:`\sigma_f` in square metres. Use linear values for the norm,
+even when plotting the pattern in dBsm.
+
+.. math::
+
+   e_f = 100\,\frac{\lVert \sigma_f - \sigma_f^{\mathrm{Mie}}\rVert_2}
+                    {\lVert \sigma_f^{\mathrm{Mie}}\rVert_2},
+   \qquad e_{\mathrm{RMS}} = \sqrt{\frac{1}{7}\sum_f e_f^2},
+   \qquad e_{\max} = \max_f e_f.
+
+Each of the seven frequencies from 2 to 5 GHz in 0.5 GHz steps has
+equal weight. The worst-frequency error bounds the angular norm at
+those samples. Individual directions, especially near a null, can have
+larger relative errors.
 
 .. _solver-shared-model:
 
 Compare two solvers at fixed physical times
 -------------------------------------------
 
-The cylinder preview shows how each solver represents a boundary.
-Now remove the cylinder and ask a simpler question. Does the pulse
+To isolate the effect of switching solvers, remove the cylinder from
+the 2D model and compare the pulses in free space. Does the pulse
 reach the receiver at the same time and with the same amplitude when
 only the domain constructor changes? This program uses automatic DGTD
-mesh sizing. Run it in a fresh directory.
+mesh sizing. Run the Yee script in a fresh directory.
 
 Both models launch a z-directed pulse in air and record ``Ez`` 40 mm
 away. The explicit spacing gives both models the same dipole conversion
@@ -203,44 +445,72 @@ keeps the requested duration fixed. The final sample times can differ.
 
    from math import inf
    import gprMax as g
+
+   size = (0.160, 0.120, inf)
+   spacing, prefix = 0.002, ""
+
+   scene = g.Scene()
+   scene.add(g.Domain(p1=size))
+   scene.add(g.DomainMode("TM"))
+   scene.add(g.Discretisation(p1=(spacing,) * 3))
+   scene.add(g.PMLThickness(thickness_m=0.020))
+   scene.add(g.TimeWindow(time=1e-9))
+   scene.add(g.Waveform(wave_type="ricker", amp=1, freq=3e9, id="pulse"))
+   scene.add(g.HertzianDipole((0.060, 0.060, inf), "z", "pulse"))
+   scene.add(g.Rx((0.100, 0.060, inf), outputs=["Ez"], id="probe"))
+   g.run(scenes=[scene], outputfile=prefix + "yee")
+
+Make these two changes to a copy and run it again.
+
+.. code-block:: diff
+
+   - scene.add(g.Domain(p1=size))
+   + scene.add(g.DGTDDomain(p1=size))  # Required for standalone DGTD.
+
+   - g.run(scenes=[scene], outputfile=prefix + "yee")
+   + g.run(scenes=[scene], outputfile=prefix + "dgtd")
+
+Compare the two traces at the Yee sample times. Run this as a separate
+script in the same directory.
+
+.. code-block:: python
+
    import h5py
    import numpy as np
 
-   def model(domain, *, duration=1e-9, spacing=0.002, **domain_settings):
-       scene = g.Scene()
-       scene.add(domain(p1=(0.160, 0.120, inf), **domain_settings))
-       scene.add(g.DomainMode("TM"))
-       scene.add(g.Discretisation(p1=(spacing,) * 3))
-       scene.add(g.PMLThickness(thickness_m=0.020))
-       scene.add(g.TimeWindow(time=duration))
-       scene.add(g.Waveform(wave_type="ricker", amp=1, freq=3e9, id="pulse"))
-       scene.add(g.HertzianDipole(p1=(0.060, 0.060, inf),
-                                  polarisation="z", waveform_id="pulse"))
-       scene.add(g.Rx(p1=(0.100, 0.060, inf), outputs=["Ez"], id="probe"))
-       return scene
+   prefix = ""
 
-   def probe(path):
-       with h5py.File(path, "r") as out:
-           field = out["rxs/rx1/Ez"]
-           dt = field.attrs["SampleInterval"]
-           times = field.attrs["TimeSampleOffset"] + np.arange(field.size) * dt
-           return times, field[:]
+   with h5py.File(prefix + "yee.h5") as output:
+       field = output["rxs/rx1/Ez"]
+       yee = field[:]
+       dt = field.attrs["SampleInterval"]
+       t = field.attrs["TimeSampleOffset"] + np.arange(yee.size) * dt
 
-   def compare(spacing, prefix):
-       def run(domain, name):
-           stem = prefix + name
-           g.run(scenes=[model(domain, spacing=spacing)], outputfile=stem,
-                 hide_progress_bars=True)
-           return probe(stem + ".h5")
+   with h5py.File(prefix + "dgtd.h5") as output:
+       field = output["rxs/rx1/Ez"]
+       dgtd = field[:]
+       dt = field.attrs["SampleInterval"]
+       td = field.attrs["TimeSampleOffset"] + np.arange(dgtd.size) * dt
 
-       t, yee = run(g.Domain, "yee")
-       td, dgtd = run(g.DGTDDomain, "dgtd")
-       keep = (td[0] <= t) & (t <= td[-1])
-       diff = yee[keep] - np.interp(t[keep], td, dgtd)
-       return np.linalg.norm(diff) / np.linalg.norm(yee[keep])
+   keep = (td[0] <= t) & (t <= td[-1])
+   difference = yee[keep] - np.interp(t[keep], td, dgtd)
+   relative_difference = np.linalg.norm(difference) / np.linalg.norm(yee[keep])
+   print("Relative L2 difference", relative_difference)
 
-   print("4 mm relative L2 difference", compare(0.004, "coarse_"))
-   print("2 mm relative L2 difference", compare(0.002, ""))
+To repeat at 4 mm, change the spacing and output prefix in both solver
+scripts. The prefix keeps the two sets of results separate.
+
+.. code-block:: diff
+
+   - spacing, prefix = 0.002, ""
+   + spacing, prefix = 0.004, "coarse_"
+
+Then select the coarse results in the comparison script.
+
+.. code-block:: diff
+
+   - prefix = ""
+   + prefix = "coarse_"
 
 **Check the comparison.** Inspect ``coarse_yee.h5`` and ``coarse_dgtd.h5``
 for the 4 mm run, then ``yee.h5`` and ``dgtd.h5`` for the 2 mm run.
@@ -360,17 +630,17 @@ sample. A physical window rounds up to a whole interval, so that sample
 can be slightly later than the requested end. On DGTD the mesh determines
 the time step. The terminal reports the sample budget after meshing.
 
-Use the ``model`` function in :ref:`solver-shared-model` to check
-which numerical controls each solver uses.
+Replace the run call in the :ref:`free-space example <solver-shared-model>`
+to preview the settings. Switch the domain to see which numerical
+controls each solver uses.
 
-.. code-block:: python
+.. code-block:: diff
 
-    for domain in (g.Domain, g.DGTDDomain):
-        scene = model(domain)
-        scene.add(g.DGTDMesh(max_frequency=12e9, max_size=0.003))
-        scene.add(g.DGTDSolver(field_order=3, time_integrator="rk4"))
-        report = scene.validate()
-        print(domain.__name__, report.settings, report.defaults, report.ignored)
+   - g.run(scenes=[scene], outputfile=prefix + "yee")
+   + scene.add(g.DGTDMesh(max_frequency=12e9, max_size=0.003))
+   + scene.add(g.DGTDSolver(field_order=3, time_integrator="rk4"))
+   + report = scene.validate()
+   + print(report.settings, report.defaults, report.ignored)
 
 On DGTD these declarations choose the mesh and time integrator. On FDTD
 they are inactive and the existing Yee spacing still determines the grid.
@@ -458,17 +728,17 @@ a band nor a recorded voxel pitch, supply ``Discretisation`` explicitly.
 Inspect the reported memory requirements, refine at small gaps and compare
 at least two resolutions. Automatic sizing cannot establish mesh convergence.
 
-For a DGTD-only model, pass the mesh and solver directly to the domain
-when creating the scene.
+To pass the mesh and solver directly to the domain, replace the domain
+line in the :ref:`free-space example <solver-shared-model>`.
 
-.. code-block:: python
+.. code-block:: diff
 
-    scene = model(
-        g.DGTDDomain,
-        mesh=g.DGTDMesh(max_frequency=12e9, max_size=0.003),
-        solver=g.DGTDSolver(time_integrator="rk4", courant=0.6),
-    )
-    print(scene.validate())
+   - scene.add(g.DGTDDomain(p1=size))  # Required for standalone DGTD.
+   + scene.add(g.DGTDDomain(
+   +     p1=size,
+   +     mesh=g.DGTDMesh(max_frequency=12e9, max_size=0.003),
+   +     solver=g.DGTDSolver(time_integrator="rk4", courant=0.6),
+   + ))
 
 An explicit mesh wins over automatic sizing. Choose either an explicit
 Courant factor or ``TimeStepStabilityFactor``. Without ``Discretisation``,
@@ -484,13 +754,24 @@ Stopping when the transient has settled
 
 By default both domains run to the requested ``TimeWindow``. For a pulse
 with a long decay, set a generous upper bound and add one convergence
-policy to the scene. The same call works with either domain.
+policy to the scene. Apply these changes to the Yee script in the
+:ref:`free-space example <solver-shared-model>`. The same policy works
+with either domain.
+
+.. code-block:: diff
+
+   - scene.add(g.TimeWindow(time=1e-9))
+   + scene.add(g.TimeWindow(time=6e-9))
+
+   - g.run(scenes=[scene], outputfile=prefix + "yee")
+   + scene.add(g.Convergence(frequencies=(2e9, 3e9, 4e9)))
+   + g.run(scenes=[scene], outputfile="pulse")
+
+Read the stopping reason and sample counts from the output.
 
 .. code-block:: python
 
-    scene = model(g.Domain, duration=6e-9)
-    scene.add(g.Convergence(frequencies=(2e9, 3e9, 4e9)))
-    g.run(scenes=[scene], outputfile="pulse")
+    import h5py
 
     with h5py.File("pulse.h5", "r") as out:
         domain = out["dgtd"] if "dgtd" in out else out
@@ -627,157 +908,6 @@ to compare the two solvers on a dielectric-filled parallel-plate input
 guide. The script puts the input port first at an air-to-dielectric cut
 and then at the exterior face. It compares both results with the analytic
 reflection from a second, physical junction 24 mm inside the device.
-
-.. _solver-sphere-comparison:
-
-Check sphere scattering against Mie theory
-------------------------------------------
-
-How accurately does the migrated model predict scattering from a curved
-conductor? A perfectly conducting sphere has an analytical solution, so
-we can check each solver independently. The test uses a 16 mm radius
-sphere in air and measures the radar cross section (RCS) from 2 to 5 GHz.
-
-Set two accuracy requirements before comparing the meshes.
-
-* The root mean square (RMS) of the seven relative angular errors must
-  be **at most 0.1%**.
-* The error at **each frequency must be at most 0.2%**. This second
-  check catches a narrow part of the band where the error is large.
-
-Both fitted meshes meet these requirements. The largest error for
-standalone DGTD occurs at 2 GHz. For the coupled model it occurs at
-5 GHz, where the exterior grid has the fewest cells per wavelength.
-
-.. list-table:: Relative error in linear RCS over both principal planes
-   :class: api-parameters
-   :header-rows: 1
-   :widths: 25 33 14 16 12
-
-   * - Model
-     - Mesh
-     - Band RMS
-     - Worst frequency error
-     - Result
-   * - FDTD
-     - 0.625 mm Yee cells
-     - 8.3090%
-     - 10.4353%
-     - Fail
-   * - DGTD
-     - 14,913 curved and straight tetrahedra
-     - 0.0409%
-     - 0.0705%
-     - Pass
-   * - FDTD with a DGTD subgrid
-     - 0.625 mm Yee cells and 1,260 tetrahedra in a 40 mm cube
-     - 0.0899%
-     - 0.1384%
-     - Pass
-
-.. figure:: ../../images_shared/solver_sphere_comparison.png
-   :alt: The fitted models follow the Mie pattern at 5 GHz and stay below the 0.2 percent error limit at all seven frequencies.
-
-   At 5 GHz the two fitted solutions nearly coincide with the Mie
-   curve in the x-y plane. The logarithmic plot on the right separates
-   their errors. The dashed line marks the limit at each frequency.
-
-Why refine the surrounding grid?
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-In FDTD the curved wall follows the steps of the Yee cells. In the
-coupled model the tetrahedra follow the wall, but the scattered wave
-still crosses the coupling interface and travels through Yee cells
-to the measurement surface. Refining only the sphere mesh can leave
-a substantial error in the recorded pattern.
-
-To test this, keep the DGTD mesh settings fixed and halve the Yee
-spacing from 1.25 to 0.625 mm. The coupled RMS error falls from
-**0.2826% to 0.0899%**. The largest error falls from 0.4350% to
-0.1384%. Over the same refinement, the FDTD RMS error falls from
-16.9640% to 8.3090%. The smaller cells also shorten the Yee time
-step. This test measures the combined effect of refining the host
-and the interface.
-
-The fine host contains eight times as many cells as the coarse host
-before adding the DGTD subgrid. For this single sphere, standalone DGTD
-gives the smallest error. A subgrid is useful when the rest of an
-existing Yee model needs to stay on its Cartesian grid. Check both
-resolutions against the accuracy your measurement requires.
-
-Reproduce the comparison
-^^^^^^^^^^^^^^^^^^^^^^^^
-
-Run from a source checkout or a workspace created with
-``python -m gprMax.examples copy``. Choose a new output directory.
-The fine Yee grid has 192 cells along each axis. Omit ``--gpu 0``
-for CPU execution. Omit ``--check-resolution`` to skip the two
-coarser controls.
-
-.. code-block:: console
-
-   python examples/rcs/pec_sphere/compare_solvers.py --gpu 0 --check-resolution --output sphere-comparison
-
-Alternatively, save :download:`compare_solvers.py <../../examples/rcs/pec_sphere/compare_solvers.py>`
-and :download:`plot_pec_sphere_rcs.py <../../examples/rcs/pec_sphere/plot_pec_sphere_rcs.py>`
-in the same directory and run the first script there. The script reports
-a pass or fail for each configuration. A failed accuracy check still
-produces output so you can examine where the error arises.
-
-* ``timings.csv`` contains the solve time, elapsed time and errors for
-  each run. Use ``--repeat 3`` to measure median times on your hardware.
-* ``angular_rcs.csv`` contains the first run of each configuration and
-  the Mie reference in square metres. Compare it with the
-  :download:`recorded angular data <_includes/solver_sphere_rcs.csv>`.
-* ``solver_sphere_comparison.png`` compares the three main models.
-
-The recorded calculations used double precision on NVIDIA TITAN RTX
-GPUs with Gmsh 4.15.2. Changing the mesh generator or its version can
-change the elements and the measured errors.
-
-What stays fixed across the three models?
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-The sphere is centred in a 120 mm cube with a 15 mm absorbing layer.
-A 3.5 GHz Ricker pulse travels along +x with electric field along z.
-A 70 mm total-field/scattered-field box encloses the target. An 80 mm
-near-to-far-field surface records the scattered wave. Each run requests
-2.4 ns of physical time. The solver determines the time step.
-
-Both fitted models use cubic fields and cubic geometry (P3/Q3) with
-a 7 GHz mesh design frequency. In standalone DGTD the vacuum partition
-keeps injection elements clear of the absorber. In the coupled model
-the sphere belongs to the subgrid. The host supplies the plane wave and
-the monitor. The subgrid uses :ref:`broadband phase matching
-<dgtd-interface-matching>`. These placements are visible in the scene
-builder below.
-
-.. literalinclude:: ../../examples/rcs/pec_sphere/compare_solvers.py
-   :language: python
-   :start-at: CASES =
-   :end-at: return scene
-
-How the errors are calculated
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-At each frequency, sample the x-y and x-z planes from forward (0°)
-to backward (180°) scattering in 3° steps. Compare the 61 directions
-in each plane with the perpendicular and parallel Mie solutions,
-respectively. Concatenate the two cuts into one 122-component vector
-:math:`\sigma_f` in square metres. Use linear values for the norm,
-even when plotting the pattern in dBsm.
-
-.. math::
-
-   e_f = 100\,\frac{\lVert \sigma_f - \sigma_f^{\mathrm{Mie}}\rVert_2}
-                    {\lVert \sigma_f^{\mathrm{Mie}}\rVert_2},
-   \qquad e_{\mathrm{RMS}} = \sqrt{\frac{1}{7}\sum_f e_f^2},
-   \qquad e_{\max} = \max_f e_f.
-
-Each of the seven frequencies from 2 to 5 GHz in 0.5 GHz steps has
-equal weight. The worst-frequency error bounds the angular norm at
-those samples. Individual directions, especially near a null, can have
-larger relative errors.
 
 .. _solver-commands:
 

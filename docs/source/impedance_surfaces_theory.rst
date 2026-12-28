@@ -11,12 +11,20 @@ current. For a dispersive metal, auxiliary differential equations (ADEs)
 store the history of that relation at the wall. The conductor interior is
 excluded from the field solve.
 
-The derivation follows a wall from its continuous impedance to its FDTD
-update, then evaluates that update at a port frequency. This last step
-gives the eigenmode solver the same discrete surface response as the
-time-domain guide. See :ref:`impedance-parameters` for the API,
-:ref:`impedance-fields` for a worked storage example and
-:ref:`impedance-waveguides` for a copper guide measurement.
+The derivation follows a wall from its continuous impedance to its Yee
+FDTD update, then evaluates that update at a port frequency. This gives
+the FDFD eigenmode solver the same discrete surface response as the
+time-domain guide.
+
+* To select a wall and fit band, start with the
+  :ref:`input parameters <impedance-parameters>` and
+  :ref:`metal model <impedance-metal-theory>`.
+* To understand a time-step reduction or estimate storage, see the
+  :ref:`stability bound <impedance-stability-theory>` and
+  :ref:`worked storage example <impedance-fields>`.
+* To check a port measurement, follow the
+  :ref:`frequency mapping <impedance-frequency-mapping>` and
+  :ref:`copper guide comparison <impedance-waveguides>`.
 
 The `published HTML guide <https://docs.gprmax.com/en/latest/impedance_surfaces_theory.html>`_
 renders the equations and cross-references in full.
@@ -120,12 +128,11 @@ Laplace variable, the fitted impedance on the frequency axis is
    \widehat Z(s)=D+C(sI-A)^{-1}B,
    \qquad s=j\omega.
 
-It is impedance, rather than admittance, because retaining the surface
-current in the local boundary relation avoids fitting a very large
-:math:`1/Z_s` for a good conductor. The implementation accepts a proper real
-realization internally: there is no proportional :math:`sE` term. Users
-select resistance, a preset, or conductivity rather than supplying the
-realization coefficients. Every fitted model must specify a finite validity
+Retaining the surface current in the boundary equation avoids fitting
+the large admittance :math:`1/Z_s` of a good conductor. The internal
+realization is real and proper, with no proportional :math:`sE` term.
+The public inputs are resistance, a preset or conductivity. Every
+fitted model must specify a finite validity
 band. FDTD can advance the passive realization over its whole discrete
 spectrum, but the specified fit accuracy applies only inside that band. An
 impedance-aware FDFD solve refuses to extrapolate a declared physical or
@@ -401,13 +408,15 @@ convergence and long-time decay tests.
 Discrete geometry and contacts
 ==============================
 
-The geometry export keeps the continuous surface model and its private
+The Yee geometry export keeps the continuous surface model and its private
 voxel marker IDs in the paired JSON material database. The HDF5 dataset
 ``/impedance_sheets`` stores explicit face rows as the normal axis, three
 local cell coordinates and a marker index. A volume uses its occupied
-cells to identify the exposed faces. An existing
-model with the same ID must have identical coefficients. The restored
-model uses the same time-step cap as a newly declared surface.
+cells to identify the exposed faces. On import, an existing model with
+the same ID must match the complete stored definition. This includes
+the continuous coefficients, fit settings, provenance and plotting
+policy. The restored model uses the same time-step cap as a newly
+declared surface.
 
 Rasterized topology
 -------------------
@@ -809,6 +818,8 @@ propagating in the FDTD guide. Assume harmonic time dependence in the
 surface recurrence and eliminate its stored states. The resulting complex
 admittance enters the port's boundary rows with the same retained areas
 and magnetic stencil as the FDTD update.
+
+.. _impedance-frequency-mapping:
 
 Algorithmic impedance
 ---------------------
@@ -1533,8 +1544,6 @@ coefficients, fit provenance, and modal anchor metadata.
 Implementation map
 ------------------
 
-The main implementation files are:
-
 .. list-table:: Surface-impedance implementation files
    :class: api-parameters
    :header-rows: 1
@@ -1572,24 +1581,28 @@ The main implementation files are:
      - Broadband modal interpolation and HDF5 storage of the exact complex
        FDFD effective-index anchors and their validity masks.
    * - ``gprMax/fields_outputs.py``
-     - Continuous/discrete model metadata and provenance.
+     - Continuous model metadata and provenance on the Yee grid, plus
+       discrete coefficients for surfaces used by the compiled Yee boundary.
+   * - ``gprMax/impedance_outputs.py``
+     - Additional receiver traces and field samples on opposite sides
+       of a split Yee edge or face.
 
 Internal realization diagnostics
 --------------------------------
 
-These checks concern generated coefficients and low-level implementation
-work; the public API does not accept arbitrary state-space coefficients.
-If a preset or conductivity fit fails one of these checks, report the input
-and fit band rather than editing the internal coefficients to bypass it.
+The public API generates the state-space coefficients. If a preset or
+conductivity fit fails one of these checks, report the input and fit
+band. The conditions below explain the underlying failure.
 
 ``A must be strictly Hurwitz``
-    Move every continuous pole into the open left half-plane. A pole on the
-    imaginary axis is not accepted, even if a short run appears bounded.
+    Every continuous pole must lie in the open left half-plane. A pole
+    on the imaginary axis fails this check even if a short run appears
+    bounded.
 
 ``non-positive discrete feedthrough Z0``
-    The locally implicit elimination divides by ``Z0``. Use a proper passive
-    realization with sufficient positive direct term, or re-express the fit
-    in a positive-real Foster form. Adding a small offset to the denominator changes the surface response.
+    The locally implicit elimination divides by ``Z0``. The fitted
+    realization needs positive discrete feedthrough. Adding a small
+    offset to the denominator changes the surface response.
 
 GPU time stepping
 =================

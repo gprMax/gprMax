@@ -17,9 +17,12 @@ one or more local features. For a shared model,
 :doc:`DGTD_migration` shows how to change the domain, preview settings and
 compare the results. The Python API also supports the following workflows.
 
-1. Users can take advantage of the Python language - for instance, the structural elements of Python can be utilised more easily.
-2. gprMax objects can be used directly within functions, classes, modules and packages. In this way, collections of components can be defined, reused, and modified. For example, complex targets can be imported from a separate module and combined with an antenna from another module.
-3. The API can interface with other Python libraries. For example, the API could be used to create a parametric antenna and the external library Scipy could then be used to optimise its parameters.
+* Reuse geometry and materials across models, for example by importing
+  a target and an antenna from separate Python modules.
+* Schedule repeat measurements with :doc:`studies` or use SciPy to
+  optimise the dimensions of a parametric antenna.
+* Check settings with ``scene.validate()`` before building a mesh. See
+  :doc:`DGTD_API_reference` for command placement and defaults.
 
 Two-dimensional TM and TE modes
 ===============================
@@ -63,6 +66,10 @@ follows each channel across the band and adds intermediate solves
 where needed. The S-parameters stay on the requested frequency grid.
 Degenerate modes can be tracked together, with physical polarization
 labels for a 3D pair.
+
+DGTD uses a finite-element aperture solve at every measurement
+frequency. For the differences in mode tracking and verification,
+see :ref:`dgtd-eigenmode-port`.
 
 Set ``matched=True`` to attach a uniform guide and its absorber
 automatically. For a driven antenna the auxiliary grid can keep the
@@ -555,8 +562,9 @@ The :ref:`two-target example <dgtd-targets-comparison>` compares echo
 error and CPU time against standalone DGTD and FDTD. Both standalone and coupled
 DGTD solvers default to double precision on Cython/OpenMP and NVIDIA CUDA
 and single precision on :ref:`Apple Metal <dgtd-subgrid-metal>`.
-Standalone domains on CPU and CUDA also support
-:ref:`mixed field precision <dgtd-mixed-precision>`.
+On all three backends, standalone DGTD supports P1–P6 and a DGTD subgrid
+supports P1–P4. Standalone models also support :ref:`mixed field precision
+<dgtd-mixed-precision>`, using hybrid Metal/OpenMP on Apple Silicon.
 See :doc:`DGTD_subgrid` for setup and :doc:`DGTD_subgrid_theory` for the
 surface updates.
 

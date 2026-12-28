@@ -4,9 +4,13 @@ Eigenmode port examples
 Launch a broadband pulse between matched ports
 ----------------------------------------------
 
-Install this branch of gprMax. From the directory containing ``examples/``,
-run the following commands in order. A writable copy of the full
-``examples/`` tree works too.
+For a first run, save `two_port_waveguide.py <two_port_waveguide.py>`_
+in a writable directory with gprMax installed. Run
+``python two_port_waveguide.py`` there. Read mode-1 reflection and
+transmission from ``straight_waveguide_sparameters.csv``.
+
+For a geometry preview and plots, use the numbered example below.
+Run these commands from the directory containing ``examples/``.
 
 .. code-block:: console
 
@@ -52,7 +56,7 @@ passive ports. The solver builds and terminates each auxiliary guide.
 With ``anchors="auto"``, the default tracker follows the modes and adds
 midpoint solves where needed. The measurement bins stay fixed.
 
-Each model defines ``build_scene()`` and calls ``gprMax.run``.
+Each numbered model defines ``build_scene()`` and calls ``gprMax.run``.
 The numbered scripts accept ``--geometry-only`` for a preview and
 ``--output PATH`` to change the output stem. Examples 1–6 accept ``--gpu N``
 for CUDA. Their plotters read the default files beside the scripts, so keep

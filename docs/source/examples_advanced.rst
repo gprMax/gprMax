@@ -2,7 +2,11 @@
 Advanced features
 *****************
 
-This section provides example models of some of the more advanced features of gprMax. Each example comes with an input file which you can download and run.
+Start with a runnable model and use the linked guides to interpret its
+output. For a fitted mesh, try the :ref:`buried cylinder <dgtd-ascan>`
+or the :ref:`two-target DGTD subgrid <dgtd-targets>`. The
+:ref:`sphere comparison <solver-sphere-comparison>` measures the scattering
+error of all three solvers against Mie theory.
 
 Eigenmode ports
 ===============

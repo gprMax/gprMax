@@ -1,5 +1,9 @@
 # One DGTD subgrid around two buried targets
 
+Start with [targets.py](targets.py) to see which objects belong on the
+Yee grid and which go inside the subgrid. The commands below use
+[run.py](run.py), which also builds the comparison models.
+
 Run from the directory containing `examples/` with gprMax, Gmsh, h5py,
 NumPy and Matplotlib installed.
 
@@ -8,7 +12,7 @@ python -m examples.dgtd_subgrid.buried_targets.run
 python -m examples.dgtd._shared.plot_ascan targets.h5
 ```
 
-The [model](run.py) places a 1.5 GHz transmitter and receiver in air
+The model places a 1.5 GHz transmitter and receiver in air
 above conductive soil. A 5 mm Yee grid carries the pulse to a DGTD
 subgrid containing a metal cylinder and an air-filled void. Soil on both
 sides of the subgrid boundary allows automatic broadband matching. The outer
@@ -17,8 +21,10 @@ PML belongs to the Yee grid.
 ![Host grid, buried objects and refined triangles](figures/targets_mesh.png)
 
 The `coarse` preset sets the initial mesh size. With
-`mesh_refinement=True` the pilot selects local sizes. In this run it
-refined the subgrid from 266 to 277 triangles. The production run uses
+`mesh_refinement=True` a short pilot chooses where to refine and
+how small to make the triangles. Set it to `False` to skip the pilot.
+The Yee spacing stays at 5 mm in both cases. In the run shown here,
+the subgrid grew from 266 to 277 triangles. The production run uses
 P2 fields, curved Q2 elements and local Verlet steps. The plotter reads
 the accepted mesh from `targets.h5`. Crosses mark refinement targets.
 

@@ -12,9 +12,16 @@ Excite a channel to launch its wave towards the device. At each port
 the monitor separates the fields travelling into and out of the device.
 Their complex ratios give reflection, transmission and mode conversion.
 
-For field and power conventions, see :doc:`eigenmode_port_theory`.
-For a mode that changes rank or polarization across a band, see
-:doc:`eigenmode_tracking`.
+This guide uses **FDTD on a Yee grid**. Start with the
+:ref:`two-port model <eigenmode-first-model>`, then choose the
+:ref:`port plane <eigenmode-port-placement>` and check the
+:ref:`validity masks <eigenmode-results>` before interpreting power.
+See :doc:`eigenmode_port_theory` for the field and power conventions and
+:doc:`eigenmode_tracking` for modes that change rank or polarization.
+
+For a port on a fitted mesh, follow the :ref:`DGTD port guide
+<dgtd-eigenmode-port>`. The Python objects are shared, but the aperture
+mesh, frequency sampling and termination requirements differ.
 
 .. contents:: On this page
    :local:
@@ -30,19 +37,18 @@ reflection and transmission from 4 to 6 GHz. Port 1 drives mode 1. Port 2
 is a passive matched load. Both ports measure modes 1 and 2 at 21
 frequencies during the same run.
 
-Save this complete 2D TM model as ``straight_waveguide.py`` and run
-``python straight_waveguide.py`` in a writable directory with gprMax
-installed. This run records the receiver traces, field snapshots and
-S-parameters shown below.
+Save the block below as ``two_port_waveguide.py`` or download
+:download:`two_port_waveguide.py <../../examples/features/eigenmode_ports/two_port_waveguide.py>`.
+Run ``python two_port_waveguide.py`` in a writable directory with gprMax
+installed. This 2D TM model records the receiver traces, field snapshots
+and S-parameters shown below.
 
 .. code-block:: python
 
-   import csv
    from math import inf
    import gprMax as g
 
    scene = g.Scene()
-   scene.add(g.Title(name="Example 1 - broadband transmission between two matched eigenmode ports"))
    scene.add(g.DomainMode("TM"))
    scene.add(g.Domain((0.30, 0.10, inf)))
    scene.add(g.Discretisation((0.001,) * 3))
@@ -54,24 +60,37 @@ S-parameters shown below.
    ))
 
    scene.add(g.EigenmodeBand(id="eigenmode_band", fmin=4e9, fmax=6e9, points=21))
-   for port, x, direction in [(1, 0.03, "+"), (2, 0.27, "-")]:
-       scene.add(g.EigenmodePort(
-           port=port, p1=(x, 0.005, 0), p2=(x, 0.095, inf),
-           direction=direction, modes=(1, 2), anchors="auto",
-           matched=True,  # Automatically attach and terminate this guide
-       ))
+   scene.add(g.EigenmodePort(
+       port=1, p1=(0.03, 0.005, 0), p2=(0.03, 0.095, inf),
+       direction="+", modes=(1, 2), anchors="auto", matched=True,
+   ))
+   scene.add(g.EigenmodePort(
+       port=2, p1=(0.27, 0.005, 0), p2=(0.27, 0.095, inf),
+       direction="-", modes=(1, 2), anchors="auto", matched=True,
+   ))
    scene.add(g.EigenmodeExcitation(port=1, mode=1, waveform="auto"))
 
    # Sample the pulse on the centreline and across the full main grid.
-   for x in (0.11, 0.17, 0.23):
-       scene.add(g.Rx(p1=(x, 0.05, inf)))
+   scene.add(g.Rx(p1=(0.11, 0.05, inf)))
+   scene.add(g.Rx(p1=(0.17, 0.05, inf)))
+   scene.add(g.Rx(p1=(0.23, 0.05, inf)))
+
    for time_ps in (850, 1100, 1350, 1600, 1900, 2200, 2500, 2800, 3100, 3400, 3650, 4200):
        scene.add(g.Snapshot(
            p1=(0, 0, 0), p2=(0.30, 0.10, inf), dl=(0.001,) * 3,
            time=time_ps * 1e-12, filename=f"straight_waveguide_{time_ps}ps",
            fileext=".h5",
        ))
-   g.run(scenes=[scene], outputfile="straight_waveguide", hide_progress_bars=True)
+
+   g.run(scenes=[scene], outputfile="straight_waveguide")
+
+**Read the S-parameters.** Run this block beside the output CSV.
+It selects mode 1 at each port and checks the validity flags before
+reporting reflection (S11) and transmission (S21).
+
+.. code-block:: python
+
+   import csv
 
    with open("straight_waveguide_sparameters.csv", newline="") as stream:
        rows = list(csv.DictReader(stream))
@@ -135,7 +154,7 @@ The measured S11 therefore tests the match of the uniform guide. To
 measure reflection from a physical dielectric end in air, leave that
 end open and place the measurement plane inside the uniform guide.
 
-**Read the result.** The script reports mode-1 reflection (S11) and
+**Read the result.** The CSV analysis reports mode-1 reflection (S11) and
 transmission (S21) over the whole band. A uniform guide should transmit
 nearly all the incident power. In a single-precision CPU run, S21 stayed
 within 0.000061 dB of zero and S11 peaked at −94.72 dB. Small reflections
@@ -154,10 +173,20 @@ To recreate the figures, save the optional
 :download:`plotter <../../examples/features/eigenmode_ports/example_1_straight_waveguide/plot_results.py>`
 beside the output files and run ``python plot_results.py``.
 
-To measure the reverse direction, change only the excitation port to 2.
-Keep both port directions fixed. Use a new output stem, update the CSV
-filename and print ``S{port}2`` in the last line. The second run gives
-S12 and S22, the second column of the mode-1 scattering matrix.
+**Measure the reverse direction.** Keep both port directions fixed and
+drive port 2. Use a new output name to preserve the first measurement.
+
+.. code-block:: diff
+
+   - scene.add(g.EigenmodeExcitation(port=1, mode=1, waveform="auto"))
+   + scene.add(g.EigenmodeExcitation(port=2, mode=1, waveform="auto"))
+
+   - g.run(scenes=[scene], outputfile="straight_waveguide")
+   + g.run(scenes=[scene], outputfile="reverse")
+
+In the CSV analysis, open ``reverse_sparameters.csv`` and change the
+printed label to ``S{port}2``. This gives S12 and S22, the second
+column of the mode-1 scattering matrix.
 
 .. _eigenmode-port-placement:
 
@@ -216,26 +245,28 @@ Inspect a dielectric guide before time stepping
 
 The :ref:`first model <eigenmode-first-model>` includes 35 mm of air on
 each side of the 20 mm core so the guided fields can decay before
-reaching the aperture edges. To inspect the fields, replace the run
-and CSV analysis in that script with this call.
+reaching the aperture edges. To inspect the fields, change the last
+line of ``two_port_waveguide.py`` and run the script again.
 
-.. code-block:: python
+.. code-block:: diff
 
-   g.run(scenes=[scene], outputfile="straight_waveguide", geometry_only=True)
+   - g.run(scenes=[scene], outputfile="straight_waveguide")
+   + g.run(scenes=[scene], outputfile="straight_waveguide", geometry_only=True)
 
 Open ``straight_waveguide_Port1_Mode1.png`` and
 ``straight_waveguide_Port1_Mode2.png`` and compare the symmetry of
 the fields about the centre of the slab. A strong field near an
 artificial aperture edge calls for a wider window and a convergence
 check. Inspect the pulse in ``straight_waveguide_EigenmodeExcitation.png``.
-Restore the original run and analysis to write ``straight_waveguide.h5``
-and the S-parameter CSV file.
+Remove ``geometry_only=True`` to run the time steps and write
+``straight_waveguide.h5`` and the S-parameter CSV file.
 
 **Switching this geometry to DGTD requires an aperture decision.**
 The transverse endpoints touch the PML. A closed DGTD port needs
 identifiable walls at both ends. An open DGTD port needs
 ``open_aperture=True``, full verification and space for expanded windows.
-Redesign the transverse padding and check the DGTD port settings before
+Use a physical feed with ``matched=False`` and check the
+:ref:`open-aperture requirements <dgtd-open-verification>` before
 switching. Adding PEC walls would change the physical problem.
 
 Choosing frequency anchors
@@ -342,10 +373,9 @@ for the tests used to make that decision.
 Band, port and excitation parameters
 ====================================
 
-Add all three objects to the same scene as the materials and geometry.
-The snippets below use ``import gprMax`` and show the arguments for
-each object. For complete simulations, see the
-:ref:`worked port models <eigenmode-port-examples>` at the end of this guide.
+For a driven model, add these objects to the same grid as the aperture.
+The snippets below use ``import gprMax``. For complete simulations, see
+the :ref:`worked port models <eigenmode-port-examples>`.
 
 * :ref:`EigenmodeBand <eigenmode-band-settings>` sets the measurement frequencies.
 * :ref:`EigenmodePort <eigenmode-aperture-settings>` selects the aperture and monitored channels.
@@ -400,9 +430,13 @@ For example, ``fmin=4e9``, ``fmax=6e9``, and ``points=3`` select
 4, 4.5, 5, and 6 GHz. The existing 5 GHz value is included only once, so the
 final number of output frequencies can be larger than ``points``.
 
-Every port measures at the same final list of output frequencies. Increasing ``points``
-or adding ``frequencies`` increases output sampling; it does not request more
-modal field solves. Those solves are controlled by ``EigenmodePort.anchors``.
+Every port measures at the same final list of output frequencies. On a
+Yee grid, ``points`` and ``frequencies`` select output samples, while
+``EigenmodePort.anchors`` selects the initial modal solves. A new sample
+near cutoff can trigger additional :ref:`tracking checks
+<tracking-midpoint-theory>`. A :ref:`DGTD port <dgtd-eigenmode-port>`
+solves at every output frequency.
+
 When ``NTFFAntennaPorts`` uses modal power, every NTFF frequency must be in
 this list. NTFF may use fewer of these frequencies, so a dense S-parameter sweep
 can share power data with a sparse far-field calculation.
@@ -506,13 +540,17 @@ Hash command: #eigenmode_port
    #eigenmode_port: 1 0.03 0.005 0 0.03 0.095 inf + 1,2 auto matched=true
    #eigenmode_port: 2 0.27 0.005 0 0.27 0.095 inf - 1,2 auto matched=true
 
-Use ``inf`` for an invariant extent and comma-separated mode indices such as
-``1,2``. Specify ``auto`` or space-separated modal anchor frequencies. The
+Use ``inf`` for an invariant extent. The hash command takes explicit mode
+indices. Write ``1,2`` for both modes and ``2`` for mode 2 alone. In Python,
+the corresponding arguments are ``modes=(1, 2)`` and ``modes=(2,)``.
+Specify ``auto`` or space-separated modal anchor frequencies. The
 optional final ``y`` or ``n`` forces or suppresses the port's field plots.
 Omitting it retains the geometry-only default. For example, replace
 ``auto`` with ``4e9 5e9 6e9 y`` to prescribe three anchors and plot the fields.
 Named hash options may follow the anchor/plot tail. Specify
-``matched=true`` to attach a guide with default settings. Automatic tracking accepts
+``matched=true`` to attach a guide with default settings. Select the
+aperture solver with ``mode_solver=cpu``, ``mode_solver=cuda`` or
+``mode_solver=metal``. Automatic tracking accepts
 ``tracking=auto`` and ``verification=full|fast``. Advanced names match
 ``EigenmodeTrackingConfig`` fields, for example
 ``residual_tolerance=1e-7``, ``edge_fraction_max=1e-3``, and
@@ -691,9 +729,24 @@ See :doc:`input_api` for subgrid construction.
 Supported configurations
 ------------------------
 
-For an ordinary single run, direct eigenmode ports work on CPU, CUDA,
-OpenCL and Metal, including 2D TE/TM. On a domain-decomposed main grid,
-use MPI with the CPU solver. Three limits affect the choice of model.
+Choose the time-stepping backend for the type of feed you need.
+The :ref:`aperture solver <eigenmode-port-cuda>` is a separate choice.
+
+.. list-table:: FDTD port support for a single run
+   :class: api-parameters
+   :header-rows: 1
+   :widths: 35 65
+
+   * - Feed
+     - Time stepping
+   * - Direct main-grid port
+     - CPU, CUDA, OpenCL or Metal, including 2D TE/TM. Use CPU for MPI domain decomposition.
+   * - Matched 3D main-grid port
+     - CPU, CUDA, OpenCL or Metal. CPU also supports MPI. See the material limits below.
+   * - Matched 2D TE/TM port
+     - CPU, CUDA or Metal without MPI.
+   * - Matched port with a dispersive aperture
+     - CPU, CUDA or Metal without MPI.
 
 * **HSG subgrids.** Keep the entire port network in one grid. Direct
   subgrid ports and their matched guides require CPU, CUDA or Metal and cannot
@@ -714,7 +767,8 @@ GPU aperture solves and time stepping
 
 To solve modes on a GPU, add ``mode_solver="metal"`` or
 ``mode_solver="cuda"`` to each ``EigenmodePort`` that should use it.
-For example, the driven line port in the straight guide can use
+For example, replace the port 1 declaration in the
+:ref:`straight guide <eigenmode-first-model>` with the following code.
 
 .. code-block:: python
 
@@ -1081,9 +1135,10 @@ relative to the peak in its reference-normalization class. See
 Here ``F`` is the number of output frequencies and ``M`` is the number of
 monitored modes at that port. All six masks share the ``(M, F)`` shape of
 ``incident``, ``outgoing``, and ``S``. The mode axis follows the port's
-``mode_indices`` order, and the frequency axis follows ``frequency``. Raw
+``ModeIndices`` attribute and the frequency axis follows ``frequency``. Raw
 spectra exist for passive-only runs, while ``S`` and its masks exist only for
-a single driven channel. Multiple drives instead write ``active_S``,
+one isolated modal drive. Multiple drives, including a simultaneous
+source in a DGTD subgrid, write ``active_S``,
 ``active_S_driven``, ``coefficient_valid_active_S``, and
 ``power_wave_valid_active_S``. Undriven entries have no active-S ratio.
 
@@ -1471,8 +1526,10 @@ Worked port models
 
 Run from the directory containing ``examples/`` with this version of
 gprMax installed. A writable copy of the complete ``examples/`` tree works.
-Each model exposes ``build_scene()``. Use ``--geometry-only`` to inspect
-the modes before running the time steps.
+Each numbered model exposes ``build_scene()``. Use ``--geometry-only`` to
+inspect the modes before running the time steps. The introductory
+``two_port_waveguide.py`` uses the Python API directly. For its preview,
+change the :ref:`run call <eigenmode-open-guide>`.
 
 * Compare :ref:`a straight guide <eigenmode-port-straight>` with
   :ref:`a bend <eigenmode-port-bend>` to measure conversion.

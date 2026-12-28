@@ -42,6 +42,38 @@ and signatures for all three configurations, including standalone FDTD.
 Use global coordinates in metres and times in seconds unless a command
 specifies other units.
 
+What happens if I omit the mesh and solver?
+-------------------------------------------
+
+For generated geometry, gprMax selects the ``normal`` mesh preset and
+infers a design frequency from the model. If a measured waveform has
+no known band, supply ``DGTDMesh(max_frequency=...)`` in Hz. See
+:ref:`solver-units` for the role of a reference spacing. A supplied
+``.msh`` file keeps its mesh.
+
+.. list-table:: Defaults for a generated mesh in a single process
+   :header-rows: 1
+   :widths: 30 20 30 20
+
+   * - Region
+     - Field order
+     - Time integrator
+     - Courant factor
+   * - ``DGTDDomain``
+     - P2
+     - ``lts-ab3``
+     - 0.25
+   * - ``SubGridDGTD``
+     - P2
+     - ``lts-verlet``
+     - 0.75
+
+Both use up to four levels of local time stepping and quadratic geometry at P2.
+The :ref:`migration examples <solver-migration>` show where to override
+these defaults. For :ref:`distributed standalone DGTD <dgtd-mpi>`,
+select ``time_integrator="rk4"`` and native precision. In 3D, use
+straight tetrahedra (``geometry_order=1``).
+
 Preview a configuration
 -----------------------
 
@@ -352,10 +384,11 @@ Add this command when changing the polynomial representation, time update or bac
 DGTDMeshRefinement
 ------------------
 
-Add the policy to a standalone scene as in
-:ref:`dgtd-monopole-refinement` or pass it to
-``DGTDSolver(mesh_refinement=...)``. A DGTD subgrid accepts only the solver
-argument. Multiple subgrids share one pilot run per pass.
+For the defaults below, use ``DGTDSolver(mesh_refinement=True)``.
+To customise the pilot, replace ``True`` with a ``DGTDMeshRefinement``
+object. A standalone scene also accepts the object directly, as in
+:ref:`dgtd-monopole-refinement`. For subgrids, use the solver argument
+on each region. Multiple subgrids share one pilot run per pass.
 See :ref:`dgtd-mesh-refinement`.
 
 .. list-table::
@@ -1008,7 +1041,7 @@ internal measurement plane in a continuing physical feed.
      - Optional additional tracking frequencies in Hz within the band.
    * - ``tracking_config``
      - ``None``
-     - A mapping or ``EigenmodeTrackingConfig`` with ``residual_tolerance``, ``extra_candidates``, ``cluster_gap``, ``tracking_overlap``, ``subspace_margin``, ``max_depth``, ``min_relative_step`` and ``max_solves``.
+     - A mapping or ``EigenmodeTrackingConfig``. Both 2D and 3D use ``residual_tolerance``, ``extra_candidates``, ``tracking_overlap``, ``max_depth``, ``min_relative_step`` and ``max_solves``. Vector ports also use ``cluster_gap`` and ``subspace_margin``. For :ref:`full verification <dgtd-open-verification>`, set ``verification_overlap``, ``beta_drift_tolerance`` and ``edge_fraction_max``.
    * - ``tracking``, ``verification``
      - ``"auto"``, ``"fast"``
      - Automatic tracking on the modal FEM mesh. Choose ``verification="full"`` to compare against a refined aperture. See :ref:`dgtd-open-verification`.

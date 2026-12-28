@@ -596,11 +596,14 @@ impedance as the volume.
 
 For supported primitives, PEC/PMC contacts, symmetry, 2D extrusion,
 clearance, and import/export limitations, see :doc:`impedance_surfaces`.
-At a waveguide end, set ``matched=True`` on the :ref:`eigenmode port
-<virtual-waveguide>` just as for a PEC guide. For physical walls extending
+For a matched guide with impedance walls, set ``matched=True`` on an
+:ref:`internal Yee port plane <virtual-waveguide>`. The walls may end at
+that plane. Extend the :ref:`modal window <sibc-port-aperture>` at least
+one cell into the opaque metal to retain its loss. Keep impedance sheets
+and diagonal contacts outside the window. For a physical continuation
 through the domain PML, see :ref:`sibc-pml`. Infinite surface resistance
-gives exact voxel-face PMC. Built-in PMC volume geometry retains its
-legacy reflection-plane limitation.
+places a PMC at the voxel face. The built-in PMC volume can shift the
+reflection plane by half a cell.
 
 The compiled boundary uses the same discrete surface response in FDTD and
 modal solves. The bulk modal operator uses Yee temporal and longitudinal
@@ -1078,10 +1081,11 @@ commands are in :doc:`eigenmode_port`. See :doc:`input_hash_cmds` for
 the complete command syntax, :doc:`output` for stored arrays, and
 :doc:`eigenmode_port_theory` for numerical methods.
 
-A direct eigenmode model may also be placed wholly inside one HSG subgrid.
-Add its band, ports, waveform (when one is used), and excitation to that same
-subgrid object. With ``autotranslate=True``, the plane coordinates remain
-global physical coordinates:
+Direct and matched eigenmode ports can run inside an HSG subgrid on
+CPU, CUDA or Apple Metal. Add the band, ports, waveform (if used) and
+excitation to the same subgrid. With ``autotranslate=True``, the plane
+coordinates remain global physical coordinates. This example places
+a direct port on the fine grid.
 
 .. code-block:: python
 
@@ -1338,12 +1342,12 @@ current is evaluated analytically at the electric half-step for a linearly
 varying voltage, rather than estimated by averaging its two integer-time
 values. State is stored only for placed terminals. Independent one-port
 rational networks are supported in 3-D on the CPU, CUDA, OpenCL, and Metal
-solvers, including domain-decomposed MPI CPU models; terminals inside
-HSG subgrids use the CPU or CUDA solver. An MPI terminal is advanced only on
+solvers, including domain-decomposed MPI CPU models. Terminals inside
+HSG subgrids use the CPU, CUDA or Metal solver. An MPI terminal is advanced only on
 the rank that owns its electric edge, and its histories are gathered for port
-post-processing. Device runs keep the network recurrence and field correction
-on the compute device
-and copy the completed histories back after the solve. Coupled multiport
+post-processing. Native GPU runs keep the network recurrence and field
+correction on the device and copy the completed histories back after
+the solve. Coupled multiport
 admittance matrices are reserved for a later extension.
 
 For :math:`Y=1/R`, ``NetworkExcitation`` and a conventional finite-resistance
@@ -1421,11 +1425,9 @@ resulting aperture remains sub-cell. For example:
 The corrected formulation is supported by the CPU, CUDA, OpenCL, and Metal
 solvers and by domain-decomposed MPI CPU models. Its four magnetic feed edges
 may cross internal MPI rank boundaries, and PMC image completion is supported
-at minimum-face symmetry corners. It is also supported inside a CPU or CUDA
-``SubGridHSG``. Add the waveform, PEC ground plane, thin wire, and magnetic
-frill to the same subgrid object,
-using the same global-coordinate convention as other subgrid sources when
-``autotranslate=True``:
+at minimum-face symmetry corners. Inside a ``SubGridHSG`` on CPU, CUDA or
+Metal, add the waveform, PEC ground plane, thin wire and magnetic frill
+to the same subgrid. Use global coordinates when ``autotranslate=True``.
 
 .. code-block:: python
 
@@ -1526,10 +1528,16 @@ use the CPU, CUDA, OpenCL, and Apple Metal solvers.
 Homogeneous angle/vector plane waves and layered axial plane waves support
 non-dispersive materials and multi-pole Debye, Lorentz, and Drude materials.
 Their auxiliary dispersive state uses the same real or complex precision
-selected for the main grid. A discrete plane wave must be added to the main
-scene, not to a subgrid. Its TFSF box may contain a complete subgrid; where the
-two regions overlap, the box must strictly enclose the subgrid's HSG outer
-coupling surface so that the TFSF correction stencil remains on the main grid.
+selected for the main grid.
+
+In an HSG model, add the plane wave to the main scene. Wherever the TFSF
+box overlaps a subgrid, it must strictly enclose the outer coupling surface
+so the correction stencil stays on the main grid.
+
+For a Yee :doc:`impedance surface <impedance_surfaces>`, use an angle or
+vector plane wave with the entire surface strictly inside the TFSF box.
+The axial formulation cannot be used with these surfaces.
+
 MPI domain decomposition is supported. The auxiliary one-dimensional wave is
 replicated on every rank, and each rank applies only the TFSF corrections for
 the Yee components that it owns. For an axial plane wave, the layered material
@@ -1775,8 +1783,8 @@ lambda/8 criterion. ``spectrum_limit='nyquist'`` is an explicit research
 override: it retains the requested frequencies but does not imply spatial
 accuracy. Three- and two-dimensional CPU, CUDA, OpenCL, and Metal models are
 supported on the main grid. MPI domain-decomposed CPU models and
-three-dimensional CPU and CUDA HSG subgrids are also supported. Under MPI, source and
-port normalisation and any requested spatial mass averaging are completed
+three-dimensional HSG subgrids on CPU, CUDA and Metal are also supported.
+Under MPI, source and port normalisation and any requested spatial mass averaging are completed
 globally on the coordinator, so tag volumes and averaging cubes may cross rank
 boundaries. See :ref:`sar-output` for the formulation and HDF5 schema.
 
@@ -2387,6 +2395,8 @@ For example:
         outputs=('Etheta', 'Ephi'),
     ))
 
+.. _hsg-subgrid-api:
+
 Subgrid
 -------
 
@@ -2636,11 +2646,11 @@ invariant through the slab.
 
 When ``id`` is omitted, gprMax assigns ``internal_pml_1``,
 ``internal_pml_2``, and so on. Internal slabs support the CPU, CUDA, OpenCL,
-and Metal solvers on the main 3D grid. A slab may also be added to an HSG
-subgrid, where it uses the CPU or CUDA solver and the local-grid update cycle,
-including equal-resolution regions with ``ratio=1``. A
-subgrid-owned slab must lie wholly within the working region: overlap with its
-HSG coupling or auxiliary-PML regions is rejected.
+and Metal solvers on the main 3D grid. On CPU, CUDA and Metal, a slab
+inside an :ref:`HSG subgrid <hsg-subgrid-api>` advances at the subgrid's
+local time step, including in equal-resolution regions with ``ratio=1``.
+Keep the entire slab within the working region, clear of the HSG
+coupling and auxiliary PML regions.
 
 Domain-decomposed MPI CPU models are supported. The user declaration remains
 in global coordinates and may cross normal or transverse rank boundaries.

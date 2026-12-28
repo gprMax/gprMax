@@ -14,14 +14,18 @@ that contains it. Both grids use the same global coordinates. The
 host owns the outer absorbing layers and the output clock. You can
 place :ref:`several subgrids on one host <dgtd-multiple-subgrids>`.
 
-After the first run, try a :ref:`buried pipe survey <dgtd-subgrid-pipe>`,
-a :ref:`horn antenna <dgtd-subgrid-horn>` or a :ref:`plane-wave
+After the first run, :ref:`compare accuracy and runtime <dgtd-targets-comparison>`
+for the same two targets on three grids. To adapt the model, check the
+:ref:`box placement <dgtd-subgrid-box>`, :ref:`interface material
+<dgtd-subgrid-media>` and :ref:`matching profile <dgtd-interface-matching>`.
+See :ref:`dgtd-subgrid-output` to locate the traces from each grid.
+
+Worked examples include a :ref:`buried pipe survey <dgtd-subgrid-pipe>`,
+a :ref:`horn antenna <dgtd-subgrid-horn>` and a :ref:`plane-wave
 scattering calculation <dgtd-subgrid-plane-wave>`.
 See the :ref:`SubGridDGTD arguments <dgtd-args-subgrid>` in
 :doc:`DGTD_API_reference` for subgrid settings and
 :doc:`DGTD_subgrid_theory` for the field exchange and energy balance.
-The opening model runs on its own. The :ref:`examples at the end of
-this guide <dgtd-subgrid-examples>` include the commands for the supplied models.
 
 .. contents:: On this page
    :local:
@@ -47,65 +51,54 @@ One 1.5 GHz Ricker pulse gives a 3.2 ns A-scan of the axial field
    surface. The 15 mm radius void is centred 90 mm below it. Crosses
    show where the pilot requested extra resolution.
 
-Save the complete block below as ``targets.py`` and run
-``python targets.py`` in a writable directory with gprMax and Gmsh
-installed. The default ``scene()`` builds the coupled model and the run
-writes ``targets.h5``. The ``"fdtd"`` and ``"dgtd"`` options keep the same
-targets, source and receiver for the comparison below.
+Save the block below as ``targets.py`` or download
+:download:`targets.py <../../examples/dgtd_subgrid/buried_targets/targets.py>`.
+Run ``python targets.py`` in a writable directory with gprMax and Gmsh
+installed. The run writes the subgrid mesh and receiver trace to
+``targets.h5``.
 
 .. code-block:: python
 
-   """Record an A-scan above a buried metal cylinder and an air-filled void."""
-
    from math import inf
-
    import gprMax as g
 
+   # Build the 5 mm Yee grid and fill the lower half with soil.
+   scene = g.Scene()
+   scene.add(g.Domain((0.36, 0.36, inf)))
+   scene.add(g.DomainMode("TM"))
+   scene.add(g.Discretisation((0.005,) * 3))
+   scene.add(g.TimeWindow(time=3.2e-9))
+   scene.add(g.OMPThreads(2))
+   scene.add(g.PMLThickness(thickness_m=0.040))
+   scene.add(g.Material(id="soil", er=4, se=0.01, mr=1, sm=0))
+   scene.add(g.Box(p1=(0, 0, 0), p2=(0.36, 0.18, inf), material_id="soil"))
 
-   def scene(method="subgrid", *, target=True, dx=0.005, preset="coarse", order=2, frequency=2.4e9):
-       """Use a DGTD subgrid, pure FDTD or standalone DGTD. Set target=False for soil alone."""
-       if method not in ("subgrid", "fdtd", "dgtd"):
-           raise ValueError("Choose 'subgrid', 'fdtd' or 'dgtd'")
-       model = g.Scene()
-       model.add(g.DomainMode("TM"))
-       model.add(g.TimeWindow(time=3.2e-9))
-       model.add(g.OMPThreads(2))
-       model.add(g.PMLThickness(thickness_m=0.040))
-       model.add(g.Material(id="soil", er=4, se=0.01, mr=1, sm=0))
+   # Keep the transmitter and receiver on the Yee grid.
+   scene.add(g.Waveform(wave_type="ricker", amp=1, freq=1.5e9, id="pulse"))
+   scene.add(g.HertzianDipole((0.16, 0.20, inf), "z", "pulse"))
+   scene.add(g.Rx((0.20, 0.20, inf), outputs=["Ez"]))
 
-       # Keep the transmitter and receiver 20 mm above the soil.
-       model.add(g.Waveform(wave_type="ricker", amp=1, freq=1.5e9, id="pulse"))
-       model.add(g.HertzianDipole((0.16, 0.20, inf), "z", "pulse"))
-       model.add(g.Rx((0.20, 0.20, inf), outputs=["Ez"]))
+   # Place the subgrid corners on Yee grid planes. Match the soil on
+   # both sides of the boundary before adding the metal and air cylinders.
+   lower = (0.10, 0.06, 0)
+   upper = (0.26, 0.15, inf)
+   subgrid = g.SubGridDGTD(p1=lower, p2=upper, id="targets")
+   subgrid.add(g.Box(p1=lower, p2=upper, material_id="soil"))
+   subgrid.add(g.Cylinder(p1=(0.15, 0.11, 0), p2=(0.15, 0.11, inf),
+                          r=0.020, material_id="pec"))
+   subgrid.add(g.Cylinder(p1=(0.21, 0.09, 0), p2=(0.21, 0.09, inf),
+                          r=0.015, material_id="free_space"))
 
-       size = (0.36, 0.36, inf)
-       if method == "dgtd":
-           region = g.DGTDDomain(p1=(0, 0, 0), p2=size)
-       else:
-           model.add(g.Domain(size))
-           model.add(g.Discretisation((dx,) * 3))
-           region = model
-       region.add(g.Box(p1=(0, 0, 0), p2=(0.36, 0.18, inf), material_id="soil"))
+   # Start with a coarse mesh and quadratic edges around both targets.
+   subgrid.add(g.DGTDMesh(preset="coarse", max_frequency=2.4e9, geometry_order=2))
 
-       if method == "subgrid":
-           # Match the soil on both sides of the interface before adding the targets.
-           lower, upper = (0.10, 0.06, 0), (0.26, 0.15, inf)
-           region = g.SubGridDGTD(p1=lower, p2=upper, id="targets")
-           region.add(g.Box(p1=lower, p2=upper, material_id="soil"))
-       if target:
-           region.add(g.Cylinder(p1=(0.15, 0.11, 0), p2=(0.15, 0.11, inf), r=0.020, material_id="pec"))
-           region.add(
-               g.Cylinder(p1=(0.21, 0.09, 0), p2=(0.21, 0.09, inf), r=0.015, material_id="free_space")
-           )
-       if method != "fdtd":
-           region.add(g.DGTDMesh(preset, max_frequency=frequency, geometry_order=min(order, 3)))
-           region.add(g.DGTDSolver(field_order=order, mesh_refinement=True))
-           model.add(region)
-       return model
+   # With mesh_refinement=True, a short P1 pilot chooses where to refine
+   # and how small to make the triangles. The Yee spacing stays at 5 mm.
+   # Set it to False to skip the pilot and use the starting mesh.
+   subgrid.add(g.DGTDSolver(field_order=2, mesh_refinement=True))
+   scene.add(subgrid)
 
-
-   if __name__ == "__main__":
-       g.run(scenes=[scene()], outputfile="targets", cpu_precision="double")
+   g.run(scenes=[scene], outputfile="targets", cpu_precision="double")
 
 **What belongs on each grid?** The host owns the source, receiver,
 air–soil interface and 40 mm outer PML. Fill the subgrid with the same
@@ -116,7 +109,8 @@ bottom of the subgrid, the side closest to the PML.
 
 **What runs automatically?** The :ref:`coarse preset <dgtd-mesh-presets>`
 sets the starting sizes. With ``mesh_refinement=True``, a P1 pilot
-driven by a copy of the Yee host marks locations for Gmsh to refine.
+driven by a copy of the Yee host picks the top 1% of eligible triangles
+by field variation and chooses local sizes for Gmsh.
 The subgrid mesh grew from 266 to 277 triangles. The production
 solve used quadratic geometry and fields with 12 local Verlet substeps
 per Yee half step. Check ``interface_matching`` and
@@ -234,9 +228,9 @@ The :download:`timings and errors <../../examples/dgtd_subgrid/buried_targets/re
 and :download:`echoes <../../examples/dgtd_subgrid/buried_targets/results/echoes.csv>`
 contain the data behind the plot. See :ref:`dgtd-repeat-comparison`
 to run all five models and their controls.
-To change the mesh preset while holding
-the physical pulse fixed, try ``scene(preset="normal")`` in the first
-script.
+To refine the starting mesh while keeping the physical pulse fixed,
+change ``preset="coarse"`` to ``preset="normal"`` in the first
+script's ``DGTDMesh`` call.
 
 .. _dgtd-subgrid-box:
 
@@ -287,7 +281,9 @@ fields and material, port and PML histories. The additional pilot host
 requires memory and setup time, even for a small DGTD region.
 The :ref:`two-target model <dgtd-targets>` enables this pilot on the subgrid.
 Set ``mesh_refinement=False`` on its solver to compare the initial
-mesh with the accepted one.
+mesh with the accepted one. To set your own fraction or target size,
+replace ``True`` with a :ref:`DGTDMeshRefinement <dgtd-args-refinement>`
+object, as in the :ref:`standalone cylinder example <dgtd-ascan>`.
 
 For :ref:`dgtd-hp`, also set ``hp_refinement=True`` on the solver. One
 P2 pilot then guides the mesh and the local polynomial degrees. The
@@ -613,11 +609,14 @@ port <dgtd-2d>` uses a lossless, nondispersive guide fill with the
 port line inside the subgrid. The main grid controls the run duration
 through ``TimeWindow``.
 
-The following declaration makes the subgrid defaults explicit.
+The first example enables mesh refinement and sets the field order.
+To specify the integrator and number of levels explicitly, replace
+its ``DGTDSolver`` call with this one.
 
 .. code-block:: python
 
-   region.add(g.DGTDSolver(field_order=2, time_integrator="lts-verlet", lts_levels=4))
+   subgrid.add(g.DGTDSolver(field_order=2, time_integrator="lts-verlet",
+                            lts_levels=4, mesh_refinement=True))
 
 The default four levels allow DG electric fields and their polarization
 states to advance at :math:`h,2h,4h,8h`. Here :math:`h` is the fine DG
@@ -669,9 +668,9 @@ CUDA device 0. At ``log_level=20``, the solver reports the selected
 matching profile, its exterior width and the number of substeps per
 Yee half step.
 
-For a planar subgrid, CUDA applies the port and plane-wave loads at
-each local substep. It samples receivers and accumulates modal and
-radiation spectra on the GPU. Requesting a snapshot transfers the
+For a planar subgrid, CUDA and native Metal apply the port and plane-wave loads at
+each local substep. The GPU samples receivers and accumulates modal and
+radiation spectra. Requesting a snapshot transfers the
 interpolated samples. A P1 pilot transfers the peak refinement scores
 once at the end of the pilot.
 
@@ -701,6 +700,8 @@ profiles with Verlet or LTS-Verlet. :ref:`DGTD hp refinement <dgtd-hp>`
 supports P1 through P4 in triangular and tetrahedral subgrids. Elements
 at the Yee interface retain the maximum order. For a standalone tetrahedral model,
 see :ref:`dgtd-domain-metal`.
+
+.. _dgtd-subgrid-output:
 
 Measurements on the two grids
 ------------------------------

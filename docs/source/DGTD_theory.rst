@@ -2,13 +2,16 @@
 Theory of the DGTD solver
 *************************
 
-In a Yee grid, an electric edge and its surrounding magnetic samples enter
-a discrete circulation. In a tetrahedral discontinuous Galerkin time-domain
-(DGTD) mesh, each element carries a polynomial for each field component.
+On a Yee grid, an electric edge and its surrounding magnetic samples enter
+a discrete circulation. In discontinuous Galerkin time-domain (DGTD)
+models, each triangle in 2D or tetrahedron in 3D carries a polynomial
+for each field component.
 The two elements at a face can therefore give different tangential fields.
 The standalone solver uses a Maxwell Riemann solver to supply a common
 trace to both elements while keeping the volume mass matrix local.
-The runnable antenna model is in :doc:`DGTD`. A DGTD subgrid uses
+For the :ref:`buried cylinder <dgtd-ascan>`, see the
+:ref:`planar equations <dgtd-planar-theory>`. For a 3D application,
+see the :ref:`monopole example <dgtd-antenna>`. A DGTD subgrid uses
 centered interior traces, local damping within port absorbers and an
 alternating trace at the Yee boundary. See :doc:`DGTD_subgrid_theory`
 for the coupled equations.
@@ -249,8 +252,14 @@ inside a Yee subgrid see :ref:`dgtd-wall-verlet`.
 Explicit time integration
 =========================
 
-The standalone solver's default five-stage, fourth-order low-storage Runge–Kutta method evaluates
-the element curl and face lift at every stage. The element step estimate is
+The standalone solver defaults to third-order Adams–Bashforth with local
+time stepping (``"lts-ab3"``). It uses Runge–Kutta startup steps to build
+the required histories. For a uniform step choose ``"ab3"`` or ``"rk4"``.
+The five-stage, fourth-order low-storage Runge–Kutta method evaluates
+the element curl and face lift at every stage.
+
+For a straight tetrahedron with isotropic material the wave and
+conductivity estimate is
 
 .. math::
 
@@ -263,7 +272,8 @@ the element curl and face lift at every stage. The element step estimate is
 
 Here :math:`d_K` is the insphere diameter. A sliver can control the time step
 even when its longest edge is comparable to those of its neighbors. The
-default Courant factor :math:`C` is 0.75 for RK4 and 0.25 for AB3. Absorber
+default Courant factor :math:`C` is 0.75 for RK4 and 0.25 for both
+AB3 methods. See :ref:`dgtd-curved-cfl` for curved elements. Absorber
 rates and synchronization with the output or host grid can impose a
 smaller step. For an explicit terminal or rational load with estimated
 rate :math:`\lambda_K`, the RK step on its elements is further limited

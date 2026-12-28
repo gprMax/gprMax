@@ -1795,7 +1795,7 @@ class MagneticDipole(GridUserObject):
 
 class TransmissionLine(GridUserObject):
     """Specifies a one-dimensional transmission line model at an electric
-        field location. The source is supported by the CPU and CUDA solvers.
+        field location. The main Yee grid supports CPU, CUDA, OpenCL and Metal.
 
     Attributes:
         polarisation: string required for polarisation of the source x, y, z.
@@ -1960,7 +1960,7 @@ class MagneticFrillSource(GridUserObject):
         well-established formulation (not a variant of the two-wire line -
         no 1D line, no ABC, no magic timestep). The corrected Hyun feed-cell
         formulation is supported by the CPU, CUDA, OpenCL, and Metal solvers,
-        and by the CPU and CUDA subgrid updaters.
+        and by HSG subgrids on CPU, CUDA and Metal.
 
     Args:
         polarisation: string required for polarisation of the source - x, y,

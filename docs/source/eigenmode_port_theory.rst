@@ -4,8 +4,8 @@
 Eigenmode port theory
 **********************
 
-The source and monitor use the same transverse electric and magnetic
-fields. A finite-difference frequency-domain (FDFD) solve on the sampled
+On a Yee grid, the source and monitor use the same transverse electric
+and magnetic fields. A finite-difference frequency-domain (FDFD) solve on the sampled
 cross-section gives those fields at each anchor. Their relative phase
 and magnitude determine both the launched waveform and the separation
 of incident and outgoing waves.
@@ -14,7 +14,9 @@ Choose the scalar or vector eigenproblem for your model. For the signs
 of phase and attenuation, see :ref:`eigenmode-conventions`. For the
 power normalization and scattering data in a run, compare
 :ref:`eigenmode-power` with :ref:`eigenmode-results`. The
-:doc:`eigenmode_port` guide includes complete Python models.
+:doc:`eigenmode_port` guide includes complete Python models. For a
+:ref:`DGTD port <dgtd-eigenmode-port>`, see the finite-element aperture
+equations in :doc:`DGTD_theory`.
 
 .. contents:: On this page
    :local:
@@ -260,26 +262,29 @@ The constructor signature is:
 -------------------------------
 
 The solver constructs a node-to-cell difference operator ``D_nc`` and its
-negative adjoint:
+negative adjoint. Both use the spatial step ``dt`` in metres and the
+:ref:`discrete wavenumber <eigenmode-frequency-symbols>` for normalization.
 
 .. code-block:: text
 
    D_nc : node fields -> cell fields
    D_cn = -D_nc.H : cell fields -> node fields
 
-Both operators are normalised by ``k0 * dt``. For TM, the scalar eigenproblem
-is assembled on the ``E_a`` nodes:
+Each ordinary difference is divided by ``operator_k0 * dt``. The Ampère
+operator ``D_AMPERE`` starts as a copy of ``D_cn``. On a surface-impedance
+wall it uses the clipped circulation, while Faraday's law retains
+``D_nc``. The TM eigenproblem acts on the ``E_a`` nodes.
 
 .. code-block:: text
 
-   A_TM = -mu_t [D_cn inv(mu_w) D_nc + eps_a]
+   A_TM = -mu_t [D_AMPERE inv(mu_w) D_nc + eps_a]
    A_TM E_a = lambda E_a
 
 For TE, it is assembled on the ``H_a`` cells:
 
 .. code-block:: text
 
-   A_TE = -eps_t [D_nc inv(eps_w) D_cn + mu_a]
+   A_TE = -eps_t [D_nc inv(eps_w) D_AMPERE + mu_a]
    A_TE H_a = lambda H_a
 
 In both cases:
@@ -288,11 +293,11 @@ In both cases:
 
    operator_neff = sqrt(-lambda)
 
-gprMax uses ``exp(+j*omega*t - j*beta*w)``. The square-root branch is
-therefore chosen with ``Re(operator_neff) >= 0``. For a passive mode
-``Im(operator_neff) <= 0``; a purely evanescent mode uses the negative-imaginary
-branch so that it decays in positive ``w``. The public ``complex_neff`` is
-then recovered as described in :ref:`eigenmode-frequency-symbols`.
+The solver selects the initial square root and checks the direction of
+real power after reconstructing the fields. A purely evanescent mode
+decays in positive ``w``. See :ref:`eigenmode-conventions` for the sign
+choice and :ref:`eigenmode-frequency-symbols` for the conversion to
+``complex_neff``.
 
 PEC constraints remove electric scalar degrees of freedom from the TM
 problem, while PMC constraints remove magnetic scalar degrees of freedom from
@@ -317,7 +322,7 @@ For TE, the selected ``H_a`` eigenvector gives:
 .. code-block:: text
 
    E_t = eta0 operator_neff H_a / eps_t
-   E_w = -i eta0 inv(eps_w) D_cn H_a
+   E_w = -i eta0 inv(eps_w) D_AMPERE H_a
 
 The other three field components are identically zero for the selected 2D
 polarization. The reconstructed electric fields are in V/m and magnetic
@@ -487,11 +492,11 @@ The constructor signature is:
    )
 
 ``frequency``
-    Source frequency in Hz.
+    Modal solve frequency in Hz.
 
 ``du``, ``dv``
-    Local transverse cell sizes in metres. The solver normalises finite-
-    difference operators by ``k0 * du`` and ``k0 * dv``.
+    Local transverse cell sizes in metres. The solver normalises finite
+    differences by ``operator_k0 * du`` and ``operator_k0 * dv``.
 
 ``mode_index``
     Zero-based modal index requested by the caller. The solver computes
@@ -633,11 +638,8 @@ and their adjoint magnetic-grid counterparts:
    DHU_HW_TO_HU = -DEU_EV_TO_HW.H
    DHV_HW_TO_HV = -DEV_EU_TO_HW.H
 
-The transverse electric field vector is:
-
-.. code-block:: python
-
-   Euv = [E_u, E_v]^T
+Stack the transverse electric samples as a column vector
+:math:`E_{uv} = [E_u, E_v]^T`.
 
 The solver forms the standard full-vector FDFD ``P`` and ``Q`` matrices and
 solves:
@@ -657,11 +659,9 @@ Here :math:`P` maps transverse magnetic samples to electric rows and
 :math:`Q` maps electric samples to magnetic rows. Their product acts on
 the electric field. Restricting the product to the free electric unknowns
 gives the operator :math:`A` used in :ref:`tracking-anchor-residuals`.
-The branch follows ``exp(+j*omega*t - j*beta*w)``:
-``Re(operator_neff) >= 0`` and ``Im(operator_neff) <= 0`` for passive forward
-propagation. When the real part is zero, the negative-imaginary branch gives
-evanescent decay in positive ``w``. The public ``complex_neff`` is then
-recovered as described in :ref:`eigenmode-frequency-symbols`.
+The vector solver checks the same :ref:`phase and power conventions
+<eigenmode-conventions>` as the scalar solver. It recovers the public
+``complex_neff`` as described in :ref:`eigenmode-frequency-symbols`.
 
 A field concentrated near a conductor may be a physical wall mode.
 The checks in :ref:`tracking-anchor-residuals` evaluate its discrete field
@@ -920,18 +920,14 @@ and therefore
    \exp(-j\beta w)
    =\exp(-j\beta_r w)\exp(-\alpha w).
 
-The selected propagation branch consequently satisfies
-
-.. math::
-
-   \operatorname{Re}(n_{\mathrm{eff}})&\geq 0,\\
-   \operatorname{Im}(n_{\mathrm{eff}})&\leq 0
-   \quad\text{for passive propagation}.
-
-If the real part is numerically zero, a purely evanescent mode uses
-``Im(n_eff) < 0`` so it decays in positive local ``w``. The imaginary part of
-the square root is never replaced by its absolute value; its sign contains
-the loss or gain information.
+For passive propagation, :math:`\operatorname{Im}(n_{\mathrm{eff}})\leq 0`.
+A purely evanescent mode uses ``Im(n_eff) < 0`` so it decays in positive
+local ``w``. In an ordinary propagating mode, phase and power both travel
+forward and ``Re(n_eff) > 0``. They can point in opposite directions in
+a backward-wave medium. If the initial branch carries negative real
+power and reversing it preserves passivity, the solver reverses the
+operator index and reconstructs the fields. The resulting mode carries
+power forward even though its phase travels backward.
 
 As a continuum example, at 5 GHz a homogeneous material with
 ``epsilon_r=9`` and ``sigma=2 S/m`` has
@@ -1594,7 +1590,8 @@ accepted-power, or energy-balance normalization.
 Interpreting a lossy mode
 -------------------------
 
-For a passive lossy mode, users should expect:
+For a passive lossy mode with phase and power travelling in the same
+direction, check the following properties.
 
 * positive ``Re(n_eff)`` for the selected forward phase branch;
 * negative ``Im(n_eff)``;

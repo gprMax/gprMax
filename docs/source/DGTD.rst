@@ -9,11 +9,22 @@ For a fitted region inside a Cartesian grid, see the
 :ref:`two-target subgrid <dgtd-targets>`. To adapt a Yee model,
 see :doc:`DGTD_migration` and the :ref:`command table <solver-commands>`.
 
-Use the sections after the first run to choose materials, mesh settings,
-sources and outputs. The :ref:`examples at the end of this page
-<dgtd-examples>` include surveys, antenna models and scattering studies.
-See :ref:`dgtd-api-reference` for the arguments and :doc:`DGTD_theory`
-for the equations and stability limits.
+After the first run, choose the next step for your model.
+
+* **Build the geometry.** Start with :ref:`a 2D cross section <dgtd-2d>`,
+  :ref:`3D solids <dgtd-geometry>` or :ref:`an imported mesh <dgtd-import>`.
+* **Choose the resolution.** Start with the :ref:`mesh presets <dgtd-mesh-presets>`.
+  Use :ref:`mesh refinement <dgtd-mesh-refinement>` to shrink elements
+  or :ref:`local field orders <dgtd-hp>` to change the degree within them.
+* **Excite the model.** Choose :ref:`a dipole <dgtd-point-dipoles>`,
+  :ref:`a feed <dgtd-feeds>`, :ref:`an eigenmode port <dgtd-eigenmode-port>`
+  or :ref:`a plane wave <dgtd-scattered-plane-wave>`.
+* **Check the result.** Read :ref:`receiver traces <dgtd-shot-data>` or
+  :ref:`radiation patterns <dgtd-radiation>`. The :ref:`worked examples
+  <dgtd-examples>` include surveys, antennas and scattering studies.
+
+See :doc:`DGTD_API_reference` for arguments and :doc:`DGTD_theory` for the
+equations and stability limits.
 
 .. contents:: On this page
    :local:
@@ -38,50 +49,49 @@ calculation gives the axial electric field :math:`E_z`.
    has a 20 mm radius and its crown lies 60 mm below the surface. A 40 mm
    absorbing layer (PML) surrounds all four sides.
 
-Save the complete block below as ``cylinder.py`` and run
-``python cylinder.py`` in a writable directory with gprMax and Gmsh
+Save the block below as ``cylinder.py`` or download
+:download:`cylinder.py <../../examples/dgtd/buried_cylinder/cylinder.py>`.
+Run ``python cylinder.py`` in a writable directory with gprMax and Gmsh
 installed. Coordinates are in metres. The mesh and receiver trace go
 into ``cylinder.h5``.
 
 .. code-block:: python
 
-   """Record a 2D TM A-scan above a buried metal cylinder using standalone DGTD."""
-
    from math import inf
-
    import gprMax as g
 
+   scene = g.Scene()
+   scene.add(g.DomainMode("TM"))
+   scene.add(g.OMPThreads(2))
+   scene.add(g.TimeWindow(time=3.2e-9))
+   scene.add(g.Material(id="soil", er=4, se=0.01, mr=1, sm=0))
 
-   def scene(target=True):
-       """Omit the cylinder with target=False to record a background trace."""
-       model = g.Scene()
-       model.add(g.DomainMode("TM"))
-       model.add(g.OMPThreads(2))
-       model.add(g.TimeWindow(time=3.2e-9))
-       model.add(g.Material(id="soil", er=4, se=0.01, mr=1, sm=0))
+   # Fill the lower half with soil and bury the cylinder in it.
+   domain = g.DGTDDomain(p1=(0, 0, 0), p2=(0.36, 0.36, inf))
+   domain.add(g.Box(p1=(0, 0, 0), p2=(0.36, 0.18, inf), material_id="soil"))
+   domain.add(g.Cylinder(p1=(0.18, 0.10, 0), p2=(0.18, 0.10, inf),
+                         r=0.02, material_id="pec"))
+   domain.add(g.PMLThickness(thickness_m=0.04))
 
-       # The upper half is air. The cylinder extends along the invariant z axis.
-       domain = g.DGTDDomain(p1=(0, 0, 0), p2=(0.36, 0.36, inf))
-       domain.add(g.Box(p1=(0, 0, 0), p2=(0.36, 0.18, inf), material_id="soil"))
-       if target:
-           domain.add(g.Cylinder(p1=(0.18, 0.10, 0), p2=(0.18, 0.10, inf), r=0.02, material_id="pec"))
-       domain.add(g.PMLThickness(thickness_m=0.04))
+   # Start with a coarse mesh. Quadratic edges follow the circular boundary.
+   domain.add(g.DGTDMesh(preset="coarse", max_frequency=2.4e9, geometry_order=2))
 
-       # Start with a fitted mesh and let a short pilot refine it locally.
-       domain.add(g.DGTDMesh(preset="coarse", max_frequency=2.4e9, geometry_order=2))
-       refinement = g.DGTDMeshRefinement(fraction=0.05, target_size=0.006)
-       domain.add(g.DGTDSolver(field_order=2, time_integrator="lts-ab3", mesh_refinement=refinement))
-       model.add(domain)
+   # A short P1 pilot finds where the fields vary most. Here we request
+   # 6 mm elements in the top 5% of eligible triangles to reproduce the plot.
+   # For automatic settings, skip the next line and use mesh_refinement=True.
+   refinement = g.DGTDMeshRefinement(fraction=0.05, target_size=0.006)
 
-       # Keep the transmitter and receiver 20 mm above the soil.
-       model.add(g.Waveform(wave_type="ricker", amp=1, freq=1.5e9, id="pulse"))
-       model.add(g.HertzianDipole(p1=(0.16, 0.20, inf), polarisation="z", waveform_id="pulse"))
-       model.add(g.Rx(p1=(0.20, 0.20, inf), outputs=["Ez"]))
-       return model
+   # Restart with P2 fields on the accepted mesh.
+   domain.add(g.DGTDSolver(field_order=2, time_integrator="lts-ab3",
+                           mesh_refinement=refinement))
+   scene.add(domain)
 
+   # Place the transmitter and receiver 20 mm above the soil.
+   scene.add(g.Waveform(wave_type="ricker", amp=1, freq=1.5e9, id="pulse"))
+   scene.add(g.HertzianDipole((0.16, 0.20, inf), "z", "pulse"))
+   scene.add(g.Rx((0.20, 0.20, inf), outputs=["Ez"]))
 
-   if __name__ == "__main__":
-       g.run(scenes=[scene()], outputfile="cylinder", hide_progress_bars=True)
+   g.run(scenes=[scene], outputfile="cylinder")
 
 **Choose the starting mesh.** The :ref:`coarse preset <dgtd-mesh-presets>`
 targets four elements per wavelength in each material at 2.4 GHz.
@@ -97,6 +107,11 @@ the air–soil interface. Gmsh rebuilt the mesh from 1,120 to 1,204
 triangles. The solver then restarted with zero fields and used local
 time stepping. Small triangles can take shorter steps than their
 neighbours.
+
+For a first run on your own geometry, you can omit the ``refinement``
+assignment and pass ``mesh_refinement=True`` to ``DGTDSolver``. The pilot
+then selects the top 1% and chooses local sizes automatically. Use
+``mesh_refinement=False`` to run on the starting mesh without a pilot.
 
 Read the A-scan
 ---------------
@@ -139,8 +154,9 @@ can be shorter than the interval between saved samples.
        trace.set(xlabel="Time (ns)", ylabel="Ez (V/m)")
    plt.show()
 
-**Check the return.** Rerun with ``scene(target=False)`` and a different
-output stem. Interpolate the soil-only trace onto the common part of
+**Check the return.** To record a soil-only trace, remove the
+``domain.add(g.Cylinder(...))`` call and set ``outputfile="soil"``.
+Run the script again. Interpolate the soil-only trace onto the common part of
 the target trace's time axis before subtracting it. The meshes can give
 different sample intervals. In this run the difference peaked at about
 455 V/m near 1.85 ns. To check spatial resolution, change just the preset
@@ -369,7 +385,7 @@ replace the final ``g.run`` call with
 
 .. code-block:: python
 
-    g.run(scenes=[scene()], outputfile="cylinder_tm_metal", metal=True)
+    g.run(scenes=[scene], outputfile="cylinder_tm_metal", metal=True)
 
 Check the ``backend`` and ``field_precision`` attributes on the ``/dgtd``
 group in the output file. A native Metal solve reports ``Metal`` and ``single``.
@@ -1255,16 +1271,16 @@ transients, receiver traces and hard voltage constraints.
 Automatic mesh refinement
 -------------------------
 
-The :ref:`monopole example <dgtd-monopole-refinement>` adds
-``DGTDMeshRefinement`` directly to the scene. You can also set
-``mesh_refinement`` on ``DGTDSolver`` for a standalone domain or a
-DGTD subgrid. Choose one location for the policy. Keep your chosen
-mesh preset and explicit size controls on the region. For example, the
+To refine a standalone domain or a DGTD subgrid, set
+``mesh_refinement=True`` on its ``DGTDSolver``. You can keep the mesh
+preset and size limits you already chose. For example, the
 :ref:`inset-fed patch <dgtd-inset-refinement>` uses
 
 .. code-block:: python
 
+   # The preset sets the starting sizes across the model.
    region.add(g.DGTDMesh(preset="fine", max_frequency=10e9))
+   # True adds one pilot to choose where to request smaller elements.
    region.add(g.DGTDSolver(mesh_refinement=True))
 
 During ``g.run``, the solver builds the requested mesh and runs a short
@@ -1299,17 +1315,23 @@ the pilot duration or resolution when needed. Use a named terminal gap
 and a PML thickness in metres to hold these physical dimensions fixed.
 Use a time window in seconds for equal-duration comparisons.
 
+To change the defaults, replace the solver line above with this block.
+The :ref:`monopole example <dgtd-monopole-refinement>` shows another
+option for standalone models, adding ``DGTDMeshRefinement`` to the scene.
+Choose one place to specify refinement.
+
 .. code-block:: python
 
+   # Run up to two 1 ns pilots. Each requests 0.7 mm elements
+   # in the highest-ranked 1.5% of eligible cells.
    refinement = g.DGTDMeshRefinement(
        pilot_preset="coarse", pilot_duration=1e-9, max_passes=2,
        fraction=0.015, target_size=0.7e-3, max_work_ratio=2.0,
    )
    region.add(g.DGTDSolver(mesh_refinement=refinement))
 
-Use this solver declaration in place of the first one. Local refinement
-requires a mesh preset and geometry that Gmsh can regenerate from native
-solids, a ``.geo`` file or a STEP model.
+Local refinement requires a mesh preset and geometry that Gmsh can
+regenerate from native solids, a ``.geo`` file or a STEP model.
 A fixed ``.msh`` file and CAD-only sizing cannot be refined. Geometry-only
 previews show the requested mesh before the pilot.
 
@@ -1468,8 +1490,9 @@ The HDF5 group ``/dgtd/point_sources/src1`` records ``Position``,
 ``component``, ``waveform``, ``start``, ``stop``, ``normalization`` and
 ``units``. Its ``elements`` dataset lists the zero-based tetrahedron
 indices. Subsequent dipoles use ``src2``, ``src3`` and so on.
-Standalone receiver histories are under ``/rxs``. Coupled output uses
-``/dgtd/rxs`` for native probes and ``/rxs`` for host probes.
+Standalone receiver histories are under ``/rxs``. A coupled model writes
+host probes to ``/rxs`` and subgrid probes to ``/dgtd/rxs`` for one subgrid
+or ``/dgtd/<id>/rxs`` for :ref:`multiple subgrids <dgtd-multiple-subgrids>`.
 Each 3D DG receiver group records ``ReceiverTrace`` as ``lowest`` or
 ``average``. Trace merging requires the same convention across shots.
 Older files without this attribute use ``lowest``.
@@ -1792,11 +1815,17 @@ at the antenna. Check ``valid_S11`` before plotting reflection.
 Eigenmode port
 ^^^^^^^^^^^^^^
 
-Use ``EigenmodePort`` when the feed itself is part of the geometry.
-The port solves Maxwell's equations on the triangles of a uniform cross
-section and projects the time-domain electric and magnetic fields onto
-the resulting modes. For a single driven mode, the reflected amplitude
-in that mode divided by its incident amplitude gives :math:`S_{11}`.
+Use ``EigenmodePort`` to excite or measure guided modes. In 3D, the
+port solves Maxwell's equations on a triangulated cross section.
+In :ref:`2D <dgtd-2d>` the aperture is a line. In both cases the solver
+projects the time-domain fields onto the resulting modes. When only
+port 1, mode 1 is driven, its reflected amplitude divided by its incident
+amplitude gives :math:`S_{11}`.
+
+DGTD solves the aperture at each requested output frequency. The
+:doc:`Yee tracking guide <eigenmode_tracking>` describes a different
+procedure that interpolates between anchors. For DGTD, see
+:ref:`dgtd-open-verification` and :ref:`eigenmode-port-output`.
 For large apertures, see :ref:`dgtd-cuda-modes` for the optional CUDA and Metal
 mode solvers and their memory requirements.
 
@@ -3258,6 +3287,7 @@ represents a cylinder extending along the invariant direction.
     scene.add(g.Material(id="soil", er=4, mr=1, se=0.01, sm=0))
 
     dg = g.DGTDDomain(p1=(0, 0, 0), p2=(0.36, 0.36, inf))
+    # Fit the cylinder with cubic edges and let a pilot choose local sizes.
     dg.add(g.DGTDMesh(max_frequency=2e9, geometry_order=3))
     dg.add(g.DGTDSolver(field_order=3, mesh_refinement=True))
     dg.add(g.PMLThickness(thickness_m=0.045))
@@ -3682,6 +3712,7 @@ If you downloaded only the example file, use
    from examples.dgtd.coaxial_monopole.monopole import make_scene
 
    scene = make_scene()
+   # One pilot marks the top 1% and limits estimated work to twice the baseline.
    scene.add(g.DGTDMeshRefinement(
        fraction=0.01, max_passes=1, max_work_ratio=2.0,
    ))

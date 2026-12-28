@@ -11,10 +11,16 @@ Choose a volume to exclude the metal interior or a sheet to keep the
 materials on both sides. Both block transmission through the metal.
 Waves can still diffract around its ends.
 
-This guide uses the FDTD Yee grid. See :doc:`impedance_surfaces_theory`
-for the discrete equations and their validation. For a fitted DGTD mesh,
-see :ref:`dgtd-impedance2d` and :ref:`dgtd-geometry`. To estimate memory
-on a Yee grid, see :ref:`impedance-fields`.
+Start with the copper block below. To adapt it, choose a
+:ref:`surface model <impedance-parameters>`, check the
+:ref:`geometry and contacts <impedance-geometry>` and set the
+:ref:`time step <impedance-automatic-timestep>`. For waveguides, check
+the :ref:`port aperture <sibc-port-aperture>` before measuring loss.
+
+The geometry and time-step rules here apply to the FDTD Yee grid.
+For fitted DGTD meshes, see :ref:`dgtd-impedance2d` and
+:ref:`dgtd-geometry`. The :doc:`theory guide <impedance_surfaces_theory>`
+derives the Yee updates and reports validation results.
 
 .. contents:: On this page
    :local:
@@ -23,11 +29,10 @@ on a Yee grid, see :ref:`impedance-fields`.
 First copper model
 ==================
 
-How much does a copper obstacle change a reflected pulse? This script runs
-the same two-dimensional FDTD model twice. The first run uses a perfect
-electric conductor (PEC). The second fits a copper surface impedance.
-Save the whole block in a Python file and run it in an empty directory
-with gprMax installed. All lengths are in metres and all times in seconds.
+How much does a copper obstacle change a reflected pulse? First define
+a copper surface with ``SurfaceImpedance`` and use its ID as the box's
+``material_id``. Then compare the result with a perfect electric
+conductor (PEC). All lengths are in metres and all times in seconds.
 
 The z-directed source launches a pulse from x = 30 mm. A probe at 45 mm
 records the incident wave and the return from the front of the block
@@ -35,40 +40,69 @@ at 60 mm. The 4 mm gaps above and below the block let the wave diffract
 around its ends. Only the left and right boundaries have a perfectly
 matched layer (PML) to absorb outgoing waves.
 
+Save the block below as ``copper_block.py`` or download
+:download:`copper_block.py <../../examples/features/impedance_surface/copper_block.py>`.
+Run ``python copper_block.py`` in an empty directory with gprMax installed.
+The receiver trace is in ``cu.h5``.
+
 .. code-block:: python
 
    from math import inf
    import gprMax as g
+
+   scene = g.Scene()
+   scene.add(g.Domain(p1=(0.080, 0.040, inf)))
+   scene.add(g.DomainMode("TM"))
+   scene.add(g.Discretisation(p1=(0.001,) * 3))
+   scene.add(g.PMLThickness(thickness=(8, 0, 0, 8, 0, 0)))
+   scene.add(g.TimeStepStabilityFactor(0.99))
+   scene.add(g.TimeWindow(time=1.5e-9))
+
+   scene.add(g.SurfaceImpedance(
+       id="cu", preset="copper", fit_frequency_range=(1e9, 15e9),
+       fit_order="auto", fit_tolerance=2e-3, plot_fit=False,
+   ))
+   scene.add(g.Box(p1=(0.060, 0.004, 0), p2=(0.064, 0.036, inf),
+                   material_id="cu", averaging="n"))
+
+   scene.add(g.Waveform(wave_type="ricker", amp=1, freq=5e9, id="pulse"))
+   scene.add(g.HertzianDipole((0.030, 0.020, inf), "z", "pulse"))
+   scene.add(g.Rx((0.045, 0.020, inf), outputs=["Ez"]))
+
+   g.run(scenes=[scene], outputfile="cu", cpu_precision="double")
+
+**Run the PEC reference.** Make these changes to a copy of the script.
+Remove the copper fit, assign the built-in PEC material and save the
+second run under a different name.
+
+.. code-block:: diff
+
+   - scene.add(g.SurfaceImpedance(
+   -     id="cu", preset="copper", fit_frequency_range=(1e9, 15e9),
+   -     fit_order="auto", fit_tolerance=2e-3, plot_fit=False,
+   - ))
+
+   -                 material_id="cu", averaging="n"))
+   +                 material_id="pec", averaging="n"))
+
+   - g.run(scenes=[scene], outputfile="cu", cpu_precision="double")
+   + g.run(scenes=[scene], outputfile="pec", cpu_precision="double")
+
+**Compare the traces.** Run this block in the directory containing
+both output files.
+
+.. code-block:: python
+
    import h5py
    import numpy as np
 
-   def trace(wall):
-       s = g.Scene()
-       s.add(g.Domain(p1=(0.080, 0.040, inf)))
-       s.add(g.DomainMode("TM"))
-       s.add(g.Discretisation(p1=(0.001,) * 3))
-       s.add(g.PMLThickness(thickness=(8, 0, 0, 8, 0, 0)))
-       s.add(g.TimeStepStabilityFactor(0.99))
-       s.add(g.TimeWindow(time=1.5e-9))
-       if wall == "cu":
-           s.add(g.SurfaceImpedance(
-               id="cu", preset="copper", fit_frequency_range=(1e9, 15e9),
-               fit_order="auto", fit_tolerance=2e-3, plot_fit=False,
-           ))
-       s.add(g.Box(p1=(0.060, 0.004, 0), p2=(0.064, 0.036, inf),
-                   material_id=wall, averaging="n"))
-       s.add(g.Waveform(wave_type="ricker", amp=1, freq=5e9, id="pulse"))
-       s.add(g.HertzianDipole(p1=(0.030, 0.020, inf),
-                              polarisation="z", waveform_id="pulse"))
-       s.add(g.Rx(p1=(0.045, 0.020, inf), outputs=["Ez"]))
-       g.run(scenes=[s], outputfile=wall, cpu_precision="double",
-             hide_progress_bars=True)
-       with h5py.File(wall + ".h5", "r") as out:
-           field = out["rxs/rx1/Ez"]
-           return field[:], field.attrs["SampleInterval"]
+   with h5py.File("cu.h5") as output:
+       cu = output["rxs/rx1/Ez"][:]
+       dt_cu = output["rxs/rx1/Ez"].attrs["SampleInterval"]
+   with h5py.File("pec.h5") as output:
+       pec = output["rxs/rx1/Ez"][:]
+       dt_pec = output["rxs/rx1/Ez"].attrs["SampleInterval"]
 
-   pec, dt_pec = trace("pec")
-   cu, dt_cu = trace("cu")
    assert dt_pec == dt_cu and len(pec) == len(cu)
    print("Peak PEC field (V/m)", np.max(np.abs(pec)))
    print("Peak change (V/m)", np.max(np.abs(cu - pec)))
@@ -95,9 +129,15 @@ the drive and the probe outside the conductor and the absorbing layer.
 Choose a surface model
 ======================
 
-Use a named metal or measured bulk conductivity for a frequency-dependent
-wall. Use a constant resistance for a frequency-independent boundary or
-an exact magnetic wall. The Python fragments in this section assume
+Choose **one** way to specify the wall.
+
+* For a known metal, set ``preset``. For measured bulk conductivity in
+  **S/m**, set ``conductivity``. Both require a fit band in Hz.
+* For a constant surface resistance in **Ω**, set ``resistance`` and
+  omit the fit options. Use positive infinity for an exact magnetic
+  wall at the voxel face.
+
+The Python fragments in this section assume
 ``import gprMax as g`` and an existing ``scene``. For complete models, see
 the :ref:`worked examples <impedance-examples>` at the end of this guide.
 
@@ -170,7 +210,9 @@ Ideal resistance and exact PMC
 ------------------------------
 
 The following definitions give a 50 Ω wall and a perfect magnetic
-conductor (PMC).
+conductor (PMC). A finite, constant resistance produces a warning at
+build time because it omits the frequency dependence and reactance of
+a real conductor. Use a fitted model to predict metal loss.
 
 .. code-block:: python
 
@@ -293,17 +335,19 @@ Check placement and contacts
 
 To reuse a wall, keep the exported geometry and its paired JSON material
 database together. ``GeometryObjectsRead`` restores the original surface ID.
-If the destination already defines that ID, its coefficients must match.
-See :ref:`impedance-geometry-theory` for the representation on disk.
+If the destination already defines that ID, the entire stored definition
+must match, including the fit band, tolerance and plotting setting.
+Avoid redefining the imported surface. See :ref:`impedance-geometry-theory`
+for the representation on disk.
 
 .. _impedance-fields:
 
 Count field samples and surface states
 ======================================
 
-The build log distinguishes boundary electric edges, surface-current
-ports and extra electric or magnetic samples. A flat wall needs a
-current update even when both extra field counts are zero.
+The build log reports boundary electric edges and surface-current ports.
+The HDF5 output records the extra electric and magnetic sample counts.
+A flat wall needs a current update even when both extra counts are zero.
 
 When does a field split?
 ------------------------
@@ -410,6 +454,7 @@ Align the time steps
 
 Declaring a ``SurfaceImpedance`` on the FDTD scene caps the stability
 factor at **0.99**, even when no object ultimately uses the surface.
+Importing geometry that declares a surface applies the same cap.
 If you declare it on a DGTD subgrid, the cap applies to the
 host grid only when host geometry references that surface ID.
 The build log reports any reduction. A smaller requested value remains unchanged.
@@ -476,10 +521,19 @@ CUDA or Apple Metal.
 Measure wall loss in a waveguide
 =================================
 
-**Use the same matched port as for a PEC waveguide.** Set ``matched=True``
-on each :ref:`eigenmode port <virtual-waveguide>` at the end of the guide.
-gprMax continues the walls and filling into an auxiliary grid and adds
-its absorber automatically. There is no extra SIBC setting.
+Choose how the guide ends at each :ref:`eigenmode port <virtual-waveguide>`.
+
+* **Matched port.** Set ``matched=True`` on an internal Yee plane where
+  the impedance walls end. Point ``direction`` into the device. gprMax
+  extends the walls and filling on the device side into an auxiliary
+  guide with its own absorber. The main grid can contain air behind
+  the port.
+* **Direct port.** Set ``matched=False`` and keep the cross-section
+  uniform across the port plane. To absorb the outgoing wave, continue
+  the physical guide :ref:`through the domain PML <sibc-pml>`.
+
+For either choice, use a volume for the wall. Keep impedance sheets
+and diagonal impedance contacts outside the modal window.
 
 The :ref:`2D matched guide <impedance-matched-guide>` compares four wall
 models. The :ref:`3D copper guide <impedance-waveguides>` uses a PEC
@@ -492,11 +546,12 @@ Size the port aperture
 ----------------------
 
 The dashed rectangle in each figure encloses the modal calculation.
-Its artificial outer edge acts as PEC. If a lossy wall lies on that
-edge, gprMax warns that the mode calculation omits its loss. Leave at
-least one grid cell of opaque metal beyond each wall whose loss you want
-to include. If the window omits a magnetic sample needed by a wall
-inside it, the build stops. Widen the window to include that sample.
+Its artificial outer edge acts as PEC. Extend the window **at least
+one grid cell into the opaque metal** past each surface whose loss
+you want to include. If the window ends exactly at the surface, gprMax
+warns that the mode calculation omits its loss. If the window omits a
+magnetic sample needed by a wall inside it, the build stops. Widen
+the window to include that sample.
 
 .. figure:: ../../images_shared/sibc_eigenmode_microstrip.png
    :alt: Microstrip cross-section with a rectangular modal window cutting across a copper SIBC ground plane.
@@ -593,12 +648,17 @@ Separate wall loss from reflection
 Resolve an out-of-band frequency
 --------------------------------
 
-Every modal anchor must lie inside the fit band both at its physical
-frequency and at the frequency seen by the discrete-time impedance
-model. The latter can be much higher near Nyquist. Widen the fit band
-to include the reported frequency or reduce the time step to bring the
-two frequencies closer. Check the fit again. See
-:ref:`impedance-metal-theory` for the frequency mapping.
+For a fitted Yee wall, check two frequencies at every modal anchor.
+Both the physical frequency :math:`f` and the frequency evaluated by
+the discrete wall model must lie inside the fit band. The latter is
+:math:`f_b=\tan(\pi f\Delta t)/(\pi\Delta t)` and can be much higher
+near Nyquist. Include anchors in the pulse transitions as well as
+the requested measurement band.
+
+If :math:`f` lies outside the band, widen the fit to cover it. If
+only :math:`f_b` exceeds the upper limit, widen the fit or reduce
+the time step to bring the two frequencies closer. Check the fit
+again. See :ref:`impedance-frequency-mapping` for the derivation.
 
 .. _impedance-examples:
 
@@ -671,8 +731,8 @@ including its transitions, and the :ref:`discrete frequencies
 relative impedance error is 0.111%, within the 0.2% tolerance.
 
 Each port starts with eight automatic anchors. Midpoint refinement
-adds up to eleven more in these runs. The table reports the final count
-at port 1. To compare the other polarization, append ``--mode TE`` to
+adds up to eleven more in these runs. The table in the figure reports
+the final count at port 1. To compare the other polarization, append ``--mode TE`` to
 both commands. See the :download:`model <../../examples/features/impedance_surface/matched_port_2d/matched_port_2d.py>`
 and :download:`plotter <../../examples/features/impedance_surface/matched_port_2d/plot_results.py>`.
 

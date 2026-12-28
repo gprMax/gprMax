@@ -1,16 +1,22 @@
 Eigenmode tracking examples
 ===========================
 
-Track the modes of a guide without driving a pulse. A frequency-domain
-solver computes the transverse fields at several frequencies. The tracker
-follows each mode from one frequency to the next, even when two eigenvalues
-exchange order. To measure reflection or transmission with time stepping,
-use the `driven port examples <../eigenmode_ports/README.rst>`_.
+The tracker follows the same field pattern across frequencies, even
+when two modes exchange order. Choose a starting point based on the
+quantity you want to inspect.
 
-First run
----------
+* For a pulse travelling between two matched ports, run
+  `track_two_modes.py <track_two_modes.py>`_ and read the tracking
+  diagnostics in ``tracked.h5``.
+* For field profiles and effective indices without time stepping, start
+  with the rectangular guide below.
+* To measure reflection or transmission, use the
+  `driven port examples <../eigenmode_ports/README.rst>`_.
 
-Install this branch of gprMax and run the command from the directory
+First undriven run
+------------------
+
+Install gprMax and run the command from the directory
 containing ``examples/``. You can use a copy of the full ``examples/``
 tree. The cases share a plotting module. These undriven cross-sections
 use prescribed frequencies for comparing field patterns. The driven

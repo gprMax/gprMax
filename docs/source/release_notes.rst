@@ -95,25 +95,27 @@ DGTD and Yee–DGTD subgrids
 * ``DGTDMesh(geometry_order="auto")`` fits generated geometry with linear
   elements for P1 fields, quadratic elements for P2 and cubic elements
   for P3 through P6. Select 1, 2 or 3 to set the geometry order independently.
-  Imported ``.msh`` files keep their stored order. Both backends use
+  Imported ``.msh`` files keep their stored order. The solver uses
   separate affine and mapped kernels. On curved cells the solver
   integrates the physical volume and surface operators, adjusts the
   empirical :ref:`wave step estimate <dgtd-curved-cfl>` for changes in
   the trace and gradient bounds, and accounts for geometry stretch in
   the port ``mesh_valid`` check. See the :ref:`PEC sphere order study
   <dgtd-sphere-orders>` for the standalone and subgrid comparisons.
-* :doc:`DGTD_subgrid` couples a tetrahedral mesh to a Yee host
-  at the boundary of a rectangular box. The DG volume supports conductivity,
+* :doc:`DGTD_subgrid` couples a triangular mesh in 2D or a tetrahedral
+  mesh in 3D to a Yee host. Subgrids support P1–P4 fields on CPU, CUDA
+  and Metal. The DG region supports conductivity,
   Cartesian diagonal materials and multipole Debye, Lorentz or Drude
-  electric dispersion. Place the box faces on Yee grid planes and the
+  electric dispersion. Align the subgrid with the Yee grid and place the
   exterior PML on the host. LTS-Verlet (default) and uniform Verlet
   support all :ref:`interface matching profiles <dgtd-interface-matching>`.
   Shared electric edges and adjacent Yee magnetic samples advance on
   the finest DG step. Both methods support DG sources, ports, network
   terminals and impedance walls. See
   :ref:`dgtd-subgrid-ringdown` for closed-cavity energy measurements.
-* ``DGTDSolver(time_integrator="auto")`` selects the local method for
-  each domain. Both LTS methods accept ``lts_levels`` from 1 to 4 and
+* ``DGTDSolver(time_integrator="auto")`` selects LTS-AB3 for a standalone
+  domain and LTS-Verlet for a DGTD subgrid in a single process.
+  Both LTS methods accept ``lts_levels`` from 1 to 4 and
   allow up to four step sizes by default. A standalone model records
   one output interval per eight fine steps at four levels. Subgrid
   output remains synchronized to the Yee host. Use ``TimeWindow(time=...)``

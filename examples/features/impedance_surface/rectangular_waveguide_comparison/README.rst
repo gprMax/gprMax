@@ -75,11 +75,13 @@ pulse and the modal anchors.
 Material syntax
 ---------------
 
-The fit range is mandatory for a
-metal preset, while ``fit_order='auto'`` selects the smallest order meeting
-the requested tolerance. A geometry-only run always writes the fit diagnostic.
-``plot_fit=False`` suppresses that diagnostic during a full FDTD run, while
-``plot_fit=True`` writes it for both run types.
+A metal preset requires a fit range in Hz. With ``fit_order="auto"``,
+the fitter tries increasing pole counts until the fit meets the
+requested tolerance. A geometry-only run always writes the fit plot.
+Set ``plot_fit=True`` to keep the plot during a full FDTD run as well.
+
+The following fragment uses the lower y wall from ``run_comparison.py``.
+It assumes an existing ``scene`` and ``import gprMax``.
 
 .. code-block:: python
 
@@ -92,8 +94,8 @@ the requested tolerance. A geometry-only run always writes the fit diagnostic.
         plot_fit=True,
     ))
     scene.add(gprMax.Box(
-        p1=lower,
-        p2=upper,
+        p1=(0.002, 0.0003, 0.0003),
+        p2=(0.014, 0.0006, 0.0017),
         material_id='copper_wall',
         averaging='n',
     ))
@@ -103,4 +105,4 @@ The corresponding hash commands for the material and one wall are
 .. code-block:: text
 
     #surface_impedance: copper_wall preset copper 80e9 200e9 auto 2e-3 y
-    #box: x0 y0 z0 x1 y1 z1 copper_wall n
+    #box: 0.002 0.0003 0.0003 0.014 0.0006 0.0017 copper_wall n

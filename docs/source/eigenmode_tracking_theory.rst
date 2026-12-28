@@ -5,7 +5,7 @@
 Eigenmode tracking theory
 *************************
 
-At each anchor the :doc:`port eigenproblem <eigenmode_port_theory>`
+At each frequency anchor the :doc:`Yee port eigenproblem <eigenmode_port_theory>`
 supplies a new set of fields. The tracker must decide which fields to
 associate across frequencies and whether several fields can be mixed
 without violating Maxwell's equations. This distinction matters at
@@ -14,7 +14,8 @@ crossings and in guides with repeated eigenvalues.
 The first seven sections follow the decisions made by ``tracking="auto"``.
 Use :ref:`the datasets by stage <tracking-dataset-reference>` to connect
 a diagnostic to its test. See the :doc:`eigenmode_tracking` guide for
-input choices, worked models and field plots.
+input choices, worked models and field plots. For ports on a fitted
+mesh, see the :ref:`DGTD port solver <dgtd-eigenmode-port>`.
 
 .. contents:: On this page
    :local:
@@ -188,9 +189,9 @@ electric and impedance-scaled magnetic fields into a normalized column:
    \qquad
    O_{ij}=|q_{k,i}^{\mathrm H}q_{k+1,j}|^2.
 
-The optional :ref:`CUDA solver <eigenmode-port-cuda>` can form the
-complex inner products for large sets of candidates on the GPU.
-The CPU handles smaller products and the assignment in either case.
+The :ref:`CUDA and Metal aperture solvers <eigenmode-port-cuda>` can
+form the complex inner products for large candidate sets on the GPU.
+The CPU handles smaller products and assigns the channels.
 The squared overlap is insensitive to arbitrary complex phase and is clipped
 to :math:`[0,1]` against round-off. Invalid or nonfinite field columns cannot
 provide a valid matched anchor. With two previously tracked anchors, the
@@ -1485,7 +1486,10 @@ file type and :ref:`eigenmode-results` for the measurement masks.
 Diagnostic markers distinguish questionable retained profiles from
 missing or invalid ones. They leave the anchor masks unchanged.
 
-The following conventions apply to version 1 of ``mode_tracking``.
+The following conventions apply to automatic tracking. The
+``SchemaVersion`` attribute on the ``mode_tracking`` group is 1.
+The ``schema_version`` attribute at the root of a native modal field
+export is 2 and describes the file as a whole.
 
 * Attributes identify the tracking and verification policies, reference
   anchor, verification solve count and detected groups. ``SourceRevision``
@@ -1498,9 +1502,11 @@ The following conventions apply to version 1 of ``mode_tracking``.
   measurement channels. When recovery occurred, ``subspace_recovery`` stores
   its original candidate/reference indices, transforms, residuals, overlap,
   and field-residual bound. Its record numbers start at zero.
-* ``tracking_overlaps``, ``eigenpair_residuals``, ``field_residuals``,
-  ``combined_residuals``, and ``numerical_valid`` preserve assignment and
-  numerical evidence.
+* ``tracking_overlaps`` contains one row per anchor. At the zero-based
+  ``ReferenceAnchorIndex`` the tracker sets every overlap to one.
+  Each other row measures the match to the adjacent anchor closer to
+  the reference. Check ``eigenpair_residuals``, ``field_residuals``,
+  ``combined_residuals`` and ``numerical_valid`` for the solve itself.
 * ``requested_frequencies`` lists the initial solver frequencies, including
   any initial passband subdivision. ``adaptive_frequencies`` lists later
   additions. Index the rows of the final tracking arrays using
@@ -1800,11 +1806,12 @@ interaction between distinct eigenvalues.
 
 :download:`Detailed higher-order and analytical-identity assessment
 <../../testing/validation/higher_identity_20261024/assessment.rst>` and
-:download:`CPU, CUDA and OpenCL release verification
+:download:`archived CPU, CUDA and OpenCL verification
 <../../testing/validation/tracking_release_20261024/verification.json>`
-retain the measured scope and provenance. The targeted regression selection
-has 684 passing tests, including automatic tracking on both device backends;
-this count excludes the separate gallery regeneration runs.
+record the scope of that validation. The targeted regression selection
+passed 684 tests, excluding separate gallery regeneration runs.
+Those device tests covered CUDA and OpenCL. See :ref:`eigenmode-port-cuda`
+for the current aperture solver options.
 
 Degenerate subspace
 ^^^^^^^^^^^^^^^^^^^

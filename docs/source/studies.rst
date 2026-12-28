@@ -105,9 +105,10 @@ via ``Study.from_csv``.
   DG gap has zero numerical shunt correction. A converged short record is
   zero-padded when computing the voltage-port spectra so all columns share
   the requested frequency bins. The stored time traces keep their actual lengths.
-* For ``EigenmodeStudy`` see :doc:`DGTD`. A coupled scene may use a Yee
-  study on host objects or a modal study on a DG port. The other study
-  types cannot schedule objects inside a DGTD subgrid.
+* ``EigenmodeStudy`` schedules drives on :ref:`DGTD eigenmode ports
+  <dgtd-eigenmode-port>`. In a coupled scene, use a Yee study for host
+  objects or a modal study for a port inside the DGTD subgrid. The
+  other study types cannot schedule objects inside that subgrid.
 
 A standalone scene can also load a measured drive with
 ``g.ExcitationFile("pulse.txt")``. The header names each waveform column.

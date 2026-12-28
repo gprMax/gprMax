@@ -1,6 +1,6 @@
-==============
+===============
 gprMax examples
-==============
+===============
 
 This directory is part of both source checkouts and binary wheel
 installations. Wheel users can create a writable, version-matched copy with::
