@@ -17,16 +17,31 @@ Getting Started
 What is gprMax?
 ===============
 
-`gprMax <https://www.gprmax.org>`_ is open-source software for solving
-Maxwell's equations in two and three dimensions. In the Python API, choose
-``Domain`` for the finite-difference time-domain (FDTD) method on a Yee grid
-or ``DGTDDomain`` for the discontinuous Galerkin time-domain (DGTD) method
-on a fitted mesh. FDTD also accepts text input files.
+`gprMax <https://www.gprmax.org>`_ is open-source computational electromagnetics
+software that solves Maxwell's equations using the finite-difference
+time-domain (FDTD) method. It supports two- and three-dimensional models
+through both a Python API and a text-based input-file interface.
+
+The Python API now also supports the discontinuous Galerkin time-domain
+(DGTD) method. Use **standalone DGTD** to mesh the entire model with
+triangles in 2D or tetrahedra in 3D. Use **DGTD subgrids within FDTD**
+to fit a mesh around curved targets or fine details while keeping the
+surrounding region on a regular Yee grid.
+
+Both approaches support **up to four levels of local time stepping**,
+automatic mesh refinement and local selection of polynomial order.
+Fields can use orders P1–P6 in standalone CPU and CUDA runs, and P1–P4
+in subgrids and on Apple Metal. Linear, quadratic and cubic geometry
+can be chosen independently of field order.
+
 `Switching between FDTD and DGTD
-<https://docs.gprmax.com/en/latest/DGTD_migration.html>`_ shows how to run the
-same pulse model with both solvers and compare the receiver traces.
-The `DGTD API reference <https://docs.gprmax.com/en/latest/DGTD_API_reference.html>`_
-lists commands for standalone models and DGTD subgrids.
+<https://docs.gprmax.com/en/latest/DGTD_migration.html>`_ compares receiver
+traces from the same model on all three grids. The
+`standalone DGTD guide <https://docs.gprmax.com/en/latest/DGTD.html>`_
+and `DGTD subgrid guide <https://docs.gprmax.com/en/latest/DGTD_subgrid.html>`_
+start with runnable examples. The
+`DGTD API reference <https://docs.gprmax.com/en/latest/DGTD_API_reference.html>`_
+lists the available commands and their defaults.
 
 The software originated in research on the forward problem of ground-penetrating
 radar in the 1990s. Antonis Giannopoulos created the original gprMax code and

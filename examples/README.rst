@@ -35,9 +35,11 @@ files and Python API models can be found together.
     and scattering with the observation surface on the host grid.
 
 ``features/``
-    Small models demonstrating solver or model-building features independently
-    of a particular application. This includes eigenmode sources, plane waves,
-    and generic subgridding examples.
+    Measure broadband transmission between
+    `matched eigenmode ports <features/eigenmode_ports/README.rst>`_,
+    follow `tracked modes <features/eigenmode_tracking/README.rst>`_ through
+    a crossing or compare `surface impedance models <features/impedance_surface/README.rst>`_.
+    This directory also includes plane waves and subgridding examples.
 
 ``jupyter-notebooks/``
     Interactive tutorials. These are retained separately while their older

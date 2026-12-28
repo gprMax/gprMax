@@ -11,7 +11,9 @@ Python API
 
 The :ref:`Python API <input-api>` includes the input file (hash) commands
 and additional features. Choose ``Domain`` for FDTD on a Yee grid or
-``DGTDDomain`` for DGTD on triangles or tetrahedra. For a shared model,
+``DGTDDomain`` for :doc:`standalone DGTD <DGTD>` on triangles or
+tetrahedra. Add ``SubGridDGTD`` to an FDTD scene to fit a mesh around
+one or more local features. For a shared model,
 :doc:`DGTD_migration` shows how to change the domain, preview settings and
 compare the results. The Python API also supports the following workflows.
 
@@ -52,21 +54,23 @@ rational lumped-network terminals. The dipoles provide idealised local
 radiators, while voltage and transmission-line sources can feed explicit
 antenna geometries.
 
-Guided structures can be excited with an eigenmode source. gprMax extracts the
-transverse material cross-section, solves its finite-difference
-frequency-domain modes, and launches the selected mode through a
-total-field/scattered-field plane. The source also acts as a modal port, and
-additional eigenmode receivers enable multimode S-parameters. The formulation
-supports 2D TM, 2D TE, and full 3D models, with fixed-profile or broadband
-modal excitation. Setting ``matched=True`` on ``EigenmodePort`` supplies
-a terminated feed at an internal cut or a domain face. Its bidirectionally
-coupled auxiliary Yee grid absorbs reflected guided modes and places the
-impressed source outside a closed antenna NTFF surface. CPU, CUDA and Metal matched guides
-also support 2D TE/TM and passive surface-impedance walls, including exact
-voxel-face PMC through infinite surface resistance. See :ref:`eigenmode`
-for the recommended workflow, limitations, antenna coupling, and mathematical
-formulation in :doc:`eigenmode_port_theory`. Degenerate mode groups can be
-tracked together, with physical electric-polarization labels for a 3D pair.
+An ``EigenmodePort`` launches or measures guided modes in 2D TM, 2D TE
+and 3D models. On a Yee grid, gprMax solves the finite-difference
+frequency-domain modes of the transverse cross-section. In a
+:ref:`broadband run <eigenmode-first-model>`, automatic anchors choose
+where to solve the modes. :doc:`Mode tracking <eigenmode_tracking>`
+follows each channel across the band and adds intermediate solves
+where needed. The S-parameters stay on the requested frequency grid.
+Degenerate modes can be tracked together, with physical polarization
+labels for a 3D pair.
+
+Set ``matched=True`` to attach a uniform guide and its absorber
+automatically. For a driven antenna the auxiliary grid can keep the
+launch plane outside a closed near-to-far-field surface. Passive
+:doc:`surface-impedance walls <impedance_surfaces>` can end exactly at
+an internal matched plane on CPU, CUDA and Apple Metal. See
+:ref:`virtual-waveguide` for supported placements and
+:doc:`eigenmode_port_theory` for the coupling equations.
 
 Plane-wave excitation is available through a total-field/scattered-field
 (TFSF) surface. gprMax uses the finite-difference time-domain discrete plane
@@ -542,11 +546,12 @@ precision of the main grid. Explicit internal PML slabs remain active.
 Examples are in :ref:`Advanced features <examples-subgrid>`; configuration
 details and restrictions are in :doc:`input_api`.
 
-A main Yee scene can also host a geometry-first tetrahedral Maxwell solver.
-``SubGridDGTD`` advances the tetrahedra, boundary electric edges and
-adjacent Yee magnetic samples together. The rest of the Yee grid
-keeps its coarser time step. Gmsh fits the interfaces
-of dielectric materials and ideal conductors. Both standalone and coupled
+A main Yee grid can also host one or more :doc:`DGTD subgrids <DGTD_subgrid>`.
+Gmsh fits triangles in 2D or tetrahedra in 3D to the material interfaces.
+Each patch takes local steps and exchanges fields with the Yee grid at
+its boundary. The surrounding grid keeps its coarser time step.
+The :ref:`two-target example <dgtd-targets-comparison>` compares echo
+error and CPU time against standalone DGTD and FDTD. Both standalone and coupled
 DGTD solvers default to double precision on Cython/OpenMP and NVIDIA CUDA
 and single precision on :ref:`Apple Metal <dgtd-subgrid-metal>`.
 Standalone domains on CPU and CUDA also support
