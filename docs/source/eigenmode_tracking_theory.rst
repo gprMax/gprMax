@@ -1279,7 +1279,15 @@ are separate from the adaptive budget. Setting ``midpoint_refinement=False``
 skips that subdivision and retains the tracked anchors with a warning on
 exceedance. The ``MidpointRefinementEnabled`` attribute records this choice.
 
-Near cutoff a mode may propagate over only part of the band. If a finite
+Near cutoff the residual cannot test a channel with only one propagating
+endpoint. With automatic anchors and midpoint refinement, gprMax also
+bisects an interval when both endpoints retain a valid modal reference,
+their propagation flags differ and a requested measurement frequency
+lies strictly inside. This uses the same refinement budget. The monitor
+still requires a valid power basis. A bin left inside an unresolved
+transition can therefore retain a modal coefficient without a power wave.
+
+If a finite
 residual remains above tolerance at a refinement limit, automatic anchors
 retain the tracked profiles and issue a warning. A single centre profile
 could lose the propagating part of that mode. Check the flagged intervals

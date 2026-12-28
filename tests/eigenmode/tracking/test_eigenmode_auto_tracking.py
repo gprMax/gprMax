@@ -310,6 +310,55 @@ def test_midpoint_residual_marks_untested_intervals():
 
 
 @pytest.mark.parametrize(
+    "policy, refine, depth, extra",
+    [
+        ("auto", True, 8, [1.5, 1.25, 1.375]),
+        ("auto", True, 1, [1.5]),
+        ("auto", False, 8, []),
+        ("explicit", True, 8, []),
+    ],
+)
+def test_cutoff_refinement_resolves_sampled_transition(monkeypatch, policy, refine, depth, extra):
+    """A change of propagation needs bracketing even without a power residual."""
+    source = EigenmodeSource(None)
+    source.tracking = "auto"
+    source.requested_anchor_policy = source.anchor_policy = policy
+    source.mode_count = 1
+    source.dft_frequencies = (1.0, 1.2, 1.4, 2.0)
+    source.tracking_config = EigenmodeTrackingConfig(midpoint_refinement=refine, max_depth=depth)
+    source._extract_frequency_dependent_materials = lambda grid: None
+    source._solve_eigenmode = lambda grid: None
+    source.mode_solver = _solver()
+    monkeypatch.setattr(tracking_module, "track_solver_bank", lambda *args: None)
+
+    def prepare(frequencies, solvers, modes):
+        propagating = np.asarray(frequencies)[:, None] > 1.3
+        source.port_anchor_mode_propagating = propagating
+        source.port_anchor_mode_reference_valid = np.ones_like(propagating)
+        source.tracking_diagnostics = {}
+
+    source._prepare_port_anchor_bank = prepare
+    source._midpoint_discrepancies = lambda grid, f: np.full(len(f) - 1, np.nan)
+    frequencies, _ = source._solve_and_prepare_anchor_bank(None, (1.0, 2.0), (1,))
+    np.testing.assert_array_equal(source.tracking_diagnostics["adaptive_frequencies"], extra)
+    assert frequencies == tuple(sorted([1.0, *extra, 2.0]))
+
+
+def test_cutoff_refinement_skips_unmeasured_or_untracked_transitions():
+    source = EigenmodeSource(None)
+    source.requested_anchor_policy = "auto"
+    source.dft_frequencies = (2.0, 2.5, 3.0, 3.75, 4.0)
+    source.port_anchor_mode_propagating = np.array(
+        [[False, False], [True, False], [False, True], [False, False], [True, True]]
+    )
+    valid = source.port_anchor_mode_reference_valid = np.ones((5, 2), dtype=bool)
+    valid[3, 1] = False
+    # The outer pairs only touch a measured endpoint. Two channels change
+    # in (2, 3), and the only change in (3, 4) has a discarded endpoint.
+    np.testing.assert_array_equal(source._cutoff_intervals([1, 2, 3, 4, 5]), [1])
+
+
+@pytest.mark.parametrize(
     "refine,midpoint_limit,initial_residual,depth,policy",
     [
         (False, 0.002, 0.003, 8, "auto"),

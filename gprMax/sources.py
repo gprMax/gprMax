@@ -1722,6 +1722,26 @@ class EigenmodeSource(Source):
             limits[guards] *= 10
         return limits
 
+    def _cutoff_intervals(self, frequencies):
+        """Bisect a tracked propagation change only while it brackets a measured bin."""
+        reference = self.port_anchor_mode_reference_valid
+        if reference is None or self.dft_frequencies is None or not self._automatic_anchor_policy():
+            return np.empty(0, dtype=int)
+        # A Maxwell residual needs two power-normalized endpoints. Across
+        # cutoff only the raw reference fields exist on both sides. Never
+        # infer a cutoff from an invalid or discarded branch.
+        propagating = self.port_anchor_mode_propagating
+        crossing = reference[:-1] & reference[1:] & (propagating[:-1] != propagating[1:])
+        bins = np.asarray(self.dft_frequencies)
+        return np.asarray(
+            [
+                i
+                for i in np.flatnonzero(crossing.any(axis=1))
+                if np.any((frequencies[i] < bins) & (bins < frequencies[i + 1]))
+            ],
+            dtype=int,
+        )
+
     def _solve_and_prepare_anchor_bank(self, G, requested, mode_indices):
         """Build and validate the aligned bank with one refinement budget."""
         frequencies = list(requested)
@@ -1761,9 +1781,12 @@ class EigenmodeSource(Source):
                 limits = self._midpoint_tolerances(frequencies)
                 self.tracking_diagnostics["midpoint_tolerances"] = limits
                 failed = np.flatnonzero(errors > limits)
-                if not failed.size or not config.midpoint_refinement:
+                if not config.midpoint_refinement:
                     break
-                intervals = [(frequencies[i], frequencies[i + 1]) for i in failed]
+                refine = np.union1d(failed, self._cutoff_intervals(frequencies))
+                if not refine.size:
+                    break
+                intervals = [(frequencies[i], frequencies[i + 1]) for i in refine]
             if depth == config.max_depth or len(adaptive) + len(intervals) > config.max_solves:
                 break
             midpoints = []
