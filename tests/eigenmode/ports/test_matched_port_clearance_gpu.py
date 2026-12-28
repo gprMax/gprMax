@@ -12,10 +12,10 @@ from tests.updates.test_hard_source_timing_solve import backend_options
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.parametrize("axis, drive, exterior", [(0, 1, True), (1, 2, True), (2, 1, True), (2, 2, False)])
-@pytest.mark.parametrize("backend, fixture", [("gpu", "gpu_device"), ("opencl", "opencl_device")])
-def test_device_ports_match_extended_cpu_guide(tmp_path, request, backend, fixture, axis, drive, exterior):
-    device = request.getfixturevalue(fixture)
-    _compare_ports(tmp_path, {backend: [device]}, axis, None, drive, exterior, "graded")
+@pytest.mark.parametrize("backend", ["cuda", "opencl", "metal"])
+def test_device_ports_match_extended_cpu_guide(tmp_path, request, backend, axis, drive, exterior):
+    device = backend_options(request, backend, "single")
+    _compare_ports(tmp_path, device, axis, None, drive, exterior, "graded")
 
 
 @pytest.mark.integration

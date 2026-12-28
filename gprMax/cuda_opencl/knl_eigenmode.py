@@ -55,6 +55,8 @@ def _arguments(name, fields, backend):
         *(
             ["int bases", "$REAL amplitude", f"{const_real} weights"]
             if backend == "cuda"
+            else [f"{scalar} bases", f"{scalar} weight_offset", f"{const_real} weights"]
+            if backend == "metal"
             else [f"{scalar} basis", f"{scalar_real} envelope"]
         ),
         f"{const_real} profile",
@@ -88,9 +90,13 @@ update_eigenmode_magnetic = {
         int x, y, z, target, material;
         $REAL coefficient;
 
-#ifdef __CUDACC__
+#if defined(__CUDACC__) || defined(__METAL_VERSION__)
         for (int basis = 0; basis < bases; ++basis) {
+#ifdef __METAL_VERSION__
+            $REAL envelope = weights[weight_offset + basis];
+#else
             $REAL envelope = weights ? weights[basis] : amplitude;
+#endif
             if (envelope == 0) continue;
 #endif
         int profile_offset = basis * 3 * profile_plane;
@@ -142,7 +148,7 @@ update_eigenmode_magnetic = {
                     * profile[profile_offset + profile_plane + local_u * stride_v + local_v];
             }
         }
-#ifdef __CUDACC__
+#if defined(__CUDACC__) || defined(__METAL_VERSION__)
         }
 #endif
     }
@@ -170,9 +176,13 @@ update_eigenmode_electric = {
         int x, y, z, material;
         $REAL coefficient;
 
-#ifdef __CUDACC__
+#if defined(__CUDACC__) || defined(__METAL_VERSION__)
         for (int basis = 0; basis < bases; ++basis) {
+#ifdef __METAL_VERSION__
+            $REAL envelope = weights[weight_offset + basis];
+#else
             $REAL envelope = weights ? weights[basis] : amplitude;
+#endif
             if (envelope == 0) continue;
 #endif
         int profile_offset = basis * 3 * profile_plane;
@@ -221,7 +231,7 @@ update_eigenmode_electric = {
                     * profile[profile_offset + profile_plane + local_u * stride_v + local_v];
             }
         }
-#ifdef __CUDACC__
+#if defined(__CUDACC__) || defined(__METAL_VERSION__)
         }
 #endif
     }
@@ -318,7 +328,12 @@ accumulate_eigenmode_dft = {
             device $REAL* magnetic_dft_real, device $REAL* magnetic_dft_imag,
             device const $REAL* Ex, device const $REAL* Ey, device const $REAL* Ez,
             device const $REAL* Hx, device const $REAL* Hy, device const $REAL* Hz,
-            uint i [[thread_position_in_grid]])
+            uint group [[threadgroup_position_in_grid]],
+            uint thread_id [[thread_index_in_threadgroup]],
+            uint width [[threads_per_threadgroup]],
+            uint lane [[thread_index_in_simdgroup]],
+            uint simd_group [[simdgroup_index_in_threadgroup]],
+            uint simd_groups [[simdgroups_per_threadgroup]])
         """
     ),
     "func": Template(
@@ -329,6 +344,9 @@ accumulate_eigenmode_dft = {
     // neighbouring samples. Each block has an independent phase accumulator.
     const int i = blockIdx.x / NM;
     const int phase = blockIdx.x;
+#elif defined(__METAL_VERSION__)
+    const int i = group / NM;
+    const int phase = group;
 #else
     $CUDA_IDX
     const int phase = i;
@@ -338,15 +356,18 @@ accumulate_eigenmode_dft = {
         int nv = v1 - v0;
         int hplane = direction_sign * magnetic_side > 0 ? plane_index : plane_index - 1;
         $REAL factor = ($REAL)0.5 * handedness * measure * dt;
-#ifdef __CUDACC__
+#if defined(__CUDACC__) || defined(__METAL_VERSION__)
         {
-            const int mode = blockIdx.x - i * NM;
+            const int mode = phase - i * NM;
 #else
         for (int mode = 0; mode < NM; mode++) {
 #endif
             $REAL esr=0, esi=0, msr=0, msi=0;
+#if defined(__CUDACC__) || defined(__METAL_VERSION__)
 #ifdef __CUDACC__
-            for (size_t sample=threadIdx.x; sample < (size_t)nu * nv; sample += blockDim.x) {
+            const int thread_id = threadIdx.x, width = blockDim.x;
+#endif
+            for (size_t sample=thread_id; sample < (size_t)nu * nv; sample += width) {
                     int u = sample / nv;
                     int v = sample - u * nv;
 #else
@@ -395,6 +416,16 @@ accumulate_eigenmode_dft = {
                 msi += __shfl_down_sync(0xffffffff, msi, offset);
             }
             if (lane) return;
+#elif defined(__METAL_VERSION__)
+            // A threadgroup has at most 128 threads. Its first thread
+            // combines the four SIMD totals on Apple Silicon.
+            threadgroup float4 partial[128];
+            float4 total = simd_sum(float4(esr, esi, msr, msi));
+            if (!lane) partial[simd_group] = total;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (thread_id) return;
+            for (uint j = 1; j < simd_groups; ++j) total += partial[j];
+            esr = total.x; esi = total.y; msr = total.z; msi = total.w;
 #else
             }
 #endif

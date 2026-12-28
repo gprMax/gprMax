@@ -39,8 +39,8 @@ def test_standalone_order_limits():
     plane.add(solver)
     plane.add(g.DGTDMesh(max_frequency=1e9))
     assert plane.make_spec(mode="TM").order == 6
-    with pytest.raises(ValueError, match="CPU or CUDA"):
-        g.DGTDSolver(field_order=5, backend="metal")
+    assert g.DGTDSolver(field_order=5, backend="metal").field_order == 5
+    assert g.DGTDSolver(field_order=6, backend="metal", hp_refinement=policy).hp_refinement is policy
     with pytest.raises(ValueError, match="field_order"):
         g.DGTDSolver(field_order=5, hp_refinement=policy)
     with pytest.raises(ValueError, match="field_order"):

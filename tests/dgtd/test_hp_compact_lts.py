@@ -108,7 +108,7 @@ def _integrate(op, plan, backend, initial, compact=None):
         _, tiers = _compact_tiers(op, plan.strides)
         pairs = list(_compact_trace_pairs(op, plan.strides, ab.groups))
         assert ab.tier_bytes == 4 * tiers.size + sum(ids.nbytes for _, _, ids in pairs)
-        assert ab.register_bytes == 8 * sum(len(ids) for src, dst, ids in pairs if src < dst)
+        assert ab.register_bytes == state.dtype.itemsize * sum(len(ids) for src, dst, ids in pairs if src < dst)
 
     def startup():
         for i, (a, b) in enumerate(zip(RK_A, RK_B)):
@@ -126,7 +126,7 @@ def _integrate(op, plan, backend, initial, compact=None):
     trajectory = []
     try:
         for i in range(7):
-            if compact and i == 3:
+            if compact and i == 3 and hasattr(backend, "gpuarray"):
                 from gprMax.dgtd.cuda_graph import capture
 
                 graph = capture(backend, [advance], min_actions=1)
@@ -166,3 +166,18 @@ def test_compact_ab3_trajectories(gpu_device, monkeypatch, order, levels):
     finally:
         context.pop()
         context.detach()
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("order,levels", [(2, 1), (4, 3), (6, 4)])
+def test_metal_compact_ab3_trajectories(metal_dgtd_device, order, levels):
+    """Compare native-degree GPU traces against the expanded Galerkin operator."""
+    from gprMax.dgtd.hp_maxwell import CompactMaxwell
+    from gprMax.dgtd.metal import Metal
+
+    op, plan = _problem(order, levels)
+    initial = np.random.default_rng(118).normal(size=(op.hp.offsets[-1], 6))
+    expected = _integrate(op, plan, OpenMP(1), initial)
+    backend = Metal.standalone(op, metal_dgtd_device)
+    actual = _integrate(op, plan, backend, initial, CompactMaxwell(backend, op))
+    error = np.linalg.norm(actual - expected, axis=1)
+    assert np.all(error < 1e-5 * np.linalg.norm(expected, axis=1))

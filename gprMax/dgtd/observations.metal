@@ -27,7 +27,7 @@ kernel void snapshot(device const float *state, device const int *cells,
 }
 
 // Evaluate one quadratic form per cell component, then return one partial
-// sum per SIMD group for the final double-precision reduction.
+// sum per SIMD group for the final device reduction.
 kernel void field_energy(device const int *lookup, device const float *mass,
                          device const float *weights, device float *partial,
                          constant int &components,
@@ -114,9 +114,9 @@ kernel void planar_pilot_indicator(device const packed_float3 *fields,
 kernel void love_currents(device const float2 *spectrum, device const int *rows,
                           device const float *basis, device const packed_float3 *normals,
                           device packed_float3 *result, constant int &points,
-                          constant int &width, uint i [[thread_position_in_grid]])
+                          constant int &width, constant int &offset, uint i [[thread_position_in_grid]])
 {
-    int q = i % points;
+    int q = offset + i % points;
     ulong first = ulong(i / points) * width + rows[q] * np * 6;
     float2 v[6] = {};
     for (int j = 0; j < np; ++j) {

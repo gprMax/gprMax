@@ -1,4 +1,4 @@
-"""Check the transverse shift-invert identity and the native CUDA port solver."""
+"""Check the transverse shift-invert identity and the native GPU port solvers."""
 
 import sys
 from types import SimpleNamespace
@@ -48,13 +48,15 @@ def test_port_solver_selection():
 
 
 @pytest.mark.parametrize("impedance", [0.02 + 0.02j, 1 - 100j, 7 - 10j, 1 + 2000j])
-@pytest.mark.parametrize("solver", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+@pytest.mark.parametrize("solver", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu), pytest.param("metal", marks=pytest.mark.gpu)])
 def test_vector_reactive_rim_mode_order(solver, impedance, monkeypatch, request):
     """A capacitive or inductive rim can move modes far beyond the bulk shift."""
     from gprMax.dgtd import cuda_port_modes
 
     if solver == "cuda":
         request.getfixturevalue("aperture_context")
+    elif solver == "metal":
+        request.getfixturevalue("metal_dgtd_device")
     fem = rectangle(6, 4, resistance=impedance)
     assert np.searchsorted(fem.free, fem.ne) > DIRECT_LIMIT
 
@@ -75,13 +77,15 @@ def test_vector_reactive_rim_mode_order(solver, impedance, monkeypatch, request)
     "size,epsilon",
     [(4, (12 - 16j, 2.25, 2.25)), (5, (11 - 50j, 10, 10)), (6, (12 - 16j, 2.25, 2.25))],
 )
-@pytest.mark.parametrize("solver", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+@pytest.mark.parametrize("solver", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu), pytest.param("metal", marks=pytest.mark.gpu)])
 def test_anisotropic_loss_mode_order(solver, size, epsilon, monkeypatch, request):
     """The first and third branches can be farther from a real shift than nine other roots."""
     import gprMax.dgtd.vector_modes as vector_modes
 
     if solver == "cuda":
         request.getfixturevalue("aperture_context")
+    elif solver == "metal":
+        request.getfixturevalue("metal_dgtd_device")
 
     def tensors(frequency):
         eps = np.tile(epsilon, (len(fem.tri), 1))
@@ -194,14 +198,19 @@ def test_configured_cuda_context_released_after_failure(gpu_device, monkeypatch)
     assert driver.Context.get_current() == previous
 
 
+@pytest.fixture(params=["cuda", "metal"])
+def backend(request):
+    request.getfixturevalue("aperture_context" if request.param == "cuda" else "metal_dgtd_device")
+    return request.param
+
+
 @pytest.mark.gpu
-@pytest.mark.usefixtures("aperture_context")
 @pytest.mark.parametrize("options", [{"lossy": True}, {"resistance": 0.025}, {"square": True}])
-def test_cuda_mixed_port_modes(options):
+def test_mixed_port_modes(options, backend):
     fem = rectangle(8, 8 if "square" in options else 4, order=2, **options)
     assert np.searchsorted(fem.free, fem.ne) > DIRECT_LIMIT
     reference = fem.solve(10e9, 4)
-    device = fem.solve(10e9, 4, mode_solver="cuda")
+    device = fem.solve(10e9, 4, mode_solver=backend)
     assert np.max(device.residual) < 1e-8
     np.testing.assert_allclose(device.beta, reference.beta, rtol=1e-7)
 
@@ -215,21 +224,19 @@ def test_cuda_mixed_port_modes(options):
 
 
 @pytest.mark.gpu
-@pytest.mark.usefixtures("aperture_context")
-def test_direct_solve_all_transverse_roots():
+def test_direct_solve_all_transverse_roots(backend):
     fem = rectangle(1, 1)
     assert np.searchsorted(fem.free, fem.ne) <= DIRECT_LIMIT
     reference = fem.solve(10e9, 4)
-    result = fem.solve(10e9, 4, mode_solver="cuda")
+    result = fem.solve(10e9, 4, mode_solver=backend)
     np.testing.assert_allclose(result.beta, reference.beta, rtol=1e-7)
     assert max(result.residual) < 1e-8
 
 
 @pytest.mark.gpu
-@pytest.mark.usefixtures("aperture_context")
 @pytest.mark.parametrize("family", ["TE", "TM"])
 @pytest.mark.parametrize("cells", [12, 42])
-def test_cuda_line_modes(family, cells):
+def test_gpu_line_modes(family, cells, backend):
     from gprMax.impedance_surfaces import SurfaceImpedanceModel
 
     x = np.linspace(0, 0.2, cells + 1)
@@ -246,18 +253,17 @@ def test_cuda_line_modes(family, cells):
             media = (epsilon_0 * (2 - 0.2j), mu_0)
         fem = LineApertureFEM(edges, media, mode, 3, walls=walls)
         cpu = fem.solve(1e9, 4)
-        cuda = fem.solve(1e9, 4, mode_solver="cuda")
-        np.testing.assert_allclose(cuda.beta, cpu.beta, rtol=1e-8)
-        np.testing.assert_allclose(cuda.electric, cpu.electric, rtol=1e-7, atol=1e-8)
-        np.testing.assert_allclose(cuda.magnetic, cpu.magnetic, rtol=1e-7, atol=1e-8)
-        np.testing.assert_array_equal(cuda.power_valid, cpu.power_valid)
-        np.testing.assert_array_equal(cuda.mirror_parity, cpu.mirror_parity)
-        assert max(cuda.residual) < 1e-8
+        device = fem.solve(1e9, 4, mode_solver=backend)
+        np.testing.assert_allclose(device.beta, cpu.beta, rtol=1e-8)
+        np.testing.assert_allclose(device.electric, cpu.electric, rtol=1e-7, atol=1e-8)
+        np.testing.assert_allclose(device.magnetic, cpu.magnetic, rtol=1e-7, atol=1e-8)
+        np.testing.assert_array_equal(device.power_valid, cpu.power_valid)
+        np.testing.assert_array_equal(device.mirror_parity, cpu.mirror_parity)
+        assert max(device.residual) < 1e-8
 
 
 @pytest.mark.gpu
-@pytest.mark.usefixtures("aperture_context")
-def test_cuda_line_keeps_lossy_surface_branch():
+def test_gpu_line_keeps_lossy_surface_branch(backend):
     from gprMax.impedance_surfaces import SurfaceImpedanceModel
 
     # The first root is a capacitive-rim mode. Searching only near the bulk
@@ -270,13 +276,12 @@ def test_cuda_line_keeps_lossy_surface_branch():
     )
     cpu = fem.solve(1e9, 3)
     assert cpu.beta[0].real > 500
-    cuda = fem.solve(1e9, 3, mode_solver="cuda")
-    np.testing.assert_allclose(cuda.beta, cpu.beta, rtol=1e-8)
+    device = fem.solve(1e9, 3, mode_solver=backend)
+    np.testing.assert_allclose(device.beta, cpu.beta, rtol=1e-8)
 
 
 @pytest.mark.gpu
-@pytest.mark.usefixtures("aperture_context")
-def test_cuda_line_port_verification(tmp_path, monkeypatch):
+def test_gpu_line_port_verification(tmp_path, monkeypatch, backend):
     pytest.importorskip("gmsh")
     solves = []
     solve = LineApertureFEM.solve
@@ -297,26 +302,25 @@ def test_cuda_line_port_verification(tmp_path, monkeypatch):
     guide.add(g.EigenmodeBand(id="band", fmin=0.8e9, fmax=1e9, points=2))
     guide.add(g.EigenmodePort(
         port=1, p1=(np.inf, 0.1, 0), p2=(np.inf, 0.1, 0.08), direction="+",
-        modes=1, mode_solver="cuda", verification="full", anchors=(0.9e9,),
+        modes=1, mode_solver=backend, verification="full", anchors=(0.9e9,),
     ))
     guide.add(g.EigenmodeFieldOutput(filename="guide_modes"))
     g.run(scenes=[scene], geometry_only=True, outputfile=tmp_path / "run", log_level=40)
-    assert {backend for _, backend in solves} == {"cuda"}
+    assert {backend for _, backend in solves} == {backend}
     assert len({size for size, _ in solves}) == 2
     assert len(solves) >= 5
     with h5py.File(tmp_path / "guide_modes.modes.h5") as output:
         port = output["ports/1"]
-        assert port.attrs["CrossSectionModeSolver"] == "cuda"
+        assert port.attrs["CrossSectionModeSolver"] == backend
         assert port["verification/passed"][:].all()
         np.testing.assert_array_equal(port["power_wave_valid"][:], True)
 
 
 @pytest.mark.gpu
-@pytest.mark.usefixtures("aperture_context")
-def test_cuda_vector_port_fields(tmp_path):
+def test_gpu_vector_port_fields(tmp_path, backend):
     op, objects, *_ = _second_mode_guide(False)
     band = g.EigenmodeBand(id="test", fmin=14.5e9, fmax=14.55e9, points=2)
-    port = g.EigenmodePort(**objects[0].kwargs, mode_solver="cuda", verification="full")
+    port = g.EigenmodePort(**objects[0].kwargs, mode_solver=backend, verification="full")
     export_port_fields(
         [band, port, g.EigenmodeFieldOutput("basis", (1,))],
         op,
@@ -325,7 +329,7 @@ def test_cuda_vector_port_fields(tmp_path):
     )
     with h5py.File(tmp_path / "basis.modes.h5") as h:
         group = h["ports/1"]
-        assert group.attrs["CrossSectionModeSolver"] == "cuda"
+        assert group.attrs["CrossSectionModeSolver"] == backend
         assert group["verification/passed"][:].all()
         transverse = group.attrs["CrossSectionTransverseUnknowns"]
         algorithm = (

@@ -315,7 +315,7 @@ Add this command when changing the polynomial representation, time update or bac
      - Expected input
    * - ``field_order``
      - ``2``
-     - Integer 1–6 on standalone CPU or CUDA, 1–4 on Metal or a Yee subgrid. P2 uses a quadratic field in each triangle or tetrahedron.
+     - Integer 1–6 in standalone domains and 1–4 in Yee subgrids on CPU, CUDA and Metal. P2 uses a quadratic field in each triangle or tetrahedron.
    * - ``time_integrator``
      - ``"auto"``
      - ``"auto"`` selects ``"lts-ab3"`` in standalone domains and ``"lts-verlet"`` in DGTD subgrids. For uniform stepping, choose ``"rk4"`` or ``"ab3"`` in a standalone domain or ``"verlet"`` in a subgrid. Sources, ports, materials and walls retain the selected method.
@@ -327,10 +327,10 @@ Add this command when changing the polynomial representation, time update or bac
      - Fraction of the DG wave step estimate, in (0, 1]. Defaults to 0.75 for either Verlet method and RK4, and 0.25 for either AB3 method. Absorber, material and AB3 damping limits may further shorten the step.
    * - ``backend``
      - ``"auto"``
-     - Use the backend selected by ``g.run``. Explicit choices ``"cython"`` (alias ``"cpu"``), ``"cuda"`` and ``"metal"`` must agree with the run device. Metal uses single precision for :ref:`standalone domains <dgtd-domain-metal>` and :ref:`DGTD subgrids <dgtd-subgrid-metal>`.
+     - Use the backend selected by ``g.run``. Explicit choices ``"cython"`` (alias ``"cpu"``), ``"cuda"`` and ``"metal"`` must agree with the run device. Metal defaults to single precision for :ref:`standalone domains <dgtd-domain-metal>` and :ref:`DGTD subgrids <dgtd-subgrid-metal>`.
    * - ``precision``
      - ``"native"``
-     - Choose ``"mixed"`` for FP32 standalone CPU or CUDA fields with FP64 arithmetic. See :ref:`dgtd-mixed-precision`.
+     - Choose ``"mixed"`` for FP32 standalone fields with FP64 arithmetic on CPU, CUDA or hybrid Metal/OpenMP. See :ref:`dgtd-mixed-precision`.
    * - ``convergence``
      - ``None``
      - Optional ``Convergence`` policy for a standalone domain. A coupled DGTD subgrid follows its Yee host through the host time window.
@@ -396,7 +396,8 @@ DGTDHPRefinement
 Pass ``DGTDHPRefinement(...)`` as ``DGTDSolver(hp_refinement=...)``.
 On standalone models a scene-level policy is also valid. The upper
 degree comes from ``field_order``. Use ``min_order`` for the lower bound
-and ``orders`` for an explicit map. The policy requires CPU or CUDA.
+and ``orders`` for an explicit map. CPU, CUDA and Metal support this policy
+in single-process runs.
 See :ref:`all arguments and defaults <dgtd-hp-settings>` and
 :ref:`dgtd-hp` for the selection method.
 
@@ -989,7 +990,7 @@ internal measurement plane in a continuing physical feed.
      - Positive integer N for modes 1 through N, or an increasing tuple of distinct mode indices.
    * - ``mode_solver``
      - ``"cpu"``
-     - Choose ``"cuda"`` for :ref:`GPU aperture solves <dgtd-cuda-modes>` on 2D line and 3D vector ports. This setting is independent of the time stepper.
+     - Choose ``"cuda"`` or ``"metal"`` for :ref:`GPU aperture solves <dgtd-cuda-modes>` on 2D line and 3D vector ports. This setting is independent of the time stepper.
    * - ``element_order``
      - ``"auto"``
      - Use the smaller of two and the field order. Choose ``"match"`` for P1 to P4 or an integer up to the smaller of four and the field order.

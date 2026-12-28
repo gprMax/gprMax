@@ -50,7 +50,7 @@ def run_probe(directory, mode, split, precision, *, mpi, case="solve", corners=F
         command.append("--corners")
     environment = os.environ.copy()
     environment.pop("MPI4PY_RC_FINALIZE", None)
-    environment.update(FI_PROVIDER="shm", OMP_NUM_THREADS="1", MPLCONFIGDIR=str(directory / "mpl"))
+    environment.update(OMP_NUM_THREADS="1", MPLCONFIGDIR=str(directory / "mpl"))
     result = subprocess.run(command, capture_output=True, text=True, timeout=120, env=environment)
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "run.log").write_text(result.stdout + result.stderr)

@@ -20,8 +20,13 @@ def upload(updates, array):
     return buffer
 
 
-def library(updates, source):
-    lib, error = updates.dev.newLibraryWithSource_options_error_(source, updates.opts, None)
+def library(updates, source, *, precise=False):
+    options = updates.opts
+    if precise:
+        # Preserve the residuals of the compensated split curl.
+        options = updates.metal.MTLCompileOptions.new()
+        options.setFastMathEnabled_(False)
+    lib, error = updates.dev.newLibraryWithSource_options_error_(source, options, None)
     if lib is None:
         raise RuntimeError(f"Failed to compile Metal impedance kernels: {error}")
     return lib
@@ -140,7 +145,7 @@ class MetalImpedance:
         }
         header = "".join(f"#define {key} {value}\n" for key, value in defines.items())
         source = Path(__file__).with_suffix(".metal").read_text(encoding="utf-8")
-        lib = library(updates, header + source)
+        lib = library(updates, header + source, precise=split is not None)
         fields = [getattr(grid, name + "_dev") for name in ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz")]
         if split is not None:
             self.split_library = lib
@@ -202,6 +207,21 @@ class MetalImpedance:
     def update(self):
         if self._advance is not None:
             self._advance()
+
+    def convergence_state(self, values):
+        """Find the packed live state. Its squared norm is permutation invariant."""
+        if self._advance is None or not values.size:
+            return None
+        if values is self.system.state_y:
+            return self._y if self._y_map.size else None
+        if values is self.system.state_p:
+            return self._p if self._p_map.size else None
+        if self.system.split is not None:
+            if values is self.system.split.extra_e:
+                return self._extra_e
+            if values is self.system.split.extra_h:
+                return self._extra_h
+        raise ValueError("Unknown surface-impedance state")
 
     def download(self):
         """Restore CPU model order once the main and auxiliary grids have completed."""

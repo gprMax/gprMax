@@ -1595,9 +1595,10 @@ GPU time stepping
 =================
 
 The CPU, CUDA and Metal solvers use the same clipped Yee edges, field
-coefficients and pole realizations in 2D and 3D. During setup the GPU
-backends group edges with identical curl stencils, surface coefficients
-and history lengths. Groups are scheduled in batches of up to 32 edges.
+coefficients and pole realizations in 2D and 3D. During setup, CUDA and
+native single-precision Metal group edges with identical curl stencils,
+surface coefficients and history lengths. Groups are scheduled in batches
+of up to 32 edges.
 The histories of a given pole on neighbouring edges are contiguous.
 This layout stores one state per active Foster pole
 per surface port, even for a model containing walls with different orders.
@@ -1619,7 +1620,28 @@ in the main grid to avoid a second update. The sparse fields and pole
 histories stay on the device between steps. At finalisation the histories
 return to the original edge and port order.
 
-Metal batches up to 16 dispatches in a command buffer for impedance
+For a broadband drive, each GPU thread sums all incident profile bases
+at one point. The wall correction reads the same magnetic weights as
+the regular electric update. CUDA and native Metal pack electric and
+magnetic quadratures in time blocks with an 8 MiB budget per source.
+
+At a convergence check the GPU integrates the retained Yee volumes and
+both sides of each sheet. It tests the squared norms of the surface,
+polarization and split-field histories against their individual peaks.
+Native Metal scales the sums of squares before reducing them in single precision.
+The host applies the volume factors to the reduced sums in double precision.
+At a split edge, opposing contributions to the curl can nearly cancel.
+The Metal kernel carries the rounding residuals of products and additions
+through the local curl and Foster history sums.
+
+The double-precision Metal/OpenMP solver stores each field value in
+shared memory as a binary64 word. Metal performs software binary64
+addition and multiplication for the split Faraday update, implicit
+Ampère solve, Foster and bulk recurrences, and convergence reductions.
+This path keeps the CPU ordering of edges and histories so the CPU
+can apply the aperture holds, PML and modal corrections directly.
+
+Native Metal batches up to 16 dispatches in a command buffer for impedance
 models that use the solver's shared submission path. Reading data on the
 host flushes a partial batch. Models with discrete plane waves, NTFF
 or SAR monitors keep immediate submission because these components can

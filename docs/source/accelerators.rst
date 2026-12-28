@@ -96,16 +96,18 @@ option is ignored for a CPU solve.
 
 .. note::
 
-    * Apple Metal supports single precision only. Requesting double precision
-      with Metal is rejected before kernel compilation because the Metal
-      Shading Language has no native ``double`` type.
-    * ``DGTDDomain`` and ``SubGridDGTD`` use single precision for tetrahedral
-      fields on Metal and double precision on CPU and CUDA. Any surrounding
-      Yee grid follows the selected solver precision.
-    * Refining HSG subgrids require double precision and override a requested
-      single precision. A ``ratio=1`` equal-resolution embedded region inherits
-      the main grid's selected CPU or CUDA precision. HSG subgrids support
-      CPU and CUDA, but not OpenCL, Metal, or distributed MPI execution.
+    * Apple Metal defaults to native single precision. With
+      ``metal=True, gpu_precision="double"``, hybrid Metal/OpenMP uses software
+      binary64 on the GPU and CPU double arithmetic on shared fields. Apple
+      GPUs have no native double type. This mode can be slower than OpenMP.
+    * ``DGTDDomain`` and ``SubGridDGTD`` default to single precision on Metal
+      and double precision on CPU and CUDA. Standalone domains also support
+      :ref:`mixed field storage <dgtd-mixed-precision>`.
+    * Refining HSG subgrids use double precision on CPU and CUDA. Apple
+      Metal supports native single precision or hybrid double precision
+      with OpenMP interface updates. A ``ratio=1`` equal-resolution embedded
+      region inherits the main grid's precision. HSG subgrids do not support
+      OpenCL or distributed MPI execution.
       See :ref:`input-api` for interpolation options and placement restrictions.
     * Output datasets and KSIR complex phasors use the type corresponding to
       the configured solver precision.
@@ -347,7 +349,14 @@ Apple Metal
 ===========
 
 Apple Metal runs the Yee solver, standalone DGTD domains and Yee models
-with a DGTD subgrid on the GPU of an Apple Silicon Mac.
+with a DGTD or HSG subgrid on the GPU of an Apple Silicon Mac.
+
+For double fields, the ``Metal+OpenMP`` path evaluates ordinary Yee curls,
+modal injection, aperture projections and sparse impedance updates with
+binary64 values encoded as 64-bit integers on the GPU. PML, dispersive
+bulk updates, HSG coupling and other host operations use the same fields
+in CPU double precision. The two processors synchronize at each dependency.
+Use native single precision for fully device-resident time stepping.
 
 System requirements
 -------------------

@@ -137,6 +137,10 @@ class TimeSurface:
             from .cuda_time_ntff import TimeProjection
 
             self.device = TimeProjection(self, fields.dtype)
+        elif not self.count and hasattr(fields, "bind_surface_dft"):
+            from .metal_time_ntff import TimeProjection
+
+            self.device = TimeProjection(self, fields.backend)
         if self.device is not None:
             self.device.record(fields, self.count)
             self.count += 1

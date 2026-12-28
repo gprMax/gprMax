@@ -1,4 +1,4 @@
-"""Compact host-staged MPI trace exchange and rank-local CUDA source loads."""
+"""Compact host-staged MPI trace exchange and rank-local GPU source loads."""
 
 import numpy as np
 
@@ -9,7 +9,7 @@ class Transfers:
     def __init__(self, backend, traces, part, width):
         if traces.size > np.iinfo(np.int32).max:
             raise ValueError(
-                "Local DGTD partition including ghost nodes exceeds CUDA index range"
+                "Local DGTD partition including ghost nodes exceeds GPU index range"
             )
 
         def bind(nodes, send, components=width):
@@ -24,14 +24,22 @@ class Transfers:
 
         self.outgoing = {peer: bind(ids, True) for peer, ids in part.send.items()}
         self.incoming = {peer: bind(ids, False) for peer, ids in part.recv.items()}
-        self.observed = np.empty(len(part.observed))
+        self.observed = np.empty(len(part.observed), traces.dtype)
         if self.observed.size:
             self.samples, self.collect = bind(part.observed, True, 1)
+
+    @staticmethod
+    def _read(buffer, host):
+        if hasattr(buffer, "gpudata"):
+            buffer.get(ary=host)
+        else:
+            # Reading Metal's shared buffer flushes the preceding gather.
+            np.copyto(host, buffer.get())
 
     def pack(self, peer, host):
         buffer, gather = self.outgoing[peer]
         gather()
-        buffer.get(ary=host.ravel())
+        self._read(buffer, host.ravel())
 
     def unpack(self, peer, host):
         buffer, scatter = self.incoming[peer]
@@ -41,13 +49,16 @@ class Transfers:
     def observe(self):
         if self.observed.size:
             self.collect()
-            self.samples.get(ary=self.observed)
+            self._read(self.samples, self.observed)
         return self.observed
 
 
 def bind_sources(backend, part, rhs):
     """Upload sparse lifts and delays once. Pass only scalars at each stage."""
     from scipy import sparse
+
+    from .native_ports import _lift, _row
+    from .plane_wave import _metal_incident
 
     sheets = []
     for ids, ref, matrix, delay, field in part.sheets:
@@ -59,6 +70,9 @@ def bind_sources(backend, part, rhs):
             matrix = (
                 sparse.diags(part.op.inverse[ids]) @ matrix @ polarisation
             ).tocsr()
+        if hasattr(backend, "kernel"):
+            sheets.append(_metal_incident(backend, ref, delay, matrix, ids, rhs))
+            continue
         value = backend.zeros(len(delay))
         # The planar source kernels also apply to a tetrahedral sheet after
         # the coordinator has folded each polarisation into the sparse lift.
@@ -83,26 +97,22 @@ def bind_sources(backend, part, rhs):
             value,
             rhs,
         )
-        sheets.append((incident, add))
+
+        def stage(time, incident=incident, add=add):
+            incident(time, 0.0)
+            add()
+
+        sheets.append(stage)
 
     loads = []
     for ids, weights, signal in part.loads:
-        lift = backend.ab_kernel(
-            "native_port_lift",
-            len(ids),
-            "PPPPdd",
-            backend.buffer(ids.astype(np.int32)),
-            backend.buffer(weights),
-            rhs,
-            0,
-        )
+        lift = _lift(backend, rhs, _row(ids, weights, part.op.size))
         loads.append((lift, signal))
 
     def inject(i, stage, time):
-        for incident, add in sheets:
-            incident(time, 0.0)
-            add()
+        for incident in sheets:
+            incident(time)
         for lift, signal in loads:
-            lift(signal[i, stage], 0.0)
+            lift(signal[i, stage])
 
     return inject

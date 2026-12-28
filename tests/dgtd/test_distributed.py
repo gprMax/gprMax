@@ -28,6 +28,8 @@ def test_partition_balanced_cuts_and_ties():
 
 def _device_options(dims):
     ids = os.environ.get("GPRMAX_DGTD_TEST_DEVICES")
+    if dims is not None and ids in ("metal", "metal64"):
+        return dict(metal=True, gpu_precision="double" if ids == "metal64" else "single")
     if dims is not None and ids:
         return dict(gpu=list(map(int, ids.split(","))), gpu_precision="double")
     return {}
@@ -138,14 +140,24 @@ def _run(output, dims, kind):
         ((2, 1, 1), "line2d"),
     ],
 )
-@pytest.mark.parametrize("cuda", [False, pytest.param(True, marks=pytest.mark.gpu)])
-def test_mpi_dgtd(tmp_path, dims, kind, cuda, request):
+@pytest.mark.parametrize(
+    "backend",
+    [
+        "cpu",
+        pytest.param("cuda", marks=pytest.mark.gpu),
+        pytest.param("metal", marks=pytest.mark.gpu),
+        pytest.param("metal64", marks=pytest.mark.gpu),
+    ],
+)
+def test_mpi_dgtd(tmp_path, dims, kind, backend, request):
     launcher = Path(sys.executable).parent / "mpiexec"
     executable = str(launcher) if launcher.is_file() else shutil.which("mpiexec")
     if not executable or find_spec("mpi4py") is None:
         pytest.skip("Requires mpi4py and mpiexec")
     if any(k in os.environ for k in ("OMPI_COMM_WORLD_SIZE", "PMI_SIZE", "PMIX_RANK")):
         pytest.skip("MPI launcher cannot run recursively")
+    if backend.startswith("metal"):
+        request.getfixturevalue("metal_dgtd_device")
     _run(tmp_path / "single", None, kind)
     size = int(np.prod(dims))
     cmd = [
@@ -160,9 +172,11 @@ def test_mpi_dgtd(tmp_path, dims, kind, cuda, request):
     ]
     env = os.environ.copy()
     devices = env.pop("GPRMAX_DGTD_TEST_DEVICES", None)
-    if cuda:
+    if backend == "cuda":
         device = request.getfixturevalue("gpu_device")
         env["GPRMAX_DGTD_TEST_DEVICES"] = devices or str(device)
+    elif backend.startswith("metal"):
+        env["GPRMAX_DGTD_TEST_DEVICES"] = backend
     project = Path(__file__).resolve().parents[2]
     env["PYTHONPATH"] = os.pathsep.join([str(project), env.get("PYTHONPATH", "")])
     env.setdefault("OMPI_MCA_rmaps_base_oversubscribe", "1")
@@ -181,7 +195,13 @@ def _compare(tmp_path, suffix, dims, kind, devices):
             assert par["study/resolved_case"][()] == base["study/resolved_case"][()]
         assert par.attrs["dt"] == base.attrs["dt"]
         meta = par["dgtd/mpi"]
-        if devices:
+        metal = devices == "metal"
+        if devices in ("metal", "metal64"):
+            assert par["dgtd"].attrs["backend"] == ("MPI+Metal" if metal else "MPI+Metal+OpenMP")
+            assert par["dgtd"].attrs["field_precision"] == ("single" if metal else "double")
+            assert par["dgtd/final_fields"].dtype == (np.float32 if metal else np.float64)
+            np.testing.assert_array_equal(meta.attrs["metal_device_ids"], np.zeros(size))
+        elif devices:
             assert par["dgtd"].attrs["backend"] == "MPI+CUDA"
             ids = list(map(int, devices.split(",")))
             np.testing.assert_array_equal(meta.attrs["cuda_device_ids"], np.resize(ids, size))
@@ -200,7 +220,8 @@ def _compare(tmp_path, suffix, dims, kind, devices):
                 local = touching & (meta["element_rank"][:] == rank)
                 scale = np.linalg.norm(expected[local])
                 assert scale > 0
-                assert np.linalg.norm(actual[local] - expected[local]) < 2e-12 * scale
+                tolerance = 3e-5 if metal else 2e-12
+                assert np.linalg.norm(actual[local] - expected[local]) < tolerance * scale
         channels = ["dgtd/final_fields", "rxs/rx1/Ez"]
         if kind != "line2d":
             channels.extend(["rxs/rx1/Iz" if kind == "plane2d" else "rxs/rx1/Ix",
@@ -210,6 +231,11 @@ def _compare(tmp_path, suffix, dims, kind, devices):
         for path in channels:
             signal = base[path][:]
             assert np.max(np.abs(signal)) > 0
+            if metal:
+                # Use each observable's own L2 scale, including weak radiated fields.
+                difference = par[path][:] - signal
+                assert np.linalg.norm(difference) < 5e-5 * np.linalg.norm(signal), path
+                continue
             atol = 2e-12 * np.max(np.abs(signal)) if devices else 0
             np.testing.assert_allclose(par[path][:], signal, rtol=2e-12, atol=atol)
 

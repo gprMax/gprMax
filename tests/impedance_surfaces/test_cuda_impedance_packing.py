@@ -262,3 +262,35 @@ def test_device_forcing_and_frozen_history(monkeypatch, request, backend, dtype)
     finally:
         context.pop()
         context.detach()
+
+
+@pytest.mark.gpu
+def test_metal_binary64_forcing_and_frozen_history(monkeypatch, metal_device):
+    """Check shared binary64 states against the independent scalar recurrence."""
+    from gprMax.updates.metal64 import Metal64
+
+    monkeypatch.setattr("gprMax.impedance_surfaces._cython_update", None)
+    rng = np.random.default_rng(180)
+    reference = _boundary(np.float64)
+    device = Metal64.standalone(None, metal_device)
+    nx, ny, nz = np.subtract(SHAPE, 1)
+    grid = SimpleNamespace(nx=nx, ny=ny, nz=nz, impedance_surfaces=deepcopy(reference))
+    device.allocate(grid)
+    host = SimpleNamespace()
+    for name in device.fields:
+        values = rng.normal(size=SHAPE)
+        getattr(grid, name)[:] = values
+        setattr(host, name, values)
+    device.bind_wall(grid)
+    wall = grid.impedance_surfaces
+    for _ in range(3):
+        forcing = rng.normal(size=2)
+        delta = rng.normal(size=reference.edge_count)
+        for boundary in (reference, wall):
+            boundary._pending_pml_rhs = forcing
+            boundary._pending_modal_delta = delta
+        reference.update(host)
+        device.wall.update()
+        np.testing.assert_allclose(grid.Ey, host.Ey, rtol=1e-13, atol=1e-13)
+        np.testing.assert_allclose(wall.state_y, reference.state_y, rtol=1e-13, atol=1e-13)
+        np.testing.assert_allclose(wall.state_p, reference.state_p, rtol=1e-13, atol=1e-13)

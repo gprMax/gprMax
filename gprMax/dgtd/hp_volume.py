@@ -1,4 +1,4 @@
-"""Packed CUDA fields and low-storage histories for mixed-degree tetrahedra."""
+"""Packed GPU fields and low-storage histories for mixed-degree tetrahedra."""
 
 import numpy as np
 
@@ -94,7 +94,7 @@ class PackedStages:
         for block in hp.blocks:
             ids, B, R = block.cells, block.B, block.R
             if count + B.size + R.size > np.iinfo(np.int32).max:
-                raise ValueError("DGTD hp transfer table exceeds CUDA index range")
+                raise ValueError("DGTD hp transfer table exceeds the GPU index range")
             rules[ids, 2] = count
             rules[ids, 3] = count + B.size
             if R.ndim == 3:
@@ -105,7 +105,7 @@ class PackedStages:
         self.size = int(hp.offsets[-1]) * 6
         self.full = op.size
         self.tables = (n, backend.buffer(rules), backend.buffer(np.concatenate(tables)), state)
-        self.table_bytes = rules.nbytes + 8 * count
+        self.table_bytes = rules.nbytes + state.dtype.itemsize * count
         self.rhs = rhs
 
     def _update(self, elements, first, second):

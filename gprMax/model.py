@@ -887,7 +887,7 @@ class Model:
                 backend = "MPI+OpenMP"
                 layout = f"{np.prod(config.sim_config.mpi)} MPI rank(s) and {config.get_model_config().ompthreads} thread(s) per rank"
             else:
-                backend = "OpenMP"
+                backend = "Metal+OpenMP" if config.sim_config.general.get("metal_fp64") else "OpenMP"
                 layout = f"{config.get_model_config().ompthreads} thread(s)"
             logger.basic(
                 f"Model {config.sim_config.current_model + 1}/{config.sim_config.model_end} "

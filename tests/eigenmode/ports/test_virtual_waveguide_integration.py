@@ -20,6 +20,7 @@ import numpy as np
 import pytest
 
 import gprMax
+from tests.updates.test_hard_source_timing_solve import backend_options
 
 
 def _uniform_waveguide_scene(normal_axis, direction):
@@ -151,48 +152,25 @@ def test_virtual_waveguide_supports_two_simultaneous_modes_on_one_aperture(tmp_p
 
 @pytest.mark.integration
 @pytest.mark.gpu
-def test_cuda_multimode_virtual_waveguide_matches_cpu(tmp_path, gpu_device):
+@pytest.mark.parametrize("backend", ["cuda", "opencl", "metal"])
+def test_device_multimode_virtual_waveguide_matches_cpu(tmp_path, request, backend):
+    options = backend_options(request, backend, "single")
     paths = {}
-    for name, gpu in (("cpu", None), ("cuda", [gpu_device])):
+    for name, kwargs in (("cpu", {}), (backend, options)):
         outputfile = tmp_path / f"virtual_multimode_{name}"
         gprMax.run(
             scenes=[_multimode_virtual_waveguide_scene()],
             outputfile=outputfile,
-            gpu=gpu,
             hide_progress_bars=True,
             log_level=30,
+            **kwargs,
         )
         paths[name] = outputfile.with_suffix(".h5")
 
-    with h5py.File(paths["cpu"], "r") as cpu, h5py.File(paths["cuda"], "r") as cuda:
+    with h5py.File(paths["cpu"], "r") as cpu, h5py.File(paths[backend], "r") as device:
         for dataset in ("incident", "outgoing"):
             np.testing.assert_allclose(
-                cuda[f"eigenmode_ports/port1/{dataset}"][...],
-                cpu[f"eigenmode_ports/port1/{dataset}"][...],
-                rtol=3e-5,
-                atol=1e-7,
-            )
-
-
-@pytest.mark.integration
-@pytest.mark.gpu
-def test_opencl_multimode_virtual_waveguide_matches_cpu(tmp_path, opencl_device):
-    paths = {}
-    for name, opencl in (("cpu", None), ("opencl", [opencl_device])):
-        outputfile = tmp_path / f"virtual_multimode_{name}"
-        gprMax.run(
-            scenes=[_multimode_virtual_waveguide_scene()],
-            outputfile=outputfile,
-            opencl=opencl,
-            hide_progress_bars=True,
-            log_level=30,
-        )
-        paths[name] = outputfile.with_suffix(".h5")
-
-    with h5py.File(paths["cpu"], "r") as cpu, h5py.File(paths["opencl"], "r") as opencl:
-        for dataset in ("incident", "outgoing"):
-            np.testing.assert_allclose(
-                opencl[f"eigenmode_ports/port1/{dataset}"][...],
+                device[f"eigenmode_ports/port1/{dataset}"][...],
                 cpu[f"eigenmode_ports/port1/{dataset}"][...],
                 rtol=3e-5,
                 atol=1e-7,

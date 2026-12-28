@@ -1,12 +1,13 @@
 """Numerical comparisons for the resident DGTD diagnostics and far fields."""
 
+import weakref
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 import gprMax as g
-from gprMax.dgtd.metal import Metal
+from gprMax.dgtd.metal import Metal, _Field
 from gprMax.dgtd.metal_observations import SurfaceSpectrum
 from gprMax.dgtd.native_ntff import NativeNTFF
 from gprMax.dgtd.native_ports import _History
@@ -18,6 +19,27 @@ from tests.dgtd.test_curved_maxwell import _mesh
 from tests.dgtd.test_dgtd_native_ntff import cube
 
 pytestmark = [pytest.mark.gpu, pytest.mark.integration]
+
+
+def test_metal_numpy_slice_retains_shared_allocation():
+    """The contents pointer alone does not retain the underlying Metal object."""
+    values = np.arange(12, dtype=np.float64)
+
+    class Buffer:
+        def contents(self):
+            return SimpleNamespace(as_buffer=lambda size: memoryview(values).cast("B")[:size])
+
+    backend = SimpleNamespace(submit=lambda: None, queue=SimpleNamespace(synchronise=lambda: None))
+    field = _Field(backend, Buffer(), (4, 3), dtype=values.dtype)
+    owner = weakref.ref(field.buffer)
+    column = field[1:3].get()[:, 1]
+    del field
+    assert owner() is not None
+    np.testing.assert_array_equal(column, [4, 7])
+    column[0] = -2
+    assert values[4] == -2
+    del column
+    assert owner() is None
 
 
 @pytest.mark.parametrize("indicator", ["gradient", "divergence"])
@@ -152,8 +174,24 @@ def test_metal_radiation_tiles(metal_dgtd_device):
         wave_speed=monitor.speed,
         impedance=monitor.impedance,
     )
+    monitor.total.capacity = 1089
+    norms, first = monitor.total.norms(monitor)
+    assert first
+    currents = cpu.monitors["s"].currents()
+    for j, v in enumerate((currents.electric_current, currents.magnetic_current)):
+        reference = np.sqrt((abs(v)**2 * currents.area_weights[:, None]).sum(axis=(1, 2)))
+        np.testing.assert_allclose(norms[:, j, 0], reference, rtol=3e-6)
+    repeated, first = monitor.total.norms(monitor)
+    assert not first
+    np.testing.assert_array_equal(repeated[:, :, 2], 0)
     actual = monitor.total.evaluate(monitor, rays)
     np.testing.assert_allclose(actual, expected, atol=5e-6 * np.abs(expected).max(), rtol=5e-6)
+    # A sign reversal has identical magnitude and a nonzero complex change.
+    monitor.total.sums.set(-monitor.total.sums.get())
+    monitor.total.cached = None
+    changed, first = monitor.total.norms(monitor)
+    assert not first
+    np.testing.assert_allclose(changed[:, :, 2], 2 * norms[:, :, 0], rtol=3e-6)
 
 
 @pytest.mark.parametrize("family,extension", [("TM", ".h5"), ("TE", ".vtkhdf")])
@@ -194,3 +232,32 @@ def test_metal_planar_snapshot(tmp_path, metal_dgtd_device, monkeypatch, family,
             if extension == ".vtkhdf":
                 image = image.T
             np.testing.assert_allclose(image, expected[..., None], atol=1e-6)
+
+
+def test_metal_resident_terminal_and_validity(metal_dgtd_device, monkeypatch):
+    from gprMax.dgtd.convergence import terminal_spectrum
+    from gprMax.dgtd.metal_observations import finite
+
+    b = Metal.standalone(_mesh(1, 2), metal_dgtd_device)
+    x, drive = np.random.default_rng(23).normal(size=(2, 16750)).astype(np.float32)
+    drive[:20] = np.nan
+    v = _History(b, b.zeros(1), len(x))
+    v.history.set(x)
+    monkeypatch.setattr(v.history, "get", lambda: pytest.fail("Full history readback"))
+    assert finite(b, [v.history])
+    assert not finite(b, [v.history, None, b.buffer(drive)])
+    f, dt = np.linspace(0, 1e9, 7), 0.13e-9
+    for resistance, tl in ((50.0, True), (10.0, False), (0.0, False)):
+        port = SimpleNamespace(
+            projection=v, R=resistance, tl=tl, voltage=lambda t: 1.0,
+            free=v, beta=3.0, drive_derivatives=drive,
+        )
+        current = (
+            ((2 if tl else 1) - x) / resistance
+            if resistance else np.nan_to_num((drive - x) / 3)
+        )
+        got = terminal_spectrum(port, f, dt, 10, len(x))
+        expected = engineering_dft(
+            np.column_stack((x, current))[10:].astype(float), f, dt, time_offset=10 * dt
+        )
+        np.testing.assert_allclose(got, expected, atol=1e-14, rtol=3e-6)

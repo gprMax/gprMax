@@ -1,4 +1,4 @@
-"""End-to-end tests of hp tetrahedra, including mixed storage and CUDA."""
+"""End-to-end tests of hp tetrahedra, including mixed storage, CUDA and Metal."""
 
 from importlib.util import find_spec
 
@@ -13,7 +13,7 @@ pytestmark = pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh
 
 
 def _run(
-    path, method, order, orders, *, precision="native", gpu=None, debye=False, wall=False,
+    path, method, order, orders, *, precision="native", gpu=None, metal=None, debye=False, wall=False,
     iterations=40,
 ):
     scene = g.Scene()
@@ -40,7 +40,10 @@ def _run(
         domain.add(g.Box(p1=(0, 0, 0), p2=(0.03, 0.05, 0.06), material_id="soil"))
     domain.add(g.HertzianDipole(p1=(0.026, 0.022, 0.022), polarisation="z", waveform_id="drive"))
     domain.add(g.Rx(p1=(0.032, 0.026, 0.022), outputs=["Ez"]))
-    g.run(scenes=[scene], outputfile=path, gpu=gpu, hide_progress_bars=True, log_level=40)
+    g.run(
+        scenes=[scene], outputfile=path, gpu=gpu, metal=metal, hide_progress_bars=True,
+        gpu_precision="single" if metal else "double", log_level=40,
+    )
     with h5py.File(path.with_suffix(".h5")) as h:
         dg = h["dgtd"]
         fields = dg["final_fields"][:].reshape(-1, (order + 1) * (order + 2) * (order + 3) // 6, 6)
@@ -63,12 +66,13 @@ def _run(
             assert hp.attrs["full_dofs"] == fields.size
             assert hp.attrs["active_dofs"] == 6 * hp["node_offsets"][-1]
             assert hp.attrs["dof_ratio"] < 1
-            if gpu and precision == "native" and not wall:
+            if (gpu or metal) and precision == "native" and not wall:
                 assert hp.attrs["storage"] == "compact"
                 assert hp.attrs["maxwell_table_bytes"] > hp.attrs["transfer_bytes"]
+                itemsize = 4 if metal else 8
                 vectors = 3 if method == "rk4" else 6
-                assert hp.attrs["volume_bytes"] == 8 * vectors * hp.attrs["active_dofs"]
-                assert hp.attrs["full_volume_bytes"] == 8 * vectors * fields.size
+                assert hp.attrs["volume_bytes"] == itemsize * vectors * hp.attrs["active_dofs"]
+                assert hp.attrs["full_volume_bytes"] == itemsize * vectors * fields.size
                 if method != "rk4":
                     assert hp.attrs["tier_bytes"] > 0
                     assert hp.attrs["register_bytes"] >= 0
@@ -86,7 +90,7 @@ def _run(
                     values = fields[degrees == p]
                     defect = np.linalg.norm(values - B @ (R @ values))
                     assert defect < np.linalg.norm(fields) * (
-                        2e-6 if precision == "mixed" else 1e-12
+                        2e-6 if metal or precision == "mixed" else 1e-12
                     )
             if orders is _split:
                 np.testing.assert_array_equal(np.unique(degrees), [1, 2])
@@ -237,3 +241,31 @@ def test_step_section_scan_keeps_hp_map(tmp_path):
         np.testing.assert_array_equal(np.unique(a["hp/orders"][:]), [2, 3])
         np.testing.assert_array_equal(a["hp/orders"][:], b["hp/orders"][:])
         assert np.any(first["rxs/rx1/Ez"][:] != second["rxs/rx1/Ez"][:])
+
+
+@pytest.mark.gpu
+@pytest.mark.integration
+@pytest.mark.parametrize("method,wall", [("rk4", False), ("lts-ab3", False), ("lts-ab3", True)])
+def test_hp_volume_metal(tmp_path, metal_dgtd_device, method, wall):
+    """Exercise compact dispersive loads and the expanded dynamic wall path."""
+    options = dict(debye=True, wall=wall)
+    dt, fields, trace = _run(tmp_path / "cpu", method, 2, _split, **options)
+    h, actual, samples = _run(tmp_path / "metal", method, 2, _split, metal=True, **options)
+    assert dt == h
+    for expected, got in ((fields, actual), (trace, samples)):
+        assert np.linalg.norm(got - expected) < 2e-5 * np.linalg.norm(expected)
+
+
+@pytest.mark.gpu
+@pytest.mark.integration
+@pytest.mark.parametrize("method", ["rk4", "lts-ab3"])
+def test_hp_mixed_direct_metal(tmp_path, metal_dgtd_device, method):
+    """Use FP32 on both sides of a degree and time-tier change."""
+    options = dict(precision="mixed")
+    dt, fields, trace = _run(tmp_path / "cpu", method, 2, _split, **options)
+    h, actual, samples = _run(tmp_path / "metal", method, 2, _split, metal=True, **options)
+    assert dt == h
+    with h5py.File(tmp_path / "metal.h5") as f:
+        assert f["dgtd"].attrs["mixed_operator_buffer"] == "none"
+    for expected, got in ((fields, actual), (trace, samples)):
+        assert np.linalg.norm(got - expected) < 2e-6 * np.linalg.norm(expected)

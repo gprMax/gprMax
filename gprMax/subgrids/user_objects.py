@@ -238,8 +238,10 @@ class SubGridHSG(SubGridBase):
             step. Must be an odd integer. Defaults to 3. ``ratio=1`` selects an
             equal-resolution embedded region: field values are transferred
             directly, without temporal or spatial interpolation, filtering, or a
-            subgrid-boundary PML. It inherits the precision of the main CPU or
-            CUDA grid.
+            subgrid-boundary PML. It inherits the precision of the main CPU,
+            CUDA or Metal grid. Refining interfaces use double precision on CPU
+            and CUDA. Metal supports native single precision or hybrid double
+            precision with OpenMP interface updates.
         id (str): Required nonempty string identifier, unique within the Scene.
             Path separators, NUL, '.' and '..' are not allowed.
         is_os_sep (int): Number of main grid cells between the Inner Surface and
@@ -253,7 +255,7 @@ class SubGridHSG(SubGridBase):
         subgrid_pml_thickness (int): Thickness of the PML on each of the 6 sides
             of the sub-grid. Defaults to 6. Ignored when ``ratio=1``.
         interpolation (int): Degree of the interpolation scheme used for spatial
-            interpolation of the fields at the Inner Surface on CPU and CUDA.
+            interpolation of the fields at the Inner Surface on CPU, CUDA and Metal.
             FITPACK spline degrees 1–5 are supported when each coarse precursor
             axis has more samples than the degree. Defaults to linear (1), the
             standard HSG choice. Higher degrees are experimental; matching the CPU
@@ -317,6 +319,10 @@ class SubGridHSG(SubGridBase):
             from gprMax.subgrids.cuda_subgrid_hsg import CUDASubGridHSG
 
             sg = CUDASubGridHSG(**self.kwargs)
+        elif config.sim_config.general["solver"] == "metal":
+            from .metal_hsg import MetalSubGridHSG
+
+            sg = MetalSubGridHSG(**self.kwargs)
         else:
             sg = SubGridHSGUser(**self.kwargs)
         self.setup(sg, model)

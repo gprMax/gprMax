@@ -27,8 +27,7 @@ def sync_for_check(updates, start, stop):
     grid = updates.grid
     metal = config.sim_config.general["solver"] == "metal"
     cuda = config.sim_config.general["solver"] == "cuda"
-    if metal:
-        updates.cmdqueue.synchronise()
+    hybrid = getattr(updates, "hybrid", None) is not None
 
     def view(array, shape):
         if not metal:
@@ -39,12 +38,20 @@ def sync_for_check(updates, start, stop):
     def read(array):
         return array if metal else array.get()
 
-    if cuda:
-        from .convergence_cuda import CUDAConvergence
-
+    if cuda or metal or hybrid:
         if not hasattr(updates, "convergence_reduction"):
-            updates.convergence_reduction = CUDAConvergence(updates)
+            if metal or hybrid:
+                from .convergence_metal import MetalConvergence
+
+                updates.convergence_reduction = MetalConvergence(updates)
+            else:
+                from .convergence_cuda import CUDAConvergence
+
+                updates.convergence_reduction = CUDAConvergence(updates)
         grid.convergence.device_checkpoint = updates.convergence_reduction()
+        if hybrid:
+            # The CPU already owns all receiver, terminal and NTFF arrays.
+            return
     else:
         guides = getattr(grid, "virtual_waveguides", ())
         for owner in (updates, *(getattr(guide, "aux_updates", None) for guide in guides)):
@@ -58,7 +65,7 @@ def sync_for_check(updates, start, stop):
                 target[...] = read(view(device, target.shape))
         sync_plane_waves(grid, metal)
     if getattr(grid, "ntff_monitors", ()):
-        if cuda and updates.convergence_reduction.surfaces is not None:
+        if (cuda or metal) and updates.convergence_reduction.surfaces is not None:
             grid.convergence.ports.device_norms = updates.convergence_reduction.surfaces()
         else:
             from .convergence_surfaces import sync_surface_dfts

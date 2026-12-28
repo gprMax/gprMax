@@ -463,7 +463,7 @@ EigenmodePort arguments
      - One modal solve frequency, an increasing sequence of positive finite frequencies, or automatic candidate selection.
    * - ``mode_solver``
      - ``"cpu"``
-     - Choose ``"cuda"`` for the scalar or full-vector aperture eigensolve. This includes extra solves requested by :doc:`eigenmode_tracking`. See :ref:`eigenmode-port-cuda`.
+     - Choose ``"cuda"`` or ``"metal"`` for the scalar or full-vector aperture eigensolve. This includes extra solves requested by :doc:`eigenmode_tracking`. See :ref:`eigenmode-port-cuda`.
    * - ``plot_fields``
      - ``None``
      - ``True`` forces modal-field PNGs, ``False`` suppresses them. ``None`` enables them only in geometry-only runs.
@@ -679,9 +679,13 @@ network cannot span different grids because its band and normalization are
 local to the owning grid. Results appear under
 ``/subgrids/<subgrid ID>/eigenmode_ports/portN`` with fine ``dx_dy_dz`` and
 ``dt`` metadata; the CSV ends in ``_<subgrid ID>_sparameters.csv``.
-Direct HSG ports and their optional matched guides use the CPU or CUDA update
-cycle and do not support MPI. CUDA auxiliary guides share their owner's device
-context and local timestep; their fields remain on the device during updates.
+Direct HSG ports and their optional matched guides support CPU, CUDA and
+Metal execution without MPI. GPU auxiliary guides share their owner's
+device and local time step. Their fields stay on the device during updates.
+For Apple Metal, use ``subgrid=True, metal=True, gpu_precision="single"``
+in ``g.run`` to run both grids and their HSG interface in native single
+precision. With ``gpu_precision="double"``, the hybrid solver shares the
+Yee fields with OpenMP, which handles the HSG interface.
 See :doc:`input_api` for subgrid construction.
 
 Supported configurations
@@ -692,7 +696,7 @@ OpenCL and Metal, including 2D TE/TM. On a domain-decomposed main grid,
 use MPI with the CPU solver. Three limits affect the choice of model.
 
 * **HSG subgrids.** Keep the entire port network in one grid. Direct
-  subgrid ports and their matched guides require CPU or CUDA and cannot
+  subgrid ports and their matched guides require CPU, CUDA or Metal and cannot
   run with MPI.
 * **Impedance walls.** Matched SIBC ports require an internal plane on the
   CPU, CUDA or Metal main grid without MPI. Include the lossy walls
@@ -705,11 +709,11 @@ use MPI with the CPU solver. Three limits affect the choice of model.
 
 .. _eigenmode-port-cuda:
 
-CUDA aperture solves and time stepping
+GPU aperture solves and time stepping
 --------------------------------------
 
-There are two independent choices. To solve the modes on CUDA, add
-``mode_solver="cuda"`` to each ``EigenmodePort`` that should use the GPU.
+To solve modes on a GPU, add ``mode_solver="metal"`` or
+``mode_solver="cuda"`` to each ``EigenmodePort`` that should use it.
 For example, the driven line port in the straight guide can use
 
 .. code-block:: python
@@ -720,17 +724,24 @@ For example, the driven line port in the straight guide can use
        anchors="auto", matched=True, mode_solver="cuda",
    ))
 
-The default is ``mode_solver="cpu"``. The CUDA option uses the same
-Yee cross section and boundary conditions at every anchor. It supports
+The default is ``mode_solver="cpu"``. Both GPU solvers use the same
+Yee cross section and boundary conditions at every anchor. They support
 scalar TE and TM lines and full-vector ports. SciPy factors the shifted
 matrix on the CPU. The GPU applies the factors and builds the search
 basis. Small projected eigensystems, residual checks and branch selection
 run on the CPU. A request for nearly the entire spectrum can use a dense
 CPU solve. Small apertures can be faster on the CPU. See
-:ref:`dgtd-cuda-modes` for CUDA requirements and device selection.
+:ref:`dgtd-cuda-modes` for Metal and CUDA requirements, precision and device selection.
 
-To advance the fields on CUDA, pass ``gpu=[0]`` to ``g.run``. CUDA combines
-the broadband profiles in one source launch per active electric or
+To advance the fields on Apple Metal, pass ``metal=True`` to ``g.run``.
+The default ``gpu_precision="single"`` uses native Metal arithmetic.
+With ``gpu_precision="double"`` the GPU uses software binary64 arithmetic
+for modal TF/SF injection, impedance-wall source terms, field projection and
+the DFT. The CPU and GPU share the field arrays. Guide coupling uses the
+CPU implementation. This option can be slower than CPU double precision.
+
+To advance the fields on CUDA, pass ``gpu=[0]``. CUDA and native Metal
+combine the broadband profiles in one source launch per active electric or
 magnetic update at each source. Long records transfer consecutive blocks
 of envelope samples as the pulse advances, keeping GPU storage bounded.
 The aperture DFT accumulates on the device. Both optimizations apply

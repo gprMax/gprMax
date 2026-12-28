@@ -159,11 +159,14 @@ def _advance(backend, op, medium, children, pml, h5):
     mixed_fields = None
     compact = layout = packed = None
     hp = getattr(op, "hp", None)
-    cuda_hp = (
-        hp is not None and (hp.active or hp.storage == "compact") and isinstance(backend, CUDA)
-        and not op.history_size and not mixed_mode(op)
+    gpu_hp = (
+        hp is not None
+        and (hp.active or hp.storage == "compact")
+        and not isinstance(backend, OpenMP)
+        and not op.history_size
+        and not mixed_mode(op)
     )
-    if cuda_hp and hp.storage == "compact":
+    if gpu_hp and hp.storage == "compact":
         from .hp_maxwell import CompactMaxwell
         from .hp_volume import PackedVolume
 
@@ -175,7 +178,7 @@ def _advance(backend, op, medium, children, pml, h5):
         from .precision import mixed_volume
 
         state, rk, mixed_fields = mixed_volume(backend, op, medium, children, pml, rhs, h5)
-    elif cuda_hp and layout is None:
+    elif gpu_hp and layout is None:
         from .hp_volume import PackedStages
 
         state = backend.zeros(op.size)
@@ -184,7 +187,7 @@ def _advance(backend, op, medium, children, pml, h5):
     else:
         state, residual = backend.zeros(size), backend.zeros(size)
         rk = backend.integrator(state, residual, rhs)
-    if hp is not None and hp.active and not cuda_hp:
+    if hp is not None and hp.active and not gpu_hp:
         from .hp import bind_projection
 
         project = bind_projection(backend, op, rhs, 6)
@@ -294,18 +297,19 @@ def _advance(backend, op, medium, children, pml, h5):
         h5["dgtd"].create_dataset("element_time_stride", data=plan.strides, compression="gzip")
         slow = int(np.count_nonzero(plan.strides > 1))
         h5["dgtd"].attrs["slow_tetrahedra"] = slow
-    if cuda_hp and h5 is not None and "dgtd/hp" in h5:
+    if gpu_hp and h5 is not None and "dgtd/hp" in h5:
         # Volume vectors only. Account separately for geometry, face and
         # transfer tables. ADE, PML and tier registers depend on the case.
         histories, vectors = (3, 3) if plan else (1, 2)
+        itemsize = state.dtype.itemsize
         store = compact if compact is not None else packed
         h5["dgtd/hp"].attrs.update(
             history_storage="compact",
-            history_bytes=8 * histories * store.size,
-            full_history_bytes=8 * histories * op.size,
+            history_bytes=itemsize * histories * store.size,
+            full_history_bytes=itemsize * histories * op.size,
             transfer_bytes=compact.transfer_bytes if compact is not None else packed.table_bytes,
-            volume_bytes=8 * (vectors * size + histories * store.size),
-            full_volume_bytes=8 * (vectors + histories) * op.size,
+            volume_bytes=itemsize * (vectors * size + histories * store.size),
+            full_volume_bytes=itemsize * (vectors + histories) * op.size,
         )
         if compact is not None:
             h5["dgtd/hp"].attrs["maxwell_table_bytes"] = compact.table_bytes
@@ -341,7 +345,8 @@ def _advance(backend, op, medium, children, pml, h5):
     graph = None
     # Recording a sample can set a pending current. Keep hard constraints,
     # networks, time-dependent sheets and TF/SF on direct dispatch here.
-    try_graph = (isinstance(backend, CUDA) and backend.graph_driver is not None
+    indirect = getattr(backend, "indirect", False)
+    try_graph = ((indirect or (isinstance(backend, CUDA) and backend.graph_driver is not None))
                  and not (ports.modal or ports.networks or ports.hard or incident)
                  and (not plan or plan.steps <= 64))
 
@@ -394,7 +399,10 @@ def _advance(backend, op, medium, children, pml, h5):
                 break
             rk_time = time
             if try_graph and (not plan or stepper.started):
-                from .cuda_graph import driven
+                if indirect:
+                    from .metal_graph import driven
+                else:
+                    from .cuda_graph import driven
 
                 try_graph = False
                 first = i
@@ -408,10 +416,13 @@ def _advance(backend, op, medium, children, pml, h5):
                 graph()
             if submit is not None and (i + 1) % 8 == 0:
                 submit()
-    if graph is not None:
+    if graph is not None and not indirect:
         graph.close()
-    if pilot is not None and isinstance(backend, CUDA):
-        from .cuda_observations import finite
+    if pilot is not None and (isinstance(backend, CUDA) or hasattr(fields, "bind_pilot")):
+        if isinstance(backend, CUDA):
+            from .cuda_observations import finite
+        else:
+            from .metal_observations import finite
 
         if not finite(backend, [fields]):
             raise FloatingPointError("Nonfinite field in standalone DGTD solution")
@@ -457,24 +468,36 @@ def _advance(backend, op, medium, children, pml, h5):
 def _solve(op, medium, children, pml, h5, model_config, solver, *, advance=None):
     advance = _advance if advance is None else advance
     if mixed_mode(op):
-        if solver not in ("cpu", "cuda"):
-            raise ValueError("Mixed DGTD precision requires CPU or CUDA")
+        if solver not in ("cpu", "cuda", "metal"):
+            raise ValueError("Mixed DGTD precision requires CPU, CUDA or Metal")
         if h5 is not None and "dgtd" in h5:
             h5["dgtd"].attrs.update(
                 field_precision="single", precision="mixed", operator_precision="double"
             )
-    if solver == "cpu":
+    hybrid = solver == "cpu" and config.sim_config.general.get("metal_fp64")
+    if solver == "cpu" and not hybrid:
         threads = model_config.ompthreads or set_omp_threads()
         if h5 is not None:
             logger.info("DGTD OpenMP threads per process, %d", threads)
         advance(OpenMP(threads), op, medium, children, pml, h5)
         return
-    if solver == "metal":
+    if solver == "metal" or hybrid:
         from .metal import Metal
 
         backend = Metal.standalone(op, model_config.device["dev"])
         try:
-            advance(backend, op, medium, children, pml, h5)
+            if mixed_mode(op) or hybrid:
+                from .metal_mixed import HybridMetal, MixedMetal
+
+                kind = MixedMetal if mixed_mode(op) else HybridMetal
+                shared = kind(backend, model_config.ompthreads or set_omp_threads())
+                if h5 is not None and "dgtd" in h5:
+                    h5["dgtd"].attrs.update(
+                        backend="Metal+OpenMP", operator_arithmetic="software binary64 + CPU FP64"
+                    )
+                advance(shared, op, medium, children, pml, h5)
+            else:
+                advance(backend, op, medium, children, pml, h5)
         finally:
             backend.queue.drain()
             backend._mapped.clear()
@@ -552,14 +575,14 @@ def _prepare(spec, materials, children, *, cached_mesh=None, targets=None, pilot
         calibrated = spec.hp_refinement.cost_profile is not None
         if calibrated and not _compact_eligible(op, medium, children):
             raise ValueError(
-                "DGTD hp cost_profile requires compact CUDA-compatible physics and output"
+                "DGTD hp cost_profile requires compact GPU-compatible physics and output"
             )
         hp = configure(op, children, pml.elements, pilot=pilot, pml=pml)
         # The LTS profile measures compact Maxwell and tier kernels even
         # when all cells happen to receive the ceiling degree.
         if (
             (hp.active or (calibrated and spec.time_integrator == "lts-ab3"))
-            and config.sim_config.general["solver"] == "cuda"
+            and config.sim_config.general["solver"] in ("cuda", "metal")
             and (calibrated or _compact_eligible(op, medium, children))
         ):
             hp.storage = "compact"
@@ -686,15 +709,14 @@ def run_domain(scene, model_config, cached_mesh=None, *, mpi_comm=None):
         mode=mode,
     )
     advance = None
-    if solver == "metal" and spec.order > 4:
-        raise ValueError("DGTD field orders above P4 require CPU or CUDA")
-    if spec.hp_refinement is not None and (mpi_comm is not None or solver == "metal"):
-        raise ValueError("DGTD hp refinement requires single-process CPU or CUDA")
+    if spec.hp_refinement is not None and mpi_comm is not None:
+        raise ValueError("DGTD hp refinement requires a single process")
     if mpi_comm is not None:
         from .distributed import distributed_advance
 
         advance = distributed_advance(mpi_comm, spec, children, region.solver)
-    if region.solver._device not in ("auto", solver):
+    selected = "metal" if config.sim_config.general.get("metal_fp64") else solver
+    if region.solver._device not in ("auto", selected):
         raise ValueError("DGTDSolver backend conflicts with the gprMax.run device selection")
     medium = SimpleNamespace(
         materials=[],

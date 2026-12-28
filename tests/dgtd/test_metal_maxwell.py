@@ -29,7 +29,7 @@ def test_metal_curved_tiers(metal_dgtd_device, order, geometry, centered):
 
 
 @pytest.mark.parametrize("boundary", ["pec", "pmc"])
-@pytest.mark.parametrize("order", [1, 2, 3, 4])
+@pytest.mark.parametrize("order", [1, 2, 3, 4, 5, 6])
 def test_metal_affine_flux_dissipates_jump_energy(metal_dgtd_device, boundary, order):
     """An upwind jump dissipates energy, even with ideal exterior reflectors."""
     op = _two_tets(order, boundary)
@@ -41,7 +41,11 @@ def test_metal_affine_flux_dissipates_jump_energy(metal_dgtd_device, boundary, o
     rhs = backend.zeros(op.size)
     backend.maxwell(op, backend.buffer(initial), backend.zeros(1), None, rhs)()
     rate = rhs.get().reshape(op.k, op.n, 6)
-    np.testing.assert_allclose(rate.ravel(), expected, rtol=1e-5, atol=1e-5)
+    # P5/P6 lifted fluxes can cancel to zero even with rates of order 1e3.
+    # Bound both the relative norm and the residual at those individual nodes.
+    atol = 1e-5 if order <= 4 else 2 * np.finfo(np.float32).eps * np.max(abs(expected))
+    np.testing.assert_allclose(rate.ravel(), expected, rtol=1e-5, atol=atol)
+    assert np.linalg.norm(rate.ravel() - expected) < 1e-6 * np.linalg.norm(expected)
     # The mesh has unit Jacobians, permittivities and permeabilities.
     energy_rate = np.sum(initial.reshape(rate.shape) * (op.ref.mass @ rate))
     assert energy_rate < 0

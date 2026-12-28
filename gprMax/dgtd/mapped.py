@@ -79,8 +79,9 @@ class MappedMaxwell:
             self.fused = backend.fused_affine(op)
             if self.fused:
                 return
+            medium = getattr(op, "face_medium", op.medium)
             self.nodes, self.plus, self.medium, self.wall, self.faces, self.inverse = map(
-                upload, (op.ref.faces, op.plus, op.medium, op.wall, op.faces, op.inverse)
+                upload, (op.ref.faces, op.plus, medium, op.wall, op.faces, op.inverse)
             )
             return
         self.centered = np.all((op.wall[c.ids, :, 0] < 0) | (op.plus[c.ids, :, 0] <= -3))
@@ -114,7 +115,7 @@ class MappedMaxwell:
             group = np.arange(op.k, dtype=np.int32)
         if op.curved is None:
             if self.fused:
-                return self.fused(group, fields, rhs)
+                return self.fused(group, fields, rhs, trace, storage, dt, history)
             affine, rows = group, ()
         else:
             rows = op.curved.lookup[group]

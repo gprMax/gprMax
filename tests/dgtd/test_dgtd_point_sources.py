@@ -447,7 +447,7 @@ def test_coupled_native_dipole_scan(tmp_path):
 @requires_gmsh
 @pytest.mark.integration
 @pytest.mark.gpu
-@pytest.mark.parametrize("backend", ["cuda", "cuda-direct", "metal"])
+@pytest.mark.parametrize("backend", ["cuda", "cuda-direct", "metal", "metal-verlet"])
 def test_coupled_mixed_dipoles_device_parity(tmp_path, backend, request, monkeypatch):
     if backend.startswith("cuda"):
         from gprMax.dgtd import cuda_graph
@@ -467,7 +467,7 @@ def test_coupled_mixed_dipoles_device_parity(tmp_path, backend, request, monkeyp
         request.getfixturevalue("metal_dgtd_device")
         options = dict(metal=True, gpu_precision="single")
     for name, settings in [("cpu", {}), (backend, options)]:
-        scene, region = _coupled("verlet" if backend == "cuda-direct" else "lts-verlet")
+        scene, region = _coupled("verlet" if backend in ("cuda-direct", "metal-verlet") else "lts-verlet")
         region.add(g.HertzianDipole((0.057, 0.062, 0.059), "y", "pulse"))
         region.add(g.MagneticDipole((0.062, 0.058, 0.061), "x", "pulse"))
         region.add(g.Rx((0.06, 0.063, 0.064), outputs=["Ey", "Hx"]))
@@ -481,7 +481,30 @@ def test_coupled_mixed_dipoles_device_parity(tmp_path, backend, request, monkeyp
                 expected = cpu[path][component][:]
                 actual = gpu[path][component][:]
                 assert np.any(expected)
-                tolerance = 1e-4 if backend == "metal" else 1e-9
+                tolerance = 1e-4 if backend.startswith("metal") else 1e-9
                 np.testing.assert_allclose(
                     actual, expected, atol=tolerance * max(abs(expected)), rtol=0
                 )
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("method", ["rk4", "ab3", "lts-ab3"])
+def test_sparse_drives_and_metal_replay(tmp_path, metal_dgtd_device, method, monkeypatch):
+    """Cross a drive-table refill with two independently gated dipoles."""
+    from gprMax.dgtd.metal import Metal
+    from gprMax.dgtd.metal_graph import DriveTable
+
+    load = DriveTable.load
+    refills = []
+
+    def record(table):
+        if table.index % table.capacity == 0:
+            refills.append(table.index)
+        load(table)
+
+    monkeypatch.setattr(DriveTable, "load", record)
+    backend = Metal.standalone(_box(), metal_dgtd_device)
+    ref = _cavity(OpenMP(1), method, tmp_path / "cpu.h5")
+    actual = _cavity(backend, method, tmp_path / "metal.h5")
+    assert len(refills) >= 2
+    np.testing.assert_allclose(actual, ref, rtol=1e-4, atol=1e-5 * abs(ref).max())

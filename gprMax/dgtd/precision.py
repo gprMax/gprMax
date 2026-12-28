@@ -11,6 +11,8 @@ def mixed_mode(op):
 
 
 def mixed_fields(backend, count):
+    if hasattr(backend, "mixed_fields"):
+        return backend.mixed_fields(count)
     if isinstance(backend, CUDA):
         return backend.gpuarray.zeros(count, dtype=np.float32)
     return np.zeros(count, dtype=np.float32)
@@ -21,8 +23,10 @@ def mixed_rk(backend, fields, rhs, working=None):
 
     Native FP64-only operators use a synchronized operating buffer. Including
     its value in the update also preserves hard constraints imposed between
-    stages. The CUDA tile and planar CSR paths read FP32 fields directly.
+    stages. The affine GPU and planar CSR paths read FP32 fields directly.
     """
+    if hasattr(backend, "mixed_rk"):
+        return backend.mixed_rk(fields, rhs, working)
     residual = mixed_fields(backend, fields.size)
     if isinstance(backend, CUDA):
         return backend.ab_kernel(
@@ -51,6 +55,8 @@ def mixed_rk(backend, fields, rhs, working=None):
 
 def mixed_ab(backend, ids, fields, rhs, stride):
     """Preserve FP64 rates while integrating each donor's AB3 polynomial."""
+    if hasattr(backend, "mixed_ab"):
+        return backend.mixed_ab(ids, fields, rhs, stride)
     if isinstance(backend, CUDA):
         return backend.ab_kernel(
             "mixed_planar_ab",
@@ -78,7 +84,7 @@ def mixed_ab(backend, ids, fields, rhs, stride):
 
 
 def mixed_volume(backend, op, medium, children, pml, rhs, h5):
-    """Select direct FP32 CUDA tetrahedral loads where all consumers allow them.
+    """Select direct FP32 GPU tetrahedral loads where all consumers allow them.
 
     The mapped and dynamic wall kernels, ADE, PML, terminal and radiation
     operators all share the full-precision field view in the general case.
@@ -88,13 +94,13 @@ def mixed_volume(backend, op, medium, children, pml, rhs, h5):
     from .plane_wave import PLANE_WAVES
     from .user_objects import native_objects
 
-    # Opt into the direct CUDA path only for consumers that read the state
+    # Opt into the direct path only for consumers that read the state
     # through mixed CSR, or inject into the double-precision rate exclusively.
     supported = (multi.HertzianDipole, multi.MagneticDipole, multi.Rx, multi.RxArray, *PLANE_WAVES)
     needs_double = set(native_objects()).difference(supported)
     fields = mixed_fields(backend, op.size)
     direct = (
-        isinstance(backend, CUDA)
+        (isinstance(backend, CUDA) or getattr(backend, "direct_mixed_fields", False))
         and op.curved is None
         and not op.history_size
         and not op.bulk.blocks
@@ -128,6 +134,8 @@ class MixedTierHistory:
         self.arg = (fields, self.previous, self.older, 0 if fields is state else state)
 
     def predictor(self, ids, ratio=1):
+        if not self.dynamic and hasattr(self.backend, "mixed_rk"):
+            return self.backend.predict(self, ids, ratio)
         if isinstance(self.backend, CUDA):
             return self.backend.ab_kernel(
                 "mixed_dynamic_mean" if self.dynamic else "mixed_mean",
@@ -149,6 +157,8 @@ class MixedTierHistory:
         return predict
 
     def advance(self, ids):
+        if not self.dynamic and hasattr(self.backend, "mixed_rk"):
+            return self.backend.advance(self, ids)
         if isinstance(self.backend, CUDA):
             return self.backend.ab_kernel(
                 "mixed_dynamic_advance" if self.dynamic else "mixed_advance",

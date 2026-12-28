@@ -686,9 +686,20 @@ which enables HSG subgrids. The GPU advances both grids in single
 precision and transfers fields across the interface. The ``/dgtd`` group
 records ``backend="Metal"`` and ``field_precision="single"``.
 
+For double precision, pass ``metal=True, gpu_precision="double"`` to
+``g.run``. Both triangular and tetrahedral regions share their fields
+with OpenMP. The GPU uses software binary64 arithmetic for the Verlet
+updates, including nested local steps. OpenMP evaluates face fluxes
+and the Yee interface. Expect extra synchronization and compare run
+times on the same mesh. The ``/dgtd`` attributes report
+``backend="Metal+OpenMP"``, ``field_precision="double"`` and
+``operator_arithmetic="software binary64 + CPU FP64"``.
+
 Metal supports straight and curved tetrahedra, impedance walls,
 conductive and dispersive bulk materials, and all interface matching
-profiles with Verlet or LTS-Verlet. For a standalone tetrahedral model,
+profiles with Verlet or LTS-Verlet. :ref:`DGTD hp refinement <dgtd-hp>`
+supports P1 through P4 in triangular and tetrahedral subgrids. Elements
+at the Yee interface retain the maximum order. For a standalone tetrahedral model,
 see :ref:`dgtd-domain-metal`.
 
 Measurements on the two grids

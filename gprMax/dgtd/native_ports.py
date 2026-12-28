@@ -555,7 +555,7 @@ class NativePorts:
                 raise ValueError("Native DG eigenmode ports require one EigenmodeBand")
             band = _band(by_type["EigenmodeBand"][0], dt)
             drives = group_drives(by_type.get("EigenmodeExcitation", ()))
-            from .cuda_port_modes import port_context
+            from .port_modes import port_context
             from .vector_port import VectorPort
 
             numbers = set()

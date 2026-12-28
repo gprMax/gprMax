@@ -7,9 +7,6 @@ import numpy as np
 from .metal_impedance import library, pipeline, upload
 from .modal_geometry import aperture_copies, dispersive_rows
 
-_TERM_DTYPE = np.dtype([("offset", np.int32), ("envelope", np.float32)])
-_MAX_TERMS = 4096 // _TERM_DTYPE.itemsize  # Metal's setBytes limit.
-
 
 def _modal_library(updates):
     """Share the grid's bulk arithmetic and choose the aperture table layout."""
@@ -42,16 +39,15 @@ class ModalCorrections:
             rows[:, 0] = slots[rows[:, 0]]
             self.sources[source] = len(rows), upload(updates, rows), upload(updates, scale)
 
-    def add(self, updates, source, terms):
-        """Accumulate the source's magnetic jump without modifying the held E."""
+    def add(self, updates, source, stride, weights, buffers):
+        """Reuse the incident H row on all driven edges without modifying the held E."""
         count, rows, scale = self.sources[source]
-        buffers = (rows, scale, source.device_magnetic_profiles, self.delta)
-        # Each source has unique rows. Queue order preserves the increments
-        # when multiple broadband blocks or modes drive the same edge.
-        terms = np.asarray(terms, dtype=_TERM_DTYPE)
-        for start in range(0, len(terms), _MAX_TERMS):
-            block = terms[start : start + _MAX_TERMS]
-            updates._dispatch_1d(self.kernel, (np.int32(len(block)), block), buffers, count)
+        updates._dispatch_1d(
+            self.kernel,
+            (np.int32(stride), *weights),
+            (*buffers, rows, scale, source.device_magnetic_profiles, self.delta),
+            count,
+        )
 
 
 class ImpedanceApertures:

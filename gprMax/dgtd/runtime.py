@@ -239,6 +239,8 @@ class DGGeometry:
         write_hp(group, self.op)
         group.attrs["backend"] = backend
         group.attrs["field_precision"] = field_precision(backend)
+        if backend == "Metal+OpenMP":
+            group.attrs["operator_arithmetic"] = "software binary64 + CPU FP64"
         if self.link.storage is not None:
             self.link.storage.write(group)
         if self.strides is not None:
@@ -258,7 +260,7 @@ class DGTDRuntime:
         geometry = grid.dgtd_geometry
         op, link = geometry.op, geometry.link
         self.steps, self.dt = geometry.steps, geometry.dt
-        grid.dgtd_backend = type(backend).__name__
+        grid.dgtd_backend = getattr(backend, "output_name", type(backend).__name__)
         size = op.size + len(link.edge_ids)
         if size > np.iinfo(np.int32).max:
             raise ValueError("DGTD state exceeds kernel index range")
@@ -543,13 +545,20 @@ class DGTDRuntime:
         # Point currents have a fixed sparse lift per shear. Mixed terminal
         # and sheet excitations keep their normal per-stage dispatch.
         point_drives = self.sources if dipoles and not (self.ports or self.incident) else None
-        if isinstance(backend, CUDA) and (self.sources is None or point_drives):
+        indirect = getattr(backend, "indirect", False)
+        if (isinstance(backend, CUDA) or indirect) and (self.sources is None or point_drives):
             batch = max(n for n in range(1, min(count, 8) + 1) if count % n == 0)
             self.repeats = count // batch
             if not self.ports and not point_drives:
-                self.graph = capture(backend, [partial(self._advance, batch)], min_actions=1)
+                if indirect:
+                    self.graph = backend.capture(self._advance, batch)
+                else:
+                    self.graph = capture(backend, [partial(self._advance, batch)], min_actions=1)
             elif point_drives or (self.terminals and not self.ports.hard):
-                from .cuda_graph import driven
+                if indirect:
+                    from .metal_graph import driven
+                else:
+                    from .cuda_graph import driven
 
                 driver = point_drives or self.terminals
                 ticks = batch * span
@@ -584,6 +593,12 @@ class DGTDRuntime:
             if self.graph is not None:
                 self.graph.close()
             if not finite(self.cuda, [self.state, self.boundary_h, *self.histories]):
+                raise FloatingPointError("Nonfinite field in coupled DGTD solution")
+            return
+        if hasattr(self.state, "bind_pilot"):
+            from .metal_observations import finite
+
+            if not finite(self.backend, [self.state, self.boundary_h, *self.histories]):
                 raise FloatingPointError("Nonfinite field in coupled DGTD solution")
             return
         # Scan on completion, with a bounded host buffer even on a large GPU mesh.

@@ -184,6 +184,8 @@ class DGGeometry2D:
         write_hp(group, self.op)
         group.attrs.update(self.metadata)
         group.attrs.update(backend=backend, field_precision=field_precision(backend))
+        if backend == "Metal+OpenMP":
+            group.attrs["operator_arithmetic"] = "software binary64 + CPU FP64"
         if self.link.storage is not None:
             self.link.storage.write(group)
             group["yee_storage"].attrs["trace_weight"] = self.link.matching.weight
@@ -291,11 +293,15 @@ class DGTDRuntime2D:
             backend = CUDA(updates)
         elif isinstance(updates, OpenCLUpdates):
             raise ValueError("2D DGTD subgrids require CPU, CUDA or Metal")
+        elif config.sim_config.general.get("metal_fp64"):
+            from .metal_coupled64 import CoupledMetal
+
+            backend = CoupledMetal.for_grid(grid)
         else:
             backend = OpenMP(config.get_model_config().ompthreads)
         self.device = not isinstance(backend, OpenMP)
         self.backend = backend
-        grid.dgtd_backend = type(backend).__name__
+        grid.dgtd_backend = getattr(backend, "output_name", type(backend).__name__)
         self.geometry = geometry = grid.dgtd_geometry
         op, link = geometry.op, geometry.link
         self.host_dt, self.iterations = grid.dt, grid.iterations
@@ -664,6 +670,10 @@ class DGTDRuntime2D:
 
             if self.graph is not None:
                 self.graph.close()
+            valid = finite(self.backend, fields)
+        elif hasattr(self.state, "bind_pilot"):
+            from .metal_observations import finite
+
             valid = finite(self.backend, fields)
         else:
             valid = all(np.isfinite(np.asarray(field)).all() for field in fields)

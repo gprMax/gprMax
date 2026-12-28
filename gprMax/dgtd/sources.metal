@@ -123,3 +123,49 @@ kernel void planar_port(device const int *ids, device const float *basis,
     }
     rhs[ids[i]] += sum;
 }
+
+// The forward and reflected parts of a layered wave no longer have one
+// impedance. Interpolate E and H independently on their common causal grid.
+kernel void dgtd_profile_trace(device const float2 *delays, device const float *table,
+                               device float *samples, constant int &count,
+                               constant int &width, constant float &time,
+                               constant float &fraction, constant float &step,
+                               uint i [[thread_position_in_grid]])
+{
+    float2 delay = delays[i / 2];
+    int j = int(time - delay.x);
+    float a = fraction - delay.y;
+    if (a < 0) { a += 1; --j; }
+    samples[i] = 0;
+    if (j >= count) return;
+    if (step == 0) {
+        if (j < 0) return;
+        if (j == count - 1) {
+            if (a == 0) samples[i] = table[j * width + i];
+            return;
+        }
+        float v = table[j * width + i];
+        samples[i] = v + a * (table[(j + 1) * width + i] - v);
+        return;
+    }
+    // Integrate every intersected linear piece. Outside the table the
+    // field is zero, and the denominator remains the full shear interval.
+    float left = j < 0 ? 0.0f : a;
+    float end = step + a + min(j, 0);
+    float total = 0;
+    for (j = max(j, 0); j < count - 1 && end > left; ++j) {
+        float right = min(1.0f, end);
+        float v = table[j * width + i];
+        float delta = table[(j + 1) * width + i] - v;
+        total += (right - left) * (v + 0.5f * (left + right) * delta);
+        left = 0;
+        end -= 1;
+    }
+    samples[i] = total / step;
+}
+
+kernel void dgtd_select_drive(device float *row, device const float *block,
+                              constant int &start, uint i [[thread_position_in_grid]])
+{
+    row[i] = block[start + i];
+}

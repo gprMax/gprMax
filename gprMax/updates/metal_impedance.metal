@@ -22,6 +22,31 @@ inline device float *electric(int c, device float *x, device float *y, device fl
 }
 
 #if SPLIT
+// Opposing terms on the cut face can almost cancel. Accumulate the
+// product and addition residuals before rounding the result to float.
+using Sum = float2;
+inline void add_product(thread Sum &sum, float a, float b)
+{
+    float product = a * b;
+    float next = sum.x + product;
+    float high = next - sum.x;
+    sum.y += ((sum.x - (next - high)) + (product - high)) + fma(a, b, -product);
+    sum.x = next;
+}
+inline float rounded(Sum sum) { return sum.x + sum.y; }
+inline void subtract_history(thread Sum &sum, float scale, Sum history)
+{
+    add_product(sum, -scale, history.x);
+    add_product(sum, -scale, history.y);
+}
+#else
+using Sum = float;
+inline void add_product(thread Sum &sum, float a, float b) { sum += a * b; }
+inline float rounded(Sum sum) { return sum; }
+inline void subtract_history(thread Sum &sum, float scale, Sum history) { sum -= scale * history; }
+#endif
+
+#if SPLIT
 // Each magnetic target is owned by one thread, even at a multi-sheet edge.
 kernel void split_magnetic(device const ulong *targets, device const float *factors,
                            device const ulong *sources, device const float *weights,
@@ -35,7 +60,8 @@ kernel void split_magnetic(device const ulong *targets, device const float *fact
     device float *h = t < stride ? hx + t :
                       t < 2 * stride ? hy + (t - stride) :
                       t < 3 * stride ? hz + (t - 2 * stride) : extra_h + (t - 3 * stride);
-    float value = factors[i] * *h;
+    Sum value(0);
+    add_product(value, factors[i], *h);
     #pragma unroll
     for (int j = 0; j < 8; ++j) {
         const ulong k = 8ul * i + j;
@@ -44,9 +70,9 @@ kernel void split_magnetic(device const ulong *targets, device const float *fact
         float sample = e < stride ? ex[e] :
                        e < 2 * stride ? ey[e - stride] :
                        e < 3 * stride ? ez[e - 2 * stride] : extra_e[e - 3 * stride];
-        value += weights[k] * sample;
+        add_product(value, weights[k], sample);
     }
-    *h = value;
+    *h = rounded(value);
 }
 
 // Dense Ex..Hz blocks followed by the independent E and H side samples.
@@ -136,33 +162,36 @@ kernel void advance(device const int2 *schedule, device const Stencil *table,
         return;
     }
 #endif
-    float circulation = 0;
+    Sum circulation(0);
     #pragma unroll
     for (int j = 0; j < H_TERMS; ++j) {
         if (j < s.h_count) {
             int c = s.h_component[j];
 #if SPLIT
             if (c == 3) {
-                circulation += s.h_weight[j] * extra_h[traces[trace + j + 1]];
+                add_product(circulation, s.h_weight[j], extra_h[traces[trace + j + 1]]);
                 continue;
             }
 #endif
             device const float *h = c == 0 ? hx : (c == 1 ? hy : hz);
-            circulation += s.h_weight[j] * h[long(pos) + s.h_offset[j]];
+            add_product(circulation, s.h_weight[j], h[long(pos) + s.h_offset[j]]);
         }
     }
-    float rhs = s.runtime[0] * previous + circulation;
+    add_product(circulation, s.runtime[0], previous);
 #if FOSTER_PORTS
     float history[FOSTER_PORTS] = {};
     int state = s.start_y + lane;
     #pragma unroll
     for (int port = 0; port < FOSTER_PORTS; ++port) {
+        Sum accum(0);
         for (int j = 0; j < s.order[port]; ++j)
-            history[port] += y[state + j * s.size];
-        rhs -= s.g_over_z[port] * history[port];
+            add_product(accum, 1, y[state + j * s.size]);
+        history[port] = rounded(accum);
+        subtract_history(circulation, s.g_over_z[port], accum);
         state += s.order[port] * s.size;
     }
 #endif
+    float rhs = rounded(circulation);
 #if BULK_POLES
     for (int j = 0; j < s.poles; ++j) {
         int k = s.start_p + lane + j * s.size;

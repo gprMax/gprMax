@@ -192,7 +192,7 @@ def test_work_guard_includes_local_steps_and_storage():
     assert cost(plan) == pytest.approx(15)
 
 
-def _solve(path, dim, budget, gpu=None):
+def _solve(path, dim, budget, gpu=None, metal=None):
     h = (
         False
         if budget is None
@@ -205,7 +205,7 @@ def _solve(path, dim, budget, gpu=None):
         scene = scene_for(h, method="rk4")
     region = scene.dgtd_domain
     region.solver = replace(region.solver, hp_refinement=True)
-    with h5py.File(run(scene, path, gpu=gpu)) as h5:
+    with h5py.File(run(scene, path, gpu=gpu, metal=metal)) as h5:
         dg = h5["dgtd"]
         info = dg["mesh_refinement"]
         step = info["pass_1"]
@@ -294,3 +294,14 @@ def test_pilot_cuda_parity(tmp_path, gpu_device, dimension):
     gpu = _solve(tmp_path / "gpu", dimension, 12, gpu=[gpu_device])
     for expected, actual in zip(cpu, gpu):
         np.testing.assert_allclose(actual, expected, rtol=5e-9, atol=1e-11)
+
+@requires_gmsh
+@pytest.mark.gpu
+@pytest.mark.integration
+@pytest.mark.parametrize("dimension", [2, 3])
+def test_pilot_metal_parity(tmp_path, metal_dgtd_device, dimension):
+    orders, smoothness, trace = _solve(tmp_path / "cpu", dimension, 12)
+    actual, scores, samples = _solve(tmp_path / "metal", dimension, 12, metal=True)
+    np.testing.assert_array_equal(actual, orders)
+    np.testing.assert_allclose(scores, smoothness, rtol=1e-4, atol=1e-5)
+    assert np.linalg.norm(samples - trace) < 5e-5 * np.linalg.norm(trace)

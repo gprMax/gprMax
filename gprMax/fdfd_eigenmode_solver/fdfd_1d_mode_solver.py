@@ -60,7 +60,7 @@ class FDFD_1D_mode_solver:
     by c. ``operator_neff`` controls field reconstruction; public
     ``complex_neff`` is phase beta / k0.
 
-    ``mode_solver="cuda"`` opts into the native CUDA shift-invert solver.
+    ``mode_solver="cuda"`` or ``"metal"`` selects a GPU shift-invert solve.
     The default is ``"cpu"``. Near-full spectra still use dense SciPy.
 
     After :meth:`solve`, ``raw_powers`` contains the complex Poynting power
@@ -111,8 +111,8 @@ class FDFD_1D_mode_solver:
         surface_boundary=None,
         mode_solver="cpu",
     ):
-        if mode_solver not in ("cpu", "cuda"):
-            raise ValueError("FDFD mode_solver must be 'cpu' or 'cuda'")
+        if mode_solver not in ("cpu", "cuda", "metal"):
+            raise ValueError("FDFD mode_solver must be 'cpu', 'cuda' or 'metal'")
         self.mode_solver = mode_solver
         self.epsilon0 = config.sim_config.em_consts["e0"]
         self.mu0 = config.sim_config.em_consts["m0"]
@@ -335,10 +335,10 @@ class FDFD_1D_mode_solver:
             order = np.argsort(np.abs(values - self.guess))[: self.num_modes]
             values = values[order]
             vectors = vectors[:, order]
-        elif self.mode_solver == "cuda":
-            from .cuda_modes import solve_cuda_modes
+        elif self.mode_solver in ("cuda", "metal"):
+            from .gpu_modes import solve_gpu_modes
 
-            values, vectors = solve_cuda_modes(reduced, shift, self.num_modes)
+            values, vectors = solve_gpu_modes(self.mode_solver, reduced, shift, self.num_modes)
         else:
             # ARPACK otherwise creates an implicit random starting vector.
             # That makes an identical port solve depend on unrelated prior

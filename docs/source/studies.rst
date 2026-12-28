@@ -62,8 +62,8 @@ The following ownership rules apply to Yee models. For standalone DGTD see
 
 * GPRStudy, SourceStudy and PortStudy manage main-grid objects. GPR studies
   can use supported reduced 2-D point-source models; terminal ports need 3-D.
-* EigenmodeStudy can manage ports on the main grid or an owning CPU or CUDA HSG
-  subgrid. Ordinary dimensionality and virtual-guide restrictions still
+* EigenmodeStudy can manage ports on the main grid or one HSG subgrid
+  on CPU, CUDA or Metal. Ordinary dimensionality and virtual-guide restrictions still
   apply; see :doc:`eigenmode_port`.
 * PlaneWaveStudy uses a main-grid TFSF source and may enclose complete
   subgrids, but those subgrids cannot contain another excitation.

@@ -2401,8 +2401,12 @@ and :ref:`dgtd-args-subgrid` for the subgrid arguments.
 
 A subgrid is added to the main scene, but its materials and geometry are added
 to the subgrid object. With ``autotranslate=True`` these objects can use main
-grid coordinates. Refining HSG subgrids support the double-precision CPU and CUDA
-solvers. HSG does not support OpenCL, Metal or distributed MPI execution.
+grid coordinates. Refining HSG subgrids use double precision on CPU and CUDA.
+On Apple Metal, use ``metal=True, gpu_precision="single"`` to run both
+grids, the interface interpolation and the field corrections in single
+precision. With ``gpu_precision="double"``, Metal and OpenMP share the
+Yee arrays. OpenMP handles HSG interpolation and coupling in this mode.
+HSG does not support OpenCL or distributed MPI execution.
 
 Set ``subgrid=True`` for any Scene containing an HSG subgrid, including
 geometry-only previews. Every HSG subgrid
@@ -2421,8 +2425,8 @@ built.
 through ``SubGridHSG`` to avoid a second, overlapping object API, but it does
 not refine space or time: values are transferred directly on the shared Yee
 lattice, the subgrid-boundary PML and filter are disabled, and no spatial or
-temporal interpolation is performed. It inherits ``cpu_precision`` or
-``gpu_precision`` from the main CPU or CUDA grid respectively. This mode is
+temporal interpolation is performed. The embedded region uses the same
+precision as the main grid. This mode is
 useful, for example, for confining dispersive material
 storage and updates to a local part of a larger model.
 
@@ -2430,11 +2434,11 @@ Only the auxiliary PML around the embedded region is disabled at ``ratio=1``.
 Explicitly added ``PMLSlab`` absorbers remain active at each local time step.
 
 For refining grids, ``interpolation=1`` (linear) and ``filter=True`` are the
-standard defaults. The API also accepts FITPACK spline degrees 2–5 on both CPU
-and CUDA, provided each coarse precursor axis contains more samples than the
-chosen degree. CUDA uses the same spline boundary behaviour as CPU and keeps
-field interpolation on the device. Higher degrees are experimental: numerical
-parity does not establish stability or improve accuracy for every model. Both
+standard defaults. The API also accepts FITPACK spline degrees 2–5 on CPU,
+CUDA and Metal, provided each coarse precursor axis contains more samples
+than the chosen degree. CUDA and native single-precision Metal use the CPU
+spline boundary conditions and keep interpolation on the GPU. Higher degrees
+are experimental. Check stability and accuracy for the chosen model. Both
 options are ignored for ``ratio=1``.
 
 .. note::

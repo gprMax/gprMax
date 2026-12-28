@@ -232,9 +232,9 @@ The constructor signature is:
     admittance to the electric coefficients. SIBC remains in the eigenproblem.
 
 ``mode_solver``
-    Use the CPU by default. The :ref:`CUDA solver <eigenmode-port-cuda>`
-    uses the same scalar operator and shift. For a constant mode exactly
-    at the bulk shift, both paths move the shift away from the pole
+    Use the CPU by default. The :ref:`CUDA and Metal solvers <eigenmode-port-cuda>`
+    use the same scalar operator and shift. For a constant mode exactly
+    at the bulk shift, all paths move the shift away from the pole
     before inverse iteration.
 
 ``artificial_pec_masks``
@@ -518,7 +518,7 @@ The constructor signature is:
     admittance to the electric coefficients. SIBC remains in the eigenproblem.
 
 ``mode_solver``
-    Select ``"cpu"`` or ``"cuda"`` for the aperture eigensolve. The
+    Select ``"cpu"``, ``"cuda"`` or ``"metal"`` for the aperture eigensolve. The
     :ref:`time-stepping device <eigenmode-port-cuda>` is independent.
 
 ``surface_boundary``
@@ -727,9 +727,9 @@ ARPACK and retries with a
 roundoff-scale shift perturbation if the original shift produces a singular
 factorisation.
 
-With ``mode_solver="cuda"``, the block system above has an identity
+With ``mode_solver="cuda"`` or ``"metal"``, the block system above has an identity
 mass matrix on the free electric rows and zeros on the static rows.
-The :ref:`CUDA solver <dgtd-cuda-modes>` iterates on the electric
+The :ref:`GPU solver <dgtd-cuda-modes>` iterates on the electric
 unknowns and recovers the static variables through the shifted solve.
 It selects the roots nearest the requested shift and checks both the
 mixed equations and the reduced Yee residual. A scalar line problem

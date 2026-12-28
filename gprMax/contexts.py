@@ -90,7 +90,7 @@ class Context:
             print_cuda_info(config.sim_config.devices["devs"])
         elif config.sim_config.general["solver"] == "opencl":
             print_opencl_info(config.sim_config.devices["devs"])
-        elif config.sim_config.general["solver"] == "metal":
+        elif config.sim_config.general["solver"] == "metal" or config.sim_config.general.get("metal_fp64"):
             print_metal_info(config.sim_config.devices["devs"])
 
     def _end_simulation(self) -> None:

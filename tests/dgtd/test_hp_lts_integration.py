@@ -112,7 +112,7 @@ def test_expanded_only_features_reject_lts_profile(tmp_path, feature):
         scene.dgtd_domain.add(
             g.Snapshot((0.01,) * 3, (0.03,) * 3, (0.001,) * 3, "field", iterations=1)
         )
-    with pytest.raises(ValueError, match="compact CUDA-compatible"):
+    with pytest.raises(ValueError, match="compact GPU-compatible"):
         run(scene, tmp_path / "expanded")
 
 

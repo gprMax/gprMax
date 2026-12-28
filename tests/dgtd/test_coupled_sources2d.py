@@ -15,7 +15,7 @@ pytestmark = [
 ]
 
 
-def _run(path, drive, *, line=True, distributed=True, gpu=None):
+def _run(path, drive, *, line=True, distributed=True, gpu=None, metal=None):
     """Retain all mesh cuts when turning a source off for a superposition check."""
     tm = drive == "plane"
     component = "Ez" if tm else "Hz"
@@ -65,12 +65,14 @@ def _run(path, drive, *, line=True, distributed=True, gpu=None):
         outputfile=path,
         gpu=gpu,
         cpu_precision="double",
-        gpu_precision="double",
+        gpu_precision=metal or "double",
+        metal=True if metal else None,
         log_level=40,
         hide_progress_bars=True,
     )
     with h5py.File(path.with_suffix(".h5")) as out:
-        assert out["dgtd"].attrs["backend"] == ("CUDA" if gpu else "OpenMP")
+        name = {"single": "Metal", "double": "Metal+OpenMP"}.get(metal, "CUDA" if gpu else "OpenMP")
+        assert out["dgtd"].attrs["backend"] == name
         if line:
             assert out["dgtd/line_sources/src1"].attrs["component"] == component
         return np.stack([out[f"{root}rxs/rx1/{component}"][:] for root in ("dgtd/", "")])
@@ -96,3 +98,17 @@ def test_coupled_mixed_cpu_cuda_parity(tmp_path, gpu_device, drive):
     for actual, reference in zip(cuda, cpu):
         assert np.isfinite(reference).all() and np.any(reference)
         np.testing.assert_allclose(actual, reference, rtol=1e-8, atol=1e-10 * abs(reference).max())
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("drive", ["plane", "port"])
+@pytest.mark.parametrize("precision", ["single", "double"])
+def test_coupled_mixed_metal_parity(tmp_path, metal_dgtd_device, drive, precision):
+    """The line current and distributed source must both reach each shear."""
+    cpu = _run(tmp_path / "cpu", drive)
+    device = _run(tmp_path / "metal", drive, metal=precision)
+    for actual, reference in zip(device, cpu):
+        assert np.isfinite(reference).all() and np.any(reference)
+        tol = 1e-4 if precision == "single" else 1e-8
+        floor = 2e-5 if precision == "single" else 1e-10
+        np.testing.assert_allclose(actual, reference, rtol=tol, atol=floor * abs(reference).max())

@@ -60,28 +60,35 @@ DGTD and Yee–DGTD subgrids
 --------------------------
 
 * :doc:`DGTD` solves Maxwell's equations on a Gmsh mesh with P1–P6 fields
-  (P2 by default) on Cython/OpenMP or CUDA. Standalone runs support
+  (P2 by default) on Cython/OpenMP, CUDA or Metal. Standalone runs support
   LTS-AB3 (default), AB3 and RK4. All three work with plane waves,
   hard and resistive voltage sources, network loads and modal feeds.
   Domain and port absorbers integrate their damping profiles over the
   tetrahedra. The mesh reader accepts signed physical group tags returned
   by Gmsh 4.11 for reversed surfaces.
-* Set ``mode_solver="cuda"`` on a 2D or 3D FDTD or DGTD ``EigenmodePort`` to solve the
-  aperture modes with gprMax's :ref:`native CUDA solver <dgtd-cuda-modes>`.
+* Set ``mode_solver="cuda"`` or ``mode_solver="metal"`` on a 2D or 3D FDTD or
+  DGTD ``EigenmodePort`` for :ref:`GPU aperture solves <dgtd-cuda-modes>`.
   Larger apertures use refined shift-and-invert Arnoldi. The port solver
   defaults to CPU and can be selected independently of time stepping.
   The DGTD mode search accounts for modes localized near strongly
   reactive impedance walls.
-* CUDA combines broadband Yee modal sources at each aperture and
-  reduces convergence diagnostics on the device, including SIBC walls
+* CUDA and Metal combine broadband Yee modal sources at each aperture and
+  reduce convergence diagnostics on the device, including SIBC walls
   and matched guides. Planar DGTD now evaluates port and plane-wave
-  loads, records spectra and scores P1 mesh refinement on CUDA. In 3D
-  CUDA also accumulates retarded-time KSIR and far-field signals.
-* :ref:`Distributed DGTD <dgtd-mpi>` supports CUDA ranks with host-staged
+  loads, records spectra and scores P1 mesh refinement on both GPUs.
+  Both support layered plane waves and retarded-time KSIR and far fields.
+* Metal indirect command replay updates driven dipole and terminal
+  amplitudes at each step. This fixes stale point-source amplitudes in
+  small Yee-coupled tetrahedral regions.
+* Metal now supports HSG ports and matched auxiliary guides. Native Metal
+  uses FP32 fields. Select ``gpu_precision="double"`` for software binary64
+  on Metal with OpenMP, or ``DGTDSolver(precision="mixed")`` for standalone
+  mixed storage. See :doc:`accelerators` for performance considerations.
+* :ref:`Distributed DGTD <dgtd-mpi>` supports CUDA and Metal ranks with host-staged
   trace exchange. The RK4 solver supports both triangular and affine
   tetrahedral meshes.
 * :ref:`Local field order <dgtd-hp>` supports P5 and P6 on standalone
-  CPU and CUDA models. Native CUDA runs on eligible affine tetrahedra
+  CPU, CUDA and Metal models. Native GPU runs on eligible affine tetrahedra
   store fields and time histories at the local degree and transfer
   traces between neighbours. Rebuild the Cython extensions when updating
   an existing source checkout to use high-order PML.

@@ -13,7 +13,7 @@ inline float pml_product(device const float *matrix, int node, threadgroup const
 
 // One group per active cell. Each thread owns the v,w history pair of one
 // field component at one node. Only v couples different nodes of the cell.
-kernel void native_pml(constant int &nodes, device const int *cells, device const int *elements,
+kernel void native_pml(constant int &nodes, device const int *cells, device const int *start_nodes,
                        device const float2 *loss, device const int *offsets,
                        device const float *matrices, device const float *state,
                        device float *rhs, device float *q, device float *past, device float *older,
@@ -24,7 +24,7 @@ kernel void native_pml(constant int &nodes, device const int *cells, device cons
     threadgroup float v[6 * np];
     int k = cells[group], component = lane / np, node = lane % np, axis = component % 3;
     int width = 6 * nodes, index = node * 6 + component;
-    int j = width * elements[k] + index;
+    int j = 6 * start_nodes[k] + index;
     int p = 2 * width * k + index, w = p + width;
     float2 initial(q[p], q[w]), mean = initial;
     if (ab) {

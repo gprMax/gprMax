@@ -211,12 +211,12 @@ class NativePML:
         offsets, matrices = self._operators() if operators is None else operators
         if not isinstance(backend, OpenMP):
             matrices = matrices.transpose(0, 2, 1)
-        # CUDA accepts first-node indices. PML cells always have full order,
+        # GPU kernels accept first-node indices. PML cells always have full order,
         # but their neighbours can consume fewer nodes in a packed volume.
         indices = self.elements
         if layout is not None:
             indices = layout.starts(self.elements)
-        elif hasattr(state, "gpudata"):
+        elif not isinstance(backend, OpenMP):
             indices = self.n * self.elements
         self.tables = tuple(map(backend.buffer, (indices, self.loss, offsets, matrices)))
         self.q = backend.zeros(12 * len(self.node_ids))

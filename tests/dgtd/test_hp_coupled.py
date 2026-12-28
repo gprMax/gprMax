@@ -158,7 +158,7 @@ def test_tetrahedral_hp_reversal(monkeypatch, method):
     np.testing.assert_allclose(run.boundary_h, initial_h, atol=2e-13, rtol=0)
 
 
-def _run(path, mode, method, *, gpu=None, hp=None, refine=False):
+def _run(path, mode, method, *, gpu=None, metal=None, hp=None, refine=False, metal_precision="single"):
     """Launch inside a native patch and sample both sides of its Yee seam."""
     planar = mode != "3D"
     scene = g.Scene()
@@ -183,6 +183,7 @@ def _run(path, mode, method, *, gpu=None, hp=None, refine=False):
             time_integrator=method,
             hp_refinement=hp,
             mesh_refinement=refine,
+            backend="metal" if metal else "auto",
         )
     )
     z = inf if planar else 0.045
@@ -196,8 +197,9 @@ def _run(path, mode, method, *, gpu=None, hp=None, refine=False):
         scenes=[scene],
         outputfile=path,
         cpu_precision="double",
-        gpu_precision="double",
+        gpu_precision=metal_precision if metal else "double",
         gpu=gpu,
+        metal=metal,
         hide_progress_bars=True,
         log_level=40,
     )
@@ -216,7 +218,13 @@ def _run(path, mode, method, *, gpu=None, hp=None, refine=False):
             assert np.max(pilot["hp_residual"]) > 0
         if method == "lts-verlet":
             assert np.max(group["element_time_stride"]) > 1
-        assert group.attrs["backend"] == ("CUDA" if gpu is not None else "OpenMP")
+        backend = "CUDA" if gpu is not None else "OpenMP"
+        if metal:
+            backend = "Metal" if metal_precision == "single" else "Metal+OpenMP"
+            assert group.attrs["field_precision"] == metal_precision
+            if metal_precision == "double":
+                assert group.attrs["operator_arithmetic"] == "software binary64 + CPU FP64"
+        assert group.attrs["backend"] == backend
         fields = np.array([out[f"rxs/rx{i}/{component}"][:] for i in (1, 2)])
         assert np.isfinite(fields).all() and np.all(np.max(np.abs(fields), axis=1) > 0)
         return fields
@@ -302,3 +310,25 @@ def test_coupled_hp_cuda_pilot(tmp_path, gpu_device):
     cpu = _run(tmp_path / "cpu", "TM", "lts-verlet", hp=hp)
     cuda = _run(tmp_path / "cuda", "TM", "lts-verlet", hp=hp, gpu=[gpu_device])
     np.testing.assert_allclose(cuda, cpu, rtol=1e-8, atol=1e-11 * np.max(np.abs(cpu)))
+
+@pytest.mark.integration
+@pytest.mark.gpu
+@requires_gmsh
+@pytest.mark.parametrize("mode", ["3D", "TM", "TE"])
+@pytest.mark.parametrize("method", ["verlet", "lts-verlet"])
+def test_coupled_hp_metal(tmp_path, metal_dgtd_device, mode, method):
+    """Both receivers must see the same raw signal across the hp/Yee seam."""
+    cpu = _run(tmp_path / "cpu", mode, method)
+    metal = _run(tmp_path / "metal", mode, method, metal=True)
+    assert np.all(np.linalg.norm(metal - cpu, axis=1) < 5e-5 * np.linalg.norm(cpu, axis=1))
+
+
+@pytest.mark.integration
+@pytest.mark.gpu
+@requires_gmsh
+@pytest.mark.parametrize("mode,method", [("3D", "verlet"), ("3D", "lts-verlet"), ("TM", "lts-verlet")])
+def test_coupled_hp_metal_double(tmp_path, metal_dgtd_device, mode, method):
+    """Keep the double Yee/DG interface and the same nested clocks on a hybrid solve."""
+    cpu = _run(tmp_path / "cpu", mode, method)
+    metal = _run(tmp_path / "metal", mode, method, metal=True, metal_precision="double")
+    assert np.all(np.linalg.norm(metal - cpu, axis=1) < 1e-10 * np.linalg.norm(cpu, axis=1))

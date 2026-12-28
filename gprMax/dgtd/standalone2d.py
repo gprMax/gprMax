@@ -122,7 +122,9 @@ class _Stopping(ConvergenceMonitor):
             yield ("terminal", i), data.reshape(len(self.frequencies), 1, -1)
         if self.probes.receivers:
             projection = self.probes.projection
-            if projection is not None and hasattr(projection.history, "gpudata"):
+            if projection is not None and (
+                hasattr(projection.history, "gpudata") or hasattr(projection.history, "trace_dft")
+            ):
                 block = np.hstack([
                     p.spectrum(self.frequencies, self.dt, self.offset, count)
                     for p in (projection, self.probes.current_projection) if p is not None
@@ -288,17 +290,27 @@ def _advance(backend, op, medium, objects, plan, h5):
     device = not isinstance(field_state, np.ndarray)
     full_sample = not device
     compact = system.space is not None and stepper.expand is None
+    expand_observation = None
     if compact:
         probes.bind_device(
             backend, stepper.state[: system.field_size], prolong=system.space.prolong
         )
+        if hasattr(field_state, "interpolate_snapshot") and (stopping or probes.snapshots):
+            # Metal probes project straight from compact rows. Energy and
+            # snapshots instead need full cells, only on observation ticks.
+            field_state = backend.zeros(op.size)
+            expand_observation = backend.matrix(
+                system.space.prolong, stepper.state[: system.field_size], field_state
+            )
+            if probes.snapshots:
+                probes.snapshot_state = field_state
         full_sample = False
     elif device and plan.pilot is not None:
         full_sample = not plan.pilot.bind_device(field_state, backend)
     elif device:
         probes.bind_device(backend, field_state)
         full_sample = not (ports.bind_device(field_state) and waves.bind_device(field_state))
-    cuda_pilot = plan.pilot is not None and not full_sample and hasattr(field_state, "gpudata")
+    device_pilot = plan.pilot is not None and not full_sample and device
     device_energy = stopping is not None and hasattr(backend, "bind_energy")
     if device_energy:
         stopping.energy = backend.bind_energy(np.arange(op.k), op.mass, 0.5 / op.inverse_mass)
@@ -325,10 +337,12 @@ def _advance(backend, op, medium, objects, plan, h5):
             if stepper.expand is not None:
                 stepper.expand()
             check = stopping and i and i % stopping.stride == 0
+            if expand_observation is not None and (check or i in probes.snapshots):
+                expand_observation()
             state = None
             snapshot = i in probes.snapshots and not probes.device_snapshots
             sample = full_sample and (plan.pilot is None or plan.pilot.needs_fields(i))
-            final = i + 1 == steps and not cuda_pilot
+            final = i + 1 == steps and not device_pilot
             if sample or (check and not device_energy) or snapshot or final:
                 state = stepper.fields(expanded=True)
             if plan.pilot is not None:
@@ -350,7 +364,13 @@ def _advance(backend, op, medium, objects, plan, h5):
             stepper.step()
             if hasattr(backend, "submit") and (i + 1) % batch == 0:
                 backend.submit()
-    if cuda_pilot:  # Its final score reduction also checks all field components.
+    if device_pilot:
+        if hasattr(field_state, "bind_pilot"):
+            from .metal_observations import finite
+
+            if not finite(backend, [field_state]):
+                raise FloatingPointError("Nonfinite 2D DGTD fields")
+        # The CUDA score reduction checks all components too.
         return
     if state is None:  # An on-device convergence check ended the run early.
         state = stepper.fields()

@@ -1,4 +1,4 @@
-"""Numerical parity of native-degree CUDA tetrahedra and common-space DG."""
+"""Numerical parity of native-degree GPU tetrahedra and common-space DG."""
 
 from itertools import permutations
 
@@ -122,3 +122,40 @@ def test_compact_maxwell(maximum, centered, gpu_device, monkeypatch):
     finally:
         context.pop()
         context.detach()
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("centered", [True, False])
+def test_metal_oriented_compact_maxwell(centered, metal_dgtd_device):
+    """P1–P6 pairs cover every donor orientation, including a wall and PMC."""
+    from gprMax.dgtd.metal import Metal
+
+    op = _volume(6)
+    hp = op.hp
+    if centered:
+        op.wall[:, :, 0] = -1
+    rng = np.random.default_rng(87)
+    state = rng.normal(size=(hp.offsets[-1], 6))
+    rhs = np.empty(op.size)
+    OpenMP(1).maxwell(
+        op, (hp.prolongation @ state).ravel(), np.zeros(1), np.zeros(24 * op.k * op.nf), rhs
+    )()
+    reference = hp.restriction @ rhs.reshape(-1, 6)
+    backend = Metal.standalone(op, metal_dgtd_device)
+    compact = CompactMaxwell(backend, op)
+    u, rate = backend.buffer(state), backend.zeros(state.size)
+    cells = rng.permutation(op.k).astype(np.int32)[: op.k // 3]
+    compact.bind(u, None, rate, elements=cells)()
+    active = np.repeat(np.isin(np.arange(op.k), cells), np.diff(hp.offsets))
+    partial = rate.get().reshape(-1, 6).copy()
+    np.testing.assert_array_equal(partial[~active], 0)
+    advance = compact.bind(u, None, rate)
+    advance(5)
+    np.testing.assert_array_equal(rate.get(), partial.ravel())
+    advance(6)
+    actual = rate.get().reshape(-1, 6)
+    np.testing.assert_array_equal(partial[active], actual[active])
+    for order in range(1, 7):
+        rows = np.repeat(hp.orders == order, np.diff(hp.offsets))
+        error = np.linalg.norm((actual - reference)[rows])
+        assert error < 2e-6 * np.linalg.norm(reference[rows])

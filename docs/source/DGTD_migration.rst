@@ -394,7 +394,9 @@ The run report includes field precision. ``cpu_precision`` and
 ``gpu_precision`` set Yee storage on the selected device. Standalone DGTD
 uses ``DGTDSolver(precision=...)``. On CPU and CUDA the native DG fields
 use double precision. Mixed precision stores the fields in single precision
-and evaluates operators in double precision. Metal uses single precision.
+and evaluates operators in double precision. Metal defaults to single precision.
+Use ``gpu_precision="double"`` for double fields on hybrid Metal/OpenMP, or
+``DGTDSolver(precision="mixed")`` for mixed standalone storage.
 
 .. _solver-units:
 
@@ -515,11 +517,11 @@ frequencies for sampled waveforms and impulses. Port waves and surface
 transforms always use their own bins. A dark monitor alone cannot trigger a
 stop. A continuous drive generally runs for the full window.
 
-On a CUDA Yee grid, each check reduces field energy and source activity
-on the GPU, including matched guides and impedance-wall histories.
-Surface DFTs also use device reductions when memory permits a copy of
-the preceding spectrum. Otherwise the host compares the spectra from the
-first check onward. The host handles the new receiver samples, terminal
+On CUDA and Metal Yee grids, each check reduces field energy and source
+activity on the GPU, including matched guides and impedance-wall histories.
+CUDA and native single-precision Metal also reduce surface DFTs on
+the GPU when memory permits a copy of the preceding spectrum.
+Otherwise the host compares the spectra from the first check onward. The host handles the new receiver samples, terminal
 histories and the final stopping decision.
 
 Set ``interval`` in seconds to change the check spacing. The default is one
@@ -583,9 +585,9 @@ for initial solves. ``EigenmodeExcitation.frequency`` and
 ``tracking="legacy"`` for the older FDTD tracking method. Manual degenerate
 groups select that method unless automatic tracking is requested explicitly.
 DGTD uses its own finite-element tracking and verification settings.
-On either domain, set ``mode_solver="cuda"`` on a 2D or 3D port to use
-the :ref:`native CUDA mode solver <dgtd-cuda-modes>`. The default is CPU,
-even when you pass ``gpu=[0]`` to ``g.run`` for time stepping.
+On either domain, set ``mode_solver="cuda"`` or ``mode_solver="metal"``
+on a 2D or 3D port to use the :ref:`GPU mode solver <dgtd-cuda-modes>`.
+The default is CPU, even when time stepping runs on the GPU.
 
 On a standalone Yee grid, CPU, CUDA and Metal support 2D matched guides and
 passive surface-impedance walls. A matched aperture crossing an impedance

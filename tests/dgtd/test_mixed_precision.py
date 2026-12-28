@@ -14,8 +14,7 @@ needs_gmsh = pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh
 def test_precision_validation():
     with pytest.raises(ValueError, match="precision"):
         g.DGTDSolver(precision="single")
-    with pytest.raises(ValueError, match="CPU or CUDA"):
-        g.DGTDSolver(precision="mixed", backend="metal")
+    assert g.DGTDSolver(precision="mixed", backend="metal").precision == "mixed"
     domain = g.DGTDDomain((0, 0, 0), (0.1,) * 3)
     domain.add(g.DGTDMesh(max_frequency=3e9))
     domain.add(g.DGTDSolver(precision="mixed", time_integrator="lts-ab3"))
@@ -27,7 +26,7 @@ def test_precision_validation():
         patch.make_spec()
 
 
-def _run(path, case, precision, gpu=None):
+def _run(path, case, precision, gpu=None, metal=None):
     scene = g.Scene()
     scene.add(g.OMPThreads(n=1))
     scene.add(g.TimeWindow(iterations=128))
@@ -51,7 +50,11 @@ def _run(path, case, precision, gpu=None):
     else:
         region.add(g.HertzianDipole(p1=point, polarisation="z", waveform_id="drive"))
     region.add(g.Rx(p1=(0.032, 0.026, z), outputs=["Ez"]))
-    g.run(scenes=[scene], outputfile=path, gpu=gpu, log_level=40, hide_progress_bars=True)
+    g.run(
+        scenes=[scene], outputfile=path, gpu=gpu, metal=metal,
+        gpu_precision="double" if metal and precision == "native" else "single",
+        log_level=40, hide_progress_bars=True,
+    )
     with h5py.File(path.with_suffix(".h5")) as f:
         attrs = f["dgtd"].attrs
         mixed = precision == "mixed"
@@ -61,8 +64,13 @@ def _run(path, case, precision, gpu=None):
         if mixed:
             assert attrs["precision"] == "mixed"
             assert attrs["operator_precision"] == "double"
-            if case in ("3d", "3d-ab") and gpu:
+            if metal:
+                assert attrs["backend"] == "Metal+OpenMP"
+                assert "binary64" in attrs["operator_arithmetic"]
+            if case in ("3d", "3d-ab") and (gpu or metal):
                 assert attrs["mixed_operator_buffer"] == "none"
+            elif not planar:
+                assert attrs["mixed_operator_buffer"] == "double"
         result = [fields, f["rxs/rx1/Ez"][:]]
         if "terminal" in case:
             result += [f["ports/source/Itotal"][:], f["ports/source/Vtotal"][:]]
@@ -146,3 +154,18 @@ def test_surface_dft_reads_fp32_and_accumulates_in_fp64(gpu_device):
     finally:
         context.pop()
         context.detach()
+
+
+@needs_gmsh
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "case",
+    ["2d", "2d-ab", "2d-terminal", "3d", "3d-terminal", "3d-ab", "3d-terminal-ab", "3d-wall-ab"],
+)
+@pytest.mark.parametrize("precision", ["mixed", "native"])
+def test_mixed_metal(tmp_path, case, metal_dgtd_device, precision):
+    cpu = _run(tmp_path / "cpu", case, precision)
+    hybrid = _run(tmp_path / "hybrid", case, precision, metal=True)
+    for ref, result in zip(cpu, hybrid):
+        assert np.isfinite(result).all() and np.linalg.norm(ref) > 0
+        assert np.linalg.norm(result - ref) / np.linalg.norm(ref) < (2e-6 if precision == "mixed" else 1e-10)

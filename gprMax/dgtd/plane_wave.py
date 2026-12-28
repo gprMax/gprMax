@@ -116,27 +116,37 @@ def interface_faces(op, obj, label="DGTD TF/SF box"):
 
 def _metal_incident(backend, wave, delay, matrix, dofs, rhs):
     """Bind a retarded trace and its sparse lift for either mesh dimension."""
-    dt = wave.dt
-    # Store whole and fractional sample delays separately so the Metal
-    # interpolation keeps substep resolution even late in a long run.
-    units = delay / dt
-    whole = np.floor(units)
-    delays = backend.buffer(np.column_stack((whole, units - whole)))
-    samples, correction = backend.zeros(len(delay)), backend.zeros(len(dofs))
-    sample = backend.kernel(
-        "dgtd_incident_trace",
-        len(delay),
-        delays,
-        backend.buffer(wave.table.astype(float, copy=False)),
-        samples,
-        len(wave.table),
-        *divmod((wave.stop - wave.start) / dt, 1.0),
-    )
+    # The dispatch order serialises the shared scratch across stages and tiers.
+    cache = backend.incident_tables
+    if wave not in cache:
+        profile = wave.profile
+        table = wave.table if profile is None else profile.trace
+        if table.size > np.iinfo(np.int32).max:
+            raise ValueError("DGTD incident table exceeds Metal index range")
+        # Split whole and fractional samples before casting to float to preserve
+        # the substep resolution of long delays and late observation times.
+        units = (delay if profile is None else profile.arrival - wave.start) / wave.dt
+        whole = np.floor(units)
+        delays = backend.buffer(np.column_stack((whole, units - whole)))
+        samples = backend.zeros(matrix.shape[1])
+        if profile is None:
+            sample = backend.kernel(
+                "dgtd_incident_trace", samples.size, delays, backend.buffer(table), samples,
+                len(table), *divmod((wave.stop - wave.start) / wave.dt, 1.0),
+            )
+        else:
+            sample = backend.kernel(
+                "dgtd_profile_trace", samples.size, delays, backend.buffer(table), samples,
+                len(table), samples.size,
+            )
+        cache[wave] = samples, sample
+    samples, sample = cache[wave]
+    correction = backend.zeros(len(dofs))
     project = backend.matrix(matrix, samples, correction)
     add = backend.kernel("dgtd_tfsf_lift", len(dofs), backend.buffer(dofs), correction, rhs)
 
     def stage(t, step=0.0):
-        sample(*divmod((t - wave.start) / dt, 1.0), step / dt)
+        sample(*divmod((t - wave.start) / wave.dt, 1.0), step / wave.dt)
         project()
         add()
 

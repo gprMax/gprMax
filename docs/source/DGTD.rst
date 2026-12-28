@@ -215,8 +215,8 @@ Geometry and numerical controls
   coupled exterior, ``yee``.
   Generating from ``.geo`` supports grading and local refinement. Importing
   ``.msh`` preserves the supplied mesh.
-* The field polynomial degree p ranges from 1 to 6 for standalone CPU
-  and CUDA, and from 1 to 4 for Metal and coupled regions. There are
+* The field polynomial degree p ranges from 1 to 6 for standalone runs
+  on CPU, CUDA and Metal, and from 1 to 4 for coupled regions. There are
   :math:`(p+1)(p+2)/2` nodes per element and :math:`p+1` nodes on an edge.
   Geometry degree q ranges from 1 to 3 and defaults to the smaller of p
   and 3 for generated meshes. Curved triangles use mapped mass, derivative
@@ -230,7 +230,7 @@ Geometry and numerical controls
   waits for the scheduled excitation. The integrated polynomial for each rate spans
   the subintervals of the local step. The spatial operator is assembled
   once as a sparse matrix. Fields and polarization histories advance on
-  OpenMP, CUDA or Metal. The Metal fields are single precision.
+  OpenMP, CUDA or Metal. The default Metal fields are single precision.
 * Use ``PMLThickness(thickness_m=...)`` in metres. The invariant pair of
   sides is disabled. The four physical sides use Cartesian coordinate
   stretching, including both stretches at a corner. Specify zero thickness
@@ -248,7 +248,7 @@ Geometry and numerical controls
 * For :ref:`dgtd-hp`, set ``hp_refinement=True`` on the solver.
   This uses a P2 pilot for local field orders and supports combined
   remeshing. The standalone planar solver packs the field nodes and
-  material histories for time stepping on CPU and CUDA.
+  material histories for time stepping on CPU, CUDA and Metal.
 
 Diagnostics, ports and scattering
 ----------------------------------
@@ -278,7 +278,7 @@ The ``field_components`` attribute identifies its channels. Native subgrid
 receivers are under ``/dgtd/rxs``. Inspect ``SampleInterval`` and
 ``TimeSampleOffset`` for the time axis of each receiver channel.
 
-On CUDA, planar domains and subgrids evaluate modal and plane-wave loads
+On CUDA and Metal, planar domains and subgrids evaluate modal and plane-wave loads
 on the device, including intervals that also contain a line current.
 The device accumulates port and radiation spectra, samples receivers
 and interpolates snapshots. A P1 mesh-refinement pilot returns one peak
@@ -372,7 +372,7 @@ replace the final ``g.run`` call with
     g.run(scenes=[scene()], outputfile="cylinder_tm_metal", metal=True)
 
 Check the ``backend`` and ``field_precision`` attributes on the ``/dgtd``
-group in the output file. A Metal solve reports ``Metal`` and ``single``.
+group in the output file. A native Metal solve reports ``Metal`` and ``single``.
 For a double-precision reference, run the same standalone scene on
 CPU by omitting the accelerator arguments.
 
@@ -380,7 +380,7 @@ Metal advances the triangular fields and material histories, applies
 line, modal and plane-wave loads, and records probes and contour spectra.
 It also evaluates refinement indicators, interpolates snapshots and
 reduces the field energy at convergence checks. The CPU builds the mesh
-and sparse operators, solves port modes, generates waveforms, checks
+and sparse operators, solves port modes by default, generates waveforms, checks
 convergence and writes output. Small meshes can spend more time submitting
 GPU work than updating the fields. Compare timings on your own mesh.
 
@@ -1180,20 +1180,28 @@ and leave ``DGTDSolver(backend="auto")`` at its default or select
 ``backend="metal"``. See the :ref:`monopole <dgtd-monopole-gpu>` and
 :ref:`horn <dgtd-horn>` for both GPU options.
 
-Metal advances the DGTD fields in single precision with RK4, AB3 or
-LTS-AB3. It supports P1 through P4 on straight and curved tetrahedra,
+By default Metal advances DGTD fields in single precision with RK4, AB3 or
+LTS-AB3. It supports P1 through P6 on straight and curved tetrahedra,
 including dispersive materials, impedance walls, Cartesian PML, plane
 waves, lumped terminals, rational networks and modal waveguide ports.
 The GPU also computes refinement indicators, snapshot interpolation,
 field energy, modal spectra and near-to-far-field integrals.
 
-The CPU handles geometry, Gmsh meshing, port eigenmode construction,
-waveform generation, final port and study calculations and HDF5 output.
-Metal sums the modal spectra and radiation integrals in blocks. The CPU
-combines those blocks in double precision to limit rounding error.
+The CPU handles geometry, Gmsh meshing, waveform generation, final port
+and study calculations and HDF5 output. Port modes default to CPU. Select
+``mode_solver="metal"`` for the :ref:`GPU aperture solver <dgtd-cuda-modes>`.
+Metal reduces energy, terminal spectra, modal spectra and radiation tiles
+on the device. The CPU combines contributions from separate surface batches.
+
 Check ``backend="Metal"`` and ``field_precision="single"`` in the
-``/dgtd`` group of the output file. For a double-precision comparison,
-run the same mesh on CPU or CUDA with the default DGTD precision.
+``/dgtd`` group of the output file. For double fields, pass
+``metal=True, gpu_precision="double"`` to ``g.run``. This selects
+``Metal+OpenMP``. The GPU uses integer operations to evaluate binary64
+sums and products in triangular sparse operators, affine tetrahedral
+volume terms and Runge–Kutta stages. The CPU shares those buffers for
+face fluxes, curved elements, material histories, sources and diagnostics.
+The cost of emulation and synchronization can exceed a CPU-only solve.
+For a native FP64 reference, run the same mesh on CPU or CUDA.
 See :ref:`dgtd-subgrid-metal` for a DG region inside a Yee grid.
 
 .. _dgtd-mixed-precision:
@@ -1201,7 +1209,7 @@ See :ref:`dgtd-subgrid-metal` for a DG region inside a Yee grid.
 Mixed field precision
 ---------------------
 
-For a standalone CPU or CUDA solve, select
+For a standalone CPU, CUDA or Metal solve, select
 
 .. code-block:: python
 
@@ -1211,26 +1219,34 @@ The solver stores field values and Runge–Kutta residuals in FP32. Geometry,
 material and aperture preparation, sparse operator coefficients, local
 updates and modal projections use FP64 arithmetic. The default ``"native"``
 uses double precision on CPU and CUDA. The mixed option is independent of
-the Yee precision settings in ``g.run``. Distributed MPI solves,
-DGTD subgrids and Metal keep their native precision.
+the Yee precision settings in ``g.run``. Distributed MPI solves
+and DGTD subgrids keep their native precision. With ``metal=True``,
+mixed storage selects the hybrid ``Metal+OpenMP`` operators. The
+``operator_arithmetic`` attribute records the use of software binary64
+on the GPU and FP64 on the CPU.
+
 Mixed precision retains the usual integrator selection. For AB3 and
 LTS-AB3 the 3D donor histories use FP32 unless required by dynamic walls.
 Planar AB3 stores rate histories and evaluates them in FP64.
 
-For planar runs the sparse operator reads FP32 state directly. Straight
-3D CUDA tetrahedra can load FP32 fields directly into the warp-based
-Maxwell kernel. The general 3D path uses a synchronized FP64 working
-buffer for operators such as mapped elements, PML, dynamic walls, voltage
-constraints and radiation monitors. This buffer also lets the CPU reuse
-its OpenMP kernels. Check ``mixed_operator_buffer`` on the 3D ``/dgtd``
-group before estimating memory savings. The ``field_precision`` and
+For planar runs the sparse operator reads FP32 state directly. On CUDA
+and Metal, straight tetrahedra can also load FP32 fields directly for
+Runge–Kutta stages and local time predictions. The Metal face and volume
+kernels convert each input to binary64 before arithmetic. The AB3 fluxes
+use the resulting FP64 interval means.
+
+Check ``mixed_operator_buffer`` on the 3D ``/dgtd`` group before estimating
+memory savings. A value of ``"none"`` identifies direct loads. A value of
+``"double"`` indicates an additional FP64 field array for OpenMP or for
+operators such as mapped elements, dispersive materials, PML, dynamic
+walls, voltage constraints and radiation monitors. The ``field_precision`` and
 ``operator_precision`` attributes distinguish storage and arithmetic.
 ``final_fields`` is saved as FP32 for mixed solves.
 
 Compare with a native solve on the same mesh, time step and integrator
 before relying on small reflected fields or long resonant decays. Repeated
 rounding can matter when a field increment is small relative to the stored
-field. The CPU and CUDA comparisons in
+field. The CPU, CUDA and Metal comparisons in
 ``tests/dgtd/test_mixed_precision.py`` cover triangular and tetrahedral
 transients, receiver traces and hard voltage constraints.
 
@@ -1342,15 +1358,24 @@ of incoming scalars per stage. Allow space on rank zero for the full mesh
 and assembled output. For large selected absorption volumes, output
 communication can account for a substantial share of run time.
 
-On CUDA each rank keeps its local fields, material histories and
-Runge–Kutta work arrays on the GPU. It packs face traces into host
-buffers for MPI, so a CUDA-aware MPI library is optional. Rank zero
-evaluates the global probes on the CPU. Check the ``backend`` attribute
-on ``dgtd`` for ``MPI+CUDA`` and the ``cuda_device_ids`` attribute on
-``dgtd/mpi`` for the device selected by each rank.
+For Metal, use ``g.run(scenes=[scene], mpi=(2, 1, 1), metal=True)``.
+Each rank on the same Mac uses the default GPU and its own command
+queue. Allow space for all partitions that share the device.
 
-Use native double precision, fixed-duration RK4 and an affine tetrahedral
-mesh (``geometry_order=1``) or a triangular mesh. The distributed solver
+On CUDA and single-precision Metal each rank keeps its fields, material
+histories and Runge–Kutta work arrays on the GPU. It packs face traces into host
+buffers for MPI, so a GPU-aware MPI library is optional. Rank zero
+evaluates the global probes on the CPU. The ``backend`` attribute on
+``dgtd`` reports ``MPI+CUDA`` or ``MPI+Metal``. The ``cuda_device_ids`` or
+``metal_device_ids`` attribute on ``dgtd/mpi`` lists the device for each rank.
+
+For double precision on Apple Silicon, add ``gpu_precision="double"``
+to the Metal call. Each rank exchanges double-precision traces and
+shares its working arrays between OpenMP and the software binary64
+kernels on the GPU. The output reports ``backend="MPI+Metal+OpenMP"``.
+
+Use ``DGTDSolver(precision="native")``, fixed-duration RK4 and an affine
+tetrahedral mesh (``geometry_order=1``) or a triangular mesh. The distributed solver
 supports electric and magnetic dipoles, homogeneous lossless plane-wave
 illumination, bulk poles, PML, receivers, snapshots, frequency-domain
 NTFF, SAR and radiometry. It also supports standalone ``GPRStudy`` and
@@ -1557,7 +1582,7 @@ same face of a ``FractalBox``. See the :ref:`surface declarations
 Illumination of a layered model
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-On CPU and CUDA, ``DiscretePlaneWaveAxial`` can cross several parallel
+On CPU, CUDA and Metal, ``DiscretePlaneWaveAxial`` can cross several parallel
 layers normal to the propagation direction. For example, with propagation
 along x, use planes of constant x. Both sides of the total-field box must
 agree on the same one-dimensional profile. A buried target or an irregular
@@ -1772,8 +1797,8 @@ The port solves Maxwell's equations on the triangles of a uniform cross
 section and projects the time-domain electric and magnetic fields onto
 the resulting modes. For a single driven mode, the reflected amplitude
 in that mode divided by its incident amplitude gives :math:`S_{11}`.
-For large apertures, see :ref:`dgtd-cuda-modes` for the optional CUDA
-mode solver and its memory requirements.
+For large apertures, see :ref:`dgtd-cuda-modes` for the optional CUDA and Metal
+mode solvers and their memory requirements.
 
 Coaxial feed in the monopole example
 """"""""""""""""""""""""""""""""""""
@@ -2143,13 +2168,13 @@ used to renormalize coaxial reflection to a specified reference such as 50 Ω.
 
 .. _dgtd-cuda-modes:
 
-CUDA mode solves for DGTD ports
---------------------------------
+GPU mode solves for DGTD ports
+-------------------------------
 
-Set ``mode_solver="cuda"`` on a DGTD ``EigenmodePort`` to use the native
-CUDA aperture solver in gprMax. This option controls the
-frequency-domain aperture calculation. The ``gpu`` argument to ``g.run``
-controls time stepping separately. The default aperture solver is
+Set ``mode_solver="metal"`` or ``mode_solver="cuda"`` on a DGTD
+``EigenmodePort`` to solve the frequency-domain aperture problem on the
+GPU. The ``metal`` and ``gpu`` arguments to ``g.run`` control time
+stepping separately. The default aperture solver is
 ``"cpu"``, including when time stepping runs on a GPU. Both the scalar
 line problem in 2D and the mixed vector problem in 3D support this option.
 The :doc:`FDTD port <eigenmode_port>` uses the same solver with its own
@@ -2158,7 +2183,17 @@ Yee cross-section matrices.
 Installation and use
 ^^^^^^^^^^^^^^^^^^^^
 
-Use the same PyCUDA installation as for CUDA time stepping. The CUDA toolkit
+On macOS, the Metal aperture solver uses the default Metal device. It stores
+each real and imaginary component as a pair of single-precision values and
+keeps the original residual checks in double precision on the CPU. Its
+precision is independent of the time-domain setting ``gpu_precision``.
+
+.. code-block:: bash
+
+   python -m pip install ".[metal]"
+   python -m pytest tests/dgtd/test_metal_port_modes.py tests/dgtd/test_cuda_port_modes.py tests/dgtd/test_port_dielectric.py -k metal
+
+For CUDA, use the same PyCUDA installation as for CUDA time stepping. The CUDA toolkit
 must provide ``nvcc`` and a loadable cuSPARSE library with the generic
 ``SpSV`` interface. The port solver needs no separate finite-element package.
 From a gprMax checkout, install the CUDA extra and run the port tests.
@@ -2187,15 +2222,16 @@ keep the usual band, tracking and termination settings. For example,
 
 At each frequency SciPy factors one shifted sparse matrix on the CPU.
 gprMax uploads the two triangular factors and their permutations once.
-The GPU reuses the cuSPARSE solve plans across Arnoldi steps, restarts and
-candidate expansions. The GPU stores the transverse basis, applies the
+CUDA reuses cuSPARSE solve plans. Metal applies the sparse triangular
+factors with one SIMD group per right-hand side. Both reuse the factors
+across Arnoldi steps, restarts and candidate expansions. The GPU stores the transverse basis, applies the
 operator, reorthogonalizes each new vector and forms the refined trial
 loads. The GPU recovers several candidates together before returning the
 block of fields. The CPU solves the small projected problems, checks
 the residuals of the recovered mixed fields, constructs physical fields
-and assigns mode labels. Large matrices of line-mode overlaps can use CUDA.
+and assigns mode labels. Large line-mode overlap matrices can use either GPU backend.
 Sparse triangular solves expose different amounts of parallel work on
-different meshes. Even with a warmed CUDA context, the CPU can be faster.
+different meshes. Even after GPU warm-up the CPU can be faster.
 Compare several frequencies on the intended mesh and hardware before
 selecting the solver for a long sweep.
 
@@ -2234,7 +2270,7 @@ eigenvalue is already :math:`\lambda=(\beta L)^2`. The mixed matrices are
    B=\begin{bmatrix}M&G\\0&0\end{bmatrix}=J R,\qquad
    J=\begin{bmatrix}I\\0\end{bmatrix},\quad R=[M\;\;G].
 
-For :math:`S=A-\sigma B`, the CUDA solver iterates on transverse loads with
+For :math:`S=A-\sigma B`, the GPU solver iterates on transverse loads with
 :math:`T=R S^{-1}J`. Given :math:`Ty=\mu y` with :math:`\mu\ne 0`, recover
 :math:`x=S^{-1}Jy` and :math:`\lambda=\sigma+1/\mu`. Substitution gives
 :math:`Ax=\lambda Bx`. This retains the longitudinal constraint even when
@@ -2260,7 +2296,7 @@ zero rows. The smallest right singular vectors give the coefficients
 of the trial loads :math:`V_m y`. A repeated root uses independent
 singular vectors so that both polarizations remain available.
 
-Lossy guides can have a dominant mode far from the real axis. Both sparse solvers
+Lossy guides can have a dominant mode far from the real axis. The sparse solvers
 centre their searches over the material loss range and expand the set of
 candidates when the current search radius is too small. Expansion reuses
 the sparse factorization and stops with an error if the workspace limit
@@ -2268,8 +2304,8 @@ prevents coverage.
 
 A reactive impedance wall can support a mode concentrated near the wall
 whose propagation constant lies well outside the bulk range. On a line
-aperture, the CUDA solver uses the endpoint terms in the weak form to
-enlarge the search interval. On a vector aperture, both iterative solvers
+aperture, the GPU solver uses the endpoint terms in the weak form to
+enlarge the search interval. On a vector aperture, all iterative solvers
 estimate transverse decay at the rim and allow for localization near two
 walls at a corner. For strong inductive loading, a small projection of
 the constrained operator on the CPU also estimates distant roots. These
@@ -2348,7 +2384,7 @@ corner of the box. For a uniform lossless medium the solver delays that
 waveform at each surface point by the propagation time. Keep both sides
 of each injection face in the same local material and clear of the PML.
 For the axial illumination of layered soils and lossy or dispersive
-materials on CPU and CUDA see :ref:`dgtd-terrain`. For RCS use a uniform
+materials on CPU, CUDA and Metal see :ref:`dgtd-terrain`. For RCS use a uniform
 lossless isotropic background. Scatterers can use the DG volume and wall materials
 described in :ref:`dgtd-geometry`. When building native geometry, Gmsh inserts the six
 rectangles before meshing. An imported mesh must already resolve them as
@@ -2560,7 +2596,7 @@ origin. Finite-distance outputs keep the physical spreading and delay.
 ``NTFFTimeFarField`` and its array variant report range-normalized
 waveforms using the equivalent currents on the closed surface.
 
-The fields share the DG output clock. With CUDA, the GPU projects the
+The fields share the DG output clock. With CUDA or native Metal, the GPU projects the
 fields on the cut elements and, for KSIR, their outward derivatives.
 It keeps a short history and deposits delayed contributions into the
 receiver or far-field time bins, including layered far fields. The host
@@ -2708,8 +2744,8 @@ DGTDHPRefinement
 ----------------
 
 ``hp_refinement=True`` is shorthand for ``g.DGTDHPRefinement()``.
-``field_order`` sets the maximum polynomial degree. Standalone CPU and
-CUDA runs accept P1 through P6. Yee subgrids support P1 through P4.
+``field_order`` sets the maximum polynomial degree. Standalone CPU,
+CUDA and Metal runs accept P1 through P6. Yee subgrids support P1 through P4.
 Use the following controls to adjust the policy.
 
 .. list-table::
@@ -2752,7 +2788,7 @@ Use the following controls to adjust the policy.
      - For ``selector="cost"``, a positive fraction up to one of the estimated uniform maximum-degree work on this mesh. Omit it to match the legacy work estimate.
    * - ``cost_profile``
      - ``None``
-     - Measured compact CUDA profile for affine, native-precision 3D runs. Match the file to RK4 or LTS-AB3. Requires ``selector="cost"``.
+     - Measured compact CUDA or Metal profile for affine, native-precision 3D runs. Match the file to RK4 or LTS-AB3. Requires ``selector="cost"``.
    * - ``auto_lts_levels``
      - ``False``
      - For a calibrated LTS-AB3 run, pick the cheapest predicted time-tier limit up to ``lts_levels`` after allocating degrees.
@@ -2865,7 +2901,7 @@ can still give a slower run, particularly with expanded field storage.
 GPU calibration and mixed faces
 --------------------------------
 
-To measure native FP64 RK4 kernels on the GPU you intend to use, run
+To measure native RK4 kernels on the GPU you intend to use, run
 the calibration driver from the repository root. Choose a quiet device
 and repeat after changing hardware or the compact Maxwell kernels.
 
@@ -2877,8 +2913,11 @@ The JSON profile contains timings for P1 through P6, an overhead for
 each active degree, and the incremental cost of each directed trace
 transfer. Inspect the accompanying validation CSV before relying on
 the predicted times. Tiny batches are particularly sensitive to launch
-overhead. Profile generation needs CUDA and graph capture. Reading a
-profile on a CPU allows a numerical cross-check of the selected space.
+overhead. The command above times FP64 kernels using CUDA graphs.
+On Apple GPUs replace ``--gpu 0`` with ``--metal`` to measure FP32 kernels
+using GPU timestamps on completed command buffers. Each profile identifies
+its backend and device. Reading a profile on a CPU allows a numerical
+cross-check of the selected space.
 
 .. code-block:: python
 
@@ -2912,9 +2951,10 @@ one fixed cost per active degree at each RK stage for RK4.
 Calibrated LTS-AB3
 ------------------
 
-Generate the profile on the target GPU. The driver uses CUDA graphs
-to measure Maxwell kernels, history updates and trace exchange in
-isolation and then validates them on complete AB3 schedules.
+Generate the profile on the target GPU. The driver measures Maxwell
+kernels, history updates and trace exchange in isolation and then
+validates them on complete AB3 schedules. For Metal, replace ``--gpu 0``
+with ``--metal`` in this command.
 
 .. code-block:: console
 
@@ -3050,9 +3090,9 @@ computed after choosing degrees and before assigning time tiers.
 
 * Standalone 2D time stepping uses a compact sparse operator and compact
   field storage. Assembly still constructs the maximum-order operator.
-* Standalone native-precision CUDA runs on affine tetrahedra store the
+* Standalone native-precision CUDA and Metal runs on affine tetrahedra store the
   active fields, rates, RK residual and any AB predictors and histories
-  at their local degree. Each degree has its own Maxwell kernel. Across
+  at their local degree. Each degree uses its own reference tables. Across
   a degree change, the neighbour trace is oriented and transferred onto
   the receiving face by interpolation or mass projection. The linear
   affine flux and this projection commute. PML and incident sheets
@@ -3060,13 +3100,13 @@ computed after choosing degrees and before assigning time tiers.
   same local space as the associated fields.
 * Mapped cells, eigenmode ports, far-field surfaces, snapshots, SAR,
   radiometry and convergence monitoring use expanded tetrahedral fields.
-  Native CUDA still packs RK residuals and AB histories in these cases
+  Native CUDA and Metal pack RK residuals and AB histories in these cases
   when there are no dynamic walls. CPU tetrahedra, coupled regions,
   mixed precision and dynamic wall histories use expanded fields.
-* CPU and CUDA support the policy in single-process runs.
+* CPU, CUDA and Metal support the policy in single-process runs.
   :ref:`Several coupled regions <dgtd-multiple-subgrids>` share one pilot
-  per pass. Metal and distributed domain decomposition
-  do not support hp. Allow for pilot, assembly and transfer costs when
+  per pass. Distributed domain decomposition requires uniform degree.
+  Allow for pilot, assembly and transfer costs when
   measuring runtime. Fewer active unknowns need not reduce elapsed time.
 
 Geometry-only output shows provisional ``FieldOrder`` and

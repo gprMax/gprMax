@@ -1076,7 +1076,8 @@ class ImpedanceSurfaceSystem:
                     + self.model_q[coefficients] * current
                 )
 
-    def update(self, grid) -> None:
+    def update(self, grid, *, advance=None) -> None:
+        """Wrap the CPU or shared-memory binary64 edge solve in aperture and drive corrections."""
         # A virtual guide owns its aperture E and detached rear. Preserve
         # those completed values without changing the physical sparse rows,
         # which modal extraction and metadata still need on reused runs.
@@ -1115,7 +1116,9 @@ class ImpedanceSurfaceSystem:
                 (self.state_p, self._frozen_p, self.state_p[self._frozen_p].copy()),
             ]
         try:
-            self._advance(grid)
+            if advance is None:
+                advance = self._advance
+            advance(grid)
             rhs = getattr(self, "_pending_pml_rhs", None)
             if rhs is not None:
                 indices = self.pml_edge_indices

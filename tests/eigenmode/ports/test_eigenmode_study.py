@@ -27,6 +27,7 @@ import pytest
 import gprMax
 import gprMax.sources as sources_module
 from gprMax.studies import _deembed_modal_responses
+from tests.updates.test_hard_source_timing_solve import backend_options
 
 INF = float("inf")
 
@@ -265,9 +266,11 @@ def test_simultaneous_modal_drives_obey_linear_superposition(tmp_path):
 
 @pytest.mark.integration
 @pytest.mark.gpu
-def test_cuda_simultaneous_modal_drives_match_cpu(tmp_path, gpu_device):
+@pytest.mark.parametrize("backend", ["cuda", "opencl", "metal"])
+def test_device_simultaneous_modal_drives_match_cpu(tmp_path, request, backend):
+    options = backend_options(request, backend, "single")
     cpu_output = tmp_path / "simultaneous_cpu"
-    cuda_output = tmp_path / "simultaneous_cuda"
+    device_output = tmp_path / f"simultaneous_{backend}"
     gprMax.run(
         scenes=[_simultaneous_two_port_scene()],
         outputfile=cpu_output,
@@ -276,17 +279,17 @@ def test_cuda_simultaneous_modal_drives_match_cpu(tmp_path, gpu_device):
     )
     gprMax.run(
         scenes=[_simultaneous_two_port_scene()],
-        outputfile=cuda_output,
-        gpu=[gpu_device],
+        outputfile=device_output,
+        **options,
         hide_progress_bars=True,
         log_level=30,
     )
 
     with h5py.File(cpu_output.with_suffix(".h5")) as cpu, h5py.File(
-        cuda_output.with_suffix(".h5")
-    ) as cuda:
+        device_output.with_suffix(".h5")
+    ) as device:
         np.testing.assert_allclose(
-            cuda["rxs/rx1/Ez"][...],
+            device["rxs/rx1/Ez"][...],
             cpu["rxs/rx1/Ez"][...],
             rtol=2e-5,
             atol=2e-6 * np.max(np.abs(cpu["rxs/rx1/Ez"][...])),
@@ -294,45 +297,7 @@ def test_cuda_simultaneous_modal_drives_match_cpu(tmp_path, gpu_device):
         for port_index in (1, 2):
             for dataset in ("incident", "outgoing"):
                 np.testing.assert_allclose(
-                    cuda[f"eigenmode_ports/port{port_index}/{dataset}"][...],
-                    cpu[f"eigenmode_ports/port{port_index}/{dataset}"][...],
-                    rtol=3e-5,
-                    atol=1e-7,
-                )
-
-
-@pytest.mark.integration
-@pytest.mark.gpu
-def test_opencl_simultaneous_modal_drives_match_cpu(tmp_path, opencl_device):
-    cpu_output = tmp_path / "simultaneous_cpu"
-    opencl_output = tmp_path / "simultaneous_opencl"
-    gprMax.run(
-        scenes=[_simultaneous_two_port_scene()],
-        outputfile=cpu_output,
-        hide_progress_bars=True,
-        log_level=30,
-    )
-    gprMax.run(
-        scenes=[_simultaneous_two_port_scene()],
-        outputfile=opencl_output,
-        opencl=[opencl_device],
-        hide_progress_bars=True,
-        log_level=30,
-    )
-
-    with h5py.File(cpu_output.with_suffix(".h5")) as cpu, h5py.File(
-        opencl_output.with_suffix(".h5")
-    ) as opencl:
-        np.testing.assert_allclose(
-            opencl["rxs/rx1/Ez"][...],
-            cpu["rxs/rx1/Ez"][...],
-            rtol=2e-5,
-            atol=2e-6 * np.max(np.abs(cpu["rxs/rx1/Ez"][...])),
-        )
-        for port_index in (1, 2):
-            for dataset in ("incident", "outgoing"):
-                np.testing.assert_allclose(
-                    opencl[f"eigenmode_ports/port{port_index}/{dataset}"][...],
+                    device[f"eigenmode_ports/port{port_index}/{dataset}"][...],
                     cpu[f"eigenmode_ports/port{port_index}/{dataset}"][...],
                     rtol=3e-5,
                     atol=1e-7,
@@ -1090,7 +1055,11 @@ def test_embedded_far_fields_reconstruct_each_independent_case(tmp_path):
         )
 
 
-def _assert_device_embedded_far_field_array_state_matches_cpu(tmp_path, backend, device):
+@pytest.mark.integration
+@pytest.mark.gpu
+@pytest.mark.parametrize("backend", ["cuda", "opencl", "metal"])
+def test_device_embedded_far_field_array_state_matches_cpu(tmp_path, request, backend):
+    device_options = backend_options(request, backend, "single" if backend == "metal" else "double")
     cpu_scene, cpu_study, cpu_codebook = _two_aperture_array_study()
     device_scene, device_study, device_codebook = _two_aperture_array_study()
     np.random.seed(1729)
@@ -1103,12 +1072,10 @@ def _assert_device_embedded_far_field_array_state_matches_cpu(tmp_path, backend,
         log_level=30,
     )
     np.random.seed(1729)
-    device_options = {"gpu": [device]} if backend == "cuda" else {"opencl": [device]}
     gprMax.run(
         scenes=[device_scene],
         study=device_study,
         outputfile=tmp_path / f"embedded_{backend}",
-        gpu_precision="double",
         hide_progress_bars=True,
         log_level=30,
         **device_options,
@@ -1165,18 +1132,6 @@ def _assert_device_embedded_far_field_array_state_matches_cpu(tmp_path, backend,
         cpu_state.far_fields["ff/cut"].directivity,
         3e-2,
     )
-
-
-@pytest.mark.integration
-@pytest.mark.gpu
-def test_cuda_embedded_far_field_array_state_matches_cpu(tmp_path, gpu_device):
-    _assert_device_embedded_far_field_array_state_matches_cpu(tmp_path, "cuda", gpu_device)
-
-
-@pytest.mark.integration
-@pytest.mark.gpu
-def test_opencl_embedded_far_field_array_state_matches_cpu(tmp_path, opencl_device):
-    _assert_device_embedded_far_field_array_state_matches_cpu(tmp_path, "opencl", opencl_device)
 
 
 @pytest.mark.integration
@@ -1590,43 +1545,10 @@ def _assert_device_eigenmode_study_matches_cpu(
 
 @pytest.mark.integration
 @pytest.mark.gpu
-def test_cuda_eigenmode_study_matches_cpu(tmp_path, gpu_device):
+@pytest.mark.parametrize("backend", ["cuda", "opencl", "metal"])
+@pytest.mark.parametrize("virtual", [True, False])
+def test_device_eigenmode_study_matches_cpu(tmp_path, request, backend, virtual):
     _assert_device_eigenmode_study_matches_cpu(
-        tmp_path,
-        "cuda",
-        broadband=True,
-        gpu=[gpu_device],
-    )
-
-
-@pytest.mark.integration
-@pytest.mark.gpu
-def test_opencl_eigenmode_study_matches_cpu(tmp_path, opencl_device):
-    _assert_device_eigenmode_study_matches_cpu(
-        tmp_path,
-        "opencl",
-        broadband=True,
-        opencl=[opencl_device],
-    )
-
-
-@pytest.mark.integration
-@pytest.mark.gpu
-def test_cuda_virtual_waveguide_eigenmode_study_matches_cpu(tmp_path, gpu_device):
-    _assert_device_eigenmode_study_matches_cpu(
-        tmp_path,
-        "cuda_virtual",
-        virtual=True,
-        gpu=[gpu_device],
-    )
-
-
-@pytest.mark.integration
-@pytest.mark.gpu
-def test_opencl_virtual_waveguide_eigenmode_study_matches_cpu(tmp_path, opencl_device):
-    _assert_device_eigenmode_study_matches_cpu(
-        tmp_path,
-        "opencl_virtual",
-        virtual=True,
-        opencl=[opencl_device],
+        tmp_path, backend, virtual=virtual, broadband=not virtual,
+        **backend_options(request, backend, "single"),
     )

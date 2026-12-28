@@ -181,3 +181,13 @@ def test_surface_ids_and_requested_components_checked_before_solve():
     children[-1] = g.NTFFFarField(10, 20, "love", id="other", outputs=["Bogus"])
     with pytest.raises(ValueError, match="unknown outputs"):
         NativeNTFF(op, children, 0.1, 20)
+
+
+@pytest.mark.gpu
+def test_metal_time_far_with_images(tmp_path, metal_dgtd_device):
+    from gprMax.dgtd.metal import Metal
+
+    op, _ = _observer()
+    op.k, op.nf = op.physical_count, op.ref.faces.shape[1]
+    backend = Metal.standalone(op, metal_dgtd_device)
+    _time_far(tmp_path, backend.buffer)

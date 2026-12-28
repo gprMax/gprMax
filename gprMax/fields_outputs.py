@@ -454,6 +454,11 @@ def write_hd5_data(basegrp, grid: FDTDGrid, is_subgrid: bool = False):
             group.attrs["Official"] = provenance["official"]
             group.attrs["Source"] = provenance["source"]
 
+    if getattr(grid, "metal64", None) is not None:
+        basegrp.attrs.update(
+            backend="Metal+OpenMP", field_precision="double",
+            operator_arithmetic="software binary64 + CPU FP64",
+        )
     _write_surface_impedance_metadata(basegrp, grid)
 
     if is_subgrid:

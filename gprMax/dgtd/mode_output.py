@@ -122,7 +122,7 @@ def export_port_fields(objects, op, dt, output_prefix, *, preview=None):
     solved = {}
     prefix = Path(output_prefix)
     prefix.parent.mkdir(parents=True, exist_ok=True)
-    from .cuda_port_modes import port_context
+    from .port_modes import port_context
 
     with port_context(ports[index] for index in selected):
         for index in sorted(selected):

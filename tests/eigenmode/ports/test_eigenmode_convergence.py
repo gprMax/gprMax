@@ -146,15 +146,19 @@ def test_matched_continuous_source_keeps_full_window(tmp_path):
     ("TM", True), ("TE", True), pytest.param("TE", False, id="TE-weak-reflection"),
 ])
 @pytest.mark.parametrize(
-    "backend",
-    ["cpu", pytest.param("cuda", marks=pytest.mark.gpu), pytest.param("metal", marks=pytest.mark.gpu)],
+    "backend,precision",
+    [
+        ("cpu", "single"), pytest.param("cuda", "single", marks=pytest.mark.gpu),
+        pytest.param("metal", "single", marks=pytest.mark.gpu),
+        pytest.param("metal", "double", marks=pytest.mark.gpu),
+    ],
 )
 def test_impedance_guide_convergence_keeps_refined_basis_and_requested_bins(
-    tmp_path, mode, reflector, request, backend
+    tmp_path, mode, reflector, request, backend, precision
 ):
     from testing.validation.impedance_surface.validate_2d import scene_2d
 
-    options = backend_options(request, backend, "single")
+    options = backend_options(request, backend, precision)
     component = "Ez" if mode == "TM" else "Ey"
 
     def solve(name, stop):
@@ -179,7 +183,7 @@ def test_impedance_guide_convergence_keeps_refined_basis_and_requested_bins(
             ))
         g.run(
             scenes=[scene], outputfile=tmp_path / name, hide_progress_bars=True, log_level=40,
-            **(options if stop else {"cpu_precision": "single"}),
+            **(options if stop else {"cpu_precision": precision}),
         )
         return h5py.File(tmp_path / f"{name}.h5")
 

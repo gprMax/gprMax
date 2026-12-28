@@ -2,6 +2,11 @@
 
 import numpy as np
 
+from .convergence import terminal_spectrum
+
+# Keep the original CUDA entry point for the shared terminal calculation.
+__all__ = ["snapshot", "bind_pilot", "finite", "trace_dft", "terminal_spectrum", "SurfaceSpectrum"]
+
 
 def snapshot(backend, fields, cells, weights, components):
     output = np.empty((len(components), len(cells)), dtype=np.float64)
@@ -97,27 +102,6 @@ def trace_dft(backend, history, width, frequencies, dt, start, stop, drive=None,
             divisor,
         )()
         out.get(ary=block)
-    return result
-
-
-def terminal_spectrum(port, frequencies, dt, start, stop):
-    result = np.zeros((len(frequencies), 2), complex)
-    result[:, 0] = port.projection.spectrum(frequencies, dt, start, stop)[:, 0]
-    for first in range(start, stop, 16384):
-        end = min(first + 16384, stop)
-        if port.R:
-            history, divisor = port.projection, port.R
-            drive = np.array([port.voltage(t) for t in np.arange(first, end) * dt])
-            if port.tl:
-                drive *= 2
-            if not np.isfinite(drive).all():
-                raise FloatingPointError("Nonfinite DGTD terminal drive")
-        else:
-            history, divisor = port.free, port.beta
-            drive = port.drive_derivatives[first:end]
-        result[:, 1] += trace_dft(
-            history.backend, history.history, 1, frequencies, dt, first, end, drive, divisor
-        )[:, 0]
     return result
 
 

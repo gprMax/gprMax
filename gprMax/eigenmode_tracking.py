@@ -146,13 +146,16 @@ def field_products(left, right, mode_solver):
     samples, old = left.shape
     new = right.shape[1]
     if (
-        mode_solver == "cuda" and min(old, new) >= 32
+        mode_solver in ("cuda", "metal") and min(old, new) >= 32
         and samples * old * new >= 2**24
         and samples <= np.iinfo(np.int32).max and old <= 65535
     ):
-        from gprMax.dgtd.cuda_port_basis import field_products as cuda_field_products
+        if mode_solver == "metal":
+            from gprMax.dgtd.metal_port_modes import field_products as gpu_products
+        else:
+            from gprMax.dgtd.cuda_port_basis import field_products as gpu_products
 
-        return cuda_field_products(left, right)
+        return gpu_products(left, right)
     return left.conj().T @ right
 
 

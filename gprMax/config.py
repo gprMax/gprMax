@@ -145,7 +145,7 @@ class ModelConfig:
         #     N.B. This will happen if the requested snapshots are too large to
         #           fit on the memory of the GPU. If True this will slow
         #           performance significantly.
-        if sim_config.general["solver"] in ["cuda", "opencl", "metal"]:
+        if sim_config.general["solver"] in ["cuda", "opencl", "metal"] or sim_config.general.get("metal_fp64"):
             if sim_config.general["solver"] == "cuda":
                 devs = sim_config.args.gpu
             elif sim_config.general["solver"] == "opencl":
@@ -379,12 +379,8 @@ class SimulationConfig:
             logger.error(msg)
             raise ValueError(msg)
 
-        if getattr(args, "subgrid", False) and any(
-            solver is not None for solver in (self.args.opencl, self.args.metal)
-        ):
-            raise ValueError(
-                "Subgrids require the CPU or CUDA solver; OpenCL and Metal are unsupported."
-            )
+        if getattr(args, "subgrid", False) and self.args.opencl is not None:
+            raise ValueError("Subgrids require the CPU, CUDA or Metal solver. OpenCL is unsupported.")
 
         if (
             self.mpi
@@ -486,25 +482,14 @@ class SimulationConfig:
                 "compiler_opts": None,
             }  # Apple Metal device object(s); compiler options
 
-            # Apple GPU hardware has no native double-precision floating
-            # point support, and the Metal Shading Language has no "double"
-            # type at all - unlike CUDA/OpenCL, this isn't a gprMax-side
-            # limitation to work around, it's a hard platform constraint.
-            # Without this guard, requesting double precision here would
-            # silently generate invalid Metal shader source (e.g. "device
-            # const double& dx", "metal::complex<double>") that fails to
-            # compile - and since Metal library-compile call sites discard
-            # the compile error, that would surface later as an opaque
-            # AttributeError on None.newFunctionWithName_ instead of this
-            # clear diagnostic.
+            # The binary64 kernels share storage with the OpenMP operators.
+            # Use host grid classes throughout, including HSG and matched guides.
             if self.general["precision"] == "double":
-                msg = (
-                    "The Metal solver does not support double precision - Apple GPU "
-                    "hardware and the Metal Shading Language have no native double "
-                    "type. Use the CPU, CUDA, or OpenCL solver for double precision."
+                self.general.update(solver="cpu", metal_fp64=True)
+                logger.warning(
+                    "Metal double precision uses software binary64 on the GPU and "
+                    "OpenMP on the CPU. This can be slower than native CPU FP64."
                 )
-                logger.error(msg)
-                raise ValueError(msg)
 
             # Add metal available device(s)
             self.devices["devs"] = detect_metal()
@@ -515,11 +500,10 @@ class SimulationConfig:
             equal_resolution = _uses_only_equal_resolution_subgrids(
                 getattr(self.args, "scenes", None)
             )
-            # Refining HSG interfaces retain their established double-
-            # precision requirement. A ratio-one region has the same spatial
-            # and temporal discretisation as its parent and uses direct field
-            # transfer, so it inherits the requested CPU or CUDA precision.
-            if not equal_resolution:
+            # CPU and CUDA use double precision on refining HSG interfaces.
+            # Metal fields and coupling kernels are single precision. Direct
+            # ratio-one transfers always use the parent precision.
+            if not equal_resolution and self.general["solver"] != "metal":
                 if self.general["precision"] == "single":
                     logger.warning(
                         "Refining sub-grids require double precision - overriding the"

@@ -102,16 +102,23 @@ def layered_scene(mode, dispersive=False):
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 @pytest.mark.parametrize(
-    "mode,dispersive", [("TM", False), ("TE", False), ("3D", False), ("TM", True)]
+    "mode,dispersive", [("TM", False), ("TE", False), ("3D", False), ("TM", True), ("3D", True)]
 )
-@pytest.mark.parametrize("backend", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+@pytest.mark.parametrize(
+    "backend", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu), pytest.param("metal", marks=pytest.mark.gpu)]
+)
 def test_closed_box_transmission(tmp_path, mode, dispersive, backend, request):
     gpu = [request.getfixturevalue("gpu_device")] if backend == "cuda" else None
+    options = {}
+    if backend == "metal":
+        request.getfixturevalue("metal_dgtd_device")
+        options = dict(metal=True, gpu_precision="single")
     path = tmp_path / "pulse"
     g.run(
         scenes=[layered_scene(mode, dispersive)],
         outputfile=path,
         gpu=gpu,
+        **options,
         log_level=40,
         hide_progress_bars=True,
     )

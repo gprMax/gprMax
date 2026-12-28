@@ -123,7 +123,7 @@ class FDFD_2D_mode_solver:
     is phase beta / k0. Material arrays use the solver's ``operator_omega``
     normalization, including the supplied surface-boundary coefficients.
 
-    ``mode_solver="cuda"`` opts into the native CUDA shift-invert solver.
+    ``mode_solver="cuda"`` or ``"metal"`` selects a GPU shift-invert solve.
     The default is ``"cpu"``. Near-full spectra still use dense SciPy.
 
     After :meth:`solve`, ``raw_powers`` contains the complex Poynting power
@@ -161,8 +161,8 @@ class FDFD_2D_mode_solver:
         pmc_edges=(),
         mode_solver="cpu",
     ):
-        if mode_solver not in ("cpu", "cuda"):
-            raise ValueError("FDFD mode_solver must be 'cpu' or 'cuda'")
+        if mode_solver not in ("cpu", "cuda", "metal"):
+            raise ValueError("FDFD mode_solver must be 'cpu', 'cuda' or 'metal'")
         self.mode_solver = mode_solver
         self.epsilon0 = config.sim_config.em_consts["e0"]
         self.mu0 = config.sim_config.em_consts["m0"]
@@ -689,10 +689,10 @@ class FDFD_2D_mode_solver:
             selection = np.argsort(np.abs(eigenvalues - self.guess))[: self.num_modes]
             eigenvalues = eigenvalues[selection]
             eigenvectors = eigenvectors[:, selection]
-        elif self.mode_solver == "cuda":
-            from .cuda_modes import solve_cuda_modes
+        elif self.mode_solver in ("cuda", "metal"):
+            from .gpu_modes import solve_gpu_modes
 
-            eigenvalues, eigenvectors = solve_cuda_modes(operator, self.guess, self.num_modes)
+            eigenvalues, eigenvectors = solve_gpu_modes(self.mode_solver, operator, self.guess, self.num_modes)
         else:
             # Keep the ARPACK solve independent of process-global random
             # state.  This is important when a geometry-fixed eigenmode

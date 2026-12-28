@@ -449,14 +449,20 @@ Choose a solver
 
 FDTD supports surface impedance on the CPU, CUDA and Apple Metal main
 grid in 3D and all 2D TE/TM orientations. Use ``gpu=[0]`` for CUDA or
-``metal=True, gpu_precision="single"`` for Apple Metal in ``g.run``.
+``metal=True`` for Apple Metal in ``g.run``. Metal uses native single
+precision by default. Setting ``gpu_precision="double"`` selects a hybrid
+Metal/OpenMP solve. Metal evaluates the sparse edge and split-field
+updates using software binary64 arithmetic, which can be considerably
+slower. The GPU calculates modal increments. The CPU applies them to
+the shared wall histories and handles PML.
 The fit and discrete passivity check run on the CPU. Ports that share
 the same wall coefficients and time step reuse the check across anchors.
-Set ``mode_solver="cuda"`` on a port to accelerate the
+Set ``mode_solver="cuda"`` or ``mode_solver="metal"`` on a port for the GPU
 :ref:`aperture solve <eigenmode-port-cuda>`. During GPU time stepping the
 extra fields, surface currents and bulk polarization histories stay on
-the device. CUDA also checks wall activity on the device when
-:ref:`convergence stopping <shared-convergence>` is enabled.
+the device. With :ref:`convergence stopping <shared-convergence>`,
+both GPU backends check the energy and wall activity of the main grid
+and its auxiliary guides on the device.
 
 OpenCL, MPI domain decomposition, FDTD subgridding and thin wires on
 the same grid are unsupported for Yee impedance walls. The

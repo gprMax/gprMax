@@ -113,8 +113,7 @@ def test_api():
         g.DGTDSolver(
             field_order=2, hp_refinement=g.DGTDHPRefinement(orders=[1]), mesh_refinement=True
         )
-    with pytest.raises(ValueError, match="CPU or CUDA"):
-        g.DGTDSolver(backend="metal", hp_refinement=True)
+    assert isinstance(g.DGTDSolver(backend="metal", hp_refinement=True).hp_refinement, g.DGTDHPRefinement)
 
 
 @pytest.mark.parametrize("dim", [2, 3])
@@ -156,12 +155,10 @@ def test_hp_resolution_and_automatic_floor(dim):
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("orders", [(1, 3, 4), (3, 1, 2), (4, 2, 2), (5, 6, 1)])
-def test_packed_curved_trajectories(gpu_device, monkeypatch, orders):
+@pytest.mark.parametrize("device", ["cuda", "metal"])
+def test_packed_curved_trajectories(request, monkeypatch, orders, device):
     from types import SimpleNamespace
-    from pycuda import driver, gpuarray
-    from pycuda.compiler import SourceModule
-    import gprMax.config as config
-    from gprMax.dgtd.backends import CUDA
+
     from gprMax.dgtd.hp_volume import PackedStages
     from gprMax.dgtd.lts import ABStepper
     from gprMax.dgtd.rk4 import RK_A, RK_B, RK_C
@@ -204,6 +201,21 @@ def test_packed_curved_trajectories(gpu_device, monkeypatch, orders):
         return state.get() if compact else state
 
     expected = run(OpenMP(1), False)
+    if device == "metal":
+        from gprMax.dgtd.metal import Metal
+
+        backend = Metal.standalone(op, request.getfixturevalue("metal_dgtd_device"))
+        actual = run(backend, True)
+        assert np.linalg.norm(actual - expected) < 1e-5 * np.linalg.norm(expected)
+        return
+
+    gpu_device = request.getfixturevalue("gpu_device")
+    from pycuda import driver, gpuarray
+    from pycuda.compiler import SourceModule
+
+    import gprMax.config as config
+    from gprMax.dgtd.backends import CUDA
+
     monkeypatch.setattr(config, "sim_config", SimpleNamespace(devices={"nvcc_opts": ["-w"]}))
     context = driver.Device(gpu_device).make_context()
     try:

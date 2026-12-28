@@ -113,6 +113,36 @@ def _drive_end(ports, waves, times, tolerance, dipoles=(), *, ab_startup=None):
     return end
 
 
+def terminal_spectrum(port, frequencies, dt, start, stop):
+    """Use the resident time traces and stream only a bounded block of inputs."""
+    result = np.zeros((len(frequencies), 2), complex)
+    result[:, 0] = port.projection.spectrum(frequencies, dt, start, stop)[:, 0]
+    for first in range(start, stop, 16384):
+        end = min(first + 16384, stop)
+        if port.R:
+            history, divisor = port.projection, port.R
+            drive = np.array([port.voltage(t) for t in np.arange(first, end) * dt])
+            if port.tl:
+                drive *= 2
+            if not np.isfinite(drive).all():
+                raise FloatingPointError("Nonfinite DGTD terminal drive")
+        else:
+            history, divisor = port.free, port.beta
+            drive = port.drive_derivatives[first:end]
+        if hasattr(history.history, "trace_dft"):
+            from .metal_observations import trace_dft
+
+            current = trace_dft(history.history, 1, frequencies, dt, first, end, drive, divisor)
+        else:
+            from .cuda_observations import trace_dft
+
+            current = trace_dft(
+                history.backend, history.history, 1, frequencies, dt, first, end, drive, divisor
+            )
+        result[:, 1] += current[:, 0]
+    return result
+
+
 def _device_current_norms(surface):
     return (
         not getattr(surface, "ksir", False)
@@ -235,9 +265,8 @@ class ConvergenceMonitor(TransientMonitor):
         if self.lumped:
             for i, port in enumerate(self.lumped):
                 key = ("terminal", i)
-                if hasattr(port.projection.history, "gpudata"):
-                    from .cuda_observations import terminal_spectrum
-
+                history = port.projection.history
+                if hasattr(history, "gpudata") or hasattr(history, "trace_dft"):
                     block = terminal_spectrum(port, self.trace_frequencies, self.dt, self.start, stop)
                 else:
                     t = np.arange(self.start, stop) * self.dt
@@ -272,7 +301,7 @@ class ConvergenceMonitor(TransientMonitor):
                 yield ("surface", i, name), (values * w).reshape(len(values), 1, -1)
 
     def device_norms(self):
-        """Read reduced surface norms instead of downloading each CUDA phasor."""
+        """Read reduced surface norms instead of downloading each device phasor."""
         for surface in self.surfaces:
             if _device_current_norms(surface):
                 norms, first = surface.total.norms(surface)

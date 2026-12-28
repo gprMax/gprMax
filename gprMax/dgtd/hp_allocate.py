@@ -252,6 +252,7 @@ def allocate(op, policy, legacy, minimum, protected, pilot, fast, objects, pml):
     if model.profile is not None:
         selection.update(
             cost_profile=model.profile.name,
+            cost_profile_backend=model.profile.backend,
             work_units="microseconds per simulated second",
         )
         if model.lts is not None:
