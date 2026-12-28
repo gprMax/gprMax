@@ -120,7 +120,8 @@ class CUDAKernels:
 
     def __init__(self, gpuarray):
         self.gpuarray = gpuarray
-        self.module = self.observation_module = None
+        self.module = None
+        self.extra_modules = {}
         self.functions = {}
         self.capture_stream = None
         self.drive_table = None
@@ -143,14 +144,15 @@ class CUDAKernels:
             signature += "PPi"
         if name not in self.functions:
             module = self.module
-            if name.startswith("observe_"):
-                if self.observation_module is None:
+            if name.startswith(("observe_", "tri2d_")):
+                source = "observations.cu" if name.startswith("observe_") else "cuda2d.cu"
+                if source not in self.extra_modules:
                     from pycuda.compiler import SourceModule
 
-                    self.observation_module = SourceModule(
-                        Path(__file__).with_name("observations.cu").read_text()
+                    self.extra_modules[source] = SourceModule(
+                        Path(__file__).with_name(source).read_text()
                     )
-                module = self.observation_module
+                module = self.extra_modules[source]
             fun = module.get_function(name)
             fun.prepare("i" + signature)
             self.functions[name] = fun
@@ -319,7 +321,8 @@ class CUDA(CUDAKernels):
             return mapped_maxwell(self, op, state, drive, rhs, flux, wall_storage)
         if flux is None:
             return self.tiled_maxwell(op, state, drive, rhs, wall_storage)
-        medium = self._upload(op.medium)
+        # The face flux also needs the impedance on the far side of MPI cuts.
+        medium = self._upload(getattr(op, "face_medium", op.medium))
         faces = self._launch(
             "face_rhs",
             op.k * 4 * op.nf,

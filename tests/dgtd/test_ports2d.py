@@ -233,8 +233,13 @@ def test_plane_wave_rejects_nonplanar_axes(theta, psi, error):
 @needs_gmsh
 @pytest.mark.integration
 @pytest.mark.slow
-@pytest.mark.parametrize("metal", [None, pytest.param(True, marks=pytest.mark.gpu, id="metal")])
-def test_two_port_tem_transmission(tmp_path, metal, request):
+@pytest.mark.parametrize(
+    "backend", ["OpenMP", pytest.param("Metal", marks=pytest.mark.gpu),
+                pytest.param("CUDA", marks=pytest.mark.gpu)]
+)
+def test_two_port_tem_transmission(tmp_path, backend, request):
+    gpu = [request.getfixturevalue("gpu_device")] if backend == "CUDA" else None
+    metal = True if backend == "Metal" else None
     if metal:
         request.getfixturevalue("metal_dgtd_device")
     scene = g.Scene()
@@ -270,6 +275,7 @@ def test_two_port_tem_transmission(tmp_path, metal, request):
         outputfile=tmp_path / "guide",
         hide_progress_bars=True,
         log_level=40,
+        gpu=gpu,
         metal=metal,
         gpu_precision="single" if metal else "double",
     )
@@ -282,7 +288,7 @@ def test_two_port_tem_transmission(tmp_path, metal, request):
         np.testing.assert_allclose(loaded.s[:, i, i], 0, atol=0.003)
         np.testing.assert_allclose(loaded.s[:, 1 - i, i], expected, atol=0.003)
     with h5py.File(tmp_path / "guide1.h5") as h5:
-        assert h5["dgtd"].attrs["backend"] == ("Metal" if metal else "OpenMP")
+        assert h5["dgtd"].attrs["backend"] == backend
         np.testing.assert_allclose(
             h5["dgtd"].attrs["pml_thickness_m"], [depth, 0, 0, depth, 0, 0]
         )
@@ -302,10 +308,15 @@ def test_two_port_tem_transmission(tmp_path, metal, request):
 @needs_gmsh
 @pytest.mark.integration
 @pytest.mark.slow
-@pytest.mark.parametrize("metal", [None, pytest.param(True, marks=pytest.mark.gpu, id="metal")])
-def test_pec_cylinder_width_against_cylindrical_harmonics(tmp_path, metal, request):
+@pytest.mark.parametrize(
+    "backend", ["OpenMP", pytest.param("Metal", marks=pytest.mark.gpu),
+                pytest.param("CUDA", marks=pytest.mark.gpu)]
+)
+def test_pec_cylinder_width_against_cylindrical_harmonics(tmp_path, backend, request):
     from scipy.special import jv
 
+    gpu = [request.getfixturevalue("gpu_device")] if backend == "CUDA" else None
+    metal = True if backend == "Metal" else None
     if metal:
         request.getfixturevalue("metal_dgtd_device")
     scene = g.Scene()
@@ -346,11 +357,12 @@ def test_pec_cylinder_width_against_cylindrical_harmonics(tmp_path, metal, reque
         outputfile=tmp_path / "cylinder",
         hide_progress_bars=True,
         log_level=40,
+        gpu=gpu,
         metal=metal,
         gpu_precision="single" if metal else "double",
     )
     with h5py.File(tmp_path / "cylinder.h5") as h5:
-        assert h5["dgtd"].attrs["backend"] == ("Metal" if metal else "OpenMP")
+        assert h5["dgtd"].attrs["backend"] == backend
         transform = h5["ntff/box/frequency/s"]
         assert transform.attrs["scattering_width_incident_floor_db"] == -32
         weak = h5["ntff/box/frequency/weak"]

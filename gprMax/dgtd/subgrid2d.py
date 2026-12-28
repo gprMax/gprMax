@@ -316,8 +316,8 @@ class DGTDRuntime2D:
         if self.terminals:
             self.terminals.bind(backend, self.state, self.rhs, self.dt)
         self.full_sample = True
-        if self.submit and self.pilot is not None:
-            self.full_sample = not self.pilot.bind_device(self.volume)
+        if self.device and self.pilot is not None:
+            self.full_sample = not self.pilot.bind_device(self.volume, backend)
         elif self.device and self.monitors:
             probes, ports, waves = self.monitors
             probes.bind_device(backend, self.volume)
@@ -443,6 +443,10 @@ class DGTDRuntime2D:
     def _bind_verlet(self, backend):
         geometry = self.geometry
         op, link = geometry.op, geometry.link
+        if self.sources and isinstance(backend, CUDA):
+            from .cuda2d import IncidentLoads
+
+            self.cuda_loads = IncidentLoads(backend, op, self.sources[1:])
         rate = _coupled_rate(op, link)
         strides = geometry.strides
         if strides is None:
@@ -488,6 +492,7 @@ class DGTDRuntime2D:
                 ),
             )
         self.span = max(self.tiers)
+        self.cuda_loads = None
 
     def _shear(self, backend, update, matrix, active, step, laws, wall=None, terminals=None):
         """Apply the curl and advance each selected material at its midpoint."""
@@ -565,13 +570,14 @@ class DGTDRuntime2D:
                 op, self.rhs, (ports, waves), lines=lines, active=active, step=step
             )
         line = lines.bind(backend, op, self.rhs, active=active, step=step)
+        if isinstance(backend, CUDA):
+            return self.cuda_loads.bind(self.rhs, line, active=active, step=step)
         if not waves.waves and not any(port.drive_signals is not None for port in ports.modal):
             return line
         forcing = np.zeros((op.k, op.n, 3))
         scaling = op.inverse_mass[:, None, :] * active[: op.size].reshape(forcing.shape)
         values = backend.zeros(op.size)
         add = backend.add_edge_impulse(self.rhs[: op.size], values)
-        device = self.device
 
         def source(midpoint):
             if line is not None:
@@ -580,10 +586,7 @@ class DGTDRuntime2D:
             ports.add_interval(forcing, midpoint, step)
             waves.add_interval(forcing, midpoint, step)
             forcing[:] *= scaling
-            if device:
-                values.set(forcing.ravel())
-            else:
-                values[:] = forcing.ravel()
+            values[:] = forcing.ravel()
             add()
 
         return source

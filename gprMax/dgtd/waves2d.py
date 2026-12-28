@@ -111,7 +111,10 @@ class PlaneWave2D:
         self.dt = dt
         wave = scaled_waveform(obj, waveforms[p["waveform_id"]])
         self.active = getattr(wave, "amp", 1.0) != 0
-        self.table = np.array([wave.calculate_value(i * dt, dt) for i in range(steps + 2)])
+        # Match the double sample table consumed by the CUDA trace kernels.
+        self.table = np.array(
+            [wave.calculate_value(i * dt, dt) for i in range(steps + 2)], dtype=np.float64
+        )
         if not np.isfinite(self.table).all():
             raise ValueError("Plane-wave waveform contains nonfinite values")
         u, v, w = op.axes

@@ -82,7 +82,7 @@ class LineDFT:
 
     def __init__(self, ids, count):
         self.ids, self.count = ids, count
-        self.device = None
+        self.record = None
 
     @cached_property
     def total(self):
@@ -91,16 +91,26 @@ class LineDFT:
 
     def bind_device(self, state):
         """Keep all field samples on a backend with a streaming surface DFT."""
-        if not hasattr(state, "bind_surface_dft"):
-            return False
         indices = (3 * self.ids[..., None] + np.arange(3)).ravel()
-        self.device = state.bind_surface_dft(indices, self.count)
+        if hasattr(state, "gpudata"):
+            from .native_ntff import _cuda_surface_dft
+
+            if state.size > np.iinfo(np.int32).max:
+                raise ValueError("DGTD line DFT exceeds the CUDA index range")
+            self.sums, self.record = _cuda_surface_dft(
+                indices.astype(np.int32), self.count, field_dtype=state.dtype
+            )
+        elif hasattr(state, "bind_surface_dft"):
+            device = state.bind_surface_dft(indices, self.count)
+            self.sums, self.record = device.sums, device.record
+        else:
+            return False
         self.state = state
         return True
 
     def sample(self, state, weights):
-        if self.device is not None:
-            self.device.record(self.state, weights)
+        if self.record is not None:
+            self.record(self.state, weights)
         else:
             traces = state.reshape(-1, 3)[self.ids]
             fields = traces[0] if len(traces) == 1 else traces.mean(axis=0)
@@ -108,9 +118,11 @@ class LineDFT:
 
     def spectrum(self):
         """Average the two limits after the DFT, only at checkpoints or output."""
-        if self.device is None:
+        if self.record is None:
             return self.total
-        data = self.device.sums.get().view(np.complex64)
+        data = self.sums.get()
+        if data.dtype == np.float32:
+            data = data.view(np.complex64)
         return data.reshape(self.count, *self.ids.shape, 3).mean(axis=1, dtype=complex)
 
 

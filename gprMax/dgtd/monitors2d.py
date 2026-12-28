@@ -234,6 +234,10 @@ class FieldMonitors2D:
 
         if self.snapshots and hasattr(state, "interpolate_snapshot"):
             self.snapshot_state = state
+        elif self.snapshots and hasattr(state, "gpudata"):
+            from .cuda2d import FieldView
+
+            self.snapshot_state = FieldView(backend, state, prolong)
         if self.receivers:
             rows = []
             size = state.size if prolong is None else self.op.size

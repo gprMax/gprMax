@@ -17,7 +17,7 @@ class _Rows:
         m = matrix if ids is None else matrix[ids]
         size = m.shape[0]
         self.rhs = backend.zeros(size)
-        self.bias = None if hasattr(backend, "planar_matrix") else backend.zeros(size)
+        self.bias = backend.zeros(size) if isinstance(backend, OpenMP) else None
         self.inject = self.constraint = None
         mixed = isinstance(backend, OpenMP) and state.dtype == np.float32
         if mixed:
@@ -35,10 +35,10 @@ class _Rows:
                 self.bias,
                 self.rhs,
             )
-        elif self.bias is None:
+        elif hasattr(backend, "planar_matrix"):
             self.evaluate = backend.planar_matrix(m, state, self.rhs)
         else:
-            self.evaluate = backend.matrix(m, state, self.rhs, bias=self.bias)
+            self.evaluate = backend.matrix(m, state, self.rhs)
         if ids is not None:
             if getattr(state, "dtype", None) == np.float32 and not hasattr(
                 backend, "planar_matrix"
@@ -63,10 +63,7 @@ class _Rows:
     def refresh(self, forcing, time, interval=None, *, ab=False):
         if forcing is not None:
             values = forcing if self.ids is None else forcing[self.ids]
-            if isinstance(self.bias, np.ndarray):
-                self.bias[:] = values
-            else:
-                self.bias.set(values)
+            self.bias[:] = values
         self.evaluate()
         if self.inject is not None:
             self.inject(time, interval, ab=ab)
@@ -84,7 +81,7 @@ class PlanarStepper:
 
     def __init__(self, backend, system, sources, plan, *, lines=None, expand_samples=False):
         self.system = system
-        self.sources = () if hasattr(backend, "planar_sources") else sources
+        self.sources = sources if isinstance(backend, OpenMP) else ()
         mixed = mixed_mode(getattr(system, "op", None))
         self.state = mixed_fields(backend, system.size) if mixed else backend.zeros(system.size)
         self.drive = np.zeros(system.size) if self.sources else None
@@ -115,6 +112,14 @@ class PlanarStepper:
                 self.stage = mixed_rk(backend, self.state, self.rk.rhs)
             else:
                 self.stage = backend.integrator(self.state, backend.zeros(system.size), self.rk.rhs)
+        cuda_loads = None
+        if sources and hasattr(backend, "gpuarray"):
+            from .cuda2d import IncidentLoads
+
+            cuda_loads = IncidentLoads(
+                backend, system.op, sources,
+                restriction=system.space.restrict if system.space is not None else None,
+            )
         for rows in (*self.tiers, self.rk):
             if rows is None:
                 continue
@@ -132,6 +137,8 @@ class PlanarStepper:
                     ids=rows.ids,
                     restriction=system.space.restrict if system.space is not None else None,
                 )
+            if cuda_loads is not None:
+                rows.inject = cuda_loads.bind(rows.rhs, rows.inject, ids=rows.ids)
 
         # Modal and surface observers use the common interpolation order.
         # Receiver-only runs can project directly from the packed state.
@@ -153,7 +160,7 @@ class PlanarStepper:
             state = self.system.space.prolong @ (
                 state if isinstance(state, np.ndarray) else state.get()
             )
-        state = state if isinstance(state, np.ndarray) else state.get()
+        state = state if isinstance(state, np.ndarray) else state[: op.size].get()
         return state[: op.size].reshape(op.k, op.n, 3).astype(self.state.dtype, copy=False)
 
     def final_current(self):

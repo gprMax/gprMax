@@ -85,6 +85,62 @@ def test_oblique_retarded_wave_exact_inside_zero_outside(tmp_path):
     check_advance(OpenMP(1), *operator(tmp_path))
 
 
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
+@pytest.mark.parametrize("amp", [1, np.float32(1)])
+def test_impulse_table_has_double_samples_in_both_dimensions(tmp_path, monkeypatch, amp):
+    from gprMax.dgtd.waves2d import PlaneWave2D
+    from tests.dgtd.test_ports2d import _operator
+
+    grid = SimpleNamespace(waveforms=[], name="grid")
+    g.Waveform(wave_type="impulse", amp=amp, freq=1e9, id="ramp").build(grid)
+    waveforms = {"ramp": grid.waveforms[0]}
+    op, obj = operator(tmp_path)
+    volume = PlaneWave(obj, op, OpenMP(1), np.zeros(op.size), waveforms, 0.01, 1.0, ())
+    contour = g.DiscretePlaneWaveAxial(
+        p1=(0.15, 0.1, np.inf), p2=(0.45, 0.3, np.inf), psi=90, axis="x", waveform_id="ramp",
+    )
+    planar = PlaneWave2D(contour, _operator(monkeypatch, "TM", [contour]), waveforms, 1e-12, 100)
+    for wave in (volume, planar):
+        assert wave.table.dtype == np.float64
+        np.testing.assert_array_equal(wave.table[:3], [1, 0, 0])
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
+@pytest.mark.parametrize("planar", [False, True])
+def test_integer_impulse_cuda_matches_cpu(tmp_path, gpu_device, planar):
+    def solve(stem, gpu):
+        def point(v):
+            return (v, v, np.inf if planar else v)
+
+        scene = g.Scene()
+        if planar:
+            scene.add(g.DomainMode("TM"))
+        scene.add(g.OMPThreads(1))
+        scene.add(g.TimeWindow(iterations=8))
+        region = g.DGTDDomain(point(0.02))
+        region.add(g.DGTDMesh("coarse", max_frequency=1e9, max_size=0.005, geometry_order=1))
+        region.add(g.DGTDSolver(field_order=1, time_integrator="rk4"))
+        region.add(g.Waveform(wave_type="impulse", amp=1, freq=1e9, id="drive"))
+        region.add(g.DiscretePlaneWaveAxial(
+            p1=point(0.005), p2=point(0.015), psi=90, axis="x", waveform_id="drive",
+        ))
+        scene.add(region)
+        path = tmp_path / stem
+        g.run(
+            scenes=[scene], outputfile=path, gpu=gpu, cpu_precision="double", gpu_precision="double",
+            hide_progress_bars=True, log_level=40,
+        )
+        with h5py.File(path.with_suffix(".h5")) as result:
+            return result["dgtd/final_fields"][:]
+
+    reference = solve("cpu", None)
+    assert np.max(np.abs(reference)) > 0
+    np.testing.assert_allclose(
+        solve("cuda", [gpu_device]), reference, rtol=2e-12, atol=2e-12 * np.max(np.abs(reference))
+    )
+
+
 def test_virtual_copy_is_excluded_and_intersecting_aperture_is_diagnosed(tmp_path):
     op, obj = operator(tmp_path)
     expected = interface_faces(op, obj)

@@ -371,8 +371,13 @@ def test_rotated_solutions(tmp_path, family):
 
 @requires_gmsh
 @pytest.mark.integration
-@pytest.mark.parametrize("metal", [None, pytest.param(True, marks=pytest.mark.gpu, id="metal")])
-def test_amr_scan_snapshot_and_stopping(tmp_path, metal, request):
+@pytest.mark.parametrize(
+    "backend", ["OpenMP", pytest.param("Metal", marks=pytest.mark.gpu),
+                pytest.param("CUDA", marks=pytest.mark.gpu)]
+)
+def test_amr_scan_snapshot_and_stopping(tmp_path, backend, request):
+    gpu = [request.getfixturevalue("gpu_device")] if backend == "CUDA" else None
+    metal = True if backend == "Metal" else None
     if metal:
         request.getfixturevalue("metal_dgtd_device")
     scene = _scene("TM", "z", refine=True)
@@ -405,6 +410,7 @@ def test_amr_scan_snapshot_and_stopping(tmp_path, metal, request):
         outputfile=tmp_path / "scan",
         log_level=40,
         hide_progress_bars=True,
+        gpu=gpu,
         metal=metal,
         gpu_precision="single" if metal else "double",
     )
@@ -417,7 +423,7 @@ def test_amr_scan_snapshot_and_stopping(tmp_path, metal, request):
             )
             assert len(h["dgtd/convergence/field_energy_J_per_m"]) > 0
             assert h["dgtd/mesh_refinement/pass_1"].attrs["samples"] > 0
-            assert h["dgtd"].attrs["backend"] == ("Metal" if metal else "OpenMP")
+            assert h["dgtd"].attrs["backend"] == backend
             with h5py.File(tmp_path / f"scan{i}_snaps/snap.h5") as snap:
                 assert snap["Ez"].shape == (22, 16, 1)
                 assert not snap["Hz"][:].any()

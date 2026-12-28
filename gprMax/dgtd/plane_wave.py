@@ -189,8 +189,10 @@ class PlaneWave:
         self.dt = dt
         wave = scaled_waveform(obj, waveforms[p["waveform_id"]])
         self.active = getattr(wave, "amp", 1.0) != 0
+        # The retarded-trace kernels read doubles, even for integer impulses.
         self.table = np.array(
-            [wave.calculate_value(i * dt, dt) for i in range(2 + int(np.ceil(duration / dt)))]
+            [wave.calculate_value(i * dt, dt) for i in range(2 + int(np.ceil(duration / dt)))],
+            dtype=np.float64,
         )
         if not np.isfinite(self.table).all():
             raise ValueError("Plane-wave waveform contains nonfinite values")

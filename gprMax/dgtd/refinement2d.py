@@ -36,10 +36,15 @@ class Pilot2D:
         self.length = np.sqrt(op.mass.sum(axis=(1, 2)))
         self.transform = np.linalg.inv(op.xyz[:, 1:] - op.xyz[:, :1])
 
-    def bind_device(self, state):
-        """Keep peak scores on the Metal queue alongside the P1 nodal fields."""
+    def bind_device(self, state, backend=None):
+        """Accumulate peak scores alongside the P1 nodal fields."""
         if self.hp is not None:
             return False
+        if hasattr(state, "gpudata"):
+            from .cuda2d import bind_pilot
+
+            self.device_scores, self.device_sample = bind_pilot(backend, state, self)
+            return True
         if not hasattr(state, "bind_pilot"):
             return False
         from .metal_observations import planar_pilot_indicator
@@ -62,6 +67,12 @@ class Pilot2D:
         if self.device_sample is not None:
             self.device_sample()
             self.count += 1
+            if self.count == self.steps and hasattr(self.device_scores, "gpudata"):
+                # The solver releases its CUDA context before mesh ranking.
+                self.device_scores.get(ary=self.scores)
+                self.device_scores = self.device_sample = None
+                if not np.isfinite(self.scores).all():
+                    raise FloatingPointError("Nonfinite 2D pilot")
             return
         op = self.op
         fields = state.reshape(op.k, op.n, 3) / np.sqrt(op.inverse_mass[:, None])

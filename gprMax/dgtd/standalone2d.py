@@ -121,12 +121,20 @@ class _Stopping(ConvergenceMonitor):
             data = port.projection.spectrum(self.frequencies, self.dt, stop=count)
             yield ("terminal", i), data.reshape(len(self.frequencies), 1, -1)
         if self.probes.receivers:
-            t = self.dt * np.arange(self.offset, count)
-            phase = np.exp(-2j * np.pi * self.frequencies[:, None] * t)
-            data = self.probes.read(self.offset, count).reshape(len(t), -1)
+            projection = self.probes.projection
+            if projection is not None and hasattr(projection.history, "gpudata"):
+                block = np.hstack([
+                    p.spectrum(self.frequencies, self.dt, self.offset, count)
+                    for p in (projection, self.probes.current_projection) if p is not None
+                ])
+            else:
+                t = self.dt * np.arange(self.offset, count)
+                phase = np.exp(-2j * np.pi * self.frequencies[:, None] * t)
+                data = self.probes.read(self.offset, count).reshape(len(t), -1)
+                block = self.dt * (phase @ data)
             # The previous checkpoint still references the preceding array.
             # Updating it in place would make every receiver delta zero.
-            self.dft = self.dft + self.dt * (phase @ data)
+            self.dft = self.dft + block
             self.offset = count
             yield "receivers", self.dft[..., None]
 
@@ -263,7 +271,7 @@ def _advance(backend, op, medium, objects, plan, h5):
         expand_samples=bool(ports.modal or waves.monitors or absorption),
     )
     if system.space is not None:
-        system.space.release_assembly(incident=incident)
+        system.space.release_assembly(incident=stepper.sources)
     if plan.pilot is None and getattr(op, "hp", None) is not None:
         h5["dgtd/hp"].attrs.update(
             state_dofs=system.size,
@@ -279,19 +287,29 @@ def _advance(backend, op, medium, objects, plan, h5):
     field_state = stepper.field_state
     device = not isinstance(field_state, np.ndarray)
     full_sample = not device
-    if system.space is not None and stepper.expand is None:
+    compact = system.space is not None and stepper.expand is None
+    if compact:
         probes.bind_device(
             backend, stepper.state[: system.field_size], prolong=system.space.prolong
         )
         full_sample = False
     elif device and plan.pilot is not None:
-        full_sample = not plan.pilot.bind_device(field_state)
+        full_sample = not plan.pilot.bind_device(field_state, backend)
     elif device:
         probes.bind_device(backend, field_state)
         full_sample = not (ports.bind_device(field_state) and waves.bind_device(field_state))
+    cuda_pilot = plan.pilot is not None and not full_sample and hasattr(field_state, "gpudata")
     device_energy = stopping is not None and hasattr(backend, "bind_energy")
     if device_energy:
         stopping.energy = backend.bind_energy(np.arange(op.k), op.mass, 0.5 / op.inverse_mass)
+    elif stopping is not None and hasattr(field_state, "gpudata"):
+        from .cuda2d import FieldView
+
+        view = probes.snapshot_state or FieldView(
+            backend, field_state, system.space.prolong if compact else None
+        )
+        stopping.energy = view.bind_energy(op)
+        device_energy = True
     # Amortise command-buffer submission across short clocks. A readback
     # (snapshot, stopping check or final state) always flushes pending work.
     batch = max(1, 16 // plan.ticks)
@@ -310,7 +328,8 @@ def _advance(backend, op, medium, objects, plan, h5):
             state = None
             snapshot = i in probes.snapshots and not probes.device_snapshots
             sample = full_sample and (plan.pilot is None or plan.pilot.needs_fields(i))
-            if sample or (check and not device_energy) or snapshot or i + 1 == steps:
+            final = i + 1 == steps and not cuda_pilot
+            if sample or (check and not device_energy) or snapshot or final:
                 state = stepper.fields(expanded=True)
             if plan.pilot is not None:
                 plan.pilot.sample(state)
@@ -331,6 +350,8 @@ def _advance(backend, op, medium, objects, plan, h5):
             stepper.step()
             if hasattr(backend, "submit") and (i + 1) % batch == 0:
                 backend.submit()
+    if cuda_pilot:  # Its final score reduction also checks all field components.
+        return
     if state is None:  # An on-device convergence check ended the run early.
         state = stepper.fields()
     if not np.isfinite(state).all():
