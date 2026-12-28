@@ -64,7 +64,10 @@ _DRIVER = textwrap.dedent(
     domain[axis] = inf
     source = [0.01, 0.01, 0.01]
     source[axis] = inf
-    receiver = [0.014, 0.01, 0.01]
+    receiver = [0.01, 0.01, 0.01]
+    # Offset 4 cells from source along a transverse axis (y for TEx, whose
+    # invariant axis is x).
+    receiver[1 if axis == 0 else 0] = 0.014
     receiver[axis] = inf
     polarisation = "y" if axis == 0 else "x"
 
