@@ -1675,8 +1675,16 @@ Use the squared magnitude as a power ratio only where
 Check accuracy separately. The ideal uniform guide has zero reflection,
 yet the CPU run gave S11 of −6.01 dB at the first propagating bin, only
 9.7 MHz above cutoff. From 26 GHz onward S11 stayed below −42 dB.
-Inspect conditioning, increase the recording time and test a thicker
-auxiliary PML before interpreting small reflections near cutoff.
+Near cutoff the group velocity is low. Check both the time available
+for the pulse to leave the guide and the auxiliary PML thickness.
+In a CUDA single-precision check, extending the record from 4 to 16 ns
+changed S11 at the first propagating bin from −6.01 to −6.04 dB with
+the default 12-cell PML. With a 40-cell PML it changed from −13.10 to
+−25.39 dB. For the thicker absorber, set
+``matched={"length_cells": 58, "pml_cells": 40}`` on both ports. This
+keeps the unabsorbed length at 18 cells. All four runs used the same
+53 candidate anchors. Check convergence before interpreting small
+reflections near cutoff.
 
 .. figure:: ../../images_shared/near_cutoff_sparameters.png
    :alt: TE10 magnitude and phase compared with theory, with a detail of modal solves and DFT bins near cutoff.

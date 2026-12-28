@@ -42,3 +42,28 @@ separately. An ideal matched uniform guide has zero reflection. The CPU
 run gave S11 of −6.01 dB at the first propagating bin, just 9.7 MHz above
 cutoff, and below −42 dB from 26 GHz onward. Increase the recording time
 and the auxiliary PML thickness to check the near-cutoff reflection.
+
+Check the first propagating bin
+-------------------------------
+
+Repeat with ``TimeWindow(time=16e-9)``. For a thicker absorber, set
+``matched={"length_cells": 58, "pml_cells": 40}`` on both ports.
+This keeps the 18 cells outside each auxiliary PML and the same source
+clearance. The main grid and measurement planes stay fixed.
+
+.. list-table:: S11 at 24.992 GHz on a TITAN RTX in single precision
+   :header-rows: 1
+
+   * - Auxiliary PML
+     - 4 ns
+     - 16 ns
+   * - 12 cells
+     - −6.01 dB
+     - −6.04 dB
+   * - 40 cells
+     - −13.10 dB
+     - −25.39 dB
+
+All four runs used the same 53 candidate anchors and had 93 valid
+power-wave bins. Near cutoff the group velocity is low. The sensitivity
+to both settings shows why this first bin needs a convergence study.
