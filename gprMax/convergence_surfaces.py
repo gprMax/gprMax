@@ -30,6 +30,7 @@ class SurfaceConvergence:
         self.monitors = grid.ntff_monitors
         self.ports = EigenmodeConvergence(grid, spec) if grid.eigenmodeports else None
         self.eligible = self.ports.eligible if self.ports else 0.0
+        self.device_norms = None
         self.weights = {}
         self.derivative_weights = {}
         equivalent = {
@@ -59,6 +60,19 @@ class SurfaceConvergence:
             bands.append(self.ports.frequencies)
         self.frequencies = np.unique(np.concatenate(bands))
 
+    def groups(self, monitor):
+        """Use one vector norm for each field family, and one for its derivative."""
+        for family in ("E", "H"):
+            parts = [
+                acc for component, acc in monitor._accumulators.items()
+                if component.startswith(family)
+            ]
+            if not parts:
+                continue
+            yield "field", family, parts, self.weights
+            if parts[0] in self.derivative_weights:
+                yield "derivative", family, parts, self.derivative_weights
+
     def spectra(self, completed):
         if self.ports:
             yield from self.ports.spectra(completed)
@@ -66,36 +80,28 @@ class SurfaceConvergence:
             if monitor.associated_plane_wave is not None:
                 if monitor._incident_next_iteration != completed:
                     raise RuntimeError("Incident DFT sample count differs from the convergence clock")
-                yield ("incident", index), monitor._incident_electric.copy()[:, None, :]
-            for family in ("E", "H"):
-                parts = [
-                    acc for component, acc in monitor._accumulators.items()
-                    if component.startswith(family)
-                ]
-                if not parts:
-                    continue
-                if any(acc._next_iteration != completed for acc in parts):
-                    raise RuntimeError("Surface DFT sample count differs from the convergence clock")
+                if self.device_norms is None:
+                    yield ("incident", index), monitor._incident_electric.copy()[:, None, :]
+            if any(acc._next_iteration != completed for acc in monitor._accumulators.values()):
+                raise RuntimeError("Surface DFT sample count differs from the convergence clock")
+            if self.device_norms is not None:
+                continue
+            for name, family, parts, weights in self.groups(monitor):
                 # Compare the vector norm on the complete surface. For
                 # example, Hz around a z dipole can be pure roundoff.
                 shape = (monitor.frequencies.size, 1, sum(a.surface.npatches for a in parts))
-                for name, weights, combine in (
-                    ("field", self.weights, np.add),
-                    ("derivative", self.derivative_weights, np.subtract),
-                ):
-                    if parts[0] not in weights:
-                        continue
-                    # A fresh snapshot retains the previous checkpoint for
-                    # the complex delta. Write each component in place.
-                    values = np.empty(shape, dtype=monitor.complex_dtype)
-                    offset = 0
-                    for acc in parts:
-                        stop = offset + acc.surface.npatches
-                        block = values[:, 0, offset:stop]
-                        combine(acc.outside_dft, acc.inside_dft, out=block)
-                        block *= weights[acc]
-                        offset = stop
-                    yield (name, index, family), values
+                combine = np.add if name == "field" else np.subtract
+                # A fresh snapshot retains the previous checkpoint for
+                # the complex delta. Write each component in place.
+                values = np.empty(shape, dtype=monitor.complex_dtype)
+                offset = 0
+                for acc in parts:
+                    stop = offset + acc.surface.npatches
+                    block = values[:, 0, offset:stop]
+                    combine(acc.outside_dft, acc.inside_dft, out=block)
+                    block *= weights[acc]
+                    offset = stop
+                yield (name, index, family), values
 
     def finish(self, completed):
         """Use the completed count for validation and stored surface signatures."""

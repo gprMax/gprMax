@@ -380,6 +380,26 @@ class CUDAImpedance:
         if self._advance is not None:
             self._advance()
 
+    def convergence_state(self, values):
+        """Return the live device buffer for a squared norm or split-field integral.
+
+        Packing only permutes the two history arrays, so their norms need
+        no inverse mapping. Split fields retain their original ordering.
+        A fully clamped wall and the resistive state_y sentinel never evolve.
+        """
+        if self._advance is None:
+            return None
+        if values is self.system.state_y:
+            return self._y
+        if values is self.system.state_p:
+            return self._p
+        if self._split_args:
+            if values is self.system.split.extra_e:
+                return self._extra_e
+            if values is self.system.split.extra_h:
+                return self._extra_h
+        raise ValueError("Unknown surface-impedance state")
+
     def download(self):
         """Return the completed sparse histories once, in CPU model order."""
         if self._advance is None:

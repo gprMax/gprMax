@@ -85,6 +85,75 @@ def test_heterogeneous_yee_weights_and_auxiliary_energy(monkeypatch):
     np.testing.assert_allclose(energy, expected, rtol=1e-13)
 
 
+@pytest.mark.gpu
+def test_cuda_double_energy_masks_inactive_samples_and_rejects_nonfinite_state(gpu_device, monkeypatch):
+    from pycuda import driver, gpuarray
+    from pycuda.compiler import SourceModule
+
+    from gprMax import config
+    from gprMax.convergence_cuda import CUDAConvergence
+
+    monkeypatch.setattr(config, "sim_config", SimpleNamespace(devices={"nvcc_opts": []}))
+    rng = np.random.default_rng(182)
+
+    def exercise(mode):
+        grid = _grid(mode)
+        grid.virtual_waveguides = grid.ntff_monitors = []
+        grid.gpuarray = gpuarray
+        grid.materials.append(SimpleNamespace(numID=1, er=4, mr=3))
+        grid.ID[:] = rng.integers(0, 2, size=grid.ID.shape)
+        grid.ID_dev = gpuarray.to_gpu(grid.ID)
+        monitor = grid.convergence = _monitor(grid, mode)
+        integral, = monitor.integrals
+        for name in grid.IDlookup:
+            setattr(grid, name, np.full(grid.size + 1, np.nan))
+        for name, region, _, _ in integral.terms:
+            values = getattr(grid, name)[region]
+            values[...] = rng.standard_normal(values.shape)
+        for name in grid.IDlookup:
+            setattr(grid, name + "_dev", gpuarray.to_gpu(getattr(grid, name)))
+
+        history = np.array([1.0, -2.0])
+        state = gpuarray.to_gpu(history)
+        integral.wall_states.append([history, 0.0])
+        wall = SimpleNamespace(convergence_state=lambda values: state)
+        line = SimpleNamespace(axial=False, materialZ=50.0)
+        for name in ("E_fields", "H_fields"):
+            values = np.full((3, 10), np.nan)
+            values[:, 1:8] = 0
+            setattr(line, name, values)
+            setattr(line, name + "_dev", gpuarray.to_gpu(values))
+        monitor.lines = [(line, 1, 8, 0.5)]
+        reduce = CUDAConvergence(SimpleNamespace(grid=grid, impedance=wall, source_module=SourceModule))
+        energy, active = reduce()
+        np.testing.assert_allclose(energy, integral(), rtol=2e-14)
+        assert active
+        state.fill(0)
+        assert not reduce()[1]
+        line.H_fields_dev.fill(0.011)
+        assert reduce()[1]
+        line.E_fields_dev.fill(np.nan)
+        with pytest.raises(FloatingPointError, match="plane-wave field"):
+            reduce()
+        line.E_fields_dev.fill(0)
+        state.fill(np.inf)
+        with pytest.raises(FloatingPointError, match="surface-impedance state"):
+            reduce()
+        state.fill(0)
+        getattr(grid, integral.terms[0][0] + "_dev").fill(np.nan)
+        monitor.device_checkpoint = reduce()
+        with pytest.raises(FloatingPointError, match="field energy"):
+            monitor.check(1)
+
+    context = driver.Device(gpu_device).make_context()
+    try:
+        for mode in ("3D", *(f"2D {p}{a}" for p in ("TE", "TM") for a in "xyz")):
+            exercise(mode)
+    finally:
+        context.pop()
+        context.detach()
+
+
 def test_chunked_dft_uses_staggered_times_and_preserves_previous_sample(monkeypatch):
     monkeypatch.setattr("gprMax.fdtd_convergence._BLOCK_ELEMENTS", 4)
     grid = _grid()
@@ -457,6 +526,44 @@ def test_sheet_energy_counts_each_material_on_its_own_side():
     np.testing.assert_allclose(_monitor(grid).energy(grid), expected, rtol=1e-13)
 
 
+def _compare_cuda_wall_checks(monkeypatch):
+    """Independently reconstruct each checkpoint from the actual CUDA state."""
+    from gprMax import convergence_device
+
+    sync = convergence_device.sync_for_check
+
+    def compare(updates, start, stop):
+        grid, wall = updates.grid, updates.impedance
+        monitor = grid.convergence
+        fields = [getattr(grid, name + "_dev") for name in grid.IDlookup]
+        arrays = fields + [wall.convergence_state(a) for a, _ in monitor.integrals[0].wall_states]
+        forbidden = {int(a.gpudata) for a in arrays if a is not None}
+        get = grid.gpuarray.GPUArray.get
+
+        def guarded_get(array, *args, **kwargs):
+            assert int(array.gpudata) not in forbidden, "Checkpoint copied a live field or wall history"
+            return get(array, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(grid.gpuarray.GPUArray, "get", guarded_get)
+            sync(updates, start, stop)
+        # Only the test downloads these arrays, after the reduction. Compare
+        # both energy and all independent history peaks on the same samples.
+        wall.download()
+        for name, device in zip(grid.IDlookup, fields):
+            device.get(ary=getattr(grid, name))
+        energy, active = monitor.device_checkpoint
+        integral, = monitor.integrals
+        np.testing.assert_allclose(energy, integral(), rtol=2e-13)
+        assert active == integral.wall_active(monitor.spec.energy_tolerance)
+        np.testing.assert_allclose(
+            updates.convergence_reduction.peaks.get()[2:],
+            [peak for _, peak in integral.wall_states], rtol=2e-13,
+        )
+
+    monkeypatch.setattr(convergence_device, "sync_for_check", compare)
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize("backend", ["cpu", *[pytest.param(b, marks=pytest.mark.gpu) for b in ("cuda", "metal")]])
 @pytest.mark.parametrize("mode", ["3D", "TM", "TE"])
@@ -464,6 +571,8 @@ def test_surface_impedance_early_stop_matches_long_run(tmp_path, request, monkey
     from gprMax.user_objects import cmds_multiuse
 
     options = backend_options(request, backend, "single")
+    if backend == "cuda":
+        _compare_cuda_wall_checks(monkeypatch)
     monkeypatch.setattr(cmds_multiuse, "plot_good_conductor_surface_impedance_fit", lambda **kwargs: None)
     z = 0.036 if mode == "3D" else np.inf
     drive, component = (g.MagneticDipole, "Hz") if mode == "TE" else (g.HertzianDipole, "Ez")
@@ -471,8 +580,8 @@ def test_surface_impedance_early_stop_matches_long_run(tmp_path, request, monkey
     check = FDTDConvergenceMonitor.check
 
     def observe(monitor, completed):
-        # Sampling *before* finalisation checks that resident device state
-        # really was made available at the same instant as the dense fields.
+        # CUDA's independent reference downloads above also let us verify
+        # that these probes exercised nonzero histories before finalisation.
         wall = monitor.grid.impedance_surfaces
         fields = [wall.state_y, wall.state_p]
         if mode == "TM":

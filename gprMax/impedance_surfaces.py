@@ -30,6 +30,7 @@ import hashlib
 import logging
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, Iterable, Mapping
 
 import numpy as np
@@ -63,6 +64,43 @@ class DiscreteSurfaceImpedance:
     G: npt.NDArray[np.float64]
     L: npt.NDArray[np.float64]
     Z0: float
+
+
+def _impedance_values(A, B, C, D, frequencies):
+    """Evaluate Z(jw) in bounded batches of independent state-space solves."""
+    frequencies = np.asarray(frequencies, dtype=np.float64)
+    if np.any(frequencies < 0) or not np.all(np.isfinite(frequencies)):
+        raise ValueError("surface-impedance frequencies must be finite and non-negative")
+    result = np.full(frequencies.shape, D, dtype=np.complex128)
+    if B.size:
+        identity = np.eye(B.size)
+        # Keep each stack of complex system matrices within about 2 MiB.
+        width = max(1, (1 << 17) // identity.size)
+        flat = frequencies.ravel()
+        values = result.ravel()
+        for start in range(0, flat.size, width):
+            block = slice(start, start + width)
+            matrices = (2j * np.pi * flat[block])[:, None, None] * identity - A
+            # The final singleton axis makes each right-hand side a column
+            # in both NumPy 1.x and 2.x, including for a single frequency.
+            rhs = np.broadcast_to(B[:, None], (len(matrices), B.size, 1))
+            values[block] += (C @ np.linalg.solve(matrices, rhs))[:, 0]
+    return result
+
+
+@lru_cache(maxsize=64)
+def _passivity_limits(a_bytes, b_bytes, c_bytes, D, dt):
+    """Share the discrete-band check between anchors using the same wall and dt."""
+    B = np.frombuffer(b_bytes, dtype=np.float64)
+    A = np.frombuffer(a_bytes, dtype=np.float64).reshape(B.size, B.size)
+    C = np.frombuffer(c_bytes, dtype=np.float64)
+    # The trapezoidal map covers the entire positive frequency axis.
+    # Stopping at physical Nyquist can miss an active high-frequency band.
+    phases = np.linspace(0, np.pi, 2049, endpoint=False)
+    frequencies = np.tan(0.5 * phases) / (np.pi * dt)
+    values = _impedance_values(A, B, C, D, frequencies)
+    scale = max(1.0, abs(D), float(np.max(np.abs(values), initial=0.0)))
+    return min(float(np.min(values.real)), D), 2048 * np.finfo(np.float64).eps * scale
 
 
 @dataclass(frozen=True)
@@ -203,16 +241,7 @@ class SurfaceImpedanceModel:
         return digest.hexdigest()
 
     def impedance(self, frequencies_hz: npt.ArrayLike) -> npt.NDArray[np.complex128]:
-        frequencies = np.asarray(frequencies_hz, dtype=np.float64)
-        if np.any(frequencies < 0) or not np.all(np.isfinite(frequencies)):
-            raise ValueError("surface-impedance frequencies must be finite and non-negative")
-        result = np.full(frequencies.shape, self.D, dtype=np.complex128)
-        if self.order:
-            identity = np.eye(self.order)
-            for index, frequency in np.ndenumerate(frequencies):
-                state = np.linalg.solve(2j * np.pi * frequency * identity - self.A, self.B)
-                result[index] += self.C @ state
-        return result
+        return _impedance_values(self.A, self.B, self.C, self.D, frequencies_hz)
 
     def require_fit_frequency(
         self,
@@ -267,24 +296,11 @@ class SurfaceImpedanceModel:
             )
 
         if not self.allow_active:
-            # Trapezoidal time discretisation maps a discrete phase theta to
-            # the continuous realization at
-            #   f_b = tan(theta / 2) / (pi * dt).
-            # Sampling only 0..physical Nyquist would therefore miss active
-            # behaviour that folds into the upper part of the unit circle.
-            phases = np.linspace(0, np.pi, 2049, endpoint=False)
-            warped_frequencies = np.tan(0.5 * phases) / (np.pi * dt)
-            values = self.impedance(warped_frequencies)
-            passive_tolerance = (
-                2048
-                * np.finfo(np.float64).eps
-                * max(
-                    1.0,
-                    abs(self.D),
-                    float(np.max(np.abs(values), initial=0.0)),
-                )
+            # Cache scalar bounds only. Returning fresh discrete arrays keeps
+            # one caller's working copies independent of subsequent anchors.
+            minimum, passive_tolerance = _passivity_limits(
+                self.A.tobytes(), self.B.tobytes(), self.C.tobytes(), self.D, dt
             )
-            minimum = min(float(np.min(np.real(values))), self.D)
             if minimum < -passive_tolerance:
                 raise ValueError(
                     f"surface-impedance model {self.ID!r} is non-passive on the discrete band "

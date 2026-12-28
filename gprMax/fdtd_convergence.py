@@ -317,6 +317,7 @@ class FDTDConvergenceMonitor(TransientMonitor):
         self.integrals = [_YeeEnergy(grid, self.plane)]
         for guide in getattr(grid, "virtual_waveguides", ()):
             self.integrals.append(_YeeEnergy(guide.aux_grid, self.plane))
+        self.device_checkpoint = None
 
         offsets = [_receiver_time_offset(name, self.dt) for _, name in self.traces]
         offsets.extend(_receiver_time_offset(name, self.dt) for _, name in self.extra_traces)
@@ -331,7 +332,10 @@ class FDTDConvergenceMonitor(TransientMonitor):
         self.converged = False
 
     def energy(self, grid):
-        energy = sum(integral() for integral in self.integrals)
+        if self.device_checkpoint is None:
+            energy = sum(integral() for integral in self.integrals)
+        else:
+            energy = self.device_checkpoint[0]
         if not np.isfinite(energy):
             raise FloatingPointError("Nonfinite FDTD field energy during convergence check")
         return energy
@@ -360,14 +364,21 @@ class FDTDConvergenceMonitor(TransientMonitor):
         if self.ports is not None:
             yield from self.ports.spectra(completed)
 
+    def device_norms(self):
+        """Use reduced surface spectra when supplied by the CUDA collector."""
+        return getattr(self.ports, "device_norms", None) or ()
+
     def check(self, completed):
         if self.converged or (completed % self.stride and completed != self.steps):
             return self.converged
-        if any(_incident_active(*line) for line in self.lines):
+        if self.device_checkpoint is not None:
+            _, active = self.device_checkpoint
+        else:
+            active = any(_incident_active(*line) for line in self.lines)
+            for integral in self.integrals:
+                active |= integral.wall_active(self.spec.energy_tolerance)
+        if active:
             self.eligible = max(self.eligible, completed * self.dt)
-        for integral in self.integrals:
-            if integral.wall_active(self.spec.energy_tolerance):
-                self.eligible = max(self.eligible, completed * self.dt)
         # Current contributions from individual poles can cancel at the
         # terminal. Require each state and capacitor voltage to decay too,
         # even for passive loads without a requested NetworkPort output.
@@ -382,6 +393,7 @@ class FDTDConvergenceMonitor(TransientMonitor):
             if np.any(amplitude > np.sqrt(self.spec.energy_tolerance) * peak):
                 self.eligible = max(self.eligible, completed * self.dt)
         self.converged = super().check(completed, self.grid)
+        self.device_checkpoint = None
         if self.converged and hasattr(self.ports, "finish"):
             self.ports.finish(completed)
         return self.converged

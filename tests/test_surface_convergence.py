@@ -42,9 +42,41 @@ def _solve(scene, path, options, *, stop=False):
     return h5py.File(path.with_suffix(".h5"))
 
 
+def _compare_cuda_norms(monkeypatch):
+    """Check the exact DFT samples used by CUDA before the collector finalises."""
+    from gprMax import convergence_device
+
+    sync = convergence_device.sync_for_check
+    previous = {}
+
+    def compare(updates, start, stop):
+        collector = updates.ntff_collector.frequency
+        surface = updates.grid.convergence.ports
+        with monkeypatch.context() as patch:
+            patch.setattr(collector, "_download", lambda _: pytest.fail("Downloaded a surface DFT"))
+            sync(updates, start, stop)
+        reduced = surface.device_norms
+        assert reduced
+        # The reference alone uses the whole surface on the host.
+        sync_surface_dfts(updates)
+        surface.device_norms = None
+        for (key, current), (norm, old, delta, first) in zip(surface.spectra(stop), reduced, strict=True):
+            assert first == (key not in previous)
+            prior = previous.get(key, np.zeros_like(current))
+            for actual, values in zip((norm, old, delta), (current, prior, current - prior)):
+                expected = np.linalg.norm(values.astype(np.complex128), axis=-1)
+                np.testing.assert_allclose(actual, expected, rtol=3e-7)
+            previous[key] = current
+        surface.device_norms = reduced
+
+    monkeypatch.setattr(convergence_device, "sync_for_check", compare)
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_frequency_surfaces_stop_and_replay_with_completed_sample_count(tmp_path, request, backend):
+def test_frequency_surfaces_stop_and_replay_with_completed_sample_count(tmp_path, request, backend, monkeypatch):
     options = backend_options(request, backend, "double" if backend == "cpu" else "single")
+    if backend == "cuda":
+        _compare_cuda_norms(monkeypatch)
     with _solve(_surface(), tmp_path / "early", options, stop=True) as early:
         report = early["convergence"]
         count = int(report.attrs["completed_samples"])
@@ -73,9 +105,35 @@ def test_frequency_surfaces_stop_and_replay_with_completed_sample_count(tmp_path
                     )
 
 
+@pytest.mark.gpu
+def test_cuda_surface_history_allocation_failure_uses_host_from_first_check(tmp_path, request, monkeypatch):
+    from gprMax import convergence_cuda
+
+    options = backend_options(request, "cuda", "double")
+    with _solve(_surface(), tmp_path / "resident", options, stop=True) as resident:
+        expected = resident["convergence/relative_dft_change"][:]
+        assert resident["convergence"].attrs["reason"] == "converged"
+
+    attempts = []
+
+    def fail(updates, module):
+        attempts.append(updates.grid.convergence.start)
+        raise updates.drv.MemoryError("No room for the previous surface spectrum")
+
+    monkeypatch.setattr(convergence_cuda, "_SurfaceNorms", fail)
+    with _solve(_surface(), tmp_path / "fallback", options, stop=True) as fallback:
+        assert attempts == [0]
+        assert fallback["convergence"].attrs["reason"] == "converged"
+        actual = fallback["convergence/relative_dft_change"][:]
+        assert np.isinf(actual[0]) and np.all(np.isfinite(actual[1:]))
+        np.testing.assert_allclose(actual, expected, rtol=2e-12)
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_plane_wave_surface_uses_only_completed_incident_history(tmp_path, request, backend):
+def test_plane_wave_surface_uses_only_completed_incident_history(tmp_path, request, backend, monkeypatch):
     options = backend_options(request, backend, "double" if backend == "cpu" else "single")
+    if backend == "cuda":
+        _compare_cuda_norms(monkeypatch)
 
     def scene():
         model, _ = _rcs_scene()

@@ -152,6 +152,44 @@ def test_discrete_passivity_check_covers_bilinear_warp_to_infinite_frequency():
         model.discretise(dt)
 
 
+def test_batched_coupled_impedance_preserves_scalar_and_array_responses():
+    model = SurfaceImpedanceModel(
+        "coupled", A=((-3, 1), (-1, -2)), B=(2, 0.5), C=(3, 4), D=8,
+    )
+    # Cross the batch boundary with non-contiguous inputs and check against
+    # independent scalar solves, including DC and a non-diagonal realization.
+    frequencies = np.arange(33000).reshape(100, 330).T
+    values = model.impedance(frequencies)
+    assert values.shape == frequencies.shape
+    for index in (0, 1, 32767, 32768, 32999):
+        frequency = frequencies.flat[index]
+        expected = model.D + model.C @ np.linalg.solve(
+            2j * np.pi * frequency * np.eye(2) - model.A, model.B,
+        )
+        assert model.impedance(frequency).shape == ()
+        np.testing.assert_allclose([model.impedance(frequency), values.flat[index]], expected, rtol=1e-14)
+    assert model.impedance(np.empty((2, 0))).shape == (2, 0)
+
+
+def test_passivity_cache_distinguishes_steps_and_realizations_without_sharing_arrays():
+    from gprMax.impedance_surfaces import _passivity_limits
+
+    _passivity_limits.cache_clear()
+    coefficients = dict(A=((-3.0,),), B=(2,), C=(1,), D=2.5)
+    model = SurfaceImpedanceModel("wall", **coefficients)
+    first = model.discretise(0.01)
+    expected = first.F.copy()
+    first.F.fill(0)
+    repeated = SurfaceImpedanceModel("another_id", **coefficients).discretise(0.01)
+    np.testing.assert_array_equal(repeated.F, expected)
+    assert _passivity_limits.cache_info().hits == 1
+    model.discretise(0.02)
+    active = SurfaceImpedanceModel("wall", **{**coefficients, "C": (-10,)})
+    with pytest.raises(ValueError, match="non-passive on the discrete band"):
+        active.discretise(0.01)
+    assert _passivity_limits.cache_info().misses == 3
+
+
 def test_hash_commands_use_surface_impedance_as_box_material():
     objects = get_user_objects(
         [

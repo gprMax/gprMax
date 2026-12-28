@@ -26,12 +26,9 @@ def sync_for_check(updates, start, stop):
     """Synchronize only for a requested check, leaving resident histories intact."""
     grid = updates.grid
     metal = config.sim_config.general["solver"] == "metal"
+    cuda = config.sim_config.general["solver"] == "cuda"
     if metal:
         updates.cmdqueue.synchronise()
-    if getattr(grid, "ntff_monitors", ()):
-        from .convergence_surfaces import sync_surface_dfts
-
-        sync_surface_dfts(updates)
 
     def view(array, shape):
         if not metal:
@@ -42,20 +39,31 @@ def sync_for_check(updates, start, stop):
     def read(array):
         return array if metal else array.get()
 
-    guides = getattr(grid, "virtual_waveguides", ())
-    # CUDA and Metal pack boundary states in device-specific orders. Reuse
-    # their inverse mapping without changing the running update state.
-    for owner in (updates, *(getattr(guide, "aux_updates", None) for guide in guides)):
-        impedance = getattr(owner, "impedance", None)
-        if impedance is not None:
-            impedance.download()
-    for owner in (grid, *(guide.aux_grid for guide in guides)):
-        for component in Rx.defaultoutputs:
-            target = getattr(owner, component)
-            device = getattr(owner, component + "_dev")
-            target[...] = read(view(device, target.shape))
+    if cuda:
+        from .convergence_cuda import CUDAConvergence
 
-    sync_plane_waves(grid, metal)
+        if not hasattr(updates, "convergence_reduction"):
+            updates.convergence_reduction = CUDAConvergence(updates)
+        grid.convergence.device_checkpoint = updates.convergence_reduction()
+    else:
+        guides = getattr(grid, "virtual_waveguides", ())
+        for owner in (updates, *(getattr(guide, "aux_updates", None) for guide in guides)):
+            impedance = getattr(owner, "impedance", None)
+            if impedance is not None:
+                impedance.download()
+        for owner in (grid, *(guide.aux_grid for guide in guides)):
+            for component in Rx.defaultoutputs:
+                target = getattr(owner, component)
+                device = getattr(owner, component + "_dev")
+                target[...] = read(view(device, target.shape))
+        sync_plane_waves(grid, metal)
+    if getattr(grid, "ntff_monitors", ()):
+        if cuda and updates.convergence_reduction.surfaces is not None:
+            grid.convergence.ports.device_norms = updates.convergence_reduction.surfaces()
+        else:
+            from .convergence_surfaces import sync_surface_dfts
+
+            sync_surface_dfts(updates)
     terminals = getattr(grid, "networkterminals", ())
     if terminals:
         # Histories are terminal-major. Copy only consecutive new samples
