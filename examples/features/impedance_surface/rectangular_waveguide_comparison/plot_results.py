@@ -1,4 +1,4 @@
-"""Plot PEC-versus-copper TE10 effective index, loss, and wall field."""
+"""Compare measured TE10 transmission loss with the copper mode prediction."""
 
 from __future__ import annotations
 
@@ -10,11 +10,27 @@ import numpy as np
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 
-EXAMPLE_DIR = Path(__file__).resolve().parent
-DEFAULT_OUTPUT = EXAMPLE_DIR / "rectangular_waveguide_eigenmode_comparison.png"
+RESULTS = Path("results/rectangular_waveguide_comparison")
 FMIN = 130e9
 FMAX = 150e9
 C0 = 299_792_458.0
+
+
+def read_ports(path: Path):
+    """Read the power waves and spacing of the two x-normal reference planes."""
+    with h5py.File(path, "r") as output:
+        left, right = [output[f"eigenmode_ports/port{number}"] for number in (1, 2)]
+        frequency = left["frequency"][:]
+        if not np.array_equal(frequency, right["frequency"][:]):
+            raise ValueError(f"{path} has different input and output frequency grids")
+        for port in (left, right):
+            valid = port["power_wave_valid_S"][0] & port["coefficient_valid_S"][0]
+            if not np.all(valid & np.isfinite(port["S"][0])):
+                raise ValueError(f"{path} has invalid power-wave samples at {port.name}")
+        distance = (right.attrs["PlaneIndex"] - left.attrs["PlaneIndex"]) * output.attrs["dx_dy_dz"][0]
+        if distance <= 0 or np.any(right["S"][0] == 0):
+            raise ValueError(f"Check port positions and transmission in {path}")
+        return frequency, distance, left["S"][0], right["S"][0]
 
 
 def read_neff(path: Path) -> tuple[np.ndarray, np.ndarray]:
@@ -84,120 +100,91 @@ def attenuation_db_per_m(frequency: np.ndarray, neff: np.ndarray) -> np.ndarray:
 
 
 def plot_comparison(pec_path: Path, copper_path: Path, destination: Path) -> None:
-    """Write the three-panel modal and time-domain comparison."""
+    """Compare the two port measurements, the modal prediction and the local field."""
 
+    frequency, length, pec_s11, pec_s21 = read_ports(pec_path)
+    copper_bins, copper_length, copper_s11, copper_s21 = read_ports(copper_path)
+    if not np.array_equal(frequency, copper_bins) or length != copper_length:
+        raise ValueError("Use the same measurement frequencies and port spacing for both guides")
+    # Divide out the small transmission error in the equal-length PEC control.
+    measured = -20 * np.log10(np.abs(copper_s21 / pec_s21)) / length
     pec_frequency, pec_neff = read_neff(pec_path)
     copper_frequency, copper_neff = read_neff(copper_path)
-    # Adaptive tracking refines each wall model independently. Plot every
-    # valid mode but compare only the common, explicitly requested 140 GHz.
+    predicted = attenuation_db_per_m(copper_frequency, copper_neff)
+    # Each port refines independently. The automatic set includes the band centre.
     pec_index = int(np.argmin(np.abs(pec_frequency - 140e9)))
     centre_index = int(np.argmin(np.abs(copper_frequency - 140e9)))
-    if pec_frequency[pec_index] != 140e9 or copper_frequency[centre_index] != 140e9:
+    centre_bin = int(np.argmin(np.abs(frequency - 140e9)))
+    if any(value != 140e9 for value in (frequency[centre_bin], pec_frequency[pec_index], copper_frequency[centre_index])):
         raise RuntimeError("Both guides need a valid 140 GHz TE10 reference")
 
     pec_time, pec_wall, pec_ratio = wall_trace(pec_path)
     copper_time, copper_wall, copper_ratio = wall_trace(copper_path)
+    if not np.array_equal(pec_time, copper_time):
+        raise ValueError("Use the same time step and record length for both guides")
     if copper_ratio == 0:
         raise RuntimeError("copper wall-tangential Ez is unexpectedly zero")
 
-    display_ratio = max(copper_ratio, pec_ratio, np.finfo(np.float64).tiny)
-    display_exponent = max(0, int(np.floor(-np.log10(display_ratio))))
-    display_scale = 10.0**display_exponent
-
-    figure = Figure(
-        figsize=(8.2, 10.0),
-        constrained_layout=True,
-    )
+    figure = Figure(figsize=(9.6, 7.2), constrained_layout=True)
     FigureCanvasAgg(figure)
-    axes = figure.subplots(3, 1)
-    axes[0].plot(
-        pec_frequency * 1e-9,
-        np.real(pec_neff),
-        "o-",
-        linewidth=2,
-        label="PEC",
-    )
-    axes[0].plot(
-        copper_frequency * 1e-9,
-        np.real(copper_neff),
-        "s-",
-        linewidth=2,
-        label="Copper surface impedance",
-    )
-    axes[0].set_ylabel(r"$\mathrm{Re}(n_\mathrm{eff})$")
-    axes[0].set_title("FDFD TE10 phase constant")
-    axes[0].grid(True, alpha=0.3)
-    axes[0].legend()
+    grid = figure.add_gridspec(2, 2)
+    transmission = figure.add_subplot(grid[0, 0])
+    loss = figure.add_subplot(grid[0, 1])
+    wall = figure.add_subplot(grid[1, :])
+    copper, control = "#b34416", "#006b70"
 
-    axes[1].plot(
-        pec_frequency * 1e-9,
-        attenuation_db_per_m(pec_frequency, pec_neff),
-        "o-",
-        linewidth=2,
-        label="PEC",
-    )
-    axes[1].plot(
-        copper_frequency * 1e-9,
-        attenuation_db_per_m(copper_frequency, copper_neff),
-        "s-",
-        linewidth=2,
-        label="Copper surface impedance",
-    )
-    axes[1].set_xlabel("Frequency (GHz)")
-    axes[1].set_ylabel("Modal attenuation (dB/m)")
-    axes[1].set_title(r"Loss from $-k_0\,\mathrm{Im}(n_\mathrm{eff})$")
-    axes[1].grid(True, alpha=0.3)
-    axes[1].legend()
+    ghz = frequency * 1e-9
+    transmission.plot(ghz, 20 * np.log10(np.abs(pec_s21)), "s-", color=control, label="PEC")
+    transmission.plot(ghz, 20 * np.log10(np.abs(copper_s21)), "o-", color=copper, label="Copper")
+    transmission.set(title="Transmission between matched ports", ylabel=r"$|S_{21}|$ (dB)")
+    transmission.legend(loc="center left")
 
-    axes[2].plot(
-        pec_time * 1e12,
-        display_scale * pec_wall,
-        linewidth=1.5,
-        label=f"PEC (peak ratio {pec_ratio:.3g})",
-    )
-    axes[2].plot(
-        copper_time * 1e12,
-        display_scale * copper_wall,
-        linewidth=1.5,
-        label=f"Copper (peak ratio {copper_ratio:.3g})",
-    )
-    axes[2].set_xlabel("Time (ps)")
-    axes[2].set_ylabel(rf"$10^{{{display_exponent}}} E_{{z,\,wall}}/\max|E_{{z,\,centre}}|$")
-    axes[2].set_title("Tangential Ez at the lower side wall")
-    axes[2].grid(True, alpha=0.3)
-    axes[2].legend()
+    loss.plot(copper_frequency * 1e-9, predicted, color=control, lw=2, label="Modal index")
+    loss.plot(ghz, measured, "o", mfc="white", mec=copper, mew=2, label="Port measurement")
+    loss.set(title="Copper attenuation", ylabel="Loss (dB/m)")
+    loss.legend()
+    for ax in (transmission, loss):
+        ax.set(xlabel="Frequency (GHz)", xticks=ghz)
 
-    figure.suptitle("Rectangular TE10 waveguide: PEC versus copper walls")
+    wall.plot(copper_time * 1e12, copper_wall * 1e4, color=copper, label="Copper")
+    wall.plot(pec_time * 1e12, pec_wall * 1e4, "--", color=control, label="PEC")
+    wall.set(
+        title="Tangential electric field at the lower side wall",
+        xlabel="Time (ps)",
+        ylabel=r"$10^4 E_{z,\,wall}/\max|E_{z,\,centre}|$",
+        xlim=(0, 160),
+    )
+    wall.legend(loc="upper right")
+    for ax in (transmission, loss, wall):
+        ax.grid(alpha=0.22)
+        ax.spines[["top", "right"]].set_visible(False)
+    figure.suptitle(f"TE10 in a {1e3 * length:g} mm rectangular guide", weight="bold", size=15)
+    destination.parent.mkdir(parents=True, exist_ok=True)
     figure.savefig(destination, dpi=180)
     figure.clear()
 
-    print(f"At {copper_frequency[centre_index] * 1e-9:g} GHz:")
-    print(f"  PEC neff:    {pec_neff[pec_index]:.9g}")
-    print(f"  copper neff: {copper_neff[centre_index]:.9g}")
-    print(
-        "  copper attenuation: "
-        f"{attenuation_db_per_m(copper_frequency, copper_neff)[centre_index]:.6g} dB/m"
-    )
-    print(f"Peak |Ez_wall|/|Ez_centre|, PEC:    {pec_ratio:.6g}")
-    print(f"Peak |Ez_wall|/|Ez_centre|, copper: {copper_ratio:.6g}")
+    print(f"Both guides have valid power waves at all {frequency.size} frequencies.")
+    for label, s11, s21 in (("PEC", pec_s11, pec_s21), ("Copper", copper_s11, copper_s21)):
+        print(f"{label} peak S11 {20 * np.log10(np.max(np.abs(s11))):.2f} dB, "
+              f"140 GHz S21 {20 * np.log10(abs(s21[centre_bin])):.6f} dB")
+    print(f"140 GHz effective index   PEC {pec_neff[pec_index]:.9g}   copper {copper_neff[centre_index]:.9g}")
+    print(f"140 GHz attenuation   measured {measured[centre_bin]:.6g} dB/m   modal {predicted[centre_index]:.6g} dB/m")
+    print(f"Peak |Ez_wall|/|Ez_centre|   PEC {pec_ratio:.6g}   copper {copper_ratio:.6g}")
     print(f"Wrote {destination}")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--pec",
-        type=Path,
-        default=EXAMPLE_DIR / "pec_rectangular_waveguide.h5",
-    )
-    parser.add_argument(
-        "--copper",
-        type=Path,
-        default=EXAMPLE_DIR / "copper_rectangular_waveguide.h5",
-    )
-    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("directory", type=Path, nargs="?", default=RESULTS)
+    parser.add_argument("--pec", type=Path, help="override the PEC result path")
+    parser.add_argument("--copper", type=Path, help="override the copper result path")
+    parser.add_argument("--output", type=Path, help="override the figure path")
     args = parser.parse_args()
-    plot_comparison(args.pec, args.copper, args.output)
+    plot_comparison(
+        args.pec or args.directory / "pec_rectangular_waveguide.h5",
+        args.copper or args.directory / "copper_rectangular_waveguide.h5",
+        args.output or args.directory / "rectangular_waveguide_eigenmode_comparison.png",
+    )
     return 0
 
 

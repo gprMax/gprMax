@@ -2355,9 +2355,9 @@ All ports may be passive when every ``#eigenmode_port`` is matched. The
 solver then saves raw incident and outgoing modal spectra. S-parameter
 normalization requires an active port.
 
-For ordinary volume materials the first device-side cell defines the guide.
-No uniform feed extension is needed behind the port. On the FDTD main
-grid the plane may coincide with a domain face. Point ``+`` into the
+The first device-side cell defines the matched guide. No uniform feed
+extension is needed behind the port. On the FDTD main grid a port clear
+of impedance walls may coincide with a domain face. Point ``+`` into the
 device at the lower face or ``-`` at the upper face, disable the main PML
 on that face, and leave the face free of symmetry conditions.
 
@@ -2371,8 +2371,10 @@ CUDA, OpenCL and Metal. All 2D TE/TM orientations support matched ports on
 CPU, CUDA and Metal without MPI. These three solvers also support dispersive
 bulk materials at the aperture without MPI. Passive constant or dispersive
 SIBC walls and ``resistance inf`` PMC walls require an internal plane on a
-CPU, CUDA or Metal main grid without MPI. Keep the cross-section uniform
-along propagation.
+CPU, CUDA or Metal main grid without MPI. The walls and guide filling
+can end exactly at the matched plane. Keep impedance sheets and diagonal
+impedance contacts outside the window. Extend the window into opaque
+metal to keep the wall loss at the :ref:`port rim <sibc-port-aperture>`.
 
 Through the Python API, a matched port on an HSG subgrid inherits the
 subgrid's fine material slice, spatial and temporal steps, and CPU or

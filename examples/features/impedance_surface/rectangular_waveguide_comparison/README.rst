@@ -1,66 +1,79 @@
-===================================================
-PEC versus copper rectangular-waveguide eigenmodes
-===================================================
+Measure copper loss between matched ports
+=========================================
 
-This example builds the same short rectangular TE10 waveguide twice. The
-first guide uses ideal PEC walls. The second assigns a fitted copper
-``SurfaceImpedance`` ID directly to the same four ordinary ``Box`` objects.
+How much TE10 power reaches the end of a 12 mm rectangular guide?
+Run a perfect electric conductor (PEC) control and a fitted copper model
+on the same 0.1 mm grid. The two runs use CPU double precision, a common
+time-step stability factor of 0.99 and a 350 ps record.
 
-Both port windows extend one cell into the opaque walls beyond the air
-aperture. This keeps the copper surfaces inside the port's PEC rim, so their
-impedance and loss remain in the modal solve. A window ending exactly on a
-wall would replace that wall's modal boundary condition with PEC.
-The 130–150 GHz measurement band uses a 32 GHz transition on each side.
-The 98–182 GHz excitation thus stays between the first two guide cutoffs,
-near 94 and 187 GHz, throughout automatic mode tracking.
-
-Three finite-conductivity effects are visible in the output.
-
-* the impedance-aware FDFD solve returns a complex effective index.
-* :math:`-k_0\operatorname{Im}(n_\mathrm{eff})` gives positive conductor
-  attenuation under gprMax's :math:`e^{-j\beta x}` convention.
-* tangential :math:`E_z` is zero at a PEC side wall but small and non-zero at
-  the copper wall.
-
-Run
-===
+Run and plot
+------------
 
 Run from the directory containing ``examples/`` with gprMax installed.
+The first command previews the input modes and the copper fit. The
+second runs both guides. The third compares their results.
 
 .. code-block:: console
 
-    python examples/features/impedance_surface/rectangular_waveguide_comparison/run_comparison.py --threads 4
-    python examples/features/impedance_surface/rectangular_waveguide_comparison/plot_results.py
+   python examples/features/impedance_surface/rectangular_waveguide_comparison/run_comparison.py --geometry-only
+   python examples/features/impedance_surface/rectangular_waveguide_comparison/run_comparison.py
+   python examples/features/impedance_surface/rectangular_waveguide_comparison/plot_results.py
 
-To inspect the FDFD modal fields first, run the geometry preview.
-
-.. code-block:: console
-
-    python examples/features/impedance_surface/rectangular_waveguide_comparison/run_comparison.py --geometry-only --threads 4
-
-The full run writes ``pec_rectangular_waveguide.h5`` and
-``copper_rectangular_waveguide.h5``. Both runs also write independently scaled
-vector-field figures named ``*_eigenmode_fields.png``. ``plot_results.py``
-writes ``rectangular_waveguide_eigenmode_comparison.png`` and prints the
-140 GHz effective indices, copper attenuation, and peak wall-to-centre field
-ratios.
-
-With the default geometry and double precision, the 140 GHz effective index
-was 0.743936 for PEC and :math:`0.744182 - 0.000213438j` for copper.
-The inferred copper attenuation was 5.43967 dB/m. The peak wall-to-centre
-electric-field ratio was zero for PEC and 0.000241457 for copper.
-
-Both ports request nine modal anchors. With ``tracking="auto"`` and
-``midpoint_refinement=True``, the reference run used 18 anchors for PEC
-and 21 for copper. The plot uses the valid in-band anchors from each
-run and compares both guides at the requested 140 GHz anchor. The
-S-parameter CSV keeps the same five frequencies for each guide.
+Open ``results/rectangular_waveguide_comparison/rectangular_waveguide_eigenmode_comparison.png``.
+The same folder contains ``pec_rectangular_waveguide.h5``,
+``copper_rectangular_waveguide.h5``, the S-parameter CSVs and
+``*_eigenmode_fields.png``. To keep another run separate, pass
+``--output-dir results/trial`` to the solver and ``results/trial`` to
+the plotter. Use ``--threads 4`` to run the solver with four CPU threads.
 
 .. image:: figures/comparison.png
-   :alt: Effective index, attenuation and tangential field for copper and PEC walls
+   :alt: TE10 transmission and copper loss above the normalized wall field
+
+Read the measurements
+---------------------
+
+* Both matched ports gave valid power waves at all five frequencies
+  from 130 to 150 GHz. Peak S11 stayed below −85 dB in both guides.
+  At 140 GHz S21 was approximately 0 dB for PEC and −0.06528 dB for
+  copper.
+* Subtract copper S21 in dB from PEC S21 in dB and divide by 0.012 m.
+  At 140 GHz the measured attenuation was 5.43991 dB/m. The modal
+  estimate from the complex index was 5.43967 dB/m.
+* The receivers at x = 8 mm measure the tangential electric field on
+  the sidewall and the field at the bore centre. The peak wall-to-centre
+  ratio was zero for PEC and 0.000242915 for copper. The plot shows the
+  first 160 ps of the two normalized traces.
+
+The port measurement uses ``eigenmode_ports/port2/S``. The plotter
+checks ``coefficient_valid_S`` and ``power_wave_valid_S`` at both ports.
+It reads the complex index from ``eigenmode_ports/port1/anchor_complex_neff``.
+Use the corresponding anchor frequencies when comparing wall materials.
+The initial automatic grid had six anchors. Midpoint refinement retained
+15 anchors for PEC and 17 for copper. The 140 GHz band centre belongs
+to both grids.
+
+Place the walls and ports
+-------------------------
+
+The four ``Box`` walls surround a 1.6 × 0.8 mm air bore. The walls end
+at the matched port planes, x = 2 mm and 14 mm. Air separates each end
+from its eight-cell domain PML by 1.2 mm. Each matched port has its own
+absorber. The `2D port example <../matched_port_2d/README.rst>`_ shows
+the same arrangement in a planar guide.
+
+Each modal window extends two cells into the three-cell walls. This
+keeps the physical copper boundary inside the port's artificial PEC rim
+and leaves a cell of opaque metal beyond the rim. Ending the window at
+the air–metal boundary would impose PEC there and remove the wall loss.
+
+The automatic pulse uses a 32 GHz transition on either side of the
+measurement band to keep significant excitation between the first two
+guide cutoffs near 94 and 187 GHz. The smooth copper preset models a
+thick nonmagnetic conductor at 293 K. Its 80–200 GHz fit covers the
+pulse and the modal anchors.
 
 Material syntax
-===============
+---------------
 
 The fit range is mandatory for a
 metal preset, while ``fit_order='auto'`` selects the smallest order meeting
@@ -85,33 +98,9 @@ the requested tolerance. A geometry-only run always writes the fit diagnostic.
         averaging='n',
     ))
 
-The same inputs can be given in a hash file.
+The corresponding hash commands for the material and one wall are
 
 .. code-block:: text
 
     #surface_impedance: copper_wall preset copper 80e9 200e9 auto 2e-3 y
     #box: x0 y0 z0 x1 y1 z1 copper_wall n
-
-Dependencies and caveats
-========================
-
-The gprMax environment supplies NumPy, h5py, Matplotlib, and the gprMax
-runtime. This example uses 3-D CPU double precision.
-
-Here each surface-impedance ID represents the boundary of a volume.
-The four ``Box`` walls use the same ID.
-
-The copper preset is the thick, smooth, non-magnetic 293 K good-conductor
-model over the explicitly fitted RF band. It is not an optical, thin-film,
-roughness, plating, alloy, or temperature-dependent copper model.
-
-This example ends its walls one retained cell before each x PML, and the
-110 ps record ends before an end reflection can return to a receiver. It
-demonstrates the local wall law. Uniform impedance walls can extend through
-longitudinal PML or a matched port under the host-material and coverage
-requirements in the surface-impedance guide. See the
-`matched port example <../matched_port_2d/README.rst>`_ for a driven guide.
-
-The two modal-field PNGs choose their own colour/vector scales. Use the
-normalized receiver trace in the combined comparison for the quantitative
-non-zero tangential-field demonstration.

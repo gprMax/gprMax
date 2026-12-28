@@ -1,45 +1,80 @@
-Drive a matched 2D guide
-========================
+Measure loss between two matched ports
+======================================
 
-Launch the fundamental mode at 22 GHz with
-``EigenmodePort(..., matched=True)``. The port at x = 24 mm extends
-the cross-section into an auxiliary guide. Keep the walls uniform across
-the port plane. The receiver 12 mm downstream measures the arriving wave.
+Launch a broadband pulse into an 80 mm air-filled guide. The walls start
+at port 1 and end at port 2. Set ``matched=True`` on each port. gprMax
+continues the device-side cross-section into two auxiliary guides, sets
+up their absorbing terminations and launches the pulse in the first one.
+Only air occupies the 12 mm between each port and the main grid's PML.
 
-Run and plot
-------------
+Run the comparison
+------------------
 
-Run from the directory containing ``examples/``. The first model uses
-infinite surface resistance for a perfect magnetic conductor (PMC).
-The second fits a four-pole Foster model for a conductor with conductivity
-10,000 S/m. Append ``--gpu 0`` or ``--metal`` to either solver command to
-select an accelerator.
+With gprMax installed, run these commands from the directory containing
+``examples/``. They solve four TM models on the CPU and write
+``results/matched_port_2d/traces.png``.
 
 .. code-block:: console
 
-   python examples/features/impedance_surface/matched_port_2d/matched_port_2d.py --mode TM --wall pmc
-   python examples/features/impedance_surface/matched_port_2d/matched_port_2d.py --mode TE --wall foster
+   python examples/features/impedance_surface/matched_port_2d/matched_port_2d.py
    python examples/features/impedance_surface/matched_port_2d/plot_results.py
 
-The plotter reads ``TM_pmc.h5`` and ``TE_foster.h5`` in
-``results/matched_port_2d/`` and writes ``traces.png`` there.
-
 .. image:: figures/traces.png
-   :alt: Beginning of each 22 GHz receiver waveform with the measured port reflection
+   :alt: Matched ports at the ends of the walls, with transmission and reflection from 18 to 26 GHz
 
-Check the port response
------------------------
+Read the results
+----------------
 
-The plot shows the first 0.45 ns of ``rxs/rx1/Ez`` for TM and
-``rxs/rx1/Hz`` for TE. The title reports S11 from the entire record.
-A small magnitude means little of the launched mode returns to the feed.
-The script checks ``coefficient_valid_S`` and ``power_wave_valid_S`` before
-interpreting ``eigenmode_ports/port1/S`` as a power-wave ratio.
-In the 1,200-step double-precision runs, the TM case with PMC walls
-gave −74.25 dB and the TE case with Foster walls gave −74.24 dB.
-Each port solves a single frequency, so automatic mode tracking has
-no interval to refine.
+The plots show the fundamental mode at 17 frequencies from 18 to 26 GHz.
+At 22 GHz, the 1,200-step double-precision TM runs gave the following
+insertion losses, measured as :math:`-20\log_{10}|S_{21}|`.
 
-For a constant 5 Ω resistance, run either polarization with
-``--wall resistive``. Keep the polarization fixed when comparing walls.
-The file name combines the mode and wall, for example ``TM_resistive.h5``.
+* A perfect magnetic conductor (PMC) uses infinite surface resistance.
+  Its transmission differs from 0 dB by less than 0.00001 dB.
+* A constant 5 Ω surface resistance gives 0.2384 dB of loss.
+* A four-pole Foster fit for a 10,000 S/m conductor gives 0.1460 dB.
+* The fitted copper preset gives 0.0018 dB. Its curve almost coincides
+  with the PMC curve at this scale.
+
+All four runs gave reflection below −81 dB across the band. The small
+ripples in the reflection plot are sensitive to the time window and
+anchor spacing. A PMC wall also changes the field pattern. Use the
+finite-conductivity cases to compare losses in similar modes.
+
+Inspect the model
+-----------------
+
+The port directions point into the device, ``+`` at x = 20 mm and
+``-`` at x = 100 mm. Both windows cover the 16 mm opening plus 4 mm
+inside each 5 mm thick wall. This keeps the lossy surfaces inside the
+window's artificial PEC rim. The walls stop clear of all four PMLs.
+
+The automatic pulse uses a 5 GHz transition on each side of the band.
+Each port starts with eight automatic anchors. The default tracker checks
+the interpolated fields at interval midpoints. It added eleven anchors
+for the 5 Ω wall, eight each for the two fitted conductors and none for
+the PMC. The table shows the final count at port 1.
+
+In each HDF5 file, ``eigenmode_ports/port1/S`` holds reflection and
+``eigenmode_ports/port2/S`` holds transmission for the port 1 drive.
+The plotter checks both ``coefficient_valid_S`` and ``power_wave_valid_S``
+and omits nonfinite values. Compare ``mode_tracking/requested_frequencies``
+and ``mode_tracking/adaptive_frequencies`` under either port. The probe
+halfway down the guide records ``rxs/rx1/Ez`` in TM and ``rxs/rx1/Hz`` in TE.
+
+Other runs
+----------
+
+Pass ``--mode TE`` to both commands for the other polarization. The
+plotter saves ``TE_traces.png``. To solve only one wall model, add
+``--wall pmc``, ``--wall resistive``, ``--wall foster`` or ``--wall copper``
+to the solver command. The plotter reads all files for the selected
+polarization in its input directory. Use a separate directory when
+comparing backends or simulation lengths.
+
+.. code-block:: console
+
+   python examples/features/impedance_surface/matched_port_2d/matched_port_2d.py --mode TE --wall foster --output-dir te_foster
+   python examples/features/impedance_surface/matched_port_2d/plot_results.py te_foster --mode TE
+
+Add ``--gpu 0`` or ``--metal`` to a solver command for CUDA or Apple Metal.

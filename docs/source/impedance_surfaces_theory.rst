@@ -1134,7 +1134,14 @@ PML and matched port coupling
 ==============================
 
 The supported extrusion, host, and aperture requirements are in
-:ref:`sibc-pml`. The auxiliary guide retains independent surface histories.
+:ref:`sibc-pml`. At an internal matched port a wall can end on the Yee
+plane. For each tangential electric edge the compiler uses the device-side
+wall and retained material for both halves of the dual face. This preserves
+the retained area, current lengths and bulk polarization weights of a
+straight continuation. It also keeps normal H inside the continued metal
+inactive. The magnetic circulation still samples the staggered fields on
+the two grids. The :ref:`legacy guide <legacy-virtual-waveguide>` requires
+the physical material distribution to agree across the plane.
 
 In 2D, only the live invariant layer is physical: index zero for TM and
 index one for TE. The compiler projects only active field components onto

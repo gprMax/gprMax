@@ -41,8 +41,8 @@ history arrays, and suppressing the legacy warning at PMC symmetry planes:
 python -m pytest tests/impedance_surfaces/test_2d_sibc.py tests/impedance_surfaces/test_legacy_pmc_warning.py -k "virtual_continuation or symmetry_planes" -q --basetemp=.pytest_cache/sibc-reset
 ```
 
-Both guide examples ran for their default 1,200 steps. The current commands
-use the inline matched port.
+Both guide examples ran for their default 1,200 steps. These commands
+used the single matched port available in the archived model.
 
 ```text
 python examples/features/impedance_surface/matched_port_2d/matched_port_2d.py --mode TM --wall pmc
@@ -82,7 +82,13 @@ a clean repository-wide formatting result is not claimed.
 
 ## Matched port example rerun
 
-The updated `matched_port_2d.py` example uses `EigenmodePort(matched=True)`.
+**Archived single-port results.** The table records the earlier 22 GHz
+continuous-wave model. The [current example](../../../../../examples/features/impedance_surface/matched_port_2d/README.rst)
+launches an 18–26 GHz pulse between two matched ports at the ends of
+finite impedance walls. Its reflection and transmission have a separate
+broadband reference.
+
+The archived `matched_port_2d.py` example used `EigenmodePort(matched=True)`.
 Each case ran for 1,200 steps in double precision on CPU and CUDA (TITAN RTX).
 The port used the default 30-cell extension, 12-cell PML and six-cell source
 clearance. The older example explicitly chose 24, eight and four cells,
@@ -106,7 +112,7 @@ the largest absolute CPU receiver sample was at most 4.08 × 10⁻¹⁵. These
 measurements compare implementations of the same discretisation. They do
 not estimate the error relative to a continuum waveguide.
 
-Run each of `--mode TM` and `--mode TE` with `--wall pmc`, `--wall resistive`
+For the archived example, run `--mode TM` and `--mode TE` with `--wall pmc`, `--wall resistive`
 and `--wall foster`. Add `--gpu 0` for CUDA and choose distinct
 `--output-dir` paths. The complex coefficient is in
 `eigenmode_ports/port1/S` and the receiver samples are in `rxs/rx1`.

@@ -134,8 +134,10 @@ Choosing the reference plane and aperture
 
 Place a direct port in a straight section where the cross-section continues
 unchanged on both sides of the plane. A :ref:`matched port <virtual-waveguide>`
-can sit at the end of the feed, including on a main-grid face. Allow at least
-two cells across each physical transverse direction. In a dielectric guide,
+can sit at the end of the feed. On the Yee main grid, a port crossing
+an impedance wall must stay on an internal plane. Other matched ports can
+also sit on a domain face. Allow at least two cells across each physical
+transverse direction. In a dielectric guide,
 include the core and the field that extends into the cladding. If the field
 reaches an artificial edge, enlarge the aperture and compare the fields,
 effective index and scattering coefficients over the band.
@@ -720,20 +722,21 @@ the region behind another matched aperture, where the guide clears the
 main-grid fields. To measure multiple modes at one aperture, use a single
 port with, for example, ``modes=(1, 2)``.
 
-For ordinary FDTD volume materials, the solver takes the cross-section from
-the first cell on the device side. No uniform feed length is required
+For a matched FDTD port, the solver takes the cross-section from the
+first cell on the device side. No uniform feed length is required
 behind the port. Draw a PEC plate or edge after the surrounding volumes
 to keep it on the cut, even with a PEC volume behind it. Keep the first
 device-side cell layer across the aperture clear of boundary PMLs and
-``PMLSlab`` absorbers. A rear PML can end exactly at the cut.
+``PMLSlab`` absorbers. For ordinary volume materials, a rear PML can end
+exactly at the cut.
 
 A material change in the next cell inside the device
 contributes to the measured reflection. If a nearby bend or step excites
 additional modes, check the result with more monitored modes or move the
 reference plane farther into the straight guide.
 
-On the FDTD main grid, the matched port can sit directly on a domain
-face. Use ``"+"`` at the lower face or ``"-"`` at the upper face. Set the
+On the FDTD main grid, a matched port clear of SIBC walls can sit directly
+on a domain face. Use ``"+"`` at the lower face or ``"-"`` at the upper face. Set the
 main-grid PML thickness on that face to zero and omit any symmetry condition
 there. The auxiliary guide has its own PML.
 
@@ -747,12 +750,16 @@ Set ``matched=True`` and add an ``EigenmodeExcitation`` if the port should
 transmit. Omit the excitation for a passive receiving port. gprMax builds
 the auxiliary guide and its PML automatically.
 
-CPU, CUDA and Metal main-grid models can continue passive SIBC walls through the
-auxiliary guide in 3D and reduced 2D TE/TM. Place the port on an internal
-Yee plane when it intersects SIBC edges. Keep the wall and adjacent media uniform
-along propagation. If the window cuts through a ground plane, the artificial
-PEC edge omits part of the lossy surface. Enlarge the window to check the
-effect on attenuation and reflection. See :ref:`sibc-pml` for the wall and
+For a passive SIBC wall in 3D or reduced 2D TE/TM, place the matched
+port on an internal Yee plane. The wall and its filling can end exactly
+at that plane. The auxiliary guide continues the device-side wall and
+medium, even when the main grid contains air behind the port. This works
+on CPU, CUDA and Metal without MPI. The :ref:`legacy FDTD declaration
+<legacy-virtual-waveguide>` still requires a uniform section across the cut.
+
+If the window cuts through a ground plane, the artificial PEC edge
+omits part of the lossy surface. Enlarge the window to check the effect
+on attenuation and reflection. See :ref:`sibc-pml` for the wall and
 host-material requirements.
 
 A matched guide accepts a window edge on a PMC symmetry face only if all

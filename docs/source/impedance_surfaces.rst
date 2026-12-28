@@ -526,60 +526,64 @@ Measure wall loss in a waveguide
 =================================
 
 Run a copper guide and a PEC control
---------------------------------------
+------------------------------------
 
-Compare the same rectangular guide with PEC and copper walls. Keep the
-aperture, port and reference plane fixed. The output band is 130–150 GHz.
-The wider copper fit, 80–200 GHz, covers the pulse and the frequencies
-where the port solves its modes. See :ref:`impedance-fit-band-help` if
-the solver reports a frequency outside the band.
+Measure the transmission of the TE10 mode through 12 mm of rectangular
+waveguide. The four walls end at the two matched ports, at x = 2 mm
+and 14 mm. Air separates each port from the domain PML by 1.2 mm.
+The PEC control uses the same 1.6 × 0.8 mm bore, 0.1 mm cells, time
+step and 350 ps record as the copper guide.
 
-The port requests nine modal anchors. Automatic tracking refines the
-PEC and copper grids independently. The S-parameter output stays on
-the same five frequencies in both runs. Compare modes at 140 GHz,
-which both grids include, using the frequency values in the file.
+Both modal windows extend two cells into the three-cell walls. This
+places the artificial PEC rim inside opaque metal, leaving the inner
+copper surfaces in the mode solve. The 80–200 GHz copper fit covers
+the pulse and its modal anchors. See :ref:`impedance-fit-band-help`
+if the solver reports a frequency outside the fit.
 
-#. Preview the voxel geometry and solve the transverse fields. Inspect
-   the copper fit and both ``*_eigenmode_fields.png`` files beside the
-   script. Check the TE10 pattern and field confinement.
+#. Preview the TE10 fields. Look in
+   ``results/rectangular_waveguide_comparison/`` for the copper fit and
+   both ``*_eigenmode_fields.png`` files. Check that the field stays
+   inside the bore.
 
    .. code-block:: console
 
       python examples/features/impedance_surface/rectangular_waveguide_comparison/run_comparison.py --geometry-only
 
-#. Run both cases and plot their results.
+#. Run both guides and plot the measured transmission and wall field.
 
    .. code-block:: console
 
       python examples/features/impedance_surface/rectangular_waveguide_comparison/run_comparison.py
       python examples/features/impedance_surface/rectangular_waveguide_comparison/plot_results.py
 
-#. Open ``rectangular_waveguide_eigenmode_comparison.png``. The plotter
-   reads ``pec_rectangular_waveguide.h5`` and
-   ``copper_rectangular_waveguide.h5``. At 140 GHz expect about
-   5.44 dB/m copper attenuation from the complex effective index.
-   The peak tangential electric field at the wall is about
-   :math:`2.4\times10^{-4}` of the centre peak for copper and zero for
-   PEC. The individual mode images use independent scales.
+#. Open ``rectangular_waveguide_eigenmode_comparison.png`` in the results
+   directory. The plotter checks the power-wave and coefficient masks
+   for both ports before comparing the five measurements from 130 to
+   150 GHz. Both guides started with six automatic anchors. Midpoint
+   refinement brought the total to 15 for PEC and 17 for copper.
 
-The copper guide can report ``unbound_suspect`` with the reason
-``artificial_edge_participation``. The confinement check counts energy
-near the port rim and recognises PEC and PMC enclosures. A fitted
-copper wall one cell inside the rim can still trigger this check.
-Inspect the field pattern and compare the attenuation with the
-TE10 benchmark in :doc:`impedance_surfaces_theory`.
+To isolate the copper loss, divide the copper transmission by the PEC
+transmission at the same frequency. For a port separation :math:`L` in
+metres, the attenuation in dB/m is
+
+.. math::
+
+   \alpha_{\rm dB/m} = -\frac{20}{L}\log_{10}
+   \left|\frac{S_{21,\rm Cu}}{S_{21,\rm PEC}}\right|.
+
+At 140 GHz the copper guide gave :math:`S_{21}` of −0.06528 dB.
+The ratio gave 5.43991 dB/m, close to the 5.43967 dB/m predicted from
+the complex effective index. Peak :math:`S_{11}` stayed below −85 dB
+in both guides. For a longer validation line, see the TE10 benchmark
+in :doc:`impedance_surfaces_theory`.
 
 .. figure:: ../../examples/features/impedance_surface/rectangular_waveguide_comparison/figures/comparison.png
-   :alt: Effective index, attenuation and tangential wall field for copper and PEC guides.
+   :alt: Copper and PEC transmission, measured and predicted copper attenuation, and the wall field.
    :width: 90%
 
-   Copper and PEC give similar phase velocities. The small tangential
-   field at the copper wall accompanies measurable attenuation.
-
-The walls end before the PML. The 110 ps record stops before an echo
-from an end can return to a receiver.
-For longer measurements, choose a termination as described in
-:ref:`sibc-pml`.
+   The measured copper attenuation follows the modal prediction. At the
+   midpoint of the guide the peak tangential electric field on the copper
+   wall was :math:`2.43\times10^{-4}` of the centre peak. On PEC it was zero.
 
 .. _sibc-port-aperture:
 .. _choosing-the-port-aperture-for-an-impedance-guide:
@@ -587,8 +591,10 @@ For longer measurements, choose a termination as described in
 Size the port aperture
 ----------------------
 
-Place the port across a straight section. The walls and adjacent material
-must match on both sides of the port plane. Avoid end caps and steps.
+For a direct port or a :ref:`legacy virtual guide <legacy-virtual-waveguide>`,
+choose a straight section with the same walls and adjacent material on
+both sides of the port plane. With ``matched=True`` the physical guide
+can end at the port. The direction points into the device.
 
 The dashed rectangle in each figure encloses the modal calculation.
 Its artificial outer edge acts as PEC. A lossy wall on that edge loses
@@ -642,10 +648,12 @@ PMLs. For an internal ``PMLSlab``, extend the slab sideways into the
 metal so that it covers all required field samples.
 
 **Matched port.** Set ``matched=True`` on an
-:ref:`eigenmode port <virtual-waveguide>`. gprMax copies the cross-section
-into an auxiliary guide. A port intersecting an impedance wall must lie
-on an internal Yee plane with uniform walls and materials on either
-side. Loss omitted at the port rim is also omitted from the extension.
+:ref:`eigenmode port <virtual-waveguide>` on an internal Yee plane.
+End the wall and the guide filling at the port. The auxiliary guide copies
+both from the first device-side cell and supplies its own PML. For example,
+a copper guide can end at the port with air between the port and the main
+grid PML. Keep impedance sheets and diagonal impedance contacts outside the
+window. Loss omitted at the PEC rim is also omitted from the extension.
 
 * Use passive walls and isotropic materials at walls inside the PML.
   In the auxiliary guide the entire field region must be isotropic.
@@ -659,14 +667,31 @@ side. Loss omitted at the port rim is also omitted from the extension.
   inside an opaque impedance volume. In 2D this rule applies along the
   physical transverse direction.
 
-To inspect a matched feed, run the two 22 GHz cases and compare the
-receiver signals and reflection coefficients. Both use the CPU by default.
+The 2D matched example places port 1 at the start of the walls and
+port 2 at their end, 80 mm away. Each port window extends 4 mm into
+the walls. Port 1 launches an automatic pulse. The two ports measure
+reflection and transmission at 17 frequencies from 18 to 26 GHz. Run
+the four TM cases from the directory containing ``examples/``.
 
 .. code-block:: console
 
-   python examples/features/impedance_surface/matched_port_2d/matched_port_2d.py --mode TM --wall pmc
-   python examples/features/impedance_surface/matched_port_2d/matched_port_2d.py --mode TE --wall foster
+   python examples/features/impedance_surface/matched_port_2d/matched_port_2d.py
    python examples/features/impedance_surface/matched_port_2d/plot_results.py
+
+.. figure:: ../../examples/features/impedance_surface/matched_port_2d/figures/traces.png
+   :width: 100%
+   :alt: Two matched ports at impedance wall ends and the resulting TM transmission and reflection
+
+   Air separates the finite walls from the main-grid PML. At 22 GHz the
+   guide loses 0.2384 dB with a 5 Ω wall, 0.1460 dB with a four-pole
+   Foster fit for a 10,000 S/m conductor and 0.0018 dB with copper.
+   The copper and lossless PMC transmission curves nearly overlap.
+
+Each port starts with eight automatic anchors. Midpoint refinement
+adds up to eleven more in these runs. The table reports the final count
+at port 1. To compare the other polarization, append ``--mode TE`` to
+both commands. See the :download:`model <../../examples/features/impedance_surface/matched_port_2d/matched_port_2d.py>`
+and :download:`plotter <../../examples/features/impedance_surface/matched_port_2d/plot_results.py>`.
 
 For a comparison with a longer microstrip reference line, run
 ``python -m testing.validation.impedance_surface.validate_microstrip_pml --host all``

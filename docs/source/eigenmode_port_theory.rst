@@ -1264,11 +1264,12 @@ transverse ends. If an SIBC wall lies on an artificial edge, or its magnetic
 stencil extends outside the window, the complete affected row takes the PEC
 condition. Opaque padding beyond the wall retains the SIBC equation.
 
-CPU, CUDA and Metal matched guides support all 2D TE/TM orientations. The wall and retained
-host must continue uniformly through the aperture and PML. Both direct and
-matched-port sources apply the modal forcing and ADE correction to the surface
-rows. See :ref:`sibc-pml` for setup and :ref:`impedance-pml-theory` for the
-coupled update.
+CPU, CUDA and Metal matched guides support all 2D TE/TM orientations.
+At an internal matched aperture the auxiliary guide continues the
+device-side wall and retained medium uniformly through its own PML.
+Both direct and matched-port sources apply the modal forcing and ADE
+correction to the surface rows. See :ref:`sibc-pml` for setup and
+:ref:`impedance-pml-theory` for the coupled update.
 
 .. _eigenmode-virtual-coupling:
 
@@ -1279,11 +1280,12 @@ For ``EigenmodePort(..., matched=True)`` the guide continues the device
 material into an auxiliary grid. At Yee plane :math:`p`, the device cell
 is :math:`p` for a positive direction and :math:`p-1` for a negative
 direction. The normal E and transverse H material samples come from this
-cell. For ordinary volume materials the transverse E and normal H samples
-use a one-sided stencil at the aperture, retaining transverse averaging.
-This construction supports a material change behind the port or a port
-on a domain face. Surface-impedance edges still require a uniform internal
-cut, as does the :ref:`legacy FDTD declaration <legacy-virtual-waveguide>`.
+cell. The transverse E and normal H samples use a one-sided material
+stencil at the aperture, retaining transverse averaging. This allows a
+material change behind the port. A surface-impedance wall can end at an
+internal aperture, as described in :ref:`impedance-pml-theory`. A port
+clear of such walls can also sit on a domain face. The :ref:`legacy FDTD
+declaration <legacy-virtual-waveguide>` requires a uniform internal cut.
 
 The TF/SF incident-mode correction acts on an internal plane of the
 auxiliary grid. Let
@@ -1323,7 +1325,7 @@ At an exterior face the rear normal E sample belongs to the auxiliary grid. The
 uses vectorized operations on the live field layer, preserving its native
 staggering without introducing invariant-axis side walls.
 
-On the non-distributed CPU solver, bulk electric dispersion is supported in
+On CPU, CUDA and Metal without MPI, bulk electric dispersion is supported in
 both 3D and reduced TE/TM matched guides. Conductivity and instantaneous
 polarization storage are included in the electric update coefficients. For
 each dispersive aperture sample, the curl result above is completed by
@@ -1346,8 +1348,8 @@ kernels omit tangential E on its outer plane. The final corrected field is
 shared with the main grid. For SIBC contact rows, the auxiliary guide instead
 copies the complete sparse constitutive equation, including every retained
 bulk pole and independent Foster history, and uses the coupled sparse solve.
-This also applies inside its longitudinal PML. Dispersive aperture coupling
-on accelerator and MPI backends remains unsupported.
+This also applies inside its longitudinal PML. OpenCL and MPI do not
+support dispersive aperture coupling.
 
 .. _eigenmode-measurement-theory:
 

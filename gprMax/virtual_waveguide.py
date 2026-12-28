@@ -83,7 +83,12 @@ class VirtualWaveguide:
         self._prepare_dispersive_aperture()
         if self._impedance_edges:
             self._prepare_impedance_edge_indices()
-        if self._impedance_window_edges:
+        # A wall entirely behind a matched port has no row in the device
+        # cross-section. Its detached host rows must still leave the fields
+        # deposited by the auxiliary guide untouched.
+        if self._impedance_window_edges or (
+            self._one_sided and getattr(self.main_grid, "impedance_surfaces", None) is not None
+        ):
             self._freeze_impedance_main_rows()
         self.aux_source = self._build_auxiliary_source()
         self.aux_sources = [] if self.aux_source is None else [self.aux_source]
@@ -225,9 +230,6 @@ class VirtualWaveguide:
                 "requires the non-distributed CPU, CUDA or Metal solver."
             )
         self._validate_impedance_cross_section()
-        if self._one_sided and self._impedance_window_edges:
-            # The sparse wall update still uses a two-sided host stencil.
-            self._require_uniform_guide()
 
     def _require_uniform_guide(self):
         first_ids, second_ids = self._adjacent_component_ids()
@@ -261,7 +263,7 @@ class VirtualWaveguide:
         for index, edge in enumerate(system.edge_info):
             coordinate = edge[1:4]
             component = int(edge[0])
-            plane = self._component_plane(component) if self.exterior else self.plane_index
+            plane = self._component_plane(component)
             if coordinate[self.normal_axis] != plane:
                 continue
             u, v = coordinate[list(self.transverse_axes)]
@@ -345,7 +347,7 @@ class VirtualWaveguide:
                     else range(1, self.spec.length_cells + 1)
                 )
             for position in positions:
-                offset[normal] = position - self.plane_index
+                offset[normal] = position - original[normal + 1]
                 row = original.copy()
                 row[1:4] += offset
                 row[4], row[6] = len(h_info), len(port_info)

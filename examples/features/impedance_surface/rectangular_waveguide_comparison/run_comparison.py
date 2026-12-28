@@ -1,14 +1,7 @@
-"""Run matched PEC and copper surface-impedance rectangular waveguides.
+"""Measure TE10 transmission through 12 mm of PEC or copper waveguide.
 
-The guide propagates in +x and supports only TE10 over the requested band.
-Its four walls are ordinary :class:`gprMax.Box` objects.  The PEC case assigns
-the built-in ``pec`` material; the copper case assigns a ``SurfaceImpedance``
-ID in exactly the same ``material_id`` position.
-
-The walls stop before the x-directed PML.  The short time window ends before
-the earliest wall-end reflection can return to the source or receivers, so
-the receiver comparison demonstrates the local wall law rather than a guide
-termination.
+The four walls end at the matched port planes. Both runs use the same
+time step, receiver positions and port spacing to isolate copper loss.
 """
 
 from __future__ import annotations
@@ -19,38 +12,34 @@ from pathlib import Path
 
 import gprMax
 
-EXAMPLE_DIR = Path(__file__).resolve().parent
+RESULTS = Path("results/rectangular_waveguide_comparison")
 
 DL = 0.1e-3
-DOMAIN = (0.040, 0.0028, 0.0020)
-PML_CELLS = 3
-TIME_WINDOW = 110e-12
+DOMAIN = (0.016, 0.0028, 0.0020)
+PML_CELLS = (8, 0, 0, 8, 0, 0)
+TIME_WINDOW = 350e-12
 
 GUIDE_LOWER = (0.0006, 0.0006)
 GUIDE_UPPER = (0.0022, 0.0014)
 WALL_OUTER_LOWER = (0.0004, 0.0004)
 WALL_OUTER_UPPER = (0.0024, 0.0016)
-WALL_X = (4 * DL, 396 * DL)
+WALL_X = (0.002, 0.014)
 
-PORT_X = 0.020
-RECEIVER_X = 0.025
+RECEIVER_X = sum(WALL_X) / 2
 FMIN = 130e9
 FMAX = 150e9
 FIT_FREQUENCY_RANGE = (80e9, 200e9)
-# Keep the excitation taper and all modal anchors above the TE10 cutoff
-# (about 94 GHz) and below the next mode (about 187 GHz).
-ANCHORS = (98e9, 110e9, 120e9, 130e9, 140e9, 150e9, 160e9, 170e9, 182e9)
 
 COPPER_MODEL_ID = "copper_wall"
 FIT_TOLERANCE = 2e-3
 
 
-def wall_boxes(axial_bounds=WALL_X) -> tuple[tuple[tuple[float, ...], tuple[float, ...]], ...]:
-    """Return the four thick boxes forming the rectangular guide wall."""
+def wall_boxes(axial_bounds=WALL_X, *, padding=0.0):
+    """Return four boxes around a fixed bore, adding optional outward padding in metres."""
 
     x0, x1 = axial_bounds
-    y0, z0 = WALL_OUTER_LOWER
-    y1, z1 = WALL_OUTER_UPPER
+    y0, z0 = (value - padding for value in WALL_OUTER_LOWER)
+    y1, z1 = (value + padding for value in WALL_OUTER_UPPER)
     yi0, zi0 = GUIDE_LOWER
     yi1, zi1 = GUIDE_UPPER
     return (
@@ -76,6 +65,7 @@ def build_scene(case: str, threads: int = 1) -> gprMax.Scene:
     )
     scene.add(gprMax.Domain(p1=DOMAIN))
     scene.add(gprMax.Discretisation(p1=(DL, DL, DL)))
+    scene.add(gprMax.TimeStepStabilityFactor(f=0.99))
     scene.add(gprMax.TimeWindow(time=TIME_WINDOW))
     scene.add(gprMax.PMLThickness(thickness=PML_CELLS))
     scene.add(gprMax.OMPThreads(n=threads))
@@ -94,7 +84,9 @@ def build_scene(case: str, threads: int = 1) -> gprMax.Scene:
         )
         wall_material = COPPER_MODEL_ID
 
-    for lower, upper in wall_boxes():
+    # The window extends two cells into each wall. Keep another opaque
+    # cell beyond the rim to separate it from the outer metal surface.
+    for lower, upper in wall_boxes(padding=DL):
         scene.add(
             gprMax.Box(
                 p1=lower,
@@ -110,21 +102,23 @@ def build_scene(case: str, threads: int = 1) -> gprMax.Scene:
             fmin=FMIN,
             fmax=FMAX,
             points=5,
+            # Keep the pulse between the TE10 and next higher cutoffs.
             transition=32e9,
         )
     )
-    scene.add(
-        gprMax.EigenmodePort(
-            port=1,
-            # One opaque voxel keeps wall loss inside the port's PEC rim.
-            p1=(PORT_X, GUIDE_LOWER[0] - DL, GUIDE_LOWER[1] - DL),
-            p2=(PORT_X, GUIDE_UPPER[0] + DL, GUIDE_UPPER[1] + DL),
-            direction="+",
-            modes=(1,),
-            anchors=ANCHORS,
-            plot_fields=True,
+    for port, x, direction in ((1, WALL_X[0], "+"), (2, WALL_X[1], "-")):
+        scene.add(
+            gprMax.EigenmodePort(
+                port=port,
+                p1=(x, *WALL_OUTER_LOWER),
+                p2=(x, *WALL_OUTER_UPPER),
+                direction=direction,
+                modes=(1,),
+                anchors="auto",
+                matched=True,
+                plot_fields=port == 1,
+            )
         )
-    )
     scene.add(
         gprMax.EigenmodeExcitation(
             port=1,
@@ -201,7 +195,7 @@ def main() -> int:
     parser.add_argument(
         "--output-dir",
         type=Path,
-        default=EXAMPLE_DIR,
+        default=RESULTS,
         help="directory for HDF5 and modal-field outputs",
     )
     parser.add_argument(

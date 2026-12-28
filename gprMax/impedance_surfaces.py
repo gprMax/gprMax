@@ -568,6 +568,29 @@ def _component_valid_view(array: np.ndarray, component: int, grid):
     return array[0 : grid.nx, 0 : grid.ny, 0 : grid.nz + 1]
 
 
+def _matched_faces(grid, component, reduced):
+    """Yield the device cell and active part of each internal matched Yee cut."""
+    matched = getattr(grid, "_matched_apertures", ())
+    if not matched:
+        return
+    for port in (*grid.eigenmodesources, *grid.eigenmodereceivers):
+        normal, plane = port.normal_axis, port.plane_index
+        if port.port_index not in matched or not 0 < plane < grid.size[normal]:
+            continue
+        # Only tangential E and normal H lie on the cut. E along a physical
+        # aperture rim retains the window's separate PEC condition.
+        if component not in (*port.transverse_axes, normal + 3):
+            continue
+        face = [slice(plane, plane + 1)] * 3
+        for axis, start, stop in zip(
+            port.transverse_axes, port.transverse_start, port.transverse_stop
+        ):
+            node = component < 3 and component != axis
+            rim = node and not (reduced and axis == reduced.invariant_axis)
+            face[axis] = slice(start + int(rim), stop + int(node and not rim))
+        yield normal, plane if port.direction == "+" else plane - 1, tuple(face)
+
+
 def _assign_magnetic_component_ids(grid, owner, void_numid: int) -> None:
     """Void interior H and restore unconstrained interface H from the retained cell."""
 
@@ -594,13 +617,20 @@ def _assign_magnetic_component_ids(grid, owner, void_numid: int) -> None:
         high = padded[tuple(high_slice)]
         target = grid.ID[3 + axis][tuple(slice(0, value) for value in shape)]
         has_metal = (low >= 0) | (high >= 0)
+        has_retained = (low == -1) | (high == -1)
+        for normal, device, face in _matched_faces(grid, axis + 3, reduced):
+            cells = list(face)
+            cells[normal] = slice(device, device + 1)
+            # H normal to the aperture is interior to the continued wall.
+            # The low/high arrays share storage, so only change the masks.
+            has_metal[face] = owner[tuple(cells)] >= 0
+            has_retained[face] = ~has_metal[face]
         if reduced:
             live = np.zeros(shape, dtype=bool)
             selection = [slice(None)] * 3
             selection[reduced.invariant_axis] = reduced.live_index
             live[tuple(selection)] = True
             has_metal &= live
-        has_retained = (low == -1) | (high == -1)
         target[has_metal & ~has_retained] = void_numid
         interface = has_metal & has_retained
         for coord in np.argwhere(interface):
@@ -1238,12 +1268,44 @@ def compile_impedance_surfaces(grid) -> ImpedanceSurfaceSystem | None:
             ):
                 continue
             candidates[tuple(point)] = True
+        # Reflect the *material* stencil across the cut, leaving the actual
+        # magnetic samples on their staggered sides. Only mixed edges can
+        # change classification. Never overwrite the shared quadrant views
+        # or the user geometry on the detached side of a port.
+        matched_edges = {}
+        for normal, device, face in _matched_faces(grid, axis, reduced):
+            start = np.array([s.start for s in face])
+            mirror = across_b if normal == b_axis else across_c
+            samples = tuple(
+                q if start[normal] + offset[normal] == device else mirror[q]
+                for q, offset in enumerate(offsets)
+            )
+            for xyz in np.argwhere(candidates[face] & eligible[face]) + start:
+                matched_edges[tuple(xyz)] = normal, device, samples
         for coord_array in np.argwhere(candidates & eligible):
             coord = tuple(int(value) for value in coord_array)
+            cut = matched_edges.get(coord)
+            qowners = [int(values[coord]) for values in quadrants]
+            material_offsets = offsets
+            if cut is not None:
+                normal, device, samples = cut
+                physical = tuple(q for q, v in enumerate(qowners) if v == -1)
+                if (axis, *coord) in cuts or len(sectors(physical, 0)) > 1:
+                    raise ValueError(
+                        "Keep impedance sheets and diagonal impedance contacts outside the modal window"
+                    )
+                # Both halves of the contour use the device cell, including
+                # its retained dielectric and any bulk dispersion.
+                qowners = [qowners[q] for q in samples]
+                material_offsets = [offsets[q] for q in samples]
+                if not any(v >= 0 for v in qowners):
+                    continue
+                if -1 not in qowners:
+                    target[coord] = void.numID
+                    continue
             # Keep every geometric boundary edge in compatibility checks,
             # including edges subsequently constrained by PEC.
             boundary_keys.add((axis, *coord))
-            qowners = [int(values[coord]) for values in quadrants]
             # On a PMC symmetry plane the contour closes with H_t=0. Keep
             # only physical quadrants: their half area and half port lengths
             # give the same E update as odd-H images, without counting image
@@ -1252,7 +1314,7 @@ def compile_impedance_surfaces(grid) -> ImpedanceSurfaceSystem | None:
             retained = [index for index, value in enumerate(qowners) if value == -1]
             retained_materials = {}
             for quadrant in retained:
-                cell = tuple(coord[dim] + offsets[quadrant][dim] for dim in range(3))
+                cell = tuple(coord[dim] + material_offsets[quadrant][dim] for dim in range(3))
                 material = grid.materials[int(grid.solid[cell])]
                 # Directional geometry now stores an anisotropic material in
                 # solid (older geometry used a dielectric-smoothed average).
@@ -1358,7 +1420,14 @@ def compile_impedance_surfaces(grid) -> ImpedanceSurfaceSystem | None:
                     h_component, hi, hj, hk = key
                     if reduced and f"H{'xyz'[h_component]}" not in reduced.active_magnetic:
                         continue
-                    material_id = upper_faces[key] if upper else grid.ID[3 + h_component, hi, hj, hk]
+                    if cut is not None and h_component != normal:
+                        # The auxiliary half of the loop samples the device
+                        # material even when the detached host contains PMC.
+                        h_cell = [hi, hj, hk]
+                        h_cell[normal] = device
+                        material_id = grid.ID[3 + h_component, *h_cell]
+                    else:
+                        material_id = upper_faces[key] if upper else grid.ID[3 + h_component, hi, hj, hk]
                     h_material = grid.materials[int(material_id)]
                     # Prune only a known-zero term of the existing circulation.
                     # PMC remains a retained electric material: neither area nor

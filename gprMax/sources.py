@@ -1004,7 +1004,7 @@ class EigenmodeSource(Source):
         for edge_index, edge in enumerate(system.edge_info):
             component = int(edge[0])
             coordinate = np.asarray(edge[1:4], dtype=np.int32)
-            if coordinate[self.normal_axis] != self.plane_index:
+            if coordinate[self.normal_axis] != self._material_plane(G, self.plane_index, component):
                 continue
             local_axis = global_to_local[component]
             local_index = self._surface_local_index(coordinate)
@@ -1014,12 +1014,18 @@ class EigenmodeSource(Source):
                 raise ValueError(
                     "Keep impedance sheets and diagonal impedance contacts outside the modal window"
                 )
-            if window_pec[local_axis][local_index]:
-                clamped_rows += 1
-                continue
-
             port_start = int(edge[6])
             port_stop = port_start + int(edge[7])
+            if window_pec[local_axis][local_index]:
+                # The host can have a physical end face on the rim of a
+                # matched cut. Only a wall running along the guide can lose
+                # its impedance to the modal window's PEC boundary.
+                if self.port_index not in getattr(G, "_matched_apertures", ()) or np.any(
+                    system.port_normal[port_start:port_stop, 0] != self.normal_axis
+                ):
+                    clamped_rows += 1
+                continue
+
             if port_stop <= port_start:
                 raise RuntimeError("compiled surface Ampere row has no current port")
             port_indices = tuple(range(port_start, port_stop))

@@ -1,10 +1,10 @@
-"""Drive a 2D TE/TM guide through a matched port with PMC or impedance walls.
+"""Measure broadband transmission between matched ports at two impedance-wall ends.
 
 Run from the directory containing examples/.
 
-    python examples/features/impedance_surface/matched_port_2d/matched_port_2d.py --mode TM --wall pmc
+    python examples/features/impedance_surface/matched_port_2d/matched_port_2d.py
     python examples/features/impedance_surface/matched_port_2d/matched_port_2d.py --mode TE --wall foster --gpu 0
-    python examples/features/impedance_surface/matched_port_2d/matched_port_2d.py --wall foster --metal
+    python examples/features/impedance_surface/matched_port_2d/matched_port_2d.py --wall resistive --metal
 """
 
 import argparse
@@ -13,81 +13,88 @@ from pathlib import Path
 
 import gprMax
 
+WALLS = {"pmc": inf, "resistive": 5.0, "foster": "foster", "copper": "copper"}
 
-def add_walls(scene, point, length, resistance):
-    """Build the two walls in grid cells, with point mapping axial and transverse indices."""
+
+def add_walls(scene, point, length, resistance, *, thickness=3):
+    """Build two parallel walls in local grid coordinates."""
     if resistance == "foster":
         scene.add(
             gprMax.SurfaceImpedance(
                 id="wall", conductivity=1e4, fit_frequency_range=(1e9, 200e9), fit_order=4
             )
         )
+    elif resistance == "copper":
+        scene.add(gprMax.SurfaceImpedance(id="wall", preset="copper", fit_frequency_range=(1e9, 50e9)))
     else:
         scene.add(gprMax.SurfaceImpedance(id="wall", resistance=resistance))
-    for lo, hi in ((2, 5), (21, 24)):
+    for lo, hi in ((5 - thickness, 5), (21, 21 + thickness)):
         scene.add(gprMax.Box(
             p1=point(0, lo), p2=point(length, hi, inf), material_id="wall", averaging="n"
         ))
 
 
 def build_scene(mode="TM", wall="pmc", steps=1200):
-    """Drive the fundamental mode at 22 GHz in a guide invariant along z."""
+    """Drive the fundamental mode between two matched ports in a z-invariant guide."""
 
     def point(x, y, z=0):
-        return x * 0.001, y * 0.001, z
+        # Local coordinates in mm, with air between the device and all four PMLs.
+        return (20 + x) * 0.001, (13 + y) * 0.001, z
 
     scene = gprMax.Scene()
     for obj in (
         gprMax.DomainMode(mode=mode),
-        gprMax.Domain(p1=(0.072, 0.026, inf)),
+        gprMax.Domain(p1=(0.120, 0.052, inf)),
         gprMax.Discretisation(p1=(0.001,) * 3),
         gprMax.TimeWindow(iterations=steps),
-        gprMax.PMLThickness(thickness=(8, 0, 0, 8, 0, 0)),
+        gprMax.PMLThickness(thickness=(8, 8, 0, 8, 8, 0)),
         gprMax.OMPThreads(1),
     ):
         scene.add(obj)
-    resistance = {"pmc": inf, "resistive": 5.0, "foster": "foster"}[wall]
-    add_walls(scene, point, 72, resistance)
-    scene.add(gprMax.Waveform(wave_type="contsine", amp=1.0, freq=22e9, id="drive"))
-    scene.add(gprMax.EigenmodeBand(id="band", fmin=22e9, fmax=22e9, points=1))
-    scene.add(
-        gprMax.EigenmodePort(
-            port=1,
-            p1=(0.024, 0.003, 0),
-            p2=(0.024, 0.023, inf),
-            direction="+",
+
+    length = 80
+    add_walls(scene, point, length, WALLS[wall], thickness=5)
+    scene.add(gprMax.EigenmodeBand(id="band", fmin=18e9, fmax=26e9, points=17, transition=5e9))
+    for port, x, direction in ((1, 0, "+"), (2, length, "-")):
+        # End the walls exactly at each matched plane. Extend the window
+        # four cells into each opaque wall to keep the lossy face inside.
+        scene.add(gprMax.EigenmodePort(
+            port=port,
+            p1=point(x, 1),
+            p2=point(x, 25, inf),
+            direction=direction,
             modes=(1,),
-            anchors=(22e9,),
+            anchors="auto",
             matched=True,
             plot_fields=False,
-        )
-    )
-    scene.add(gprMax.EigenmodeExcitation(port=1, mode=1, waveform="drive", plot_waveform=False))
-    scene.add(gprMax.Rx(p1=(0.036, 0.010, inf), id="probe"))
+        ))
+    scene.add(gprMax.EigenmodeExcitation(port=1, mode=1, waveform="auto", plot_waveform=False))
+    scene.add(gprMax.Rx(p1=point(length / 2, 10, inf), id="probe"))
     return scene
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("TE", "TM"), default="TM")
-    parser.add_argument("--wall", choices=("pmc", "resistive", "foster"), default="pmc")
+    parser.add_argument("--wall", choices=("all", *WALLS), default="all")
     parser.add_argument("--steps", type=int, default=1200)
     device = parser.add_mutually_exclusive_group()
     device.add_argument("--gpu", type=int, help="CUDA device index")
     device.add_argument("--metal", action="store_true", help="Use Apple Metal in single precision")
     parser.add_argument("--output-dir", type=Path, default=Path("results/matched_port_2d"))
     args = parser.parse_args()
-    scene = build_scene(args.mode, args.wall, args.steps)
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    gprMax.run(
-        scenes=[scene],
-        outputfile=args.output_dir / f"{args.mode}_{args.wall}",
-        cpu_precision="double",
-        gpu_precision="single" if args.metal else "double",
-        gpu=[args.gpu] if args.gpu is not None else None,
-        metal=True if args.metal else None,
-        hide_progress_bars=True,
-    )
+    walls = WALLS if args.wall == "all" else (args.wall,)
+    for wall in walls:
+        gprMax.run(
+            scenes=[build_scene(args.mode, wall, args.steps)],
+            outputfile=args.output_dir / f"{args.mode}_{wall}",
+            cpu_precision="double",
+            gpu_precision="single" if args.metal else "double",
+            gpu=[args.gpu] if args.gpu is not None else None,
+            metal=True if args.metal else None,
+            hide_progress_bars=True,
+        )
 
 
 if __name__ == "__main__":

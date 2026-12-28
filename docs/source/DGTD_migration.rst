@@ -581,9 +581,9 @@ even when you pass ``gpu=[0]`` to ``g.run`` for time stepping. Omit
 ``mode_solver`` on FDTD and 2D DGTD ports.
 
 On a standalone Yee grid, CPU, CUDA and Metal support 2D matched guides and
-passive surface-impedance walls. An aperture crossing an impedance wall
-still needs an internal plane and a locally uniform wall and host medium.
-The ordinary volume-material rule below applies away from those walls.
+passive surface-impedance walls. A matched aperture crossing an impedance
+wall must lie on an internal plane. The wall and filling can end at that
+plane. See :ref:`sibc-pml` for the material and placement requirements.
 
 Before switching from a legacy FDTD model, remove each separate
 ``g.VirtualWaveguide(...)`` declaration and set ``matched=True`` on the

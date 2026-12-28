@@ -8,19 +8,60 @@ import gprMax as g
 from gprMax.virtual_waveguide import VirtualWaveguide
 
 
-def test_surface_impedance_keeps_two_sided_host_check(tmp_path):
+@pytest.mark.integration
+def test_matched_impedance_wall_ignores_rear_dielectric(tmp_path):
     from testing.validation.impedance_surface.virtual_waveguide import guide_scene
 
-    scene = guide_scene(virtual=True, resistance=1000, steps=16)
-    scene.grid_objects[:] = [
-        g.EigenmodePort(**obj.kwargs, matched=True) if isinstance(obj, g.EigenmodePort) else obj
-        for obj in scene.grid_objects
-        if not isinstance(obj, g.VirtualWaveguide)
-    ]
-    scene.add(g.Material(er=1.2, se=0, mr=1, sm=0, id="rear"))
-    scene.add(g.Box(p1=(0.004, 0.005, 0.017), p2=(0.009, 0.008, 0.024), material_id="rear"))
-    with pytest.raises(ValueError, match="locally uniform guide"):
-        g.run(scenes=[scene], geometry_only=True, outputfile=tmp_path / "wall", log_level=40)
+    def guide(*, rear, legacy=False):
+        scene = guide_scene(virtual=True, resistance=1000, steps=240)
+        if not legacy:
+            scene.grid_objects[:] = [
+                g.EigenmodePort(**obj.kwargs, matched=True)
+                if isinstance(obj, g.EigenmodePort)
+                else obj
+                for obj in scene.grid_objects
+                if not isinstance(obj, g.VirtualWaveguide)
+            ]
+        if rear:
+            # The dielectric meets the wall at y=4 mm and the port at z=24 mm.
+            # Only the detached half of a surface edge's dual cell changes.
+            scene.add(g.Material(er=1.2, se=0, mr=1, sm=0, id="rear"))
+            scene.add(
+                g.Box(p1=(0.004, 0.004, 0.017), p2=(0.009, 0.008, 0.024), material_id="rear")
+            )
+        return scene
+
+    def solve(name, rear):
+        path = tmp_path / name
+        g.run(
+            scenes=[guide(rear=rear)],
+            outputfile=path,
+            cpu_precision="double",
+            hide_progress_bars=True,
+            log_level=40,
+        )
+        with h5py.File(path.with_suffix(".h5")) as output:
+            # Wall and centre probes, plus the outgoing wave of the passive port.
+            fields = np.stack([output[f"rxs/rx{i}/Ex"][:] for i in (1, 2)])
+            wave = output["eigenmode_ports/port1/outgoing"][:]
+        assert np.isfinite(fields).all() and np.all(np.max(abs(fields), axis=1) > 0)
+        assert np.isfinite(wave).all() and np.max(abs(wave)) > 0
+        return fields, wave
+
+    fields, wave = solve("uniform", rear=False)
+    measured, response = solve("rear", rear=True)
+    np.testing.assert_allclose(measured, fields, rtol=1e-9, atol=1e-10)
+    np.testing.assert_allclose(response, wave, rtol=1e-9, atol=1e-21)
+
+    with pytest.warns(FutureWarning, match="VirtualWaveguide"), pytest.raises(
+        ValueError, match="locally uniform guide"
+    ):
+        g.run(
+            scenes=[guide(rear=True, legacy=True)],
+            geometry_only=True,
+            outputfile=tmp_path / "legacy",
+            log_level=40,
+        )
 
 
 def _guide(axis, mode, drive, *, clearance=None, load=False, fill=None, exterior=False, plate=False):

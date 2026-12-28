@@ -3090,8 +3090,8 @@ class EigenmodePort(GridUserObject):
             Enables full mesh and wider-window checks. Leave room for a
             window 1.5 times as wide. Terminate the domain separately.
         matched (bool or dict): True attaches a guide using the device-side
-            material at this plane. FDTD ports crossing impedance walls need
-            an internal plane with the same cross-section on both sides.
+            material at this plane. On an FDTD grid, impedance walls can
+            end at a matched port on an internal Yee plane.
             Supply a dictionary to set ``length_cells``
             (30), ``pml_cells`` (12), ``source_clearance_cells`` (6) or
             ``pml_profile`` (None). False keeps a physical feed. Omit this

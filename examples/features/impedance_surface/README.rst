@@ -11,9 +11,12 @@ Each case includes a model, plotting script and a reference figure.
 * `Copper screen and oblique cylinder <screen_3d/README.rst>`_
   measures scattering in air and separates the two faces of a thin sheet.
 * `Matched 2D port <matched_port_2d/README.rst>`_
-  launches a guided mode between uniform impedance walls.
+  compares broadband transmission through four types of impedance wall.
+  Set ``matched=True`` at the wall ends to attach the guides and their
+  absorbing layers automatically.
 * `Rectangular waveguide <rectangular_waveguide_comparison/README.rst>`_
-  compares the attenuation and wall field of PEC and copper guides.
+  compares copper loss measured between matched ports with the attenuation
+  predicted by the complex modal index. A PEC run provides the reference.
 * `Contacts and symmetry <pec_pmc_contacts/README.rst>`_
   inspects a copper block touching PEC and PMC volumes.
 
