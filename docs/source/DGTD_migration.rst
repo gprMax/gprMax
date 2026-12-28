@@ -515,12 +515,19 @@ frequencies for sampled waveforms and impulses. Port waves and surface
 transforms always use their own bins. A dark monitor alone cannot trigger a
 stop. A continuous drive generally runs for the full window.
 
+On a CUDA Yee grid, each check reduces field energy and source activity
+on the GPU, including matched guides and impedance-wall histories.
+Surface DFTs also use device reductions when memory permits a copy of
+the preceding spectrum. Otherwise the host compares the spectra from the
+first check onward. The host handles the new receiver samples, terminal
+histories and the final stopping decision.
+
 Set ``interval`` in seconds to change the check spacing. The default is one
 period of the lowest positive monitored frequency, rounded up to a sample.
 For example, ``g.Convergence(interval=1e-10, consecutive=4, min_time=2e-9,
 frequencies=(10e9,))`` requires four successful checks after 2 ns or the
 end of the excitation, whichever is later. FDTD GPU checks synchronize
-fields and new observations to the host. Very short intervals can cost
+with the host at each checkpoint. Very short intervals can cost
 more than the steps saved. Check a longer reference run when weak late
 echoes matter. A reflection close to the precision limit can keep the
 relative DFT change above tolerance for the full window. The tolerances
@@ -576,10 +583,9 @@ for initial solves. ``EigenmodeExcitation.frequency`` and
 ``tracking="legacy"`` for the older FDTD tracking method. Manual degenerate
 groups select that method unless automatic tracking is requested explicitly.
 DGTD uses its own finite-element tracking and verification settings.
-For a 3D DGTD aperture, set ``mode_solver="cuda"`` on the port to use
+On either domain, set ``mode_solver="cuda"`` on a 2D or 3D port to use
 the :ref:`native CUDA mode solver <dgtd-cuda-modes>`. The default is CPU,
-even when you pass ``gpu=[0]`` to ``g.run`` for time stepping. Omit
-``mode_solver`` on FDTD and 2D DGTD ports.
+even when you pass ``gpu=[0]`` to ``g.run`` for time stepping.
 
 On a standalone Yee grid, CPU, CUDA and Metal support 2D matched guides and
 passive surface-impedance walls. A matched aperture crossing an impedance

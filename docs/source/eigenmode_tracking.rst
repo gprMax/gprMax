@@ -14,6 +14,13 @@ case using the saved fields and diagnostics.
 See :doc:`eigenmode_port` for placing and exciting ports, and
 :doc:`eigenmode_tracking_theory` for the mathematical tests.
 
+For large apertures, set ``mode_solver="cuda"`` on each port to accelerate
+the initial solves, inserted midpoints and verification solves. The Yee
+tracker also computes large matrices of field overlaps on the GPU.
+Small products and branch assignment stay on the CPU. The same tracking
+tolerances and requested output frequencies apply to both solvers.
+See :ref:`eigenmode-port-cuda`.
+
 .. contents:: On this page
    :local:
    :depth: 1

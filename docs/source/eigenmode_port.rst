@@ -461,6 +461,9 @@ EigenmodePort arguments
    * - ``anchors``
      - ``"auto"``
      - One modal solve frequency, an increasing sequence of positive finite frequencies, or automatic candidate selection.
+   * - ``mode_solver``
+     - ``"cpu"``
+     - Choose ``"cuda"`` for the scalar or full-vector aperture eigensolve. This includes extra solves requested by :doc:`eigenmode_tracking`. See :ref:`eigenmode-port-cuda`.
    * - ``plot_fields``
      - ``None``
      - ``True`` forces modal-field PNGs, ``False`` suppresses them. ``None`` enables them only in geometry-only runs.
@@ -699,6 +702,39 @@ use MPI with the CPU solver. Three limits affect the choice of model.
 * **Reusable studies.** ``EigenmodeStudy`` uses a fixed model across its
   excitation cases. Check the study restrictions in :doc:`input_api`
   before using a single-run configuration for a complete matrix.
+
+.. _eigenmode-port-cuda:
+
+CUDA aperture solves and time stepping
+--------------------------------------
+
+There are two independent choices. To solve the modes on CUDA, add
+``mode_solver="cuda"`` to each ``EigenmodePort`` that should use the GPU.
+For example, the driven line port in the straight guide can use
+
+.. code-block:: python
+
+   scene.add(g.EigenmodePort(
+       port=1, p1=(0.03, 0.005, 0), p2=(0.03, 0.095, inf),
+       direction="+", modes=(1, 2),
+       anchors="auto", matched=True, mode_solver="cuda",
+   ))
+
+The default is ``mode_solver="cpu"``. The CUDA option uses the same
+Yee cross section and boundary conditions at every anchor. It supports
+scalar TE and TM lines and full-vector ports. SciPy factors the shifted
+matrix on the CPU. The GPU applies the factors and builds the search
+basis. Small projected eigensystems, residual checks and branch selection
+run on the CPU. A request for nearly the entire spectrum can use a dense
+CPU solve. Small apertures can be faster on the CPU. See
+:ref:`dgtd-cuda-modes` for CUDA requirements and device selection.
+
+To advance the fields on CUDA, pass ``gpu=[0]`` to ``g.run``. CUDA combines
+the broadband profiles in one source launch per active electric or
+magnetic update at each source. Long records transfer consecutive blocks
+of envelope samples as the pulse advances, keeping GPU storage bounded.
+The aperture DFT accumulates on the device. Both optimizations apply
+with the default CPU aperture solver.
 
 .. _eigenmode-measurements:
 
@@ -1439,8 +1475,8 @@ the modes before running the time steps.
 
 Examples 1–6 write beside the script by default. Keep that location
 for their no-argument plotters. ``--output PATH`` changes the output
-stem and ``--gpu N`` selects a CUDA device. Modal setup runs on the
-host. The reported CPU runs use single precision for examples 1–6 and
+stem and ``--gpu N`` selects a CUDA device for time stepping. The examples
+use the default CPU aperture solver. The reported CPU runs use single precision for examples 1–6 and
 double precision for examples 7–8.
 
 All eight models use **matched ports and automatic anchors**. Set

@@ -989,7 +989,7 @@ internal measurement plane in a continuing physical feed.
      - Positive integer N for modes 1 through N, or an increasing tuple of distinct mode indices.
    * - ``mode_solver``
      - ``"cpu"``
-     - For 3D DGTD vector ports, ``"cuda"`` enables :ref:`GPU aperture solves <dgtd-cuda-modes>`. This setting is independent of the time stepper.
+     - Choose ``"cuda"`` for :ref:`GPU aperture solves <dgtd-cuda-modes>` on 2D line and 3D vector ports. This setting is independent of the time stepper.
    * - ``element_order``
      - ``"auto"``
      - Use the smaller of two and the field order. Choose ``"match"`` for P1 to P4 or an integer up to the smaller of four and the field order.

@@ -669,6 +669,12 @@ CUDA device 0. At ``log_level=20``, the solver reports the selected
 matching profile, its exterior width and the number of substeps per
 Yee half step.
 
+For a planar subgrid, CUDA applies the port and plane-wave loads at
+each local substep. It samples receivers and accumulates modal and
+radiation spectra on the GPU. Requesting a snapshot transfers the
+interpolated samples. A P1 pilot transfers the peak refinement scores
+once at the end of the pilot.
+
 .. _dgtd-subgrid-metal:
 
 Running on Apple Silicon

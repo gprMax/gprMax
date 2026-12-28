@@ -1,5 +1,8 @@
 # DGTD acceleration audit for Cython/OpenMP, CUDA and Metal
 
+See the [planar CUDA measurements](CUDA_PLANAR.md) for DGTD subgrids,
+refinement pilots, matched broadband ports and SIBC convergence checks.
+
 For the triangular solver on `dgtd_2d`, see the [Apple Silicon timings and accuracy checks](METAL_2D.md).
 
 For the implemented CUDA paths, validation and timing data, see [CUDA results](CUDA_RESULTS.md). The audit below describes the earlier baseline.

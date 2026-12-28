@@ -278,11 +278,12 @@ The ``field_components`` attribute identifies its channels. Native subgrid
 receivers are under ``/dgtd/rxs``. Inspect ``SampleInterval`` and
 ``TimeSampleOffset`` for the time axis of each receiver channel.
 
-On CUDA, a DGTD subgrid injects line currents into the affected DG rows
-and samples native receiver projections on the device. An incident plane
-wave or driven modal port uses the combined interval source calculation.
-Snapshots, refinement pilots and other monitors may still require full
-field transfers. For a planar cross section of a STEP assembly see
+On CUDA, planar domains and subgrids evaluate modal and plane-wave loads
+on the device, including intervals that also contain a line current.
+The device accumulates port and radiation spectra, samples receivers
+and interpolates snapshots. A P1 mesh-refinement pilot returns one peak
+score per triangle for mesh selection. The production run still returns
+the final fields. For a planar cross section of a STEP assembly see
 :ref:`dgtd-step`.
 
 An ``EigenmodePort`` is a line normal to an in-plane axis. Set its
@@ -1309,8 +1310,8 @@ the production solve.
 
 .. _dgtd-mpi:
 
-Distributed CPU time stepping
------------------------------
+Distributed time stepping on CPUs and GPUs
+------------------------------------------
 
 Run a standalone DGTD scene with ``mpi4py`` and an MPI launcher.
 Each rank advances its own elements. For a comparison with a serial
@@ -1322,6 +1323,14 @@ along x. Counts along x, y and z multiply to the number of participating
 ranks. Use one partition along the invariant axis for a planar scene.
 Set ``OMPThreads`` to the CPU threads available to each process.
 
+For CUDA, give each rank the same list of visible device IDs. For example,
+``g.run(scenes=[scene], mpi=(2, 1, 1), gpu=[0, 1])`` uses one GPU per
+rank on a two-GPU node. Selection restarts on each node and cycles through
+the list in local rank order. With ``gpu=True`` ranks cycle through all
+visible devices. If the launcher exposes only one GPU to each rank, use
+``gpu=[0]``. Ranks that share a device each need memory for their own
+partition and CUDA context.
+
 Rank zero builds the geometry, sorts element centres into balanced groups
 and distributes the local operators. Ranks exchange neighbouring trace
 values at every Runge–Kutta stage. Only entries needed by probes and
@@ -1332,6 +1341,13 @@ owner of each element and ``dgtd/mpi/halo_values`` for each rank's number
 of incoming scalars per stage. Allow space on rank zero for the full mesh
 and assembled output. For large selected absorption volumes, output
 communication can account for a substantial share of run time.
+
+On CUDA each rank keeps its local fields, material histories and
+Runge–Kutta work arrays on the GPU. It packs face traces into host
+buffers for MPI, so a CUDA-aware MPI library is optional. Rank zero
+evaluates the global probes on the CPU. Check the ``backend`` attribute
+on ``dgtd`` for ``MPI+CUDA`` and the ``cuda_device_ids`` attribute on
+``dgtd/mpi`` for the device selected by each rank.
 
 Use native double precision, fixed-duration RK4 and an affine tetrahedral
 mesh (``geometry_order=1``) or a triangular mesh. The distributed solver
@@ -2127,15 +2143,17 @@ used to renormalize coaxial reflection to a specified reference such as 50 Ω.
 
 .. _dgtd-cuda-modes:
 
-CUDA mode solves for 3D DGTD ports
-----------------------------------
+CUDA mode solves for DGTD ports
+--------------------------------
 
-Set ``mode_solver="cuda"`` on a 3D DGTD ``EigenmodePort`` to use the native
+Set ``mode_solver="cuda"`` on a DGTD ``EigenmodePort`` to use the native
 CUDA aperture solver in gprMax. This option controls the
 frequency-domain aperture calculation. The ``gpu`` argument to ``g.run``
 controls time stepping separately. The default aperture solver is
-``"cpu"``, including when time stepping runs on a GPU. FDTD ports and
-2D DGTD line apertures use their existing solvers.
+``"cpu"``, including when time stepping runs on a GPU. Both the scalar
+line problem in 2D and the mixed vector problem in 3D support this option.
+The :doc:`FDTD port <eigenmode_port>` uses the same solver with its own
+Yee cross-section matrices.
 
 Installation and use
 ^^^^^^^^^^^^^^^^^^^^
@@ -2164,7 +2182,7 @@ keep the usual band, tracking and termination settings. For example,
    region.add(g.EigenmodePort(
        port=1, direction="+", modes=(1,),
        p1=(0, 0, 0), p2=(0.02286, 0.01016, 0),
-       element_order=2, mode_solver="cuda",
+       element_order=2, matched=True, mode_solver="cuda",
    ))
 
 At each frequency SciPy factors one shifted sparse matrix on the CPU.
@@ -2172,8 +2190,10 @@ gprMax uploads the two triangular factors and their permutations once.
 The GPU reuses the cuSPARSE solve plans across Arnoldi steps, restarts and
 candidate expansions. The GPU stores the transverse basis, applies the
 operator, reorthogonalizes each new vector and forms the refined trial
-loads. The CPU solves the small projected problems, checks the residuals
-of the recovered mixed fields, constructs physical fields and tracks modes.
+loads. The GPU recovers several candidates together before returning the
+block of fields. The CPU solves the small projected problems, checks
+the residuals of the recovered mixed fields, constructs physical fields
+and assigns mode labels. Large matrices of line-mode overlaps can use CUDA.
 Sparse triangular solves expose different amounts of parallel work on
 different meshes. Even with a warmed CUDA context, the CPU can be faster.
 Compare several frequencies on the intended mesh and hardware before
@@ -2244,9 +2264,19 @@ Lossy guides can have a dominant mode far from the real axis. Both sparse solver
 centre their searches over the material loss range and expand the set of
 candidates when the current search radius is too small. Expansion reuses
 the sparse factorization and stops with an error if the workspace limit
-prevents coverage. This window is an estimate for heterogeneous media and
-impedance walls. Check the selected modes and their convergence on the
-intended cross section.
+prevents coverage.
+
+A reactive impedance wall can support a mode concentrated near the wall
+whose propagation constant lies well outside the bulk range. On a line
+aperture, the CUDA solver uses the endpoint terms in the weak form to
+enlarge the search interval. On a vector aperture, both iterative solvers
+estimate transverse decay at the rim and allow for localization near two
+walls at a corner. For strong inductive loading, a small projection of
+the constrained operator on the CPU also estimates distant roots. These
+estimates guide the choice of shift. Each returned eigenpair still has to
+pass the full residual check. A small residual alone cannot establish that
+the search found every higher-ranked mode. Check mode order and field
+localization as the aperture mesh is refined.
 
 Multiport and array studies
 ---------------------------
@@ -2530,9 +2560,11 @@ origin. Finite-distance outputs keep the physical spreading and delay.
 ``NTFFTimeFarField`` and its array variant report range-normalized
 waveforms using the equivalent currents on the closed surface.
 
-The fields share the DG output clock. Retarded-time observers gather the
-elements cut by the box and deposit their contributions into time bins on
-the CPU. This also applies to a CUDA field solve. Allow time for the pulse
+The fields share the DG output clock. With CUDA, the GPU projects the
+fields on the cut elements and, for KSIR, their outward derivatives.
+It keeps a short history and deposits delayed contributions into the
+receiver or far-field time bins, including layered far fields. The host
+reads the completed signals. Allow time for the pulse
 to cross the box and for any internal reflections to decay. Check
 ``terminal_decay_ok`` in the output before interpreting the final samples.
 
@@ -4008,6 +4040,12 @@ A pulsed dipole illuminates a conductive slab. With an MPI runtime and
 
    python -m examples.dgtd.mpi.dgtd_mpi --output serial
    mpiexec -n 2 python -m examples.dgtd.mpi.dgtd_mpi --output sample
+
+For two GPUs on a single node run
+
+.. code-block:: console
+
+   mpiexec -n 2 python -m examples.dgtd.mpi.dgtd_mpi --output sample_gpu --gpu 0 1
 
 Compare ``rxs/rx1/Ez`` in ``serial.h5`` and ``sample.h5``. Inspect
 ``dgtd/mpi/element_rank`` in ``sample.h5`` to see how the two ranks

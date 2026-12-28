@@ -197,6 +197,7 @@ The constructor signature is:
        fdtd_dt=None,
        propagation_spacing=None,
        surface_boundary=None,
+       mode_solver="cpu",
    )
 
 ``frequency``
@@ -226,9 +227,15 @@ The constructor signature is:
     also interpreted as constraints.
 
 ``guess``
-    Optional ARPACK shift. If omitted, the solver derives a shift from the
+    Optional spectral shift. If omitted, the solver derives a shift from the
     largest finite bulk material magnitude, before SIBC adds surface
     admittance to the electric coefficients. SIBC remains in the eigenproblem.
+
+``mode_solver``
+    Use the CPU by default. The :ref:`CUDA solver <eigenmode-port-cuda>`
+    uses the same scalar operator and shift. For a constant mode exactly
+    at the bulk shift, both paths move the shift away from the pole
+    before inverse iteration.
 
 ``artificial_pec_masks``
     Three masks for the native electric components in local ``(t, a, w)``
@@ -476,6 +483,7 @@ The constructor signature is:
        fdtd_dt=None,
        propagation_spacing=None,
        pmc_edges=(),
+       mode_solver="cpu",
    )
 
 ``frequency``
@@ -505,9 +513,13 @@ The constructor signature is:
     interpreted as PMC.
 
 ``guess``
-    Optional ARPACK shift. If omitted, the solver chooses a conservative shift
+    Optional spectral shift. If omitted, the solver chooses a conservative shift
     from the largest finite bulk material magnitude, before SIBC adds surface
     admittance to the electric coefficients. SIBC remains in the eigenproblem.
+
+``mode_solver``
+    Select ``"cpu"`` or ``"cuda"`` for the aperture eigensolve. The
+    :ref:`time-stepping device <eigenmode-port-cuda>` is independent.
 
 ``surface_boundary``
     Optional compiled impedance-volume boundary. See :doc:`impedance_surfaces`
@@ -710,9 +722,20 @@ degrees of freedom.
 
 When the reduced matrix has only one more degree of freedom than the requested
 mode count, the solver uses a dense eigensolve because ARPACK requires
-``k < N - 1``. Larger systems use shift-invert ARPACK and retry with a
+``k < N - 1``. For larger systems the default CPU path uses shift-invert
+ARPACK and retries with a
 roundoff-scale shift perturbation if the original shift produces a singular
-factorisation. The reduced eigenvectors are then expanded back to the full
+factorisation.
+
+With ``mode_solver="cuda"``, the block system above has an identity
+mass matrix on the free electric rows and zeros on the static rows.
+The :ref:`CUDA solver <dgtd-cuda-modes>` iterates on the electric
+unknowns and recovers the static variables through the shifted solve.
+It selects the roots nearest the requested shift and checks both the
+mixed equations and the reduced Yee residual. A scalar line problem
+has no static block.
+
+The reduced eigenvectors are then expanded back to the full
 transverse field-vector size and constrained fields are explicitly zeroed.
 
 The inverse ``eps_r_ww`` and ``mu_r_ww`` operators are built only on free

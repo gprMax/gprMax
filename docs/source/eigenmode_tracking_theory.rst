@@ -188,6 +188,9 @@ electric and impedance-scaled magnetic fields into a normalized column:
    \qquad
    O_{ij}=|q_{k,i}^{\mathrm H}q_{k+1,j}|^2.
 
+The optional :ref:`CUDA solver <eigenmode-port-cuda>` can form the
+complex inner products for large sets of candidates on the GPU.
+The CPU handles smaller products and the assignment in either case.
 The squared overlap is insensitive to arbitrary complex phase and is clipped
 to :math:`[0,1]` against round-off. Invalid or nonfinite field columns cannot
 provide a valid matched anchor. With two previously tracked anchors, the
