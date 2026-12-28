@@ -15,7 +15,7 @@ def scene(mode="TM", matching="auto"):
         model.add(g.DomainMode(mode=mode))
     model.add(g.Domain(p1=(0.12, 0.12, height)))
     model.add(g.Discretisation(p1=(0.005,) * 3))
-    model.add(g.TimeWindow(iterations=64))
+    model.add(g.TimeWindow(time=1.5e-9))
     model.add(g.PMLThickness(thickness=3))
     model.add(g.OMPThreads(n=2))
 

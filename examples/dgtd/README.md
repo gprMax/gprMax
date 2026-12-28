@@ -1,22 +1,24 @@
 # Standalone DGTD examples
 
-Start with a centre shot over a buried pipe. From the workspace containing
+Start with an A-scan over a buried metal cylinder. From the workspace containing
 `examples/`, use a Python environment with gprMax, Gmsh, h5py, NumPy and
 Matplotlib installed.
 
 ```console
-python -m examples.dgtd.buried_pipe.run --single --output runs/pipe_centre
+python -m examples.dgtd.buried_cylinder.run
+python -m examples.dgtd._shared.plot_ascan cylinder.h5
 ```
 
-Open `runs/pipe_centre/trace.png`, then run the [nine-position survey](buried_pipe/).
+Inspect the pilot marks in `cylinder_mesh.png` and the return near 1.85 ns
+in `cylinder_ascan.png`. Then try the [nine-position survey](buried_pipe/).
 Each folder has its own instructions, expected output and suggested checks.
 The models below cover the whole domain with triangles or tetrahedra.
 See [DGTD subgrids](../dgtd_subgrid/) to keep a Yee grid outside the target.
 
 | Case | What to look for |
 |---|---|
+| [Buried cylinder](buried_cylinder/) | Fit a curved target, refine the mesh and inspect one A-scan. |
 | [Buried pipe](buried_pipe/) | Pick the first return in a radargram. |
-| [Buried cylinder](buried_cylinder/) | Check how the target mesh affects the trace. |
 | [Rough ground](ground/) | Inspect the fitted soil, grass and water interfaces. |
 | [PEC sphere](pec_sphere/) | Compare two scattering cuts against the Mie solution. |
 | [Impedance cylinder](impedance_cylinder/) | Measure scattering from a resistive surface. |

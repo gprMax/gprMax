@@ -44,11 +44,17 @@ def test_preview_predicts_live_matching(tmp_path, mode):
     source = "HertzianDipole" if mode == "TM" else "MagneticDipole"
     assert source in shots[-1]["reason"] and "[7, 7," in shots[-1]["nearest_source"]
     _run(scene(mode), tmp_path / "live", geometry_fixed=True, n=3)
+    field = "Hz" if mode == "TE" else "Ez"
+    peaks = []
     for shot in shots:
         with h5py.File(tmp_path / f"live{shot['shot']}.h5") as out:
             attrs = out["dgtd"].attrs
             assert attrs["interface_matching"] == shot["selected_profile"]
             assert attrs["interface_matching_rows"] == shot["rows"]
+            trace = np.abs(out[f"rxs/rx1/{field}"][:])
+            assert trace[-1] < 0.1 * trace.max()
+            peaks.append(np.argmax(trace))
+    assert peaks[0] > peaks[1] > peaks[2]
 
 
 @pytest.mark.integration

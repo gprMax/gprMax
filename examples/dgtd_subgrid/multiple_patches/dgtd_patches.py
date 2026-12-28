@@ -15,7 +15,7 @@ def scene(mode="TM", reverse=False, *, refine=False):
     axial = inf if planar else 0.06
     model.add(g.Domain(p1=(0.24, 0.12, height)))
     model.add(g.Discretisation(p1=(0.005,) * 3))
-    model.add(g.TimeWindow(iterations=100))
+    model.add(g.TimeWindow(time=1.5e-9))
     model.add(g.PMLThickness(thickness=3))
     model.add(g.OMPThreads(n=2))
     model.add(g.Waveform(wave_type="ricker", amp=1, freq=3e9, id="pulse"))

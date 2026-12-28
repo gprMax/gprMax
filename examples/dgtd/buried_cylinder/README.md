@@ -1,4 +1,34 @@
-# Compare meshes for a buried conducting cylinder
+# Record a buried-cylinder A-scan with standalone DGTD
+
+Run these commands from the directory containing `examples/` with
+gprMax, Gmsh, h5py, NumPy and Matplotlib installed.
+
+```console
+python -m examples.dgtd.buried_cylinder.run
+python -m examples.dgtd._shared.plot_ascan cylinder.h5
+```
+
+The [model](run.py) puts a 1.5 GHz transmitter and receiver in the upper
+half of the domain, 20 mm above conductive soil. A 20 mm radius metal
+cylinder lies 80 mm below the surface at its centre. The `coarse` preset
+targets a 2.4 GHz design frequency. A P1 pilot requests 6 mm elements
+in the most active 5% of eligible triangles. The final solve uses
+quadratic fields, curved edges and local time steps.
+
+![Final mesh and local sizing targets](figures/cylinder_mesh.png)
+
+The plotter reads the accepted mesh from `cylinder.h5`. In the example
+run, the pilot increased the triangle count from 1,120 to 1,204.
+Compare the trace with a second run using `scene(target=False)` to
+check the later crest near 1.85 ns. Align the two sample clocks before
+subtraction. The [two-target comparison](../../dgtd_subgrid/buried_targets/)
+demonstrates this step.
+
+![Total electric field at the receiver](figures/cylinder_ascan.png)
+
+## Compare four meshes in TM and TE
+
+The separate [comparison](dgtd_cylinder_2d.py) uses a different shot.
 
 A 1 GHz pulse travels from air into conductive soil. The cylinder has a
 20 mm radius and its center is 75 mm below the surface. This experiment

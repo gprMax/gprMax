@@ -1,6 +1,7 @@
 """Run each introductory program directly from its published source in a clean directory."""
 
 import ast
+import csv
 import json
 import os
 import re
@@ -15,6 +16,28 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 GUIDES = ROOT / "docs" / "source"
+ASCANS = {
+    "DGTD": "../../examples/dgtd/buried_cylinder/run.py",
+    "DGTD_subgrid": "../../examples/dgtd_subgrid/buried_targets/run.py",
+}
+
+
+def _first_program(guide, section):
+    source = (GUIDES / f"{guide}.rst").read_text(encoding="utf-8")
+    if section:
+        source = source.split(f".. _{section}:", 1)[1]
+    match = re.search(
+        r"^\.\. (code-block:: python|literalinclude:: .+)\n((?:[ \t]+.*\n|\n)*)", source, re.M
+    )
+    assert match, f"No program in {guide} {section or ''}"
+    directive, body = match.groups()
+    if section is None and guide in ASCANS:
+        # Verify that the guide publishes the complete script without any slicing options.
+        assert directive == f"literalinclude:: {ASCANS[guide]}"
+        assert body.strip() == ":language: python"
+        return (GUIDES / ASCANS[guide]).read_text(encoding="utf-8")
+    assert directive == "code-block:: python" and body.strip()
+    return dedent(body)
 
 
 @pytest.mark.integration
@@ -22,11 +45,13 @@ GUIDES = ROOT / "docs" / "source"
     "guide,section,outputs",
     [
         ("impedance_surfaces", None, ["cu.h5", "pec.h5"]),
-        ("eigenmode_port", None, ["guide.h5", "guide_sparameters.csv"]),
+        ("eigenmode_port", None, ["straight_waveguide.h5", "straight_waveguide_sparameters.csv"]),
         ("eigenmode_tracking", None, ["tracked.h5"]),
-        pytest.param("DGTD", None, ["small_cavity.h5"], marks=pytest.mark.slow),
+        ("DGTD", None, ["cylinder.h5"]),
+        pytest.param("DGTD", "dgtd-cavity", ["small_cavity.h5"], marks=pytest.mark.slow),
         pytest.param("DGTD", "dgtd-planar-pulse", ["planar.h5"], marks=pytest.mark.slow),
-        ("DGTD_subgrid", None, ["sphere_native.h5"]),
+        ("DGTD_subgrid", None, ["targets.h5"]),
+        ("DGTD_subgrid", "dgtd-subgrid-sphere", ["sphere_native.h5"]),
         ("DGTD_subgrid", "dgtd-scan", ["survey.dgtd.scan.json"]),
         ("DGTD_API_reference", None, []),
         ("DGTD_migration", None, ["cells.vtkhdf", "dgtd.dgtd.vtkhdf", "coupled.dgtd.vtkhdf"]),
@@ -41,12 +66,7 @@ GUIDES = ROOT / "docs" / "source"
 def test_first_program_is_self_contained(guide, section, outputs, tmp_path):
     if guide.lower().startswith("dgtd"):
         pytest.importorskip("gmsh")
-    source = (GUIDES / f"{guide}.rst").read_text(encoding="utf-8")
-    if section:
-        source = source.split(f".. _{section}:", 1)[1]
-    match = re.search(r"^\.\. code-block:: python\n\n((?:[ \t]+.*\n|\n)+)", source, re.M)
-    assert match and "literalinclude::" not in source[:match.start()]
-    code = dedent(match[1])
+    code = _first_program(guide, section)
     local_packages = {"examples", "tests", "testing"}
     for node in ast.walk(ast.parse(code)):
         if isinstance(node, ast.ImportFrom):
@@ -67,6 +87,9 @@ def test_first_program_is_self_contained(guide, section, outputs, tmp_path):
         assert "field_order=3" in result.stdout
     for name in outputs:
         assert (tmp_path / name).stat().st_size > 0
+    if section is None and guide in ASCANS:
+        with h5py.File(tmp_path / outputs[0]) as out:
+            _check_ascan(out, coupled=guide == "DGTD_subgrid")
     if section == "dgtd-scan":
         shots = json.loads((tmp_path / outputs[0]).read_text())["shots"]
         assert [shot["clear_rows"] for shot in shots] == [4, 3, 2]
@@ -86,6 +109,80 @@ def test_first_program_is_self_contained(guide, section, outputs, tmp_path):
         fine = _probe_difference(tmp_path, "")
         # Compare physical probe traces over a common time interval, not indices.
         assert 0 <= fine < 0.005 and fine < 0.7 * coarse
+
+
+def test_recorded_echo_errors_and_timings():
+    """The published comparison can be checked without rerunning four P4 solves."""
+    folder = ROOT / "examples" / "dgtd_subgrid" / "buried_targets" / "results"
+    signals = np.genfromtxt(folder / "echoes.csv", delimiter=",", names=True)
+    np.testing.assert_allclose(np.diff(signals["time_ns"]), 0.002)
+    reference = signals["extra_fine_V_per_m"]
+    with (folder / "summary.csv").open(encoding="utf-8", newline="") as file:
+        rows = {row["case"]: row for row in csv.DictReader(file)}
+    assert set(rows) == {"fdtd", "subgrid", "dgtd", "finer", "extra_fine"}
+    for case, row in rows.items():
+        delta = signals[f"{case}_V_per_m"] - reference
+        error = 100 * np.linalg.norm(delta) / np.linalg.norm(reference)
+        # The trace CSV stores nine significant digits.
+        assert error == pytest.approx(float(row["relative_L2_percent"]), abs=1e-6)
+        times = np.fromstring(row["wall_times_s"], sep=" ")
+        assert np.all(times > 0)
+        assert np.median(times) == pytest.approx(float(row["median_wall_s"]))
+
+
+def _check_ascan(out, *, coupled):
+    dg = out["dgtd"]
+    assert dg.attrs["mode"] == "2D TMz" and dg.attrs["geometry_order"] == 2
+    assert dg.attrs["order"] == 2
+    assert dg.attrs["time_integrator"] == ("lts-verlet" if coupled else "lts-ab3")
+    report = dg["mesh_refinement"]
+    step = report["pass_1"]
+    assert step.attrs["accepted"] and len(step["marked_centers"]) > 0
+    assert report.attrs["base_mesh_sha256"] != dg.attrs["mesh_sha256"]
+    assert step.attrs["candidate_mesh_sha256"] == dg.attrs["mesh_sha256"]
+
+    vertices = dg["vertices"][:, :2]
+    materials = dg["tri_names"].asstr()[:]
+    assert set(materials) == {"free_space", "soil"}
+    air = materials[dg["tri_group"][:]] == "free_space"
+    air_points = vertices[dg["tri"][:][air].ravel()]
+    if coupled:
+        assert dg.attrs["interface_matching"] == "broadband"
+        assert dg.attrs["interface_matching_rows"] == 4
+        assert dg.attrs["host_dt"] == out.attrs["dt"] > dg.attrs["dt"]
+        np.testing.assert_allclose(vertices.min(0), [0.10, 0.06])
+        np.testing.assert_allclose(vertices.max(0), [0.26, 0.15])
+        # The only air in the patch is a 15 mm radius void in the soil.
+        np.testing.assert_allclose(air_points.min(0), [0.195, 0.075], atol=0.001)
+        np.testing.assert_allclose(air_points.max(0), [0.225, 0.105], atol=0.001)
+        source = out["srcs/src1"]
+        centre = [0.15, 0.11]
+    else:
+        np.testing.assert_allclose(dg.attrs["pml_thickness_m"], [0.04, 0.04, 0] * 2)
+        np.testing.assert_allclose(air_points.min(0), [0.0, 0.18], atol=1e-12)
+        np.testing.assert_allclose(air_points.max(0), [0.36, 0.36])
+        source = dg["line_sources/src1"]
+        centre = [0.18, 0.10]
+    pec = dg["edge_names"].asstr()[:][dg["edge_group"][:]] == "pec"
+    points = vertices[dg["edge3"][:][pec].ravel()]
+    # The standalone model also has a PEC boundary outside the PML.
+    circle = points[((points > 0.04) & (points < 0.32)).all(axis=1)]
+    assert len(circle) > 0
+    np.testing.assert_allclose(np.linalg.norm(circle - centre, axis=1), 0.02)
+
+    np.testing.assert_allclose(source.attrs["Position"][:2], [0.16, 0.20])
+    np.testing.assert_allclose(out["rxs/rx1"].attrs["Position"][:2], [0.20, 0.20])
+    field = out["rxs/rx1/Ez"]
+    signal = field[:]
+    assert signal.shape == (out.attrs["Iterations"],) and np.isfinite(signal).all()
+    assert field.attrs["TimeSampleOffset"] == 0 and signal[0] == 0
+    assert field.attrs["SampleInterval"] == out.attrs["dt"] > 0
+    time_ns = np.arange(signal.size) * field.attrs["SampleInterval"] * 1e9
+    assert abs(time_ns[-1] - 3.2) <= time_ns[1]
+    # The direct pulse crosses 40 mm of air. A later positive return follows it.
+    peak = np.argmax(np.abs(signal))
+    assert 0.9 < time_ns[peak] < 1.1 and signal[peak] < 0
+    assert signal[(time_ns > 1.6) & (time_ns < 2.1)].max() > 0.1 * abs(signal[peak])
 
 
 def _probe_difference(folder, prefix):

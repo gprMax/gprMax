@@ -11,8 +11,10 @@ available.
 python -m examples.dgtd_subgrid.multiple_patches.dgtd_patches
 ```
 
-Open `two_patches.h5`. The insert IDs give each local receiver a distinct
-path even though both were declared with the name `middle`.
+Open `two_patches.h5`. Each receiver records 1.5 ns, long enough to
+follow the pulse through both inserts and past the receiver on the Yee
+grid. The insert IDs give each local receiver a distinct path even
+though both were declared with the name `middle`.
 
 | Electric-field trace | Receiver x | Approximate absolute peak time |
 | --- | ---: | ---: |
@@ -35,9 +37,13 @@ python -m examples.dgtd_subgrid.multiple_patches.dgtd_patches --refine
 
 In `two_patches_refined.h5`, inspect `dgtd/near/mesh_refinement/pass_1` and
 `dgtd/far/mesh_refinement/pass_1`. The two patches sample a single pilot
-run and each accepts or rejects its own mesh. During the production run,
-`2 * substeps_per_half_step * integration_dt` equals `host_dt` for each
-patch. The local step counts can differ.
+run and each accepts or rejects its own mesh. Check `samples`, `accepted`
+and `candidate_triangles` in each group. In this run both patches used
+77 pilot samples. The near patch accepted 104 triangles and the far
+patch accepted 102. Both kept the peak times shown above.
+
+During the production run, `2 * substeps_per_half_step * integration_dt`
+equals `host_dt` for each patch. The local step counts can differ.
 
 Omit both patch IDs to use `dgtd/dgtd` and `dgtd/dgtd2` in declaration
 order. Explicit names keep the trace paths stable if you reorder the inserts.

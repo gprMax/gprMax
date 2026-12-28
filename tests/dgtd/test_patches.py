@@ -44,7 +44,9 @@ def test_independent_regions(tmp_path, mode, backend, request):
                 data = out[f"{group}rxs/rx1/{field}"][:]
                 assert np.isfinite(data).all() and np.linalg.norm(data) > 0
                 fields.append(data)
-            assert np.argmax(abs(fields[0])) < np.argmax(abs(fields[1]))
+            near, far, host = (np.argmax(abs(data)) for data in fields)
+            assert near < far < host
+            assert abs(fields[2][-1]) < 0.1 * abs(fields[2][host])
             traces.append(np.stack(fields))
     np.testing.assert_allclose(*traces, rtol=1e-7, atol=1e-9)
 

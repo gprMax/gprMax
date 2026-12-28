@@ -2,11 +2,11 @@
 Using a DGTD subgrid
 ********************
 
-Start with :doc:`DGTD_migration` to compare the three meshes and
-:ref:`check which commands belong on each grid <solver-commands>`.
 Choose a subgrid when a local feature needs a fitted mesh and most
-of the domain can stay Cartesian. For a mesh covering the entire
-domain, see :doc:`DGTD`.
+of the domain can stay Cartesian. The first example measures how much
+one fitted patch improves a buried-target echo and how much CPU time
+it costs. To adapt an existing model, see :doc:`DGTD_migration` and
+the :ref:`command table <solver-commands>`.
 
 The Yee grid surrounds a rectangular patch of triangles in 2D or
 a box of tetrahedra in 3D. A source or probe belongs to the region
@@ -27,10 +27,153 @@ supplied example files.
    :local:
    :depth: 1
 
+.. _dgtd-targets:
+
+First run with two buried targets
+=================================
+
+Keep the antennas and the ground surface on 5 mm Yee cells. Fit one
+triangular patch around a perfectly conducting (PEC) cylinder and an
+air-filled void. Both cylinders extend along z. The transmitter (Tx)
+and receiver (Rx) stay in air, 20 mm above the soil. One 1.5 GHz
+Ricker pulse gives a 3.2 ns A-scan of the axial field :math:`E_z`.
+
+.. figure:: ../../examples/dgtd_subgrid/buried_targets/figures/targets_mesh.png
+   :alt: A Yee grid covers air and soil. One orange rectangle in the soil encloses a triangular mesh around a metal cylinder and an air void.
+
+   The patch spans x = 100–260 mm and y = 60–150 mm, one ninth of the
+   domain area. The 20 mm radius conductor is centred 70 mm below the
+   surface. The 15 mm radius void is centred 90 mm below it. Crosses
+   show where the pilot requested extra resolution.
+
+Run this :download:`complete script <../../examples/dgtd_subgrid/buried_targets/run.py>`
+in a writable directory with gprMax and Gmsh installed. The default
+``scene()`` builds the coupled model. Use the other two methods for
+the comparison below.
+
+.. literalinclude:: ../../examples/dgtd_subgrid/buried_targets/run.py
+   :language: python
+
+**What belongs on each grid?** The host owns the source, receiver,
+air–soil interface and 40 mm outer PML. Fill the patch with the same
+soil before adding the targets. This leaves continuous soil across
+all four coupling faces. The automatic matching policy selected
+``broadband`` here. It had four clear exterior Yee rows even at the
+bottom of the patch, the side closest to the PML.
+
+**What runs automatically?** The :ref:`coarse preset <dgtd-mesh-presets>`
+sets the starting sizes. With ``mesh_refinement=True``, a P1 pilot
+driven by a copy of the Yee host marks locations for Gmsh to refine.
+The accepted patch grew from 266 to 277 triangles. The production
+solve used quadratic geometry and fields with 12 local Verlet substeps
+per Yee half step. Check ``interface_matching`` and
+``substeps_per_half_step`` in the ``/dgtd`` attributes of ``targets.h5``.
+
+.. figure:: ../../examples/dgtd_subgrid/buried_targets/figures/targets_ascan.png
+   :alt: Total electric field at the air receiver with an early minimum near 1 ns and a later crest near 1.77 ns.
+
+   The air receiver records 273 samples on the host clock in this run.
+   The later crest near 1.77 ns contains the combined response of the
+   buried objects. One trace alone cannot separate their contributions.
+
+Read ``rxs/rx1/Ez`` as in the :ref:`standalone A-scan <dgtd-ascan>`,
+using ``targets.h5`` as the filename. To reproduce both figures, run
+these commands from a source checkout or a writable copy made with
+``python -m gprMax.examples copy coupled-work``. The
+:download:`plotter <../../examples/dgtd/_shared/plot_ascan.py>` uses
+Matplotlib and the final HDF5 mesh, including its curved edges.
+
+.. code-block:: console
+
+   python -m examples.dgtd_subgrid.buried_targets.run
+   python -m examples.dgtd._shared.plot_ascan targets.h5
+
+.. _dgtd-targets-comparison:
+
+How much accuracy does the patch buy?
+--------------------------------------
+
+Repeat **the same two-target shot** with three discretisations.
+The plain Yee model represents the circular boundaries on 5 mm cells.
+The coupled and full DGTD models both start with the coarse preset at
+2.4 GHz, P2 fields, Q2 geometry and automatic mesh refinement. Only
+the full DGTD model meshes the air, soil and absorbing layers with
+triangles.
+
+.. figure:: ../../examples/dgtd_subgrid/buried_targets/figures/comparison.png
+   :alt: Compared with full P4 DGTD, the subgrid reduces the relative echo error from 18.32 to 2.87 percent. Full P2 DGTD gives 1.02 percent at higher cost.
+
+   The upper traces nearly coincide. The lower panel shows the
+   difference from the refined reference. The bars compare the error
+   over the full record and elapsed time for one shot.
+
+.. list-table:: Two-thread CPU results for this scene
+   :header-rows: 1
+
+   * - Model
+     - DGTD triangles
+     - Relative echo error
+     - Median time
+   * - 5 mm FDTD
+     - 0
+     - 18.32%
+     - 0.20 s
+   * - 5 mm FDTD with a DGTD patch
+     - 277
+     - 2.87%
+     - 6.60 s
+   * - Standalone DGTD
+     - 1,216
+     - 1.02%
+     - 16.18 s
+
+FDTD gives the quickest first look. The patch reduced the relative
+error by more than a factor of six and took 41% of the full
+DGTD time. Full P2 DGTD gave the closest agreement of the three.
+Patch size, mesh resolution and host spacing all affect that balance.
+
+**Reference check.** A separate full-domain DGTD solve used fourth-order
+fields (P4), cubic geometry (Q3), the ``extra_fine`` preset at 3 GHz
+and automatic refinement. It had 11,554 triangles. Repeating with the
+``finer`` preset and 7,239 triangles changed the echo by 0.00033% in
+relative :math:`L^2` norm. This checks sensitivity to mesh refinement.
+Both references share the same solver, domain and absorbing layers.
+
+**Error and timing.** Each model has a soil-only control, including the
+empty patch for the coupled model. Linearly interpolate all traces onto
+a common 2 ps grid over their shared duration. Subtract the control to
+reduce the direct and ground returns. For echo :math:`e` and reference
+:math:`r`, report :math:`100 \lVert e-r \rVert_2 / \lVert r \rVert_2`
+without fitting a delay or amplitude. This measures agreement over the
+whole record. The target and control can have different meshes and time
+steps, so the difference includes residuals from remeshing and interpolation.
+
+The times are medians of three double-precision ``g.run`` calls with
+two OpenMP threads on an Intel Xeon Silver 4210.
+They include meshing, pilot work, time stepping and output. Soil-only
+controls and both P4 references are excluded from the three CPU times.
+
+To reproduce the comparison, allow time for the two P4 calculations
+and their controls. The default uses the CPU throughout. Append
+``--reference-gpu 0`` to use CUDA for the P4 runs only, as in the
+published comparison on a TITAN RTX.
+
+.. code-block:: console
+
+   python -m examples.dgtd_subgrid.buried_targets.compare --output comparison
+
+Compare ``comparison/summary.csv`` and ``comparison/echoes.csv`` with
+the recorded :download:`timings and errors <../../examples/dgtd_subgrid/buried_targets/results/summary.csv>`
+and :download:`echoes <../../examples/dgtd_subgrid/buried_targets/results/echoes.csv>`.
+The script also writes ``comparison/comparison.png``.
+To change the mesh preset while holding
+the physical pulse fixed, try ``scene(preset="normal")`` in the first
+script.
+
 .. _dgtd-subgrid-sphere:
 
-First run with a dielectric sphere
-==================================
+Three-dimensional dielectric sphere
+===================================
 
 Run this complete CPU model in a writable directory with gprMax and
 Gmsh installed. The host uses cubic 3 mm Yee cells. A 12 mm DGTD box
@@ -81,7 +224,7 @@ profile and the number of substeps in the log. One two-thread CPU run
 took about seven seconds and gave peaks of 393 V/m inside and 277 V/m
 outside. Mesh generation and hardware affect these numbers.
 
-**Check the mesh.** This first run uses a faceted sphere and linear
+**Check the mesh.** This run uses a faceted sphere and linear
 fields to keep the calculation small. For a convergence check, change
 the preset to ``"normal"``, set both ``geometry_order`` and ``field_order``
 to 2 and compare the traces. The curved mesh can take several minutes
@@ -109,8 +252,8 @@ from the root of a source checkout.
 
 The command-line model imports the sphere and air box from
 ``examples/dgtd_subgrid/dielectric_sphere/dgtd_sphere.geo``. It uses
-200 host samples, quadratic fields and a curved sphere. The first
-program builds the geometry directly and uses 85 samples and linear
+200 host samples, quadratic fields and a curved sphere. The sphere
+program above builds the geometry directly and uses 85 samples and linear
 fields. Expect the command-line runs to take longer.
 
 Run the lossless sphere with automatic matching, geometric masses and
@@ -268,7 +411,7 @@ host time step, geometry order and ``match_yee`` choice stay fixed. The accepted
 has its own DGTD substep count. The production run starts with fresh
 fields and material, port and PML histories. The additional pilot host
 requires memory and setup time, even for a small DGTD region.
-To try this with P2 fields in the first sphere program, replace its
+To try this with P2 fields in the :ref:`sphere program <dgtd-subgrid-sphere>`, replace its
 existing ``DGTDSolver`` declaration with the following line.
 
 .. code-block:: python
@@ -340,6 +483,9 @@ that each record the axial electric field.
 
 Run ``python -m examples.dgtd_subgrid.multiple_patches.dgtd_patches`` for the
 complete model. Append ``--refine`` to try the shared refinement pilot.
+Over the 1.5 ns record, the absolute field peaks at about 0.55 ns in
+the near patch, 0.90 ns in the far patch and 1.06 ns at the Yee receiver.
+
 The host advances once per time step. Each patch takes
 enough local steps to reach the same magnetic and electric exchange times.
 Different meshes, field orders and local step counts can share this clock.
@@ -479,7 +625,7 @@ its high-frequency ``er`` and attach one or more Debye, Lorentz or
 Drude poles. Assign one material ID for an isotropic medium or three
 IDs in global x, y, z order for diagonal anisotropy.
 
-In the :ref:`first sphere program <dgtd-subgrid-sphere>`, replace the
+In the :ref:`sphere program <dgtd-subgrid-sphere>`, replace the
 ``Material`` and ``Sphere`` declarations with these lines to make the
 axial response of the sphere dispersive.
 The z-directed source excites both Debye poles.
@@ -499,7 +645,7 @@ to ``GmshGeometry``. The :ref:`material argument tables <dgtd-args-material>`
 list the pole parameters. A DG material can extend to a coupling face.
 
 For a homogeneous conductive medium, return to the
-:ref:`first sphere program <dgtd-subgrid-sphere>` and assign the same
+:ref:`sphere program <dgtd-subgrid-sphere>` and assign the same
 material to both grids. Set the Ricker frequency to ``freq=3e9`` to
 resolve the shorter wavelength at the same Yee spacing. Replace
 ``TimeWindow(iterations=85)`` with ``TimeWindow(iterations=200)``.
@@ -984,7 +1130,7 @@ trajectory before solving, use ``geometry_fixed=True`` and
        model.add(g.Domain(p1=(0.12, 0.12, inf)))
        model.add(g.Discretisation(p1=(0.005,) * 3))
        model.add(g.PMLThickness(thickness=3))
-       model.add(g.TimeWindow(iterations=64))
+       model.add(g.TimeWindow(time=1.5e-9))
        model.add(g.Waveform(wave_type="ricker", amp=1, freq=3e9, id="pulse"))
        model.add(g.HertzianDipole(p1=(0.025, 0.035, inf), polarisation="z",
                                  waveform_id="pulse"))
@@ -1041,6 +1187,12 @@ first two shots would allow the three-row compact profile for both.
 
    g.run(scenes=[scene(matching="auto-scan")], outputfile="common",
          n=3, geometry_fixed=True)
+
+Compare ``rxs/rx1/Ez`` in ``common1.h5`` through ``common3.h5``. Over the
+1.5 ns record, the largest absolute field moves from 0.672 ns to 0.660 ns
+and then to 0.637 ns as the transmitter approaches the receiver. A
+physical time window also captures the pulse in the 3D example, where a
+shorter Yee time step gives more samples over the same duration.
 
 The selection uses the host material, time step, polynomial order and
 clearance checks for the relevant :ref:`3D <dgtd-interface-matching>` or

@@ -2,13 +2,12 @@
 Standalone DGTD domains
 ***********************
 
-New to DGTD? Start with :doc:`DGTD_migration` to compare meshes, migrate a
-Yee model and check :ref:`which commands apply <solver-commands>`.
-
 A ``DGTDDomain`` covers the entire model with triangles in two dimensions
-or tetrahedra in three. The first calculation below uses a closed cavity
-and needs no input files. For a smaller fitted region inside a Cartesian
-grid, use :doc:`DGTD_subgrid` instead.
+or tetrahedra in three. Start with an A-scan over a buried cylinder
+to see how the mesh follows a curved metal surface and adapts to a pulse.
+For a fitted region inside a Cartesian grid, see the
+:ref:`two-target subgrid <dgtd-targets>`. To adapt a Yee model,
+see :doc:`DGTD_migration` and the :ref:`command table <solver-commands>`.
 
 For a worked application, try a :ref:`buried pipe survey <dgtd-pipe>`,
 a :ref:`coaxial monopole <dgtd-antenna>` or :ref:`scattering from a PEC
@@ -19,8 +18,103 @@ and :doc:`DGTD_theory` for the equations and stability limits.
    :local:
    :depth: 1
 
-First run in a closed three-dimensional cavity
-==============================================
+.. _dgtd-ascan:
+
+First run with a buried metal cylinder
+======================================
+
+Can a receiver in air distinguish a buried conductor from the ground
+surface? Keep the transmitter (Tx) and receiver (Rx) fixed, 40 mm apart
+and 20 mm above the soil. A single 1.5 GHz Ricker pulse gives one
+time trace, or **A-scan**. The cylinder extends along z, so a 2D TM
+calculation gives the axial electric field :math:`E_z`.
+
+.. figure:: ../../examples/dgtd/buried_cylinder/figures/cylinder_mesh.png
+   :alt: Triangles fill the air and soil. Crosses mark local mesh targets near the transmitter and soil surface. The dark circle is the metal cylinder.
+
+   The top half is air. The lower half is soil with relative permittivity
+   4 and conductivity 0.01 S/m. The perfectly conducting (PEC) cylinder
+   has a 20 mm radius and its crown lies 60 mm below the surface. A 40 mm
+   absorbing layer (PML) surrounds all four sides.
+
+Run this :download:`complete script <../../examples/dgtd/buried_cylinder/run.py>`
+in a writable directory with gprMax and Gmsh installed. Coordinates
+are in metres. The mesh and receiver trace go into ``cylinder.h5``.
+
+.. literalinclude:: ../../examples/dgtd/buried_cylinder/run.py
+   :language: python
+
+**Choose the starting mesh.** The :ref:`coarse preset <dgtd-mesh-presets>`
+targets four elements per wavelength in each material at 2.4 GHz.
+This frequency controls the mesh. The pulse stays at 1.5 GHz.
+Quadratic geometry (Q2) fits the cylinder and quadratic fields (P2)
+represent the wave within each triangle.
+
+**Let the pulse guide refinement.** The :ref:`pilot <dgtd-mesh-refinement>`
+uses linear fields on a cheaper mesh. It ranks the eligible triangles
+by field variation and requests a local size of 6 mm in the top 5%.
+In the run shown above it marked eight locations near the source and
+the air–soil interface. Gmsh rebuilt the mesh from 1,120 to 1,204
+triangles. The solver then restarted with zero fields and used local
+time stepping. Small triangles can take shorter steps than their
+neighbours.
+
+Read the A-scan
+---------------
+
+.. figure:: ../../examples/dgtd/buried_cylinder/figures/cylinder_ascan.png
+   :alt: A negative minimum at 1.00 ns precedes a positive return crest at 1.85 ns.
+
+   The receiver measures the total field. The early signal includes
+   the direct wave and the ground reflection. A later crest near
+   1.85 ns reaches about 437 V/m.
+
+Use the receiver's own clock. The fine integration step can be shorter
+than the interval between saved samples.
+
+.. code-block:: python
+
+   import h5py
+   import numpy as np
+   import matplotlib.pyplot as plt
+
+   with h5py.File("cylinder.h5") as out:
+       ez = out["rxs/rx1/Ez"]
+       t = ez.attrs["TimeSampleOffset"] + np.arange(ez.size) * ez.attrs["SampleInterval"]
+       plt.plot(1e9 * t, ez[:])
+       print("Triangles before", out["dgtd/mesh_refinement"].attrs["base_triangles"])
+       print("Triangles after", out["dgtd"].attrs["triangles"])
+   plt.xlabel("Time (ns)")
+   plt.ylabel("Ez (V/m)")
+   plt.show()
+
+**Check the return.** Rerun with ``scene(target=False)`` and a different
+output stem. Interpolate the soil-only trace onto the common part of
+the target trace's time axis before subtracting it. The meshes can give
+different sample intervals. In this run the difference peaked at about
+455 V/m near 1.85 ns. To check spatial resolution, change just the preset
+to ``"normal"`` and compare the two echoes.
+
+**Reproduce the figures.** The :download:`plotter <../../examples/dgtd/_shared/plot_ascan.py>`
+reads the final curved mesh from ``/dgtd/vertices`` and ``/dgtd/tri6``.
+The crosses come from ``/dgtd/mesh_refinement/pass_1/targets``.
+A geometry-only preview skips the pilot. With Matplotlib installed,
+run the following commands from a source checkout or a writable copy
+created with ``python -m gprMax.examples copy dgtd-work``.
+
+.. code-block:: console
+
+   python -m examples.dgtd.buried_cylinder.run
+   python -m examples.dgtd._shared.plot_ascan cylinder.h5
+
+The plots are ``cylinder_mesh.png`` and ``cylinder_ascan.png``. To compare
+the cost of a full mesh with a local patch, try the
+:ref:`same two-object shot on three grids <dgtd-targets-comparison>`.
+
+.. _dgtd-cavity:
+
+A closed three-dimensional cavity
+=================================
 
 What does a probe see when a short pulse reflects from metal walls?
 This complete script builds a 12 mm cube of air with perfectly conducting
@@ -1079,6 +1173,8 @@ index the corner nodes. To reconstruct a curved element use ``tet10`` and
 geometry. Each row gives the zero-based indices into ``vertices`` for
 one cell. The dataset attribute ``barycentric_nodes`` gives the reference
 coordinates in the same order as the columns.
+
+.. _dgtd-mesh-presets:
 
 Mesh sizing presets
 ^^^^^^^^^^^^^^^^^^^

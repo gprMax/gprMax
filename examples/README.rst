@@ -25,11 +25,12 @@ files and Python API models can be found together.
 
 ``dgtd/``
     Standalone triangular and tetrahedral models. Start with
-    `the pipe survey <dgtd/buried_pipe/README.md>`_ or browse the
+    `an A-scan over a buried cylinder <dgtd/buried_cylinder/README.md>`_ or browse the
     `standalone cases <dgtd/README.md>`_.
 
 ``dgtd_subgrid/``
-    A Cartesian grid with one or more local DGTD meshes. The
+    Start with `two buried targets <dgtd_subgrid/buried_targets/README.md>`_
+    to compare one fitted patch with full DGTD and FDTD. The
     `subgrid cases <dgtd_subgrid/README.md>`_ include GPR, antennas
     and scattering with the observation surface on the host grid.
 
