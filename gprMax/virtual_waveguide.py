@@ -937,6 +937,10 @@ class VirtualWaveguide:
             self.aux_sources.append(aux_source)
         self.aux_source = self.aux_sources[0]
         self.aux_grid.eigenmodesources[:] = self.aux_sources
+        # Hybrid guides bind eagerly on construction, before coherent drives
+        # and study cases replace this list.
+        if getattr(self.aux_grid, "metal64", None) is not None:
+            self.aux_grid.metal64.bind_modal(self.aux_grid)
 
     def clear_active_source(self):
         """Leave this guide as a passive matched modal load."""
@@ -944,6 +948,8 @@ class VirtualWaveguide:
         self.aux_source = None
         self.aux_sources = []
         self.aux_grid.eigenmodesources.clear()
+        if getattr(self.aux_grid, "metal64", None) is not None:
+            self.aux_grid.metal64.bind_modal(self.aux_grid)
 
     def reset_run_state(self):
         """Clear auxiliary fields/PML history and stale accelerator bindings."""

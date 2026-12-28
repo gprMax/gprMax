@@ -1,5 +1,6 @@
 """Single-precision Metal execution for standalone and Yee-coupled DGTD."""
 
+import ctypes
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -17,15 +18,26 @@ _INDIRECT_NODE_LIMIT = 8192
 
 # (tetrahedra, threads) per threadgroup for the affine flux + lift.
 # Keep most lanes active during both the 4*nf face and np volume sweeps.
-_AFFINE_TILES = {4: (8, 32), 10: (3, 32), 20: (3, 64), 35: (5, 192)}
+_AFFINE_TILES = {
+    4: (8, 32),
+    10: (3, 32),
+    20: (3, 64),
+    35: (5, 192),
+    56: (2, 128),
+    84: (2, 192),
+}
 
 
 @lru_cache(maxsize=1)
 def _shader_sources():
     """Index packaged kernels so unused shader libraries need no compilation."""
     sources = {}
-    for path in Path(__file__).parent.glob("*.metal"):
+    folder = Path(__file__).parent
+    for path in (*folder.glob("*.metal"), *(folder.parent / "updates").glob("*64.metal")):
         source = path.read_text(encoding="utf-8")
+        if '#include "soft64.h"' in source:
+            header = (folder / "soft64.h").read_text(encoding="utf-8")
+            source = source.replace('#include "soft64.h"', header)
         for name in re.findall(r"\bkernel\s+void\s+(\w+)\s*\(", source):
             if name in sources:
                 raise ValueError(f"Duplicate DGTD Metal kernel {name}")
@@ -124,8 +136,14 @@ class _Field(MetalBufferView):
         self.backend.queue.synchronise()
         if not self.size:
             return np.empty(self.shape, self.dtype)
-        data = self.buffer.contents().as_buffer(self.offset + self.size * self.dtype.itemsize)
-        return np.frombuffer(data, self.dtype, self.size, self.offset).reshape(self.shape)
+        # PyObjC exposes the raw pointer without retaining its MTLBuffer.
+        # A NumPy slice may outlive a temporary projection or an entire grid.
+        # Keep the allocation alive through the array's buffer exporter.
+        length = self.size * self.dtype.itemsize
+        data = self.buffer.contents().as_buffer(self.offset + length)
+        storage = (ctypes.c_ubyte * length).from_buffer(data, self.offset)
+        storage.owner = self.buffer
+        return np.frombuffer(storage, self.dtype).reshape(self.shape)
 
     def set(self, values):
         """Replace a completed device array from the host."""
@@ -231,15 +249,18 @@ class Metal:
     # Share the indexed Maxwell tables between RK startup and every AB or
     # backing tier, including meshes with no curvilinear elements.
     mapped_affine = True
+    group_bulk_components = True
 
     def __init__(self, op, device, queue, storage, options):
         import Metal as metal
 
         self.device, self.queue = device, queue
         self.metal, self.storage = metal, storage
-        self.indirect = op.k * op.n <= _INDIRECT_NODE_LIMIT
+        self.indirect = op is not None and op.k * op.n <= _INDIRECT_NODE_LIMIT
         self.options = options
-        if getattr(op, "mode", None) is not None:
+        if op is None:
+            self.constants = ""
+        elif getattr(op, "mode", None) is not None:
             self.constants = f"constant int np = {op.n}, nf = {op.ref.order + 1};\n"
         else:
             self.tile_cells, self.tile_threads = _AFFINE_TILES[op.n]
@@ -248,7 +269,8 @@ class Metal:
                 f"constant int tile_cells = {self.tile_cells}, tile_threads = {self.tile_threads};\n"
             )
         self.libraries, self.pipelines, self._mapped = {}, {}, {}
-        self.encoder = self.recording = None
+        self.incident_tables, self.modal_tables = {}, {}
+        self.encoder = self.recording = self.drive_table = None
 
     @classmethod
     def standalone(cls, op, device):
@@ -261,10 +283,21 @@ class Metal:
         return cls(op, device, queue, metal.MTLResourceStorageModeShared, metal.MTLCompileOptions.new())
 
     def _function(self, name):
-        filename, source = _shader_sources()[name]
+        if name == "deposit_time_domain_ntff":
+            from gprMax.cuda_opencl.knl_ntff import build_time_domain_ntff_kernel_source
+
+            filename = name
+            source = build_time_domain_ntff_kernel_source("float", "metal")
+        elif name == "deposit_layered_equivalent_current_time":
+            from gprMax.cuda_opencl.knl_ntff import build_layered_equivalent_current_time_kernel_source
+
+            filename = name
+            source = build_layered_equivalent_current_time_kernel_source("float", "metal", collocated=True)
+        else:
+            filename, source = _shader_sources()[name]
         if filename not in self.libraries:
             options = self.options
-            if filename == "spectrum.metal":
+            if filename in ("spectrum.metal", "time_ntff.metal"):
                 # Compensated summation requires the two rounding operations
                 # in (sum - previous) - increment to remain distinct.
                 options = self.metal.MTLCompileOptions.new()
@@ -284,7 +317,7 @@ class Metal:
         return _Field(self, buffer, (size,))
 
     def buffer(self, array):
-        """Upload a fixed table, using 64-bit indices only for the surrounding Yee grid."""
+        """Upload a fixed table, preserving explicit uint64 indices or binary64 bits."""
         dtype = np.float32 if array.dtype.kind == "f" else np.int32
         if array.dtype == np.uint64:
             dtype = np.uint64
@@ -396,6 +429,8 @@ class Metal:
 
         def run(*args):
             if self.recording is not None:
+                if self.drive_table is not None:
+                    args = self.drive_table.bind(name, args)
                 self.recording.append((pipeline, extent, threads, fixed + args))
                 return
             encoder = self._encoder()
@@ -418,6 +453,18 @@ class Metal:
         # Material histories are pole-major, so their stride is the active count.
         if name in ("bulk_verlet", "bulk_rk", "bulk_ab"):
             fixed = (count, *fixed)
+        elif name in ("tier_mean", "tier_step"):
+            # Each native-degree chunk contains whole E,H vector pairs.
+            count, fixed = count // 3, (fixed[0], fixed[1] // 3, *fixed[2:])
+        elif name == "hp_update":
+            # CUDA uses null pointers for RK's absent tier and second
+            # history. Metal needs valid buffers even on an inactive path.
+            n, rules, table, state, cells, rhs, first, second = fixed
+            ab = isinstance(second, MetalBufferView)
+            fixed = (
+                n, rules, table, state, cells if ab else rules, rhs, first,
+                second if ab else first, int(ab),
+            )
         elif name in ("indexed_faces", "ab_faces", "ab_volume", "mapped_face", "mapped_volume"):
             # The node counts are specialised at shader compile time.
             fixed = fixed[2:]
@@ -435,18 +482,25 @@ class Metal:
         return mapped_maxwell(self, op, state, drive, rhs, flux, wall_storage)
 
     def fused_affine(self, op):
-        """Bind upwind interior, PEC and PMC faces without a global flux array."""
-        if op.history_size or np.any(op.wall[..., 0]) or np.any(op.plus < -2):
-            return None
-        face = tuple(map(self.buffer, (op.ref.faces, op.plus, op.faces, op.medium)))
+        """Keep affine fluxes on chip, including incident traces and wall histories."""
+        general = op.history_size or np.any(op.wall[..., 0]) or np.any(op.plus < -2)
+        walls = self.buffer(op.wall) if general else None
+        # Ghost traces on MPI cuts need the impedance of the donor cell.
+        medium = getattr(op, "face_medium", op.medium)
+        face = tuple(map(self.buffer, (op.ref.faces, op.plus, op.faces, medium)))
         volume = tuple(
             map(self.buffer, (op.ref.derivative.transpose(0, 2, 1), op.ref.lift.transpose(0, 2, 1), op.inverse))
         )
 
-        def bind(group, fields, rhs):
+        def bind(group, fields, rhs, trace, storage, dt, history):
             groups = (len(group) + self.tile_cells - 1) // self.tile_cells
+            extra = ()
+            if general:
+                law = op.ab_wall_coefficients(dt) if dt is not None else op.wall_coeff
+                past = history if history is not None else (fields,) * 3
+                extra = walls, self.buffer(law), trace, *storage, *past
             evaluate = self.kernel(
-                "affine_upwind",
+                "affine_boundary" if general else "affine_upwind",
                 groups * self.tile_threads,
                 self.buffer(group),
                 *face,
@@ -454,8 +508,11 @@ class Metal:
                 *volume,
                 rhs,
                 len(group),
+                *extra,
                 block_size=self.tile_threads,
             )
+            if general:
+                return lambda index=0: evaluate(index if dt is None else 6)
 
             def stage(index=0):
                 if index != 5:  # This path has no dynamic wall histories to commit.
@@ -468,9 +525,9 @@ class Metal:
     def ab_tier(self, op, group, state, past1, past2, mean, rhs):
         """Store just one index per element and update E or H as a triple."""
         size = 2 * op.n * len(group)
-        args = (self.buffer(group), state, past1, past2)
-        predict = self.kernel("ab_tier_mean", size, *args, mean)
-        advance = self.kernel("ab_tier_advance", size, *args, rhs)
+        args = (self.buffer(group), 2 * op.n, state, past1, past2)
+        predict = self.kernel("tier_mean", size, *args, mean)
+        advance = self.kernel("tier_step", size, *args, rhs)
         # Local predictions always cover a complete interval (ratio one).
         return lambda phase: predict(), advance
 
@@ -591,13 +648,6 @@ class MetalRuntime(DGTDRuntime):
         # All tiers now own their bindings. Release the table cache's references.
         self.backend._mapped.clear()
         self.backend.submit()  # Gather initial H before the first Yee update.
-        # Prescribed waveforms and circuit inputs change at every fine step.
-        if self.backend.indirect and not (self.ports or self.incident):
-            # Bound command storage on fine meshes and never split a nested block.
-            ticks = self.ticks_per_half
-            batch = max(n for n in range(1, min(ticks, 16) + 1) if ticks % n == 0)
-            self.graph = self.backend.capture(self._advance, batch)
-            self.repeats = ticks // batch
 
     def magnetic(self):
         super().magnetic()

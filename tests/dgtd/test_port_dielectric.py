@@ -84,3 +84,16 @@ def test_cuda_dielectric_guide_against_theory_and_cpu(order, gpu_device, monkeyp
     for measured, expected in zip(actual, reference):
         rows, cols = linear_sum_assignment(abs(measured[:, None] - expected))
         np.testing.assert_allclose(measured[rows], expected[cols], rtol=1e-7, atol=0)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("order", [1, 2])
+def test_metal_dielectric_guide_against_theory_and_cpu(order, metal_dgtd_device):
+    from gprMax.dgtd.metal_port_modes import metal_context
+
+    reference = _sweep(order, "cpu")
+    with metal_context():
+        actual = _sweep(order, "metal")
+    for measured, expected in zip(actual, reference):
+        rows, cols = linear_sum_assignment(abs(measured[:, None] - expected))
+        np.testing.assert_allclose(measured[rows], expected[cols], rtol=1e-7, atol=0)

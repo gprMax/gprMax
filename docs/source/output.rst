@@ -11,10 +11,28 @@ gprMax produces an output file that primarily contains time history data for ele
 
 .. include:: _includes/geometry_output_filenames.rstinc
 
+Find the receiver trace
+-----------------------
+
+Use the grid that owns the receiver to choose its HDF5 path. For example,
+the first receiver recording ``Ez`` writes to
+
+* ``/rxs/rx1/Ez`` on the main Yee grid or in a standalone DGTD model,
+* ``/dgtd/rxs/rx1/Ez`` inside a single DGTD subgrid, or
+* ``/dgtd/<id>/rxs/rx1/Ez`` inside one of :ref:`several DGTD subgrids
+  <dgtd-multiple-subgrids>`.
+
+Use the dataset's ``SampleInterval`` and ``TimeSampleOffset`` to build its
+time axis. The integration step inside a DGTD region can be shorter than
+the sampling interval. See :ref:`solver-shared-model` for an example that
+compares two traces on a common clock and :ref:`dgtd-bscan-merge` for scans.
+
 File structure
 --------------
 
-The output file has the following HDF5 attributes at the root (``/``):
+The following root attributes describe a Yee model. Standalone DGTD
+stores the mesh and solver settings in ``/dgtd``. See :ref:`dgtd-shot-data`
+for standalone output and :ref:`dgtd-subgrid-output` for coupled output.
 
 - ``gprMax`` is the version number of gprMax used to create the output
 - ``Title`` is the title of the model
@@ -32,7 +50,7 @@ The output file has the following HDF5 attributes at the root (``/``):
 - ``srcsteps`` is the spatial increment used to move all sources between model runs.
 - ``rxsteps`` is the spatial increment used to move all receivers between model runs.
 - ``nsrc`` is the total number of sources in the model.
-- ``nrx`` is the total number of receievers in the model.
+- ``nrx`` is the total number of receivers in the model.
 - ``nports`` counts voltage-source and explicitly requested rational-network
   port outputs in ``ports``; it does not include ``tls``, ``frills`` or
   ``eigenmode_ports``.
@@ -1370,20 +1388,30 @@ magnetic-frill port groups, including ports owned by subgrids. Multiple
 Eigenmode-port and S-parameter output
 -------------------------------------
 
-Each explicitly numbered main-grid eigenmode source or receiver is stored
+**Choose the port group.** The main Yee grid and a standalone DGTD
+domain both write ``/eigenmode_ports/portN``. In a DGTD subgrid, look
+under the subgrid's ``/dgtd`` or ``/dgtd/<id>`` group. A DGTD port records
+``tracking_frequency``, ``tracking_overlap``, ``beta_rad_per_m`` and
+``incident_valid``. See :ref:`dgtd-eigenmode-port` for the fitted aperture
+and its diagnostics.
+
+**Yee ports.** The following datasets describe the FDTD solver. For a
+worked example of the ``mode_tracking`` group, see
+:ref:`tracking-hdf5-results`. Each numbered main-grid port is stored
 below ``/eigenmode_ports/portN``. A direct port owned by an HSG subgrid is
 stored below ``/subgrids/<subgrid ID>/eigenmode_ports/portN`` and uses that
 grid's fine ``dx_dy_dz``, ``dt``, and iteration count. ``frequency`` contains
 the direct-DFT bins.
 ``incident`` and ``outgoing`` have shape ``(nmodes, nfrequencies)``, with
-rows ordered by the one-based ``ModeIndices`` attribute. With exactly one
-active channel, ``S`` is the outgoing coefficient divided by that source-mode
-incident coefficient, so the source group contains modal S11 and other groups
-contain S21, S31, and modal-conversion terms.
+rows ordered by the one-based ``ModeIndices`` attribute. With one isolated
+modal drive, ``S`` is the outgoing coefficient divided by the incident
+coefficient of the driven mode. For a drive on port 1, mode 1, the mode 1
+rows at ports 1 and 2 give S11 and S21 respectively.
 
-Each mode has two audited anchor banks. ``anchor_mode_valid`` selects the
-propagating, one-watt profiles used by TF/SF source synthesis and real-power
-normalization. ``anchor_mode_reference_valid`` selects the successfully
+**Anchor frequencies.** Each mode has two sets of reference fields.
+``anchor_mode_valid`` selects the propagating profiles used by TF/SF
+source synthesis and real-power normalization. Their reference power is
+1 W in 3D or 1 W/m in 2D. ``anchor_mode_reference_valid`` selects the successfully
 tracked profiles used only by modal monitoring and can include evanescent
 anchors. For generalized-only bins, the applicable contiguous evanescent
 reference run is converted to a common E/H-balanced scale before its E, H,
@@ -1420,7 +1448,8 @@ contain those aligned quantities. The recorded transformation convention is
 ``aligned fields = raw fields @ transform``.
 See :ref:`eigenmode-degenerate-theory` for their definitions and thresholds.
 
-The complex ``electric_cross_power_matrix`` and Hermitian ``power_matrix``
+**Power and validity masks.** The complex ``electric_cross_power_matrix``
+and Hermitian ``power_matrix``
 both have shape
 ``(nfrequencies, nmodes, nmodes)``. For a modal coefficient vector
 :math:`c`, its spectral power is
@@ -1441,14 +1470,15 @@ has the same shape and records forward real-power support.
 the first marks conditioned incident/outgoing coefficients, and the second
 also requires physical power-wave support and a usable power matrix.
 
-Single-source scattering output includes ``S``, ``coefficient_valid_S``, and
+**Scattering data.** For one isolated drive, the output includes
+``S``, ``coefficient_valid_S``, and
 ``power_wave_valid_S``, all with shape ``(mode, frequency)``. Ratio masks
 additionally require a usable incident denominator above the -60 dB spectrum
 floor. Below-cutoff coefficients may pass ``coefficient_valid_S`` while
 failing ``power_wave_valid_S``; their squared magnitudes are not power
 fractions.
 
-A run with one eigenmode source also writes
+The same run also writes
 ``<output>_sparameters.csv`` with one row per frequency, destination port,
 and destination mode. For a source in a subgrid the filename is
 ``<output>_<subgrid ID>_sparameters.csv``. Ports in different owning grids are
@@ -1460,14 +1490,17 @@ When every FDTD eigenmode port has a passive matched guide and no
 ``<output>_sparameters.csv`` file are written because there is no active
 incident spectrum by which to normalize them.
 
-When two or more modal channels are excited simultaneously, the groups also
+With simultaneous modal drives, or a modal drive on the Yee grid and
+an active source in a DGTD subgrid, the groups
 contain the raw ``incident`` and ``outgoing`` spectra and have
 ``ResponseType=driven``. Source groups record ``ExcitationModes``,
 ``DriveAmplitudes``, ``DrivePowers``, ``DrivePhasesDegrees``, ``DriveDelays``,
 and ``DriveWaveformIDs``. Ordinary ``S`` datasets are not written because the
 response is not an independently excited S-matrix column. Driven rows instead
-store ``active_S=b_i/a_i``, ``coefficient_valid_active_S``, and
-``power_wave_valid_active_S``; ``<output>_active_sparameters.csv`` contains the
+store ``active_S=b_i/a_i``, ``coefficient_valid_active_S`` and
+``power_wave_valid_active_S``. Use ``active_S_driven`` to identify these
+rows. Undriven entries in ``active_S`` are NaN.
+``<output>_active_sparameters.csv`` contains the
 same driven-state reflection data and drive weights. Use an
 ``EigenmodeStudy`` for the complete state-independent matrix.
 
@@ -1957,8 +1990,9 @@ strictly enclose the complete subgrid coupling region.
 Surface-impedance reproducibility metadata
 ------------------------------------------
 
-Every output file containing a surface definition has a root group
-``/surface_impedance_models``. Its attributes are:
+The Yee solver writes ``/surface_impedance_models`` when the grid has
+registered surface definitions. Standalone DGTD uses a separate writer.
+The Yee group records the following attributes.
 
 * ``SchemaVersion = 3``;
 * ``TimeConvention = exp(+j*omega*t)``;
@@ -1980,7 +2014,11 @@ whether the compiled boundary uses it. The continuous ``A``, ``B``, and ``C``
 arrays are datasets. A preset additionally stores reference temperature and
 resistivity.
 
-For every model used by the compiled boundary, ``fdtd_discrete`` stores the
+Check ``UsedByCompiledBoundary`` before reading ``fdtd_discrete``. A law
+used only inside a DGTD subgrid can appear on the Yee host with this
+flag set to false. In that case the host stores only the continuous law.
+
+For every model used by the Yee boundary, ``fdtd_discrete`` stores the
 exact local ``f`` and ``q`` pole vectors and the ``TimeStep``, ``Z0``, and
 ``PassivityChecked`` attributes. Together with the continuous realization,
 these reproduce both the in-place FDTD recurrence and the equivalent FDFD
@@ -1990,14 +2028,14 @@ not serialize the complete
 sparse geometry/port map, so geometry reproducibility still depends on the
 input model and normal gprMax output metadata.
 
-An eigenmode port additionally stores ``anchor_complex_neff`` below its
-``/eigenmode_ports/portN`` group. Its complex array has shape
-``(anchor frequency, mode)`` and is aligned with the
-``CandidateAnchorFrequencies`` attribute. The associated
-``anchor_mode_valid`` and ``anchor_mode_reference_valid`` datasets identify
-the usable rows. This is the exact FDFD propagation constant bank used for
-broadband interpolation and makes the FDFD attenuation comparison
-reproducible from the output file.
+A Yee eigenmode port stores dimensionless complex phase indices in
+``anchor_complex_neff``. Its axes follow ``CandidateAnchorFrequencies``
+and ``ModeIndices``. The masks ``anchor_mode_valid`` and
+``anchor_mode_reference_valid`` identify usable entries. Where available,
+``anchor_operator_neff`` supplies the operator indices for interpolation.
+For the propagation constants at the requested output frequencies, read
+``beta`` in rad/m. Its axes are ``(frequency, mode)``, the reverse of
+``incident`` and ``outgoing``.
 
 For example, inspect one used realization with:
 

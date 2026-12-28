@@ -357,7 +357,7 @@ def bind_projection(backend, op, array, components, *, elements=None):
                 continue
             if R.ndim == 3:
                 R = R[use]
-        if hasattr(backend, "gpuarray"):
+        if not isinstance(array, np.ndarray):
             actions.append(
                 backend.ab_kernel(
                     "hp_project",

@@ -8,12 +8,17 @@ from .plane_wave import _metal_incident
 
 def _destinations(op, dofs, ids, active):
     """Select physical rows and map them to their position in the current RHS."""
+    physical = dofs
+    if getattr(op, "hp", None) is not None and op.hp.storage == "compact":
+        from .hp2d import protected_dofs
+
+        dofs = protected_dofs(op, dofs)
     if ids is not None:
         _, keep, dest = np.intersect1d(dofs, ids, assume_unique=True, return_indices=True)
     else:
         keep = slice(None) if active is None else active[dofs]
         dest = dofs[keep]
-    selected = dofs[keep]
+    selected = physical[keep]
     inverse = op.inverse_mass[selected // (3 * op.n), selected % 3]
     return keep, dest, inverse
 
@@ -27,12 +32,15 @@ def _port(backend, op, port, rhs, ids, active):
     rank, samples = signals.shape
     if max(signals.size, basis.size) > np.iinfo(np.int32).max:
         raise ValueError("DGTD modal drive exceeds Metal index range")
+    cache = backend.modal_tables
+    if port not in cache:
+        cache[port] = backend.buffer(signals.T)
     apply = backend.kernel(
         "planar_port",
         len(dest),
         backend.buffer(dest),
         backend.buffer(basis),
-        backend.buffer(signals.T),
+        cache[port],
         rhs,
         len(dest),
         rank,
@@ -48,8 +56,6 @@ def _port(backend, op, port, rhs, ids, active):
 
 
 def _wave(backend, op, wave, rhs, ids, active, step):
-    if getattr(wave, "profile", None) is not None:
-        raise ValueError("Layered and dispersive DGTD illumination requires CPU or CUDA")
     # Contract the fixed polarization once. Merge coincident rows at contour
     # corners so each output has a single writer, including for skew incidence.
     rows, lifts, delays = zip(*wave.lifts)
@@ -59,9 +65,15 @@ def _wave(backend, op, wave, rhs, ids, active, step):
         return None
     delay = np.concatenate([d.ravel() for d in delays])
     lift = sparse.block_diag(lifts, format="coo")
+    node, component = divmod(lift.col, 3)
+    if wave.profile is None:
+        columns, width = node, len(delay)
+    else:
+        columns = 2 * delay[node] + wave.components[component]
+        width = wave.profile.trace[0].size
     projected = sparse.coo_matrix(
-        (lift.data * wave.field[lift.col % 3], (local[lift.row], lift.col // 3)),
-        shape=(len(dofs), len(delay)),
+        (lift.data * wave.field[component], (local[lift.row], columns)),
+        shape=(len(dofs), width),
     ).tocsr()
     matrix = projected[keep].multiply(inverse[:, None]).tocsr()
     matrix.eliminate_zeros()
@@ -73,14 +85,14 @@ def _wave(backend, op, wave, rhs, ids, active, step):
     return inject
 
 
-def bind_sources(backend, op, rhs, sources, *, lines=None, ids=None, active=None, step=0.0):
+def bind_sources(backend, op, rhs, sources, *, lines=None, ids=None, active=None, step=0.0, restriction=None):
     """Bind only the source rows owned by this RK stage, AB tier or Verlet shear."""
     from .ports2d import Ports2D
     from .waves2d import Waves2D
 
     actions = []
     line = (
-        lines.bind(backend, op, rhs, ids=ids, active=active, step=step)
+        lines.bind(backend, op, rhs, ids=ids, active=active, step=step, restriction=restriction)
         if lines and lines.loads else None
     )
     for source in sources:

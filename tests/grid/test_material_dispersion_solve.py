@@ -14,6 +14,7 @@ from scipy.constants import c
 from scipy.optimize import brentq
 
 import gprMax
+from gprMax import config
 from gprMax.dispersion import spatial_resolution
 from gprMax.materials import Material
 
@@ -146,7 +147,7 @@ def test_device_magnetic_propagation_and_rejection(tmp_path, request, backend):
 
 
 @pytest.mark.parametrize("mr", (4, 100))
-def test_mpi_magnetic_propagation_and_collective_rejection(tmp_path, mr):
+def test_mpi_magnetic_propagation_and_collective_rejection(tmp_path, mr, monkeypatch):
     launcher = shutil.which("mpiexec", path=str(Path(sys.executable).parent))
     if launcher is None:
         pytest.skip("MPI runtime is not available")
@@ -169,6 +170,9 @@ def test_mpi_magnetic_propagation_and_collective_rejection(tmp_path, mr):
     )
     if mr == 4:
         assert result.returncode == 0, result.stdout + result.stderr
+        # Only the MPI ranks ran the model. The parent still needs the
+        # physical constants to evaluate the independent phase diagnostic.
+        monkeypatch.setattr(config, "sim_config", SimpleNamespace(em_consts=config.SimulationConfig.em_consts))
         _check_phase(path, 1, 4, 0.005)
     else:
         assert result.returncode != 0

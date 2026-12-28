@@ -17,9 +17,12 @@ one or more local features. For a shared model,
 :doc:`DGTD_migration` shows how to change the domain, preview settings and
 compare the results. The Python API also supports the following workflows.
 
-1. Users can take advantage of the Python language - for instance, the structural elements of Python can be utilised more easily.
-2. gprMax objects can be used directly within functions, classes, modules and packages. In this way, collections of components can be defined, reused, and modified. For example, complex targets can be imported from a separate module and combined with an antenna from another module.
-3. The API can interface with other Python libraries. For example, the API could be used to create a parametric antenna and the external library Scipy could then be used to optimise its parameters.
+* Reuse geometry and materials across models, for example by importing
+  a target and an antenna from separate Python modules.
+* Schedule repeat measurements with :doc:`studies` or use SciPy to
+  optimise the dimensions of a parametric antenna.
+* Check settings with ``scene.validate()`` before building a mesh. See
+  :doc:`DGTD_API_reference` for command placement and defaults.
 
 Two-dimensional TM and TE modes
 ===============================
@@ -63,6 +66,10 @@ follows each channel across the band and adds intermediate solves
 where needed. The S-parameters stay on the requested frequency grid.
 Degenerate modes can be tracked together, with physical polarization
 labels for a 3D pair.
+
+DGTD uses a finite-element aperture solve at every measurement
+frequency. For the differences in mode tracking and verification,
+see :ref:`dgtd-eigenmode-port`.
 
 Set ``matched=True`` to attach a uniform guide and its absorber
 automatically. For a driven antenna the auxiliary grid can keep the
@@ -532,17 +539,18 @@ Subgridding
 
 Including finely detailed objects or regions of high dielectric strength in FDTD modeling can dramatically increase the computational burden of the method. This is because the conditionally stable nature of the algorithm requires a minimum time step for a given spatial discretization. Thus, when the spatial discretization is lowered, either to reduce numerical dispersion or include small-sized features, the time step must be reduced. Also, the number of spatial cells is increased. One approach to reducing the overall computational cost is to introduce local finely discretized regions into a coarser finite-difference grid. This approach is known as subgridding. The computing time is reduced since there are fewer cells to solve. Also, there are fewer iterations since the coarse time step is maintained in the coarse region. Early gprMax subgridding research used an ADI-FDTD formulation developed by Diamanti and Giannopoulos [DIA2009]_. The current code uses a Huygens subgridding (HSG) algorithm with an artificial-loss mechanism called switched Huygens subgridding (SHSG), developed by Hartley *et al.* [HAR2021]_.
 
-HSG supports CPU and CUDA execution. Refining regions (``ratio`` greater than
-one) use double precision. The default linear interpolation and stabilising
-filter are retained; the Python API also exposes experimental spline degrees
-2–5 with matching CPU/CUDA interpolation. OpenCL, Metal, and distributed MPI
-HSG execution are not supported.
+Refining HSG regions (``ratio`` greater than one) use double precision
+on CPU and CUDA. Apple Metal supports native single precision and a
+hybrid double-precision mode with OpenMP interface updates. The default
+interpolation is linear with a stabilising filter. The Python API also
+exposes experimental spline degrees 2–5 on all three backends.
+HSG does not support OpenCL or distributed MPI execution.
 
 Setting ``ratio=1`` creates an equal-resolution embedded region: the HSG
 ownership and coupling machinery is retained, but field transfer is direct
 and no subgrid-boundary PML, filter, spatial interpolation, or temporal
-interpolation/subcycling is used. This mode inherits the selected CPU or CUDA
-precision of the main grid. Explicit internal PML slabs remain active.
+interpolation/subcycling is used. This mode inherits the main grid's
+precision. Explicit internal PML slabs remain active.
 Examples are in :ref:`Advanced features <examples-subgrid>`; configuration
 details and restrictions are in :doc:`input_api`.
 
@@ -554,8 +562,9 @@ The :ref:`two-target example <dgtd-targets-comparison>` compares echo
 error and CPU time against standalone DGTD and FDTD. Both standalone and coupled
 DGTD solvers default to double precision on Cython/OpenMP and NVIDIA CUDA
 and single precision on :ref:`Apple Metal <dgtd-subgrid-metal>`.
-Standalone domains on CPU and CUDA also support
-:ref:`mixed field precision <dgtd-mixed-precision>`.
+On all three backends, standalone DGTD supports P1–P6 and a DGTD subgrid
+supports P1–P4. Standalone models also support :ref:`mixed field precision
+<dgtd-mixed-precision>`, using hybrid Metal/OpenMP on Apple Silicon.
 See :doc:`DGTD_subgrid` for setup and :doc:`DGTD_subgrid_theory` for the
 surface updates.
 

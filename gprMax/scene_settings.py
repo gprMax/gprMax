@@ -606,7 +606,8 @@ def resolve_scene(scene, *, strict=False, device=None, precision=None, explicit_
         selected = "cpu_precision" if device == "cpu" else "gpu_precision"
         explicit = explicit_precision or {}
         for key, value in explicit.items():
-            if dg:
+            if dg and not (device in ("metal", "Metal+OpenMP") and key == "gpu_precision"
+                           and scene.dgtd_domain.solver.precision == "native"):
                 report.ignore(f"{key}={value!r} (standalone DGTD uses DGTDSolver.precision)")
             elif key != selected or value != precision:
                 report.ignore(f"{key}={value!r} (active {device} precision={precision})")
@@ -647,7 +648,7 @@ def prepare_run(sim):
             if sim.mpi is not None or sim.study is not None:
                 raise ValueError("FDTD Convergence requires independent runs without MPI decomposition or Study")
         prepared, report = resolve_scene(
-            scene, strict=strict, device=sim.general["solver"],
+            scene, strict=strict, device="Metal+OpenMP" if sim.general.get("metal_fp64") else sim.general["solver"],
             precision=sim.general["precision"], explicit_precision=getattr(sim.args, "_explicit_precision", None),
             preview=False,
         )

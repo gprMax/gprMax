@@ -62,8 +62,8 @@ The following ownership rules apply to Yee models. For standalone DGTD see
 
 * GPRStudy, SourceStudy and PortStudy manage main-grid objects. GPR studies
   can use supported reduced 2-D point-source models; terminal ports need 3-D.
-* EigenmodeStudy can manage ports on the main grid or an owning CPU or CUDA HSG
-  subgrid. Ordinary dimensionality and virtual-guide restrictions still
+* EigenmodeStudy can manage ports on the main grid or one HSG subgrid
+  on CPU, CUDA or Metal. Ordinary dimensionality and virtual-guide restrictions still
   apply; see :doc:`eigenmode_port`.
 * PlaneWaveStudy uses a main-grid TFSF source and may enclose complete
   subgrids, but those subgrids cannot contain another excitation.
@@ -105,9 +105,10 @@ via ``Study.from_csv``.
   DG gap has zero numerical shunt correction. A converged short record is
   zero-padded when computing the voltage-port spectra so all columns share
   the requested frequency bins. The stored time traces keep their actual lengths.
-* For ``EigenmodeStudy`` see :doc:`DGTD`. A coupled scene may use a Yee
-  study on host objects or a modal study on a DG port. The other study
-  types cannot schedule objects inside a DGTD subgrid.
+* ``EigenmodeStudy`` schedules drives on :ref:`DGTD eigenmode ports
+  <dgtd-eigenmode-port>`. In a coupled scene, use a Yee study for host
+  objects or a modal study for a port inside the DGTD subgrid. The
+  other study types cannot schedule objects inside that subgrid.
 
 A standalone scene can also load a measured drive with
 ``g.ExcitationFile("pulse.txt")``. The header names each waveform column.

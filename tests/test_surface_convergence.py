@@ -42,8 +42,8 @@ def _solve(scene, path, options, *, stop=False):
     return h5py.File(path.with_suffix(".h5"))
 
 
-def _compare_cuda_norms(monkeypatch):
-    """Check the exact DFT samples used by CUDA before the collector finalises."""
+def _compare_device_norms(monkeypatch):
+    """Check the exact DFT samples used by the device before the collector finalises."""
     from gprMax import convergence_device
 
     sync = convergence_device.sync_for_check
@@ -75,8 +75,8 @@ def _compare_cuda_norms(monkeypatch):
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_frequency_surfaces_stop_and_replay_with_completed_sample_count(tmp_path, request, backend, monkeypatch):
     options = backend_options(request, backend, "double" if backend == "cpu" else "single")
-    if backend == "cuda":
-        _compare_cuda_norms(monkeypatch)
+    if backend in ("cuda", "metal"):
+        _compare_device_norms(monkeypatch)
     with _solve(_surface(), tmp_path / "early", options, stop=True) as early:
         report = early["convergence"]
         count = int(report.attrs["completed_samples"])
@@ -106,10 +106,13 @@ def test_frequency_surfaces_stop_and_replay_with_completed_sample_count(tmp_path
 
 
 @pytest.mark.gpu
-def test_cuda_surface_history_allocation_failure_uses_host_from_first_check(tmp_path, request, monkeypatch):
-    from gprMax import convergence_cuda
+@pytest.mark.parametrize("backend", ["cuda", "metal"])
+def test_surface_history_allocation_failure_uses_host_from_first_check(
+    tmp_path, request, monkeypatch, backend
+):
+    from gprMax import convergence_cuda, convergence_metal
 
-    options = backend_options(request, "cuda", "double")
+    options = backend_options(request, backend, "single" if backend == "metal" else "double")
     with _solve(_surface(), tmp_path / "resident", options, stop=True) as resident:
         expected = resident["convergence/relative_dft_change"][:]
         assert resident["convergence"].attrs["reason"] == "converged"
@@ -118,22 +121,24 @@ def test_cuda_surface_history_allocation_failure_uses_host_from_first_check(tmp_
 
     def fail(updates, module):
         attempts.append(updates.grid.convergence.start)
-        raise updates.drv.MemoryError("No room for the previous surface spectrum")
+        error = MemoryError if backend == "metal" else updates.drv.MemoryError
+        raise error("No room for the previous surface spectrum")
 
-    monkeypatch.setattr(convergence_cuda, "_SurfaceNorms", fail)
+    module = convergence_metal if backend == "metal" else convergence_cuda
+    monkeypatch.setattr(module, "_SurfaceNorms", fail)
     with _solve(_surface(), tmp_path / "fallback", options, stop=True) as fallback:
         assert attempts == [0]
         assert fallback["convergence"].attrs["reason"] == "converged"
         actual = fallback["convergence/relative_dft_change"][:]
         assert np.isinf(actual[0]) and np.all(np.isfinite(actual[1:]))
-        np.testing.assert_allclose(actual, expected, rtol=2e-12)
+        np.testing.assert_allclose(actual, expected, rtol=1e-6 if backend == "metal" else 2e-12)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_plane_wave_surface_uses_only_completed_incident_history(tmp_path, request, backend, monkeypatch):
     options = backend_options(request, backend, "double" if backend == "cpu" else "single")
-    if backend == "cuda":
-        _compare_cuda_norms(monkeypatch)
+    if backend in ("cuda", "metal"):
+        _compare_device_norms(monkeypatch)
 
     def scene():
         model, _ = _rcs_scene()

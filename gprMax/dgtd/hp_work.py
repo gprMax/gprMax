@@ -94,7 +94,7 @@ class WorkModel:
 
     Arrays have shape (cells, maximum degree + 1), with column zero unused.
     Each update prices dense reference derivatives, a local face lift and
-    one field update per component. An optional compact CUDA profile
+    one field update per component. An optional compact GPU profile
     replaces arithmetic counts with microseconds, including the launch
     cost for each active degree and time tier. The calibrated LTS model
     also prices histories and trace exchange. The selection estimate omits

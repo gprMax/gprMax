@@ -1,5 +1,9 @@
 # Record a buried-cylinder A-scan with standalone DGTD
 
+Start with [cylinder.py](cylinder.py) to see each step from creating
+the scene to running the solver. The commands below use [run.py](run.py)
+to build the same model with an optional soil-only control.
+
 Run these commands from the directory containing `examples/` with
 gprMax, Gmsh, h5py, NumPy and Matplotlib installed.
 
@@ -8,12 +12,17 @@ python -m examples.dgtd.buried_cylinder.run
 python -m examples.dgtd._shared.plot_ascan cylinder.h5
 ```
 
-The [model](run.py) puts a 1.5 GHz transmitter and receiver in the upper
+The model puts a 1.5 GHz transmitter and receiver in the upper
 half of the domain, 20 mm above conductive soil. A 20 mm radius metal
 cylinder lies 80 mm below the surface at its centre. The `coarse` preset
 targets a 2.4 GHz design frequency. A P1 pilot requests 6 mm elements
 in the most active 5% of eligible triangles. The final solve uses
 quadratic fields, curved edges and local time steps.
+
+To let gprMax choose local sizes, omit the `refinement` assignment in
+`cylinder.py` and set `mesh_refinement=True` on `DGTDSolver`. The default
+pilot selects the top 1% of eligible triangles, so your mesh may differ
+from the figure. Use `False` to skip the pilot.
 
 ![Final mesh and local sizing targets](figures/cylinder_mesh.png)
 

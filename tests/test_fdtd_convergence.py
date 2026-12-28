@@ -154,6 +154,77 @@ def test_cuda_double_energy_masks_inactive_samples_and_rejects_nonfinite_state(g
         context.detach()
 
 
+@pytest.mark.gpu
+def test_metal_energy_masks_inactive_samples_and_rejects_nonfinite_state(request):
+    """Check live Yee planes, wall peak scaling and bounded incident lines."""
+    from gprMax.convergence_metal import MetalConvergence
+    from gprMax.grid.metal_grid import MetalArray
+    from gprMax.updates.metal_impedance import upload
+    from gprMax.updates.metal_updates import MetalCommandQueue, MetalUpdates
+
+    backend_options(request, "metal", "single")
+    import Metal
+
+    rng = np.random.default_rng(182)
+    updates = MetalUpdates.__new__(MetalUpdates)
+    updates.metal = Metal
+    updates.dev = Metal.MTLCreateSystemDefaultDevice()
+    updates.cmdqueue = MetalCommandQueue(updates.dev.newCommandQueue())
+
+    def shared(buffer):
+        return np.frombuffer(buffer.contents().as_buffer(buffer.length()), np.float32)
+
+    for mode in ("3D", *(f"2D {p}{a}" for p in ("TE", "TM") for a in "xyz")):
+        updates.grid = grid = _grid(mode)
+        grid.virtual_waveguides = grid.ntff_monitors = []
+        grid.materials.append(SimpleNamespace(numID=1, er=4, mr=3))
+        grid.ID[:] = rng.integers(0, 2, size=grid.ID.shape)
+        grid.ID_dev = upload(updates, grid.ID)
+        monitor = grid.convergence = _monitor(grid, mode)
+        integral, = monitor.integrals
+        for name in grid.IDlookup:
+            getattr(grid, name).fill(np.nan)
+        for name, region, _, _ in integral.terms:
+            values = getattr(grid, name)[region]
+            values[...] = rng.standard_normal(values.shape)
+        for name in grid.IDlookup:
+            setattr(grid, name + "_dev", upload(updates, getattr(grid, name)))
+
+        # Squaring one of these directly in float32 would underflow.
+        history = np.array([1e-30, -2e-30], np.float32)
+        state = upload(updates, history)
+        integral.wall_states.append([history, 0.0])
+        updates.impedance = SimpleNamespace(convergence_state=lambda values: state)
+        line = SimpleNamespace(axial=False, materialZ=50.0)
+        for name in ("E_fields", "H_fields"):
+            values = np.full((3, 10), np.nan, dtype=np.float32)
+            values[:, 1:8] = 0
+            setattr(line, name, values)
+            device = MetalArray(upload(updates, values), values.shape, values.dtype)
+            setattr(line, name + "_dev", device)
+        monitor.lines = [(line, 1, 8, 0.5)]
+        reduce = MetalConvergence(updates)
+        energy, active = reduce()
+        np.testing.assert_allclose(energy, integral(), rtol=3e-7)
+        assert active
+        shared(state).fill(0)
+        assert not reduce()[1]
+        shared(line.H_fields_dev.buffer).fill(0.011)
+        assert reduce()[1]
+        shared(line.E_fields_dev.buffer).fill(np.nan)
+        with pytest.raises(FloatingPointError, match="plane-wave field"):
+            reduce()
+        shared(line.E_fields_dev.buffer).fill(0)
+        shared(state).fill(np.inf)
+        with pytest.raises(FloatingPointError, match="surface-impedance state"):
+            reduce()
+        shared(state).fill(0)
+        shared(getattr(grid, integral.terms[0][0] + "_dev")).fill(np.nan)
+        monitor.device_checkpoint = reduce()
+        with pytest.raises(FloatingPointError, match="field energy"):
+            monitor.check(1)
+
+
 def test_chunked_dft_uses_staggered_times_and_preserves_previous_sample(monkeypatch):
     monkeypatch.setattr("gprMax.fdtd_convergence._BLOCK_ELEMENTS", 4)
     grid = _grid()
@@ -333,10 +404,16 @@ def test_plane_wave_device_sync_and_residual_guard(metal):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    "backend,precision", [
+        ("cpu", "single"),
+        *(pytest.param(b, "single", marks=pytest.mark.gpu) for b in ("cuda", "opencl", "metal")),
+        pytest.param("metal", "double", marks=pytest.mark.gpu),
+    ],
+)
 @pytest.mark.parametrize("axial", [False, True])
-def test_plane_wave_early_stop_preserves_receiver_spectrum(tmp_path, request, backend, axial):
-    options = backend_options(request, backend, "single")
+def test_plane_wave_early_stop_preserves_receiver_spectrum(tmp_path, request, backend, precision, axial):
+    options = backend_options(request, backend, precision)
 
     def solve(name, early):
         scene = g.Scene()
@@ -526,8 +603,8 @@ def test_sheet_energy_counts_each_material_on_its_own_side():
     np.testing.assert_allclose(_monitor(grid).energy(grid), expected, rtol=1e-13)
 
 
-def _compare_cuda_wall_checks(monkeypatch):
-    """Independently reconstruct each checkpoint from the actual CUDA state."""
+def _compare_device_wall_checks(monkeypatch, backend):
+    """Independently reconstruct each checkpoint from the actual device state."""
     from gprMax import convergence_device
 
     sync = convergence_device.sync_for_check
@@ -536,43 +613,66 @@ def _compare_cuda_wall_checks(monkeypatch):
         grid, wall = updates.grid, updates.impedance
         monitor = grid.convergence
         fields = [getattr(grid, name + "_dev") for name in grid.IDlookup]
-        arrays = fields + [wall.convergence_state(a) for a, _ in monitor.integrals[0].wall_states]
-        forbidden = {int(a.gpudata) for a in arrays if a is not None}
-        get = grid.gpuarray.GPUArray.get
+        if backend == "metal":
+            from gprMax.convergence_metal import _read
 
-        def guarded_get(array, *args, **kwargs):
-            assert int(array.gpudata) not in forbidden, "Checkpoint copied a live field or wall history"
-            return get(array, *args, **kwargs)
+            with monkeypatch.context() as patch:
+                patch.setattr(wall, "download", lambda: pytest.fail("Downloaded a wall history"))
+                sync(updates, start, stop)
+            peaks = _read(updates.convergence_reduction.reduce.peaks)[:, 0]
+            tolerance = 1e-6
+        else:
+            arrays = fields + [wall.convergence_state(a) for a, _ in monitor.integrals[0].wall_states]
+            forbidden = {int(a.gpudata) for a in arrays if a is not None}
+            get = grid.gpuarray.GPUArray.get
 
-        with monkeypatch.context() as patch:
-            patch.setattr(grid.gpuarray.GPUArray, "get", guarded_get)
-            sync(updates, start, stop)
+            def guarded_get(array, *args, **kwargs):
+                assert int(array.gpudata) not in forbidden, "Checkpoint copied a live field or wall history"
+                return get(array, *args, **kwargs)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(grid.gpuarray.GPUArray, "get", guarded_get)
+                sync(updates, start, stop)
+            peaks = updates.convergence_reduction.peaks.get()[2:]
+            tolerance = 2e-13
         # Only the test downloads these arrays, after the reduction. Compare
         # both energy and all independent history peaks on the same samples.
         wall.download()
         for name, device in zip(grid.IDlookup, fields):
-            device.get(ary=getattr(grid, name))
+            if backend == "metal":
+                field = getattr(grid, name)
+                raw = device.contents().as_buffer(field.nbytes)
+                field[:] = np.frombuffer(raw, np.float32).reshape(field.shape)
+            else:
+                device.get(ary=getattr(grid, name))
         energy, active = monitor.device_checkpoint
         integral, = monitor.integrals
-        np.testing.assert_allclose(energy, integral(), rtol=2e-13)
+        np.testing.assert_allclose(energy, integral(), rtol=tolerance)
         assert active == integral.wall_active(monitor.spec.energy_tolerance)
         np.testing.assert_allclose(
-            updates.convergence_reduction.peaks.get()[2:],
-            [peak for _, peak in integral.wall_states], rtol=2e-13,
+            peaks, [peak for _, peak in integral.wall_states], rtol=tolerance,
         )
 
     monkeypatch.setattr(convergence_device, "sync_for_check", compare)
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("backend", ["cpu", *[pytest.param(b, marks=pytest.mark.gpu) for b in ("cuda", "metal")]])
+@pytest.mark.parametrize(
+    "backend,precision", [
+        ("cpu", "single"), pytest.param("cuda", "single", marks=pytest.mark.gpu),
+        pytest.param("metal", "single", marks=pytest.mark.gpu),
+        pytest.param("metal", "double", marks=pytest.mark.gpu),
+    ],
+)
 @pytest.mark.parametrize("mode", ["3D", "TM", "TE"])
-def test_surface_impedance_early_stop_matches_long_run(tmp_path, request, monkeypatch, backend, mode):
+def test_surface_impedance_early_stop_matches_long_run(
+    tmp_path, request, monkeypatch, backend, precision, mode
+):
     from gprMax.user_objects import cmds_multiuse
 
-    options = backend_options(request, backend, "single")
-    if backend == "cuda":
-        _compare_cuda_wall_checks(monkeypatch)
+    options = backend_options(request, backend, precision)
+    if backend in ("cuda", "metal") and precision == "single":
+        _compare_device_wall_checks(monkeypatch, backend)
     monkeypatch.setattr(cmds_multiuse, "plot_good_conductor_surface_impedance_fit", lambda **kwargs: None)
     z = 0.036 if mode == "3D" else np.inf
     drive, component = (g.MagneticDipole, "Hz") if mode == "TE" else (g.HertzianDipole, "Ez")
@@ -580,7 +680,13 @@ def test_surface_impedance_early_stop_matches_long_run(tmp_path, request, monkey
     check = FDTDConvergenceMonitor.check
 
     def observe(monitor, completed):
-        # CUDA's independent reference downloads above also let us verify
+        if backend == "metal" and precision == "double":
+            # These histories are coherent CPU views of the binary64 buffers.
+            integral, = monitor.integrals
+            energy, active = monitor.device_checkpoint
+            np.testing.assert_allclose(energy, integral(), rtol=2e-13)
+            assert active == integral.wall_active(monitor.spec.energy_tolerance)
+        # The independent reference downloads above also let us verify
         # that these probes exercised nonzero histories before finalisation.
         wall = monitor.grid.impedance_surfaces
         fields = [wall.state_y, wall.state_p]

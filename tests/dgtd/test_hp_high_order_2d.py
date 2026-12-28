@@ -92,7 +92,7 @@ def test_smooth_cavity_high_degree_on_large_cells():
     assert 0.999 < larger["energy_ratio"] < 1.000001
 
 
-def _run(path, family, method, order, mixed, gpu=None):
+def _run(path, family, method, order, mixed, gpu=None, metal=None):
     scene = g.Scene()
     scene.add(g.DomainMode(mode=family))
     scene.add(g.OMPThreads(n=1))
@@ -109,7 +109,10 @@ def _run(path, family, method, order, mixed, gpu=None):
     kind = g.HertzianDipole if family == "TM" else g.MagneticDipole
     region.add(kind((0.012, 0.011, np.inf), "z", "drive"))
     region.add(g.Rx((0.014, 0.011, np.inf)))
-    g.run(scenes=[scene], outputfile=path, gpu=gpu, log_level=40, hide_progress_bars=True)
+    g.run(
+        scenes=[scene], outputfile=path, gpu=gpu, metal=metal, log_level=40,
+        gpu_precision="single" if metal else "double", hide_progress_bars=True,
+    )
     with h5py.File(path.with_suffix(".h5")) as h:
         field = h["dgtd/final_fields"][:]
         assert field.shape[1:] == ((order + 1) * (order + 2) // 2, 3)
@@ -133,3 +136,17 @@ def test_high_order_planar_cuda(tmp_path, gpu_device, family, method, order, mix
     for expected, got in zip(reference, actual):
         assert np.linalg.norm(expected) > 0
         assert np.linalg.norm(expected - got) < 2e-10 * np.linalg.norm(expected)
+
+@requires_gmsh
+@pytest.mark.gpu
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "family,method,order,mixed",
+    [("TM", "rk4", 5, False), ("TE", "lts-ab3", 6, True), ("TM", "ab3", 6, True)],
+)
+def test_high_order_planar_metal(tmp_path, metal_dgtd_device, family, method, order, mixed):
+    reference = _run(tmp_path / "cpu", family, method, order, mixed)
+    actual = _run(tmp_path / "metal", family, method, order, mixed, metal=True)
+    for expected, got in zip(reference, actual):
+        assert np.linalg.norm(expected) > 0
+        assert np.linalg.norm(expected - got) < 2e-5 * np.linalg.norm(expected)

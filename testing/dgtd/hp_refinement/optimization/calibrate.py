@@ -1,4 +1,4 @@
-"""Calibrate the affine FP64 CUDA hp operator with isolated and held-out batches.
+"""Calibrate the affine CUDA or Metal hp operator with isolated and held-out batches.
 
 Timings exclude setup and compilation. Use the same GPU as the production run.
 The profile stores estimated microseconds per RK stage for P1 through P6.
@@ -32,7 +32,22 @@ DEGREES = range(1, 7)
 
 
 def _timings(backend, action, repeats, stages):
-    """Time a batch inside a graph, so host dispatch cannot dominate tiny launches."""
+    """Measure GPU elapsed time, excluding compilation, encoding and host submission."""
+    if hasattr(backend, "metal"):
+        # A command buffer has one pair of GPU timestamps. Keep the
+        # repeated stage sequence in that buffer and wait before reading.
+        backend.submit()
+        backend.queue.synchronise()
+        values = []
+        for _ in range(repeats + 3):
+            for _ in range(stages):
+                action()
+            command = backend.command
+            backend.submit()
+            backend.queue.synchronise()
+            values.append(1e6 * (command.GPUEndTime() - command.GPUStartTime()) / stages)
+        return np.asarray(values[3:])
+
     from pycuda import driver
 
     graph = capture(backend, [action] * stages)
@@ -105,13 +120,13 @@ def sweep(backend, op, n, repeats, stages):
                 yield "face", p, q, len(cells), values
 
 
-def fit(name, rows):
+def fit(name, rows, *, backend="cuda"):
     """Estimate nonnegative costs from batch medians with equal relative weight."""
     volume, launch = np.zeros(7), np.zeros(7)
     face = np.zeros((7, 7))
     times = {(kind, p, q, count): float(np.median(values)) for kind, p, q, count, values in rows}
     if any(t <= 0 or not np.isfinite(t) for t in times.values()):
-        raise ValueError("Expected finite, positive CUDA calibration timings")
+        raise ValueError("Expected finite, positive GPU calibration timings")
     for p in DEGREES:
         x = np.array([k for kind, a, _, k in times if kind == "volume" and a == p])
         y = np.array([times["volume", p, p, k] for k in x])
@@ -134,7 +149,7 @@ def fit(name, rows):
             if not deltas:
                 raise ValueError(f"Missing DGTD transfer observations for P{q} to P{p}")
             face[p, q] = max(0.0, float(np.median(deltas)))
-    return Calibration(name, volume, face, launch)
+    return Calibration(name, volume, face, launch, backend=backend)
 
 
 def predict(profile, op, orders):
@@ -164,20 +179,33 @@ def holdout(backend, profile, sizes, repeats, stages):
             yield n, placement, "".join(map(str, choices)), predict(profile, op, orders), values
 
 
-def measure(device, args):
+def calibration_backend(device, op, use_metal):
+    """Load the native solver kernels for a P6 calibration domain."""
+    if use_metal:
+        from gprMax.dgtd.metal import Metal
+
+        print(device.name(), "Metal FP32", flush=True)
+        return Metal.standalone(op, device)
+
     from pycuda import driver, gpuarray
     from pycuda.compiler import SourceModule
 
     config.sim_config = SimpleNamespace(devices={"nvcc_opts": ["-w"]})
-    op = cube(args.n, 6)
     grid = SimpleNamespace(gpuarray=gpuarray, Ex=np.empty(0), dgtd_geometry=SimpleNamespace(op=op))
     backend = CUDA(SimpleNamespace(grid=grid, source_module=SourceModule))
     _compile(backend, {p: ReferenceTet(p) for p in DEGREES})
+    print(device.name(), driver.get_driver_version(), flush=True)
+    return backend
+
+
+def measure(device, args):
+    op = cube(args.n, 6)
+    metal = getattr(args, "metal", False)
+    backend = calibration_backend(device, op, metal)
     path = args.output
     path.parent.mkdir(exist_ok=True, parents=True)
     rows = []
     samples = [f"sample{i + 1}_us" for i in range(args.repeats)]
-    print(device.name(), driver.get_driver_version(), flush=True)
     with path.with_suffix(".csv").open("w", newline="") as out:
         writer = csv.writer(out, lineterminator="\n")
         writer.writerow(["kind", "receiver", "donor", "cells", "stages", *samples])
@@ -185,7 +213,7 @@ def measure(device, args):
             rows.append(row)
             writer.writerow([*row[:-1], args.stages, *row[-1]])
             out.flush()
-    profile = fit(device.name(), rows)
+    profile = fit(str(device.name()), rows, backend="metal" if metal else "cuda")
     profile.save(path)
     print(profile, flush=True)
     check = path.with_name(path.stem + "-validation.csv")
@@ -219,11 +247,33 @@ def measure(device, args):
     )
 
 
-def main():
+def run_device(args, measure):
+    if args.metal:
+        import Metal
+
+        device = Metal.MTLCreateSystemDefaultDevice()
+        if device is None:
+            raise RuntimeError("DGTD calibration needs an Apple Metal device")
+        measure(device, args)
+        return
+
     from pycuda import driver
 
+    driver.init()
+    device = driver.Device(args.gpu)
+    context = device.make_context()
+    try:
+        measure(device, args)
+    finally:
+        context.pop()
+        context.detach()
+
+
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--gpu", type=int, default=0)
+    devices = parser.add_mutually_exclusive_group()
+    devices.add_argument("--gpu", type=int, default=0)
+    devices.add_argument("--metal", action="store_true", help="Time the default Apple GPU")
     parser.add_argument("--n", type=int, default=10, help="Calibration cube width in cells")
     parser.add_argument("--repeats", type=int, default=9)
     parser.add_argument("--stages", type=int, default=12)
@@ -234,14 +284,7 @@ def main():
         parser.error("Use n>=5, repeats>=3, stages>=2 and positive validation sizes")
     if args.output.suffix.lower() != ".json":
         parser.error("Output must have a .json extension")
-    driver.init()
-    device = driver.Device(args.gpu)
-    context = device.make_context()
-    try:
-        measure(device, args)
-    finally:
-        context.pop()
-        context.detach()
+    run_device(args, measure)
 
 
 if __name__ == "__main__":

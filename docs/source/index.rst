@@ -2,10 +2,22 @@
 gprMax User Guide
 *****************
 
-Start with :doc:`inc_README` to install gprMax. To choose a solver,
-:doc:`DGTD_migration` shows the same cylinder on three meshes and explains
-how to move an existing model between them. See :doc:`DGTD_API_reference`
-for command placement, supported dimensions and argument defaults.
+Start with :doc:`inc_README` to install gprMax and
+:doc:`examples_simple_2D` for a first FDTD simulation.
+
+* **Choose a mesh.** :doc:`DGTD_migration` shows the same cylinder on
+  three meshes. Try :ref:`standalone DGTD <dgtd-ascan>` for a fitted
+  mesh throughout the model or :ref:`a DGTD subgrid <dgtd-targets>` for
+  a local feature inside a Yee grid.
+* **Model a conducting wall.** :ref:`impedance-surfaces` compares a copper
+  block with a perfect conductor and shows how to fit the surface law.
+* **Measure reflection and transmission.** Start with the
+  :ref:`two-port waveguide <eigenmode-first-model>`. Use
+  :doc:`eigenmode_tracking` to check that each mode keeps its identity
+  across the frequency band.
+* **Look up a command or result.** See :doc:`input_api` and
+  :doc:`input_hash_cmds` for input syntax, :doc:`DGTD_API_reference` for
+  command placement and :doc:`output` for HDF5 paths and sample times.
 
 .. toctree::
     :maxdepth: 2

@@ -66,7 +66,9 @@ def backend(name, op, model_config):
     from .precision import mixed_mode
 
     precision = "mixed (FP32 fields, FP64 operators)" if mixed_mode(op) else field_precision(name)
-    if name in ("CUDA", "Metal"):
+    if config.sim_config.general.get("metal_fp64") or (name == "Metal" and mixed_mode(op)):
+        name = "Metal+OpenMP"
+    if name in ("CUDA", "Metal", "Metal+OpenMP"):
         device = model_config.device
         description = " ".join(device["dev"].name().split())
         name += f" device {device['deviceID']} ({description})"

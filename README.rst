@@ -28,15 +28,35 @@ triangles in 2D or tetrahedra in 3D. Use **DGTD subgrids within FDTD**
 to fit a mesh around curved targets or fine details while keeping the
 surrounding region on a regular Yee grid.
 
-Both approaches support **up to four levels of local time stepping**,
-automatic mesh refinement and local selection of polynomial order.
-Fields can use orders P1–P6 in standalone CPU and CUDA runs, and P1–P4
-in subgrids and on Apple Metal. Linear, quadratic and cubic geometry
-can be chosen independently of field order.
+Both approaches support **automatic physics-informed meshing**, with
+element sizes determined by the local wavelength, material properties,
+interfaces and geometric curvature. Enable automatic mesh refinement to
+run a short pilot simulation that identifies where smaller elements are
+needed. You can also vary the polynomial order locally to concentrate
+work where the fields change most rapidly.
+
+Standalone DGTD supports field orders **P1–P6** on CPU, NVIDIA CUDA and
+Apple Metal. DGTD subgrids within FDTD support **P1–P4** on all three
+backends. Both approaches support **up to four levels of local time
+stepping**, allowing different parts of the mesh to advance at different
+time steps. Linear, quadratic and cubic geometry can be selected
+independently of the field order.
+
+Standalone DGTD and DGTD subgrids share much of the **existing FDTD
+Python API**, allowing users to reuse material definitions, sources,
+ports and measurement configurations across solvers. Supported features
+include lossy, anisotropic and dispersive materials, surface impedance
+boundary conditions, electric and magnetic dipoles, plane-wave excitation,
+voltage and transmission-line ports, rational network models and eigenmode
+ports. Both approaches also support field receivers, snapshots, S-parameter
+extraction, near-to-far-field transformations, antenna radiation patterns
+and radar cross section calculations, subject to the dimensional and
+placement requirements of each solver.
 
 `Switching between FDTD and DGTD
-<https://docs.gprmax.com/en/latest/DGTD_migration.html>`_ compares receiver
-traces from the same model on all three grids. The
+<https://docs.gprmax.com/en/latest/DGTD_migration.html>`_ shows which lines
+to change in a Yee model and compares all three solvers against the Mie
+solution for a conducting sphere. The
 `standalone DGTD guide <https://docs.gprmax.com/en/latest/DGTD.html>`_
 and `DGTD subgrid guide <https://docs.gprmax.com/en/latest/DGTD_subgrid.html>`_
 start with runnable examples. The
@@ -903,7 +923,13 @@ Optional command line arguments
       - The CPU solver uses ``single`` (default) or ``double`` precision. This option is ignored when a GPU solver is used. Refining HSG subgrids require double precision. A Yee grid hosting a DGTD subgrid inherits the selected precision.
     * - ``-gpu_precision``
       - string
-      - CUDA and OpenCL use ``single`` (default) or ``double`` precision for Yee fields. Apple Metal requires single precision for Yee fields, standalone DGTD domains and DGTD subgrids. CPU and CUDA use double precision for DGTD by default. For standalone runs, ``DGTDSolver(precision="mixed")`` stores FP32 fields and evaluates the operators in FP64. The CPU solver ignores this option.
+      - CUDA and OpenCL use ``single`` (default) or ``double`` precision for Yee fields.
+        Apple Metal defaults to single precision. With ``-metal``, selecting
+        ``-gpu_precision double`` uses hybrid Metal/OpenMP execution for Yee
+        fields, standalone DGTD and DGTD subgrids. CPU and CUDA use double
+        precision for DGTD by default. For standalone DGTD,
+        ``DGTDSolver(precision="mixed")`` stores FP32 fields and evaluates
+        the operators in FP64. The CPU solver ignores ``-gpu_precision``.
     * - ``--geometry-only``
       - flag
       - Build a model and produce any geometry views but do not run the simulation, e.g. to check

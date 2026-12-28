@@ -365,7 +365,7 @@ class FDTDConvergenceMonitor(TransientMonitor):
             yield from self.ports.spectra(completed)
 
     def device_norms(self):
-        """Use reduced surface spectra when supplied by the CUDA collector."""
+        """Use reduced surface spectra when supplied by the device collector."""
         return getattr(self.ports, "device_norms", None) or ()
 
     def check(self, completed):

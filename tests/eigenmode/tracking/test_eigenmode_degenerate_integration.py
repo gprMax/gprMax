@@ -9,6 +9,7 @@ import gprMax
 from gprMax.fdfd_eigenmode_solver.fdfd_2d_mode_solver import FDFD_2D_mode_solver
 from gprMax.grid.fdtd_grid import FDTDGrid
 from testing.eigenmode.ports.degenerate_eigenmode_ports import circular_scene
+from tests.updates.test_hard_source_timing_solve import backend_options
 
 
 def run(path, *, randomize=False, precision="double", device_options=None, mode_polarizations=None, **kwargs):
@@ -36,10 +37,12 @@ def run(path, *, randomize=False, precision="double", device_options=None, mode_
                 fields[..., :2] = fields[..., :2] @ rotation
 
     scene = circular_scene(**kwargs)
-    if mode_polarizations is not None:
-        for obj in scene.grid_objects:
-            if isinstance(obj, gprMax.EigenmodePort):
-                obj.kwargs['mode_polarizations'] = mode_polarizations
+    for obj in scene.grid_objects:
+        if isinstance(obj, gprMax.EigenmodePort):
+            if mode_polarizations is not None:
+                obj.kwargs["mode_polarizations"] = mode_polarizations
+            if (device_options or {}).get("metal"):
+                obj.kwargs["mode_solver"] = "metal"
     with patch.object(FDFD_2D_mode_solver, "solve", solve), patch.object(
         FDTDGrid, "build", capture
     ):
@@ -47,7 +50,6 @@ def run(path, *, randomize=False, precision="double", device_options=None, mode_
             scenes=[scene],
             outputfile=path,
             cpu_precision=precision,
-            gpu_precision=precision,
             hide_progress_bars=True,
             log_level=40,
             **(device_options or {}),
@@ -157,7 +159,7 @@ def test_broadband_random_basis(tmp_path, normal_axis, direction, precision, rec
 
 @pytest.mark.integration
 @pytest.mark.gpu
-@pytest.mark.parametrize("backend", ("cuda", "opencl"))
+@pytest.mark.parametrize("backend", ("cuda", "opencl", "metal"))
 @pytest.mark.parametrize("tracking", ("legacy", "auto"))
 @pytest.mark.parametrize("normal_axis,direction", [(a, d) for a in range(3) for d in ("+", "-")])
 @pytest.mark.parametrize("precision", ("double", "single"))
@@ -166,8 +168,7 @@ def test_device_physical_labels_and_virtual_continuation(
     tmp_path, request, backend, tracking, normal_axis, direction, precision, mode, broadband, record_property
 ):
     """Aligned channels must reach device injection, including a mixed pulse."""
-    fixture = "gpu_device" if backend == "cuda" else "opencl_device"
-    device_options = {"gpu" if backend == "cuda" else "opencl": [request.getfixturevalue(fixture)]}
+    device_options = backend_options(request, backend, precision)
     options = dict(
         tracking=tracking,
         normal_axis=normal_axis,

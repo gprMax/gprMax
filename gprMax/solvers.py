@@ -157,7 +157,7 @@ class Solver:
                 if progress is not None:
                     progress.update()
                 if count % monitor.stride == 0 or count == self.updates.grid.iterations:
-                    if not isinstance(self.updates, CPUUpdates):
+                    if not isinstance(self.updates, CPUUpdates) or getattr(self.updates, "hybrid", None):
                         from .convergence_device import sync_for_check
 
                         sync_for_check(self.updates, monitor.start, count)
@@ -197,6 +197,8 @@ def create_solver(model: Model) -> Solver:
         solver: Solver object.
     """
     grid = model.G
+    if config.sim_config.general.get("metal_fp64"):
+        grid.metal64.bind_wall(grid)
     if isinstance(grid, FDTDGrid) and getattr(grid.impedance_surfaces, "split", None) is not None:
         from .impedance_outputs import prepare_split_outputs
 
@@ -280,6 +282,10 @@ def create_solver(model: Model) -> Solver:
                 from .dgtd.metal import MetalRuntime
 
                 return MetalRuntime(updates)
+            if config.sim_config.general.get("metal_fp64"):
+                from .dgtd.metal_coupled64 import CoupledMetal
+
+                return DGTDRuntime(grid, CoupledMetal.for_grid(grid))
             backend = (
                 CUDA(updates)
                 if isinstance(updates, CUDAUpdates)

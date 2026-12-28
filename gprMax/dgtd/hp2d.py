@@ -14,6 +14,14 @@ import numpy as np
 from scipy import sparse
 
 
+def protected_dofs(op, dofs):
+    """Locate full-degree wave and port rows in a packed triangular volume."""
+    cells, local = divmod(dofs, 3 * op.n)
+    if (op.hp.orders[cells] != op.spec.order).any():
+        raise ValueError("DGTD incident traces require full-degree triangles")
+    return 3 * op.hp.offsets[cells] + local
+
+
 def pin_terminal_clocks(op, objects, strides):
     """Include each full voltage gap in the fine tier before comparing mesh costs."""
     if strides is None:

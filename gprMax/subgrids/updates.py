@@ -32,12 +32,14 @@ def create_updates(model: Model):
     """Return the solver for the given subgrids."""
     import gprMax.config as config
 
-    # Everything CUDA-specific lives in cuda_subgrid_updates; the CPU
-    # classes below are untouched by the GPU port.
     if config.sim_config.general["solver"] == "cuda":
         from .cuda_subgrid_updates import create_cuda_updates
 
         return create_cuda_updates(model, SubGridHSG)
+    if config.sim_config.general["solver"] == "metal":
+        from .metal_hsg import MetalSubgridUpdates
+
+        return MetalSubgridUpdates(model)
 
     updaters = []
 
@@ -84,25 +86,8 @@ class SubgridUpdates(CPUUpdates):
             sg_updater.hsg_2()
 
 
-class SubgridUpdater(CPUUpdates[SubGridBaseGrid]):
-    """Handles updating the electric and magnetic fields of an HSG subgrid.
-    The IS, OS, subgrid region and the electric/magnetic sources are updated
-    using the precursor regions.
-    """
-
-    def __init__(self, subgrid: SubGridBaseGrid, precursors: PrecursorNodes, G: FDTDGrid):
-        """
-        Args:
-            subgrid: SubGrid3d instance to be updated.
-            precursors (PrecursorNodes): PrecursorNodes instance nodes associated
-                                            with the subgrid - contain interpolated
-                                            fields.
-            G: FDTDGrid class describing a grid in a model.
-        """
-        super().__init__(subgrid)
-        self.precursors = precursors
-        self.G = G
-        self.iteration = 0
+class HSGPhases:
+    """Advance the fine grid at Yee time levels shared by CPU and Metal."""
 
     def store_outputs(self):
         """Store one complete fine-grid Yee time level.
@@ -226,3 +211,24 @@ class SubgridUpdater(CPUUpdates[SubGridBaseGrid]):
         subgrid.update_magnetic_is(precursors)
         self.update_magnetic_sources()
         subgrid.update_magnetic_os(G)
+
+
+class SubgridUpdater(HSGPhases, CPUUpdates[SubGridBaseGrid]):
+    """Handles updating the electric and magnetic fields of an HSG subgrid.
+    The IS, OS, subgrid region and the electric/magnetic sources are updated
+    using the precursor regions.
+    """
+
+    def __init__(self, subgrid: SubGridBaseGrid, precursors: PrecursorNodes, G: FDTDGrid):
+        """
+        Args:
+            subgrid: SubGrid3d instance to be updated.
+            precursors (PrecursorNodes): PrecursorNodes instance nodes associated
+                                            with the subgrid - contain interpolated
+                                            fields.
+            G: FDTDGrid class describing a grid in a model.
+        """
+        super().__init__(subgrid)
+        self.precursors = precursors
+        self.G = G
+        self.iteration = 0

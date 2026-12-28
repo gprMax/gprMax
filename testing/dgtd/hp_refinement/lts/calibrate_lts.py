@@ -1,4 +1,4 @@
-"""Measure steady-state compact FP64 tetrahedral LTS-AB3 on the target CUDA device.
+"""Measure steady-state compact tetrahedral LTS-AB3 on CUDA or Metal.
 
 Costs are in microseconds, per receiver for Maxwell, per scalar DOF for
 histories and traces, and per group for fixed costs. Validation uses complete
@@ -20,11 +20,9 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 import gprMax as g
-import gprMax.config as config
-from gprMax.dgtd.backends import CUDA
 from gprMax.dgtd.hp import configure
 from gprMax.dgtd.hp_calibration import LTSCalibration, load_profile
-from gprMax.dgtd.hp_maxwell import CompactMaxwell, _compile
+from gprMax.dgtd.hp_maxwell import CompactMaxwell
 from gprMax.dgtd.lts import (
     ABStepper,
     _compact_tiers,
@@ -32,7 +30,6 @@ from gprMax.dgtd.lts import (
     ab_step_limits,
     dyadic_strides,
 )
-from gprMax.dgtd.reference import ReferenceTet
 from gprMax.dgtd.rk4 import RK_A, RK_B
 from testing.dgtd.hp_refinement.optimization import calibrate
 from testing.dgtd.hp_refinement.volume.run import cube
@@ -115,7 +112,7 @@ def _auxiliary(backend, op, repeats, stages):
                     yield "publish", 0, 0, count, ratio, samples
 
 
-def fit(name, rows):
+def fit(name, rows, *, backend="cuda"):
     """Fit Maxwell coefficients and independent per-DOF slopes and fixed costs."""
     volume = []
     auxiliary = {key: [] for key in AUXILIARY}
@@ -137,7 +134,8 @@ def fit(name, rows):
         design = np.column_stack((counts, np.ones_like(counts)))
         (slopes[i], overhead[i]), _ = nnls(design / times[:, None], np.ones_like(times))
     return LTSCalibration(
-        name, maxwell.volume, maxwell.face, maxwell.launch, slopes[0], slopes[1:], overhead
+        name, maxwell.volume, maxwell.face, maxwell.launch, slopes[0], slopes[1:], overhead,
+        backend=backend,
     )
 
 
@@ -279,17 +277,11 @@ def validate(backend, profile, args, path, caps):
 
 
 def measure(device, args):
-    from pycuda import driver, gpuarray
-    from pycuda.compiler import SourceModule
-
-    config.sim_config = SimpleNamespace(devices={"nvcc_opts": ["-w"]})
     op = cube(args.n, 6)
-    grid = SimpleNamespace(gpuarray=gpuarray, Ex=np.empty(0), dgtd_geometry=SimpleNamespace(op=op))
-    backend = CUDA(SimpleNamespace(grid=grid, source_module=SourceModule))
-    _compile(backend, {p: ReferenceTet(p) for p in DEGREES})
+    metal = getattr(args, "metal", False)
+    backend = calibrate.calibration_backend(device, op, metal)
     path = args.output
     path.parent.mkdir(exist_ok=True, parents=True)
-    print(device.name(), driver.get_driver_version(), flush=True)
     if getattr(args, "levels_profile", None) is not None:
         profile = load_profile(args.levels_profile)
         if not isinstance(profile, LTSCalibration):
@@ -318,7 +310,7 @@ def measure(device, args):
                 rows.append(row)
                 writer.writerow([*row[:-1], args.stages, *row[-1]])
                 file.flush()
-    profile = fit(device.name(), rows)
+    profile = fit(str(device.name()), rows, backend="metal" if metal else "cuda")
     profile.save(path)
     print(profile, flush=True)
     check = path.with_name(path.stem + "-validation.csv")
@@ -326,13 +318,13 @@ def measure(device, args):
 
 
 def main():
-    from pycuda import driver
-
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--gpu", type=int, default=0)
+    devices = parser.add_mutually_exclusive_group()
+    devices.add_argument("--gpu", type=int, default=0)
+    devices.add_argument("--metal", action="store_true", help="Time the default Apple GPU")
     parser.add_argument("--n", type=int, default=10, help="Calibration cube width in cells")
     parser.add_argument("--repeats", type=int, default=9)
-    parser.add_argument("--stages", type=int, default=12, help="Units per timed CUDA graph")
+    parser.add_argument("--stages", type=int, default=12, help="Units per GPU timing batch")
     parser.add_argument("--validate", nargs="+", type=int, default=[2, 3, 4, 6, 8])
     parser.add_argument(
         "--levels-profile",
@@ -351,14 +343,7 @@ def main():
     suffix = ".csv" if args.levels_profile is not None else ".json"
     if args.output.suffix.lower() != suffix:
         parser.error(f"Output must have a {suffix} extension")
-    driver.init()
-    device = driver.Device(args.gpu)
-    context = device.make_context()
-    try:
-        measure(device, args)
-    finally:
-        context.pop()
-        context.detach()
+    calibrate.run_device(args, measure)
 
 
 if __name__ == "__main__":

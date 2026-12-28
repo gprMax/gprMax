@@ -115,6 +115,34 @@ def test_interior_batches_measure_four_directed_transfers():
     assert red[ids].all() and not red[adjacent].any()
 
 
+@pytest.mark.gpu
+@pytest.mark.integration
+@pytest.mark.parametrize("lts", [False, True])
+def test_metal_calibration(metal_dgtd_device, tmp_path, lts):
+    """Measure actual FP32 commands and price a mixed P1–P6 test map."""
+    from gprMax.dgtd.hp_calibration import LTSCalibration
+    from testing.dgtd.hp_refinement.lts import calibrate_lts
+
+    driver = calibrate_lts if lts else calibrate
+    args = SimpleNamespace(
+        output=tmp_path / "metal.json", n=5, stages=3, repeats=3, validate=[2], metal=True
+    )
+    driver.measure(metal_dgtd_device, args)
+    profile = load_profile(args.output)
+    assert isinstance(profile, LTSCalibration) == lts
+    assert profile.backend == "metal" and profile.name == metal_dgtd_device.name()
+    assert (np.diff(profile.volume) > 0).all()
+    with (tmp_path / "metal-validation.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == (20 if lts else 10)
+    assert all(0 < float(r["measured_us"]) < np.inf for r in rows)
+    op = cube(2, 6)
+    op.spec.time_integrator = "lts-ab3" if lts else "rk4"
+    policy = g.DGTDHPRefinement(selector="cost", cost_profile=args.output, auto_lts_levels=lts)
+    model = WorkModel(op, policy)
+    assert model.total(np.resize(np.arange(1, 7), op.k)) > 0
+
+
 def test_noisy_data_fit_has_positive_promotions_and_nonnegative_transfers():
     rows = []
     for p in calibrate.DEGREES:

@@ -1,4 +1,4 @@
-"""Affine compact CUDA driver and source/absorber couplings on hp meshes."""
+"""Affine compact GPU driver and source/absorber couplings on hp meshes."""
 
 from importlib.util import find_spec
 
@@ -14,7 +14,7 @@ pytestmark = [
 ]
 
 
-def _run(path, method, source, gpu=None):
+def _run(path, method, source, gpu=None, metal=None):
     scene = g.Scene()
     scene.add(g.OMPThreads(n=1))
     scene.add(g.TimeWindow(iterations=24))
@@ -55,17 +55,20 @@ def _run(path, method, source, gpu=None):
             region.add(g.NetworkPort("load", spectrum_limit="nyquist"))
             outputs += ["ports/hard/Itotal", "ports/load/Vtotal", "ports/load/Inetwork"]
     region.add(g.Rx(p1=(0.011, 0.01, 0.01), outputs=["Ez"]))
-    g.run(scenes=[scene], outputfile=path, gpu=gpu, hide_progress_bars=True, log_level=40)
+    g.run(
+        scenes=[scene], outputfile=path, gpu=gpu, metal=metal, hide_progress_bars=True,
+        gpu_precision="single" if metal else "double", log_level=40,
+    )
     with h5py.File(path.with_suffix(".h5")) as h:
         dg, hp = h["dgtd"], h["dgtd/hp"]
         np.testing.assert_array_equal(np.unique(hp["orders"][:]), [1, 2])
         np.testing.assert_array_equal(hp["orders"][:] == 2, hp["protected"][:])
         if method == "lts-ab3":
             assert dg["element_time_stride"][:].max() > 1
-        if gpu:
+        if gpu or metal:
             assert hp.attrs["storage"] == "compact"
             assert hp.attrs["volume_bytes"] < hp.attrs["full_volume_bytes"]
-            assert hp.attrs["volume_bytes"] == 8 * hp.attrs["active_dofs"] * (
+            assert hp.attrs["volume_bytes"] == (4 if metal else 8) * hp.attrs["active_dofs"] * (
                 3 if method == "rk4" else 6
             )
             if method == "lts-ab3":
@@ -76,11 +79,17 @@ def _run(path, method, source, gpu=None):
 
 @pytest.mark.parametrize("method", ["rk4", "lts-ab3"])
 @pytest.mark.parametrize("source", ["lumped", "network", "incident"])
-def test_compact_loads(tmp_path, gpu_device, method, source):
+@pytest.mark.parametrize("backend", ["cuda", "metal"])
+def test_compact_loads(tmp_path, request, method, source, backend):
+    if backend == "metal":
+        request.getfixturevalue("metal_dgtd_device")
+        options = dict(metal=True)
+    else:
+        options = dict(gpu=[request.getfixturevalue("gpu_device")])
     reference = _run(tmp_path / "cpu", method, source)
-    device = _run(tmp_path / "gpu", method, source, gpu=[gpu_device])
+    device = _run(tmp_path / "gpu", method, source, **options)
     for name, expected in reference.items():
         norm = np.linalg.norm(expected)
         assert norm > 0 and np.isfinite(norm), name
         error = np.linalg.norm(expected - device[name]) / norm
-        assert error < 1e-10, (name, error)
+        assert error < (3e-5 if backend == "metal" else 1e-10), (name, error)

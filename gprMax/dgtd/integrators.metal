@@ -3,6 +3,19 @@
 #include <metal_stdlib>
 using namespace metal;
 
+// A peer requests each trace component once. Scatter writes only ghost rows.
+kernel void mpi_gather(device const int *ids, device const float *fields, device float *send,
+                       uint i [[thread_position_in_grid]])
+{
+    send[i] = fields[ids[i]];
+}
+
+kernel void mpi_scatter(device const int *ids, device const float *received, device float *fields,
+                        uint i [[thread_position_in_grid]])
+{
+    fields[ids[i]] = received[i];
+}
+
 kernel void rk_stage(device float *state, device float *residual, device const float *rhs,
                      constant float &a, constant float &b, constant float &dt,
                      uint i [[thread_position_in_grid]])
@@ -71,30 +84,135 @@ kernel void ab_advance(device const int *ids, device float *state, device float 
 
 // Complete elements always advance at their own rate. Resolve the index once
 // per vector, leaving only the shared inter-tier traces on the scalar path.
-inline int ab_vector(device const int *elements, uint i)
+inline int ab_vector(device const int *elements, int width, uint i)
 {
-    return (2 * np) * elements[i / (2 * np)] + i % (2 * np);
+    return width * elements[i / width] + i % width;
 }
 
-kernel void ab_tier_mean(device const int *elements, device const packed_float3 *state,
-                         device const packed_float3 *past1, device const packed_float3 *past2,
-                         device packed_float3 *mean, uint i [[thread_position_in_grid]])
+kernel void tier_mean(device const int *elements, constant int &width,
+                      device const packed_float3 *state,
+                      device const packed_float3 *past1, device const packed_float3 *past2,
+                      device packed_float3 *mean, uint i [[thread_position_in_grid]])
 {
-    int j = ab_vector(elements, i);
+    int j = ab_vector(elements, width, i);
     float3 u = state[j], v = past1[j], w = past2[j];
     mean[j] = packed_float3((23 * u - 16 * v + 5 * w) * (1.0f / 12));
 }
 
-kernel void ab_tier_advance(device const int *elements, device packed_float3 *state,
-                            device packed_float3 *past1, device packed_float3 *past2,
-                            device const packed_float3 *rhs, constant float &dt,
-                            uint i [[thread_position_in_grid]])
+kernel void tier_step(device const int *elements, constant int &width,
+                      device packed_float3 *state,
+                      device packed_float3 *past1, device packed_float3 *past2,
+                      device const packed_float3 *rhs, constant float &dt,
+                      uint i [[thread_position_in_grid]])
 {
-    int j = ab_vector(elements, i);
+    int j = ab_vector(elements, width, i);
     float3 u = state[j];
     past2[j] = past1[j];
     past1[j] = packed_float3(u);
     if (dt != 0) state[j] = packed_float3(fma(float3(dt), float3(rhs[j]), u));
+}
+
+// An expanded cell has np nodes and either three (planar) or six fields.
+// One group per cell ensures all reads of the unprojected RHS finish
+// before the first write. A mapped mass gives each cell its own R.
+kernel void hp_project(constant int &n, constant int &m, constant int &width,
+                       constant int &mapped, device const int *cells,
+                       device const float *up, device const float *down, device float *rhs,
+                       uint lane [[thread_index_in_threadgroup]],
+                       uint group [[threadgroup_position_in_grid]])
+{
+    threadgroup float reduced[6 * np];
+    int component = lane % width, node = lane / width;
+    int base = cells[group] * n * width;
+    if (node < m) {
+        device const float *row = down + (mapped * group * m + node) * n;
+        float v = 0;
+        for (int j = 0; j < n; ++j) v += row[j] * rhs[base + j * width + component];
+        reduced[lane] = v;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float value = 0;
+    for (int j = 0; j < m; ++j) value += up[node * m + j] * reduced[j * width + component];
+    rhs[base + lane] = value;
+}
+
+// Curved cells and common-grid observers keep expanded fields. Store RK
+// residuals and AB endpoint histories in the native space of each cell.
+// rules = (packed node offset, node count, start of B, start of R).
+kernel void hp_update(constant int &n, device const int4 *rules, device const float *table,
+                      device float *state, device const int *cells, device const float *rhs,
+                      device float *first, device float *second, constant int &ab,
+                      constant float &a, constant float &b, constant float &dt,
+                      uint lane [[thread_index_in_threadgroup]],
+                      uint group [[threadgroup_position_in_grid]])
+{
+    int cell = ab ? cells[group] : int(group);
+    int4 rule = rules[cell];
+    int node = lane / 6, component = lane % 6;
+    int base = cell * n * 6, i = rule.x * 6 + lane;
+    if (rule.y == n) {
+        int j = base + lane;
+        if (ab) {
+            second[i] = first[i];
+            first[i] = state[j];
+            if (dt != 0) state[j] += dt * rhs[j];
+        } else {
+            first[i] = a * first[i] + dt * rhs[j];
+            state[j] += b * first[i];
+        }
+        return;
+    }
+    threadgroup float delta[6 * np];
+    if (node < rule.y) {
+        device const float *row = table + rule.w + node * n;
+        float rate = 0, value = 0;
+        for (int j = 0; j < n; ++j) {
+            int p = base + 6 * j + component;
+            if (dt != 0) rate += row[j] * rhs[p];
+            if (ab) value += row[j] * state[p];
+        }
+        if (ab) {
+            second[i] = first[i];
+            first[i] = value;
+            delta[lane] = dt * rate;
+        } else {
+            first[i] = a * first[i] + dt * rate;
+            delta[lane] = b * first[i];
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (dt == 0) return;  // RK startup only saves the AB endpoints.
+    device const float *row = table + rule.z + node * rule.y;
+    float change = 0;
+    for (int j = 0; j < rule.y; ++j) change += row[j] * delta[6 * j + component];
+    state[base + lane] += change;
+}
+
+// Expand only the requested donor trace or whole cells on the due tier.
+kernel void hp_predict(constant int &n, device const int4 *rules, device const float *table,
+                       device const float *state, device const float *first,
+                       device const float *second, device float *mean, device const int *ids,
+                       constant int &cells, constant int &ratio, constant int &phase,
+                       uint t [[thread_position_in_grid]])
+{
+    int width = 6 * n;
+    int i = cells ? ids[t / width] * width + t % width : ids[t];
+    int4 rule = rules[i / width];
+    int base = 6 * rule.x;
+    float u = 0, v = 0;
+    if (rule.y == n) {
+        int j = base + i % width;
+        u = first[j];
+        v = second[j];
+    } else {
+        device const float *row = table + rule.z + (i % width / 6) * rule.y;
+        for (int j = 0; j < rule.y; ++j) {
+            int k = base + 6 * j + i % 6;
+            u += row[j] * first[k];
+            v += row[j] * second[k];
+        }
+    }
+    mean[i] = ab_predict(state[i], u, v, ratio, phase);
 }
 
 kernel void ab_register(device const int *ids, device float *mean, device float *saved,

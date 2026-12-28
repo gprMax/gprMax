@@ -6,6 +6,7 @@ and the exact shared-trace source loads for its own degrees of freedom.
 """
 
 from copy import copy
+from dataclasses import dataclass
 from functools import partial
 from time import perf_counter
 from types import SimpleNamespace
@@ -17,22 +18,28 @@ from gprMax.user_objects import cmds_multiuse as multi
 from gprMax.user_objects import cmds_output as output
 
 from . import diagnostics
-from .backends import CUDA, OpenMP
+from .backends import OpenMP
 from .plane_wave import PLANE_WAVES, PlaneWave, bind_plane_waves
 from .rk4 import RK_A, RK_B, RK_C
+
+
+def _solver():
+    settings = config.sim_config.general
+    return "metal" if settings.get("metal_fp64") else settings["solver"]
 
 
 def run_case(comm, scene, model_config, cached):
     """Keep meshing, waveform evaluation and all HDF5 activity on rank zero."""
     from .standalone import run_domain
 
-    solver = config.sim_config.general["solver"]
-    if solver == "cuda":
+    solver = _solver()
+    if solver in ("cuda", "metal"):
         from mpi4py import MPI
 
         local = comm.Split_type(MPI.COMM_TYPE_SHARED, key=comm.rank)
         try:
-            ids = config._requested_device_ids(config.sim_config.args.gpu)
+            args = config.sim_config.args
+            ids = config._requested_device_ids(args.gpu if solver == "cuda" else args.metal)
             if not ids:
                 ids = list(config.sim_config.devices["devs"])
             device = ids[local.rank % len(ids)]
@@ -40,7 +47,7 @@ def run_case(comm, scene, model_config, cached):
             local.Free()
         model_config.device.update(dev=config.sim_config.set_model_device(device), deviceID=device)
     elif solver != "cpu":
-        raise ValueError("Distributed DGTD requires the CPU or CUDA backend")
+        raise ValueError("Distributed DGTD requires the CPU, CUDA or Metal backend")
     if comm.rank == 0:
         return run_domain(scene, model_config, cached, mpi_comm=comm)
     if not config.sim_config.geometry_only:
@@ -58,7 +65,7 @@ def distributed_advance(comm, spec, children, solver):
     if spec.time_integrator != "rk4":
         raise ValueError("Distributed DGTD requires time_integrator='rk4'")
     if spec.precision == "mixed":
-        raise ValueError("Distributed DGTD requires native double-precision fields")
+        raise ValueError("Distributed DGTD requires native-precision fields")
     if spec.mode is not None and dims[spec.mode.invariant_axis] != 1:
         raise ValueError("Planar DGTD requires one MPI partition along the invariant axis")
     if solver.convergence is not None:
@@ -100,6 +107,13 @@ def partition(centers, dims):
     return [np.sort(ids) for ids in groups]
 
 
+class _LocalVolume:
+    """Rank-local operator, keyed by identity in the device table cache."""
+
+    def __init__(self, **tables):
+        self.__dict__.update(tables)
+
+
 def _local_operator(op, owned, ghost, lookup):
     """Renumber positive neighbour indices and compact dynamic wall state."""
     plus = op.plus[owned]
@@ -112,7 +126,7 @@ def _local_operator(op, owned, ghost, lookup):
     bulk = copy(op.bulk)
     for name in ("groups", "medium", "rate", "special", "law_ids"):
         setattr(bulk, name, getattr(op.bulk, name)[owned])
-    return SimpleNamespace(
+    return _LocalVolume(
         k=len(owned),
         n=op.n,
         nf=op.nf,
@@ -195,13 +209,23 @@ def _load_rows(op, sources, times, planar):
             yield src.row.indices, src.row.data, signal.reshape(times.shape)
 
 
+@dataclass(eq=False)
+class _Incident:
+    """Each partitioned sheet has its own delay table and resident samples."""
+
+    start: float
+    stop: float
+    table: np.ndarray
+    dt: float
+    profile = None
+
+
 def _sheet_rows(waves, planar, active, remap):
     """Restrict retarded incident-field sheets to owned rows and required samples."""
     rows = []
     for wave in waves:
         if wave.profile is not None:
             raise ValueError("Distributed DGTD plane waves require a homogeneous lossless background")
-        reference = SimpleNamespace(start=wave.start, stop=wave.stop, table=wave.table, dt=wave.dt)
         for ids, matrix, delay in wave.lifts:
             mask = active(ids)
             if not mask.any():
@@ -214,7 +238,7 @@ def _sheet_rows(waves, planar, active, remap):
             rows.append(
                 (
                     remap(ids[mask]),
-                    reference,
+                    _Incident(wave.start, wave.stop, wave.table, wave.dt),
                     matrix[:, columns],
                     delays,
                     wave.field if planar else None,
@@ -245,6 +269,9 @@ def _planar_parts(op, plan, owned, owner):
         matrix.indices[:] = lookup[matrix.indices]
         matrix.resize(len(rows), len(all_rows))
         local = SimpleNamespace(
+            k=len(owned[rank]),
+            mode=op.mode,
+            ref=op.ref,
             n=op.n,
             matrix=matrix,
             size=len(rows),
@@ -286,8 +313,10 @@ def _coordinator(comm, dims, backend, op, medium, children, pml, h5):
     from .point_sources import point_sources
 
     # Global observers consume the requested host entries in global mesh order.
-    # Only the local partition is advanced with the coordinator's CUDA context.
-    device_backend = backend if isinstance(backend, CUDA) else None
+    # Only the local partition is advanced on the coordinator's GPU.
+    solver = _solver()
+    hybrid = config.sim_config.general.get("metal_fp64", False)
+    device_backend = None if solver == "cpu" else backend
     if device_backend is not None:
         backend = OpenMP(config.get_model_config().ompthreads or set_omp_threads())
     planar = hasattr(op, "components")
@@ -382,15 +411,17 @@ def _coordinator(comm, dims, backend, op, medium, children, pml, h5):
         )
 
     group = h5["dgtd"]
-    group.attrs.update(integration_dt=dt, backend="MPI+CUDA" if device_backend else "MPI+OpenMP")
+    name = "Metal+OpenMP" if hybrid else {"cpu": "OpenMP", "cuda": "CUDA", "metal": "Metal"}[solver]
+    group.attrs.update(integration_dt=dt, backend=f"MPI+{name}")
     meta = group.create_group("mpi")
     meta.attrs.update(ranks=comm.size, partitions=dims, partitioning="balanced centroid cuts")
     meta["element_rank"] = owner
     halo = np.asarray([sum(map(len, p.recv.values())) for p in data])
     meta["halo_values"] = halo if planar else halo * 6
     elements, entries = np.concatenate(owned), np.concatenate(order)
-    sparse = np.empty(len(entries))
-    full = np.empty(op.size)
+    dtype = np.float32 if solver == "metal" and not hybrid else np.float64
+    sparse = np.empty(len(entries), dtype)
+    full = np.empty(op.size, dtype)
     counts = [len(part) for part in order]
     volumes = [p.op.volume for p in data]
 
@@ -418,7 +449,7 @@ def _coordinator(comm, dims, backend, op, medium, children, pml, h5):
     with diagnostics.progress(steps) as bar:
         devices = _solve(comm, data, sample, (sparse, counts), (full, volumes), device_backend)
     if devices is not None:
-        meta.attrs["cuda_device_ids"] = devices
+        meta.attrs[f"{solver}_device_ids"] = devices
     group.attrs["time_loop_seconds"] = perf_counter() - start
     if not np.isfinite(fields).all():
         raise FloatingPointError("Nonfinite field in distributed DGTD solution")
@@ -437,7 +468,7 @@ def _coordinator(comm, dims, backend, op, medium, children, pml, h5):
         from .study import write_case
 
         write_case(medium.study, children, h5, config.sim_config.current_model, {})
-    group.create_dataset("final_fields", data=fields, compression="gzip", shuffle=True)
+    group.create_dataset("final_fields", data=fields, dtype=dtype, compression="gzip", shuffle=True)
 
 
 def _sheet_drive(sheets, rhs, time):
@@ -455,14 +486,29 @@ def _solve(comm, data=None, sample=None, sparse=None, full=None, backend=None):
     if data is not None:
         data.clear()  # Rank zero no longer needs the other ranks' operator blocks.
     integrate = partial(_integrate, comm, part, sample, sparse, full)
-    if config.sim_config.general["solver"] == "cuda":
+    solver = _solver()
+    if solver in ("cuda", "metal"):
         model_config = config.get_model_config()
         devices = comm.gather(model_config.device["deviceID"], root=0)
-        if backend is None:
+        if backend is not None:
+            integrate(backend)
+        elif solver == "cuda":
             with cuda_backend(part.op, model_config) as worker:
                 integrate(worker)
         else:
-            integrate(backend)
+            from .metal import Metal
+
+            worker = Metal.standalone(part.op, model_config.device["dev"])
+            try:
+                if config.sim_config.general.get("metal_fp64"):
+                    from .metal_mixed import HybridMetal
+
+                    integrate(HybridMetal(worker, part.threads))
+                else:
+                    integrate(worker)
+            finally:
+                worker.queue.drain()
+                worker._mapped.clear()
         return devices
     integrate(OpenMP(part.threads))
 
@@ -471,7 +517,7 @@ def _integrate(comm, part, sample, sparse, full, backend):
     """Integrate local fields with the same low-storage RK4 stages as one rank."""
     from mpi4py import MPI
 
-    device = isinstance(backend, CUDA)
+    device = not isinstance(backend, OpenMP)
     op = part.op
     width = 1 if part.planar else 6
     size = op.matrix.shape[1] if part.planar else len(op.face_medium) * op.n * width
@@ -502,16 +548,19 @@ def _integrate(comm, part, sample, sparse, full, backend):
     elif part.planar:
         matrix = op.matrix
         drive = backend.zeros(op.size)
-        evaluate = partial(
-            backend.kernels.planar_rhs,
-            part.threads,
-            matrix.indptr,
-            matrix.indices,
-            matrix.data,
-            traces,
-            drive,
-            rhs,
-        )
+        if config.sim_config.general.get("metal_fp64"):
+            evaluate = backend.matrix(matrix, traces, rhs, bias=drive)
+        else:
+            evaluate = partial(
+                backend.kernels.planar_rhs,
+                part.threads,
+                matrix.indptr,
+                matrix.indices,
+                matrix.data,
+                traces,
+                drive,
+                rhs,
+            )
 
         def stage_rhs(stage, time, a, b):
             if part.sheets:
@@ -520,7 +569,7 @@ def _integrate(comm, part, sample, sparse, full, backend):
                 drive[: op.volume] *= op.inverse
             evaluate()
     else:
-        flux = backend.zeros(op.k * 4 * op.nf * 6)
+        flux = None if hasattr(backend, "fused_affine") else backend.zeros(op.k * 4 * op.nf * 6)
         maxwell = backend.maxwell(op, traces, backend.zeros(1), flux, rhs)
         bulk = op.bulk.bind(backend, op, state, rhs)
         if part.pml is not None:
@@ -534,8 +583,8 @@ def _integrate(comm, part, sample, sparse, full, backend):
             bulk.stage(a, b, part.dt)
 
     # Reuse contiguous peer buffers. Distinct faces can read the same trace node.
-    incoming = {r: np.empty((len(ids), width)) for r, ids in part.recv.items()}
-    outgoing = {r: np.empty((len(ids), width)) for r, ids in part.send.items()}
+    incoming = {r: np.empty((len(ids), width), state.dtype) for r, ids in part.recv.items()}
+    outgoing = {r: np.empty((len(ids), width), state.dtype) for r, ids in part.send.items()}
 
     def exchange():
         requests = [comm.Irecv(buf, source=peer) for peer, buf in incoming.items()]
@@ -552,8 +601,9 @@ def _integrate(comm, part, sample, sparse, full, backend):
             else:
                 host[part.recv[peer]] = buf
 
-    sparse_output = None if sparse is None else [sparse[0], sparse[1], MPI.DOUBLE]
-    full_output = None if full is None else [full[0], full[1], MPI.DOUBLE]
+    scalar = MPI.FLOAT if state.dtype == np.float32 else MPI.DOUBLE
+    sparse_output = None if sparse is None else [sparse[0], sparse[1], scalar]
+    full_output = None if full is None else [full[0], full[1], scalar]
     for i in range(part.steps):
         all_fields = i in part.full
         if all_fields:

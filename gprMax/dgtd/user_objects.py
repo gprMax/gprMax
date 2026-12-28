@@ -201,7 +201,7 @@ class DGTDHPRefinement:
     error reduction per unit of work. The default work budget matches
     the legacy selector. Set max_work_ratio to a fraction of predicted
     uniform maximum-degree work on the same mesh to override that budget.
-    cost_profile is a measured CUDA RK4 or LTS-AB3 JSON file. neighbor_weight
+    cost_profile is a measured CUDA or Metal RK4 or LTS-AB3 JSON file. neighbor_weight
     scales mixed-face costs. work_reference="arithmetic" matches the
     original cost-based selector's map under the new prices.
     goal biases error estimates towards receivers
@@ -340,17 +340,18 @@ class DGTDHPRefinement:
 class DGTDSolver:
     """Field degree and explicit time integration.
 
-    Standalone CPU and CUDA domains support P1 through P6.
-    Yee subgrids and Metal support P1 through P4.
+    Standalone domains support P1 through P6 on CPU, CUDA and Metal.
+    Yee subgrids support P1 through P4.
 
     The default selects LTS-AB3 for a standalone domain and LTS-Verlet for a
     DGTD subgrid, independently of the objects in the region. For lts-ab3
     and lts-verlet, lts_levels selects up to four dyadic step sizes (1–4).
     One level gives uniform stepping. Other integrators ignore this option.
     The backend follows the run device. Standalone and subgrid DGTD fields
-    use double precision on CPU and CUDA and single precision on Apple Metal.
+    use double precision on CPU and CUDA. Metal defaults to native single
+    precision. gpu_precision="double" selects hybrid Metal/OpenMP arithmetic.
     Select precision="mixed" for FP32 standalone fields with FP64 operator
-    and reduction arithmetic on CPU or CUDA.
+    and reduction arithmetic on CPU, CUDA or hybrid Metal/OpenMP.
     Set mesh_refinement=True for a short P1 pilot before solving on a
     locally refined CAD mesh, or supply DGTDMeshRefinement for control.
     hp_refinement=True adds a P2 pilot and selects local field degrees.
@@ -379,17 +380,12 @@ class DGTDSolver:
             or not 1 <= self.field_order <= MAX_FIELD_ORDER
         ):
             raise ValueError(f"DGTD field_order must be an integer from 1 through {MAX_FIELD_ORDER}")
-        if self.field_order > 4:
-            if self.backend == "metal":
-                raise ValueError("DGTD field orders above 4 require CPU or CUDA")
-            if self.time_integrator in SUBGRID_INTEGRATORS:
-                raise ValueError("DGTD field orders above 4 require a standalone domain")
+        if self.field_order > 4 and self.time_integrator in SUBGRID_INTEGRATORS:
+            raise ValueError("DGTD field orders above 4 require a standalone domain")
         if self.convergence is not None and not isinstance(self.convergence, Convergence):
             raise TypeError("DGTDSolver convergence requires Convergence")
         if self.precision not in ("native", "mixed"):
             raise ValueError("DGTDSolver precision must be native or mixed")
-        if self.precision == "mixed" and self.backend == "metal":
-            raise ValueError("Mixed DGTD precision requires CPU or CUDA")
         if self.backend not in ("auto", "cpu", "cython", "cuda", "metal"):
             raise ValueError("DGTD backend must be auto, cython, cpu, cuda or metal")
         if self.time_integrator not in ("auto",) + STANDALONE_INTEGRATORS + SUBGRID_INTEGRATORS:
@@ -407,8 +403,6 @@ class DGTDSolver:
                 raise TypeError("DGTDSolver hp_refinement requires a bool or DGTDHPRefinement")
             if hp.minimum(self.field_order) > self.field_order:
                 raise ValueError("DGTD hp min_order cannot exceed field_order")
-            if self.backend == "metal":
-                raise ValueError("DGTD hp refinement requires CPU or CUDA")
             if hp.orders is not None and not callable(hp.orders):
                 if max(hp.orders) > self.field_order:
                     raise ValueError("DGTD hp orders cannot exceed field_order")
@@ -802,8 +796,6 @@ class _Region:
         return [obj for obj in self.children if not isinstance(obj, definitions)]
 
     def attach(self, grid, backend, objects, *, host_mode=None):
-        if backend == "metal" and self.solver.hp_refinement is not None:
-            raise ValueError("DGTD hp refinement requires CPU or CUDA")
         requested = self.solver._device
         if requested not in ("auto", backend):
             raise ValueError(f"DGTD region {self.id!r} requests {requested} on a {backend} host")

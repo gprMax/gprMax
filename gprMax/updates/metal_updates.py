@@ -789,7 +789,7 @@ class MetalUpdates(Updates[MetalGrid]):
         """Upload modal bases and compile device TF/SF source kernels."""
 
         for source in self.grid.eigenmodesources:
-            prepare_device_eigenmode_source(source, "metal", dev=self.dev)
+            prepare_device_eigenmode_source(source, "metal", dev=self.dev, queue=self.cmdqueue)
         self.pso_eigenmode_magnetic = self._compile_pipeline(
             knl_eigenmode.update_eigenmode_magnetic,
             "update_eigenmode_magnetic",
@@ -1069,7 +1069,7 @@ class MetalUpdates(Updates[MetalGrid]):
         if collector is not None:
             collector.observe_electric(iteration)
 
-    def _dispatch_1d(self, pipeline, scalars, buffers, npoints):
+    def _dispatch_1d(self, pipeline, scalars, buffers, npoints, *, group_size=None):
         """Bind and execute one bounds-checked one-dimensional Metal kernel."""
 
         command = self.cmdqueue.commandBuffer()
@@ -1081,7 +1081,7 @@ class MetalUpdates(Updates[MetalGrid]):
             encoder.setBuffer_offset_atIndex_(buffer, 0, index)
         encoder.dispatchThreads_threadsPerThreadgroup_(
             self.metal.MTLSizeMake(int(npoints), 1, 1),
-            self.metal.MTLSizeMake(pipeline.maxTotalThreadsPerThreadgroup(), 1, 1),
+            self.metal.MTLSizeMake(group_size or pipeline.maxTotalThreadsPerThreadgroup(), 1, 1),
         )
         encoder.endEncoding()
         self.cmdqueue.submit(command)
@@ -1089,7 +1089,6 @@ class MetalUpdates(Updates[MetalGrid]):
     def observe_eigenmode_ports(self, iteration):
         """Project modal port fields and accumulate DFTs on Metal."""
 
-        real = config.sim_config.dtypes["float_or_double"]
         for monitor in self.grid.eigenmodeports:
             if iteration != monitor._next_iteration:
                 raise RuntimeError(
@@ -1141,7 +1140,10 @@ class MetalUpdates(Updates[MetalGrid]):
                 self.grid.Hy_dev,
                 self.grid.Hz_dev,
             )
-            self._dispatch_1d(self.pso_eigenmode_dft, (parameters,), buffers, nf)
+            width = min(128, self.pso_eigenmode_dft.maxTotalThreadsPerThreadgroup())
+            self._dispatch_1d(
+                self.pso_eigenmode_dft, (parameters,), buffers, nf * nm * width, group_size=width
+            )
             monitor._next_iteration += 1
             # Re-anchoring rewrites the phase arrays from the host, so the
             # device must be idle first. It happens only every
@@ -1162,32 +1164,38 @@ class MetalUpdates(Updates[MetalGrid]):
             if magnetic
             else (self.grid.Ex_dev, self.grid.Ey_dev, self.grid.Ez_dev)
         )
-        real = config.sim_config.dtypes["float_or_double"]
+        envelopes = source.device_envelopes
+        if envelopes is None:
+            single = next(eigenmode_source_envelopes(source, self.grid, iteration, magnetic), None)
+            if single is None:
+                return
+            # Pass a single weight inline using the same kernel argument as
+            # the broadband buffer, so each source needs only one dispatch.
+            weights = (np.int32(1), np.int32(0), np.float32(single[1]))
+            buffers = ()
+        else:
+            offset = envelopes.weights(source, iteration, magnetic, self.grid.dt)
+            if offset is None:
+                return
+            weights = (np.int32(envelopes.bases), offset)
+            buffers = (envelopes.device,)
+        scalars = (
+            np.int32(npoints),
+            np.int32(source.normal_axis),
+            np.int32(1 if source.direction == "+" else -1),
+            np.int32(source.transverse_start[0]),
+            np.int32(source.transverse_start[1]),
+            np.int32(source.transverse_stop[0]),
+            np.int32(source.transverse_stop[1]),
+            np.int32(source.plane_index),
+            *weights,
+        )
+        self._dispatch_1d(
+            pipeline, scalars, (*buffers, profiles, coefficients, self.grid.ID_dev, *fields), npoints
+        )
         corrections = self.modal_corrections
-        terms = [] if not magnetic and corrections is not None and source in corrections.sources else None
-        for basis, envelope in eigenmode_source_envelopes(source, self.grid, iteration, magnetic):
-            scalars = (
-                np.int32(npoints),
-                np.int32(source.normal_axis),
-                np.int32(1 if source.direction == "+" else -1),
-                np.int32(source.transverse_start[0]),
-                np.int32(source.transverse_start[1]),
-                np.int32(source.transverse_stop[0]),
-                np.int32(source.transverse_stop[1]),
-                np.int32(source.plane_index),
-                np.int32(basis),
-                real(envelope),
-            )
-            self._dispatch_1d(
-                pipeline,
-                scalars,
-                (profiles, coefficients, self.grid.ID_dev, *fields),
-                npoints,
-            )
-            if terms is not None:
-                terms.append((basis * 3 * npoints, envelope))
-        if terms:
-            corrections.add(self, source, terms)
+        if not magnetic and corrections is not None and source in corrections.sources:
+            corrections.add(self, source, 3 * npoints, weights, buffers)
 
     def update_eigenmode_sources_magnetic(self, iteration):
         for source in self.grid.eigenmodesources:

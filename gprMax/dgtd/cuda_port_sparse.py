@@ -128,7 +128,12 @@ class ShiftedSolve:
             create(lib.cusparseCreateDnVec, lib.cusparseDestroyDnVec, n, a, _COMPLEX128)
             for a in (x, y)
         )
-        one = ct.byref((ct.c_double * 2)(1, 0))
+        # Windows cuSPARSE can load the host scalar as a 16-byte aligned double2.
+        # ctypes only guarantees double alignment. Keep the backing buffer alive
+        # through the view captured by both triangular solves.
+        storage = (ct.c_double * 3)()
+        one = (ct.c_double * 2).from_buffer(storage, -ct.addressof(storage) % 16)
+        one[0] = 1.0
 
         def triangular(factor, lower, src, dst):
             csr = factor.tocsr()

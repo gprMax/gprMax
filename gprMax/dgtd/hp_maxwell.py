@@ -1,4 +1,4 @@
-"""CUDA Maxwell action on affine tetrahedra with a local field degree.
+"""GPU Maxwell action on affine tetrahedra with a local field degree.
 
 Traces of a linear Riemann flux commute with the receiver's face mass
 projection. Each local lift can therefore consume just its own face nodes.
@@ -122,19 +122,20 @@ class CompactMaxwell:
 
     def __init__(self, backend, op):
         if op.curved is not None or op.history_size or op.yee:
-            raise ValueError("Compact CUDA Maxwell requires static, affine standalone faces")
+            raise ValueError("Compact Maxwell requires static, affine standalone faces")
         self.backend = backend
         self.degrees = op.hp.orders
         self.size = int(op.hp.offsets[-1]) * 6
         self.table_bytes = 0
         refs = {int(p): ReferenceTet(int(p)) for p in np.unique(self.degrees)}
-        _compile(backend, refs)
+        self.metal = hasattr(backend, "kernel")
+        if not self.metal:
+            _compile(backend, refs)
         offsets = op.hp.offsets[:-1].astype(np.int32)
         traces = _face_tables(op, refs)
-        self.transfer_bytes = offsets.nbytes + sum(a.nbytes for a in traces)
-        self.common = self._buffers(
-            offsets,
-            *traces,
+        transfers = self._buffers(offsets, *traces)
+        self.transfer_bytes = self.table_bytes
+        self.common = transfers + self._buffers(
             op.faces,
             op.medium,
             op.wall[:, :, 0],
@@ -144,6 +145,7 @@ class CompactMaxwell:
         self.local = {
             p: (
                 ref.count,
+                ref.triangle.count,
                 self._buffers(
                     ref.faces, ref.derivative.transpose(0, 2, 1), ref.lift.transpose(0, 2, 1)
                 ),
@@ -152,13 +154,15 @@ class CompactMaxwell:
         }
 
     def _buffers(self, *tables):
-        self.table_bytes += sum(array.nbytes for array in tables)
-        return tuple(self.backend.buffer(array) for array in tables)
+        buffers = tuple(self.backend.buffer(array) for array in tables)
+        self.table_bytes += sum(array.size * array.dtype.itemsize for array in buffers)
+        return buffers
 
     def bind(self, state, drive, rhs, elements=None):
         """Apply a whole step or evaluate only the given receiver cells."""
-        if any(a.dtype != np.float64 or a.size != self.size for a in (state, rhs)):
-            raise ValueError("Compact Maxwell requires packed FP64 fields and rates")
+        dtype = np.float32 if self.metal else np.float64
+        if any(a.dtype != dtype or a.size != self.size for a in (state, rhs)):
+            raise ValueError(f"Compact Maxwell requires packed {np.dtype(dtype)} fields and rates")
         if elements is None:
             elements = np.arange(self.degrees.size, dtype=np.int32)
         else:
@@ -176,19 +180,26 @@ class CompactMaxwell:
             elements = elements.astype(np.int32, copy=False)
         degrees = self.degrees[elements]
         kernels = []
-        for p, (n, tables) in self.local.items():
+        for p, (n, nf, tables) in self.local.items():
             cells = elements[degrees == p]
-            if cells.size:
+            if not cells.size:
+                continue
+            args = (*self._buffers(cells), *self.common, *tables, state, rhs)
+            if self.metal:
+                # One threadgroup evaluates all 4*nf faces then the n volume rows.
+                threads = 32 * ((4 * nf + 31) // 32)
+                kernels.append(
+                    self.backend.kernel(
+                        "hp_maxwell", threads * cells.size, *args, n, nf, block_size=threads
+                    )
+                )
+            else:
                 kernels.append(
                     self.backend.ab_kernel(
                         f"hp_maxwell_{n}",
                         _threads(n) * cells.size,
                         _SIGNATURE,
-                        *self._buffers(cells),
-                        *self.common,
-                        *tables,
-                        state,
-                        rhs,
+                        *args,
                         block_size=max(128, _threads(n)),
                     )
                 )

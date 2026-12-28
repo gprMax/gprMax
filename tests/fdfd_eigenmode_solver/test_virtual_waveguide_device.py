@@ -288,12 +288,12 @@ def _broadband_virtual_waveguide_scene():
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_cuda_modal_envelope_budget(dtype):
+def test_device_modal_envelope_budget(dtype):
     # 80 real profile bases, with both E and H, fit in a single transfer.
-    shape = eigenmode_device._cuda_envelope_shape(SimpleNamespace(shape=(40, 2, 2121)), dtype)
+    shape = eigenmode_device._envelope_shape(SimpleNamespace(shape=(40, 2, 2121)), dtype)
     assert shape == (2121, 2, 2, 40)
-    long = eigenmode_device._cuda_envelope_shape(SimpleNamespace(shape=(64, 2, 1_000_000)), dtype)
-    assert np.prod(long) * np.dtype(dtype).itemsize <= eigenmode_device._CUDA_ENVELOPE_BYTES
+    long = eigenmode_device._envelope_shape(SimpleNamespace(shape=(64, 2, 1_000_000)), dtype)
+    assert np.prod(long) * np.dtype(dtype).itemsize <= eigenmode_device._ENVELOPE_BYTES
 
 
 @pytest.mark.gpu
@@ -309,7 +309,7 @@ def test_cuda_modal_envelope_blocks(gpu_device, monkeypatch, dtype):
         _source_is_active=lambda time: 1.0 <= time <= 4.5,
     )
     row_bytes = 2 * 6 * values.itemsize
-    monkeypatch.setattr(eigenmode_device, "_CUDA_ENVELOPE_BYTES", 3 * row_bytes + 1)
+    monkeypatch.setattr(eigenmode_device, "_ENVELOPE_BYTES", 3 * row_bytes + 1)
     starts = []
     upload = eigenmode_device._CUDAEnvelopes._upload
 
@@ -339,6 +339,34 @@ def test_cuda_modal_envelope_blocks(gpu_device, monkeypatch, dtype):
         context.detach()
 
 
+@pytest.mark.gpu
+def test_metal_modal_envelope_blocks(request, monkeypatch):
+    """Read both I/Q rows across partial blocks and out-of-order seeks."""
+    _device_options(request, "metal")
+    values = np.arange(3 * 2 * 11, dtype=np.float32).reshape(3, 2, 11)
+    source = SimpleNamespace(
+        broadband_e_envelopes=values, broadband_h_envelopes=-values - 1,
+        _source_is_active=lambda time: 1.0 <= time <= 4.5,
+    )
+    row_bytes = 2 * 6 * values.itemsize
+    monkeypatch.setattr(eigenmode_device, "_ENVELOPE_BYTES", 3 * row_bytes + 1)
+    fences = []
+    queue = SimpleNamespace(synchronise=lambda: fences.append(envelopes.first))
+    device = Metal.MTLCreateSystemDefaultDevice()
+    envelopes = eigenmode_device._MetalEnvelopes(source, np.float32, device, queue)
+    assert envelopes.device.length() == 3 * row_bytes
+    rows = np.frombuffer(envelopes.device.contents().as_buffer(3 * row_bytes), np.float32)
+    for i in (*range(12), 3, 2, 9):
+        for magnetic in (False, True):
+            offset = envelopes.weights(source, i, magnetic, 0.5)
+            if not 2 <= i <= 9:
+                assert offset is None
+                continue
+            expected = values if magnetic else source.broadband_h_envelopes
+            np.testing.assert_array_equal(rows[offset:offset + 6], expected[:, :, i].T.ravel())
+    assert fences == [0, 3, 6, 9, 3, 0]
+
+
 def _long_broadband_virtual_waveguide_scene(mode_solver="cpu"):
     """Broadband case that runs past the DFT phase re-anchors at 1024 and 2048.
 
@@ -355,7 +383,7 @@ def _long_broadband_virtual_waveguide_scene(mode_solver="cpu"):
     )
     time_window.time = None
     time_window.iterations = 2600
-    # Both modes share the same frequencies. On CUDA each channel updates
+    # Both modes share the same frequencies. On CUDA and Metal each channel updates
     # its own phase accumulator and both must reset at the same iteration.
     port = next(obj for obj in scene.grid_objects if isinstance(obj, gprMax.EigenmodePort))
     port.kwargs.update(modes=(1, 2), mode_solver=mode_solver)
@@ -481,9 +509,9 @@ def test_device_virtual_waveguide_matches_cpu_across_phase_reanchors(
     tmp_path, request, monkeypatch, backend
 ):
     device_options, device_precision = _device_options(request, backend)
-    if backend == "cuda":
+    if backend in ("cuda", "metal"):
         # Force multiple envelope transfers around both phase re-anchors.
-        monkeypatch.setattr(eigenmode_device, "_CUDA_ENVELOPE_BYTES", 4096)
+        monkeypatch.setattr(eigenmode_device, "_ENVELOPE_BYTES", 4096)
     updates_module = {"cuda": cuda_updates, "opencl": opencl_updates, "metal": metal_updates}[
         backend
     ]

@@ -24,8 +24,6 @@ def backend_options(request, backend, precision):
     if backend == "cpu":
         return {"cpu_precision": precision}
     if backend == "metal":
-        if precision == "double":
-            pytest.skip("Metal supports single precision only")
         metal = pytest.importorskip("Metal")
         if metal.MTLCreateSystemDefaultDevice() is None:
             pytest.skip("No Metal device")

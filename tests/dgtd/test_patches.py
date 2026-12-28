@@ -23,20 +23,28 @@ def run(model, path, **kwargs):
         log_level=40,
         hide_progress_bars=True,
         cpu_precision="double",
-        gpu_precision="double",
+        gpu_precision=kwargs.pop("gpu_precision", "double"),
         **kwargs,
     )
 
 
 @pytest.mark.parametrize("mode", ["TM", "TE", "3D"])
-@pytest.mark.parametrize("backend", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+@pytest.mark.parametrize(
+    "backend", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu),
+                pytest.param("metal", marks=pytest.mark.gpu),
+                pytest.param("metal64", marks=pytest.mark.gpu)]
+)
 def test_independent_regions(tmp_path, mode, backend, request):
     field = "Hz" if mode == "TE" else "Ez"
     traces = []
     for reverse in (False, True):
         gpu = [request.getfixturevalue("gpu_device")] if reverse and backend == "cuda" else None
         path = tmp_path / ("reverse" if reverse else "forward")
-        run(scene(mode, reverse), path, gpu=gpu)
+        options = {}
+        if reverse and backend.startswith("metal"):
+            request.getfixturevalue("metal_dgtd_device")
+            options = dict(metal=True, gpu_precision="single" if backend == "metal" else "double")
+        run(scene(mode, reverse), path, gpu=gpu, **options)
         with h5py.File(path.with_suffix(".h5")) as out:
             assert out["dgtd"].attrs["patch_count"] == 2
             fields = []
@@ -48,7 +56,11 @@ def test_independent_regions(tmp_path, mode, backend, request):
             assert near < far < host
             assert abs(fields[2][-1]) < 0.1 * abs(fields[2][host])
             traces.append(np.stack(fields))
-    np.testing.assert_allclose(*traces, rtol=1e-7, atol=1e-9)
+    if backend == "metal":
+        for actual, reference in zip(traces[1], traces[0]):
+            np.testing.assert_allclose(actual, reference, rtol=1e-4, atol=2e-5 * abs(reference).max())
+    else:
+        np.testing.assert_allclose(*traces, rtol=1e-7, atol=1e-9)
 
 
 def test_scan_and_preview(tmp_path):

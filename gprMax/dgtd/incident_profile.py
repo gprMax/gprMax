@@ -214,5 +214,7 @@ def bind_volume_profile(
             project()
             add(indices, correction, rhs)
     else:
-        raise ValueError("Layered and dispersive DGTD illumination requires CPU or CUDA")
+        from .plane_wave import _metal_incident
+
+        return _metal_incident(backend, wave, None, matrix, dofs, rhs)
     return stage

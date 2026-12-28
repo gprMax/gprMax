@@ -529,8 +529,8 @@ class VectorPort:
         selection = np.array(self.indices) - 1
         ntrack = self.indices[-1]
         count = min(ntrack + max(1, config.extra_candidates), len(fem.free) - 1)
-        if self.mode_solver == "cuda":
-            from .cuda_port_modes import DIRECT_LIMIT, mode_capacity
+        if self.mode_solver in ("cuda", "metal"):
+            from .port_modes import DIRECT_LIMIT, mode_capacity
 
             count = min(count, mode_capacity(self.transverse_unknowns))
             self.mode_algorithm = (

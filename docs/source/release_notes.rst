@@ -60,53 +60,62 @@ DGTD and Yee–DGTD subgrids
 --------------------------
 
 * :doc:`DGTD` solves Maxwell's equations on a Gmsh mesh with P1–P6 fields
-  (P2 by default) on Cython/OpenMP or CUDA. Standalone runs support
+  (P2 by default) on Cython/OpenMP, CUDA or Metal. Standalone runs support
   LTS-AB3 (default), AB3 and RK4. All three work with plane waves,
   hard and resistive voltage sources, network loads and modal feeds.
   Domain and port absorbers integrate their damping profiles over the
   tetrahedra. The mesh reader accepts signed physical group tags returned
   by Gmsh 4.11 for reversed surfaces.
-* Set ``mode_solver="cuda"`` on a 2D or 3D FDTD or DGTD ``EigenmodePort`` to solve the
-  aperture modes with gprMax's :ref:`native CUDA solver <dgtd-cuda-modes>`.
+* Set ``mode_solver="cuda"`` or ``mode_solver="metal"`` on a 2D or 3D FDTD or
+  DGTD ``EigenmodePort`` for :ref:`GPU aperture solves <dgtd-cuda-modes>`.
   Larger apertures use refined shift-and-invert Arnoldi. The port solver
   defaults to CPU and can be selected independently of time stepping.
   The DGTD mode search accounts for modes localized near strongly
   reactive impedance walls.
-* CUDA combines broadband Yee modal sources at each aperture and
-  reduces convergence diagnostics on the device, including SIBC walls
+* CUDA and Metal combine broadband Yee modal sources at each aperture and
+  reduce convergence diagnostics on the device, including SIBC walls
   and matched guides. Planar DGTD now evaluates port and plane-wave
-  loads, records spectra and scores P1 mesh refinement on CUDA. In 3D
-  CUDA also accumulates retarded-time KSIR and far-field signals.
-* :ref:`Distributed DGTD <dgtd-mpi>` supports CUDA ranks with host-staged
+  loads, records spectra and scores P1 mesh refinement on both GPUs.
+  Both support layered plane waves and retarded-time KSIR and far fields.
+* Metal indirect command replay updates driven dipole and terminal
+  amplitudes at each step. This fixes stale point-source amplitudes in
+  small Yee-coupled tetrahedral regions.
+* Metal now supports HSG ports and matched auxiliary guides. Native Metal
+  uses FP32 fields. Select ``gpu_precision="double"`` for software binary64
+  on Metal with OpenMP, or ``DGTDSolver(precision="mixed")`` for standalone
+  mixed storage. See :doc:`accelerators` for performance considerations.
+* :ref:`Distributed DGTD <dgtd-mpi>` supports CUDA and Metal ranks with host-staged
   trace exchange. The RK4 solver supports both triangular and affine
   tetrahedral meshes.
 * :ref:`Local field order <dgtd-hp>` supports P5 and P6 on standalone
-  CPU and CUDA models. Native CUDA runs on eligible affine tetrahedra
+  CPU, CUDA and Metal models. Native GPU runs on eligible affine tetrahedra
   store fields and time histories at the local degree and transfer
   traces between neighbours. Rebuild the Cython extensions when updating
   an existing source checkout to use high-order PML.
 * ``DGTDMesh(geometry_order="auto")`` fits generated geometry with linear
   elements for P1 fields, quadratic elements for P2 and cubic elements
   for P3 through P6. Select 1, 2 or 3 to set the geometry order independently.
-  Imported ``.msh`` files keep their stored order. Both backends use
+  Imported ``.msh`` files keep their stored order. The solver uses
   separate affine and mapped kernels. On curved cells the solver
   integrates the physical volume and surface operators, adjusts the
   empirical :ref:`wave step estimate <dgtd-curved-cfl>` for changes in
   the trace and gradient bounds, and accounts for geometry stretch in
   the port ``mesh_valid`` check. See the :ref:`PEC sphere order study
   <dgtd-sphere-orders>` for the standalone and subgrid comparisons.
-* :doc:`DGTD_subgrid` couples a tetrahedral mesh to a Yee host
-  at the boundary of a rectangular box. The DG volume supports conductivity,
+* :doc:`DGTD_subgrid` couples a triangular mesh in 2D or a tetrahedral
+  mesh in 3D to a Yee host. Subgrids support P1–P4 fields on CPU, CUDA
+  and Metal. The DG region supports conductivity,
   Cartesian diagonal materials and multipole Debye, Lorentz or Drude
-  electric dispersion. Place the box faces on Yee grid planes and the
+  electric dispersion. Align the subgrid with the Yee grid and place the
   exterior PML on the host. LTS-Verlet (default) and uniform Verlet
   support all :ref:`interface matching profiles <dgtd-interface-matching>`.
   Shared electric edges and adjacent Yee magnetic samples advance on
   the finest DG step. Both methods support DG sources, ports, network
   terminals and impedance walls. See
   :ref:`dgtd-subgrid-ringdown` for closed-cavity energy measurements.
-* ``DGTDSolver(time_integrator="auto")`` selects the local method for
-  each domain. Both LTS methods accept ``lts_levels`` from 1 to 4 and
+* ``DGTDSolver(time_integrator="auto")`` selects LTS-AB3 for a standalone
+  domain and LTS-Verlet for a DGTD subgrid in a single process.
+  Both LTS methods accept ``lts_levels`` from 1 to 4 and
   allow up to four step sizes by default. A standalone model records
   one output interval per eight fine steps at four levels. Subgrid
   output remains synchronized to the Yee host. Use ``TimeWindow(time=...)``

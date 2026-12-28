@@ -295,8 +295,9 @@ material are reported when the model is built.
 
     * Multiple independently identified voltage ports are supported in 3-D
       CPU, CUDA, OpenCL and Metal models, domain-decomposed MPI CPU models,
-      and CPU or CUDA HSG subgrids. The automatic port is not available in 2-D;
-      excitation support and port support are distinct.
+      and :ref:`HSG subgrids <hsg-subgrid-api>` on CPU, CUDA or Metal.
+      In a 2-D Yee model, a voltage source can drive the fields but does
+      not produce automatic port output.
     * Sources inside PML are rejected. Finite-resistance ports support
       dispersive source edges; hard sources on those edges are rejected.
       For repeated finite-resistance port excitations use

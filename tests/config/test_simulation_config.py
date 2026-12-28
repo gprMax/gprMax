@@ -242,11 +242,9 @@ class TestValidation:
         cfg = make_sim_config(subgrid=True, gpu=[0])
         assert cfg.general["solver"] == "cuda"
 
-    @pytest.mark.parametrize("backend", [{"opencl": [0]}, {"metal": [0]}])
-    def test_subgrid_with_unsupported_accelerator_is_rejected(self, make_sim_config, backend):
-        """OpenCL and Metal have no subgrid kernels."""
-        with pytest.raises(ValueError):
-            make_sim_config(subgrid=True, **backend)
+    def test_subgrid_with_opencl_is_rejected(self, make_sim_config):
+        with pytest.raises(ValueError, match="OpenCL"):
+            make_sim_config(subgrid=True, opencl=[0])
 
     @pytest.mark.parametrize(
         "kwargs,reason",
@@ -292,10 +290,10 @@ class TestValidation:
         with pytest.raises(ValueError):
             make_sim_config(gpu=True, opencl=True)
 
-    def test_metal_double_precision_carries_the_reason(self, make_sim_config):
-        """Metal has no double type, so the guard names the alternative."""
-        with pytest.raises(ValueError, match="Metal solver does not support double precision"):
-            make_sim_config(metal=[0], gpu_precision="double")
+    def test_metal_double_precision_uses_shared_hybrid_grid(self, make_sim_config):
+        sim = make_sim_config(metal=[0], gpu_precision="double")
+        assert sim.general["metal_fp64"] and sim.general["solver"] == "cpu"
+        assert sim.general["precision"] == "double"
 
     def test_unknown_device_id_carries_the_reason(self, make_sim_config):
         sim_config = make_sim_config(gpu=[0])

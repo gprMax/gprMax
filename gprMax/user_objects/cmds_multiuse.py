@@ -1795,7 +1795,7 @@ class MagneticDipole(GridUserObject):
 
 class TransmissionLine(GridUserObject):
     """Specifies a one-dimensional transmission line model at an electric
-        field location. The source is supported by the CPU and CUDA solvers.
+        field location. The main Yee grid supports CPU, CUDA, OpenCL and Metal.
 
     Attributes:
         polarisation: string required for polarisation of the source x, y, z.
@@ -1960,7 +1960,7 @@ class MagneticFrillSource(GridUserObject):
         well-established formulation (not a variant of the two-wire line -
         no 1D line, no ABC, no magic timestep). The corrected Hyun feed-cell
         formulation is supported by the CPU, CUDA, OpenCL, and Metal solvers,
-        and by the CPU and CUDA subgrid updaters.
+        and by HSG subgrids on CPU, CUDA and Metal.
 
     Args:
         polarisation: string required for polarisation of the source - x, y,
@@ -3077,9 +3077,10 @@ class EigenmodePort(GridUserObject):
             :class:`gprMax.EigenmodeTrackingConfig` or a mapping of its field names
             to values; omitted fields keep their defaults (default None, all
             defaults).
-        mode_solver: "cpu" (default) or "cuda" for the FDTD or DGTD aperture
+        mode_solver: "cpu" (default), "cuda" or "metal" for the FDTD or DGTD aperture
             eigenproblem. The time stepping backend is selected separately.
             The native CUDA solver uses PyCUDA and the toolkit's cuSPARSE library.
+            Metal uses PyObjC, split-precision complex kernels and CPU residual checks.
         element_order: DGTD aperture order. "auto" uses the smaller of 2 and
             the volume order. "match" uses the volume order for P1 through
             P4. An integer can select any order from 1 through the smaller
@@ -3135,8 +3136,8 @@ class EigenmodePort(GridUserObject):
     )
 
     def __init__(self, **kwargs):
-        if kwargs.get("mode_solver", "cpu") not in ("cpu", "cuda"):
-            raise ValueError("EigenmodePort mode_solver must be 'cpu' or 'cuda'")
+        if kwargs.get("mode_solver", "cpu") not in ("cpu", "cuda", "metal"):
+            raise ValueError("EigenmodePort mode_solver must be 'cpu', 'cuda' or 'metal'")
         if "open_aperture" in kwargs and not isinstance(kwargs["open_aperture"], (bool, np.bool_)):
             raise ValueError("open_aperture must be a boolean")
         if kwargs.get("open_aperture"):

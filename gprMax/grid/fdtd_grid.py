@@ -1759,6 +1759,12 @@ class FDTDGrid:
 
     def initialise_field_arrays(self):
         """Initialise arrays for the electric and magnetic field components."""
+        if config.sim_config.general.get("metal_fp64"):
+            from gprMax.updates.metal64 import Metal64
+
+            self.metal64 = Metal64.standalone(None, config.get_model_config().device["dev"])
+            self.metal64.allocate(self)
+            return
         self.Ex = np.zeros(
             (self.nx + 1, self.ny + 1, self.nz + 1),
             dtype=config.sim_config.dtypes["float_or_double"],

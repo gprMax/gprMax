@@ -115,6 +115,13 @@ def field_products(left, right):
 class ArnoldiBasis:
     """Iterate R S^-1 J without assembling that matrix or its Schur complement."""
 
+    backend = "CUDA"
+
+    @staticmethod
+    def restart_vectors(loads):
+        """Download trial loads only when a restart is needed."""
+        return loads.get().T
+
     def __init__(self, rows, factor):
         from pycuda import gpuarray
 

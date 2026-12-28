@@ -42,7 +42,7 @@ def test_ids_may_repeat_in_independent_scenes(make_sim_config):
     assert cfg.general["subgrid"] is True
 
 
-@pytest.mark.parametrize("backend", [{"opencl": [0]}, {"metal": [0]}, {"mpi": [1, 1, 1]}])
+@pytest.mark.parametrize("backend", [{"opencl": [0]}, {"mpi": [1, 1, 1]}])
 def test_enabled_subgrid_still_rejects_incompatible_backend(make_sim_config, backend):
     with pytest.raises(ValueError):
         make_sim_config(scenes=[scene_with("fine")], subgrid=True, **backend)
@@ -63,3 +63,10 @@ def test_equal_resolution_cuda_subgrid_preserves_requested_precision(make_sim_co
                           gpu=[0], gpu_precision=precision)
     assert cfg.general["solver"] == "cuda"
     assert cfg.general["precision"] == precision
+
+
+@pytest.mark.parametrize("ratio", [1, 3])
+def test_metal_subgrid_preserves_single_precision(make_sim_config, ratio):
+    cfg = make_sim_config(scenes=[scene_with("fine", ratio=ratio)], subgrid=True, metal=[0])
+    assert cfg.general["solver"] == "metal"
+    assert cfg.general["precision"] == "single"

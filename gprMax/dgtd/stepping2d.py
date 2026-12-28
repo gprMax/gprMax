@@ -20,7 +20,9 @@ class _Rows:
         self.bias = backend.zeros(size) if isinstance(backend, OpenMP) else None
         self.inject = self.constraint = None
         mixed = isinstance(backend, OpenMP) and state.dtype == np.float32
-        if mixed:
+        if mixed and hasattr(backend, "mixed_rows"):
+            self.evaluate = backend.mixed_rows(m, state, self.rhs, self.bias)
+        elif mixed or hasattr(backend, "mixed_rows"):
             self.evaluate = backend.matrix(m, state, self.rhs, bias=self.bias)
         elif isinstance(backend, OpenMP):
             if max(m.nnz, *m.shape) > np.iinfo(np.int32).max:
@@ -127,7 +129,8 @@ class PlanarStepper:
                 rows.constraint = self.terminals.bind_stage(backend, rows.rhs, rows.ids)
             if hasattr(backend, "planar_sources"):
                 rows.inject = backend.planar_sources(
-                    system.op, rows.rhs, sources, lines=lines, ids=rows.ids
+                    system.op, rows.rhs, sources, lines=lines, ids=rows.ids,
+                    restriction=system.space.restrict if system.space is not None else None,
                 )
             elif lines and lines.loads:
                 rows.inject = lines.bind(

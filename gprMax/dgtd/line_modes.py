@@ -156,9 +156,9 @@ class LineApertureFEM:
         discrete = np.allclose(self.edges, mirrored, rtol=0, atol=1e-10 * self.length)
         return "Cs", "Cs" if discrete else "C1"
 
-    def _cuda_shift(self, omega, coefficients, loads):
+    def _gpu_shift(self, omega, coefficients, loads):
         """Locate the rightmost beta² branches scaled by the aperture width squared."""
-        from .cuda_port_modes import DIRECT_LIMIT
+        from .port_modes import DIRECT_LIMIT
 
         density, normal, transverse = coefficients.T
         bulk = (omega * self.length) ** 2 * density / transverse
@@ -190,8 +190,8 @@ class LineApertureFEM:
 
     def solve(self, frequency, count, residual_tolerance=1e-7, *, mode_solver="cpu"):
         """Solve for beta at a fixed frequency, with exp(+i omega t - i beta n)."""
-        if mode_solver not in ("cpu", "cuda"):
-            raise ValueError("mode_solver must be 'cpu' or 'cuda'")
+        if mode_solver not in ("cpu", "cuda", "metal"):
+            raise ValueError("mode_solver must be 'cpu', 'cuda' or 'metal'")
         if count < 1 or count > len(self.free):
             raise ValueError("Refine the line aperture for the requested mode count")
         if not np.isfinite(frequency) or frequency <= 0:
@@ -202,7 +202,7 @@ class LineApertureFEM:
         density, normal, transverse = coefficients.T
 
         def assemble(local):
-            if mode_solver == "cuda":
+            if mode_solver in ("cuda", "metal"):
                 rows = np.broadcast_to(self.nodes[:, :, None], local.shape).ravel()
                 columns = np.broadcast_to(self.nodes[:, None, :], local.shape).ravel()
                 matrix = sparse.csr_matrix(
@@ -229,11 +229,11 @@ class LineApertureFEM:
                 load = -1j * omega * (1 / z if self.tm else z)
                 a[index, index] += load
                 loads[index] = load
-        if mode_solver == "cuda":
-            from .cuda_port_modes import solve_port_modes
+        if mode_solver in ("cuda", "metal"):
+            from .port_modes import port_solver
 
-            center, half_loss = self._cuda_shift(omega, coefficients, loads)
-            values, vectors = solve_port_modes(
+            center, half_loss = self._gpu_shift(omega, coefficients, loads)
+            values, vectors = port_solver(mode_solver)(
                 a * self.length**2, b, len(self.free), center,
                 count, residual_tolerance, half_loss,
             )
@@ -306,7 +306,7 @@ class LineApertureFEM:
     def track(self, previous, current, *, mode_solver="cpu"):
         """Associate scalar profiles by physical overlap and align their complex phase."""
         a, b = ((f.electric if self.tm else f.magnetic) for f in (previous, current))
-        if mode_solver == "cuda":
+        if mode_solver in ("cuda", "metal"):
             weighted = np.einsum("eqr,ner->neq", self.mass, b)
             dot = field_products(
                 a.reshape(len(a), -1).T, weighted.reshape(len(b), -1).T, mode_solver

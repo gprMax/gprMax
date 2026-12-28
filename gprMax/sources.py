@@ -220,14 +220,10 @@ def initialise_eigenmode_ports(grid):
     ports = [*grid.eigenmodesources, *grid.eigenmodereceivers]
     if not ports:
         return
-    if any(getattr(port, "aperture_solver", "cpu") == "cuda" for port in ports):
-        # Modal setup precedes time stepping. Share one temporary context
-        # across ports, including adaptive retries and verification solves.
-        from gprMax.dgtd.cuda_port_modes import _runtime_context
+    from gprMax.dgtd.port_modes import solver_context
 
-        with _runtime_context():
-            return _initialise_port_banks(grid, ports)
-    _initialise_port_banks(grid, ports)
+    with solver_context(getattr(port, "aperture_solver", "cpu") for port in ports):
+        _initialise_port_banks(grid, ports)
 
 
 def _initialise_port_banks(grid, ports):

@@ -394,7 +394,7 @@ def _compact_trace_pairs(op, strides, groups):
 
 
 def _compact_tiers(op, strides):
-    """Index equal-sized, contiguous chunks for the existing CUDA tier kernels."""
+    """Index equal-sized, contiguous chunks for the GPU tier kernels."""
     # Merge runs of adjacent cells on the same clock. Global AB3 then
     # needs just one index regardless of degree or mesh size.
     starts = np.r_[0, np.flatnonzero(strides[1:] != strides[:-1]) + 1]
@@ -534,7 +534,7 @@ class ABStepper:
             if compact is not None:
                 self.tier_bytes += ids.nbytes
                 if donor < receiver:
-                    self.register_bytes += ids.size * np.dtype(np.float64).itemsize
+                    self.register_bytes += ids.size * state.dtype.itemsize
             indices = backend.buffer(ids)
             if donor > receiver:
                 ratio = donor // receiver

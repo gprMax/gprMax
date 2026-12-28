@@ -16,34 +16,57 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 GUIDES = ROOT / "docs" / "source"
-ASCANS = {
-    "DGTD": "../../examples/dgtd/buried_cylinder/run.py",
-    "DGTD_subgrid": "../../examples/dgtd_subgrid/buried_targets/run.py",
-}
 
 
-def _run_guide_block(guide, section, tmp_path, index=0):
+def _guide_block(guide, section, index=0, *, language="python"):
     source = (GUIDES / f"{guide}.rst").read_text(encoding="utf-8")
     if section:
         source = source.split(f".. _{section}:", 1)[1]
     blocks = re.findall(
-        r"^\.\. (code-block:: python|literalinclude:: .+)\n((?:[ \t]+.*\n|\n)*)", source, re.M
+        rf"^\.\. (code-block:: {language}|literalinclude:: .+)\n((?:[ \t]+.*\n|\n)*)", source, re.M
     )
     assert len(blocks) > index, f"Missing program in {guide} {section or ''}"
     directive, body = blocks[index]
-    assert directive == "code-block:: python" and body.strip()
-    code = dedent(body).strip() + "\n"
-    if section is None and guide in ASCANS and index == 0:
-        # Readers can copy the script from the RST itself. Keep it identical
-        # to the packaged example, but always execute the text in the guide.
-        assert code == (GUIDES / ASCANS[guide]).read_text(encoding="utf-8")
+    assert directive == f"code-block:: {language}" and body.strip()
+    return dedent(body).strip() + "\n"
+
+
+@pytest.mark.parametrize(
+    "guide", ["impedance_surfaces", "eigenmode_port", "eigenmode_tracking", "DGTD", "DGTD_subgrid"]
+)
+def test_starter_download_matches_first_program(guide):
+    source = (GUIDES / f"{guide}.rst").read_text(encoding="utf-8")
+    intro = source.split(".. code-block:: python", 1)[0]
+    link = re.search(r":download:`([^<>]+\.py) <([^<>]+\.py)>`", intro)
+    assert link, f"Missing starter download in {guide}"
+    script = GUIDES / link[2]
+    assert script.name == link[1]
+    assert script.read_text(encoding="utf-8") == _guide_block(guide, None)
+
+
+def _apply_guide_diff(code, section, index, *, guide="DGTD_migration", reverse=False):
+    """Apply the guide's changed lines, checking each removed block occurs exactly once."""
+    changes = _guide_block(guide, section, index, language="diff")
+    for group in changes.strip().split("\n\n"):
+        lines = group.splitlines()
+        assert all(line.startswith(("- ", "+ ")) for line in lines)
+        old = "".join(line[2:] + "\n" for line in lines if line.startswith("- "))
+        new = "".join(line[2:] + "\n" for line in lines if line.startswith("+ "))
+        if reverse:
+            old, new = new, old
+        assert old and code.count(old) == 1, f"Unmatched change in {section}: {old}"
+        code = code.replace(old, new)
+    return code
+
+
+def _run_program(code, tmp_path):
     local_packages = {"examples", "tests", "testing"}
     for node in ast.walk(ast.parse(code)):
         if isinstance(node, ast.ImportFrom):
             assert (node.module or "").split(".")[0] not in local_packages
         if isinstance(node, ast.Import):
             assert all(alias.name.split(".")[0] not in local_packages for alias in node.names)
-    script = tmp_path / f"block_{index}.py"
+    script = tmp_path / "block.py"
     script.write_text(code, encoding="utf-8")
     # Use this checkout even when another editable installation exists.
     env = os.environ.copy()
@@ -66,30 +89,33 @@ def _run_guide_block(guide, section, tmp_path, index=0):
         ("DGTD_subgrid", None, ["targets.h5"]),
         ("DGTD_subgrid", "dgtd-scan", ["survey.dgtd.scan.json"]),
         ("DGTD_API_reference", None, []),
-        ("DGTD_migration", None, ["cells.vtkhdf", "dgtd.dgtd.vtkhdf", "coupled.dgtd.vtkhdf"]),
-        pytest.param(
-            "DGTD_migration",
-            "solver-shared-model",
-            ["yee.h5", "dgtd.h5", "coarse_yee.h5", "coarse_dgtd.h5"],
-            marks=pytest.mark.slow,
-        ),
     ],
 )
 def test_first_program_is_self_contained(guide, section, outputs, tmp_path):
     if guide.lower().startswith("dgtd"):
         pytest.importorskip("gmsh")
-    result = _run_guide_block(guide, section, tmp_path)
+    code = _guide_block(guide, section)
+    result = _run_program(code, tmp_path)
+    if guide == "impedance_surfaces":
+        _run_program(_apply_guide_diff(code, section, 0, guide=guide), tmp_path)
+        comparison = _run_program(_guide_block(guide, section, 1), tmp_path)
+        assert "Peak change (V/m)" in comparison.stdout
+    if guide == "eigenmode_tracking":
+        diagnostics = _run_program(_guide_block(guide, section, 1), tmp_path)
+        assert diagnostics.stdout.count("All numerical checks passed True") == 2
+        assert diagnostics.stdout.count("Unresolved intervals 0") == 2
     if guide == "DGTD_API_reference":
         assert "geometry_order=3" in result.stdout
         assert "field_order=3" in result.stdout
     for name in outputs:
         assert (tmp_path / name).stat().st_size > 0
-    if section is None and guide in ASCANS:
+    if section is None and guide in ("DGTD", "DGTD_subgrid"):
         with h5py.File(tmp_path / outputs[0]) as out:
             _check_ascan(out, coupled=guide == "DGTD_subgrid")
         # The mesh and trace plot needs only the HDF5 file from the first block.
-        _run_guide_block(guide, section, tmp_path, index=1)
+        _run_program(_guide_block(guide, section, index=1), tmp_path)
     if guide == "eigenmode_port":
+        _run_program(_guide_block(guide, section, 1), tmp_path)
         with h5py.File(tmp_path / "straight_waveguide.h5") as out:
             shape = tuple(out.attrs["nx_ny_nz"])
             assert len(out["rxs"]) == 3
@@ -105,21 +131,81 @@ def test_first_program_is_self_contained(guide, section, outputs, tmp_path):
         shots = json.loads((tmp_path / outputs[0]).read_text())["shots"]
         assert [shot["clear_rows"] for shot in shots] == [4, 3, 2]
         assert [shot["profile"] for shot in shots] == ["broadband", "compact", "none"]
-    if guide == "DGTD_migration" and section is None:
-        with h5py.File(tmp_path / "cells.vtkhdf") as cells:
-            assert cells["VTKHDF/CellData/Material"].shape == (1, 30, 40)
-        for filename, size in [("dgtd.dgtd.vtkhdf", [0.16, 0.12]), ("coupled.dgtd.vtkhdf", [0.064, 0.064])]:
-            with h5py.File(tmp_path / filename) as mesh:
-                np.testing.assert_allclose(np.ptp(mesh["VTKHDF/Points"][:, :2], axis=0), size)
-        with h5py.File(tmp_path / "coupled.dgtd.vtkhdf") as patch:
-            data = patch["VTKHDF/FieldData"]
-            np.testing.assert_array_equal(data["yee_subgrid_lower"][:].ravel(), [12, 7, 0])
-            np.testing.assert_array_equal(data["yee_subgrid_upper"][:].ravel(), [28, 23, 1])
-    if section == "solver-shared-model":
-        coarse = _probe_difference(tmp_path, "coarse_")
-        fine = _probe_difference(tmp_path, "")
-        # Compare physical probe traces over a common time interval, not indices.
-        assert 0 <= fine < 0.005 and fine < 0.7 * coarse
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+def test_migration_free_space(tmp_path):
+    pytest.importorskip("gmsh")
+    section = "solver-shared-model"
+    yee = _guide_block("DGTD_migration", section)
+    dgtd = _apply_guide_diff(yee, section, 0)
+    compare = _guide_block("DGTD_migration", section, 1)
+    for code in (yee, dgtd, compare):
+        _run_program(code, tmp_path)
+    for code in (yee, dgtd):
+        _run_program(_apply_guide_diff(code, section, 1), tmp_path)
+    _run_program(_apply_guide_diff(compare, section, 2), tmp_path)
+    coarse = _probe_difference(tmp_path, "coarse_")
+    fine = _probe_difference(tmp_path, "")
+    assert 0 <= fine < 0.005 and fine < 0.7 * coarse
+
+
+@pytest.mark.integration
+def test_migration_mesh_previews(tmp_path):
+    pytest.importorskip("gmsh")
+    section = "solver-migration"
+    yee = _guide_block("DGTD_migration", section)
+    for code in (yee, _apply_guide_diff(yee, section, 0), _apply_guide_diff(yee, section, 1)):
+        preview = code.replace("geometry_only=False", "geometry_only=True")
+        _run_program(preview.replace("geometry_order=2", "geometry_order=1"), tmp_path)
+    assert not list(tmp_path.glob("*.h5"))
+    with h5py.File(tmp_path / "cells.vtkhdf") as cells:
+        assert cells["VTKHDF/CellData/Material"].shape == (1, 30, 40)
+    for filename, size in [("dgtd.dgtd.vtkhdf", [0.16, 0.12]), ("coupled.dgtd.vtkhdf", [0.064, 0.064])]:
+        with h5py.File(tmp_path / filename) as mesh:
+            np.testing.assert_allclose(np.ptp(mesh["VTKHDF/Points"][:, :2], axis=0), size)
+    with h5py.File(tmp_path / "coupled.dgtd.vtkhdf") as patch:
+        data = patch["VTKHDF/FieldData"]
+        np.testing.assert_array_equal(data["yee_subgrid_lower"][:].ravel(), [12, 7, 0])
+        np.testing.assert_array_equal(data["yee_subgrid_upper"][:].ravel(), [28, 23, 1])
+
+
+@pytest.mark.integration
+def test_migrate_yee_cylinder(tmp_path):
+    pytest.importorskip("gmsh")
+    section = "solver-migration"
+    yee = _guide_block("DGTD_migration", section)
+    dgtd = _apply_guide_diff(yee, section, 0)
+    coupled = _apply_guide_diff(yee, section, 1)
+    for script in (yee, dgtd, coupled):
+        _run_program(script, tmp_path)
+
+    _run_program(_apply_guide_diff(yee, section, 2), tmp_path)
+    _run_program(_apply_guide_diff(coupled, section, 3), tmp_path)
+    _run_program(_guide_block("DGTD_migration", section, 1), tmp_path)
+
+    for index, code in enumerate((dgtd, coupled)):
+        assert _apply_guide_diff(code, section, index, reverse=True) == yee
+    _run_program(_apply_guide_diff(yee, section, 4), tmp_path)
+    _run_program(_guide_block("DGTD_migration", section, 2), tmp_path)
+
+    traces = {}
+    for name in ("fdtd", "dgtd", "yee_empty", "coupled_empty", "coupled", "yee_restored"):
+        with h5py.File(tmp_path / f"{name}.h5") as out:
+            trace = out["rxs/rx1/Ez"][:]
+            assert np.isfinite(trace).all() and np.any(trace)
+            traces[name] = trace
+            if name in ("fdtd", "yee_empty", "yee_restored"):
+                assert "dgtd" not in out
+            else:
+                settings = out["dgtd"].attrs
+                assert settings["order"] == 2
+                assert settings["time_integrator"] == ("lts-ab3" if name == "dgtd" else "lts-verlet")
+    # The PEC cylinder attenuates the transmitted pulse in both setups.
+    for target, control in (("fdtd", "yee_empty"), ("coupled", "coupled_empty")):
+        assert np.max(np.abs(traces[target])) < np.max(np.abs(traces[control]))
+    np.testing.assert_allclose(traces["yee_restored"], traces["fdtd"])
 
 
 def test_recorded_echo_errors_and_timings():

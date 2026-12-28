@@ -11,15 +11,17 @@ can exchange rank, and two independent polarizations can have the same
 propagation constant. You can check how the tracker resolved either
 case using the saved fields and diagnostics.
 
-See :doc:`eigenmode_port` for placing and exciting ports, and
+This guide covers **Yee FDTD ports**. Start with the two-mode run below
+to inspect a driven port, or use the :ref:`undriven galleries
+<tracked-mode-gallery>` to compare field patterns without time stepping.
+See :doc:`eigenmode_port` for port placement and excitation and
 :doc:`eigenmode_tracking_theory` for the mathematical tests.
 
-For large apertures, set ``mode_solver="cuda"`` on each port to accelerate
-the initial solves, inserted midpoints and verification solves. The Yee
-tracker also computes large matrices of field overlaps on the GPU.
-Small products and branch assignment stay on the CPU. The same tracking
-tolerances and requested output frequencies apply to both solvers.
-See :ref:`eigenmode-port-cuda`.
+For :ref:`native DGTD ports <dgtd-eigenmode-port>`, the finite-element
+solver starts at the lowest frequency and solves at every measurement
+frequency. It can add intermediate solves to follow a mode. The midpoint
+interpolation test, legacy tracking and the HDF5 ``mode_tracking`` group
+described here apply only to Yee ports.
 
 .. contents:: On this page
    :local:
@@ -34,38 +36,58 @@ One has a single transverse lobe and the other has two. The third
 cuts on near 11.25 GHz. This closed guide gives a baseline before
 tackling a crossing or a degenerate pair.
 
-Run this complete FDTD script with gprMax installed. It monitors two
-modes at each port and excites only the first at port 1. The frequency
-band selects the output samples. The tracker can solve at additional
-frequencies to follow the shapes between samples.
+This FDTD model monitors two modes at each port and excites only the
+first at port 1. The frequency band selects the output samples. The
+tracker can solve at additional frequencies to follow the shapes
+between samples.
+
 The two PEC walls end at the matched planes. Each end has 30 mm of
 air before the main-grid PML. Setting ``matched=True`` creates both
 auxiliary terminations and places the launch in the first one.
+
+Save the block below as ``track_two_modes.py`` or download
+:download:`track_two_modes.py <../../examples/features/eigenmode_tracking/track_two_modes.py>`.
+Run ``python track_two_modes.py`` in a writable directory with gprMax
+installed. The tracking diagnostics are in ``tracked.h5``.
 
 .. code-block:: python
 
    from math import inf
    import gprMax as g
+
+   scene = g.Scene()
+   scene.add(g.Domain(p1=(0.160, 0.064, inf)))
+   scene.add(g.DomainMode("TM"))
+   scene.add(g.Discretisation(p1=(0.001,) * 3))
+   scene.add(g.PMLThickness(thickness=(10, 5, 0, 10, 5, 0)))
+   scene.add(g.TimeWindow(time=5e-9))
+
+   # Leave a 40 mm air gap between the two conducting walls.
+   scene.add(g.Box(p1=(0.040, 0.010, 0), p2=(0.120, 0.012, inf), material_id="pec"))
+   scene.add(g.Box(p1=(0.040, 0.052, 0), p2=(0.120, 0.054, inf), material_id="pec"))
+
+   scene.add(g.EigenmodeBand(id="band", fmin=9e9, fmax=10e9, points=11))
+   scene.add(g.EigenmodePort(
+       port=1, p1=(0.040, 0.012, 0), p2=(0.040, 0.052, inf),
+       direction="+", modes=(1, 2), tracking="auto", anchors="auto",
+       matched=True, plot_fields=False,
+   ))
+   scene.add(g.EigenmodePort(
+       port=2, p1=(0.120, 0.012, 0), p2=(0.120, 0.052, inf),
+       direction="-", modes=(1, 2), tracking="auto", anchors="auto",
+       matched=True, plot_fields=False,
+   ))
+   scene.add(g.EigenmodeExcitation(port=1, mode=1, waveform="auto"))
+
+   g.run(scenes=[scene], outputfile="tracked")
+
+**Check the tracked modes.** Run this block beside ``tracked.h5`` to
+inspect the two modes at each port.
+
+.. code-block:: python
+
    import h5py
    import numpy as np
-
-   s = g.Scene()
-   s.add(g.Domain(p1=(0.160, 0.064, inf)))
-   s.add(g.DomainMode("TM"))
-   s.add(g.Discretisation(p1=(0.001,) * 3))
-   s.add(g.PMLThickness(thickness=(10, 5, 0, 10, 5, 0)))
-   s.add(g.TimeWindow(time=5e-9))
-   for y in (0.010, 0.052):
-       s.add(g.Box(p1=(0.040, y, 0), p2=(0.120, y + 0.002, inf), material_id="pec"))
-   s.add(g.EigenmodeBand(id="band", fmin=9e9, fmax=10e9, points=11))
-   for port, x, direction in [(1, 0.040, "+"), (2, 0.120, "-")]:
-       s.add(g.EigenmodePort(
-           port=port, p1=(x, 0.012, 0), p2=(x, 0.052, inf),
-           direction=direction, modes=(1, 2), tracking="auto", anchors="auto",
-           matched=True, plot_fields=False,
-       ))
-   s.add(g.EigenmodeExcitation(port=1, mode=1, waveform="auto"))
-   g.run(scenes=[s], outputfile="tracked", hide_progress_bars=True)
 
    with h5py.File("tracked.h5", "r") as out:
        for name in ("port1", "port2"):
@@ -93,6 +115,10 @@ auxiliary terminations and places the launch in the first one.
 A CPU run produced 16 solved frequencies for 11 requested output bins,
 two valid columns, minimum overlaps above 0.998 and no unresolved
 intervals at either port. The anchor count can change with refinement.
+To identify the frequency of a particular row, read the port's
+``CandidateAnchorFrequencies`` attribute. The ``frequency`` dataset holds
+the 11 measurement frequencies. See :ref:`tracking-hdf5-results` for
+the full paths and :ref:`tracking-warnings` if a check fails.
 
 **Try one change.** Set ``plot_fields=True`` on both ports and check the
 one- and two-lobe patterns. To test resolution, halve the cell size
@@ -114,12 +140,13 @@ frequencies were chosen automatically or supplied explicitly.
    :width: 100%
    :alt: Tracking workflow from independent solves through association and basis selection to a checked field bank.
 
-   Association establishes continuity; basis selection supplies reproducible
-   E/H fields for interpolation. Extra candidates and midpoint solves help
-   resolve ambiguous matches.
+   The tracker first matches channels across frequencies, then chooses
+   electric and magnetic fields for interpolation. Extra candidates and
+   midpoint solves help resolve ambiguous matches.
 
 The mode number you request identifies a channel at the anchor nearest
-the band centre. With automatic tracking, gprMax follows that channel
+the band centre. If two anchors are equally close, the lower frequency
+is the reference. With automatic tracking, gprMax follows that channel
 towards both band edges. If two modes share a propagation constant, their
 individual field plots can rotate from one solve to the next. The tracker
 first follows the pair as a whole and then chooses fields for its channels.
@@ -132,7 +159,7 @@ Both kinds of refinement draw on the same solve budget. See
 :ref:`tracking-midpoint-theory` for the residual and stopping rules.
 
 The candidate-cluster gap and the mixing tolerance serve different purposes.
-``cluster_gap`` searches for nearby branches; the stricter eigenvalue-spread
+``cluster_gap`` searches for nearby branches. The stricter eigenvalue-spread
 and residual checks decide whether their fields may be combined. Increasing
 ``cluster_gap`` alone does not enable approximate mixing of split modes.
 
@@ -141,12 +168,20 @@ and residual checks decide whether their fields may be combined. Increasing
 Configure tracking and verification
 ===================================
 
-The following snippets use ``import gprMax`` and an existing ``scene``.
-Pass these arguments to ``gprMax.EigenmodePort`` along with the
+The following snippets use ``import gprMax as g`` and an existing ``scene``.
+Pass these arguments to ``g.EigenmodePort`` along with the
 :ref:`port geometry and direction <eigenmode-aperture-settings>`.
-Start with the defaults. If a field changes when you enlarge the
-aperture, check the :ref:`window and mesh <tracking-open-guide>` before
-adjusting numerical tolerances.
+Start with the defaults. Choose the control that corresponds to the
+question you need to answer.
+
+* **Which frequencies appear in my results?** Set the measurement
+  frequencies on ``EigenmodeBand``. Use ``anchors`` on each port to
+  choose where to solve for its fields.
+* **Does the same mode keep its label?** Leave ``tracking="auto"`` on
+  and check the overlaps and unresolved intervals.
+* **Does the field depend on the mesh or the aperture?** Request
+  ``verification="full"`` and check the :ref:`window and mesh
+  <tracking-open-guide>` before adjusting numerical tolerances.
 
 .. list-table:: Port arguments used by tracking
    :header-rows: 1
@@ -158,7 +193,7 @@ adjusting numerical tolerances.
      - Use
    * - ``modes``
      - Required
-     - Public channel indices, or a positive integer count. With automatic tracking these labels refer to the anchor nearest the band centre, then follow the matched fields. Internal partners do not add public channels.
+     - ``modes=2`` requests modes 1 and 2. Use ``modes=(2,)`` to request only mode 2. Internal partners do not add public channels.
    * - ``anchors``
      - ``"auto"``
      - Initial solve frequencies in Hz. One positive frequency fixes the basis. With an increasing sequence or automatic selection, the tracker can insert solves to resolve ambiguous assignments or interpolation errors.
@@ -167,7 +202,10 @@ adjusting numerical tolerances.
      - Follow fields through rank changes, detect degenerate groups and refine ambiguous intervals. Use ``"legacy"`` for solver ordering and manual groups. A ``degenerate`` declaration with no tracking option retains legacy behaviour.
    * - ``verification``
      - ``"fast"``
-     - With automatic tracking, ``"full"`` requests finer-grid and open-window comparisons where available; ``"fast"`` checks residuals and edge fields without those extra solves.
+     - With automatic tracking, ``"fast"`` checks residuals and edge fields. Use ``"full"`` to request a finer mesh and, for open guides, larger windows where available.
+   * - ``mode_solver``
+     - ``"cpu"``
+     - Choose ``"cuda"`` or ``"metal"`` for the :ref:`aperture solves <eigenmode-port-cuda>`, including adaptive and verification solves. Select the time-stepping device separately in ``g.run``.
    * - ``tracking_config``
      - ``None``
      - An ``EigenmodeTrackingConfig`` instance or mapping overriding the numerical controls in the next table. Omitted fields keep their defaults.
@@ -181,8 +219,9 @@ adjusting numerical tolerances.
      - ``None``
      - ``True`` writes dispersion and modal-field plots in all runs; ``False`` suppresses them; ``None`` writes them in geometry-only runs.
 
-Use the Python API to prescribe polarization vectors. Keep the same basis
-convention at both ports when comparing channel coefficients.
+Keep the same polarization convention at both ports when comparing
+channel coefficients. The :ref:`polarization examples
+<tracking-polarization-examples>` show Python and hash input.
 
 .. _eigenmode-tracking-controls:
 
@@ -191,7 +230,7 @@ Advanced thresholds and limits
 
 Most users can leave these settings at their defaults. Inspect the fields and
 geometry before relaxing a threshold to suppress a warning. Pass
-``tracking_config=gprMax.EigenmodeTrackingConfig(...)`` or a mapping to
+``tracking_config=g.EigenmodeTrackingConfig(...)`` or a mapping to
 override individual defaults. Thresholds are dimensionless. Integer controls
 count candidates, refinement steps or additional solves. Automatic tracking
 uses the full configuration.
@@ -248,18 +287,18 @@ Thresholds must be finite and in ``(0, 1]``; ``extra_candidates`` and
      - Maximum adaptive refinement steps for resolving identity or interpolation; ``0`` disables these extra frequency solves.
    * - ``min_relative_step``
      - ``1e-5``
-     - Stop refining an interval when its width divided by its midpoint frequency reaches this threshold.
+     - Stop refining an interval when its width divided by the larger of its midpoint frequency and 1 Hz is at or below this threshold.
    * - ``max_solves``
      - ``200``
      - Budget for additional adaptive and verification solves per port. Required primary anchors are retained independently of this budget.
 
-To check interpolation without adding solves for high residuals, pass the
-following configuration to the port.
+To check interpolation without adding solves for high residuals, add
+one argument to the first ``EigenmodePort`` call in the two-mode example.
+The second port keeps its default refinement policy.
 
-.. code-block:: python
+.. code-block:: diff
 
-   tracking_config = gprMax.EigenmodeTrackingConfig(midpoint_refinement=False)
-   # Pass tracking_config=tracking_config to EigenmodePort.
+   +     tracking_config=g.EigenmodeTrackingConfig(midpoint_refinement=False),
 
 Set ``midpoint_tolerance`` to override the threshold for both warnings and
 refinement.
@@ -267,16 +306,16 @@ refinement.
 Compared with released 4.0.1, the general residual default increases from
 ``1e-8`` to ``1e-7``. Mixed-mode acceptance now uses this setting instead of
 the previous fixed ``1e-9`` limit, including legacy degenerate groups. Set
-``residual_tolerance=1e-9`` to retain that mixed-mode limit; this also tightens
+``residual_tolerance=1e-9`` to retain that mixed-mode limit. This also tightens
 the other residual checks. See :ref:`tracking-reconstructed-maxwell`
 for the additional tests on mixed and interpolated fields.
 
-The equivalent hash options use the field names directly, without a
-``tracking_config`` prefix:
+In hash input, use the field names directly. The following line sets the
+same refinement option on the first port.
 
 .. code-block:: none
 
-   #eigenmode_port: 1 0.03 0.005 0 0.03 0.095 inf + 1,2 auto y matched=true midpoint_refinement=false
+   #eigenmode_port: 1 0.040 0.012 0 0.040 0.052 inf + 1,2 auto n matched=true midpoint_refinement=false
 
 Recognize crossings, degeneracy and aperture truncation
 =======================================================
@@ -454,6 +493,8 @@ For the equations and acceptance checks, see
 :ref:`tracking-independent-separation-theory`,
 :ref:`tracking-symmetry-theory` and :ref:`tracking-unresolved-transport-theory`.
 
+.. _tracking-polarization-examples:
+
 Physically labeled degenerate modes
 -----------------------------------
 
@@ -523,12 +564,12 @@ For circular TE11 propagating along z, assign the channels once:
 
 .. code-block:: python
 
-   scene.add(gprMax.EigenmodePort(
+   scene.add(g.EigenmodePort(
        port=1, p1=(0, 0, 0.02), p2=(0.05, 0.05, 0.02), direction="+",
        modes=(1, 2), anchors="auto", tracking="auto", matched=True,
        mode_polarizations="y",  # The partner is automatically -x.
    ))
-   scene.add(gprMax.EigenmodeExcitation(port=1, mode=1, waveform="auto"))
+   scene.add(g.EigenmodeExcitation(port=1, mode=1, waveform="auto"))
 
 Here mode 1 is vertically polarized (global y); changing only ``mode=1`` to
 ``mode=2`` launches horizontal polarization (global -x). Reversing propagation
@@ -692,14 +733,13 @@ The diagnostic names below are relative to either port group.
 The :ref:`tracking diagnostic reference <tracking-dataset-reference>` lists the
 datasets, transforms and rejection records for each stage.
 
-Numbered diagnostic groups such as ``mode_separation/1`` identify records,
-not public mode 1. Read their ``ParentModes``, ``ModeIndices``, or ``Blocks``
-attributes to find the affected channels. Public mode labels are one-based;
-``anchor0`` is the first anchor. Diagnostic arrays can include internally
-solved partners as well as requested channels. Optional groups appear only
-when the corresponding stage has records; absence by itself does not mean
-that a run failed. JSON-valued attributes are read through ``group.attrs``,
-not as HDF5 datasets.
+**Find the right channel.** A group such as ``mode_separation/1`` holds
+the first diagnostic record. Read its ``ParentModes``, ``ModeIndices`` or
+``Blocks`` attributes to find the affected channels. Public mode labels
+start at one. Anchor indices start at zero. Diagnostic arrays can include
+internally solved partners as well as requested channels. Optional groups
+appear only when the corresponding stage has records. Read JSON-valued
+attributes through ``group.attrs``.
 
 The main ``mode_tracking/candidate_indices`` array maps tracked channels to
 zero-based solver slots after recovery. The indices inside a
@@ -719,7 +759,7 @@ Neither array assigns analytical mode names.
      - Each component stores ``values`` in anchor, mode, u, v order, plus its own ``u`` and ``v`` coordinates for the staggered grid. These are modal profiles, not driven FDTD fields or S-parameters.
    * - Simulation output: ``/eigenmode_ports/port1``
      - ``frequency``, ``incident``, ``outgoing``, and ``S`` when available; solve frequencies and mode labels are in ``CandidateAnchorFrequencies`` and ``ModeIndices`` attributes, with ``anchor_complex_neff`` as a dataset.
-     - Measurement frequencies differ from solve anchors. Use ``coefficient_valid`` for modal coefficients and ``power_wave_valid`` for power waves; use the corresponding ``*_S`` masks for S-parameters.
+     - The measurement frequencies can differ from solve anchors. Check ``coefficient_valid`` and ``power_wave_valid`` for the waves. For ``S``, check ``coefficient_valid_S`` and ``power_wave_valid_S``.
 
 A smooth dispersion curve or an empty ``unresolved_interval_modes`` array
 does not establish that every degenerate block has a unique physical basis.
@@ -727,6 +767,8 @@ Inspect ``mode_separation``, ``symmetry_subspaces``, and
 ``unresolved_transport`` for that question. For valid S-parameters, also
 require their validity masks and finite complex values. The detailed schema
 and transform conventions are in :ref:`tracking-hdf5-theory`.
+
+.. _tracking-warnings:
 
 Responding to tracking warnings
 -------------------------------
@@ -763,8 +805,9 @@ to change the window, the frequency sampling or the underlying solve.
      - The interpolated fields satisfy the discrete equations poorly at an
        interval midpoint.
      - At a refinement limit, automatic anchors keep the tracked profiles
-       and warn for finite residuals. Check the final interval tolerances,
-       add anchors in that interval and compare the scattering results.
+       and warn for finite residuals. With refinement enabled, multiple
+       explicit anchors raise an error if the interval remains unresolved.
+       Add anchors in that interval and compare the scattering results.
    * - Failed numerical solution
      - Fields that fail the equation checks, contain nonfinite values, or
        cannot be reconstructed or aligned reliably cannot supply a profile.
@@ -826,7 +869,7 @@ eight-cell domain PML. Each matched port has its own absorber.
 
    z1, z2 = 0.024, 0.064
    for port, z, direction in ((1, z1, "+"), (2, z2, "-")):
-       scene.add(gprMax.EigenmodePort(
+       scene.add(g.EigenmodePort(
            port=port, p1=(0.001, 0.001, z), p2=(0.015, 0.015, z),
            direction=direction, modes=(1, 2), anchors="auto",
            matched=True, plot_fields=True,
@@ -945,7 +988,7 @@ exact continuum boundary requires a separate mesh study. :download:`Recorded mea
 Undriven field galleries
 ========================
 
-The scripts under ``examples/features/eigenmode_tracking`` export
+The numbered galleries under ``examples/features/eigenmode_tracking`` export
 native electric and magnetic fields and effective indices in a
 geometry-only run. These models have no excitation or S-parameters.
 Gallery numbers refer to that directory, separately from the driven

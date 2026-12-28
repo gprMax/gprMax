@@ -5,10 +5,13 @@ Theory of the Yee–DGTD interface
 At the boundary of a DGTD subgrid, Ampère's law couples the shared
 electric samples to the adjacent exterior Yee magnetic samples and
 the DG magnetic trace. These interface samples advance on the fine
-clock. The DG elements can use several local time steps. The rest of
-the Yee grid advances on the host clock. The :doc:`DGTD_subgrid` guide describes
-the geometry and the :doc:`DGTD_theory` chapter defines the nodal
-element operators.
+clock. The rest of the Yee grid advances on the host clock.
+
+The :ref:`two-target example <dgtd-targets>` uses the default
+``"lts-verlet"`` integrator. The shared edges take the finest step,
+while interior elements can take larger steps. With ``"verlet"`` the
+whole subgrid uses the same fine step. See :ref:`dgtd-subgrid-integrator`
+for the controls and :doc:`DGTD_theory` for the nodal element operators.
 
 .. contents:: On this page
    :local:
@@ -204,7 +207,9 @@ Local steps inside the subgrid
 --------------------------------
 
 With ``"lts-verlet"``, partition the fast curl by its electric columns.
-Group :math:`s\in\{1,2,4,8\}` uses step :math:`sh`. The first group
+Group :math:`s\in\{1,2,4,8\}` uses step :math:`sh`. The setting
+``lts_levels`` limits the number of groups to between one and four.
+Each local step must fit within a Yee half step. The first group
 includes the shared Yee edges. Each group updates magnetic rows in its
 own elements and across their faces. The shared edge columns also update
 all boundary magnetic rows. The reverse update uses the matching rows

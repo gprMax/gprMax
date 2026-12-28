@@ -450,11 +450,13 @@ See :doc:`impedance_surfaces` for model selection, geometry, and troubleshooting
     a zero-thickness ``#triangle`` or a ``#cylindrical_sector`` with equal
     extents. Keep a cell on both sides. Keep sheets and diagonal volume
     contacts outside PML slabs and modal windows. Lines, directional
-    assignments, MPI domain decomposition, subgrids, OpenCL and thin wires
-    are unsupported for FDTD impedance boundaries.
+    assignments, MPI domain decomposition, HSG subgrids, OpenCL and thin
+    wires are unsupported for FDTD impedance boundaries. For a fitted
+    wall in a DGTD subgrid, see :doc:`DGTD_subgrid`.
     PEC/PMC symmetry contacts and supported dispersive retained dielectrics
-    are described in :doc:`impedance_surfaces`. Axial discrete plane waves
-    are unsupported. A homogeneous vector/angle plane wave is allowed only
+    are described in :doc:`impedance_surfaces`. An axial discrete plane
+    wave cannot be used with a Yee impedance wall. A homogeneous
+    vector/angle plane wave is allowed only
     when the complete impedance boundary lies strictly inside its TFSF box.
     In 2-D this clearance applies to the two in-plane axes.
     The common-metal presets describe thick, homogeneous bulk metal in the
@@ -471,9 +473,9 @@ See :doc:`impedance_surfaces` for model selection, geometry, and troubleshooting
     symmetry plane can retain live SIBC rows on that edge. The FDFD
     operator uses the exact time-discrete ADE response and clipped Yee
     Ampere rows for the retained interior walls.
-    Keep every eigenmode anchor and its trapezoidal bilinear-warped evaluation
-    frequency inside the surface model's declared fit band; extrapolation is
-    rejected. The bulk operator uses the Yee temporal and longitudinal
+    Keep every modal anchor and its :ref:`discrete evaluation frequency
+    <impedance-frequency-mapping>` inside the surface model's fit band.
+    The bulk operator uses the Yee temporal and longitudinal
     difference symbols; dispersive bulk poles still use their analytic
     physical-frequency response. The surface ADE reduction uses its exact
     discrete response; see :doc:`eigenmode_port_theory`.
@@ -1780,9 +1782,10 @@ This implementation supports 3-D models on the CPU, CUDA, OpenCL, and Metal
 solvers, including domain-decomposed MPI CPU models, and a nondispersive
 terminal edge; dispersive materials may exist elsewhere in the model. In an
 MPI model the sparse terminal state is advanced only by the rank that owns its
-electric edge, then gathered for final port processing. A terminal may be
-placed in a CPU or CUDA HSG subgrid through the Python API, where it uses the
-local spatial and temporal steps. On an accelerator the complete recurrence
+electric edge, then gathered for final port processing. Through the Python
+API, a terminal can use the local spatial and temporal steps of an
+:ref:`HSG subgrid <hsg-subgrid-api>` on CPU, CUDA or Metal.
+On a native GPU backend the complete recurrence
 and local field correction remain device-resident during time stepping.
 Several independent terminals may be used, but a coupled multiport
 admittance matrix is not yet supported. See [CHE2007]_ for the general PLRC
@@ -1831,7 +1834,8 @@ prescribe only the initial impulse and then release the edge, use
 ``f5=0`` and :math:`0<f6<\Delta t` (the source's local time step, if inside
 a subgrid). ``f6=\Delta t`` includes a second, zero-valued prescription.
 This initialisation occurs once per run, including geometry reuse, on CPU,
-CUDA, OpenCL, Metal, MPI CPU grids, and supported CPU or CUDA HSG subgrids.
+CUDA, OpenCL, Metal and MPI CPU grids. The same rule applies inside an
+:ref:`HSG subgrid <hsg-subgrid-api>` on CPU, CUDA or Metal.
 
 Every supported 3-D voltage port stores its terminal voltage and
 frequency-domain ``S11``, ``Zin``, and ``Yin``. No separate receiver-port
@@ -2069,7 +2073,8 @@ ground plane at z = 0 by a 50 Ohm coax is:
 The hash command creates a main-grid source and remains valid in a model that
 also contains subgrids. To place the frill, its attached thin wire, and its
 ground plane inside a ``SubGridHSG``, use the Python API and add all four
-objects (including the waveform) to the same subgrid object.
+objects (including the waveform) to the same subgrid object. This
+configuration runs on CPU, CUDA or Metal.
 
 .. note::
 
@@ -2172,8 +2177,8 @@ Allows you to introduce a discrete plane wave source [TAN2010]_. Plane wave sour
     #plane_wave_axial: f1 f2 f3 f4 f5 f6 f7 c1 str1 [f10 f11]
 
 * ``f1 f2 f3`` are the lower left (x,y,z) coordinates of the total field, scattered field (TFSF) box, and ``f4 f5 f6`` are the upper right (x,y,z) coordinates of the total field, scattered field (TFSF) box.
-* ``c1`` is a character that specifies the axis along which the incident plane wave propagates and can be ``x``, ``y``, or ``z``. originating at the lower left corner of the TFSF box and propagating in the positive axis direction.
 * ``f7`` is psi which defines the polarisation angle (degrees) of the incident plane wave.
+* ``c1`` selects the propagation axis (``x``, ``y`` or ``z``). The wave travels in the positive direction from the lower left corner of the TFSF box.
 * ``str1`` is the identifier of the waveform that should be used with the source.
 * ``f10 f11`` are optional parameters. ``f10`` is a time delay in starting the excitation of the discrete plane wave. ``f11`` is a time to remove the excitation of the discrete plane wave. If the time window is longer than the excitation of the discrete plane wave removal time then the excitation of the discrete plane wave will stop after the excitation of the discrete plane wave removal time. If the excitation of the discrete plane wave removal time is longer than the time window then the excitation of the discrete plane wave will be active for the entire time window. If ``f10 f11`` are omitted the excitation of the discrete plane wave will start at the beginning of time window and stop at the end of the time window.
 
@@ -2182,7 +2187,7 @@ For example, to specify a discrete plane wave in a TFSF box (0.010, 0.010, 0.010
 
 .. note::
 
-    * For simulations that do not involve half-space setups it is recommended to use either the ``#plane_wave_angles`` or ``#plane_wave_vector`` commands instead as the formulations are more efficient and faster if the background medium of propagation for the plane wave is homogeneous.
+    * In a homogeneous background, ``#plane_wave_angles`` and ``#plane_wave_vector`` are more efficient. Use one of these commands for a Yee :doc:`impedance surface <impedance_surfaces>` and keep the entire surface strictly inside the TFSF box. The axial formulation cannot be used with these surfaces.
     * Plane waves support non-dispersive dielectric layers and multi-pole Debye, Lorentz, and Drude layers. They do not currently support ``user``-defined waveforms.
     * The TFSF box may span the model domain: faces that coincide with domain boundaries are allowed (unlike ``#plane_wave_angles`` and ``#plane_wave_vector``, which require the box strictly inside the domain).
     * The plane-wave command must be defined on the main grid. Its TFSF box may contain a complete subgrid, but must strictly enclose the subgrid's HSG outer coupling surface wherever the two regions overlap.
@@ -2227,7 +2232,7 @@ port/mode channels.
 
 .. code-block:: none
 
-    #eigenmode_port: i1 f1 f2 f3 f4 f5 f6 c1 i2[,i3 ...] str1|f7 [f8 ...] [c2] [mode_solver=cpu|cuda] [tracking=auto|legacy] [midpoint_refinement=true|false] [matched=true|false] [length_cells=N] [pml_cells=N] [source_clearance_cells=N] [pml_profile=name] [degenerate=groups] [mode_polarizations=entries]
+    #eigenmode_port: i1 f1 f2 f3 f4 f5 f6 c1 i2[,i3 ...] str1|f7 [f8 ...] [c2] [mode_solver=cpu|cuda|metal] [tracking=auto|legacy] [midpoint_refinement=true|false] [matched=true|false] [length_cells=N] [pml_cells=N] [source_clearance_cells=N] [pml_profile=name] [degenerate=groups] [mode_polarizations=entries]
 
 * ``i1`` is the unique, one-based port number.
 * ``f1 f2 f3`` and ``f4 f5 f6`` are opposite port-plane points in metres.
@@ -2252,9 +2257,9 @@ port/mode channels.
   degenerate groups. This is the default unless you declare ``degenerate``
   without a tracking option. In that case ``tracking=legacy`` preserves the
   manual groups. Explicit ``tracking=auto`` overrides manual groups.
-* ``mode_solver=cuda`` selects the :ref:`CUDA aperture solver <eigenmode-port-cuda>`
-  at all anchors. The default is ``cpu``. Select time stepping separately
-  with the ``-gpu`` command-line option.
+* Use ``mode_solver=cuda`` or ``mode_solver=metal`` for the
+  :ref:`GPU aperture solver <eigenmode-port-cuda>` at all anchors. The
+  default is ``cpu``. Select time stepping separately with ``-gpu`` or ``-metal``.
 * With automatic tracking and multiple anchors, ``midpoint_refinement=true``
   (the default) can add anchors independently at each port. All ports
   retain the measurement frequencies set by ``#eigenmode_band``. Set
@@ -2379,8 +2384,8 @@ impedance contacts outside the window. Extend the window into opaque
 metal to keep the wall loss at the :ref:`port rim <sibc-port-aperture>`.
 
 Through the Python API, a matched port on an HSG subgrid inherits the
-subgrid's fine material slice, spatial and temporal steps, and CPU or
-CUDA update cycle. Keep the entire Yee stencil inside the subgrid working
+subgrid's fine material slice, spatial and temporal steps, and CPU,
+CUDA or Metal update cycle. Keep the entire Yee stencil inside the subgrid working
 region. HSG with MPI is unsupported. On an MPI main grid, each rank
 holds a copy of the compact auxiliary guide. One
 aperture-sized collective communicates the three required H sheets after each
@@ -2485,8 +2490,8 @@ and output definitions.
 
     * Hash commands define eigenmode ports on the main grid, where the CPU,
       CUDA, OpenCL, and Metal solvers are supported. Direct eigenmode ports may
-      also be added to an HSG subgrid through the Python API; they then use the
-      local material slice, spatial step, time step, and CPU or CUDA update cycle.
+      also be added to an HSG subgrid through the Python API. They use the local
+      material slice, spatial step, time step and CPU, CUDA or Metal update cycle.
       The complete port stencil must remain strictly inside the subgrid working
       region. See :doc:`eigenmode_port`.
     * Domain-decomposed MPI CPU models are supported. Modal material slices
@@ -2608,11 +2613,13 @@ API criterion is lambda/10, and lambda/8 is requested by supplying ``8``.
 Every material in the selected final tagged cells must have a positive mass
 density. Tagged cells inside boundary or internal PML regions are excluded
 automatically. Three- and two-dimensional CPU, CUDA, OpenCL, and Metal
-main-grid models, MPI domain-decomposed CPU models, and three-dimensional CPU
-or CUDA HSG subgrids are supported. In 2-D, only invariant index zero for TM or
-index one for TE is sampled; tag mass and absorbed power are reported per unit
-invariant length. A ``#sar`` command inside a subgrid block samples the fine
-grid at its own timestep and writes
+main-grid models and MPI domain-decomposed CPU models are supported.
+In 2-D, only invariant index zero for TM or index one for TE is sampled.
+Tag mass and absorbed power are reported per unit invariant length.
+
+With the Python API, add ``SAR`` to a 3-D :ref:`HSG subgrid <hsg-subgrid-api>`
+on CPU, CUDA or Metal. The monitor samples the fine grid at its own
+time step and writes
 ``/subgrids/<subgrid ID>/sar/<output ID>``. Its normalising source may belong
 to the main grid or the subgrid. See :ref:`sar-output` for the formulation and
 datasets, and :ref:`sar-2d-cylinder-validation` for analytical TMz and TEz
@@ -4058,8 +4065,8 @@ An automatically generated internal identifier is reported in the log. The
 hash command defines a slab on the main 3D grid. With the Python API a slab may
 instead be added to an HSG subgrid, provided the complete slab lies inside its
 working region and does not overlap the HSG coupling or auxiliary-PML regions.
-Subgrid slabs use the CPU or CUDA solver and the subgrid's local spatial and
-temporal discretisation. Main-grid domain-decomposed MPI CPU models are also
+Subgrid slabs use the CPU, CUDA or Metal solver with the subgrid's local
+spatial and temporal discretisation. Main-grid domain-decomposed MPI CPU models are also
 supported. A slab may cross any number of rank boundaries. Its CFS grading is
 evaluated over the complete global thickness and sliced consistently between
 ranks, while each rank allocates only the PML history arrays for its local part. Consequently,

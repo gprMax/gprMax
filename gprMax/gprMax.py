@@ -96,7 +96,7 @@ help_msg = {
     "gpu_precision": (
         "(str, opt): GPU precision (single by default). CUDA and OpenCL also support"
         " double for Yee fields. CUDA DGTD fields default to double precision."
-        " Metal requires single precision for Yee and DGTD fields. Ignored on CPU."
+        " Metal double uses software binary64 and OpenMP. Ignored on CPU."
     ),
     "subgrid": "(bool, opt): Enable HSG subgrids. Omit for a DGTD subgrid alone.",
     "autotranslate": (
@@ -229,8 +229,8 @@ def run(
             CUDA and OpenCL also support "double" for Yee fields.
             CUDA DGTD fields default to double precision. Standalone
             DGTDSolver(precision="mixed") uses FP32 fields with FP64
-            operator arithmetic. Metal requires single precision for
-            Yee and DGTD fields.
+            operator arithmetic. Metal uses native single precision by default.
+            Double precision selects software binary64 on Metal with OpenMP.
             Ignored if the CPU solver is used.
         subgrid: optional boolean to enable HSG subgrids. Omit for a
             DGTD subgrid alone.

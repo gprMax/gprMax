@@ -513,10 +513,11 @@ class Scene:
             if self.dgtd_region is not None:
                 from gprMax.dgtd.patches import attach_regions
 
+                settings = config.sim_config.general
                 attach_regions(
                     model.G,
                     self,
-                    config.sim_config.general["solver"],
+                    "metal" if settings.get("metal_fp64") else settings["solver"],
                     host_mode=config.get_model_config().mode,
                 )
 

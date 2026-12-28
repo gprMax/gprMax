@@ -78,7 +78,8 @@ def test_planar_shear_midpoint_and_read_write_guard(metal_dgtd_device):
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("coupled", [False, True])
-def test_planar_incident_loads(metal_dgtd_device, coupled):
+@pytest.mark.parametrize("profiled", [False, True])
+def test_planar_incident_loads(metal_dgtd_device, coupled, profiled):
     """Check offsets, shared contour corners and gates on a subset of the rows."""
     from gprMax.dgtd.ports2d import LinePort, Ports2D
     from gprMax.dgtd.waves2d import PlaneWave2D, Waves2D
@@ -88,6 +89,7 @@ def test_planar_incident_loads(metal_dgtd_device, coupled):
     backend = Metal.standalone(op, metal_dgtd_device)
     rng = np.random.default_rng(19)
     wave = PlaneWave2D.__new__(PlaneWave2D)
+    wave.profile = None
     wave.field = np.array([0.2, -0.8, 0.5])
     wave.dt, wave.start, wave.stop = 1.0, 0.5, 4.25
     wave.table = rng.standard_normal(8)
@@ -95,6 +97,16 @@ def test_planar_incident_loads(metal_dgtd_device, coupled):
         (np.array(dofs), csr_matrix(rng.normal(size=(4, 6))), np.array([[0.25, 0.75]]))
         for dofs in ([0, 3, 8, 10], [3, 8, 20, 29])
     ]
+    if profiled:
+        from gprMax.dgtd.incident_profile import IncidentProfile
+
+        profile = wave.profile = IncidentProfile.__new__(IncidentProfile)
+        profile.dt = wave.dt
+        profile.arrival = np.array([0.75, 1.25])
+        profile.rows = np.arange(2)
+        profile.trace = rng.normal(size=(6, 2, 2))
+        wave.components = np.array([0, 0, 1])
+        wave.lifts = [(rows, matrix, np.array([[0, 1]])) for rows, matrix, _ in wave.lifts]
     waves = Waves2D.__new__(Waves2D)
     waves.waves = [wave]
     port = LinePort.__new__(LinePort)
@@ -109,7 +121,11 @@ def test_planar_incident_loads(metal_dgtd_device, coupled):
     options = dict(active=active, step=0.5) if coupled else dict(ids=ids)
     rhs = backend.zeros(op.size if coupled else len(ids))
     inject = backend.planar_sources(op, rhs, (ports, waves), **options)
-    for time in (0.625, 1.125, 2.5, 4.875, 5.75, 6.5):
+    # Bind again for the same source on a different RHS. Both bindings
+    # share the physical samples, but they write only their own rows.
+    backend.planar_sources(op, backend.zeros(rhs.size), (ports, waves), **options)
+    assert len(backend.incident_tables) == len(backend.modal_tables) == 1
+    for time in (0.625, 0.75, 1.125, 2.5, 4.875, 5.75, 6.5):
         fields = np.zeros((op.k, op.n, 3))
         ports.add(fields, time)
         if coupled:

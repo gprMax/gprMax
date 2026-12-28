@@ -73,9 +73,9 @@ inline float3 wall_response(int order, int stage, device const float *law,
 
 // Characteristic flux of dg_point_flux in maxwell.h. The current pointing
 // out of the cell is q = -n x H. Negative wall offsets select centered fluxes.
-inline void point_flux(int other, float4 plane, float z, device const float *medium,
+inline MaxwellField point_flux(int other, float4 plane, float z, device const float *medium,
                        int3 wall, device const float *coeff, int j, MaxwellField u,
-                       MaxwellField v, device packed_float3 *flux, device packed_float3 *history,
+                       MaxwellField v, device packed_float3 *history,
                        device packed_float3 *scratch, int stage, thread const float3 *past)
 {
     float3 n = plane.xyz;
@@ -109,20 +109,25 @@ inline void point_flux(int other, float4 plane, float z, device const float *med
             int first = wall.z / 3 + j * (wall.y + 1);
             memory = wall_response(wall.y, stage, law, history + first, scratch + first,
                                    et + z * q, past);
-            if (stage == 5) return;  // Commit only; retain the previous flux.
+            if (stage == 5) return {};  // Commit only, retain the previous flux.
         }
         dq = (law[0] * q - et + memory) / (z + law[0]);
         de = z * dq;
     }
-    flux[0] = packed_float3(plane.w * dq);
-    flux[1] = packed_float3(plane.w * cross(de, n));
+    return {plane.w * dq, plane.w * cross(de, n)};
 }
 
-inline void affine_face(uint gid, device const int *elements, device const int *nodes,
+inline void write_flux(device packed_float3 *flux, int id, MaxwellField value)
+{
+    flux[2 * id] = packed_float3(value.e);
+    flux[2 * id + 1] = packed_float3(value.h);
+}
+
+inline MaxwellField affine_face(uint gid, device const int *elements, device const int *nodes,
                         device const int *plus, device const packed_float4 *geometry,
                         device const float *medium, device const packed_int3 *walls,
                         device const float *coeff, device const packed_float3 *fields,
-                        device const packed_float3 *yee, device packed_float3 *flux,
+                        device const packed_float3 *yee,
                         device packed_float3 *history, device packed_float3 *scratch,
                         device const packed_float3 *state, device const packed_float3 *past1,
                         device const packed_float3 *past2, int stage)
@@ -130,7 +135,7 @@ inline void affine_face(uint gid, device const int *elements, device const int *
     int k = elements[gid / (4 * nf)], local_id = gid % (4 * nf);
     int id = 4 * nf * k + local_id, face = id / nf;
     int3 wall = walls[face];
-    if (stage == 5 && !wall.y) return;
+    if (stage == 5 && !wall.y) return {};
     int node = k * np + nodes[local_id], other = plus[id];
     float4 plane = geometry[face];
     float z = medium[5 * k + 4];
@@ -144,8 +149,8 @@ inline void affine_face(uint gid, device const int *elements, device const int *
         past[1] = outgoing(nodal_field(past1, node), plane.xyz, z);
         past[2] = outgoing(nodal_field(past2, node), plane.xyz, z);
     }
-    point_flux(other, plane, z, medium, wall, coeff, id % nf, u, v, flux + 2 * id,
-               history, scratch, stage, past);
+    return point_flux(other, plane, z, medium, wall, coeff, id % nf, u, v,
+                      history, scratch, stage, past);
 }
 
 // Using the mesh constants inside the loops allows compile-time unrolling.
@@ -157,8 +162,11 @@ kernel void indexed_faces(device const int *elements, device const int *nodes,
                           device packed_float3 *history, device packed_float3 *scratch,
                           constant int &stage, uint gid [[thread_position_in_grid]])
 {
-    affine_face(gid, elements, nodes, plus, geometry, medium, walls, coeff, fields, yee,
-                flux, history, scratch, fields, fields, fields, stage);
+    MaxwellField value = affine_face(gid, elements, nodes, plus, geometry, medium, walls, coeff,
+                                     fields, yee, history, scratch, fields, fields, fields, stage);
+    if (stage == 5) return;
+    int id = elements[gid / (4 * nf)] * (4 * nf) + gid % (4 * nf);
+    write_flux(flux, id, value);
 }
 
 kernel void ab_faces(device const int *elements, device const int *nodes,
@@ -170,8 +178,10 @@ kernel void ab_faces(device const int *elements, device const int *nodes,
                      device const packed_float3 *state, device const packed_float3 *past1,
                      device const packed_float3 *past2, uint gid [[thread_position_in_grid]])
 {
-    affine_face(gid, elements, nodes, plus, geometry, medium, walls, coeff, fields, yee,
-                flux, history, scratch, state, past1, past2, 6);
+    MaxwellField value = affine_face(gid, elements, nodes, plus, geometry, medium, walls, coeff,
+                                     fields, yee, history, scratch, state, past1, past2, 6);
+    int id = elements[gid / (4 * nf)] * (4 * nf) + gid % (4 * nf);
+    write_flux(flux, id, value);
 }
 
 kernel void mapped_face(constant int &nq, device const int *rows, device const int *cells,
@@ -208,8 +218,9 @@ kernel void mapped_face(constant int &nq, device const int *rows, device const i
         past[1] = outgoing(face_field(past1, k * np, own, weights), plane.xyz, z);
         past[2] = outgoing(face_field(past2, k * np, own, weights), plane.xyz, z);
     }
-    point_flux(other, plane, z, medium, wall, coeff, q, u, v, flux + 2 * pos,
-               history, scratch, stage, past);
+    MaxwellField value = point_flux(other, plane, z, medium, wall, coeff, q, u, v,
+                                    history, scratch, stage, past);
+    if (stage != 5) write_flux(flux, pos, value);
 }
 
 inline void write_maxwell_rate(int node, device const float *mat,
@@ -221,20 +232,39 @@ inline void write_maxwell_rate(int node, device const float *mat,
     rhs[j + 1] = packed_float3(mat[1] * h - mat[3] * float3(fields[j + 1]));
 }
 
-inline MaxwellField affine_curl(int k, int i, device const float *diff,
+inline MaxwellField affine_curl(int k, int i, int base, int n, device const float *diff,
                                 device const packed_float3 *inverse,
                                 device const packed_float3 *fields)
 {
     float3 dr = inverse[3 * k], ds = inverse[3 * k + 1], dt = inverse[3 * k + 2];
     float3 e(0), h(0);
-    for (int j = 0; j < np; ++j) {
-        int col = j * np + i;
-        float3 grad = dr * diff[col] + ds * diff[col + np * np] + dt * diff[col + 2 * np * np];
-        MaxwellField u = nodal_field(fields, k * np + j);
+    for (int j = 0; j < n; ++j) {
+        int col = j * n + i;
+        float3 grad = dr * diff[col] + ds * diff[col + n * n] + dt * diff[col + 2 * n * n];
+        MaxwellField u = nodal_field(fields, base + j);
         e += cross(grad, u.h);
         h -= cross(grad, u.e);
     }
     return {e, h};
+}
+
+inline void tile_volume(uint lane, uint first, int count, device const int *elements,
+                        device const float *medium, device const packed_float3 *fields,
+                        device const float *diff, device const float *lift,
+                        device const packed_float3 *inverse, threadgroup const MaxwellField *flux,
+                        device packed_float3 *rhs)
+{
+    int cell = lane / np, i = lane % np;
+    if (cell >= tile_cells || first + cell >= count) return;
+    int k = elements[first + cell];
+    MaxwellField rate = affine_curl(k, i, k * np, np, diff, inverse, fields);
+    for (int j = 0; j < 4 * nf; ++j) {
+        float weight = lift[j * np + i];
+        int p = cell * 4 * nf + j;
+        rate.e += weight * flux[p].e;
+        rate.h += weight * flux[p].h;
+    }
+    write_maxwell_rate(k * np + i, medium + 5 * k, fields, rhs, rate.e, rate.h);
 }
 
 // A tile of ordinary upwind elements shares its face terms through on-chip
@@ -272,17 +302,32 @@ kernel void affine_upwind(device const int *elements, device const int *nodes,
         flux[a].h = plane.w * cross(z * dq, n);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    int cell = lane / np, i = lane % np;
-    if (cell >= tile_cells || first + cell >= count) return;
-    int k = elements[first + cell];
-    MaxwellField rate = affine_curl(k, i, diff, inverse, fields);
-    for (int j = 0; j < 4 * nf; ++j) {
-        float weight = lift[j * np + i];
-        int p = cell * 4 * nf + j;
-        rate.e += weight * flux[p].e;
-        rate.h += weight * flux[p].h;
+    tile_volume(lane, first, count, elements, medium, fields, diff, lift, inverse, flux, rhs);
+}
+
+kernel void affine_boundary(device const int *elements, device const int *nodes,
+                            device const int *plus, device const packed_float4 *geometry,
+                            device const float *medium, device const packed_float3 *fields,
+                            device const float *diff, device const float *lift,
+                            device const packed_float3 *inverse, device packed_float3 *rhs,
+                            constant int &count, device const packed_int3 *walls,
+                            device const float *coeff, device const packed_float3 *yee,
+                            device packed_float3 *history, device packed_float3 *scratch,
+                            device const packed_float3 *state, device const packed_float3 *past1,
+                            device const packed_float3 *past2, constant int &stage,
+                            uint lane [[thread_index_in_threadgroup]],
+                            uint group [[threadgroup_position_in_grid]])
+{
+    threadgroup MaxwellField flux[tile_cells * 4 * nf];
+    uint first = group * tile_cells;
+    for (int a = lane; a < tile_cells * 4 * nf; a += tile_threads) {
+        if (first + a / (4 * nf) >= count) continue;
+        flux[a] = affine_face(first * 4 * nf + a, elements, nodes, plus, geometry, medium,
+                              walls, coeff, fields, yee, history, scratch, state, past1, past2, stage);
     }
-    write_maxwell_rate(k * np + i, medium + 5 * k, fields, rhs, rate.e, rate.h);
+    if (stage == 5) return;  // Wall poles have advanced, preserve the previous RHS.
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    tile_volume(lane, first, count, elements, medium, fields, diff, lift, inverse, flux, rhs);
 }
 
 kernel void ab_volume(device const int *elements, device const float *diff,
@@ -292,7 +337,7 @@ kernel void ab_volume(device const int *elements, device const float *diff,
                       uint gid [[thread_position_in_grid]])
 {
     int k = elements[gid / np], i = gid % np;
-    MaxwellField rate = affine_curl(k, i, diff, inverse, fields);
+    MaxwellField rate = affine_curl(k, i, k * np, np, diff, inverse, fields);
     for (int f = 0; f < 4; ++f) {
         for (int j = 0; j < nf; ++j) {
             float weight = lift[(f * nf + j) * np + i];
@@ -302,6 +347,65 @@ kernel void ab_volume(device const int *elements, device const float *diff,
         }
     }
     write_maxwell_rate(k * np + i, medium + 5 * k, fields, rhs, rate.e, rate.h);
+}
+
+// Project the oriented exterior trace onto the native face basis. Equal
+// degrees use a permutation. At an order change the signed weights encode
+// either exact inclusion or the face mass projection (hp_maxwell.py).
+inline MaxwellField hp_exterior(int4 link, int i, int face_nodes, device const int *donors,
+                                device const float *weights, device const packed_float3 *fields)
+{
+    MaxwellField v = {float3(0), float3(0)};
+    if (link.x < 0) return v;
+    device const int *ids = donors + link.z + 1;
+    if (link.w < 0) return nodal_field(fields, link.y + ids[i]);
+    for (int j = 0; j < donors[link.z]; ++j) {
+        float a = weights[link.w + j * face_nodes + i];
+        MaxwellField u = nodal_field(fields, link.y + ids[j]);
+        v.e += a * u.e;
+        v.h += a * u.h;
+    }
+    return v;
+}
+
+// One receiver cell per group. The shader is compiled for the ceiling nf
+// and each active degree binds its own local derivative and lift tables.
+kernel void hp_maxwell(device const int *cells, device const int *offsets,
+                       device const int4 *links, device const int *donors,
+                       device const float *weights, device const packed_float4 *geometry,
+                       device const float *medium, device const int *walls,
+                       device const float2 *law, device const packed_float3 *inverse,
+                       device const int *nodes, device const float *diff,
+                       device const float *lift, device const packed_float3 *fields,
+                       device packed_float3 *rhs, constant int &n, constant int &face_nodes,
+                       uint lane [[thread_index_in_threadgroup]],
+                       uint group [[threadgroup_position_in_grid]])
+{
+    threadgroup MaxwellField flux[4 * nf];
+    int k = cells[group], base = offsets[k];
+    if (lane < 4 * face_nodes) {
+        int face = 4 * k + lane / face_nodes;
+        MaxwellField u = nodal_field(fields, base + nodes[lane]);
+        MaxwellField v = hp_exterior(links[face], lane % face_nodes, face_nodes,
+                                     donors, weights, fields);
+        float3 normal = float4(geometry[face]).xyz;
+        float3 de = v.e - u.e;
+        float3 electric = law[face].x * (de - normal * dot(normal, de));
+        float3 current = law[face].y * cross(u.h - v.h, normal);
+        bool centered = walls[face] < 0;
+        float3 dq = centered ? current : electric + current;
+        flux[lane].e = dq;
+        flux[lane].h = medium[5 * k + 4] * cross(centered ? electric : dq, normal);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (lane >= n) return;
+    MaxwellField rate = affine_curl(k, lane, base, n, diff, inverse, fields);
+    for (int j = 0; j < 4 * face_nodes; ++j) {
+        float weight = lift[j * n + lane];
+        rate.e += weight * flux[j].e;
+        rate.h += weight * flux[j].h;
+    }
+    write_maxwell_rate(base + lane, medium + 5 * k, fields, rhs, rate.e, rate.h);
 }
 
 kernel void mapped_volume(constant int &nq, device const int *rows, device const int *cells,

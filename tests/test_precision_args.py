@@ -96,15 +96,14 @@ def test_ratio_one_subgrid_inherits_requested_cpu_precision():
     assert sim_config.dtypes["float_or_double"] is np.float32
 
 
-def test_metal_solver_rejects_double_precision():
-    """Apple GPU hardware and the Metal Shading Language have no native
-    double type at all - unlike CUDA/OpenCL, double precision on Metal
-    isn't just unimplemented, it's a hard platform constraint. Without
-    this guard, requesting it would silently generate invalid Metal
-    shader source that fails to compile, surfacing later as an opaque
-    AttributeError rather than a clear diagnostic at startup."""
-    with pytest.raises(ValueError):
-        config.SimulationConfig(_make_args(metal=[0], gpu_precision="double"))
+def test_metal_double_uses_shared_cpu_fields(monkeypatch):
+    """Software binary64 kernels and OpenMP share the double-precision grid."""
+    monkeypatch.setattr(config, "detect_metal", lambda: {0: object()})
+    sim_config = config.SimulationConfig(_make_args(metal=[0], gpu_precision="double"))
+    assert sim_config.general["solver"] == "cpu"
+    assert sim_config.general["metal_fp64"] is True
+    assert sim_config.general["precision"] == "double"
+    assert sim_config.dtypes["float_or_double"] is np.float64
 
 
 def test_metal_solver_allows_single_precision(monkeypatch):

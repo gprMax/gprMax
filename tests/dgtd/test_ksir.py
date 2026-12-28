@@ -161,6 +161,30 @@ def test_cuda_time_history_stays_on_device(tmp_path, gpu_device, count, dtype, m
     """Check first, centred and final derivatives, including an early stop."""
     from pycuda import driver, gpuarray
 
+    context = driver.Device(gpu_device).make_context()
+    try:
+        _check_time_history(
+            tmp_path, count, dtype, monkeypatch, gpuarray.GPUArray, gpuarray.to_gpu, "cuda", 2e-12
+        )
+    finally:
+        context.pop()
+        context.detach()
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("count", [1, 2, 23])
+def test_metal_time_history_stays_on_device(tmp_path, metal_dgtd_device, count, monkeypatch):
+    from gprMax.dgtd.metal import Metal, _Field
+
+    op = cube()
+    op.k, op.nf = op.physical_count, op.ref.faces.shape[1]
+    backend = Metal.standalone(op, metal_dgtd_device)
+    _check_time_history(
+        tmp_path, count, np.float32, monkeypatch, _Field, backend.buffer, "metal", 2e-5
+    )
+
+
+def _check_time_history(tmp_path, count, dtype, monkeypatch, array, upload, name, tolerance):
     op = cube()
     objects = [
         g.NTFFSurface((0.1,) * 3, (0.9,) * 3, "box"),
@@ -174,36 +198,31 @@ def test_cuda_time_history_stays_on_device(tmp_path, gpu_device, count, dtype, m
     steps = count if count == 2 else 40
     reference = NativeNTFF(op, objects, 0.1, steps)
     monitor = NativeNTFF(op, objects, 0.1, steps)
-    context = driver.Device(gpu_device).make_context()
-    try:
-        with monkeypatch.context() as spy:
-            def unexpected(*args, **kwargs):
-                pytest.fail("DGTD time observer read a field during stepping")
+    with monkeypatch.context() as spy:
+        def unexpected(*args, **kwargs):
+            pytest.fail("DGTD time observer read a field during stepping")
 
-            spy.setattr(gpuarray.GPUArray, "get", unexpected)
-            for i, state in enumerate(fields):
-                reference.record(state.astype(float), i * 0.1)
-                monitor.record(gpuarray.to_gpu(state), i * 0.1)
-            if count == steps:
-                with pytest.raises(ValueError, match="configured sample count"):
-                    monitor.record(gpuarray.to_gpu(fields[-1]), count * 0.1)
-        with h5py.File(tmp_path / "time.h5", "w") as out:
-            reference.write(out.create_group("cpu"))
-            monitor.write(out.create_group("cuda"))
-            for path in groups:
-                cpu = out["cpu/ntff/box/" + path]
-                cuda = out["cuda/ntff/box/" + path]
-                assert cuda.attrs["collection_backend"] == "cuda_device"
-                np.testing.assert_array_equal(cuda["times"][:], cpu["times"][:])
-                for component in cpu["fields"]:
-                    expected = cpu["fields"][component][:]
-                    np.testing.assert_allclose(
-                        cuda["fields"][component][:], expected,
-                        rtol=2e-12, atol=2e-13 * abs(expected).max(),
-                    )
-    finally:
-        context.pop()
-        context.detach()
+        spy.setattr(array, "get", unexpected)
+        for i, state in enumerate(fields):
+            reference.record(state.astype(float), i * 0.1)
+            monitor.record(upload(state), i * 0.1)
+        if count == steps:
+            with pytest.raises(ValueError, match="configured sample count"):
+                monitor.record(upload(fields[-1]), count * 0.1)
+    with h5py.File(tmp_path / "time.h5", "w") as out:
+        reference.write(out.create_group("cpu"))
+        monitor.write(out.create_group(name))
+        for path in groups:
+            cpu = out["cpu/ntff/box/" + path]
+            device = out[name + "/ntff/box/" + path]
+            assert device.attrs["collection_backend"] == name + "_device"
+            np.testing.assert_array_equal(device["times"][:], cpu["times"][:])
+            for component in cpu["fields"]:
+                expected = cpu["fields"][component][:]
+                np.testing.assert_allclose(
+                    device["fields"][component][:], expected,
+                    rtol=tolerance, atol=0.1 * tolerance * abs(expected).max(),
+                )
 
 
 @pytest.mark.parametrize("obj", _time_objects()[1:6] + _time_objects()[-1:])
@@ -215,10 +234,19 @@ def test_planar_time_and_ksir_requests_are_explicitly_rejected(obj):
 
 
 @pytest.mark.parametrize("method", ["rk4", "verlet"])
-@pytest.mark.parametrize("cuda", [False, pytest.param(True, marks=pytest.mark.gpu)])
-def test_public_radiation_scene(method, tmp_path, request, cuda):
+@pytest.mark.parametrize("backend", [
+    "cpu", pytest.param("cuda", marks=pytest.mark.gpu), pytest.param("metal", marks=pytest.mark.gpu),
+])
+def test_public_radiation_scene(method, tmp_path, request, backend):
     pytest.importorskip("gmsh")
     from tests.dgtd.test_plane_wave import _scattering_scene
+
+    options = {}
+    if backend == "cuda":
+        options.update(gpu=[request.getfixturevalue("gpu_device")], gpu_precision="double")
+    elif backend == "metal":
+        request.getfixturevalue("metal_dgtd_device")
+        options.update(metal=True)
 
     scene, region = _scattering_scene(method)
     region.add(g.KSIRFrequencyTransform("scatter", "ksir", [2e9]))
@@ -239,7 +267,7 @@ def test_public_radiation_scene(method, tmp_path, request, cuda):
         hide_progress_bars=True,
         log_level=40,
         cpu_precision="double",
-        **({"gpu": [request.getfixturevalue("gpu_device")], "gpu_precision": "double"} if cuda else {}),
+        **options,
     )
     with h5py.File(path.with_suffix(".h5")) as h5:
         root = h5["dgtd"] if method == "verlet" else h5
@@ -248,11 +276,17 @@ def test_public_radiation_scene(method, tmp_path, request, cuda):
             values = surface[key + "/fields/Ez"][:]
             assert np.all(np.isfinite(values)) and np.any(values)
         traces = surface["time_far_field"]
-        np.testing.assert_allclose(
-            traces["layered/fields/Etheta"][:],
-            traces["direct/fields/Etheta"][:],
-            atol=1e-18,
-        )
+        direct = traces["direct/fields/Etheta"][:]
+        layered = traces["layered/fields/Etheta"][:]
+        if backend == "metal":
+            assert traces["direct"].attrs["collection_backend"] == "metal_device"
+            assert traces["layered"].attrs["collection_backend"] == "metal_device_layered"
+            # Direct deposition combines J and M per patch. The response train
+            # sums them in separate FP32 passes, including near zero crossings.
+            assert np.max(abs(direct)) > 0
+            np.testing.assert_allclose(layered, direct, rtol=0, atol=5e-6 * np.max(abs(direct)))
+        else:
+            np.testing.assert_allclose(layered, direct, atol=1e-18)
         reference = surface["frequency/stack/far_field/ff1/fields/Ez"][:]
     monitor = "dgtd/ntff/stack" if method == "verlet" else "stack"
     saved = g.evaluate_saved_surface_dft(path.with_suffix(".h5"), monitor, 90, 180)
@@ -275,3 +309,13 @@ def test_shortest_complete_collocated_history(tmp_path):
     with h5py.File(tmp_path / "short.h5", "w") as h5:
         observer.write(h5)
         assert len(h5["ntff/box/time_far_field/ff1/times"]) == 1
+
+
+@pytest.mark.gpu
+def test_metal_direct_time_projection(tmp_path, metal_dgtd_device):
+    from gprMax.dgtd.metal import Metal
+
+    op = cube()
+    op.k, op.nf = op.physical_count, op.ref.faces.shape[1]
+    backend = Metal.standalone(op, metal_dgtd_device)
+    _compare_time(tmp_path / "metal.h5", backend.buffer)

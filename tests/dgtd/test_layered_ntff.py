@@ -206,3 +206,13 @@ def test_exterior_efficiencies_use_full_port_power(tmp_path):
             np.testing.assert_allclose(region["realized_coupling_efficiency"][:], power / 4)
             total += power / 3
         np.testing.assert_allclose(pattern["fields/radiation_efficiency"][:], total)
+
+
+@pytest.mark.gpu
+def test_metal_direct_time_projection(tmp_path, metal_dgtd_device):
+    from gprMax.dgtd.metal import Metal
+
+    op = slab()
+    op.k, op.nf = op.physical_count, op.ref.faces.shape[1]
+    backend = Metal.standalone(op, metal_dgtd_device)
+    _compare_time(tmp_path / "metal.h5", backend.buffer)

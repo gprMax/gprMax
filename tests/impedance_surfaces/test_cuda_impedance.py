@@ -35,23 +35,28 @@ def device(request):
 
 
 def _device_cases(parameters, cuda_cases):
-    """Keep the CUDA precision matrix and run each physical case once on Metal."""
+    """Keep CUDA's precision matrix, plus native Metal on every physical case."""
     cuda = [("cuda", *case) for case in cuda_cases]
-    metal = [("metal", *case[:-1], "single") for case in cuda_cases]
+    metal = [("metal", *case) for case in cuda_cases]
+    metal.extend(("metal", *case[:-1], "single") for case in cuda_cases)
     return pytest.mark.parametrize(
         "device," + parameters, list(dict.fromkeys(cuda + metal)), indirect=["device"]
     )
 
 
-def _solve(path, scene, precision, device=None, *, repeat=False, peaks=None):
+def _solve(path, scene, precision, device=None, *, repeat=False, peaks=None, side_trace=None):
     snapshots = []
     solve = Solver._solve
     options = device or {}
     backend = "metal" if "metal" in options else "cuda" if "gpu" in options else "cpu"
 
     def record_histories(solver, iterator):
-        assert config.sim_config.general["solver"] == backend
         main = solver.updates.grid
+        if backend == "metal" and precision == "double":
+            assert config.sim_config.general["metal_fp64"]
+            assert main.metal64.wall is not None
+        else:
+            assert config.sim_config.general["solver"] == backend
         grids = [main, *(guide.aux_grid for guide in main.virtual_waveguides)]
         histories = {}
         for index, grid in enumerate(grids):
@@ -67,17 +72,25 @@ def _solve(path, scene, precision, device=None, *, repeat=False, peaks=None):
                     histories[index, "extra_e"] = split.extra_e
                 if split.extra_h.size:
                     histories[index, "extra_h"] = split.extra_h
-        if peaks is None:
+        if peaks is None and (side_trace is None or snapshots):
             solve(solver, iterator)
         else:
             # The CPU completes the auxiliary aperture before the main edge solve.
-            # Measure each history independently without reading back GPU states.
+            # Capture the independent reference peak of each history. In the
+            # two cancellation-sensitive cases, also check the full split E
+            # trace once. The repeat runs without intervening synchronisation.
             update = solver.updates.update_impedance_surfaces
 
             def track_peak():
                 update()
-                for key, values in histories.items():
-                    peaks[key] = max(peaks.get(key, 0.0), np.max(abs(values)))
+                if peaks is not None:
+                    for key, values in histories.items():
+                        peaks[key] = max(peaks.get(key, 0.0), np.max(abs(values)))
+                if side_trace is not None:
+                    if backend == "metal":
+                        solver.updates.cmdqueue.synchronise()
+                        solver.updates.impedance.download()
+                    side_trace.append(histories[0, "extra_e"].copy())
 
             with patch.object(solver.updates, "update_impedance_surfaces", track_peak):
                 solve(solver, iterator)
@@ -119,18 +132,22 @@ def _solve(path, scene, precision, device=None, *, repeat=False, peaks=None):
 
 
 def _compare(
-    tmp_path, factory, device, precision, *, repeat=False, modal=None, ringdown=False, split_fields=()
+    tmp_path, factory, device, precision, *, repeat=False, modal=None, ringdown=False,
+    split_fields=(), split_decay=False,
 ):
     """Compare every stored time sample, including symmetry-null components."""
     backend = "metal" if "metal" in device else "cuda"
-    # Split TE fields can decay by four orders of magnitude. Compare their
+    # Split fields can decay by four orders of magnitude. Compare their
     # float32 residual to a double reference to avoid measuring cancellation
     # between two different float32 roundoff errors.
+    ringdown = ringdown or split_decay
+    side_trace = [] if split_decay else None
+    device_trace = [] if split_decay else None
     split_ringdown = split_fields and ringdown and precision == "single"
-    peaks = {} if ringdown and (backend == "metal" or split_ringdown) else None
+    peaks = {} if ringdown and precision == "single" and (backend == "metal" or split_fields) else None
     reference_precision = "double" if split_ringdown else precision
     dt, orders, fields, modes, states = _solve(
-        tmp_path / "cpu", factory(), reference_precision, peaks=peaks
+        tmp_path / "cpu", factory(), reference_precision, peaks=peaks, side_trace=side_trace
     )[0]
     assert bool(modes) == bool(modal)
     for name in split_fields:
@@ -143,9 +160,20 @@ def _compare(
     # Use separate electric and magnetic scales at each probe, so a null
     # component is bounded without dividing by its own roundoff noise.
     scale = np.abs(fields).reshape(len(fields), 2, 3, -1).max(axis=(2, 3))
-    for gpu_dt, gpu_orders, actual, gpu_modes, gpu_states in _solve(
-        tmp_path / backend, factory(), precision, device, repeat=repeat
-    ):
+    runs = _solve(
+        tmp_path / backend, factory(), precision, device, repeat=repeat, side_trace=device_trace
+    )
+    if split_decay:
+        # At a diagonal contact the dark side is several orders weaker
+        # than a driven wall. Bound its whole pulse independently too.
+        contact = "extra_h" not in split_fields
+        peak = peaks[0, "extra_e"]
+        np.testing.assert_allclose(
+            device_trace, side_trace, rtol=0, atol=(4e-4 if contact else 2e-5) * peak
+        )
+        for key, state in runs[0][-1].items():
+            np.testing.assert_array_equal(state, runs[1][-1][key])
+    for gpu_dt, gpu_orders, actual, gpu_modes, gpu_states in runs:
         assert gpu_dt == dt
         assert gpu_orders == orders
         assert actual.dtype == (np.float32 if precision == "single" else np.float64)
@@ -158,7 +186,19 @@ def _compare(
             assert np.any(state) and np.isfinite(gpu_state).all()
             final = np.max(abs(state))
             atol = tolerance * final
-            if peaks is not None:
+            if split_decay:
+                # CPU float32 itself loses over 10% in the final diagonal
+                # side-field norm. Test this residual against CPU float64
+                # in both transient and final-state units.
+                if name[1] == "extra_e":
+                    atol = (2e-4 if contact else 5e-6) * peaks[name]
+                    limit = 0.15 if contact else 0.05
+                else:
+                    if not contact:
+                        atol = 1e-6 * peaks[name]
+                    limit = 0.002
+                assert np.linalg.norm(gpu_state - state) < limit * np.linalg.norm(state), name
+            elif peaks is not None:
                 # A broadband pulse can leave less than 0.001% of its peak.
                 # Bound float32 roundoff against the transient as well as
                 # checking the relative error of the surviving signal.
@@ -264,6 +304,7 @@ def test_split_impedance_fields_and_reset(tmp_path, device, mode, diagonal, prec
     _compare(
         tmp_path, partial(_split_wall, mode, diagonal), device, precision,
         repeat=True, split_fields=expected, ringdown=mode == "TE" and precision == "single",
+        split_decay="metal" in device and precision == "single" and (diagonal or mode == "TM"),
     )
 
 

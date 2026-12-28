@@ -145,8 +145,8 @@ def _solve_band(fem, options, band, ntrack, check_solves=0):
     config = EigenmodeTrackingConfig.from_value(options.get("tracking_config"))
     mode_solver = options.get("mode_solver", "cpu")
     count = min(ntrack + config.extra_candidates, len(fem.free))
-    if mode_solver == "cuda":
-        from .cuda_port_modes import mode_capacity
+    if mode_solver in ("cuda", "metal"):
+        from .port_modes import mode_capacity
 
         count = min(count, mode_capacity(len(fem.free)))
     if count < ntrack:
@@ -339,8 +339,8 @@ class LinePort:
         write_verification(group, self)
         unknowns = len(self.fem.free)
         algorithm = "dense"
-        if self.mode_solver == "cuda":
-            from .cuda_port_modes import DIRECT_LIMIT
+        if self.mode_solver in ("cuda", "metal"):
+            from .port_modes import DIRECT_LIMIT
 
             algorithm = (
                 "transverse-direct"
@@ -413,7 +413,7 @@ class Ports2D:
         if ports:
             band = _band(bands[0], dt)
             self.frequencies = np.asarray(band.dft_frequencies)
-            from .cuda_port_modes import port_context
+            from .port_modes import port_context
 
             with port_context(ports.values()):
                 for key, obj in ports.items():

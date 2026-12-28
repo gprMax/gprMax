@@ -502,24 +502,24 @@ class ApertureFEM:
         half_loss = 0.5 * np.ptp(material_k2.imag)
         transverse = int(np.searchsorted(self.free, ne))
         if self.robin:
-            from .cuda_port_modes import DIRECT_LIMIT
+            from .port_modes import DIRECT_LIMIT
 
             iterative = (
-                transverse > DIRECT_LIMIT if mode_solver == "cuda"
+                transverse > DIRECT_LIMIT if mode_solver in ("cuda", "metal")
                 else lhs.shape[0] >= max(90, count + 4)
             )
             if iterative:
                 center, half_loss = self._rim_search(
                     omega, eps, mu, impedances, lhs, rhs, transverse, center, half_loss
                 )
-        if mode_solver == "cuda":
-            from .cuda_port_modes import solve_port_modes
+        if mode_solver in ("cuda", "metal"):
+            from .port_modes import port_solver
 
-            values, vectors = solve_port_modes(
+            values, vectors = port_solver(mode_solver)(
                 lhs, rhs, transverse, center, count, residual_tolerance, half_loss
             )
         elif mode_solver != "cpu":
-            raise ValueError("mode_solver must be 'cpu' or 'cuda'")
+            raise ValueError("mode_solver must be 'cpu', 'cuda' or 'metal'")
         elif lhs.shape[0] < max(90, count + 4):
             values, vectors = linalg.eig(lhs.toarray(), rhs.toarray())
         else:

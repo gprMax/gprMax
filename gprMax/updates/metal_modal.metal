@@ -1,19 +1,17 @@
 // Sparse corrections to the regular modal source and virtual guide kernels.
 // The calling grid supplies its common indexing and complex arithmetic.
-struct Term {
-    int offset;
-    float envelope;
-};
-
-kernel void modal_delta(constant int &count, constant Term *terms,
+kernel void modal_delta(constant int &stride, constant int &bases,
+                        constant int &weight_offset, device const float *weights,
                         device const int2 *rows, device const float *scale,
                         device const float *profiles, device float *delta_e,
                         uint i [[thread_position_in_grid]])
 {
     int2 row = rows[i];
     float delta = delta_e[row.x];
-    for (int j = 0; j < count; ++j)
-        delta += scale[i] * terms[j].envelope * profiles[terms[j].offset + row.y];
+    for (int j = 0; j < bases; ++j) {
+        float envelope = weights[weight_offset + j];
+        if (envelope != 0) delta += scale[i] * envelope * profiles[j * stride + row.y];
+    }
     delta_e[row.x] = delta;
 }
 
