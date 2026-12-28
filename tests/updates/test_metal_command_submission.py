@@ -43,7 +43,7 @@ from gprMax.eigenmode_ports import DFT_PHASE_REANCHOR_INTERVAL
 from gprMax.pml import MetalPML
 from gprMax.solvers import Solver
 from gprMax.updates import metal_updates as metal_updates_module
-from gprMax.updates.metal_updates import MetalCommandQueue, MetalUpdates
+from gprMax.updates.metal_updates import MetalCommandQueue, MetalUpdates, _BatchedMetalCommandQueue
 
 _SCHEDULED = 3
 _COMPLETED = 4
@@ -79,6 +79,43 @@ def test_submit_commits_without_waiting():
     queue.submit(_Command(log, "a"))
 
     assert log == [("commit", "a")]
+
+
+def test_boundary_batch_submits_full_buffers_and_flushes_before_host_access():
+    log = []
+    commands = iter(_Command(log, name) for name in ("first", "tail"))
+    queue = _BatchedMetalCommandQueue(SimpleNamespace(commandBuffer=lambda: next(commands)))
+    for _ in range(17):
+        queue.submit(queue.commandBuffer())
+    assert log == [("commit", "first")]
+    queue.synchronise()
+    queue.synchronise()
+    assert log == [
+        ("commit", "first"),
+        ("commit", "tail"),
+        ("wait", "first"),
+        ("wait", "tail"),
+    ]
+
+
+def test_boundary_batch_propagates_a_failed_partial_buffer():
+    log = []
+    queue = _BatchedMetalCommandQueue(SimpleNamespace())
+    queue.submit(_Command(log, "tail", fails=True))
+    with pytest.raises(RuntimeError, match="GPU fault"):
+        queue.synchronise()
+    assert log == [("commit", "tail"), ("wait", "tail")]
+
+
+def test_boundary_batch_cleanup_discards_unsent_work_after_host_error():
+    log = []
+    commands = iter(_Command(log, name) for name in ("first", "tail"))
+    queue = _BatchedMetalCommandQueue(SimpleNamespace(commandBuffer=lambda: next(commands)))
+    for _ in range(17):
+        queue.submit(queue.commandBuffer())
+    queue.drain()
+    queue.synchronise()
+    assert log == [("commit", "first"), ("wait", "first")]
 
 
 def test_synchronise_waits_for_every_submitted_command_in_order():

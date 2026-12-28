@@ -122,6 +122,8 @@ class Part:
     name_source: str = "xcaf"
     name_confidence: str = "exact"
     raw_step_name: Optional[str] = None
+    occurrence_path: tuple[str, ...] = ()
+    occurrence_location: Optional[Any] = None
 
 
 # ===============================================================
@@ -485,7 +487,19 @@ def collect_shapes_recursive(
         color = get_best_color(color_tool, labels_to_try, default=(0.8, 0.8, 0.8))
 
         out_list.append(
-            Part(uid=next_uid(), shape=shape, loc=loc_accum, name=name, orig_name=name, color=color, label=label)
+            Part(
+                uid=next_uid(),
+                shape=shape,
+                loc=loc_accum,
+                name=name,
+                orig_name=name,
+                color=color,
+                label=label,
+                occurrence_location=loc_accum,
+                occurrence_path=tuple(
+                    get_label_name(t) or label_fallback_name(t) or "" for t in parent_labels
+                ),
+            )
         )
         return
 
@@ -503,7 +517,19 @@ def collect_shapes_recursive(
         color = get_best_color(color_tool, labels_to_try, default=(0.8, 0.8, 0.8))
 
         out_list.append(
-            Part(uid=next_uid(), shape=shape, loc=loc_accum, name=nm, orig_name=nm, color=color, label=label)
+            Part(
+                uid=next_uid(),
+                shape=shape,
+                loc=loc_accum,
+                name=nm,
+                orig_name=nm,
+                color=color,
+                label=label,
+                occurrence_location=loc_accum,
+                occurrence_path=tuple(
+                    get_label_name(t) or label_fallback_name(t) or "" for t in parent_labels
+                ),
+            )
         )
         return
 
@@ -624,6 +650,12 @@ def explode_to_solids(parts: List[Part], ops_shape: Dict[int, Any]) -> List[Part
                     orig_name=p.orig_name,
                     color=p.color,
                     label=p.label,
+                    step_entity_id=p.step_entity_id,
+                    name_source=p.name_source,
+                    name_confidence=p.name_confidence,
+                    raw_step_name=p.raw_step_name,
+                    occurrence_path=p.occurrence_path,
+                    occurrence_location=p.occurrence_location,
                 )
             )
     return new_parts
@@ -707,6 +739,113 @@ def _build_rotation_trsf(pivot: gp_Pnt, rx_deg: float, ry_deg: float, rz_deg: fl
 # ===============================================================
 # 10) Main pipeline
 # ===============================================================
+def placed_parts(step_path: str, cfg: ParserConfig) -> tuple[List[Part], Dict[int, Any]]:
+    """Return uniquely named occurrences and placed CAD shapes before tessellation."""
+    reset_uid_counter(1)
+    # ---------------------------------------------------------------------
+    # 1) Read STEP and collect leaf occurrences (instance-aware traversal)
+    # ---------------------------------------------------------------------
+    parts = load_step_with_hierarchy(step_path, cfg)
+    print(f"📦 Found {len(parts)} leaf occurrences")
+
+    print(
+        "📌 Placement mode:",
+        "APPLY OCCURRENCE LOCATIONS"
+        if cfg.apply_occurrence_locations
+        else "DO NOT APPLY LOCATIONS",
+    )
+
+    # Canonical operations-space shape map (single source of truth for geometry)
+    ops_shape: Dict[int, Any] = {p.uid: shape_for_ops(p, cfg) for p in parts}
+
+    # ---------------------------------------------------------------------
+    # 2) Optional: split multi-solid leaf shapes into separate solids
+    # ---------------------------------------------------------------------
+    if cfg.auto_explode_solids:
+        before = len(parts)
+        parts = explode_to_solids(parts, ops_shape=ops_shape)
+        after = len(parts)
+        if after > before:
+            print(f"🧩 Exploded {after - before} additional solids → {after} solids total")
+            # Exploded shapes are already in ops space; keep the placed
+            # shapes of parts that were not split.
+            ops_shape = {p.uid: ops_shape.get(p.uid, p.shape) for p in parts}
+        else:
+            print(f"🧩 No multi-solid leaf shapes detected → {after} solids total (no explode)")
+    else:
+        print(f"🧩 Explode disabled → {len(parts)} solids total")
+
+    # 1) sanitise ONLY the working identifier
+    for p in parts:
+        p.name = sanitise_identifier(p.name)
+
+    # 2) ensure uniqueness AFTER sanitising
+    disambiguate_duplicate_names(parts)
+
+    print("\n🔎 Part names:")
+    for p in parts:
+        print(p.name)
+
+    # ---------------------------------------------------------------------
+    # 2.5) Optional: global rotation (apply to ops-space shapes BEFORE metrics/tessellation)
+    # ---------------------------------------------------------------------
+    if cfg.enable_global_rotation:
+        rx, ry, rz = cfg.rotate_deg
+
+        # Choose pivot
+        if cfg.rotate_about == "bbox_global":
+            bb_global = Bnd_Box()
+            any_ok = False
+            for shp in ops_shape.values():
+                if _is_null_shape(shp):
+                    continue
+                bb_tmp = Bnd_Box()
+                try:
+                    brepbndlib.Add(shp, bb_tmp)
+                except Exception:
+                    continue
+                if not bb_tmp.IsVoid():
+                    bb_global.Add(bb_tmp)
+                    any_ok = True
+
+            if (not any_ok) or bb_global.IsVoid():
+                raise RuntimeError("Cannot rotate: global bbox is void (no valid shapes).")
+
+            pivot = _bbox_center_pnt(bb_global)
+
+        elif cfg.rotate_about == "origin":
+            pivot = gp_Pnt(0.0, 0.0, 0.0)
+
+        else:
+            raise ValueError("cfg.rotate_about must be 'bbox_global' or 'origin'")
+
+        # Build rotation transform (Rx then Ry then Rz by default)
+        R = _build_rotation_trsf(pivot, rx, ry, rz, order=cfg.rotate_order)
+
+        # Apply to every ops-space shape
+        for uid, shp in list(ops_shape.items()):
+            if _is_null_shape(shp):
+                continue
+            ops_shape[uid] = BRepBuilderAPI_Transform(shp, R, True).Shape()
+
+        # bake rotated ops-space shapes back into Parts so later voxelisation uses them
+        for p in parts:
+            shp = ops_shape.get(p.uid)
+            if _is_null_shape(shp):
+                continue
+            p.shape = shp
+            p.loc = TopLoc_Location()  # identity (prevents re-applying placement/transform)
+
+        # keep a single source of truth after rotation
+        ops_shape = {p.uid: p.shape for p in parts}
+
+        print(
+            f"🔄 Applied global rotation rotate_deg={cfg.rotate_deg} about {cfg.rotate_about} (order={cfg.rotate_order})"
+        )
+
+    return parts, ops_shape
+
+
 def main(step_path: str, cfg: ParserConfig) -> List[Part]:
     """
     STEP-to-geometry parsing pipeline (XCAF-aware).
@@ -728,106 +867,7 @@ def main(step_path: str, cfg: ParserConfig) -> List[Part]:
       tessellation and voxelisation.
     """
     try:
-        reset_uid_counter(1)
-        # ---------------------------------------------------------------------
-        # 1) Read STEP and collect leaf occurrences (instance-aware traversal)
-        # ---------------------------------------------------------------------
-        parts = load_step_with_hierarchy(step_path, cfg)
-        print(f"📦 Found {len(parts)} leaf occurrences")
-
-        print(
-            "📌 Placement mode:",
-            "APPLY OCCURRENCE LOCATIONS" if cfg.apply_occurrence_locations else "DO NOT APPLY LOCATIONS",
-        )
-
-        # Canonical operations-space shape map (single source of truth for geometry)
-        ops_shape: Dict[int, Any] = {p.uid: shape_for_ops(p, cfg) for p in parts}
-
-        # ---------------------------------------------------------------------
-        # 2) Optional: split multi-solid leaf shapes into separate solids
-        # ---------------------------------------------------------------------
-        if cfg.auto_explode_solids:
-            before = len(parts)
-            parts = explode_to_solids(parts, ops_shape=ops_shape)
-            after = len(parts)
-            if after > before:
-                print(f"🧩 Exploded {after - before} additional solids → {after} solids total")
-                # Exploded shapes are already in ops space; keep the placed
-                # shapes of parts that were not split.
-                ops_shape = {p.uid: ops_shape.get(p.uid, p.shape) for p in parts}
-            else:
-                print(f"🧩 No multi-solid leaf shapes detected → {after} solids total (no explode)")
-        else:
-            print(f"🧩 Explode disabled → {len(parts)} solids total")
-
-        # 1) sanitise ONLY the working identifier
-        for p in parts:
-            p.name = sanitise_identifier(p.name)
-
-        # 2) ensure uniqueness AFTER sanitising
-        disambiguate_duplicate_names(parts)
-
-        print("\n🔎 Part names:")
-        for p in parts:
-            print(p.name)
-
-        # ---------------------------------------------------------------------
-        # 2.5) Optional: global rotation (apply to ops-space shapes BEFORE metrics/tessellation)
-        # ---------------------------------------------------------------------
-        if cfg.enable_global_rotation:
-            rx, ry, rz = cfg.rotate_deg
-
-            # Choose pivot
-            if cfg.rotate_about == "bbox_global":
-                bb_global = Bnd_Box()
-                any_ok = False
-                for shp in ops_shape.values():
-                    if _is_null_shape(shp):
-                        continue
-                    bb_tmp = Bnd_Box()
-                    try:
-                        brepbndlib.Add(shp, bb_tmp)
-                    except Exception:
-                        continue
-                    if not bb_tmp.IsVoid():
-                        bb_global.Add(bb_tmp)
-                        any_ok = True
-
-                if (not any_ok) or bb_global.IsVoid():
-                    raise RuntimeError("Cannot rotate: global bbox is void (no valid shapes).")
-
-                pivot = _bbox_center_pnt(bb_global)
-
-            elif cfg.rotate_about == "origin":
-                pivot = gp_Pnt(0.0, 0.0, 0.0)
-
-            else:
-                raise ValueError("cfg.rotate_about must be 'bbox_global' or 'origin'")
-
-            # Build rotation transform (Rx then Ry then Rz by default)
-            R = _build_rotation_trsf(pivot, rx, ry, rz, order=cfg.rotate_order)
-
-            # Apply to every ops-space shape
-            for uid, shp in list(ops_shape.items()):
-                if _is_null_shape(shp):
-                    continue
-                ops_shape[uid] = BRepBuilderAPI_Transform(shp, R, True).Shape()
-
-            # bake rotated ops-space shapes back into Parts so later voxelisation uses them
-            for p in parts:
-                shp = ops_shape.get(p.uid)
-                if _is_null_shape(shp):
-                    continue
-                p.shape = shp
-                p.loc = TopLoc_Location()  # identity (prevents re-applying placement/transform)
-
-            # keep a single source of truth after rotation
-            ops_shape = {p.uid: p.shape for p in parts}
-
-            print(
-                f"🔄 Applied global rotation rotate_deg={cfg.rotate_deg} about {cfg.rotate_about} (order={cfg.rotate_order})"
-            )
-
+        parts, ops_shape = placed_parts(step_path, cfg)
         # ---------------------------------------------------------------------
         # 3) CAD-derived metrics pass (bbox, volume, surface) with caching
         # ---------------------------------------------------------------------

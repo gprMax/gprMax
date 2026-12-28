@@ -17,21 +17,80 @@
 
 """Checks for the independent analytical PEC-sphere Mie reference."""
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 from scipy.constants import c
 
-from testing.validation.mie_dielectric import (
+from examples.rcs.mie_dielectric import (
     dielectric_mie_coefficients,
     dielectric_sphere_absorption_cross_section,
     dielectric_sphere_bistatic_rcs,
 )
-from testing.validation.mie_pec import (
+from examples.rcs.mie_pec import (
     pec_mie_amplitudes,
     pec_mie_coefficients,
     pec_sphere_bistatic_rcs,
 )
+
+
+@pytest.mark.unit
+def test_solver_example_scores_both_planes_at_each_frequency():
+    from examples.rcs.pec_sphere import compare_solvers as sphere
+
+    angles = np.deg2rad(sphere.ANGLES)
+    reference = sphere.mie_reference()
+    for frequency, cuts in zip(sphere.FREQUENCIES, reference, strict=True):
+        for polarisation, cut in zip(("perpendicular", "parallel"), np.split(cuts, 2)):
+            expected = pec_sphere_bistatic_rcs(frequency, sphere.RADIUS, angles, polarisation=polarisation)
+            assert_allclose(cut, expected, rtol=1e-12, atol=1e-18)
+
+    # Scaling the RCS at one frequency must only affect its own percentage.
+    sample = reference.copy()
+    sample[-1] *= 1.05
+    assert_allclose(sphere.angular_errors(sample, reference), [0, 0, 0, 0, 0, 0, 5])
+
+
+def test_sphere_accuracy_requires_both_limits():
+    from examples.rcs.pec_sphere import compare_solvers as sphere
+
+    # One bad frequency can still leave the seven-frequency RMS below 0.1%.
+    errors = np.zeros_like(sphere.FREQUENCIES)
+    errors[0] = 0.21
+    rms, peak, passed = sphere.score(errors)
+    assert rms < sphere.RMS_LIMIT_PERCENT and peak > sphere.PEAK_LIMIT_PERCENT
+    assert not passed
+    assert not sphere.score(np.full_like(errors, 0.11))[2]
+    assert sphere.score(np.full_like(errors, 0.09))[2]
+
+
+def test_migration_sphere_results_match_recorded_cuts():
+    """Recompute the migration guide's accuracy claims from its linear RCS data."""
+    from examples.rcs.pec_sphere import compare_solvers as sphere
+
+    path = Path(__file__).resolve().parents[2] / "docs/source/_includes/solver_sphere_rcs.csv"
+    data = np.genfromtxt(path, delimiter=",", names=True, dtype=None, encoding="utf-8")
+    ref = sphere.mie_reference()
+    assert_allclose(data["frequency_Hz"], np.repeat(sphere.FREQUENCIES, ref.shape[1]))
+    assert_allclose(data["angle_deg"], np.tile(sphere.ANGLES, 2 * len(sphere.FREQUENCIES)))
+    planes = np.repeat(["xy", "xz"], len(sphere.ANGLES))
+    np.testing.assert_array_equal(data["plane"], np.tile(planes, len(sphere.FREQUENCIES)))
+    assert_allclose(data["mie_m2"].reshape(ref.shape), ref, rtol=1e-12)
+
+    # Values rounded to the precision displayed in the guide, in percent.
+    for name, expected_rms, expected_peak, meets_target in [
+        ("fdtd", 8.3090, 10.4353, False),
+        ("dgtd", 0.0409, 0.0705, True),
+        ("hybrid", 0.0899, 0.1384, True),
+        ("fdtd_coarse", 16.9640, 21.4921, False),
+        ("hybrid_coarse", 0.2826, 0.4350, False),
+    ]:
+        cuts = data[f"{name}_m2"].reshape(ref.shape)
+        rms, peak, passed = sphere.score(sphere.angular_errors(cuts, ref))
+        assert_allclose([rms, peak], [expected_rms, expected_peak], atol=5e-5, rtol=0)
+        assert passed == meets_target
 
 
 def test_forward_mie_amplitudes_are_polarisation_independent():

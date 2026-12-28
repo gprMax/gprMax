@@ -76,6 +76,7 @@ def _mesh():
 def _auto_scene(
     monkeypatch, factor, er, integrator, options, moving=False, source_x=2, *, se=0, sm=0
 ):
+    monkeypatch.setattr("gprMax.dgtd.require_gmsh", lambda: None)
     monkeypatch.setattr("gprMax.dgtd.runtime.read_mesh", lambda *args, **kwargs: _mesh())
     scene = g.Scene()
     for obj in (
@@ -406,4 +407,11 @@ def test_transverse_transform_symbol_and_constants(edge_matching):
 
 @pytest.mark.unit
 def test_public_profiles():
-    assert g.dgtd.INTERFACE_MATCHING == ("auto", "none", "compact", "broadband", "broadband-phase")
+    assert g.dgtd.INTERFACE_MATCHING == (
+        "auto",
+        "auto-scan",
+        "none",
+        "compact",
+        "broadband",
+        "broadband-phase",
+    )

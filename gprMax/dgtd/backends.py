@@ -45,7 +45,8 @@ class OpenMP:
             op.ref.faces.ravel(),
             op.plus.ravel(),
             op.faces.ravel(),
-            op.medium.ravel(),
+            # MPI faces can read the impedance of a neighbouring rank's elements.
+            getattr(op, "face_medium", op.medium).ravel(),
             op.wall.ravel(),
             op.wall_coeff,
             state,
@@ -119,7 +120,8 @@ class CUDAKernels:
 
     def __init__(self, gpuarray):
         self.gpuarray = gpuarray
-        self.module = self.observation_module = None
+        self.module = None
+        self.extra_modules = {}
         self.functions = {}
         self.capture_stream = None
         self.drive_table = None
@@ -142,14 +144,15 @@ class CUDAKernels:
             signature += "PPi"
         if name not in self.functions:
             module = self.module
-            if name.startswith("observe_"):
-                if self.observation_module is None:
+            if name.startswith(("observe_", "tri2d_")):
+                source = "observations.cu" if name.startswith("observe_") else "cuda2d.cu"
+                if source not in self.extra_modules:
                     from pycuda.compiler import SourceModule
 
-                    self.observation_module = SourceModule(
-                        Path(__file__).with_name("observations.cu").read_text()
+                    self.extra_modules[source] = SourceModule(
+                        Path(__file__).with_name(source).read_text()
                     )
-                module = self.observation_module
+                module = self.extra_modules[source]
             fun = module.get_function(name)
             fun.prepare("i" + signature)
             self.functions[name] = fun
@@ -214,12 +217,16 @@ class CUDA(CUDAKernels):
         source = (
             (here / "maxwell.h").read_text(encoding="utf-8")
             + "\n"
+            + (here / "maxwell_tile.h").read_text(encoding="utf-8")
+            + "\n"
             + (here / "kernels.cu").read_text()
         )
         real = "float" if updater.grid.Ex.dtype == np.float32 else "double"
         geometry = getattr(updater.grid, "dgtd_geometry", None)
         if geometry is not None:
             source = f"#define DG_TILE_NODES {geometry.op.n}\n" + source
+            if getattr(getattr(geometry.op, "spec", None), "precision", None) == "mixed":
+                source = "#define DG_MIXED 1\n" + source
         self.module = updater.source_module(
             source.replace("YEE_REAL", real), options=config.sim_config.devices["nvcc_opts"]
         )
@@ -251,12 +258,15 @@ class CUDA(CUDAKernels):
         return self._tables[op]
 
     def tiled_maxwell(self, op, state, drive, rhs, wall_storage, *, elements=None):
-        """One warp per tetrahedron, optionally restricted to a static-wall time tier."""
+        """One warp or one block per tetrahedron, optionally restricted to a time tier."""
         tables = self.tile_tables(op)
         coeff = self.buffer(op.wall_coeff)
+        # Match dg_tile in kernels.cu. At P5 and P6 each field vector has
+        # at least 336 entries per cell, so 256*K fits the same index bound.
+        threads = 256 if op.n > 35 else 32
         tile = self.ab_kernel(
-            "maxwell_tile_" + str(op.n),
-            32 * (op.k if elements is None else elements.size),
+            ("mixed_tile_" if state.dtype == np.float32 else "maxwell_tile_") + str(op.n),
+            threads * (op.k if elements is None else elements.size),
             "P" * 16 + "i",
             0 if elements is None else elements,
             tables["nodes"],
@@ -273,6 +283,7 @@ class CUDA(CUDAKernels):
             drive,
             rhs,
             *wall_storage,
+            block_size=max(128, threads),
         )
         face_ids = np.flatnonzero(np.repeat(op.wall[:, :, 1].ravel() > 0, op.nf)).astype(np.int32)
         finish = None
@@ -310,7 +321,8 @@ class CUDA(CUDAKernels):
             return mapped_maxwell(self, op, state, drive, rhs, flux, wall_storage)
         if flux is None:
             return self.tiled_maxwell(op, state, drive, rhs, wall_storage)
-        medium = self._upload(op.medium)
+        # The face flux also needs the impedance on the far side of MPI cuts.
+        medium = self._upload(getattr(op, "face_medium", op.medium))
         faces = self._launch(
             "face_rhs",
             op.k * 4 * op.nf,
@@ -375,6 +387,11 @@ class CUDA(CUDAKernels):
 
     def matrix(self, matrix, src, dst, bias=None):
         rows = matrix.shape[0]
+        if src.dtype == np.float32:
+            return self._launch(
+                "mixed_csr", rows, "PPPPPP", *self.csr_buffers(matrix), src.gpudata,
+                dst.gpudata, bias.gpudata if bias is not None else 0,
+            )
         # Long reductions pay for the warp shuffle. Keep small projections
         # and the single-row port path in their original summation order.
         warp = 32 <= rows <= np.iinfo(np.int32).max // 32 and matrix.nnz >= 64 * rows

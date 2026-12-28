@@ -150,7 +150,7 @@ performance; use the separate benchmarking drivers for timing.
 
 The completed regression run passed 483 tests across
 `tests/impedance_surfaces`, `tests/ntff/test_mie_reference.py`, and
-`tests/test_eigenmode_numerical_dispersion.py`, including 20 new analytical
+`tests/eigenmode/ports/test_eigenmode_numerical_dispersion.py`, including 20 new analytical
 reference and polarization negative-control checks.
 
 These results cover staircased spheres in air and normal-incidence planar

@@ -3,7 +3,7 @@
 import numpy as np
 
 
-def snapshot(fields, cells, weights, components):
+def snapshot(fields, cells, weights, components, stride):
     """Interpolate all requested components with a single readback."""
     backend = fields.backend
     values = backend.zeros(len(cells) * len(components))
@@ -16,6 +16,7 @@ def snapshot(fields, cells, weights, components):
         backend.buffer(np.asarray(components)),
         values,
         len(cells),
+        stride,
     )()
     return values.get().reshape(len(components), -1).copy()
 
@@ -44,6 +45,27 @@ def pilot_indicator(backend, pilot, impedance):
     return sums, sample
 
 
+def planar_pilot_indicator(state, pilot):
+    """Bind P1 triangles once and accumulate a peak per triangle on the device."""
+    backend, op = state.backend, pilot.op
+    if op.n != 3 or state.size < op.size:
+        raise ValueError("A planar refinement pilot requires three field nodes per triangle")
+    # Absorb the characteristic length into the inverse Jacobian before
+    # rounding to float32, so the transform is dimensionless at every scale.
+    transform = pilot.length[:, None, None] * pilot.transform
+    scores = backend.zeros(op.k)
+    sample = backend.kernel(
+        "planar_pilot_indicator",
+        op.k,
+        state,
+        backend.buffer(transform),
+        backend.buffer(1 / np.sqrt(op.inverse_mass)),
+        scores,
+        op.vector[0] if pilot.method == "divergence" else -1,
+    )
+    return scores, sample
+
+
 def field_energy(backend, lookup, mass, weights):
     """Compute physical field energy with the affine or mapped mass of each cell."""
     # Scale the SI weights before upload to retain weak fields late in a run.
@@ -57,6 +79,7 @@ def field_energy(backend, lookup, mass, weights):
         backend.buffer(mass),
         backend.buffer(weights / scale),
         partial,
+        weights.shape[1],
     )
 
     def energy(fields):

@@ -152,10 +152,14 @@ def test_modal_antenna_power_counts_external_drives(tmp_path):
         np.testing.assert_allclose(acc, 2.8125)
 
 
-def scattering_objects(frequency):
+def scattering_objects(frequency, override=None, ksir=False):
     surface = g.NTFFSurface(p1=(0.05,) * 3, p2=(0.95,) * 3, id="box")
-    transform = g.NTFFFrequencyTransform("box", "f", [frequency], plane_wave_index=0)
-    request = g.NTFFFarField(theta=(0, 90), phi=(0, 0), transform_id="f", outputs=("rcs",), id="ff")
+    transform_type = g.KSIRFrequencyTransform if ksir else g.NTFFFrequencyTransform
+    far_type = g.KSIRFarField if ksir else g.NTFFFarField
+    transform = transform_type(
+        "box", "f", [frequency], plane_wave_index=0, rcs_incident_floor_db=override
+    )
+    request = far_type(theta=(0, 90), phi=(0, 0), transform_id="f", outputs=("rcs",), id="ff")
     wave = SimpleNamespace(
         lo=np.full(3, 0.2),
         hi=np.full(3, 0.8),
@@ -168,10 +172,20 @@ def scattering_objects(frequency):
     return [surface, transform, request], wave
 
 
-@pytest.mark.parametrize("frequency,floor,valid", [(1, -40, True), (2, -40, False), (2, -60, True)])
-def test_single_bin_rcs_uses_full_band_reference(tmp_path, frequency, floor, valid):
+@pytest.mark.parametrize(
+    "frequency,floor,override,valid",
+    [
+        (1, -40, None, True),
+        (2, -40, None, False),
+        (2, -60, None, True),
+        (2, -40, -60, True),
+        (2, -60, 0, False),
+    ],
+)
+@pytest.mark.parametrize("ksir", [False, True])
+def test_single_bin_rcs_uses_full_band_reference(tmp_path, frequency, floor, override, valid, ksir):
     op = cube()
-    objects, wave = scattering_objects(frequency)
+    objects, wave = scattering_objects(frequency, override, ksir)
     trans = NativeNTFF(op, objects, 1 / 32, 64, [wave], incident_floor_db=floor)
     rng = np.random.default_rng(12)
     sample = rng.normal(size=(op.physical_count, op.n, 6))
@@ -181,6 +195,7 @@ def test_single_bin_rcs_uses_full_band_reference(tmp_path, frequency, floor, val
         trans.write(out)
         group = out["ntff/box/frequency/f"]
         assert group["rcs_valid"][0] == valid
+        assert group.attrs["rcs_incident_floor_db"] == (floor if override is None else override)
         far = group["far_field/ff"]
         assert np.isfinite(far["fields/rcs"][:]).all() == valid
         np.testing.assert_allclose(far["rcs_co"][:] + far["rcs_cross"][:], far["fields/rcs"][:])
@@ -242,3 +257,55 @@ def test_closed_enclosure_checks_physical_walls(tmp_path):
     ]:  # PMC sheet on box
         with pytest.raises(ValueError, match="strictly enclose"):
             enclosure(lo, hi)
+
+
+@pytest.mark.parametrize("time_domain", [True, False])
+@pytest.mark.parametrize("drive", [g.HertzianDipole, g.MagneticDipole])
+def test_closed_surface_encloses_active_dipoles(time_domain, drive):
+    op = cube()
+    request = (
+        g.NTFFTimeFarField(90, 0, "box") if time_domain
+        else g.NTFFFrequencyTransform("box", "freq", [0.1])
+    )
+
+    def observer(x, *, omit=(), scale=1):
+        source = drive((x, 0.5, 0.5), "z", "pulse")
+        source._dgtd_scale = scale
+        surface = g.NTFFSurface((0.2,) * 3, (0.8,) * 3, "box", omit_faces=omit)
+        return NativeNTFF(op, [surface, request, source], 0.025, 400)
+
+    for x in (0.1, 0.2, 0.8, 0.9):
+        with pytest.raises(ValueError, match="must strictly enclose"):
+            observer(x)
+    assert observer(0.5).active
+    assert observer(0.1, scale=0).active
+    if time_domain:
+        with pytest.raises(ValueError, match="time-domain NTFF requires a closed surface"):
+            observer(0.1, omit=("x0",))
+    else:
+        assert observer(0.1, omit=("x0",)).active
+
+
+def test_disabled_plane_does_not_change_the_source_index():
+    objects, wave = scattering_objects(1)
+    disabled = SimpleNamespace(**vars(wave), active=False)
+    observer = NativeNTFF(cube(), objects, 0.1, 5, [wave, disabled])
+    assert observer.single_source
+    assert observer.monitors["f"].incident is wave
+    with pytest.raises(ValueError, match="plane_wave_index"):
+        NativeNTFF(cube(), objects, 0.1, 5, [disabled, wave])
+
+
+def test_closed_surface_checks_only_driven_network_terminals():
+    terminal = g.NetworkTerminal((0.1, 0.5, 0.5), "z", "load", "feed")
+    excitation = g.NetworkExcitation("feed", "pulse")
+    children = [
+        g.NTFFSurface((0.2,) * 3, (0.8,) * 3, "box"),
+        g.NTFFFrequencyTransform("box", "freq", [0.1]),
+        terminal,
+    ]
+    assert NativeNTFF(cube(), children, 0.025, 400).active
+    with pytest.raises(ValueError, match="strictly enclose NetworkTerminal"):
+        NativeNTFF(cube(), [excitation, *children], 0.025, 400)
+    excitation._dgtd_scale = 0
+    assert NativeNTFF(cube(), [excitation, *children], 0.025, 400).active

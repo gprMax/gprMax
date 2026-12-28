@@ -14,8 +14,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy.constants import c, epsilon_0, mu_0
 
-from testing.eigenmode_support.profiles.waveguide_modal_profiles import analytical_fields
-from testing.eigenmode_support.profiles import cylindrical_modal_profiles as cylinder
+from testing.eigenmode.profiles.waveguide_modal_profiles import analytical_fields
+from testing.eigenmode.profiles import cylindrical_modal_profiles as cylinder
 
 
 def run(directory, archive):

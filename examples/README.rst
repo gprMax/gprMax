@@ -23,22 +23,42 @@ files and Python API models can be found together.
     organised by antenna family. The ``wire_dipole`` example keeps its
     transmission-line and voltage-port feeds together for comparison.
 
+``dgtd/``
+    Standalone triangular and tetrahedral models. Start with
+    `an A-scan over a buried cylinder <dgtd/buried_cylinder/README.md>`_ or browse the
+    `standalone cases <dgtd/README.md>`_.
+
+``dgtd_subgrid/``
+    Start with `two buried targets <dgtd_subgrid/buried_targets/README.md>`_
+    to compare a DGTD subgrid with full DGTD and FDTD. The
+    `subgrid cases <dgtd_subgrid/README.md>`_ include GPR, antennas
+    and scattering with the observation surface on the host grid.
+
 ``features/``
-    Small models demonstrating solver or model-building features independently
-    of a particular application. This includes eigenmode sources, plane waves,
-    and generic subgridding examples.
+    Measure broadband transmission between
+    `matched eigenmode ports <features/eigenmode_ports/README.rst>`_,
+    follow `tracked modes <features/eigenmode_tracking/README.rst>`_ through
+    a crossing or compare `surface impedance models <features/impedance_surface/README.rst>`_.
+    This directory also includes plane waves and subgridding examples.
 
 ``jupyter-notebooks/``
     Interactive tutorials. These are retained separately while their older
     paths and commands are modernised.
 
 Equivalent text input and Python API versions of a model are stored in the
-same directory wherever both are available. Simulation outputs and generated
-geometry or plotting files should not be committed to this directory.
+same directory wherever both are available. Keep full solver output, mesh previews and logs in a separate run
+directory. Include a small figure or compact table when it helps a reader
+recognise a successful run. Keep performance sweeps and convergence reports
+in the source checkout under ``testing/``.
 
 Radar cross-section examples
 ============================
 
-User-facing radar cross-section examples will be stored in a top-level
-``rcs/`` directory. Detailed analytical comparisons, convergence studies, and
-generated results belong in the validation suite rather than here.
+To compare FDTD, DGTD and a DGTD subgrid against the Mie solution for
+a perfectly conducting sphere, run this command from the workspace root::
+
+    python examples/rcs/pec_sphere/compare_solvers.py
+
+Add ``--gpu 0`` to use a CUDA device. The script creates a
+``sphere-comparison/`` directory with the three HDF5 files, a plot and a
+CSV of solve times, total run times and scattering errors.

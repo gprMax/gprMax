@@ -2,6 +2,11 @@
 gprMax User Guide
 *****************
 
+Start with :doc:`inc_README` to install gprMax. To choose a solver,
+:doc:`DGTD_migration` shows the same cylinder on three meshes and explains
+how to move an existing model between them. See :doc:`DGTD_API_reference`
+for command placement, supported dimensions and argument defaults.
+
 .. toctree::
     :maxdepth: 2
     :caption: Introduction
@@ -20,21 +25,38 @@ gprMax User Guide
 
     input_hash_cmds
     input_api
-    DGTD
-    DGTD_subgrid
-    DGTD_theory
-    DGTD_subgrid_theory
     helix
     sources_ports
     studies
     material_databases
+    output
+
+.. toctree::
+    :maxdepth: 2
+    :caption: Solver choice and DGTD
+
+    DGTD_migration
+    DGTD
+    DGTD_subgrid
+    DGTD_API_reference
+    DGTD_theory
+    DGTD_subgrid_theory
+
+.. toctree::
+    :maxdepth: 2
+    :caption: Impedance surfaces and modal ports
+
     impedance_surfaces
     eigenmode_port
     eigenmode_tracking
+
+.. toctree::
+    :maxdepth: 1
+    :caption: Impedance and port theory
+
     impedance_surfaces_theory
     eigenmode_port_theory
     eigenmode_tracking_theory
-    output
 
 .. toctree::
     :maxdepth: 2

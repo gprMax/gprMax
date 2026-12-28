@@ -33,7 +33,7 @@ def _shader_sources():
     return sources
 
 
-def _sliced_rows(matrix):
+def _sliced_rows(matrix, *, index_dtype=np.int32):
     """Pack a short-row CSR projection into column-major slices of 32 rows.
 
     Sorting by length limits padding and keeps neighbouring lanes reading
@@ -53,13 +53,48 @@ def _sliced_rows(matrix):
     # Map each original CSR entry to its slot without a Python loop over faces.
     base = np.empty_like(start)
     base[order] = start
-    slots = np.repeat(base - width * matrix.indptr[:-1].astype(np.int64), lengths)
-    slots += width * np.arange(matrix.nnz)
-    indices = np.zeros(offsets[-1], np.int32)
+    # The temporary linear stride can exceed the final slice offsets.
+    # Use 32-bit work arrays when both fit, even on a 64-bit host.
+    dtype = np.int32 if matrix.nnz <= np.iinfo(np.int32).max // width else np.int64
+    delta = base - width * matrix.indptr[:-1].astype(np.int64)
+    slots = np.arange(matrix.nnz, dtype=dtype)
+    slots *= width
+    slots += np.repeat(delta.astype(dtype), lengths)
+    indices = np.zeros(offsets[-1], index_dtype)
     values = np.zeros(offsets[-1], np.float32)
     indices[slots] = matrix.indices
     values[slots] = matrix.data
     return rows, indices, values
+
+
+def _planar_slices(matrix):
+    """Pack a sorted planar operator with one 16-bit column per coefficient.
+
+    In a row of sorted 17-bit indices, the high bit changes at most once.
+    Store that transition in the row table and keep full float32 weights.
+    Small or very uneven rows use the general matrix path.
+    """
+    n, columns = matrix.shape
+    if (
+        n < 1024
+        or max(n, columns) > 2**17
+        or matrix.nnz < 8 * n
+        or np.diff(matrix.indptr).max() > 128
+        or (columns > 2**16 and not matrix.has_sorted_indices)
+    ):
+        return None
+    rows, indices, values = _sliced_rows(matrix, index_dtype=np.uint16)
+    split = rows[:, 2].copy()
+    if columns > 2**16:
+        # Prefix counts also cover empty rows and trailing unused columns.
+        high = np.empty(matrix.nnz + 1, np.int32)
+        high[0] = 0
+        np.greater_equal(matrix.indices, 2**16, out=high[1:])
+        np.cumsum(high, dtype=np.int32, out=high)
+        split -= 32 * np.diff(high[matrix.indptr])[rows[:, 0]]
+    # Metal.buffer uploads 32-bit words. Every slice has 32 lanes, so no
+    # padding is needed to transfer two unsigned shorts per word.
+    return np.column_stack((rows, split)), indices.view(np.int32), values
 
 
 class _Field(MetalBufferView):
@@ -100,10 +135,10 @@ class _Field(MetalBufferView):
         values = self.get()
         return values.astype(dtype or values.dtype, copy=bool(copy))
 
-    def interpolate_snapshot(self, cells, weights, components):
+    def interpolate_snapshot(self, cells, weights, components, *, stride=6):
         from .metal_observations import snapshot
 
-        return snapshot(self, cells, weights, components)
+        return snapshot(self, cells, weights, components, stride)
 
     def bind_pilot(self, pilot, impedance):
         from .metal_observations import pilot_indicator
@@ -204,11 +239,14 @@ class Metal:
         self.metal, self.storage = metal, storage
         self.indirect = op.k * op.n <= _INDIRECT_NODE_LIMIT
         self.options = options
-        self.tile_cells, self.tile_threads = _AFFINE_TILES[op.n]
-        self.constants = (
-            f"constant int np = {op.n}, nf = {op.nf};\n"
-            f"constant int tile_cells = {self.tile_cells}, tile_threads = {self.tile_threads};\n"
-        )
+        if getattr(op, "mode", None) is not None:
+            self.constants = f"constant int np = {op.n}, nf = {op.ref.order + 1};\n"
+        else:
+            self.tile_cells, self.tile_threads = _AFFINE_TILES[op.n]
+            self.constants = (
+                f"constant int np = {op.n}, nf = {op.nf};\n"
+                f"constant int tile_cells = {self.tile_cells}, tile_threads = {self.tile_threads};\n"
+            )
         self.libraries, self.pipelines, self._mapped = {}, {}, {}
         self.encoder = self.recording = None
 
@@ -449,6 +487,50 @@ class Metal:
 
     def verlet_stage(self, state, rhs, volume_size):
         return self.kernel("verlet_stage", state.size, state, rhs, volume_size)
+
+    def planar_sources(self, op, rhs, sources, **options):
+        from .metal2d import bind_sources
+
+        return bind_sources(self, op, rhs, sources, **options)
+
+    def planar_shear(self, matrix, state, step, materials):
+        """Fuse a centered curl with its lossless or Ohmic midpoint update."""
+        if any(poles for _, poles, _ in materials):
+            return None
+        writes = np.diff(matrix.indptr) != 0
+        loss = np.zeros((len(writes), 2), np.float32)
+        loss[:, 1] = 1
+        for ids, _, params in materials:
+            writes[ids] = True
+            loss[ids] = params[1:3]
+        # Kicks read E and write H, drifts do the reverse. Enforce this
+        # invariant before using the same buffer as both source and target.
+        if writes[matrix.indices].any():
+            return None
+        rows, indices, values = _sliced_rows(matrix)
+        rows = rows[writes[rows[:, 0]]]
+        advance = self.kernel(
+            "planar_shear",
+            len(rows),
+            self.buffer(rows),
+            self.buffer(indices),
+            self.buffer(values),
+            self.buffer(loss[rows[:, 0]]),
+            state,
+            step,
+        )
+
+        def shear(midpoint):
+            advance()
+
+        return shear
+
+    def planar_matrix(self, matrix, src, dst):
+        """Bind one standalone triangle tier, including any auxiliary rows."""
+        tables = _planar_slices(matrix)
+        if tables is None:
+            return self.matrix(matrix, src, dst)
+        return self.kernel("planar_sliced", matrix.shape[0], *map(self.buffer, tables), src, dst)
 
     def matrix(self, matrix, src, dst, bias=None):
         if max(matrix.nnz, *matrix.shape) > np.iinfo(np.int32).max:

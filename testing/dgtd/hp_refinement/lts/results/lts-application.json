@@ -1,0 +1,438 @@
+{
+  "window_s": 1.4e-09,
+  "samples": 1401,
+  "receivers_m": [
+    [
+      0.054,
+      0.037,
+      0.041
+    ],
+    [
+      0.085,
+      0.043,
+      0.038
+    ]
+  ],
+  "reference": "P6-half",
+  "cases": {
+    "P6-half": {
+      "mesh_sha256": "ec74e4cddf15eb87a45a9a14005025cdd183a7e5083daaf513508cf8598a9fb3",
+      "gmsh": "4.15.2",
+      "tetrahedra": 1207,
+      "time_strides": {
+        "1": 178,
+        "2": 741,
+        "4": 282,
+        "8": 6
+      },
+      "fine_step_ps": 0.020930510704461187,
+      "output_samples": 8362,
+      "loop_seconds": 40.68841174989939,
+      "total_seconds": 42.18621735647321,
+      "active_dofs": 608328,
+      "peak_abs_V_per_m": [
+        73967.89608406833,
+        47875.58847106013
+      ],
+      "relative_l2": [
+        0.0,
+        0.0
+      ],
+      "combined_relative_l2": 0.0
+    },
+    "P5": {
+      "mesh_sha256": "ec74e4cddf15eb87a45a9a14005025cdd183a7e5083daaf513508cf8598a9fb3",
+      "gmsh": "4.15.2",
+      "tetrahedra": 1207,
+      "time_strides": {
+        "1": 177,
+        "2": 742,
+        "4": 282,
+        "8": 6
+      },
+      "fine_step_ps": 0.05696614583333333,
+      "output_samples": 3073,
+      "loop_seconds": 8.271644789725542,
+      "total_seconds": 10.20814261958003,
+      "active_dofs": 405552,
+      "peak_abs_V_per_m": [
+        70111.63196323531,
+        47866.91403521992
+      ],
+      "relative_l2": [
+        0.2344026297094377,
+        0.0002643312968685797
+      ],
+      "combined_relative_l2": 0.20491439435839992
+    },
+    "P6": {
+      "mesh_sha256": "ec74e4cddf15eb87a45a9a14005025cdd183a7e5083daaf513508cf8598a9fb3",
+      "gmsh": "4.15.2",
+      "tetrahedra": 1207,
+      "time_strides": {
+        "1": 178,
+        "2": 741,
+        "4": 282,
+        "8": 6
+      },
+      "fine_step_ps": 0.041856015307342745,
+      "output_samples": 4182,
+      "loop_seconds": 21.283458162099123,
+      "total_seconds": 23.058338448405266,
+      "active_dofs": 608328,
+      "peak_abs_V_per_m": [
+        73967.89493328637,
+        47875.58540583525
+      ],
+      "relative_l2": [
+        6.417292300013752e-08,
+        1.7460118553048834e-07
+      ],
+      "combined_relative_l2": 1.0166123540266631e-07
+    },
+    "current-2": {
+      "mesh_sha256": "ec74e4cddf15eb87a45a9a14005025cdd183a7e5083daaf513508cf8598a9fb3",
+      "gmsh": "4.15.2",
+      "tetrahedra": 1207,
+      "time_strides": {
+        "1": 271,
+        "2": 932,
+        "4": 4,
+        "8": 0
+      },
+      "fine_step_ps": 0.08878741755454084,
+      "output_samples": 1972,
+      "loop_seconds": 7.150746677070856,
+      "total_seconds": 12.615577895194292,
+      "degrees": [
+        0,
+        0,
+        123,
+        492,
+        425,
+        167
+      ],
+      "active_dofs": 345048,
+      "pilot_seconds": 2.8324629366397858,
+      "refinement_seconds": 3.083501547574997,
+      "budget_fraction": 0.9886602323628585,
+      "tier_bytes": 645112,
+      "register_bytes": 413136,
+      "peak_abs_V_per_m": [
+        73106.61299850878,
+        47875.86388645837
+      ],
+      "relative_l2": [
+        0.303295291391758,
+        0.00027287661838252294
+      ],
+      "combined_relative_l2": 0.2651402272799445
+    },
+    "calibrated-2": {
+      "mesh_sha256": "ec74e4cddf15eb87a45a9a14005025cdd183a7e5083daaf513508cf8598a9fb3",
+      "gmsh": "4.15.2",
+      "tetrahedra": 1207,
+      "time_strides": {
+        "1": 934,
+        "2": 273,
+        "4": 0,
+        "8": 0
+      },
+      "fine_step_ps": 0.1282051282051282,
+      "output_samples": 1366,
+      "loop_seconds": 5.699438031762838,
+      "total_seconds": 11.193592201918364,
+      "degrees": [
+        0,
+        0,
+        154,
+        527,
+        391,
+        135
+      ],
+      "active_dofs": 328566,
+      "pilot_seconds": 2.3299751728773117,
+      "refinement_seconds": 2.700452070683241,
+      "budget_fraction": 0.9998749912743036,
+      "tier_bytes": 611156,
+      "register_bytes": 443808,
+      "profile": "NVIDIA TITAN RTX",
+      "predicted_loop_seconds": 4.877771862356115,
+      "changed_strides": 0,
+      "peak_abs_V_per_m": [
+        72844.20131906553,
+        47875.5318111811
+      ],
+      "relative_l2": [
+        0.2947226685787165,
+        0.0003116911242865562
+      ],
+      "combined_relative_l2": 0.25764606729506373,
+      "changed_orders": 129
+    },
+    "guarded-2": {
+      "mesh_sha256": "ec74e4cddf15eb87a45a9a14005025cdd183a7e5083daaf513508cf8598a9fb3",
+      "gmsh": "4.15.2",
+      "tetrahedra": 1207,
+      "time_strides": {
+        "1": 1082,
+        "2": 125,
+        "4": 0,
+        "8": 0
+      },
+      "fine_step_ps": 0.1282051282051282,
+      "output_samples": 1366,
+      "loop_seconds": 6.679310210049152,
+      "total_seconds": 12.881327223032713,
+      "degrees": [
+        0,
+        0,
+        35,
+        484,
+        445,
+        243
+      ],
+      "active_dofs": 377832,
+      "pilot_seconds": 2.5239718221127987,
+      "refinement_seconds": 3.0834973603487015,
+      "budget_fraction": 0.9999985109673336,
+      "tier_bytes": 506048,
+      "register_bytes": 291840,
+      "profile": "NVIDIA TITAN RTX",
+      "predicted_loop_seconds": 5.993707643305934,
+      "changed_strides": 0,
+      "peak_abs_V_per_m": [
+        72862.61068470181,
+        47875.53681434355
+      ],
+      "relative_l2": [
+        0.2957695796786079,
+        0.00022182134025609929
+      ],
+      "combined_relative_l2": 0.25856125306341093,
+      "changed_orders": 294
+    },
+    "auto-2": {
+      "mesh_sha256": "ec74e4cddf15eb87a45a9a14005025cdd183a7e5083daaf513508cf8598a9fb3",
+      "gmsh": "4.15.2",
+      "tetrahedra": 1207,
+      "time_strides": {
+        "1": 1207,
+        "2": 0,
+        "4": 0,
+        "8": 0
+      },
+      "fine_step_ps": 0.1282051282051282,
+      "output_samples": 1366,
+      "loop_seconds": 6.893703822046518,
+      "total_seconds": 16.327302157878876,
+      "degrees": [
+        0,
+        0,
+        35,
+        484,
+        445,
+        243
+      ],
+      "active_dofs": 377832,
+      "pilot_seconds": 4.064011212438345,
+      "refinement_seconds": 4.507596421986818,
+      "budget_fraction": 0.9999985109673336,
+      "tier_bytes": 4,
+      "register_bytes": 0,
+      "profile": "NVIDIA TITAN RTX",
+      "predicted_loop_seconds": 5.993707643305934,
+      "changed_strides": 125,
+      "selected_lts_levels": 1,
+      "scheduled_loop_seconds": 5.862672101710319,
+      "level_seconds": [
+        5.862672101710319,
+        5.99378939025066,
+        5.99378939025066,
+        5.99378939025066
+      ],
+      "peak_abs_V_per_m": [
+        72862.61296906839,
+        47875.54020162425
+      ],
+      "relative_l2": [
+        0.2957695757997862,
+        0.00022178713110441927
+      ],
+      "combined_relative_l2": 0.2585612496656334,
+      "changed_orders": 294
+    },
+    "current-3": {
+      "mesh_sha256": "ec74e4cddf15eb87a45a9a14005025cdd183a7e5083daaf513508cf8598a9fb3",
+      "gmsh": "4.15.2",
+      "tetrahedra": 1207,
+      "time_strides": {
+        "1": 321,
+        "2": 883,
+        "4": 3,
+        "8": 0
+      },
+      "fine_step_ps": 0.08878741755454084,
+      "output_samples": 1972,
+      "loop_seconds": 7.30611827224493,
+      "total_seconds": 14.183874353766441,
+      "degrees": [
+        0,
+        0,
+        90,
+        507,
+        426,
+        184
+      ],
+      "active_dofs": 353142,
+      "pilot_seconds": 3.587102435529232,
+      "refinement_seconds": 3.7374510057270527,
+      "budget_fraction": 0.9913656246449996,
+      "tier_bytes": 679452,
+      "register_bytes": 446064,
+      "peak_abs_V_per_m": [
+        73123.30837735978,
+        47875.67740689736
+      ],
+      "relative_l2": [
+        0.3034911758380902,
+        0.0002693478947785805
+      ],
+      "combined_relative_l2": 0.26531146823643736
+    },
+    "calibrated-3": {
+      "mesh_sha256": "ec74e4cddf15eb87a45a9a14005025cdd183a7e5083daaf513508cf8598a9fb3",
+      "gmsh": "4.15.2",
+      "tetrahedra": 1207,
+      "time_strides": {
+        "1": 976,
+        "2": 231,
+        "4": 0,
+        "8": 0
+      },
+      "fine_step_ps": 0.1282051282051282,
+      "output_samples": 1366,
+      "loop_seconds": 5.726574115455151,
+      "total_seconds": 12.411842744797468,
+      "degrees": [
+        0,
+        0,
+        130,
+        518,
+        400,
+        159
+      ],
+      "active_dofs": 338916,
+      "pilot_seconds": 3.133053954690695,
+      "refinement_seconds": 3.476657100021839,
+      "budget_fraction": 0.9997942043532311,
+      "tier_bytes": 588512,
+      "register_bytes": 414624,
+      "profile": "NVIDIA TITAN RTX",
+      "predicted_loop_seconds": 5.129634815762217,
+      "changed_strides": 0,
+      "peak_abs_V_per_m": [
+        72866.93673545001,
+        47875.513399400734
+      ],
+      "relative_l2": [
+        0.29555200457013314,
+        0.0003157361384732649
+      ],
+      "combined_relative_l2": 0.25837107234929885,
+      "changed_orders": 118
+    },
+    "guarded-3": {
+      "mesh_sha256": "ec74e4cddf15eb87a45a9a14005025cdd183a7e5083daaf513508cf8598a9fb3",
+      "gmsh": "4.15.2",
+      "tetrahedra": 1207,
+      "time_strides": {
+        "1": 820,
+        "2": 387,
+        "4": 0,
+        "8": 0
+      },
+      "fine_step_ps": 0.11075949367088607,
+      "output_samples": 1581,
+      "loop_seconds": 7.073434229940176,
+      "total_seconds": 12.994566224515438,
+      "degrees": [
+        0,
+        0,
+        45,
+        504,
+        443,
+        215
+      ],
+      "active_dofs": 368448,
+      "pilot_seconds": 2.7196106612682343,
+      "refinement_seconds": 3.117106143385172,
+      "budget_fraction": 0.9993446123405633,
+      "tier_bytes": 710248,
+      "register_bytes": 507696,
+      "profile": "NVIDIA TITAN RTX",
+      "predicted_loop_seconds": 6.192091898983388,
+      "changed_strides": 2,
+      "peak_abs_V_per_m": [
+        73154.6493634499,
+        47875.920266149755
+      ],
+      "relative_l2": [
+        0.3038259836335914,
+        0.0002492527648231039
+      ],
+      "combined_relative_l2": 0.26560415194355,
+      "changed_orders": 136
+    },
+    "auto-3": {
+      "mesh_sha256": "ec74e4cddf15eb87a45a9a14005025cdd183a7e5083daaf513508cf8598a9fb3",
+      "gmsh": "4.15.2",
+      "tetrahedra": 1207,
+      "time_strides": {
+        "1": 820,
+        "2": 387,
+        "4": 0,
+        "8": 0
+      },
+      "fine_step_ps": 0.11075949367088607,
+      "output_samples": 1581,
+      "loop_seconds": 7.141008552163839,
+      "total_seconds": 18.027130011469126,
+      "degrees": [
+        0,
+        0,
+        45,
+        504,
+        443,
+        215
+      ],
+      "active_dofs": 368448,
+      "pilot_seconds": 5.637855384498835,
+      "refinement_seconds": 6.158416237682104,
+      "budget_fraction": 0.9993446123405633,
+      "tier_bytes": 710248,
+      "register_bytes": 507696,
+      "profile": "NVIDIA TITAN RTX",
+      "predicted_loop_seconds": 6.192091898983388,
+      "changed_strides": 2,
+      "selected_lts_levels": 4,
+      "scheduled_loop_seconds": 6.191110456034625,
+      "level_seconds": [
+        6.544111630184785,
+        6.191110456034625,
+        6.191110456034625,
+        6.191110456034625
+      ],
+      "peak_abs_V_per_m": [
+        73154.6493634499,
+        47875.920266149755
+      ],
+      "relative_l2": [
+        0.3038259836335914,
+        0.0002492527648231039
+      ],
+      "combined_relative_l2": 0.26560415194355,
+      "changed_orders": 136
+    }
+  }
+}

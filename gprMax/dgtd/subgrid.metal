@@ -151,6 +151,34 @@ kernel void sliced(device const packed_int3 *rows, device const int *indices,
     dst[row.x] = sum;
 }
 
+// The sorted columns of a planar row can cross 65536 only once. The
+// fourth row entry gives the first slot whose index needs its high bit.
+inline float planar_term(device const ushort *indices, device const float *data,
+                         device const float *src, int j, int split)
+{
+    int column = int(indices[j]) + (j >= split ? 65536 : 0);
+    return data[j] * src[column];
+}
+
+kernel void planar_sliced(device const int4 *rows, device const ushort *indices,
+                          device const float *data, device const float *src,
+                          device float *dst, uint gid [[thread_position_in_grid]])
+{
+    int4 row = rows[gid];
+    int j = row.y;
+    // Independent sums allow several indirect source loads in flight.
+    float4 s(0);
+    for (; j <= row.z - 128; j += 128) {
+        s.x += planar_term(indices, data, src, j, row.w);
+        s.y += planar_term(indices, data, src, j + 32, row.w);
+        s.z += planar_term(indices, data, src, j + 64, row.w);
+        s.w += planar_term(indices, data, src, j + 96, row.w);
+    }
+    for (; j < row.z; j += 32)
+        s.x += planar_term(indices, data, src, j, row.w);
+    dst[row.x] = (s.x + s.y) + (s.z + s.w);
+}
+
 // On a nonmatching interface, many tetrahedra may return current to a
 // single Yee edge. Share those long rows across a SIMD group.
 kernel void csr_long(device const int *indptr, device const int *indices, device const float *data,
@@ -196,4 +224,20 @@ kernel void native_port_record(device const float *values, device float *history
                                constant ulong &offset, uint gid [[thread_position_in_grid]])
 {
     history[offset + gid] = values[gid];
+}
+
+// The centered planar operator reads only the opposite field. Update the
+// selected rows in place without materializing a full-size rate vector.
+kernel void planar_shear(device const packed_int3 *rows, device const int *indices,
+                         device const float *weights, device const float2 *loss,
+                         device float *state, constant float &dt,
+                         uint i [[thread_position_in_grid]])
+{
+    int3 row = rows[i];
+    float rate = 0.0f;
+    for (int j = row.y; j < row.z; j += 32)
+        rate += weights[j] * state[indices[j]];
+    float field = state[row.x];
+    float2 k = loss[i];
+    state[row.x] = field + dt * ((rate + k.x * field) * k.y);
 }

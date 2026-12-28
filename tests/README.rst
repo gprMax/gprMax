@@ -6,6 +6,21 @@ focused unit tests as well as compact integration and hardware tests. The
 larger, manually run scientific comparisons in ``testing/validation`` are
 kept separate from this suite.
 
+Choose a focused check
+----------------------
+
+* ``tests/eigenmode/ports`` covers excitation, termination, modal
+  measurements and networks. ``tests/eigenmode/tracking`` covers channel
+  identity, symmetry and crossings.
+* ``tests/fdfd_eigenmode_solver`` checks the underlying modal operator.
+  ``tests/impedance_surfaces`` checks the wall response and split fields.
+* ``tests/dgtd`` covers standalone DGTD, subgrids and switching from FDTD.
+  ``tests/test_guide_examples.py`` executes the introductory programs.
+
+Reuse the scene from ``examples/`` when checking a published model.
+Keep larger sweeps in ``testing/``. See the
+`case placement guide <../docs/source/testing.rst#where-to-put-a-shared-case>`_.
+
 Installation
 ------------
 

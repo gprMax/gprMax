@@ -28,7 +28,7 @@ def read_sparameters(stem: Path):
     traces = defaultdict(list)
     with path.open(newline="", encoding="utf-8") as stream:
         for row in csv.DictReader(stream):
-            if not bool(int(row["power_wave_valid"])):
+            if row["coefficient_valid"] != "1" or row["power_wave_valid"] != "1":
                 continue
             key = (
                 int(row["source_port"]),
@@ -55,16 +55,17 @@ def plot_sparameters(axis, traces):
             data[:, 0],
             np.maximum(data[:, 1], PLOT_FLOOR_DB),
             marker="o",
-            markersize=3,
+            markevery=5,
+            markersize=4,
             linewidth=1.7,
-            label=(f"S{destination_port}{source_port}, " f"mode {destination_mode}<-{source_mode}"),
+            label=f"S{destination_port}{source_port}, mode {source_mode} → {destination_mode}",
         )
-    axis.set_title("Reflection, transmission, and modal conversion")
+    axis.set_title("Mode conversion at a 90° bend between matched ports")
     axis.set_xlabel("Frequency (GHz)")
-    axis.set_ylabel(f"Magnitude (dB; floor {PLOT_FLOOR_DB:g} dB)")
-    axis.set_ylim(PLOT_FLOOR_DB, 5)
+    axis.set_ylabel("Magnitude (dB)")
+    axis.set_ylim(max(PLOT_FLOOR_DB, axis.get_ylim()[0] - 5), 2)
     axis.grid(True, alpha=0.3)
-    axis.legend(fontsize="small", ncols=2)
+    axis.legend(fontsize="small", ncols=2, loc="lower left")
 
 
 def read_field_snapshots(stem: Path, field: str = "Ez"):
@@ -75,11 +76,16 @@ def read_field_snapshots(stem: Path, field: str = "Ez"):
     if not paths:
         raise FileNotFoundError(f"No snapshots found in {snapshot_dir}; run the model before plotting")
 
+    # Ignore snapshots left over from an earlier run on a different grid.
+    with h5py.File(stem.with_suffix(".h5")) as run:
+        shape = run.attrs["nx_ny_nz"]
     snapshots = []
     for path in paths:
         with h5py.File(path, "r") as output:
             if field not in output:
                 raise KeyError(f"Snapshot {path} does not contain field {field!r}")
+            if not np.array_equal(output[field].shape, shape):
+                continue
             values = np.squeeze(output[field][...])
             if values.ndim != 2:
                 raise ValueError(f"Snapshot {path} field {field!r} is not two-dimensional")
@@ -91,7 +97,20 @@ def read_field_snapshots(stem: Path, field: str = "Ez"):
                 values.shape[1] * spacing[1] * 1e3,
             )
             snapshots.append((float(output.attrs["time"]) * 1e9, values.T, extent))
+    if not snapshots:
+        raise ValueError(f"No snapshots match the main grid in {snapshot_dir}")
     return sorted(snapshots, key=lambda snapshot: snapshot[0])
+
+
+def draw_bend(axis):
+    """Mark the two matched apertures and the edges of the slab in mm."""
+    angle = np.linspace(-np.pi / 2, 0, 65)
+    for radius in (5, 25):
+        x = np.r_[20, 100 + radius * np.cos(angle), 100 + radius]
+        y = np.r_[65 - radius, 65 + radius * np.sin(angle), 165]
+        axis.plot(x, y, color="#16374e", linewidth=0.8, alpha=0.55)
+    axis.plot([20, 20], [5, 95], color="#bd590e", linewidth=2.5)
+    axis.plot([70, 160], [165, 165], color="#157657", linewidth=2.5)
 
 
 def plot_field_snapshots(stem: Path, plot_path: Path, field: str = "Ez"):
@@ -125,13 +144,14 @@ def plot_field_snapshots(stem: Path, plot_path: Path, field: str = "Ez"):
             interpolation="nearest",
             aspect="equal",
         )
+        draw_bend(axis)
         axis.set_title(f"t = {time_ns:.2f} ns")
         axis.set_xlabel("x (mm)")
         axis.set_ylabel("y (mm)")
     for axis in axes.flat[len(snapshots) :]:
         axis.set_visible(False)
     figure.colorbar(image, ax=active_axes, label=f"{field} (V/m)")
-    figure.suptitle("Curved dielectric waveguide: Ez propagation")
+    figure.suptitle("Pulse propagation from port 1 (orange) to port 2 (green)")
     figure.savefig(plot_path, dpi=180)
     plt.close(figure)
     print(f"Wrote {plot_path}")

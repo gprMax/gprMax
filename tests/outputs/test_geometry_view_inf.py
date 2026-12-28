@@ -99,6 +99,7 @@ def test_tm_geometry_view_spans_full_invariant_thickness(tmp_path):
 def test_3d_geometry_view_with_inf_is_rejected(tmp_path):
     scene = _scene()
     scene.add(gprMax.Domain(p1=(0.02, 0.02, 0.02)))
+    scene.add(gprMax.PMLThickness(thickness=0))
     scene.add(
         gprMax.GeometryView(
             p1=(0, 0, INF),

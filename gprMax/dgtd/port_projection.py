@@ -130,7 +130,7 @@ def _curved_projection(source, target, ref):
         ids, at = triangle_locations(other, xy)
         if (ids[:, : len(wt)] < 0).any():
             raise ValueError(
-                "Uncovered curved launch plane. Use a VirtualWaveguide for an extruded cut."
+                "Uncovered curved launch plane. Use matched=True for an extruded cut."
             )
         return np.abs(np.linalg.det(jac[:, : len(wt)])) * wt, ids, at[:, : len(wt)]
 
@@ -138,7 +138,7 @@ def _curved_projection(source, target, ref):
     source_w, reverse, back = locate(source, target)
     if not np.isclose(weight.sum(), source_w.sum(), rtol=1e-6, atol=0):
         raise ValueError(
-            "Curved port cuts must have the same cross section. Use a VirtualWaveguide for an extruded cut."
+            "Curved port cuts must have the same cross section. Use matched=True for an extruded cut."
         )
     phi = ref.basis(bary)
     gram = (phi.T * weight[:, None]) @ phi

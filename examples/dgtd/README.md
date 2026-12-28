@@ -1,0 +1,35 @@
+# Standalone DGTD examples
+
+Start with an A-scan over a buried metal cylinder. From the workspace containing
+`examples/`, use a Python environment with gprMax, Gmsh, h5py, NumPy and
+Matplotlib installed.
+
+```console
+python -m examples.dgtd.buried_cylinder.run
+python -m examples.dgtd._shared.plot_ascan cylinder.h5
+```
+
+Inspect the pilot marks in `cylinder_mesh.png` and the return near 1.85 ns
+in `cylinder_ascan.png`. Then try the [nine-position survey](buried_pipe/).
+Each folder has its own instructions, expected output and suggested checks.
+The models below cover the whole domain with triangles or tetrahedra.
+See [DGTD subgrids](../dgtd_subgrid/) to keep a Yee grid outside the target.
+
+| Case | What to look for |
+|---|---|
+| [Buried cylinder](buried_cylinder/) | Fit a curved target, refine the mesh and inspect one A-scan. |
+| [Buried pipe](buried_pipe/) | Pick the first return in a radargram. |
+| [Rough ground](ground/) | Inspect the fitted soil, grass and water interfaces. |
+| [PEC sphere](pec_sphere/) | Compare two scattering cuts against the Mie solution. |
+| [Impedance cylinder](impedance_cylinder/) | Measure scattering from a resistive surface. |
+| [Coax-fed monopole](coaxial_monopole/) | Read feed reflection and the radiation pattern. |
+| [WR-90 horn](horn/) | Launch a waveguide mode and compare directivity cuts. |
+| [Microstrip patch](microstrip_patch/) | Locate the resonance of a fed patch. |
+| [Inset-fed patch](mesh_refinement/) | Inspect pilot marks and compare reflection before and after refinement. |
+| [STEP assembly](step_assembly/) | Preview a CAD antenna before solving. |
+| [MPI](mpi/) | Split a lossy slab calculation across CPU ranks. |
+
+Keep `_shared/` and the neighbouring example folders together. They provide
+the common run, plotting and analytical routines. Put large HDF5 outputs in
+a separate run directory. The full validation studies are in
+`testing/dgtd` in the source checkout.

@@ -10,6 +10,8 @@ from gprMax.user_objects.cmds_multiuse import (
     _validate_dpw_precompute,
 )
 
+from .study import scaled_waveform
+
 PLANE_WAVES = (DiscretePlaneWaveAngles, DiscretePlaneWaveAxial, DiscretePlaneWaveVector)
 
 
@@ -51,6 +53,11 @@ def wave_axes(obj):
                 or np.any(direction != np.rint(direction))
             ):
                 raise ValueError("m_vec must contain three finite integers and have nonzero length")
+            # Equal phase increments on unequal Yee edges correspond to
+            # different physical wave numbers. Native DG uses physical axes.
+            spacing = getattr(obj, "_dgtd_reference_spacing", None)
+            if spacing is not None:
+                direction = direction / spacing
         phi = np.arctan2(direction[1], direction[0])
         theta = np.arctan2(np.hypot(*direction[:2]), direction[2])
     psi = p["psi"]
@@ -107,8 +114,37 @@ def interface_faces(op, obj, label="DGTD TF/SF box"):
     return k, f, np.where(inside[k], 1.0, -1.0)
 
 
+def _metal_incident(backend, wave, delay, matrix, dofs, rhs):
+    """Bind a retarded trace and its sparse lift for either mesh dimension."""
+    dt = wave.dt
+    # Store whole and fractional sample delays separately so the Metal
+    # interpolation keeps substep resolution even late in a long run.
+    units = delay / dt
+    whole = np.floor(units)
+    delays = backend.buffer(np.column_stack((whole, units - whole)))
+    samples, correction = backend.zeros(len(delay)), backend.zeros(len(dofs))
+    sample = backend.kernel(
+        "dgtd_incident_trace",
+        len(delay),
+        delays,
+        backend.buffer(wave.table.astype(float, copy=False)),
+        samples,
+        len(wave.table),
+        *divmod((wave.stop - wave.start) / dt, 1.0),
+    )
+    project = backend.matrix(matrix, samples, correction)
+    add = backend.kernel("dgtd_tfsf_lift", len(dofs), backend.buffer(dofs), correction, rhs)
+
+    def stage(t, step=0.0):
+        sample(*divmod((t - wave.start) / dt, 1.0), step / dt)
+        project()
+        add()
+
+    return stage
+
+
 class PlaneWave:
-    def __init__(self, obj, op, backend, rhs, waveforms, dt, duration, pml_nodes):
+    def __init__(self, obj, op, backend, rhs, waveforms, dt, duration, pml_nodes, *, layout=None):
         p = obj.kwargs
         _validate_dpw_precompute(obj, p.get("precompute", True))
         if any(key in p for key in ("termination", "pml_cells", "pml_order", "pml_r0_db")):
@@ -121,15 +157,10 @@ class PlaneWave:
         k, f, sign = interface_faces(op, obj)
         self.elements = np.unique(k)
         medium = op.medium[k[0]]
-        if (
-            not np.all(op.medium[k] == medium)
-            or medium[2:4].any()
-            or op.bulk.special[k].any()
-            or np.intersect1d(self.elements, np.asarray(pml_nodes, dtype=int) // op.n).size
-        ):
-            raise ValueError(
-                "DGTD TF/SF faces require a homogeneous, lossless, isotropic background outside PML"
-            )
+        self.profile = None
+        profiled = not np.all(op.medium[k] == medium) or medium[2:4].any() or op.bulk.special[k].any()
+        if np.intersect1d(self.elements, np.asarray(pml_nodes, dtype=int) // op.n).size:
+            raise ValueError("DGTD TF/SF faces must be outside PML")
         if not isinstance(obj, DiscretePlaneWaveAxial):
             material = p.get("material_id", "free_space")
             if any(
@@ -141,6 +172,7 @@ class PlaneWave:
                     "DGTD TF/SF material_id must match the medium on both sides of its box"
                 )
         self.speed, z = np.sqrt(medium[0] * medium[1]), medium[4]
+        self.impedance = z
         self.origin = np.where(self.direction >= 0, self.lo, self.hi)
         if p["waveform_id"] not in waveforms:
             raise ValueError(f"Unknown DGTD plane-wave waveform {p['waveform_id']!r}")
@@ -155,9 +187,12 @@ class PlaneWave:
         ):
             raise ValueError("DGTD plane-wave start and stop must specify a positive time interval")
         self.dt = dt
-        wave = waveforms[p["waveform_id"]]
+        wave = scaled_waveform(obj, waveforms[p["waveform_id"]])
+        self.active = getattr(wave, "amp", 1.0) != 0
+        # The retarded-trace kernels read doubles, even for integer impulses.
         self.table = np.array(
-            [wave.calculate_value(i * dt, dt) for i in range(2 + int(np.ceil(duration / dt)))]
+            [wave.calculate_value(i * dt, dt) for i in range(2 + int(np.ceil(duration / dt)))],
+            dtype=np.float64,
         )
         if not np.isfinite(self.table).all():
             raise ValueError("Plane-wave waveform contains nonfinite values")
@@ -178,6 +213,14 @@ class PlaneWave:
         # Centered faces have only the two cross-field terms.
         penalty = (op.wall[k, f, 0] >= 0)[:, None]
         nh = np.cross(normal, np.cross(self.direction, electric))
+        if profiled:
+            from .incident_profile import bind_volume_profile
+
+            self.stage = bind_volume_profile(
+                self, op, backend, rhs, k, sign, face_xyz, lift, normal, et, nh, penalty,
+                layout=layout,
+            )
+            return
         dq = (penalty * et + nh) / (2 * z)
         de = -0.5 * np.cross(normal, et + penalty * nh)
         coeff = np.column_stack((medium[0] * dq, medium[1] * de))
@@ -197,7 +240,8 @@ class PlaneWave:
             shape=(len(ids) * op.n * 6, len(delay)),
         ).tocsr()
         matrix.eliminate_zeros()
-        dofs = (ids[:, None] * op.n * 6 + np.arange(op.n * 6)).astype(np.int32).ravel()
+        starts = ids * op.n if layout is None else layout.starts(ids)
+        dofs = (starts[:, None] * 6 + np.arange(op.n * 6)).astype(np.int32).ravel()
         if hasattr(rhs, "gpudata"):
             from pycuda.elementwise import ElementwiseKernel
 
@@ -256,30 +300,9 @@ class PlaneWave:
                 add(indices, correction, rhs)
 
         elif not isinstance(rhs, np.ndarray):
-            # Store whole and fractional sample delays separately so the Metal
-            # interpolation keeps substep resolution even late in a long run.
-            units = delay / dt
-            whole = np.floor(units)
-            delays = backend.buffer(np.column_stack((whole, units - whole)))
-            samples, correction = backend.zeros(len(delay)), backend.zeros(len(dofs))
-            sample = backend.kernel(
-                "dgtd_incident_trace",
-                len(delay),
-                delays,
-                backend.buffer(self.table.astype(float, copy=False)),
-                samples,
-                len(self.table),
-                *divmod((self.stop - self.start) / dt, 1.0),
-            )
-            project = backend.matrix(matrix, samples, correction)
-            add = backend.kernel("dgtd_tfsf_lift", len(dofs), backend.buffer(dofs), correction, rhs)
-
-            def stage(t, step=0.0):
-                sample(*divmod((t - self.start) / dt, 1.0), step / dt)
-                project()
-                add()
-
+            stage = _metal_incident(backend, self, delay, matrix, dofs, rhs)
         else:
+            self.lifts = [(dofs, matrix, delay)]
 
             def stage(t, step=0.0):
                 values = self.mean(t - delay, step) if step else self.amplitude(t - delay)
@@ -318,7 +341,9 @@ class PlaneWave:
         return integral * (self.dt / step)
 
 
-def bind_plane_waves(children, op, backend, rhs, waveforms, dt, duration, *, ab=None, pml_nodes=()):
+def bind_plane_waves(
+    children, op, backend, rhs, waveforms, dt, duration, *, ab=None, pml_nodes=(), layout=None
+):
     declarations = [obj for obj in children if isinstance(obj, PLANE_WAVES)]
     if not declarations:
         return []
@@ -332,7 +357,8 @@ def bind_plane_waves(children, op, backend, rhs, waveforms, dt, duration, *, ab=
                         f"Eigenmode port {port['port']} aperture intersects a DGTD TF/SF face"
                     )
     waves = [
-        PlaneWave(obj, op, backend, rhs, waveforms, dt, duration, pml_nodes) for obj in declarations
+        PlaneWave(obj, op, backend, rhs, waveforms, dt, duration, pml_nodes, layout=layout)
+        for obj in declarations
     ]
     if ab is not None:
         for wave in waves:

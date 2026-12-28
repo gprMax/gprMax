@@ -30,7 +30,7 @@ extern "C" __global__ void accumulate_ntff(
     const $REAL* __restrict__ multiplier_imag,
     const $REAL* __restrict__ field,
     $REAL* inside_real, $REAL* inside_imag,
-    $REAL* outside_real, $REAL* outside_imag)
+    $REAL* outside_real, $REAL* outside_imag, int incident_sample)
 """
     ),
     "args_opencl": Template(
@@ -44,7 +44,7 @@ __kernel void accumulate_ntff(
     int field_offset,
     __global const $REAL* restrict field,
     __global $REAL* inside_real, __global $REAL* inside_imag,
-    __global $REAL* outside_real, __global $REAL* outside_imag)
+    __global $REAL* outside_real, __global $REAL* outside_imag, int incident_sample)
 """
     ),
     "args_metal": Template(
@@ -58,6 +58,7 @@ kernel void accumulate_ntff(
     device const $REAL* field,
     device $REAL* inside_real, device $REAL* inside_imag,
     device $REAL* outside_real, device $REAL* outside_imag,
+    device const int& incident_sample,
     uint i [[thread_position_in_grid]])
 """
     ),
@@ -67,13 +68,19 @@ kernel void accumulate_ntff(
         int frequency = i / npatches;
         int patch = i - frequency * npatches;
         $REAL inside_value = field[$FIELD_OFFSET + inside_index[patch]];
-        $REAL outside_value = field[$FIELD_OFFSET + outside_index[patch]];
         $REAL real_weight = multiplier_real[frequency];
         $REAL imag_weight = multiplier_imag[frequency];
         inside_real[i] += real_weight * inside_value;
         inside_imag[i] += imag_weight * inside_value;
-        outside_real[i] += real_weight * outside_value;
-        outside_imag[i] += imag_weight * outside_value;
+        if (incident_sample >= 0) {
+            // An incident reference has one point and no outside field.
+            // Retain its raw time sample once for full-band RCS validation.
+            if (i == 0) outside_real[incident_sample] = inside_value;
+        } else {
+            $REAL outside_value = field[$FIELD_OFFSET + outside_index[patch]];
+            outside_real[i] += real_weight * outside_value;
+            outside_imag[i] += imag_weight * outside_value;
+        }
     }
 """
     ),
@@ -645,7 +652,7 @@ _LAYERED_EQUIVALENT_CURRENT_DEPOSIT_BODY = Template(
     if ($CONDITION) {
         int output_offset = direction * output_length;
         int ratio_offset = direction * npatches;
-        $REAL half_step = magnetic_current ? ($REAL)0.5 : ($REAL)0;
+        $REAL half_step = ($COLLOCATED || magnetic_current) ? ($REAL)0.5 : ($REAL)0;
         $PATCH_BEGIN
             int vector = patch * 3;
             $REAL gx = (current[vector] - previous[vector]) * inverse_dt;
@@ -735,7 +742,9 @@ _LAYERED_EQUIVALENT_CURRENT_DEPOSIT_BODY = Template(
 )
 
 
-def build_layered_equivalent_current_time_kernel_source(c_real: str, backend: str) -> str:
+def build_layered_equivalent_current_time_kernel_source(
+    c_real: str, backend: str, *, collocated: bool = False
+) -> str:
     """Render gather and layered delayed-deposition kernels for accelerators."""
 
     if c_real not in ("float", "double"):
@@ -779,6 +788,7 @@ def build_layered_equivalent_current_time_kernel_source(c_real: str, backend: st
     gather_body = _EQUIVALENT_CURRENT_GATHER_BODY.substitute(REAL=c_real, INDEX=gather_index)
     deposit = _LAYERED_EQUIVALENT_CURRENT_DEPOSIT_ARGS[backend].substitute(REAL=c_real)
     deposit_body = _LAYERED_EQUIVALENT_CURRENT_DEPOSIT_BODY.substitute(
+        COLLOCATED=int(collocated),
         REAL=c_real,
         INDEX=deposit_index,
         CONDITION=deposit_condition,

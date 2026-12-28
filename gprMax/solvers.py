@@ -17,6 +17,8 @@
 
 import logging
 
+from tqdm import tqdm
+
 import gprMax.config as config
 from gprMax.model import Model
 from gprMax.sources import initialise_hard_source_fields
@@ -31,6 +33,7 @@ from .updates.cuda_updates import CUDAUpdates
 from .updates.metal_updates import MetalUpdates
 from .updates.opencl_updates import OpenCLUpdates
 from .updates.updates import Updates
+from .utilities.utilities import close_converged_progress
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +68,13 @@ class Solver:
         """
 
         try:
-            self._solve(iterator)
+            if getattr(self, "convergence", None) is not None and isinstance(iterator, tqdm):
+                # A tqdm iterator counts a step only on the next yield. Count
+                # explicitly so the step that triggers convergence is included.
+                with iterator as progress:
+                    self._solve(iterator.iterable, progress=progress)
+            else:
+                self._solve(iterator)
         except BaseException:
             try:
                 self._cleanup()
@@ -81,8 +90,9 @@ class Solver:
             del self.dgtd
         self.updates.cleanup()
 
-    def _solve(self, iterator):
+    def _solve(self, iterator, *, progress=None):
         """Run and finalise only successful simulations; solve owns cleanup."""
+        monitor = getattr(self, "convergence", None)
         self.updates.time_start()
 
         for iteration in iterator:
@@ -142,9 +152,27 @@ class Solver:
 
             if getattr(self.updates, "is_distributed", False) is True:
                 self.updates.halo_swap_electric()
-            if isinstance(self.updates, CUDAUpdates):
-                self.memused = self.updates.calculate_memory_used(iteration)
+            if monitor is not None:
+                count = iteration + 1
+                if progress is not None:
+                    progress.update()
+                if count % monitor.stride == 0 or count == self.updates.grid.iterations:
+                    if not isinstance(self.updates, CPUUpdates):
+                        from .convergence_device import sync_for_check
 
+                        sync_for_check(self.updates, monitor.start, count)
+                    if monitor.check(count):
+                        self.updates.grid.completed_iterations = count
+                        if progress is not None:
+                            close_converged_progress(progress)
+                        logger.info(
+                            "FDTD converged after %d/%d steps at t=%g s",
+                            count, self.updates.grid.iterations, count * monitor.dt,
+                        )
+                        break
+
+        if isinstance(self.updates, CUDAUpdates):
+            self.memused = self.updates.calculate_memory_used()
         if self.dgtd is not None:
             self.dgtd.validate_final_fields()
         self.updates.finalise()
@@ -169,6 +197,22 @@ def create_solver(model: Model) -> Solver:
         solver: Solver object.
     """
     grid = model.G
+    if isinstance(grid, FDTDGrid) and getattr(grid.impedance_surfaces, "split", None) is not None:
+        from .impedance_outputs import prepare_split_outputs
+
+        # Receiver stepping can change which traces are requested, even
+        # on a geometry-fixed scan. Bind before constructing the monitor.
+        grid.split_outputs = prepare_split_outputs(grid)
+        grid.account_split_output_memory(grid.split_outputs)
+    settings = getattr(grid, "convergence_settings", None)
+    if settings is not None and isinstance(grid, FDTDGrid):
+        from .fdtd_convergence import FDTDConvergenceMonitor
+
+        # Rebuild for every case, including geometry_fixed scans with new drives.
+        grid.completed_iterations = grid.iterations
+        grid.convergence = FDTDConvergenceMonitor(
+            settings, grid, config.get_model_config().mode, grid.iterations
+        )
     if getattr(model, "subgrids", ()) and not config.sim_config.general["subgrid"]:
         raise ValueError("Model contains subgrids; run with subgrid=True (CPU only).")
     # Model.build() has reset fields and applied source stepping/Study state.
@@ -225,18 +269,31 @@ def create_solver(model: Model) -> Solver:
         from .dgtd.backends import CUDA, OpenMP
         from .dgtd.runtime import DGTDRuntime
 
-        try:
+        from .dgtd.patches import PatchRuntimes
+
+        def build_region():
+            if grid.dgtd.mode is not None:
+                from .dgtd.subgrid2d import DGTDRuntime2D
+
+                return DGTDRuntime2D(grid, updates)
             if isinstance(updates, MetalUpdates):
                 from .dgtd.metal import MetalRuntime
 
-                return Solver(updates, MetalRuntime(updates))
+                return MetalRuntime(updates)
             backend = (
                 CUDA(updates)
                 if isinstance(updates, CUDAUpdates)
                 else OpenMP(config.get_model_config().ompthreads)
             )
-            return Solver(updates, DGTDRuntime(grid, backend))
+            return DGTDRuntime(grid, backend)
+
+        try:
+            runtime = PatchRuntimes(grid, build_region) if getattr(grid, "dgtd_extra", ()) else build_region()
+            return Solver(updates, runtime)
         except BaseException:
             updates.cleanup()
             raise
-    return Solver(updates)
+    solver = Solver(updates)
+    if settings is not None and isinstance(grid, FDTDGrid):
+        solver.convergence = grid.convergence
+    return solver

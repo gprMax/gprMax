@@ -13,6 +13,10 @@ centered interior traces, local damping within port absorbers and an
 alternating trace at the Yee boundary. See :doc:`DGTD_subgrid_theory`
 for the coupled equations.
 
+.. contents:: On this page
+   :local:
+   :depth: 1
+
 Maxwell fields on a tetrahedron
 ===============================
 
@@ -30,8 +34,8 @@ The discrete electric field is
 :math:`\mathbf E_h|_K=\sum_{i=1}^{N_p}\mathbf E_i(t)\ell_i`. The magnetic
 field has the same basis. The cardinal polynomials :math:`\ell_i` are
 constructed from a Bernstein basis on equispaced barycentric nodes. There
-are :math:`N_p=(p+1)(p+2)(p+3)/6` nodes per tetrahedron. P1 through P4
-therefore carry 4, 10, 20 and 35 vector samples per field. Face neighbors
+are :math:`N_p=(p+1)(p+2)(p+3)/6` nodes per tetrahedron. P1 through P6
+therefore carry 4, 10, 20, 35, 56 and 84 vector samples per field. Face neighbors
 share the geometry of their triangular face and retain separate field
 coefficients there. The field order :math:`p` sets the accuracy of the
 reference polynomial. A separate order :math:`q` describes the map
@@ -114,13 +118,13 @@ the material commands specify the following equations.
 
    \tau_m \dot P_{im}+P_{im}
      &=\epsilon_0\Delta\epsilon_{im} E_i
-       &&\text{(Debye)},\\
+       \qquad \text{(Debye)},\\
    \ddot P_{im}+2\delta_m\dot P_{im}+\omega_m^2 P_{im}
      &=\epsilon_0\Delta\epsilon_{im}\omega_m^2 E_i
-       &&\text{(Lorentz)},\\
+       \qquad \text{(Lorentz)},\\
    \ddot P_{im}+\alpha_m\dot P_{im}
      &=\epsilon_0\omega_m^2 E_i
-       &&\text{(Drude)}.
+       \qquad \text{(Drude)}.
 
 The magnetic equation uses the directional permeability and magnetic
 conductivity. Each component's inverse mass scales its volume curl and
@@ -171,6 +175,76 @@ For a scalar impedance wall in the Laplace domain,
 law introduces local history variables at each wall trace. Their linear
 update uses a matrix exponential. See :doc:`impedance_surfaces_theory` for
 the impedance model.
+
+.. _dgtd-planar-theory:
+
+Fields and fluxes on triangles
+==============================
+
+For a :ref:`two-dimensional model <dgtd-2d>` choose the cyclic
+coordinate order :math:`(u,v,w)` so that :math:`w` is invariant.
+
+The two polarizations share a scalar and vector form. In TM set
+:math:`S=E_w`, :math:`V=(H_u,H_v)` and :math:`s=+1`. In TE set
+:math:`S=H_w`, :math:`V=(E_u,E_v)` and :math:`s=-1`.
+The lossless, source-free volume terms are
+
+.. math::
+
+   m_S \partial_t S = s (\partial_u V_v - \partial_v V_u), \qquad
+   m_V \partial_t V = s (-\partial_v S, \partial_u S).
+
+The constitutive factors :math:`m_S` and :math:`m_V` are the permittivity
+on electric components and the permeability on magnetic components.
+Along an edge with unit outward normal :math:`n` use the tangent
+:math:`t=(-n_v,n_u)`. The traces are :math:`S` and :math:`t\cdot V`,
+and the outward power density is :math:`-s S (t\cdot V)`. Both sides
+use the same tangent to evaluate the jump. A standalone mesh uses an
+impedance-weighted upwind flux. The numerical operator includes the
+edge correction lifted by the inverse physical mass.
+
+.. _dgtd-wall-theory:
+
+Surface impedance on an edge
+----------------------------
+
+Let :math:`\mathbf n` point out of the retained triangle,
+:math:`\mathbf t` run counterclockwise along its edge and
+:math:`\mathbf w` denote the invariant axis. The current
+:math:`-\mathbf n\times\mathbf H` and tangential electric field reduce to
+a pair of signed scalars,
+
+.. math::
+
+    (e,q) =
+    \begin{cases}
+        (E_w,-H_t) & \mathrm{TM},\\
+        (E_t,H_w)  & \mathrm{TE}.
+    \end{cases}
+
+The product :math:`e q` gives the outward power flux in W/m².
+Both schemes use the edge quadrature, local tangent and physical edge
+measure of the DG curl, including on curved edges. Each quadrature point
+has its own state :math:`x` for the passive law
+
+.. math::
+
+    e^* = D q^* + C x, \qquad \dot{x}=A x + B q^*.
+
+For a standalone solve, the outgoing characteristic
+:math:`e+Zq` of the local medium with wave impedance :math:`Z` gives
+
+.. math::
+
+    q^* = \frac{e + Z q - C x}{Z+D}.
+
+RK4 and Adams–Bashforth advance the state with the triangle's fields.
+The local step limit includes the spectral radius of
+:math:`A-BC/(Z+D)`. Stiff fits can require small steps. Constant
+resistances enter the flux directly and have no history.
+
+For the user inputs see :ref:`dgtd-impedance2d`. For the update
+inside a Yee subgrid see :ref:`dgtd-wall-verlet`.
 
 Explicit time integration
 =========================
@@ -243,10 +317,12 @@ constraints still apply, and the complete coupled spectrum also depends
 on the material laws and the time partition.
 
 Local AB3 assigns a stride :math:`s\in\{1,2,4,8\}` to each element,
-limited by the requested number of levels and its step estimate. Let
-:math:`S` denote the largest stride actually used. The first :math:`2S`
-fine steps use RK4. Each level saves its own history every :math:`sh`,
-so all levels have three equally spaced field samples when AB3 begins.
+limited by the requested number of levels and its step estimate. The 3D
+solver starts with :math:`2S` RK4 fine steps, where :math:`S` is the
+largest stride actually used. The standalone 2D solver uses RK4 for the
+first two output intervals, even if the slowest level is empty. Each
+level saves its own history every :math:`sh`, so all levels have three
+equally spaced field samples when AB3 begins.
 
 Consider a face whose slower trace has samples
 :math:`U_0,U_{-1},U_{-2}` spaced by :math:`sh`. For a step ratio
@@ -317,25 +393,31 @@ Convergence of a pulsed response
 
 At a checkpoint the standalone solver integrates the instantaneous field energy
 using the same nodal basis as the Maxwell update. If :math:`u_{K,c}` contains
-the nodal values of field component :math:`c` on tetrahedron :math:`K`, then
+the nodal values of field component :math:`c` on element :math:`K`, then
 
 .. math::
 
-   W = \tfrac12 \sum_{K,c} |\det J_K|\, m_{K,c}\,
-            u_{K,c}^{T} M_{\mathrm{ref}} u_{K,c}.
+   W = \tfrac12 \sum_{K,c} m_{K,c}\, u_{K,c}^{T} M_K u_{K,c},
+   \qquad (M_K)_{ij} = \int_{\widehat K}
+      \ell_i\ell_j\,|\det J_K|\,d\boldsymbol\xi .
 
-Here :math:`M_{\mathrm{ref}}` is the reference tetrahedron mass matrix and
-:math:`m_{K,c}` is the instantaneous directional permittivity or permeability.
-The sum includes the absorber and virtual feed elements. For a dispersive
-material this quantity measures the field contribution to energy.
+Here :math:`m_{K,c}` is the instantaneous directional permittivity or
+permeability. On an affine element the physical mass matrix reduces to
+:math:`M_K=|\det J_K|M_{\mathrm{ref}}`. On a curved element the Jacobian
+varies across the element and enters the mass integration. The sum
+includes the absorber and virtual feed elements. A triangle mesh gives
+energy per unit length along the invariant axis. For a dispersive material
+this quantity measures the field contribution to energy.
 
 For a monitored complex spectrum :math:`F_j(f)` at checkpoint :math:`j`,
 the solver compares the norm of :math:`F_j-F_{j-1}` with the larger of the
 two spectral norms at the same frequency. A relative floor of :math:`10^{-12}`
-of the channel's band peak regularizes spectral nulls. Eigenmode ports use
-incident and outgoing waves. NTFF surfaces use the area-weighted spatial
-norm of each tangential equivalent-current distribution. The solver takes
-the largest fractional change over channels and frequencies. A check passes
+of the channel's band peak regularizes spectral nulls. The solver checks
+receiver and terminal traces and the incident and outgoing waves at
+eigenmode ports. In 3D, NTFF uses the area-weighted spatial norm of each
+tangential equivalent-current distribution. KSIR checks each field
+component and its normal derivative separately on the surface. The solver
+takes the largest fractional change over channels and frequencies. A check passes
 when this change and :math:`W_j/\max_{k\le j}W_k` both meet their tolerances.
 A sequence of passing checks terminates the solve after the excitation
 has decayed. See :doc:`DGTD` for the stopping policy and HDF5 diagnostics.
@@ -574,7 +656,7 @@ and reference-plane separation :math:`L=12` mm. Its TEM reference is
 :math:`Z_0=\eta_0\ln(4.6/2)/(2\pi)`,
 :math:`S_{11}=0` and :math:`S_{21}=\exp(-j2\pi fL/c_0)`.
 
-.. figure:: ../../testing/dgtd/coaxial_monopole/figures/through.png
+.. figure:: ../../examples/dgtd/coaxial_monopole/figures/through.png
    :alt: Measured input reflection, transmission magnitude and phase error of the coax through-line on Cython and CUDA for standalone DGTD.
 
    The finite input reflection is the numerical residual for a matched
@@ -582,7 +664,7 @@ and reference-plane separation :math:`L=12` mm. Its TEM reference is
    references in the middle and right panels. The OpenMP and CUDA
    results overlap. On the 15,742-element P2/Q2 mesh, the peak
    reflection over 3–6 GHz was −109.29 dB and the largest phase error
-   was 0.000454°. The :download:`complex samples <../../testing/dgtd/coaxial_monopole/results/through.csv>`
+   was 0.000454°. The :download:`complex samples <../../examples/dgtd/coaxial_monopole/results/through.csv>`
    include the TEM reference at each measured frequency.
 
 For a radiating device, integrate the Love currents

@@ -91,19 +91,27 @@ class EquivalentCurrentTimeMonitor:
         nthreads=1,
         device_backend=None,
         mpi_grid=None,
+        quadrature=None,
     ):
         self.name = name
-        self.lower = np.asarray(lower, dtype=np.int64)
-        self.upper = np.asarray(upper, dtype=np.int64)
-        self.spacing = np.asarray(spacing, dtype=real_dtype)
-        self.global_field_shape = tuple(int(value) for value in field_shape)
         self.mpi_grid = mpi_grid
         self.mpi_comm = None if mpi_grid is None else mpi_grid.comm
-        self.field_shape = (
-            self.global_field_shape
-            if mpi_grid is None
-            else tuple(int(value + 1) for value in mpi_grid.size)
-        )
+        if quadrature is None:
+            self.lower = np.asarray(lower, dtype=np.int64)
+            self.upper = np.asarray(upper, dtype=np.int64)
+            self.spacing = np.asarray(spacing, dtype=real_dtype)
+            self.global_field_shape = tuple(int(value) for value in field_shape)
+            self.field_shape = (
+                self.global_field_shape
+                if mpi_grid is None
+                else tuple(int(value + 1) for value in mpi_grid.size)
+            )
+            if self.lower.shape != (3,) or self.upper.shape != (3,):
+                raise ValueError("equivalent-current bounds must have shape (3,)")
+            if np.any(self.upper <= self.lower):
+                raise ValueError("equivalent-current upper bounds must exceed lower bounds")
+        elif mpi_grid is not None or device_backend is not None:
+            raise ValueError("Collocated time-domain quadrature requires host samples")
         self.dt = float(dt)
         self.iterations = int(iterations)
         self.real_dtype = np.dtype(real_dtype)
@@ -130,10 +138,6 @@ class EquivalentCurrentTimeMonitor:
             if self.device_backend is not None:
                 raise ValueError("MPI NTFF collection is available with the CPU solver")
             self.collection_backend = f"mpi_{self.collection_backend}"
-        if self.lower.shape != (3,) or self.upper.shape != (3,):
-            raise ValueError("equivalent-current bounds must have shape (3,)")
-        if np.any(self.upper <= self.lower):
-            raise ValueError("equivalent-current upper bounds must exceed lower bounds")
         if self.origin.shape != (3,) or not np.all(np.isfinite(self.origin)):
             raise ValueError("origin must contain three finite values")
         if self.dt <= 0 or self.iterations < 3:
@@ -160,47 +164,22 @@ class EquivalentCurrentTimeMonitor:
         self.theta_basis = _readonly(theta_basis, self.real_dtype)
         self.phi_basis = _readonly(phi_basis, self.real_dtype)
 
-        positions = []
-        normals = []
-        areas = []
-        normal_axes = []
-        for face_id in FACES:
-            face_positions, face_normals, face_areas, normal_axis = _common_face_geometry(
-                self.lower,
-                self.upper,
-                self.spacing,
-                face_id,
-                self.real_dtype,
+        if quadrature is None:
+            self._yee_quadrature()
+        else:
+            self.positions, self.normals, self.area_weights = (
+                _readonly(v, self.real_dtype) for v in quadrature
             )
-            positions.append(face_positions)
-            normals.append(face_normals)
-            areas.append(face_areas)
-            normal_axes.append(np.full(face_positions.shape[0], normal_axis, dtype=np.int8))
-        positions = np.concatenate(positions)
-        normals = np.concatenate(normals)
-        areas = np.concatenate(areas)
-        normal_axes = np.concatenate(normal_axes)
-        if self.mpi_grid is not None:
-            anchor = np.floor(positions / self.spacing).astype(np.int32)
-            positive = normals[np.arange(normals.shape[0]), normal_axes] > 0
-            anchor[np.flatnonzero(positive), normal_axes[positive]] -= 1
-            owners = np.fromiter(
-                (self.mpi_grid.get_rank_from_coordinate(item) for item in anchor),
-                dtype=np.int32,
-                count=anchor.shape[0],
-            )
-            keep = owners == self.mpi_grid.rank
-            positions = positions[keep]
-            normals = normals[keep]
-            areas = areas[keep]
-            normal_axes = normal_axes[keep]
-        self.positions = _readonly(positions, self.real_dtype)
-        self.normals = _readonly(normals, self.real_dtype)
-        self.area_weights = _readonly(areas, self.real_dtype)
-        self.normal_axes = _readonly(normal_axes, np.int8)
-        self.npatches = self.positions.shape[0]
-        self._stencils = self._build_stencils()
-        self._gather_buffer = np.empty(self.npatches, dtype=self.real_dtype)
+            self.npatches = len(self.positions)
+            if (
+                self.npatches == 0
+                or self.positions.shape != (self.npatches, 3)
+                or self.normals.shape != self.positions.shape
+                or self.area_weights.shape != (self.npatches,)
+                or not all(np.isfinite(v).all() for v in quadrature)
+                or np.any(self.area_weights <= 0)
+            ):
+                raise ValueError("Invalid collocated radiation quadrature")
 
         shift = -((self.positions - self.origin) @ self.directions.T).T / (
             self.wave_speed * self.dt
@@ -246,6 +225,49 @@ class EquivalentCurrentTimeMonitor:
         if self._result is None:
             raise RuntimeError("equivalent-current time result is unavailable before finalisation")
         return self._result
+
+    def _yee_quadrature(self):
+        positions = []
+        normals = []
+        areas = []
+        normal_axes = []
+        for face_id in FACES:
+            face_positions, face_normals, face_areas, normal_axis = _common_face_geometry(
+                self.lower,
+                self.upper,
+                self.spacing,
+                face_id,
+                self.real_dtype,
+            )
+            positions.append(face_positions)
+            normals.append(face_normals)
+            areas.append(face_areas)
+            normal_axes.append(np.full(face_positions.shape[0], normal_axis, dtype=np.int8))
+        positions = np.concatenate(positions)
+        normals = np.concatenate(normals)
+        areas = np.concatenate(areas)
+        normal_axes = np.concatenate(normal_axes)
+        if self.mpi_grid is not None:
+            anchor = np.floor(positions / self.spacing).astype(np.int32)
+            positive = normals[np.arange(normals.shape[0]), normal_axes] > 0
+            anchor[np.flatnonzero(positive), normal_axes[positive]] -= 1
+            owners = np.fromiter(
+                (self.mpi_grid.get_rank_from_coordinate(item) for item in anchor),
+                dtype=np.int32,
+                count=anchor.shape[0],
+            )
+            keep = owners == self.mpi_grid.rank
+            positions = positions[keep]
+            normals = normals[keep]
+            areas = areas[keep]
+            normal_axes = normal_axes[keep]
+        self.positions = _readonly(positions, self.real_dtype)
+        self.normals = _readonly(normals, self.real_dtype)
+        self.area_weights = _readonly(areas, self.real_dtype)
+        self.normal_axes = _readonly(normal_axes, np.int8)
+        self.npatches = self.positions.shape[0]
+        self._stencils = self._build_stencils()
+        self._gather_buffer = np.empty(self.npatches, dtype=self.real_dtype)
 
     def _build_stencils(self):
         # Surface coordinates and Yee offsets are stored in the configured
@@ -396,6 +418,54 @@ class EquivalentCurrentTimeMonitor:
             )
         self.surface_material_id = int(unique[0])
         return self.surface_material_id
+
+    @classmethod
+    def from_quadrature(cls, name, positions, normals, areas, dt, steps, theta, phi, origin, **kwargs):
+        """Use physical surface quadrature instead of staggered component stencils."""
+        return cls(
+            name, None, None, None, None, dt, steps, theta, phi, origin,
+            quadrature=(positions, normals, areas), **kwargs,
+        )
+
+    def _deposit_electric_current(self, sample, offset, derivative):
+        self._deposit(sample, offset, self.impedance * derivative, self.theta_basis, self.phi_basis)
+
+    def _deposit_magnetic_current(self, sample, offset, derivative):
+        self._deposit(sample, offset, derivative, self.phi_basis, -self.theta_basis)
+
+    def observe_collocated(self, iteration, fields):
+        """Deposit both currents at the same half step on a collocated mesh."""
+        if iteration != self._next_electric or iteration >= self.iterations:
+            raise ValueError("Collocated radiation samples must arrive in order")
+        if fields.shape != (self.npatches, 6):
+            raise ValueError("Expected six field values per quadrature point")
+        if iteration:
+            derivative = (fields - self._previous_electric) / self.dt
+            self._deposit_electric_current(
+                iteration - 1, 0.5, np.cross(self.normals, derivative[:, 3:])
+            )
+            self._deposit_magnetic_current(
+                iteration - 1, 0.5, -np.cross(self.normals, derivative[:, :3])
+            )
+        self._previous_electric = fields
+        self._next_electric += 1
+        self._next_magnetic += 1
+
+    @property
+    def minimum_collocated_samples(self):
+        """Number of field samples needed for a complete half-step derivative history."""
+        return self.iterations + 1 + self._complete_start_step - self._complete_stop_step
+
+    def finish_collocated(self, count):
+        """Trim an early stop and exclude bins requiring an unobserved half step."""
+        if self._finalised:
+            return self.result
+        if not self.minimum_collocated_samples <= count <= self.iterations:
+            raise ValueError("Too few samples for a complete retarded surface history")
+        self._complete_stop_step -= self.iterations - count + 1
+        self.iterations = count
+        self.finalise()
+        return self.result
 
     def observe_electric(self, iteration, Ex, Ey, Ez):
         if self.device_backend is not None:

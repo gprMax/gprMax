@@ -435,6 +435,58 @@ class ReadGeometryObject(AbstractContextManager):
     def has_tag_data(self) -> bool:
         return bool(self.tag_names)
 
+    def read_impedance_sheets(self) -> None:
+        """Restore normal-H faces from the geometry's local material indices."""
+        if "impedance_sheets" not in self.file_handler:
+            return
+        from gprMax.impedance_traces import register_sheet_faces
+
+        if self.grid_view is None or isinstance(self.grid_view, MPIGridView):
+            raise ValueError("Surface-impedance sheets require a non-distributed grid")
+        dataset = self.file_handler["impedance_sheets"]
+        if (
+            self.file_handler.attrs.get("ImpedanceSheetsSchemaVersion") != 1
+            or not isinstance(dataset, h5py.Dataset)
+            or dataset.ndim != 2
+            or dataset.shape[1] != 5
+            or dataset.dtype.kind not in "iu"
+        ):
+            raise ValueError("Expected /impedance_sheets version 1 with five integer columns")
+        size = self.file_handler["data"].shape
+        view = self.grid_view
+        offset = view.start - [s.start for s in self._serial_cell_file_window]
+        invariant = self.invariant_axis
+        resize = invariant is not None and self.file_invariant_size != self.target_invariant_size
+        faces = {}
+        for row in dataset[:]:
+            axis, i, j, k, key = map(int, row)
+            point = [i, j, k]
+            if not 0 <= axis < 3 or any(
+                not 0 <= coord < size[d] + (d == axis) for d, coord in enumerate(point)
+            ):
+                raise ValueError("Invalid face coordinate in /impedance_sheets")
+            if not 0 <= key < len(self.material_id_map):
+                raise ValueError("Invalid material index in /impedance_sheets")
+            marker = self.material_id_map[key]
+            model = view.grid.impedance_marker_models.get(marker)
+            if model is None:
+                raise ValueError("A face in /impedance_sheets requires a surface-impedance model")
+            if invariant == axis:
+                raise ValueError("An impedance sheet must extend along the invariant axis")
+            if resize and point[invariant] != 0:
+                continue
+            for layer in range(self.target_invariant_size if resize else 1):
+                if resize:
+                    point[invariant] = layer
+                target = tuple(map(int, point + offset))
+                if all(view.start[d] <= coord < view.stop[d] + (axis == d) for d, coord in enumerate(target)):
+                    key = (axis, *target)
+                    if key in faces:
+                        raise ValueError("Duplicate face in /impedance_sheets")
+                    faces[key] = model
+        for face, model in faces.items():
+            register_sheet_faces(view.grid, model, (face,))
+
     def read_tags(self) -> None:
         """Import or clear semantic tags wherever the geometry writes cells."""
 

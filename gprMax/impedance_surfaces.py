@@ -17,8 +17,8 @@
 
 """Sparse surface-impedance models and voxel-boundary compilation.
 
-Grid-aligned impedance volumes support the main 3-D and reduced 2-D CPU
-grids. Geometry remains represented by
+Grid-aligned impedance volumes support the main 3-D and reduced 2-D grids
+on CPU, CUDA and Metal. Geometry remains represented by
 the normal dense Yee arrays, but conductor-interior components are assigned a
 private void coefficient row and boundary tangential electric edges are owned
 by this sparse subsystem.
@@ -30,14 +30,17 @@ import hashlib
 import logging
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, Iterable, Mapping
 
 import numpy as np
 import numpy.typing as npt
 
 from gprMax import config
+from gprMax.impedance_traces import SplitTraces, component_material, sectors, sheet_edge_cuts
 from gprMax.materials import Material
 from gprMax.mode2d import mode2d_geometry
+from gprMax.yee_ownership import explicit_electric_edge
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +64,43 @@ class DiscreteSurfaceImpedance:
     G: npt.NDArray[np.float64]
     L: npt.NDArray[np.float64]
     Z0: float
+
+
+def _impedance_values(A, B, C, D, frequencies):
+    """Evaluate Z(jw) in bounded batches of independent state-space solves."""
+    frequencies = np.asarray(frequencies, dtype=np.float64)
+    if np.any(frequencies < 0) or not np.all(np.isfinite(frequencies)):
+        raise ValueError("surface-impedance frequencies must be finite and non-negative")
+    result = np.full(frequencies.shape, D, dtype=np.complex128)
+    if B.size:
+        identity = np.eye(B.size)
+        # Keep each stack of complex system matrices within about 2 MiB.
+        width = max(1, (1 << 17) // identity.size)
+        flat = frequencies.ravel()
+        values = result.ravel()
+        for start in range(0, flat.size, width):
+            block = slice(start, start + width)
+            matrices = (2j * np.pi * flat[block])[:, None, None] * identity - A
+            # The final singleton axis makes each right-hand side a column
+            # in both NumPy 1.x and 2.x, including for a single frequency.
+            rhs = np.broadcast_to(B[:, None], (len(matrices), B.size, 1))
+            values[block] += (C @ np.linalg.solve(matrices, rhs))[:, 0]
+    return result
+
+
+@lru_cache(maxsize=64)
+def _passivity_limits(a_bytes, b_bytes, c_bytes, D, dt):
+    """Share the discrete-band check between anchors using the same wall and dt."""
+    B = np.frombuffer(b_bytes, dtype=np.float64)
+    A = np.frombuffer(a_bytes, dtype=np.float64).reshape(B.size, B.size)
+    C = np.frombuffer(c_bytes, dtype=np.float64)
+    # The trapezoidal map covers the entire positive frequency axis.
+    # Stopping at physical Nyquist can miss an active high-frequency band.
+    phases = np.linspace(0, np.pi, 2049, endpoint=False)
+    frequencies = np.tan(0.5 * phases) / (np.pi * dt)
+    values = _impedance_values(A, B, C, D, frequencies)
+    scale = max(1.0, abs(D), float(np.max(np.abs(values), initial=0.0)))
+    return min(float(np.min(values.real)), D), 2048 * np.finfo(np.float64).eps * scale
 
 
 @dataclass(frozen=True)
@@ -201,16 +241,7 @@ class SurfaceImpedanceModel:
         return digest.hexdigest()
 
     def impedance(self, frequencies_hz: npt.ArrayLike) -> npt.NDArray[np.complex128]:
-        frequencies = np.asarray(frequencies_hz, dtype=np.float64)
-        if np.any(frequencies < 0) or not np.all(np.isfinite(frequencies)):
-            raise ValueError("surface-impedance frequencies must be finite and non-negative")
-        result = np.full(frequencies.shape, self.D, dtype=np.complex128)
-        if self.order:
-            identity = np.eye(self.order)
-            for index, frequency in np.ndenumerate(frequencies):
-                state = np.linalg.solve(2j * np.pi * frequency * identity - self.A, self.B)
-                result[index] += self.C @ state
-        return result
+        return _impedance_values(self.A, self.B, self.C, self.D, frequencies_hz)
 
     def require_fit_frequency(
         self,
@@ -265,24 +296,11 @@ class SurfaceImpedanceModel:
             )
 
         if not self.allow_active:
-            # Trapezoidal time discretisation maps a discrete phase theta to
-            # the continuous realization at
-            #   f_b = tan(theta / 2) / (pi * dt).
-            # Sampling only 0..physical Nyquist would therefore miss active
-            # behaviour that folds into the upper part of the unit circle.
-            phases = np.linspace(0, np.pi, 2049, endpoint=False)
-            warped_frequencies = np.tan(0.5 * phases) / (np.pi * dt)
-            values = self.impedance(warped_frequencies)
-            passive_tolerance = (
-                2048
-                * np.finfo(np.float64).eps
-                * max(
-                    1.0,
-                    abs(self.D),
-                    float(np.max(np.abs(values), initial=0.0)),
-                )
+            # Cache scalar bounds only. Returning fresh discrete arrays keeps
+            # one caller's working copies independent of subsequent anchors.
+            minimum, passive_tolerance = _passivity_limits(
+                self.A.tobytes(), self.B.tobytes(), self.C.tobytes(), self.D, dt
             )
-            minimum = min(float(np.min(np.real(values))), self.D)
             if minimum < -passive_tolerance:
                 raise ValueError(
                     f"surface-impedance model {self.ID!r} is non-passive on the discrete band "
@@ -552,121 +570,6 @@ def _electric_quadrants(owner: npt.NDArray[np.int32], axis: int, *, outside: int
     return arrays, offsets
 
 
-def _face_component_count(mask: npt.NDArray[np.bool_]) -> int:
-    """Count 6-connected components in a small three-dimensional Boolean mask."""
-
-    remaining = {tuple(int(value) for value in coord) for coord in np.argwhere(mask)}
-    components = 0
-    while remaining:
-        components += 1
-        pending = [remaining.pop()]
-        while pending:
-            coord = pending.pop()
-            for axis in range(3):
-                for step in (-1, 1):
-                    neighbour = list(coord)
-                    neighbour[axis] += step
-                    neighbour_tuple = tuple(neighbour)
-                    if neighbour_tuple in remaining:
-                        remaining.remove(neighbour_tuple)
-                        pending.append(neighbour_tuple)
-    return components
-
-
-def _vertex_topology_status_table() -> npt.NDArray[np.uint8]:
-    """Return a lookup table for local occupied/retained face connectivity.
-
-    Bit zero marks a disconnected occupied set and bit one marks a
-    disconnected retained set. Empty sets are valid: all-retained and
-    all-occupied neighbourhoods contain no local interface.
-    """
-
-    status = np.zeros(256, dtype=np.uint8)
-    coordinates = tuple(np.ndindex((2, 2, 2)))
-    for pattern in range(256):
-        occupied = np.zeros((2, 2, 2), dtype=np.bool_)
-        for bit, coord in enumerate(coordinates):
-            occupied[coord] = bool(pattern & (1 << bit))
-        if _face_component_count(occupied) > 1:
-            status[pattern] |= 1
-        if _face_component_count(~occupied) > 1:
-            status[pattern] |= 2
-    return status
-
-
-_VERTEX_TOPOLOGY_STATUS = _vertex_topology_status_table()
-
-
-def _validate_impedance_voxel_topology(
-    owner: npt.NDArray[np.int32], *, coordinate_offset=(0, 0, 0)
-) -> None:
-    """Reject locally non-manifold binary impedance-voxel configurations.
-
-    Every non-negative owner is treated as occupied, irrespective of which
-    surface-impedance model owns it. The check is deliberately local: it does
-    not require separate impedance bodies to form one globally connected set.
-    """
-
-    if owner.ndim != 3:
-        raise ValueError("surface-impedance voxel ownership must be three-dimensional")
-
-    axis_names = "xyz"
-    for axis in range(3):
-        quadrants, _ = _electric_quadrants(owner, axis)
-        occupied = tuple(value >= 0 for value in quadrants)
-        diagonal = (occupied[0] & occupied[2] & ~occupied[1] & ~occupied[3]) | (
-            occupied[1] & occupied[3] & ~occupied[0] & ~occupied[2]
-        )
-        if np.any(diagonal):
-            flat_index = int(np.argmax(diagonal))
-            coord = tuple(
-                int(value) + offset
-                for value, offset in zip(
-                    np.unravel_index(flat_index, diagonal.shape), coordinate_offset
-                )
-            )
-            raise ValueError(
-                "impedance-volume voxel topology is non-manifold at a Yee edge: "
-                f"{axis_names[axis]}-directed edge {coord}; connect the "
-                "impedance cells through a cell face, or separate them with "
-                "retained cells so they do not share the edge"
-            )
-
-    if any(size < 2 for size in owner.shape):
-        return
-
-    occupied = owner >= 0
-    block_shape = tuple(size - 1 for size in owner.shape)
-    patterns = np.zeros(block_shape, dtype=np.uint8)
-    for bit, (di, dj, dk) in enumerate(np.ndindex((2, 2, 2))):
-        local = occupied[
-            di : di + block_shape[0],
-            dj : dj + block_shape[1],
-            dk : dk + block_shape[2],
-        ]
-        patterns |= local.astype(np.uint8) << bit
-
-    status = _VERTEX_TOPOLOGY_STATUS[patterns]
-    if np.any(status):
-        flat_index = int(np.argmax(status))
-        lower = tuple(int(value) for value in np.unravel_index(flat_index, status.shape))
-        vertex = tuple(value + 1 + offset for value, offset in zip(lower, coordinate_offset))
-        local_status = int(status[lower])
-        disconnected = []
-        if local_status & 1:
-            disconnected.append("impedance")
-        if local_status & 2:
-            disconnected.append("retained")
-        raise ValueError(
-            "impedance-volume voxel topology is non-manifold at grid vertex "
-            f"{vertex}: the {' and '.join(disconnected)} incident cells are "
-            "not face-connected; reshape the geometry so both impedance and "
-            "retained incident cells connect through cell faces, or separate "
-            "the impedance cells with retained cells so they do not touch at "
-            "an edge or vertex"
-        )
-
-
 def _component_valid_view(array: np.ndarray, component: int, grid):
     if component == 0:
         return array[0 : grid.nx, 0 : grid.ny + 1, 0 : grid.nz + 1]
@@ -679,6 +582,29 @@ def _component_valid_view(array: np.ndarray, component: int, grid):
     if component == 4:
         return array[0 : grid.nx, 0 : grid.ny + 1, 0 : grid.nz]
     return array[0 : grid.nx, 0 : grid.ny, 0 : grid.nz + 1]
+
+
+def _matched_faces(grid, component, reduced):
+    """Yield the device cell and active part of each internal matched Yee cut."""
+    matched = getattr(grid, "_matched_apertures", ())
+    if not matched:
+        return
+    for port in (*grid.eigenmodesources, *grid.eigenmodereceivers):
+        normal, plane = port.normal_axis, port.plane_index
+        if port.port_index not in matched or not 0 < plane < grid.size[normal]:
+            continue
+        # Only tangential E and normal H lie on the cut. E along a physical
+        # aperture rim retains the window's separate PEC condition.
+        if component not in (*port.transverse_axes, normal + 3):
+            continue
+        face = [slice(plane, plane + 1)] * 3
+        for axis, start, stop in zip(
+            port.transverse_axes, port.transverse_start, port.transverse_stop
+        ):
+            node = component < 3 and component != axis
+            rim = node and not (reduced and axis == reduced.invariant_axis)
+            face[axis] = slice(start + int(rim), stop + int(node and not rim))
+        yield normal, plane if port.direction == "+" else plane - 1, tuple(face)
 
 
 def _assign_magnetic_component_ids(grid, owner, void_numid: int) -> None:
@@ -707,13 +633,20 @@ def _assign_magnetic_component_ids(grid, owner, void_numid: int) -> None:
         high = padded[tuple(high_slice)]
         target = grid.ID[3 + axis][tuple(slice(0, value) for value in shape)]
         has_metal = (low >= 0) | (high >= 0)
+        has_retained = (low == -1) | (high == -1)
+        for normal, device, face in _matched_faces(grid, axis + 3, reduced):
+            cells = list(face)
+            cells[normal] = slice(device, device + 1)
+            # H normal to the aperture is interior to the continued wall.
+            # The low/high arrays share storage, so only change the masks.
+            has_metal[face] = owner[tuple(cells)] >= 0
+            has_retained[face] = ~has_metal[face]
         if reduced:
             live = np.zeros(shape, dtype=bool)
             selection = [slice(None)] * 3
             selection[reduced.invariant_axis] = reduced.live_index
             live[tuple(selection)] = True
             has_metal &= live
-        has_retained = (low == -1) | (high == -1)
         target[has_metal & ~has_retained] = void_numid
         interface = has_metal & has_retained
         for coord in np.argwhere(interface):
@@ -724,17 +657,21 @@ def _assign_magnetic_component_ids(grid, owner, void_numid: int) -> None:
             cell = coord.copy()
             if high[tuple(coord)] >= 0:
                 cell[axis] -= 1
-            target[tuple(coord)] = int(grid.solid[tuple(cell)])
+            target[tuple(coord)] = component_material(grid, grid.solid[tuple(cell)], axis).numID
 
 
 def _check_plane_wave_compatibility(
-    plane_waves: Iterable, boundary_keys: set[tuple[int, int, int, int]]
+    plane_waves: Iterable,
+    boundary_keys: set[tuple[int, int, int, int]],
+    invariant_axis: int | None = None,
 ) -> None:
     """Require a homogeneous DPW whose TFSF box clears the impedance boundary."""
 
     if not plane_waves:
         return
-    boundary_coordinates = np.asarray([(i, j, k) for _, i, j, k in boundary_keys], dtype=np.int32)
+    boundary_coordinates = np.asarray(
+        [(i, j, k) for _, i, j, k in boundary_keys], dtype=np.int32
+    ).reshape(-1, 3)
     for plane_wave in plane_waves:
         # The axial DPW samples the completed grid along its propagation
         # line when it is initialised.  An opaque impedance volume on
@@ -748,16 +685,23 @@ def _check_plane_wave_compatibility(
             )
         corners = np.asarray(plane_wave.corners, dtype=np.int32)
         lower, upper = corners[:3], corners[3:]
-        if not (np.all(boundary_coordinates > lower) and np.all(boundary_coordinates < upper)):
+        inside = np.all((boundary_coordinates > lower) & (boundary_coordinates < upper), axis=0)
+        if invariant_axis is not None:
+            # The 2D TFSF box spans the live layer (TM 0..1, TE 1..1).
+            # Only the in-plane axes have injection faces to clear.
+            inside[invariant_axis] = True
+        if not inside.all():
             raise ValueError(
-                "an impedance volume illuminated by a plane wave must lie strictly "
+                "an impedance boundary illuminated by a plane wave must lie strictly "
                 "inside its TFSF box"
             )
 
 
-def _check_supported_configuration(grid, boundary_keys: set[tuple[int, int, int, int]]) -> None:
-    if config.sim_config.general["solver"] != "cpu":
-        raise ValueError("impedance volumes currently support only the CPU solver")
+def _check_supported_configuration(
+    grid, boundary_keys: set[tuple[int, int, int, int]], invariant_axis: int | None = None
+) -> None:
+    if config.sim_config.general["solver"] not in ("cpu", "cuda", "metal"):
+        raise ValueError("impedance volumes require the CPU, CUDA or Metal solver")
     from gprMax.subgrids.grid import SubGridBaseGrid
 
     if isinstance(grid, SubGridBaseGrid):
@@ -768,20 +712,52 @@ def _check_supported_configuration(grid, boundary_keys: set[tuple[int, int, int,
         raise ValueError("impedance volumes are not yet supported in subgridded models")
     if grid.thinwires:
         raise ValueError("impedance volumes cannot yet share a grid with thin wires")
-    _check_plane_wave_compatibility(grid.discreteplanewaves, boundary_keys)
+    _check_plane_wave_compatibility(grid.discreteplanewaves, boundary_keys, invariant_axis)
+    validate_impedance_sources(grid, boundary_keys)
 
-    writers: Iterable = (
-        list(grid.voltagesources)
-        + list(grid.transmissionlines)
-        + list(grid.hertziandipoles)
-        + list(grid.networkterminals)
+
+def validate_impedance_sources(grid, boundary_keys=None) -> None:
+    """Check source locations at compilation and after a scan or study moves them."""
+    from gprMax.impedance_pml import _edge_cells
+
+    def check_interior(key):
+        material = grid.materials[int(grid.ID[key])]
+        if getattr(material, "impedance_role", None) == "volume-void":
+            raise ValueError(
+                f"A source or network terminal lies inside an opaque impedance volume at {key[1:]}"
+            )
+
+    # A study or scan can replace the nominal dipole coordinates before
+    # the first shot. Model.build checks those positions after every move.
+    # Voltage sources, transmission lines and network terminals stay fixed.
+    defer_dipoles = boundary_keys is not None and (
+        any(getattr(grid, "srcsteps", ())) or getattr(config.sim_config, "study", None) is not None
     )
+    writers = [*grid.voltagesources, *grid.transmissionlines, *grid.networkterminals]
+    if not defer_dipoles:
+        writers.extend(grid.hertziandipoles)
+        for source in getattr(grid, "magneticdipoles", ()):
+            key = ("xyz".index(source.polarisation.lower()), *map(int, source.coord))
+            if key in getattr(grid, "impedance_sheets", {}):
+                raise ValueError("A magnetic dipole overlaps an impedance sheet's normal H sample")
+            check_interior((3 + key[0], *key[1:]))
+
     for writer in writers:
         polarisation = getattr(writer, "polarisation", "").lower()
         coord = getattr(writer, "coord", None)
         if polarisation in ("x", "y", "z") and coord is not None:
             key = ("xyz".index(polarisation), *(int(value) for value in coord))
-            if key in boundary_keys:
+            check_interior(key)
+            if boundary_keys is not None:
+                on_wall = key in boundary_keys
+            else:
+                # Avoid retaining the complete Python set of boundary edges
+                # between shots. Four incident cells suffice for a volume.
+                on_wall = key in grid.impedance_surfaces.split_edges or any(
+                    int(grid.solid[cell]) in grid.impedance_marker_models
+                    for cell in _edge_cells(grid, key[0], key[1:])
+                )
+            if on_wall:
                 raise ValueError("an electric source/network terminal overlaps an impedance edge")
 
 
@@ -841,6 +817,8 @@ class ImpedanceSurfaceSystem:
         )
         self.pole_offsets = np.empty(0, dtype=np.int32) if pole_offsets is None else pole_offsets
         self.pole_coeffs = np.empty((0, 6), dtype=dtype) if pole_coeffs is None else pole_coeffs
+        self.split = None
+        self.split_edges = frozenset()
         self.state_p = (
             np.zeros((len(self.pole_coeffs), 2), dtype=dtype) if state_p is None else state_p
         )
@@ -854,6 +832,9 @@ class ImpedanceSurfaceSystem:
         return int(self.port_info.shape[0])
 
     def reset(self) -> None:
+        if self.split is not None:
+            self.split.extra_e.fill(0)
+            self.split.extra_h.fill(0)
         self.state_y.fill(0)
         self.state_p.fill(0)
         self._pending_pml_rhs = None
@@ -1029,11 +1010,14 @@ class ImpedanceSurfaceSystem:
             component, i, j, k, h_start, h_count, port_start, port_count = edge
             if not 1 <= port_count <= 2:
                 raise ValueError("surface-impedance boundary edges require one or two local ports")
-            e_old = float(electric[component][i, j, k])
+            ei = self.split.edge_trace[edge_index] if self.split is not None else -1
+            e_old = float(self.split.extra_e[ei] if ei >= 0 else electric[component][i, j, k])
             r_h = 0.0
             for h_index in range(h_start, h_start + h_count):
                 h_component, hi, hj, hk = self.h_info[h_index]
-                r_h += self.h_weight[h_index] * magnetic[h_component][hi, hj, hk]
+                trace = self.split.h_trace[h_index] if self.split is not None else -1
+                h = self.split.extra_h[trace] if trace >= 0 else magnetic[h_component][hi, hj, hk]
+                r_h += self.h_weight[h_index] * h
             old_e_coefficient, inverse_denominator = self.edge_runtime[edge_index]
             rhs = old_e_coefficient * e_old + r_h
             if self.pole_coeffs.size:
@@ -1055,7 +1039,10 @@ class ImpedanceSurfaceSystem:
                 histories.append(history)
                 rhs -= self.port_g_over_Z0[port_index] * history
             e_new = rhs * inverse_denominator
-            electric[component][i, j, k] = e_new
+            if ei >= 0:
+                self.split.extra_e[ei] = e_new
+            else:
+                electric[component][i, j, k] = e_new
             if self.pole_coeffs.size:
                 old_real = states[:, 0].copy()
                 old_imag = states[:, 1].copy()
@@ -1154,6 +1141,10 @@ class ImpedanceSurfaceSystem:
         polarization = (
             (self.pole_offsets, self.pole_coeffs, self.state_p) if self.pole_coeffs.size else ()
         )
+        traces = ()
+        if self.split is not None:
+            polarization = polarization or (None, None, None)
+            traces = (self.split.edge_trace, self.split.h_trace, self.split.extra_e, self.split.extra_h)
         _cython_update(
             config.get_model_config().ompthreads,
             self.edge_info,
@@ -1174,21 +1165,23 @@ class ImpedanceSurfaceSystem:
             grid.Hy,
             grid.Hz,
             *polarization,
+            *traces,
         )
 
 
 def compile_impedance_surfaces(grid) -> ImpedanceSurfaceSystem | None:
-    """Compile marked impedance voxels into sparse boundary edge/port records."""
+    """Compile impedance volumes and sheets into sparse boundary edge/port records."""
 
     if not grid.impedance_marker_models:
         grid.impedance_surfaces = None
         return None
 
+    sheet_ids = set(getattr(grid, "impedance_sheets", {}).values())
     material_ids = set(np.unique(grid.solid).tolist())
     used_markers = [
         (marker_numid, ID)
         for marker_numid, ID in grid.impedance_marker_models.items()
-        if marker_numid in material_ids
+        if marker_numid in material_ids or ID in sheet_ids
     ]
     model_ids = tuple(dict.fromkeys(ID for _, ID in used_markers))
     model_index = {ID: index for index, ID in enumerate(model_ids)}
@@ -1196,7 +1189,7 @@ def compile_impedance_surfaces(grid) -> ImpedanceSurfaceSystem | None:
     for marker_numid, ID in used_markers:
         owner[grid.solid == marker_numid] = model_index[ID]
     occupied = np.argwhere(owner >= 0)
-    if not occupied.size:
+    if not occupied.size and not sheet_ids:
         grid.impedance_surfaces = None
         return None
     reduced = mode2d_geometry(config.get_model_config().mode)
@@ -1208,13 +1201,12 @@ def compile_impedance_surfaces(grid) -> ImpedanceSurfaceSystem | None:
                 "across the invariant-axis storage layers; extrude volumes "
                 "through the full invariant dimension using float('inf')."
             )
-    minimum = occupied.min(axis=0)
-    maximum = occupied.max(axis=0)
+    if occupied.size:
+        minimum = occupied.min(axis=0)
+        maximum = occupied.max(axis=0)
     symmetry = grid.symmetry_boundaries
-    mirror_padding = []
     for axis, letter in enumerate("xyz"):
-        if reduced and axis == reduced.invariant_axis:
-            mirror_padding.append((1, 1))
+        if not occupied.size or (reduced and axis == reduced.invariant_axis):
             continue
         faces = (f"{letter}0", f"{letter}max")
         mirrored = tuple(symmetry.get(face) in ("pec", "pmc") for face in faces)
@@ -1226,23 +1218,17 @@ def compile_impedance_surfaces(grid) -> ImpedanceSurfaceSystem | None:
                     "an impedance volume must have at least one retained cell on every "
                     f"non-symmetry side; it touches domain face {face}"
                 )
-        mirror_padding.append(
-            tuple(int(mirror or continuation) for mirror, continuation in zip(mirrored, continued))
-        )
-
-    # Check connectivity in the reflected geometry too, but report coordinates
-    # in the original grid. Only one image cell per declared face is needed.
-    _validate_impedance_voxel_topology(owner)
-    if any(any(width) for width in mirror_padding):
-        _validate_impedance_voxel_topology(
-            np.pad(owner, mirror_padding, mode="edge"),
-            coordinate_offset=tuple(-width[0] for width in mirror_padding),
-        )
 
     hold = _sentinel_material(grid, "surface-hold")
     void = _sentinel_material(grid, "volume-void")
     _assign_magnetic_component_ids(grid, owner, void.numID)
 
+    cuts, upper_faces = sheet_edge_cuts(grid, owner, model_index, reduced)
+    edge_trace = []
+    h_trace = []
+    upper_index = {key: i for i, key in enumerate(upper_faces)}
+    masks = []
+    extra_count = 0
     edge_records = []
     edge_params = []
     edge_fractions = []
@@ -1284,12 +1270,58 @@ def compile_impedance_surfaces(grid) -> ImpedanceSurfaceSystem | None:
             eligible[tuple(selection)] = True
         target[(count == physical_count) & eligible] = void.numID
 
-        for coord_array in np.argwhere((count > 0) & (count < physical_count) & eligible):
+        candidates = (count > 0) & (count < physical_count)
+        for component, *point in cuts:
+            if component != axis:
+                continue
+            # Tangential E on a PEC exterior remains zero, even where the
+            # sheet ends. A PMC symmetry plane has a half-sized contour.
+            if any(
+                (not reduced or d != reduced.invariant_axis)
+                and point[d] in (0, owner.shape[d])
+                and symmetry.get("xyz"[d] + ("0" if point[d] == 0 else "max")) != "pmc"
+                for d in (b_axis, c_axis)
+            ):
+                continue
+            candidates[tuple(point)] = True
+        # Reflect the *material* stencil across the cut, leaving the actual
+        # magnetic samples on their staggered sides. Only mixed edges can
+        # change classification. Never overwrite the shared quadrant views
+        # or the user geometry on the detached side of a port.
+        matched_edges = {}
+        for normal, device, face in _matched_faces(grid, axis, reduced):
+            start = np.array([s.start for s in face])
+            mirror = across_b if normal == b_axis else across_c
+            samples = tuple(
+                q if start[normal] + offset[normal] == device else mirror[q]
+                for q, offset in enumerate(offsets)
+            )
+            for xyz in np.argwhere(candidates[face] & eligible[face]) + start:
+                matched_edges[tuple(xyz)] = normal, device, samples
+        for coord_array in np.argwhere(candidates & eligible):
             coord = tuple(int(value) for value in coord_array)
+            cut = matched_edges.get(coord)
+            qowners = [int(values[coord]) for values in quadrants]
+            material_offsets = offsets
+            if cut is not None:
+                normal, device, samples = cut
+                physical = tuple(q for q, v in enumerate(qowners) if v == -1)
+                if (axis, *coord) in cuts or len(sectors(physical, 0)) > 1:
+                    raise ValueError(
+                        "Keep impedance sheets and diagonal impedance contacts outside the modal window"
+                    )
+                # Both halves of the contour use the device cell, including
+                # its retained dielectric and any bulk dispersion.
+                qowners = [qowners[q] for q in samples]
+                material_offsets = [offsets[q] for q in samples]
+                if not any(v >= 0 for v in qowners):
+                    continue
+                if -1 not in qowners:
+                    target[coord] = void.numID
+                    continue
             # Keep every geometric boundary edge in compatibility checks,
             # including edges subsequently constrained by PEC.
             boundary_keys.add((axis, *coord))
-            qowners = [int(values[coord]) for values in quadrants]
             # On a PMC symmetry plane the contour closes with H_t=0. Keep
             # only physical quadrants: their half area and half port lengths
             # give the same E update as odd-H images, without counting image
@@ -1298,7 +1330,7 @@ def compile_impedance_surfaces(grid) -> ImpedanceSurfaceSystem | None:
             retained = [index for index, value in enumerate(qowners) if value == -1]
             retained_materials = {}
             for quadrant in retained:
-                cell = tuple(coord[dim] + offsets[quadrant][dim] for dim in range(3))
+                cell = tuple(coord[dim] + material_offsets[quadrant][dim] for dim in range(3))
                 material = grid.materials[int(grid.solid[cell])]
                 # Directional geometry now stores an anisotropic material in
                 # solid (older geometry used a dielectric-smoothed average).
@@ -1311,14 +1343,21 @@ def compile_impedance_surfaces(grid) -> ImpedanceSurfaceSystem | None:
                         "impedance-volume boundary does not yet support directional "
                         "PEC/PMC mixtures; use isotropic PEC/PMC volumes"
                     )
-                retained_materials[quadrant] = material
+                retained_materials[quadrant] = component_material(grid, material.numID, axis)
 
+            walls = cuts.get((axis, *coord), {})
             pec_quadrants = [q for q, material in retained_materials.items() if material.is_pec]
             existing_material = grid.materials[int(target[coord])]
+            # A diagonal contact or two cuts through a dual face can
+            # isolate a live sector even when another sector contains PEC.
+            blocked = 0
+            if walls:
+                sides = ((b_axis, -1), (c_axis, 1), (b_axis, 1), (c_axis, -1))
+                blocked = sum(1 << q for q, side in enumerate(sides) if side in walls)
+            groups = sectors(tuple(retained), blocked)
             if pec_quadrants or existing_material.is_pec:
-                # A PEC incident voxel constrains the shared tangential E
-                # even when a later impedance primitive overwrote its ID.
-                # Also preserve explicit component constraints (e.g. plates).
+                # Store a PEC sector in the dense field even when a later
+                # impedance primitive overwrote its component ID.
                 target[coord] = (
                     existing_material.numID
                     if existing_material.is_pec
@@ -1330,110 +1369,145 @@ def compile_impedance_surfaces(grid) -> ImpedanceSurfaceSystem | None:
                         pec_contact_count += 1
                         if len(pec_contact_examples) < 3:
                             pec_contact_examples.append(f"E{'xyz'[axis]} at {coord}")
-                continue
-
-            m_eps = 0.0
-            m_sigma = 0.0
-            local_h = {}
-            local_ports = {}
-            dispersive_areas = {}
-            quarter_area = dl[b_axis] * dl[c_axis] / 4
-
-            for quadrant in retained:
-                material = retained_materials[quadrant]
-                if getattr(material, "poles", 0):
-                    dispersive_areas[material.numID] = (
-                        dispersive_areas.get(material.numID, 0.0) + quarter_area
-                    )
-                m_eps += e0 * float(material.er) * quarter_area
-                m_sigma += float(material.se) * quarter_area
-
-                hcoord = list(coord)
-                if side_b[quadrant] < 0:
-                    hcoord[b_axis] -= 1
-                hkey = (c_axis, *hcoord)
-                local_h[hkey] = local_h.get(hkey, 0.0) + side_b[quadrant] * dl[c_axis] / 2
-
-                hcoord = list(coord)
-                if side_c[quadrant] < 0:
-                    hcoord[c_axis] -= 1
-                hkey = (b_axis, *hcoord)
-                local_h[hkey] = local_h.get(hkey, 0.0) - side_c[quadrant] * dl[b_axis] / 2
-
-                neighbour = across_b[quadrant]
-                if qowners[neighbour] >= 0:
-                    key = (b_axis, side_b[quadrant], qowners[neighbour])
-                    local_ports[key] = local_ports.get(key, 0.0) + dl[c_axis] / 2
-                neighbour = across_c[quadrant]
-                if qowners[neighbour] >= 0:
-                    key = (c_axis, side_c[quadrant], qowners[neighbour])
-                    local_ports[key] = local_ports.get(key, 0.0) + dl[b_axis] / 2
-
-            h_start = len(h_records)
-            for key, weight in sorted(local_h.items()):
-                h_component, hi, hj, hk = key
-                if reduced and f"H{'xyz'[h_component]}" not in reduced.active_magnetic:
+                # An explicit PEC edge or plate constrains the entire
+                # component. An incident PEC voxel only clamps its sector.
+                if (
+                    len(groups) == 1
+                    or not pec_quadrants
+                    or (existing_material.is_pec and explicit_electric_edge(grid, axis, coord))
+                ):
                     continue
-                h_material = grid.materials[int(grid.ID[3 + h_component, hi, hj, hk])]
-                # Prune only a known-zero term of the existing circulation.
-                # PMC remains a retained electric material: neither area nor
-                # surface-current ports change when an H sample is clamped.
-                if h_material.is_pmc:
+
+            if len(groups) > 1:
+                primary = [q for group in groups if any(p in group for p in pec_quadrants) for q in group]
+                primary_mask = sum(1 << q for q in (primary or groups[0]))
+            for part, retained in enumerate(groups):
+                # A PEC backing cannot short the opposite sheet face. Keep
+                # the zero value in dense storage for clamped quadrants and
+                # put every disconnected, live sector in a separate field.
+                if pec_quadrants and any(q in pec_quadrants for q in retained):
                     continue
-                h_records.append(key)
-                h_weights.append(weight)
-            port_start = len(port_models)
-            for (normal_axis, normal_sign, surface_model), length in sorted(local_ports.items()):
-                port_models.append(surface_model)
-                port_g.append(-length)
-                port_normals.append((normal_axis, normal_sign))
-                port_areas.append(length * dl[axis])
-            if not 1 <= len(local_ports) <= 2:
-                raise RuntimeError(
-                    "a manifold impedance boundary edge must have one or two surface ports"
-                )
+                secondary = part > 0 or bool(pec_quadrants)
+                if secondary:
+                    masks.append((primary_mask, sum(1 << q for q in retained)))
+                m_eps = 0.0
+                m_sigma = 0.0
+                local_h = {}
+                local_ports = {}
+                dispersive_areas = {}
+                quarter_area = dl[b_axis] * dl[c_axis] / 4
 
-            edge_records.append(
-                (
-                    axis,
-                    *coord,
-                    h_start,
-                    len(h_records) - h_start,
-                    port_start,
-                    len(local_ports),
-                )
-            )
-            edge_params.append((m_eps / grid.dt + m_sigma / 2, m_eps / grid.dt - m_sigma / 2))
-            correction = np.zeros(2, dtype=np.float64)
-            for material_id, area in sorted(dispersive_areas.items()):
-                if material_id not in material_dispersion:
-                    material = grid.materials[material_id]
-                    # Compilation precedes the dense coefficient-table build.
-                    # Reuse its constitutive calculation once per material;
-                    # recalculation later is idempotent, including Drude sigma.
-                    material.calculate_update_coeffsE(grid)
-                    base_plus = e0 * float(material.er) / grid.dt + float(material.se) / 2
-                    base_minus = e0 * float(material.er) / grid.dt - float(material.se) / 2
-                    delta = np.asarray(
-                        (1 / material.srce - base_plus, material.CA / material.srce - base_minus)
+                for quadrant in retained:
+                    material = retained_materials[quadrant]
+                    if getattr(material, "poles", 0):
+                        dispersive_areas[material.numID] = (
+                            dispersive_areas.get(material.numID, 0.0) + quarter_area
+                        )
+                    m_eps += e0 * float(material.er) * quarter_area
+                    m_sigma += float(material.se) * quarter_area
+
+                    hcoord = list(coord)
+                    if side_b[quadrant] < 0:
+                        hcoord[b_axis] -= 1
+                    upper = side_c[quadrant] > 0 and (c_axis, side_b[quadrant]) in walls
+                    hkey = ((c_axis, *hcoord), upper)
+                    local_h[hkey] = local_h.get(hkey, 0.0) + side_b[quadrant] * dl[c_axis] / 2
+
+                    hcoord = list(coord)
+                    if side_c[quadrant] < 0:
+                        hcoord[c_axis] -= 1
+                    upper = side_b[quadrant] > 0 and (b_axis, side_c[quadrant]) in walls
+                    hkey = ((b_axis, *hcoord), upper)
+                    local_h[hkey] = local_h.get(hkey, 0.0) - side_c[quadrant] * dl[b_axis] / 2
+
+                    neighbour = across_b[quadrant]
+                    wall = walls.get((b_axis, side_c[quadrant]), qowners[neighbour])
+                    if wall >= 0:
+                        key = (b_axis, side_b[quadrant], wall)
+                        local_ports[key] = local_ports.get(key, 0.0) + dl[c_axis] / 2
+                    neighbour = across_c[quadrant]
+                    wall = walls.get((c_axis, side_b[quadrant]), qowners[neighbour])
+                    if wall >= 0:
+                        key = (c_axis, side_c[quadrant], wall)
+                        local_ports[key] = local_ports.get(key, 0.0) + dl[b_axis] / 2
+
+                h_start = len(h_records)
+                for (key, upper), weight in sorted(local_h.items()):
+                    h_component, hi, hj, hk = key
+                    if reduced and f"H{'xyz'[h_component]}" not in reduced.active_magnetic:
+                        continue
+                    if cut is not None and h_component != normal:
+                        # The auxiliary half of the loop samples the device
+                        # material even when the detached host contains PMC.
+                        h_cell = [hi, hj, hk]
+                        h_cell[normal] = device
+                        material_id = grid.ID[3 + h_component, *h_cell]
+                    else:
+                        material_id = upper_faces[key] if upper else grid.ID[3 + h_component, hi, hj, hk]
+                    h_material = grid.materials[int(material_id)]
+                    # Prune only a known-zero term of the existing circulation.
+                    # PMC remains a retained electric material: neither area nor
+                    # surface-current ports change when an H sample is clamped.
+                    if h_material.is_pmc:
+                        continue
+                    h_trace.append(upper_index[key] if upper else -1)
+                    h_records.append(key)
+                    h_weights.append(weight)
+                port_start = len(port_models)
+                for (normal_axis, normal_sign, surface_model), length in sorted(local_ports.items()):
+                    port_models.append(surface_model)
+                    port_g.append(-length)
+                    port_normals.append((normal_axis, normal_sign))
+                    port_areas.append(length * dl[axis])
+                if not 1 <= len(local_ports) <= 2:
+                    raise RuntimeError(
+                        "an impedance boundary sector must have one or two surface ports"
                     )
-                    n = material.poles
-                    f = material.eqt[:n]
-                    b = e0 * material.zt[:n]
-                    c = material.eqt2[:n]
-                    coefficients = np.column_stack((f.real, f.imag, b.real, b.imag, c.real, c.imag))
-                    material_dispersion[material_id] = (delta, coefficients)
-                delta, coefficients = material_dispersion[material_id]
-                correction += area * delta
-                coefficients = coefficients.copy()
-                coefficients[:, 2:4] *= area
-                pole_coeffs.extend(coefficients)
-            edge_dispersion.append(correction)
-            pole_offsets.append(len(pole_coeffs))
-            edge_fractions.append(len(retained) / 4)
-            target[coord] = hold.numID
 
-    _check_supported_configuration(grid, boundary_keys)
+                edge_trace.append(extra_count if secondary else -1)
+                extra_count += int(secondary)
+                edge_records.append(
+                    (
+                        axis,
+                        *coord,
+                        h_start,
+                        len(h_records) - h_start,
+                        port_start,
+                        len(local_ports),
+                    )
+                )
+                edge_params.append((m_eps / grid.dt + m_sigma / 2, m_eps / grid.dt - m_sigma / 2))
+                correction = np.zeros(2, dtype=np.float64)
+                for material_id, area in sorted(dispersive_areas.items()):
+                    if material_id not in material_dispersion:
+                        material = grid.materials[material_id]
+                        # Compilation precedes the dense coefficient-table build.
+                        # Reuse its constitutive calculation once per material;
+                        # recalculation later is idempotent, including Drude sigma.
+                        material.calculate_update_coeffsE(grid)
+                        base_plus = e0 * float(material.er) / grid.dt + float(material.se) / 2
+                        base_minus = e0 * float(material.er) / grid.dt - float(material.se) / 2
+                        delta = np.asarray(
+                            (1 / material.srce - base_plus, material.CA / material.srce - base_minus)
+                        )
+                        n = material.poles
+                        f = material.eqt[:n]
+                        b = e0 * material.zt[:n]
+                        c = material.eqt2[:n]
+                        coefficients = np.column_stack((f.real, f.imag, b.real, b.imag, c.real, c.imag))
+                        material_dispersion[material_id] = (delta, coefficients)
+                    delta, coefficients = material_dispersion[material_id]
+                    correction += area * delta
+                    coefficients = coefficients.copy()
+                    coefficients[:, 2:4] *= area
+                    pole_coeffs.extend(coefficients)
+                edge_dispersion.append(correction)
+                pole_offsets.append(len(pole_coeffs))
+                edge_fractions.append(len(retained) / 4)
+                if not secondary:
+                    target[coord] = hold.numID
+
+    _check_supported_configuration(grid, boundary_keys, reduced.invariant_axis if reduced else None)
 
     marker_ids = np.asarray(tuple(grid.impedance_marker_models), dtype=np.uint32)
     for component in range(6):
@@ -1527,6 +1601,16 @@ def compile_impedance_surfaces(grid) -> ImpedanceSurfaceSystem | None:
         pole_offsets=(np.asarray(pole_offsets, dtype=np.int32) if pole_coeffs else None),
         pole_coeffs=(np.ascontiguousarray(pole_coeffs, dtype=real_dtype) if pole_coeffs else None),
     )
+    system.split_edges = frozenset(cuts)
+    if extra_count or upper_faces:
+        system.split = SplitTraces(system, edge_trace, h_trace, upper_faces, masks)
+        system.split_edges = system.split_edges.union(
+            tuple(edge[:4]) for edge in system.edge_info[system.split.edge_trace >= 0]
+        )
+        logger.info(
+            f"Impedance contacts and sheets use {extra_count} extra E and "
+            f"{len(upper_faces)} extra H samples [{grid.name}]."
+        )
     grid.impedance_surfaces = system
     if grid.pmls["slabs"]:
         from gprMax.impedance_pml import prepare_impedance_pml

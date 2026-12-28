@@ -43,6 +43,25 @@ def test_nonfinite_coupled_state_is_rejected(field):
         DGTDRuntime.validate_final_fields(runtime)
 
 
+@pytest.mark.parametrize("owner", [g.DGTDDomain, g.SubGridDGTD])
+def test_region_classifies_children_without_comparing_declarations(owner, monkeypatch):
+    mesh = g.DGTDMesh(max_frequency=3e9)
+    solver = g.DGTDSolver(backend="cython")
+    region = owner((0,) * 3, (0.03,) * 3, mesh=mesh, solver=solver)
+    medium = g.Material(id="glass", er=3, mr=1, se=0, sm=0)
+    wave = g.Waveform(wave_type="ricker", amp=1, freq=1e9, id="pulse")
+    receiver = g.Rx((0.01,) * 3)
+    source = g.HertzianDipole((0.02,) * 3, "z", "pulse")
+    for obj in (receiver, medium, source, wave):
+        region.add(obj)
+    assert region.mesh is mesh and region.solver is solver
+    assert region.host_children == [wave] and region.bulk_children == [medium]
+    monkeypatch.setattr(g.Material, "__eq__", lambda *_: pytest.fail("linear definition search"))
+    assert region.runtime_children == [receiver, source]
+    if owner is g.SubGridDGTD:
+        region.attach(SimpleNamespace(), "cpu", ())
+
+
 def test_solver_defaults_are_resolved_by_the_domain():
     bounds = dict(p1=(0.03,) * 3, p2=(0.06,) * 3)
     solver = g.DGTDSolver(field_order=3)
@@ -57,6 +76,35 @@ def test_solver_defaults_are_resolved_by_the_domain():
         spec = region.make_spec()
         assert spec.order == 3 and spec.time_integrator == integrator
         assert spec.courant == courant and spec.lts_levels == 4
+
+
+def test_implicit_patch_names_are_local_to_each_scene():
+    shared = g.SubGridDGTD()
+    model = g.Scene()
+    for patch in (g.SubGridDGTD(), shared, g.SubGridDGTD(id="dgtd2")):
+        model.add(patch)
+    model.dgtd_regions[1].add(g.DGTDSolver(field_order=1))
+    patches = model.resolve_dgtd_regions()
+    assert [p.id for p in patches] == ["dgtd", "dgtd3", "dgtd2"]
+    assert patches[1].solver.field_order == 1
+    with pytest.raises(ValueError, match="Duplicate subgrid"):
+        model.add(shared)
+    with pytest.raises(ValueError, match="Duplicate subgrid"):
+        model.add(g.SubGridDGTD(id="dgtd2"))
+    other = g.Scene()
+    other.add(shared)
+    assert other.dgtd_region.id == "dgtd"
+
+
+def test_implicit_patch_names_reserve_explicit_and_hsg_ids():
+    model = g.Scene()
+    model.add(g.SubGridDGTD())
+    model.add(g.SubGridDGTD(id="dgtd"))
+    model.add(g.SubGridHSG(p1=(0.02,) * 3, p2=(0.04,) * 3, ratio=3, id="dgtd2"))
+    model.validate_subgrids(enabled=True)
+    assert [p.id for p in model.resolve_dgtd_regions()] == ["dgtd3", "dgtd"]
+    with pytest.raises(ValueError, match="Duplicate subgrid"):
+        model.add(g.SubGridDGTD(id="dgtd"))
 
 
 @pytest.mark.parametrize("value", [True, False, 0, 1.1, np.inf, np.nan, "auto"])
@@ -311,18 +359,11 @@ def test_verlet_requires_a_dgtd_subgrid(method):
         standalone.make_spec()
 
 
-@pytest.mark.parametrize(
-    "child",
-    [
-        g.HertzianDipole(p1=(0.045,) * 3, polarisation="z", waveform_id="feed"),
-        g.PMLThickness(thickness_m=0.012),
-    ],
-)
-def test_dgtd_subgrid_rejects_host_only_objects(child):
+def test_dgtd_subgrid_rejects_host_pml():
     region = g.SubGridDGTD((0.03,) * 3, (0.06,) * 3)
     region.add(g.DGTDMesh(max_frequency=3e9))
-    with pytest.raises(ValueError, match=type(child).__name__):
-        region.add(child)
+    with pytest.raises(ValueError, match="PMLThickness"):
+        region.add(g.PMLThickness(thickness_m=0.012))
         region.make_spec()
 
 
@@ -432,7 +473,7 @@ def test_mesh_sizing_includes_receiver_convergence_band(tmp_path):
     owner = g.DGTDDomain()
     owner.add(g.GmshGeometry(geo, length_scale=0.001))
     owner.add(g.Rx(p1=(0.001,) * 3, outputs=["Ex"]))
-    owner.add(g.DGTDSolver(convergence=g.DGTDConvergence(frequencies=(1e9, 6e9))))
+    owner.add(g.DGTDSolver(convergence=g.Convergence(frequencies=(1e9, 6e9))))
     assert owner.make_spec().mesh_sizing.max_frequency == 6e9
     owner.add(g.Waveform(wave_type="ricker", amp=1, freq=2e9, id="pulse"))
     assert owner.make_spec().mesh_sizing.max_frequency == 8e9
@@ -476,17 +517,38 @@ def test_host_ntff_checks_imported_dgtd_subgrid_without_explicit_bounds(tmp_path
 
 
 @pytest.mark.parametrize("owner_type", [g.DGTDDomain, g.SubGridDGTD])
-def test_port_requires_termination(tmp_path, owner_type):
+@pytest.mark.parametrize("matched", [False, True, {"length_cells": 10, "pml_cells": 4, "source_clearance_cells": 2}])
+def test_port_can_use_domain_or_matched_termination(tmp_path, owner_type, matched):
     geo = tmp_path / "box.geo"
     geo.write_text(BOX if owner_type is g.SubGridDGTD else BOX.replace('"yee"', '"pec"'))
     owner = owner_type()
     owner.add(g.GmshGeometry(geo))
     owner.add(g.DGTDMesh(preset=None))
-    owner.add(g.EigenmodePort(port=1, p1=(36, 36, 36), p2=(48, 48, 36), direction="+", modes=1))
-    with pytest.raises(ValueError, match="VirtualWaveguide or pml_backing"):
-        owner.make_spec()
-    owner.add(g.VirtualWaveguide(port=1, length_cells=10, pml_cells=4, source_clearance_cells=2))
+    owner.add(
+        g.EigenmodePort(
+            port=1, p1=(36, 36, 36), p2=(48, 48, 36), direction="+", modes=1, matched=matched
+        )
+    )
     owner.make_spec()
+
+
+@pytest.mark.parametrize("end", [1, np.inf])
+@pytest.mark.parametrize("owner_type", [g.DGTDDomain, g.SubGridDGTD])
+def test_region_rejects_standalone_virtual_waveguide(owner_type, end):
+    region = owner_type((0, 0, 0), (1, 1, end))
+    with pytest.raises(ValueError, match=r"VirtualWaveguide.*FDTD.*gprMax 5\.0.*EigenmodePort.*matched=True"):
+        region.add(g.VirtualWaveguide(port=1))
+
+
+@pytest.mark.parametrize("end", [1, np.inf])
+def test_scene_level_virtual_waveguide_requires_fdtd(end):
+    scene = g.Scene()
+    scene.add(g.DGTDDomain((1, 1, end)))
+    scene.add(g.TimeWindow(iterations=2))
+    scene.add(g.OMPThreads(1))
+    scene.add(g.VirtualWaveguide(port=1))
+    with pytest.raises(ValueError, match=r"VirtualWaveguide.*FDTD.*gprMax 5\.0.*EigenmodePort.*matched=True"):
+        scene.validate()
 
 
 def test_closed_yee_ntff_requires_the_driven_dg_volume_inside():
@@ -496,8 +558,9 @@ def test_closed_yee_ntff_requires_the_driven_dg_volume_inside():
 
     region = g.SubGridDGTD((0.06,) * 3, (0.09,) * 3, id="device")
     link = SimpleNamespace(lo=np.full(3, 6), hi=np.full(3, 9))
+    feed = SimpleNamespace(ID="feed", amp=1)
     grid = SimpleNamespace(
-        dl=(0.01,) * 3, dgtd_region=region, dgtd_geometry=SimpleNamespace(link=link)
+        dl=(0.01,) * 3, dgtd_region=region, dgtd_geometry=SimpleNamespace(link=link), waveforms=[feed]
     )
     model = SimpleNamespace(G=grid, subgrids=[])
     closure = ResolvedKSIRClosure("closed", (), (), True, True)
@@ -516,6 +579,8 @@ def test_closed_yee_ntff_requires_the_driven_dg_volume_inside():
     check(3, 12)
     with pytest.raises(ValueError, match="device"):
         check(12, 18)
+    feed.amp = 0
+    check(12, 18)  # A terminated port no longer drives the patch.
 
 
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
@@ -750,7 +815,7 @@ def test_coupled_api_metal(tmp_path, method, monkeypatch):
 @pytest.mark.usefixtures("metal_dgtd_device")
 def test_metal_curved_conductive_sphere(tmp_path):
     """Exercise the curved lift and material midpoint solve with automatic backend selection."""
-    from examples.features.subgrids.dgtd_sphere import scene
+    from examples.dgtd_subgrid.dielectric_sphere.dgtd_sphere import scene
 
     traces = []
     for backend, device in (("OpenMP", {}), ("Metal", {"metal": True})):

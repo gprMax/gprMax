@@ -6,6 +6,8 @@ from cython.parallel cimport prange
 
 
 cdef extern from "../dgtd/maxwell.h" nogil:
+    enum:
+        DG_MAX_TET_NODES
     void dg_mapped_face(int, int, int, int, const int *, const int *,
                         const int *, const int *, const double *, const double *, const double *,
                         const int *, const double *, const double *, const double *, double *,
@@ -32,11 +34,16 @@ cdef extern from "../dgtd/maxwell.h" nogil:
                     const double*, const double*, const double*, const double*, double*, double*) noexcept
 
 
+MAX_TET_NODES = DG_MAX_TET_NODES
+
+
 def native_pml(int threads, int n, const int[::1] cells, const int[::1] elements,
                const double[::1] loss, const int[::1] offsets, const double[::1] matrices,
                const double[::1] state, double[::1] rhs, double[::1] q, double[::1] past,
                double[::1] older, int ab, double a, double b, double dt):
     cdef int i
+    if n < 1 or n > DG_MAX_TET_NODES:
+        raise ValueError("Unsupported DGTD PML tetrahedral node count")
     for i in prange(cells.shape[0], nogil=True, num_threads=threads, schedule="static"):
         dg_pml_cell(cells[i], n, &elements[0], &loss[0], &offsets[0], &matrices[0],
                     &state[0], &rhs[0], &q[0], &past[0], &older[0], ab, a, b, dt)
@@ -109,6 +116,32 @@ def volume(int threads, int np, int nf, const double[::1] diff, const double[::1
     cdef int i
     for i in prange((medium.shape[0] // 5)*np, nogil=True, num_threads=threads, schedule="static"):
         dg_volume(i, np, nf, &diff[0], &lift[0], &inverse[0], &medium[0], &state[0], &flux[0], &rhs[0])
+
+
+def planar_rhs(int threads, const int[::1] start, const int[::1] columns,
+               const double[::1] coefficients, const double[::1] state,
+               const double[::1] drive, double[::1] rhs):
+    """Evaluate the selected rows of the lifted triangular curl and local histories."""
+    cdef int i, j
+    cdef double value
+    for i in prange(rhs.shape[0], nogil=True, num_threads=threads,
+                    use_threads_if=rhs.shape[0]>=4096, schedule="static"):
+        value = drive[i]
+        for j in range(start[i], start[i+1]):
+            value = value + coefficients[j] * state[columns[j]]
+        rhs[i] = value
+
+
+def planar_ab(int threads, const int[::1] ids, double[::1] state, const double[::1] rhs,
+              double[::1] previous, double[::1] older, int stride, int phase, double dt):
+    """Integrate the local rate polynomial over a single fine interval."""
+    cdef int i
+    for i in prange(ids.shape[0], nogil=True, num_threads=threads,
+                    use_threads_if=ids.shape[0]>=4096, schedule="static"):
+        state[ids[i]] += dt * dg_ab_mean(rhs[i], previous[i], older[i], stride, phase)
+        if phase == stride-1:
+            older[i] = previous[i]
+            previous[i] = rhs[i]
 
 
 def stage(int threads, double a, double b, double dt, double[::1] state,

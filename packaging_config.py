@@ -58,7 +58,7 @@ EXCLUDED_PACKAGE_DATA = {
 
 
 def packaged_example_files():
-    """Return example resources, excluding local interpreter artefacts."""
+    """Return example resources without interpreter files or local excitation plots."""
 
     return [
         path.relative_to(EXAMPLES_SOURCE).as_posix()
@@ -66,6 +66,7 @@ def packaged_example_files():
         if path.is_file()
         and "__pycache__" not in path.parts
         and path.suffix not in {".pyc", ".pyo"}
+        and not path.name.endswith("_EigenmodeExcitation.png")
         and path.name != "__init__.py"
     ]
 

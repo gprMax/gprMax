@@ -171,7 +171,10 @@ def test_native_curved_cut_launch_and_lumped_work(tmp_path, q, virtual):
     spec = _RegionSpec(cad, order=q, courant=0.7)
     mesh = read_mesh(spec)
     plane = 0 if virtual else 0.02
-    options = {} if virtual else {"pml_backing": 0.012, "launch_offset": 0.006}
+    options = (
+        {"matched": {"length_cells": 9, "pml_cells": 4, "source_clearance_cells": 2}}
+        if virtual else {"matched": False, "launch_offset": 0.006}
+    )
     port = g.EigenmodePort(
         port=1,
         p1=(-0.012, -0.012, plane),
@@ -181,10 +184,6 @@ def test_native_curved_cut_launch_and_lumped_work(tmp_path, q, virtual):
         **options
     )
     objects = [port]
-    if virtual:
-        objects.append(
-            g.VirtualWaveguide(port=1, length_cells=9, pml_cells=4, source_clearance_cells=2)
-        )
     attach_virtual_guides(mesh, spec, objects)
     op = DGOperator(mesh, spec, [Material(0, "air")], {}, epsilon_0, mu_0)
     assert op.curved is not None and op.geometry_order == q

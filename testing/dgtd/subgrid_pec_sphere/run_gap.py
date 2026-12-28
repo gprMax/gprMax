@@ -11,9 +11,9 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 import gprMax as g
-from testing.dgtd.pec_sphere.sampling import RADIUS, read_fields, read_solve_seconds
-from testing.dgtd.runner import add_lts_levels, case_parser, run_case
-from testing.dgtd.subgrid_pec_sphere.host import CENTER, INNER_HI, INNER_LO, build_host
+from examples.dgtd.pec_sphere.sampling import RADIUS, read_fields, read_solve_seconds
+from examples.dgtd._shared.runner import add_lts_levels, case_parser, run_case
+from examples.dgtd_subgrid.pec_sphere.host import CENTER, INNER_HI, INNER_LO, build_host
 
 
 def build_scene(integrator, lts_levels=4):

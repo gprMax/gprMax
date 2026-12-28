@@ -8,13 +8,15 @@ from types import SimpleNamespace
 
 import numpy as np
 from scipy import sparse
-from scipy.signal import hilbert
 
-from gprMax.eigenmode_config import EigenmodeBandpassWaveform, EigenmodeBandSpec
-from gprMax.eigenmode_ports import INCIDENT_FLOOR_DB, _incident_ratio_valid
+from gprMax.eigenmode_config import EigenmodeBandSpec
 from gprMax.ntff.conventions import engineering_dft
 from gprMax.ntff.interface import validate_identifier
 from gprMax.ports import DEFAULT_INCIDENT_FLOOR_DB, VoltageSourcePortResult
+
+from .modal_drives import group_drives
+from .modal_results import write_modal_results
+from .study import scaled_waveform
 
 
 def _row(indices, values, size):
@@ -93,7 +95,8 @@ def _lift(backend, rhs, vector, feedback=None, gain=0.0):
         if feedback is None:
             feedback, gain = device_weights, 0.0
         kernel = backend.ab_kernel(
-            "native_port_lift",
+            "mixed_port_lift" if hasattr(rhs, "gpudata") and rhs.dtype == np.float32
+            else "native_port_lift",
             len(ids),
             "PPPPdd",
             device_ids,
@@ -181,12 +184,10 @@ def validate_modal_options(objects, field_order=4):
     from .vector_modes import port_order
     from .virtual_guide import configurations
 
-    virtual = configurations(objects)
+    configurations(objects)
     for obj in objects:
         if type(obj).__name__ == "EigenmodePort":
             p = obj.kwargs
-            if "launch_offset" in p and "pml_backing" not in p:
-                raise ValueError("launch_offset requires a PML-backed numerical port")
             mode_indices(p["modes"])
             port_order(p.get("element_order", "auto"), field_order)
             order = symmetry_order(p.get("symmetry", "auto"))
@@ -195,57 +196,8 @@ def validate_modal_options(objects, field_order=4):
                     "DGTD mode_polarizations requires automatic symmetry detection or "
                     "a Cnv or Cn aperture with n >= 3"
                 )
-            if "pml_backing" not in p and p["port"] not in virtual:
-                raise ValueError("DGTD EigenmodePort requires VirtualWaveguide or pml_backing")
-            if p.get("tracking", "auto") != "auto" or p.get("verification", "fast") != "fast":
-                raise ValueError("DG vector ports use automatic FEM tracking and fast verification")
-        if type(obj).__name__ == "EigenmodeExcitation" and obj.kwargs.get("plot_waveform") not in (
-            None,
-            False,
-        ):
-            raise ValueError("Native DG modal ports do not implement plot_waveform=True")
-
-
-def _modal_waveform(excitation, band, dt, iterations, waveforms, modes):
-    if excitation is None:
-        return None
-    p = excitation.kwargs
-    if p["mode"] not in modes:
-        raise ValueError("Native DG waveguide excitation requires a mode included at the port")
-    if "amplitude" in p and "power" in p:
-        raise ValueError("EigenmodeExcitation accepts amplitude or power")
-    power = float(p.get("power", 1))
-    if not np.isfinite(power) or power <= 0:
-        raise ValueError("EigenmodeExcitation power must be positive")
-    amplitude = float(p.get("amplitude", np.sqrt(power)))
-    phase, delay = np.deg2rad(float(p.get("phase_deg", 0))), float(p.get("delay_s", 0))
-    if not np.isfinite([amplitude, phase, delay]).all() or amplitude == 0:
-        raise ValueError("Invalid eigenmode excitation amplitude, phase or delay")
-    name = p.get("waveform", "auto")
-    if isinstance(name, str) and name.lower() == "auto":
-        waveform = EigenmodeBandpassWaveform(
-            band_id=band.id,
-            fmin=band.fmin,
-            fmax=band.fmax,
-            amplitude=1.0,
-            dt=dt,
-            sample_count=iterations,
-            spectral_threshold=band.spectral_threshold,
-            transition=band.transition,
-        )
-    else:
-        if name not in waveforms:
-            raise ValueError(f"Unknown DG eigenmode drive waveform {name!r}")
-        waveform = waveforms[name]
-        band.resolve_spectrum(
-            SimpleNamespace(dt=dt, iterations=iterations), waveform, generated_waveform=False
-        )
-    time = np.arange(iterations) * dt
-    samples = np.array([waveform.calculate_value(t, dt) for t in time], dtype=float)
-    if phase:
-        samples = (hilbert(samples) * np.exp(1j * phase)).real
-    samples *= amplitude
-    return lambda t: np.interp(t - delay, time, samples, left=0.0, right=0.0)
+            if p.get("tracking", "auto") != "auto" or p.get("verification", "fast") not in ("fast", "full"):
+                raise ValueError("DG vector ports require automatic FEM tracking and fast or full verification")
 
 
 def _gap(op, obj, axis):
@@ -313,11 +265,25 @@ class _Lumped:
         waveforms,
         integration_dt,
         verlet,
+        *,
+        rows=None,
+        layout=None,
     ):
         self.obj = obj
-        self.tl = type(obj).__name__ == "TransmissionLine"
-        self.name = f"tls/tl{number}" if self.tl else f"ports/{obj.id or 'port'+str(number)}"
-        self.R = float(obj.resistance)
+        self.frill = None
+        self.tl = type(obj).__name__ in ("TransmissionLine", "MagneticFrillSource")
+        if type(obj).__name__ == "MagneticFrillSource":
+            from .frill import aperture
+
+            if verlet:
+                raise ValueError("A magnetic frill needs standalone 3D DGTD RK4 or AB3")
+            self.frill = aperture(op, obj)
+            rows = self.frill.rows
+            self.name = f"frills/frill{number}"
+            self.R = float(obj.zcoax)
+        else:
+            self.name = f"tls/tl{number}" if self.tl else f"ports/{obj.id or 'port'+str(number)}"
+            self.R = float(obj.resistance)
         self.ref = getattr(obj, "reference_impedance", None)
         if self.R < 0 or not np.isfinite(self.R) or (self.tl and self.R <= 0):
             raise ValueError(
@@ -328,12 +294,14 @@ class _Lumped:
                 "reference_impedance requires a hard voltage source and a positive value"
             )
         self.ref = self.R or self.ref or 50.0
-        self.elements, self.length, V, lift, self.beta = _terminal_rows(op, obj)
+        self.elements, self.length, V, lift, self.beta = rows or _terminal_rows(op, obj)
+        if layout is not None:
+            V, lift = layout.row(V), layout.row(lift, lift=True)
         self.voltage_row, self.lift = V, lift
         self.projection = _Projection(backend, state, [V], iterations)
         if obj.waveform_id not in waveforms:
             raise ValueError(f"Unknown DG terminal drive waveform {obj.waveform_id!r}")
-        self.drive = waveforms[obj.waveform_id]
+        self.drive = scaled_waveform(obj, waveforms[obj.waveform_id])
         if (obj.start is None) != (obj.stop is None):
             raise ValueError("DG terminal start and stop must be supplied together")
         self.start = 0 if obj.start is None else float(obj.start)
@@ -350,6 +318,7 @@ class _Lumped:
         self.pending_sample = None
         self.last_current_sample = -1
         self.drive_derivatives = np.zeros(iterations)
+        self.study_samples = iterations if hasattr(obj, "_dgtd_scale") and not self.tl else None
         self.limit = getattr(obj, "spectrum_limit", 10.0)
         self.op = op
         if self.R:
@@ -392,29 +361,30 @@ class _Lumped:
         mean = 0.5 * (self.voltage(t + (0.5 - offset)*dt) + self.voltage(t + (0.5 + offset)*dt))
         return (2 if self.tl else 1) * mean / self.R
 
-    def stage(self, t):
+    def voltage_rate(self, t):
+        """Prescribed voltage slope for a hard RK constraint."""
+        if not self.start <= t <= self.stop:
+            return 0.0
+        d = min(self.integration_dt * 0.001, (self.stop - self.start) / 4)
+        if t - d < self.start:
+            return (-3 * self.voltage(t) + 4 * self.voltage(t + d) - self.voltage(t + 2 * d)) / (2 * d)
+        if t + d > self.stop:
+            return (3 * self.voltage(t) - 4 * self.voltage(t - d) + self.voltage(t - 2 * d)) / (2 * d)
+        return (self.voltage(t + d) - self.voltage(t - d)) / (2 * d)
+
+    def stage(self, t, *, constraint=None):
         if self.R:
             self.observe()
             # A matched semi-infinite line with specified incident voltage
             # delivers I=(2 V_inc−V)/Z0 at its device reference plane.
             self.add(self.stage_drive(t))
         else:
-            self.free.project()
+            project, add = constraint or (self.free.project, self.add)
+            project()
             driven = self.start <= t <= self.stop
-            d = self.integration_dt * 0.001
             if driven:
-                d = min(d, (self.stop - self.start) / 4)
-                if t - d < self.start:
-                    derivative = (
-                        -3 * self.voltage(t) + 4 * self.voltage(t + d) - self.voltage(t + 2 * d)
-                    ) / (2 * d)
-                elif t + d > self.stop:
-                    derivative = (
-                        3 * self.voltage(t) - 4 * self.voltage(t - d) + self.voltage(t - 2 * d)
-                    ) / (2 * d)
-                else:
-                    derivative = (self.voltage(t + d) - self.voltage(t - d)) / (2 * d)
-                self.add(derivative / self.beta)
+                derivative = self.voltage_rate(t)
+                add(derivative / self.beta)
             if self.pending_sample is not None:
                 index, sample_time = self.pending_sample
                 if abs(sample_time - t) <= self.integration_dt * 1e-6:
@@ -435,12 +405,20 @@ class _Lumped:
         group = h5.create_group(self.name)
         v = self.projection.read(stop=len(times))[0]
         generator = np.array([self.voltage(t) for t in times])
+        if self.frill is not None:
+            v = 2 * generator - v
+            group.attrs.update(
+                Z0=self.R,
+                InnerConductorRadius=self.frill.inner,
+                OuterConductorRadius=self.frill.outer,
+                CurrentTimeApproximation="instantaneous",
+            )
         group.attrs.update(
             Position=self.obj.point,
             Polarisation=self.obj.polarisation,
             Resistance=self.R,
             GapLength=self.length,
-            GapVolumeGroup=self.obj.gap or "",
+            GapVolumeGroup=getattr(self.obj, "gap", None) or "",
             SourceType=type(self.obj).__name__,
             TimeSampleOffset=0.0,
         )
@@ -455,7 +433,10 @@ class _Lumped:
             if not count:
                 return
             current = self.constraint_current(0, count)
-            group["time_current"] = times[:count]
+            offset = getattr(self, "current_offset", 0.0)
+            group["time_current"] = times[:count] + offset
+            if offset:
+                group.attrs["CurrentTimeOffset_s"] = offset
             times, v, generator = times[:count], v[:count], generator[:count]
         if (
             not np.isfinite(v).all()
@@ -466,8 +447,13 @@ class _Lumped:
         group["Itotal"] = current
         if self.tl:
             group["Vinc"], group["Iinc"] = generator, generator / self.R
-        freq = np.fft.rfftfreq(len(times), self.dt)
-        V, I = np.fft.rfft(v) * self.dt, np.fft.rfft(current) * self.dt
+        # Keep all PortStudy columns on the requested frequency bins when
+        # individual transients meet the convergence criterion at different times.
+        samples = self.study_samples or len(times)
+        freq = np.fft.rfftfreq(samples, self.dt)
+        V, I = np.fft.rfft(v, n=samples) * self.dt, np.fft.rfft(current, n=samples) * self.dt
+        if not self.R and offset:
+            I *= np.exp(-2j * np.pi * freq * offset)
         a, b = _frequency_waves(V, I, self.ref)
         peak = np.max(np.abs(a), initial=0)
         source_valid = (
@@ -508,6 +494,9 @@ class _Lumped:
                     else -np.inf
                 )
             self.obj._monitor = SimpleNamespace(
+                output_id=self.name.split("/", 1)[1],
+                reference_impedance=self.ref,
+                gap_capacitance=0.0,  # DG measures the physical volume gap directly.
                 result=VoltageSourcePortResult(
                     time=times,
                     total_voltage=v,
@@ -540,7 +529,7 @@ class NativePorts:
 
     def __init__(
         self,
-        scene,
+        objects,
         op,
         backend,
         state,
@@ -552,8 +541,8 @@ class NativePorts:
         integration_dt=None,
         network_models=None,
         verlet=False,
+        layout=None,
     ):
-        objects = getattr(scene, "children", scene)
         validate_modal_options(objects)
         by_type = {}
         for obj in objects:
@@ -565,37 +554,35 @@ class NativePorts:
             if len(by_type.get("EigenmodeBand", [])) != 1:
                 raise ValueError("Native DG eigenmode ports require one EigenmodeBand")
             band = _band(by_type["EigenmodeBand"][0], dt)
-            drives = {int(s.kwargs["port"]): s for s in by_type.get("EigenmodeExcitation", [])}
-            if len(drives) != len(by_type.get("EigenmodeExcitation", [])):
-                raise ValueError("Duplicate DG waveguide excitation")
-            names = {s.kwargs.get("waveform", "auto") for s in drives.values()}
-            if len(names) > 1:
-                raise ValueError("Simultaneous DG eigenmode excitations must use one base waveform")
+            drives = group_drives(by_type.get("EigenmodeExcitation", ()))
+            from .cuda_port_modes import port_context
             from .vector_port import VectorPort
 
             numbers = set()
-            for obj in by_type.get("EigenmodePort", []):
-                number = int(obj.kwargs["port"])
-                if number in numbers or number <= 0:
-                    raise ValueError("DG eigenmode port numbers must be unique and positive")
-                numbers.add(number)
-                self.modal.append(
-                    VectorPort(
-                        obj,
-                        drives.pop(number, None),
-                        band,
-                        op,
-                        backend,
-                        state,
-                        rhs,
-                        dt,
-                        iterations,
-                        waveforms,
+            ports = by_type.get("EigenmodePort", [])
+            with port_context(ports):
+                for obj in ports:
+                    number = int(obj.kwargs["port"])
+                    if number in numbers or number <= 0:
+                        raise ValueError("DG eigenmode port numbers must be unique and positive")
+                    numbers.add(number)
+                    self.modal.append(
+                        VectorPort(
+                            obj,
+                            drives.pop(number, ()),
+                            band,
+                            op,
+                            backend,
+                            state,
+                            rhs,
+                            dt,
+                            iterations,
+                            waveforms,
+                        )
                     )
-                )
             if drives:
                 raise ValueError(f"Unknown excited DG eigenmode ports {sorted(drives)}")
-        for name in ("VoltageSource", "TransmissionLine"):
+        for name in ("VoltageSource", "TransmissionLine", "MagneticFrillSource"):
             used = set()
             for number, obj in enumerate(by_type.get(name, []), 1):
                 if name == "VoltageSource":
@@ -621,6 +608,7 @@ class NativePorts:
                     waveforms,
                     integration_dt,
                     verlet,
+                    layout=layout,
                 )
                 self.lumped.append(term)
         from .native_networks import bind_networks
@@ -637,6 +625,7 @@ class NativePorts:
             integration_dt,
             network_models,
             verlet=verlet,
+            layout=layout,
         )
         voltage_ids = {p.name.split("/")[-1] for p in self.lumped if not p.tl}
         if any(p.output and p.obj.ID in voltage_ids for p in self.networks):
@@ -646,10 +635,12 @@ class NativePorts:
 
         self.additional_drive = bool(
             self.lumped
+            or by_type.get("HertzianDipole")
+            or by_type.get("MagneticDipole")
             or any(p.drive_id for p in self.networks)
             or any(isinstance(o, PLANE_WAVES) for o in objects)
         )
-        layers = [p.pml for p in self.modal]
+        layers = [p.pml for p in self.modal if len(p.pml.node_ids)]
         self.backing_nodes = (
             np.concatenate([q.node_ids for q in layers]) if layers else np.empty(0, int)
         )
@@ -701,7 +692,7 @@ class NativePorts:
         return bool(
             self.lumped
             or any(p.drive_id for p in self.networks)
-            or any(p.waveform is not None for p in self.modal)
+            or any(p.drives for p in self.modal)
         )
 
     def pre_stage(self, time):
@@ -760,97 +751,8 @@ class NativePorts:
         for port in self.lumped + self.networks:
             port.sample(index, time)
 
-    def write_hdf5(self, h5, count=None):
+    def write_hdf5(self, h5, count=None, *, output_prefix=None):
         times = self.dt * np.arange(self.iterations if count is None else count)
         for port in self.lumped + self.networks:
             port.write(h5, times)
-        spectra = {p.number: p.spectra(self.dt, count) for p in self.modal}
-        driven = [p for p in self.modal if p.waveform is not None]
-        for port in self.modal:
-            v, i, a, b, physical, impedance = spectra[port.number]
-            power = port.power_valid
-            indices = port.indices
-            g = h5.create_group(f"eigenmode_ports/port{port.number}")
-            g.attrs.update(
-                Direction=port.direction,
-                Normal=port.normal,
-                ModeIndices=indices,
-                IsSource=port in driven,
-                Mode=port.mode_name,
-                P1=port.corners[0],
-                P2=port.corners[1],
-                BandMinHz=port.band.fmin,
-                BandMaxHz=port.band.fmax,
-                SpectralThreshold=port.band.spectral_threshold,
-                IncidentFloorDB=INCIDENT_FLOOR_DB,
-            )
-            g["beta_rad_per_m"] = port.beta
-            g["tracking_overlap"] = port.overlap
-            g["tracking_frequency"] = port.tracking_frequencies
-            if np.any(np.isfinite(port.line_impedance)):
-                g["line_impedance"] = port.line_impedance
-            g.attrs.update(
-                Tracking="auto",
-                Normalization="reciprocal traveling-wave coefficients",
-            )
-            if port in driven:
-                drive = port.drive_parameters
-                amplitude = float(drive.get("amplitude", np.sqrt(drive.get("power", 1.0))))
-                g.attrs.update(
-                    ExcitationMode=drive["mode"],
-                    ExcitationModes=[drive["mode"]],
-                    DriveAmplitudes=[amplitude],
-                    DrivePowers=[amplitude**2],
-                    DrivePhasesDegrees=[drive.get("phase_deg", 0.0)],
-                    DriveDelays=[drive.get("delay_s", 0.0)],
-                    DriveWaveformIDs=[drive.get("waveform", "auto")],
-                )
-            g.attrs["Termination"] = "Cartesian PML backing"
-            if port.virtual_guide is not None:
-                guide = port.virtual_guide
-                g.attrs.update(
-                    Termination="VirtualWaveguide",
-                    AxialSpacing_m=guide.spacing,
-                    LengthCells=guide.length,
-                    PMLCells=guide.pml,
-                    SourceClearanceCells=guide.clearance,
-                )
-            g.attrs["PMLThickness_m"] = port.pml.thickness.max()
-            g.attrs["LaunchOffset_m"] = port.launch_offset
-            port.write_diagnostics(g)
-            g["electric_coefficient_spectrum"], g["magnetic_coefficient_spectrum"] = v, i
-            for key, values in dict(
-                frequency=port.band.dft_frequencies,
-                mode_impedance=impedance,
-                incident=a,
-                outgoing=b,
-                coefficient_valid=physical,
-                power_wave_valid=power,
-            ).items():
-                g[key] = values
-            g["incident_valid"] = np.array(
-                [_incident_ratio_valid(*vals) for vals in zip(a, physical, power)]
-            )
-            single_drive = len(driven) == 1 and not self.additional_drive
-            reference = driven[0] if single_drive else port if port in driven else None
-            if reference is None:
-                continue
-            _, _, incident, _, propagation, _ = spectra[reference.number]
-            source_mode = reference.driven_index
-            row = reference.indices.index(source_mode)
-            incident, propagation = incident[row], propagation[row]
-            ref_power = reference.power_valid[row]
-            valid = physical & _incident_ratio_valid(incident, propagation, ref_power)
-            S = _divide(b, incident, valid)
-            power_valid = valid & power & ref_power
-            if single_drive:
-                g["S"], g["power_wave_valid_S"], g["coefficient_valid_S"] = S, power_valid, valid
-                if len(indices) == 1:
-                    key = f"S{port.number}{reference.number}"
-                    g[key], g[f"valid_{key}"] = S[0], valid[0]
-            elif port in driven:
-                g["active_S"], g["power_wave_valid_active_S"], g["coefficient_valid_active_S"] = (
-                    S,
-                    power_valid,
-                    valid,
-                )
+        write_modal_results(h5, self.modal, self.dt, count, self.additional_drive, output_prefix)

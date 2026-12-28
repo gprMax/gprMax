@@ -3,22 +3,55 @@
 import json
 from pathlib import Path
 
+import h5py
 import numpy as np
 import pytest
 
 pd = pytest.importorskip("pandas", reason="DGTD comparison tables use pandas")
 
-from testing.dgtd.pec_sphere.sampling import ANGLE, FREQ, relative_error, rms
+from examples.dgtd.pec_sphere.sampling import ANGLE, FREQ, relative_error, rms
 from testing.dgtd.subgrid_pec_sphere.plot import mie_cuts
 
-ROOT = Path(__file__).resolve().parents[2] / "testing" / "dgtd"
+REPO = Path(__file__).resolve().parents[2]
+ROOT = REPO / "examples" / "dgtd"
+
+
+@pytest.mark.unit
+def test_sphere_plot_checks_only_the_selected_rcs_frequency(tmp_path):
+    from examples.dgtd.pec_sphere.plot_rcs import plot_rcs
+    from examples.dgtd.pec_sphere.sampling import read_rcs
+
+    path = tmp_path / "sphere.h5"
+    with h5py.File(path, "w") as h:
+        band = h.create_group("ntff/box/frequency/band")
+        band["frequencies"] = FREQ
+        band["rcs_valid"] = np.ones(len(FREQ), dtype=bool)
+        cuts = band.create_group("far_field/cuts")
+        angle = np.deg2rad(ANGLE)
+        c, s, z = np.cos(angle), np.sin(angle), np.zeros_like(angle)
+        cuts["directions"] = np.vstack((np.column_stack((c, s, z)), np.column_stack((c, z, s))))
+        fields = cuts.create_group("fields")
+        for name in ("Etheta", "Ephi", "rcs"):
+            fields[name] = np.ones((len(FREQ), 2 * len(ANGLE)))
+        # A weak incident bin masks the normalized RCS, while raw fields remain finite.
+        band["rcs_valid"][0] = False
+        fields["rcs"][0] = np.nan
+        with pytest.raises(ValueError, match="Invalid sphere RCS"):
+            read_rcs(h)
+
+    plot_rcs(path)
+    assert (tmp_path / "rcs.png").stat().st_size > 0
+    with h5py.File(path, "r+") as h:
+        h["ntff/box/frequency/band/rcs_valid"][list(FREQ).index(3.5e9)] = False
+    with pytest.raises(ValueError, match="too weak at 3.5 GHz"):
+        plot_rcs(path)
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize("p,q", [(1, 1), (2, 2), (3, 3), (4, 3)])
 def test_sphere_uses_matched_geometry_and_local_steps(p, q):
-    from testing.dgtd.pec_sphere import run_dgtd as standalone
-    from testing.dgtd.subgrid_pec_sphere import run_dgtd as coupled
+    from examples.dgtd.pec_sphere import run_dgtd as standalone
+    from examples.dgtd_subgrid.pec_sphere import run_dgtd as coupled
 
     for region, method in (
         (standalone.build_scene(order=p).dgtd_domain, "lts-ab3"),
@@ -33,9 +66,9 @@ def test_sphere_uses_matched_geometry_and_local_steps(p, q):
 
 @pytest.mark.unit
 def test_antenna_benchmarks_run_the_refinement_pilot():
-    from testing.dgtd.coaxial_monopole import run_dgtd as coax
-    from testing.dgtd.horn import run_dgtd as horn
-    from testing.dgtd.microstrip_patch import run_dgtd as patch
+    from examples.dgtd.coaxial_monopole import run_dgtd as coax
+    from examples.dgtd.horn import run_dgtd as horn
+    from examples.dgtd.microstrip_patch import run_dgtd as patch
 
     for case in (coax, horn, patch):
         region = case.build_scene().dgtd_domain
@@ -53,7 +86,7 @@ def test_antenna_benchmarks_run_the_refinement_pilot():
     "case,method", [("pec_sphere", "lts-ab3"), ("subgrid_pec_sphere", "lts-verlet")]
 )
 def test_adaptive_order_study(case, method):
-    folder = ROOT / case / "results"
+    folder = REPO / "testing" / "dgtd" / case / "results"
     data = pd.read_csv(folder / "orders.csv", float_precision="round_trip")
     cuts = pd.read_csv(folder / "orders_rcs.csv", float_precision="round_trip")
     theory = mie_cuts(None)
@@ -84,7 +117,7 @@ def test_adaptive_order_study(case, method):
 
 @pytest.mark.unit
 def test_curved_lts_energy_record():
-    folder = ROOT / "subgrid_stability" / "results"
+    folder = REPO / "testing" / "dgtd" / "subgrid_stability" / "results"
     summary = pd.read_csv(folder / "sphere_summary.csv", float_precision="round_trip")
     traces = pd.read_csv(folder / "sphere_energy.csv", float_precision="round_trip")
     assert len(summary) > 0
@@ -116,6 +149,30 @@ def test_curved_lts_energy_record():
 
 def antenna_summary(case):
     return json.loads((ROOT / case / "results" / "summary.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("case", ["coaxial_monopole", "microstrip_patch", "horn"])
+def test_yee_antenna_reference_uses_broadband_tracking(case):
+    meta = antenna_summary(case)["fdtd"]
+    assert meta["tracking"] == "auto" and meta["midpoint_refinement"]
+    assert meta["anchor_policy"].startswith("auto_broadband")
+    assert meta["active_anchors"] >= 2
+    if case == "horn":
+        assert meta["adaptive_anchors"] > 0
+
+
+@pytest.mark.unit
+def test_yee_antenna_reference_rejects_single_anchor_fallback(tmp_path):
+    from examples.dgtd._shared.antenna import yee_metadata
+
+    path = tmp_path / "fdtd.h5"
+    with h5py.File(path, "w") as h:
+        port = h.create_group("eigenmode_ports/port1")
+        port.attrs["AnchorFrequencies"] = [9.075e9]
+        port.attrs["ResolvedAnchorPolicy"] = "auto_single_fallback"
+    with pytest.raises(ValueError, match="broadband modal coverage"):
+        yee_metadata(path, np.linspace(3e9, 6e9, 7))
 
 
 @pytest.mark.unit
@@ -245,7 +302,7 @@ def test_comsol_reference_matches_checked_mesh(case, filename):
 
 @pytest.mark.unit
 def test_coaxial_waveguide_references():
-    from testing.dgtd.coax_impedance import renormalize, vacuum_coax_impedance
+    from examples.dgtd._shared.coax_impedance import renormalize, vacuum_coax_impedance
 
     z = vacuum_coax_impedance(2.0, 4.6)
     assert z == pytest.approx(50.0, rel=0.002)
@@ -273,6 +330,9 @@ def test_horn_sampled_errors():
     for solver in ("gprMax DGTD", "gprMax FDTD"):
         rows = s[s.solver == solver]
         assert len(rows) == 41
+        assert rows.S11_dB.idxmin() == 8_400_000_000
+        if solver == "gprMax FDTD":
+            assert rows.S11_dB.min() == pytest.approx(-40.61, abs=0.005)
         np.testing.assert_allclose(
             rows.S11_dB, 20 * np.log10(np.hypot(rows.S11_real, rows.S11_imag))
         )
@@ -283,7 +343,7 @@ def test_horn_sampled_errors():
 
 @pytest.mark.unit
 def test_patch_port_uses_quadratic_boundary_edges():
-    from testing.dgtd.microstrip_patch.plot import P, edge_curves
+    from examples.dgtd.microstrip_patch.plot import P, edge_curves
 
     with np.load(ROOT / "microstrip_patch" / "results" / "geometry.npz") as mesh:
         edges = mesh["dgtd_edges"]

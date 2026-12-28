@@ -13,21 +13,32 @@ class VerletSources:
     clock twice and the electric clock once, even in a nested composition.
     """
 
-    def __init__(self, ports, incident, runtime):
+    def __init__(self, ports, incident, runtime, dipoles=()):
         self.modal = ports.modal if ports else ()
-        self.incident = incident
+        self.electric_drives = [*incident, *(d for d in dipoles if not d.magnetic)]
+        self.magnetic_drives = [*incident, *(d for d in dipoles if d.magnetic)]
         self.h = runtime.dt
         self.host_dt = runtime.host_dt
         self.halves = 4 * runtime.steps
         self.index = 0
         self.backing = runtime.backing
 
-    def time(self, offset=0):
-        host, fine = divmod(self.index + offset, self.halves)
+    def clock(self, index):
+        host, fine = divmod(index, self.halves)
         return host * self.host_dt + fine * (self.h / 2)
 
-    def _drive(self, start, step):
-        for wave in self.incident:
+    def replay_drives(self, first, count):
+        """Point-current amplitudes in magnetic, electric, magnetic launch order."""
+        row = []
+        for index in range(first, first + count):
+            start, middle = self.clock(2 * index), self.clock(2 * index + 1)
+            row.extend(source.drive(start, self.h / 2) for source in self.magnetic_drives)
+            row.extend(source.drive(start, self.h) for source in self.electric_drives)
+            row.extend(source.drive(middle, self.h / 2) for source in self.magnetic_drives)
+        return row
+
+    def _drive(self, drives, start, step):
+        for wave in drives:
             wave.stage(start, step)
         for port in self.modal:
             port.stage(start + 0.5 * step)
@@ -35,13 +46,13 @@ class VerletSources:
     def magnetic(self):
         if self.backing:
             self.backing.apply(1)
-        self._drive(self.time(), self.h / 2)
+        self._drive(self.magnetic_drives, self.clock(self.index), self.h / 2)
         self.index += 1
 
     def electric(self):
         if self.backing:
             self.backing.apply(0)
-        self._drive(self.time(-1), self.h)
+        self._drive(self.electric_drives, self.clock(self.index - 1), self.h)
 
 
 class VerletTerminals:

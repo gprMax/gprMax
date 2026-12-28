@@ -257,8 +257,8 @@ def main(argv: list[str] | None = None) -> int:
         "dxdydz",
         type=float,
         nargs=3,
-        metavar=("dx", "dy", "dz"),
-        help="spatial resolution in metres",
+        metavar="spacing",
+        help="spatial resolution along x, y and z in metres",
     )
     parser.add_argument(
         "-zcells",

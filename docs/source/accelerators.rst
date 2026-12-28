@@ -168,7 +168,7 @@ communication to the timestep loop.
 Eigenmode ports can also span MPI subdomains. Their component-resolved modal
 cross-sections are assembled once during construction, TF/SF source terms are
 partitioned by field ownership, and the modal spectra are reduced only at
-finalisation. A virtual waveguide replicates its compact auxiliary Yee grid on
+finalisation. A matched port replicates its compact auxiliary Yee grid on
 each rank and performs one aperture-sized magnetic-field collective per time
 step to preserve bidirectional coupling.
 
@@ -387,13 +387,13 @@ Run one of the test models with Metal acceleration:
     $ python -m gprMax examples/gpr/basic/cylinder_Ascan_2D.in -metal
 
 To run the standalone DGTD horn and the coupled sphere examples from
-a checkout, install the Gmsh and Metal bindings together.
+a checkout, install the Metal extra. The standard installation includes Gmsh.
 
 .. code-block:: console
 
-    $ python -m pip install -e ".[metal,dgtd]"
-    $ python -m examples.features.subgrids.dgtd_horn --metal --output horn_metal
-    $ python -m examples.features.subgrids.dgtd_sphere --metal --output sphere_metal
+    $ python -m pip install -e ".[metal]"
+    $ python -m examples.dgtd_subgrid.horn.dgtd_horn --metal --output horn_metal
+    $ python -m examples.dgtd_subgrid.dielectric_sphere.dgtd_sphere --metal --output sphere_metal
 
 In Python, use ``gprMax.run(..., metal=True)`` for a
 :ref:`standalone domain <dgtd-domain-metal>` or a

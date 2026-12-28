@@ -5,7 +5,7 @@ using namespace metal;
 
 kernel void snapshot(device const float *state, device const int *cells,
                      device const float *weights, device const int *components,
-                     device float *values, constant int &points,
+                     device float *values, constant int &points, constant int &stride,
                      uint i [[thread_position_in_grid]])
 {
     int p = i % points, k = cells[p];
@@ -14,9 +14,15 @@ kernel void snapshot(device const float *state, device const int *cells,
         return;
     }
     int component = components[i / points];
+    // Planar modes store three active fields. Inactive components vanish
+    // inside the mesh, while all components are undefined outside it.
+    if (component < 0) {
+        values[i] = 0;
+        return;
+    }
     float value = 0;
     for (int j = 0; j < np; ++j)
-        value += weights[p * np + j] * state[(k * np + j) * 6 + component];
+        value += weights[p * np + j] * state[(k * np + j) * stride + component];
     values[i] = value;
 }
 
@@ -24,18 +30,19 @@ kernel void snapshot(device const float *state, device const int *cells,
 // sum per SIMD group for the final double-precision reduction.
 kernel void field_energy(device const int *lookup, device const float *mass,
                          device const float *weights, device float *partial,
+                         constant int &components,
                          device const float *state, uint i [[thread_position_in_grid]],
                          uint lane [[thread_index_in_simdgroup]],
                          uint width [[threads_per_simdgroup]])
 {
-    int k = i / 6;
-    device const float *u = state + k * np * 6 + i % 6;
+    int k = i / components;
+    device const float *u = state + k * np * components + i % components;
     device const float *m = mass + ulong(lookup[k]) * np * np;
     float value = 0;
     for (int a = 0; a < np; ++a) {
         float product = 0;
-        for (int b = 0; b < np; ++b) product += m[a * np + b] * u[6 * b];
-        value += product * u[6 * a];
+        for (int b = 0; b < np; ++b) product += m[a * np + b] * u[components * b];
+        value += product * u[components * a];
     }
     float energy = simd_sum(weights[i] * value);
     if (lane == 0) partial[i / width] = energy;
@@ -80,6 +87,26 @@ kernel void pilot_indicator(device const int2 *elements, device const float *inv
     if (divergence)
         indicator = item.y < 0 ? trace.x * trace.x : weighted_norm(trace, mass + 4 * item.y);
     sums[i] += indicator;
+}
+
+// A P1 triangle stores three active components at each of its three vertices.
+// The in-plane pair begins at 0 for TE and at 1 for TM.
+kernel void planar_pilot_indicator(device const packed_float3 *fields,
+                                   device const float4 *transform,
+                                   device const packed_float3 *scale,
+                                   device float *scores, constant int &axis,
+                                   uint k [[thread_position_in_grid]])
+{
+    float3 origin = fields[3*k], weight = scale[k];
+    float3 a = (float3(fields[3*k+1]) - origin) * weight;
+    float3 b = (float3(fields[3*k+2]) - origin) * weight;
+    float4 jac = transform[k];
+    float3 dx = jac.x * a + jac.y * b;
+    float3 dy = jac.z * a + jac.w * b;
+    float value = axis < 0 ? sqrt(dot(dx, dx) + dot(dy, dy)) : abs(dx[axis] + dy[axis+1]);
+    // Nonnegative IEEE floats sort by their unsigned bits. This also keeps
+    // any nonfinite sample visible to the host's pilot validation.
+    scores[k] = as_type<float>(max(as_type<uint>(scores[k]), as_type<uint>(value)));
 }
 
 // Scatter the nodal DFT onto the surface quadrature rule. Each output has

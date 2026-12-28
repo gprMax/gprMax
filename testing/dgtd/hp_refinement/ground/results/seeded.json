@@ -1,0 +1,54 @@
+{
+  "p4": {
+    "field_dofs": 38250,
+    "degree_counts": [
+      0,
+      0,
+      0,
+      850
+    ],
+    "relative_l2": 0.0,
+    "peak_ns": 2.258,
+    "total_pair_s": 186.2291858047247,
+    "mesh_sha256": "b8f5beb8a09fec849fb87a6f08590090019fc30aff13f1f9ed9974d6e3b63911"
+  },
+  "p3": {
+    "field_dofs": 25500,
+    "degree_counts": [
+      0,
+      0,
+      850,
+      0
+    ],
+    "relative_l2": 0.0003970218016655136,
+    "peak_ns": 2.258,
+    "total_pair_s": 68.4725647084415,
+    "mesh_sha256": "b8f5beb8a09fec849fb87a6f08590090019fc30aff13f1f9ed9974d6e3b63911"
+  },
+  "p2": {
+    "field_dofs": 15300,
+    "degree_counts": [
+      0,
+      850,
+      0,
+      0
+    ],
+    "relative_l2": 0.012933593968680601,
+    "peak_ns": 2.258,
+    "total_pair_s": 18.879150930792093,
+    "mesh_sha256": "b8f5beb8a09fec849fb87a6f08590090019fc30aff13f1f9ed9974d6e3b63911"
+  },
+  "mixed": {
+    "field_dofs": 21432,
+    "degree_counts": [
+      0,
+      339,
+      511,
+      0
+    ],
+    "relative_l2": 0.0022321937754194725,
+    "peak_ns": 2.258,
+    "total_pair_s": 62.41598653420806,
+    "mesh_sha256": "b8f5beb8a09fec849fb87a6f08590090019fc30aff13f1f9ed9974d6e3b63911"
+  }
+}

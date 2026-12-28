@@ -70,7 +70,7 @@ def pulse_case(path, convergence, gpu=None, method="rk4", *, metal=None):
 
 
 def policy():
-    return g.DGTDConvergence(
+    return g.Convergence(
         frequencies=(3e9, 4e9),
         interval=0.08e-9,
         consecutive=2,
@@ -107,7 +107,7 @@ def test_both_criteria_and_complex_phase_must_hold_for_successive_checks():
     )
     ports = SimpleNamespace(modal=[], lumped=[], hard=[], networks=[])
     probes = SimpleNamespace(projection=object(), snapshots={})
-    spec = g.DGTDConvergence(frequencies=(1.0,), interval=0.1, consecutive=2)
+    spec = g.Convergence(frequencies=(1.0,), interval=0.1, consecutive=2)
     monitor = ConvergenceMonitor(
         spec, op, None, ports, [], SimpleNamespace(monitors={}), probes, 0.1, 30
     )

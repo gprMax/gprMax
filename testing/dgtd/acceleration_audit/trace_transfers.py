@@ -33,7 +33,7 @@ def standalone_case(*, save_surface_dft=True):
     )
     d = s.dgtd_domain
     d.solver = replace(
-        d.solver, convergence=g.DGTDConvergence(interval=1e-11, frequencies=(1e9, 2e9))
+        d.solver, convergence=g.Convergence(interval=1e-11, frequencies=(1e9, 2e9))
     )
     d.add(
         g.Snapshot(

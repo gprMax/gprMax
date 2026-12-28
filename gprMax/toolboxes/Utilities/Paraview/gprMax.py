@@ -56,9 +56,13 @@ spacing = np.asarray(fields["yee_grid_spacing"])
 lo = np.asarray(fields["yee_subgrid_lower"])
 hi = np.asarray(fields["yee_subgrid_upper"])
 segments = []
-for axis in range(3):
-    cross = [i for i in range(3) if i != axis]
-    uv = np.indices(size[cross] + 1).reshape(2, -1).T
+axes = [0, 1, 2]
+if "invariant_axis_index" in fields.keys():
+    # A TM or TE storage layer has no physical extent in the 2D model.
+    axes.remove(int(fields["invariant_axis_index"][0]))
+for axis in axes:
+    cross = [i for i in axes if i != axis]
+    uv = np.indices(size[cross] + 1).reshape(len(cross), -1).T
     lines = np.zeros((len(uv), 2, 3), dtype=np.int64)
     lines[:, :, cross] = uv[:, None, :]
     lines[:, 1, axis] = size[axis]
@@ -100,21 +104,29 @@ def show_wireframe(edges: SourceProxy, view: Proxy, name, colour, opacity):
     display.Opacity = opacity
 
 
-def show_dgtd_wireframe(source: SourceProxy, view: Proxy, *, coupled=False):
-    """Overlay all tetrahedral edges, including those inside the volume."""
+def orient_dgtd_plane(view: Proxy, invariant_axis):
+    """Face the mesh along +w, with cyclic u to the right and v upwards."""
+    view.CameraFocalPoint = [0.0, 0.0, 0.0]
+    view.CameraPosition = [float(i == invariant_axis) for i in range(3)]
+    view.CameraViewUp = [float(i == (invariant_axis + 2) % 3) for i in range(3)]
+    view.CameraParallelProjection = 1
+
+
+def show_dgtd_wireframe(source: SourceProxy, view: Proxy, *, coupled=False, planar=False):
+    """Overlay all triangle or tetrahedron edges, including those inside a volume."""
     # Wireframe on the unstructured grid alone only shows its exterior.
     edges = ExtractEdges(Input=source)
     # Keep the structure visible as more edges overlap in projection.
     count = source.GetDataInformation().GetNumberOfCells()
     weight = 14.0 if coupled else 7.5
-    opacity = max(0.02, min(0.30, weight / max(count, 1) ** 0.5))
+    opacity = 0.5 if planar else max(0.02, min(0.30, weight / max(count, 1) ** 0.5))
     show_wireframe(edges, view, "DGTD wireframe", [0.32, 0.73, 1.0], opacity)
 
 
-def show_yee_wireframe(source: SourceProxy, view: Proxy, size):
+def show_yee_wireframe(source: SourceProxy, view: Proxy, size, *, planar=False):
     """Build a Cartesian wireframe from the coupled model's host metadata."""
     lines = ProgrammableFilter(Input=source, OutputDataSetType="vtkPolyData", Script=YEE_WIREFRAME_SCRIPT)
-    opacity = max(0.005, min(0.12, 0.9 / max(size)))
+    opacity = 0.3 if planar else max(0.005, min(0.12, 0.9 / max(size)))
     show_wireframe(lines, view, "FDTD wireframe", [1.0, 0.78, 0.47], opacity)
 
 
@@ -477,9 +489,12 @@ try:
         mesh_source = separate_dgtd_boundary(pv_source)
     if dgtd:
         coupled = all(is_valid_key(key, data.FieldData) for key in YEE_FIELDS)
-        show_dgtd_wireframe(mesh_source, pv_view, coupled=coupled)
+        planar = is_valid_key("invariant_axis_index", data.FieldData)
+        if planar:
+            orient_dgtd_plane(pv_view, int(data.FieldData["invariant_axis_index"][0]))
+        show_dgtd_wireframe(mesh_source, pv_view, coupled=coupled, planar=planar)
         if coupled:
-            show_yee_wireframe(pv_source, pv_view, data.FieldData["yee_grid_size"])
+            show_yee_wireframe(pv_source, pv_view, data.FieldData["yee_grid_size"], planar=planar)
 
     # Materials
     print("Loading materials... ", end="\t")

@@ -165,3 +165,48 @@ def test_declaration_applies_cap_before_geometry_usage_is_known(run_model):
     grid, _, factor, _ = run_model(model)[0]
     assert factor == 0.99
     assert grid.impedance_surfaces is None
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("host,requested,effective", [
+    ("sheet", None, 0.99), ("sheet", 0.8, 0.8), ("rough", None, 0.99),
+])
+def test_patch_impedance_used_on_host_caps_preview_and_run(run_model, host, requested, effective):
+    pytest.importorskip("gmsh")
+    model = gprMax.Scene()
+    patch = gprMax.SubGridDGTD((0.060, 0.060, 0), (0.140, 0.140, np.inf))
+    for obj in (
+        gprMax.Domain((0.200, 0.200, np.inf)), gprMax.DomainMode("TM"),
+        gprMax.Discretisation((0.005,) * 3), gprMax.TimeWindow(iterations=4),
+        gprMax.OMPThreads(1), gprMax.PMLThickness(0), patch,
+    ):
+        model.add(obj)
+    if requested is not None:
+        model.add(gprMax.TimeStepStabilityFactor(f=requested))
+    patch.add(gprMax.DGTDMesh(preset="coarser", max_frequency=5e9))
+    patch.add(gprMax.SurfaceImpedance(id="wall", resistance=50))
+    patch.add(gprMax.Cylinder(
+        p1=(0.100, 0.100, 0), p2=(0.100, 0.100, np.inf), r=0.011, material_id="wall",
+    ))
+    assert model.validate().settings["TimeStepStabilityFactor"] == (requested or 1.0)
+
+    if host == "sheet":
+        model.add(gprMax.Plate(
+            p1=(0.025, 0.050, 0), p2=(0.025, 0.150, np.inf), material_id="wall",
+        ))
+    else:
+        model.add(gprMax.FractalBox(
+            p1=(0.015, 0.050, 0), p2=(0.035, 0.150, np.inf), frac_dim=1.5,
+            weighting=(1, 1, 1), n_materials=1, mixing_model_id="wall", id="rough", seed=1,
+        ))
+        model.add(gprMax.AddSurfaceRoughness(
+            p1=(0.035, 0.050, 0), p2=(0.035, 0.150, np.inf), frac_dim=1.5,
+            weighting=(1, 1), limits=(0.030, 0.040), fractal_box_id="rough", seed=1,
+        ))
+    preview = model.validate().settings
+    grid, dt, factor, _ = run_model(model, log_level=50)[0]
+    assert grid.impedance_surfaces.edge_count > 0
+    if host == "sheet":
+        assert len(grid.impedance_sheets) == 20
+    assert factor == preview["TimeStepStabilityFactor"] == effective
+    assert dt == preview["Time step (s)"]

@@ -3,8 +3,6 @@
 import argparse
 from pathlib import Path
 
-import numpy as np
-
 import gprMax
 
 OUTPUT = Path(__file__).resolve().with_suffix("")
@@ -25,30 +23,19 @@ def build_scene():
     # The air-filled guide is 6 mm wide and 4 mm high, so its analytical TE10
     # cutoff is c/(2a) = 24.9827048 GHz. Seven of the 100 requested DFT points
     # are below cutoff and the first propagating point is 24.9924242 GHz.
-    scene.add(gprMax.Box(p1=(0, 0, 0), p2=(0.028, 0.001, 0.006), material_id="pec"))
-    scene.add(gprMax.Box(p1=(0, 0.007, 0), p2=(0.028, 0.008, 0.006), material_id="pec"))
-    scene.add(gprMax.Box(p1=(0, 0, 0), p2=(0.028, 0.008, 0.001), material_id="pec"))
-    scene.add(gprMax.Box(p1=(0, 0, 0.005), p2=(0.028, 0.008, 0.006), material_id="pec"))
+    # End all four walls at the matched planes. Leave air between each
+    # guide end and the main grid's x-directed absorbing layer.
+    left, right = 0.004, 0.016
+    scene.add(gprMax.Box(p1=(left, 0, 0), p2=(right, 0.001, 0.006), material_id="pec"))
+    scene.add(gprMax.Box(p1=(left, 0.007, 0), p2=(right, 0.008, 0.006), material_id="pec"))
+    scene.add(gprMax.Box(p1=(left, 0, 0), p2=(right, 0.008, 0.001), material_id="pec"))
+    scene.add(gprMax.Box(p1=(left, 0, 0.005), p2=(right, 0.008, 0.006), material_id="pec"))
 
     scene.add(gprMax.EigenmodeBand(id="cutoff_band", fmin=24.25e9, fmax=34.75e9, points=100))
 
-    # Near cutoff, beta and modal impedance change rapidly. Put reference
-    # anchors at every below-cutoff DFT point, the first nine propagating points,
-    # and then about every 0.5 GHz. The extra 15, 20, 40 and 45 GHz candidates
-    # cover the automatic waveform's transition spectrum without interpolating
-    # the tracked evanescent branch through cutoff.
-    dft_frequencies = np.linspace(24.25e9, 34.75e9, 100)
-    anchors = tuple(
-        np.concatenate(
-            (
-                [15e9, 20e9],
-                dft_frequencies[:16],
-                np.arange(26.25e9, 34.75e9 + 0.25e9, 0.5e9),
-                [40e9, 45e9],
-            )
-        )
-    )
-    for port, x, direction in ((1, 0.004, "+"), (2, 0.016, "-")):
+    # The two matched ports track TE10 on automatic anchors. Midpoint
+    # refinement adds modal solves without changing the 100 measurement bins.
+    for port, x, direction in ((1, left, "+"), (2, right, "-")):
         scene.add(
             gprMax.EigenmodePort(
                 port=port,
@@ -56,10 +43,20 @@ def build_scene():
                 p2=(x, 0.007, 0.005),
                 direction=direction,
                 modes=(1,),
-                anchors=anchors,
+                anchors="auto",
+                matched=True,
             )
         )
     scene.add(gprMax.EigenmodeExcitation(port=1, mode=1, waveform="auto"))
+    scene.add(
+        gprMax.GeometryView(
+            p1=(0, 0, 0),
+            p2=(0.028, 0.008, 0.006),
+            dl=(0.0002,) * 3,
+            filename="near_cutoff",
+            output_type="n",
+        )
+    )
     return scene
 
 

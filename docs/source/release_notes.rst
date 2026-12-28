@@ -10,19 +10,84 @@ and correct both homogeneous plane-wave launch and eigenmode ports cut by
 PMC symmetry planes. They also introduce a tetrahedral time-domain solver
 for geometry-conforming models.
 
+Switching solvers and stopping transients
+-----------------------------------------
+
+* A standard installation includes Gmsh on x86-64 Linux and Windows
+  and on Intel and Apple Silicon Macs. Source builds on ARM Linux
+  skip Gmsh. FDTD runs without it. A standalone or
+  coupled DGTD run requires the Gmsh Python module.
+* Choose ``Domain`` or ``DGTDDomain`` on a Python scene. The shared
+  declarations, solver-specific settings and STEP workflows are listed
+  in :doc:`DGTD_migration`. Preview the active settings with ``Scene.validate()``.
+  Runs warn when numerical controls are inactive or selected automatically.
+  Pass ``strict=True`` to reject inactive settings.
+* Standalone FDTD and DGTD accept ``scene.add(g.Convergence(...))``.
+  Both field energy and the monitored complex DFTs must settle before
+  early termination. The requested ``TimeWindow`` remains the upper bound.
+  See :ref:`shared-convergence` for supported excitations and outputs.
+* Both solvers accept ``rcs_incident_floor_db`` on frequency-domain NTFF
+  and KSIR transforms. This setting marks weakly excited bins invalid.
+  Existing thresholds are preserved when the option is omitted.
+
+Opaque sheets and diagonal contacts
+-----------------------------------
+
+* FDTD accepts scalar surface impedances on plates, flat triangles and
+  zero-thickness cylindrical sectors. Each side of the sheet reflects
+  independently. Oblique volumes may leave diagonally touching voxels.
+  Separate field samples keep disconnected regions isolated on CPU,
+  CUDA and Metal. See :doc:`impedance_surfaces` for placement limits.
+
+Matched eigenmode ports
+-----------------------
+
+* FDTD and DGTD now accept ``EigenmodePort(..., matched=True)`` for a
+  terminated guide, ``matched=False`` for a physical feed, or a dictionary
+  of guide settings. For ordinary volume materials the matched guide uses
+  the device-side cross-section. The physical feed can end at a material
+  change or at a standalone domain face. See :doc:`DGTD_migration` for placement
+  and boundary conditions.
+* The FDTD declarations ``VirtualWaveguide`` and ``#virtual_waveguide``
+  **will be removed in gprMax 5.0**. They currently
+  emit a ``FutureWarning`` and retain the original internal-plane and
+  two-sided material checks. DGTD rejects both legacy forms.
+  Remove the separate declaration and set ``matched=True`` on the same
+  ``EigenmodePort``, or ``matched=true`` on its ``#eigenmode_port`` line.
+  See :ref:`legacy-virtual-waveguide` for custom settings.
+
 DGTD and Yee–DGTD subgrids
 --------------------------
 
-* :doc:`DGTD` solves Maxwell's equations on a Gmsh mesh with P1–P4 fields
+* :doc:`DGTD` solves Maxwell's equations on a Gmsh mesh with P1–P6 fields
   (P2 by default) on Cython/OpenMP or CUDA. Standalone runs support
   LTS-AB3 (default), AB3 and RK4. All three work with plane waves,
   hard and resistive voltage sources, network loads and modal feeds.
   Domain and port absorbers integrate their damping profiles over the
   tetrahedra. The mesh reader accepts signed physical group tags returned
   by Gmsh 4.11 for reversed surfaces.
+* Set ``mode_solver="cuda"`` on a 2D or 3D FDTD or DGTD ``EigenmodePort`` to solve the
+  aperture modes with gprMax's :ref:`native CUDA solver <dgtd-cuda-modes>`.
+  Larger apertures use refined shift-and-invert Arnoldi. The port solver
+  defaults to CPU and can be selected independently of time stepping.
+  The DGTD mode search accounts for modes localized near strongly
+  reactive impedance walls.
+* CUDA combines broadband Yee modal sources at each aperture and
+  reduces convergence diagnostics on the device, including SIBC walls
+  and matched guides. Planar DGTD now evaluates port and plane-wave
+  loads, records spectra and scores P1 mesh refinement on CUDA. In 3D
+  CUDA also accumulates retarded-time KSIR and far-field signals.
+* :ref:`Distributed DGTD <dgtd-mpi>` supports CUDA ranks with host-staged
+  trace exchange. The RK4 solver supports both triangular and affine
+  tetrahedral meshes.
+* :ref:`Local field order <dgtd-hp>` supports P5 and P6 on standalone
+  CPU and CUDA models. Native CUDA runs on eligible affine tetrahedra
+  store fields and time histories at the local degree and transfer
+  traces between neighbours. Rebuild the Cython extensions when updating
+  an existing source checkout to use high-order PML.
 * ``DGTDMesh(geometry_order="auto")`` fits generated geometry with linear
   elements for P1 fields, quadratic elements for P2 and cubic elements
-  for P3 or P4. Select 1, 2 or 3 to set the geometry order independently.
+  for P3 through P6. Select 1, 2 or 3 to set the geometry order independently.
   Imported ``.msh`` files keep their stored order. Both backends use
   separate affine and mapped kernels. On curved cells the solver
   integrates the physical volume and surface operators, adjusts the
@@ -63,6 +128,17 @@ Discrete plane waves
 Execution
 ---------
 
+* CUDA and Metal now support :doc:`impedance_surfaces` on 2D TE/TM and 3D main
+  grids, including direct eigenmode ports, virtual guides and uniformly
+  extruded walls in longitudinal PML. The boundary update keeps each
+  wall's pole histories on the GPU. Existing CPU inputs work with
+  ``gpu=[0]`` on a supported CUDA device or ``metal=True`` on Apple silicon
+  in single precision.
+* In 2D models with MPI domain decomposition, ``inf`` now resolves to the
+  global domain face on a partitioned in-plane axis. Previously, the local
+  grid size could truncate geometry or output regions and misplace sources
+  or receivers. Rerun affected models. Models using ``inf`` only on the
+  invariant axis are unaffected.
 * Metal far-field (KSIR and equivalent-current) frequency-domain collection no
   longer spends most of its time in Python: whether each kernel argument is a
   buffer view is now cached per type, instead of being tested with ``hasattr``

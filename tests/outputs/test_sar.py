@@ -623,7 +623,7 @@ def test_sar_hertzian_current_and_current_moment_normalisations_agree(tmp_path):
 
 @pytest.mark.integration
 def test_sar_eigenmode_port_power_needs_no_waveform_id(tmp_path):
-    from tests.test_virtual_waveguide_integration import _uniform_waveguide_scene
+    from tests.eigenmode.ports.test_virtual_waveguide_integration import _uniform_waveguide_scene
 
     scene = _uniform_waveguide_scene(normal_axis=0, direction="+")
     # Keep the perturbing test load weak enough that the compact 1 mm guide

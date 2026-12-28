@@ -105,6 +105,21 @@ def _write_output(
         )
 
 
+@pytest.mark.parametrize("timings", [(1.25, 3.4), (None, 3.4), (1.25, None)])
+def test_merge_preserves_per_shot_solver_seconds(tmp_path, timings):
+    files = [tmp_path / "model1.h5", tmp_path / "model2.h5"]
+    for i, (path, seconds) in enumerate(zip(files, timings)):
+        _write_output(path, offset=i)
+        if seconds is not None:
+            with h5py.File(path, "a") as output:
+                output.attrs["time_loop_seconds"] = seconds
+    with h5py.File(merge_files(files)) as merged:
+        assert "time_loop_seconds" not in merged.attrs
+        np.testing.assert_array_equal(
+            merged["trace_metadata/time_loop_seconds"][:], np.asarray(timings, dtype=float)
+        )
+
+
 def test_merge_preserves_receiver_metadata_and_subgrid_outputs(tmp_path):
     files = [tmp_path / "model1.h5", tmp_path / "model2.h5"]
     _write_output(files[0])

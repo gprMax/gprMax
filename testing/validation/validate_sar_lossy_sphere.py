@@ -22,7 +22,7 @@ import numpy as np
 from scipy.constants import c, epsilon_0, mu_0
 
 import gprMax
-from testing.validation.mie_dielectric import dielectric_sphere_absorption_cross_section
+from examples.rcs.mie_dielectric import dielectric_sphere_absorption_cross_section
 
 matplotlib.use("Agg")
 from matplotlib import pyplot as plt  # noqa: E402

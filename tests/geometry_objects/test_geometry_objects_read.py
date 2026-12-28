@@ -41,6 +41,7 @@ import pytest
 import gprMax
 import gprMax.model as model_mod
 from gprMax.toolboxes.MaterialDatabase import convert_geometry
+from gprMax.yee_ownership import explicit_electric_edge
 
 
 def _capture_built_grid(monkeypatch):
@@ -786,6 +787,10 @@ def test_full_geometry_round_trip_preserves_rigid_bits(tmp_path, monkeypatch):
     scene.add(
         gprMax.Edge(p1=(0.002, 0.002, 0.002), p2=(0.002, 0.002, 0.003), material_id="dielectric")
     )
+    # Both objects carry PEC. Recover the explicitly drawn edge even when
+    # the entire cell (and therefore every slot) was already rigid.
+    scene.add(gprMax.Box(p1=(0, 0, 0.007), p2=(0.003, 0.003, 0.010), material_id="pec"))
+    scene.add(gprMax.Plate(p1=(0, 0, 0.008), p2=(0.002, 0.002, 0.008), material_id="pec"))
     scene.add(
         gprMax.MagneticEdge(
             p1=(0.004, 0.018, 0.002), p2=(0.012, 0.018, 0.002), material_id="dielectric"
@@ -808,6 +813,10 @@ def test_full_geometry_round_trip_preserves_rigid_bits(tmp_path, monkeypatch):
     )
     np.testing.assert_array_equal(imported.rigidE, original.rigidE)
     np.testing.assert_array_equal(imported.rigidH, original.rigidH)
+    assert explicit_electric_edge(imported, 0, (1, 1, 8))
+    assert explicit_electric_edge(imported, 1, (1, 1, 8))
+    assert explicit_electric_edge(imported, 2, (2, 2, 2))
+    assert not explicit_electric_edge(imported, 0, (1, 1, 9))
 
 
 def test_clipped_rigid_import_preserves_visible_bits(tmp_path, monkeypatch):

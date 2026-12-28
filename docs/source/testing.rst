@@ -53,6 +53,66 @@ legacy compact model collections used by the historical regression workflow.
 They can be migrated into the categories above as that workflow is
 modernised.
 
+Where to put a shared case
+==========================
+
+Start with the action a reader wants to take. A physical model can have
+one scene builder and several callers.
+
+* **Run one simulation.** Put the scene in a case folder under
+  ``examples/``. Keep model inputs, a short guide and a representative
+  figure or compact table together. Put execution behind a main guard
+  so importing the scene never starts a solve. The example must run
+  from the workspace created by ``python -m gprMax.examples copy``.
+* **Investigate an effect.** Import the scene into a driver in
+  ``testing/``. Vary a parameter, document the reference and archive
+  the measurements consumed by the report. Keep independent analytical
+  references separate from the numerical implementation they check.
+* **Catch a regression.** Import the smallest representative model into
+  a pytest test under ``tests/``. Assert a measurable result and explain
+  its tolerance. Write outputs to ``tmp_path``. A fixture for an invalid
+  input or an internal solver state can stay beside its test.
+
+For example, ``examples/dgtd/pec_sphere/run_dgtd.py`` builds a sphere and
+measures two radiation cuts. The order study under ``testing/dgtd/pec_sphere``
+calls that builder for several polynomial orders.
+``tests/dgtd/test_curved_benchmarks.py`` checks the model settings and
+recomputes the archived errors against Mie theory without rerunning the
+full sweep. The buried-pipe tests run one shot from each survey.
+
+.. list-table:: Starting points in a source checkout
+   :header-rows: 1
+   :widths: 17 27 31 25
+
+   * - Topic
+     - Example
+     - Study
+     - Automated checks
+   * - Eigenmode ports
+     - :ref:`eigenmode-port-examples`
+     - ``testing/eigenmode/ports``
+     - ``tests/eigenmode/ports``
+   * - Mode tracking
+     - :ref:`eigenmode-tracking-examples`
+     - ``testing/validation/eigenmode_tracking``
+     - ``tests/eigenmode/tracking``
+   * - Impedance walls
+     - :ref:`impedance-waveguides`
+     - ``testing/validation/impedance_surface``
+     - ``tests/impedance_surfaces``
+   * - DGTD and subgrids
+     - :ref:`Standalone <dgtd-pipe>` and :ref:`coupled pipe <dgtd-subgrid-pipe>`
+     - ``testing/dgtd``
+     - ``tests/dgtd``
+
+Use the domain of the assertion to place a case that spans topics.
+For a copper guide, mode continuity across frequency belongs with
+tracking, feed matching with ports and the wall-loss law with
+impedance surfaces. The shared operator tests in
+``tests/fdfd_eigenmode_solver`` check the frequency-domain discretisation.
+``tests/test_guide_examples.py`` runs the first Python program of each
+guide in an empty directory.
+
 Automated pytest suite
 ======================
 

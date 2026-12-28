@@ -17,11 +17,31 @@ Getting Started
 What is gprMax?
 ===============
 
-`gprMax <https://www.gprmax.org>`_ is open-source computational
-electromagnetics software that solves Maxwell's equations using the
-finite-difference time-domain (FDTD) method. It supports two- and
-three-dimensional models through both a Python API and a text-based input-file
-interface.
+`gprMax <https://www.gprmax.org>`_ is open-source computational electromagnetics
+software that solves Maxwell's equations using the finite-difference
+time-domain (FDTD) method. It supports two- and three-dimensional models
+through both a Python API and a text-based input-file interface.
+
+The Python API now also supports the discontinuous Galerkin time-domain
+(DGTD) method. Use **standalone DGTD** to mesh the entire model with
+triangles in 2D or tetrahedra in 3D. Use **DGTD subgrids within FDTD**
+to fit a mesh around curved targets or fine details while keeping the
+surrounding region on a regular Yee grid.
+
+Both approaches support **up to four levels of local time stepping**,
+automatic mesh refinement and local selection of polynomial order.
+Fields can use orders P1–P6 in standalone CPU and CUDA runs, and P1–P4
+in subgrids and on Apple Metal. Linear, quadratic and cubic geometry
+can be chosen independently of field order.
+
+`Switching between FDTD and DGTD
+<https://docs.gprmax.com/en/latest/DGTD_migration.html>`_ compares receiver
+traces from the same model on all three grids. The
+`standalone DGTD guide <https://docs.gprmax.com/en/latest/DGTD.html>`_
+and `DGTD subgrid guide <https://docs.gprmax.com/en/latest/DGTD_subgrid.html>`_
+start with runnable examples. The
+`DGTD API reference <https://docs.gprmax.com/en/latest/DGTD_API_reference.html>`_
+lists the available commands and their defaults.
 
 The software originated in research on the forward problem of ground-penetrating
 radar in the 1990s. Antonis Giannopoulos created the original gprMax code and
@@ -209,6 +229,14 @@ is available, pip may attempt a source build, which needs the build tools
 described under `Installing from source`_. An optional accelerator binding
 can also require its own compiler or runtime even when gprMax uses a wheel.
 
+The standard installation includes Gmsh for DGTD meshing on x86-64
+Linux and Windows and on Intel and Apple Silicon Macs. For DGTD on
+other platforms, supply the Gmsh Python module (version 4.11 or later)
+separately. gprMax loads Gmsh when meshing a DGTD domain or subgrid.
+A standalone FDTD model runs independently of Gmsh. On a minimal Linux
+system, if Gmsh reports a missing ``libGLU.so.1``, install your
+distribution's GLU runtime.
+
 **A virtual environment is recommended but not required.** Choose one of the
 two routes below. Use a new environment if you want to retain a v3 installation.
 
@@ -346,8 +374,9 @@ Install only the optional features you need, into the same selected Python:
     $ python -m pip install "gprMax[metal]"
     $ python -m pip install "gprMax[step]"
 
-The ``step`` extra installs OpenCascade for the STEPtoVoxel toolbox. The other
-extras install Python bindings only. MPI, CUDA, OpenCL, and Metal still
+The ``step`` extra installs OpenCascade for the FDTD STEPtoVoxel toolbox
+and direct STEP geometry import in DGTD. The other extras install Python
+bindings only. MPI, CUDA, OpenCL, and Metal still
 require compatible system runtimes and hardware as described below and in
 the `accelerator documentation
 <https://docs.gprmax.com/en/latest/accelerators.html>`_.
@@ -874,7 +903,7 @@ Optional command line arguments
       - The CPU solver uses ``single`` (default) or ``double`` precision. This option is ignored when a GPU solver is used. Refining HSG subgrids require double precision. A Yee grid hosting a DGTD subgrid inherits the selected precision.
     * - ``-gpu_precision``
       - string
-      - CUDA and OpenCL use ``single`` (default) or ``double`` precision for Yee fields. Apple Metal requires single precision for Yee fields, standalone DGTD domains and DGTD subgrids. CPU and CUDA use double precision for the tetrahedral fields. The CPU solver ignores this option.
+      - CUDA and OpenCL use ``single`` (default) or ``double`` precision for Yee fields. Apple Metal requires single precision for Yee fields, standalone DGTD domains and DGTD subgrids. CPU and CUDA use double precision for DGTD by default. For standalone runs, ``DGTDSolver(precision="mixed")`` stores FP32 fields and evaluates the operators in FP64. The CPU solver ignores this option.
     * - ``--geometry-only``
       - flag
       - Build a model and produce any geometry views but do not run the simulation, e.g. to check

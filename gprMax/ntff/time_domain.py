@@ -129,6 +129,22 @@ def _terminal_field_ratios(
     return ratios
 
 
+@dataclass(frozen=True)
+class CollocatedSurface:
+    """Continuous quadrature supplied with field values and normal derivatives."""
+
+    component: str
+    patch_positions: np.ndarray
+    normals: np.ndarray
+    area_weights: np.ndarray
+    physical_lower: np.ndarray
+    physical_upper: np.ndarray
+
+    @property
+    def npatches(self):
+        return len(self.patch_positions)
+
+
 class _ComponentAccumulator:
     """Streaming time derivative and advanced-time deposition for one component.
 
@@ -140,7 +156,7 @@ class _ComponentAccumulator:
 
     def __init__(
         self,
-        surface: KSIRComponentSurface,
+        surface: KSIRComponentSurface | CollocatedSurface,
         points: npt.NDArray[np.floating],
         dt: float,
         iterations: int,
@@ -249,6 +265,8 @@ class _ComponentAccumulator:
         else:
             self.minimum_delay_steps = np.full(points.shape[0], np.inf)
             self.maximum_integer_delay_steps = np.full(points.shape[0], -np.inf)
+        if isinstance(surface, CollocatedSurface):
+            return  # No staggered gather or face indices on a collocated surface.
         self._inside_indices = np.ascontiguousarray(
             np.concatenate([face.inside_flat_indices for face in self.surface.faces]),
             dtype=np.int64,
@@ -377,7 +395,12 @@ class _ComponentAccumulator:
                 f"expected KSIR iteration {self._next_iteration}, received {iteration}"
             )
 
-        surface_value, normal_derivative = self._surface_values(field)
+        if isinstance(self.surface, CollocatedSurface):
+            surface_value, normal_derivative = field
+            if any(v.shape != (self.surface.npatches,) for v in field):
+                raise ValueError("A collocated trace needs one value and derivative per patch")
+        else:
+            surface_value, normal_derivative = self._surface_values(field)
         self._recent.append((iteration, surface_value, normal_derivative))
         self._next_iteration += 1
 
@@ -439,7 +462,7 @@ class KSIRTimeDomainMonitor:
     def __init__(
         self,
         name: str,
-        surfaces: Mapping[str, KSIRComponentSurface],
+        surfaces: Mapping[str, KSIRComponentSurface | CollocatedSurface],
         points: npt.ArrayLike,
         dt: float,
         iterations: int,
@@ -516,6 +539,10 @@ class KSIRTimeDomainMonitor:
         if not self.closure.mathematically_closed:
             raise ValueError("advanced-time KSIR requires a closed or symmetry-completed surface")
         for surface in surfaces.values():
+            if isinstance(surface, CollocatedSurface):
+                if device_backend is not None or self.closure.omitted_faces:
+                    raise ValueError("Collocated KSIR requires closed surfaces and host samples")
+                continue
             face_ids = tuple(face.face_id for face in surface.faces)
             if face_ids != self.closure.active_faces:
                 raise ValueError(
@@ -528,7 +555,8 @@ class KSIRTimeDomainMonitor:
         self.surface_material_id = None
 
         for component, surface in surfaces.items():
-            offset_steps = 0.0 if component in ELECTRIC_COMPONENTS else 0.5
+            collocated = isinstance(surface, CollocatedSurface)
+            offset_steps = 0.0 if collocated or component in ELECTRIC_COMPONENTS else 0.5
             self._accumulators[component] = _ComponentAccumulator(
                 surface,
                 self.points,
@@ -687,6 +715,28 @@ class KSIRTimeDomainMonitor:
             if component in self._accumulators:
                 self._accumulators[component].observe(iteration, fields[component])
 
+    def observe_collocated(self, iteration, fields, derivatives):
+        """Stream Cartesian traces with shape (patch, 6), E and H at one time."""
+        for name, accumulator in self._accumulators.items():
+            index = (ELECTRIC_COMPONENTS + MAGNETIC_COMPONENTS).index(name)
+            accumulator.observe(iteration, (fields[:, index], derivatives[:, index]))
+
+    def finish_collocated(self, count):
+        """Close a possibly shortened trace using only the recorded samples."""
+        if not 1 <= count <= self.iterations:
+            raise ValueError("Invalid KSIR sample count")
+        skipped = self.iterations - count
+        if skipped:
+            self.valid_lengths = self.valid_lengths - skipped
+            self.fully_supported_lengths = self.fully_supported_lengths - skipped
+            self.output_length -= skipped
+            self.iterations = count
+            for accumulator in self._accumulators.values():
+                accumulator.iterations = count
+                accumulator.output = accumulator.output[:, :self.output_length].copy()
+        self.finalise()
+        return self.result
+
     def finalise(self) -> None:
         if self._finalised:
             return
@@ -732,7 +782,7 @@ class KSIRTimeDomainMonitor:
         terminal_decay_ok.setflags(write=False)
         offsets = MappingProxyType(
             {
-                component: (0.0 if component in ELECTRIC_COMPONENTS else 0.5 * self.dt)
+                component: self._accumulators[component].sample_time_offset_steps * self.dt
                 for component in self.components
             }
         )

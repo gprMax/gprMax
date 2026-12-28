@@ -16,11 +16,22 @@
 # along with gprMax. If not, see <https://www.gnu.org/licenses/>.
 
 import logging
+from copy import copy
 from typing import List, Sequence
 
 import numpy as np
 
-from gprMax.dgtd.user_objects import DGTDDomain, SubGridDGTD
+from gprMax.convergence import Convergence
+from gprMax.dgtd.user_objects import (
+    DGTDDomain,
+    DGTDHPRefinement,
+    DGTDMesh,
+    DGTDMeshRefinement,
+    DGTDSolver,
+    GmshGeometry,
+    STEPGeometry,
+    SubGridDGTD,
+)
 from gprMax.geometry_tags import GeometryTagMap, GeometryTagRegistry
 from gprMax.grid.fdtd_grid import FDTDGrid
 from gprMax.materials import create_built_in_materials
@@ -51,6 +62,8 @@ from gprMax.user_objects.user_objects import (
 
 logger = logging.getLogger(__name__)
 
+DomainSetting = DGTDMesh | DGTDSolver | DGTDMeshRefinement | DGTDHPRefinement | Convergence
+
 
 class Scene:
     """Scene stores all of the user created objects."""
@@ -65,8 +78,40 @@ class Scene:
         self.subgrid_objects: List[SubGridUserBase] = []
         self.dgtd_domain: DGTDDomain | None = None
         self.dgtd_region: SubGridDGTD | None = None
+        self.additional_dgtd_regions: list[SubGridDGTD] = []
+        # Resolve numerical settings after all additions, regardless of input order.
+        self.domain_settings: list[DomainSetting] = []
 
-    def add(self, user_object: UserObject | DGTDDomain | SubGridDGTD):
+    @property
+    def dgtd_regions(self):
+        """Return the original declarations, including edits made after Scene.add()."""
+        if self.dgtd_region is None:
+            return ()
+        return (self.dgtd_region, *self.additional_dgtd_regions)
+
+    def resolve_dgtd_regions(self) -> tuple[SubGridDGTD, ...]:
+        """Give unnamed DGTD subgrids scene-local output paths without renaming shared inputs."""
+        regions = self.dgtd_regions
+        if not any(region.has_implicit_id for region in regions):
+            return regions
+        used = {region.id for region in regions if not region.has_implicit_id}
+        for subgrid in self.subgrid_objects:
+            identifier = subgrid.kwargs.get("id")
+            validate_subgrid_id(identifier)
+            used.add(identifier)
+        number = 2
+        resolved = []
+        for region in regions:
+            if region.has_implicit_id and region.id in used:
+                while f"dgtd{number}" in used:
+                    number += 1
+                region = copy(region)
+                region.id = f"dgtd{number}"
+            resolved.append(region)
+            used.add(region.id)
+        return tuple(resolved)
+
+    def add(self, user_object: UserObject | DGTDDomain | SubGridDGTD | DomainSetting):
         """Add the user object to the scene.
 
         Args:
@@ -79,9 +124,26 @@ class Scene:
                 raise ValueError("A standalone DGTD domain must be the sole domain in its Scene")
             self.dgtd_domain = user_object
         elif isinstance(user_object, SubGridDGTD):
-            if self.dgtd_region is not None or self.dgtd_domain is not None:
-                raise ValueError("A main Yee grid supports one DGTD subgrid")
-            self.dgtd_region = user_object
+            if self.dgtd_domain is not None:
+                raise ValueError("A standalone DGTD domain cannot own subgrids")
+            for region in self.dgtd_regions:
+                if region is user_object or (
+                    not region.has_implicit_id
+                    and not user_object.has_implicit_id
+                    and region.id == user_object.id
+                ):
+                    raise ValueError(f"Duplicate subgrid ID {user_object.id!r} in Scene")
+            if self.dgtd_region is None:
+                self.dgtd_region = user_object
+            else:
+                self.additional_dgtd_regions.append(user_object)
+        elif isinstance(user_object, DomainSetting):
+            self.domain_settings.append(user_object)
+        elif isinstance(user_object, (STEPGeometry, GmshGeometry)):
+            raise TypeError(
+                f"Add {type(user_object).__name__} directly to DGTDDomain or SubGridDGTD. "
+                "For a Yee grid use GeometryObjectsRead after voxelization."
+            )
         elif isinstance(user_object, SubGridUserBase):
             if self.dgtd_domain is not None:
                 raise ValueError("A standalone DGTD domain cannot own Yee subgrids")
@@ -97,11 +159,28 @@ class Scene:
         else:
             raise TypeError(f"Object of type '{type(user_object)}' is unknown to gprMax")
 
+    def validate(self, *, strict=False):
+        """Check domain declarations and preview active, automatic and ignored settings.
+
+        Does not allocate a grid, generate a mesh or run the solver. Device and
+        mesh-dependent checks take place during run(). With strict=True any
+        explicitly supplied inactive numerical commands are errors.
+        """
+        from .scene_settings import resolve_scene
+
+        _, report = resolve_scene(self, strict=strict)
+        return report
+
     def validate_subgrids(self, *, enabled):
         """Validate the Scene's execution requirement and output namespace."""
         if self.subgrid_objects and not enabled:
             raise ValueError("Scene contains subgrids; run with subgrid=True (CPU or CUDA).")
-        identifiers = {self.dgtd_region.id} if self.dgtd_region is not None else set()
+        identifiers = set()
+        for region in self.resolve_dgtd_regions():
+            validate_subgrid_id(region.id)
+            if region.id in identifiers:
+                raise ValueError(f"Duplicate subgrid ID {region.id!r} in Scene")
+            identifiers.add(region.id)
         for subgrid in self.subgrid_objects:
             identifier = subgrid.kwargs.get("id")
             validate_subgrid_id(identifier)
@@ -202,15 +281,8 @@ class Scene:
 
         self.build_model_objects(self._model_objects_with_sibc_timestep(), model)
 
-    def _model_objects_with_sibc_timestep(self):
-        """Apply the SIBC CFL margin through the existing single-use command.
-
-        Detect declarations before TimeWindow, sources, subgrids, and ADE/PML
-        coefficients are built. Geometry has not been rasterised at this
-        stage, so even an unused SIBC declaration activates the cap. Work on
-        a local list: a Scene and its user commands may be reused across runs.
-        """
-        from gprMax.impedance_surfaces import MAX_SIBC_TIMESTEP_FACTOR
+    def _has_surface_impedance(self):
+        """Find SIBC declarations on any Yee grid before rasterisation."""
         from gprMax.user_objects.cmds_geometry.geometry_objects_read import GeometryObjectsRead
         from gprMax.user_objects.cmds_multiuse import SurfaceImpedance
 
@@ -222,12 +294,35 @@ class Scene:
         declared = any(
             isinstance(obj, SurfaceImpedance) for objects in grid_objects for obj in objects
         )
+        # DGTD subgrids register their surface laws on the host. Only a law
+        # referenced by Yee geometry needs the host CFL margin. A wall
+        # confined to a DG mesh advances on the subgrid's own fine clock.
+        patch_laws = {
+            obj.ID
+            for region in self.dgtd_regions
+            for obj in region.host_children
+            if isinstance(obj, SurfaceImpedance) and isinstance(obj.ID, str)
+        }
+        # Impedance boundaries require scalar IDs, including the one-bin
+        # FractalBox form. Leave invalid inputs to the geometry validator.
+        if patch_laws and any(
+            isinstance(value, str) and value in patch_laws
+            for obj in self.geometry_objects
+            for value in (obj.kwargs.get("material_id"), obj.kwargs.get("mixing_model_id"))
+        ):
+            return True
         imported = any(
             isinstance(obj, GeometryObjectsRead) and obj.declares_surface_impedance()
             for objects in geometry_objects
             for obj in objects
         )
-        if not (declared or imported):
+        return declared or imported
+
+    def _model_objects_with_sibc_timestep(self):
+        """Apply the SIBC CFL margin through a private list of commands."""
+        from gprMax.impedance_surfaces import MAX_SIBC_TIMESTEP_FACTOR
+
+        if not self._has_surface_impedance():
             return self.single_use_objects
 
         requested = next(
@@ -251,7 +346,7 @@ class Scene:
         return objects
 
     def process_multi_use_objects(self, model: Model):
-        host_children = self.dgtd_region.host_children if self.dgtd_region is not None else []
+        host_children = [child for region in self.dgtd_regions for child in region.host_children]
         self.build_grid_objects([*self.grid_objects, *host_children], model.G)
         self.build_output_objects(self.output_objects, model, model.G)
         self.build_model_objects(self.subgrid_objects, model)
@@ -392,28 +487,38 @@ class Scene:
 
         try:
             self.validate_subgrids(enabled=config.sim_config.general.get("subgrid", False))
+            model.G.convergence_settings = next(
+                (s for s in self.domain_settings if isinstance(s, Convergence)), None
+            )
             if self.dgtd_region is not None:
+                from gprMax.dgtd.hp_selection import needs_pilot
+
                 if model.G.is_distributed or config.sim_config.general["solver"] not in (
                     "cpu",
                     "cuda",
                     "metal",
                 ):
                     raise ValueError("DGTD coupling requires a single CPU, CUDA or Metal grid")
-                if self.dgtd_region.solver.mesh_refinement and not config.sim_config.geometry_only:
-                    from gprMax.dgtd.refinement import pilot_template
+                pilot = any(needs_pilot(r.solver) for r in self.dgtd_regions)
+                if pilot and not config.sim_config.geometry_only:
+                    from gprMax.dgtd.coupled_refinement import pilot_template
 
                     model.G.dgtd_pilot_template = pilot_template(self, config.sim_config.study)
-                self.dgtd_region.attach(
-                    model.G,
-                    config.sim_config.general["solver"],
-                    (*self.grid_objects, *self.output_objects),
-                )
 
             # Create pre-defined (built-in) materials
             create_built_in_materials(model.G)
 
             # Process commands that can only have a single instance
             self.process_single_use_objects(model)
+            if self.dgtd_region is not None:
+                from gprMax.dgtd.patches import attach_regions
+
+                attach_regions(
+                    model.G,
+                    self,
+                    config.sim_config.general["solver"],
+                    host_mode=config.get_model_config().mode,
+                )
 
             # Process multiple commands
             self.process_multi_use_objects(model)

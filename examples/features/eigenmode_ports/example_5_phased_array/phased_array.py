@@ -45,12 +45,8 @@ def build_scene():
                 p2=(0.018, y1, 0.042),
                 direction="+",
                 modes=(1,),
-                anchors=(10e9,),
-            )
-        )
-        scene.add(
-            gprMax.VirtualWaveguide(
-                port=port, length_cells=30, pml_cells=12, source_clearance_cells=6
+                anchors="auto",
+                matched=True,
             )
         )
         # Constant phase progression gives beam squint across the band.
@@ -65,7 +61,7 @@ def build_scene():
             )
         )
 
-    # The virtual feeds leave enough air for a closed six-face NTFF surface.
+    # The matched feeds leave enough air for a closed six-face NTFF surface.
     scene.add(
         gprMax.NTFFSurface(p1=(0.010, 0.010, 0.010), p2=(0.088, 0.094, 0.050), id="array_surface")
     )

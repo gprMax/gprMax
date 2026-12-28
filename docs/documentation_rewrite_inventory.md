@@ -69,9 +69,10 @@ solver code, example model code, and recorded physics results are unchanged.
   comparison cases, and the contact model with and without PMC symmetry.
 - Full runs passed for the PEC/copper comparison, straight two-port guide,
   2D TM infinite-resistance virtual guide, and 2D TE fitted-surface virtual guide.
-- Copper and straight-guide result plotters passed. The copper check reports
-  positive attenuation of 5.43967 dB/m at 140 GHz and a nonzero wall/centre
-  electric-field ratio of 0.000243035; the corresponding PEC ratio is zero.
+- Copper and straight-guide result plotters passed. The initial copper check
+  gave a wall/centre electric-field ratio of 0.000243035. Rerunning with
+  automatic tracking and midpoint refinement gave 0.000241457. Both runs
+  gave 5.43967 dB/m attenuation at 140 GHz and a PEC field ratio of zero.
 - Parsed seven documented material/degenerate hash snippets in minimal
   appropriate command context; both existing Python/hash equivalence tests passed.
 - All eight original explicit reference labels remain defined exactly once;

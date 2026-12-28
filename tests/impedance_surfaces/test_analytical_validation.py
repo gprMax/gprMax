@@ -10,8 +10,8 @@ from testing.validation.impedance_surface.analytical import (
     discrete_normal_reflection, impedance_mie_coefficients, mie_amplitudes,
     normal_reflection, sphere_reference,
 )
-from testing.validation.mie_dielectric import dielectric_mie_coefficients
-from testing.validation.mie_pec import pec_mie_coefficients, pec_mie_amplitudes
+from examples.rcs.mie_dielectric import dielectric_mie_coefficients
+from examples.rcs.mie_pec import pec_mie_coefficients, pec_mie_amplitudes
 
 
 @pytest.mark.parametrize("x", [0.05, 1., 8.])

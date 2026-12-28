@@ -1,0 +1,247 @@
+{
+  "reference": "P6-half",
+  "window_s": 1.4e-09,
+  "samples": 1401,
+  "mesh_sha256": "ec74e4cddf15eb87a45a9a14005025cdd183a7e5083daaf513508cf8598a9fb3",
+  "tetrahedra": 1207,
+  "observation_cells": [
+    605,
+    981,
+    577
+  ],
+  "source_m": [
+    0.028,
+    0.042,
+    0.041
+  ],
+  "receivers_m": [
+    [
+      0.054,
+      0.037,
+      0.041
+    ],
+    [
+      0.085,
+      0.043,
+      0.038
+    ]
+  ],
+  "cases": {
+    "current-2": {
+      "0": {
+        "protected": 0,
+        "observation_degrees": [
+          5,
+          5,
+          6
+        ],
+        "degrees": [
+          0,
+          0,
+          123,
+          492,
+          425,
+          167
+        ],
+        "active_dofs": 345048,
+        "fine_step_ps": 0.08878741755454084,
+        "time_strides": {
+          "1": 271,
+          "2": 932,
+          "4": 4,
+          "8": 0
+        },
+        "budget_fraction": 0.9886602323628585,
+        "pilot_seconds": 2.8324629366397858,
+        "loop_seconds": 7.150746677070856,
+        "total_seconds": 12.615577895194292,
+        "relative_l2": [
+          0.303295291391758,
+          0.00027287661838252294
+        ]
+      },
+      "12": {
+        "protected": 5,
+        "observation_degrees": [
+          6,
+          6,
+          6
+        ],
+        "degrees": [
+          0,
+          0,
+          112,
+          497,
+          425,
+          173
+        ],
+        "active_dofs": 347802,
+        "fine_step_ps": 0.08878741755454084,
+        "time_strides": {
+          "1": 286,
+          "2": 917,
+          "4": 4,
+          "8": 0
+        },
+        "budget_fraction": 0.9885962864860621,
+        "pilot_seconds": 2.264793336391449,
+        "loop_seconds": 7.072896797209978,
+        "total_seconds": 11.391290482133627,
+        "relative_l2": [
+          0.06261929634338916,
+          0.0002487596797858967
+        ],
+        "ratios_to_unprotected": {
+          "active_dofs": 1.0079814982263338,
+          "loop_seconds": 0.9891130418435173,
+          "total_seconds": 0.9029543138466104
+        }
+      },
+      "25": {
+        "protected": 47,
+        "observation_degrees": [
+          6,
+          6,
+          6
+        ],
+        "degrees": [
+          0,
+          0,
+          70,
+          520,
+          399,
+          218
+        ],
+        "active_dofs": 361536,
+        "fine_step_ps": 0.10092272202998845,
+        "time_strides": {
+          "1": 584,
+          "2": 623,
+          "4": 0,
+          "8": 0
+        },
+        "budget_fraction": 0.9999984527128032,
+        "pilot_seconds": 2.303146120160818,
+        "loop_seconds": 7.67653900757432,
+        "total_seconds": 11.581343442201614,
+        "relative_l2": [
+          0.012293696893076024,
+          6.901212068659059e-05
+        ],
+        "ratios_to_unprotected": {
+          "active_dofs": 1.0477846560478543,
+          "loop_seconds": 1.0735297101475343,
+          "total_seconds": 0.9180192567011415
+        }
+      }
+    },
+    "guarded-2": {
+      "0": {
+        "protected": 0,
+        "observation_degrees": [
+          5,
+          5,
+          6
+        ],
+        "degrees": [
+          0,
+          0,
+          35,
+          484,
+          445,
+          243
+        ],
+        "active_dofs": 377832,
+        "fine_step_ps": 0.1282051282051282,
+        "time_strides": {
+          "1": 1082,
+          "2": 125,
+          "4": 0,
+          "8": 0
+        },
+        "budget_fraction": 0.9999985109673336,
+        "pilot_seconds": 2.5239718221127987,
+        "loop_seconds": 6.679310210049152,
+        "total_seconds": 12.881327223032713,
+        "relative_l2": [
+          0.2957695796786079,
+          0.00022182134025609929
+        ]
+      },
+      "12": {
+        "protected": 5,
+        "observation_degrees": [
+          6,
+          6,
+          6
+        ],
+        "degrees": [
+          0,
+          0,
+          54,
+          510,
+          435,
+          208
+        ],
+        "active_dofs": 364572,
+        "fine_step_ps": 0.11075949367088607,
+        "time_strides": {
+          "1": 796,
+          "2": 411,
+          "4": 0,
+          "8": 0
+        },
+        "budget_fraction": 0.9996181645266863,
+        "pilot_seconds": 2.242246240377426,
+        "loop_seconds": 7.353600788861513,
+        "total_seconds": 11.790318734943867,
+        "relative_l2": [
+          0.062301629679615514,
+          0.00018862979325732688
+        ],
+        "ratios_to_unprotected": {
+          "active_dofs": 0.9649050371593724,
+          "loop_seconds": 1.1009521279304977,
+          "total_seconds": 0.9153030996574603
+        }
+      },
+      "25": {
+        "protected": 47,
+        "observation_degrees": [
+          6,
+          6,
+          6
+        ],
+        "degrees": [
+          0,
+          0,
+          78,
+          510,
+          400,
+          219
+        ],
+        "active_dofs": 361236,
+        "fine_step_ps": 0.10092272202998845,
+        "time_strides": {
+          "1": 579,
+          "2": 628,
+          "4": 0,
+          "8": 0
+        },
+        "budget_fraction": 0.9999947156357688,
+        "pilot_seconds": 2.4287528209388256,
+        "loop_seconds": 7.78161783516407,
+        "total_seconds": 12.26316411793232,
+        "relative_l2": [
+          0.012293726538002004,
+          6.901213809174443e-05
+        ],
+        "ratios_to_unprotected": {
+          "active_dofs": 0.9560757161913231,
+          "loop_seconds": 1.1650331531924472,
+          "total_seconds": 0.9520109151489394
+        }
+      }
+    }
+  }
+}

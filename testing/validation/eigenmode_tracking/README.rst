@@ -13,7 +13,7 @@ Only two groups are retained:
 The Sphinx validation page embeds both galleries. PEC JSON metadata retains
 its original run provenance; compact figures were regenerated from the
 original field archives. Original source hashes record run-file bytes before Git text-line-ending
-normalization and may refer to paths before reorganization. Numerical test helpers moved to ``testing/eigenmode_support``.
+normalization and may refer to paths before reorganization. Numerical test helpers moved to ``testing/eigenmode``.
 Copper and the other former tracking galleries are removed, along with
 ``fdfd_eigenmode_results``. Raw field archives are local scratch products.
 

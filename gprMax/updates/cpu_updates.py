@@ -43,6 +43,7 @@ class CPUUpdates(Updates[GridType]):
         """
         super().__init__(G)
 
+        self.split_outputs = getattr(G, "split_outputs", None)
         mode = config.get_model_config().mode
         if mode.startswith("2D TM"):
             self.mode2d = "xyz".index(mode[-1])
@@ -60,6 +61,12 @@ class CPUUpdates(Updates[GridType]):
     def store_outputs(self, iteration):
         """Stores field component values for every receiver and transmission line."""
         store_outputs_cpu(self.grid, iteration)
+        if self.split_outputs is not None:
+            if self.split_outputs.receivers is not None:
+                self.split_outputs.receivers.store(iteration)
+            snapshot = self.split_outputs.snapshots.get(iteration)
+            if snapshot is not None:
+                snapshot.store(0)
 
     def store_snapshots(self, iteration):
         """Store snapshots at the current electric-field time level.
@@ -111,6 +118,10 @@ class CPUUpdates(Updates[GridType]):
             self.grid.Hy,
             self.grid.Hz,
         )
+
+        system = getattr(self.grid, "impedance_surfaces", None)
+        if system is not None and system.split is not None:
+            system.split.update_magnetic(self.grid, config.get_model_config().ompthreads)
 
     def update_magnetic_pml(self):
         """Updates magnetic field components with the PML correction."""

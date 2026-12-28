@@ -1,5 +1,7 @@
 # PEC sphere in a DGTD subgrid
 
+For one calculation, follow the [runnable sphere model](../../../examples/dgtd_subgrid/pec_sphere/README.md). The comparisons below use the same scene builder.
+
 **P2/Q2 gave the lowest band RMS RCS error, 0.879%, in this LTS-Verlet order sweep.** A z-polarized Ricker plane wave centered at 3.5 GHz travels along +x and illuminates a 16 mm radius PEC sphere in vacuum. A 2.5 mm Yee grid surrounds a 40 mm DGTD cube in a 120 mm box. The host advances at the full Courant step for 334 samples over 1.6 ns. The scattered field crosses the interface before it reaches the exterior Yee near-to-far-field surface. Automatic matching selected the four-row broadband network in each order run.
 
 ![Frequency-dependent angular RCS error and actual local time steps](figures/orders.png)
@@ -52,7 +54,7 @@ python -m testing.dgtd.pec_sphere.plot_orders --mode subgrid --runs runs/subgrid
 
 The order plotter writes the tables and figures in `subgrid/` under the first run directory. Pass `--output DIRECTORY` to write directly to a different directory. With no `--runs`, it reads the checked-in tables in `results/` and redraws `figures/orders.png` and `figures/geometry.png`.
 
-For a single case, run `python -m testing.dgtd.subgrid_pec_sphere.run_dgtd --order 2 --gpu 0`. Use `--geometry-order 1` for straight tetrahedra, `--no-mesh-refinement` to disable the pilot or `--empty` for a vacuum control. Use a separate output directory for each case.
+For a single case, run `python -m examples.dgtd_subgrid.pec_sphere.run_dgtd --order 2 --gpu 0`. Use `--geometry-order 1` for straight tetrahedra, `--no-mesh-refinement` to disable the pilot or `--empty` for a vacuum control. Use a separate output directory for each case.
 
 ## Interface matching at P2/Q2
 
@@ -87,9 +89,9 @@ The runner checks the mesh hash after each solve. If pilot decisions differ on a
 The dielectric cases default to a host Courant factor of 0.5. Use `--dielectric` for the high-frequency relative permittivity and `--conductivity` for electric conductivity in S/m. Conductivity defaults to zero. For one Debye pole, pass the permittivity increment and the relaxation time in picoseconds to `--debye`. The two options can be combined. Dielectric cases use a 3.2 ns record. The following commands keep each comparison in its own directory.
 
 ```console
-python testing/dgtd/subgrid_pec_sphere/run_dgtd.py --gpu 0 --dielectric 4 --conductivity 0.1 --output runs/subgrid_pec_sphere/conductive
+python examples/dgtd_subgrid/pec_sphere/run_dgtd.py --gpu 0 --dielectric 4 --conductivity 0.1 --output runs/subgrid_pec_sphere/conductive
 python testing/dgtd/subgrid_pec_sphere/plot.py --runs runs/subgrid_pec_sphere/conductive --output runs/subgrid_pec_sphere/conductive
-python testing/dgtd/subgrid_pec_sphere/run_dgtd.py --gpu 0 --dielectric 2 --debye 2 40 --output runs/subgrid_pec_sphere/debye
+python examples/dgtd_subgrid/pec_sphere/run_dgtd.py --gpu 0 --dielectric 2 --debye 2 40 --output runs/subgrid_pec_sphere/debye
 python testing/dgtd/subgrid_pec_sphere/plot.py --runs runs/subgrid_pec_sphere/debye --output runs/subgrid_pec_sphere/debye
 ```
 

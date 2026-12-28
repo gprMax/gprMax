@@ -541,46 +541,24 @@ def test_2d_eigenmode_builds_for_every_invariant_axis(tmp_path, mode, invariant_
 @pytest.mark.parametrize(
     ("relative_path", "snapshot_count"),
     [
-        (
-            Path("straight_waveguide/2d_tm/dielectric_waveguide/dielectric_waveguide.in"),
-            6,
-        ),
-        (
-            Path("straight_waveguide/2d_te/dielectric_waveguide/dielectric_waveguide.in"),
-            6,
-        ),
-        (Path("bending_waveguide/2d_tm/small_bend/small_bend.in"), 4),
-        (Path("bending_waveguide/2d_tm/medium_bend/medium_bend.in"), 4),
-        (Path("bending_waveguide/2d_tm/large_bend/large_bend.in"), 4),
-        (Path("bending_waveguide/2d_te/small_bend/small_bend.in"), 4),
-        (Path("bending_waveguide/2d_te/medium_bend/medium_bend.in"), 4),
-        (Path("bending_waveguide/2d_te/large_bend/large_bend.in"), 4),
-        (Path("loss_comparison/nonlossy/nonlossy.in"), 4),
-        (Path("loss_comparison/lossy/lossy.in"), 4),
-        (Path("broadband_vs_single_frequency/broadband/broadband.in"), 4),
-        (
-            Path("broadband_vs_single_frequency/single_frequency/single_frequency.in"),
-            4,
-        ),
+        ("straight_waveguide/2d_tm_dielectric.in", 6),
+        ("straight_waveguide/2d_tm_single_frequency.in", 4),
+        ("straight_waveguide/2d_te_dielectric.in", 6),
+        ("bending_waveguide/2d_tm/small_bend.in", 4),
+        ("bending_waveguide/2d_tm/medium_bend.in", 4),
+        ("bending_waveguide/2d_tm/large_bend.in", 4),
+        ("bending_waveguide/2d_te/small_bend.in", 4),
+        ("bending_waveguide/2d_te/medium_bend.in", 4),
+        ("bending_waveguide/2d_te/large_bend.in", 4),
+        ("loss_comparison/nonlossy.in", 4),
+        ("loss_comparison/lossy.in", 4),
     ],
 )
 def test_2d_regression_example_builds(tmp_path, monkeypatch, relative_path, snapshot_count):
-    source = REPOSITORY_ROOT / "testing" / "regression" / "eigenmode_sources" / relative_path
+    source = REPOSITORY_ROOT / "testing/eigenmode/ports/cases" / relative_path
     copied_input = tmp_path / source.name
-    # Exercise all example geometries and anchors without repeatedly rendering
-    # their large multi-anchor figures. The plot-control tests below retain
-    # real PNG rendering and verify the default/explicit plotting behaviour.
-    lines = []
-    for line in source.read_text().splitlines():
-        if line.startswith(("#eigenmode_port:", "#eigenmode_excitation:")):
-            tokens = line.split()
-            if tokens[-1] in ("y", "n"):
-                tokens[-1] = "n"
-            else:
-                tokens.append("n")
-            line = " ".join(tokens)
-        lines.append(line)
-    copied_input.write_text("\n".join(lines) + "\n")
+    # Run the committed hash commands unchanged, keeping all side effects local.
+    copied_input.write_bytes(source.read_bytes())
 
     grids = []
     original_build = FDTDGrid.build
@@ -614,7 +592,7 @@ def test_2d_regression_example_builds(tmp_path, monkeypatch, relative_path, snap
     assert not list(tmp_path.glob("*.png"))
 
 
-def _copy_straight_example(tmp_path, *, modes="1,2"):
+def _copy_straight_example(tmp_path, *, modes="1,2", narrow=False):
     source = (
         REPOSITORY_ROOT
         / "examples"
@@ -624,20 +602,28 @@ def _copy_straight_example(tmp_path, *, modes="1,2"):
         / "straight_waveguide.in"
     )
     copied_input = tmp_path / f"straight_modes_{modes.replace(',', '_')}.in"
-    copied_input.write_text(
-        source.read_text(encoding="utf-8").replace(
-            " 1,2 auto",
-            f" {modes} auto",
-        ),
-        encoding="utf-8",
-    )
+    text = source.read_text(encoding="utf-8").replace(" 1,2 auto", f" {modes} auto")
+    if narrow:
+        # Reproduce the 70 mm window where mode 2 cuts off at the lowest guard.
+        text = text.replace(" 0.005 0 ", " 0.015 0 ").replace(" 0.095 inf ", " 0.085 inf ")
+    copied_input.write_text(text, encoding="utf-8")
     return copied_input
 
 
-def test_straight_example_auto_ports_share_broadband_anchors(tmp_path):
-    inputfile = _copy_straight_example(tmp_path)
+@pytest.mark.parametrize("narrow", [False, True], ids=["matched", "evanescent-guard"])
+def test_straight_example_auto_ports_share_broadband_anchors(tmp_path, narrow, monkeypatch):
+    inputfile = _copy_straight_example(tmp_path, narrow=narrow)
     outputfile = tmp_path / "straight_shared_anchors"
 
+    grids = []
+    original_build = FDTDGrid.build
+
+    def capture_grid(grid):
+        original_build(grid)
+        if grid.virtual_waveguide_specs:
+            grids.append(grid)
+
+    monkeypatch.setattr(FDTDGrid, "build", capture_grid)
     gprMax.run(
         inputfile=inputfile,
         n=1,
@@ -645,28 +631,56 @@ def test_straight_example_auto_ports_share_broadband_anchors(tmp_path):
         hide_progress_bars=True,
     )
 
+    (grid,) = grids
+    assert tuple(grid.pmls["thickness"].values()) == (5, 5, 0, 5, 5, 0)
+    assert all(grid.virtual_waveguide_specs[i].matched for i in (1, 2))
+    materials = {material.ID: material.numID for material in grid.materials}
+    # Air lies behind each abrupt slab end. The matched port samples the
+    # device-side dielectric for Ez on that plane, without averaging in air.
+    expected = np.full((300, 100), materials["free_space"])
+    expected[30:270, 40:60] = materials["slab_core"]
+    np.testing.assert_array_equal(grid.solid[:, :, 0], expected)
+    assert np.all(grid.ID[grid.IDlookup["Ez"], [30, 270], 50, 0] == materials["slab_core"])
+
     with h5py.File(outputfile.with_suffix(".h5"), "r") as output:
         port1 = output["eigenmode_ports/port1"]
         port2 = output["eigenmode_ports/port2"]
+        assert (port1.attrs["PlaneIndex"], port2.attrs["PlaneIndex"]) == (30, 270)
+        assert (port1.attrs["Direction"], port2.attrs["Direction"]) == ("+", "-")
         assert port1.attrs["ResolvedAnchorPolicy"] == "auto_broadband"
-        assert port2.attrs["ResolvedAnchorPolicy"] == "auto_mixed_mode_policies"
-        # With a PEC window rim the second mode is evanescent at the lowest
-        # guard anchor. Both ports must retain it only as a generalized
-        # reference and use the same propagating anchors for power waves.
+        expected_policy = "auto_mixed_mode_policies" if narrow else "auto_broadband"
+        assert port2.attrs["ResolvedAnchorPolicy"] == expected_policy
         for port in (port1, port2):
+            # The narrower window keeps the lowest guard as a generalized
+            # reference even when it is unavailable for power interpolation.
+            second = "auto_broadband_nonpropagating_trimmed" if narrow else "auto_broadband"
             np.testing.assert_array_equal(
                 port.attrs["ModeAnchorPolicies"],
-                ["auto_broadband", "auto_broadband_nonpropagating_trimmed"],
+                ["auto_broadband", second],
             )
-            assert not port["anchor_mode_propagating"][0, 1]
+            assert bool(port["anchor_mode_propagating"][0, 1]) == (not narrow)
             assert port["anchor_mode_reference_valid"][0, 1]
+            # Default tracking refines this open guide without changing
+            # the requested DFT grid or dropping a propagating mode.
+            tracking = port["mode_tracking"]
+            assert tracking.attrs["Tracking"] == "auto"
+            assert tracking.attrs["MidpointRefinementEnabled"]
+            assert tracking["adaptive_frequencies"].size > 0
+            np.testing.assert_array_equal(
+                port.attrs["CandidateAnchorFrequencies"],
+                np.union1d(tracking["requested_frequencies"][:], tracking["adaptive_frequencies"][:]),
+            )
+            assert np.all(tracking["midpoint_residuals"][:] <= tracking["midpoint_tolerances"][:])
+            np.testing.assert_allclose(port["frequency"], np.linspace(4e9, 6e9, 21))
+            assert port["power_wave_valid_S"][:].all()
         np.testing.assert_array_equal(port1["anchor_mode_valid"], port2["anchor_mode_valid"])
         np.testing.assert_allclose(port1["anchor_complex_neff"], port2["anchor_complex_neff"])
         np.testing.assert_array_equal(
             port1.attrs["AnchorFrequencies"],
             port2.attrs["AnchorFrequencies"],
         )
-        assert len(port1.attrs["AnchorFrequencies"]) > 1
+        assert np.max(np.abs(port1["S"][0])) < 1e-3
+        np.testing.assert_allclose(np.abs(port2["S"][0]), 1, atol=1e-3)
 
     with outputfile.with_name(outputfile.name + "_sparameters.csv").open(
         newline="",

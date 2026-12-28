@@ -36,7 +36,7 @@ def _write(path, ports):
                     direction=port.direction,
                     plane_m=port.corners[0, axis],
                     tracking="auto",
-                    verification="fast",
+                    verification=port.verification,
                     port_id=f"port{port.number}",
                 )
                 points, triangles, bary = port.field_mesh
@@ -95,15 +95,17 @@ def _plot(prefix, port):
             )
             fig.colorbar(polygons, ax=panel, shrink=0.7)
         fig.suptitle(f"Port {port.number}, mode {mode}, {hz / 1e9:g} GHz")
-        fig.savefig(prefix.with_name(f"{prefix.stem}_Port{port.number}_Mode{mode}.png"), dpi=150)
+        fig.savefig(prefix.with_name(f"{prefix.name}_Port{port.number}_Mode{mode}.png"), dpi=150)
         plt.close(fig)
 
 
-def export_port_fields(objects, op, dt, output_prefix):
+def export_port_fields(objects, op, dt, output_prefix, *, preview=None):
     """Prepare only the requested bases; also works before state allocation."""
     requests = [o for o in objects if type(o).__name__ == "EigenmodeFieldOutput"]
     ports = {o.kwargs["port"]: o for o in objects if type(o).__name__ == "EigenmodePort"}
     plotting = {index for index, port in ports.items() if port.kwargs.get("plot_fields")}
+    if preview is not None:
+        _preview_drives(objects, dt, Path(output_prefix), *preview)
     if not requests and not plotting:
         return
     if len({r.filename for r in requests}) != len(requests):
@@ -120,12 +122,30 @@ def export_port_fields(objects, op, dt, output_prefix):
     solved = {}
     prefix = Path(output_prefix)
     prefix.parent.mkdir(parents=True, exist_ok=True)
-    for index in sorted(selected):
-        obj = ports[index]
-        if index not in op.virtual_guides and "pml_backing" not in obj.kwargs:
-            raise ValueError("EigenmodeFieldOutput requires a numerical port with a terminated guide")
-        solved[index] = VectorPort(obj, None, band, op, None, None, None, dt, 0, {}, fields_only=True)
+    from .cuda_port_modes import port_context
+
+    with port_context(ports[index] for index in selected):
+        for index in sorted(selected):
+            obj = ports[index]
+            solved[index] = VectorPort(obj, None, band, op, None, None, None, dt, 0, {}, fields_only=True)
     for request in requests:
         _write(prefix.parent / (request.filename + ".modes.h5"), [solved[i] for i in (request.ports or sorted(ports))])
     for number in sorted(plotting):
         _plot(prefix, solved[number])
+
+def _preview_drives(objects, dt, prefix, steps, waveforms):
+    """A geometry-only run can be too short for a drive, so plots are opt-in."""
+    from .modal_drives import base_samples, group_drives, plot_drives
+
+    drives = group_drives(o for o in objects if type(o).__name__ == "EigenmodeExcitation")
+    if not any(d.plot_waveform for channels in drives.values() for d in channels):
+        return
+    bands = [o for o in objects if type(o).__name__ == "EigenmodeBand"]
+    if len(bands) != 1:
+        raise ValueError("Waveform plots require one EigenmodeBand")
+    band = _band(bands[0], dt)
+    drive_count = sum(len(channels) for channels in drives.values())
+    for number, channels in drives.items():
+        if any(d.plot_waveform for d in channels):
+            samples = base_samples(channels, band, dt, steps, waveforms)
+            plot_drives(prefix, number, channels, band, samples, dt, drive_count)

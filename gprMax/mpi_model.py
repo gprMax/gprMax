@@ -43,8 +43,6 @@ class MPIModel(Model):
 
         self.rank = self.comm.Get_rank()
 
-        self.G = self._create_grid()
-
         super().__init__()
 
     @property

@@ -18,6 +18,7 @@
 import logging
 import math
 import os
+from collections.abc import Iterator
 from numbers import Integral, Real
 from typing import Optional, Tuple, Union
 
@@ -88,6 +89,10 @@ class Title(ModelUserObject):
 class Discretisation(ModelUserObject):
     """Spatial discretisation of the model in the x, y, and z dimensions.
 
+    With a standalone DGTDDomain these reference spacings set the units
+    of dipole amplitudes and PML cell counts and guide automatic meshing.
+    The DG field is evaluated on triangles or tetrahedra.
+
     Args:
         p1 (tuple of three floats): Spatial step, the cell size (dx, dy, dz), in the
             x, y and z directions, in metres. Each must be finite and greater than
@@ -112,10 +117,13 @@ class Discretisation(ModelUserObject):
         Args:
             p1: Spatial discretisation in the x, y, and z dimensions.
         """
+        if isinstance(p1, Iterator):
+            p1 = tuple(p1)
         super().__init__(p1=p1)
         self.discretisation = p1
 
-    def build(self, model: Model):
+    def validated_spacing(self):
+        """Return the three physical spacings for either domain type."""
         discretisation = _validate_real_triple(self, self.discretisation, "spatial steps")
         if not all(math.isfinite(value) for value in discretisation) or any(
             value <= 0 for value in discretisation
@@ -125,7 +133,10 @@ class Discretisation(ModelUserObject):
                 "in all dimensions"
             )
 
-        model.dl = np.array(discretisation, dtype=np.float64)
+        return tuple(map(float, discretisation))
+
+    def build(self, model: Model):
+        model.dl = np.array(self.validated_spacing(), dtype=np.float64)
         logger.info(f"Spatial discretisation: {model.dl[0]:g} x {model.dl[1]:g} x {model.dl[2]:g}m")
 
 
@@ -297,6 +308,8 @@ class Domain(ModelUserObject):
         Args:
             p1: Model extent in the x, y, and z dimensions.
         """
+        if isinstance(p1, Iterator):
+            p1 = tuple(p1)
         super().__init__(p1=p1)
         self.domain_size = p1
 
@@ -386,9 +399,9 @@ class Domain(ModelUserObject):
         if not (model.nx > 0 and model.ny > 0 and model.nz > 0):
             raise ValueError(f"{self} requires at least one cell in every dimension")
 
+        x, y, z = (n * h for n, h in zip((model.nx, model.ny, model.nz), model.dl))
         logger.info(
-            f"Domain size: {domain_size[0]:g} x {domain_size[1]:g} x "
-            + f"{domain_size[2]:g}m ({model.nx:d} x {model.ny:d} x {model.nz:d} = "
+            f"Domain size: {x:g} x {y:g} x {z:g}m ({model.nx:d} x {model.ny:d} x {model.nz:d} = "
             + f"{(model.cells):g} cells)"
         )
 
@@ -481,6 +494,10 @@ class Domain(ModelUserObject):
 class TimeStepStabilityFactor(ModelUserObject):
     """Factor by which to reduce the time step from the CFL limit.
 
+    On a standalone DGTDDomain the factor multiplies the time integrator's
+    default Courant number. Use either this factor or an explicit solver
+    courant.
+
     A Scene declaring SurfaceImpedance caps the effective factor at 0.99
     before time-dependent objects are built, preserving smaller user values.
 
@@ -561,7 +578,9 @@ class TimeWindow(ModelUserObject):
         self.time = time
         self.iterations = iterations
 
-    def build(self, model: Model):
+    def _resolve(self, dt=None):
+        """Resolve duration and sample count. DGTD determines dt after meshing."""
+
         if self.time is not None:
             if (
                 isinstance(self.time, bool)
@@ -570,24 +589,22 @@ class TimeWindow(ModelUserObject):
                 or self.time <= 0
             ):
                 raise ValueError(f"{self} time must be finite and greater than zero")
-            model.timewindow = self.time
-            model.iterations = int(np.ceil(self.time / model.dt)) + 1
-        elif self.iterations is not None:
-            if (
-                isinstance(self.iterations, bool)
-                or not isinstance(self.iterations, Integral)
-                or self.iterations <= 0
-            ):
-                raise ValueError(f"{self} iterations must be a positive integer")
-
-            # The +/- 1 used in calculating the number of iterations is
-            # to account for the fact that the solver (iterations) loop
-            # runs from 0 to < G.iterations
-            model.timewindow = (int(self.iterations) - 1) * model.dt
-            model.iterations = int(self.iterations)
-        else:
+            # The initial sample at t=0 is included in the count.
+            return self.time, None if dt is None else int(np.ceil(self.time / dt)) + 1
+        if self.iterations is None:
             raise ValueError(f"{self} specify a time or number of iterations")
+        if (
+            isinstance(self.iterations, bool)
+            or not isinstance(self.iterations, Integral)
+            or self.iterations <= 0
+        ):
+            raise ValueError(f"{self} iterations must be a positive integer")
+        iterations = int(self.iterations)
+        duration = None if dt is None else (iterations - 1) * dt
+        return duration, iterations
 
+    def build(self, model: Model):
+        model.timewindow, model.iterations = self._resolve(model.dt)
         if self.time is not None and self.iterations is not None:
             logger.warning(
                 f"{self.params_str()} Time and iterations were both specified, using 'time'"
@@ -726,6 +743,8 @@ class PMLThickness(ModelUserObject):
         """
         if (thickness is None) == (thickness_m is None):
             raise ValueError("Specify exactly one of thickness (cell count) and thickness_m (metres)")
+        if isinstance(thickness, Iterator):
+            thickness = tuple(thickness)
         if thickness_m is not None:
             values = np.atleast_1d(thickness_m)
             if (values.shape not in ((1,), (6,)) or values.dtype.kind not in "iuf"
@@ -736,12 +755,21 @@ class PMLThickness(ModelUserObject):
         self.thickness = thickness
         self.thickness_m = thickness_m
 
-    def build(self, model: Model):
+    @staticmethod
+    def disabled_indices(axis, symmetry_faces):
+        """Indices in the common (x0, y0, z0, xmax, ymax, zmax) order."""
+        faces = set(symmetry_faces)
+        return [i for i, face in enumerate(PML.boundaryIDs) if i % 3 == axis or face in faces]
+
+    def validated_counts(self, spacing=None, *, disabled=()):
+        """Validate count input or convert physical depths on a given Yee grid."""
         if self.thickness_m is not None:
-            counts = np.asarray(self.thickness_m) / np.tile(model.G.dl, 2)
+            depths = np.array(self.thickness_m)
+            depths[list(disabled)] = 0
+            counts = depths / np.tile(spacing, 2)
             if not np.allclose(counts, np.rint(counts), rtol=0, atol=1e-7):
                 raise ValueError("Metric PML thickness must align with the Yee-cell faces")
-            return PMLThickness(tuple(np.rint(counts).astype(int))).build(model)
+            return tuple(int(value) for value in np.rint(counts))
         if isinstance(self.thickness, (bool, str, bytes)):
             raise ValueError(f"{self} requires integer PML cell counts")
         if isinstance(self.thickness, Integral):
@@ -767,7 +795,17 @@ class PMLThickness(ModelUserObject):
         # nonsensical request.
         if any(t < 0 for t in thickness_values):
             raise ValueError(f"{self} requires the PML thickness to be zero or greater")
+        return thickness_values
 
+    def build(self, model: Model):
+        mode = config.get_model_config().mode
+        invariant_letter = mode[-1] if mode.startswith("2D") else None
+        axis = "xyz".index(invariant_letter) if invariant_letter is not None else None
+        disabled = self.disabled_indices(axis, model.G.requested_symmetry_boundaries)
+        disabled_faces = {PML.boundaryIDs[i] for i in disabled}
+        thickness_values = self.validated_counts(
+            model.G.dl if self.thickness_m is not None else None, disabled=disabled
+        )
         canonical_thickness = (
             thickness_values[0] if len(thickness_values) == 1 else thickness_values
         )
@@ -793,13 +831,6 @@ class PMLThickness(ModelUserObject):
             "ymax": tymax,
             "zmax": tzmax,
         }
-        disabled_faces = set()
-        mode = config.get_model_config().mode
-        invariant_letter = mode[-1] if mode.startswith("2D") else None
-        if invariant_letter is not None:
-            disabled_faces.update((f"{invariant_letter}0", f"{invariant_letter}max"))
-        disabled_faces.update(model.G.requested_symmetry_boundaries)
-
         if disabled_faces:
             for face in PML.boundaryIDs:
                 if face not in disabled_faces:
@@ -993,6 +1024,8 @@ class SrcSteps(ModelUserObject):
             p1: Increment (x, y, z) to move all simple sources by for
                 each step.
         """
+        if isinstance(p1, Iterator):
+            p1 = tuple(p1)
         super().__init__(p1=p1)
         self.step_size = p1
 
@@ -1043,6 +1076,8 @@ class RxSteps(ModelUserObject):
             p1: Increment (x, y, z) to move all receivers by for each
                 step.
         """
+        if isinstance(p1, Iterator):
+            p1 = tuple(p1)
         super().__init__(p1=p1)
         self.step_size = p1
 

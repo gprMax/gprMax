@@ -182,6 +182,10 @@ couple_electric = {
         int aperture = direction_sign < 0 ? 0 :
             (normal_axis == 0 ? aux_nx : (normal_axis == 1 ? aux_ny : aux_nz));
         int inside = direction_sign < 0 ? 0 : aperture - 1;
+        // At an outer face there is no detached cell for the normal E.
+        int normal_cells = normal_axis == 0 ? $NX_FIELDS - 1 :
+            (normal_axis == 1 ? $NY_FIELDS - 1 : $NZ_FIELDS - 1);
+        bool has_rear = plane_index > 0 && plane_index < normal_cells;
         int aidx = 0, material;
         size_t midx = 0;
         $REAL cross_field;
@@ -215,6 +219,7 @@ couple_electric = {
                 aidx=aperture*(aux_ny+1)*(aux_nz+1)+u*(aux_nz+1)+v;
                 main_Ez[IDX3D_FIELDS(plane_index,u0+u,v0+v)]=aux_Ez[aidx];
             }
+            if (!has_rear) return;
             aidx=(direction_sign<0?0:inside)*(aux_ny+1)*(aux_nz+1)+u*(aux_nz+1)+v;
             midx=IDX3D_FIELDS(direction_sign<0?plane_index:plane_index-1,u0+u,v0+v);
             main_Ex[midx]=aux_Ex[aidx];
@@ -242,6 +247,7 @@ couple_electric = {
             }
             if(u<nu&&v<=nv){aidx=u*(aux_ny+1)*(aux_nz+1)+aperture*(aux_nz+1)+v;main_Ex[IDX3D_FIELDS(u0+u,plane_index,v0+v)]=aux_Ex[aidx];}
             if(u<=nu&&v<nv){aidx=u*(aux_ny+1)*(aux_nz+1)+aperture*(aux_nz+1)+v;main_Ez[IDX3D_FIELDS(u0+u,plane_index,v0+v)]=aux_Ez[aidx];}
+            if (!has_rear) return;
             aidx=u*(aux_ny+1)*(aux_nz+1)+(direction_sign<0?0:inside)*(aux_nz+1)+v;
             main_Ey[IDX3D_FIELDS(u0+u,direction_sign<0?plane_index:plane_index-1,v0+v)]=aux_Ey[aidx];
         }
@@ -258,6 +264,7 @@ couple_electric = {
             }
             if(u<nu&&v<=nv){aidx=u*(aux_ny+1)*(aux_nz+1)+v*(aux_nz+1)+aperture;main_Ex[IDX3D_FIELDS(u0+u,v0+v,plane_index)]=aux_Ex[aidx];}
             if(u<=nu&&v<nv){aidx=u*(aux_ny+1)*(aux_nz+1)+v*(aux_nz+1)+aperture;main_Ey[IDX3D_FIELDS(u0+u,v0+v,plane_index)]=aux_Ey[aidx];}
+            if (!has_rear) return;
             aidx=u*(aux_ny+1)*(aux_nz+1)+v*(aux_nz+1)+(direction_sign<0?0:inside);
             main_Ez[IDX3D_FIELDS(u0+u,v0+v,direction_sign<0?plane_index:plane_index-1)]=aux_Ez[aidx];
         }

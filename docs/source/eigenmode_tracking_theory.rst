@@ -5,19 +5,16 @@
 Eigenmode tracking theory
 *************************
 
-A broadband port needs a field basis throughout its operating band. An eigensolve supplies candidate fields at one frequency.
-Their numerical rank can change at a crossing, and a solver can return a
-different linear combination of a degenerate pair at each anchor. For
-example, in a circular guide two successive solves can describe the same
-TE11 pair even when neither field points in the same direction as before.
+At each anchor the :doc:`port eigenproblem <eigenmode_port_theory>`
+supplies a new set of fields. The tracker must decide which fields to
+associate across frequencies and whether several fields can be mixed
+without violating Maxwell's equations. This distinction matters at
+crossings and in guides with repeated eigenvalues.
 
-With ``tracking="auto"``, gprMax first checks the solved fields and follows
-each branch or degenerate span outwards from the band centre. Within a
-persistent span it separates field families, tests discrete symmetries, and
-chooses channel fields that can be continued across the band. It then tests
-how well the aligned fields interpolate between anchors. A separate
-confinement check assesses the effect of the finite port window. See
-:doc:`eigenmode_tracking` for settings, examples and output files.
+The first seven sections follow the decisions made by ``tracking="auto"``.
+Use :ref:`the datasets by stage <tracking-dataset-reference>` to connect
+a diagnostic to its test. See the :doc:`eigenmode_tracking` guide for
+input choices, worked models and field plots.
 
 .. contents:: On this page
    :local:
@@ -28,8 +25,7 @@ confinement check assesses the effect of the finite port window. See
 
 At each frequency anchor the port solves the transverse eigenproblem for the
 requested channels and nearby candidates. Their sampled fields and propagation
-constants are the input to branch association. For higher-order modes,
-anisotropic materials, degeneracies or open ports, use ``tracking="auto"``.
+constants are the input to branch association.
 
 By default, ``extra_candidates`` requests four additional eigenpairs per
 solve, subject to the number of free degrees of freedom. The full-vector
@@ -192,6 +188,9 @@ electric and impedance-scaled magnetic fields into a normalized column:
    \qquad
    O_{ij}=|q_{k,i}^{\mathrm H}q_{k+1,j}|^2.
 
+The optional :ref:`CUDA solver <eigenmode-port-cuda>` can form the
+complex inner products for large sets of candidates on the GPU.
+The CPU handles smaller products and the assignment in either case.
 The squared overlap is insensitive to arbitrary complex phase and is clipped
 to :math:`[0,1]` against round-off. Invalid or nonfinite field columns cannot
 provide a valid matched anchor. With two previously tracked anchors, the
@@ -705,7 +704,7 @@ The :ref:`group illustration <tracking-native-group-figure>` shows every
 supported embedding, and the :ref:`centre illustration <tracking-port-centres-figure>`
 distinguishes inactive exterior from active air padding. Both figures can be
 regenerated from the repository root with
-``python -m testing.eigenmode_support.symmetry.illustrate_native_groups``.
+``python -m testing.eigenmode.symmetry.illustrate_native_groups``.
 The generator verifies each sampled pattern with the runtime detector before
 writing the SVG and PNG assets.
 
@@ -1283,13 +1282,21 @@ are separate from the adaptive budget. Setting ``midpoint_refinement=False``
 skips that subdivision and retains the tracked anchors with a warning on
 exceedance. The ``MidpointRefinementEnabled`` attribute records this choice.
 
-Near cutoff a mode may propagate over only part of the band. If a finite
-residual remains above tolerance at a refinement limit, automatic anchors
-retain the tracked profiles and issue a warning. A single centre profile
-could lose the propagating part of that mode. Check the flagged intervals
-before interpreting scattering data. With multiple explicit anchors, an
-unresolved interpolation still raises an error. Nonfinite residuals and
-ambiguous mode assignments still follow the tracking failure policy.
+Near cutoff the residual cannot test a channel with only one propagating
+endpoint. With automatic anchors and midpoint refinement, gprMax also
+bisects an interval when both endpoints retain a valid modal reference,
+their propagation flags differ and a requested measurement frequency
+lies strictly inside. This uses the same refinement budget. The monitor
+still requires a valid power basis. A bin left inside an unresolved
+transition can therefore retain a modal coefficient without a power wave.
+
+If a finite residual remains above tolerance at a refinement limit,
+automatic anchors retain the tracked profiles and issue a warning.
+A single centre profile could lose the propagating part of that mode.
+Check the flagged intervals before interpreting scattering data. With
+multiple explicit anchors, an unresolved interpolation still raises an
+error. Nonfinite residuals and ambiguous mode assignments still follow
+the tracking failure policy.
 
 7. Assess confinement and source eligibility
 ============================================
@@ -1401,6 +1408,10 @@ required comparisons could be evaluated, even if some failed their thresholds.
 The diagnostic decision is independent of the primary numerical-validity and
 power masks:
 
+In the table, **Flagged** corresponds to the saved value
+``artificial_boundary_or_box_suspect``. It indicates that an artificial
+boundary may have influenced the mode.
+
 .. list-table:: Confinement and artifact states
    :class: api-parameters
    :header-rows: 1
@@ -1414,7 +1425,7 @@ power masks:
      - ``none``
    * - Full checks complete but a padding comparison fails or an artificial-edge profile exceeds the norm threshold.
      - ``unbound_suspect``
-     - ``artificial_boundary_or_box_suspect``
+     - Flagged
    * - Full checks complete but only the mesh comparison fails, without boundary evidence.
      - ``unresolved``
      - ``none``
@@ -1426,7 +1437,7 @@ power masks:
      - ``none``
    * - Fast checks: no recognized enclosure and primary edge fraction fails.
      - ``unbound_suspect``
-     - ``artificial_boundary_or_box_suspect``
+     - Flagged
 
 The fast path uses residual and enclosure/edge evidence only. Its ``bound``
 label does not imply that mesh or window stability was verified. Even a full
@@ -1467,18 +1478,20 @@ tracking.
 Saved tracking diagnostics and indexing
 =======================================
 
-The shared resolved bank is reused by sources, receivers, cached studies,
-virtual guides, and plots. Geometry-only runs can inspect dispersion and E/H
-profiles without time stepping. Diagnostic markers distinguish questionable
-retained profiles from missing or invalid profiles; they do not alter the
-underlying anchor masks.
+Sources, receivers, cached studies, matched guides and plots use the
+same resolved fields. Geometry-only runs can export them without time
+stepping. See :ref:`tracking-hdf5-results` for the port paths in each
+file type and :ref:`eigenmode-results` for the measurement masks.
+Diagnostic markers distinguish questionable retained profiles from
+missing or invalid ones. They leave the anchor masks unchanged.
 
-HDF5 diagnostics are added for automatic tracking without changing existing
-dataset names or validity-mask meanings. The current ``mode_tracking`` schema
-is version 1:
+The following conventions apply to version 1 of ``mode_tracking``.
 
-* Attributes identify the tracking/verification policy, source revision,
-  reference-anchor index, verification solve count, and detected groups.
+* Attributes identify the tracking and verification policies, reference
+  anchor, verification solve count and detected groups. ``SourceRevision``
+  identifies the reference revision of ``fdfd_mode_tracking`` used by
+  gprMax. Record the gprMax version and source commit separately to
+  reproduce a run.
 * ``candidate_indices`` records zero-based solver slots after subspace
   recovery and assignment to tracked labels; public mode labels remain one-based.
   Hidden partners can appear in the internal mapping without becoming public
@@ -1488,9 +1501,12 @@ is version 1:
 * ``tracking_overlaps``, ``eigenpair_residuals``, ``field_residuals``,
   ``combined_residuals``, and ``numerical_valid`` preserve assignment and
   numerical evidence.
-* ``requested_frequencies``, ``adaptive_frequencies``, and the
-  ``unresolved_interval_*`` datasets record sampling and remaining identity
-  gaps.
+* ``requested_frequencies`` lists the initial solver frequencies, including
+  any initial passband subdivision. ``adaptive_frequencies`` lists later
+  additions. Index the rows of the final tracking arrays using
+  ``CandidateAnchorFrequencies`` in the simulation port attributes or
+  ``frequencies`` in the native port export. The ``unresolved_interval_*``
+  datasets record remaining gaps in branch identification.
 * ``anchor_quality`` records public mode/frequency rows with residuals,
   edge fraction, numerical validity, confinement, artifact suspicion, and
   reason strings. Detailed per-comparison candidate, overlap, beta-drift, and
@@ -1510,9 +1526,9 @@ suffix is a zero-based index into the candidate/solve anchor array, not
 the measurement-frequency array. Use the per-record mode-label attributes
 to map columns; a diagnostic record number is not a mode label.
 
-In ``mode_separation``, root attribute ``Method`` is
-``longitudinal_directional_total_gradient_v1``. ``RejectedTrials`` and
-per-anchor ``Selection`` are JSON attributes. ``Selection`` contains
+The ``Method`` attribute of ``mode_separation`` stores the identifier
+``longitudinal_directional_total_gradient_v1``. Read ``RejectedTrials``
+and each anchor's ``Selection`` as JSON. The selection records
 longitudinal ``scores``, ``applied``, and ``reason``; gradient records with
 ``difference_scores``, ``sum_scores``, and split flags; and zero-based
 ``candidates`` column lists in the separated parent basis. The group
@@ -1568,7 +1584,7 @@ field export.
 .. list-table:: Saved tracking results and how to use them
    :class: api-parameters
    :header-rows: 1
-   :widths: 25 38 37
+   :widths: 28 35 37
 
    * - Group or dataset
      - What it records
@@ -1603,17 +1619,22 @@ field export.
    * - ``degenerate_groups``
      - Parent groups, final orientation, per-anchor transforms, power matrices, residuals, active/retained flags, and available directions/moments.
      - These are the final parent transforms, including later orientation choices: ``aligned fields = raw fields @ transform``.
-   * - ``anchor_mode_valid``, ``anchor_mode_reference_valid``, ``anchor_mode_propagating``, ``anchor_balanced_power``
-     - Anchor eligibility for excitation, reference use, propagation, and power normalization.
-     - Check the mask for the intended use. A valid evanescent reference is not a propagating power wave; a confinement warning is separate from these masks.
+
+Check the eligibility mask for the intended measurement.
+``anchor_mode_valid`` controls excitation, ``anchor_mode_reference_valid``
+identifies usable references and ``anchor_mode_propagating`` identifies
+propagating waves. Check ``anchor_balanced_power`` for power normalization.
+An evanescent reference can be valid even though it carries no real power
+in a lossless guide. Confinement warnings are recorded separately.
 
 Legacy phase tracking
 =====================
 
-This subsection describes independent-mode phase tracking with
-``tracking="legacy"``. Declared groups use
-:ref:`eigenmode-degenerate-theory`; optional automatic assignment is described
-in :ref:`eigenmode-auto-tracking-theory`.
+With ``tracking="legacy"`` an isolated mode keeps its position in
+the eigenvalue ordering. Its phase can still jump between two solves.
+The overlap below aligns consecutive fields. For declared groups see
+:ref:`eigenmode-degenerate-theory`. For migration settings see
+:ref:`eigenmode-tracking-settings`.
 
 For solve frequencies :math:`f_k`, gprMax obtains fields
 :math:`(\mathbf{E}_k,\mathbf{H}_k)` and effective indices :math:`n_k`.
@@ -1663,47 +1684,44 @@ mixed-vector limit and applies it to the other anchor residuals as well.
 Validation and reproducibility
 ==============================
 
-Validation has two groups under ``testing/validation/eigenmode_tracking/``.
-``degenerate_subspace`` compares PEC rectangular, square, and cylindrical guides
-and an open dielectric cylinder with independent analytical fields and
-propagation constants. ``branch_crossing`` compares two persistent doublets
-in a uniformly anisotropic square PEC bore through an exact continuum crossing.
-Numerical regression cases are available under ``testing/eigenmode_support``
-and ``tests``.
+The checks address three different questions. Regression tests
+exercise the implementation. Controlled crossings test how the tracker
+associates modes when their order changes. The :ref:`analytical
+comparisons <eigenmode_tracking_validation_catalog>` test fields and
+propagation constants against independent solutions.
 
-To repeat the focused configuration, tracking, plotting, and integration checks:
-
-.. code-block:: console
-
-   python -m pytest tests/test_eigenmode_degenerate.py tests/test_eigenmode_degenerate_integration.py tests/test_eigenmode_config.py
-
-The optional tracking and two-port tutorial checks are:
+Use a source checkout for the following commands. From its root, run
+the configuration, tracking, plotting and integration checks.
 
 .. code-block:: console
 
-   python -m pytest tests/test_eigenmode_auto_tracking.py tests/test_eigenmode_tracking_examples.py
+   python -m pytest tests/eigenmode/tracking/test_eigenmode_degenerate.py tests/eigenmode/tracking/test_eigenmode_degenerate_integration.py tests/eigenmode/ports/test_eigenmode_config.py
 
-Use ``testing/eigenmode_support/ports/degenerate_eigenmode_ports.py`` for its executable
-circular-guide validation model. Ordinary source, dispersion, and
-virtual-guide regressions are under ``tests/fdfd_eigenmode_solver`` and
-``testing/regression/eigenmode_sources``. The recorded broad CPU run excluded
-accelerator tests and skipped cases requiring MPI/parallel HDF5; it is not
-GPU validation evidence.
+For the tracking and two-port tutorial checks, run the following.
+
+.. code-block:: console
+
+   python -m pytest tests/eigenmode/tracking/test_eigenmode_auto_tracking.py tests/eigenmode/tracking/test_eigenmode_tracking_examples.py
+
+Use ``testing/eigenmode/ports/degenerate_eigenmode_ports.py`` for its executable
+circular-guide validation model. For source and propagation checks, see
+``tests/fdfd_eigenmode_solver`` and ``testing/eigenmode/ports``.
+The recorded CPU run excluded accelerator tests and skipped cases
+requiring MPI or parallel HDF5.
 
 For SIBC-backed guides, the boundary, PMC, PML-profile, and long-run evidence
 belongs to :doc:`impedance_surfaces_theory`. Output layouts and modal
 diagnostics are described in :doc:`output`.
 
-
 Tests of association and crossing recovery
 ------------------------------------------
 
 The controlled algebraic checks in
-``python -m testing.eigenmode_support.subspaces.persistent_mode_groups --output results.json``
+``python -m testing.eigenmode.subspaces.persistent_mode_groups --output results.json``
 cover a pair crossed by one mode, two crossing pairs, a resolved crossing
 inside the broad candidate gap, a four-dimensional degeneracy, and safe
-recovery at a fully mixed exact crossing. These are association tests, not
-Maxwell or scattering-accuracy evidence.
+recovery at a fully mixed exact crossing. These tests isolate branch association. Use the analytical
+comparisons to assess the fields and the driven models to assess scattering.
 
 The regression suite also checks subgroup projectors at inter-group rotations
 of 10, 15, and 20 degrees, where assignment can succeed despite mixed fields.
@@ -1711,7 +1729,7 @@ For evolving subspaces, halving the anchor spacing halves the historical
 projection error in the controlled crossing cases.
 
 For broader checks and tracked-branch plots, run
-``python -m testing.eigenmode_support.subspaces.expanded_mode_tracking --output results/tracking``.
+``python -m testing.eigenmode.subspaces.expanded_mode_tracking --output results/tracking``.
 This adds multiple simultaneous and repeated crossings, higher-dimensional
 groups, resolved splitting, complex eigenvalues with nonorthogonal fields,
 and avoided crossings under randomized bases and different reference anchors.
@@ -1725,7 +1743,7 @@ fundamentals. The material sweeps are independent constitutive models at
 coincidences include deliberately rotated eigensolver bases to exercise
 whole-cluster recovery.
 
-``python -m testing.eigenmode_support.subspaces.general_subspace_tracking --output results/subspaces``
+``python -m testing.eigenmode.subspaces.general_subspace_tracking --output results/subspaces``
 adds a square metallic-guide pair crossing, an inhomogeneous anisotropic
 dielectric-loaded square PEC guide with crossing hybrid doublets, a square
 dielectric core in air inside a finite port window, and a persistent metallic
@@ -1736,10 +1754,11 @@ construction; they do not run a time-domain scattering experiment.
 
 .. _eigenmode_tracking_validation_catalog:
 
-Eigenmode tracking: analytical validation
------------------------------------------
+Analytical validation
+---------------------
 
-The reference galleries use ``degenerate_subspace`` and ``branch_crossing``.
+The galleries in ``testing/validation/eigenmode_tracking/`` cover
+``degenerate_subspace`` and ``branch_crossing``.
 Each compares tracked FDFD modal profiles and propagation constants with an
 independent continuum solution. Additional dated audits test higher orders,
 repeated irreps, and raw-basis invariance. These are undriven eigenproblems.
@@ -1757,11 +1776,11 @@ cylindrical pair remains numerically degenerate.
 
 .. _tracking-circular-avoided-crossing:
 
-Higher-order and repeated-irrep audit, 24 October 2026
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Higher-order modes and repeated symmetry representations
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The combined pipeline passed twelve 60-channel banks at 79--81 GHz:
-square and circular PEC, copper, and dielectric guides on two meshes.
+The 24 October 2026 audit covered twelve 60-channel banks at 79–81 GHz.
+It tested square and circular PEC, copper and dielectric guides on two meshes.
 Random complex changes of basis within exact eigenspaces recovered the same
 numerical channels. Controlled crossings between repeated C4v E copies also
 preserved the resolved families, including an exact TE14/TE41--TM23/TM32
@@ -1815,6 +1834,7 @@ the function's argument. The boundary selects TE roots of :math:`J'_m(k_c a)=0` 
 the compact field pages show the first sixteen channels.
 
 .. list-table:: Cases and fine meshes
+   :class: api-parameters
    :header-rows: 1
    :widths: 30 35 35
 
@@ -1892,8 +1912,8 @@ minimum full-vector pair overlap is 0.999999992.
 
 .. include:: ../../testing/validation/eigenmode_tracking/branch_crossing/gallery.rst
 
-Reproduce
-^^^^^^^^^
+Reproduce the analytical checks
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Run from the repository root, using fresh output directories::
 
@@ -1906,7 +1926,7 @@ Reproduce the three PEC analytical comparisons with::
 
 ``plot_pec_comparison.py`` renders compact comparisons from a JSON report
 and its original field archive. Numerical regression fixtures remain under
-``testing/eigenmode_support``; they are not additional validation galleries.
+``testing/eigenmode``; they are not additional validation galleries.
 Check the independent analytical fields and related tracking code with::
 
-   python -m pytest tests/test_tracking_analytical_references.py tests/test_eigenmode_expanded_validation.py tests/test_waveguide_modal_profiles.py tests/test_cylindrical_modal_profiles.py
+   python -m pytest tests/eigenmode/tracking/test_tracking_analytical_references.py tests/eigenmode/tracking/test_eigenmode_expanded_validation.py tests/eigenmode/ports/test_waveguide_modal_profiles.py tests/eigenmode/ports/test_cylindrical_modal_profiles.py

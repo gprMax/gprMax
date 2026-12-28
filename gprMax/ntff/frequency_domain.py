@@ -38,6 +38,8 @@ from .conventions import (
     FORWARD_TRANSFORM_KERNEL,
     OUTGOING_GREEN_RADIAL_FACTOR,
     PHASOR_TIME_DEPENDENCE,
+    incident_power_reference,
+    validate_rcs_incident_floor_db,
 )
 from .evaluator import (
     evaluate_far_zone_patches,
@@ -513,6 +515,7 @@ class KSIRFrequencyDomainMonitor:
         save_surface_dft: bool = True,
         incident_surface_file: Optional[Path | str] = None,
         incident_monitor_name: Optional[str] = None,
+        rcs_incident_floor_db: Optional[float] = None,
         exterior_index_bounds: Optional[Sequence[Sequence[int]]] = None,
         closure: Optional[ResolvedKSIRClosure] = None,
         allow_external_sources: bool = False,
@@ -657,6 +660,11 @@ class KSIRFrequencyDomainMonitor:
         self._incident_reference_index = None
         self._incident_reference_positions = None
         self._incident_electric = None
+        self.rcs_incident_floor_db = validate_rcs_incident_floor_db(rcs_incident_floor_db)
+        self._incident_samples = None
+        self.rcs_valid = None
+        self.requests_rcs = False
+        self.single_source = True
         self._incident_phase = np.ones(self.frequencies.size, dtype=self.complex_dtype)
         self._incident_step = _dft_phase_at_time(self.frequencies, self.dt, self.complex_dtype)
         self._incident_next_iteration = 0
@@ -1031,6 +1039,10 @@ class KSIRFrequencyDomainMonitor:
             )
         )
         self._incident_electric = np.zeros((self.frequencies.size, 3), dtype=self.complex_dtype)
+        if self.rcs_incident_floor_db is not None:
+            # Only one auxiliary-grid point is needed for the full-band
+            # reference. Surface fields continue to stream into DFTs.
+            self._incident_samples = np.empty((self.iterations, 3), dtype=self.real_dtype)
         self.plane_wave_metadata = {
             "index": int(index),
             "corners": np.asarray(plane_wave.corners, dtype=np.int32),
@@ -1062,6 +1074,8 @@ class KSIRFrequencyDomainMonitor:
             return
         multiplier = self.device_incident_sampling_multiplier(iteration)
         incident = self.associated_plane_wave.E_fields[:, self._incident_reference_index]
+        if self._incident_samples is not None:
+            self._incident_samples[iteration] = incident
         self._incident_electric += multiplier[:, np.newaxis] * incident[np.newaxis, :]
 
     def device_incident_sampling_multiplier(
@@ -1288,6 +1302,18 @@ class KSIRFrequencyDomainMonitor:
         else:
             data = self._subtract_incident_surface(raw_data)
         self._surface_data = data
+        if self._incident_samples is not None:
+            power = np.sum(np.abs(self._incident_electric) ** 2, axis=1)
+            self.incident_peak_spectral_power, self.incident_relative_power_db = incident_power_reference(
+                power,
+                self._incident_samples[: self.iterations],
+                self.window_values[: self.iterations],
+                self.dt,
+            )
+            self.rcs_valid = _readonly(
+                (self.incident_relative_power_db >= self.rcs_incident_floor_db) & self.single_source
+            )
+            self._incident_samples = None
 
         fields: Dict[str, npt.NDArray[np.complexfloating]] = {}
         face_contributions: Dict[str, npt.NDArray[np.complexfloating]] = {}
@@ -1383,7 +1409,7 @@ class KSIRFrequencyDomainMonitor:
             if self._incident_electric is not None:
                 incident_power = np.sum(np.abs(self._incident_electric) ** 2, axis=1)
                 bistatic_rcs = np.full(tangential_squared.shape, np.nan, dtype=self.real_dtype)
-                valid = incident_power > 0
+                valid = self.rcs_valid if self.rcs_valid is not None else incident_power > 0
                 bistatic_rcs[valid] = (
                     4 * np.pi * tangential_squared[valid] / incident_power[valid, np.newaxis]
                 )
@@ -1420,6 +1446,14 @@ class KSIRFrequencyDomainMonitor:
         )
         self._finalised = True
 
+    def write_rcs_metadata(self, group) -> None:
+        """Write the optional illumination cutoff and one validity flag per frequency."""
+        if self.rcs_valid is not None:
+            group.attrs["rcs_incident_floor_db"] = self.rcs_incident_floor_db
+            group.attrs["incident_peak_spectral_power"] = self.incident_peak_spectral_power
+            group["incident_relative_power_db"] = self.incident_relative_power_db
+            group["rcs_valid"] = self.rcs_valid
+
     def write_hdf5(self, base_group) -> None:
         """Write results and optionally reusable surface DFTs."""
 
@@ -1428,6 +1462,7 @@ class KSIRFrequencyDomainMonitor:
         if self.name in ntff_group:
             raise ValueError(f"duplicate NTFF output group {self.name!r}")
         group = ntff_group.create_group(self.name)
+        self.write_rcs_metadata(group)
         group.attrs["formulation"] = "KSIR"
         group.attrs["phasor_time_sign"] = PHASOR_TIME_DEPENDENCE
         group.attrs["forward_transform_sign"] = FORWARD_TRANSFORM_KERNEL
@@ -1622,10 +1657,16 @@ def evaluate_saved_surface_dft(
     *,
     origin: Optional[npt.ArrayLike] = None,
 ) -> KSIRSavedFarField:
-    """Evaluate new directions from a saved production KSIR surface DFT.
+    """Evaluate new directions from a saved KSIR or native DGTD surface DFT.
+
+    Native DGTD returns Cartesian E and H with the spherical range factor
+    in 3D or the square-root range factor for in-plane 2D observations.
+    Supply an explicit phase origin for legacy 3D DGTD files. For a coupled
+    model use the prefix ``dgtd/ntff/`` or ``dgtd/<region>/ntff/`` to
+    select a native monitor.
 
     Args:
-        filename: model HDF5 output containing a saved KSIR surface DFT.
+        filename: model HDF5 output containing saved surface DFTs.
         monitor_name: frequency-transform identifier (the ``id`` of a
             ``KSIRFrequencyTransform``, or ``<surface>/frequency/<transform>``)
             or the name of a stand-alone KSIR monitor below the ``/ntff``
@@ -1637,11 +1678,24 @@ def evaluate_saved_surface_dft(
 
     Returns:
         A :class:`KSIRSavedFarField` evaluated on the Cartesian product of
-        ``theta`` and ``phi`` without rerunning FDTD.
+        ``theta`` and ``phi`` without rerunning the simulation.
     """
 
     with h5py.File(filename, "r") as source:
-        group, surface_group, managed = _saved_surface_groups(source, monitor_name)
+        root = source
+        parts = monitor_name.lstrip("/").split("/", 3)
+        if parts[0] == "dgtd":
+            if len(parts) == 4 and parts[2] == "ntff" and f"dgtd/{parts[1]}/ntff" in source:
+                root = source[f"dgtd/{parts[1]}"]
+                monitor_name = parts[3]
+            elif len(parts) >= 3 and parts[1] == "ntff" and "dgtd/ntff" in source:
+                root = source["dgtd"]
+                monitor_name = "/".join(parts[2:])
+        group, surface_group, managed = _saved_surface_groups(root, monitor_name)
+        if managed and _decoded(group.attrs.get("solver")) == "DGTD":
+            from gprMax.dgtd.saved_ntff import evaluate_saved_dgtd
+
+            return evaluate_saved_dgtd(group, theta, phi, origin)
         for attr, expected in (
             ("phasor_time_sign", PHASOR_TIME_DEPENDENCE),
             ("forward_transform_sign", FORWARD_TRANSFORM_KERNEL),

@@ -1,8 +1,12 @@
 """Validate and plot the local-time-step sphere order studies in either domain."""
 
 import argparse
+import sys
 import json
 from pathlib import Path
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 import h5py
 import matplotlib.pyplot as plt
@@ -10,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 from testing.dgtd.pec_sphere.run_orders import evaluate
-from testing.dgtd.pec_sphere.sampling import ANGLE, FREQ, read_fields, read_rcs, relative_error, rms
+from examples.dgtd.pec_sphere.sampling import ANGLE, FREQ, read_fields, read_rcs, relative_error, rms
 from testing.dgtd.subgrid_pec_sphere.plot import mie_cuts
 
 

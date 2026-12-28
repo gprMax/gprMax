@@ -1,4 +1,4 @@
-"""Geometry-first tetrahedral Maxwell solver for standalone domains and Yee-coupled DGTD subgrids."""
+"""Triangular and tetrahedral Maxwell solvers for standalone and Yee-coupled DGTD."""
 
 from dataclasses import dataclass, field
 from numbers import Integral, Real
@@ -6,12 +6,40 @@ from pathlib import Path
 
 import numpy as np
 
+from gprMax.mode2d import Mode2DGeometry
+
 from .matching import PROFILES
 
+MAX_FIELD_ORDER = 6
 STANDALONE_INTEGRATORS = ("rk4", "ab3", "lts-ab3")
 SUBGRID_INTEGRATORS = ("verlet", "lts-verlet")
 BROADBAND_PROFILES = tuple(p.name for p in PROFILES.values() if p.transverse)
-INTERFACE_MATCHING = ("auto", *PROFILES)
+INTERFACE_MATCHING = ("auto", "auto-scan", *PROFILES)
+
+
+def require_gmsh() -> None:
+    """Check availability without starting a native Gmsh session in the caller."""
+    from importlib.util import find_spec
+
+    if find_spec("gmsh") is None:
+        raise ImportError(
+            "DGTD requires the Gmsh Python module. Install gmsh>=4.11 from PyPI "
+            "or your platform's Gmsh SDK. FDTD runs without Gmsh."
+        )
+
+
+def check_mesh_worker(result, context):
+    """Distinguish a missing Linux GLU runtime from an invalid geometry."""
+    if not result.returncode:
+        return
+    detail = result.stderr.strip() or f"worker exited with status {result.returncode}"
+    if "OSError:" in detail and "libGLU.so" in detail:
+        raise ImportError(
+            "DGTD could not load Gmsh because the GLU runtime (libGLU.so) is unavailable. "
+            "Install your distribution's GLU package (libglu1-mesa on Debian/Ubuntu). "
+            "FDTD runs without Gmsh."
+        )
+    raise ValueError(f"{context}: {detail}")
 
 
 def _validate_interface_matching(value):
@@ -19,9 +47,20 @@ def _validate_interface_matching(value):
         raise ValueError(f"DGTD interface_matching must be one of {INTERFACE_MATCHING}")
 
 
+def _validate_receiver_trace(value, mode=None):
+    if not isinstance(value, str) or value not in ("lowest", "average"):
+        raise ValueError("DGTD receiver_trace must be 'lowest' or 'average'")
+    if mode is not None and value != "lowest":
+        raise ValueError("DGTD receiver_trace='average' requires a 3D domain")
+
+
 def _validate_lts_levels(value):
     if isinstance(value, bool) or not isinstance(value, Integral) or not 1 <= value <= 4:
         raise ValueError("DGTD lts_levels must be an integer from 1 through 4")
+
+
+def _default_courant(integrator):
+    return 0.25 if integrator in ("ab3", "lts-ab3") else 0.75
 
 
 def _validate_courant(value):
@@ -45,7 +84,7 @@ def _geometry_origin(value):
 
 @dataclass(frozen=True)
 class _MeshSizing:
-    """Size Gmsh tetrahedra at max_frequency (Hz), using the material's phase wavelength.
+    """Size Gmsh elements at max_frequency (Hz), using the material's phase wavelength.
 
     elements_per_wavelength defaults to 10 / field order. interface_factor scales
     the smaller adjacent bulk target at a material jump or an opaque wall.
@@ -103,7 +142,7 @@ class _MeshSizing:
 
 @dataclass(frozen=True)
 class _RegionSpec:
-    """Geometry, mesh sizing and solver settings for a tetrahedral Maxwell domain.
+    """Geometry, mesh sizing and solver settings for a DG Maxwell domain.
 
     Physical volume names refer to materials in the model. The materials
     mapping overrides these names. Physical surfaces may be 'pec', 'pmc',
@@ -111,7 +150,9 @@ class _RegionSpec:
     length_scale converts Gmsh coordinates to metres. origin places the Gmsh
     coordinate origin in global metres. order is the field polynomial degree.
     geometry_order specifies the degree of the generated Gmsh coordinate map.
-    Set match_yee to triangulate rectangular CAD sides on the owning Yee lattice.
+    In 2D, mode records the invariant axis and the three active field components.
+    Physical surfaces carry material names and curves carry boundary conditions.
+    Set match_yee to mesh rectangular CAD sides on the owning Yee lattice.
     Subgrids use Verlet or LTS-Verlet. Standalone domains use RK4, AB3 or LTS-AB3.
     Supply mesh_sizing to generate a wavelength- and interface-graded mesh from CAD.
     """
@@ -131,16 +172,26 @@ class _RegionSpec:
     origin: tuple[float, float, float] = (0.0, 0.0, 0.0)
     interface_matching: str = "none"
     geometry_order: str | int = "auto"
+    mode: Mode2DGeometry | None = None
+    receiver_trace: str = "lowest"
+    virtual_lines: dict = field(default_factory=dict)
+    precision: str = "native"
+    hp_refinement: object | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "origin", _geometry_origin(self.origin))
         _validate_geometry_order(self.geometry_order)
+        _validate_receiver_trace(self.receiver_trace, self.mode)
+        if self.precision == "mixed" and self.time_integrator in SUBGRID_INTEGRATORS:
+            raise ValueError("Mixed DGTD precision requires a standalone domain")
         if (
             isinstance(self.order, bool)
             or not isinstance(self.order, Integral)
-            or not 1 <= self.order <= 4
+            or not 1 <= self.order <= MAX_FIELD_ORDER
         ):
-            raise ValueError("DGTD order must be an integer from 1 through 4")
+            raise ValueError(f"DGTD order must be an integer from 1 through {MAX_FIELD_ORDER}")
+        if self.order > 4 and self.time_integrator in SUBGRID_INTEGRATORS:
+            raise ValueError("DGTD field orders above 4 require a standalone domain")
         imported = self.geometry is not None and Path(self.geometry).suffix.lower() == ".msh"
         if self.geometry_order == "auto" and not imported:
             object.__setattr__(self, "geometry_order", min(self.order, 3))
@@ -149,14 +200,12 @@ class _RegionSpec:
         if self.time_integrator not in STANDALONE_INTEGRATORS + SUBGRID_INTEGRATORS:
             raise ValueError("DGTD time_integrator must be rk4, ab3, lts-ab3, verlet or lts-verlet")
         if self.courant is None:
-            object.__setattr__(
-                self, "courant", 0.25 if self.time_integrator in ("ab3", "lts-ab3") else 0.75
-            )
+            object.__setattr__(self, "courant", _default_courant(self.time_integrator))
         _validate_courant(self.courant)
         _validate_lts_levels(self.lts_levels)
         _validate_interface_matching(self.interface_matching)
         if (
-            self.interface_matching not in ("none", "auto")
+            self.interface_matching not in ("none", "auto", "auto-scan")
             and self.time_integrator not in SUBGRID_INTEGRATORS
         ):
             raise ValueError("Interface matching requires a Verlet subgrid")

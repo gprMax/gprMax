@@ -362,3 +362,13 @@ def test_eigenmode_antenna_transform_must_use_port_dft_subset(tmp_path):
             outputfile=tmp_path / "mismatched_eigenmode_antenna",
             hide_progress_bars=True,
         )
+
+
+def test_closed_surface_ignores_a_disabled_exterior_dipole(tmp_path):
+    scene = _base_scene()
+    scene.add(gprMax.Waveform(wave_type="ricker", amp=0, freq=FREQUENCY, id="off"))
+    scene.add(gprMax.HertzianDipole((0.032, 0.02, 0.02), "z", "off"))
+    scene.add(gprMax.HertzianDipole((0.02,) * 3, "z", "pulse"))
+    scene.add(gprMax.NTFFSurface(SURFACE_LOWER, SURFACE_UPPER, "box"))
+    scene.add(gprMax.NTFFFrequencyTransform("box", "band", [FREQUENCY]))
+    gprMax.run(scenes=[scene], geometry_only=True, outputfile=tmp_path / "disabled", log_level=40)

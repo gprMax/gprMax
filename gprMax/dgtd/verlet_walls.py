@@ -1,5 +1,7 @@
 """Local midpoint surface impedances for a DGTD subgrid."""
 
+from dataclasses import dataclass
+
 import numpy as np
 from scipy import sparse
 
@@ -34,14 +36,24 @@ def _tangents(normal):
     return np.stack((u, np.cross(normal, u)), axis=-2)
 
 
-def _wall_maps(op, offsets, step):
+@dataclass
+class WallMaps:
+    """Instantaneous impedances, sample indices and packed history updates."""
+
+    impedance: np.ndarray
+    rows: np.ndarray | None
+    coefficients: np.ndarray
+    size: int
+
+
+def wall_maps(coefficients, dynamic, offsets, step):
     """One trapezoidal state-space map per distinct fitted law."""
-    impedance = op.wall_coeff[offsets].copy()
+    impedance = coefficients[offsets].copy()
     rows, maps, size = [], [], 0
     for offset in np.unique(offsets):
-        if offset not in op.dynamic_laws:
+        if offset not in dynamic:
             continue
-        law = op.dynamic_laws[offset][0]
+        law = dynamic[offset]
         discrete = law.discretise(step)
         ids = np.flatnonzero(offsets == offset)
         impedance[ids] = discrete.Z0
@@ -54,7 +66,8 @@ def _wall_maps(op, offsets, step):
         maps.extend([law.order, *discrete.L / discrete.Z0, *discrete.G, *discrete.F.ravel()])
     if max(size, len(maps)) > np.iinfo(np.int32).max:
         raise ValueError("DGTD surface impedance history exceeds the kernel index range")
-    return impedance, np.vstack(rows).astype(np.int32) if rows else None, np.asarray(maps), size
+    indices = np.vstack(rows).astype(np.int32) if rows else None
+    return WallMaps(impedance, indices, np.asarray(maps), size)
 
 
 def _magnetic_response(op, elements, half, layers):
@@ -190,7 +203,53 @@ def _mapped_response(op, elements, faces, counts, mass, z, half):
     return sparse.block_diag(blocks, format="csr"), trace
 
 
-class VerletWalls:
+class MidpointWall:
+    """Sample, solve and commit passive boundary rows on a magnetic shear.
+
+    The same state-space kernels serve edge samples in 2D and paired tangential
+    face samples in 3D. Each magnetic field row occurs only once in indices.
+    """
+
+    def __init__(self, backend, state, rhs, indices, half, response, trace, maps, corrections=()):
+        current, delta = backend.zeros(trace.shape[0]), backend.zeros(response.shape[0])
+        self.observe = backend.matrix(trace, state, current)
+        self.increment = backend.matrix(half * trace, rhs, current, bias=current)
+        self.solve = backend.matrix(response, current, delta)
+        self.lift = backend.ab_kernel(
+            "add_indexed", len(indices), "PPP", backend.buffer(indices), delta, rhs
+        )
+        self.correct = [backend.matrix(mat, delta, q, bias=q) for q, mat in corrections]
+        self.history = self.memory = None
+        if maps.size:
+            self.history = backend.zeros(maps.size)
+            self.memory = backend.ab_kernel(
+                "verlet_wall",
+                len(maps.rows),
+                "PPPPPi",
+                backend.buffer(maps.rows),
+                backend.buffer(maps.coefficients),
+                current,
+                self.history,
+                backend.zeros(maps.size),
+            )
+
+    def apply(self, commit=True):
+        self.observe()
+        self.increment()
+        if self.memory:
+            self.memory(0)
+        self.solve()
+        self.lift()
+        if commit:
+            for action in self.correct:
+                action()
+            if self.memory:
+                self.observe()
+                self.increment()
+                self.memory(1)
+
+
+class VerletWalls(MidpointWall):
     """A magnetic shear with a passive, possibly dynamic, wall voltage."""
 
     def __init__(self, backend, op, state, rhs, step, mask, layers=()):
@@ -201,28 +260,21 @@ class VerletWalls:
         owners = elements[local]
         mapped = op.curved is not None and np.any(op.curved.lookup[elements] >= 0)
         offsets = np.repeat(op.wall[owners, faces, 0], 2 * (op.curved.nq if mapped else op.nf))
-        z, rows, maps, size = _wall_maps(op, offsets, step)
+        laws = {offset: pair[0] for offset, pair in op.dynamic_laws.items()}
+        maps = wall_maps(op.wall_coeff, laws, offsets, step)
+        z = maps.impedance
         half = 0.5 * step
         mass, corrections = _magnetic_response(op, elements, half, layers)
         if mapped:
             response, trace = _mapped_response(op, elements, faces, counts, mass, z, half)
         else:
             response, trace = self._affine_response(op, elements, faces, counts, mass, z, half)
-        self._bind(
-            backend,
-            op,
-            state,
-            rhs,
-            elements,
-            z,
-            half,
-            response,
-            trace,
-            corrections,
-            rows,
-            maps,
-            size,
+        indices = (
+            (6 * (elements[:, None, None] * op.n + np.arange(op.n)[:, None]) + 3 + np.arange(3))
+            .astype(np.int32)
+            .ravel()
         )
+        super().__init__(backend, state, rhs, indices, half, response, trace, maps, corrections)
 
     @staticmethod
     def _affine_response(op, elements, faces, counts, mass, z, half):
@@ -259,61 +311,3 @@ class VerletWalls:
         )
         trace.eliminate_zeros()
         return response, trace
-
-    def _bind(
-        self,
-        backend,
-        op,
-        state,
-        rhs,
-        elements,
-        z,
-        half,
-        response,
-        trace,
-        corrections,
-        rows,
-        maps,
-        size,
-    ):
-        current, delta = backend.zeros(len(z)), backend.zeros(response.shape[0])
-        self.observe = backend.matrix(trace, state, current)
-        self.increment = backend.matrix(half * trace, rhs, current, bias=current)
-        self.solve = backend.matrix(response, current, delta)
-        indices = (
-            (6 * (elements[:, None, None] * op.n + np.arange(op.n)[:, None]) + 3 + np.arange(3))
-            .astype(np.int32)
-            .ravel()
-        )
-        self.lift = backend.ab_kernel(
-            "add_indexed", len(indices), "PPP", backend.buffer(indices), delta, rhs
-        )
-        self.correct = [backend.matrix(mat, delta, q, bias=q) for q, mat in corrections]
-        self.history = self.memory = None
-        if size:
-            self.history = backend.zeros(size)
-            self.memory = backend.ab_kernel(
-                "verlet_wall",
-                len(rows),
-                "PPPPPi",
-                backend.buffer(rows),
-                backend.buffer(maps),
-                current,
-                self.history,
-                backend.zeros(size),
-            )
-
-    def apply(self, commit=True):
-        self.observe()
-        self.increment()
-        if self.memory:
-            self.memory(0)
-        self.solve()
-        self.lift()
-        if commit:
-            for action in self.correct:
-                action()
-            if self.memory:
-                self.observe()
-                self.increment()
-                self.memory(1)

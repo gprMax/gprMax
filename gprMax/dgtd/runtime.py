@@ -1,6 +1,5 @@
 """Advance a tetrahedral DGTD subgrid and its adjacent Yee magnetic samples."""
 
-import logging
 import math
 import tempfile
 from copy import copy
@@ -16,10 +15,9 @@ from .backends import CUDA, field_precision
 from .bulk import bind_yee_material
 from .coupling import YeeCoupling
 from .cuda_graph import capture
+from .hp import bind_projection, configure, write_hp
 from .mesh_output import MeshOutput
 from .operator import DGOperator, read_mesh
-
-logger = logging.getLogger(__name__)
 
 
 def _local_materials(grid, region):
@@ -37,45 +35,66 @@ def _local_materials(grid, region):
         dgtd_materials=True,
         dt=None,
     )
-    for obj in region.bulk_children:
+    for obj in region.step_materials(
+        region.children, [m.ID for m in materials] + list(grid.surface_impedance_models)
+    ):
         obj.build(local)
+    from gprMax.user_objects.cmds_multiuse import MaterialDensity
+
+    from .terrain import prepare_materials
+    from .user_objects import mixing_types
+
+    bulk = region.bulk_children
+    deferred = (*mixing_types(), MaterialDensity)
+    for obj in bulk:
+        if not isinstance(obj, deferred):
+            obj.build(local)
+    if getattr(grid, "dgtd", None) is not None:
+        prepare_materials(grid.dgtd, local, bulk, getattr(grid, "mixingmodels", ()))
+    for obj in bulk:
+        if isinstance(obj, MaterialDensity):
+            obj.build(local)
     return local.materials
+
+
+def _reprice_scan(op, children):
+    """Coupled scans reuse the operator directly, bypassing hp.configure."""
+    hp = getattr(op, "hp", None)
+    if hp is None or hp.selection is None or not config.get_model_config().reuse_geometry():
+        return
+    from .hp_work import reprice
+
+    hp.selection, hp.estimates = reprice(
+        op,
+        op.spec.hp_refinement,
+        hp.orders,
+        hp.selection,
+        hp.estimates,
+        fast=hp.fast,
+        objects=children,
+        pml=None,
+    )
 
 
 class DGGeometry:
     """Mesh and coupling operators shared by geometry-only and time-domain runs."""
 
-    @classmethod
-    def prepare(cls, grid):
-        """Select the production mesh before exporting modes or binding a backend."""
+    def export_modes(self, grid):
+        """Export modes on the selected production mesh."""
         from .mode_output import export_port_fields
 
         region = grid.dgtd_region
-        if hasattr(grid, "dgtd_pilot_targets"):
-            return cls(grid, targets=grid.dgtd_pilot_targets)
-        geometry = cls(grid)
-        if region.solver.mesh_refinement and not config.sim_config.geometry_only:
-            from .refinement import pilot_settings, refine, subgrid_pilot
-
-            policy, mesh, solver = pilot_settings(region, grid.dgtd.mesh_sizing.max_frequency)
-            template = grid.dgtd_pilot_template
-            del grid.dgtd_pilot_template
-            geometry = refine(
-                policy,
-                grid.dgtd,
-                geometry,
-                lambda targets: subgrid_pilot(policy, mesh, solver, targets, template),
-                lambda targets: cls(grid, targets=targets),
-            )
+        prefix = config.get_model_config().output_file_path
         export_port_fields(
             region.runtime_children,
-            geometry.op,
+            self.op,
             grid.dt,
-            config.get_model_config().output_file_path,
+            prefix.with_name(f"{prefix.name}_{region.id}"),
+            preview=(grid.iterations, {w.ID: w for w in grid.waveforms})
+            if config.sim_config.geometry_only else None,
         )
-        return geometry
 
-    def __init__(self, grid, *, targets=None):
+    def __init__(self, grid, *, targets=None, pilot=None):
         spec = grid.dgtd
         region = grid.dgtd_region
         materials = _local_materials(grid, region)
@@ -89,7 +108,8 @@ class DGGeometry:
         eps0 = config.sim_config.em_consts["e0"]
         from .virtual_guide import attach_virtual_guides
 
-        attach_virtual_guides(mesh, spec, region.runtime_children)
+        children = region.runtime_children
+        attach_virtual_guides(mesh, spec, children)
         self.op = op = DGOperator(
             mesh, spec, materials, grid.surface_impedance_models, eps0, config.m0
         )
@@ -98,6 +118,7 @@ class DGGeometry:
         # Preserve impedance indices for the aperture solver and the wall
         # midpoint maps. Interior faces and ideal walls use centered traces.
         op.wall[:, :, 0][(op.plus[:, :, 0] >= -2) & (op.wall[:, :, 0] == 0)] = -1
+        configure(op, children, pilot=pilot)
         self.mesh_output = MeshOutput(
             region.id, mesh, spec, op, materials, grid.surface_impedance_models
         )
@@ -107,22 +128,19 @@ class DGGeometry:
     def bind_interface(self, grid):
         """Build the coupling and its clock on the existing tetrahedral mesh."""
         from .lts import backing_jump_limit, verlet_strides
+        from .pml_profiles import Profiles
         from .vector_port import backing_profile
 
         spec, region, op = grid.dgtd, grid.dgtd_region, self.op
         eps0 = config.sim_config.em_consts["e0"]
         self.link = YeeCoupling(op, grid, eps0)
-        if self.link.requested_profile == "auto":
-            logger.info(
-                "DGTD automatic interface matching selected %s (%s)",
-                self.link.profile,
-                self.link.selection_reason,
-            )
         edge_omega = self.link.prepare_exchange(op, grid.dt)
         # Reserve room for the DG volume curl as well as the shared edges.
         # All subgrid integrators advance the edge subsystem on the fine clock.
         edge_dt_limit = spec.courant / edge_omega
-        peak, fast = backing_profile(op, region.runtime_children)
+        children = region.runtime_children
+        op.pml_profiles = Profiles(children)
+        peak, fast = backing_profile(op, children, protect_apertures=op.hp is not None)
         limit = min(op.dt_limit, edge_dt_limit, backing_jump_limit(op, fast))
         if peak.any():
             limit = min(limit, 1 / peak.max())
@@ -139,9 +157,11 @@ class DGGeometry:
                 op,
                 grid.dt / (2 * even_steps),
                 fast=fast,
-                objects=region.runtime_children,
+                objects=children,
                 max_stride=max_stride,
             )
+            if op.hp is not None:
+                self.strides[op.hp.fast] = 1
             span = int(self.strides.max())
             self.steps = ((self.steps + span - 1) // span) * span
             self.dt = grid.dt / (2 * self.steps)
@@ -153,8 +173,7 @@ class DGGeometry:
                 "dt": self.dt,
                 "integration_dt": self.dt,
                 "yee_host": "main",
-                "yee_electric_loss_rate": self.link.electric_loss,
-                "yee_magnetic_loss_rate": self.link.magnetic_loss,
+                **self.link.material_metadata(),
                 "yee_electric_poles": len(self.link.electric_poles),
                 "coupling": "dgtd_subgrid",
                 "interface_flux": "alternating",
@@ -182,30 +201,50 @@ class DGGeometry:
                 interface_corrected_h=int(np.count_nonzero(storage.h.mass != storage.h.fraction)),
             )
         self.native_output = None
-        if self.strides is not None:
-            self.metadata["slow_tetrahedra"] = int(np.count_nonzero(self.strides > 1))
-            logger.info(
-                "DGTD subgrid LTS: %d of %d electric elements use a step above h",
-                self.metadata["slow_tetrahedra"],
-                op.k,
+        self._base_strides = self.strides
+
+    def prepare_shot(self, grid):
+        """Place native drives and probes even when the mesh and coupling are reused."""
+        from gprMax.user_objects.cmds_singleuse import RxSteps, SrcSteps
+
+        from .point_sources import point_sources, stepped_objects
+
+        children = getattr(grid, "dgtd_case_children", None)
+        if children is None:
+            children = grid.dgtd_region.runtime_children
+        if children and (np.any(grid.srcsteps) or np.any(grid.rxsteps)):
+            # Follow the snapped host displacement. Leave the input declarations
+            # untouched so a skipped shot or a repeated scene uses the same origin.
+            controls = [SrcSteps(grid.srcsteps * grid.dl), RxSteps(grid.rxsteps * grid.dl)]
+            children = stepped_objects(
+                [*children, *controls], None, config.get_model_config().model_num
             )
-        logger.info(
-            "DGTD %s: %d tetrahedra, P%d, %d substeps per Yee half step, dt=%g s",
-            grid.name,
-            op.k,
-            spec.order,
-            self.steps,
-            self.dt,
+        _reprice_scan(self.op, children)
+        self.children = children
+        self.dipoles = point_sources(
+            self.op, children, {w.ID: w for w in grid.waveforms}, self.dt, verlet=True
         )
+        if self._base_strides is not None:
+            self.strides = self._base_strides
+            if self.dipoles:
+                # Both shears of a point load must execute on the fine tier.
+                # Start from the mesh schedule each shot, never the last source position.
+                self.strides = self._base_strides.copy()
+                for source in self.dipoles:
+                    self.strides[source.elements] = 1
+            self.metadata["slow_tetrahedra"] = int(np.count_nonzero(self.strides > 1))
 
     def write_hdf5(self, group, backend):
         self.mesh_output.write(group)
+        write_hp(group, self.op)
         group.attrs["backend"] = backend
         group.attrs["field_precision"] = field_precision(backend)
         if self.link.storage is not None:
             self.link.storage.write(group)
         if self.strides is not None:
             group.create_dataset("element_time_stride", data=self.strides, compression="gzip")
+        for index, source in enumerate(self.dipoles, 1):
+            source.write(group, index)
         if self.native_output is not None:
             self.native_output.seek(0)
             with h5py.File(self.native_output, "r") as results:
@@ -228,7 +267,10 @@ class DGTDRuntime:
         volume, edges = state[: op.size], state[op.size :]
         edge_rhs = rhs[op.size :]
         self.ports = self.ntff = None
+        self.absorption = ()
         self.incident = []
+        dipoles = []
+        self.is_pilot = hasattr(grid, "dgtd_pilot_targets")
         self.pilot = getattr(grid, "dgtd_pilot", None)
         self.cuda = backend if isinstance(backend, CUDA) else None
         self.field_monitors = self.pilot.bind(backend) if self.pilot is not None else None
@@ -238,19 +280,25 @@ class DGTDRuntime:
             self.line_e = link.storage.e.bind_lines(grid, link, backend, magnetic=False)
             self.line_h = link.storage.h.bind_lines(grid, link, backend, magnetic=True)
         region = grid.dgtd_region
-        if self.pilot is not None or region.runtime_children:
+        has_children = bool(region.runtime_children)
+        if self.pilot is not None or has_children:
             self.sample_count, self.iterations = 0, grid.iterations
             self.native_fields = volume.reshape((op.k, op.n, 6))
-        if region.runtime_children:
+        if has_children:
             from gprMax.user_objects import cmds_multiuse as multi
             from gprMax.user_objects import cmds_output as output
 
+            from .absorption import bind_absorption
             from .field_monitors import FieldMonitors
             from .native_ntff import NativeNTFF
             from .native_ports import NativePorts
             from .plane_wave import bind_plane_waves
+            from .radiation_sources import has_external_drive
 
-            children = getattr(grid, "dgtd_case_children", region.runtime_children)
+            children = geometry.children
+            self.modal_region_id = region.id
+            waveforms = {w.ID: w for w in grid.waveforms}
+            external_drive = has_external_drive(grid, waveforms)
             self.ports = NativePorts(
                 children,
                 op,
@@ -259,25 +307,16 @@ class DGTDRuntime:
                 rhs[: op.size],
                 grid.dt,
                 grid.iterations,
-                {w.ID: w for w in grid.waveforms},
+                waveforms,
                 integration_dt=self.dt,
                 network_models=getattr(grid, "rationalnetworkmodels", None),
                 verlet=True,
             )
+            self.ports.additional_drive |= external_drive
             absorber_nodes = self.ports.assert_outside_pml(op, ())
-            other_sources = self.ports.has_port_source or any(
-                (
-                    grid.voltagesources,
-                    grid.hertziandipoles,
-                    grid.magneticdipoles,
-                    grid.transmissionlines,
-                    grid.magneticfrillsources,
-                    grid.networkexcitation_specs,
-                    grid.discreteplanewaves,
-                    grid.eigenmodesources,
-                    grid.eigenmodeexcitations,
-                )
-            )
+            for source in geometry.dipoles:
+                source.check_pml(op, absorber_nodes)
+                dipoles.append(source.bind(backend, rhs[: op.size]))
             if not self.ports.all:
                 self.ports = None
             self.incident = bind_plane_waves(
@@ -285,11 +324,15 @@ class DGTDRuntime:
                 op,
                 backend,
                 rhs[: op.size],
-                {w.ID: w for w in grid.waveforms},
+                waveforms,
                 self.dt,
                 grid.iterations * grid.dt,
                 pml_nodes=absorber_nodes,
             )
+            if not self.is_pilot:
+                self.absorption = bind_absorption(
+                    op, children, grid, self.incident, self.dt, pml_nodes=absorber_nodes, host=grid
+                )
             self.ntff = NativeNTFF(
                 op,
                 children,
@@ -297,14 +340,22 @@ class DGTDRuntime:
                 grid.iterations,
                 self.incident,
                 pml_nodes=absorber_nodes,
-                other_sources=other_sources,
+                waveforms=waveforms,
+                other_sources=external_drive,
                 incident_floor_db=region.solver.rcs_incident_floor_db,
                 nthreads=getattr(backend, "threads", 1),
             )
             if any(isinstance(o, (multi.Rx, multi.RxArray, output.Snapshot)) for o in children):
                 directory = config.get_model_config().set_snapshots_dir() / region.id
                 self.field_monitors = FieldMonitors(
-                    op, backend, volume, children, grid.dt, grid.iterations, directory
+                    op,
+                    backend,
+                    volume,
+                    children,
+                    grid.dt,
+                    grid.iterations,
+                    directory,
+                    pml_nodes=absorber_nodes,
                 )
             if not self.ntff.active:
                 self.ntff = None
@@ -348,6 +399,8 @@ class DGTDRuntime:
         # Hard terminals need the unconstrained rate even on a nested clock.
         if (not nested and not split_curl) or (self.ports and self.ports.needs_rate):
             self.maxwell = backend.maxwell(op, state, trace, flux, rhs)
+        if not nested or (self.ports and self.ports.needs_rate):
+            self.project_rhs = bind_projection(backend, op, rhs[: op.size], 6)
         if not nested and split_curl:
             curl = split_curl(op, volume, trace, rhs[: op.size], None)
             elements = np.arange(op.k, dtype=np.int32)
@@ -396,10 +449,11 @@ class DGTDRuntime:
 
             self.terminals = VerletTerminals(self.ports, self.dt, 2 * self.steps)
             self.histories.extend(p.x for p in self.ports.networks)
-        if (self.ports and self.ports.modal) or self.incident:
+        if (self.ports and self.ports.modal) or self.incident or dipoles:
             from .verlet import VerletSources
 
-            self.sources = VerletSources(self.ports, self.incident, self)
+            self.sources = VerletSources(self.ports, self.incident, self, dipoles)
+        self.instantaneous_drives = [*self.incident, *dipoles]
         # Only the fine clock advances time for the owned Yee samples.
         # Keep the slow exchange impulses and their adjoint readout loss-free.
         self.fast_ampere, edge_history = bind_yee_material(
@@ -452,6 +506,11 @@ class DGTDRuntime:
                 terminals=self.terminals,
             )
             self.histories.extend(histories)
+            if self.project_rhs:
+                # Include imposed currents in the restricted curl, then solve
+                # the element-local material systems in that same space.
+                magnetic.insert(0, self.project_rhs)
+                electric.insert(0, self.project_rhs)
             if self.sources:
                 magnetic.insert(0, self.sources.magnetic)
                 electric.insert(0, self.sources.electric)
@@ -473,7 +532,7 @@ class DGTDRuntime:
         self.reuse_magnetic_rate = (
             self.sources is None
             and not self.walls
-            and not link.magnetic_loss
+            and not np.any(link.magnetic_loss)
             and not np.any(op.medium[:, 3])
         )
 
@@ -481,24 +540,30 @@ class DGTDRuntime:
         # Bound CUDA graph size on meshes with very small elements.
         self.graph = None
         self.ticks_per_half = count
-        if isinstance(backend, CUDA) and self.sources is None:
+        # Point currents have a fixed sparse lift per shear. Mixed terminal
+        # and sheet excitations keep their normal per-stage dispatch.
+        point_drives = self.sources if dipoles and not (self.ports or self.incident) else None
+        if isinstance(backend, CUDA) and (self.sources is None or point_drives):
             batch = max(n for n in range(1, min(count, 8) + 1) if count % n == 0)
             self.repeats = count // batch
-            if not self.ports:
+            if not self.ports and not point_drives:
                 self.graph = capture(backend, [partial(self._advance, batch)], min_actions=1)
-            elif self.terminals and not self.ports.hard:
+            elif point_drives or (self.terminals and not self.ports.hard):
                 from .cuda_graph import driven
 
-                terminal = self.terminals
+                driver = point_drives or self.terminals
                 ticks = batch * span
                 try:
                     self.graph = driven(
-                        backend, partial(self._advance, batch),
-                        lambda i: terminal.replay_drives(i*ticks, ticks),
+                        backend,
+                        partial(self._advance, batch),
+                        lambda i: driver.replay_drives(i * ticks, ticks),
                         2 * self.repeats * self.iterations,
                     )
                 finally:
-                    terminal.index, terminal.time = 0, 0.0
+                    driver.index = 0
+                    if self.terminals:
+                        self.terminals.time = 0.0
         self.sample = {}
         for field, (ids, matrix) in (("E", link.sample_e), ("H", link.sample_h)):
             # A one-cell box has no interior Yee samples to interpolate.
@@ -539,6 +604,8 @@ class DGTDRuntime:
             if self.terminals:
                 self.terminals.index += self.steps
                 self.terminals.time = self.terminals.clock(self.terminals.index)
+            if self.sources:
+                self.sources.index += 2 * self.steps
 
     def _advance(self, count):
         # Consecutive magnetic half kicks see identical E. Without magnetic
@@ -575,11 +642,15 @@ class DGTDRuntime:
             if self.terminals and self.ports.needs_rate:
                 self.drive()
                 self.maxwell()
-                self.terminals.sample(t, self.incident)
+                if self.project_rhs:
+                    self.project_rhs()
+                self.terminals.sample(t, self.instantaneous_drives)
         if self.ntff is not None:
             self.ntff.record(self.native_fields, t)
         if self.field_monitors is not None:
             self.field_monitors.sample(self.native_fields, index)
+        for request in self.absorption:
+            request.sample(self.native_fields, index)
         self.sample_count += 1
 
     def _finish_native(self):
@@ -591,7 +662,12 @@ class DGTDRuntime:
         try:
             with h5py.File(output, "w") as h5:
                 if self.ports is not None:
-                    self.ports.write_hdf5(h5)
+                    prefix = config.get_model_config().output_file_path
+                    self.ports.write_hdf5(
+                        h5, output_prefix=prefix.with_name(f"{prefix.name}_{self.modal_region_id}")
+                    )
+                for request in self.absorption:
+                    request.write(h5, self.sample_count)
                 if self.field_monitors is not None:
                     self.field_monitors.write(h5)
                 if self.ntff is not None:
@@ -615,6 +691,7 @@ class DGTDRuntime:
             action()
         sampling = (
             self.ports is not None or self.ntff is not None or self.field_monitors is not None
+            or self.absorption
         )
         self.read_e()
         if sampling:
@@ -624,7 +701,7 @@ class DGTDRuntime:
         for action in self.filter_readout:
             action()
         self.write_h()
-        if sampling and self.pilot is None and self.sample_count == self.iterations:
+        if sampling and not self.is_pilot and self.sample_count == self.iterations:
             self._finish_native()
         for action in self.sample["H"]:
             action()

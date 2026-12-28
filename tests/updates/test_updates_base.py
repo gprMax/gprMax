@@ -39,6 +39,7 @@ the event worth catching.
 import importlib
 import inspect
 from abc import ABC
+from unittest.mock import Mock
 
 import pytest
 
@@ -351,24 +352,23 @@ class TestBackendConformance:
         assert "set_dispersive_updates" in CPUUpdates.__dict__
         assert "set_dispersive_updates" not in vars(Updates)
 
-    def test_metal_updates_implements_the_contract(self):
-        """Metal inherits optional hooks as well as the required interface.
+    @pytest.mark.parametrize(
+        "module_name,class_name",
+        [
+            ("gprMax.updates.cuda_updates", "CUDAUpdates"),
+            ("gprMax.updates.metal_updates", "MetalUpdates"),
+        ],
+    )
+    def test_accelerator_impedance_hook(self, module_name, class_name):
+        """Only grids with a compiled impedance boundary dispatch a surface solve."""
+        backend = getattr(importlib.import_module(module_name), class_name)
+        updates = backend.__new__(backend)  # Avoid initialising a GPU context.
+        assert updates.impedance is None
+        updates.update_impedance_surfaces()
 
-        This prevents a newly added optional timestep hook from failing only
-        on Metal with ``AttributeError``. Platform-specific libraries are
-        imported lazily, so class conformance can be checked without Apple
-        hardware.
-        """
-        metal_updates = pytest.importorskip(
-            "gprMax.updates.metal_updates",
-            reason="metal_updates imports platform-specific machinery",
-        )
-        assert issubclass(metal_updates.MetalUpdates, Updates)
-        assert not metal_updates.MetalUpdates.__abstractmethods__
-        assert (
-            metal_updates.MetalUpdates.update_impedance_surfaces
-            is Updates.update_impedance_surfaces
-        )
+        updates.impedance = Mock(spec=["update"])
+        updates.update_impedance_surfaces()
+        updates.impedance.update.assert_called_once_with()
 
 
 pytestmark = pytest.mark.unit

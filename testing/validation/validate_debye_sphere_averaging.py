@@ -25,7 +25,7 @@ import numpy as np
 from scipy.constants import epsilon_0
 
 import gprMax
-from testing.validation.mie_dielectric import dielectric_sphere_bistatic_rcs
+from examples.rcs.mie_dielectric import dielectric_sphere_bistatic_rcs
 
 matplotlib.use("Agg")
 from matplotlib import pyplot as plt  # noqa: E402

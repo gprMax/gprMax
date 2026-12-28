@@ -11,6 +11,7 @@ from gprMax.dgtd.metal_observations import SurfaceSpectrum
 from gprMax.dgtd.native_ntff import NativeNTFF
 from gprMax.dgtd.native_ports import _History
 from gprMax.dgtd.refinement import Pilot
+from gprMax.dgtd.traces2d import LineDFT
 from gprMax.ntff.conventions import engineering_dft
 from gprMax.ntff.equivalent_currents import evaluate_love_currents
 from tests.dgtd.test_curved_maxwell import _mesh
@@ -80,6 +81,33 @@ def test_metal_dft_cancellation(metal_dgtd_device):
     np.testing.assert_array_equal(dft.sums.get().view(np.complex64), weight * 2.0**-19)
 
 
+@pytest.mark.parametrize("forward_only", [False, True])
+def test_metal_line_spectra(metal_dgtd_device, forward_only, monkeypatch):
+    """Discontinuous edge values, a partial frequency tile and a mid-run checkpoint."""
+    backend = Metal.standalone(_mesh(1, 2), metal_dgtd_device)
+    ids = np.array([[[0, 2, 1], [2, 4, 5]], [[8, 7, 6], [9, 7, 10]]])
+    if forward_only:
+        ids = ids[1:]
+    data = np.random.default_rng(18).standard_normal((9, 11, 3)).astype(np.float32)
+    phase = np.exp(-2j * np.pi * np.outer(np.arange(len(data)), np.linspace(0, 0.5, 67)))
+    weights = np.hanning(len(data))[:, None] * phase
+    dft = LineDFT(ids, weights.shape[1])
+    assert not dft.bind_device(data[0])
+    storage = backend.zeros(data[0].size + 2)
+    state = storage[1:-1]
+    monkeypatch.setattr(state, "get", lambda: pytest.fail("Full volume readback"))
+    assert dft.bind_device(state)
+    for i, fields in enumerate(data):
+        storage.set(np.r_[np.nan, fields.ravel(), np.nan])
+        dft.sample(None, weights[i])
+        if i == 3:
+            checkpoint = dft.spectrum()
+    traces = data[:, ids].mean(axis=1, dtype=float)
+    for count, actual in ((4, checkpoint), (len(data), dft.spectrum())):
+        expected = np.einsum("tf,teqc->feqc", weights[:count], traces[:count])
+        np.testing.assert_allclose(actual, expected, atol=7e-7, rtol=2e-6)
+
+
 def test_metal_port_spectrum_with_time_offset(metal_dgtd_device, monkeypatch):
     """Late convergence blocks and partial final tiles retain absolute phase."""
     backend = Metal.standalone(_mesh(1, 2), metal_dgtd_device)
@@ -126,3 +154,43 @@ def test_metal_radiation_tiles(metal_dgtd_device):
     )
     actual = monitor.total.evaluate(monitor, rays)
     np.testing.assert_allclose(actual, expected, atol=5e-6 * np.abs(expected).max(), rtol=5e-6)
+
+
+@pytest.mark.parametrize("family,extension", [("TM", ".h5"), ("TE", ".vtkhdf")])
+def test_metal_planar_snapshot(tmp_path, metal_dgtd_device, monkeypatch, family, extension):
+    """Interpolate only the requested image, including points beyond the triangle mesh."""
+    import h5py
+
+    from gprMax.dgtd.monitors2d import FieldMonitors2D
+    from tests.dgtd.test_standalone2d import _pair
+
+    op = _pair(family, "ab3")
+    backend = Metal.standalone(op, metal_dgtd_device)
+    names = ["Hz", "Hy", "Ex", "Ez", "Hx", "Ey"]
+    snap = g.Snapshot(
+        p1=(-0.25, 0, 0), p2=(1.25, 1, np.inf), dl=(0.25, 0.25, 0),
+        iterations=1, filename="plane", fileext=extension, outputs=names,
+    )
+    probes = FieldMonitors2D(op, [snap], 0.1, 2, tmp_path)
+    u, v = op.uv.transpose(2, 0, 1)
+    fields = (1 + u + 2 * v)[..., None] * np.array([1, 2, 3])
+    # A standalone solve stores PML and material histories after the fields.
+    resident = backend.buffer(np.r_[fields.ravel(), np.full(13, np.nan)])
+    monkeypatch.setattr(resident, "get", lambda: pytest.fail("Full volume readback"))
+    probes.bind_device(backend, resident)
+    assert probes.device_snapshots
+    probes.sample(None, 1)
+
+    x = -0.25 + (np.arange(6)[:, None] + 0.5) * 0.25
+    y = (np.arange(4)[None, :] + 0.5) * 0.25
+    with h5py.File(tmp_path / ("plane" + extension)) as h:
+        group = h if extension == ".h5" else h["VTKHDF/CellData"]
+        assert set(group) == set(names)
+        for name in names:
+            scale = op.components.index(name) + 1 if name in op.components else 0
+            expected = scale * (1 + x + 2 * y)
+            expected[[0, -1]] = np.nan
+            image = group[name][:]
+            if extension == ".vtkhdf":
+                image = image.T
+            np.testing.assert_allclose(image, expected[..., None], atol=1e-6)

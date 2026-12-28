@@ -68,7 +68,7 @@ Reproduction and verification
 
 Run from the repository root with the gprMax2 Python environment and OMP_NUM_THREADS=OPENBLAS_NUM_THREADS=1::
 
-   python -m testing.eigenmode_support.identification.combined_identity_audit --output NEW_OUTPUT_DIRECTORY
-   python -m testing.eigenmode_support.identification.combined_identity_window_check --output NEW_WINDOW_OUTPUT_DIRECTORY
+   python -m testing.eigenmode.identification.combined_identity_audit --output NEW_OUTPUT_DIRECTORY
+   python -m testing.eigenmode.identification.combined_identity_window_check --output NEW_WINDOW_OUTPUT_DIRECTORY
 
 The manifests record source hashes, solver setup, frequencies, meshes, random seeds, timestamps, and per-case completion. JSON outputs contain the raw transforms, mode signatures, trial diagnostics, power, residual, and field-overlap measurements. run.log preserves execution output. The targeted separation, copper-symmetry, circular-operator, parity, and conditioning regression suite passed 70 tests; pytest.log records that run. This investigation adds audit scripts and results; it makes no additional runtime-pipeline changes.

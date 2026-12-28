@@ -36,7 +36,7 @@ from testing.validation.dispersive_averaging.reduction import (
     fit_projected_model,
     fit_reduced_model,
 )
-from testing.validation.mie_dielectric import dielectric_mie_coefficients
+from examples.rcs.mie_dielectric import dielectric_mie_coefficients
 
 
 def test_inclusive_terms_match_physical_formulas():

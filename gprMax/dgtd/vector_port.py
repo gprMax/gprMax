@@ -1,4 +1,4 @@
-"""PML-backed DG modal port on a material-conformal triangular aperture."""
+"""DG modal port on a material-conformal triangular aperture."""
 
 import numpy as np
 from scipy import linalg, sparse
@@ -6,18 +6,30 @@ from scipy import linalg, sparse
 from gprMax.eigenmode_config import EigenmodeTrackingConfig
 
 from .geometry import face_lifts, geometry_basis
+from .modal_drives import base_samples
+from .modal_drives import drive_signals as _drive_signals
 from .native_pml import NativePML
-from .native_ports import _lift, _modal_waveform, _Projection, _row, mode_indices
+from .native_ports import _lift, _Projection, _row, mode_indices
 from .port_projection import trace_projection
+from .port_verification import (
+    VerificationMesh,
+    padded_windows,
+    refine_triangles,
+    verify_frame,
+    write_verification,
+)
 from .vector_modes import ApertureFEM, port_order
 
 
-def backing_elements(op, k, f, faces, lo, hi, axis, sign, tol):
-    """Find the connected conducting-wall backing behind an internal port cut."""
+def _launch_section(op, k, f, lo, hi, direction, offset, tol):
+    """Validate just the shielded section between two physical port cuts."""
+    axis = np.flatnonzero(direction)[0]
+    sign = direction[axis]
+    shift = direction * offset
+    end, _, _ = _trace(op, lo - shift, hi - shift, -direction, tol)
     axes = np.flatnonzero(hi > lo)
-    # The backing component is isolated by PEC sidewalls and the selected cut.
     neighbors = op.plus[:, :, 0] // op.n
-    blocked = set(k)
+    blocked = set(k).union(end)
     seen = set()
     pending = list(neighbors[k, f])
     while pending:
@@ -28,17 +40,18 @@ def backing_elements(op, k, f, faces, lo, hi, axis, sign, tol):
         pending.extend(neighbors[elem])
     backing = np.array(sorted(seen))
     if not len(backing):
-        raise ValueError("The port cut has no backing volume")
+        raise ValueError("The launch and reference planes must enclose a feed section")
     back_xyz = (op.xyz if op.geometry_nodes is None else op.geometry_nodes)[backing]
     backing_faces = op.plus[backing, :, 0]
     exterior = backing_faces < 0
     if np.any(backing_faces[exterior] != -1):
-        raise ValueError("Port backing requires PEC or passive impedance conductor walls")
+        raise ValueError("Port launch section requires PEC or passive impedance conductor walls")
     if np.any((back_xyz[:, :, axis] - lo[axis]) * sign > tol) or np.any(
         (back_xyz[:, :, axes] < lo[axes] - tol) | (back_xyz[:, :, axes] > hi[axes] + tol)
     ):
-        raise ValueError("Port backing must be a straight shielded feed")
-    return backing
+        raise ValueError("Port launch section must be a straight shielded feed")
+    validate_uniform_backing(op, k, f, backing, axis)
+    return np.union1d(backing, end)
 
 
 def validate_uniform_backing(op, owners, faces, backing, axis):
@@ -65,7 +78,7 @@ def validate_uniform_backing(op, owners, faces, backing, axis):
         raise ValueError("Port backing requires an axially uniform material cross section")
 
 
-def _rim_laws(op, faces, ids, axis):
+def _rim_laws(op, faces, ids, axis, window=None, *, matched_sign=None):
     """Identify conducting sidewalls longitudinal to the port at each rim edge."""
     pairs = [[0, 1], [1, 2], [2, 0]]
     edges, counts = np.unique(
@@ -81,6 +94,11 @@ def _rim_laws(op, faces, ids, axis):
     wk, wf = np.nonzero(op.plus[:, :, 0] == -1)
     triangles = op.tets[wk[:, None], fv[wf]]
     side = np.max(np.abs(op.vertices[triangles, axis] - plane), axis=1) > tol
+    if matched_sign is not None:
+        # The matched extension replaces the physical rear trace. Only its
+        # walls and the device side may contribute an aperture rim law.
+        outward = matched_sign * (op.vertices[triangles, axis] - plane)
+        side &= (wk >= op.physical_count) | (outward.max(axis=1) > tol)
     for k, f, triangle in zip(wk[side], wf[side], triangles[side]):
         for edge in np.sort(triangle[pairs], axis=1):
             key = tuple(edge)
@@ -95,6 +113,13 @@ def _rim_laws(op, faces, ids, axis):
                 rim[key][resistance] = resistance or None
     result = {}
     for edge, laws in rim.items():
+        if window is not None and not laws:
+            # The finite mode window is an artificial PEC truncation. The
+            # spatial operator has no corresponding sidewall on these edges.
+            coords = op.vertices[list(edge)]
+            if any(np.any(np.all(np.abs(coords - bound) <= tol, axis=0) & (np.arange(3) != axis))
+                   for bound in window):
+                continue
         if len(laws) != 1:
             raise ValueError(
                 "Aperture rim must continue into one PEC or impedance sidewall on both sides"
@@ -127,8 +152,51 @@ def _face_nodes(op, elements, faces, axis, plane, tol):
     return nodes
 
 
+def _window_edges(op, triangles, axes, lo, hi, tol):
+    """Require every side of the artificial truncation to lie on the mesh."""
+    xyz = op.vertices[triangles]
+    touches = []
+    for axis in axes:
+        for end in (lo[axis], hi[axis]):
+            incident = np.abs(xyz[..., axis] - end) <= tol
+            if not np.any(incident.sum(axis=1) >= 2):
+                raise ValueError("Open DG port needs conformal 25% and 50% wider windows inside the domain")
+            touches.append(incident.any(axis=1))
+    return np.logical_or.reduce(touches)
+
+
+def _trace_cells(op, cells, faces):
+    opposite = op.plus[cells, faces, 0] // op.n
+    if np.any(op.bulk.law_ids[cells] != op.bulk.law_ids[opposite]):
+        raise ValueError("A port needs matching material across its full reference cut")
+    return np.union1d(cells, opposite)
+
+
+def _window_check(name, op, k, faces, lower, upper, direction, tol, axes, axis, order):
+    cells, normal, triangles = _trace(op, lower, upper, direction, tol)
+    ids, conn = np.unique(triangles, return_inverse=True)
+    rim = _rim_laws(op, triangles, ids, axis, (lower, upper))
+    nodes = _face_nodes(op, cells, normal, axis, lower[axis], tol)
+    crop = np.searchsorted(cells, k)
+    if np.any(crop >= len(cells)) or not np.array_equal(triangles[crop], faces):
+        raise ValueError("Open DG aperture verification requires nested conformal cuts")
+    profile = None
+    if np.any(op.bulk.special[cells]):
+        def profile(frequency):
+            eps, mu = op.bulk.frequency_tensors(cells, frequency)
+            return eps[:, [*axes, axis]], mu[:, [*axes, axis]]
+
+    trial = ApertureFEM(
+        op.vertices[ids][:, axes], conn.reshape(-1, 3), op.medium[cells], op.ref.triangle.nodes,
+        order=order, symmetry=None, wall_impedances=rim, frequency_tensors=profile,
+        geometry=None if nodes is None else nodes[..., axes],
+    )
+    edge = _window_edges(op, triangles, axes, lower, upper, tol)
+    return VerificationMesh(name, trial, crop=crop, edge=edge), _trace_cells(op, cells, normal)
+
+
 class _PortGeometry:
-    """Resolve both types of modal feed before selecting the time step."""
+    """Resolve a domain cut or a matched extension before selecting the time step."""
 
     def __init__(self, op, p):
         self.corners = np.asarray((p["p1"], p["p2"]), dtype=float)
@@ -146,30 +214,33 @@ class _PortGeometry:
         tol = np.max(hi - lo) * 1e-8
         self.virtual_guide = guide = op.virtual_guides.get(int(p["port"]))
         if guide is None:
-            if "pml_backing" not in p:
-                raise ValueError(
-                    "DG eigenmode port requires a physical backing or VirtualWaveguide"
-                )
-            k, f, faces = _trace(op, lo, hi, direction, tol)
-            backing = backing_elements(op, k, f, faces, lo, hi, axis, sign, tol)
-            width, self.launch_offset = float(p["pml_backing"]), float(p["launch_offset"])
-        else:
-            k, f, faces = guide.reference
-            backing = guide.elements
-            width = guide.spacing * guide.pml
-            self.launch_offset = guide.spacing * (guide.length - guide.pml - guide.clearance)
-        if guide is None:
-            validate_uniform_backing(op, k, f, backing, axis)
+            # An inline cut samples the physical domain. Its outer walls,
+            # absorbers and any devices beyond the feed remain untouched.
+            self.reference = _trace(op, lo, hi, direction, tol)
+            k, f, _ = self.reference
+            self.elements = _trace_cells(op, k, f)
+            self.launch_offset = float(p.get("launch_offset", 0))
+            if self.launch_offset and not p.get("open_aperture"):
+                section = _launch_section(op, k, f, lo, hi, direction, self.launch_offset, tol)
+                self.elements = np.union1d(self.elements, section)
+            self.pml = NativePML(op, np.zeros((2, 3)))
+            return
+        k, f, faces = guide.reference
+        backing = guide.elements
+        width = guide.spacing * guide.pml
+        self.launch_offset = guide.spacing * (guide.length - guide.pml - guide.clearance)
         if width + self.launch_offset >= np.ptp(op.xyz[backing, :, axis]) + tol:
             raise ValueError("Port launch plane must lie between the reference plane and its PML")
         widths = np.zeros((2, 3))
         widths[int(sign < 0), axis] = width
         self.reference = k, f, faces
         self.elements = backing
-        self.pml = NativePML(op, widths, elements=backing)
+        profiles = getattr(op, "pml_profiles", None)
+        options = {} if profiles is None else {"profile": profiles.port(int(p["port"]))}
+        self.pml = NativePML(op, widths, elements=backing, **options)
 
 
-def backing_profile(op, objects):
+def backing_profile(op, objects, *, protect_apertures=False):
     """Peak directional damping per element and the guide synchronization mask."""
     peak = np.zeros(op.k)
     fast = np.zeros(op.k, bool)
@@ -179,6 +250,23 @@ def backing_profile(op, objects):
             np.maximum(peak, layout.pml.peak, out=peak)
             fast[layout.elements] = True
             fast[layout.reference[0]] = True
+            if protect_apertures and obj.kwargs.get("open_aperture"):
+                # An open port has no backing volume. Reserve both traces
+                # of the aperture, its verification cuts and any launch
+                # sheet, even before the first excitation in a port study.
+                lo, hi = np.sort(layout.corners, axis=0)
+                sign = 1 if layout.direction == "+" else -1
+                direction = np.eye(3)[layout.axis] * sign
+                tol = np.max(hi - lo) * 1e-8
+                k, f, _ = layout.reference
+                fast[_trace_cells(op, k, f)] = True
+                for _, lower, upper in padded_windows(lo, hi):
+                    k, f, _ = _trace(op, lower, upper, direction, tol)
+                    fast[_trace_cells(op, k, f)] = True
+                if layout.launch_offset:
+                    shift = layout.launch_offset * direction
+                    k, f, _ = _trace(op, lo - shift, hi - shift, direction, tol)
+                    fast[_trace_cells(op, k, f)] = True
     return peak, fast
 
 
@@ -236,17 +324,6 @@ def _power_and_duals(e, h, mass):
     return e, h, hdual, edual, impedance, valid_power
 
 
-def _drive_signals(samples, dt, frequencies, coefficients):
-    """Apply the complex sheet profiles to the positive-frequency source spectrum."""
-    nfft = 1 << (2 * len(samples) - 1).bit_length()
-    bins = np.fft.rfftfreq(nfft, dt)
-    spectrum = np.fft.rfft(samples, nfft)
-    for profile in coefficients.T:
-        # irfft supplies the conjugate negative-frequency image for the real DG state.
-        transfer = np.interp(bins, frequencies, profile)
-        yield np.fft.irfft(spectrum * transfer, nfft)[: len(samples)]
-
-
 def _sheet_lift(op, axes, direction, sign, launches, e, h, size):
     drive = None
     for side, k, f, evaluate in launches:
@@ -299,7 +376,7 @@ class VectorPort:
     def __init__(
         self,
         obj,
-        excitation,
+        drives,
         band,
         op,
         backend,
@@ -314,9 +391,9 @@ class VectorPort:
         p = obj.kwargs
         self.number, self.band = int(p["port"]), band
         self.indices = mode_indices(p["modes"])
-        self.drive_parameters = excitation.kwargs if excitation else {}
-        self.driven_index = self.drive_parameters.get("mode", self.indices[0])
-        self.waveform = _modal_waveform(excitation, band, dt, iterations, waveforms, self.indices)
+        self.drives = drives or ()
+        if any(d.mode not in self.indices for d in self.drives):
+            raise ValueError("Native DG waveguide excitation requires a mode included at the port")
         layout = _PortGeometry(op, p)
         self.corners, self.direction = layout.corners, layout.direction
         self.virtual_guide = guide = layout.virtual_guide
@@ -331,7 +408,13 @@ class VectorPort:
         tol = np.max(hi - lo) * 1e-8
         law_ids = op.bulk.law_ids
         ids, conn = np.unique(faces, return_inverse=True)
-        wall_laws = _rim_laws(op, faces, ids, axis)
+        self.open_aperture = p.get("open_aperture", False)
+        self.verification = p.get("verification", "fast")
+        self.checks = []
+        wall_laws = _rim_laws(
+            op, faces, ids, axis, (lo, hi) if self.open_aperture else None,
+            matched_sign=sign if guide is not None else None,
+        )
         bulk = getattr(op, "bulk", None)
         frequency_tensors = None
         if bulk is not None and np.any(bulk.special[k]):
@@ -341,6 +424,7 @@ class VectorPort:
                 return eps[:, [*axes, axis]], mu[:, [*axes, axis]]
 
         self.element_order = port_order(p.get("element_order", "auto"), op.ref.order)
+        self.mode_solver = p.get("mode_solver", "cpu")
         nodes_xyz = _face_nodes(op, k, f, axis, lo[axis], tol)
         cut = None if nodes_xyz is None else nodes_xyz[..., axes]
         fem = ApertureFEM(
@@ -354,15 +438,29 @@ class VectorPort:
             frequency_tensors=frequency_tensors,
             geometry=cut,
         )
+        checks, edge = [], None
+        if self.verification == "full":
+            checks.append(refine_triangles(fem, op.vertices[ids][:, axes], wall_laws, cut))
+        # A physical port samples both sides even when this case is passive.
+        # An auxiliary guide has its own PML, separate from the domain.
+        self.elements = layout.elements if guide is None else np.unique(k)
+        if self.open_aperture:
+            edge = (fem.mass, _window_edges(op, faces, axes, lo, hi, tol))
+            for name, lower, upper in padded_windows(lo, hi):
+                trial, cells = _window_check(
+                    name, op, k, faces, lower, upper, direction, tol, axes, axis, self.element_order
+                )
+                checks.append(trial)
+                self.elements = np.union1d(self.elements, cells)
         self.geometry_order = op.geometry_order
-        self.elements = np.unique(k)
-        # The backing includes every potential launch face and its PML, even
-        # for a passive port whose launch sheet need not be explicitly meshed.
+        self.mode_unknowns = len(fem.free)
+        self.transverse_unknowns = int(np.searchsorted(fem.free, fem.ne))
+        # Keep the launch section on the same clock when a study changes drives.
         self.backing_elements = layout.elements
         mass = fem.mass
         nodes = 6 * (k[:, None] * op.n + op.ref.faces[f])
         launches = []
-        if excitation:
+        if self.drives:
             shift = self.launch_offset * direction
             for side in (1, -1):
                 lk, lf, lt = _trace(
@@ -396,6 +494,9 @@ class VectorPort:
         config = EigenmodeTrackingConfig.from_value(p.get("tracking_config"))
         controls = {
             "residual_tolerance",
+            "verification_overlap",
+            "beta_drift_tolerance",
+            "edge_fraction_max",
             "extra_candidates",
             "cluster_gap",
             "subspace_margin",
@@ -413,7 +514,7 @@ class VectorPort:
         if unsupported:
             raise ValueError(f"Unsupported DG vector tracking controls: {', '.join(unsupported)}")
         budget = (
-            max(config.max_solves, len(frequencies))
+            max(config.max_solves, len(frequencies) * (1 + len(checks)))
             if p.get("tracking_config") is None
             else config.max_solves
         )
@@ -428,11 +529,22 @@ class VectorPort:
         selection = np.array(self.indices) - 1
         ntrack = self.indices[-1]
         count = min(ntrack + max(1, config.extra_candidates), len(fem.free) - 1)
+        if self.mode_solver == "cuda":
+            from .cuda_port_modes import DIRECT_LIMIT, mode_capacity
+
+            count = min(count, mode_capacity(self.transverse_unknowns))
+            self.mode_algorithm = (
+                "transverse-direct"
+                if self.transverse_unknowns <= DIRECT_LIMIT
+                else "transverse-refined-arnoldi"
+            )
+        else:
+            self.mode_algorithm = "dense" if self.mode_unknowns < max(90, count + 4) else "arpack"
         if count < ntrack:
             raise ValueError("Refine the aperture mesh for the requested mode count")
         # Include neighbouring modes before basis selection, even for a one-mode port.
         previous = None
-        rows, drives, beta, impedance, overlap, valid = [], [], [], [], [], []
+        rows, sheets, beta, impedance, overlap, valid = [], [], [], [], [], []
         line_impedances = []
         self.tracking_frequencies = []
         self.diagnostics = []
@@ -451,7 +563,7 @@ class VectorPort:
                     "Vector port exceeded its solve budget; increase tracking_config.max_solves"
                 )
             frame = fem.track(
-                fem.solve(hz, count, config.residual_tolerance),
+                fem.solve(hz, count, config.residual_tolerance, mode_solver=self.mode_solver),
                 last,
                 gap=gap,
                 subspace_margin=config.subspace_margin,
@@ -475,6 +587,11 @@ class VectorPort:
 
         for hz in frequencies:
             previous = frame = track_at(hz, previous)
+            if checks and (fields_only or hz in freq):
+                solves += len(checks)
+                if solves > budget:
+                    raise ValueError("Full port verification exceeded tracking_config.max_solves")
+                self.checks.append(verify_frame(checks, frame, config, selection, self.mode_solver, edge))
             volts = fem.terminal_voltages(frame)
             calibrated = np.isfinite(volts) & (abs(volts) > 0)
             volts[~calibrated] = np.nan
@@ -493,6 +610,11 @@ class VectorPort:
             norm /= np.linalg.norm(E.reshape(width, -1), axis=1)
             frame.transform[:, :width] /= norm[None, :]
             if fields_only or hz in freq:
+                # Both the field export and the projected waves report power
+                # only for channels that passed every requested check.
+                power_valid = power[selection]
+                if checks:
+                    power_valid &= self.checks[-1]["passed"]
                 self.diagnostics.append(
                     dict(
                         native_beta_rad_per_m=frame.beta,
@@ -527,7 +649,7 @@ class VectorPort:
                 e[..., axis] = frame.longitudinal_e[selection, ..., 0] / norm[:, None, None]
                 h[..., axis] = frame.longitudinal_h[selection, ..., 0] / norm[:, None, None]
                 self.field_samples.append(
-                    (hz, frame.beta[selection], frame.overlap[selection], power[selection], e, h)
+                    (hz, frame.beta[selection], frame.overlap[selection], power_valid, e, h)
                 )
                 continue
             if hz in freq:
@@ -539,16 +661,16 @@ class VectorPort:
                 beta.append(frame.beta[selection])
                 overlap.append(frame.overlap[selection])
                 impedance.append(z[selection])
-                valid.append(power[selection])
+                valid.append(power_valid)
                 for m in selection:
                     for offset, weights in ((0, dual_h[m]), (3, sign * dual_e[m])):
                         rows.append(
                             _row(nodes[:, :, None] + offset + axes, mass @ weights, state.size)
                         )
-            if excitation:
-                m = self.driven_index - 1
+            for drive in self.drives:
+                m = drive.mode - 1
                 e, h = _launch_channel(frame, E, H, m, self.launch_offset)
-                drives.append(_sheet_lift(op, axes, direction, sign, launches, e, h, rhs.size))
+                sheets.append(_sheet_lift(op, axes, direction, sign, launches, e, h, rhs.size))
         if fields_only:
             return
         self.beta, self.impedance, self.overlap, self.power_valid = (
@@ -559,16 +681,39 @@ class VectorPort:
         self.coeff = coeff.reshape(len(freq), len(selection), 2, -1)
         self.projection = _Projection(backend, state, basis, iterations)
         self.lifts = []
-        if drives:
-            basis, coeff = _factor_rows(drives)
+        if sheets:
+            basis, coeff = _factor_rows(sheets)
             self.time = dt * np.arange(iterations)
-            samples = np.array([self.waveform(t) for t in self.time])
-            for row, drive_samples in zip(basis, _drive_signals(samples, dt, frequencies, coeff)):
+            samples = base_samples(self.drives, band, dt, iterations, waveforms)
+            if any(d.plot_waveform for d in self.drives):
+                self.plot_samples = samples
+            signals = _drive_signals(samples, dt, frequencies, coeff, self.drives)
+            for row, drive_samples in zip(basis, signals):
                 self.lifts.append((_lift(backend, rhs, row), drive_samples))
 
+    def write_termination(self, group):
+        group.attrs["Termination"] = "Domain boundary"
+        if self.virtual_guide is not None:
+            guide = self.virtual_guide
+            group.attrs.update(
+                Termination="Matched",
+                AxialSpacing_m=guide.spacing,
+                LengthCells=guide.length,
+                PMLCells=guide.pml,
+                SourceClearanceCells=guide.clearance,
+            )
+        group.attrs["PMLThickness_m"] = self.pml.thickness.max()
+        if self.pml.thickness.any():
+            self.pml.profile.write(group.create_group("pml"))
+
     def write_diagnostics(self, group):
+        write_verification(group, self)
         group.attrs.update(
             CrossSectionFEMOrder=self.element_order,
+            CrossSectionModeSolver=self.mode_solver,
+            CrossSectionModeAlgorithm=self.mode_algorithm,
+            CrossSectionUnknowns=self.mode_unknowns,
+            CrossSectionTransverseUnknowns=self.transverse_unknowns,
             CrossSectionGeometryOrder=self.geometry_order,
             CrossSectionElement=f"Nedelec-{self.element_order} / P{self.element_order}",
         )

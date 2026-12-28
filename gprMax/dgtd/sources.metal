@@ -105,3 +105,21 @@ kernel void dgtd_tfsf_lift(device const int *ids, device const float *values,
 {
     rhs[ids[i]] += values[i];
 }
+
+// Interpolate the independent real aperture signals and lift straight into
+// the physical rows of the current tier. Each destination occurs only once.
+kernel void planar_port(device const int *ids, device const float *basis,
+                        device const float *signals, device float *rhs,
+                        constant int &width, constant int &rank, constant int &samples,
+                        constant int &index, constant float &fraction,
+                        uint i [[thread_position_in_grid]])
+{
+    int first = index * rank, next = min(index + 1, samples - 1) * rank;
+    float sum = 0.0f;
+    for (int j = 0; j < rank; ++j) {
+        float a = signals[first + j];
+        float drive = a + fraction * (signals[next + j] - a);
+        sum += basis[j * width + i] * drive;
+    }
+    rhs[ids[i]] += sum;
+}

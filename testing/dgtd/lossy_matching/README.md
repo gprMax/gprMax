@@ -148,7 +148,7 @@ the following checks offline.
    3 mm and 0.01 S/m also enters the finite-box linearization.
 4. [Run a closed PEC cavity](results/angular_stability.csv) for
    50,000 host steps per profile and Whitney control, 37 runs in all.
-   The four-cell insert contains 48 P2 tetrahedra, with two host cells
+   The four-cell subgrid contains 48 P2 tetrahedra, with two host cells
    per Kuhn cube. This coarser mesh tests decay separately. Sample the
    positive field energy every 50 steps and compare the final and first
    tenths of the source-free interval. The largest total peak ratio

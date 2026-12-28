@@ -1,0 +1,174 @@
+"""Coherent excitation on one aperture and independently normalized channel outputs."""
+
+import csv
+from importlib.util import find_spec
+from types import SimpleNamespace
+
+import h5py
+import numpy as np
+import pytest
+
+import gprMax as g
+from gprMax.dgtd.backends import OpenMP
+from gprMax.dgtd.modal_drives import drive_signals, group_drives
+from gprMax.dgtd.native_ports import NativePorts
+from tests.dgtd.test_dgtd_vector_modes import _second_mode_guide
+
+
+def _drives(name, dt, plot=False):
+    return [
+        g.EigenmodeExcitation(port=1, mode=1, waveform=name, amplitude=0.4),
+        g.EigenmodeExcitation(
+            port=1,
+            mode=2,
+            waveform=name,
+            power=0.49,
+            phase_deg=90,
+            delay_s=2.5 * dt,
+            plot_waveform=plot,
+        ),
+    ]
+
+
+def test_modal_drives_validate_channels_and_apply_true_delay():
+    dt = 1 / 1024
+    commands = _drives("pulse", dt)
+    drives = group_drives(commands)[1]
+    with pytest.raises(ValueError, match="port 1, mode 1"):
+        group_drives([commands[0], *commands])
+    with pytest.raises(ValueError, match="base waveform"):
+        group_drives([commands[0], g.EigenmodeExcitation(port=1, mode=2)])
+    with pytest.raises(ValueError, match="amplitude or power"):
+        group_drives([g.EigenmodeExcitation(port=1, mode=2, power=1, amplitude=1)])
+    # Analytically shift a well-contained narrowband pulse by half a sample
+    # beyond two time steps. Linear interpolation would attenuate the carrier.
+    t = dt * np.arange(1024) - 0.4
+    phase = 2 * np.pi * 181
+    pulse = np.exp(-400 * t**2) * np.cos(phase * t)
+    delayed = t - 2.5 * dt
+    expected = 0.4 * pulse - 0.7 * np.exp(-400 * delayed**2) * np.sin(phase * delayed)
+    signal = next(drive_signals(pulse, dt, [181], np.ones((2, 1)), drives))
+    np.testing.assert_allclose(signal, expected, atol=1e-13)
+
+
+@pytest.mark.parametrize("virtual", (False, True))
+def test_vector_lift_superposition_and_active_s(tmp_path, virtual):
+    op, objects, *_ = _second_mode_guide(virtual)
+    freq = 14.5e9
+    dt, steps = 1 / (16 * freq), 128
+    band = g.EigenmodeBand(id="band", fmin=freq, fmax=freq, points=1)
+    tone = SimpleNamespace(freq=freq, calculate_value=lambda t, dt: np.cos(2 * np.pi * freq * t))
+    state, rhs = np.zeros(op.size), np.zeros(op.size)
+    drives = _drives("tone", dt, plot=True)
+
+    def build(selected):
+        ports = NativePorts(
+            [band, *objects, *selected],
+            op,
+            OpenMP(1),
+            state,
+            rhs,
+            dt,
+            steps,
+            {"tone": tone},
+            integration_dt=op.dt_limit,
+        )
+        response = []
+        for time in dt * np.array([10.5, 25, 47.25]):
+            rhs.fill(0)
+            ports.stage(time)
+            response.append(rhs.copy())
+        return ports, np.array(response)
+
+    _, first = build(drives[:1])
+    _, second = build(drives[1:])
+    ports, combined = build(drives)
+    assert len(ports.modal) == 1 and np.linalg.norm(first) > 0 and np.linalg.norm(second) > 0
+    np.testing.assert_allclose(
+        combined, first + second, rtol=1e-9, atol=1e-10 * abs(combined).max()
+    )
+    # Independent voltage and current coefficients check each denominator.
+    a = np.array([[2 + 3j], [4 - 1j]])
+    b = np.array([[-1 + 2j], [3 + 1j]])
+    port = ports.modal[0]
+    port.spectra = lambda *_: (a + b, a - b, a, b, np.ones_like(a, bool), port.impedance)
+    with h5py.File(tmp_path / "run.h5", "w") as f:
+        ports.write_hdf5(f, output_prefix=tmp_path / "run")
+        output = f["eigenmode_ports/port1"]
+        assert output.attrs["ResponseType"] == "driven"
+        assert "S" not in output and "ExcitationMode" not in output.attrs
+        np.testing.assert_array_equal(output.attrs["ExcitationModes"], [1, 2])
+        np.testing.assert_allclose(output.attrs["DriveAmplitudes"], [0.4, 0.7])
+        np.testing.assert_allclose(output.attrs["DriveDelays"], [0, 2.5 * dt])
+        np.testing.assert_allclose(output.attrs["DrivePhasesDegrees"], [0, 90])
+        np.testing.assert_allclose(output["active_S"][:], b / a)
+        assert output["active_S_driven"][:].all()
+        assert output["coefficient_valid_active_S"][:].all()
+        assert not output["power_wave_valid_active_S"][:].any()
+    with (tmp_path / "run_active_sparameters.csv").open() as f:
+        rows = list(csv.DictReader(f))
+    assert [r["mode"] for r in rows] == ["1", "2"]
+    np.testing.assert_allclose([float(r["active_S_real"]) for r in rows], (b / a).real[:, 0])
+    assert [p.name for p in tmp_path.glob("*.png")] == ["run_EigenmodeExcitation_Port1_Mode2.png"]
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
+@pytest.mark.parametrize("mixed_cuda", [False, pytest.param(True, marks=pytest.mark.gpu)])
+def test_planar_transient_superposition(tmp_path, mixed_cuda, request):
+    def run(name, drives):
+        accelerated = mixed_cuda and len(drives) > 1
+        gpu = [request.getfixturevalue("gpu_device")] if accelerated else None
+        scene = g.Scene()
+        scene.add(g.OMPThreads(n=1))
+        scene.add(g.DomainMode(mode="TE"))
+        scene.add(g.TimeWindow(time=4e-9))
+        domain = g.DGTDDomain(p1=(0, 0, 0), p2=(0.42, 0.2, np.inf))
+        scene.add(domain)
+        domain.add(g.DGTDMesh(max_frequency=1.5e9, geometry_order=1, preset="coarse"))
+        domain.add(g.DGTDSolver(field_order=1, precision="mixed" if accelerated else "native"))
+        domain.add(g.EigenmodeBand(id="band", fmin=1e9, fmax=1e9, points=1))
+        domain.add(g.Waveform(wave_type="sine", amp=1, freq=1e9, id="tone"))
+        depth = 0.08
+        domain.add(g.PMLThickness(thickness_m=(depth, 0, 0, 0, 0, 0)))
+        domain.add(
+            g.EigenmodePort(
+                port=1,
+                p1=(0.21, 0, np.inf),
+                p2=(0.21, 0.2, np.inf),
+                direction="+",
+                modes=3,
+                matched=False,
+                launch_offset=0.4 * depth,
+            )
+        )
+        domain.add(g.Rx(p1=(0.31, 0.055, np.inf), outputs=["Hz"]))
+        for drive in drives:
+            domain.add(drive)
+        g.run(
+            scenes=[scene],
+            gpu=gpu,
+            outputfile=tmp_path / name,
+            hide_progress_bars=True,
+            log_level=40,
+        )
+        with h5py.File(tmp_path / f"{name}.h5", "r") as f:
+            port = f["eigenmode_ports/port1"]
+            if len(drives) == 1:
+                assert (tmp_path / f"{name}_sparameters.csv").is_file()
+                assert "S" in port and "active_S" not in port
+            else:
+                np.testing.assert_array_equal(port["active_S_driven"][:].ravel(), [1, 1, 0])
+                assert np.isnan(port["active_S"][2, 0])
+                assert not port["coefficient_valid_active_S"][2, 0]
+            return f["rxs/rx1/Hz"][:], port["incident"][:], port["outgoing"][:]
+
+    drives = _drives("tone", 5e-12)
+    left, right = run("left", drives[:1]), run("right", drives[1:])
+    both = run("both", drives)
+    for a, b, ab in zip(left, right, both):
+        assert np.linalg.norm(a) > 0 and np.linalg.norm(b) > 0
+        if mixed_cuda:
+            assert np.linalg.norm(ab - a - b) / np.linalg.norm(ab) < 5e-5
+        else:
+            np.testing.assert_allclose(ab, a + b, atol=1e-11 * abs(ab).max(), rtol=1e-10)

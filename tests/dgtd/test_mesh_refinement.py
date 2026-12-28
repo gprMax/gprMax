@@ -319,7 +319,7 @@ def test_fixed_geometry_runs_one_pilot_and_resets_fields(tmp_path, monkeypatch, 
 
 
 def test_reject_unresolved_inset_band(tmp_path):
-    from testing.dgtd.mesh_refinement.inset import metrics
+    from examples.dgtd.mesh_refinement.inset import metrics
 
     with h5py.File(tmp_path / "port.h5", "w") as h:
         port = h.create_group("ports/input")
@@ -335,7 +335,7 @@ def test_reject_unresolved_inset_band(tmp_path):
 
 
 def test_inset_port_reflection():
-    from testing.dgtd.mesh_refinement.inset import spectrum
+    from examples.dgtd.mesh_refinement.inset import spectrum
 
     t = np.arange(64) * 1e-12
     v = np.zeros_like(t)
@@ -348,8 +348,8 @@ def test_inset_port_reflection():
 
 
 def test_inset_baseline_and_refined_share_physical_model():
-    from testing.dgtd.mesh_refinement.inset import build_scene
-    from testing.dgtd.mesh_refinement.plot import RESULTS, near_slots
+    from examples.dgtd.mesh_refinement.inset import build_scene
+    from examples.dgtd.mesh_refinement.plot import RESULTS, near_slots
 
     base = build_scene().dgtd_domain
     refined = build_scene(mesh_refinement=True).dgtd_domain
@@ -365,7 +365,7 @@ def test_inset_baseline_and_refined_share_physical_model():
 
 
 def test_inset_refinement_improves_complex_reflection_against_both_references():
-    from testing.dgtd.mesh_refinement.plot import RESULTS, reference_traces
+    from examples.dgtd.mesh_refinement.plot import RESULTS, reference_traces
 
     with np.load(RESULTS / "comparison.npz") as plotted:
         for trace in reference_traces():

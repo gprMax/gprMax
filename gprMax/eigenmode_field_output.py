@@ -51,6 +51,7 @@ def write_eigenmode_fields(path, grid, ports=()):
                 resolved_anchor_policy=owner.resolved_anchor_policy,
                 tracking=owner.tracking,
                 verification=owner.verification,
+                mode_solver=getattr(owner, "aperture_solver", "cpu"),
             )
             group["frequencies"] = monitor.anchor_frequencies
             group["mode_indices"] = monitor.mode_indices

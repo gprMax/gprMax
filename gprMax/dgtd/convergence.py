@@ -1,10 +1,19 @@
 """Joint field-energy and complex DFT stopping criterion for a standalone DG solve."""
 
+from math import isfinite
+
 import numpy as np
 
+from ..convergence import TransientMonitor
+from .rk4 import RK_C
 
-def _drive_end(ports, waves, times, tolerance):
+
+def _drive_end(ports, waves, times, tolerance, dipoles=(), *, ab_startup=None):
     """Latest significant prescribed sample, including propagation across the TF/SF box."""
+    def inactive(wave):
+        # A disabled study drive keeps its original gate and a zero gain.
+        return wave is None or getattr(wave, "amp", 1.0) == 0
+
     def last(times, values):
         envelope = np.abs(values)
         if not np.isfinite(envelope).all():
@@ -12,33 +21,111 @@ def _drive_end(ports, waves, times, tolerance):
         active = np.flatnonzero(envelope > tolerance * envelope.max(initial=0))
         return times[active[-1]] if active.size else 0.0
 
+    def applied(h, stage, interval, *, startup_endpoint=False):
+        """End of the last significant fine interval, including RK startup."""
+        if len(times) < 2:
+            return 0.0
+        ticks = round(times[1] / h)
+        index = 0
+        peak = finish = 0.0
+        # Match standalone._advance and its CUDA graph table exactly. Each
+        # output resets the time origin, then the fine loop accumulates h.
+        for time in times[:-1]:
+            for _ in range(ticks):
+                if ab_startup is None or index < ab_startup:
+                    value = max(abs(stage(time + c * h)) for c in RK_C)
+                    if startup_endpoint and ab_startup is not None:
+                        # ABStepper projects a hard gap after each RK tick.
+                        # Its final startup endpoint need not be recorded.
+                        value = max(value, abs(interval(time, h)))
+                else:
+                    value = abs(interval(time, h))
+                if not isfinite(value):
+                    raise ValueError("Nonfinite DGTD drive in convergence check")
+                time += h
+                index += 1
+                # A new peak always replaces the last significant interval.
+                # No history of all the fine drive samples is needed.
+                peak = max(peak, value)
+                if value > tolerance * peak:
+                    finish = time
+        return finish
+
+    def terminal_end(port):
+        if inactive(port.drive):
+            return 0.0
+        if np.isfinite(port.stop):
+            return port.stop
+        h = port.integration_dt
+        if port.R:
+            driven = applied(h, port.stage_drive, port.interval_drive)
+            return max(driven, last(times, [port.voltage(t) for t in times]))
+
+        # Hard gaps impose voltage and slope at RK stages, then only
+        # the endpoint voltage in the AB recurrence.
+        def stage(t):
+            return max(abs(port.voltage(t)), h * abs(port.voltage_rate(t)))
+
+        driven = applied(h, stage, lambda t, dt: port.voltage(t + dt), startup_endpoint=True)
+        return max(driven, last(times, [stage(t) for t in times]))
+
+    def network_end(port):
+        if inactive(port.wave):
+            return 0.0
+        if np.isfinite(port.stop):
+            return port.stop
+
+        def stage(t):
+            return max(abs(port.source(t)), port.h * abs(port.source_rate(t)))
+
+        def interval(t, dt):
+            voltage, rate = port.interval_drive(t, dt)
+            return max(abs(voltage), dt * abs(rate))
+
+        driven = applied(port.h, stage, interval)
+        if port.output:
+            # Recorded network currents also see the instantaneous slope.
+            driven = max(driven, last(times, [stage(t) for t in times]))
+        return driven
+
     end = 0.0
     for port in ports.modal:
         for _, values in port.lifts:
             end = max(end, last(port.time, values))
-    for port, drive in ([(p, p.voltage) for p in ports.lumped] +
-                        [(p, p.source) for p in ports.networks if p.wave]):
-        # Respect explicitly gated drives, including pulses between output samples.
-        if np.isfinite(port.stop):
-            end = max(end, port.stop)
-        else:
-            end = max(end, last(times, [drive(t) for t in times]))
+    for port in ports.lumped:
+        end = max(end, terminal_end(port))
+    for port in ports.networks:
+        end = max(end, network_end(port))
+    for source in dipoles:
+        if inactive(source.wave):
+            continue
+        if np.isfinite(source.stop):
+            end = max(end, source.stop)
+        elif source.start <= times[-1]:
+            end = max(end, applied(source.dt, source.value, source.drive))
     for wave in waves:
+        if getattr(wave, "profile", None) is not None:
+            end = max(end, wave.profile.drive_end(tolerance))
+            continue
         local = np.arange(len(wave.table)) * wave.dt
         travel = np.dot(wave.hi - wave.lo, abs(wave.direction)) / wave.speed
         end = max(end, last(local, np.where(local <= wave.stop - wave.start, wave.table, 0)) + wave.start + travel)
     return end
 
 
-def _relative_change(norm, previous_norm, difference):
-    # Each channel has its own floor at spectral nulls.
-    scale = np.maximum(norm, previous_norm)
-    floor = np.maximum(1e-12 * scale.max(axis=0), np.finfo(float).tiny)
-    return float(np.max(difference / np.maximum(scale, floor)))
+def _device_current_norms(surface):
+    return (
+        not getattr(surface, "ksir", False)
+        and not getattr(getattr(surface, "images", None), "active", False)
+        and hasattr(getattr(surface, "total", None), "norms")
+    )
 
 
-class ConvergenceMonitor:
-    def __init__(self, spec, op, backend, ports, waves, ntff, probes, dt, steps):
+class ConvergenceMonitor(TransientMonitor):
+
+    def __init__(
+        self, spec, op, backend, ports, waves, ntff, probes, dt, steps, dipoles=(), *, ab_startup=None
+    ):
         self.spec, self.dt = spec, dt
         self.surfaces = list(ntff.monitors.values())
         self.modal = ports.modal
@@ -64,8 +151,18 @@ class ConvergenceMonitor:
         interval = spec.interval or 1 / positive.min()
         self.stride = max(1, int(np.ceil(interval / dt)))
         times = np.arange(steps) * dt
-        self.eligible = max(spec.min_time, max(probes.snapshots, default=0) * dt,
-                            _drive_end(ports, waves, times, 0.1 * min(spec.dft_tolerance, np.sqrt(spec.energy_tolerance))))
+        tolerance = 0.1 * min(spec.dft_tolerance, np.sqrt(spec.energy_tolerance))
+        # Direct retarded-time outputs need a full history across the box.
+        minimum = max(
+            (observer.minimum_samples for observer in getattr(ntff, "time_monitors", ())),
+            default=1,
+        )
+        self.eligible = max(
+            spec.min_time,
+            (minimum - 1) * dt,
+            max(probes.snapshots, default=0) * dt,
+            _drive_end(ports, waves, times, tolerance, dipoles, ab_startup=ab_startup),
+        )
         self.mass = op.ref.mass
         det = np.abs(np.linalg.det(op.xyz[:, 1:] - op.xyz[:, :1]))
         self.curved = getattr(op, "curved", None)
@@ -155,53 +252,28 @@ class ConvergenceMonitor:
                 self.accumulated[key] = self.accumulated.get(key, 0) + block
                 yield key, self.accumulated[key][..., None]
         for i, surface in enumerate(self.surfaces):
-            if hasattr(getattr(surface, "total", None), "norms"):
+            if getattr(surface, "ksir", False):
+                from .ksir import trace_phasors
+
+                # KSIR uses both traces independently, including normal field
+                # components that are absent from equivalent surface currents.
+                weight = np.sqrt(surface.area)[None, :]
+                for name, values in zip(("field", "derivative"), trace_phasors(surface)):
+                    for component in range(6):
+                        yield ("surface", i, name, component), (
+                            values[..., component] * weight
+                        )[:, None, :]
+                continue
+            if _device_current_norms(surface):
                 continue
             currents = surface.currents()
             w = np.sqrt(currents.area_weights)[:, None]
             for name, values in (("J", currents.electric_current), ("M", currents.magnetic_current)):
                 yield ("surface", i, name), (values * w).reshape(len(values), 1, -1)
 
-    def check(self, i, fields):
-        energy = self.energy(fields)
-        self.peak_energy = max(self.peak_energy, energy)
-        residual = energy / self.peak_energy if self.peak_energy else 1.0
-        change, excited = 0.0, False
-        for key, current in self.spectra(i):
-            old = self.previous.get(key)
-            norm = np.linalg.norm(current, axis=-1)
-            excited |= bool(norm.any())
-            if old is None:
-                change = np.inf
-            else:
-                delta = np.linalg.norm(current - old, axis=-1)
-                change = max(change, _relative_change(norm, np.linalg.norm(old, axis=-1), delta))
-            if not np.isfinite(current).all() or not np.isfinite(energy):
-                raise FloatingPointError("Nonfinite DGTD field or spectrum during convergence check")
-            self.previous[key] = current
+    def device_norms(self):
+        """Read reduced surface norms instead of downloading each CUDA phasor."""
         for surface in self.surfaces:
-            if hasattr(getattr(surface, "total", None), "norms"):
+            if _device_current_norms(surface):
                 norms, first = surface.total.norms(surface)
-                norm, old_norm, delta = norms.transpose(2, 0, 1)
-                excited |= bool(norm.any())
-                if first:
-                    change = np.inf
-                else:
-                    change = max(change, _relative_change(norm, old_norm, delta))
-        if not np.isfinite(energy):
-            raise FloatingPointError("Nonfinite DGTD field or spectrum during convergence check")
-        passed = (self.start * self.dt >= self.eligible and excited and self.peak_energy > 0
-                  and residual <= self.spec.energy_tolerance and change <= self.spec.dft_tolerance)
-        self.streak = self.streak + 1 if passed else 0
-        self.history.append((i * self.dt, energy, residual, change, self.streak))
-        self.start = i
-        return self.streak >= self.spec.consecutive
-
-    def write(self, group, steps, count, converged):
-        group.attrs.update(reason="converged" if converged else "time_window", requested_samples=steps,
-                           completed_samples=count, eligible_after_s=self.eligible,
-                           check_interval_s=self.stride * self.dt, consecutive=self.spec.consecutive,
-                           energy_tolerance=self.spec.energy_tolerance, dft_tolerance=self.spec.dft_tolerance)
-        group["frequencies_Hz"] = self.frequencies
-        for j, name in enumerate(("time_s", "field_energy_J", "relative_energy", "relative_dft_change", "consecutive_passes")):
-            group[name] = np.asarray([row[j] for row in self.history])
+                yield (*norms.transpose(2, 0, 1), first)

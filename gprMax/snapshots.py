@@ -235,6 +235,7 @@ class Snapshot(Generic[GridType]):
 
         # Create arrays to hold the field data for snapshot
         self.snapfields = {}
+        self.impedance_fields = {}
 
     @property
     def grid(self) -> GridType:
@@ -381,6 +382,10 @@ class Snapshot(Generic[GridType]):
             G: FDTDGrid class describing a grid in a model.
         """
 
+        if self.impedance_fields:
+            from .impedance_outputs import collocate_split_fields
+
+            collocate_split_fields(self)
         if self.fileext == ".vtkhdf":
             self.write_vtk(pbar)
         elif self.fileext == ".h5":
@@ -397,6 +402,10 @@ class Snapshot(Generic[GridType]):
         spacing = self.grid_view.step * self.grid.dl
 
         with VtkImageData(self.filename, self.grid_view.size, origin, spacing) as f:
+            if self.impedance_fields:
+                from .impedance_outputs import write_snapshot_fields
+
+                write_snapshot_fields(f.file_handler, self)
             for key in ["Ex", "Ey", "Ez", "Hx", "Hy", "Hz"]:
                 if self.outputs[key]:
                     f.add_cell_data(key, self.snapfields[key])
@@ -421,6 +430,10 @@ class Snapshot(Generic[GridType]):
             # compatibility with existing snapshot readers.
             f.attrs["time"] = self.electric_time
             f.attrs["magnetic_time"] = self.magnetic_time
+            if self.impedance_fields:
+                from .impedance_outputs import write_snapshot_fields
+
+                write_snapshot_fields(f, self)
 
             for key in ["Ex", "Ey", "Ez", "Hx", "Hy", "Hz"]:
                 if self.outputs[key]:

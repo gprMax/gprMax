@@ -13,8 +13,8 @@ import numpy as np
 from scipy.constants import c
 
 from gprMax.dgtd import STANDALONE_INTEGRATORS, SUBGRID_INTEGRATORS
-from testing.dgtd.coaxial_monopole.spectra import BAND, db, load
-from testing.dgtd.pec_sphere import sampling
+from examples.dgtd.coaxial_monopole.spectra import BAND, db, load
+from examples.dgtd.pec_sphere import sampling
 
 CASES = ("sphere", "line", "monopole", "horn", "patch")
 
@@ -114,7 +114,7 @@ def _coax(path, case, result):
 
 
 def _horn(path, result):
-    from testing.dgtd.horn.spectra import gprmax_results
+    from examples.dgtd.horn.spectra import gprmax_results
 
     run = gprmax_results(path)
     np.testing.assert_allclose(run["port_f"], np.linspace(8e9, 12e9, 41))
@@ -126,7 +126,7 @@ def _horn(path, result):
 
 
 def _patch(path, result):
-    from testing.dgtd.microstrip_patch.plot import S_HZ, read_run
+    from examples.dgtd.microstrip_patch.plot import S_HZ, read_run
 
     spectrum, _, cuts = read_run(path)
     result["peak_s11_db"] = float(db(spectrum).max())

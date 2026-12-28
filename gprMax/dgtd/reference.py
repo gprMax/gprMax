@@ -1,9 +1,11 @@
-"""Nodal P1–P4 simplex operators with analytically integrated mass matrices."""
+"""Nodal simplex operators with analytically integrated mass matrices."""
 
 from itertools import combinations_with_replacement
 from math import factorial, prod
 
 import numpy as np
+
+from . import MAX_FIELD_ORDER
 
 
 def multiindices(order, dim):
@@ -40,6 +42,9 @@ class Simplex:
 
 class ReferenceTet(Simplex):
     def __init__(self, order):
+        # C and CUDA local scratch arrays are bounded at this order.
+        if not 1 <= order <= MAX_FIELD_ORDER:
+            raise ValueError(f"DGTD tetrahedral order must be in [1, {MAX_FIELD_ORDER}]")
         super().__init__(order, 3)
         self.triangle = Simplex(order, 2)
         self.faces = np.array(

@@ -71,7 +71,7 @@ def _create_sample_dataset(group, name, samples):
     return dataset
 
 
-def _write_source_excitation(group, source, grid):
+def _write_source_excitation(group, source, grid, *, iterations=None):
     """Write the exact scalar excitation history consumed by a local source.
 
     The time offset refers to the physical Yee time of sample zero. Source
@@ -81,7 +81,8 @@ def _write_source_excitation(group, source, grid):
     """
 
     source_type = type(source).__name__
-    iterations = int(grid.iterations)
+    if iterations is None:
+        iterations = int(grid.iterations)
     dt = float(grid.dt)
     excitation = group.create_group("excitation")
     excitation.attrs["SchemaVersion"] = SOURCE_EXCITATION_SCHEMA_VERSION
@@ -220,25 +221,26 @@ def _receiver_time_offset(component, dt):
 
 
 def store_outputs(G: FDTDGrid, iteration: int):
-    """Stores field component values for every receiver and transmission line.
+    """Record field and loop-current samples and transmission-line totals.
 
     Args:
-        G: FDTDGrid class describing a grid in a model.
+        G: Main grid or subgrid owning the receivers.
+        iteration: Sample index on this grid's time axis.
     """
 
-    # Assign iteration and fields to local variables
-    Ex, Ey, Ez, Hx, Hy, Hz = G.Ex, G.Ey, G.Ez, G.Hx, G.Hy, G.Hz
-
     for rx in G.rxs:
-        for output in rx.outputs:
-            # Store electric or magnetic field components
-            if "I" not in output:
-                field = locals()[output]
-                rx.outputs[output][iteration] = field[rx.xcoord, rx.ycoord, rx.zcoord]
-            # Store current component
+        if not rx.outputs:
+            continue
+
+        # All channels share the same grid-local indices, which may change between runs.
+        coord = rx.coord
+        x, y, z = coord[0], coord[1], coord[2]
+        for name, history in rx.outputs.items():
+            calculate_current = _CURRENT_FUNCTIONS.get(name)
+            if calculate_current is None:
+                history[iteration] = getattr(G, name)[x, y, z]
             else:
-                func = globals()[output]
-                rx.outputs[output][iteration] = func(rx.xcoord, rx.ycoord, rx.zcoord, Hx, Hy, Hz, G)
+                history[iteration] = calculate_current(x, y, z, G.Hx, G.Hy, G.Hz, G)
 
     for tl in G.transmissionlines:
         tl.Vtotal[iteration] = tl.voltage[tl.antpos]
@@ -257,7 +259,10 @@ def write_hdf5_outputfile(outputfile: Path, title: str, model: Model):
     with h5py.File(outputfile, "w") as f:
         f.attrs["gprMax"] = __version__
         f.attrs["Title"] = title
-        f.attrs["Iterations"] = model.iterations
+        if getattr(model, "time_loop_seconds", None) is not None:
+            f.attrs["time_loop_seconds"] = model.time_loop_seconds
+        if getattr(model.G, "convergence", None) is None:
+            f.attrs["Iterations"] = model.iterations
         f.attrs["srcsteps"] = model.srcsteps
         f.attrs["rxsteps"] = model.rxsteps
         write_hd5_data(f, model.G)
@@ -311,6 +316,10 @@ def _write_surface_impedance_metadata(basegrp, grid) -> None:
     parent.attrs["FDTDTimeStep"] = float(grid.dt)
 
     system = getattr(grid, "impedance_surfaces", None)
+    split = getattr(system, "split", None)
+    parent.attrs["SheetFaceCount"] = len(getattr(grid, "impedance_sheets", {}))
+    parent.attrs["ExtraElectricSamples"] = split.extra_e.size if split is not None else 0
+    parent.attrs["ExtraMagneticSamples"] = split.extra_h.size if split is not None else 0
     used_ids = set(getattr(system, "model_ids", ()))
     for index, model in enumerate(models.values(), start=1):
         group = parent.create_group(f"model{index}")
@@ -391,6 +400,19 @@ def write_hd5_data(basegrp, grid: FDTDGrid, is_subgrid: bool = False):
     basegrp.attrs["nx_ny_nz"] = (grid.nx, grid.ny, grid.nz)
     basegrp.attrs["dx_dy_dz"] = (grid.dx, grid.dy, grid.dz)
     basegrp.attrs["dt"] = grid.dt
+    # A reused grid keeps its original allocation and requested time window.
+    # Only the completed prefix belongs to this run, even when a previous
+    # shot left nonzero data in the remainder of the receiver arrays.
+    convergence = getattr(grid, "convergence", None)
+    count = None
+    if convergence is not None:
+        count = grid.completed_iterations
+        if not 1 <= count <= grid.iterations:
+            raise ValueError("FDTD completed sample count is outside its requested time window")
+        basegrp.attrs["Iterations"] = count
+        convergence.write(
+            basegrp.create_group("convergence"), grid.iterations, count, convergence.converged
+        )
     basegrp.attrs["SourceExcitationSchemaVersion"] = SOURCE_EXCITATION_SCHEMA_VERSION
     basegrp.attrs["ReceiverTimingSchemaVersion"] = RECEIVER_TIMING_SCHEMA_VERSION
     excited_network_terminals = [
@@ -448,7 +470,15 @@ def write_hd5_data(basegrp, grid: FDTDGrid, is_subgrid: bool = False):
         basegrp.attrs["coupling_mode"] = getattr(grid, "coupling_mode", "refining_hsg")
 
     if getattr(grid, "dgtd_geometry", None) is not None:
-        grid.dgtd_geometry.write_hdf5(basegrp.create_group("dgtd"), grid.dgtd_backend)
+        from .dgtd.patches import owners
+
+        root = basegrp.create_group("dgtd")
+        patches = owners(grid)
+        if len(patches) > 1:
+            root.attrs["patch_count"] = len(patches)
+        for owner in patches:
+            group = root if len(patches) == 1 else root.create_group(owner.dgtd_region.id)
+            owner.dgtd_geometry.write_hdf5(group, owner.dgtd_backend)
 
     # Create group for sources (except transmission lines); add type and positional data attributes
     srclist = (
@@ -468,7 +498,7 @@ def write_hd5_data(basegrp, grid: FDTDGrid, is_subgrid: bool = False):
         grp.attrs["Position"] = _global_position(
             grid, src.xcoord, src.ycoord, src.zcoord, is_subgrid
         )
-        _write_source_excitation(grp, src, grid)
+        _write_source_excitation(grp, src, grid, iterations=count)
 
     # Create group for transmission lines; add positional data, line resistance and
     # line discretisation attributes; write arrays for line voltages and currents
@@ -581,10 +611,14 @@ def write_hd5_data(basegrp, grid: FDTDGrid, is_subgrid: bool = False):
             continue
 
         for output in rx.outputs:
-            dataset = grp.create_dataset(output, data=rx.outputs[output])
+            dataset = grp.create_dataset(output, data=rx.outputs[output][:count])
             dataset.attrs["SampleInterval"] = float(grid.dt)
             dataset.attrs["TimeSampleOffset"] = _receiver_time_offset(output, grid.dt)
             dataset.attrs["Quantity"] = output
+            if output in getattr(rx, "impedance_fields", {}):
+                from .impedance_outputs import write_receiver_fields
+
+                write_receiver_fields(basegrp, grid, rx, dataset, count)
 
     # Managed reusable outputs own their grouped schema. Standalone monitors
     # may write themselves when they are not owned by a grouped writer.
@@ -654,3 +688,6 @@ def Iz(x, y, z, Hx, Hy, Hz, G):
         Iz = G.dx * (Hx[x, y - 1, z] - Hx[x, y, z]) + G.dy * (Hy[x, y, z] - Hy[x - 1, y, z])
 
     return Iz
+
+
+_CURRENT_FUNCTIONS = {"Ix": Ix, "Iy": Iy, "Iz": Iz}

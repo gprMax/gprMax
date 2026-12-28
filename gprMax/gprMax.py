@@ -43,6 +43,7 @@ args_defaults = {
     "geometry_only": False,
     "geometry_fixed": False,
     "allow_underresolved": False,
+    "strict": False,
     "study": None,
     "write_processed": False,
     "show_progress_bars": False,
@@ -90,11 +91,11 @@ help_msg = {
         "(str, opt): Precision (single/double) for the CPU solver. Defaults to single to"
         " preserve memory. Ignored if a GPU solver is used. Refining Yee subgrids force"
         " double. Ratio-one regions and the Yee grid hosting DGTD inherit this setting."
-        " CPU DGTD fields always use double precision."
+        " CPU DGTD fields default to double precision."
     ),
     "gpu_precision": (
         "(str, opt): GPU precision (single by default). CUDA and OpenCL also support"
-        " double for Yee fields. CUDA DGTD fields always use double precision."
+        " double for Yee fields. CUDA DGTD fields default to double precision."
         " Metal requires single precision for Yee and DGTD fields. Ignored on CPU."
     ),
     "subgrid": "(bool, opt): Enable HSG subgrids. Omit for a DGTD subgrid alone.",
@@ -145,6 +146,10 @@ def _existing_input_file(value: str) -> Path:
     return path
 
 
+class _DefaultPrecision(str):
+    """Distinguish an omitted precision from an explicit request for single."""
+
+
 def run(
     scenes=args_defaults["scenes"],
     inputfile=args_defaults["inputfile"],
@@ -156,8 +161,8 @@ def run(
     gpu=args_defaults["gpu"],
     opencl=args_defaults["opencl"],
     metal=args_defaults["metal"],
-    cpu_precision=args_defaults["cpu_precision"],
-    gpu_precision=args_defaults["gpu_precision"],
+    cpu_precision=_DefaultPrecision(args_defaults["cpu_precision"]),
+    gpu_precision=_DefaultPrecision(args_defaults["gpu_precision"]),
     subgrid=args_defaults["subgrid"],
     autotranslate=args_defaults["autotranslate"],
     geometry_only=args_defaults["geometry_only"],
@@ -170,12 +175,16 @@ def run(
     log_file=args_defaults["log_file"],
     log_all_ranks=args_defaults["log_all_ranks"],
     allow_underresolved=args_defaults["allow_underresolved"],
+    strict=args_defaults["strict"],
 ):
     """Entry point for application programming interface (API).
 
     Runs the simulation for the given list of scenes.
 
     Args:
+        strict: if True, reject inactive scene settings on the selected
+            domain. Normally they produce a warning. Automatic numerical
+            settings are reported in either mode.
         scenes: list of complete Scene definitions. A single entry is reused
             for all n runs, equivalently to [scene] * n; it is rebuilt unless
             geometry_fixed=True. A list with multiple entries supplies one
@@ -213,11 +222,15 @@ def run(
             for the CPU solver. Defaults to "single" to preserve memory -
             ignored if a GPU solver is used. Refining Yee subgrids force
             double. Ratio-one regions and the Yee grid hosting DGTD inherit
-            this setting. CPU DGTD fields always use double precision.
+            this setting. CPU DGTD fields default to double precision.
+            For standalone DGTD use DGTDSolver(precision="mixed") to store
+            FP32 fields with FP64 operator arithmetic.
         gpu_precision: optional GPU precision, "single" by default.
             CUDA and OpenCL also support "double" for Yee fields.
-            CUDA DGTD fields always use double precision. Metal requires
-            single precision for Yee and DGTD fields.
+            CUDA DGTD fields default to double precision. Standalone
+            DGTDSolver(precision="mixed") uses FP32 fields with FP64
+            operator arithmetic. Metal requires single precision for
+            Yee and DGTD fields.
             Ignored if the CPU solver is used.
         subgrid: optional boolean to enable HSG subgrids. Omit for a
             DGTD subgrid alone.
@@ -280,9 +293,17 @@ def run(
             "log_file": log_file,
             "log_all_ranks": log_all_ranks,
             "allow_underresolved": allow_underresolved,
+            "strict": strict,
         }
     )
 
+    args._explicit_precision = {}
+    for key in ("cpu_precision", "gpu_precision"):
+        value = getattr(args, key)
+        if isinstance(value, _DefaultPrecision):
+            setattr(args, key, str(value))
+        else:
+            args._explicit_precision[key] = value
     return run_main(args)
 
 
@@ -426,6 +447,10 @@ def run_main(args):
         log_all_ranks=args.log_all_ranks,
     )
     config.sim_config = config.SimulationConfig(args)
+    if getattr(args, "scenes", None):
+        from .scene_settings import prepare_run
+
+        prepare_run(config.sim_config)
 
     # MPI taskfarm running with (OpenMP/CUDA/OpenCL)
     if config.sim_config.args.taskfarm:

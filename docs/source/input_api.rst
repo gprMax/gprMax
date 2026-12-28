@@ -8,6 +8,8 @@ Introduction
 ============
 
 Practical workflows are in :doc:`sources_ports` and :doc:`studies`.
+See :doc:`DGTD_API_reference` for the commands available on triangles
+and tetrahedra, their arguments and placement in a coupled model.
 The entries here describe the model objects and include their output
 contracts; complete HDF5 schemas are in :doc:`output`.
 
@@ -33,12 +35,12 @@ error; use ``averaging=False``. This also applies to optional optimisation
 parameters in the GPR antenna toolbox. No spelling is corrected automatically.
 Use the parameters documented for the particular command or antenna.
 
-Source/receiver positions and output bounds containing ``inf`` are resolved
-against each grid when it is built. The declaration retains its symbolic
-coordinates, so reusing it with a different grid spacing or domain does not
-freeze the first build's resolved position. This refers to independent full
-model builds; ``geometry_fixed`` and study reuse do not change an existing
-grid's discretisation.
+Source and receiver positions and output bounds containing ``inf`` are resolved
+when the grid is built. With MPI domain decomposition, an in-plane ``inf``
+coordinate in a 2D model refers to the full domain, not a rank's local grid.
+The declaration retains its symbolic coordinates, so an independent build
+with a different grid spacing or domain resolves them again. Neither
+``geometry_fixed`` nor study reuse changes an existing grid's discretisation.
 
 ``str(user_object)`` is a readable, hash-command-style diagnostic, not a general
 API-to-input-file exporter. In particular, omitted optional fields do not
@@ -47,7 +49,14 @@ documented command syntax when writing an input file.
 
 .. note::
 
-    In prior versions of gprMax (<4) the input file could be scripted using Python inserted between two commands (`#python:` and `#end_python:`). This feature is now deprecated and will be removed entirely in later versions. Users are encouraged to move to the new Python API. Antenna models can still be inserted between `#python:` and `#end_python:` commands but will need to make a small change to their input file. An example of this is provided in `examples/gpr/antennas/gssi_1500/antenna_like_GSSI_1500_fs.in`. Alternatively a switch to the Python API can be made using the adjacent `examples/gpr/antennas/gssi_1500/antenna_like_GSSI_1500_fs.py` example.
+    Embedded ``#python:`` blocks are deprecated. To build an antenna from
+    toolbox objects, use the Python API as in
+    :download:`antenna_like_GSSI_1500_fs.py <../../examples/gpr/antennas/gssi_1500/antenna_like_GSSI_1500_fs.py>`.
+    The standalone
+    :download:`antenna_like_GSSI_1500_fs.in <../../examples/gpr/antennas/gssi_1500/antenna_like_GSSI_1500_fs.in>`
+    defines the same antenna at 1 mm resolution using native hash commands.
+    The Python model uses a 250 mm domain along y and the hash model uses
+    188 mm. Use equal domain sizes when comparing their receiver traces.
 
 Example
 =======
@@ -82,7 +91,7 @@ The fundamental spatial and temporal discretization steps are denoted as :math:`
 
 The functions have been grouped into six categories:
 
-* **Essential** - required to run any model, such as the domain size and spatial discretization
+* **Essential** - select a domain and a time window
 * **General** - provide further control over the model
 * **Material** - used to introduce different materials into the model
 * **Object construction** - used to build geometric shapes with different constitutive parameters
@@ -91,9 +100,9 @@ The functions have been grouped into six categories:
 
 Essential functions
 ===================
-Most of the functions are optional but there are some essential functions which are necessary in order to construct any model. For example, none of the media and object functions are necessary to run a model. However, without specifying any objects in the model gprMax will simulate free space (air), which on its own, is not particularly useful for GPR modelling. If you have not specified a functions which is essential in order to run a model, for example the size of the model, gprMax will terminate execution and issue an appropriate error message.
-
-The essential functions are:
+A Python scene needs a domain, a time window and enough information to
+determine its spatial resolution. You can set the resolution explicitly
+or let the selected solver infer it from the physical model.
 
 Running model(s)
 ----------------
@@ -108,11 +117,23 @@ exclusion of zero-amplitude passive-source waveforms.
 Creating a model scene
 ----------------------
 .. autoclass:: gprMax.Scene
-    :members: add
+    :members: add, validate
+
+Use ``print(scene.validate())`` for a preview. Its ``settings``,
+``defaults`` and ``ignored`` attributes are available to scripts.
+``run`` warns about automatic and inactive numerical commands and lists
+their effective settings. Set ``strict=True`` in either call to reject
+ignored commands before solving.
 
 Domain
 ------
 .. autoclass:: gprMax.user_objects.cmds_singleuse.Domain
+
+If every command is supported by both solvers, replace ``Domain(p1=size)``
+with ``DGTDDomain(p1=size)``. Keep ``Discretisation`` to preserve the
+physical meaning of cell counts and dipole strengths. See
+:doc:`DGTD_migration` for a runnable comparison and
+:doc:`DGTD_API_reference` for command placement and restrictions.
 
 Domain Mode
 -----------
@@ -133,11 +154,15 @@ Discretisation
 --------------
 .. autoclass:: gprMax.user_objects.cmds_singleuse.Discretisation
 
+In a Python FDTD scene this command is optional when a design band or
+voxel pitch is available. Check the reported grid and refine it for
+small features. Input files using hash commands still need ``#dx_dy_dz``.
+
 Time Window
 -----------
 .. autoclass:: gprMax.user_objects.cmds_singleuse.TimeWindow
 
-A minimal three-dimensional scene contains the three essential model objects:
+This minimal three-dimensional scene sets its spacing explicitly.
 
 .. code-block:: python
 
@@ -147,6 +172,14 @@ A minimal three-dimensional scene contains the three essential model objects:
     scene.add(gprMax.TimeWindow(time=12e-9))
 
     gprMax.run(scenes=[scene], n=1, outputfile='minimal_model')
+
+Convergence stopping
+--------------------
+.. autoclass:: gprMax.Convergence
+
+Add ``scene.add(gprMax.Convergence())`` to a supported standalone transient
+with recorded outputs. See :ref:`shared-convergence` for frequency selection,
+examples, tolerances, device costs and output metadata.
 
 Repeated runs and Scene selection
 =================================
@@ -346,7 +379,9 @@ Surface impedance
 -----------------
 .. autoclass:: gprMax.user_objects.cmds_multiuse.SurfaceImpedance
 
-.. include:: _includes/surface_impedance_parameters.rstinc
+.. include:: impedance_surfaces.rst
+   :start-after: .. begin surface_impedance_parameters
+   :end-before: .. end surface_impedance_parameters
 
 Assign the ID to a closed, cell-occupying geometry object. For model choices,
 fit-band selection, geometry, and supported configurations, see
@@ -532,15 +567,13 @@ Tags are flat rather than hierarchical. Larger groups such as ``head`` can be
 formed later by selecting several leaf tags such as ``brain``, ``eyes``, and
 ``cranial_bone``.
 
-Closed impedance volumes
-------------------------
+Impedance volumes and sheets
+----------------------------
 
 Assign a :class:`gprMax.SurfaceImpedance` ID directly as the ``material_id``
-of a supported ordinary geometry object. No separate conversion object is
-needed. ``SurfaceImpedance`` defines the boundary response; assigning its ID
-to geometry creates an opaque impedance volume. Interior fields are excluded,
-not solved using a bulk conductivity. Even a one-cell-thick volume is opaque,
-not a transmissive sheet.
+of a volume or an opaque sheet. Volume interiors are excluded from the
+field solve. A sheet retains the adjacent cells with independent surface
+currents on both sides.
 
 .. code-block:: python
 
@@ -554,18 +587,20 @@ not a transmissive sheet.
         material_id='metal', averaging='n',
     ))
 
-Use a scalar ``material_id`` and finite-volume geometry that occupies mesh cells. Sheets,
-lines, directional assignments, and dielectric smoothing are unavailable
-for this one-sided opaque boundary. Geometry follows declaration order:
-later objects overwrite earlier ones. The final voxel topology is checked after all cutouts.
-Tags remain optional metadata.
+Use a scalar ``material_id`` on a volume, ``Plate``, zero-thickness
+``Triangle`` or zero-thickness ``CylindricalSector``. Lines, directional
+assignments and dielectric smoothing are unavailable for this boundary.
+Later volumes overwrite bulk cells and later sheets replace coincident
+sheet faces. A sheet coincident with a volume boundary must use the same
+impedance as the volume.
 
 For supported primitives, PEC/PMC contacts, symmetry, 2D extrusion,
 clearance, and import/export limitations, see :doc:`impedance_surfaces`.
-Uniform propagation through PML and virtual-guide apertures has additional
-host-material and coverage requirements in :ref:`sibc-pml`. Infinite
-surface resistance gives exact voxel-face PMC; built-in PMC volume geometry
-retains its legacy reflection-plane limitation.
+At a waveguide end, set ``matched=True`` on the :ref:`eigenmode port
+<virtual-waveguide>` just as for a PEC guide. For physical walls extending
+through the domain PML, see :ref:`sibc-pml`. Infinite surface resistance
+gives exact voxel-face PMC. Built-in PMC volume geometry retains its
+legacy reflection-plane limitation.
 
 The compiled boundary uses the same discrete surface response in FDTD and
 modal solves. The bulk modal operator uses Yee temporal and longitudinal
@@ -746,7 +781,7 @@ fractal box by its ID and must be added after it:
     ))
     scene.add(gprMax.AddGrass(
         p1=(0, 0, 0.10), p2=(0.30, 0.20, 0.10),
-        frac_dim=1.5, limits=(0.01, 0.03), n_blades=100,
+        frac_dim=1.5, limits=(0.12, 0.14), n_blades=100,
         fractal_box_id='ground', seed=1,
     ))
 
@@ -809,6 +844,13 @@ complete ``/ID``, ``/rigidE``, and ``/rigidH`` arrays, those Yee-component
 arrays are authoritative and the option is ignored. Dispersive tissue
 interfaces additionally require ``gprMax.DispersiveAveraging(enabled=True)``.
 Material density and cell-centred geometry tags remain discrete per cell.
+
+In a full geometry export, each nonzero ``/rigidE`` entry fixes an electric
+component. Bit 0 records a volume assignment and bit 1 records an explicitly
+drawn edge or thin face. Keep both bits when copying geometry. Older files
+with a single rigidity flag cannot distinguish these claims at a shared
+sample. Re-export from the original model if a matched aperture or a surface
+impedance contact depends on that distinction.
 
 Source and output functions
 ===========================
@@ -975,28 +1017,50 @@ MATLAB's default fractional bandwidth of 0.5 at -6 dB and starts at the
 -60 dB envelope level; its peak occurs about ``2.781 / freq`` seconds after
 the source start time.
 
-Eigenmode band, ports, excitation, and virtual guides
+Eigenmode band, ports, excitation, and matched guides
 -----------------------------------------------------
 
 .. autoclass:: gprMax.user_objects.cmds_multiuse.EigenmodeBand
 
-.. include:: _includes/eigenmode_band_parameters.rstinc
+.. include:: eigenmode_port.rst
+   :start-after: .. begin eigenmode_band_parameters
+   :end-before: .. end eigenmode_band_parameters
 
 .. autoclass:: gprMax.user_objects.cmds_multiuse.EigenmodePort
 
 .. include:: _includes/eigenmode_port_outputs.rstinc
 
-.. include:: _includes/eigenmode_port_parameters.rstinc
+.. include:: eigenmode_port.rst
+   :start-after: .. begin eigenmode_port_parameters
+   :end-before: .. end eigenmode_port_parameters
+
+Use ``EigenmodePort(..., matched=True)`` for an automatically terminated feed
+or ``matched=False`` to keep the physical model in control of termination.
+For custom settings pass a dictionary, for example
+``matched={"length_cells": 40, "pml_cells": 16}``. The port number belongs
+on ``EigenmodePort``. Both solvers accept these keys.
+
+.. include:: eigenmode_port.rst
+   :start-after: .. begin virtual_waveguide_parameters
+   :end-before: .. end virtual_waveguide_parameters
 
 .. autoclass:: gprMax.user_objects.cmds_multiuse.EigenmodeExcitation
 
 .. include:: _includes/eigenmode_port_outputs.rstinc
 
-.. include:: _includes/eigenmode_excitation_parameters.rstinc
+.. include:: eigenmode_port.rst
+   :start-after: .. begin eigenmode_excitation_parameters
+   :end-before: .. end eigenmode_excitation_parameters
 
 .. autoclass:: gprMax.user_objects.cmds_multiuse.VirtualWaveguide
 
-.. include:: _includes/virtual_waveguide_parameters.rstinc
+The separate declaration ``gprMax.VirtualWaveguide(port=1)`` is for legacy
+FDTD scripts and will be removed in **gprMax 5.0**. It emits a
+``FutureWarning`` and keeps its original Yee sampling and uniformity
+check across an internal plane. Omit ``matched`` on a port
+that still uses this declaration. To migrate, remove the declaration and
+set ``matched=True`` or pass a settings dictionary on the corresponding port.
+DGTD rejects separate guide declarations.
 
 .. autoclass:: gprMax.user_objects.cmds_output.EigenmodeFieldOutput
 
@@ -1043,8 +1107,8 @@ observation then run at every fine-grid time step. The complete plane and its
 adjacent staggered Yee stencil must lie strictly inside the subgrid working
 region; a plane touching the HSG coupling surface or entering its auxiliary
 or PML region is rejected. Ports cannot be divided between the main grid and
-a subgrid, or between different subgrids. ``VirtualWaveguide`` can be added
-to the same subgrid and referenced to one of its ports. The auxiliary guide
+a subgrid, or between different subgrids. To attach a matched guide, set
+``matched=True`` on the subgrid's ``EigenmodePort``. The auxiliary guide
 then inherits the fine grid's spatial and temporal steps, material
 cross-section, update coefficients, and iteration count; it is not resampled
 from the coarse main grid.
@@ -1591,6 +1655,12 @@ Excitation File
         filepath='measured_waveforms.txt', kind='linear', fill_value=0
     ))
 
+Use a leading ``time`` column in seconds to preserve the measured sample
+times across grids and solvers. Without that column, gprMax warns and
+assigns each row to a simulation time step starting at zero. It truncates
+extra rows or pads missing rows with zeros. See :doc:`DGTD_migration` for
+a complete file-writing snippet.
+
 Receiver
 --------
 .. autoclass:: gprMax.user_objects.cmds_multiuse.Rx
@@ -1903,7 +1973,7 @@ an enclosed plane wave automatically.
 The ``KSIR*`` classes require a closed ``NTFFSurface``; this rule is independent
 of whether an eigenmode source is present. Traditionally a real guide extends
 through the domain PML and the crossed Huygens face is omitted, which makes
-that open surface unsuitable for KSIR. A ``VirtualWaveguide`` moves the matched
+that open surface unsuitable for KSIR. Setting ``matched=True`` moves the matched
 continuation outside the main domain, allowing the eigenmode-fed antenna to be
 enclosed by either a closed KSIR or closed equivalent-current surface.
 
@@ -2320,13 +2390,12 @@ For example:
 Subgrid
 -------
 
-Use ``SubGridHSG`` for a locally refined Yee grid. For a geometry-first
-tetrahedral region, add ``gprMax.SubGridDGTD(p1=..., p2=...)`` to the main
-scene. The tetrahedra and adjacent Yee field samples
-advance together on the finer time step. For a DGTD subgrid alone, omit
+Use ``SubGridHSG`` for a locally refined Yee grid. For triangles in 2D or
+tetrahedra in 3D, add ``gprMax.SubGridDGTD(p1=..., p2=...)`` to the main
+scene. The DGTD region exchanges fields with the adjacent Yee cells. For a DGTD subgrid alone, omit
 ``subgrid=True``. On Apple Silicon, use ``metal=True`` to run both grids in
 :ref:`single precision <dgtd-subgrid-metal>`. See :doc:`DGTD_subgrid` for examples
-and the :ref:`DGTD API reference <dgtd-api-reference>` for the arguments.
+and :ref:`dgtd-args-subgrid` for the subgrid arguments.
 
 .. autoclass:: gprMax.SubGridHSG
 
@@ -2396,7 +2465,21 @@ options are ignored for ``ratio=1``.
         subgrid=True, autotranslate=True,
     )
 
-.. include:: dgtd.inc
+DGTD domains and subgrids
+=========================
+
+The :doc:`DGTD_API_reference` groups Python commands by task and shows
+which commands apply in two or three dimensions. For an existing Yee
+model, start with :doc:`DGTD_migration`.
+
+* Choose :ref:`DGTDDomain <dgtd-args-domain>` for the whole domain or add
+  :ref:`SubGridDGTD <dgtd-args-subgrid>` to a Yee scene.
+* Import CAD or an existing mesh with :ref:`GmshGeometry <dgtd-args-gmsh>`
+  or :ref:`STEPGeometry <dgtd-args-step>`.
+* Set the spatial resolution with :ref:`DGTDMesh <dgtd-args-mesh>` and
+  the field order and time integrator with :ref:`DGTDSolver <dgtd-args-solver>`.
+  For local refinement, see :ref:`DGTDMeshRefinement <dgtd-args-refinement>`
+  and :ref:`DGTDHPRefinement <dgtd-args-hp>`.
 
 .. _pml-tuning:
 

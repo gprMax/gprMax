@@ -1,6 +1,7 @@
 """Geometry-first DG Maxwell model with no owning Yee grid."""
 
 import logging
+from contextlib import contextmanager
 from copy import copy
 from dataclasses import replace
 from pathlib import Path
@@ -18,47 +19,72 @@ from gprMax.user_objects import cmds_output as output
 from gprMax.user_objects import cmds_singleuse as single
 from gprMax.utilities.host_info import set_omp_threads
 
+from . import diagnostics
 from .backends import field_precision, CUDA, OpenMP
 from .lts import ABStepper, ab_step_limits, dyadic_strides, rk_step_limit
 from .mesh_output import MeshOutput
 from .native_pml import NativePML
 from .operator import DGOperator, read_mesh
 from .plane_wave import bind_plane_waves
+from .precision import mixed_mode
+from .point_sources import point_sources, stepped_objects
 from .rk4 import RK_C, RK4Stepper
+from .study import bind_case, case_objects, write_case
 from .user_objects import native_objects
 
 logger = logging.getLogger(__name__)
 
 
 def _objects(scene):
+    from .user_objects import mixing_types
+    from .virtual_guide import reject_legacy_guide
+
     children = [
         *scene.single_use_objects,
         *scene.grid_objects,
         *scene.output_objects,
         *scene.dgtd_domain.children,
     ]
+    children.extend(scene.dgtd_domain.step_materials(children))
     accepted = (
         *native_objects(),
+        *mixing_types(),
+        single.DomainMode,
         single.TimeWindow,
+        single.RxSteps,
+        single.SrcSteps,
         single.Title,
         single.OutputDir,
         single.OMPThreads,
         single.PMLThickness,
         single.PMLProps,
+        multi.PMLSlab,
+        multi.SymmetryBoundary,
         multi.Material,
         multi.MaterialFromDatabase,
+        multi.MaterialDensity,
         multi.AddDebyeDispersion,
         multi.AddLorentzDispersion,
         multi.AddDrudeDispersion,
         multi.SurfaceImpedance,
         multi.Waveform,
+        multi.ExcitationFile,
     )
     for obj in children:
+        reject_legacy_guide(obj)
         if type(obj) not in accepted:
             raise ValueError(f"Unsupported standalone DGTD object: {type(obj).__name__}")
     if scene.dgtd_region is not None or scene.subgrid_objects:
         raise ValueError("A standalone DGTD domain cannot contain a Yee subgrid")
-    unique = (single.TimeWindow, single.Title, single.OutputDir, single.OMPThreads)
+    unique = (
+        single.TimeWindow,
+        single.Title,
+        single.OutputDir,
+        single.OMPThreads,
+        single.DomainMode,
+        single.SrcSteps,
+        single.RxSteps,
+    )
     for cls in unique:
         if sum(isinstance(obj, cls) for obj in children) > 1:
             raise ValueError(f"Multiple standalone DGTD {cls.__name__} declarations")
@@ -69,7 +95,7 @@ def _pml_thickness(children, op):
     declarations = []
     for obj in children:
         if isinstance(obj, single.PMLProps):
-            if obj.pml_formulation:
+            if obj.pml_formulation and obj.pml_formulation.formulation != "UPML":
                 raise ValueError(
                     "Native DGTD provides Cartesian UPML; an explicit RIPML formulation is unavailable"
                 )
@@ -86,20 +112,40 @@ def _pml_thickness(children, op):
     counts = np.atleast_1d(obj.thickness)
     if counts.shape not in ((1,), (6,)) or counts.dtype.kind not in "iu" or np.any(counts < 0):
         raise ValueError("PMLThickness requires one or six nonnegative integer counts")
-    # No lattice exists. A legacy count measures median tetrahedral edge lengths.
+    if op is None:
+        # Before meshing, only metric declarations can constrain the mesh.
+        return None
+    # No lattice exists. A legacy count measures median element edge lengths.
     from itertools import combinations
 
     physical = op.xyz[: op.physical_count]
     length = np.median(
         [
             np.linalg.norm(physical[:, i] - physical[:, j], axis=1)
-            for i, j in combinations(range(4), 2)
+            for i, j in combinations(range(physical.shape[1]), 2)
         ]
     )
     return np.broadcast_to(counts, (6,)) * length
 
 
+def _compact_eligible(op, medium, children):
+    """Some diagnostics and modal apertures still index the common nodal grid."""
+    expanded = (
+        multi.EigenmodePort, output.NTFFSurface, output.Snapshot, output.SAR, output.Radiometry,
+    )
+    return (
+        op.curved is None
+        and not mixed_mode(op)
+        and not op.history_size
+        and not op.yee
+        and getattr(medium, "pilot", None) is None
+        and getattr(medium, "convergence", None) is None
+        and not any(isinstance(obj, expanded) for obj in children)
+    )
+
+
 def _advance(backend, op, medium, children, pml, h5):
+    from .absorption import bind_absorption
     from .field_monitors import FieldMonitors
     from .native_ntff import NativeNTFF
     from .native_ports import NativePorts
@@ -110,10 +156,55 @@ def _advance(backend, op, medium, children, pml, h5):
     pilot = getattr(medium, "pilot", None)
     if pilot is None:
         h5["dgtd"].attrs["integration_dt"] = h
-    state, residual, rhs = (backend.zeros(op.size) for _ in range(3))
+    mixed_fields = None
+    compact = layout = packed = None
+    hp = getattr(op, "hp", None)
+    cuda_hp = (
+        hp is not None and (hp.active or hp.storage == "compact") and isinstance(backend, CUDA)
+        and not op.history_size and not mixed_mode(op)
+    )
+    if cuda_hp and hp.storage == "compact":
+        from .hp_maxwell import CompactMaxwell
+        from .hp_volume import PackedVolume
+
+        layout = PackedVolume(op)
+        compact = CompactMaxwell(backend, op)
+    size = layout.size if layout is not None else op.size
+    rhs = backend.zeros(size)
+    if mixed_mode(op):
+        from .precision import mixed_volume
+
+        state, rk, mixed_fields = mixed_volume(backend, op, medium, children, pml, rhs, h5)
+    elif cuda_hp and layout is None:
+        from .hp_volume import PackedStages
+
+        state = backend.zeros(op.size)
+        packed = PackedStages(backend, op, state, rhs)
+        rk = packed.rk()
+    else:
+        state, residual = backend.zeros(size), backend.zeros(size)
+        rk = backend.integrator(state, residual, rhs)
+    if hp is not None and hp.active and not cuda_hp:
+        from .hp import bind_projection
+
+        project = bind_projection(backend, op, rhs, 6)
+        if project is not None:
+            update = rk
+
+            def rk(a, b, dt):
+                # Includes any source lifts and dispersive currents.
+                project()
+                update(a, b, dt)
+
     waveforms = {wave.ID: wave for wave in medium.waveforms}
-    ports = NativePorts(children, op, backend, state, rhs, dt, steps, waveforms, integration_dt=h)
+    ports = NativePorts(
+        children, op, backend, state, rhs, dt, steps, waveforms, integration_dt=h, layout=layout
+    )
     absorber_nodes = ports.assert_outside_pml(op, pml.node_ids)
+    dipoles = point_sources(op, children, waveforms, h)
+    for source in dipoles:
+        source.check_pml(op, absorber_nodes)
+    dipoles = [source.bind(backend, rhs, layout=layout) for source in dipoles]
     incident = bind_plane_waves(
         children,
         op,
@@ -124,6 +215,7 @@ def _advance(backend, op, medium, children, pml, h5):
         steps * dt,
         ab=plan,
         pml_nodes=absorber_nodes,
+        layout=layout,
     )
     ntff = NativeNTFF(
         op,
@@ -132,22 +224,25 @@ def _advance(backend, op, medium, children, pml, h5):
         steps,
         incident,
         pml_nodes=absorber_nodes,
-        other_sources=ports.has_port_source,
+        waveforms=waveforms,
         incident_floor_db=medium.rcs_incident_floor_db,
         nthreads=getattr(backend, "threads", 1),
     )
-    pml_stage = pml.bind(backend, state, rhs)
+    pml_stage = pml.bind(backend, state, rhs, layout=layout)
     drive = backend.zeros(1)
     # CUDA can use warp-local fluxes and Metal allocates shared scratch only
     # for meshes that need the general, two-dispatch operator.
     separate_flux = isinstance(backend, OpenMP) or (isinstance(backend, CUDA) and plan and op.history_size)
     flux = backend.zeros(op.k * 4 * op.nf * 6) if separate_flux else None
     wall_storage = [backend.zeros(max(1, op.history_size)) for _ in range(2)]
-    maxwell = backend.maxwell(
-        op, state, drive, None if isinstance(backend, CUDA) else flux, rhs, wall_storage
-    )
-    rk = backend.integrator(state, residual, rhs)
-    fields = state.reshape((op.k, op.n, 6))
+    if compact is None:
+        maxwell = backend.maxwell(
+            op, state, drive, None if isinstance(backend, CUDA) else flux, rhs, wall_storage
+        )
+        fields = state.reshape((op.k, op.n, 6))
+    else:
+        maxwell = compact.bind(state, drive, rhs)
+        fields = state
     directory = (
         config.get_model_config().set_snapshots_dir()
         if any(isinstance(o, output.Snapshot) for o in children)
@@ -156,15 +251,24 @@ def _advance(backend, op, medium, children, pml, h5):
     monitors = (
         pilot.bind(backend)
         if pilot is not None
-        else FieldMonitors(op, backend, state, children, dt, steps, directory)
+        else FieldMonitors(
+            op, backend, state, children, dt, steps, directory, pml_nodes=absorber_nodes,
+            layout=layout,
+        )
     )
     if plan:
         ports.assign_fast_elements(op, plan)
+        for source in dipoles:
+            plan.strides[source.elements] = 1
+    drives_on_mesh = [*incident, *dipoles]
     # Bind material groups only after terminal gaps have been assigned to
     # the fine tier, so polarization and fields always advance together.
-    bulk = op.bulk.bind(backend, op, state, rhs, plan) if op.bulk.blocks else None
+    bulk = op.bulk.bind(backend, op, state, rhs, plan, layout=layout) if op.bulk.blocks else None
     if plan:
-        stepper = ABStepper(backend, op, plan, state, rhs, drive, flux, wall_storage)
+        stepper = ABStepper(
+            backend, op, plan, state, rhs, drive, flux, wall_storage,
+            mixed_fields=mixed_fields, packed=packed, compact=compact,
+        )
         pml.bind_ab(backend, op, stepper, plan, rhs)
         for port in ports.modal:
             port.pml.bind_ab(backend, op, stepper, plan, rhs)
@@ -173,11 +277,10 @@ def _advance(backend, op, medium, children, pml, h5):
         ports.bind_interval_fields(backend, stepper.mean)
         for port in ports.networks:
             port.bind_ab(backend, stepper)
-        if ports.all or incident:
-
+        if ports.all or drives_on_mesh:
             def interval():
                 nonlocal rk_time
-                for wave in incident:
+                for wave in drives_on_mesh:
                     wave.stage(rk_time, h)
                 ports.interval(rk_time, h)
                 rk_time += h
@@ -191,10 +294,31 @@ def _advance(backend, op, medium, children, pml, h5):
         h5["dgtd"].create_dataset("element_time_stride", data=plan.strides, compression="gzip")
         slow = int(np.count_nonzero(plan.strides > 1))
         h5["dgtd"].attrs["slow_tetrahedra"] = slow
-        if plan.steps > 1:
-            logger.info("DGTD LTS: %d of %d tetrahedra use a step above h=%g s", slow, op.k, h)
+    if cuda_hp and h5 is not None and "dgtd/hp" in h5:
+        # Volume vectors only. Account separately for geometry, face and
+        # transfer tables. ADE, PML and tier registers depend on the case.
+        histories, vectors = (3, 3) if plan else (1, 2)
+        store = compact if compact is not None else packed
+        h5["dgtd/hp"].attrs.update(
+            history_storage="compact",
+            history_bytes=8 * histories * store.size,
+            full_history_bytes=8 * histories * op.size,
+            transfer_bytes=compact.transfer_bytes if compact is not None else packed.table_bytes,
+            volume_bytes=8 * (vectors * size + histories * store.size),
+            full_volume_bytes=8 * (vectors + histories) * op.size,
+        )
+        if compact is not None:
+            h5["dgtd/hp"].attrs["maxwell_table_bytes"] = compact.table_bytes
+            if plan:
+                h5["dgtd/hp"].attrs.update(
+                    tier_bytes=stepper.tier_bytes, register_bytes=stepper.register_bytes
+                )
+    absorption = [] if pilot is not None else bind_absorption(
+        op, children, medium, incident, h, pml_nodes=absorber_nodes,
+        ab_startup=stepper.startup_ticks if plan else None,
+    )
     integrator = RK4Stepper(
-        maxwell, rk, ports, incident, bulk, dynamic_wall=bool(op.history_size), pml=pml_stage
+        maxwell, rk, ports, drives_on_mesh, bulk, dynamic_wall=bool(op.history_size), pml=pml_stage
     )
 
     def tick():
@@ -208,7 +332,8 @@ def _advance(backend, op, medium, children, pml, h5):
         from .convergence import ConvergenceMonitor
 
         stopping = ConvergenceMonitor(
-            medium.convergence, op, backend, ports, incident, ntff, monitors, dt, steps
+            medium.convergence, op, backend, ports, incident, ntff, monitors, dt, steps, dipoles,
+            ab_startup=stepper.startup_ticks if plan else None,
         )
     # Keep small command buffers in flight. Snapshot and convergence reads
     # synchronise only when they need the shared device arrays.
@@ -228,45 +353,61 @@ def _advance(backend, op, medium, children, pml, h5):
 
     def drives(index):
         start = (first + index) * dt
+        row = []
         if plan:
-            row = []
             for _ in range(plan.steps):
+                row.extend(source.drive(start, h) for source in dipoles)
                 row.extend(port.interval_drive(start, h) for port in ports.lumped)
                 start += h
             return row
-        from .rk4 import RK_C
-        return [port.stage_drive(start + c*h) for c in RK_C for port in ports.lumped]
+        for c in RK_C:
+            row.extend(source.drive(start + c * h) for source in dipoles)
+            row.extend(port.stage_drive(start + c * h) for port in ports.lumped)
+        return row
 
+    if pilot is None:
+        diagnostics.observations(
+            monitors, stopping, plan.strides if plan else None, dipoles=len(dipoles),
+            waves=len(incident), ports=len(ports.modal), terminals=len(ports.lumped) + len(ports.networks),
+            surfaces=len(ntff.monitors),
+        )
     tic = perf_counter()
-    for i in range(steps):
-        time = i * dt
-        ports.sample(i, time)
-        monitors.sample(fields, i)
-        if ntff.active:
-            ntff.record(fields, time)
-        if stopping is not None and i and i % stopping.stride == 0:
-            converged = stopping.check(i, fields)
-        last = converged or i == steps - 1
-        if (last or (plan and stepper.started)) and ports.needs_rate:
-            # Sample currents from the instantaneous unconstrained derivative.
-            # A zero-duration evaluation leaves all field and pole states fixed.
-            integrator.rhs(time)
-        if last:
-            break
-        rk_time = time
-        if try_graph and (not plan or stepper.started):
-            from .cuda_graph import driven
-
-            try_graph = False
-            first = i
-            graph = driven(backend, advance, drives if ports.lumped else None, steps-1-i)
+    with diagnostics.progress(steps, pilot=pilot) as bar:
+        for i in range(steps):
+            time = i * dt
+            ports.sample(i, time)
+            monitors.sample(fields, i)
+            for request in absorption:
+                request.sample(fields, i)
+            if ntff.active:
+                ntff.record(fields, time)
+            if stopping is not None and i and i % stopping.stride == 0:
+                converged = stopping.check(i, fields)
+            last = converged or i == steps - 1
+            if (last or (plan and stepper.started)) and ports.needs_rate:
+                # Sample currents from the instantaneous unconstrained derivative.
+                # A zero-duration evaluation leaves all field and pole states fixed.
+                integrator.rhs(time)
+            if bar is not None:
+                diagnostics.sample_completed(bar, converged)
+            if last:
+                break
             rk_time = time
-        if graph is None:
-            advance()
-        else:
-            graph()
-        if submit is not None and (i + 1) % 8 == 0:
-            submit()
+            if try_graph and (not plan or stepper.started):
+                from .cuda_graph import driven
+
+                try_graph = False
+                first = i
+                graph = driven(
+                    backend, advance, drives if dipoles or ports.lumped else None, steps - 1 - i
+                )
+                rk_time = time
+            if graph is None:
+                advance()
+            else:
+                graph()
+            if submit is not None and (i + 1) % 8 == 0:
+                submit()
     if graph is not None:
         graph.close()
     if pilot is not None and isinstance(backend, CUDA):
@@ -276,6 +417,11 @@ def _advance(backend, op, medium, children, pml, h5):
             raise FloatingPointError("Nonfinite field in standalone DGTD solution")
         return
     final = fields.get() if hasattr(fields, "get") else fields
+    if pilot is None and mixed_mode(op):
+        # A hard terminal can still modify the FP64 buffer at the last sample.
+        # Check the actual storage precision before publishing any output.
+        with np.errstate(over="ignore"):
+            final = final.astype(np.float32, copy=False)
     if not np.isfinite(final).all():
         raise FloatingPointError("Nonfinite field in standalone DGTD solution")
     if pilot is not None:
@@ -287,36 +433,59 @@ def _advance(backend, op, medium, children, pml, h5):
         h5.attrs["Iterations"] = count
         for monitor in ntff.monitors.values():
             monitor.window = monitor.window[:count]
-    ports.write_hdf5(h5, count)
+    ports.write_hdf5(h5, count, output_prefix=getattr(medium, "modal_output_prefix", None))
+    for index, source in enumerate(dipoles, 1):
+        source.write(h5["dgtd"], index)
     monitors.write(h5, count)
+    for request in absorption:
+        request.write(h5, count)
     study = getattr(medium, "study", None)
     selections = (
         study.codebook.embedded_far_fields
-        if study is not None and study.codebook is not None
+        if getattr(study, "codebook", None) is not None
         else ()
     )
     embedded = ntff.write(h5, selections)
     if study is not None:
-        study.collect_dgtd(h5, config.sim_config.current_model, embedded)
-        study.write_hdf5(h5)
-    h5["dgtd"].create_dataset("final_fields", data=final, compression="gzip", shuffle=True)
+        write_case(study, children, h5, config.sim_config.current_model, embedded)
+    if layout is None:
+        h5["dgtd"].create_dataset("final_fields", data=final, compression="gzip", shuffle=True)
+    else:
+        layout.write(h5["dgtd"], final)
 
 
-def _solve(op, medium, children, pml, h5, model_config, solver):
+def _solve(op, medium, children, pml, h5, model_config, solver, *, advance=None):
+    advance = _advance if advance is None else advance
+    if mixed_mode(op):
+        if solver not in ("cpu", "cuda"):
+            raise ValueError("Mixed DGTD precision requires CPU or CUDA")
+        if h5 is not None and "dgtd" in h5:
+            h5["dgtd"].attrs.update(
+                field_precision="single", precision="mixed", operator_precision="double"
+            )
     if solver == "cpu":
         threads = model_config.ompthreads or set_omp_threads()
-        _advance(OpenMP(threads), op, medium, children, pml, h5)
+        if h5 is not None:
+            logger.info("DGTD OpenMP threads per process, %d", threads)
+        advance(OpenMP(threads), op, medium, children, pml, h5)
         return
     if solver == "metal":
         from .metal import Metal
 
         backend = Metal.standalone(op, model_config.device["dev"])
         try:
-            _advance(backend, op, medium, children, pml, h5)
+            advance(backend, op, medium, children, pml, h5)
         finally:
             backend.queue.drain()
             backend._mapped.clear()
         return
+    with cuda_backend(op, model_config) as backend:
+        advance(backend, op, medium, children, pml, h5)
+
+
+@contextmanager
+def cuda_backend(op, model_config):
+    """Own one CUDA context for a standalone domain or local MPI partition."""
     from pycuda import gpuarray
     from pycuda.compiler import SourceModule
 
@@ -329,7 +498,7 @@ def _solve(op, medium, children, pml, h5, model_config, solver):
         )
         backend = CUDA(SimpleNamespace(grid=grid, source_module=SourceModule))
         try:
-            _advance(backend, op, medium, children, pml, h5)
+            yield backend
         finally:
             del backend
     finally:
@@ -337,7 +506,7 @@ def _solve(op, medium, children, pml, h5, model_config, solver):
         context.detach()
 
 
-def _prepare(spec, materials, children, *, cached_mesh=None, targets=None):
+def _prepare(spec, materials, children, *, cached_mesh=None, targets=None, pilot=None):
     """Compile a mesh and its actual integration plan before committing to a solve."""
     medium = copy(materials)
     medium.waveforms = []
@@ -357,6 +526,9 @@ def _prepare(spec, materials, children, *, cached_mesh=None, targets=None):
         from .bulk import register_axes
 
         register_axes(spec, medium.materials)
+    from . import symmetry
+
+    mesh, planes = symmetry.prepare(mesh, spec, children)
     op = DGOperator(
         mesh,
         spec,
@@ -366,9 +538,31 @@ def _prepare(spec, materials, children, *, cached_mesh=None, targets=None):
         config.m0,
     )
     op.mesh = mesh
+    op.symmetry_planes = planes
     if op.yee:
         raise ValueError("Standalone exterior faces require PEC, PMC or impedance conditions")
-    pml = NativePML(op, _pml_thickness(children, op))
+    from .pml_profiles import Profiles, slabs
+
+    op.pml_profiles = profiles = Profiles(children)
+    thickness = symmetry.disable_pml(_pml_thickness(children, op), planes)
+    pml = NativePML(op, thickness, profile=profiles.default, slabs=slabs(children, profiles))
+    if spec.hp_refinement is not None:
+        from .hp import configure
+
+        calibrated = spec.hp_refinement.cost_profile is not None
+        if calibrated and not _compact_eligible(op, medium, children):
+            raise ValueError(
+                "DGTD hp cost_profile requires compact CUDA-compatible physics and output"
+            )
+        hp = configure(op, children, pml.elements, pilot=pilot, pml=pml)
+        # The LTS profile measures compact Maxwell and tier kernels even
+        # when all cells happen to receive the ceiling degree.
+        if (
+            (hp.active or (calibrated and spec.time_integrator == "lts-ab3"))
+            and config.sim_config.general["solver"] == "cuda"
+            and (calibrated or _compact_eligible(op, medium, children))
+        ):
+            hp.storage = "compact"
     if len(pml.node_ids):
         lower = op.xyz[: op.physical_count].min(axis=(0, 1)) + pml.thickness[0]
         upper = op.xyz[: op.physical_count].max(axis=(0, 1)) - pml.thickness[1]
@@ -378,7 +572,7 @@ def _prepare(spec, materials, children, *, cached_mesh=None, targets=None):
             elif isinstance(obj, multi.EigenmodePort):
                 points = (obj.kwargs["p1"], obj.kwargs["p2"])
             elif isinstance(
-                obj, (multi.VoltageSource, multi.TransmissionLine, multi.NetworkTerminal)
+                obj, (multi.VoltageSource, multi.TransmissionLine, multi.MagneticFrillSource, multi.NetworkTerminal)
             ):
                 points = (obj.point,)
             else:
@@ -403,6 +597,16 @@ def _prepare(spec, materials, children, *, cached_mesh=None, targets=None):
     if spec.time_integrator != "rk4":
         h = medium.dt / ticks
         strides = dyadic_strides(limits, h, ticks)
+        if getattr(op, "hp", None) is not None:
+            strides[op.hp.fast] = 1
+            if spec.hp_refinement.cost_profile is not None:
+                from .field_monitors import FieldLocator
+                from .hp_lts_work import optimize_schedule
+
+                if op.hp.points:
+                    _, cells, _ = FieldLocator(op).containing(np.asarray(op.hp.points, dtype=float))
+                    strides[cells] = 1
+                strides = optimize_schedule(op, strides, h)
         medium.ab = SimpleNamespace(dt=h, steps=ticks, strides=strides)
     return SimpleNamespace(
         mesh=mesh,
@@ -415,12 +619,15 @@ def _prepare(spec, materials, children, *, cached_mesh=None, targets=None):
 
 
 def _refine(region, spec, base, materials, children, model_config, solver):
+    from .hp_cache import evolve_pilot
     from .refinement import Pilot, pilot_objects, pilot_settings, pilot_steps, refine
 
-    policy, mesh, settings = pilot_settings(region, spec.mesh_sizing.max_frequency)
+    frequency = spec.mesh_sizing.max_frequency if spec.mesh_sizing else None
+    policy, mesh, settings = pilot_settings(region, frequency)
     pilot_spec = replace(
         spec,
         order=settings.field_order,
+        hp_refinement=None,
         mesh_sizing=mesh.sizing(None),
         time_integrator="rk4",
         courant=settings.courant,
@@ -430,47 +637,68 @@ def _refine(region, spec, base, materials, children, model_config, solver):
         objects = pilot_objects(children)
         plan = _prepare(pilot_spec, materials, objects, targets=targets)
         medium = plan.medium
+        for obj in objects:
+            if isinstance(obj, (multi.Waveform, multi.ExcitationFile)):
+                obj.build(medium)
+        objects = case_objects(objects, medium, None, config.sim_config.current_model)
         medium.study = medium.convergence = None
         steps = pilot_steps(policy, objects, plan.op.vertices, plan.dt, medium.iterations)
         medium.iterations = steps
         medium.timewindow = (steps - 1) * plan.dt
-        for obj in objects:
-            if isinstance(obj, multi.Waveform):
-                obj.build(medium)
         plan.op.prepare_walls(plan.dt, RK_C)
         medium.pilot = Pilot(policy, plan.op, steps, plan.dt, pml=plan.pml)
-        _solve(plan.op, medium, objects, plan.pml, None, model_config, solver)
-        return medium.pilot
+        return evolve_pilot(
+            medium.pilot,
+            medium,
+            objects,
+            steps,
+            lambda: _solve(plan.op, medium, objects, plan.pml, None, model_config, solver),
+        )
 
-    def prepare(targets):
-        return _prepare(spec, materials, children, targets=targets)
+    def prepare(targets, pilot=None):
+        return _prepare(
+            spec,
+            materials,
+            children,
+            targets=targets,
+            cached_mesh=base.mesh if targets is None else None,
+            pilot=pilot,
+        )
 
     return refine(policy, spec, base, simulate, prepare)
 
 
-def run_domain(scene, model_config, cached_mesh=None):
+def run_domain(scene, model_config, cached_mesh=None, *, mpi_comm=None):
     """Compile one CAD domain and write its native mesh, port traces and requested outputs."""
+    from .portable import prepare_scene
+
+    scene, spacing = prepare_scene(scene)
     region = scene.dgtd_domain
     children = _objects(scene)
     solver = config.sim_config.general["solver"]
     if solver not in ("cpu", "cuda", "metal"):
         raise ValueError("Standalone DGTD supports Cython/OpenMP, CUDA or Metal")
     study = config.sim_config.study
-    if study is not None:
-        from gprMax.studies import EigenmodeStudy
-
-        if not isinstance(study, EigenmodeStudy):
-            raise ValueError("Standalone DGTD supports EigenmodeStudy for modal channel activation")
+    mode = next((o.requested_mode for o in children if isinstance(o, single.DomainMode)), None)
     spec = region.make_spec(
-        (*scene.grid_objects, *scene.output_objects), scene_geometry=scene.geometry_objects
+        (*scene.grid_objects, *scene.output_objects),
+        scene_geometry=scene.geometry_objects,
+        mode=mode,
     )
-    backend_name = region.solver.backend if region.solver is not None else "auto"
-    if backend_name == "cython":
-        backend_name = "cpu"
-    if backend_name not in (None, "auto", solver):
+    advance = None
+    if solver == "metal" and spec.order > 4:
+        raise ValueError("DGTD field orders above P4 require CPU or CUDA")
+    if spec.hp_refinement is not None and (mpi_comm is not None or solver == "metal"):
+        raise ValueError("DGTD hp refinement requires single-process CPU or CUDA")
+    if mpi_comm is not None:
+        from .distributed import distributed_advance
+
+        advance = distributed_advance(mpi_comm, spec, children, region.solver)
+    if region.solver._device not in ("auto", solver):
         raise ValueError("DGTDSolver backend conflicts with the gprMax.run device selection")
     medium = SimpleNamespace(
         materials=[],
+        reference_spacing=spacing,
         surface_impedance_models={},
         waveforms=[],
         title="",
@@ -487,54 +715,85 @@ def run_domain(scene, model_config, cached_mesh=None):
         if isinstance(obj, (single.OutputDir, single.Title, single.OMPThreads)):
             obj.build(medium)
     if study is not None:
-        children = study.dgtd_children(
-            scene, children, model_config, config.sim_config.current_model
-        )
+        children = bind_case(study, scene, children, model_config, config.sim_config.current_model)
+    diagnostics.start(spec, medium, cached_mesh is not None, mpi_comm.size if mpi_comm is not None else 1)
+    if spacing is not None:
+        from .portable_sources import prepare_reference_objects
+
+        prepare_reference_objects(children, spacing, spec.mode.invariant_axis if spec.mode else None)
     for obj in children:
         if isinstance(
             obj, (multi.AddDebyeDispersion, multi.AddLorentzDispersion, multi.AddDrudeDispersion)
         ):
             obj.build(medium)
+    from .terrain import prepare_materials
+
+    prepare_materials(spec, medium, children)
+    for obj in children:
+        if isinstance(obj, multi.MaterialDensity):
+            obj.build(medium)
+    if spec.mode is not None:
+        from .standalone2d import run_domain_2d
+
+        model_config.mode = spec.mode.mode
+        return run_domain_2d(
+            region, spec, medium, children, model_config, solver, cached_mesh, advance=advance
+        )
+    children = stepped_objects(children, None, model_config.model_num)
+    from .hp_selection import needs_pilot
+
     plan = _prepare(spec, medium, children, cached_mesh=cached_mesh)
     if (
-        region.solver.mesh_refinement
+        needs_pilot(region.solver)
         and cached_mesh is None
         and not config.sim_config.geometry_only
     ):
         plan = _refine(region, spec, plan, medium, children, model_config, solver)
     mesh, op, pml, medium = plan.mesh, plan.op, plan.pml, plan.medium
+    diagnostics.clocks(plan, pml.thickness)
     for obj in children:
-        if isinstance(obj, multi.Waveform):
+        if isinstance(obj, (multi.Waveform, multi.ExcitationFile)):
             obj.build(medium)
+    children = case_objects(children, medium, None, config.sim_config.current_model)
     op.prepare_walls(plan.dt, RK_C)
     from .mode_output import export_port_fields
 
-    export_port_fields(children, op, medium.dt, model_config.output_file_path)
+    medium.modal_output_prefix = model_config.output_file_path
+    export_port_fields(
+        children, op, medium.dt, model_config.output_file_path,
+        preview=(medium.iterations, {w.ID: w for w in medium.waveforms})
+        if config.sim_config.geometry_only else None,
+    )
     path = Path(model_config.output_file_path_ext)
     path.parent.mkdir(parents=True, exist_ok=True)
     mesh_output = MeshOutput(
         region.id, mesh, spec, op, medium.materials, medium.surface_impedance_models
     )
     if config.sim_config.geometry_only:
+        waveforms = {w.ID: w for w in medium.waveforms}
+        for source in point_sources(op, children, waveforms, plan.dt):
+            source.check_pml(op, pml.node_ids)
         msh_path = path.with_suffix(".dgtd.msh")
-        mesh_output.write_preview(msh_path)
+        mesh_output.write_preview(msh_path, dt=plan.dt)
         logger.info("Written DGTD geometry: %s and %s", msh_path, msh_path.with_suffix(".vtkhdf"))
         return mesh
-    logger.info(
-        "Standalone DGTD P%d: %d tetrahedra, %d samples, dt=%g s, %s",
-        spec.order,
-        op.k,
-        medium.iterations,
-        medium.dt,
-        solver,
-    )
     with NamedTemporaryFile(suffix=".h5", dir=path.parent, delete=False) as tmp:
         temporary = Path(tmp.name)
     try:
         with h5py.File(temporary, "w") as h5:
             h5.attrs.update(dt=medium.dt, Iterations=medium.iterations, Title=medium.title)
             group = h5.create_group("dgtd")
+            if spacing is not None:
+                group.attrs["reference_spacing_m"] = spacing
             mesh_output.write(group)
+            if getattr(op, "hp", None) is not None:
+                from .hp import write_hp
+
+                write_hp(group, op)
+            op.pml_profiles.write(group, pml.slabs)
+            from .symmetry import write_metadata
+
+            write_metadata(group, op.symmetry_planes)
             backend = {"cpu": "OpenMP", "cuda": "CUDA", "metal": "Metal"}[solver]
             group.attrs.update(
                 field_precision=field_precision(backend),
@@ -543,8 +802,12 @@ def run_domain(scene, model_config, cached_mesh=None):
                 pml_thickness_m=pml.thickness.ravel(),
                 pml_formulation="Cartesian UPML" if len(pml.node_ids) else "none",
             )
-            _solve(op, medium, children, pml, h5, model_config, solver)
+            diagnostics.backend(backend, op, model_config)
+            _solve(op, medium, children, pml, h5, model_config, solver, advance=advance)
+            h5.attrs["time_loop_seconds"] = group.attrs["time_loop_seconds"]
+            diagnostics.finished(group, h5.attrs["Iterations"], group.attrs["time_loop_seconds"])
         temporary.replace(path)
+        logger.info("Written DGTD results to %s", path)
     finally:
         temporary.unlink(missing_ok=True)
     return mesh

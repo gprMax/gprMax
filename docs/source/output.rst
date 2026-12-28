@@ -18,7 +18,14 @@ The output file has the following HDF5 attributes at the root (``/``):
 
 - ``gprMax`` is the version number of gprMax used to create the output
 - ``Title`` is the title of the model
-- ``Iterations`` is the number of iterations for the time window of the model
+- ``Iterations`` is the number of completed iterations, including when a run stops early.
+- ``time_loop_seconds`` is the elapsed solver time in seconds for this run.
+  It excludes model setup, mesh refinement pilots and file writing. For
+  FDTD it includes coupled DGTD subgrids, finalising field collectors and
+  any end-of-loop transfers from the device. With MPI, the FDTD value is
+  the coordinator's elapsed time. Standalone DGTD includes final field
+  synchronisation and stores the same value at the root and on ``/dgtd``.
+  Use ``Iterations`` and ``dt`` to compare simulated durations across runs.
 - ``nx_ny_nz`` is a tuple containing the number of cells in each direction of the model
 - ``dx_dy_dz`` is a tuple containing the spatial discretisation, i.e. :math:`\Delta x`, :math:`\Delta y`, :math:`\Delta z`
 - ``dt`` is the time step of the model, i.e. :math:`\Delta t`
@@ -45,6 +52,38 @@ voltage-source and rational-network ports (``ports``), SAR outputs (``sar``), ra
 absorption outputs (``radiometry``), and KSIR outputs (``ntff``) when
 requested. Eigenmode sources and receivers add ``eigenmode_ports``. Within these are
 further groups for each named or numbered output.
+
+Convergence and recorded time
+-----------------------------
+
+When you enable ``Convergence``, read ``/convergence`` for FDTD or
+``/dgtd/convergence`` for standalone DGTD. The ``reason`` attribute is
+``converged`` when the stopping criteria passed or ``time_window`` when
+the run exhausted its time budget. Compare ``requested_samples`` with
+``completed_samples`` to see how many steps the run saved. The latter
+equals the root ``Iterations`` attribute.
+
+The ``frequencies_Hz`` dataset lists the monitored frequencies.
+Each row of ``time_s``, ``relative_energy``, ``relative_dft_change`` and
+``consecutive_passes`` describes one check. The field energy dataset is
+``field_energy_J`` in 3D or ``field_energy_J_per_m`` in 2D. The group also
+records the tolerances, check interval and earliest eligible time.
+
+For a Yee run with :math:`N` completed steps, the last check follows
+the field update at :math:`N\Delta t`. The last electric receiver sample
+precedes that update at :math:`(N-1)\Delta t`. Use ``SampleInterval`` and
+``TimeSampleOffset`` on each receiver dataset to reconstruct its time axis.
+The receiver and scalar excitation arrays contain exactly :math:`N` samples.
+``SourceStartTime`` and ``SourceStopTime`` describe the configured source gate,
+which can extend beyond the recorded samples. Hard voltage and network
+ports use :math:`N` samples. Resistive voltage ports use :math:`N-1` because
+they average adjacent electric samples. Each port's ``frequency`` dataset
+reflects its actual trace length.
+
+Each shot can stop at a different time, including with ``geometry_fixed=True``.
+The ``outputfiles_merge`` utility requires equal sample counts and time steps
+across shots. Use a fixed time window without early stopping when a scan
+must produce a rectangular array of traces.
 
 .. _sar-output:
 
@@ -937,6 +976,100 @@ Within each individual ``frill`` group are the following datasets:
   ``incident_relative_dB``/``cells_per_minimum_wavelength`` diagnostics have
   the same meaning as the corresponding ``tl`` datasets.
 
+Merging B-scans across an impedance sheet
+-----------------------------------------
+
+When a Yee receiver moves onto or off a sheet, ``outputfiles_merge``
+keeps its primary field in the usual ``(samples, runs)`` matrix.
+If any run recorded additional sides, follow the primary dataset's
+``ExtraTraces`` attribute to a ``(samples, runs, extra sides)`` array.
+Both datasets follow the same receiver identity and run order, even if
+the receiver number changes between input files.
+
+Use the primary ``RegionMask`` for each run and the additional
+``RegionMasks`` for each run and side. See :ref:`impedance-split-output`
+for the physical meaning of the bits. A zero primary mask means that
+the run has no split at this receiver. An absent extra side has mask
+zero and NaN samples. Check ``trace_metadata/rxs/rxN/Recorded`` to
+distinguish a muted receiver from an ordinary recording.
+
+.. code-block:: python
+
+    import h5py
+
+    with h5py.File("scan.h5") as scan:
+        field = scan["rxs/rx1/Ez"]
+        if "ExtraTraces" in field.attrs:
+            extra = scan[field.attrs["ExtraTraces"]]
+            for run, masks in enumerate(extra.attrs["RegionMasks"]):
+                for side, mask in enumerate(masks):
+                    if mask:
+                        samples = extra[:, run, side]
+
+.. _dgtd-bscan-merge:
+
+Merging B-scans with DGTD
+-------------------------
+
+Run ``outputfiles_merge`` on the numbered HDF5 files from a standalone
+or coupled DGTD scan. This works in 3D and in 2D TM or TE. By default the
+utility keeps the original A-scans. Each column in a merged trace represents
+one input file. The merger preserves real receiver time histories and
+terminal ``Vtotal`` traces. It leaves mesh arrays, final fields, spectra,
+NTFF results and study data in the original files. If a DGTD input contains
+any dataset outside the copied traces, ``--remove-files`` or
+``removefiles=True`` raises an error before replacing the destination or
+deleting any input.
+
+For the :ref:`coupled scan <dgtd-coupled-scan>`, the following reads both
+the native probe and the Yee probe.
+
+.. code-block:: python
+
+    from gprMax.toolboxes.Utilities.outputfiles_merge import get_output_data, merge_files
+
+    path = merge_files(["scan1.h5", "scan2.h5", "scan3.h5"])
+    inner, dt, t0 = get_output_data(path, 1, "Ez", grid_path="/dgtd", return_time_offset=True)
+    outer, host_dt, host_t0 = get_output_data(path, 1, "Ez", return_time_offset=True)
+
+Standalone receiver histories and Yee histories use ``/rxs``.
+A single DGTD subgrid uses ``/dgtd/rxs``. With
+:ref:`several subgrids <dgtd-multiple-subgrids>`, use ``/dgtd/<id>/rxs`` and
+pass the subgrid path, for example ``grid_path="/dgtd/near"``. Each subgrid
+has its own integration step and trace metadata. A scan can record
+receivers on any subset of the grids. Terminal voltages use the corresponding ``ports`` or
+``tls`` paths, for example ``grid_path="/dgtd", trace_group="tls/tl1"``
+with ``rxcomponent="Vtotal"``.
+
+Sample ``i`` has time ``t0 + i * dt`` in seconds. Use each trace's
+``SampleInterval`` and ``TimeSampleOffset``. DGTD electric and magnetic
+probes share the same time origin. Yee magnetic fields can have a
+half-step offset. The merger checks that each trace has the same clock
+across shots and preserves its offset. A raw coupled file stores the fine
+solver step in each subgrid group's ``dt`` attribute. Its probes and terminals
+use ``host_dt``. In the merged file the group's ``dt`` gives this
+output interval.
+
+When a B-scan includes timed runs, ``/trace_metadata/time_loop_seconds``
+stores one solver duration per column in input order. A missing duration
+appears as NaN. The merged file has no single run time at the root.
+
+The ``trace_metadata`` group under each grid records the ordered filenames
+and ``rxs/rxN/Position`` in metres for every shot. Under
+``/dgtd/trace_metadata``, ``point_sources/srcN/Position`` and
+``line_sources/srcN/Position`` give native source coordinates for 3D and
+2D respectively, including standalone runs. Coupled scans record
+``interface_matching_requested``, ``interface_matching``,
+``interface_matching_reason`` and ``integration_dt`` per shot.
+Automatic matching can select a different profile or fine step as
+the source moves. For ``auto-scan``, ``interface_matching`` records
+the common profile and ``interface_matching_per_shot`` records each
+shot's individual choice. ``interface_matching_limiting_shot`` identifies
+the shot that constrained the common choice. When clearance data are
+available, ``interface_matching_nearest_source`` names the closest Yee
+source and ``interface_matching_clear_rows`` gives its clearance. An
+empty name and a value of -1 mark shots without a source in these columns.
+
 .. _tl-port-output:
 
 Transmission-line S11 and impedance output
@@ -1321,7 +1454,7 @@ and destination mode. For a source in a subgrid the filename is
 ``<output>_<subgrid ID>_sparameters.csv``. Ports in different owning grids are
 finalised independently and do not form one cross-grid S matrix.
 
-When every eigenmode port has a passive virtual waveguide and no
+When every FDTD eigenmode port has a passive matched guide and no
 ``EigenmodeExcitation`` is defined, the same HDF5 groups contain the raw
 ``incident`` and ``outgoing`` modal spectra. No ``S`` datasets or
 ``<output>_sparameters.csv`` file are written because there is no active
@@ -1711,6 +1844,32 @@ spectrum produces ``NaN`` RCS. Very small incident values are mathematically
 non-zero but can give unreliable results, so the requested frequencies should
 remain within the useful excitation bandwidth.
 
+To suppress weak illumination, set ``rcs_incident_floor_db`` on either
+``NTFFFrequencyTransform`` or ``KSIRFrequencyTransform`` in Python.
+For example, the following transform rejects frequencies whose incident
+power falls more than 40 dB below its peak.
+
+.. code-block:: python
+
+    scene.add(gprMax.NTFFFrequencyTransform(
+        "box", "band", [4e9, 5e9, 6e9], rcs_incident_floor_db=-40
+    ))
+
+The cutoff must be finite and at most zero. Each transform compares its
+frequencies with the peak of the full windowed incident spectrum, including
+when you request just one frequency. The Yee solver retains three electric
+samples per step at one incident reference point for this check. It uses
+a fourfold zero-padded FFT and includes the requested frequency bins when
+finding the peak. If the run stops early, only completed samples contribute.
+Omitting the option preserves the Yee nonzero-power test. DGTD uses its
+solver setting, which defaults to −40 dB.
+
+With a cutoff, the frequency group stores ``incident_relative_power_db`` and
+the Boolean array ``rcs_valid``, plus attributes ``rcs_incident_floor_db`` and
+``incident_peak_spectral_power``. An RCS far-field group links to the same
+validity array. Invalid bins have ``NaN`` RCS in every direction. The cutoff
+leaves complex scattered fields and antenna gain unchanged.
+
 When a frequency transform is associated with a plane wave, its
 ``plane_wave`` subgroup stores the source index, TFSF corners, waveform and
 material IDs, actual angles, polarisation, rational integer mapping, start and
@@ -1809,6 +1968,10 @@ Every output file containing a surface definition has a root group
 * ``Units = SI``;
 * ``FDTDTimeStep``.
 
+For FDTD, ``SheetFaceCount`` counts the explicitly stored sheet faces.
+``ExtraElectricSamples`` and ``ExtraMagneticSamples`` give the additional
+field degrees of freedom. They are independent of how many probes you request.
+
 Each definition appears as ``model1``, ``model2``, and so on, in definition
 order. A model group stores ``ID``, ``ModelHashSHA256``, ``Order``, ``D``, fit
 limits, source kind, conductivity, preset/provenance, requested and selected
@@ -1852,6 +2015,67 @@ For example, inspect one used realization with:
         f = wall['fdtd_discrete/f'][...]
         q = wall['fdtd_discrete/q'][...]
         Z0 = wall['fdtd_discrete'].attrs['Z0']
+
+.. _impedance-split-output:
+
+Fields on both sides of an impedance boundary
+----------------------------------------------
+
+An opaque sheet can carry independent field values at the same Yee
+coordinate. The same is true of the electric field where impedance
+voxels touch diagonally. FDTD keeps the normal receiver path, such as
+``/rxs/rx1/Ez``, for the primary value. When that channel has additional
+sides, its ``ExtraTraces`` attribute points to a second dataset, such as
+``/impedance_fields/rxs/rx1/Ez``. Its shape is
+``(recorded samples, extra sides)``. Columns share the primary sample
+interval and time offset. No extra channel is allocated for an ordinary
+probe. The convergence test includes all recorded sides.
+
+The extra traces apply to the six electric and magnetic field components.
+Loop currents (``Ix``, ``Iy``, ``Iz``) use the primary magnetic samples.
+For a current contour that crosses a sheet, record the magnetic fields
+individually and select the side facing the contour.
+
+For example, suppose the first receiver in ``model.h5`` records
+``Ez`` on a sheet. Read the primary trace and any additional sides
+at the same coordinate.
+
+.. code-block:: python
+
+   import h5py
+   import numpy as np
+
+   with h5py.File("model.h5") as data:
+       field = data["rxs/rx1/Ez"]
+       if "ExtraTraces" in field.attrs:
+           extra = data[field.attrs["ExtraTraces"]]
+           traces = np.column_stack((field[:], extra[:]))
+           masks = [field.attrs["RegionMask"], *extra.attrs["RegionMasks"]]
+
+Use the masks to identify the physical side at each position.
+
+* For a normal magnetic sample, mask 1 is the lower-coordinate cell and
+  mask 2 the upper one. The lower side is primary.
+* For an electric edge along axis ``a``, take ``b,c`` as the next axes
+  in cyclic x, y, z order. Each mask is the sum of the quadrant bits
+  1, 2, 4 and 8 for signed positions ``(--), (+-), (++), (-+)`` in
+  the b-c plane. The first retained quadrant in that order selects the
+  primary sector. When PEC constrains a sector, its zero value occupies
+  the primary entry. A four-way crossing can have three extra channels.
+* For example, on a sheet normal to x, an Ez receiver with masks 9
+  and 6 measures the negative and positive x sides, respectively.
+
+Snapshots interpolate the trace facing the centre of each output cell.
+If a coarse cell centre lies exactly on a cut, the first incident trace
+wins. Both HDF5 and VTKHDF snapshots also store the requested native
+samples at split positions under ``/impedance_fields/<component>``.
+``GridPosition`` contains the integer x, y, z indices on the original
+Yee grid. ``Side`` is zero for the primary sample and increases locally.
+``RegionMask`` identifies each side, and ``Values`` holds its native
+field before interpolation. The component group's ``Time`` records
+the staggered field time in seconds. The parent group's ``NativeSpacing``
+records the original grid spacing in metres. These additional datasets
+are outside the VTK image, so a standard viewer reads the cell data.
 
 Snapshots
 ---------

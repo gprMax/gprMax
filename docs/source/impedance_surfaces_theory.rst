@@ -14,8 +14,9 @@ excluded from the field solve.
 The derivation follows a wall from its continuous impedance to its FDTD
 update, then evaluates that update at a port frequency. This last step
 gives the eigenmode solver the same discrete surface response as the
-time-domain guide. For the public API and a copper waveguide example,
-see :doc:`impedance_surfaces`.
+time-domain guide. See :ref:`impedance-parameters` for the API,
+:ref:`impedance-fields` for a worked storage example and
+:ref:`impedance-waveguides` for a copper guide measurement.
 
 The `published HTML guide <https://docs.gprmax.com/en/latest/impedance_surfaces_theory.html>`_
 renders the equations and cross-references in full.
@@ -130,11 +131,13 @@ spectrum, but the specified fit accuracy applies only inside that band. An
 impedance-aware FDFD solve refuses to extrapolate a declared physical or
 bilinear-warped evaluation frequency.
 
-At construction time gprMax verifies that the generated coefficients are
-finite, their dimensions are consistent, every eigenvalue of ``A`` has strictly negative
-real part, and the direct term is non-negative. At the actual FDTD time step
-the code additionally checks the mapped unit-circle response for negative
-real impedance. Active surface impedances are not part of the public API.
+At construction time gprMax checks the coefficient dimensions and requires
+each eigenvalue of ``A`` to have a strictly negative real part. The direct
+term must be nonnegative. The only permitted nonfinite coefficient is
+:math:`D=+\infty` for the :ref:`order-zero PMC limit <impedance-pmc-theory>`.
+For finite models the code also checks the mapped unit-circle response at
+the actual FDTD time step for negative real impedance. Active surface
+impedances are outside the public API.
 
 .. _impedance-metal-theory:
 
@@ -151,7 +154,12 @@ permeability. The target surface impedance under this time convention is
       =(1+j)\sqrt{\frac{\omega\mu_0}{2\sigma}}
       =(1+j)\sqrt{\pi f\mu_0\rho}.
 
-The stored resistivities for pure bulk metals at 293 K are:
+The conductor must be several skin depths thick over the band of interest.
+Both named metals and measured conductivities must satisfy
+:math:`f_{\max}\leq 300\,\mathrm{GHz}` and
+:math:`\sigma/(2\pi f_{\max}\epsilon_0)\geq 100`. The second check limits
+the ratio of displacement current to conduction current to at most 1%
+at the upper fit frequency for the assumed bulk model.
 
 .. list-table:: Common-metal preset data at 293 K
    :class: api-parameters
@@ -215,8 +223,10 @@ with a sum of decaying contributions. The target is first normalised by
 the lower fit frequency and by its impedance scale. For each requested runtime order, deterministic logarithmic relaxation
 grids with several out-of-band extensions are tested. Active subsets from
 slightly overcomplete grids supply additional non-uniform starting points.
-The pole locations are then refined in logarithmic frequency by deterministic
-bounded Powell searches. At every nonlinear evaluation, column-scaled bounded
+For orders 1–3 the fitter refines the pole locations in logarithmic
+frequency with bounded Powell searches. For orders 4–16 it refines
+only candidates with a starting error at most 2.5%. Higher orders keep
+the grid candidates. At every nonlinear evaluation, column-scaled bounded
 least squares fits the direct term and Foster residues to the real and
 imaginary parts of the target with relative-error weighting. Nonnegative residues make the fitted surface passive over the full frequency
 axis. The stated error tolerance applies inside the fit band. A separate grid of at least 16,385 points certifies
@@ -300,10 +310,10 @@ For one boundary port, the continuous state relation is
    \qquad
    e=C\mathbf x+Dk.
 
-The state stores the previous surface response needed to compute the
-present tangential electric field. gprMax stores :math:`e^n` and
-:math:`\mathbf x^n` at integer electric times and :math:`k^{n+1/2}` at the
-magnetic half time.
+The electric field :math:`e^n` and pole states :math:`\mathbf x^n` are
+defined at integer electric times. The solver recovers the surface
+current :math:`k^{n+1/2}` at the magnetic half time during the local
+update. Only the field and scaled pole histories persist between steps.
 
 Discrete runtime coefficients
 -----------------------------
@@ -338,9 +348,11 @@ The impedance output is centred at the same half time as the surface current:
 
 ``F``, ``G``, ``L``, and ``Z0`` define the exact discrete law used by both the
 FDTD kernel and FDFD reduction. The packed FDTD coefficients store its diagonal local form
-described below. gprMax requires ``Z0`` to be finite and strictly positive. A
-constant resistance is the order-zero case: ``F``, ``G``, and ``L`` are empty
-and ``Z0`` is the resistance.
+described below. For finite models the solver requires
+:math:`Z_0>256\epsilon_{\rm mach}\max(1,|D|)` in ohms, where
+:math:`\epsilon_{\rm mach}` is binary64 machine epsilon. A constant
+resistance has empty ``F``, ``G``, and ``L`` and ``Z0`` equal to the
+resistance. The exact PMC uses :math:`Z_0=+\infty` and zero reciprocal.
 
 Local Foster recurrence
 -----------------------
@@ -390,59 +402,78 @@ Discrete geometry and contacts
 ==============================
 
 The geometry export keeps the continuous surface model and its private
-voxel marker IDs in the paired JSON material database. On import the
-marker identifies which exposed faces use each impedance. An existing
+voxel marker IDs in the paired JSON material database. The HDF5 dataset
+``/impedance_sheets`` stores explicit face rows as the normal axis, three
+local cell coordinates and a marker index. A volume uses its occupied
+cells to identify the exposed faces. An existing
 model with the same ID must have identical coefficients. The restored
 model uses the same time-step cap as a newly declared surface.
 
 Rasterized topology
 -------------------
 
-The final rasterized cell ownership is authoritative. The topology check runs
-after all geometry objects and ordered overwrites have produced the cells used
-by the solver. Curved and oblique surfaces are therefore represented by the
-same Yee-aligned staircase as other gprMax geometry, and two individually
-valid primitives can still produce an invalid final union or cutout.
+The final cell ownership determines excluded volumes after all ordinary
+geometry overwrites. Sheet faces are stored separately so a plate does
+not displace dielectric. A face inside an excluded volume contributes
+no surface current. An exposed face of a volume already carries its
+impedance. If a sheet occupies that face, both surface IDs must agree.
 
-Impedance cells must connect locally through full voxel faces. Around a Yee
-edge, one impedance quadrant, two adjacent impedance quadrants, or three
-impedance quadrants form valid flat or staircased boundaries. Exactly two
-diagonally opposite impedance quadrants touch only through that edge. This
-non-manifold pattern is rejected because it does not define an unambiguous
-clipped H circulation and local boundary normal.
-
-At every grid vertex, the impedance cells and the retained cells in the
-incident ``2 x 2 x 2`` voxel neighbourhood must each be connected through
-voxel faces whenever the respective set is non-empty. This rejects both
-vertex-only impedance contacts and a pinched retained region. The check is
-binary across surface models: cells assigned any surface-impedance ID count
-as impedance cells, even when the IDs differ. Consequently, two impedance
-regions that meet through a face form one excluded volume at that interface;
-the internal metal-to-metal face receives no boundary condition.
-
-This is a local rule, not a requirement that every impedance object in the
-model belong to one connected component. Separate bodies remain valid when
-they do not touch through only an edge or vertex and every resulting boundary
-is closed and manifold. To repair an invalid contact, add or thicken impedance
-cells so the regions connect through a full voxel face, or move them apart so
-they share neither an edge nor a vertex. Refining the mesh, increasing a thin
-feature's thickness or a curved object's radius, or adjusting its position can
-also produce an unambiguous rasterized boundary.
+The local electric-field construction has four independent occupancy
+bits and four adjacency bits. The first four identify retained cells.
+Each of the others indicates whether a sheet cuts the link to the next
+quadrant in cyclic order. The regression test in
+``tests/impedance_surfaces/test_impedance_voxel_topology.py`` checks all
+:math:`2^4 \times 2^4 = 256` pairs of masks. It checks coverage of every
+retained quadrant exactly once, connectivity across uncut links and
+the component count. Several masks yield the same components because
+a cut beside an excluded cell blocks an already absent link.
+This test covers the local partition. Global constraints on geometry,
+sources, port windows and PMLs are given in :ref:`impedance-geometry`
+and :ref:`impedance-setup`.
 
 Yee degrees of freedom
 ----------------------
 
-Let a candidate electric edge be oriented along Cartesian axis ``a``. Four
-cell-centred quadrants surround that edge in the transverse ``b-c`` plane.
-The compiler classifies the edge as follows:
+Four cells surround an electric edge along Cartesian axis ``a`` in the
+transverse ``b-c`` plane. Traverse the four quadrants cyclically. Remove
+excluded cells and cut each remaining face adjacency blocked by a sheet.
+Give each connected group its own electric sample and circulation.
 
-* zero metal quadrants: use the ordinary Yee update;
-* four metal quadrants: remove the electric degree of freedom;
-* one, two adjacent, or three metal quadrants: retain one boundary electric
-  degree of freedom and compile a sparse impedance row;
-* exactly two diagonally opposite metal quadrants: reject the non-manifold
-  edge contact before any field-update data are compiled.
+* A fully excluded edge has no unknown. A fully retained edge without
+  cuts uses the ordinary Yee update.
+* A flat volume wall, outside corner or inside corner keeps respectively
+  two, three or one quadrants in a single equation.
+* Two diagonal impedance cells leave two independent quarter-area
+  equations. A vertex contact shares no electric edge.
+* A straight sheet has two half-area equations. At its free rim a
+  single cut leaves one connected region with two surface currents.
+  Four incident sheet faces create four independent quarter-area
+  equations.
 
+For each sector, a blocked side contributes an impedance port whose
+normal points into that sector. Adjacent half lengths with equal normal
+and impedance combine. A connected sector has at most two ends. Each
+equation owns separate material polarization and surface-current states.
+
+When the component is active, the normal magnetic field on a sheet
+has two independent half-cell samples. Each uses the permeability and magnetic conductivity of its
+own cell. Halving the magnetic mass and its circulation leaves the
+usual Faraday coefficient. The electric update takes only the half
+path on its own side. Thus the signed incidence of each electric and
+magnetic pair is the negative transpose in the companion curl, after
+accounting for the dual measures.
+
+The first electric sector and lower-coordinate magnetic side normally
+occupy the Yee arrays. A sector clamped by PEC takes precedence in the
+primary electric slot. Additional fields use sparse storage. For a regular H sample that
+needs the other E, add the signed curl coefficient times
+:math:`E_{\mathrm{other}}-E_{\mathrm{first}}` after the dense update.
+Each additional H sample instead gathers its complete curl from the
+appropriate E samples. The CPU, CUDA and Metal paths group terms by
+destination so exactly one worker writes each H. This arrangement
+keeps the ordinary volume kernel unchanged.
+
+Each equation below refers to **one sector**.
 Let :math:`\mathcal R(e)` be the set of dielectric quadrants retained
 around edge :math:`e`, with :math:`q` indexing its members. Each quadrant
 has area :math:`\Delta b\,\Delta c/4`, relative permittivity
@@ -468,16 +499,17 @@ Polarization histories use only the retained areas; repeated quadrants of
 the same material share a history with their areas summed.
 
 Each retained quadrant also contributes half-line magnetic-circulation
-segments. Duplicate segments are coalesced. Every metal/dielectric face
-adjacent to the electric edge creates a surface-current port, so one electric
-edge at a staircase corner can own more than one independent ADE state. The
-edge is shared, but there is one port per adjacent face and per surface model.
+segments. Within a sector, the compiler sums coincident contributions.
+For the surface currents it groups segments by surface model and
+oriented normal. The two adjacent half segments along a uniform flat
+wall therefore produce one current port. A change in model or normal
+can give the same electric equation two independent port histories.
 
-Interior H components are assigned zero update coefficients. At an interface,
-the normal H degree of freedom remains associated with the retained material;
-tangential boundary action is supplied by the surface current. The local
-face-connectivity checks above ensure that this clipped update is compiled
-only for an unambiguous manifold boundary.
+Interior H components have zero update coefficients. At an exposed
+volume face the normal H degree of freedom belongs to the retained
+material. The surface current supplies the tangential boundary action.
+Disconnected sectors have separate equations even when they share a
+geometric edge.
 
 Contacts with PEC and PMC volumes
 ---------------------------------
@@ -486,11 +518,15 @@ Isotropic PEC, PMC, and surface-impedance volumes may coexist and touch.
 Custom materials with infinite electric or magnetic conductivity receive the
 same treatment as the built-in ``pec`` and ``pmc`` materials.
 
-If any incident quadrant is PEC, the shared tangential E component is forced
-to zero and has no surface-impedance update or surface-current state. This
-precedence is independent of the drawing order of adjacent volumes. An
-existing PEC component constraint is also preserved. A diagonal PEC/SIBC
-contact with two separating retained quadrants produces an aggregated warning
+A PEC quadrant clamps the tangential E of its connected sector to
+zero. That sector has no surface update or current history. A sheet
+or a pair of diagonal impedance voxels can isolate a second sector
+on the same Yee edge. The solver advances that sector independently
+using its own electric sample, circulation and surface currents.
+An explicit PEC edge or plate constrains the entire component if
+it retains the final material assignment after geometry construction.
+A diagonal PEC/SIBC contact with two separating retained quadrants
+produces an aggregated warning
 with a count and up to three example Yee-edge coordinates. Face-sharing
 PEC/SIBC contacts do not produce this warning.
 
@@ -503,16 +539,9 @@ as retaining that sample with H equal to zero. This feature does not change
 the PMC volume's boundary discretisation. Domain symmetry planes use the
 separate treatment described below.
 
-Directional PEC/PMC material mixtures at the impedance boundary are rejected:
-their averaged voxel material does not retain the directional information
-needed by this compiler. Use isotropic conductor volumes for these contacts.
-
-The runnable example
-``examples/features/impedance_surface/pec_pmc_contacts.py`` places a copper
-SIBC block between PEC and PMC volumes. It writes a geometry view and electric
-field traces at the PEC, PMC, and exposed SIBC contacts::
-
-    python examples/features/impedance_surface/pec_pmc_contacts.py --output-dir results/contacts
+At a dielectric contact the compiler samples a diagonal material tensor
+along the electric edge. It rejects directional PEC/PMC mixtures at an
+impedance wall. Use isotropic conductor volumes for these contacts.
 
 Domain symmetry planes
 ----------------------
@@ -529,13 +558,8 @@ The reduced electric area gives the same update as the full mirrored geometry
 with odd tangential H. Surface-current ports also use their physical lengths;
 reported surface areas describe the modeled portion of the geometry.
 
-The contact example can cut all three conductor volumes at the ``x0`` plane
-and add a receiver on that plane::
-
-    python examples/features/impedance_surface/pec_pmc_contacts.py --symmetry pmc --output-dir results/symmetry
-
-Use ``--symmetry pec`` for the corresponding PEC plane. The ordinary source,
-PML, and solver restrictions in :doc:`impedance_surfaces` still apply.
+See :ref:`impedance-geometry` for the placement rules at contacts and
+symmetry planes.
 
 Sparse locally implicit FDTD algorithm
 ======================================
@@ -549,8 +573,9 @@ one scalar electric-field update, even where two exposed faces meet.
 Integral Ampere row
 -------------------
 
-The geometry compiler creates one integrated Ampere row per retained boundary
-electric edge :math:`e`. The set :math:`\mathcal P(e)` contains the local
+The geometry compiler creates one integrated Ampere row for each
+unconstrained sector of a boundary electric edge. Let :math:`e` denote
+that sector's field. The set :math:`\mathcal P(e)` contains the local
 surface-current ports that contribute to that edge. Summing their signed
 currents gives the last term in the update,
 
@@ -662,15 +687,18 @@ surface-port geometry are unchanged.
 Clipped-circulation stability
 -----------------------------
 
-The public timestep cap is applied as
+For a surface model declared on the FDTD scene or imported with its
+geometry, gprMax applies the time-step cap
 
 .. math::
 
    \Delta t_{\mathrm{used}}=\min(f_{\mathrm{user}},0.99)
        \Delta t_{\mathrm{CFL,rounded}}.
 
-Here the default requested factor is one. The operational consequences and
-user command are in :ref:`impedance-automatic-timestep`.
+The default requested factor is one. A model declared inside a
+DGTD subgrid changes the host limit only when the Yee geometry
+uses it. See :ref:`impedance-automatic-timestep` for the input command
+and the effect on the number of time steps.
 
 For a homogeneous nondispersive exterior, retained voxel quadrants give
 matched electric and magnetic energy weights: each retained voxel contributes
@@ -715,6 +743,8 @@ the historical records remain available.
 The derivation, scope, recorded results, and precision-sensitive reproducer
 are in ``testing/validation/impedance_surface/stability_report.md``.
 
+.. _impedance-storage:
+
 Packed data and update order
 ----------------------------
 
@@ -736,28 +766,40 @@ rows. The ordinary electric update preserves a boundary value without
 applying a full-cell curl, and zeros interior fields. After the magnetic
 update and its source corrections, the ordinary electric stages and electric
 source corrections run. The sparse impedance update then replaces every held
-boundary E value with the locally implicit result. This makes the impedance
-row authoritative and prevents a hard source from silently overwriting it;
-explicit electric-edge overlaps are rejected during compilation.
+boundary E value with the locally implicit result. To prevent conflicting
+updates, gprMax rejects electric sources on these rows, magnetic dipoles on
+a sheet's split normal H sample, and sources in excluded volume cells.
+Fixed sources and terminals are checked during compilation. For a
+scan or study, gprMax checks dipoles after resolving the positions
+for each requested run, including runs that reuse the geometry.
 
-Each boundary electric edge and all of its port-state slices have one owner.
-The Cython implementation can therefore use OpenMP ``prange`` without atomics
-or cross-edge state races. The one or two histories on an edge are thread-local
-scalars. Runtime work and state storage scale linearly with boundary area and
-the selected Foster order, rather than conductor volume:
+Each boundary electric equation and all of its port histories have
+one owner. The Cython implementation can therefore use OpenMP
+``prange`` without atomics. For :math:`N_E` active boundary equations,
+let :math:`N_K` count their current ports and :math:`p_k` be the
+selected order of the model at port :math:`k`. With :math:`b` bytes per
+real value, the wall history and additional field storage are
 
 .. math::
 
-   \text{work}\sim O(N_{\Gamma,E}+N_{\Gamma,K}\overline N_p),
-   \qquad
-   \text{state}\sim O(N_{\Gamma,K}\overline N_p),
+   M_{\mathrm{wall}} = b \sum_{k=1}^{N_K} p_k, \qquad
+   M_{\mathrm{extra}} = b (N_{E,\mathrm{extra}}+N_{H,\mathrm{extra}}).
 
-where :math:`N_{\Gamma,E}` counts the retained boundary electric rows,
-:math:`N_{\Gamma,K}` is the number of local surface-current ports and
-:math:`\overline N_p` is their average selected pole count. Shared model
-coefficient storage is also linear in pole count. The optimized representation
-therefore avoids both the former quadratic dense-matrix arithmetic and its
-second per-port state buffer.
+:math:`N_{E,\mathrm{extra}}` and :math:`N_{H,\mathrm{extra}}` count only
+the fields outside the standard Yee arrays. For an unconstrained
+electric edge with :math:`r` connected sectors, its contribution is
+:math:`\max(0,r-1)`. A sheet contributes one extra H sample for each
+face on which the normal component is active. A constrained sample
+can still be stored for side-specific output.
+
+The scalar electric solve and wall recurrence cost
+:math:`O(N_E+\sum_k p_k)` operations per step. A frequency-independent
+wall has :math:`p_k=0`. Fitted models share their pole coefficients.
+The storage expressions exclude sparse geometry, coefficient tables,
+bulk polarization, PML and output buffers. The initial memory estimate
+counts potential edges and ports before neighbouring faces merge, so it
+can exceed the final allocation on a smooth wall. See
+:ref:`impedance-fields` for a comparison against the model build log.
 
 Exact surface-ADE reduction for FDFD
 ====================================
@@ -894,10 +936,13 @@ parameters.
    convergence.
 
 The longitudinal :math:`K_w` coupling remains the standard implicit P/Q
-term. The source-plane mapper checks that the omitted longitudinal H weights
-form equal and opposite contributions in the two cells adjacent to the plane.
-That is why a changing wall cross-section or an impedance end cap at the
-modal plane is rejected.
+term. For each tangential electric row, the mapper checks that the two
+longitudinal H weights have opposite signs and magnitude
+:math:`A_e/\Delta w`. A direct port therefore needs a uniform cross-section
+through the plane. A :ref:`matched port <impedance-pml-theory>` constructs
+both halves from the device side, so a physical wall can end at the plane.
+In either case a live modal row cannot contain an impedance face whose
+normal points along the propagation axis.
 
 Dispersive retained media and volume ADEs
 -----------------------------------------
@@ -941,40 +986,38 @@ remains free and the tangential magnetic field is reflected with odd
 parity. The surface-current equation therefore remains active where the wall
 crosses the cut. This distinction matters for attenuation in a half-guide.
 
-For a rectangular impedance guide, extend the port one cell into the opaque
-wall beyond the inner aperture bounds ``guide_y0``, ``guide_y1``, ``guide_z0``,
-and ``guide_z1``. Here ``dy`` and ``dz`` are the transverse cell sizes. This
-keeps the SIBC wall inside the port's PEC rim, with or without a virtual guide:
+The :ref:`copper guide <impedance-waveguides>` has a 1.6 × 0.8 mm opening
+and 0.1 mm cells. Each modal window extends two cells into the three-cell
+walls. This leaves the lossy surfaces inside the artificial PEC rim and a
+cell of opaque metal outside it. Both matched planes coincide with wall
+ends. The directions point into the 12 mm guide.
 
 .. code-block:: python
 
     scene.add(gprMax.EigenmodeBand(
-        id='copper_te10', fmin=8e9, fmax=12e9, points=21,
+        id="te10_band", fmin=130e9, fmax=150e9, points=5, transition=32e9,
     ))
-    scene.add(gprMax.EigenmodePort(
-        port=1,
-        p1=(0.04, guide_y0 - dy, guide_z0 - dz),
-        p2=(0.04, guide_y1 + dy, guide_z1 + dz),
-        direction='+',
-        modes=(1,),
-        anchors=(8e9, 9e9, 10e9, 11e9, 12e9),
-        plot_fields=False,
-    ))
-    scene.add(gprMax.EigenmodePort(
-        port=2,
-        p1=(0.08, guide_y0 - dy, guide_z0 - dz),
-        p2=(0.08, guide_y1 + dy, guide_z1 + dz),
-        direction='-',
-        modes=(1,),
-        anchors=(8e9, 9e9, 10e9, 11e9, 12e9),
-        plot_fields=False,
-    ))
+    for port, x, direction in ((1, 0.002, "+"), (2, 0.014, "-")):
+        scene.add(gprMax.EigenmodePort(
+            port=port,
+            p1=(x, 0.0004, 0.0004),
+            p2=(x, 0.0024, 0.0016),
+            direction=direction,
+            modes=(1,),
+            anchors="auto",
+            matched=True,
+            plot_fields=port == 1,
+        ))
     scene.add(gprMax.EigenmodeExcitation(
-        port=1, mode=1, waveform='auto', plot_waveform=False,
+        port=1, mode=1, waveform="auto", plot_waveform=False,
     ))
 
-The complete four-wall geometry is shown in
-``testing/validation/impedance_surface/validate_copper_wall_waveguide.py``.
+The complete geometry is in
+:download:`run_comparison.py <../../examples/features/impedance_surface/rectangular_waveguide_comparison/run_comparison.py>`.
+The measurement uses five DFT frequencies. The solver selects modal
+anchors separately, including frequencies in the pulse transitions.
+Automatic tracking and midpoint refinement can add solves between
+anchors without changing the DFT grid.
 
 The mode solver returns fields on their native component-specific Yee grids.
 Lossy walls generally produce genuinely complex field profiles. The source
@@ -984,6 +1027,8 @@ into the magnetic update and tangential H into the electric update. Magnetic
 coefficients include the :math:`\Delta t/2` temporal staggering and the
 half-normal-cell spatial phase. Coordinate-basis handedness is applied when a
 global y-normal plane gives a left-handed local ``(u,v,w)`` ordering.
+With ``matched=True``, the injection plane lies inside the auxiliary guide.
+The main-grid port remains the reference plane for the measured waves.
 
 Modal receivers project the total fields onto the same tracked FDFD basis and
 separate forward and backward coefficients. For two downstream planes at
@@ -1103,11 +1148,29 @@ are in ``testing/validation/sibc_based_pmc/README.md``.
 
 .. _impedance-pml-theory:
 
-PML and virtual-guide coupling
+PML and matched port coupling
 ==============================
 
-The supported extrusion, host, and aperture requirements are in
-:ref:`sibc-pml`. The auxiliary guide retains independent surface histories.
+See :ref:`sibc-pml` for physical continuation through a domain PML and
+:ref:`virtual-waveguide` for the auxiliary guide used by a matched port.
+With impedance walls, a matched port needs an internal Yee plane.
+Tangential E and normal H lie on that plane. Normal E and
+tangential H sample the material half a cell into the device, on the
+positive side for ``direction="+"`` and the negative side for
+``direction="-"``. For each tangential electric edge the compiler uses the
+device-side wall and retained material for both halves of the dual face. This preserves
+the retained area, current lengths and bulk polarization weights of a
+straight continuation. It also keeps normal H inside the continued metal
+inactive. The magnetic circulation still samples the staggered fields on
+the two grids. The :ref:`legacy guide <legacy-virtual-waveguide>` requires
+the physical material distribution to agree across the plane.
+
+The regression in
+``tests/eigenmode/ports/test_matched_sibc_discontinuity.py`` holds the
+device and reference planes fixed. It compares walls ending at the ports
+and walls extending one cell behind them with a two-cell continuation.
+The comparison includes complex reflection and transmission, the bulk
+field and the weaker tangential field at the wall.
 
 In 2D, only the live invariant layer is physical: index zero for TM and
 index one for TE. The compiler projects only active field components onto
@@ -1120,7 +1183,7 @@ Yee staggering, and allocates independent surface histories.
 
 Modal excitation supplies its missing longitudinal circulation to the
 implicit surface solve and its ADE history. This applies to direct and
-virtual-guide sources, including exact PMC, whose tangential electric field
+matched ports, including exact PMC, whose tangential electric field
 need not vanish. See :ref:`eigenmode-virtual-coupling` for the aperture's
 shared E/H samples and propagation-direction signs.
 
@@ -1181,11 +1244,12 @@ are checked against independent mirrored bulk grids in
 are compared with a simultaneous dense solve in
 ``tests/impedance_surfaces/test_lossy_dispersive_pml.py``. The copper microstrip
 comparison is ``testing/validation/impedance_surface/validate_microstrip_pml.py``.
-CPU virtual guides extrude the complete retained-area conductivity and bulk
-pole coefficients, with independent polarization and Foster histories on
-every auxiliary edge. Their ordinary dispersive aperture samples use the
+On CPU, CUDA and Metal, a matched port's auxiliary guide copies the full
+retained-area conductivity and bulk pole coefficients along the guide.
+Each auxiliary edge has independent polarization and Foster histories.
+The ordinary dispersive aperture samples use the
 same bulk ADE recurrence as the continuous grid. Comparisons in
-``tests/test_virtual_waveguide_impedance.py`` cover lossy, Debye, Lorentz,
+``tests/eigenmode/ports/test_virtual_waveguide_impedance.py`` cover lossy, Debye, Lorentz,
 and Drude contacts, mixed hosts, both precisions, rotated 3D and TE/TM
 guides, and active excitation. The comparison fixes the PML profile in both
 models: cropping opaque padding otherwise changes the cross-section average
@@ -1201,14 +1265,14 @@ artificial PEC rim, a complete SIBC wall on the rim takes the PEC condition
 in both the port and the attached auxiliary guide. The physical-continuation
 tests cover one or both walls on that rim, active and passive ports, all three
 normals, and both propagation directions. Opaque padding beyond a physical
-wall retains its surface equation in both direct and virtual ports.
+wall retains its surface equation in both direct and matched ports.
 
 A direct port can retain a live SIBC row on a magnetic symmetry cut. The
 auxiliary waveguide supports a PMC-facing edge only when every affected
 electric sample is already inactive in physical PEC or excluded opaque
 interior. A live SIBC boundary sample must evolve its current and therefore
 does not meet that condition. The half- and full-guide comparisons are in
-``tests/test_eigenmode_port_pmc_symmetry.py``.
+``tests/eigenmode/ports/test_eigenmode_port_pmc_symmetry.py``.
 
 The profile audit retained in
 ``testing/validation/impedance_surface/results/sibc_pml/profile_audit.json``
@@ -1245,7 +1309,7 @@ beyond floating-point tolerance. It checks the analytical quadratic in
 ``(omega * epsilon0)**2`` over all positive frequencies, including terminal
 samples and the full profile before MPI partitioning. The error identifies
 the slab/profile and sample, reports its parameters, and suggests a repair.
-Boundary, internal, and virtual-guide absorbers share this check. Explicit
+Boundary, internal, and auxiliary guide absorbers share this check. Explicit
 ``sigmamax=0`` remains zero; only ``None`` requests automatic conductivity.
 Passing this check excludes the demonstrated failure mechanism, rather than
 certifying stability for every geometry and material.
@@ -1300,19 +1364,20 @@ loss materially larger than in the initial microwave-scale test.
 
 The comparison uses 21 uniform validation frequencies from 130 to 150 GHz,
 and each is an exact source-port FDFD anchor. The copper excitation spans
-120--150 GHz on a 31-point, 1 GHz DFT grid. The source port uses all 31 bins
-plus guards at 100, 110, 160, and 170 GHz, for 35 anchors. Each passive port uses
-only 11 anchors: the four guards and seven uniformly spaced anchors from 120
-to 150 GHz. Dense source anchors preserve exact in-band ``neff`` validation
-and modal injection; sparse guarded passive anchors avoid repeating
-unnecessary FDFD solves while retaining smooth modal interpolation. Starting
-the excitation sufficiently above the 93.69 GHz TE10 cutoff prevents a slow
-near-cutoff tail from entering the finite record.
+120--150 GHz on a 31-point, 1 GHz DFT grid. The source port requests 35
+anchors, covering all 31 bins plus guards at 100, 110, 160 and 170 GHz.
+Each passive port starts with 11 anchors, using the same guards and seven
+frequencies spaced 5 GHz apart from 120 to 150 GHz. Automatic mode tracking
+adds midpoint solves independently at each port. The validator checks the
+requested frequencies and the recorded refinements, then reads the exact
+source-port ``neff`` at each comparison frequency. Starting the excitation
+sufficiently above the 93.69 GHz TE10 cutoff prevents a slow near-cutoff tail
+from entering the finite record.
 
 The copper surface explicitly uses ``fit_order='auto'`` over 80--180 GHz with
 a 0.2% tolerance and selects three poles. The model uses a 210 mm domain and a
 500 ps record. The active source is at 90 mm and the passive planes are at 105
-and 145 mm. The finite walls extend almost to the domain ends, leaving 97.415
+and 145 mm. The finite walls extend almost to the domain ends, leaving 97.462
 ps between the record endpoint and the conservative earliest wall-end return.
 This gives the source response time to settle while retaining a causally
 isolated one-way propagation measurement.
@@ -1328,11 +1393,13 @@ using a 2% relative L2 error threshold. The workflow therefore exercises the cop
 preset, Foster fit, exact FDFD boundary reduction, complex modal source, FDTD
 ADE, modal projection, and propagation loss in one accepted result.
 
-In the retained double-precision four-thread result with bulk
-dispersion compensation, the impedance fit error is 0.026023%, the FDFD and
-FDTD attenuation errors are 0.681438% and 0.759867%,
-and maximum reflection is -101.0893 dB. The four-thread rerun on 2026-09-04
-completed in 147.019 s including analysis and plot generation.
+In a four-thread, double-precision run, automatic tracking added four
+anchors at the source and ten at each passive port. This gave 39 source
+anchors and 21 at each passive port. The impedance fit error was 0.026023%,
+the FDFD and FDTD attenuation errors were 0.668799% and 0.746237%,
+and the maximum reflection was -100.4058 dB. The summary records the added
+frequencies under ``adaptive_anchors_hz_by_port`` and the final counts under
+``resolved_anchor_count_by_port``.
 
 Run the validation from the repository root:
 
@@ -1471,7 +1538,7 @@ The main implementation files are:
 .. list-table:: Surface-impedance implementation files
    :class: api-parameters
    :header-rows: 1
-   :widths: 42 58
+   :widths: 49 51
 
    * - Module
      - Responsibility
@@ -1484,15 +1551,23 @@ The main implementation files are:
    * - ``gprMax/cython/impedance_surface.pyx``
      - OpenMP sparse locally implicit FDTD update.
    * - ``gprMax/user_objects/cmds_geometry/cmds_geometry.py``
-     - Geometry-only material resolution, marker creation, and rejection of
-       sheet, line, and directional surface-impedance assignments.
+     - Geometry material resolution and scalar surface marker creation.
+   * - ``gprMax/impedance_traces.py``
+     - Connected sectors, independent side fields and sparse Faraday updates.
    * - ``gprMax/fdfd_eigenmode_solver/surface_impedance_operator.py``
      - Exact ADE harmonic response and boundary-row effective coefficient.
    * - ``gprMax/fdfd_eigenmode_solver/fdfd_2d_mode_solver.py``
      - Independent retained E/H masks and clipped P/Q curl-row replacement.
+   * - ``gprMax/fdfd_eigenmode_solver/fdfd_1d_mode_solver.py``
+     - Reduced TE/TM mode equations for a two-dimensional FDTD grid.
    * - ``gprMax/sources.py``
-     - Maps the compiled three-dimensional boundary onto a direct modal plane
-       and validates propagation invariance.
+     - Maps compiled boundary equations onto the modal plane and checks
+       propagation invariance of the retained rows.
+   * - ``gprMax/virtual_waveguide.py``
+     - Extrudes the auxiliary guide and couples impedance fields and
+       histories at the matched aperture.
+   * - ``gprMax/impedance_pml.py``
+     - Validates wall extrusion and prepares the PML curl correction.
    * - ``gprMax/eigenmode_ports.py``
      - Broadband modal interpolation and HDF5 storage of the exact complex
        FDFD effective-index anchors and their validity masks.
@@ -1516,21 +1591,62 @@ and fit band rather than editing the internal coefficients to bypass it.
     realization with sufficient positive direct term, or re-express the fit
     in a positive-real Foster form. Adding a small offset to the denominator changes the surface response.
 
+GPU time stepping
+=================
+
+The CPU, CUDA and Metal solvers use the same clipped Yee edges, field
+coefficients and pole realizations in 2D and 3D. During setup the GPU
+backends group edges with identical curl stencils, surface coefficients
+and history lengths. Groups are scheduled in batches of up to 32 edges.
+The histories of a given pole on neighbouring edges are contiguous.
+This layout stores one state per active Foster pole
+per surface port, even for a model containing walls with different orders.
+Temporary arrays for source increments and saved PML fields contain only
+the edges intersecting the corresponding source planes or PML slabs.
+
+Each thread sums the old histories, solves one tangential electric field
+and updates all currents and bulk polarizations attached to that edge.
+Only the edges in a longitudinal PML need to save their old field before
+the ordinary PML kernel evaluates the stretched derivative. The modal
+source and PML contributions enter the solved field before its history
+update. This produces the same linear correction as applying a solved
+increment to both the electric field and its histories on the CPU.
+
+Auxiliary guides share the main grid's CUDA context or Metal command queue.
+The auxiliary grid reads the missing magnetic samples from the main grid and publishes
+the completed electric samples at the aperture. Those edges are held
+in the main grid to avoid a second update. The sparse fields and pole
+histories stay on the device between steps. At finalisation the histories
+return to the original edge and port order.
+
+Metal batches up to 16 dispatches in a command buffer for impedance
+models that use the solver's shared submission path. Reading data on the
+host flushes a partial batch. Models with discrete plane waves, NTFF
+or SAR monitors keep immediate submission because these components can
+commit their own command buffers.
+
+To time the sparse kernel and full solves separately on Apple silicon, run
+
+.. code-block:: console
+
+   python -m testing.validation.impedance_surface.benchmark_cuda --metal --cpu --mode TM --cells 512
+
+Replace ``--metal`` with ``--gpu 0`` for CUDA. A small number of
+edges can leave much of the device idle. Compare full solve times at the
+grid size, precision and pole counts of interest.
+
 .. _impedance-future-work:
 
 Extension guide
 ===============
 
-Zero-thickness sheets
----------------------
+Transmissive sheets
+-------------------
 
-A sheet must retain fields on both sides and impose a jump relation, for
-example a generalized sheet transition condition. It cannot be implemented
-by marking a one-cell-thick opaque volume: doing so removes interior degrees
-of freedom, changes the physical thickness with mesh refinement, and creates
-the wrong one-sided topology. A sheet extension should introduce two-sided
-ports at selected Yee faces, define unambiguous ownership where sheets meet,
-and derive both FDTD and FDFD rows from the same discrete recurrence.
+The opaque sheet model has independent one-sided surface currents.
+Transmission through a film would require a law coupling its two field
+traces, for example a generalized sheet transition condition. Such a
+law would also need a corresponding modal operator and energy tests.
 
 Tensor and nonlocal surfaces
 ----------------------------
@@ -1541,15 +1657,14 @@ state per face. A nonlocal :math:`Z(\omega,k_t)` additionally couples
 neighbouring faces or introduces tangential surface derivatives; it cannot
 reuse the independent-port kernel unchanged.
 
-Accelerators and MPI
---------------------
+Other backends and MPI
+----------------------
 
-An accelerator backend needs device-resident packed edge, port, model, and
-state arrays plus a sparse boundary kernel after its electric update. MPI
+OpenCL would need device-resident boundary updates and
+corresponding PML and modal coupling. MPI
 needs deterministic ownership of a boundary E edge and its ADE states,
 magnetic halo availability before the surface solve, and a cross-rank modal
-plane assembly. The current compiler rejects these paths rather than silently
-falling back to a different boundary.
+plane assembly. The boundary compiler rejects these configurations.
 
 References
 ==========

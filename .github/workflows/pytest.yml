@@ -15,41 +15,42 @@ concurrency:
   group: pytest-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Both jobs use local MPI ranks, including the distributed DGTD tests.
+  FI_PROVIDER: shm
+  OMPI_MCA_pml: ob1
+  OMPI_MCA_btl: self,sm,tcp
+  OPENBLAS_NUM_THREADS: "1"
+
 jobs:
   dgtd-tests:
     name: DGTD CPU tests
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       OMP_NUM_THREADS: "2"
-      OPENBLAS_NUM_THREADS: "1"
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
-      - name: Install DGTD with the Gmsh runtime
+      - name: Install DGTD with the Gmsh, STEP and MPI runtimes
         run: |
           sudo apt-get update
           sudo apt-get install -y libglu1-mesa
+          python -m pip install --upgrade pip
+          python -m pip install openmpi==5.0.10
           python -m pip install -r requirements.txt
-          python -m pip install --editable ".[dgtd]"
+          python -m pip install --editable ".[mpi,step]"
           python -c "import gmsh; gmsh.initialize(); gmsh.finalize()"
       - name: Run DGTD CPU tests
-        run: python -m pytest -m "not gpu" tests/dgtd
+        run: python -m pytest -m "not gpu" tests/dgtd tests/test_guide_examples.py --durations=20
 
   cpu-tests:
     name: CPU tests
     runs-on: ubuntu-latest
-    # Includes dependency installation and the full CPU integration suite.
     timeout-minutes: 60
-    env:
-      FI_PROVIDER: shm
-      # These tests use local ranks, not RDMA. Avoid probing the hosted
-      # runner's partially supported Azure network device through UCX.
-      OMPI_MCA_pml: ob1
-      OMPI_MCA_btl: self,sm,tcp
 
     steps:
       - name: Check out repository
@@ -71,8 +72,10 @@ jobs:
 
       - name: Install gprMax and test dependencies
         run: |
+          sudo apt-get update
+          sudo apt-get install -y libglu1-mesa
           python -m pip install -r requirements.txt
           python -m pip install --editable ".[mpi,step]"
 
-      - name: Run standard CPU test selection
-        run: python -m pytest -m "not unit and not gpu and not slow" --durations=20
+      - name: Run remaining CPU integration tests
+        run: python -m pytest --ignore=tests/dgtd --ignore=tests/test_guide_examples.py -m "not unit and not gpu and not slow" --durations=20

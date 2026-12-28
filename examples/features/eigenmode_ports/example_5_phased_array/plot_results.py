@@ -27,7 +27,7 @@ def read_active_s():
     traces = {}
     with ACTIVE_CSV.open(newline="", encoding="utf-8") as stream:
         for row in csv.DictReader(stream):
-            if not bool(int(row["power_wave_valid"])):
+            if row["power_wave_valid"] != "1" or row["coefficient_valid"] != "1":
                 continue
             port = int(row["port"])
             traces.setdefault(port, []).append(
@@ -42,7 +42,7 @@ def read_active_s():
 def read_xy_patterns():
     with h5py.File(STEM.with_suffix(".h5"), "r") as output:
         group = output[FAR_FIELD_GROUP]
-        frequency = group.parent.parent["frequencies"][...] * 1e-9
+        frequency = group.parent.parent["frequencies"][:].astype(np.float64) * 1e-9
         theta = group["theta"][...]
         phi = group["phi"][...]
         directivity = group["fields/directivity_dbi"][...]
@@ -102,16 +102,12 @@ def main():
     pattern_axis.set_ylim(-35, 1)
     pattern_axis.grid(True, alpha=0.3)
     pattern_axis.legend(fontsize="small")
-    figure.suptitle(
-        "Four-element phase-steered array: active S-parameters and beam squint"
-    )
+    figure.suptitle("Active S-parameters and beam squint of a four-element phase-steered array")
     figure.savefig(OUTPUT, dpi=180)
+    plt.close(figure)
     print(f"Wrote {OUTPUT}")
-    print("FDTD peak angles by frequency:", dict(zip(frequencies, peak_angles)))
-    print(
-        "Ideal array-factor angles by frequency:",
-        dict(zip(frequencies, predicted_angles)),
-    )
+    for frequency, peak, predicted in zip(frequencies, peak_angles, predicted_angles):
+        print(f"{frequency:g} GHz   FDTD {peak:g}°   ideal array factor {predicted:.1f}°")
 
 
 if __name__ == "__main__":

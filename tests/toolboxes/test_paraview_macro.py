@@ -22,6 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 
 MACRO = Path(__file__).parents[2] / "gprMax" / "toolboxes" / "Utilities" / "Paraview" / "gprMax.py"
@@ -102,7 +103,18 @@ def test_dgtd_wireframe_overlays_all_edges_without_changing_the_solid():
     assert 0 < displays[1].Opacity < displays[0].Opacity < 1
 
 
-def test_yee_wireframe_preserves_interface_and_removes_interior(monkeypatch):
+@pytest.mark.parametrize("axis", range(3))
+def test_planar_dgtd_camera_follows_cyclic_axes(axis):
+    view = SimpleNamespace()
+    _load_function("orient_dgtd_plane", {"Proxy": object})(view, axis)
+    eye = np.eye(3)
+    np.testing.assert_array_equal(view.CameraPosition, eye[axis])
+    np.testing.assert_array_equal(view.CameraViewUp, eye[(axis + 2) % 3])
+    assert view.CameraParallelProjection == 1
+
+
+@pytest.mark.parametrize("invariant", [None, 0, 1, 2])
+def test_yee_wireframe_preserves_interface_and_removes_interior(monkeypatch, invariant):
     """Run the ParaView filter with an off-centre cutout on an anisotropic grid."""
     import sys
 
@@ -116,6 +128,11 @@ def test_yee_wireframe_preserves_interface_and_removes_interior(monkeypatch):
     lo = np.array([1, 2, 3])
     hi = np.array([4, 6, 8])
     fields = dict(yee_grid_size=size, yee_grid_spacing=spacing, yee_subgrid_lower=lo, yee_subgrid_upper=hi)
+    axes = [axis for axis in range(3) if axis != invariant]
+    if invariant is not None:
+        fields["invariant_axis_index"] = [invariant]
+        size[invariant] = 2  # TE storage layers
+        lo[invariant], hi[invariant] = 0, 1
     cells = SimpleNamespace(SetData=lambda width, ids: setattr(cells, "lines", ids.reshape(-1, width)))
     monkeypatch.setitem(sys.modules, "vtkmodules.util.numpy_support",
                         SimpleNamespace(numpy_to_vtkIdTypeArray=lambda ids, deep: ids))
@@ -134,13 +151,15 @@ def test_yee_wireframe_preserves_interface_and_removes_interior(monkeypatch):
             point[axis] = coordinate
             actual.append((axis, *point))
     expected = set()
-    for axis in range(3):
+    for axis in axes:
         shape = size + 1
         shape[axis] -= 1
+        if invariant is not None:
+            shape[invariant] = 1
         for index in np.ndindex(*shape):
             midpoint = np.array(index, dtype=float)
             midpoint[axis] += 0.5
-            if not np.all((midpoint > lo) & (midpoint < hi)):
+            if not np.all((midpoint[axes] > lo[axes]) & (midpoint[axes] < hi[axes])):
                 expected.add((axis, *index))
     assert len(actual) == len(expected)
     assert set(actual) == expected

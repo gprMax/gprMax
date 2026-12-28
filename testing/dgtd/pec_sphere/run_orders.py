@@ -7,13 +7,16 @@ import sys
 from pathlib import Path
 from time import perf_counter
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
 import h5py
 import numpy as np
 
-from testing.dgtd.pec_sphere import run_dgtd as standalone
-from testing.dgtd.pec_sphere.sampling import FREQ, read_rcs, read_solve_seconds, relative_error, rms
-from testing.dgtd.runner import run_case
-from testing.dgtd.subgrid_pec_sphere import run_dgtd as coupled
+from examples.dgtd.pec_sphere import run_dgtd as standalone
+from examples.dgtd.pec_sphere.sampling import FREQ, read_rcs, read_solve_seconds, relative_error, rms
+from examples.dgtd._shared.runner import run_case
+from examples.dgtd_subgrid.pec_sphere import run_dgtd as coupled
 from testing.dgtd.subgrid_pec_sphere.plot import mie_cuts, normalized_rcs, sphere_target
 
 

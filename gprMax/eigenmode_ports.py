@@ -1019,6 +1019,11 @@ class EigenmodePortMonitor:
         self.response_type = "driven" if self.is_source else "passive"
 
     def finalise(self, grid):
+        self.result = self.project_waves(grid)
+        return self.result
+
+    def project_waves(self, grid):
+        """Decompose the current DFTs without publishing an intermediate result."""
         nf, nm = self.electric_dft.shape
         complex_dtype = np.dtype(config.sim_config.dtypes["complex"])
         component_epsilon, condition_limit = _coefficient_precision_limits(complex_dtype)
@@ -1095,7 +1100,7 @@ class EigenmodePortMonitor:
             & np.asarray(self.power_matrix_valid, dtype=bool)[np.newaxis, :]
         )
 
-        self.result = EigenmodePortResult(
+        return EigenmodePortResult(
             frequency=self.frequency.copy(),
             incident=incident,
             outgoing=outgoing,
@@ -1103,7 +1108,6 @@ class EigenmodePortMonitor:
             condition_number=condition,
             coefficient_valid=coefficient_valid,
         )
-        return self.result
 
     def write_hdf5(self, base_group):
         group = base_group.create_group(f"eigenmode_ports/port{self.port_index}")
@@ -1150,6 +1154,7 @@ class EigenmodePortMonitor:
         group.attrs["RequestedAnchorPolicy"] = self.owner.requested_anchor_policy
         group.attrs["ResolvedAnchorPolicy"] = self.owner.resolved_anchor_policy
         group.attrs["Tracking"] = getattr(self.owner, "tracking", "legacy")
+        group.attrs["CrossSectionModeSolver"] = getattr(self.owner, "aperture_solver", "cpu")
         group.attrs["Verification"] = getattr(self.owner, "verification", "fast")
         resolved_anchor_union = self.anchor_frequencies[np.any(self.anchor_mode_valid, axis=1)]
         reference_anchor_union = self.anchor_frequencies[
@@ -1339,7 +1344,7 @@ def _write_active_sparameters(grid, sources, excitation_modes):
     return output_path
 
 
-def finalise_eigenmode_ports(grid):
+def finalise_eigenmode_ports(grid, *, additional_drive=False):
     for port in grid.eigenmodeports:
         port.finalise(grid)
     sources = [port for port in grid.eigenmodeports if port.is_source]
@@ -1364,7 +1369,7 @@ def finalise_eigenmode_ports(grid):
     # A simultaneous driven state is not an S-matrix column. Report the active
     # reflection coefficient b_i/a_i only for each deliberately driven modal
     # channel, while preserving every raw incident/outgoing wave in HDF5.
-    if drive_count != 1:
+    if drive_count != 1 or additional_drive:
         for port in grid.eigenmodeports:
             port.response_type = "driven"
         return _write_active_sparameters(grid, sources, excitation_modes)

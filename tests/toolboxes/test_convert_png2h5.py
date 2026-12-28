@@ -289,6 +289,14 @@ def test_convert_png_rejects_final_path_symlink_and_hardlink_collisions(tmp_path
     assert image.read_bytes() == original_image
 
 
+def test_convert_png2h5_cli_help(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["--help"])
+
+    assert exc.value.code == 0
+    assert "dx dy dz" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("bad_val", ["inf", "nan", "-inf"])
 def test_convert_png2h5_cli_rejects_non_finite_spacing(tmp_path, bad_val):
     image = tmp_path / "layers.png"

@@ -26,6 +26,7 @@ import gprMax.config as config
 from gprMax.grid.fdtd_grid import FDTDGrid
 from gprMax.mode2d import mode2d_geometry
 from gprMax.model import Model
+from gprMax.ntff.conventions import validate_rcs_incident_floor_db
 from gprMax.ntff.evaluator import spherical_observation_points
 from gprMax.ntff.frequency_domain import validate_nyquist_frequencies
 from gprMax.ntff.interface import (
@@ -1088,6 +1089,10 @@ class KSIRFrequencyTransform(OutputUserObject):
             the transform (for RCS). Default None: the single plane wave whose
             TFSF box the surface encloses is used; several such plane waves
             raise an error. Python API only.
+        rcs_incident_floor_db (float or None): Minimum incident spectral power in dB
+            relative to the full-band peak. Weaker bins produce NaN RCS. Omit for
+            the Yee nonzero-power test or the DGTD solver threshold (default -40 dB).
+            Python API only.
     """
 
     @property
@@ -1111,6 +1116,7 @@ class KSIRFrequencyTransform(OutputUserObject):
         window: str = "rectangular",
         save_surface_dft: bool = True,
         plane_wave_index: Optional[int] = None,
+        rcs_incident_floor_db: Optional[float] = None,
     ):
         # Only values representable by the positional hash command belong in
         # kwargs (UserObject.__str__ uses them for command translation).
@@ -1126,6 +1132,7 @@ class KSIRFrequencyTransform(OutputUserObject):
         self.window = window
         self.save_surface_dft = save_surface_dft
         self.plane_wave_index = plane_wave_index
+        self.rcs_incident_floor_db = validate_rcs_incident_floor_db(rcs_incident_floor_db)
         self._compiled_outputs = None
 
     @property
@@ -1200,6 +1207,7 @@ class KSIRFrequencyTransform(OutputUserObject):
             window,
             save_surface_dft,
             plane_wave_index,
+            rcs_incident_floor_db=self.rcs_incident_floor_db,
         )
 
 
@@ -1230,6 +1238,10 @@ class NTFFFrequencyTransform(KSIRFrequencyTransform):
             the transform (for RCS). Default None: the single plane wave whose
             TFSF box the surface encloses is used; several such plane waves
             raise an error. Python API only.
+        rcs_incident_floor_db (float or None): Minimum incident spectral power in dB
+            relative to the full-band peak. Weaker bins produce NaN RCS or 2D DGTD
+            scattering width. Omit for the Yee nonzero-power test or the DGTD
+            solver threshold (default -40 dB). Python API only.
     """
 
     @property
@@ -2354,7 +2366,7 @@ class KSIRAntennaPorts(OutputUserObject):
             Active eigenmode sources cannot use this conventional terminal
             gain-normalisation path; use :class:`NTFFAntennaPorts` instead.
             This restriction does not prohibit raw KSIR field reconstruction
-            on a compatible closed surface around a virtual-guide-fed antenna.
+            on a compatible closed surface around a matched-port-fed antenna.
 
     The complete set is required for an unambiguous coherent accepted-power
     balance. A source with zero waveform amplitude is still a terminated port

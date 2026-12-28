@@ -145,7 +145,7 @@ class GeometryObjectsRead(GeometryUserObject):
         except FileNotFoundError:
             return False
         with h5py.File(geofile, "r") as geometry:
-            return bool(geometry.attrs.get("ContainsSurfaceImpedance", 0))
+            return bool(geometry.attrs.get("ContainsSurfaceImpedance", 0)) or "impedance_sheets" in geometry
 
     def declared_geometry_tags(self) -> tuple[str, ...]:
         """Read the compact tag catalogue before destination map allocation."""
@@ -280,6 +280,7 @@ class GeometryObjectsRead(GeometryUserObject):
                     f"{p2[1]:g}m, {p2[2]:g}m, with {material_description}."
                     f" Interface averaging is {'enabled' if averaging else 'disabled'}."
                 )
+            f.read_impedance_sheets()
 
     def _build_database_material_map(self, grid, geofile, database):
         # Geometry databases are a paired artefact and therefore resolve

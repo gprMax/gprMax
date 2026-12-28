@@ -779,8 +779,7 @@ class PeplinskiSoil:
             m.type = "debye"
             m.averagable = config.get_model_config().dispersive_averaging
             m.poles = 1
-            if m.poles > config.get_model_config().materials["maxpoles"]:
-                config.get_model_config().materials["maxpoles"] = m.poles
+            register_fdtd_poles(G, m.poles)
             m.er = eri
             m.se = sig
             m.deltaer.append(er - eri)
@@ -1184,8 +1183,7 @@ class CrimMixture:
             m.type = "debye"
             m.averagable = config.get_model_config().dispersive_averaging
             m.poles = 1
-            if m.poles > config.get_model_config().materials["maxpoles"]:
-                config.get_model_config().materials["maxpoles"] = m.poles
+            register_fdtd_poles(G, m.poles)
             m.er = eri
             m.se = sigma_bin
             m.mr = matrix.mr
@@ -1276,8 +1274,7 @@ def create_water(G, T=25, S=0):
     m.deltaer.append(er - eri)
     m.tau.append(tau)
     G.materials.append(m)
-    if config.get_model_config().materials["maxpoles"] == 0:
-        config.get_model_config().materials["maxpoles"] = 1
+    register_fdtd_poles(G, m.poles)
 
 
 def create_grass(G):
@@ -1302,8 +1299,7 @@ def create_grass(G):
     m.deltaer.append(er - eri)
     m.tau.append(tau)
     G.materials.append(m)
-    if config.get_model_config().materials["maxpoles"] == 0:
-        config.get_model_config().materials["maxpoles"] = 1
+    register_fdtd_poles(G, m.poles)
 
 
 def process_materials(G):

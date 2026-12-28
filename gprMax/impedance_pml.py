@@ -1,4 +1,4 @@
-"""Longitudinal CPU PML coupling for uniformly extruded impedance surfaces.
+"""Longitudinal PML coupling for uniformly extruded impedance surfaces.
 
 For a wall extruded along a PML stretch direction, the longitudinal H
 circulation has the same geometric retained fraction as the electric area.
@@ -100,6 +100,10 @@ def prepare_impedance_pml(grid, system):
         if not overlaps:
             continue
 
+        if (component, i, j, k) in system.split_edges:
+            raise ValueError(
+                "Keep impedance sheets and diagonal impedance contacts outside PML slabs"
+            )
         port_slice = slice(port_start, port_start + port_count)
         models = system.port_info[port_slice, 0]
         declared = getattr(grid, "surface_impedance_models", {})

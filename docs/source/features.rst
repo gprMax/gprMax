@@ -9,7 +9,13 @@ This section highlights some of the key features of gprMax that are useful for G
 Python API
 ==========
 
-There is now a **Python API**, which includes all the functionality of the input file (hash) commands as well as several more advanced features. It allows users to access gprMax functions directly from Python by importing the gprMax module. This method is recommended for those who prefer to use Python or need access to specific API-only advanced features, and is described in the :ref:`Python API <input-api>` section. There are several advantages to using the Python API:
+The :ref:`Python API <input-api>` includes the input file (hash) commands
+and additional features. Choose ``Domain`` for FDTD on a Yee grid or
+``DGTDDomain`` for :doc:`standalone DGTD <DGTD>` on triangles or
+tetrahedra. Add ``SubGridDGTD`` to an FDTD scene to fit a mesh around
+one or more local features. For a shared model,
+:doc:`DGTD_migration` shows how to change the domain, preview settings and
+compare the results. The Python API also supports the following workflows.
 
 1. Users can take advantage of the Python language - for instance, the structural elements of Python can be utilised more easily.
 2. gprMax objects can be used directly within functions, classes, modules and packages. In this way, collections of components can be defined, reused, and modified. For example, complex targets can be imported from a separate module and combined with an antenna from another module.
@@ -48,21 +54,23 @@ rational lumped-network terminals. The dipoles provide idealised local
 radiators, while voltage and transmission-line sources can feed explicit
 antenna geometries.
 
-Guided structures can be excited with an eigenmode source. gprMax extracts the
-transverse material cross-section, solves its finite-difference
-frequency-domain modes, and launches the selected mode through a
-total-field/scattered-field plane. The source also acts as a modal port, and
-additional eigenmode receivers enable multimode S-parameters. The formulation
-supports 2D TM, 2D TE, and full 3D models, with fixed-profile or broadband
-modal excitation. An experimental virtual waveguide can replace the
-main-grid continuation behind an internal modal plane. Its bidirectionally
-coupled auxiliary Yee grid absorbs reflected guided modes and places the
-impressed source outside a closed antenna NTFF surface. CPU virtual guides
-also support 2D TE/TM and passive surface-impedance walls, including exact
-voxel-face PMC through infinite surface resistance. See :ref:`eigenmode`
-for the recommended workflow, limitations, antenna coupling, and mathematical
-formulation in :doc:`eigenmode_port_theory`. Degenerate mode groups can be
-tracked together, with physical electric-polarization labels for a 3D pair.
+An ``EigenmodePort`` launches or measures guided modes in 2D TM, 2D TE
+and 3D models. On a Yee grid, gprMax solves the finite-difference
+frequency-domain modes of the transverse cross-section. In a
+:ref:`broadband run <eigenmode-first-model>`, automatic anchors choose
+where to solve the modes. :doc:`Mode tracking <eigenmode_tracking>`
+follows each channel across the band and adds intermediate solves
+where needed. The S-parameters stay on the requested frequency grid.
+Degenerate modes can be tracked together, with physical polarization
+labels for a 3D pair.
+
+Set ``matched=True`` to attach a uniform guide and its absorber
+automatically. For a driven antenna the auxiliary grid can keep the
+launch plane outside a closed near-to-far-field surface. Passive
+:doc:`surface-impedance walls <impedance_surfaces>` can end exactly at
+an internal matched plane on CPU, CUDA and Apple Metal. See
+:ref:`virtual-waveguide` for supported placements and
+:doc:`eigenmode_port_theory` for the coupling equations.
 
 Plane-wave excitation is available through a total-field/scattered-field
 (TFSF) surface. gprMax uses the finite-difference time-domain discrete plane
@@ -166,7 +174,7 @@ The planar-layered transforms are exceptions to the homogeneous background
 restriction: their surfaces may cross the declared interfaces. The direct
 time-domain transform additionally requires lossless, nondispersive layers.
 Ramahi/KSIR requires a closed six-face surface, independently of source type.
-A virtual waveguide lets an eigenmode-fed antenna retain a matched guide port
+An auxiliary guide lets an eigenmode-fed antenna retain a matched guide port
 while placing all six surface faces in the homogeneous main-domain exterior.
 
 The unit normal :math:`\hat{\mathbf n}` points out of the enclosed volume,
@@ -538,13 +546,16 @@ precision of the main grid. Explicit internal PML slabs remain active.
 Examples are in :ref:`Advanced features <examples-subgrid>`; configuration
 details and restrictions are in :doc:`input_api`.
 
-A main Yee scene can also host a geometry-first tetrahedral Maxwell solver.
-``SubGridDGTD`` advances the tetrahedra, boundary electric edges and
-adjacent Yee magnetic samples together. The rest of the Yee grid
-keeps its coarser time step. Gmsh fits the interfaces
-of dielectric materials and ideal conductors. Both standalone and coupled
-DGTD solvers advance tetrahedral fields in double precision on Cython/OpenMP
-and NVIDIA CUDA and in single precision on :ref:`Apple Metal <dgtd-subgrid-metal>`.
+A main Yee grid can also host one or more :doc:`DGTD subgrids <DGTD_subgrid>`.
+Gmsh fits triangles in 2D or tetrahedra in 3D to the material interfaces.
+Each subgrid takes local steps and exchanges fields with the Yee grid at
+its boundary. The surrounding grid keeps its coarser time step.
+The :ref:`two-target example <dgtd-targets-comparison>` compares echo
+error and CPU time against standalone DGTD and FDTD. Both standalone and coupled
+DGTD solvers default to double precision on Cython/OpenMP and NVIDIA CUDA
+and single precision on :ref:`Apple Metal <dgtd-subgrid-metal>`.
+Standalone domains on CPU and CUDA also support
+:ref:`mixed field precision <dgtd-mixed-precision>`.
 See :doc:`DGTD_subgrid` for setup and :doc:`DGTD_subgrid_theory` for the
 surface updates.
 

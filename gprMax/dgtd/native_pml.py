@@ -6,19 +6,20 @@ import numpy as np
 from scipy.special import roots_jacobi
 
 from .backends import OpenMP
+from .pml_profiles import Profile
 
 CUBIC_DAMPING = -2 * np.log(1e-6)
 AB_DAMPING_LIMIT = 0.35
 
 
-def _cubature(ref):
+def _cubature(ref, degree=3):
     """Positive tetrahedral quadrature for the weighted volume mass.
 
-    A single profile has degree three and a product has degree six. Include
-    both test and trial polynomials. Where the PML starts inside a cell,
+    A product has up to twice the profile degree. Include both test
+    and trial polynomials. Where the PML starts inside a cell,
     sample the clipped profile with the same positive rule.
     """
-    count = int(ref.powers[0].sum()) + 4
+    count = int(ref.powers[0].sum()) + degree + 1
     nodes, weights = [], []
     for power in (2, 1, 0):
         x, w = roots_jacobi(count, power, 0)
@@ -29,8 +30,29 @@ def _cubature(ref):
     weight = np.prod(np.meshgrid(*weights, indexing="ij"), axis=0).ravel() / 6
     basis = ref.basis(xyz)
     dual = np.linalg.solve(ref.mass, basis.T * weight).T
-    projection = (dual[:, :, None] * basis[:, None, :]).reshape(len(weight), -1)
-    return xyz, projection
+    return xyz, _projector(dual, basis)
+
+
+def _projector(test, trial):
+    """Apply the weighted product of two quadrature tables to a batch of profiles."""
+    points, n = trial.shape
+    # The dense table amortizes well at low order. At P6 on a cubic map
+    # it can exceed 350 MiB. Bound scratch there by multiplying in batches.
+    limit = (32 << 20) // trial.itemsize
+    if points * n * n <= limit:
+        table = (test[:, :, None] * trial[:, None, :]).reshape(points, -1)
+        return lambda profiles: profiles @ table
+
+    batch = max(1, limit // (points * n))
+
+    def apply(profiles):
+        result = np.empty((len(profiles), n, n))
+        for start in range(0, len(profiles), batch):
+            rows = slice(start, start + batch)
+            result[rows] = test.T @ (profiles[rows, :, None] * trial)
+        return result.reshape(len(profiles), n * n)
+
+    return apply
 
 
 class NativePML:
@@ -42,12 +64,14 @@ class NativePML:
     so the transverse directions are interchangeable at edges and corners.
     """
 
-    def __init__(self, op, thickness, elements=None):
+    def __init__(self, op, thickness, elements=None, *, profile=Profile(), slabs=()):
         self.thickness = np.asarray(thickness, dtype=float).reshape(2, 3)
+        self.profile, self.slabs = profile, slabs
+        self.degree = max([3, profile.order] + [s.profile.order for s in slabs])
         self.dt_limit = np.inf
         self.peak = np.zeros(op.k)
         self.node_ids = self.elements = np.empty(0, dtype=np.int32)
-        if not self.thickness.any():
+        if not self.thickness.any() and not slabs:
             return
         self.op = op
         cells = np.arange(op.physical_count) if elements is None else np.asarray(elements)
@@ -60,14 +84,22 @@ class NativePML:
         medium = op.medium[cells]
         self.scale = CUBIC_DAMPING * np.sqrt(medium[:, 0] * medium[:, 1]).max()
         self.bounds = (lower, upper)
+        if slabs:
+            self.slab_index = np.full(op.k, -1, dtype=int)
+            interior = (lower + self.thickness[0], upper - self.thickness[1])
+            for index, slab in enumerate(slabs):
+                slab.fit(op, interior)
+                self.slab_index[slab.cells] = index
         # Vertex extrema are exact on affine cells. The Bernstein hull gives
-        # an upper bound for the two clipped cubic profiles on curved cells.
-        peak = self._rates(xyz).max(axis=1)
+        # an upper bound for the clipped profiles on curved cells.
+        peak = self._rates(xyz, cells, bound=True).max(axis=1)
         if curved is not None:
             from .geometry import control_points
 
             rows = np.flatnonzero(curved.lookup[cells] >= 0)
-            peak[rows] = self._rates(control_points(op, cells[rows])).max(axis=1)
+            peak[rows] = self._rates(control_points(op, cells[rows]), cells[rows], bound=True).max(
+                axis=1
+            )
         active = peak.any(axis=1)
         self.peak[cells] = peak.max(axis=1)
         if self.peak.any():
@@ -81,13 +113,20 @@ class NativePML:
         if 12 * len(self.node_ids) > np.iinfo(np.int32).max:
             raise ValueError("The DGTD PML history exceeds the kernel index range")
 
-    def _rates(self, xyz):
+    def _rates(self, xyz, cells=None, *, bound=False):
         rates = np.zeros_like(xyz)
         for side, axis in zip(*np.nonzero(self.thickness)):
             width = self.thickness[side, axis]
             distance = (1 - 2 * side) * (xyz[..., axis] - self.bounds[side][axis])
-            grade = np.clip(1 - distance / width, 0, 1)
-            rates[..., axis] += (self.scale / width) * grade**3
+            rates[..., axis] += self.profile.rates(
+                1 - distance / width, self.scale / width, bound=bound
+            )
+        for index, slab in enumerate(self.slabs):
+            rows = self.slab_index[cells] == index
+            if np.any(rows):
+                rates[rows, :, slab.axis] = slab.rates(
+                    xyz[rows], self.scale / slab.width, bound=bound
+                )
         return rates
 
     def _operators(self):
@@ -114,20 +153,21 @@ class NativePML:
             if use_map:
                 from .geometry import jacobians, map_points, mass_matrices, quadrature
 
-                # d_j d_k has degree 6q after composition with the map of
+                # d_j d_k has degree 2mq after composition with the map of
                 # degree q. The determinant adds at most 3(q-1) powers.
                 q = self.op.geometry_order
-                points, weights = quadrature(3, 2 * self.ref.order + 6 * q + 3 * (q - 1))
+                order = 2 * self.ref.order + 2 * self.degree * q + 3 * (q - 1)
+                points, weights = quadrature(3, order)
                 basis = self.ref.basis(points)
-                project = (basis[:, :, None] * basis[:, None, :]).reshape(len(points), -1)
+                project = _projector(basis, basis)
             else:
-                points, project = _cubature(self.ref)
+                points, project = _cubature(self.ref, self.degree)
             batch = max(1, min(256, 65536 // len(points)))
             for first in range(0, len(subset), batch):
                 part = subset[first : first + batch]
                 elements = self.elements[part]
                 xyz = map_points(self.op, elements, points) if use_map else points @ self.xyz[part]
-                rates = self._rates(xyz)
+                rates = self._rates(xyz, elements)
                 rows, axis = np.nonzero(offsets[part] >= 0)
                 values = rates[rows, :, axis % 3]
                 pair = axis >= 3
@@ -135,12 +175,12 @@ class NativePML:
                 values[pair] = rates[i, :, (j + 1) % 3] * rates[i, :, (j + 2) % 3]
                 if use_map:
                     det = abs(np.linalg.det(jacobians(self.op, elements, points)))
-                    integrals = (values * weights * det[rows]) @ project
+                    integrals = project(values * weights * det[rows])
                     mass = mass_matrices(self.op, elements)
                     matrices = np.linalg.solve(mass[rows], integrals.reshape(-1, self.n, self.n))
                     blocks[offsets[part][rows, axis] // self.n**2] = matrices.reshape(len(rows), -1)
                 else:
-                    blocks[offsets[part][rows, axis] // self.n**2] = values @ project
+                    blocks[offsets[part][rows, axis] // self.n**2] = project(values)
         return offsets, blocks.reshape(-1, self.n, self.n)
 
     def _curl(self, backend, cells, state, rhs, past, older=None):
@@ -162,13 +202,23 @@ class NativePML:
             block_size=6 * self.n,
         )
 
-    def bind(self, backend, state, rhs):
+    def bind(self, backend, state, rhs, *, operators=None, layout=None):
         if not len(self.elements):
             return None
-        offsets, matrices = self._operators()
+        # Older OpenMP builds have fixed P4 scratch and no capacity marker.
+        if isinstance(backend, OpenMP) and self.n > getattr(backend.kernels, "MAX_TET_NODES", 35):
+            raise RuntimeError("Rebuild the DGTD Cython extension for high-order OpenMP PML")
+        offsets, matrices = self._operators() if operators is None else operators
         if not isinstance(backend, OpenMP):
             matrices = matrices.transpose(0, 2, 1)
-        self.tables = tuple(map(backend.buffer, (self.elements, self.loss, offsets, matrices)))
+        # CUDA accepts first-node indices. PML cells always have full order,
+        # but their neighbours can consume fewer nodes in a packed volume.
+        indices = self.elements
+        if layout is not None:
+            indices = layout.starts(self.elements)
+        elif hasattr(state, "gpudata"):
+            indices = self.n * self.elements
+        self.tables = tuple(map(backend.buffer, (indices, self.loss, offsets, matrices)))
         self.q = backend.zeros(12 * len(self.node_ids))
         cells = np.arange(len(self.elements), dtype=np.int32)
         return self._curl(backend, cells, state, rhs, backend.zeros(self.q.size))

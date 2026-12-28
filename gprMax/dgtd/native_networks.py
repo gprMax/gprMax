@@ -15,6 +15,7 @@ from gprMax.ports import (
 
 from .native_ports import _History, _lift, _Projection, _terminal_rows
 from .rk4 import RK_A, RK_B
+from .study import scaled_waveform
 
 
 def _indexed(objects, field):
@@ -51,6 +52,7 @@ def bind_networks(
     host_models=None,
     *,
     verlet=False,
+    layout=None,
 ):
     models = network_models(objects.get("RationalNetwork", ()))
     if host_models:
@@ -82,6 +84,7 @@ def bind_networks(
                 iterations,
                 h,
                 verlet=verlet,
+                layout=layout,
             )
         )
     return ports
@@ -131,15 +134,18 @@ class NetworkGap:
         h,
         *,
         verlet=False,
+        layout=None,
     ):
         self.obj, self.model, self.output = obj, model, output
         self.dt, self.h = dt, h
         self.elements, self.length, voltage, lift, self.beta = _terminal_rows(op, obj)
+        if layout is not None:
+            voltage, lift = layout.row(voltage), layout.row(lift, lift=True)
         self.voltage_row, self.lift = voltage, lift
         self.drive_id = drive.waveform_id if drive else ""
         if drive and self.drive_id not in waveforms:
             raise ValueError(f"Unknown DGTD network waveform {self.drive_id!r}")
-        self.wave = waveforms.get(self.drive_id)
+        self.wave = scaled_waveform(drive, waveforms.get(self.drive_id))
         self.start = float(drive.start) if drive and drive.start is not None else 0.0
         self.stop = float(drive.stop) if drive and drive.stop is not None else np.inf
         if (
@@ -322,12 +328,17 @@ class NetworkGap:
         s0, s1 = self.source(start), self.source(end)
         return 0.5 * (s0 + s1), (s1 - s0) / self.h
 
-    def interval(self, time, dt):
-        self.observe_mean()
-        self.free_voltage()
+    def interval_drive(self, time, dt):
+        """Mean voltage and capacitive drive rate on the AB interval."""
         middle, delta = time + dt / 2, dt * np.sqrt(3.0) / 6
         drive = (self.source(middle - delta) + self.source(middle + delta)) / 2
         rate = (self.source(time + dt) - self.source(time)) / dt if self.model.capacitance else 0.0
+        return drive, rate
+
+    def interval(self, time, dt):
+        self.observe_mean()
+        self.free_voltage()
+        drive, rate = self.interval_drive(time, dt)
         if self.predict is not None:
             self.predict(0)
             # The RK residual with a=b=0 stores the interval derivative.

@@ -20,8 +20,9 @@ from __future__ import annotations
 import datetime
 import gc
 import logging
+import math
 import sys
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional
 
 import humanize
 import numpy as np
@@ -51,6 +52,12 @@ from .utilities.host_info import (
 from .utilities.utilities import get_terminal_width, logo, timer
 
 logger = logging.getLogger(__name__)
+
+
+def _geometry_scene(model_num: int) -> Optional[Scene]:
+    """Use the scene that owns the cached mesh, preserving the run's absolute index."""
+    sim = config.sim_config
+    return sim.get_scene(sim.model_start if sim.geometry_fixed else model_num)
 
 
 class Context:
@@ -127,7 +134,7 @@ class Context:
         model_config = self._create_model_config(model_num)
         config.sim_config.set_model_config(model_config)
 
-        api_scene = config.sim_config.get_scene(model_num)
+        api_scene = _geometry_scene(model_num)
         if api_scene is not None and getattr(api_scene, "dgtd_domain", None) is not None:
             from .dgtd.standalone import run_domain
 
@@ -206,13 +213,20 @@ class Context:
 class MPIContext(Context):
     def __init__(self):
         super().__init__()
+        # A zero product would deactivate every rank before solver validation.
+        dims = np.asarray(config.sim_config.mpi, dtype=object)
+        if dims.shape != (3,) or any(
+            isinstance(n, bool) or not isinstance(n, (int, np.integer)) or n < 1 for n in dims
+        ):
+            raise ValueError("MPI domain decomposition requires three positive integer counts")
+        requested_mpi_size = math.prod(map(int, dims))
+
         from gprMax.mpi_support import require_mpi
 
         MPI = require_mpi("MPI domain decomposition")
         world = MPI.COMM_WORLD
         self.rank = world.rank
 
-        requested_mpi_size = int(np.prod(config.sim_config.mpi))
         if world.size < requested_mpi_size:
             raise ValueError(
                 f"MPI_COMM_WORLD size of {world.size} is too small for requested dimensions of"
@@ -246,6 +260,7 @@ class MPIContext(Context):
             # retired in _run_model() and self.model is already None here.
             if self.model is not None:
                 self.model.G.free_halo_maps()
+                self.model.G.free_communicators()
             logger.debug("Waiting for all ranks to finish.")
             self.comm.Barrier()
             logger.debug("Completed.")
@@ -272,6 +287,15 @@ class MPIContext(Context):
         config.sim_config.set_current_model(model_num)
         model_config = self._create_model_config(model_num)
         config.sim_config.set_model_config(model_config)
+
+        scene = _geometry_scene(model_num)
+        if scene is not None and getattr(scene, "dgtd_domain", None) is not None:
+            from .dgtd.distributed import run_case
+
+            cached = self._dgtd_mesh if model_config.reuse_geometry() else None
+            mesh = run_case(self.comm, scene, model_config, cached)
+            self._dgtd_mesh = mesh if config.sim_config.geometry_fixed else None
+            return
 
         if not model_config.reuse_geometry():
             self.model = self._create_model()
@@ -302,6 +326,7 @@ class MPIContext(Context):
             # Manual garbage collection required to stop memory leak on GPUs
             # when using pycuda
             self.model.G.free_halo_maps()
+            self.model.G.free_communicators()
             del self.model.G
             self.model = None
 

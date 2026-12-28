@@ -235,3 +235,128 @@ def test_conflicting_model_with_same_id_is_rejected(tmp_path):
             hide_progress_bars=True,
             cpu_precision="double",
         )
+
+
+def _export_sheet(tmp_path, axis):
+    scene = _scene("exported plate", solve=False)
+    scene.add(gprMax.SurfaceImpedance(id="foil", resistance=25))
+    low = np.full(3, 0.010)
+    high = np.full(3, 0.020)
+    low[axis] = high[axis] = 0.016
+    scene.add(gprMax.Plate(p1=tuple(low), p2=tuple(high), material_id="foil"))
+    path = tmp_path / "foil"
+    scene.add(gprMax.GeometryObjectsWrite(p1=(0.012,) * 3, p2=(0.022,) * 3, filename=str(path)))
+    gprMax.run(
+        scenes=[scene], geometry_only=True, outputfile=tmp_path / "export",
+        cpu_precision="double", hide_progress_bars=True, log_level=40,
+    )
+    return path.with_suffix(".h5")
+
+
+@pytest.mark.parametrize("axis", range(3))
+def test_cropped_sheet_faces_keep_orientation_and_placement(tmp_path, monkeypatch, axis):
+    path = _export_sheet(tmp_path, axis)
+    with h5py.File(path) as geometry:
+        assert geometry.attrs["ContainsSurfaceImpedance"] == 1
+        faces = geometry["impedance_sheets"][:]
+        assert faces.shape == (64, 5)
+        assert np.all(faces[:, 0] == axis)
+        assert np.all(faces[:, 1 + axis] == 4)
+        assert not np.any(geometry["data"][:] == faces[0, 4])
+    captured = _capture_grid(monkeypatch)
+    imported = _scene("imported plate", solve=True)
+    imported.add(
+        gprMax.GeometryObjectsRead(p1=(0.011,) * 3, geofile=str(path), material_database="foil_materials")
+    )
+    direct = _scene("direct plate", solve=True)
+    direct.add(gprMax.SurfaceImpedance(id="foil", resistance=25))
+    low = np.full(3, 0.011)
+    high = np.full(3, 0.019)
+    low[axis] = high[axis] = 0.015
+    direct.add(gprMax.Plate(p1=tuple(low), p2=tuple(high), material_id="foil"))
+    results = []
+    for name, scene in (("direct", direct), ("imported", imported)):
+        gprMax.run(
+            scenes=[scene], outputfile=tmp_path / name, cpu_precision="double",
+            hide_progress_bars=True, log_level=40,
+        )
+        grid = captured["grid"]
+        assert grid.surface_impedance_models["foil"].D == 25
+        assert len(grid.impedance_sheets) == 64
+        split = grid.impedance_surfaces.split
+        with h5py.File(tmp_path / f"{name}.h5") as output:
+            fields = np.stack([output[f"rxs/rx1/{field}"][:] for field in FIELDS])
+        assert np.any(fields)
+        results.append((grid.impedance_sheets, split.extra_e, split.extra_h, fields))
+    assert results[0][0] == results[1][0]
+    for reference, actual in zip(results[0][1:], results[1][1:]):
+        np.testing.assert_array_equal(actual, reference)
+
+
+@pytest.mark.parametrize("source,destination,layers", [("TM", "TE", 2), ("TE", "TM", 1)])
+def test_imported_sheet_covers_all_invariant_layers(tmp_path, monkeypatch, source, destination, layers):
+    def reduced(mode):
+        scene = gprMax.Scene()
+        scene.add(gprMax.DomainMode(mode=mode))
+        scene.add(gprMax.Domain(p1=(DOMAIN, DOMAIN, np.inf)))
+        scene.add(gprMax.Discretisation(p1=(DL,) * 3))
+        scene.add(gprMax.PMLThickness(thickness=0))
+        scene.add(gprMax.TimeWindow(iterations=8))
+        scene.add(gprMax.OMPThreads(1))
+        return scene
+
+    path = tmp_path / "foil2d"
+    scene = reduced(source)
+    scene.add(gprMax.SurfaceImpedance(id="foil", resistance=25))
+    scene.add(gprMax.Plate(p1=(0.016, 0.010, 0), p2=(0.016, 0.020, np.inf), material_id="foil"))
+    scene.add(gprMax.GeometryObjectsWrite(p1=(0, 0, 0), p2=(DOMAIN, DOMAIN, np.inf), filename=str(path)))
+    options = dict(geometry_only=True, cpu_precision="double", hide_progress_bars=True, log_level=40)
+    gprMax.run(scenes=[scene], outputfile=tmp_path / "export2d", **options)
+    imported = reduced(destination)
+    imported.add(
+        gprMax.GeometryObjectsRead(
+            p1=(0, 0, 0), geofile=str(path.with_suffix(".h5")), material_database="foil2d_materials"
+        )
+    )
+    captured = _capture_grid(monkeypatch)
+    gprMax.run(scenes=[imported], outputfile=tmp_path / "import2d", **options)
+    grid = captured["grid"]
+    assert grid.impedance_sheets == {
+        (0, 16, j, k): "foil" for j in range(10, 20) for k in range(layers)
+    }
+    assert grid.impedance_surfaces.split.extra_e.size > 0
+
+
+@pytest.mark.parametrize(
+    "column,invalid,message",
+    [(0, 4, "face coordinate"), (2, 10, "face coordinate"), (4, -1, "material index")],
+)
+def test_read_rejects_invalid_sheet_face(tmp_path, column, invalid, message):
+    path = _export_sheet(tmp_path, 0)
+    with h5py.File(path, "r+") as file:
+        file["impedance_sheets"][0, column] = invalid
+    imported = _scene("invalid plate", solve=False)
+    imported.add(
+        gprMax.GeometryObjectsRead(p1=(0.011,) * 3, geofile=str(path), material_database="foil_materials")
+    )
+    with pytest.raises(ValueError, match=message):
+        gprMax.run(scenes=[imported], outputfile=tmp_path / "invalid", geometry_only=True, log_level=40)
+
+
+def test_sheet_import_clips_transverse_faces_at_destination(tmp_path, monkeypatch):
+    path = _export_sheet(tmp_path, 0)
+    scene = _scene("clipped plate", solve=False)
+    # Drop two rows at the lower y wall and four at the upper z wall.
+    scene.add(
+        gprMax.GeometryObjectsRead(
+            p1=(0.011, -0.002, 0.028), geofile=str(path), material_database="foil_materials"
+        )
+    )
+    captured = _capture_grid(monkeypatch)
+    gprMax.run(
+        scenes=[scene], outputfile=tmp_path / "clip", geometry_only=True,
+        cpu_precision="double", hide_progress_bars=True, log_level=40,
+    )
+    assert captured["grid"].impedance_sheets == {
+        (0, 15, j, k): "foil" for j in range(6) for k in range(28, 32)
+    }

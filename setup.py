@@ -243,8 +243,7 @@ def main():
             version=version,
             author="Craig Warren, Antonis Giannopoulos, and John Hartley",
             url="https://www.gprmax.org",
-            description="Electromagnetic Modelling Software based on the "
-            + "Finite-Difference Time-Domain (FDTD) method",
+            description="Time-domain electromagnetic modelling with FDTD and DGTD",
             long_description=long_description,
             long_description_content_type="text/x-rst",
             license="GPLv3+",
@@ -255,6 +254,11 @@ def main():
             install_requires=[
                 "colorama",
                 "cython",
+                # Gmsh publishes binary wheels for these targets. A source
+                # build of the Yee solver must also work without a Gmsh wheel.
+                "gmsh>=4.11; (sys_platform == 'linux' and platform_machine == 'x86_64') "
+                "or (sys_platform == 'win32' and (platform_machine == 'AMD64' or platform_machine == 'x86_64')) "
+                "or (sys_platform == 'darwin' and (platform_machine == 'arm64' or platform_machine == 'x86_64'))",
                 "h5py",
                 "humanize",
                 "jinja2",
@@ -269,7 +273,6 @@ def main():
                 "typing_extensions",
             ],
             extras_require={
-                "dgtd": ["gmsh>=4.11"],
                 "cuda": ["pycuda; sys_platform != 'darwin'"],
                 "opencl": ["pyopencl"],
                 "metal": ["pyobjc-framework-Metal; sys_platform == 'darwin'"],

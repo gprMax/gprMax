@@ -146,8 +146,56 @@ class MetalCommandQueue:
         return errors
 
 
+class _BatchedMetalCommandQueue(MetalCommandQueue):
+    """Amortise submission across the many short boundary and field dispatches.
+
+    Each kernel still gets its own serial compute encoder. Metal tracks buffer
+    dependencies in encoding order, including across main and auxiliary grids.
+    Use this queue only for callers that always finish with submit().
+    """
+
+    def __init__(self, queue):
+        super().__init__(queue)
+        self._pending = None
+        self._count = 0
+
+    def commandBuffer(self):
+        if self._pending is None:
+            return super().commandBuffer()
+        command, self._pending = self._pending, None
+        return command
+
+    def submit(self, command):
+        self._pending = command
+        self._count += 1
+        if self._count == 16:
+            self._flush()
+
+    def _flush(self):
+        if self._pending is not None:
+            command, self._pending = self._pending, None
+            self._count = 0
+            super().submit(command)
+
+    def synchronise(self):
+        self._flush()
+        super().synchronise()
+
+    def drain(self):
+        # A host exception may have interrupted encoding. Discard uncommitted
+        # work and wait for all previously committed command buffers.
+        self._pending = None
+        self._count = 0
+        super().drain()
+
+
 class MetalUpdates(Updates[MetalGrid]):
     """Defines update functions for Apple Metal-based solver."""
+
+    impedance = None
+    _update_split_magnetic = None
+    _split_outputs = None
+    modal_corrections = None
 
     def __init__(self, G: MetalGrid, shared=None):
         """
@@ -162,9 +210,16 @@ class MetalUpdates(Updates[MetalGrid]):
 
         # Auxiliary virtual guides share the parent's device and command
         # queue so their fields can be coupled without host transfers.
+        surfaces = getattr(self.grid, "impedance_surfaces", None)
         if shared is None:
             self.dev = config.get_model_config().device["dev"]
-            self.cmdqueue = MetalCommandQueue(self.dev.newCommandQueue())
+            # Plane waves and some collectors commit their own commands.
+            # Keep immediate submission for any model using those paths.
+            batch = surfaces is not None and surfaces.edge_count and not (
+                self.grid.discreteplanewaves or self.grid.ntff_monitors or self.grid.sar_monitors
+            )
+            queue_type = _BatchedMetalCommandQueue if batch else MetalCommandQueue
+            self.cmdqueue = queue_type(self.dev.newCommandQueue())
         else:
             self.dev = shared.dev
             self.cmdqueue = shared.cmdqueue
@@ -214,6 +269,8 @@ class MetalUpdates(Updates[MetalGrid]):
         # Initialise arrays on device, prepare kernels, and get kernel functions
         self._set_macros()
         self._set_field_knls()
+        if surfaces is not None and (surfaces.edge_count or self.grid.split_outputs is not None):
+            self._set_impedance_knls()
         if "pmc" in self.grid.symmetry_boundaries.values():
             self._set_symmetry_boundary_knl()
         if self.grid.pmls["slabs"]:
@@ -711,6 +768,23 @@ class MetalUpdates(Updates[MetalGrid]):
             function, None
         )[0]
 
+    def _set_impedance_knls(self):
+        """Pack the edge solve, assigning one slot per distinct driven edge."""
+        from .metal_impedance import MetalImpedance
+        from .metal_modal import ModalCorrections
+        from .modal_geometry import modal_projections
+
+        projections, driven = modal_projections(self.grid)
+        self.impedance = MetalImpedance(self, driven=driven)
+        self._update_split_magnetic = self.impedance.magnetic
+        plan = self.grid.split_outputs
+        if plan is not None:
+            from .metal_impedance import MetalSplitOutputs
+
+            self._split_outputs = MetalSplitOutputs(self, plan)
+        if projections:
+            self.modal_corrections = ModalCorrections(self, projections)
+
     def _set_eigenmode_source_knls(self):
         """Upload modal bases and compile device TF/SF source kernels."""
 
@@ -738,6 +812,14 @@ class MetalUpdates(Updates[MetalGrid]):
     def _set_virtual_waveguide_knls(self):
         """Compile auxiliary-grid aperture coupling kernels."""
 
+        if any(guide._impedance_edges for guide in self.grid.virtual_waveguides):
+            from .metal_modal import ImpedanceApertures
+
+            self.impedance_apertures = ImpedanceApertures(self)
+        if any(guide._dispersive_aperture for guide in self.grid.virtual_waveguides):
+            from .metal_modal import DispersiveApertures
+
+            self.dispersive_apertures = DispersiveApertures(self)
         self.pso_virtual_magnetic = self._compile_pipeline(
             knl_virtual_waveguide.couple_magnetic,
             "couple_virtual_waveguide_magnetic",
@@ -815,6 +897,8 @@ class MetalUpdates(Updates[MetalGrid]):
         Args:
             iteration: int for iteration number.
         """
+        if self._split_outputs is not None:
+            self._split_outputs.store(self, iteration)
         if self.grid.rxs:
             self.cmdbuffer_store_outputs = self.cmdqueue.commandBuffer()
             self.cmpencoder_store_outputs = self.cmdbuffer_store_outputs.computeCommandEncoder()
@@ -1079,6 +1163,8 @@ class MetalUpdates(Updates[MetalGrid]):
             else (self.grid.Ex_dev, self.grid.Ey_dev, self.grid.Ez_dev)
         )
         real = config.sim_config.dtypes["float_or_double"]
+        corrections = self.modal_corrections
+        terms = [] if not magnetic and corrections is not None and source in corrections.sources else None
         for basis, envelope in eigenmode_source_envelopes(source, self.grid, iteration, magnetic):
             scalars = (
                 np.int32(npoints),
@@ -1098,6 +1184,10 @@ class MetalUpdates(Updates[MetalGrid]):
                 (profiles, coefficients, self.grid.ID_dev, *fields),
                 npoints,
             )
+            if terms is not None:
+                terms.append((basis * 3 * npoints, envelope))
+        if terms:
+            corrections.add(self, source, terms)
 
     def update_eigenmode_sources_magnetic(self, iteration):
         for source in self.grid.eigenmodesources:
@@ -1147,6 +1237,8 @@ class MetalUpdates(Updates[MetalGrid]):
             nface,
         )
         nrear = guide._rear_clear_points(magnetic=True)
+        if not nrear:
+            return
         self._dispatch_1d(
             self.pso_virtual_clear_magnetic,
             self._virtual_scalars(guide, nrear),
@@ -1177,6 +1269,8 @@ class MetalUpdates(Updates[MetalGrid]):
             guide.aux_grid.Hy_dev,
             guide.aux_grid.Hz_dev,
         )
+        if guide._dispersive_aperture:
+            self.dispersive_apertures.save(self, guide, aux_fields)
         self._dispatch_1d(
             self.pso_virtual_electric,
             self._virtual_scalars(guide, nface),
@@ -1189,19 +1283,19 @@ class MetalUpdates(Updates[MetalGrid]):
             nface,
         )
         nrear = guide._rear_clear_points(magnetic=False)
-        self._dispatch_1d(
-            self.pso_virtual_clear_electric,
-            self._virtual_scalars(guide, nrear),
-            (
-                self.grid.Ex_dev,
-                self.grid.Ey_dev,
-                self.grid.Ez_dev,
-                guide.aux_grid.Ex_dev,
-                guide.aux_grid.Ey_dev,
-                guide.aux_grid.Ez_dev,
-            ),
-            nrear,
-        )
+        # An exterior port has no rear cells. Its aperture still needs
+        # the material update and must publish the corrected E to both grids.
+        if nrear:
+            self._dispatch_1d(
+                self.pso_virtual_clear_electric,
+                self._virtual_scalars(guide, nrear),
+                (*main_fields[:3], *aux_fields[:3]),
+                nrear,
+            )
+        if guide._dispersive_aperture:
+            self.dispersive_apertures.update(self, guide, main_fields, aux_fields)
+        if guide._impedance_edges:
+            self.impedance_apertures.update(self, guide, main_fields, aux_fields)
 
     def update_magnetic(self):
         """Updates magnetic field components."""
@@ -1232,6 +1326,8 @@ class MetalUpdates(Updates[MetalGrid]):
         self.cmpencoderH.dispatchThreads_threadsPerThreadgroup_(self.grid.tptg, self.grid.tgs)
         self.cmpencoderH.endEncoding()
         self.cmdqueue.submit(self.cmdbufferH)
+        if self._update_split_magnetic is not None:
+            self._update_split_magnetic()
 
     def update_magnetic_pml(self):
         """Updates magnetic field components with the PML correction."""
@@ -1551,8 +1647,15 @@ class MetalUpdates(Updates[MetalGrid]):
 
     def update_electric_pml(self):
         """Updates electric field components with the PML correction."""
+        if self.impedance is not None:
+            self.impedance.before_pml()
         for pml in self.grid.pmls["slabs"]:
             pml.update_electric()
+
+    def update_impedance_surfaces(self):
+        """Advance the impedance-owned E edges after all electric corrections."""
+        if self.impedance is not None:
+            self.impedance.update()
 
     def update_electric_sources(self, iteration):
         """Updates electric field components from sources -
@@ -1848,6 +1951,15 @@ class MetalUpdates(Updates[MetalGrid]):
     def finalise(self):
         """Copies data from compute device back to CPU to save to file(s)."""
         self.cmdqueue.synchronise()
+        if self._split_outputs is not None:
+            self._split_outputs.download()
+        if self.impedance is not None:
+            self.impedance.download()
+        for guide in getattr(self.grid, "virtual_waveguides", ()):
+            impedance = getattr(guide.aux_updates, "impedance", None)
+            if impedance is not None:
+                impedance.download()
+
         collector = getattr(self, "ntff_collector", None)
         if collector is not None:
             collector.finalise()

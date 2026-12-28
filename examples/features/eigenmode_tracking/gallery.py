@@ -1,7 +1,8 @@
 """Geometry-only tracking galleries for PEC, copper and open dielectric guides.
 
-Run from the repository root. Each case writes a native Yee-field HDF5 bank,
-dispersion curves, and electric/magnetic galleries at the middle anchor.
+Run from the directory containing examples/. Each case writes a native
+Yee-field HDF5 bank, dispersion curves, and electric and magnetic field
+galleries at the middle anchor.
 """
 import argparse
 import hashlib
@@ -34,12 +35,18 @@ def build_scene(case, modes=16, spacing=0.00025, verification='fast', profiles=F
     material, shape = case.split('_')
     dielectric = material == 'dielectric'
     window = .06 if dielectric else .024
+    # Full verification can grow the aperture by half its width on each
+    # side. Leave a cell between the largest window and the outer copper face.
+    extra = 0
+    if verification == 'full' and material != 'pec':
+        extra = np.ceil(window / (2 * spacing)) * spacing
+    extent = window + 2 * extra
     width, height = .02, (.01 if shape == 'rectangular' else .02)
     length = 4*spacing
     frequencies = anchors(case)
     scene = gprMax.Scene()
     scene.add(gprMax.Title(name=f'Tracked modes: {case.replace("_", " ")}'))
-    scene.add(gprMax.Domain(p1=(window, window, length)))
+    scene.add(gprMax.Domain(p1=(extent, extent, length)))
     scene.add(gprMax.Discretisation(p1=(spacing, spacing, spacing)))
     scene.add(gprMax.TimeWindow(iterations=1))
     scene.add(gprMax.OMPThreads(n=1))
@@ -53,10 +60,10 @@ def build_scene(case, modes=16, spacing=0.00025, verification='fast', profiles=F
             wall = 'copper_wall'
             scene.add(gprMax.SurfaceImpedance(id=wall, preset='copper',
                 fit_frequency_range=(1e9,120e9), fit_order=16, plot_fit=False))
-        lower, upper = ((spacing,)*3, (window-spacing, window-spacing, length-spacing)) if material == 'copper' else ((0,0,0), (window,window,length))
+        lower, upper = ((spacing,)*3, (extent-spacing, extent-spacing, length-spacing)) if material == 'copper' else ((0,0,0), (extent,extent,length))
         scene.add(gprMax.Box(p1=lower, p2=upper, material_id=wall))
         fill = 'free_space'
-    centre = window / 2
+    centre = extent / 2
     if shape == 'cylindrical':
         scene.add(gprMax.Cylinder(p1=(centre,centre,0), p2=(centre,centre,length),
                                  r=width/2, material_id=fill, averaging='n' if material == 'copper' else 'y'))
@@ -66,9 +73,10 @@ def build_scene(case, modes=16, spacing=0.00025, verification='fast', profiles=F
                             material_id=fill, averaging='n' if material == 'copper' else 'y'))
     scene.add(gprMax.EigenmodeBand(id='inspection', fmin=frequencies[0], fmax=frequencies[-1], points=5))
     scene.add(gprMax.EigenmodePort(
-        port=1, p1=(spacing,spacing,length/2), p2=(window-spacing,window-spacing,length/2),
-        direction='+', modes=modes, anchors=frequencies, tracking='auto',
-        verification=verification, tracking_config=gprMax.EigenmodeTrackingConfig(extra_candidates=8),
+        port=1, p1=(extra+spacing, extra+spacing, length/2),
+        p2=(extra+window-spacing, extra+window-spacing, length/2),
+        direction='+', modes=modes, anchors=frequencies,
+        verification=verification,
         plot_fields=profiles))
     scene.add(gprMax.EigenmodeFieldOutput(filename=case, ports=(1,)))
     return scene

@@ -1,7 +1,6 @@
 """Physical mesh, oriented traces, local wave speeds and impedance histories."""
 
 import hashlib
-import importlib.util
 import json
 import subprocess
 import sys
@@ -22,6 +21,7 @@ from gprMax.dispersion import (
 from gprMax.impedance_surfaces import SurfaceImpedanceModel
 from gprMax.materials import DispersiveMaterial
 
+from . import check_mesh_worker, require_gmsh
 from .bulk import BulkMedia, mapped_materials, register_axes
 from .geometry import CurvedElements, geometry_basis
 from .reference import ReferenceTet
@@ -61,6 +61,10 @@ def _sizing_options(spec, materials):
             )
             if material.directional_materials or isinstance(material, DispersiveMaterial):
                 media[material.ID]["axis_material_ids"] = [m.ID for m in axes]
+    for kind, params in (spec.solid_cad or {}).get("solids", ()):
+        if kind == "FractalBox":
+            bins = [media[name] for name in params["bins"]]
+            media[params["material_id"]] = min(bins, key=lambda item: item["bulk_target_m"])
     return dict(
         max_frequency_hz=float(sizing.max_frequency),
         elements_per_wavelength=float(resolution),
@@ -79,9 +83,12 @@ def _sizing_options(spec, materials):
 
 
 def read_mesh(spec, dl=None, *, materials=(), export=False, targets=None):
+    if spec.mode is not None:
+        from .mesh2d import read_mesh_2d
+
+        return read_mesh_2d(spec, dl=dl, materials=materials, targets=targets)
     register_axes(spec, materials)
-    if importlib.util.find_spec("gmsh") is None:
-        raise ImportError("Install the DGTD extra with python -m pip install 'gprMax[dgtd]'")
+    require_gmsh()
     # Gmsh options, loaded CAD models and the current model are process-global.
     # An input .geo can also Include other files. Leave the caller's session alone.
     with tempfile.TemporaryDirectory() as tmp:
@@ -113,25 +120,30 @@ def read_mesh(spec, dl=None, *, materials=(), export=False, targets=None):
             options["targets"] = str(path)
         if export:
             options["export"] = str(output.with_suffix(".msh"))
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-P",
-                str(Path(__file__).with_name("gmsh_reader.py")),
-                str(spec.geometry),
-                str(output),
-                json.dumps(options),
-            ],
-            capture_output=True,
-            text=True,
-            cwd=spec.geometry.parent if spec.geometry else tmp,
-        )
-        if result.returncode:
-            raise ValueError(f"Gmsh failed for {spec.geometry}: {result.stderr.strip()}")
-        with np.load(output, allow_pickle=False) as archive:
-            data = dict(archive)
+        if "step" in (spec.solid_cad or {}):
+            from .step_mesh import generate
+
+            data = generate(options, output, planar=False)
+        else:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-P",
+                    str(Path(__file__).with_name("gmsh_reader.py")),
+                    str(spec.geometry),
+                    str(output),
+                    json.dumps(options),
+                ],
+                capture_output=True,
+                text=True,
+                cwd=spec.geometry.parent if spec.geometry else tmp,
+            )
+            check_mesh_worker(result, f"Gmsh failed for {spec.geometry or 'native solids'}")
+            with np.load(output, allow_pickle=False) as archive:
+                data = dict(archive)
+            if export:
+                data["msh_file"] = output.with_suffix(".msh").read_bytes()
         if export:
-            data["msh_file"] = output.with_suffix(".msh").read_bytes()
             # Virtual port guides may subsequently append nodes, cells and wall names.
             data["preview_counts"] = tuple(
                 len(data[k]) for k in ("vertices", "tet", "tri", "tri_names")
@@ -153,12 +165,20 @@ def read_mesh(spec, dl=None, *, materials=(), export=False, targets=None):
 
 class DGOperator:
     def __init__(self, mesh, spec, materials, wall_models, eps0, mu0):
+        self.spec = spec
         self.ref = ref = ReferenceTet(spec.order)
+        self.receiver_trace = getattr(spec, "receiver_trace", "lowest")
         self.vertices = mesh["vertices"]
         self.tets = mesh["tet"]
         self.physical_count = mesh.get("physical_count", len(self.tets))
         self.virtual_guides = mesh.get("virtual_guides", {})
         self.volume_names = np.asarray(mesh["tet_names"])[mesh["tet_group"]]
+        self.frills = {}
+        cad = getattr(spec, "solid_cad", None) or {}
+        self.antenna_solids = [
+            (kind, params) for kind, params in cad.get("solids", ())
+            if kind in ("ThinWire", "Cylinder")
+        ]
         self.xyz = self.vertices[self.tets]
         jacobian = (self.xyz[:, 1:] - self.xyz[:, :1]).transpose(0, 2, 1)
         det = np.abs(np.linalg.det(jacobian))
@@ -228,7 +248,7 @@ class DGOperator:
             seam = mesh.get("virtual_seams", {}).get(key)
             if seam is not None:
                 if condition == "yee":
-                    raise ValueError("An internal virtual guide cannot replace a Yee coupling face")
+                    raise ValueError("An internal matched port cannot replace a Yee coupling face")
                 if condition not in (None, "pec", "interface"):
                     cap = wall_models.get(condition) if isinstance(condition, str) else condition
                     # An exterior conducting cap is replaced by the port. A
@@ -240,7 +260,7 @@ class DGOperator:
                         or cap.is_pmc
                     ):
                         raise ValueError(
-                            "A virtual port requires an open cut or an exterior conducting end face"
+                            "A matched port requires an open cut or an exterior conducting end face"
                         )
                 for k, f in sides:
                     if k not in seam:
@@ -343,14 +363,7 @@ class DGOperator:
             control = basis.triangle.coeff @ self.geometry_nodes[cells[:, None], basis.faces[faces]]
             self.scatterer_vertices = control.reshape(-1, 3)
         self.wall_coeff = np.array(self.wall_coeff)
-        # Twice the insphere radius. The affine face factors are twice area / |J|.
-        diameter = 2 / self.faces[:, :, 3].sum(axis=1)
-        speed = np.sqrt(self.medium[:, 0] * self.medium[:, 1])
-        rate = (spec.order + 1) ** 2 * speed / diameter
-        if self.curved is not None:
-            rate[self.curved.ids] *= self.curved.rate_scale
-        rate += self.medium[:, 2:4].max(axis=1)
-        self.dt_limits = spec.courant / (rate + self.bulk.rate)
+        self.dt_limits = self.element_step_limits()
         self.dt_limit = self.dt_limits.min()
         if not np.isfinite(self.dt_limit) or self.dt_limit <= 0 or self.history_size > index_limit:
             raise ValueError("DGTD mesh exceeds numeric or device index limits")
@@ -361,6 +374,19 @@ class DGOperator:
             if name in mesh:
                 digest.update(np.ascontiguousarray(mesh[name]).tobytes())
         self.mesh_hash = digest.hexdigest()
+
+    def element_step_limits(self):
+        """Wave and material limits for the polynomial space of each tetrahedron."""
+        # Twice the insphere radius. The affine face factors are twice area / |J|.
+        diameter = 2 / self.faces[:, :, 3].sum(axis=1)
+        speed = np.sqrt(self.medium[:, 0] * self.medium[:, 1])
+        hp = getattr(self, "hp", None)
+        order = self.spec.order if hp is None else hp.orders
+        rate = (order + 1) ** 2 * speed / diameter
+        if self.curved is not None:
+            rate[self.curved.ids] *= self.curved.rate_scale
+        rate += self.medium[:, 2:4].max(axis=1)
+        return self.spec.courant / (rate + self.bulk.rate)
 
     def prepare_walls(self, dt, abscissae):
         """Exact local ADE propagation for a linearly varying outgoing characteristic.
