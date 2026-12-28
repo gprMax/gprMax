@@ -32,7 +32,7 @@ insertion losses, measured as :math:`-20\log_{10}|S_{21}|`.
 * A perfect magnetic conductor (PMC) uses infinite surface resistance.
   Its transmission differs from 0 dB by less than 0.00001 dB.
 * A constant 5 Ω surface resistance gives 0.2384 dB of loss.
-* A four-pole Foster fit for a 10,000 S/m conductor gives 0.1460 dB.
+* A four-pole Foster fit for a 10,000 S/m conductor gives 0.1402 dB.
 * The fitted copper preset gives 0.0018 dB. Its curve almost coincides
   with the PMC curve at this scale.
 
@@ -54,6 +54,13 @@ Each port starts with eight automatic anchors. The default tracker checks
 the interpolated fields at interval midpoints. It added eleven anchors
 for the 5 Ω wall, eight each for the two fitted conductors and none for
 the PMC. The table shows the final count at port 1.
+
+The 10,000 S/m model fits 12–36 GHz with a maximum relative impedance
+error of 0.111%. This covers the pulse transitions and the outer anchors
+at 13.91 and 30.11 GHz. At this time step the highest anchor evaluates
+the fitted impedance at 30.61 GHz after the bilinear frequency mapping.
+If you change the pulse or grid, check both the physical and mapped
+anchor frequencies against the fit band.
 
 In each HDF5 file, ``eigenmode_ports/port1/S`` holds reflection and
 ``eigenmode_ports/port2/S`` holds transmission for the port 1 drive.

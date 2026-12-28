@@ -141,13 +141,16 @@ def _assert_examples_are_available(workspace: Path) -> None:
     copied = copy_examples(workspace)
     assert (copied / "examples" / "gpr" / "basic" / "cylinder_Ascan_2D.in").is_file()
     features = copied / "examples" / "features"
-    for case in ("screen_3d", "matched_port_2d", "copper_cylinder_2d", "pec_pmc_contacts"):
+    for case in ("matched_port_2d", "copper_cylinder_2d"):
         folder = features / "impedance_surface" / case
         assert (folder / f"{case}.py").is_file()
         assert (folder / "README.rst").is_file()
         assert (folder / "plot_results.py").is_file()
         assert (folder / "figures" / "traces.png").is_file()
     guide = features / "impedance_surface" / "rectangular_waveguide_comparison"
+    assert (guide / "run_comparison.py").is_file()
+    assert (guide / "README.rst").is_file()
+    assert (guide / "plot_results.py").is_file()
     assert (guide / "figures" / "comparison.png").is_file()
     assert (features / "eigenmode_ports" / "example_7_auto_degenerate_te11" / "auto_degenerate_te11.in").is_file()
     assert (features / "eigenmode_ports" / "matched_contact" / "matched_contact.py").is_file()

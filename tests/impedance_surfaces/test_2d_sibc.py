@@ -13,6 +13,32 @@ from testing.validation.impedance_surface.validate_2d import (
 pytestmark = pytest.mark.usefixtures("suppress_sibc_fit_plots")
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize("mode", ["TM", "TE"])
+def test_matched_guide_example_covers_refined_anchors(tmp_path, mode):
+    import gprMax
+    from examples.features.impedance_surface.matched_port_2d.matched_port_2d import build_scene
+
+    gprMax.run(
+        scenes=[build_scene(mode, wall="foster")], outputfile=tmp_path / "guide",
+        cpu_precision="double", hide_progress_bars=True,
+    )
+    with h5py.File(tmp_path / "guide.h5") as result:
+        (wall,) = result["surface_impedance_models"].values()
+        fit = wall.attrs
+        assert fit["FitMaximumRelativeError"] <= fit["FitTolerance"] <= 2e-3
+        dt = result.attrs["dt"]
+        for name in ("port1", "port2"):
+            port = result[f"eigenmode_ports/{name}"]
+            anchors = port.attrs["CandidateAnchorFrequencies"]
+            # The trapezoidal impedance update sees the bilinear frequency.
+            warped = np.tan(np.pi * anchors * dt) / (np.pi * dt)
+            assert fit["FitMinimumFrequencyHz"] <= anchors.min()
+            assert warped.max() <= fit["FitMaximumFrequencyHz"]
+            assert len(port["frequency"]) == 17
+            assert port["power_wave_valid_S"][:].all() and port["coefficient_valid_S"][:].all()
+
+
 @pytest.mark.parametrize("polarization,virtual", [("TM", False), ("TE", True)])
 def test_broadband_sibc_refinement_preserves_s_parameter_bins(tmp_path, polarization, virtual):
     run_2d(

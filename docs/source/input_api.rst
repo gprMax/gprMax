@@ -596,10 +596,11 @@ impedance as the volume.
 
 For supported primitives, PEC/PMC contacts, symmetry, 2D extrusion,
 clearance, and import/export limitations, see :doc:`impedance_surfaces`.
-Uniform propagation through PML and virtual-guide apertures has additional
-host-material and coverage requirements in :ref:`sibc-pml`. Infinite
-surface resistance gives exact voxel-face PMC; built-in PMC volume geometry
-retains its legacy reflection-plane limitation.
+At a waveguide end, set ``matched=True`` on the :ref:`eigenmode port
+<virtual-waveguide>` just as for a PEC guide. For physical walls extending
+through the domain PML, see :ref:`sibc-pml`. Infinite surface resistance
+gives exact voxel-face PMC. Built-in PMC volume geometry retains its
+legacy reflection-plane limitation.
 
 The compiled boundary uses the same discrete surface response in FDTD and
 modal solves. The bulk modal operator uses Yee temporal and longitudinal

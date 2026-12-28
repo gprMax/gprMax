@@ -291,9 +291,6 @@ Check placement and contacts
    reflected geometry. Cutting through a volume at the symmetry plane
    creates no end cap.
 
-The :ref:`copper contact example <impedance-contacts>` compares probes
-on PEC and PMC contacts with a probe on the exposed copper face.
-
 To reuse a wall, keep the exported geometry and its paired JSON material
 database together. ``GeometryObjectsRead`` restores the original surface ID.
 If the destination already defines that ID, its coefficients must match.
@@ -390,9 +387,9 @@ Choose a field sample
 
 At a split edge or face, an ordinary receiver dataset holds the primary
 trace. Its ``ExtraTraces`` attribute points to the other traces at the same
-coordinate. The :ref:`screen example <impedance-screen>` shows how to
-read both sides. See :ref:`impedance-split-output` for the region masks
-and snapshot layout.
+coordinate. An ordinary probe has no such attribute. See
+:ref:`impedance-split-output` for Python code to read both sides and
+identify them by their region masks.
 
 **Current and absorption.** A single-cell ``Ix``, ``Iy`` or ``Iz`` loop
 reads the primary magnetic samples. Keep the loop on one side. For a
@@ -469,9 +466,12 @@ CUDA or Apple Metal.
 Measure wall loss in a waveguide
 =================================
 
-Choose an aperture that includes the lossy walls and a termination that
-keeps reflections away from the measurement. The
-:ref:`2D matched guide <impedance-matched-guide>` compares four wall
+**Use the same matched port as for a PEC waveguide.** Set ``matched=True``
+on each :ref:`eigenmode port <virtual-waveguide>` at the end of the guide.
+gprMax continues the walls and filling into an auxiliary grid and adds
+its absorber automatically. There is no extra SIBC setting.
+
+The :ref:`2D matched guide <impedance-matched-guide>` compares four wall
 models. The :ref:`3D copper guide <impedance-waveguides>` uses a PEC
 control to measure attenuation per metre.
 
@@ -481,17 +481,12 @@ control to measure attenuation per metre.
 Size the port aperture
 ----------------------
 
-For a direct port or a :ref:`legacy virtual guide <legacy-virtual-waveguide>`,
-choose a straight section with the same walls and adjacent material on
-both sides of the port plane. With ``matched=True`` the physical guide
-can end at the port. The direction points into the device.
-
 The dashed rectangle in each figure encloses the modal calculation.
-Its artificial outer edge acts as PEC. A lossy wall on that edge loses
-its impedance in the mode calculation. The same happens wherever a
-wall update needs a field sample outside the window. gprMax reports
-the replacement at build time. Leave at least one grid cell of opaque
-metal beyond each wall whose loss you want to include.
+Its artificial outer edge acts as PEC. If a lossy wall lies on that
+edge, gprMax warns that the mode calculation omits its loss. Leave at
+least one grid cell of opaque metal beyond each wall whose loss you want
+to include. If the window omits a magnetic sample needed by a wall
+inside it, the build stops. Widen the window to include that sample.
 
 .. figure:: ../../images_shared/sibc_eigenmode_microstrip.png
    :alt: Microstrip cross-section with a rectangular modal window cutting across a copper SIBC ground plane.
@@ -525,37 +520,25 @@ metal beyond each wall whose loss you want to include.
 .. _sibc-pml:
 .. _continuing-the-guide-into-an-absorber:
 
-Terminate a straight guide
----------------------------
+Continue a guide through the domain PML
+----------------------------------------
 
-**Domain PML.** Continue the guide through the PML to the outer
-boundary. Keep the wall and surrounding materials
-unchanged along every absorption direction, including the adjacent
+For a direct port with a physical continuation, extend the guide
+through the domain PML to the outer boundary. Keep the wall and
+surrounding materials uniform along each absorption direction, including the adjacent
 cells used by the field update. A wall cannot end, turn or change its
 impedance inside the layer. For a microstrip, extend the finite-thickness
 strip, ground, substrate and air together. Keep the edges clear of side
 PMLs. For an internal ``PMLSlab``, extend the slab sideways into the
 metal so that it covers all required field samples.
 
-**Matched port.** Set ``matched=True`` on an
-:ref:`eigenmode port <virtual-waveguide>` on an internal Yee plane.
-End the wall and the guide filling at the port. The auxiliary guide copies
-both from the first device-side cell and supplies its own PML. For example,
-a copper guide can end at the port with air between the port and the main
-grid PML. Keep impedance sheets and diagonal impedance contacts outside the
-window. Loss omitted at the PEC rim is also omitted from the extension.
-
-* Use passive walls and isotropic materials at walls inside the PML.
-  In the auxiliary guide the entire field region must be isotropic.
-  Conductivities must be finite and nonnegative. High-frequency relative
-  permittivity and permeability must be finite and positive. Lossy media
-  and Debye, Lorentz, Drude or mixed electric dispersion are supported.
-  Use ``DispersiveAveraging(enabled=True)`` for a dispersive substrate.
-* If a PMC symmetry plane cuts the opening or a wall carrying surface
-  current, use a direct port and domain PML. A matched port can meet
-  that plane only where every affected electric sample is in PEC or
-  inside an opaque impedance volume. In 2D this rule applies along the
-  physical transverse direction.
+Use passive walls and isotropic materials at walls inside the PML.
+Conductivities must be finite and nonnegative. High-frequency relative
+permittivity and permeability must be finite and positive. Lossy media
+and Debye, Lorentz, Drude or mixed electric dispersion are supported.
+Use ``DispersiveAveraging(enabled=True)`` for a dispersive substrate.
+See the :ref:`port guide <virtual-waveguide>` for the material and
+symmetry limits of an automatically matched guide.
 
 .. _custom-pml-errors:
 
@@ -612,6 +595,10 @@ two frequencies closer. Check the fit again. See
 Worked surface impedance examples
 =================================
 
+.. contents:: In this section
+   :local:
+   :depth: 1
+
 Run these commands from the directory containing ``examples/`` with
 gprMax installed. Each model writes to its own folder under ``results/``.
 Use the default output locations so the plotting scripts can find
@@ -622,9 +609,11 @@ the files.
 Compare polarizations above a buried copper cylinder
 ----------------------------------------------------
 
-For a 2D FDTD A-scan above a buried copper cylinder, run both
-polarizations and compare the pulse shapes. Add ``--gpu 0`` or
-``--metal`` to either solver command to change backend.
+Launch a 1 GHz pulse 40 mm above conductive soil. A receiver in air
+records the response 100 mm from the source. The copper cylinder has
+a 20 mm radius and its axis lies 75 mm below the surface. Run both
+polarizations on the CPU or append ``--gpu 0`` or ``--metal`` to each
+solver command to choose an accelerator.
 
 .. code-block:: console
 
@@ -632,79 +621,14 @@ polarizations and compare the pulse shapes. Add ``--gpu 0`` or
    python examples/features/impedance_surface/copper_cylinder_2d/copper_cylinder_2d.py --mode TE
    python examples/features/impedance_surface/copper_cylinder_2d/plot_results.py
 
-Open ``results/copper_cylinder_2d/traces.png``. Compare arrival times
-and pulse shapes. The TM run records the axial electric field and
-the TE run records the axial magnetic field, so their peak amplitudes
-have different units.
-
-.. _impedance-contacts:
-
-Probe copper in contact with PEC and PMC
-----------------------------------------
-
-Place a copper block between PEC and PMC volumes. Run the CPU case and
-plot the electric field at both contacts and on the exposed copper face.
-The last command places the block against a PMC symmetry plane and writes
-a separate result. Use ``--symmetry pec`` for PEC symmetry.
-
-.. code-block:: console
-
-   python examples/features/impedance_surface/pec_pmc_contacts/pec_pmc_contacts.py
-   python examples/features/impedance_surface/pec_pmc_contacts/plot_results.py
-   python examples/features/impedance_surface/pec_pmc_contacts/pec_pmc_contacts.py --symmetry pmc --output-dir results/symmetry
-
-In ``results/pec_pmc_contacts/traces.png`` the two contact probes
-record zero tangential electric field in this geometry. The exposed
-copper face has a nonzero response. The symmetry run adds a fourth
-probe on the symmetry plane.
-
-.. _impedance-screen:
-
-Read both sides of a screen
----------------------------
-
-Run the 3D screen comparison and plot its two receiver traces.
-
-.. code-block:: console
-
-   python examples/features/impedance_surface/screen_3d/screen_3d.py
-   python examples/features/impedance_surface/screen_3d/plot_results.py
-
-The screen spans 32 by 28 cells. It adds 896 magnetic values, one per
-face. Its interior tangential edges add
-:math:`32 \times 27 + 31 \times 28 = 1732` electric values.
-The oblique solid cylinder adds six electric values at diagonal contacts
-and no magnetic values. These counts depend on the geometry and
-polarization. Adding receivers only changes which values are recorded.
-
-The first receiver is behind the screen. Its peak field is about 0.296
-times the air reference. The signal includes diffraction around the rim.
-The second receiver is on the sheet. Follow its ``ExtraTraces`` attribute
-to read all the signals at that coordinate.
-
-.. code-block:: python
-
-   import h5py
-   import numpy as np
-
-   with h5py.File("results/screen_3d/screen.h5", "r") as result:
-       field = result["rxs/rx2/Ez"]
-       extra = result[field.attrs["ExtraTraces"]]
-       masks = [field.attrs["RegionMask"], *extra.attrs["RegionMasks"]]
-       for mask, trace in zip(masks, np.column_stack((field[:], extra[:])).T):
-           print("Region", mask, "peak |Ez| (V/m)", np.max(np.abs(trace)))
-
-.. figure:: ../../examples/features/impedance_surface/screen_3d/figures/traces.png
-   :alt: On-axis receiver signals and the two independent traces on the copper sheet.
+.. figure:: ../../examples/features/impedance_surface/copper_cylinder_2d/figures/traces.png
    :width: 90%
+   :alt: Electric and magnetic A-scans recorded in air above the buried copper cylinder.
 
-   The lower plot shows both fields on the screen. For this orientation
-   mask 9 faces the source and mask 6 faces away. Their peak magnitudes
-   are about 0.0895 and 0.00739 V/m.
-
-An ordinary probe has no ``ExtraTraces`` attribute.
-See :ref:`impedance-split-output` for the mask convention and snapshot
-layout.
+   Compare arrival times and pulse shapes in ``results/copper_cylinder_2d/traces.png``.
+   Both traces include the direct wave, ground reflection and cylinder
+   echo. The TM receiver measures the axial electric field in V/m and
+   the TE receiver measures the axial magnetic field in A/m.
 
 .. _impedance-matched-guide:
 
@@ -727,9 +651,14 @@ the four TM cases together.
    :alt: Two matched ports at impedance wall ends and the resulting TM transmission and reflection
 
    Air separates the finite walls from the main-grid PML. At 22 GHz the
-   guide loses 0.2384 dB with a 5 Ω wall, 0.1460 dB with a four-pole
+   guide loses 0.2384 dB with a 5 Ω wall, 0.1402 dB with a four-pole
    Foster fit for a 10,000 S/m conductor and 0.0018 dB with copper.
    The copper and lossless PMC transmission curves nearly overlap.
+
+The four-pole fit spans 12–36 GHz. This covers the 13–31 GHz pulse,
+including its transitions, and the :ref:`discrete frequencies
+<impedance-fit-band-help>` used at the modal anchors. Its maximum
+relative impedance error is 0.111%, within the 0.2% tolerance.
 
 Each port starts with eight automatic anchors. Midpoint refinement
 adds up to eleven more in these runs. The table reports the final count

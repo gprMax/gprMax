@@ -2036,13 +2036,17 @@ Loop currents (``Ix``, ``Iy``, ``Iz``) use the primary magnetic samples.
 For a current contour that crosses a sheet, record the magnetic fields
 individually and select the side facing the contour.
 
+For example, suppose the first receiver in ``model.h5`` records
+``Ez`` on a sheet. Read the primary trace and any additional sides
+at the same coordinate.
+
 .. code-block:: python
 
    import h5py
    import numpy as np
 
-   with h5py.File("screen.h5") as data:
-       field = data["rxs/rx2/Ez"]
+   with h5py.File("model.h5") as data:
+       field = data["rxs/rx1/Ez"]
        if "ExtraTraces" in field.attrs:
            extra = data[field.attrs["ExtraTraces"]]
            traces = np.column_stack((field[:], extra[:]))

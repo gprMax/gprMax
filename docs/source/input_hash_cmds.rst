@@ -477,11 +477,10 @@ See :doc:`impedance_surfaces` for model selection, geometry, and troubleshooting
     difference symbols; dispersive bulk poles still use their analytic
     physical-frequency response. The surface ADE reduction uses its exact
     discrete response; see :doc:`eigenmode_port_theory`.
-    A matched port supports passive SIBC walls, including fitted
-    metal models, uniformly extruded along the propagation direction. Its
-    transverse PEC boundary matches the modal solve. Opaque-voxel padding
-    keeps SIBC walls active inside the window along each physical transverse
-    axis (only one such axis in 2-D).
+    Use ``matched=true`` just as for a PEC guide. Passive SIBC walls can
+    end at the internal port plane. The :ref:`matched guide <virtual-waveguide>`
+    continues the device-side cross-section automatically. See
+    :ref:`sibc-port-aperture` for the transverse window.
     SIBC can continue through a longitudinal PML when its wall and every
     retained material are uniformly extruded along the absorption direction,
     including neighbouring stencil cells. At intersecting edges, retained
@@ -490,7 +489,7 @@ See :doc:`impedance_surfaces` for model selection, geometry, and troubleshooting
     and permeability and finite nonnegative conductivities. The surface
     model may also be dispersive. Domain PML and matched ports support
     these hosts on CPU, CUDA and Metal main grids. See :ref:`sibc-pml` for
-    the slab-coverage and aperture requirements.
+    the domain PML coverage requirements.
 
     ``#surface_impedance: wall resistance inf`` selects an exact PMC on the
     voxel face. It retains the clipped H circulation and electric dual area

@@ -16,12 +16,12 @@ import gprMax
 WALLS = {"pmc": inf, "resistive": 5.0, "foster": "foster", "copper": "copper"}
 
 
-def add_walls(scene, point, length, resistance, *, thickness=3):
+def add_walls(scene, point, length, resistance, *, thickness=3, foster_band=(1e9, 200e9)):
     """Build two parallel walls in local grid coordinates."""
     if resistance == "foster":
         scene.add(
             gprMax.SurfaceImpedance(
-                id="wall", conductivity=1e4, fit_frequency_range=(1e9, 200e9), fit_order=4
+                id="wall", conductivity=1e4, fit_frequency_range=foster_band, fit_order=4
             )
         )
     elif resistance == "copper":
@@ -53,7 +53,9 @@ def build_scene(mode="TM", wall="pmc", steps=1200):
         scene.add(obj)
 
     length = 80
-    add_walls(scene, point, length, WALLS[wall], thickness=5)
+    # Include the 13–31 GHz pulse and the bilinear-warped modal anchors
+    # while keeping the four-pole fit within the 0.2% tolerance.
+    add_walls(scene, point, length, WALLS[wall], thickness=5, foster_band=(12e9, 36e9))
     scene.add(gprMax.EigenmodeBand(id="band", fmin=18e9, fmax=26e9, points=17, transition=5e9))
     for port, x, direction in ((1, 0, "+"), (2, length, "-")):
         # End the walls exactly at each matched plane. Extend the window
