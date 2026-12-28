@@ -253,8 +253,13 @@ class ExcitationFile(GridUserObject):
 
         logger.info(self.grid_name(grid) + f"Excitation file: {excitationfile}")
 
-        # Get waveform names
-        waveformIDs = np.loadtxt(excitationfile, max_rows=1, dtype=str, ndmin=1)
+        # Get waveform names. The header and the values are read in two passes,
+        # so both decode with utf-8-sig: a UTF-8 byte order mark is a permitted
+        # way to save an ASCII table, and it must not stay glued to the first
+        # column name, which would hide a leading time column.
+        waveformIDs = np.loadtxt(
+            excitationfile, max_rows=1, dtype=str, ndmin=1, encoding="utf-8-sig"
+        )
 
         # Read all waveform values into an array
         waveformvalues = np.loadtxt(
@@ -262,6 +267,7 @@ class ExcitationFile(GridUserObject):
             skiprows=1,
             dtype=config.sim_config.dtypes["float_or_double"],
             ndmin=2,
+            encoding="utf-8-sig",
         )
         if waveformvalues.shape[0] < 2:
             raise ValueError(f"{self} requires at least two waveform samples")
