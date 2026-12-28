@@ -139,7 +139,7 @@ def clocks(plan, pml_widths):
 
 
 def coupled(grid):
-    """The parent Yee loop already owns the progress bar for every patch."""
+    """The parent Yee loop provides one progress bar for all DGTD subgrids."""
     if not logger.isEnabledFor(logging.INFO) or hasattr(grid, "dgtd_pilot_targets"):
         return
     geometry = grid.dgtd_geometry

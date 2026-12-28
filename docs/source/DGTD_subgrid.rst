@@ -4,21 +4,21 @@ Using a DGTD subgrid
 
 Choose a subgrid when a local feature needs a fitted mesh and most
 of the domain can stay Cartesian. The first example measures how much
-one fitted patch improves a buried-target echo and how much CPU time
-it costs. To adapt an existing model, see :doc:`DGTD_migration` and
+a fitted subgrid reduces the error in a buried-target echo and how much
+CPU time it costs. To adapt an existing model, see :doc:`DGTD_migration` and
 the :ref:`command table <solver-commands>`.
 
-The Yee grid surrounds a rectangular patch of triangles in 2D or
+The Yee grid surrounds a rectangular subgrid of triangles in 2D or
 a box of tetrahedra in 3D. A source or probe belongs to the region
 that contains it. Both grids use the same global coordinates. The
 host owns the outer absorbing layers and the output clock. You can
-place :ref:`several patches on one host <dgtd-multiple-patches>`.
+place :ref:`several subgrids on one host <dgtd-multiple-subgrids>`.
 
 After the first run, try a :ref:`buried pipe survey <dgtd-subgrid-pipe>`,
 a :ref:`horn antenna <dgtd-subgrid-horn>` or a :ref:`plane-wave
 scattering calculation <dgtd-subgrid-plane-wave>`.
 See the :ref:`SubGridDGTD arguments <dgtd-args-subgrid>` in
-:doc:`DGTD_API_reference` for patch settings and
+:doc:`DGTD_API_reference` for subgrid settings and
 :doc:`DGTD_subgrid_theory` for the field exchange and energy balance.
 The opening model runs on its own. The :ref:`examples at the end of
 this guide <dgtd-subgrid-examples>` include the commands for the supplied models.
@@ -33,15 +33,16 @@ First run with two buried targets
 =================================
 
 Keep the antennas and the ground surface on 5 mm Yee cells. Fit one
-triangular patch around a perfectly conducting (PEC) cylinder and an
-air-filled void. Both cylinders extend along z. The transmitter (Tx)
-and receiver (Rx) stay in air, 20 mm above the soil. One 1.5 GHz
-Ricker pulse gives a 3.2 ns A-scan of the axial field :math:`E_z`.
+subgrid with a triangular mesh around a perfectly conducting (PEC)
+cylinder and an air-filled void. Both cylinders extend along z. The
+transmitter (Tx) and receiver (Rx) stay in air, 20 mm above the soil.
+One 1.5 GHz Ricker pulse gives a 3.2 ns A-scan of the axial field
+:math:`E_z`.
 
 .. figure:: ../../examples/dgtd_subgrid/buried_targets/figures/targets_mesh.png
    :alt: A Yee grid covers air and soil. One orange rectangle in the soil encloses a triangular mesh around a metal cylinder and an air void.
 
-   The patch spans x = 100–260 mm and y = 60–150 mm, one ninth of the
+   The subgrid spans x = 100–260 mm and y = 60–150 mm, one ninth of the
    domain area. The 20 mm radius conductor is centred 70 mm below the
    surface. The 15 mm radius void is centred 90 mm below it. Crosses
    show where the pilot requested extra resolution.
@@ -62,7 +63,7 @@ targets, source and receiver for the comparison below.
 
 
    def scene(method="subgrid", *, target=True, dx=0.005, preset="coarse", order=2, frequency=2.4e9):
-       """Use a DGTD patch, pure FDTD or standalone DGTD. Set target=False for soil alone."""
+       """Use a DGTD subgrid, pure FDTD or standalone DGTD. Set target=False for soil alone."""
        if method not in ("subgrid", "fdtd", "dgtd"):
            raise ValueError("Choose 'subgrid', 'fdtd' or 'dgtd'")
        model = g.Scene()
@@ -107,16 +108,16 @@ targets, source and receiver for the comparison below.
        g.run(scenes=[scene()], outputfile="targets", cpu_precision="double")
 
 **What belongs on each grid?** The host owns the source, receiver,
-air–soil interface and 40 mm outer PML. Fill the patch with the same
+air–soil interface and 40 mm outer PML. Fill the subgrid with the same
 soil before adding the targets. This leaves continuous soil across
 all four coupling faces. The automatic matching policy selected
 ``broadband`` here. It had four clear exterior Yee rows even at the
-bottom of the patch, the side closest to the PML.
+bottom of the subgrid, the side closest to the PML.
 
 **What runs automatically?** The :ref:`coarse preset <dgtd-mesh-presets>`
 sets the starting sizes. With ``mesh_refinement=True``, a P1 pilot
 driven by a copy of the Yee host marks locations for Gmsh to refine.
-The accepted patch grew from 266 to 277 triangles. The production
+The subgrid mesh grew from 266 to 277 triangles. The production
 solve used quadratic geometry and fields with 12 local Verlet substeps
 per Yee half step. Check ``interface_matching`` and
 ``substeps_per_half_step`` in the ``/dgtd`` attributes of ``targets.h5``.
@@ -128,10 +129,10 @@ per Yee half step. Check ``interface_matching`` and
    The later crest near 1.77 ns contains the combined response of the
    buried objects. One trace alone cannot separate their contributions.
 
-Run this block beside ``targets.h5`` to inspect the fitted patch and
+Run this block beside ``targets.h5`` to inspect the fitted mesh and
 the A-scan. The mesh coordinates are global. The triangles surround
 the metal cylinder and fill the air void. The receiver uses the host
-clock, even when the patch takes several steps per host update.
+clock, even when the subgrid takes several steps per host update.
 
 .. code-block:: python
 
@@ -166,8 +167,8 @@ beside the output and run ``python plot_ascan.py targets.h5``.
 
 .. _dgtd-targets-comparison:
 
-How much accuracy does the patch buy?
---------------------------------------
+How do accuracy and runtime compare?
+------------------------------------
 
 Repeat **the same two-target shot** with three discretisations.
 The plain Yee model represents the circular boundaries on 5 mm cells.
@@ -194,7 +195,7 @@ triangles.
      - 0
      - 18.32%
      - 0.20 s
-   * - 5 mm FDTD with a DGTD patch
+   * - 5 mm FDTD with a DGTD subgrid
      - 277
      - 2.87%
      - 6.60 s
@@ -203,10 +204,10 @@ triangles.
      - 1.02%
      - 16.18 s
 
-FDTD gives the quickest first look. The patch reduced the relative
-error by more than a factor of six and took 41% of the full
+FDTD gives the quickest first look. Adding the subgrid reduced the
+relative error by more than a factor of six and took 41% of the full
 DGTD time. Full P2 DGTD gave the closest agreement of the three.
-Patch size, mesh resolution and host spacing all affect that balance.
+Subgrid size, mesh resolution and host spacing all affect that balance.
 
 **Reference check.** A separate full-domain DGTD solve used fourth-order
 fields (P4), cubic geometry (Q3), the ``extra_fine`` preset at 3 GHz
@@ -216,7 +217,7 @@ relative :math:`L^2` norm. This checks sensitivity to mesh refinement.
 Both references share the same solver, domain and absorbing layers.
 
 **Error and timing.** Each model has a soil-only control, including the
-empty patch for the coupled model. Linearly interpolate all traces onto
+empty subgrid for the coupled model. Linearly interpolate all traces onto
 a common 2 ps grid over their shared duration. Subtract the control to
 reduce the direct and ground returns. For echo :math:`e` and reference
 :math:`r`, report :math:`100 \lVert e-r \rVert_2 / \lVert r \rVert_2`
@@ -243,7 +244,7 @@ Placing and meshing the box
 ===========================
 
 #. Add each DGTD subgrid to the main Yee scene with a distinct ID. Align every box
-   face with a host grid plane. In the :ref:`first model <dgtd-targets>` the patch spans
+   face with a host grid plane. In the :ref:`first model <dgtd-targets>` the subgrid spans
    x planes 20 to 52 and y planes 12 to 30 on the 5 mm host grid.
 #. Use either a homogeneous isotropic background or
    :ref:`layers separated by parallel grid planes <dgtd-layers>`
@@ -254,7 +255,7 @@ Placing and meshing the box
    A Yee solid inside the box cannot define a DG scatterer.
    Keep Yee sources, modal apertures, conductor surfaces and PMLs clear
    of the box and its exterior layer. In the first model the bottom of
-   the patch is 60 mm above the domain boundary. The 40 mm PML leaves
+   the subgrid is 60 mm above the domain boundary. The 40 mm PML leaves
    20 mm of soil, enough for four rows of 5 mm cells.
 #. Declare the object and its material on the DGTD subgrid. Gmsh labels
    the exterior faces of a native box ``yee``. For imported geometry,
@@ -284,14 +285,14 @@ host time step, geometry order and ``match_yee`` choice stay fixed. The accepted
 has its own DGTD substep count. The production run starts with fresh
 fields and material, port and PML histories. The additional pilot host
 requires memory and setup time, even for a small DGTD region.
-The :ref:`two-target model <dgtd-targets>` enables this pilot on the patch.
+The :ref:`two-target model <dgtd-targets>` enables this pilot on the subgrid.
 Set ``mesh_refinement=False`` on its solver to compare the initial
 mesh with the accepted one.
 
 For :ref:`dgtd-hp`, also set ``hp_refinement=True`` on the solver. One
 P2 pilot then guides the mesh and the local polynomial degrees. The
 Yee interface stays at the maximum field order. Choose refinement
-independently on each patch.
+independently on each subgrid.
 
 Inspecting a mesh
 -----------------
@@ -320,44 +321,45 @@ on ``CellRole`` with both limits set to 1. Set both limits to 2 to inspect the
 coupling triangles. For a dielectric volume, select its ``Material`` instead.
 
 .. _dgtd-multiple-patches:
+.. _dgtd-multiple-subgrids:
 
-Several regions on one grid
-----------------------------
+Several subgrids on one Yee grid
+--------------------------------
 
 Add one ``SubGridDGTD`` per region to the same scene. Give each
-patch a distinct ID so that its receivers and refinement diagnostics
+subgrid a distinct ID so that its receivers and refinement diagnostics
 are easy to identify. See :ref:`dgtd-two-inserts` for the declarations
 and measured arrival times.
 
-The host advances once per time step. Each patch takes
-enough local steps to reach the same magnetic and electric exchange times.
+During each host step, every subgrid takes enough local steps to reach
+the same magnetic and electric exchange times.
 Different meshes, field orders and local step counts can share this clock.
-If a patch has no design frequency from its own settings or the host,
-it can infer one from a waveform declared on another patch.
+If a subgrid has no design frequency from its own settings or the host,
+it can infer one from a waveform declared on another subgrid.
 Leave a gap larger than the sum of the two selected exterior widths,
 including the matching rows. Use ``interface_matching="none"`` for a
 one-cell exterior on each side when wider matching profiles would overlap.
 
-With several inserts the HDF5 groups are ``/dgtd/<id>``, for example
+With several subgrids the HDF5 groups are ``/dgtd/<id>``, for example
 ``/dgtd/near/rxs/rx1/Ez``. Pass that grid path to the trace reader.
 Geometry previews have names such as ``run.dgtd.near.vtkhdf``. Omitted IDs
 receive the next available name in the sequence ``dgtd``, ``dgtd2``, ``dgtd3``,
 in declaration order. Check ``[p.id for p in scene.resolve_dgtd_regions()]``
 to see the names before running. Use explicit unique names to keep paths
-stable when reordering patches. A single insert retains the original
+stable when reordering subgrids. A single subgrid retains the original
 ``/dgtd`` group and filenames.
 
-When any patch requests mesh or hp refinement, each pass runs on one
-fresh copy of the host with all patches present. This lets a source on
-one patch illuminate the others. The pilot runs through the longest
-requested duration. Each patch samples its own interval and applies
-its own work budget. A patch that has finished refining still exchanges
-fields during subsequent passes. Multi-patch pilots bypass the
-single-patch hp cache. Inspect ``/dgtd/<id>/mesh_refinement`` for each
-patch's decisions.
+When any subgrid requests mesh or hp refinement, each pass runs on one
+fresh copy of the host with all subgrids present. This lets a source on
+one subgrid illuminate the others. The pilot runs through the longest
+requested duration. Each subgrid samples its own interval and applies
+its own work budget. A subgrid that has finished refining still exchanges
+fields during subsequent passes. A pilot shared by several subgrids
+bypasses the hp cache used for a single subgrid. Inspect the decisions
+for each subgrid in ``/dgtd/<id>/mesh_refinement``.
 
 For ``EigenmodeStudy``, keep the excitation and all eigenmode ports on
-one grid. Any patch can own them. The other patches may contain passive
+one grid. Any subgrid can own them. The other subgrids may contain passive
 scatterers and receivers.
 
 .. _dgtd-2d-coupling:
@@ -366,10 +368,10 @@ Four-sided Yee coupling
 =======================
 
 Use an ordinary 2D FDTD scene with ``Domain`` and ``Discretisation``.
-Add the patch to the scene and declare the interior geometry on the patch.
-The :ref:`two-target example <dgtd-targets>` fills the patch with the
+Add ``SubGridDGTD`` to the scene and declare its interior geometry on the subgrid.
+The :ref:`two-target example <dgtd-targets>` fills the subgrid with the
 same soil as the host before placing either object. See
-:ref:`dgtd-one-insert` for a single conductor in a smaller patch.
+:ref:`dgtd-one-insert` for a single conductor in a smaller subgrid.
 
 Place all four sides on Yee grid lines. The adjacent DG elements and
 exterior Yee halo must agree locally. Use a passive isotropic medium or
@@ -455,9 +457,9 @@ its high-frequency ``er`` and attach one or more Debye, Lorentz or
 Drude poles. Assign one material ID for an isotropic medium or three
 IDs in global x, y, z order for diagonal anisotropy.
 
-In a 3D patch, give the z component a separate material ID to make
+In a 3D subgrid, give the z component a separate material ID to make
 only the axial response dispersive. Here ``lower`` and ``upper`` are
-opposite corners of an inclusion inside the patch.
+opposite corners of an inclusion inside the subgrid.
 
 .. code-block:: python
 
@@ -474,7 +476,7 @@ to ``GmshGeometry``. The :ref:`material argument tables <dgtd-args-material>`
 list the pole parameters. A DG material can extend to a coupling face.
 
 For a homogeneous conductive background, define the material on the
-host and fill the patch with the same material ID. Insert any targets
+host and fill the subgrid with the same material ID. Insert any targets
 after the background box. Keep the target surface clear of the coupling
 faces. To add dispersion, attach poles to the host material before
 using it on both grids. In this fragment the high-frequency relative
@@ -529,15 +531,16 @@ Crossing an air–soil boundary with a DGTD subgrid
 -------------------------------------------------
 
 A shallow target can lie too close to the surface to fit a subgrid
-entirely in the soil. Several parallel material boundaries can pass through
-a 3D box or a 2D TM or TE patch. Each must coincide with a Yee grid
-plane strictly inside the box. Layers may be lossy or electrically dispersive.
-For rough terrain inside a patch, see :ref:`dgtd-terrain`.
+entirely in the soil. In 3D and in both 2D modes (TM and TE), several
+parallel material boundaries can cross the subgrid. Each must coincide
+with a Yee grid plane strictly inside the box. Layers may be lossy or
+electrically dispersive.
+For rough terrain inside a subgrid, see :ref:`dgtd-terrain`.
 
 Keep the soil on the main grid, including inside the footprint of the
-patch. Add the part of the soil inside the box to the DGTD geometry
-as well. The rest defaults to free space. See :ref:`dgtd-shallow-patch`
-for a buried cylinder and an empty-patch control.
+subgrid. Add the part of the soil inside the box to the DGTD geometry
+as well. The rest defaults to free space. See :ref:`dgtd-shallow-subgrid`
+for a buried cylinder and a control run with the cylinder omitted.
 
 Interface checks
 ^^^^^^^^^^^^^^^^
@@ -548,7 +551,7 @@ Interface checks
   ``g.DispersiveAveraging(True)`` and match the pole laws on each side.
 * Extend each layer through the one-cell exterior of the subgrid.
   Keep other targets, sources and PMLs out of that exterior. Targets
-  inside the insert must leave the coupling boundary intact.
+  inside the subgrid must leave the coupling boundary intact.
 * Split the DG boundary at the plane. Each coupling triangle or edge
   must lie in one layer and its element must match the local host
   material. Other mesh vertices can be independent of the host grid.
@@ -603,11 +606,11 @@ the Yee half step evenly.
 Störmer–Verlet (``"lts-verlet"``) for every DGTD subgrid. For a uniform
 DG step, select ``"verlet"``. Both methods support all interface matching
 profiles and the same materials, sources, ports, walls and monitors.
-Both use alternating fluxes on the four sides of a planar patch or the
+Both use alternating fluxes on the four sides of a planar subgrid or the
 six faces of a box. The interior DG flux is centred. In 3D a modal
 port's backing PML adds local jump damping. A :ref:`planar matched
 port <dgtd-2d>` uses a lossless, nondispersive guide fill with the
-port line inside the patch. The main grid controls the run duration
+port line inside the subgrid. The main grid controls the run duration
 through ``TimeWindow``.
 
 The following declaration makes the subgrid defaults explicit.
@@ -686,7 +689,7 @@ Measurements on the two grids
 ------------------------------
 
 A host receiver writes to ``/rxs/rx1``. A receiver declared on a single
-patch writes to ``/dgtd/rxs/rx1``. Both sample at the host interval.
+subgrid writes to ``/dgtd/rxs/rx1``. Both sample at the host interval.
 Read the individual dataset's ``SampleInterval`` and ``TimeSampleOffset``
 when comparing traces. See :ref:`dgtd-coupled-scan` for both receivers
 in one model.
@@ -717,13 +720,13 @@ containing tetrahedron. A DG-owned ``NTFFSurface`` can collect fields
 for a frequency-domain near-to-far-field transform. Place the entire
 surface in homogeneous lossless material. A normalized scattering
 measurement needs a single active plane wave across the entire model.
-Disable additional drives in the host and every other patch. Passive
+Disable additional drives in the host and every other subgrid. Passive
 probes can remain in place.
 
 **Find a snapshot.** With ``outputfile="scan"``, the host writes
-``scan_snaps/field.h5`` for a snapshot named ``field``. A patch with
+``scan_snaps/field.h5`` for a snapshot named ``field``. A subgrid with
 ``id="near"`` writes ``scan_snaps/near/field.h5``. The same directory
-rule applies to triangular and tetrahedral patches and to VTKHDF.
+rule applies to triangular and tetrahedral subgrids and to VTKHDF.
 Each snapshot uses its filename's basename in the assigned directory.
 
 .. _dgtd-interface-matching:
@@ -816,10 +819,11 @@ The solver then reports an error if that profile cannot be used.
   near a deep angular minimum.
 * Use ``"broadband-phase"`` to reduce the phase advance through a finite
   box for near-axial waves. It applies an additional delay to the mean
-  and two slopes of each tangential field across a face patch. This
-  couples samples within a patch in one host step. For oblique incidence
-  or backscatter, compare with ``"broadband"`` on the same mesh. The
-  phase correction can increase the error and is never automatic.
+  and two slopes of each tangential field over a group of samples on
+  the face. Samples within each group interact in one host step. For
+  oblique incidence or backscatter, compare with ``"broadband"`` on the
+  same mesh. The phase correction can increase the error and is never
+  automatic.
 
 The matching network works with both Verlet methods. Under LTS-Verlet,
 the shared electric edges and adjoining magnetic samples still exchange
@@ -851,7 +855,7 @@ then an eligible three-row fit, subject to the same clearance checks.
 Missing entries, failed calibration comparisons and insufficient clearance
 give geometric Whitney coupling. There is no interpolation or runtime
 optimisation. The one-cell exterior must still be valid. The calibration
-uses homogeneous inserts. Accuracy with other meshes, targets and sources
+uses homogeneous subgrids. Accuracy with other meshes, targets and sources
 can differ from the measured results.
 
 The CPU, CUDA and Metal bulk updates use a private copy of the material index
@@ -881,8 +885,8 @@ They use the same trace type and record ``aperture`` and ``transverse``.
 These names are output labels. Select them through ``"auto"``.
 
 For ``"broadband-phase"``, the diagonal masses give the base term.
-Each line in ``E_lines`` has a zero-based patch index in ``E_groups``
-and three coefficients in ``E_projection``. The patch blocks are in
+Each line in ``E_lines`` has a zero-based group index in ``E_groups``
+and three coefficients in ``E_projection``. The blocks for each group are in
 ``E_additions``. The H arrays follow the same convention. The difference
 weights are in ``phase_weights`` and the slope factors in ``aperture_slopes``.
 See :ref:`dgtd-interface-matching-theory` for their definitions.
@@ -940,12 +944,12 @@ the two annotated figures, use the following commands.
 
 .. _dgtd-one-insert:
 
-Fit one patch around a buried conductor
----------------------------------------
+Fit one subgrid around a buried conductor
+-----------------------------------------
 
 To adapt the :ref:`buried conductor <dgtd-buried-cylinder>`, use a
 360 mm square Yee domain with 5 mm cells and a 45 mm outer PML.
-Keep the source, receiver and soil on the host. Fill the patch with
+Keep the source, receiver and soil on the host. Fill the subgrid with
 that same soil before placing the cylinder. The following fragment
 assumes that ``scene`` already contains the host and the ``soil`` material.
 
@@ -954,13 +958,13 @@ assumes that ``scene`` already contains the host and the ``soil`` material.
     from math import inf
 
     a, b = (0.135, 0.060, 0), (0.225, 0.150, inf)
-    patch = g.SubGridDGTD(p1=a, p2=b, id="target", interface_matching="auto")
-    patch.add(g.Box(p1=a, p2=b, material_id="soil"))
-    patch.add(g.Cylinder(p1=(0.18, 0.105, 0), p2=(0.18, 0.105, inf),
-                         r=0.02, material_id="pec"))
-    patch.add(g.DGTDMesh(max_frequency=2e9, geometry_order=2, match_yee=False))
-    patch.add(g.DGTDSolver(field_order=2, time_integrator="lts-verlet"))
-    scene.add(patch)
+    subgrid = g.SubGridDGTD(p1=a, p2=b, id="target", interface_matching="auto")
+    subgrid.add(g.Box(p1=a, p2=b, material_id="soil"))
+    subgrid.add(g.Cylinder(p1=(0.18, 0.105, 0), p2=(0.18, 0.105, inf),
+                           r=0.02, material_id="pec"))
+    subgrid.add(g.DGTDMesh(max_frequency=2e9, geometry_order=2, match_yee=False))
+    subgrid.add(g.DGTDSolver(field_order=2, time_integrator="lts-verlet"))
+    scene.add(subgrid)
 
 Run the coupled model with a 1 GHz pulse and compare the echo with
 the :ref:`standalone and Yee results <dgtd-cylinder-comparison>`.
@@ -971,11 +975,11 @@ the :ref:`standalone and Yee results <dgtd-cylinder-comparison>`.
 
 .. _dgtd-two-inserts:
 
-Follow a pulse through two patches
+Follow a pulse through two subgrids
 -----------------------------------
 
 Add one ``SubGridDGTD`` per region to the same scene. For example, on
-a TM grid spanning 240 mm by 120 mm with 5 mm cells, add two inserts
+a TM grid spanning 240 mm by 120 mm with 5 mm cells, add two subgrids
 that each record the axial electric field.
 
 .. code-block:: python
@@ -983,23 +987,30 @@ that each record the axial electric field.
    from math import inf
 
    for name, x in (("near", 0.06), ("far", 0.16)):
-       patch = g.SubGridDGTD((x - 0.01, 0.05, 0), (x + 0.01, 0.07, inf), id=name)
-       patch.add(g.DGTDMesh("coarser", max_frequency=6e9))
-       patch.add(g.Rx((x, 0.06, inf), id="middle", outputs=["Ez"]))
-       scene.add(patch)
+       subgrid = g.SubGridDGTD((x - 0.01, 0.05, 0), (x + 0.01, 0.07, inf), id=name)
+       subgrid.add(g.DGTDMesh("coarser", max_frequency=6e9))
+       subgrid.add(g.Rx((x, 0.06, inf), id="middle", outputs=["Ez"]))
+       scene.add(subgrid)
 
-Run ``python -m examples.dgtd_subgrid.multiple_patches.dgtd_patches`` for the
-complete model. Append ``--refine`` to try the shared refinement pilot.
+Run the complete model with the following command.
+
+.. code-block:: console
+
+   python -m examples.dgtd_subgrid.multiple_subgrids.dgtd_subgrids
+
+The example writes ``two_subgrids.h5``. Append ``--refine`` to run a shared
+refinement pilot and write ``two_subgrids_refined.h5`` instead.
 Over the 1.5 ns record, the absolute field peaks at about 0.55 ns in
-the near patch, 0.90 ns in the far patch and 1.06 ns at the Yee receiver.
+the near subgrid, 0.90 ns in the far subgrid and 1.06 ns at the Yee receiver.
 
 .. _dgtd-shallow-patch:
+.. _dgtd-shallow-subgrid:
 
 Place a shallow cylinder below an air–soil boundary
 ----------------------------------------------------
 
 The 3D version uses a 160 mm cube with a 5 mm Yee lattice. The soil
-fills the lower half up to y = 80 mm, on plane 16. The patch spans
+fills the lower half up to y = 80 mm, on plane 16. The subgrid spans
 60 to 100 mm along each axis, so the surface passes through its centre.
 The TM and TE versions use the same cross-section in the x–y plane
 and extend the cylinder along z. The :ref:`layer checks <dgtd-layers>`
@@ -1010,13 +1021,13 @@ apply to both media.
    scene.add(g.Material(id="soil", er=4, mr=1, se=0.01, sm=0))
    scene.add(g.Box(p1=(0, 0, 0), p2=(0.16, 0.08, 0.16), material_id="soil"))
    lo, hi = (0.06,) * 3, (0.10,) * 3
-   patch = g.SubGridDGTD(p1=lo, p2=hi, id="shallow")
-   patch.add(g.Box(p1=lo, p2=(0.10, 0.08, 0.10), material_id="soil"))
-   patch.add(g.Cylinder(p1=(0.08, 0.07, 0.07), p2=(0.08, 0.07, 0.09),
-                        r=0.005, material_id="pec"))
-   patch.add(g.DGTDMesh(preset="coarse", max_frequency=4e9))
-   patch.add(g.DGTDSolver(field_order=2, time_integrator="lts-verlet"))
-   scene.add(patch)
+   subgrid = g.SubGridDGTD(p1=lo, p2=hi, id="shallow")
+   subgrid.add(g.Box(p1=lo, p2=(0.10, 0.08, 0.10), material_id="soil"))
+   subgrid.add(g.Cylinder(p1=(0.08, 0.07, 0.07), p2=(0.08, 0.07, 0.09),
+                          r=0.005, material_id="pec"))
+   subgrid.add(g.DGTDMesh(preset="coarse", max_frequency=4e9))
+   subgrid.add(g.DGTDSolver(field_order=2, time_integrator="lts-verlet"))
+   scene.add(subgrid)
 
 The cylinder belongs only to the DG mesh. To run the complete example,
 choose a mode and compare the coupled model to a full Yee grid. Start
@@ -1047,7 +1058,7 @@ Compare interface matching and material loss on an imported mesh
 ----------------------------------------------------------------
 
 The supplied CAD model loads ``dgtd_sphere.geo``. A Yee dipole
-illuminates a dielectric sphere inside a 12 mm patch. One probe
+illuminates a dielectric sphere inside a 12 mm subgrid. One probe
 lies inside the target and a second measures transmission on the host.
 The default run uses 200 host samples, quadratic fields and curved
 tetrahedra. Use the same mesh and pulse for each comparison.
@@ -1146,7 +1157,7 @@ measure the transmission phase relative to the Yee field.
 .. figure:: ../../testing/dgtd/subgrid_interface_matching/figures/comparison.png
    :alt: Upstream field residuals and transmission phase errors at normal and 45 degree incidence for each matching profile.
 
-   The vacuum insert spans 8 by 10 by 10 Yee cells and contains 4,800
+   The vacuum subgrid spans 8 by 10 by 10 Yee cells and contains 4,800
    P2 tetrahedra. The automatic setting selected broadband matching
    at both angles.
 
@@ -1230,11 +1241,11 @@ trajectory before solving, use ``geometry_fixed=True`` and
        model.add(g.SrcSteps(p1=(0.005, 0, 0)))
        model.add(g.Rx(p1=(0.09, 0.06, inf), outputs=["Ez"]))
 
-       patch = g.SubGridDGTD(p1=(0.05, 0.05, 0), p2=(0.07, 0.07, inf),
-                             interface_matching=matching)
-       patch.add(g.DGTDMesh(preset="coarser", max_frequency=6e9))
-       patch.add(g.DGTDSolver(field_order=2, time_integrator="lts-verlet"))
-       model.add(patch)
+       subgrid = g.SubGridDGTD(p1=(0.05, 0.05, 0), p2=(0.07, 0.07, inf),
+                               interface_matching=matching)
+       subgrid.add(g.DGTDMesh(preset="coarser", max_frequency=6e9))
+       subgrid.add(g.DGTDSolver(field_order=2, time_integrator="lts-verlet"))
+       model.add(subgrid)
        return model
 
    g.run(scenes=[scene()], outputfile="survey", n=3,
@@ -1243,7 +1254,7 @@ trajectory before solving, use ``geometry_fixed=True`` and
    for shot in report["shots"]:
        print(shot["shot"], shot["nearest_source"], shot["clear_rows"], shot["profile"])
 
-The source moves one cell towards a vacuum patch between shots.
+The source moves one cell towards a vacuum subgrid between shots.
 To preview the same positions with a magnetic dipole in TE or an
 electric dipole in 3D, run the commands below. Add ``--common`` to
 select one matching profile for the entire scan.
@@ -1306,8 +1317,8 @@ Reading the forecast and output
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 For a fixed-geometry scan, the geometry preview writes one forecast
-per patch alongside the numbered mesh outputs. A single patch produces
-``survey.dgtd.scan.json`` in the example above. With two patches named
+per subgrid alongside the numbered mesh outputs. A single subgrid produces
+``survey.dgtd.scan.json`` in the example above. With two subgrids named
 ``near`` and ``far``, read ``survey.dgtd.near.scan.json`` and
 ``survey.dgtd.far.scan.json``. Each forecast covers the requested shot
 range, including a restart specified by ``i``. Shot numbers start at one.
@@ -1333,8 +1344,8 @@ range, including a restart specified by ``i``. Shot numbers start at one.
   with minimum source clearance. ``common_profile`` is the widest
   eligible choice shared by all shots.
 
-In each HDF5 file, open ``/dgtd`` for a single patch or ``/dgtd/<id>``
-for :ref:`several patches <dgtd-multiple-patches>`. Inspect the attributes
+In each HDF5 file, open ``/dgtd`` for a single subgrid or ``/dgtd/<id>``
+for :ref:`several subgrids <dgtd-multiple-subgrids>`. Inspect the attributes
 ``interface_matching_requested``, ``interface_matching`` and
 ``interface_matching_reason`` for the request, actual profile and
 selection reason. Multi-shot ``"auto-scan"`` solves also record
@@ -1595,13 +1606,13 @@ Mie reference as the :ref:`standalone calculation <dgtd-sphere>`.
 
 To check the error introduced by the exterior grid, see the
 :ref:`high-accuracy sphere comparison <solver-sphere-comparison>`. It
-halves the host spacing while keeping the patch mesh settings fixed.
+halves the host spacing while keeping the subgrid mesh settings fixed.
 
 Vary the order and matching profile
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 The following studies require a source checkout. Keep the host and
-measurement surface fixed when changing the patch.
+measurement surface fixed when changing the subgrid.
 
 The order study compares P1 through P4 against Mie theory. LTS-Verlet
 keeps the shared electric edges on the fine clock. Each run starts from

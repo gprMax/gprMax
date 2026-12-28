@@ -151,7 +151,7 @@ For the annotated figures above, save the optional
 beside the output and run ``python plot_ascan.py cylinder.h5``.
 It marks the refinement targets from ``/dgtd/mesh_refinement/pass_1/targets``.
 A geometry-only preview skips the pilot. To compare
-the cost of a full mesh with a local patch, try the
+the cost of a full mesh with a DGTD subgrid, try the
 :ref:`same two-object shot on three grids <dgtd-targets-comparison>`.
 
 .. _dgtd-2d:
@@ -177,7 +177,7 @@ Selecting the plane
 
 Set the upper extent of the invariant axis to ``inf``. The standalone lower
 corner is finite. Supply explicit bounds for both native and imported
-planar models. A coupled patch extends from zero to ``inf`` on the same
+planar models. A DGTD subgrid extends from zero to ``inf`` on the same
 axis as its host. Select the polarization once on the scene. A single
 infinite extent defaults to TM. All finite DGTD bounds retain the 3D solver.
 
@@ -274,11 +274,11 @@ physical plane. ``SrcSteps`` and ``RxSteps`` move the respective points
 in the physical plane. Inactive Cartesian receiver components read as zero.
 The native mesh is in ``/dgtd`` with ``tri`` cells and ``edge`` boundaries.
 The standalone ``final_fields`` array has shape ``(triangles, nodes, 3)``.
-The ``field_components`` attribute identifies its channels. Native patch
+The ``field_components`` attribute identifies its channels. Native subgrid
 receivers are under ``/dgtd/rxs``. Inspect ``SampleInterval`` and
 ``TimeSampleOffset`` for the time axis of each receiver channel.
 
-On CUDA, a coupled patch injects line currents into the affected DG rows
+On CUDA, a DGTD subgrid injects line currents into the affected DG rows
 and samples native receiver projections on the device. An incident plane
 wave or driven modal port uses the combined interval source calculation.
 Snapshots, refinement pilots and other monitors may still require full
@@ -320,8 +320,8 @@ length. The remote PML absorbs waves travelling away from the device.
 Only the reference line connects to the device. A remaining physical
 trace behind the port is capped by PEC. Receivers sample the physical
 mesh even where coordinates coincide. The ``matched_guides`` group gives
-the auxiliary triangle ranges. A coupled patch requires a lossless,
-nondispersive guide fill and a seam inside the patch.
+the auxiliary triangle ranges. A DGTD subgrid requires a lossless,
+nondispersive guide fill and a seam inside the subgrid.
 
 For a hard or resistive feed use ``VoltageSource`` with an active electric
 component. For example, a TMz model accepts
@@ -338,7 +338,7 @@ polarisation direction. A TM source uses a one-metre extrusion along the
 invariant axis. All terminal currents and powers refer to that extrusion.
 A positive resistance gives a Thevenin source with exact exponential
 relaxation at each half step. Zero resistance constrains the voltage.
-Inspect ``ports/feed`` or ``dgtd/ports/feed`` for a coupled patch. For hard
+Inspect ``ports/feed`` or ``dgtd/ports/feed`` for a DGTD subgrid. For hard
 sources, read ``time_current`` for the reaction-current times. The coupled
 hard-current trace uses the first fine electric midpoint of each host interval.
 
@@ -348,7 +348,7 @@ and the near-to-far-field contour in a homogeneous lossless exterior away
 from the absorber. For a single incident wave use ``NTFFFarField`` with
 ``outputs=("scattering_width",)`` and in-plane observation directions.
 The resulting ``fields/scattering_width`` is in metres. In a coupled
-model, the host and all other patches must have no additional active
+model, the host and all other subgrids must have no additional active
 drives. For a transmitting line source, use field components instead
 and keep the source strictly inside the observation contour.
 Set ``rcs_incident_floor_db`` on ``NTFFFrequencyTransform`` to override the
@@ -361,7 +361,7 @@ Planar models on Apple Silicon
 
 Install the Metal extra with
 ``python -m pip install -e ".[metal]"``. For either a standalone
-domain or a Yee grid containing a DGTD patch, select the device in
+domain or a Yee grid containing a DGTD subgrid, select the device in
 ``g.run``. Leave ``DGTDSolver(backend="auto")`` at its default or set
 ``backend="metal"`` explicitly. For the :ref:`buried cylinder <dgtd-ascan>`,
 replace the final ``g.run`` call with
@@ -686,7 +686,7 @@ Impedance walls on triangular meshes
 An opaque surface impedance can represent a good conductor whose skin
 depth is too small to resolve in the mesh. The DGTD mesh follows the
 conductor contour and omits its interior. Use the same ``SurfaceImpedance`` definition
-on a standalone domain or a coupled DGTD patch in either polarization.
+on a standalone domain or a DGTD subgrid in either polarization.
 For the plane, component ordering and choice of time integrator, see
 :ref:`dgtd-2d`. See :doc:`impedance_surfaces` for the metal fit options.
 
@@ -726,7 +726,7 @@ and ``yee`` are reserved.
   Supply only the regions where fields are solved. A wall on an interior
   edge separates the two retained regions.
 * Keep the conductor inside the DGTD region and away from the absorbing
-  layer. A coupled patch still needs its exterior Yee interface.
+  layer. A DGTD subgrid still needs its exterior Yee interface.
 * Each endpoint of a closed line ``EigenmodePort`` must meet a single
   PEC, PMC or impedance wall. Place open line endpoints in the interior
   with enough clearance for the wider verification windows.
@@ -1211,7 +1211,7 @@ material and aperture preparation, sparse operator coefficients, local
 updates and modal projections use FP64 arithmetic. The default ``"native"``
 uses double precision on CPU and CUDA. The mixed option is independent of
 the Yee precision settings in ``g.run``. Distributed MPI solves,
-Yee-coupled DG patches and Metal keep their native precision.
+DGTD subgrids and Metal keep their native precision.
 Mixed precision retains the usual integrator selection. For AB3 and
 LTS-AB3 the 3D donor histories use FP32 unless required by dynamic walls.
 Planar AB3 stores rate histories and evaluates them in FP64.
@@ -1241,7 +1241,7 @@ Automatic mesh refinement
 The :ref:`monopole example <dgtd-monopole-refinement>` adds
 ``DGTDMeshRefinement`` directly to the scene. You can also set
 ``mesh_refinement`` on ``DGTDSolver`` for a standalone domain or a
-coupled patch. Choose one location for the policy. Keep your chosen
+DGTD subgrid. Choose one location for the policy. Keep your chosen
 mesh preset and explicit size controls on the region. For example, the
 :ref:`inset-fed patch <dgtd-inset-refinement>` uses
 
@@ -1828,9 +1828,9 @@ requested mode and each column to a frequency.
   each excited channel. ``active_S_driven`` marks those rows. Undriven
   rows contain NaN. See also ``<output>_active_sparameters.csv``. Separate
   single-drive cases are needed to identify all columns of a network.
-  On a coupled grid, an active source on the Yee host or another patch
+  On a coupled grid, an active source on the Yee host or another subgrid
   also makes the port response a simultaneous-drive measurement. A
-  passive patch leaves the isolated column available.
+  passive subgrid leaves the isolated column available.
 * Inspect ``coefficient_valid_S`` or ``coefficient_valid_active_S`` before
   using a ratio. Restrict power comparisons to ``power_wave_valid_S`` or
   ``power_wave_valid_active_S``. The raw complex ``incident`` and
@@ -3032,7 +3032,7 @@ computed after choosing degrees and before assigning time tiers.
   when there are no dynamic walls. CPU tetrahedra, coupled regions,
   mixed precision and dynamic wall histories use expanded fields.
 * CPU and CUDA support the policy in single-process runs.
-  :ref:`Several coupled regions <dgtd-multiple-patches>` share one pilot
+  :ref:`Several coupled regions <dgtd-multiple-subgrids>` share one pilot
   per pass. Metal and distributed domain decomposition
   do not support hp. Allow for pilot, assembly and transfer costs when
   measuring runtime. Fewer active unknowns need not reduce elapsed time.
@@ -3219,10 +3219,10 @@ comparison across solvers.
     python -m examples.dgtd.buried_cylinder.dgtd_cylinder_2d --compare --output cylinder_2d
 
 Append ``--gpu 0`` for CUDA or ``--metal`` for Apple Silicon.
-The three Yee cells between the patch and lower PML allow ``"compact"``
+The three Yee cells between the subgrid and lower PML allow ``"compact"``
 matching. Add ``--interface-matching none`` to run the geometric control.
 The comparison subtracts a separate background run for each discretization,
-including the empty patch in the coupled control. It aligns the physical
+including the empty subgrid in the coupled control. It aligns the physical
 coordinates of the Yee cell-centred Hz samples and accounts for the
 magnetic half-step. For the axial electric drive the same amplitude works
 on both grids. The axial magnetic Yee dipole moment is the integrated DG

@@ -5,7 +5,7 @@ The dashed square below shows where the two solvers exchange fields.
 Both antennas stay on the regular grid. The return crosses the interface
 on its way back from the pipe.
 
-![FDTD survey with a DGTD insert, signed center trace and nine-position B-scan](results/scan.png)
+![FDTD survey with a DGTD subgrid, signed center trace and nine-position B-scan](results/scan.png)
 
 ## Start with one transmission
 
@@ -35,7 +35,7 @@ by 20 mm, or four grid cells, after each shot. Their midpoint moves from
 
 | File in the output directory | What to inspect |
 | --- | --- |
-| `pipe1.h5` to `pipe9.h5` | Host receiver `rxs/rx1/Ez` and insert metadata in `dgtd`. A single run writes `pipe.h5`. |
+| `pipe1.h5` to `pipe9.h5` | Host receiver `rxs/rx1/Ez` and subgrid metadata in `dgtd`. A single run writes `pipe.h5`. |
 | [center_trace.csv](results/center_trace.csv) | Time in ns and raw field in V/m for shot 5. |
 | [picks.csv](results/picks.csv) | Midpoint, time and signed field at each positive crest. |
 | [scan.png](results/scan.png) | The **B-scan** stacks the nine traces with time increasing downward. White dots mark the crests. |
@@ -51,8 +51,8 @@ subtraction or gain is applied.
    invariant z. A z-directed electric line source emits a 1.5 GHz Ricker
    pulse 20 mm above the soil. The receiver measures `Ez` at the same height.
 2. The ground surface is at y = 180 mm. Soil has relative permittivity 4
-   and conductivity 0.01 S/m. The insert spans x = 140–220 mm and y =
-   60–140 mm. The second `Box` fills the insert with matching soil.
+   and conductivity 0.01 S/m. The subgrid spans x = 140–220 mm and y =
+   60–140 mm. The second `Box` fills the subgrid with matching soil.
    A perfectly conducting cylinder of radius 20 mm sits at its center.
 3. `SubGridDGTD` uses quadratic fields and curved geometry. The
    `lts-verlet` update takes local steps inside the host time step. The
@@ -67,19 +67,19 @@ offset and refraction.
 ## Check the boundaries and the echo
 
 The host has an eight-cell (40 mm) absorbing layer on each outer edge.
-The insert has four clear Yee cells between its lower edge and that layer.
+The subgrid has four clear Yee cells between its lower edge and that layer.
 Automatic interface matching chose `broadband` for this geometry. Check
-the `interface_matching` attribute on `dgtd` after moving the insert.
-Keep the surrounding host and the edge of the insert in the same material.
+the `interface_matching` attribute on `dgtd` after moving the subgrid.
+Keep the surrounding host and the edge of the subgrid in the same material.
 
-* To measure the background, comment out `patch.add(g.Cylinder(...))` in
+* To measure the background, comment out `subgrid.add(g.Cylinder(...))` in
   a copy and rerun the center shot in a new directory. Keep the soil box
-  and the insert. The largest absolute field in the echo window fell from
+  and the subgrid. The largest absolute field in the echo window fell from
   434 to 38 V/m. The schematic and pick window describe the original survey.
 * Moving the outer boundaries 40 mm farther away while preserving the
   absorbing layer thickness left the center pick at the same sample.
 
 For a deeper pipe, inspect the whole trace and adjust the pick window.
-Check both host spacing and insert resolution before using amplitudes.
+Check both host spacing and subgrid resolution before using amplitudes.
 The infinite-cylinder approximation omits pipe ends, antenna hardware
 and out-of-plane spreading.

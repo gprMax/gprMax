@@ -21,7 +21,7 @@ The output file has the following HDF5 attributes at the root (``/``):
 - ``Iterations`` is the number of completed iterations, including when a run stops early.
 - ``time_loop_seconds`` is the elapsed solver time in seconds for this run.
   It excludes model setup, mesh refinement pilots and file writing. For
-  FDTD it includes coupled DGTD patches, finalising field collectors and
+  FDTD it includes coupled DGTD subgrids, finalising field collectors and
   any end-of-loop transfers from the device. With MPI, the FDTD value is
   the coordinator's elapsed time. Standalone DGTD includes final field
   synchronisation and stores the same value at the root and on ``/dgtd``.
@@ -1033,9 +1033,9 @@ the native probe and the Yee probe.
     outer, host_dt, host_t0 = get_output_data(path, 1, "Ez", return_time_offset=True)
 
 Standalone receiver histories and Yee histories use ``/rxs``.
-A single coupled DGTD patch uses ``/dgtd/rxs``. With
-:ref:`several patches <dgtd-multiple-patches>`, use ``/dgtd/<id>/rxs`` and
-pass the patch path, for example ``grid_path="/dgtd/near"``. Each patch
+A single DGTD subgrid uses ``/dgtd/rxs``. With
+:ref:`several subgrids <dgtd-multiple-subgrids>`, use ``/dgtd/<id>/rxs`` and
+pass the subgrid path, for example ``grid_path="/dgtd/near"``. Each subgrid
 has its own integration step and trace metadata. A scan can record
 receivers on any subset of the grids. Terminal voltages use the corresponding ``ports`` or
 ``tls`` paths, for example ``grid_path="/dgtd", trace_group="tls/tl1"``
@@ -1046,7 +1046,7 @@ Sample ``i`` has time ``t0 + i * dt`` in seconds. Use each trace's
 probes share the same time origin. Yee magnetic fields can have a
 half-step offset. The merger checks that each trace has the same clock
 across shots and preserves its offset. A raw coupled file stores the fine
-solver step in each patch group's ``dt`` attribute. Its probes and terminals
+solver step in each subgrid group's ``dt`` attribute. Its probes and terminals
 use ``host_dt``. In the merged file the group's ``dt`` gives this
 output interval.
 

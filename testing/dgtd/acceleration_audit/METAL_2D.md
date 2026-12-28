@@ -27,7 +27,7 @@ P3 Q3 triangles with refinement and LTS-AB3. The 5 mm Yee model contained
 2.5 ns, 102-triangle `_run` fixture in `tests/dgtd/test_coupling2d.py`
 with `mode="TM", axis="z", native=True, local=True, metal=True`. Its original
 loop waited for host uploads at every active shear. That cost depends on
-where the source is defined. A small Yee-driven patch can still be faster
+where the source is defined. A small Yee-driven subgrid can still be faster
 on the CPU.
 
 ## Accuracy

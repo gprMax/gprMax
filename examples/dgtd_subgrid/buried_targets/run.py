@@ -6,7 +6,7 @@ import gprMax as g
 
 
 def scene(method="subgrid", *, target=True, dx=0.005, preset="coarse", order=2, frequency=2.4e9):
-    """Use a DGTD patch, pure FDTD or standalone DGTD. Set target=False for soil alone."""
+    """Use a DGTD subgrid, pure FDTD or standalone DGTD. Set target=False for soil alone."""
     if method not in ("subgrid", "fdtd", "dgtd"):
         raise ValueError("Choose 'subgrid', 'fdtd' or 'dgtd'")
     model = g.Scene()

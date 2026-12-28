@@ -1,4 +1,4 @@
-# One DGTD patch around two buried targets
+# One DGTD subgrid around two buried targets
 
 Run from the directory containing `examples/` with gprMax, Gmsh, h5py,
 NumPy and Matplotlib installed.
@@ -9,16 +9,16 @@ python -m examples.dgtd._shared.plot_ascan targets.h5
 ```
 
 The [model](run.py) places a 1.5 GHz transmitter and receiver in air
-above conductive soil. A 5 mm Yee grid carries the pulse to a patch
-containing a metal cylinder and an air-filled void. Soil on both sides
-of the patch boundary allows automatic broadband matching. The outer
+above conductive soil. A 5 mm Yee grid carries the pulse to a DGTD
+subgrid containing a metal cylinder and an air-filled void. Soil on both
+sides of the subgrid boundary allows automatic broadband matching. The outer
 PML belongs to the Yee grid.
 
 ![Host grid, buried objects and refined triangles](figures/targets_mesh.png)
 
 The `coarse` preset sets the initial mesh size. With
 `mesh_refinement=True` the pilot selects local sizes. In this run it
-changed the patch from 266 to 277 triangles. The production run uses
+refined the subgrid from 266 to 277 triangles. The production run uses
 P2 fields, curved Q2 elements and local Verlet steps. The plotter reads
 the accepted mesh from `targets.h5`. Crosses mark refinement targets.
 
@@ -26,7 +26,7 @@ the accepted mesh from `targets.h5`. Crosses mark refinement targets.
 
 Read `rxs/rx1/Ez` on the host clock. The recorded field includes the
 direct pulse, ground reflection and both target responses. Repeat with
-`scene(target=False)` to leave just soil in the patch.
+`scene(target=False)` to leave just soil in the subgrid.
 
 ## Compare accuracy and CPU time
 

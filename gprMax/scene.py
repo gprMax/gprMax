@@ -90,7 +90,7 @@ class Scene:
         return (self.dgtd_region, *self.additional_dgtd_regions)
 
     def resolve_dgtd_regions(self) -> tuple[SubGridDGTD, ...]:
-        """Give unnamed patches scene-local output paths without renaming shared inputs."""
+        """Give unnamed DGTD subgrids scene-local output paths without renaming shared inputs."""
         regions = self.dgtd_regions
         if not any(region.has_implicit_id for region in regions):
             return regions
@@ -294,9 +294,9 @@ class Scene:
         declared = any(
             isinstance(obj, SurfaceImpedance) for objects in grid_objects for obj in objects
         )
-        # Patches register their surface laws on the host. Only a law
+        # DGTD subgrids register their surface laws on the host. Only a law
         # referenced by Yee geometry needs the host CFL margin. A wall
-        # confined to a DG mesh advances on the patch's own fine clock.
+        # confined to a DG mesh advances on the subgrid's own fine clock.
         patch_laws = {
             obj.ID
             for region in self.dgtd_regions

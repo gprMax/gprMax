@@ -247,7 +247,7 @@ class FieldSnapshot:
         ext = obj.file_extension or ".vtkhdf"
         if ext not in (".h5", ".vtkhdf"):
             raise ValueError("DG snapshot fileext must be .h5 or .vtkhdf")
-        # As on Yee, the run (and, for a patch, its region) owns the directory.
+        # The run selects the output directory, including any DGTD subgrid ID.
         path = Path(directory) / Path(obj.filename).name
         self.path = path.with_suffix(ext) if path.suffix in (".h5", ".vtkhdf") else path.with_name(path.name + ext)
 

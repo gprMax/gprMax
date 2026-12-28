@@ -25,14 +25,14 @@ def make_scene(single=False):
     scene.add(g.Box(p1=(0, 0, 0), p2=(0.36, 0.18, inf), material_id="soil"))
 
     # Replace an 80 mm square entirely inside the soil. Match the material
-    # on both sides of the interface, then cut the pipe into the insert.
+    # on both sides of the interface, then cut the pipe into the subgrid.
     lower, upper = (0.14, 0.06, 0), (0.22, 0.14, inf)
-    patch = g.SubGridDGTD(p1=lower, p2=upper, id="pipe", interface_matching="auto")
-    patch.add(g.Box(p1=lower, p2=upper, material_id="soil"))
-    patch.add(g.DGTDSolver(field_order=2, time_integrator="lts-verlet"))
-    patch.add(g.DGTDMesh("coarse", max_frequency=2.4e9, geometry_order=2, max_size=0.016))
-    patch.add(g.Cylinder(p1=(0.18, 0.10, 0), p2=(0.18, 0.10, inf), r=0.020, material_id="pec"))
-    scene.add(patch)
+    subgrid = g.SubGridDGTD(p1=lower, p2=upper, id="pipe", interface_matching="auto")
+    subgrid.add(g.Box(p1=lower, p2=upper, material_id="soil"))
+    subgrid.add(g.DGTDSolver(field_order=2, time_integrator="lts-verlet"))
+    subgrid.add(g.DGTDMesh("coarse", max_frequency=2.4e9, geometry_order=2, max_size=0.016))
+    subgrid.add(g.Cylinder(p1=(0.18, 0.10, 0), p2=(0.18, 0.10, inf), r=0.020, material_id="pec"))
+    scene.add(subgrid)
 
     # Keep a 40 mm antenna separation and a 20 mm lift above the ground.
     midpoint = 0.18 if single else 0.10

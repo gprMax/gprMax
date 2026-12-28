@@ -146,7 +146,7 @@ def main():
         "--interface-matching",
         choices=("auto", "none", "compact"),
         default="auto",
-        help="Yee interface profile for the three cells between the insert and lower PML",
+        help="Yee interface profile for the three cells between the subgrid and lower PML",
     )
     parser.add_argument("--geometry-only", action="store_true")
     device = parser.add_mutually_exclusive_group()

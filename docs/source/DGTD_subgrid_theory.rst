@@ -2,7 +2,7 @@
 Theory of the Yee–DGTD interface
 ********************************
 
-At the boundary of a DGTD patch, Ampère's law couples the shared
+At the boundary of a DGTD subgrid, Ampère's law couples the shared
 electric samples to the adjacent exterior Yee magnetic samples and
 the DG magnetic trace. These interface samples advance on the fine
 clock. The DG elements can use several local time steps. The rest of
@@ -101,7 +101,7 @@ and the three-dimensional Yee power balance of `Bekmambetova, Zhang and Triverio
 Tangential traces in two dimensions
 ===================================
 
-In :ref:`a planar patch <dgtd-2d-coupling>` a side is a line.
+In :ref:`a planar subgrid <dgtd-2d-coupling>` a side is a line.
 For TM the shared electric field varies linearly between adjacent
 Yee vertices. For TE the component along the side is constant on
 each Yee edge. On a nonmatching mesh each DG edge can overlap several
@@ -478,12 +478,13 @@ rows 1, 2 and 3. Apply the difference matrix
 These differences vanish for a constant field. Their quadratic form
 starts at second order in the normal wavenumber, allowing a cubic
 leading change in phase. The correction acts on three projections
-across a patch of the face. Divide each transverse direction into the
-smallest odd number of equal patches with nominal width at most 16
-cells. Assign the staggered samples symmetrically. A patch contains
-up to 17 samples along an axis, including its endpoints.
+per group of samples on the face. To form these groups, divide each
+transverse direction into the smallest odd number of equal intervals
+with nominal width at most 16 cells. Assign the staggered samples
+symmetrically. A group contains up to 17 samples along an axis,
+including its endpoints.
 
-For line :math:`i` in a patch let :math:`w_i` be the incident-cell
+For line :math:`i` in a group, let :math:`w_i` be the incident-cell
 average of :math:`(1+u)(1+v)/4`, including the half shares at the
 boundary. With :math:`W=\sum_i w_i`, define the three projections
 
@@ -497,7 +498,7 @@ the normal. The mean and standard deviation use weights :math:`w_i/W`.
 Set the slope to zero if the variance vanishes. The slope factor is
 0.55 for E parallel to the slope direction or H perpendicular to it,
 and 0.18 otherwise. These columns measure the spatially uniform part
-and the first-order variation of the wave across the patch.
+and the first-order variation of the wave across the group.
 
 Let :math:`p` be the tangential component's row of ``phase_weights``.
 With :math:`L` the box
@@ -508,20 +509,20 @@ length in cells along the normal, set
     B=\min(1,\max(0,(L-2)/6)) D^T\operatorname{diag}(p)D,\qquad
     \Delta M=(P P^T)\otimes B .
 
-The short-path factor limits overcompensation for thin inserts. Both
+The short-path factor limits overcompensation for thin subgrids. Both
 three-by-three blocks are positive semidefinite. Thus adding the
 projected masses preserves the slow-curl bound of the edge profile.
 The normal component and fast exchange are unchanged. The correction
 to field energy is the sum of three quadratic forms in the projected
 line samples. The instantaneous spatial coupling is confined to each
-patch and can scatter a plane wave into other transverse directions.
+group and can scatter a plane wave into other transverse directions.
 There is no single plane-wave reflection coefficient for the finite
-patch. The angular response depends on its size and on polarization.
+group. The angular response depends on its size and on polarization.
 
 For a plane wave with transverse samples
 :math:`z_i=\exp(\mathrm{i}\,\mathbf{q}\cdot\mathbf{x}_i)` and the
 same normal profile on every line, the fraction of the corresponding
-line-by-line mass correction retained by the patch is
+line-by-line mass correction retained by the group is
 
 .. math::
 
@@ -543,7 +544,7 @@ Write :math:`U=P\otimes I_3`, :math:`C=I_3\otimes B` and let
 
    -M_0^{-1}U(I_9+C U^T M_0^{-1}U)^{-1}C U^T M_0^{-1}.
 
-Setup solves a nine-by-nine system per patch and retains two sparse
+Setup solves a nine-by-nine system per group and retains two sparse
 maps for each field. The CPU, CUDA and Metal updates evaluate those maps
 once per host step, without additional field histories.
 
@@ -674,7 +675,7 @@ At a :ref:`grid-aligned layer boundary <dgtd-layers>`, each coupling
 facet lies in a single slab. Shared samples use the local staggered Yee
 material, including the host average for a tangential electric or
 normal magnetic sample on the layer plane. Clipping at a perpendicular
-patch face retains equal fractions of both adjacent slabs. For a shared
+subgrid face retains equal fractions of both adjacent slabs. For a shared
 electric edge between slabs with high-frequency relative permittivities
 :math:`\epsilon_1,\epsilon_2`, the contribution of slab :math:`i` to
 the normalized polarization forcing has weight

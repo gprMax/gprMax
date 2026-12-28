@@ -548,7 +548,7 @@ details and restrictions are in :doc:`input_api`.
 
 A main Yee grid can also host one or more :doc:`DGTD subgrids <DGTD_subgrid>`.
 Gmsh fits triangles in 2D or tetrahedra in 3D to the material interfaces.
-Each patch takes local steps and exchanges fields with the Yee grid at
+Each subgrid takes local steps and exchanges fields with the Yee grid at
 its boundary. The surrounding grid keeps its coarser time step.
 The :ref:`two-target example <dgtd-targets-comparison>` compares echo
 error and CPU time against standalone DGTD and FDTD. Both standalone and coupled

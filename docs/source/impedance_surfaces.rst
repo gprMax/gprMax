@@ -410,7 +410,7 @@ Align the time steps
 
 Declaring a ``SurfaceImpedance`` on the FDTD scene caps the stability
 factor at **0.99**, even when no object ultimately uses the surface.
-If you declare it on a ``SubGridDGTD`` patch, the cap applies to the
+If you declare it on a DGTD subgrid, the cap applies to the
 host grid only when host geometry references that surface ID.
 The build log reports any reduction. A smaller requested value remains unchanged.
 For example, use the following setting for additional margin.

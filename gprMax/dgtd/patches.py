@@ -15,7 +15,7 @@ def region_inputs(scene):
 
     regions = scene.resolve_dgtd_regions()
     host = (*scene.grid_objects, *scene.output_objects)
-    # A waveform added to a patch is built on the host. Use it to size a
+    # A waveform added to a DGTD subgrid is built on the host. Use it to size a
     # sibling only if the sibling has no design band of its own.
     waves = ()
     if len(regions) > 1:

@@ -30,7 +30,7 @@ files and Python API models can be found together.
 
 ``dgtd_subgrid/``
     Start with `two buried targets <dgtd_subgrid/buried_targets/README.md>`_
-    to compare one fitted patch with full DGTD and FDTD. The
+    to compare a DGTD subgrid with full DGTD and FDTD. The
     `subgrid cases <dgtd_subgrid/README.md>`_ include GPR, antennas
     and scattering with the observation surface on the host grid.
 

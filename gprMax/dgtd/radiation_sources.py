@@ -35,11 +35,11 @@ def active_drives(children, waveforms, *, include_planes=False):
 
 
 def has_patch_drive(grid, waveforms, *, exclude=None):
-    """Find a drive on a DG patch other than the one being measured."""
+    """Find a drive on a DGTD subgrid other than the one being measured."""
     for region in grid.dgtd_regions:
         if region is exclude:
             continue
-        # A scheduled port change belongs only to the currently bound patch.
+        # A scheduled port change belongs only to the currently bound subgrid.
         children = region.runtime_children
         if region is grid.dgtd_region:
             children = getattr(grid, "dgtd_case_children", children)

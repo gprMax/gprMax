@@ -2459,8 +2459,9 @@ class DiscretePlaneWaveVector(GridUserObject):
     Specifies a plane wave implemented using the discrete plane wave formulation.
     If the background material is not specified it will default to free space.
     On a Yee grid or a standalone DGTD domain with Discretisation, the
-    wave normal is proportional to (mx/dx, my/dy, mz/dz). A DGTD domain
-    without reference spacing or a DG patch uses (mx, my, mz) directly.
+    wave normal is proportional to (mx/dx, my/dy, mz/dz). DGTD subgrids
+    and standalone DGTD domains without reference spacing use (mx, my, mz)
+    directly.
 
     Attributes:
         m_vec: required tuple of three integer strides with nonzero length.

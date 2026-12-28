@@ -32,7 +32,7 @@ def mesh_panel(ax, out, detail):
     points = 1000 * dg["vertices"][:, :2]
     lo, hi = points.min(axis=0), points.max(axis=0)
     if coupled:
-        # The fitted patch covers the interior part of the Yee lattice.
+        # The DGTD subgrid covers part of the Yee lattice.
         step = 1000 * out.attrs["dx_dy_dz"][:2]
         nx, ny = out.attrs["nx_ny_nz"][:2]
         ax.axhspan(0, 180, color=SOIL)
@@ -105,7 +105,7 @@ def plot_mesh(path):
         for ax, detail in zip(axes, (False, True)):
             mesh_panel(ax, out, detail)
     titles = (
-        ("Yee grid with a DGTD patch", "Two targets in one patch")
+        ("Yee grid with a DGTD subgrid", "Two targets in one subgrid")
         if coupled
         else ("Standalone DGTD", "Local refinement near the source")
     )
@@ -119,7 +119,7 @@ def plot_mesh(path):
         plt.Line2D([], [], marker="x", color=MARK, lw=0, mew=2, ms=7, label="Refinement target"),
     ]
     if coupled:
-        handles.append(plt.Line2D([], [], color=ORANGE, lw=2, label="Patch boundary"))
+        handles.append(plt.Line2D([], [], color=ORANGE, lw=2, label="Subgrid boundary"))
     fig.legend(handles=handles, loc="lower center", ncol=len(handles), frameon=False, fontsize=11)
     fig.tight_layout(rect=[0, 0.07, 1, 1])
     fig.savefig(path.with_name(path.stem + "_mesh.png"), dpi=190, bbox_inches="tight")

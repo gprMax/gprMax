@@ -43,13 +43,13 @@ def build_scene(case, spacing=YEE_SPACING):
         if case == "fdtd":
             scene.add(sphere)
         else:
-            patch = g.SubGridDGTD(
+            subgrid = g.SubGridDGTD(
                 p1=(0.040,) * 3, p2=(0.080,) * 3, id="sphere", interface_matching="broadband-phase"
             )
-            patch.add(g.DGTDMesh("coarse", max_frequency=7e9))
-            patch.add(g.DGTDSolver(field_order=3))
-            patch.add(sphere)
-            scene.add(patch)
+            subgrid.add(g.DGTDMesh("coarse", max_frequency=7e9))
+            subgrid.add(g.DGTDSolver(field_order=3))
+            subgrid.add(sphere)
+            scene.add(subgrid)
     else:
         raise ValueError(f"Choose one of {CASES}")
 

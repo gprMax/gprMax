@@ -696,7 +696,7 @@ geometry, gprMax applies the time-step cap
        \Delta t_{\mathrm{CFL,rounded}}.
 
 The default requested factor is one. A model declared inside a
-``SubGridDGTD`` patch changes the host limit only when the Yee geometry
+DGTD subgrid changes the host limit only when the Yee geometry
 uses it. See :ref:`impedance-automatic-timestep` for the input command
 and the effect on the number of time steps.
 

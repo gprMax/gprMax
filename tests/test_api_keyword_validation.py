@@ -36,7 +36,7 @@ def solver_comparison():
 def test_solver_comparison_covers_public_api(solver_comparison):
     public = {k: obj for k, obj in vars(gprMax).items() if callable(obj) and not k.startswith("_")}
     assert solver_comparison.keys() == public.keys()
-    columns = ("FDTD", "Standalone 3D", "Standalone 2D", "Yee host", "Patch 3D", "Patch 2D")
+    columns = ("FDTD", "Standalone 3D", "Standalone 2D", "Yee host", "Subgrid 3D", "Subgrid 2D")
     statuses = {"Accepted", "Restricted", "Ignored", "Rejected", "Nested", "N/A"}
     for name, row in solver_comparison.items():
         assert row["Notes"], name
@@ -64,7 +64,7 @@ def test_solver_comparison_covers_public_api(solver_comparison):
 def test_dgtd_reference_covers_solver_comparison(solver_comparison):
     """Keep the shorter on-page tables consistent with the downloadable map."""
     source = (DOCS / "DGTD_API_reference.rst").read_text(encoding="utf-8")
-    columns = ("Standalone 3D", "Standalone 2D", "Yee host", "Patch 3D", "Patch 2D")
+    columns = ("Standalone 3D", "Standalone 2D", "Yee host", "Subgrid 3D", "Subgrid 2D")
     labels = {
         "Accepted": "Yes", "Restricted": "Check", "Rejected": "No",
         "Ignored": "Ignored", "Nested": "Option", "N/A": "—",
@@ -72,7 +72,7 @@ def test_dgtd_reference_covers_solver_comparison(solver_comparison):
     published = {}
     for table in source.split(".. csv-table::")[1:]:
         options, data = table.split("\n\n", 2)[:2]
-        assert ":header: Python name, 3D DG, 2D DG, Yee host, 3D patch, 2D patch" in options
+        assert ":header: Python name, 3D DG, 2D DG, Yee host, 3D subgrid, 2D subgrid" in options
         for link, *cells in csv.reader(data.splitlines(), skipinitialspace=True):
             # Shared commands link to the Python signature, DGTD controls to a section.
             name = link.split("`")[1].lstrip(".").split()[0]
@@ -141,10 +141,10 @@ def test_solver_comparison_matches_patch_commands(solver_comparison):
         if issubclass(cls, GeometryUserObject):
             continue
         row = solver_comparison[cls.__name__]
-        assert (row["Patch 3D"] in {"Accepted", "Restricted"}) == (cls in available), cls
+        assert (row["Subgrid 3D"] in {"Accepted", "Restricted"}) == (cls in available), cls
     for cls in _volume_radiation():
         row = solver_comparison[cls.__name__]
-        assert row["Patch 2D"] == row["Standalone 2D"] == "Rejected", cls
+        assert row["Subgrid 2D"] == row["Standalone 2D"] == "Rejected", cls
 
 
 @pytest.mark.parametrize("command", COMMANDS, ids=lambda cls: cls.__name__)

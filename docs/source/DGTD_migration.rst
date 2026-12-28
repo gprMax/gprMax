@@ -7,7 +7,7 @@ mesh. In the three models below the cylinder, transmitter (Tx) and
 receiver (Rx) stay in the same physical positions.
 
 .. figure:: ../../images_shared/solver_meshes.png
-   :alt: A cylinder on square Yee cells, on triangles and on a triangular patch inside a square grid.
+   :alt: A cylinder on square Yee cells, on triangles and on a triangular subgrid inside a square grid.
 
    The same 160 mm by 120 mm section in all three solvers. Blue lines
    mark the structured Yee grid. Green lines mark unstructured triangles.
@@ -21,14 +21,14 @@ receiver (Rx) stay in the same physical positions.
   or tetrahedra in 3D to the geometry. Each element carries a polynomial approximation of the
   fields. Use it when curved or oblique boundaries matter throughout
   the model.
-* **FDTD with a DGTD subgrid** keeps the Yee grid outside an inserted
+* **FDTD with a DGTD subgrid** keeps the Yee grid outside the fitted
   region. Use it when a local feature such as a feed or a buried pipe
   needs a fitted mesh. Allow room around the feature for the two grids
   to exchange fields.
 
 To adapt an existing script, start with :ref:`solver-migration`.
 The :ref:`command table <solver-commands>` covers common changes.
-For individual commands, supported dimensions and patch settings,
+For individual commands, supported dimensions and subgrid settings,
 see :doc:`DGTD_API_reference`.
 
 .. contents:: On this page
@@ -42,7 +42,7 @@ Preview the same cylinder on three meshes
 
 Run this program in an empty directory with gprMax and Gmsh installed.
 All distances in the code are in metres. The cylinder extends along
-the invariant z axis. The transmitter and receiver stay outside the patch.
+the invariant z axis. The transmitter and receiver stay outside the subgrid.
 The first run writes a per-cell material view. The other two write
 the fitted mesh automatically. No time stepping is needed.
 
@@ -152,23 +152,23 @@ To use DGTD only around the target
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 #. Keep ``Domain``, ``Discretisation``, the outer PML and the time window
-   on the Yee scene. Place the patch corners on Yee grid planes. For
+   on the Yee scene. Place the subgrid corners on Yee grid planes. For
    example, 48 and 112 mm are planes 12 and 28 of a 4 mm grid.
-#. Move the cylinder into ``SubGridDGTD``. Give the patch its own
-   ``DGTDMesh`` and add the patch to the scene. Leave the transmitter
+#. Move the cylinder into ``SubGridDGTD``. Give the subgrid its own
+   ``DGTDMesh`` and add the subgrid to the scene. Leave the transmitter
    and receiver on the host in this example. Do not also draw the
-   cylinder on the host. If you move a dipole into the patch, specify
-   its :ref:`DGTD moment <solver-units>`. The patch does not convert its
+   cylinder on the host. If you move a dipole into the subgrid, specify
+   its :ref:`DGTD moment <solver-units>`. The subgrid does not convert its
    amplitude using the host spacing.
 #. Match the background material across the interface. In the example
-   both sides are air. For a buried pipe fill the patch with the same
+   both sides are air. For a buried pipe fill the subgrid with the same
    soil as the host before adding the pipe. Leave enough exterior
    Yee rows for the selected matching profile.
-#. Run an empty patch as a control. Compare its reflected signal with
+#. Run an empty subgrid as a control. Compare its reflected signal with
    a uniform Yee run, then restore the object. See :doc:`DGTD_subgrid`
    for the matching profiles, scan checks and output locations.
 
-For :ref:`several patches on one Yee grid <dgtd-multiple-patches>`,
+For :ref:`several subgrids on one Yee grid <dgtd-multiple-subgrids>`,
 add a separate ``SubGridDGTD`` for each region. Give each one a unique
 ID and leave enough space between them for both matching stencils.
 Keep a single ``TimeWindow`` on the host.
@@ -376,8 +376,8 @@ On DGTD these declarations choose the mesh and time integrator. On FDTD
 they are inactive and the existing Yee spacing still determines the grid.
 The order in which you add commands to the scene does not affect this
 selection. Assign each active setting once, either on the scene or on the
-domain. Add the settings for a coupled patch to its own ``SubGridDGTD``.
-When the patch uses ``interface_matching="auto"``, the preview reports
+domain. Add the settings for a DGTD subgrid to its own ``SubGridDGTD``.
+When the subgrid uses ``interface_matching="auto"``, the preview reports
 the policy. The terminal and output file give the selected profile once
 the mesh and clearance to nearby objects are known.
 
@@ -434,7 +434,7 @@ Shared units and defaults
 * For standalone DGTD with a reference spacing, gprMax multiplies the
   electric dipole current by one edge length to obtain its moment. The
   magnetic dipole already specifies a moment. In 2D both moments are
-  divided by the invariant thickness. Inside a DGTD patch or on a
+  divided by the invariant thickness. Inside a DGTD subgrid or on a
   standalone domain without a reference spacing, supply the moments
   directly. See :ref:`dgtd-point-dipoles` for units and source placement.
 * Use ``TimeWindow(time=...)`` to compare the same physical duration.
@@ -472,7 +472,7 @@ An explicit mesh wins over automatic sizing. Choose either an explicit
 Courant factor or ``TimeStepStabilityFactor``. Without ``Discretisation``,
 native DGTD conventions apply, including integrated dipole moments and
 mesh-based PML counts and zero PML when omitted. Two corners allow a
-translated domain. For a Yee model containing a DGTD patch use
+translated domain. For a Yee model containing a DGTD subgrid use
 :doc:`DGTD_subgrid`.
 
 .. _shared-convergence:
@@ -692,8 +692,8 @@ step. This test measures the combined effect of refining the host
 and the interface.
 
 The fine host contains eight times as many cells as the coarse host
-before the patch is inserted. For this single sphere, standalone DGTD
-gives the smallest error. A patch is useful when the rest of an
+before adding the DGTD subgrid. For this single sphere, standalone DGTD
+gives the smallest error. A subgrid is useful when the rest of an
 existing Yee model needs to stay on its Cartesian grid. Check both
 resolutions against the accuracy your measurement requires.
 
@@ -739,8 +739,8 @@ near-to-far-field surface records the scattered wave. Each run requests
 Both fitted models use cubic fields and cubic geometry (P3/Q3) with
 a 7 GHz mesh design frequency. In standalone DGTD the vacuum partition
 keeps injection elements clear of the absorber. In the coupled model
-the sphere belongs to the patch. The host supplies the plane wave and
-the monitor. The patch uses :ref:`broadband phase matching
+the sphere belongs to the subgrid. The host supplies the plane wave and
+the monitor. The subgrid uses :ref:`broadband phase matching
 <dgtd-interface-matching>`. These placements are visible in the scene
 builder below.
 
@@ -779,9 +779,8 @@ Where does each command go?
 Choose the column for the object receiving the command. For standalone
 FDTD or DGTD, start with ``scene.add(...)``. A coupled model uses **both**
 of the last two columns. The **Yee host** column describes ``scene.add(...)``
-and **Inside patch** describes ``patch.add(...)`` on a ``SubGridDGTD``.
-Placing a command at coordinates inside the patch does not transfer it to
-the patch.
+and **Inside subgrid** describes ``subgrid.add(...)`` on a ``SubGridDGTD``.
+Coordinates alone do not transfer a command from the host to the subgrid.
 
 * **Accepted** means the solver uses the command. Some entries name its
   effect or the required owner instead.
@@ -803,7 +802,7 @@ the patch.
      - FDTD
      - Standalone DGTD
      - Yee host
-     - Inside patch
+     - Inside subgrid
    * - ``Domain``
      - Required
      - Rejected
@@ -817,7 +816,7 @@ the patch.
    * - ``SubGridDGTD``
      - Makes a coupled model
      - Rejected
-     - One per patch
+     - One per subgrid
      - Rejected
    * - ``Discretisation``
      - Cell sizes
@@ -833,11 +832,11 @@ the patch.
      - Ignored
      - Scene or solver
      - Ignored
-     - In the patch solver only
+     - In the subgrid solver only
    * - ``TimeWindow``
      - Accepted
      - Accepted
-     - Host and all patches
+     - Host and all subgrids
      - Rejected
    * - ``TimeStepStabilityFactor``
      - Yee step
@@ -866,7 +865,7 @@ on a standalone domain.
      - FDTD
      - Standalone DGTD
      - Yee host
-     - Inside patch
+     - Inside subgrid
    * - ``GmshGeometry``, ``STEPGeometry``
      - Rejected
      - Domain only
@@ -922,10 +921,10 @@ For a matched DGTD guide use ``EigenmodePort(matched=True, ...)``. Check
 the 2D and 3D restrictions before moving an aperture, terminal network or
 far-field request.
 
-.. rubric:: Check a patch mesh before running
+.. rubric:: Check the DGTD subgrid mesh before running
 
 This preview configures a 3 GHz mesh and second-order fields on one
-patch. The two settings use the patch ID as a prefix in the report.
+subgrid. The two settings use the subgrid ID as a prefix in the report.
 
 .. code-block:: python
 
@@ -938,20 +937,20 @@ patch. The two settings use the patch ID as a prefix in the report.
    scene.add(g.TimeWindow(time=1e-9))
    scene.add(g.Waveform(wave_type="ricker", amp=1, freq=1e9, id="pulse"))
 
-   patch = g.SubGridDGTD((0.024,) * 3, (0.048,) * 3, id="insert")
-   patch.add(g.DGTDMesh(max_frequency=3e9))
-   patch.add(g.DGTDSolver(field_order=2))
-   scene.add(patch)
+   subgrid = g.SubGridDGTD((0.024,) * 3, (0.048,) * 3, id="insert")
+   subgrid.add(g.DGTDMesh(max_frequency=3e9))
+   subgrid.add(g.DGTDSolver(field_order=2))
+   scene.add(subgrid)
 
    report = scene.validate(strict=True)
    print(report.settings["insert.DGTDMesh"])
    print(report.settings["insert.DGTDSolver"])
 
-Moving the two ``patch.add(...)`` calls to ``scene.add(...)`` makes
+Moving the two ``subgrid.add(...)`` calls to ``scene.add(...)`` makes
 strict validation fail. Without strict mode the host ignores both
-commands and the patch uses its own defaults. The constructor arguments
+commands and the subgrid uses its own defaults. The constructor arguments
 ``SubGridDGTD(..., mesh=..., solver=...)`` are equivalent to adding the
-two settings to the patch.
+two settings to the subgrid.
 
 .. rubric:: Look up any public command
 
@@ -959,7 +958,7 @@ Browse the :doc:`DGTD_API_reference` by task or use the downloadable table.
 
 :download:`Download the complete command map (CSV) <_includes/solver_api.csv>`
 and filter **Public name**. The map separates 2D and 3D for standalone
-DGTD and for patches. **Restricted** means that only certain options,
+DGTD and for subgrids. **Restricted** means that only certain options,
 dimensions, geometries or backends work. Check **Notes** for these limits,
 the required owner and differences in units. **Nested** means to pass the
 object as an argument to another command. **N/A** covers cases outside that

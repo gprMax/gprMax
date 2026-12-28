@@ -2395,7 +2395,7 @@ tetrahedra in 3D, add ``gprMax.SubGridDGTD(p1=..., p2=...)`` to the main
 scene. The DGTD region exchanges fields with the adjacent Yee cells. For a DGTD subgrid alone, omit
 ``subgrid=True``. On Apple Silicon, use ``metal=True`` to run both grids in
 :ref:`single precision <dgtd-subgrid-metal>`. See :doc:`DGTD_subgrid` for examples
-and :ref:`dgtd-args-subgrid` for the patch arguments.
+and :ref:`dgtd-args-subgrid` for the subgrid arguments.
 
 .. autoclass:: gprMax.SubGridHSG
 

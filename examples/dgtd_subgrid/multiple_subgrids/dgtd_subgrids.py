@@ -1,4 +1,4 @@
-"""Observe a pulse propagating between two fitted regions on one Yee grid."""
+"""Observe a pulse propagating between two DGTD subgrids on one Yee grid."""
 
 from math import inf
 
@@ -6,7 +6,7 @@ import gprMax as g
 
 
 def scene(mode="TM", reverse=False, *, refine=False):
-    """Optionally select local mesh sizes with one pilot shared by both inserts."""
+    """Optionally select local mesh sizes with one pilot shared by both subgrids."""
     model = g.Scene()
     planar = mode != "3D"
     if planar:
@@ -26,15 +26,15 @@ def scene(mode="TM", reverse=False, *, refine=False):
 
     sites = [("near", 0.06), ("far", 0.16)]
     for name, centre in reversed(sites) if reverse else sites:
-        patch = g.SubGridDGTD(
+        subgrid = g.SubGridDGTD(
             p1=(centre - 0.01, 0.05, 0 if planar else 0.05),
             p2=(centre + 0.01, 0.07, inf if planar else 0.07),
             id=name,
         )
-        patch.add(g.DGTDMesh(preset="coarser", max_frequency=6e9))
-        patch.add(g.DGTDSolver(field_order=2, time_integrator="lts-verlet", mesh_refinement=refine))
-        patch.add(g.Rx(p1=(centre, 0.06, axial), id="middle", outputs=[field]))
-        model.add(patch)
+        subgrid.add(g.DGTDMesh(preset="coarser", max_frequency=6e9))
+        subgrid.add(g.DGTDSolver(field_order=2, time_integrator="lts-verlet", mesh_refinement=refine))
+        subgrid.add(g.Rx(p1=(centre, 0.06, axial), id="middle", outputs=[field]))
+        model.add(subgrid)
     return model
 
 
@@ -44,5 +44,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--refine", action="store_true", help="Run a shared mesh refinement pilot")
     args = parser.parse_args()
-    name = "two_patches_refined" if args.refine else "two_patches"
+    name = "two_subgrids_refined" if args.refine else "two_subgrids"
     g.run(scenes=[scene(refine=args.refine)], outputfile=name, cpu_precision="double")

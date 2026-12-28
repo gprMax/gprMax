@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 import gprMax as g
-from examples.dgtd_subgrid.multiple_patches.dgtd_patches import scene
+from examples.dgtd_subgrid.multiple_subgrids.dgtd_subgrids import scene
 from gprMax.toolboxes.Utilities.outputfiles_merge import merge_files
 
 pytestmark = [

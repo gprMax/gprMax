@@ -107,7 +107,7 @@ via ``Study.from_csv``.
   the requested frequency bins. The stored time traces keep their actual lengths.
 * For ``EigenmodeStudy`` see :doc:`DGTD`. A coupled scene may use a Yee
   study on host objects or a modal study on a DG port. The other study
-  types cannot schedule objects inside a coupled patch.
+  types cannot schedule objects inside a DGTD subgrid.
 
 A standalone scene can also load a measured drive with
 ``g.ExcitationFile("pulse.txt")``. The header names each waveform column.

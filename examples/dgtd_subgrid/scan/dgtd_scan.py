@@ -26,14 +26,14 @@ def scene(mode="TM", matching="auto"):
     model.add(g.SrcSteps(p1=(0.005, 0, 0)))
     model.add(g.Rx(p1=(0.09, 0.06, axial), outputs=["Hz" if mode == "TE" else "Ez"]))
 
-    patch = g.SubGridDGTD(
+    subgrid = g.SubGridDGTD(
         p1=(0.05, 0.05, 0 if planar else 0.05),
         p2=(0.07, 0.07, inf if planar else 0.07),
         interface_matching=matching,
     )
-    patch.add(g.DGTDMesh(preset="coarser", max_frequency=6e9))
-    patch.add(g.DGTDSolver(field_order=2, time_integrator="lts-verlet"))
-    model.add(patch)
+    subgrid.add(g.DGTDMesh(preset="coarser", max_frequency=6e9))
+    subgrid.add(g.DGTDSolver(field_order=2, time_integrator="lts-verlet"))
+    model.add(subgrid)
     return model
 
 

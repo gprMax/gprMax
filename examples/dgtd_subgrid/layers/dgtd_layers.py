@@ -7,7 +7,7 @@ import gprMax as g
 
 
 def scene(mode="TM", *, coupled=True, target=True):
-    """Compare the same two layers on a Yee host with and without a DG insert."""
+    """Compare the same two layers on a Yee host with and without a DGTD subgrid."""
     model = g.Scene()
     planar = mode != "3D"
     if planar:

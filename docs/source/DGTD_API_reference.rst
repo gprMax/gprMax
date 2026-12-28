@@ -23,8 +23,8 @@ settings on the scene. Add imported geometry directly to the domain.
 
 In a **coupled** model, read two columns. **Yee host** covers commands
 on the main scene, including ``Domain`` and each ``SubGridDGTD``. Use
-**3D patch** or **2D patch** for objects inside a particular patch.
-Call ``patch.add(...)`` to place a source or receiver on the fitted mesh.
+**3D subgrid** or **2D subgrid** for objects inside that subgrid.
+Call ``subgrid.add(...)`` to place a source or receiver on the fitted mesh.
 Coordinates alone do not change which grid owns the object.
 
 * **Yes** means the command applies to this grid. **Check** means that
@@ -74,7 +74,7 @@ Look for ``geometry_order=3`` and ``field_order=3``. The automatic
 geometry order follows the field order up to cubic. This check creates
 no mesh or output files. To inspect the actual elements, run
 ``g.run(scenes=[scene], outputfile="cavity", geometry_only=True)``.
-For a coupled preview, see the :ref:`patch example <solver-commands>`.
+For a coupled preview, see the :ref:`subgrid example <solver-commands>`.
 
 Domain, time window and run settings
 ====================================
@@ -87,7 +87,7 @@ can select 2D on a Yee grid and still define a 3D DGTD domain.
 
 .. csv-table::
    :class: api-parameters
-   :header: Python name, 3D DG, 2D DG, Yee host, 3D patch, 2D patch
+   :header: Python name, 3D DG, 2D DG, Yee host, 3D subgrid, 2D subgrid
    :widths: 35 13 13 13 13 13
 
    :py:obj:`.Scene`, Yes, Yes, Yes, —, —
@@ -111,7 +111,7 @@ In a standalone domain, ``Discretisation`` supplies a reference spacing
 for dipoles, PML counts, wave vectors and current loops. It also limits
 automatic element sizes. An explicit ``DGTDMesh`` or a fixed ``.msh``
 file takes over mesh sizing. See :ref:`solver-units` before changing or
-removing the spacing. ``SubGridHSG`` refines a Yee grid. A DGTD patch
+removing the spacing. ``SubGridHSG`` refines a Yee grid. A DGTD subgrid
 alone needs no ``subgrid=True`` flag.
 
 .. _dgtd-args-domain:
@@ -144,9 +144,9 @@ Add one ``g.DGTDDomain(...)`` to the scene to use DGTD throughout the simulation
 SubGridDGTD
 -----------
 
-Add one ``g.SubGridDGTD(...)`` per patch to the main Yee scene. The host
+Add each ``g.SubGridDGTD(...)`` to the main Yee scene. The host
 supplies the grid spacing, clock and exterior absorber. See
-:ref:`dgtd-multiple-patches` for placement and output paths.
+:ref:`dgtd-multiple-subgrids` for placement and output paths.
 
 .. list-table::
    :class: api-parameters
@@ -161,15 +161,15 @@ supplies the grid spacing, clock and exterior absorber. See
      - Lower and upper corners of the box on Yee grid planes. Native solids require both. An imported mesh can supply its own bounds.
    * - ``id``
      - ``"dgtd"``
-     - Unique region name without path separators. Additional unnamed patches use ``"dgtd2"``, ``"dgtd3"`` and so on.
+     - Unique region name without path separators. Additional unnamed subgrids use ``"dgtd2"``, ``"dgtd3"`` and so on.
    * - ``mesh``, ``solver``
      - Both ``None``
-     - Keyword only. Supply a ``DGTDMesh`` and a ``DGTDSolver`` here or add them to this patch with ``patch.add(...)``.
+     - Keyword only. Supply a ``DGTDMesh`` and a ``DGTDSolver`` here or add them to this subgrid with ``subgrid.add(...)``.
    * - ``interface_matching``
      - ``"auto"``
      - Keyword only. In vacuum ``"auto"`` tries ``"broadband"``, ``"compact"`` and ``"none"`` in that order. Use ``"auto-scan"`` for a :ref:`common profile across shots <dgtd-scan>`. Select ``"broadband-phase"`` explicitly for transmission phase correction. See :ref:`interface matching <dgtd-interface-matching>`.
 
-In 2D the patch must span the invariant axis from zero to
+In 2D the subgrid must span the invariant axis from zero to
 ``float("inf")``. See :ref:`dgtd-2d-coupling` for planar placement
 and :ref:`dgtd-2d-interface-matching` for the profiles.
 
@@ -226,7 +226,7 @@ Mesh, field order and CAD imports
 
 Give each region its own mesh and solver. For a standalone domain
 you may also put these settings on the scene. For a coupled model,
-place them on the patch. The Yee host ignores DGTD mesh and solver
+place them on the subgrid. The Yee host ignores DGTD mesh and solver
 commands added directly to the scene.
 
 Use ``region.add(...)`` for Gmsh and STEP imports. Generated meshes support
@@ -236,7 +236,7 @@ DGTD preview uses ``run(geometry_only=True)`` and writes a fitted mesh.
 
 .. csv-table::
    :class: api-parameters
-   :header: Python name, 3D DG, 2D DG, Yee host, 3D patch, 2D patch
+   :header: Python name, 3D DG, 2D DG, Yee host, 3D subgrid, 2D subgrid
    :widths: 35 13 13 13 13 13
 
    :py:obj:`.GeometryObjectsRead`, No, No, Yes, No, No
@@ -354,8 +354,8 @@ DGTDMeshRefinement
 
 Add the policy to a standalone scene as in
 :ref:`dgtd-monopole-refinement` or pass it to
-``DGTDSolver(mesh_refinement=...)``. A patch accepts only the solver
-argument. Coupled patches share one pilot run per pass.
+``DGTDSolver(mesh_refinement=...)``. A DGTD subgrid accepts only the solver
+argument. Multiple subgrids share one pilot run per pass.
 See :ref:`dgtd-mesh-refinement`.
 
 .. list-table::
@@ -480,15 +480,15 @@ Absorbing and symmetry boundaries
 =================================
 
 Set the exterior absorber on the standalone domain's scene or on
-the Yee host. The patch exchanges fields with the host at its boundary.
-A patch can define a named PML profile for a matched port. DGTD uses
+the Yee host. A DGTD subgrid exchanges fields with the host at its boundary.
+It can define a named PML profile for a matched port. DGTD uses
 Cartesian UPML with one term per profile, zero alpha and unit kappa.
 A standalone 3D domain can have one PEC or PMC symmetry face per axis.
 The PML thickness on a symmetry face is zero.
 
 .. csv-table::
    :class: api-parameters
-   :header: Python name, 3D DG, 2D DG, Yee host, 3D patch, 2D patch
+   :header: Python name, 3D DG, 2D DG, Yee host, 3D subgrid, 2D subgrid
    :widths: 35 13 13 13 13 13
 
    :py:obj:`.PMLThickness`, Yes, Yes, Yes, No, No
@@ -554,7 +554,7 @@ The mixing models below provide the material bins for ``FractalBox``.
 
 .. csv-table::
    :class: api-parameters
-   :header: Python name, 3D DG, 2D DG, Yee host, 3D patch, 2D patch
+   :header: Python name, 3D DG, 2D DG, Yee host, 3D subgrid, 2D subgrid
    :widths: 35 13 13 13 13 13
 
    :py:obj:`.Material`, Yes, Yes, Yes, Yes, Yes
@@ -677,7 +677,7 @@ and mesh resolution.
 
 .. csv-table::
    :class: api-parameters
-   :header: Python name, 3D DG, 2D DG, Yee host, 3D patch, 2D patch
+   :header: Python name, 3D DG, 2D DG, Yee host, 3D subgrid, 2D subgrid
    :widths: 35 13 13 13 13 13
 
    :py:obj:`.Box`, Yes, Yes, Yes, Yes, Yes
@@ -746,15 +746,15 @@ Sources, transmission lines and network ports
 
 Choose a waveform and reference it by ID. For a measured pulse,
 supply sample times in seconds. See :ref:`dgtd-point-dipoles` for
-electric and magnetic dipole units. A dipole inside a patch uses the
+electric and magnetic dipole units. A dipole inside a subgrid uses the
 native DGTD moment even when the host has a reference spacing.
 A 3D magnetic frill can drive a standalone domain or the Yee host.
-For an excitation inside a patch, see :ref:`dgtd-voltage-feed` and
+For an excitation inside a subgrid, see :ref:`dgtd-voltage-feed` and
 :ref:`dgtd-network-feed`.
 
 .. csv-table::
    :class: api-parameters
-   :header: Python name, 3D DG, 2D DG, Yee host, 3D patch, 2D patch
+   :header: Python name, 3D DG, 2D DG, Yee host, 3D subgrid, 2D subgrid
    :widths: 35 13 13 13 13 13
 
    :py:obj:`.Waveform`, Yes, Yes, Yes, Yes, Yes
@@ -791,7 +791,7 @@ DiscretePlaneWaveAngles, DiscretePlaneWaveVector and DiscretePlaneWaveAxial
      - Polar angle from +z and azimuth from +x toward +y, in degrees. The DG source uses the specified angles directly.
    * - ``m_vec``
      - Vector source
-     - Three signed integers specifying a nonzero wave normal. With scene ``Discretisation``, standalone DGTD and Yee both normalize ``(mx/dx, my/dy, mz/dz)``. A native DG mesh without reference spacing and a DG patch normalize ``(mx, my, mz)`` directly.
+     - Three signed integers specifying a nonzero wave normal. With scene ``Discretisation``, standalone DGTD and Yee both normalize ``(mx/dx, my/dy, mz/dz)``. A native DG mesh without reference spacing and a DGTD subgrid normalize ``(mx, my, mz)`` directly.
    * - ``axis``
      - Axial source
      - ``"x"``, ``"y"`` or ``"z"`` for propagation in the positive axis direction.
@@ -949,7 +949,7 @@ and :ref:`dgtd-open-verification` for an open aperture.
 
 .. csv-table::
    :class: api-parameters
-   :header: Python name, 3D DG, 2D DG, Yee host, 3D patch, 2D patch
+   :header: Python name, 3D DG, 2D DG, Yee host, 3D subgrid, 2D subgrid
    :widths: 35 13 13 13 13 13
 
    :py:obj:`.EigenmodeBand`, Yes, Yes, Yes, Yes, Yes
@@ -1022,7 +1022,7 @@ internal measurement plane in a continuing physical feed.
      - A global transverse axis or real three-vector for a Cnv E1 doublet or a repeated Cn pair with m = ±1, n ≥ 3 and independent transverse electric moments. The positive port normal crossed with this direction gives its partner.
    * - ``plot_fields``
      - ``False``
-     - Write a transverse electric and magnetic field plot per mode at the central solved sample. Coupled patches include the patch ID in the plot name, for example ``run_feed_Port1_Mode1.png``.
+     - Write a transverse electric and magnetic field plot per mode at the central solved sample. DGTD subgrids include the subgrid ID in the plot name, for example ``run_feed_Port1_Mode1.png``.
 
 EigenmodeFieldOutput
 --------------------
@@ -1038,7 +1038,7 @@ Export the positive-normal Cartesian field basis of each selected numerical port
      - Expected input
    * - ``filename``
      - ``"port_modes"``
-     - Basename for ``<filename>.modes.h5`` in the output directory. Use a unique basename across the Yee host and all DGTD patches in a scene.
+     - Basename for ``<filename>.modes.h5`` in the output directory. Use a unique basename across the Yee host and all DGTD subgrids in a scene.
    * - ``ports``
      - All prepared ports
      - Sequence of distinct positive port numbers.
@@ -1140,7 +1140,7 @@ and :ref:`dgtd-coupled-scan` to read signals from both grids.
 
 .. csv-table::
    :class: api-parameters
-   :header: Python name, 3D DG, 2D DG, Yee host, 3D patch, 2D patch
+   :header: Python name, 3D DG, 2D DG, Yee host, 3D subgrid, 2D subgrid
    :widths: 35 13 13 13 13 13
 
    :py:obj:`.SrcSteps`, Yes, Yes, Yes, No, No
@@ -1211,7 +1211,7 @@ own positive half-edge. On DG meshes the offsets are relative to the
 physical receiver position, so choose grid-aligned points when comparing
 with Yee. An explicit ``current_loop`` in DGTD always centres the loop on
 the probe and is required for current measurements without reference
-spacing or inside a DG patch.
+spacing or inside a DGTD subgrid.
 
 The output group stores ``CurrentLoopWidths_m`` and each current dataset
 stores ``CurrentLoopCenter_m``. Field-only receivers, arrays and snapshots
@@ -1252,7 +1252,7 @@ limit counts polynomial intervals per shortest wavelength. With
 ``spectrum_limit="nyquist"`` unresolved rows remain in the output with
 ``valid=False`` and NaN values.
 
-With standalone Adams–Bashforth stepping or a coupled Verlet patch,
+With standalone Adams–Bashforth stepping or a DGTD subgrid using Verlet,
 the native DG dipole reference uses the current applied over each
 fine integration interval, including partial intervals at the start
 and end of a pulse. The transform uses the interval midpoints. A
@@ -1264,8 +1264,8 @@ the output interval. If no current is applied during the run, extend
 the time window or check the source gate before normalizing.
 
 The HDF5 groups ``sar/local`` and ``radiometry/weight`` are relative to
-the file root for standalone runs, to ``/dgtd`` for a single patch and
-to ``/dgtd/<id>`` for :ref:`several patches <dgtd-multiple-patches>`.
+the file root for standalone runs, to ``/dgtd`` for a single subgrid and
+to ``/dgtd/<id>`` for :ref:`several subgrids <dgtd-multiple-subgrids>`.
 ``element_indices`` and ``cell_indices`` refer to the same zero-based
 one-dimensional element list. ``element_center`` is the mapped reference
 barycentre. The fields ``absorbed_power_density`` (W/m³), ``sar`` (W/kg)
@@ -1288,8 +1288,8 @@ Radiation and scattering
 
 The near-to-far-field (NTFF) transform uses a closed surface in 3D.
 In 2D it uses a contour and gives a scattering width in metres.
-For a host-side antenna measurement, keep the integration surface clear
-of the patch and enclose the driven patch. See :ref:`dgtd-scattering`
+For a host-side antenna measurement, enclose the driven DGTD subgrid
+and keep the integration surface clear of its boundary. See :ref:`dgtd-scattering`
 for the incident field and :ref:`dgtd-radiation` for the measurement
 geometry.
 
@@ -1300,7 +1300,7 @@ layered transforms also require lossless, nondispersive layers.
 
 .. csv-table::
    :class: api-parameters
-   :header: Python name, 3D DG, 2D DG, Yee host, 3D patch, 2D patch
+   :header: Python name, 3D DG, 2D DG, Yee host, 3D subgrid, 2D subgrid
    :widths: 35 13 13 13 13 13
 
    :py:obj:`.NTFFSurface`, Yes, Check, Check, Yes, Check
@@ -1455,12 +1455,12 @@ Studies and post-processing
 Pass a study to ``run(study=..., scenes=[scene], ...)``. The columns
 here describe which grid the study can vary. A coupled scan normally
 varies objects on the Yee host. An ``EigenmodeStudy`` can also vary a
-native drive on a patch. See :ref:`study-dgtd` for case definitions,
+native drive on a subgrid. See :ref:`study-dgtd` for case definitions,
 allowed changes and output paths.
 
 .. csv-table::
    :class: api-parameters
-   :header: Python name, 3D DG, 2D DG, Yee host, 3D patch, 2D patch
+   :header: Python name, 3D DG, 2D DG, Yee host, 3D subgrid, 2D subgrid
    :widths: 35 13 13 13 13 13
 
    :py:obj:`.Study`, Check, Check, Check, —, —

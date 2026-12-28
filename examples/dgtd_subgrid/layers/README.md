@@ -1,8 +1,8 @@
 # Follow a pulse across the air–soil boundary
 
-A 40 mm DGTD insert straddles the ground surface at y = 80 mm. A 2 GHz
+A 40 mm DGTD subgrid straddles the ground surface at y = 80 mm. A 2 GHz
 source above the ground illuminates a conducting cylinder buried just
-below it. Both the Yee host and the insert describe the same soil up
+below it. Both the Yee host and the subgrid describe the same soil up
 to the same plane. Keep those two `Box` declarations aligned when
 editing [the model](dgtd_layers.py).
 
@@ -18,9 +18,9 @@ python -m examples.dgtd_subgrid.layers.dgtd_layers --yee
 
 | Output | What changes |
 | --- | --- |
-| `coupled_TM_layers.h5` | The insert stays in place and the cylinder is removed. |
+| `coupled_TM_layers.h5` | The subgrid stays in place and the cylinder is removed. |
 | `yee_TM_layers.h5` | Only air and soil are present on the Yee grid. |
-| `coupled_TM_target.h5` | The insert contains air, soil and the cylinder. |
+| `coupled_TM_target.h5` | The subgrid contains air, soil and the cylinder. |
 | `yee_TM_target.h5` | The 5 mm Yee grid represents the entire scene, including the cylinder. |
 
 Compare `rxs/rx1/Ez` below the cylinder in the two coupled runs. The

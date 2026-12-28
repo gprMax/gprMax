@@ -45,7 +45,7 @@ python -m examples.dgtd.buried_cylinder.dgtd_cylinder_2d --solver subgrid --outp
 Open `cylinder/dgtd_TM_1.dgtd.msh` in Gmsh to examine the initial mesh
 around the metal. The preview skips the transient refinement pilot.
 In `cylinder/subgrid_TM_1.h5`, `rxs/rx1/Ez` contains the total electric
-field. The 5 mm FDTD host surrounds a 90 mm square DGTD insert.
+field. The 5 mm FDTD host surrounds a 90 mm square DGTD subgrid.
 
 For a full comparison, pass `--compare` instead of `--geometry-only` to
 the first command. Allow time for 16 solves and install Matplotlib.

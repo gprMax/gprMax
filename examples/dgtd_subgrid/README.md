@@ -24,7 +24,7 @@ Compare with the [standalone calculation](../dgtd/buried_pipe/).
 | [Pyramidal horn](horn/) | Check a CAD mesh and excite its guide. |
 | [Air and soil](layers/) | Send a pulse across a material boundary. |
 | [Moving transmitter](scan/) | Select an interface profile for a scan. |
-| [Two inserts](multiple_patches/) | Follow a pulse through separate DGTD regions. |
+| [Two subgrids](multiple_subgrids/) | Follow a pulse through separate DGTD regions. |
 
 Keep the neighbouring [standalone cases](../dgtd/) and `rcs/` directory
 with this folder. They supply shared helpers and the analytical reference.

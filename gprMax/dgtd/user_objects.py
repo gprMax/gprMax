@@ -940,11 +940,11 @@ _DEFAULT_PATCH_ID = _DefaultPatchID("dgtd")
 class SubGridDGTD(_Region):
     """Couple a triangular plane or tetrahedral volume to the main Yee grid.
 
-    Add each patch to the same Scene. Omitted IDs are assigned in declaration
-    order starting at "dgtd", then "dgtd2", skipping explicit names.
+    Add each DGTD subgrid to the same Scene. Omitted IDs are assigned in
+    declaration order starting at "dgtd", then "dgtd2", skipping explicit names.
 
     For TM and TE, span the invariant axis from zero to inf. On a square
-    in-plane Yee grid at full Courant, a P2 Verlet patch has separate
+    in-plane Yee grid at full Courant, a P2 Verlet subgrid has separate
     "compact" (three rows) and "broadband" (four rows) profiles for each
     polarization. They support vacuum and nonmagnetic, nondispersive
     er=4 media with se * dx <= 5e-5 S. "auto" tries broadband, compact,

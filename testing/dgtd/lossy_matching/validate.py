@@ -56,7 +56,7 @@ def main():
     parser.add_argument("--er", type=int, nargs="+")
     parser.add_argument("--cavity", action="store_true")
     parser.add_argument(
-        "--native", action="store_true", help="Mesh the homogeneous insert with Gmsh"
+        "--native", action="store_true", help="Mesh the homogeneous subgrid with Gmsh"
     )
     parser.add_argument("--cells", type=int, default=4, choices=[4, 6])
     parser.add_argument("--mm", type=int, nargs="+", default=[2, 3, 4, 6])

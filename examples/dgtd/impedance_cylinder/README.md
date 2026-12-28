@@ -20,7 +20,7 @@ The five widths in `wall.h5` are stored at
 `ntff/box/frequency/s/far_field/ff1/fields/scattering_width`.
 The applied surface law is recorded in `dgtd/impedance_models`.
 
-For a TE wave and a DGTD insert inside an FDTD host, run
+For a TE wave and a DGTD subgrid inside an FDTD host, run
 
 ```bash
 python -m examples.dgtd.impedance_cylinder.dgtd_impedance_2d --coupled --mode TE --output wall_yee

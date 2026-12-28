@@ -1,4 +1,4 @@
-"""Verlet subcycling for planar DGTD patches embedded in a Yee host."""
+"""Verlet subcycling for planar DGTD subgrids embedded in a Yee host."""
 
 import json
 import math
@@ -50,7 +50,7 @@ class DGGeometry2D:
     """Numerical geometry, including the four side traces and host clock."""
 
     def export_modes(self, grid):
-        """Resolve mode previews after meshing each planar patch."""
+        """Resolve mode previews after meshing each planar DGTD subgrid."""
         region = grid.dgtd_region
         if config.sim_config.geometry_only and region.runtime_children:
             from .ports2d import Ports2D
@@ -266,7 +266,7 @@ def _coupled_rate(op, link):
 
 
 class DGTDRuntime2D:
-    """Advance a patch symmetrically around the host Ampere update.
+    """Advance a DGTD subgrid symmetrically around the host Ampere update.
 
     Each Verlet tier owns electric rows and their paired Faraday columns.
     Magnetic fields may receive contributions from multiple tiers. The
@@ -618,7 +618,7 @@ class DGTDRuntime2D:
 
     def magnetic(self):
         self.read_e()
-        # A shorter pilot stops collecting while the patch continues to scatter.
+        # A shorter pilot stops collecting while the subgrid continues to scatter.
         if self.monitors or (self.pilot is not None and self.iteration < self.pilot.steps):
             op = self.geometry.op
             fields = None
