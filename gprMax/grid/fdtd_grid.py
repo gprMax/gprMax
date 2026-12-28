@@ -446,6 +446,9 @@ class FDTDGrid:
         self._terminate_pmls_with_pec()
         self._validate_internal_pmls()
         self._build_symmetry_boundaries()
+        from gprMax.terminal_geometry import validate_terminal_edges
+
+        validate_terminal_edges(self)
         self._create_voltage_source_materials()
         self._build_impedance_surfaces()
         self.initialise_field_arrays()

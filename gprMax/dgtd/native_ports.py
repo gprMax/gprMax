@@ -17,6 +17,7 @@ from gprMax.ports import DEFAULT_INCIDENT_FLOOR_DB, VoltageSourcePortResult
 from .modal_drives import group_drives
 from .modal_results import write_modal_results
 from .study import scaled_waveform
+from .terminal import terminal_metadata, terminal_rows as _terminal_rows
 
 
 def _row(indices, values, size):
@@ -200,57 +201,6 @@ def validate_modal_options(objects, field_order=4):
                 raise ValueError("DG vector ports require automatic FEM tracking and fast or full verification")
 
 
-def _gap(op, obj, axis):
-    from .geometry import control_points, mass_matrices, reference_points
-
-    point = np.asarray(obj.point, dtype=float)
-    if point.shape != (3,) or not np.all(np.isfinite(point)):
-        raise ValueError("DG lumped terminal needs a finite 3D position")
-    cells = np.arange(op.physical_count)
-    if obj.gap is not None:
-        cells = cells[op.volume_names[cells] == obj.gap]
-    hull = control_points(op, cells)
-    tol = 1e-8 * np.ptp(hull, axis=1)
-    candidates = cells[
-        np.all((point >= hull.min(axis=1) - tol) & (point <= hull.max(axis=1) + tol), axis=1)
-    ]
-    bary = reference_points(op, candidates, point)
-    inside = np.all(bary >= -1e-8, axis=1)
-    if obj.gap is None:
-        # The input gives one point. Choose the element whose interior most
-        # strongly contains it (at a tie the Gmsh element index breaks ties).
-        if not inside.any():
-            raise ValueError("DG lumped terminal p1 is outside the mesh")
-        k = candidates[inside][[np.argmax(bary[inside].min(axis=1))]]
-    else:
-        k = cells
-        if not inside.any():
-            raise ValueError(f"DG lumped terminal point must lie in physical volume {obj.gap!r}")
-    geometry = getattr(op, "geometry_nodes", None)
-    length = np.ptp((op.xyz if geometry is None else geometry)[k, :, axis])
-    return k, length, mass_matrices(op, k).sum(axis=1)
-
-
-def _terminal_rows(op, obj):
-    if obj.polarisation.lower() not in ("x", "y", "z"):
-        raise ValueError("DG terminal polarisation must be x, y or z")
-    axis = "xyz".index(obj.polarisation.lower())
-    k, length, integrals = _gap(op, obj, axis)
-    volume = integrals.sum()
-    ids = 6 * (k[:, None] * op.n + np.arange(op.n)) + axis
-    # V = -L <E_axis>. The reciprocal current lift does work V * I into the mesh.
-    measure = -length / volume * integrals
-    inverse = op.bulk.inverse_mass(k)[:, axis] if op.bulk else op.medium[k, 0]
-    response = -length / volume * np.broadcast_to(inverse[:, None], ids.shape)
-    return (
-        k,
-        length,
-        _row(ids, measure, op.size),
-        _row(ids, response, op.size),
-        np.sum(measure * response),
-    )
-
-
 class _Lumped:
     def __init__(
         self,
@@ -294,6 +244,9 @@ class _Lumped:
                 "reference_impedance requires a hard voltage source and a positive value"
             )
         self.ref = self.R or self.ref or 50.0
+        self.geometry = (
+            {"Position": obj.point} if self.frill is not None else terminal_metadata(op, obj)
+        )
         self.elements, self.length, V, lift, self.beta = rows or _terminal_rows(op, obj)
         if layout is not None:
             V, lift = layout.row(V), layout.row(lift, lift=True)
@@ -414,7 +367,7 @@ class _Lumped:
                 CurrentTimeApproximation="instantaneous",
             )
         group.attrs.update(
-            Position=self.obj.point,
+            **self.geometry,
             Polarisation=self.obj.polarisation,
             Resistance=self.R,
             GapLength=self.length,

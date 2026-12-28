@@ -41,6 +41,7 @@ import numpy as np
 import numpy.typing as npt
 
 import gprMax.config as config
+from gprMax.terminal_geometry import device_axis, edge_view
 
 
 def _phi1(value: complex) -> complex:
@@ -223,6 +224,7 @@ class RationalNetworkTerminal:
         self.model = model
         self.coord = np.asarray(coord, dtype=np.int32)
         self.coordorigin = self.coord.copy()
+        self.span = 1
         self.polarisation = polarisation
         self.waveformID: Optional[str] = None
         self.start = 0.0
@@ -334,6 +336,7 @@ class RationalNetworkTerminal:
         self.background_relative_permittivity = float(material.er)
         self.background_conductivity = float(material.se)
         self.dl, self.area = self._edge_geometry(grid)
+        self.dl *= abs(self.span)
         self.source_coefficient = float(grid.updatecoeffsE[material_id, 4])
         if not np.isfinite(self.source_coefficient) or self.source_coefficient <= 0:
             raise ValueError(
@@ -483,8 +486,13 @@ class RationalNetworkTerminal:
             self.coeff_full_old,
             self.states,
             field,
+            "xyz".index(self.polarisation),
+            self.span,
         )
-        self.voltage[iteration + 1] = -self.dl * field[self.xcoord, self.ycoord, self.zcoord]
+        if self.span == 1:
+            self.voltage[iteration + 1] = -self.dl * field[self.xcoord, self.ycoord, self.zcoord]
+        else:
+            self.voltage[iteration + 1] = -self.dl * edge_view(field, self).sum() / self.span
         self.network_current[iteration] = current
         self.generator_voltage[iteration] = self.waveform_half[iteration]
 
@@ -544,14 +552,13 @@ def rational_network_host_arrays(terminals, grid) -> dict[str, np.ndarray]:
     state_imag = np.zeros(pole_storage, dtype=real_dtype)
 
     offset = 0
-    polarisation_index = {"x": 0, "y": 1, "z": 2}
     for index, terminal in enumerate(terminals):
         pole_count = len(terminal.model.poles)
         info[index] = (
             terminal.xcoord,
             terminal.ycoord,
             terminal.zcoord,
-            polarisation_index[terminal.polarisation],
+            device_axis(terminal),
             offset,
             pole_count,
         )

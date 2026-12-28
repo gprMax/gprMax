@@ -347,12 +347,14 @@ component. For example, a TMz model accepts
 
     domain.add(g.VoltageSource((0.02, 0.02, inf), "z", 50, "pulse", id="feed"))
 
-The default gap is the containing triangle. Use ``gap="feed_gap"``
-to integrate over a tagged planar region that contains the source point.
-Voltage is minus the area-averaged axial field times the gap length.
-For an in-plane TE source the length is the extent of the gap in its
-polarisation direction. A TM source uses a one-metre extrusion along the
-invariant axis. All terminal currents and powers refer to that extrusion.
+The default gap is the containing triangle. With ``gap="feed_gap"`` and
+``polarisation``, DGTD uses the entire tagged planar region and ignores
+both points. In either case the voltage is minus the area-averaged axial
+field times the gap length. For TE the length is the extent along the
+polarisation axis. An in-plane TE feed can also use ``p1`` and ``p2`` for
+a directed line integral. A TM feed uses a one-metre extrusion along
+the invariant axis, so omit ``p2``. All terminal currents and powers
+refer to that extrusion.
 A positive resistance gives a Thevenin source with exact exponential
 relaxation at each half step. Zero resistance constrains the voltage.
 Inspect ``ports/feed`` or ``dgtd/ports/feed`` for a DGTD subgrid. For hard
@@ -1683,21 +1685,46 @@ at the file root for a standalone run and at ``/dgtd`` for
 a subgrid. For illumination from outside the antenna, see
 :ref:`dgtd-scattered-plane-wave`.
 
-The first three methods use the same gap definition. Suppose an imported
-mesh labels the air between two conductors ``feed_gap``. The point in the example
-lies inside the gap. The conductors face each other along :math:`z`.
-Define the waveform once, then choose one of the three gap feeds.
+.. _dgtd-terminal-geometry:
+
+Choosing the feed geometry
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``VoltageSource``, ``TransmissionLine`` and ``NetworkTerminal`` use the same
+placement rules. Suppose the mesh labels the air between two conductors
+``feed_gap``. The conductors face each other along :math:`z`. Define the
+waveform once, then choose one of the three feeds below.
 
 .. code-block:: python
 
-   gap = dict(p1=(0.040, 0.040, 0.0308), polarisation="z", gap="feed_gap")
+   gap = dict(gap="feed_gap", polarisation="z")
    region.add(g.Waveform(id="pulse", wave_type="ricker", amp=1, freq=4.5e9))
 
 DGTD computes :math:`V=-L\langle E_z\rangle` from the gap length
 :math:`L` along the polarization axis and the volume average of the field.
-If you omit ``gap``, the tetrahedron containing ``p1`` defines both the
-length and the average. Use a named volume to keep the physical feed
-dimensions fixed when refining the mesh.
+The name selects the entire physical group. The polarisation selects
+the direction across it. DGTD ignores ``p1`` and ``p2`` whenever ``gap`` is
+set, even if the points lie elsewhere. An empty or unknown name is an
+error. A named volume keeps the feed cross section fixed during refinement.
+The output ``Position`` is now the centroid of the selected region.
+
+For a line feed, replace the dictionary above with the two endpoints in metres.
+
+.. code-block:: python
+
+   gap = dict(p1=(0.040, 0.040, 0.030), p2=(0.040, 0.040, 0.032))
+
+The segment must be nonzero and parallel to one coordinate axis.
+DGTD infers ``polarisation`` and checks any value you supply. It integrates
+:math:`V=-\int_{p_1}^{p_2}\mathbf{E}\cdot d\mathbf{l}` across all intersected
+elements and distributes the terminal current with the same integration
+weights. Reversing the endpoints reverses the reference direction.
+The output stores ``P1``, ``P2``, their midpoint as ``Position`` and the
+length in ``GapLength``. The path specifies no physical cross section.
+Check the response under mesh refinement.
+
+With only ``p1`` and ``polarisation``, the containing tetrahedron defines
+both the length and the average, and ``Position`` remains the supplied point.
 
 .. _dgtd-line-feed:
 

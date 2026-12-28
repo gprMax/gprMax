@@ -46,6 +46,7 @@ from gprMax.fdfd_eigenmode_solver.surface_impedance_operator import (
     evaluate_surface_ade,
 )
 from gprMax.modal_window import pec_electric_masks, pmc_symmetry_window_edges, release_pmc_edges
+from gprMax.terminal_geometry import device_axis, edge_view, prescribe_voltage, terminal_edges
 from gprMax.waveforms import Waveform
 
 from .cython.eigenmode_source import update_eigenmode_electric as updateEigenmode_electric
@@ -72,6 +73,7 @@ class Source:
     def __init__(self):
         self.ID: str
         self.polarisation = None
+        self.span = 1
         self.coord = np.zeros(3, dtype=np.int32)
         self.coordorigin = np.zeros(3, dtype=np.int32)
         self.start = 0.0
@@ -3400,7 +3402,7 @@ class VoltageSource(Source):
         if not self.start <= sample * G.dt <= self.stop:
             return False
         field, dl = {"x": (Ex, G.dx), "y": (Ey, G.dy), "z": (Ez, G.dz)}[self.polarisation]
-        field[self.xcoord, self.ycoord, self.zcoord] = -self.waveformvalues_wholedt[sample] / dl
+        prescribe_voltage(self, field, dl, self.waveformvalues_wholedt[sample])
         return True
 
     def update_electric(self, iteration, updatecoeffsE, ID, Ex, Ey, Ez, G):
@@ -3420,6 +3422,24 @@ class VoltageSource(Source):
             self.impose_electric_field(iteration + 1, Ex, Ey, Ez, G)
             return
 
+        if abs(self.span) > 1:
+            # Solve V = Vfree + beta I and R I = Vg - (Vold + V)/2 once.
+            # A zero generator sample leaves the resistance connected.
+            axis = "xyz".index(self.polarisation)
+            edges = edge_view((Ex, Ey, Ez)[axis], self)
+            dl = (G.dx, G.dy, G.dz)[axis]
+            area = (G.dy * G.dz, G.dx * G.dz, G.dx * G.dy)[axis]
+            coefficient = updatecoeffsE[self.background_material_numID, 4] / area
+            beta = abs(self.span) * dl * coefficient
+            free = -self.span * dl * edges.mean()
+            old = self._previous_voltage if iteration else 0.0
+            current = (self.waveformvalues_halfdt[iteration] - 0.5 * (free + old)) / (
+                self.resistance + 0.5 * beta
+            )
+            edges -= np.sign(self.span) * coefficient * current
+            self._previous_voltage = free + beta * current
+            return
+
         if iteration * G.dt >= self.start and iteration * G.dt <= self.stop:
             i = self.xcoord
             j = self.ycoord
@@ -3429,6 +3449,7 @@ class VoltageSource(Source):
             if self.polarisation == "x":
                 Ex[i, j, k] -= (
                     updatecoeffsE[ID[G.IDlookup[componentID], i, j, k], 4]
+                    * self.span
                     * self.waveformvalues_halfdt[iteration]
                     * (1 / (self.resistance * G.dy * G.dz))
                 )
@@ -3436,6 +3457,7 @@ class VoltageSource(Source):
             elif self.polarisation == "y":
                 Ey[i, j, k] -= (
                     updatecoeffsE[ID[G.IDlookup[componentID], i, j, k], 4]
+                    * self.span
                     * self.waveformvalues_halfdt[iteration]
                     * (1 / (self.resistance * G.dx * G.dz))
                 )
@@ -3443,6 +3465,7 @@ class VoltageSource(Source):
             elif self.polarisation == "z":
                 Ez[i, j, k] -= (
                     updatecoeffsE[ID[G.IDlookup[componentID], i, j, k], 4]
+                    * self.span
                     * self.waveformvalues_halfdt[iteration]
                     * (1 / (self.resistance * G.dx * G.dy))
                 )
@@ -3472,6 +3495,11 @@ class VoltageSource(Source):
         self.background_mr = float(material.mr)
         self.background_sm = float(material.sm)
         self.background_is_dispersive = hasattr(material, "poles")
+        if abs(self.span) > 1:
+            # The series resistor acts on the sum of all edge voltages.
+            # Its implicit correction is applied in update_electric().
+            self.source_material_numID = self.background_material_numID
+            return
         newmaterial = deepcopy(material)
         newmaterial.ID = f"{material.ID}+{self.ID}"
         newmaterial.numID = len(G.materials)
@@ -3703,6 +3731,7 @@ def htod_src_arrays(sources, G, queue=None):
             srcinfo2[i] = src.dl
             srcwaves[i, :] = src.waveformvalues_halfdt
         elif src.__class__.__name__ == "VoltageSource":
+            srcinfo1[i, 3] = device_axis(src)
             if src.resistance:
                 srcinfo2[i] = src.resistance
                 srcwaves[i, :] = src.waveformvalues_halfdt
@@ -3713,7 +3742,10 @@ def htod_src_arrays(sources, G, queue=None):
             srcwaves[i, :] = src.waveformvalues_wholedt
 
     if sources and sources[0].__class__.__name__ == "VoltageSource":
-        # Keep the existing four-int coordinate stride and all float layouts.
+        if any(abs(getattr(src, "span", 1)) > 1 and src.resistance for src in sources):
+            # One previous terminal voltage per source, after the resistances.
+            srcinfo2 = np.concatenate((srcinfo2, np.zeros_like(srcinfo2)))
+        # Keep the existing four-int coordinate stride.
         # The shared voltage kernel reads this compact tail using NVOLTSRC.
         # Store physical waveform-sample indices, not solver-loop indices.
         # The hard-source kernel tests sample n+1 against this interval; its
@@ -3810,13 +3842,7 @@ def transmission_line_host_arrays(transmissionlines, G):
         if tl.nl <= tl.antpos or tl.srcpos <= 0 or tl.srcpos >= tl.nl:
             raise ValueError(f"Invalid internal transmission-line layout for {tl.ID}.")
 
-        if tl.polarisation == "x":
-            polarisation = 0
-        elif tl.polarisation == "y":
-            polarisation = 1
-        elif tl.polarisation == "z":
-            polarisation = 2
-        else:
+        if tl.polarisation not in ("x", "y", "z"):
             raise ValueError(f"Invalid transmission-line polarisation {tl.polarisation!r}.")
 
         active = np.flatnonzero((times >= tl.start) & (times <= tl.stop))
@@ -3831,7 +3857,7 @@ def transmission_line_host_arrays(transmissionlines, G):
             tl.xcoord,
             tl.ycoord,
             tl.zcoord,
-            polarisation,
+            device_axis(tl),
             offset,
             tl.nl,
             tl.srcpos,
@@ -4155,20 +4181,11 @@ class TransmissionLine(Source):
         """
 
         if iteration * G.dt >= self.start and iteration * G.dt <= self.stop:
-            i = self.xcoord
-            j = self.ycoord
-            k = self.zcoord
-
             self.update_voltage(iteration, G)
-
-            if self.polarisation == "x":
-                Ex[i, j, k] = -self.voltage[self.antpos] / G.dx
-
-            elif self.polarisation == "y":
-                Ey[i, j, k] = -self.voltage[self.antpos] / G.dy
-
-            elif self.polarisation == "z":
-                Ez[i, j, k] = -self.voltage[self.antpos] / G.dz
+            axis = "xyz".index(self.polarisation)
+            prescribe_voltage(
+                self, (Ex, Ey, Ez)[axis], (G.dx, G.dy, G.dz)[axis], self.voltage[self.antpos]
+            )
 
     def update_magnetic(self, iteration: int, updatecoeffsH, ID, Hx, Hy, Hz, G: FDTDGrid):
         """Updates current value in transmission line from magnetic field values
@@ -4185,19 +4202,13 @@ class TransmissionLine(Source):
         """
 
         if iteration * G.dt >= self.start and iteration * G.dt <= self.stop:
-            i = self.xcoord
-            j = self.ycoord
-            k = self.zcoord
-
-            if self.polarisation == "x":
-                self.current[self.antpos] = G.calculate_Ix(i, j, k)
-
-            elif self.polarisation == "y":
-                self.current[self.antpos] = G.calculate_Iy(i, j, k)
-
-            elif self.polarisation == "z":
-                self.current[self.antpos] = G.calculate_Iz(i, j, k)
-
+            loop = getattr(G, f"calculate_I{self.polarisation}")
+            if self.span == 1:
+                self.current[self.antpos] = loop(self.xcoord, self.ycoord, self.zcoord)
+            else:
+                self.current[self.antpos] = (
+                    sum(loop(*edge) for edge in terminal_edges(self)) / self.span
+                )
             self.update_current(iteration, G)
 
 

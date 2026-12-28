@@ -59,7 +59,25 @@ def _cuts(op, ends):
     return breaks[np.r_[True, np.diff(breaks) > 1e-12]]
 
 
-def _leg(op, locator, pml, a, b):
+def _average_planar_traces(op, cells, bary, weights):
+    """Split the weight equally when a path follows a shared triangle edge."""
+    faces = bary.argmin(axis=1)
+    other = op.plus[cells, faces]
+    shared = (bary.min(axis=1) < 1e-10) & (other >= 0) & (other < op.physical_count)
+    if not shared.any():
+        return cells, bary, weights
+    # The same edge can have opposite local orientations. Match its vertices
+    # before transferring the barycentric coordinates to the second trace.
+    left = op.mesh.tri[cells[shared]]
+    right = op.mesh.tri[other[shared]]
+    match = right[:, :, None] == left[:, None, :]
+    local = np.einsum("kij,kj->ki", match, bary[shared])
+    weights[shared] *= 0.5
+    return np.r_[cells, other[shared]], np.vstack((bary, local)), np.r_[weights, weights[shared]]
+
+
+def segment_weights(op, locator, pml, a, b, *, label="current_loop", average=None):
+    """Integrate nodal basis functions over the unit parameter of a straight segment."""
     planar = hasattr(op, "components")
     ends = np.array([a, b])
     if planar:
@@ -88,22 +106,26 @@ def _leg(op, locator, pml, a, b):
     if planar:
         cells, bary = op.locate(points)
         if np.any(cells < 0):
-            raise ValueError("DGTD current_loop extends outside the meshed plane")
+            raise ValueError(f"DGTD {label} extends outside the meshed plane")
+        if average:
+            cells, bary, weights = _average_planar_traces(op, cells, bary, weights)
         if op.pml_nodes[cells].any():
-            raise ValueError("DGTD current_loop overlaps PML")
+            raise ValueError(f"DGTD {label} overlaps PML")
         return cells[:, None], weights[:, None] * op.ref.basis(bary)
-    if op.receiver_trace == "average":
+    if average is None:
+        average = op.receiver_trace == "average"
+    if average:
         idx, cells, bary = locator.containing(points)
         count = np.bincount(idx, minlength=len(points))
         if np.any(count == 0):
-            raise ValueError("DGTD current_loop extends outside the meshed volume")
+            raise ValueError(f"DGTD {label} extends outside the meshed volume")
         weights = weights[idx] / count[idx]
     else:
         cells, bary = locator.coordinates(points)
         if np.any(cells < 0):
-            raise ValueError("DGTD current_loop extends outside the meshed volume")
+            raise ValueError(f"DGTD {label} extends outside the meshed volume")
     if pml is not None and pml[cells].any():
-        raise ValueError("DGTD current_loop overlaps PML")
+        raise ValueError(f"DGTD {label} overlaps PML")
     return cells[:, None], weights[:, None] * op.ref.basis(bary)
 
 
@@ -117,7 +139,7 @@ def current_row(op, point, output, lengths, *, locator=None, pml=None):
     corners = (a, a + du, a + du + dv, a + dv, a)
     ids, values = [], []
     for first, last, tangent in zip(corners[:-1], corners[1:], (u, v, u, v)):
-        cells, weights = _leg(op, locator, pml, first, last)
+        cells, weights = segment_weights(op, locator, pml, first, last)
         field = "H" + "xyz"[tangent]
         if field in components:
             nodes = cells * op.n + np.arange(op.n)

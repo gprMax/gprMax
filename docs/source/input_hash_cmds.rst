@@ -1716,7 +1716,7 @@ The syntax of the command is:
 
 .. include:: _includes/network_port_outputs.rstinc
 
-These commands connect a linear one-port network to one electric Yee edge.
+These commands connect a linear one-port network to a Yee terminal.
 The reusable network model is expressed as a rational driving-point
 admittance
 
@@ -1731,7 +1731,7 @@ syntax is
 .. code-block:: none
 
     #rational_network: str1 f1 f2 i1 [f3 f4 f5 f6 ...] [c1]
-    #network_terminal: c2 f7 f8 f9 str1 str2
+    #network_terminal: c2 f7 f8 f9 str1 str2 [p2 x2 y2 z2]
     #network_excitation: str2 str3 [f10 f11]
 
 * ``str1`` is the reusable network-model ID.
@@ -1745,6 +1745,8 @@ syntax is
   poles must be stable.
 * ``c2`` is the terminal polarisation ``x``, ``y``, or ``z``; ``f7 f8 f9``
   are its coordinates; and ``str2`` is its unique terminal ID.
+* Append ``p2 x2 y2 z2`` to ``#network_terminal`` to give the other end
+  in metres. See :ref:`terminal-geometry` for the placement rules.
 * ``str3`` is an existing waveform ID. The optional ``f10 f11`` pair gives
   its start and stop times. Omitting ``#network_excitation`` creates a
   passive load or receiving terminal.
@@ -1804,11 +1806,15 @@ Allows you to introduce a voltage source at an electric field location. It can b
 
 .. code-block:: none
 
-    #voltage_source: c1 f1 f2 f3 f4 str1 [f5 f6 [f7 | str2 str3 [f7]]]
+    #voltage_source: c1 f1 f2 f3 f4 str1 [f5 f6 [f7 | str2 str3 [f7]]] [p2 x2 y2 z2]
 
 * ``c1`` is the polarisation of the source and can be ``x``, ``y``, or ``z``.
 * ``f1 f2 f3`` are the coordinates (x,y,z) of the source in the model.
-* ``f4`` is the internal resistance of the voltage source in Ohms. If ``f4`` is set to zero then the voltage source is a hard source. That means it prescribes the value of the electric field component. If the waveform becomes zero then the source is perfectly reflecting.
+* ``f4`` is the internal resistance of the voltage source in Ohms. Zero
+  creates a hard source that prescribes the total voltage across the gap.
+* Append the literal ``p2`` and three coordinates in metres after any
+  timing and port options to specify a :ref:`terminal segment <terminal-geometry>`.
+  The segment must follow the axis given by ``c1``.
 * ``f5 f6`` are optional parameters. ``f5`` is a time delay in starting the source. ``f6`` is a time to remove the source. If the time window is longer than the source removal time then the source will stop after the source removal time. If the source removal time is longer than the time window then the source will be active for the entire time window. If ``f5 f6`` are omitted the source will start at the beginning of time window and stop at the end of the time window.
 * ``str2`` is an optional port/output identifier. ``str3`` is then required
   and is either the minimum cells per shortest material wavelength (default
@@ -1845,6 +1851,7 @@ command is required. For example:
 
     #voltage_source: z 0.050 0.050 0.020 50 source_wave 0 10e-9 feed 10
     #voltage_source: z 0.060 0.050 0.020 0 source_wave 0 10e-9 ideal_feed nyquist 75
+    #voltage_source: z 0.040 0.040 0.030 50 source_wave p2 0.040 0.040 0.032
 
 For example, to specify a y directed voltage source with an internal resistance of 50 Ohms, an amplitude of five, and a 1.2 GHz centre frequency Gaussian waveform use: ``#waveform: gaussian 5 1.2e9 my_gauss_pulse`` and ``#voltage_source: y 0.05 0.05 0.05 50 my_gauss_pulse``.
 
@@ -1868,10 +1875,12 @@ Allows you to introduce a one-dimensional transmission line model [MAL1994]_ at 
 
 .. code-block:: none
 
-    #transmission_line: c1 f1 f2 f3 f4 str1 [f5 f6]
+    #transmission_line: c1 f1 f2 f3 f4 str1 [f5 f6] [p2 x2 y2 z2]
 
 * ``c1`` is the polarisation of the transmission line and can be ``x``, ``y``, or ``z``.
 * ``f1 f2 f3`` are the coordinates (x,y,z) of the transmission line in the model.
+* Append ``p2 x2 y2 z2`` to specify the second endpoint in metres.
+  See :ref:`terminal-geometry` for the placement rules.
 * ``f4`` is the characteristic resistance of the transmission line source in Ohms. It can be any value greater than zero and less than the impedance of free space (376.73 Ohms).
 * ``f5 f6`` are optional parameters. ``f5`` is a time delay in starting the excitation of the transmission line. ``f6`` is a time to remove the excitation of the transmission line. If the time window is longer than the excitation of the transmission line removal time then the excitation of the transmission line will stop after the excitation of the transmission line removal time. If the excitation of the transmission line removal time is longer than the time window then the excitation of the transmission line will be active for the entire time window. If ``f5 f6`` are omitted the excitation of the transmission line will start at the beginning of time window and stop at the end of the time window.
 * ``str1`` is the identifier of the waveform that should be used with the source.

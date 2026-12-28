@@ -97,6 +97,59 @@ def test_native_dg_ports_openmp(tmp_path):
     _check_ports(OpenMP(1), tmp_path)
 
 
+@pytest.mark.parametrize(
+    "constructor", [gprMax.VoltageSource, gprMax.TransmissionLine, gprMax.NetworkTerminal]
+)
+def test_directed_terminal_support_and_pilot_inputs(constructor):
+    from gprMax.dgtd.geometry import mass_matrices
+    from gprMax.dgtd.hp_cache import _inputs
+    from gprMax.dgtd.terminal import terminal_metadata, terminal_rows
+
+    op = _box()
+    args = (
+        dict(network_id="net", id="feed")
+        if constructor is gprMax.NetworkTerminal
+        else dict(waveform_id="src", resistance=50)
+    )
+    medium = SimpleNamespace(waveforms=[])
+    named = constructor(**args, gap="gap", polarisation="x")
+    redundant = constructor(**args, gap="gap", polarisation="x", p1=(-3, -4, -5), p2=(1, 3, 4))
+    assert _inputs([named], medium) == _inputs([redundant], medium)
+    assert _inputs([named], medium) != _inputs(
+        [constructor(**args, p1=(1, 0.4, 0.5), polarisation="x")], medium
+    )
+    np.testing.assert_allclose(terminal_metadata(op, redundant)["Position"], [1, 0.5, 0.5])
+    assert len(terminal_rows(op, named)[0]) == 6
+    for first, second in zip(terminal_rows(op, named)[2:4], terminal_rows(op, redundant)[2:4]):
+        np.testing.assert_array_equal(first.toarray(), second.toarray())
+    with pytest.raises(ValueError, match="missing"):
+        terminal_rows(op, constructor(**args, gap="missing", polarisation="x", p1=(1, 0.4, 0.5)))
+
+    # A quadratic field gives an analytic integral. Also test a path lying
+    # on a shared face, where the two traces must contribute only once.
+    for y in (0.3, 0.55):
+        a, b = (0, y, 0.55), (2, y, 0.55)
+        forward = constructor(**args, p1=a, p2=b)
+        backward = constructor(**args, p1=b, p2=a)
+        assert _inputs([forward], medium) != _inputs([backward], medium)
+        cells, length, measure, lift, beta = terminal_rows(op, forward)
+        assert len(cells) > 1 and length == 2
+        fields = np.zeros((op.k, op.n, 6))
+        x = (op.ref.nodes @ op.xyz)[..., 0]
+        fields[..., 0] = 3 + x + x**2
+        np.testing.assert_allclose(measure @ fields.ravel(), -(6 + 2 + 8 / 3))
+        mass = mass_matrices(op, cells)
+        rhs = lift.toarray().reshape(fields.shape)[cells, :, 0]
+        work = np.einsum("ki,kij,kj->", fields[cells, :, 0], mass, rhs)
+        np.testing.assert_allclose(measure @ fields.ravel(), work)
+        assert beta > 0
+        reverse = terminal_rows(op, backward)
+        np.testing.assert_allclose(reverse[2].toarray(), -measure.toarray())
+        np.testing.assert_allclose(reverse[3].toarray(), -lift.toarray())
+    with pytest.raises(ValueError, match="outside"):
+        terminal_rows(op, constructor(**args, p1=a, p2=(3, y, 0.55)))
+
+
 def _check_network(backend, tmp_path):
     """A closed gap driven from a G+C+pole network has a matrix-exponential solution."""
     from scipy.linalg import expm

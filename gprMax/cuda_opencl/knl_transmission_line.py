@@ -25,6 +25,8 @@ than coordinating a workgroup for each line.
 
 from string import Template
 
+from gprMax.cuda_opencl.terminal import CORRECT_FIELD, DECODE_AXIS, MEAN_FIELD
+
 update_transmission_line_magnetic = {
     "args_cuda": Template(
         """
@@ -102,6 +104,9 @@ update_transmission_line_magnetic = {
         int y = tl_info[i * $NY_TLINFO + 1];
         int z = tl_info[i * $NY_TLINFO + 2];
         int polarisation = tl_info[i * $NY_TLINFO + 3];
+        """
+        + DECODE_AXIS
+        + """
         int offset = tl_info[i * $NY_TLINFO + 4];
         int nl = tl_info[i * $NY_TLINFO + 5];
         int srcpos = tl_info[i * $NY_TLINFO + 6];
@@ -117,38 +122,29 @@ update_transmission_line_magnetic = {
         Itotal[i * $NY_TLOUTPUTS + iteration] = current[antenna];
 
         if (iteration >= first_active && iteration <= last_active) {
-            // Replace the terminal current with the Ampere-loop current from
-            // the four magnetic Yee edges surrounding the source E edge.
-            if (polarisation == 0) {
-                if (y == 0 || z == 0) {
-                    current[antenna] = 0;
+            // Average the oriented Ampere loops along the same series path.
+            $REAL loop_sum = 0;
+            for (int edge = 0; edge < edge_count; ++edge) {
+                if (polarisation == 0) {
+                    if (y != 0 && z != 0)
+                        loop_sum += dy * (Hy[IDX3D_FIELDS(x,y,z-1)] - Hy[IDX3D_FIELDS(x,y,z)]) +
+                                    dz * (Hz[IDX3D_FIELDS(x,y,z)] - Hz[IDX3D_FIELDS(x,y-1,z)]);
+                    ++x;
+                }
+                else if (polarisation == 1) {
+                    if (x != 0 && z != 0)
+                        loop_sum += dx * (Hx[IDX3D_FIELDS(x,y,z)] - Hx[IDX3D_FIELDS(x,y,z-1)]) +
+                                    dz * (Hz[IDX3D_FIELDS(x-1,y,z)] - Hz[IDX3D_FIELDS(x,y,z)]);
+                    ++y;
                 }
                 else {
-                    current[antenna] =
-                        dy * (Hy[IDX3D_FIELDS(x,y,z-1)] - Hy[IDX3D_FIELDS(x,y,z)]) +
-                        dz * (Hz[IDX3D_FIELDS(x,y,z)] - Hz[IDX3D_FIELDS(x,y-1,z)]);
+                    if (x != 0 && y != 0)
+                        loop_sum += dx * (Hx[IDX3D_FIELDS(x,y-1,z)] - Hx[IDX3D_FIELDS(x,y,z)]) +
+                                    dy * (Hy[IDX3D_FIELDS(x,y,z)] - Hy[IDX3D_FIELDS(x-1,y,z)]);
+                    ++z;
                 }
             }
-            else if (polarisation == 1) {
-                if (x == 0 || z == 0) {
-                    current[antenna] = 0;
-                }
-                else {
-                    current[antenna] =
-                        dx * (Hx[IDX3D_FIELDS(x,y,z)] - Hx[IDX3D_FIELDS(x,y,z-1)]) +
-                        dz * (Hz[IDX3D_FIELDS(x-1,y,z)] - Hz[IDX3D_FIELDS(x,y,z)]);
-                }
-            }
-            else {
-                if (x == 0 || y == 0) {
-                    current[antenna] = 0;
-                }
-                else {
-                    current[antenna] =
-                        dx * (Hx[IDX3D_FIELDS(x,y-1,z)] - Hx[IDX3D_FIELDS(x,y,z)]) +
-                        dy * (Hy[IDX3D_FIELDS(x,y,z)] - Hy[IDX3D_FIELDS(x-1,y,z)]);
-                }
-            }
+            current[antenna] = direction * loop_sum / edge_count;
 
             // Advance all non-terminal transmission-line current samples.
             for (int linepos = 0; linepos < nl - 1; linepos++) {
@@ -246,6 +242,9 @@ update_transmission_line_electric = {
             int y = tl_info[source * $NY_TLINFO + 1];
             int z = tl_info[source * $NY_TLINFO + 2];
             int polarisation = tl_info[source * $NY_TLINFO + 3];
+        """
+        + DECODE_AXIS
+        + """
             int offset = tl_info[source * $NY_TLINFO + 4];
             int nl = tl_info[source * $NY_TLINFO + 5];
             int srcpos = tl_info[source * $NY_TLINFO + 6];
@@ -269,8 +268,18 @@ update_transmission_line_electric = {
                 abcv0[source] = boundary_voltage;
                 abcv1[source] = voltage[offset + 1];
 
-                $REAL terminal_voltage = voltage[offset + antpos];
-                if (polarisation == 0) {
+                $REAL terminal_voltage = direction * voltage[offset + antpos];
+                if (edge_count > 1) {
+        """
+        + MEAN_FIELD
+        + """
+                    $REAL step = polarisation == 0 ? dx : (polarisation == 1 ? dy : dz);
+                    $REAL correction = -terminal_voltage / (step * edge_count) - mean_field;
+        """
+        + CORRECT_FIELD
+        + """
+                }
+                else if (polarisation == 0) {
                     Ex[IDX3D_FIELDS(x,y,z)] = -terminal_voltage / dx;
                 }
                 else if (polarisation == 1) {

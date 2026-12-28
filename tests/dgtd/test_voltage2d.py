@@ -11,7 +11,7 @@ import gprMax as g
 pytestmark = pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
 
 
-def _scene(family, resistance, method, *, group=True):
+def _scene(family, resistance, method, *, group=True, geometry=None):
     model = g.Scene()
     model.add(g.TimeWindow(time=0.7e-9))
     model.add(g.DomainMode(mode=family))
@@ -31,9 +31,11 @@ def _scene(family, resistance, method, *, group=True):
                 tag="feed_gap",
             )
         )
-    terminal = g.VoltageSource(
-        (0.021, 0.019, np.inf), p, resistance, "pulse", id="feed", gap="feed_gap" if group else None
-    )
+    if geometry is None:
+        geometry = dict(
+            p1=(0.021, 0.019, np.inf), polarisation=p, gap="feed_gap" if group else None
+        )
+    terminal = g.VoltageSource(**geometry, resistance=resistance, waveform_id="pulse", id="feed")
     domain.add(terminal)
     domain.add(g.Rx(p1=(0.04, 0.022, np.inf), outputs=["E" + p]))
     return model
@@ -60,7 +62,32 @@ def test_terminal_output(tmp_path, family, method, resistance):
             np.testing.assert_array_equal(feed["time_current"][:], feed["time"][:])
 
 
-def _patch(tmp_path, name, resistance, *, gpu=None):
+def test_gap_or_directed_segment(tmp_path):
+    def run(name, **geometry):
+        scene = _scene("TE", 50, "lts-ab3", geometry=geometry)
+        g.run(scenes=[scene], outputfile=tmp_path / name, log_level=40, hide_progress_bars=True)
+        with h5py.File(tmp_path / f"{name}.h5") as h:
+            port = h["ports/feed"]
+            return dict(port.attrs), port["Vtotal"][:], h["rxs/rx1/Ey"][:]
+
+    named = dict(gap="feed_gap", polarisation="y")
+    attrs, v, field = run("named", **named)
+    np.testing.assert_allclose(attrs["Position"][:2], (0.02, 0.0175))
+    _, v2, field2 = run("ignored", **named, p1=(-1, -1, -1), p2=(1, 2, 3))
+    np.testing.assert_allclose(v2, v)
+    np.testing.assert_allclose(field2, field)
+    a, b = (0.021, 0.012, np.inf), (0.021, 0.024, np.inf)
+    attrs, v, field = run("forward", p1=a, p2=b)
+    assert attrs["GapLength"] == pytest.approx(0.012)
+    np.testing.assert_allclose(attrs["P1"][:2], a[:2])
+    np.testing.assert_allclose(attrs["P2"][:2], b[:2])
+    _, v2, field2 = run("reverse", p1=b, p2=a)
+    assert np.linalg.norm(field) > 0
+    np.testing.assert_allclose(v2, v)
+    np.testing.assert_allclose(field2, -field)
+
+
+def _patch(tmp_path, name, resistance, *, gpu=None, segment=False, metal=None):
     scene = g.Scene()
     scene.add(g.DomainMode(mode="TE"))
     scene.add(g.Domain(p1=(0.12, 0.12, np.inf)))
@@ -74,7 +101,10 @@ def _patch(tmp_path, name, resistance, *, gpu=None):
     patch.add(g.DGTDSolver(field_order=2, time_integrator="lts-verlet"))
     patch.add(g.Rx(p1=(0.066, 0.061, np.inf), outputs=["Hz"]))
     if resistance is not None:
-        patch.add(g.VoltageSource((0.057, 0.058, np.inf), "y", resistance, "drive", id="feed"))
+        end = (0.057, 0.063, np.inf) if segment else None
+        patch.add(
+            g.VoltageSource((0.057, 0.058, np.inf), "y", resistance, "drive", id="feed", p2=end)
+        )
     else:
         for y in (0.045, 0.070):
             patch.add(g.Box(p1=(0.047, y, 0), p2=(0.073, y + 0.005, np.inf), material_id="pec"))
@@ -91,8 +121,9 @@ def _patch(tmp_path, name, resistance, *, gpu=None):
         scenes=[scene],
         outputfile=tmp_path / name,
         gpu=gpu,
+        metal=metal,
         cpu_precision="double",
-        gpu_precision="double",
+        gpu_precision="single" if metal else "double",
         log_level=40,
         hide_progress_bars=True,
     )
@@ -103,10 +134,11 @@ def _patch(tmp_path, name, resistance, *, gpu=None):
             feed = h["dgtd/ports/feed"]
             v, vg, i = (feed[key][:] for key in ("Vtotal", "Vgenerator", "Itotal"))
             assert np.linalg.norm(i) > 0
+            tolerance = 1e-6 if metal else 1e-12
             if resistance:
-                np.testing.assert_allclose(v + resistance * i, vg, atol=1e-12)
+                np.testing.assert_allclose(v + resistance * i, vg, atol=tolerance)
             else:
-                np.testing.assert_allclose(v, vg, atol=1e-12)
+                np.testing.assert_allclose(v, vg, atol=tolerance)
                 assert feed["time_current"][0] > 0
         else:
             assert "dgtd/matched_guides/port1" in h
@@ -117,6 +149,33 @@ def _patch(tmp_path, name, resistance, *, gpu=None):
 @pytest.mark.parametrize("resistance", [0, 50, None])
 def test_coupled_terminals(tmp_path, resistance):
     _patch(tmp_path, "patch", resistance)
+
+
+def test_coupled_segment(tmp_path):
+    _patch(tmp_path, "segment", 50, segment=True)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("resistance", [0, 50])
+def test_coupled_segment_metal(tmp_path, resistance, metal_dgtd_device):
+    cpu = _patch(tmp_path, "cpu", resistance, segment=True)
+    metal = _patch(tmp_path, "metal", resistance, segment=True, metal=True)
+    np.testing.assert_allclose(metal, cpu, atol=2e-5 * abs(cpu).max(), rtol=2e-5)
+
+
+def test_segment_on_shared_triangle_edge():
+    from gprMax.dgtd.terminal import terminal_rows
+    from gprMax.impedance_surfaces import SurfaceImpedanceModel
+    from tests.dgtd.test_impedance2d import _guide
+
+    op = _guide("TE", "rk4", SurfaceImpedanceModel("wall", D=0), cells=4)
+    feed = g.VoltageSource(
+        p1=(0.25, 0, np.inf), p2=(0.25, 0.25, np.inf), resistance=50, waveform_id="pulse"
+    )
+    cells, length, row, _, _ = terminal_rows(op, feed)
+    assert len(cells) == 2
+    weights = row.toarray().reshape(op.k, op.n, 3)
+    np.testing.assert_allclose(weights[cells].sum(axis=(1, 2)), [-length / 2] * 2)
 
 
 @pytest.mark.gpu

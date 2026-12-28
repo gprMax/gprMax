@@ -1117,6 +1117,38 @@ then inherits the fine grid's spatial and temporal steps, material
 cross-section, update coefficients, and iteration count; it is not resampled
 from the coarse main grid.
 
+.. _terminal-geometry:
+
+Placing an electric terminal
+----------------------------
+
+``VoltageSource``, ``TransmissionLine`` and ``NetworkTerminal`` share the same
+placement options. With ``p1`` and ``polarisation``, FDTD uses one Yee edge and
+DGTD uses the element containing the point. To specify both ends, pass
+``p2`` by keyword. For example, this 50 Ω source spans four edges on a
+Yee grid with 0.5 mm spacing along :math:`z`.
+
+.. code-block:: python
+
+    feed = dict(p1=(0.040, 0.040, 0.030), p2=(0.040, 0.040, 0.032))
+    scene.add(gprMax.VoltageSource(**feed, resistance=50, waveform_id="pulse"))
+
+The endpoints must differ along one axis. The solver infers
+``polarisation`` from that axis and checks any explicit value. Reversing
+the endpoints reverses the voltage and current reference directions.
+The resistance or network applies once across the entire path.
+
+FDTD snaps both endpoints to grid vertices. They must remain distinct.
+Keep all active edges outside the PML and on one MPI rank. A multi-edge
+terminal requires a single nondispersive background material and cannot
+share an electric edge with another terminal. The output stores the
+snapped ``P1`` and ``P2`` in metres, the midpoint as ``Position`` and the full
+``GapLength``. ``GridPosition`` identifies the lower edge index.
+
+Only DGTD accepts ``gap``, the name of a physical mesh group. With a name,
+supply ``polarisation`` to choose the field direction. DGTD ignores both
+endpoints. See :ref:`dgtd-terminal-geometry` for the three placement options.
+
 Voltage Source
 --------------
 .. autoclass:: gprMax.user_objects.cmds_multiuse.VoltageSource
@@ -1124,7 +1156,7 @@ Voltage Source
 
 .. include:: _includes/voltage_port_outputs.rstinc
 
-A finite-resistance voltage source is a one-cell Thévenin gap source. It also
+A finite-resistance voltage source is a Thévenin gap source. It also
 acts as a port: after a supported 3-D simulation, ``source.result`` provides
 the sampled gap voltage together with the frequency-domain port
 quantities. Its physical resistance is the wave-reference impedance. A zero
@@ -1312,7 +1344,8 @@ Rational lumped-network terminal
 
     Y(s)=G+sC+\sum_m\frac{r_m}{s-p_m}.
 
-``NetworkTerminal`` places it on one electric Yee edge. It is passive unless
+``NetworkTerminal`` sets the :ref:`terminal geometry <terminal-geometry>`.
+It is passive unless
 a ``NetworkExcitation`` supplies a Thévenin open-circuit waveform. For
 example, a 50 Ohm driven port is
 
@@ -1361,6 +1394,7 @@ Transmission Line
 
 .. include:: _includes/transmission_line_outputs.rstinc
 
+Use :ref:`terminal-geometry` to specify one edge or both endpoints.
 Every transmission-line source automatically writes its incident and terminal
 voltage/current histories together with ``frequency``, ``S11``, ``Zin``, and
 ``Yin`` beneath ``/tls/tlN`` in the model HDF5 output. ``Zin`` is derived from

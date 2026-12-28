@@ -785,7 +785,10 @@ def validate_ntff_source_enclosure(model, grid) -> None:
     the solve rather than only their original scene coordinates.
     """
 
+    from gprMax.terminal_geometry import terminal_edges
+
     source_groups = (
+        ("networkterminals", "E"),
         ("voltagesources", "E"),
         ("hertziandipoles", "E"),
         ("magneticdipoles", "H"),
@@ -834,53 +837,38 @@ def validate_ntff_source_enclosure(model, grid) -> None:
             waveforms = {w.ID: w for w in getattr(source_grid, "waveforms", ())}
             for collection_name, field_prefix in source_groups:
                 for source in getattr(source_grid, collection_name, ()):
+                    if collection_name == "networkterminals" and not source.excited:
+                        continue
                     if not active_yee_drive(source, waveforms):
                         continue
                     component = f"{field_prefix}{source.polarisation}"
-                    local_position = np.asarray(source.coord, dtype=np.float64) + np.asarray(
-                        COMPONENT_OFFSETS[component], dtype=np.float64
-                    )
-                    if source_grid is model.G:
-                        if hasattr(source_grid, "global_size"):
-                            local_position = source_grid.local_to_global_coordinate(local_position)
-                        position = local_position * np.asarray(source_grid.dl, dtype=np.float64)
-                    else:
-                        position = np.asarray(source_grid.local_to_global(local_position), dtype=np.float64)
-                    enclosed = np.all((position > lower) & (position < upper))
-                    admitted = any(
-                        _box_enters_through_open_face(position, position, lower, upper, open_face)
-                        for open_face in open_faces
-                    )
-                    if not enclosed and not admitted:
-                        source_id = getattr(source, "ID", source.__class__.__name__)
-                        offenders.append(
-                            f"{source.__class__.__name__} {source_id!r} on {grid_name} at "
-                            f"({position[0]:g}, {position[1]:g}, {position[2]:g}) m"
+                    for coord in terminal_edges(source):
+                        local_position = np.asarray(coord, dtype=np.float64) + np.asarray(
+                            COMPONENT_OFFSETS[component], dtype=np.float64
                         )
-
-            for source in getattr(source_grid, "networkterminals", ()):
-                if not source.excited or not active_yee_drive(source, waveforms):
-                    continue
-                component = f"E{source.polarisation}"
-                local_position = np.asarray(source.coord, dtype=np.float64) + np.asarray(
-                    COMPONENT_OFFSETS[component], dtype=np.float64
-                )
-                if source_grid is model.G:
-                    if hasattr(source_grid, "global_size"):
-                        local_position = source_grid.local_to_global_coordinate(local_position)
-                    position = local_position * np.asarray(source_grid.dl, dtype=np.float64)
-                else:
-                    position = np.asarray(source_grid.local_to_global(local_position), dtype=np.float64)
-                enclosed = np.all((position > lower) & (position < upper))
-                admitted = any(
-                    _box_enters_through_open_face(position, position, lower, upper, open_face)
-                    for open_face in open_faces
-                )
-                if not enclosed and not admitted:
-                    offenders.append(
-                        f"RationalNetworkTerminal {source.ID!r} on {grid_name} at "
-                        f"({position[0]:g}, {position[1]:g}, {position[2]:g}) m"
-                    )
+                        if source_grid is model.G:
+                            if hasattr(source_grid, "global_size"):
+                                local_position = source_grid.local_to_global_coordinate(
+                                    local_position
+                                )
+                            position = local_position * np.asarray(source_grid.dl, dtype=np.float64)
+                        else:
+                            position = np.asarray(
+                                source_grid.local_to_global(local_position), dtype=np.float64
+                            )
+                        enclosed = np.all((position > lower) & (position < upper))
+                        admitted = any(
+                            _box_enters_through_open_face(
+                                position, position, lower, upper, open_face
+                            )
+                            for open_face in open_faces
+                        )
+                        if not enclosed and not admitted:
+                            source_id = getattr(source, "ID", source.__class__.__name__)
+                            offenders.append(
+                                f"{source.__class__.__name__} {source_id!r} on {grid_name} at "
+                                f"({position[0]:g}, {position[1]:g}, {position[2]:g}) m"
+                            )
 
             spacing = np.asarray(source_grid.dl, dtype=np.float64)
             for index, plane_wave in enumerate(getattr(source_grid, "discreteplanewaves", ())):

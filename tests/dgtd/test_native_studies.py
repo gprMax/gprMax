@@ -103,10 +103,14 @@ def test_dipole_cases_and_named_file_waveforms(short_tet, tmp_path, request, dev
 
 
 @pytest.mark.parametrize("device", DEVICES)
-def test_voltage_study_power_waves_and_restart(short_tet, tmp_path, request, device):
+@pytest.mark.parametrize("named", [False, True])
+def test_voltage_study_power_waves_and_restart(short_tet, tmp_path, request, device, named):
     scene = _tet(short_tet, 200)
     scene.add(g.Waveform(wave_type="user", id="pulse", user_func=lambda t: np.exp(-t / 1e-11)))
-    a = g.VoltageSource(POINT, "x", 500.0, "pulse", id="entry")
+    where = dict(gap="free_space") if named else dict(p1=POINT)
+    a = g.VoltageSource(
+        **where, polarisation="x", resistance=500.0, waveform_id="pulse", id="entry"
+    )
     b = g.VoltageSource(POINT, "y", 1250.0, "pulse")
     scene.add(a)
     scene.dgtd_domain.add(b)
@@ -127,6 +131,9 @@ def test_voltage_study_power_waves_and_restart(short_tet, tmp_path, request, dev
             incident, outgoing = [], []
             for i, key in enumerate(result.port_ids):
                 port = h["ports/" + key]
+                if named and key == "entry":
+                    assert port.attrs["GapVolumeGroup"] == "free_space"
+                    np.testing.assert_allclose(port.attrs["Position"], [0.0025, 0.0025, 0.00125])
                 assert np.any(port["Vgenerator"][:]) == (i == j)
                 z = port.attrs["ReferenceImpedance"]
                 v, current = np.fft.rfft(port["Vtotal"][:]), np.fft.rfft(port["Itotal"][:])

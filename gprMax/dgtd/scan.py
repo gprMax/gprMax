@@ -5,6 +5,8 @@ import logging
 
 import numpy as np
 
+from gprMax.terminal_geometry import terminal_edges
+
 logger = logging.getLogger(__name__)
 
 
@@ -23,7 +25,8 @@ def yee_sources(grid):
         (grid.networkterminals, False),
     ):
         for index, item in enumerate(collection, 1):
-            yield item, index, stepped
+            for coord in terminal_edges(item):
+                yield item, index, stepped, coord
 
 
 def clear_rows(lo, hi, coord):
@@ -86,8 +89,7 @@ class MatchingScan:
                 if "position" in state.parameters
             }
         clearance, nearest = None, None
-        for item, index, stepped in yee_sources(grid):
-            coord = item.coord
+        for item, index, stepped, coord in yee_sources(grid):
             if stepped:
                 if positions is None:
                     coord = item.coordorigin + number * grid.srcsteps

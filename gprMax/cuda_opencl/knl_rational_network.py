@@ -19,6 +19,8 @@
 
 from string import Template
 
+from gprMax.cuda_opencl.terminal import CORRECT_FIELD, DECODE_AXIS, MEAN_FIELD
+
 update_rational_network = {
     "args_cuda": Template(
         """
@@ -125,6 +127,9 @@ update_rational_network = {
         int y = info[info_offset + 1];
         int z = info[info_offset + 2];
         int polarisation = info[info_offset + 3];
+        """
+        + DECODE_AXIS
+        + """
         int pole_offset = info[info_offset + 4];
         int pole_count = info[info_offset + 5];
 
@@ -160,21 +165,24 @@ update_rational_network = {
             history += half_real;
         }
 
-        size_t field_index = IDX3D_FIELDS(x,y,z);
-        $REAL electric;
-        if (polarisation == 0) {
-            electric = (Ex[field_index] + source_coefficient * history / area) / denominator;
-            Ex[field_index] = electric;
-        }
-        else if (polarisation == 1) {
-            electric = (Ey[field_index] + source_coefficient * history / area) / denominator;
-            Ey[field_index] = electric;
+        // Only the oriented mean couples to the circuit. Preserve the
+        // differences between edges when applying the common current.
+        """
+        + MEAN_FIELD
+        + """
+        $REAL electric = (direction * mean_field + source_coefficient * history / area) / denominator;
+        if (edge_count == 1) {
+            size_t field_index = IDX3D_FIELDS(x,y,z);
+            if (polarisation == 0) Ex[field_index] = direction * electric;
+            else if (polarisation == 1) Ey[field_index] = direction * electric;
+            else Ez[field_index] = direction * electric;
         }
         else {
-            electric = (Ez[field_index] + source_coefficient * history / area) / denominator;
-            Ez[field_index] = electric;
+            $REAL correction = direction * electric - mean_field;
+        """
+        + CORRECT_FIELD
+        + """
         }
-
         $REAL voltage_new = -dl * electric;
         $REAL input_new = voltage_new - generator_new;
         voltage[voltage_offset + iteration + 1] = voltage_new;

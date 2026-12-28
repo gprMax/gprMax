@@ -191,17 +191,32 @@ Voltage-port equations and timing
 =================================
 
 A supported 3-D ``#voltage_source`` automatically calculates the complex reflection
-coefficient and input impedance of its single-cell feed edge. The hidden field
-monitor is placed at the source coordinate; a separate ``#rx`` command is not
-required. Two representative forms are:
+coefficient and input impedance across its terminal. The source samples
+the fields on each active edge. These examples use a single edge.
 
 .. code-block:: none
 
     #voltage_source: z 0.050 0.050 0.020 50 source_wave 0 10e-9 feed 10
     #voltage_source: z 0.060 0.050 0.020 0 source_wave 0 10e-9 ideal_feed nyquist 75
 
+For a :ref:`terminal segment <terminal-geometry>` spanning :math:`N` edges of
+length :math:`\Delta l`, let :math:`s=+1` for increasing coordinates and
+:math:`s=-1` for decreasing coordinates. The voltage and signed mean
+Ampere-loop current are
+
+.. math::
+
+    V = -s\Delta l \sum_{j=1}^N E_j, \qquad
+    I_{\rm loop} = \frac{s}{N} \sum_{j=1}^N I_j.
+
+The solver applies one common field correction across the edges.
+For a hard source the correction enforces the prescribed total voltage.
+For a series resistor the solver uses the mean of the old and new
+terminal voltages to find the current at the half step. The gap
+capacitance and conductance use the full length :math:`N\Delta l`.
+
 The automatic port is supported in domain-decomposed MPI CPU models. The source and
-its internal field monitor belong to one rank; for a hard source, magnetic
+its internal field monitors belong to one rank. For a hard source, magnetic
 halos are synchronised before the next current sample so an Ampere loop may
 cross an internal rank face or corner. Port histories are gathered and the
 frequency-domain quantities are calculated once on the coordinator rank.

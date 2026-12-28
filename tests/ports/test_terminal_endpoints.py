@@ -1,0 +1,209 @@
+"""One circuit per directed series of Yee edges, including port sampling."""
+
+from types import SimpleNamespace
+
+import h5py
+import numpy as np
+import pytest
+
+import gprMax as g
+from gprMax.hash_cmds_file import get_user_objects
+from gprMax.terminal_geometry import validate_terminal_edges, yee_terminal
+
+
+@pytest.mark.parametrize("kind", ["hard", "soft", "line", "network"])
+def test_endpoint_inputs(kind):
+    a, b = (1, 2, 3), (1, 2, 4)
+    obj = _feed(kind, p1=a, p2=b)
+    assert obj.polarisation == "z"
+    with pytest.raises(ValueError, match="p1"):
+        _feed(kind, p2=b)
+    for bad in (a, (1, 3, 4), (1, np.nan, 3)):
+        with pytest.raises(ValueError):
+            _feed(kind, p1=a, p2=bad)
+    with pytest.raises(ValueError, match="polarisation"):
+        _feed(kind, p1=a, p2=b, polarisation="x")
+    with pytest.raises(ValueError, match="polarisation"):
+        _feed(kind, p1=a, p2=b, gap="chip")
+    with pytest.raises(ValueError, match="gap"):
+        _feed(kind, gap="", polarisation="x")
+    with pytest.raises(ValueError, match="DGTD"):
+        _feed(kind, gap="chip", polarisation="x").build(None)
+
+
+def _feed(kind, **where):
+    if kind == "network":
+        return g.NetworkTerminal(network_id="load", id="feed", **where)
+    if kind == "line":
+        return g.TransmissionLine(resistance=50, waveform_id="pulse", **where)
+    return g.VoltageSource(
+        resistance=0 if kind == "hard" else 50, waveform_id="pulse", id="feed", **where
+    )
+
+
+def test_hash_commands_keep_legacy_suffixes():
+    voltage, line, network = sorted(
+        get_user_objects(
+            [
+                "#voltage_source: z 1 2 3 0 drive 0 1e-9 feed nyquist 75 p2 1 2 4",
+                "#transmission_line: z 1 2 3 50 drive p2 1 2 4",
+                "#network_terminal: z 1 2 3 load terminal p2 1 2 4",
+            ],
+            checkessential=False,
+        ),
+        key=lambda obj: type(obj).__name__,
+        reverse=True,
+    )
+    assert voltage.reference_impedance == 75 and voltage.id == "feed"
+    assert all(obj.p2 == (1, 2, 4) for obj in (voltage, line, network))
+
+
+def test_mpi_ownership_uses_edges_and_excludes_upper_vertex():
+    grid = SimpleNamespace(
+        is_distributed=True,
+        local_to_global_coordinate=lambda coord: coord,
+        get_rank_from_coordinate=lambda coord: coord[0] // 4,
+        within_bounds=lambda coord: coord[0] < 4,
+        within_pml=lambda coord: coord[0] == 0,
+    )
+    uip = SimpleNamespace(
+        grid=grid,
+        resolve_inf_point=lambda point: point,
+        check_src_rx_point=lambda point, cmd: (point[0] < 4, np.rint(point).astype(int)),
+        check_point=lambda point, cmd, name: (point[0] < 4, np.rint(point).astype(int)),
+    )
+
+    def resolve(x1, x2):
+        return yee_terminal(_feed("hard", p1=(x1, 2, 3), p2=(x2, 2, 3)), uip)
+
+    _, owned, coord, span = resolve(4, 1)
+    assert owned and span == -3 and tuple(coord) == (1, 2, 3)
+    with pytest.raises(ValueError, match="one MPI rank"):
+        resolve(1, 5)
+    with pytest.raises(ValueError, match="PML"):
+        resolve(1, 0)
+    grid.within_pml = lambda coord: coord[0] == 2
+    with pytest.raises(ValueError, match="PML"):
+        resolve(1, 4)
+    with pytest.raises(ValueError, match="snapping"):
+        resolve(1, 1.2)
+
+
+def test_check_entire_segment_before_modifying_materials():
+    src = SimpleNamespace(coord=np.array([1, 0, 0]), span=-3, polarisation="x")
+    grid = SimpleNamespace(
+        voltagesources=[src],
+        networkterminals=[],
+        transmissionlines=[],
+        IDlookup={"Ex": 0},
+        ID=np.zeros((1, 5, 1, 1), int),
+        materials=[SimpleNamespace(ID="air", se=0.0)],
+    )
+    validate_terminal_edges(grid)
+    grid.ID[0, 2] = 1
+    with pytest.raises(ValueError, match="same material"):
+        validate_terminal_edges(grid)
+    grid.ID.fill(0)
+    grid.networkterminals.append(SimpleNamespace(coord=np.array([3, 0, 0]), polarisation="x"))
+    with pytest.raises(ValueError, match="share an electric edge"):
+        validate_terminal_edges(grid)
+
+
+def _run(tmp_path, kind, span, axis=2, precision="double", **device):
+    dl = 0.001
+    start, stop = np.full(3, 0.005), np.full(3, 0.005)
+    stop[axis] += dl * abs(span)
+    if span < 0:
+        start, stop = stop, start
+    where = dict(p1=tuple(start), polarisation="xyz"[axis])
+    if span:
+        where["p2"] = tuple(stop)
+    scene = g.Scene()
+    scene.add(g.Domain(p1=(0.012,) * 3))
+    scene.add(g.Discretisation(p1=(dl,) * 3))
+    scene.add(g.TimeWindow(iterations=120))
+    scene.add(g.PMLThickness(thickness=0))
+    scene.add(g.OMPThreads(1))
+    scene.add(g.Waveform(wave_type="gaussian", amp=1, freq=2e10, id="pulse"))
+    if kind == "network":
+        scene.add(g.RationalNetwork(id="load", conductance=1 / 50))
+    scene.add(_feed(kind, **where))
+    if kind == "network":
+        scene.add(g.NetworkExcitation("feed", "pulse"))
+        scene.add(g.NetworkPort("feed", reference_impedance=50))
+    component = "E" + "xyz"[axis]
+    for edge in range(max(1, abs(span))):
+        coord = np.minimum(start, stop)
+        coord[axis] += dl * edge
+        scene.add(g.Rx(p1=tuple(coord), outputs=[component]))
+    scene.add(g.Rx(p1=(0.008, 0.008, 0.008), outputs=[component]))
+    path = tmp_path / f"{kind}_{axis}_{span}_{bool(device)}"
+    options = dict(gpu_precision=precision, **device) if device else dict(cpu_precision=precision)
+    g.run(scenes=[scene], outputfile=path, hide_progress_bars=True, log_level=40, **options)
+    with h5py.File(path.with_suffix(".h5")) as h5:
+        port = h5["tls/tl1" if kind == "line" else "ports/feed"]
+        if span:
+            for key, value in (("P1", start), ("P2", stop), ("Position", (start + stop) / 2)):
+                np.testing.assert_allclose(port.attrs[key], value)
+            assert port.attrs["GapLength"] == pytest.approx(dl * abs(span))
+        field = np.stack(
+            [h5[f"rxs/rx{i + 1}/{component}"][:] for i in range(max(1, abs(span)) + 1)]
+        )
+        v = port["Vtotal"][:]
+        if kind == "soft":
+            current = (port["Vgenerator"][:] - v) / 50
+        else:
+            current = port[{"hard": "Iloop", "network": "Inetwork", "line": "Itotal"}[kind]][:]
+        assert np.linalg.norm(v) > 0 and np.linalg.norm(current) > 0
+        signed_voltage = -(1 if span >= 0 else -1) * dl * field[:-1].sum(axis=0)
+        if kind == "hard" or kind == "line":
+            tol = 1e-12 if precision == "double" else 1e-6
+            np.testing.assert_allclose(signed_voltage, v[: len(signed_voltage)], atol=tol)
+        return field, v, current
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("kind", ["hard", "soft", "line", "network"])
+def test_one_edge_and_reversal(tmp_path, kind):
+    original = _run(tmp_path, kind, 0)
+    for a, b in zip(original, _run(tmp_path, kind, 1)):
+        np.testing.assert_array_equal(a, b)
+    one_reversed = _run(tmp_path, kind, -1)
+    np.testing.assert_allclose(original[0], -one_reversed[0], atol=1e-11)
+    for a, b in zip(original[1:], one_reversed[1:]):
+        np.testing.assert_allclose(a, b, atol=1e-12)
+    forward = _run(tmp_path, kind, 3)
+    reverse = _run(tmp_path, kind, -3)
+    np.testing.assert_allclose(forward[0], -reverse[0], atol=1e-11)
+    for a, b in zip(forward[1:], reverse[1:]):
+        np.testing.assert_allclose(a, b, atol=1e-12)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("axis", range(3))
+def test_series_resistance_matches_one_network(tmp_path, axis):
+    field, _, _ = _run(tmp_path, "soft", -3, axis)
+    reference, _, _ = _run(tmp_path, "network", -3, axis)
+    np.testing.assert_allclose(field, reference, atol=1e-11)
+
+
+@pytest.mark.integration
+@pytest.mark.gpu
+@pytest.mark.parametrize("kind", ["hard", "soft", "line", "network"])
+@pytest.mark.parametrize("backend", ["cuda", "opencl", "metal"])
+def test_device_series_terminal_matches_cpu(tmp_path, kind, backend, request):
+    if backend == "metal":
+        metal = pytest.importorskip("Metal")
+        if metal.MTLCreateSystemDefaultDevice() is None:
+            pytest.skip("No Apple Metal device")
+        options = dict(metal=True)
+    elif backend == "cuda":
+        options = dict(gpu=[request.getfixturevalue("gpu_device")])
+    else:
+        options = dict(opencl=[request.getfixturevalue("opencl_device")])
+    precision = "double" if backend == "cuda" else "single"
+    cpu = _run(tmp_path, kind, -3, precision=precision)
+    result = _run(tmp_path, kind, -3, precision=precision, **options)
+    for a, b in zip(cpu, result):
+        tolerance = 1e-10 if precision == "double" else 2e-5
+        np.testing.assert_allclose(a, b, atol=tolerance * np.max(abs(a)), rtol=tolerance)

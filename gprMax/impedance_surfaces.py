@@ -742,23 +742,28 @@ def validate_impedance_sources(grid, boundary_keys=None) -> None:
                 raise ValueError("A magnetic dipole overlaps an impedance sheet's normal H sample")
             check_interior((3 + key[0], *key[1:]))
 
+    from gprMax.terminal_geometry import terminal_edges
+
     for writer in writers:
         polarisation = getattr(writer, "polarisation", "").lower()
         coord = getattr(writer, "coord", None)
         if polarisation in ("x", "y", "z") and coord is not None:
-            key = ("xyz".index(polarisation), *(int(value) for value in coord))
-            check_interior(key)
-            if boundary_keys is not None:
-                on_wall = key in boundary_keys
-            else:
-                # Avoid retaining the complete Python set of boundary edges
-                # between shots. Four incident cells suffice for a volume.
-                on_wall = key in grid.impedance_surfaces.split_edges or any(
-                    int(grid.solid[cell]) in grid.impedance_marker_models
-                    for cell in _edge_cells(grid, key[0], key[1:])
-                )
-            if on_wall:
-                raise ValueError("an electric source/network terminal overlaps an impedance edge")
+            for coord in terminal_edges(writer):
+                key = ("xyz".index(polarisation), *(int(value) for value in coord))
+                check_interior(key)
+                if boundary_keys is not None:
+                    on_wall = key in boundary_keys
+                else:
+                    # Avoid retaining the complete Python set of boundary edges
+                    # between shots. Four incident cells suffice for a volume.
+                    on_wall = key in grid.impedance_surfaces.split_edges or any(
+                        int(grid.solid[cell]) in grid.impedance_marker_models
+                        for cell in _edge_cells(grid, key[0], key[1:])
+                    )
+                if on_wall:
+                    raise ValueError(
+                        "an electric source/network terminal overlaps an impedance edge"
+                    )
 
 
 class ImpedanceSurfaceSystem:

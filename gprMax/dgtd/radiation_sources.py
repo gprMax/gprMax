@@ -75,15 +75,22 @@ def has_external_drive(grid, waveforms, *, host_monitor=False):
     )
 
 
-def check_enclosure(surface, drives, axes=(0, 1, 2)):
+def check_enclosure(surface, drives, axes=(0, 1, 2), *, op=None):
     """Use the completed bounds after symmetry and the physical position after scanning."""
     if surface.omit_faces:
         return
     for obj in drives:
-        if isinstance(obj, (*_POINT_DRIVES, multi.NetworkTerminal)) and any(
-            not surface.lower_bound[d] < obj.point[d] < surface.upper_bound[d] for d in axes
+        if not isinstance(obj, (*_POINT_DRIVES, multi.NetworkTerminal)):
+            continue
+        from .terminal import terminal_bounds
+
+        points = terminal_bounds(op, obj)
+        if any(
+            not surface.lower_bound[d] < point[d] < surface.upper_bound[d]
+            for point in points
+            for d in axes
         ):
             raise ValueError(
                 f"Closed DGTD NTFF surface {surface.ID!r} must strictly enclose "
-                f"{type(obj).__name__} at {obj.point}"
+                f"{type(obj).__name__} at {points}"
             )

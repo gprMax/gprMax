@@ -43,8 +43,10 @@ cpdef double update_rational_network_terminal(
     float_or_double_complex[::1] coeff_full_old,
     float_or_double_complex[::1] states,
     float_or_double[:, :, ::1] electric,
+    int axis=0,
+    int span=1,
 ):
-    """Correct one provisional electric edge and advance its sparse states."""
+    """Correct one terminal's provisional field and advance its sparse states once."""
 
     cdef Py_ssize_t pole_index
     cdef double history
@@ -53,6 +55,9 @@ cpdef double update_rational_network_terminal(
     cdef double input_old
     cdef double input_new
     cdef float_or_double_complex state_old
+    cdef int edge, count = abs(span)
+    cdef int di = axis == 0, dj = axis == 1, dk = axis == 2
+    cdef double mean = 0.0, correction
 
     input_old = voltage_old - generator_old
     history = (
@@ -68,10 +73,25 @@ cpdef double update_rational_network_terminal(
         )
         history = history + state_old.real
 
-    electric[i, j, k] = (
-        electric[i, j, k] + source_coefficient * history / area
-    ) / denominator
-    voltage_new = -dl * electric[i, j, k]
+    if span == 1:
+        electric[i, j, k] = (
+            electric[i, j, k] + source_coefficient * history / area
+        ) / denominator
+        voltage_new = -dl * electric[i, j, k]
+    else:
+        # dl is the total length. The oriented mean couples to one circuit
+        # current, which crosses each edge of this series path.
+        for edge in range(count):
+            mean += electric[i + di * edge, j + dj * edge, k + dk * edge]
+        mean /= span
+        correction = (mean + source_coefficient * history / area) / denominator - mean
+        if span < 0:
+            correction = -correction
+        voltage_new = 0.0
+        for edge in range(count):
+            electric[i + di * edge, j + dj * edge, k + dk * edge] += correction
+            voltage_new -= electric[i + di * edge, j + dj * edge, k + dk * edge]
+        voltage_new *= dl / span
     current_half = alpha * voltage_new + history
     input_new = voltage_new - generator_new
 

@@ -260,12 +260,12 @@ class YeeCoupling:
                             f"at index {coord.tolist()}"
                         )
         if include_sources:
-            for obj, index, _ in yee_sources(grid):
-                rows = clear_rows(self.lo, self.hi, obj.coord)
+            for obj, index, _, coord in yee_sources(grid):
+                rows = clear_rows(self.lo, self.hi, coord)
                 if rows < halo:
                     raise _SourceConflict(
                         "Place Yee sources outside the DGTD subgrid and its exterior layer. "
-                        f"{source_label(obj, index, obj.coord)} leaves {rows} clear rows"
+                        f"{source_label(obj, index, coord)} leaves {rows} clear rows"
                     )
         for port in (*grid.eigenmodesources, *grid.eigenmodereceivers):
             first = np.empty(3, dtype=int)

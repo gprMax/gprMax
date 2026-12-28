@@ -35,7 +35,7 @@ def test_resistive_network_without_poles(metal_dgtd_device):
     dt = 0.025
     objects = [
         g.RationalNetwork("load", conductance=1),
-        g.NetworkTerminal((1, 0.5, 0.5), "x", "load", "feed", gap="gap"),
+        g.NetworkTerminal(polarisation="x", network_id="load", id="feed", gap="gap"),
         g.NetworkExcitation("feed", "dc"),
         g.NetworkPort("feed"),
     ]
@@ -80,10 +80,13 @@ def test_retarded_plane_wave_knots_and_gates(tmp_path, metal_dgtd_device):
     "drive,method",
     [("voltage", "verlet"), ("line", "lts-verlet"), ("hard", "verlet"), ("network", "lts-verlet")],
 )
-def test_native_drive_yee_exchange(tmp_path, metal_dgtd_device, drive, method):
+@pytest.mark.parametrize("segment", [False, True], ids=["point", "segment"])
+def test_native_drive_yee_exchange(tmp_path, metal_dgtd_device, drive, method, segment):
     """A changing DG source must reach both the Yee receiver and the DG far field."""
-    expected = _run_coupled(tmp_path, drive, method=method)
-    actual = _run_coupled(tmp_path, drive, method=method, metal=True, precision="single")
+    expected = _run_coupled(tmp_path, drive, method=method, segment=segment)
+    actual = _run_coupled(
+        tmp_path, drive, method=method, metal=True, precision="single", segment=segment
+    )
     for observed, reference in zip(actual, expected):
         _compare(observed, reference)
 

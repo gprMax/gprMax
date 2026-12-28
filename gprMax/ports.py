@@ -44,6 +44,7 @@ from gprMax.ntff.conventions import (
     PHASOR_TIME_DEPENDENCE,
     engineering_dft,
 )
+from gprMax.terminal_geometry import terminal_edges, write_endpoints
 
 if TYPE_CHECKING:
     from gprMax.grid.fdtd_grid import FDTDGrid
@@ -1243,12 +1244,13 @@ class RationalNetworkPortOutput:
         group = ports_group.create_group(self.output_id)
         group.attrs["Name"] = self.output_id
         group.attrs["Position"] = np.asarray(self.source_position, dtype=real_dtype)
+        write_endpoints(group, self.source, self.dl)
         group.attrs["GridPosition"] = np.asarray(self.terminal.coord, dtype=np.int32)
         group.attrs["SourceType"] = "RationalNetworkTerminal"
         group.attrs["PortMode"] = "rational_network"
         group.attrs["NetworkModelID"] = self.terminal.model.ID
         group.attrs["Polarisation"] = self.terminal.polarisation
-        group.attrs["CellLength"] = self.dl
+        group.attrs["CellLength"] = self.dl / abs(getattr(self.source, "span", 1))
         group.attrs["ReferenceImpedance"] = self.reference_impedance
         group.attrs["WaveformID"] = self.terminal.waveformID or ""
         group.attrs["Conductance"] = self.terminal.model.conductance
@@ -1342,6 +1344,7 @@ class VoltageSourcePortMonitor:
         self.output_id = output_id
         self.source = source
         self.receiver = receiver
+        self.receivers = [receiver]
         self.spectrum_limit = spectrum_limit
         self.owner = owner
         self.result: Optional[VoltageSourcePortResult] = None
@@ -1364,8 +1367,9 @@ class VoltageSourcePortMonitor:
     def reset_run_state(self) -> None:
         """Clear histories and derived results before a reused-geometry run."""
 
-        for values in self.receiver.outputs.values():
-            values.fill(0)
+        for receiver in self.receivers:
+            for values in receiver.outputs.values():
+                values.fill(0)
         self.result = None
         for name in (
             "_hard_current_time",
@@ -1394,13 +1398,15 @@ class VoltageSourcePortMonitor:
             for source in grid.voltagesources
             if getattr(source, "port_id", None) == self.output_id
         ]
-        if len(receivers) != 1 or len(sources) != 1:
+        if len(sources) != 1 or len(receivers) != abs(getattr(sources[0], "span", 1)):
             raise RuntimeError(
                 f"Voltage-source port {self.output_id!r} could not uniquely rebind its MPI "
                 f"receiver/source ({len(receivers)} receiver(s), {len(sources)} source(s))"
             )
-        if sources[0].polarisation != self.source.polarisation or not np.array_equal(
-            sources[0].coord, receivers[0].coord
+        receivers.sort(key=lambda rx: tuple(rx.coord))
+        if sources[0].polarisation != self.source.polarisation or any(
+            not np.array_equal(edge, rx.coord)
+            for edge, rx in zip(terminal_edges(sources[0]), receivers)
         ):
             # Both gathered objects use global coordinates; the monitor's old
             # source reference can still be in the owner's local coordinates.
@@ -1409,6 +1415,7 @@ class VoltageSourcePortMonitor:
                 "source/receiver edge after gathering"
             )
         self.receiver = receivers[0]
+        self.receivers = receivers
         self.source = sources[0]
         self.source_index = grid.voltagesources.index(self.source) + 1
         # ``gather_coord_objects`` has converted the rebound source coordinate
@@ -1419,6 +1426,13 @@ class VoltageSourcePortMonitor:
             self.source.coord * np.asarray((grid.dx, grid.dy, grid.dz)),
             dtype=np.float64,
         )
+
+    def _oriented_history(self, component, dtype):
+        """Use the same oriented mean for E and the transverse Ampere loops."""
+        span = getattr(self.source, "span", 1)
+        if span == 1:
+            return np.asarray(self.receiver.outputs[component], dtype=dtype)
+        return np.sum([rx.outputs[component] for rx in self.receivers], axis=0, dtype=dtype) / span
 
     def _edge_geometry(self, grid):
         if self.source.polarisation == "x":
@@ -1478,6 +1492,7 @@ class VoltageSourcePortMonitor:
             )
 
         self.dl, self.area = self._edge_geometry(grid)
+        self.dl *= abs(getattr(self.source, "span", 1))
         self.reference_impedance = float(self.source.reference_impedance)
         if not np.isfinite(self.reference_impedance) or self.reference_impedance <= 0:
             raise ValueError(
@@ -1506,7 +1521,7 @@ class VoltageSourcePortMonitor:
                 (float(source_material.se) - self.background_conductivity) * self.area / self.dl
             )
             tolerance = 64 * np.finfo(dtype).eps
-            if not np.isclose(
+            if abs(getattr(self.source, "span", 1)) == 1 and not np.isclose(
                 added_conductance,
                 1 / self.reference_impedance,
                 rtol=tolerance,
@@ -1606,7 +1621,7 @@ class VoltageSourcePortMonitor:
 
         real_dtype = np.dtype(config.sim_config.dtypes["float_or_double"])
         complex_dtype = np.dtype(config.sim_config.dtypes["complex"])
-        electric = np.asarray(self.receiver.outputs[self.component], dtype=real_dtype)
+        electric = self._oriented_history(self.component, real_dtype)
         if electric.size != grid.iterations:
             raise RuntimeError(
                 f"Voltage-source port {self.output_id!r} receiver history has the wrong length"
@@ -1731,7 +1746,7 @@ class VoltageSourcePortMonitor:
         """Return the Ampere-loop current at stored magnetic half steps."""
 
         current_component = f"I{self.source.polarisation}"
-        return np.asarray(self.receiver.outputs[current_component], dtype=real_dtype)
+        return self._oriented_history(current_component, real_dtype)
 
     def _finalise_hard_source(self, grid: "FDTDGrid", count: int) -> VoltageSourcePortResult:
         """Derive a delta-gap port from prescribed voltage and loop current."""
@@ -1743,7 +1758,7 @@ class VoltageSourcePortMonitor:
 
         real_dtype = np.dtype(config.sim_config.dtypes["float_or_double"])
         complex_dtype = np.dtype(config.sim_config.dtypes["complex"])
-        electric = np.asarray(self.receiver.outputs[self.component], dtype=real_dtype)
+        electric = self._oriented_history(self.component, real_dtype)
         loop_half = self._hard_loop_current_history(real_dtype)
         if electric.size != grid.iterations or loop_half.size != grid.iterations:
             raise RuntimeError(
@@ -1897,12 +1912,13 @@ class VoltageSourcePortMonitor:
 
         group.attrs["Name"] = self.output_id
         group.attrs["Position"] = np.asarray(self.source_position, dtype=real_dtype)
+        write_endpoints(group, self.source, self.dl)
         group.attrs["GridPosition"] = np.asarray(self.source.coord, dtype=np.int32)
         group.attrs["SourceType"] = type(self.source).__name__
         group.attrs["PortMode"] = "hard_delta_gap" if self.hard_source else "resistive_thevenin"
         group.attrs["SourceIndex"] = self.source_index
         group.attrs["Polarisation"] = self.source.polarisation
-        group.attrs["CellLength"] = self.dl
+        group.attrs["CellLength"] = self.dl / abs(getattr(self.source, "span", 1))
         group.attrs["ReferenceImpedance"] = self.reference_impedance
         group.attrs["ReferenceImpedanceSource"] = "voltage_source"
         group.attrs["WaveformID"] = self.source.waveformID

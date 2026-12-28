@@ -16,6 +16,7 @@ from gprMax.ports import (
 from .native_ports import _History, _lift, _Projection, _terminal_rows
 from .rk4 import RK_A, RK_B
 from .study import scaled_waveform
+from .terminal import terminal_metadata
 
 
 def _indexed(objects, field):
@@ -137,6 +138,7 @@ class NetworkGap:
         layout=None,
     ):
         self.obj, self.model, self.output = obj, model, output
+        self.geometry = terminal_metadata(op, obj)
         self.dt, self.h = dt, h
         self.elements, self.length, voltage, lift, self.beta = _terminal_rows(op, obj)
         if layout is not None:
@@ -411,7 +413,7 @@ class NetworkGap:
             SourceType="RationalNetworkTerminal",
             NetworkModelID=self.model.ID,
             Polarisation=self.obj.polarisation,
-            Position=self.obj.point,
+            **self.geometry,
             GapLength=self.length,
             GapVolumeGroup=self.obj.gap or "",
             ReferenceImpedance=zref,

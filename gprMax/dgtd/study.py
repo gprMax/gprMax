@@ -100,9 +100,13 @@ def case_objects(objects, medium, mode, index):
         children.append(obj)
         parameters = states.get(key, {})
         record = resolved[key] = dict(type=type(obj).__name__)
-        if hasattr(obj, "point"):
+        if getattr(obj, "gap", None) is not None:
+            record["gap"] = obj.gap
+        elif hasattr(obj, "point"):
             obj.point = _position(baseline, parameters, mode, key)
             obj.kwargs["p1"] = record["position"] = obj.point
+            if getattr(obj, "p2", None) is not None:
+                record["p2"] = obj.p2
         if isinstance(obj, Rx):
             obj._dgtd_record = record["record"] = parameters.get("record", True)
             continue

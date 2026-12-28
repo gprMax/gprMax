@@ -28,6 +28,7 @@ import numpy as np
 
 import gprMax.config as config
 from gprMax.grid.fdtd_grid import FDTDGrid
+from gprMax.terminal_geometry import write_endpoints
 
 if TYPE_CHECKING:
     from gprMax.model import Model
@@ -503,6 +504,8 @@ def write_hd5_data(basegrp, grid: FDTDGrid, is_subgrid: bool = False):
         grp.attrs["Position"] = _global_position(
             grid, src.xcoord, src.ycoord, src.zcoord, is_subgrid
         )
+        if getattr(src, "has_endpoints", False):
+            write_endpoints(grp, src, abs(src.span) * grid.dl["xyz".index(src.polarisation)])
         _write_source_excitation(grp, src, grid, iterations=count)
 
     # Create group for transmission lines; add positional data, line resistance and
@@ -510,6 +513,8 @@ def write_hd5_data(basegrp, grid: FDTDGrid, is_subgrid: bool = False):
     for tlindex, tl in enumerate(grid.transmissionlines):
         grp = basegrp.create_group("tls/tl" + str(tlindex + 1))
         grp.attrs["Position"] = _global_position(grid, tl.xcoord, tl.ycoord, tl.zcoord, is_subgrid)
+        if getattr(tl, "has_endpoints", False):
+            write_endpoints(grp, tl, abs(tl.span) * grid.dl["xyz".index(tl.polarisation)])
         grp.attrs["Resistance"] = tl.resistance
         grp.attrs["dl"] = tl.dl
         grp.attrs["ID"] = str(tl.ID)

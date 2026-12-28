@@ -389,7 +389,7 @@ class Waves2D:
                 self.monitors[obj.transform_id].request(obj, single)
         for monitor in self.monitors.values():
             monitor.single_source = single
-            check_enclosure(surfaces[monitor.transform.surface_id], drives, op.axes[:2])
+            check_enclosure(surfaces[monitor.transform.surface_id], drives, op.axes[:2], op=op)
 
     @property
     def frequencies(self):

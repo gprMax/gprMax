@@ -587,12 +587,12 @@ class NativeNTFF:
                     requests[identifier] = theta, phi, outputs
         self.incident_floor_db = incident_floor_db
         for monitor in self.monitors.values():
-            check_enclosure(monitor.surface, drives)
+            check_enclosure(monitor.surface, drives, op=op)
 
         def make_trace(surface, derivative, transform):
             medium = None if transform is None else time_media[transform.ID]
             trace = _SurfaceTrace(op, surface, pml_nodes, derivative=derivative, medium=medium)
-            check_enclosure(trace.surface, drives)
+            check_enclosure(trace.surface, drives, op=op)
             return trace
 
         self.time_monitors = compile_observers(children, surfaces, make_trace, dt, steps, nthreads)

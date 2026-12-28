@@ -123,6 +123,14 @@ def _virtual_waveguides(commands):
     return guides
 
 
+def _terminal_arguments(command):
+    """Strip an optional labelled endpoint after the legacy numeric suffixes."""
+    tokens = command.split()
+    if len(tokens) >= 10 and tokens[-4].lower() == "p2":
+        return tokens[:-4], tuple(float(value) for value in tokens[-3:])
+    return tokens, None
+
+
 def process_multicmds(multicmds):
     """Checks the validity of command parameters and creates instances of
         classes of parameters.
@@ -244,7 +252,7 @@ def process_multicmds(multicmds):
     cmdname = "#network_terminal"
     if multicmds[cmdname] is not None:
         for cmdinstance in multicmds[cmdname]:
-            tokens = cmdinstance.split()
+            tokens, p2 = _terminal_arguments(cmdinstance)
             if len(tokens) != 6:
                 raise ValueError(
                     f"'{cmdname}: {cmdinstance}' requires polarisation, three "
@@ -253,6 +261,7 @@ def process_multicmds(multicmds):
             scene_objects.append(
                 NetworkTerminal(
                     polarisation=tokens[0].lower(),
+                    p2=p2,
                     p1=tuple(float(value) for value in tokens[1:4]),
                     network_id=tokens[4],
                     id=tokens[5],
@@ -280,10 +289,11 @@ def process_multicmds(multicmds):
     cmdname = "#voltage_source"
     if multicmds[cmdname] is not None:
         for cmdinstance in multicmds[cmdname]:
-            tmp = cmdinstance.split()
+            tmp, p2 = _terminal_arguments(cmdinstance)
             if len(tmp) == 6:
                 voltage_source = VoltageSource(
                     polarisation=tmp[0].lower(),
+                    p2=p2,
                     p1=(float(tmp[1]), float(tmp[2]), float(tmp[3])),
                     resistance=float(tmp[4]),
                     waveform_id=tmp[5],
@@ -296,6 +306,7 @@ def process_multicmds(multicmds):
                     spectrum_limit = "nyquist" if tmp[9].lower() == "nyquist" else float(tmp[9])
                 voltage_source = VoltageSource(
                     polarisation=tmp[0].lower(),
+                    p2=p2,
                     p1=(float(tmp[1]), float(tmp[2]), float(tmp[3])),
                     resistance=float(tmp[4]),
                     waveform_id=tmp[5],
@@ -398,7 +409,7 @@ def process_multicmds(multicmds):
     cmdname = "#transmission_line"
     if multicmds[cmdname] is not None:
         for cmdinstance in multicmds[cmdname]:
-            tmp = cmdinstance.split()
+            tmp, p2 = _terminal_arguments(cmdinstance)
             if len(tmp) < 6:
                 message = (
                     "'" + cmdname + ": " + " ".join(tmp) + "'" + " requires at least six parameters"
@@ -409,6 +420,7 @@ def process_multicmds(multicmds):
             if len(tmp) == 6:
                 tl = TransmissionLine(
                     polarisation=tmp[0],
+                    p2=p2,
                     p1=(float(tmp[1]), float(tmp[2]), float(tmp[3])),
                     resistance=float(tmp[4]),
                     waveform_id=tmp[5],
@@ -416,6 +428,7 @@ def process_multicmds(multicmds):
             elif len(tmp) == 8:
                 tl = TransmissionLine(
                     polarisation=tmp[0],
+                    p2=p2,
                     p1=(float(tmp[1]), float(tmp[2]), float(tmp[3])),
                     resistance=float(tmp[4]),
                     waveform_id=tmp[5],

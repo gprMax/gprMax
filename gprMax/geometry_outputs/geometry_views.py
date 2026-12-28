@@ -459,6 +459,14 @@ class Metadata(Generic[GridType]):
 
         return source_entries, receiver_entries
 
+    def _positioned_bounds(self, obj, position):
+        """Cover all cells of a Yee terminal in the source or receiver overlay."""
+        extent = np.asarray(self.grid.dl, dtype=np.float64).copy()
+        count = abs(getattr(obj, "span", 1))
+        if count > 1:
+            extent["xyz".index(obj.polarisation)] *= count
+        return self._bounds(position, position + extent)
+
     def positioned_geometry_comment(self, entries):
         """Return point-geometry metadata for ID, type, coordinate entries."""
 
@@ -474,7 +482,7 @@ class Metadata(Generic[GridType]):
                 position = np.asarray(obj.coord * self.grid.dl, dtype=np.float64)
             ids.append(object_id)
             types.append(object_type)
-            bounds.append(self._bounds(position, position + self.grid.dl))
+            bounds.append(self._positioned_bounds(obj, position))
         return ids, types, ["point"] * len(ids), bounds
 
     def _append_eigenmode_geometry(self, ids, types, kinds, bounds, *, is_source):
@@ -657,17 +665,14 @@ class MPIMetadata(Metadata["MPIGrid"]):
         objects = {}
         for object_id, object_type, obj in entries:
             position = self.grid.local_to_global_coordinate(obj.coord) * self.grid.dl
-            objects[(str(object_id), str(object_type))] = position
+            objects[(str(object_id), str(object_type))] = self._positioned_bounds(obj, position)
 
         global_objects = self.grid_view.comm.allgather(objects)
         objects = {key: value for rank_objects in global_objects for key, value in rank_objects.items()}
         if not objects:
             return None
         ordered = sorted(objects)
-        bounds = [
-            self._bounds(objects[key], np.asarray(objects[key]) + self.grid.dl)
-            for key in ordered
-        ]
+        bounds = [objects[key] for key in ordered]
         return (
             [key[0] for key in ordered],
             [key[1] for key in ordered],

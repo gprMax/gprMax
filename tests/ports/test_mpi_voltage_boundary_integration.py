@@ -193,7 +193,8 @@ def test_coincident_voltage_ports_match_serial_across_reused_geometry(
 
 @pytest.mark.integration
 @pytest.mark.skipif(_mpi_launcher() is None, reason="mpiexec is not installed")
-def test_hard_voltage_port_on_internal_rank_boundary_matches_serial(tmp_path):
+@pytest.mark.parametrize("endpoint", ["", " p2 0.02 0.01 0.016"])
+def test_hard_voltage_port_on_internal_rank_boundary_matches_serial(tmp_path, endpoint):
     """The positive rank must use its halo, not mistake its face for x=0."""
 
     model = tmp_path / "hard_port.in"
@@ -208,7 +209,7 @@ def test_hard_voltage_port_on_internal_rank_boundary_matches_serial(tmp_path):
                 "#waveform: ricker 1 1e9 pulse",
                 # The 2x1x1 decomposition splits x at 0.02 m. For a z-directed
                 # hard source, x is transverse to the Ampere current loop.
-                "#voltage_source: z 0.02 0.01 0.01 0 pulse 0 1e-9 feed nyquist 50",
+                "#voltage_source: z 0.02 0.01 0.01 0 pulse 0 1e-9 feed nyquist 50" + endpoint,
                 "",
             )
         ),

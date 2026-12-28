@@ -67,6 +67,7 @@ from gprMax.surface_impedance_presets import (
     fit_conductivity_surface_impedance,
     fit_metal_surface_impedance,
 )
+from gprMax.terminal_geometry import terminal_edges, terminal_geometry, yee_terminal
 from gprMax.user_objects.user_objects import GridUserObject
 from gprMax.waveforms import Waveform as WaveformUser
 
@@ -949,12 +950,13 @@ class NetworkTerminal(GridUserObject):
     """Connect a rational network model to an electric Yee edge or DGTD gap.
 
     Args:
-        p1: Physical ``(x, y, z)`` position of the electric edge.
-        polarisation: Electric-edge direction, ``x``, ``y``, or ``z``.
+        p1: Source position or first terminal endpoint in metres.
+        p2: Optional second endpoint of an axis-aligned terminal in metres.
+        polarisation: Electric field axis x, y or z. Inferred for an endpoint pair.
         network_id: Identifier of a preceding :class:`RationalNetwork`.
         id: Unique terminal and HDF5 port identifier.
-        gap: Optional DGTD physical volume enclosing the feed gap. Without a
-            named volume DGTD uses the tetrahedron containing the point.
+        gap: DGTD physical volume name. Overrides both endpoints and requires
+            an explicit polarisation.
     """
 
     @property
@@ -965,8 +967,22 @@ class NetworkTerminal(GridUserObject):
     def hash(self):
         return "#network_terminal"
 
-    def __init__(self, p1: Tuple[float, float, float], polarisation: str, network_id: str, id: str, gap=None):
+    def __init__(
+        self,
+        p1: Optional[Tuple[float, float, float]] = None,
+        polarisation: Optional[str] = None,
+        network_id: Optional[str] = None,
+        id: Optional[str] = None,
+        gap: Optional[str] = None,
+        *,
+        p2: Optional[Tuple[float, float, float]] = None,
+    ):
+        if network_id is None or id is None:
+            raise TypeError("NetworkTerminal requires network_id and id")
+        p1, self.p2, polarisation = terminal_geometry(p1, p2, polarisation, gap)
         super().__init__(polarisation=polarisation, p1=p1, network_id=network_id, id=id, gap=gap)
+        if self.p2 is not None:
+            self.kwargs["p2"] = self.p2
         self.point = p1
         self.gap = gap
         self.polarisation = polarisation
@@ -999,13 +1015,14 @@ class NetworkTerminal(GridUserObject):
             ) from exc
 
         uip = self._create_uip(grid)
-        point = uip.resolve_inf_point(self.point)
+        point, point_within_grid, coord, span = yee_terminal(self, uip)
         grid.networkterminal_specs[self.ID] = {
             "polarisation": self.polarisation,
             "network_id": self.network_id,
             "point": tuple(float(value) for value in point),
         }
-        point_within_grid, coord = uip.check_src_rx_point(point, self.params_str())
+        if self.p2 is not None:
+            grid.networkterminal_specs[self.ID]["p2"] = tuple(self.p2)
         if not point_within_grid:
             return
         if any(
@@ -1017,6 +1034,8 @@ class NetworkTerminal(GridUserObject):
             )
 
         terminal = RationalNetworkTerminal(self.ID, model, coord, self.polarisation)
+        terminal.span = span
+        terminal.has_endpoints = self.p2 is not None
         grid.networkterminals.append(terminal)
         position = uip.round_to_grid_static_point(point)
         logger.info(
@@ -1104,8 +1123,11 @@ class VoltageSource(GridUserObject):
     partly outside the grid.
 
     Args:
-        polarisation: string required for polarisation of the source x, y, z.
-        p1: tuple required for position of source x, y, z.
+        polarisation: Electric field axis x, y or z. Inferred for an endpoint pair.
+        p1: Source position or first terminal endpoint in metres.
+        p2: Optional second endpoint of an axis-aligned terminal in metres.
+        gap: DGTD physical group name. Overrides both endpoints and requires
+            an explicit polarisation.
         resistance: float required for internal resistance (Ohms) of
                         voltage source.
         waveform_id: string required for identifier of waveform used with source.
@@ -1133,17 +1155,22 @@ class VoltageSource(GridUserObject):
 
     def __init__(
         self,
-        p1: Tuple[float, float, float],
-        polarisation: str,
-        resistance: float,
-        waveform_id: str,
+        p1: Optional[Tuple[float, float, float]] = None,
+        polarisation: Optional[str] = None,
+        resistance: Optional[float] = None,
+        waveform_id: Optional[str] = None,
         start: Optional[float] = None,
         stop: Optional[float] = None,
         id: Optional[str] = None,
         spectrum_limit=DEFAULT_PORT_SPECTRUM_LIMIT,
         reference_impedance: Optional[float] = None,
         gap: Optional[str] = None,
+        *,
+        p2: Optional[Tuple[float, float, float]] = None,
     ):
+        if resistance is None or waveform_id is None:
+            raise TypeError("VoltageSource requires resistance and waveform_id")
+        p1, self.p2, polarisation = terminal_geometry(p1, p2, polarisation, gap)
         from gprMax.ports import validate_spectrum_limit
 
         spectrum_limit = validate_spectrum_limit(spectrum_limit)
@@ -1162,6 +1189,10 @@ class VoltageSource(GridUserObject):
             kwargs["reference_impedance"] = reference_impedance
         super().__init__(**kwargs)
 
+        if gap is not None:
+            self.kwargs["gap"] = gap
+        if self.p2 is not None:
+            self.kwargs["p2"] = self.p2
         self.point = p1
         self.polarisation = polarisation
         self.resistance = resistance
@@ -1351,31 +1382,34 @@ class VoltageSource(GridUserObject):
                 "a complete transverse Ampere loop"
             )
 
-        receiver = RxUser()
-        receiver.ID = f"_voltage_port_{output_id}"
-        receiver.coord = np.asarray(coord, dtype=np.int32).copy()
-        receiver.coordorigin = receiver.coord.copy()
+        receivers = []
         real_dtype = config.sim_config.dtypes["float_or_double"]
-        receiver.outputs[f"E{voltage_source.polarisation}"] = np.zeros(
-            grid.iterations, dtype=real_dtype
-        )
-        receiver.internal = True
-        receiver.source_bound = True
-        receiver.port_id = output_id
-        grid.add_receiver(receiver)
-
-        if voltage_source.resistance == 0:
-            receiver.outputs[f"I{voltage_source.polarisation}"] = np.zeros(
+        for index, edge in enumerate(terminal_edges(voltage_source)):
+            receiver = RxUser()
+            receiver.ID = f"_voltage_port_{output_id}" + (f"_{index}" if index else "")
+            receiver.coord = edge
+            receiver.coordorigin = edge.copy()
+            receiver.outputs[f"E{voltage_source.polarisation}"] = np.zeros(
                 grid.iterations, dtype=real_dtype
             )
+            if voltage_source.resistance == 0:
+                receiver.outputs[f"I{voltage_source.polarisation}"] = np.zeros(
+                    grid.iterations, dtype=real_dtype
+                )
+            receiver.internal = True
+            receiver.source_bound = True
+            receiver.port_id = output_id
+            grid.add_receiver(receiver)
+            receivers.append(receiver)
 
         monitor = VoltageSourcePortMonitor(
             output_id,
             voltage_source,
-            receiver,
+            receivers[0],
             self.spectrum_limit,
             owner=self,
         )
+        monitor.receivers = receivers
         grid.port_monitors.append(monitor)
         voltage_source.port_output = monitor
         self._monitor = monitor
@@ -1405,8 +1439,7 @@ class VoltageSource(GridUserObject):
         self._port_output_id = None
         # Check the position of the voltage source
         uip = self._create_uip(grid)
-        point = uip.resolve_inf_point(self.point)
-        point_within_grid, discretised_point = uip.check_src_rx_point(point, self.params_str())
+        point, point_within_grid, discretised_point, span = yee_terminal(self, uip)
 
         # Every MPI rank parses the same scene. Reserve the public ID before
         # reducing the point object to its owning rank so automatic IDs remain
@@ -1421,6 +1454,8 @@ class VoltageSource(GridUserObject):
         if point_within_grid:
             self._validate_parameters(grid, discretised_point)
             voltage_source = self._create_voltage_source(grid, discretised_point)
+            voltage_source.span = span
+            voltage_source.has_endpoints = self.p2 is not None
             grid.add_source(voltage_source)
             self._source = voltage_source
             if config.get_model_config().mode == "3D":
@@ -1798,8 +1833,11 @@ class TransmissionLine(GridUserObject):
         field location. The main Yee grid supports CPU, CUDA, OpenCL and Metal.
 
     Attributes:
-        polarisation: string required for polarisation of the source x, y, z.
-        p1: tuple required for position of source x, y, z.
+        polarisation: Electric field axis x, y or z. Inferred for an endpoint pair.
+        p1: Source position or first terminal endpoint in metres.
+        p2: Optional second endpoint of an axis-aligned terminal in metres.
+        gap: DGTD physical group name. Overrides both endpoints and requires
+            an explicit polarisation.
         resistance: float required for internal resistance (Ohms) of
                         voltage source.
         waveform_id: string required for identifier of waveform used with source.
@@ -1817,14 +1855,19 @@ class TransmissionLine(GridUserObject):
 
     def __init__(
         self,
-        p1: Tuple[float, float, float],
-        polarisation: str,
-        resistance: float,
-        waveform_id: str,
+        p1: Optional[Tuple[float, float, float]] = None,
+        polarisation: Optional[str] = None,
+        resistance: Optional[float] = None,
+        waveform_id: Optional[str] = None,
         start: Optional[float] = None,
         stop: Optional[float] = None,
         gap: Optional[str] = None,
+        *,
+        p2: Optional[Tuple[float, float, float]] = None,
     ):
+        if resistance is None or waveform_id is None:
+            raise TypeError("TransmissionLine requires resistance and waveform_id")
+        p1, self.p2, polarisation = terminal_geometry(p1, p2, polarisation, gap)
         super().__init__(
             polarisation=polarisation,
             p1=p1,
@@ -1834,6 +1877,10 @@ class TransmissionLine(GridUserObject):
             stop=stop,
         )
 
+        if gap is not None:
+            self.kwargs["gap"] = gap
+        if self.p2 is not None:
+            self.kwargs["p2"] = self.p2
         self.point = p1
         self.gap = gap
         self.polarisation = polarisation
@@ -1847,12 +1894,13 @@ class TransmissionLine(GridUserObject):
             raise ValueError("TransmissionLine gap names a Gmsh volume and requires a DGTD region")
         # Check the position of the voltage source
         uip = self._create_uip(grid)
-        point = uip.resolve_inf_point(self.point)
-        point_within_grid, discretised_point = uip.check_src_rx_point(point, self.params_str())
+        point, point_within_grid, discretised_point, span = yee_terminal(self, uip)
 
         if point_within_grid:
             self._validate_parameters(grid)
             transmission_line = self._create_transmission_line(grid, discretised_point)
+            transmission_line.span = span
+            transmission_line.has_endpoints = self.p2 is not None
             grid.add_source(transmission_line)
             position = uip.round_to_grid_static_point(point)
             self._log(grid, transmission_line, *position)

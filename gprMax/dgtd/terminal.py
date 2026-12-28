@@ -1,0 +1,196 @@
+"""Electric terminal support and reciprocal field/current operators on simplices."""
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from .geometry import (
+    control_points,
+    jacobians,
+    map_points,
+    mass_matrices,
+    quadrature,
+    reference_points,
+)
+
+
+@dataclass
+class _Gap:
+    cells: np.ndarray
+    length: float
+    measure: np.ndarray
+    lift: np.ndarray
+    bounds: np.ndarray
+    metadata: dict
+
+
+def _tetrahedron(op, point):
+    if point.shape != (3,) or not np.all(np.isfinite(point)):
+        raise ValueError("DG lumped terminal needs a finite 3D position")
+    hull = control_points(op, slice(op.physical_count))
+    tol = 1e-8 * np.ptp(hull, axis=1)
+    candidates = np.flatnonzero(
+        np.all((point >= hull.min(axis=1) - tol) & (point <= hull.max(axis=1) + tol), axis=1)
+    )
+    bary = reference_points(op, candidates, point)
+    inside = np.all(bary >= -1e-8, axis=1)
+    if not inside.any():
+        raise ValueError("DG lumped terminal p1 is outside the mesh")
+    # Preserve the deepest interior hit, breaking ties by Gmsh element index.
+    return candidates[inside][[np.argmax(bary[inside].min(axis=1))]]
+
+
+def _group(op, name, planar):
+    if planar:
+        names = getattr(op.mesh, "physical_groups", None)
+        if names is None:
+            names = op.mesh.tri_group
+    else:
+        names = op.volume_names
+    cells = np.flatnonzero(np.asarray(names[: op.physical_count]) == name)
+    if not len(cells):
+        raise ValueError(f"Unknown DGTD terminal gap {name!r} in the physical mesh")
+    return cells
+
+
+def _centroid(op, cells, planar):
+    """Integrate the physical position, including curvature independent of field order."""
+    dim = 2 if planar else 3
+    if op.geometry_order == 1:
+        xyz = op.xyz[cells]
+        volumes = abs(np.linalg.det(xyz[:, 1:] - xyz[:, :1]))
+        return np.average(xyz.mean(axis=1), axis=0, weights=volumes)
+    degree = op.geometry_order + dim * (op.geometry_order - 1)
+    bary, weights = quadrature(dim, degree)
+    if planar:
+        points, jac = op.map(bary, cells)
+    else:
+        points = map_points(op, cells, bary)
+        jac = jacobians(op, cells, bary)
+    weights = weights * abs(np.linalg.det(jac))
+    return np.einsum("kq,kqd->d", weights, points) / weights.sum()
+
+
+def _segment(op, obj, planar, axis):
+    from .current_loop import segment_weights
+    from .field_monitors import FieldLocator
+    from .monitors2d import _point
+
+    if planar and op.tm:
+        raise ValueError("A TM voltage terminal uses a unit extrusion. Omit p2 or name a gap.")
+    ends = np.array([obj.point, obj.p2], dtype=float)
+    if planar:
+        ends = np.array([_point(op, point) for point in ends])
+    if not np.isfinite(ends).all():
+        raise ValueError("DGTD terminal endpoints must be finite")
+    delta = ends[1, axis] - ends[0, axis]
+    # Integrate in canonical order so reversing the path negates the exact same row.
+    a, b = ends if delta > 0 else ends[::-1]
+    locator = None if planar else FieldLocator(op)
+    ids, basis = segment_weights(op, locator, None, a, b, label="terminal segment", average=True)
+    cells, index = np.unique(ids.ravel(), return_inverse=True)
+    measure = np.zeros((len(cells), op.n))
+    np.add.at(measure, index, -delta * basis)
+    mass = op.mass[cells] if planar else mass_matrices(op, cells)
+    lift = np.linalg.solve(mass, measure[..., None])[..., 0]
+    metadata = dict(Position=ends.mean(axis=0), P1=ends[0], P2=ends[1])
+    return _Gap(cells, abs(delta), measure, lift, ends, metadata)
+
+
+def _resolve(op, obj, axis, planar):
+    from .monitors2d import _point
+
+    if obj.gap is not None:
+        cells = _group(op, obj.gap, planar)
+    elif getattr(obj, "p2", None) is not None:
+        return _segment(op, obj, planar, axis)
+    elif planar:
+        uv = _point(op, obj.point)[list(op.axes[:2])]
+        cells, _ = op.locate(uv[None])
+        if cells[0] < 0:
+            raise ValueError("2D DGTD VoltageSource lies outside the meshed plane")
+    else:
+        cells = _tetrahedron(op, np.asarray(obj.point, dtype=float))
+
+    geometry = getattr(op, "geometry_nodes", None)
+    nodes = (op.xyz if geometry is None else geometry)[cells]
+    if planar and op.tm:
+        length = 1.0
+    else:
+        length = float(np.ptp(nodes[..., op.axes.index(axis) if planar else axis]))
+    mass = op.mass[cells] if planar else mass_matrices(op, cells)
+    integrals = mass.sum(axis=1)
+    # A named gap (or the legacy single simplex) measures V = -L <E>.
+    scale = -length / integrals.sum()
+    measure = scale * integrals
+    lift = np.full_like(integrals, scale)
+    if obj.gap is None:
+        position = obj.point
+        bounds = np.asarray([position])
+    else:
+        position = _centroid(op, cells, planar)
+        bounds = np.array([nodes.min(axis=(0, 1)), nodes.max(axis=(0, 1))])
+        if planar:
+            coords = np.broadcast_to(np.asarray(op.spec.bounds[0], float), (3, 3)).copy()
+            coords[:, op.axes[:2]] = np.vstack((position, bounds))
+            position, bounds = coords[0], coords[1:]
+    return _Gap(cells, length, measure, lift, bounds, dict(Position=position))
+
+
+def _gap(op, obj):
+    direction = obj.polarisation.lower()
+    if direction not in ("x", "y", "z"):
+        raise ValueError("DG terminal polarisation must be x, y or z")
+    planar = hasattr(op, "components")
+    if planar and "E" + direction not in op.components:
+        raise ValueError(f"VoltageSource E{direction} is inactive in {op.mode.mode}")
+    # Keep the compiled support on the owning mesh. Refinement builds a new
+    # operator, while hp selection, stability estimates and binding share it.
+    if not hasattr(op, "_terminal_gaps"):
+        op._terminal_gaps = {}
+    key = (direction, obj.gap)
+    if obj.gap is None:
+        p2 = getattr(obj, "p2", None)
+        key += (tuple(obj.point), None if p2 is None else tuple(p2))
+    if key not in op._terminal_gaps:
+        op._terminal_gaps[key] = _resolve(op, obj, "xyz".index(direction), planar)
+    gap = op._terminal_gaps[key]
+    if planar and op.pml_nodes[gap.cells].any():
+        raise ValueError("A 2D DGTD voltage gap cannot enter a PML")
+    return gap
+
+
+def terminal_bounds(op, obj):
+    """Return the complete support for PML and radiation-surface checks."""
+    if getattr(obj, "gap", None) is None and getattr(obj, "p2", None) is None:
+        return (obj.point,)
+    return _gap(op, obj).bounds
+
+
+def terminal_metadata(op, obj):
+    return _gap(op, obj).metadata
+
+
+def terminal_rows(op, obj):
+    """Return the voltage functional and its physical electric mass dual.
+
+    Their pairing is the voltage rate per ampere used by the circuit solve.
+    """
+    from .native_ports import _row
+
+    gap = _gap(op, obj)
+    cells = gap.cells
+    if hasattr(op, "components"):
+        width = 3
+        axis = op.components.index("E" + obj.polarisation.lower())
+        inverse = op.inverse_mass[cells, axis]
+    else:
+        width = 6
+        axis = "xyz".index(obj.polarisation.lower())
+        inverse = op.bulk.inverse_mass(cells)[:, axis] if op.bulk else op.medium[cells, 0]
+    ids = width * (cells[:, None] * op.n + np.arange(op.n)) + axis
+    response = gap.lift * inverse[:, None]
+    beta = np.sum(gap.measure * response)
+    if not np.isfinite(beta) or beta <= 0:
+        raise ValueError("Unresolved DGTD terminal gap")
+    return cells, gap.length, _row(ids, gap.measure, op.size), _row(ids, response, op.size), beta

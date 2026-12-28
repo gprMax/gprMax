@@ -6,55 +6,8 @@ import numpy as np
 
 from gprMax.ntff.interface import validate_identifier
 
-from .monitors2d import _point
-from .native_ports import _lift, _Lumped, _row
-from .port_projection import triangle_locations
-from .reference import Simplex
-
-
-def terminal_rows(op, obj):
-    """V = -L <E> and its transpose lifted by the physical electric mass.
-
-    Use a one-metre extrusion along the invariant direction. For an in-plane
-    field, L spans the actual gap in the polarization direction. A transverse
-    magnetic source spans the unit extrusion and imposes volts per metre.
-    """
-    component = "E" + obj.polarisation.lower()
-    if component not in op.components:
-        raise ValueError(f"VoltageSource {component} is inactive in {op.mode.mode}")
-    i = op.components.index(component)
-    uv = _point(op, obj.point)[list(op.axes[:2])]
-    if obj.gap is None:
-        cells, _ = op.locate(uv[None])
-        if cells[0] < 0:
-            raise ValueError("2D DGTD VoltageSource lies outside the meshed plane")
-    else:
-        names = getattr(op.mesh, "physical_groups", None)
-        if names is None:
-            names = op.mesh.tri_group
-        cells = np.flatnonzero(np.asarray(names[: op.physical_count]) == obj.gap)
-        if not len(cells):
-            raise ValueError(f"Unknown 2D DGTD voltage gap {obj.gap!r}")
-        nodes = op.geometry_nodes[cells]
-        if op.geometry_order == 1:
-            nodes = Simplex(2, 2).nodes @ op.xyz[cells]
-        if triangle_locations(nodes, uv[None])[0][0] < 0:
-            raise ValueError("VoltageSource p1 must lie within its named 2D gap")
-    if op.pml_nodes[cells].any():
-        raise ValueError("A 2D DGTD voltage gap cannot enter a PML")
-    length = 1.0 if op.tm else float(np.ptp(op.geometry_nodes[cells, :, i]))
-    integrals = op.mass[cells].sum(axis=1)
-    scale = -length / integrals.sum()
-    indices = 3 * (cells[:, None] * op.n + np.arange(op.n)) + i
-    weights = scale * integrals
-    lift = np.broadcast_to(scale * op.inverse_mass[cells, None, i], weights.shape)
-    return (
-        cells,
-        length,
-        _row(indices, weights, op.size),
-        _row(indices, lift, op.size),
-        float(np.sum(weights * lift)),
-    )
+from .native_ports import _lift, _Lumped
+from .terminal import terminal_rows
 
 
 class VoltageTerminals:
@@ -156,8 +109,7 @@ class VoltageTerminals:
         times = np.arange(count) * self.dt
         for port in self.bound:
             port.write(h5, times)
-            h5[port.name].attrs.update(
-                Mode2D=self.op.mode.mode,
-                InvariantLength_m=1.0,
-                GapArea_m2=self.op.mass[port.elements].sum(),
-            )
+            attrs = h5[port.name].attrs
+            attrs.update(Mode2D=self.op.mode.mode, InvariantLength_m=1.0)
+            if "P2" not in port.geometry:
+                attrs["GapArea_m2"] = self.op.mass[port.elements].sum()

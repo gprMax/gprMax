@@ -856,7 +856,9 @@ and azimuth in degrees under ``actual_angles`` for each case.
 VoltageSource
 -------------
 
-The DG terminal measures voltage from the average axial electric field over its physical gap.
+Choose a named region, two endpoints or a single point as described in
+:ref:`dgtd-terminal-geometry`. The same rules apply to ``TransmissionLine``
+and ``NetworkTerminal`` in 3D. In 2D, only ``VoltageSource`` is available.
 
 .. list-table::
    :class: api-parameters
@@ -866,15 +868,21 @@ The DG terminal measures voltage from the average axial electric field over its 
    * - Argument
      - Default
      - Expected input
-   * - ``p1``, ``polarisation``
-     - Required
-     - Point inside the gap in global metres and electric-field direction (``x``, ``y`` or ``z``).
+   * - ``p1``
+     - Unless ``gap`` is set
+     - Point in global metres. Selects one element when used alone.
+   * - ``p2``
+     - ``None``
+     - Keyword-only second endpoint in metres. The segment must follow one axis. Omit in TM.
+   * - ``polarisation``
+     - Inferred for a segment
+     - Electric field direction (``x``, ``y`` or ``z``). Required for a point or named region.
    * - ``waveform_id``
      - Required
      - ID of a waveform declared for the region.
    * - ``gap``
      - ``None``
-     - Physical volume name in the Gmsh mesh. The named volume defines the gap average. With no name the tetrahedron containing ``p1`` defines it.
+     - Name of the physical mesh group. DGTD averages over this group and ignores both endpoints.
    * - ``start``, ``stop``
      - Both ``None``
      - Optional drive interval in seconds. Supply both, with ``0 <= start < stop``.
@@ -904,15 +912,21 @@ The DG line loads the gap with a matched semi-infinite line and records its inci
    * - Argument
      - Default
      - Expected input
-   * - ``p1``, ``polarisation``
-     - Required
-     - Point inside the gap in global metres and electric-field direction (``x``, ``y`` or ``z``).
+   * - ``p1``
+     - Unless ``gap`` is set
+     - Point in global metres. Selects one element when used alone.
+   * - ``p2``
+     - ``None``
+     - Keyword-only second endpoint in metres. The segment must follow one axis. Omit in TM.
+   * - ``polarisation``
+     - Inferred for a segment
+     - Electric field direction (``x``, ``y`` or ``z``). Required for a point or named region.
    * - ``waveform_id``
      - Required
      - ID of a waveform declared for the region.
    * - ``gap``
      - ``None``
-     - Physical volume name in the Gmsh mesh. The named volume defines the gap average. With no name the tetrahedron containing ``p1`` defines it.
+     - Name of the physical mesh group. DGTD averages over this group and ignores both endpoints.
    * - ``start``, ``stop``
      - Both ``None``
      - Optional drive interval in seconds. Supply both, with ``0 <= start < stop``.
@@ -924,7 +938,7 @@ Rational network loads
 ----------------------
 
 See :ref:`dgtd-network-feed` for a driven parallel RC circuit.
-DGTD averages the electric field over the gap to obtain the terminal voltage.
+The terminal voltage comes from the region average or the directed line integral.
 The network pole currents advance with the electromagnetic fields.
 Standalone AB3 uses the same interval prediction for the circuit and
 the fields. A subgrid solves the load and the material response at the
@@ -961,8 +975,8 @@ the full Nyquist spectrum retains the mesh validity mask.
      - ``id``
      - ``conductance=0`` in S, ``capacitance=0`` in F, ``poles=()`` in 1/s, ``residues=()`` in S/s, ``allow_active=False``. Supply explicit conjugate pairs for complex terms.
    * - ``NetworkTerminal``
-     - ``p1`` in m, ``polarisation``, ``network_id``, ``id``
-     - ``gap=None`` selects the tetrahedron containing the point. A physical volume name fixes the dimensions of the feed during mesh refinement.
+     - ``network_id``, ``id``, :ref:`placement <dgtd-terminal-geometry>`
+     - Use ``gap`` with ``polarisation``, ``p1`` with ``p2``, or ``p1`` with ``polarisation``. A named group overrides both points.
    * - ``NetworkExcitation``
      - ``terminal_id``, ``waveform_id``
      - ``start=None``, ``stop=None`` use the full run. Supply times in seconds for a gated drive.

@@ -597,7 +597,9 @@ def _prepare(spec, materials, children, *, cached_mesh=None, targets=None, pilot
             elif isinstance(
                 obj, (multi.VoltageSource, multi.TransmissionLine, multi.MagneticFrillSource, multi.NetworkTerminal)
             ):
-                points = (obj.point,)
+                from .terminal import terminal_bounds
+
+                points = terminal_bounds(op, obj)
             else:
                 continue
             if np.any(np.asarray(points) < lower - 1e-12) or np.any(

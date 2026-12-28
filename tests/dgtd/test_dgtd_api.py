@@ -625,8 +625,17 @@ def test_invalid_geometry_origin(origin):
 
 
 def _run_coupled(
-    tmp_path, drive, gpu=None, order=2, method="auto", precision="double", *,
-    interface_matching="none", host_courant=0.5, metal=None
+    tmp_path,
+    drive,
+    gpu=None,
+    order=2,
+    method="auto",
+    precision="double",
+    *,
+    interface_matching="none",
+    host_courant=0.5,
+    metal=None,
+    segment=False,
 ):
     geo = tmp_path / "dk.geo"
     geo.write_text(BOX.replace("36,36,36", "-6,-6,-6"))
@@ -656,11 +665,13 @@ def _run_coupled(
     waveform = g.Waveform(wave_type="sine", freq=2e9, amp=1, id="drive")
     native = drive != "host"
     (region if native else scene).add(waveform)
+    placement = dict(p1=(0.042,) * 3, polarisation="z")
+    if segment:
+        placement = dict(p1=(0.042, 0.042, 0.040), p2=(0.042, 0.042, 0.044))
     if drive in ("voltage", "hard"):
         region.add(
             g.VoltageSource(
-                p1=(0.042,) * 3,
-                polarisation="z",
+                **placement,
                 resistance=0 if drive == "hard" else 500,
                 waveform_id="drive",
                 id="feed",
@@ -668,11 +679,7 @@ def _run_coupled(
         )
         signal = "ports/feed/Vtotal"
     elif drive == "line":
-        region.add(
-            g.TransmissionLine(
-                p1=(0.042,) * 3, polarisation="z", resistance=500, waveform_id="drive"
-            )
-        )
+        region.add(g.TransmissionLine(**placement, resistance=500, waveform_id="drive"))
         signal = "tls/tl1/Vtotal"
     elif drive == "network":
         region.add(
@@ -684,7 +691,7 @@ def _run_coupled(
                 residues=(1e7, 1e7),
             )
         )
-        region.add(g.NetworkTerminal((0.042,) * 3, "z", "load", "feed"))
+        region.add(g.NetworkTerminal(**placement, network_id="load", id="feed"))
         region.add(g.NetworkExcitation("feed", "drive"))
         region.add(g.NetworkPort("feed", spectrum_limit="nyquist"))
         signal = "ports/feed/Vtotal"
@@ -736,6 +743,12 @@ def _run_coupled(
         assert group.attrs["order"] == order
         assert json.loads(group.attrs["mesh_sizing"])["preset"] == "coarse"
         received = group[signal][:]
+        if segment:
+            attrs = group[signal].parent.attrs
+            np.testing.assert_allclose(attrs["Position"], (0.042,) * 3)
+            np.testing.assert_allclose(attrs["P1"], placement["p1"])
+            np.testing.assert_allclose(attrs["P2"], placement["p2"])
+            assert attrs["GapLength"] == pytest.approx(0.004)
         transmitted = h5["rxs/rx1/Ez"][:]
         if metal:
             assert group.attrs["backend"] == "Metal"
@@ -765,6 +778,13 @@ def _run_coupled(
 @pytest.mark.parametrize("method", ["auto", "verlet"])
 def test_coupled_api(tmp_path, drive, method):
     _run_coupled(tmp_path, drive, method=method)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
+@pytest.mark.parametrize("drive", ["voltage", "hard", "line", "network"])
+def test_coupled_segment_with_local_time_stepping(tmp_path, drive):
+    _run_coupled(tmp_path, drive, segment=True)
 
 
 @pytest.mark.gpu
