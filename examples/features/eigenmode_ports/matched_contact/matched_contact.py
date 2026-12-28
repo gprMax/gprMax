@@ -34,6 +34,7 @@ def build_scene(domain, rear=0.003):
                 p2=(x, width, inf),
                 direction=direction,
                 modes=1,
+                anchors="auto",
                 matched=True,
             )
         )

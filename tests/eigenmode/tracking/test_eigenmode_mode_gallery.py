@@ -18,6 +18,23 @@ def _example(name):
     return module
 
 
+@pytest.mark.parametrize("material", ("copper", "dielectric"))
+def test_full_gallery_has_room_for_both_padding_checks(material):
+    gallery = _example("gallery")
+    widths = []
+    for level in ("fast", "full"):
+        scene = gallery.build_scene(f"{material}_rectangular", verification=level)
+        domain = next(obj for obj in scene.single_use_objects if isinstance(obj, gprMax.Domain))
+        port = next(obj for obj in scene.grid_objects if isinstance(obj, gprMax.EigenmodePort))
+        lower = np.asarray(port.kwargs["p1"][:2])
+        upper = np.asarray(port.kwargs["p2"][:2])
+        widths.append(upper - lower)
+        if level == "full":
+            assert np.all(lower > widths[-1] / 2)
+            assert np.all(np.asarray(domain.kwargs["p1"][:2]) - upper > widths[-1] / 2)
+    np.testing.assert_allclose(*widths)
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize('material', ('pec', 'copper', 'dielectric'))
 @pytest.mark.parametrize('shape', ('rectangular', 'square', 'cylindrical'))
@@ -59,6 +76,7 @@ def test_sixteen_undriven_tracked_modes(tmp_path, monkeypatch, material, shape):
     if shape == 'rectangular':
         record = _example('plot_results').plot_case(tmp_path/f'{case}.modes.h5')
         assert record['mode_count'] >= 16
+        assert sum(record['confinement_counts'].values()) == record['mode_count'] * record['anchor_count']
         assert all((tmp_path/name).is_file() for name in record['plots'])
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
+import h5py
 import matplotlib
 
 matplotlib.use("Agg")
@@ -55,6 +56,32 @@ def analytical_s21(frequency):
     return np.exp(-1j * beta * 0.012)
 
 
+def plot_anchors(axis, s21):
+    """Show how the automatic modal solves bracket the measurement bins near cutoff."""
+    with h5py.File(ROOT / "near_cutoff.h5") as result:
+        tracking = result["eigenmode_ports/port1/mode_tracking"]
+        initial = tracking["requested_frequencies"][:]
+        added = tracking["adaptive_frequencies"][:]
+    axis.set_xlim(24.2, 25.8)
+    axis.set_ylim(-0.6, 2.6)
+    axis.set_yticks([2, 1, 0], ["Initial anchors", "Added solves", "DFT bins"])
+    axis.tick_params(axis="y", length=0)
+    for row, values, colour in ((2, initial, "#bd590e"), (1, added, "#157657")):
+        axis.plot(values * 1e-9, np.full_like(values, row), "|", color=colour, ms=14, mew=2)
+    for mask, marker, label in (
+        (s21["coefficient_valid"] & ~s21["power_wave_valid"], "o", "Coefficient only"),
+        (s21["coefficient_valid"] & s21["power_wave_valid"], "s", "Valid power wave"),
+    ):
+        frequency = s21["frequency"][mask] * 1e-9
+        axis.plot(
+            frequency, np.zeros_like(frequency), marker, color="#1f6f9e",
+            fillstyle="none" if marker == "o" else "full", label=label,
+        )
+    axis.legend(loc="upper right", ncols=2, fontsize="small")
+    axis.set_title("Port 1 modal solves and transmission samples near cutoff")
+    axis.set_xlabel("Frequency (GHz)")
+
+
 def main():
     s11 = series(1)
     s21 = series(2)
@@ -65,24 +92,25 @@ def main():
         s21_db = 20 * np.log10(np.abs(s21["value"]))
         theory_db = 20 * np.log10(np.abs(theory))
 
-    figure, (magnitude_axis, phase_axis) = plt.subplots(
-        2, 1, figsize=(9, 8), sharex=True, constrained_layout=True
+    figure, (magnitude_axis, phase_axis, anchor_axis) = plt.subplots(
+        3, 1, figsize=(9, 9), height_ratios=[3, 2.4, 1.6], constrained_layout=True
     )
     for axis in (magnitude_axis, phase_axis):
-        axis.axvspan(frequency_ghz[0], CUTOFF * 1e-9, color="0.9")
+        axis.set_xlim(frequency_ghz[0], frequency_ghz[-1])
+    plot_anchors(anchor_axis, s21)
+    for axis in (magnitude_axis, phase_axis, anchor_axis):
+        axis.axvspan(axis.get_xlim()[0], CUTOFF * 1e-9, color="0.9")
         axis.axvline(CUTOFF * 1e-9, color="0.3", linestyle="--")
         axis.grid(True, alpha=0.3)
     for label, values, valid in (
-        ("S11 generalized coefficient", s11_db, s11["coefficient_valid"]),
-        ("S21 generalized coefficient", s21_db, s21["coefficient_valid"]),
+        ("S11", s11_db, s11["coefficient_valid"]),
+        ("S21", s21_db, s21["coefficient_valid"]),
     ):
-        magnitude_axis.plot(frequency_ghz[valid], values[valid], label=label)
+        magnitude_axis.plot(frequency_ghz, np.where(valid, values, np.nan), label=label)
     magnitude_axis.plot(frequency_ghz, theory_db, "k:", label="Analytical TE10 S21")
     magnitude_axis.set_ylabel("Magnitude (dB)")
-    magnitude_axis.legend()
-    magnitude_axis.set_title(
-        "Below cutoff, a generalized coefficient exists but no real-power wave does"
-    )
+    magnitude_axis.legend(ncols=3)
+    magnitude_axis.set_title("Reflection and transmission between matched ports 12 mm apart")
 
     valid = s21["coefficient_valid"]
     phase_axis.plot(
@@ -99,12 +127,11 @@ def main():
     phase_axis.set_ylabel("Unwrapped phase (degrees)")
     phase_axis.legend()
     figure.savefig(OUTPUT, dpi=180)
+    plt.close(figure)
     print(f"Wrote {OUTPUT}")
-    print(
-        "Below cutoff:", int(np.count_nonzero(s21["coefficient_valid"] &
-                                               ~s21["power_wave_valid"])),
-        "coefficient-valid bins are not power-wave-valid."
-    )
+    print(f"{np.count_nonzero(s21['frequency'] < CUTOFF)} bins below the analytical TE10 cutoff")
+    print(f"{np.count_nonzero(valid)} valid S21 coefficients")
+    print(f"{np.count_nonzero(valid & s21['power_wave_valid'])} valid S21 power waves")
 
 
 if __name__ == "__main__":

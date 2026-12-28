@@ -12,8 +12,9 @@ First run
 
 Install this branch of gprMax and run the command from the directory
 containing ``examples/``. You can use a copy of the full ``examples/``
-tree. The cases share a plotting module, and case 10 uses frequency anchors
-from the port examples.
+tree. The cases share a plotting module. These undriven cross-sections
+use prescribed frequencies for comparing field patterns. The driven
+port examples use automatic anchors and matched terminations.
 
 .. code-block:: console
 
@@ -48,7 +49,12 @@ about 0.986 to 0.988 over the band.
 
 Choose a fresh ``--output`` directory for each run. Cases 1–9 default to
 16 modes and 0.25 mm spacing. Use ``--profiles`` for plots at every anchor
-or ``--verification full`` for additional checks.
+or ``--verification full`` for additional checks. Full verification leaves
+room around the original aperture for wider copper and dielectric
+windows. Check ``confinement_counts`` and ``reason_counts`` in each new
+manifest. The copper solver can compare windows but cannot automatically
+refine surface-impedance rows. Repeat with a finer ``--spacing-mm`` to
+test mesh sensitivity.
 
 Compare guides
 --------------

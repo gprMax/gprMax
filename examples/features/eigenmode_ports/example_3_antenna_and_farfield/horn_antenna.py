@@ -59,7 +59,8 @@ def build_scene():
             plate((x, y0, z0 - 2), (x, y1, z0))
             plate((x, y0, z1), (x, y1, z1 + 2))
 
-    # Launch the fundamental TE10-like mode of the rectangular feed.
+    # Include every far-field frequency in the measured port band. The matched
+    # feed tracks TE10 on its own automatic anchors with midpoint refinement.
     scene.add(
         gprMax.EigenmodeBand(
             id="eigenmode_band",

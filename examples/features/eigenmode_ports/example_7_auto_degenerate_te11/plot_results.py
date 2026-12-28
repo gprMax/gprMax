@@ -44,7 +44,9 @@ def plot_results(stem):
         ex = receiver["Ex"][...]
         ey = receiver["Ey"][...]
         time_ns = np.arange(ex.size) * float(output.attrs["dt"]) * 1e9
-        tracking = output["eigenmode_ports/port1/mode_tracking"]
+        tracking = port["mode_tracking"]
+        initial = tracking["requested_frequencies"].size
+        added = tracking["adaptive_frequencies"].size
         detected = tracking.attrs.get("AutomaticDegenerateGroups", "")
         if isinstance(detected, bytes):
             detected = detected.decode()
@@ -61,8 +63,8 @@ def plot_results(stem):
     axes[0].set(
         title="Tracked reflection and transmission",
         xlabel="Frequency (GHz)",
-        ylabel=f"Magnitude (dB; floor {PLOT_FLOOR_DB:g} dB)",
-        ylim=(PLOT_FLOOR_DB, 5),
+        ylabel=f"Magnitude (dB, floor {PLOT_FLOOR_DB:g} dB)",
+        ylim=(PLOT_FLOOR_DB - 4, 5),
     )
     axes[1].plot(time_ns, ex, label="Ex")
     axes[1].plot(time_ns, ey, label="Ey", linestyle="--")
@@ -73,10 +75,11 @@ def plot_results(stem):
     )
     for axis in axes:
         axis.grid(True, alpha=0.3)
-        axis.legend()
+    axes[0].legend(loc="upper right", bbox_to_anchor=(1, 0.91), fontsize=9)
+    axes[1].legend()
     figure.suptitle(
-        f"Automatic circular TE11: launched mode {launched_mode} "
-        f"({MODE_LABELS[launched_mode]}); detected group {detected or 'unreported'}"
+        f"Circular TE11  ·  mode {launched_mode} ({MODE_LABELS[launched_mode]})"
+        f"  ·  detected pair {detected or 'unreported'}  ·  {initial} initial + {added} added anchors"
     )
     path = stem.with_name(stem.name + "_results.png")
     figure.savefig(path, dpi=180)

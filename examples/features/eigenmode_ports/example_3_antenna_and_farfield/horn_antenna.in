@@ -102,7 +102,8 @@
 #box: 0.075 0.016 0.012 0.080 0.074 0.013 pec
 #box: 0.075 0.016 0.057 0.080 0.074 0.058 pec
 
-## Launch the fundamental TE10-like mode of the rectangular feed.
+## Include every far-field frequency in the measured port band. The matched
+## feed tracks TE10 on its own automatic anchors with midpoint refinement.
 #eigenmode_band: eigenmode_band 8e9 12e9 101 8e9 8.5e9 9e9 9.5e9 10e9 10.5e9 11e9 11.5e9 12e9
 #eigenmode_port: 1 0.012 0.033 0.029 0.012 0.057 0.041 + 1 auto matched=true
 #eigenmode_excitation: 1 1 auto

@@ -45,7 +45,7 @@ def build_scene():
                 p2=(0.018, y1, 0.042),
                 direction="+",
                 modes=(1,),
-                anchors=(10e9,),
+                anchors="auto",
                 matched=True,
             )
         )

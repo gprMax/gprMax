@@ -41,7 +41,7 @@ def crossing_frequency(frequencies, neff):
         return float(frequencies[exact[0]])
     changes = np.flatnonzero(difference[:-1] * difference[1:] < 0)
     if not changes.size:
-        return float(frequencies[np.argmin(np.abs(difference))])
+        raise ValueError("The retained anchors do not bracket a crossing")
     index = int(changes[0])
     fraction = difference[index] / (difference[index] - difference[index + 1])
     return float(frequencies[index] + fraction * (frequencies[index + 1] - frequencies[index]))
@@ -54,6 +54,9 @@ def plot_results(stem):
     with h5py.File(stem.with_suffix(".h5")) as output:
         port = output["eigenmode_ports/port1"]
         launched_mode = int(port.attrs["ExcitationModes"][0])
+        tracking = port["mode_tracking"]
+        initial = tracking["requested_frequencies"].size
+        added = tracking["adaptive_frequencies"].size
         receiver = output["rxs/rx1"]
         ex = np.asarray(receiver["Ex"][...])
         ey = np.asarray(receiver["Ey"][...])
@@ -81,8 +84,8 @@ def plot_results(stem):
     axes[0].set(
         title="Reflection and transmission through the crossing",
         xlabel="Frequency (GHz)",
-        ylabel=f"Magnitude (dB; floor {PLOT_FLOOR_DB:g} dB)",
-        ylim=(PLOT_FLOOR_DB, 5),
+        ylabel=f"Magnitude (dB, floor {PLOT_FLOOR_DB:g} dB)",
+        ylim=(PLOT_FLOOR_DB - 4, 5),
     )
 
     scale = max(float(np.max(np.abs(ex))), float(np.max(np.abs(ey))), np.finfo(float).tiny)
@@ -96,8 +99,12 @@ def plot_results(stem):
     )
     for axis in axes:
         axis.grid(True, alpha=0.3)
-        axis.legend()
-    figure.suptitle(f"Square anisotropic guide crossing: launched tracked mode {launched_mode}")
+    axes[0].legend(loc="upper right", bbox_to_anchor=(1, 0.91), fontsize=9)
+    axes[1].legend()
+    figure.suptitle(
+        f"Square anisotropic guide  ·  mode {launched_mode} ({MODE_LABELS[launched_mode]})"
+        f"  ·  {initial} initial + {added} added anchors"
+    )
     path = stem.with_name(stem.name + "_results.png")
     figure.savefig(path, dpi=180)
     plt.close(figure)

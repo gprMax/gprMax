@@ -7,33 +7,9 @@ polarization while the two phase-index curves cross.
 import argparse
 from pathlib import Path
 
-import sys
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 import gprMax
 
 EXAMPLE_DIR = Path(__file__).resolve().parent
-ANCHORS = (
-    12.8e9,
-    12.9e9,
-    13.0e9,
-    13.1e9,
-    13.2e9,
-    13.3e9,
-    13.4e9,
-    13.5e9,
-    13.6e9,
-    13.8e9,
-    14.0e9,
-    14.15e9,
-    14.3e9,
-    14.6e9,
-    14.9e9,
-    15.2e9,
-    15.5e9,
-    15.8e9,
-    16.1e9,
-)
 
 
 def build_scene(mode=3):
@@ -47,18 +23,21 @@ def build_scene(mode=3):
     scene.add(gprMax.Discretisation(p1=(0.001, 0.001, 0.001)))
     scene.add(gprMax.TimeWindow(time=20e-9))
     scene.add(gprMax.OMPThreads(n=1))
-    scene.add(gprMax.PMLThickness(thickness=(0, 0, 16, 0, 0, 16)))
+    scene.add(gprMax.PMLThickness(thickness=(0, 0, 8, 0, 0, 8)))
     scene.add(gprMax.Material(er=2.25, se=0, mr=1, sm=0, id="epsilon_x"))
     scene.add(gprMax.Material(er=1, se=0, mr=1, sm=0, id="epsilon_y"))
     scene.add(gprMax.Material(er=1, se=0, mr=1, sm=0, id="epsilon_z"))
 
+    # The anisotropic fill and the PEC walls end at the matched port planes.
+    # Leave air behind both planes, all the way through the main-grid PMLs.
+    z1, z2 = 0.028, 0.080
     # Square 16 x 16 mm bore, eps_r = diag(2.25, 1, 1).
-    # The refined reference anchor at 14.45 GHz lies just above the
+    # The automatic band-centre anchor at 14.45 GHz lies just above the
     # crossing. It assigns mode 3 to TE02 (Ex) and mode 4 to TE10 (Ey).
     scene.add(
         gprMax.Box(
-            p1=(0.002, 0.002, 0),
-            p2=(0.018, 0.018, 0.096),
+            p1=(0.002, 0.002, z1),
+            p2=(0.018, 0.018, z2),
             material_ids=("epsilon_x", "epsilon_y", "epsilon_z"),
             averaging="n",
         )
@@ -72,8 +51,9 @@ def build_scene(mode=3):
         (0.002, 0, 0.018, 0.002),
         (0.002, 0.018, 0.018, 0.020),
     ):
-        scene.add(gprMax.Box(p1=(x0, y0, 0), p2=(x1, y1, 0.096), material_id="pec"))
+        scene.add(gprMax.Box(p1=(x0, y0, z1), p2=(x1, y1, z2), material_id="pec"))
 
+    # Keep the lower spectral guard above the TE02 cutoff.
     scene.add(
         gprMax.EigenmodeBand(
             id="crossing",
@@ -83,10 +63,8 @@ def build_scene(mode=3):
             transition=0.3e9,
         )
     )
-    # Denser low-frequency anchors resolve the rapid impedance change of the
-    # TE02 branch near cutoff. Tracking identity alone does not control the
-    # interpolation error of a broadband source or modal measurement.
-    for port, z, direction in ((1, 0.028, "+"), (2, 0.080, "-")):
+    # Use automatic tracking and midpoint refinement on both matched ports.
+    for port, z, direction in ((1, z1, "+"), (2, z2, "-")):
         scene.add(
             gprMax.EigenmodePort(
                 port=port,
@@ -94,8 +72,8 @@ def build_scene(mode=3):
                 p2=(0.019, 0.019, z),
                 direction=direction,
                 modes=(3, 4),
-                anchors=ANCHORS,
-                verification="fast",
+                anchors="auto",
+                matched=True,
                 plot_fields=True,
             )
         )

@@ -12,6 +12,19 @@ from gprMax.grid.fdtd_grid import FDTDGrid
 from gprMax.sources import EigenmodeSource
 
 
+def _check_refined_anchors(port, *, explicit=None):
+    tracking = port["mode_tracking"]
+    assert tracking.attrs["Tracking"] == "auto" and tracking.attrs["MidpointRefinementEnabled"]
+    requested = tracking["requested_frequencies"][:]
+    added = tracking["adaptive_frequencies"][:]
+    if explicit is None:
+        assert port.attrs["RequestedAnchorPolicy"] == "auto"
+        assert added.size > 0
+    else:
+        np.testing.assert_array_equal(requested, explicit)
+    np.testing.assert_array_equal(port.attrs["AnchorFrequencies"], np.union1d(requested, added))
+
+
 @pytest.mark.integration
 @pytest.mark.slow
 @pytest.mark.parametrize(
@@ -122,14 +135,10 @@ def test_tracking_example_straight_guide(tmp_path, monkeypatch, guide, mode, rec
         for port in (source, destination):
             assert np.all(port["power_wave_valid_S"])
             diagnostics = port["mode_tracking"]
-            assert diagnostics.attrs["Tracking"] == "auto"
             assert np.all(diagnostics["numerical_valid"])
             assert diagnostics["unresolved_interval_modes"].size == 0
-            np.testing.assert_array_equal(diagnostics["requested_frequencies"], module.ANCHORS)
-            inserted = diagnostics["adaptive_frequencies"][:]
-            np.testing.assert_array_equal(
-                port.attrs["AnchorFrequencies"], np.union1d(module.ANCHORS, inserted)
-            )
+            # The independent crossing regression retains an explicit anchor grid.
+            _check_refined_anchors(port, explicit=module.ANCHORS if guide == "crossing" else None)
             residuals = diagnostics["midpoint_residuals"][:]
             assert np.all(residuals <= diagnostics["midpoint_tolerances"][:])
         reflection_db = 20 * np.log10(np.abs(source["S"][mode - 1]))
@@ -172,6 +181,7 @@ def test_square_anisotropic_crossing_simulation(tmp_path, monkeypatch, mode, rec
     with h5py.File(tmp_path/'guide.h5') as output:
         source, receiver = [output[f'eigenmode_ports/port{p}'] for p in (1, 2)]
         for port in (source, receiver):
+            _check_refined_anchors(port)
             assert np.all(port['power_wave_valid_S'][:])
             assert np.all(np.isfinite(port['S'][:]))
             assert np.all(port['mode_tracking/numerical_valid'][:])
@@ -181,7 +191,7 @@ def test_square_anisotropic_crossing_simulation(tmp_path, monkeypatch, mode, rec
             candidates = port['mode_tracking/candidate_indices'][:]
             assert candidates[0, 2] != candidates[-1, 2]
         local_mode = mode-3
-        # Midpoint refinement sets the reference just above the crossing.
+        # The automatic initial grid includes the band centre just above the crossing.
         # Verify physical channel labels against the independent probe.
         reference = source['mode_tracking'].attrs['ReferenceAnchorIndex']
         assert source.attrs['AnchorFrequencies'][reference] == pytest.approx(14.45e9)
@@ -211,6 +221,19 @@ def test_circular_hash_models_preserve_pec_wall_samples(tmp_path, monkeypatch, m
         pass
 
     def audit(grid):
+        if model.startswith("examples/"):
+            assert grid._matched_apertures == {1, 2}
+            ports = [grid.eigenmodeportdefs[i] for i in (1, 2)]
+            for port in ports:
+                assert port.anchors == "auto" and port.tracking == "auto"
+                assert port.tracking_config.midpoint_refinement
+            # Check that the hash model also ends the PEC block exactly at both planes.
+            lo, hi = (round(port.p1[2] / grid.dz) for port in ports)
+            pml = grid.pmls["thickness"]
+            assert pml["z0"] < lo < hi < grid.nz - pml["zmax"]
+            air = next(m.numID for m in grid.materials if m.ID == "free_space")
+            occupied = np.any(grid.solid != air, axis=(0, 1))
+            np.testing.assert_array_equal(np.flatnonzero(occupied), np.arange(lo, hi))
         # Matched feeds already resolved their planes before building the
         # one-sided stencil. Ordinary apertures still need resolving here.
         grid._resolve_eigenmode_planes()

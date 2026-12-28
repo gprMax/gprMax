@@ -58,6 +58,24 @@ absorber. It also places the launch plane inside the driven guide.
    have their own storage. The air beyond the slab ends on the main grid
    stays in place.
 
+.. figure:: ../../images_shared/straight_waveguide_field_propagation.png
+   :alt: Three receiver traces and twelve Ez field snapshots show the broadband pulse crossing the guide between matched ports.
+   :width: 100%
+
+   **Field propagation.** The pulse reaches the receivers at x = 110, 170 and 230 mm in turn.
+   The snapshots from :ref:`Example 1 <eigenmode-port-straight>` show
+   the full main grid. The orange and green lines
+   mark the slab ends. The pulse exits into the matched guide at port 2.
+
+.. figure:: ../../images_shared/straight_waveguide_sparameters.png
+   :alt: Mode-1 transmission stays near zero decibels across 4 to 6 GHz. Below the curves, markers show initial anchors, added anchors and measurement frequencies.
+   :width: 85%
+
+   **Measured S-parameters.** Mode 1 transmits through the uniform guide. The strongest reflection
+   was −94.72 dB. The two mode-2 traces range from about −168 to −143 dB.
+   At these levels numerical noise can dominate. The lower panel shows
+   how the 40 modal solves at port 1 relate to the 21 measured frequencies.
+
 The port planes replace the two open ends with matched continuations.
 The measured S11 therefore tests the match of the uniform guide. To
 measure reflection from a physical dielectric end in air, leave that
@@ -116,9 +134,9 @@ modal fields. Automatic tracking follows each mode as frequency changes
 and refines intervals where the interpolated fields need more accuracy.
 The monitor still reports the 21 frequencies set by ``EigenmodeBand``.
 With ``matched=True``, the pulse starts inside the first auxiliary guide
-and the transmitted wave leaves through the second. See
-:ref:`Example 1 <eigenmode-port-straight>` for field snapshots, the
-S-parameter plot and the complete model.
+and the transmitted wave leaves through the second. To reproduce
+the figures above, run :ref:`Example 1 <eigenmode-port-straight>`,
+which also saves the receiver traces and snapshots.
 
 To measure the reverse direction, change the excitation to port 2 and
 save under another name. The new source supplies the second column of
@@ -252,9 +270,12 @@ warn about interpolation errors, pass
 ``tracking_config={"midpoint_refinement": False}``. See
 :ref:`tracking limits <eigenmode-tracking-controls>` for the extra solve budget.
 
-Use explicit anchors where the modal fields or impedance change rapidly,
-especially near cutoff, as in Example 6. Inspect neighbouring profiles and,
-with automatic tracking, the :ref:`midpoint Maxwell residual
+With automatic anchors and midpoint refinement, the tracker also bisects
+intervals where a tracked mode changes between evanescent and propagating
+while a measurement bin still lies inside the interval. See
+:ref:`Example 6 <eigenmode-port-cutoff>`. Explicit anchors remain useful
+for targeting a particular frequency. Inspect neighbouring profiles and
+the :ref:`midpoint Maxwell residual
 <tracking-midpoint-theory>`. The overlap tests continuity at the anchors.
 The residual tests how well the interpolated fields satisfy Maxwell's
 equations between them. Refine the spacing and compare the resulting
@@ -1393,7 +1414,16 @@ Examples 1–6 write beside the script by default. Keep that location
 for their no-argument plotters. ``--output PATH`` changes the output
 stem and ``--gpu N`` selects a CUDA device. Modal setup runs on the
 host. The reported CPU runs use single precision for examples 1–6 and
-double precision for examples 7–8. All eight use automatic tracking.
+double precision for examples 7–8.
+
+All eight models use **matched ports and automatic anchors**. Set
+``matched=True`` on both driven and passive ports. With ``anchors="auto"``,
+gprMax selects the initial solve frequencies. Automatic mode tracking
+and midpoint refinement are on by default. The tracker can add modal
+solves while keeping the requested measurement frequencies fixed.
+Each physical feed stops at its port plane. Leave air between the end
+of the feed and the main-grid PML. The matched guide has its own PML.
+
 Check convergence with mesh spacing and recording time before relying
 on a small reflected signal.
 
@@ -1405,7 +1435,8 @@ Example 1: a broadband pulse between matched ports
 This version of the :ref:`first two-port model <eigenmode-first-model>`
 adds three point receivers and twelve field snapshots. The two matched
 ports at x = 30 and 270 mm provide the modal measurements. The receivers
-and snapshots show where the pulse travels.
+and snapshots produce the field plot alongside the matched-port diagrams
+in the :ref:`first two-port model <eigenmode-first-model>`.
 
 ``Snapshot(..., fileext=".h5")`` requests the HDF5 field arrays consumed by
 the plotter. Set the extension explicitly in the Python API; the snapshot
@@ -1427,23 +1458,6 @@ The confinement warning for mode 2 applied only to guard frequencies
 below 3.8 GHz. All 21 frequencies in the 4–6 GHz band passed the
 power-wave checks for both modes.
 
-.. figure:: ../../images_shared/straight_waveguide_sparameters.png
-   :alt: Mode-1 transmission stays near zero decibels across 4 to 6 GHz. Below the curves, markers show initial anchors, added anchors and measurement frequencies.
-   :width: 85%
-
-   Mode 1 transmits through the uniform guide. The strongest reflection
-   was −94.72 dB. The two mode-2 traces range from about −168 to −143 dB.
-   At these levels numerical noise can dominate. The lower panel shows
-   how the 40 modal solves at port 1 relate to the 21 measured frequencies.
-
-.. figure:: ../../images_shared/straight_waveguide_field_propagation.png
-   :alt: Three receiver traces and twelve Ez field snapshots show the broadband pulse crossing the guide between matched ports.
-   :width: 100%
-
-   The pulse reaches the receivers at x = 110, 170 and 230 mm in turn.
-   The snapshots show the full main grid. The orange and green lines
-   mark the slab ends. The pulse exits into the matched guide at port 2.
-
 Try ``mode=2`` in the excitation, or refine the mesh and compare S11/S21.
 Temporarily requesting ``modes=(1, 2, 3, 4)`` exposes artificial aperture box
 modes in this geometry. Inspect their boundary interaction and sensitivity to
@@ -1454,9 +1468,12 @@ aperture size before including additional modes in an analysis.
 Example 2: a curved waveguide
 -----------------------------
 
-Two cylindrical sectors form a tight 90-degree bend. This example measures
-4--8 GHz with 81 DFT bins. Port 2 has equal y coordinates and points in the
-negative y direction, into the bend; it monitors the same two guided modes.
+Two cylindrical sectors form a tight 90-degree bend in a dielectric slab.
+The matched ports sit at the slab ends. Port 1 at x = 20 mm launches a
+broadband pulse along +x. Port 2 at y = 165 mm faces the bend along −y.
+Both apertures include 35 mm of air on each side of the core. The slab
+ends at the port planes, leaving 15 mm of air before the main-grid PMLs.
+Each port monitors two modes at 81 frequencies from 4 to 8 GHz.
 
 :download:`Complete Python model <../../examples/features/eigenmode_ports/example_2_curved_waveguide/curved_waveguide.py>`
 
@@ -1466,13 +1483,18 @@ negative y direction, into the bend; it monitors the same two guided modes.
    python -m examples.features.eigenmode_ports.example_2_curved_waveguide.curved_waveguide
    python -m examples.features.eigenmode_ports.example_2_curved_waveguide.plot_results
 
-``curved_waveguide_sparameters.png`` shows reflection and conversion into the
-second output mode. The reference run used 15 initial anchors and 47 added
-by refinement at each port. The largest mode-2 transmission magnitude was
-−2.63 dB. At 5 GHz transmission was −6.03 dB in mode 1 and −2.93 dB in
-mode 2. The bend transfers more power into mode 2 at that frequency.
+With ``anchors="auto"`` and automatic tracking, each port started with 15
+anchors. Midpoint refinement added 41. The confinement warnings applied
+only to guard frequencies below 3.85 GHz. Both modes passed the power-wave
+checks at all 81 measurement frequencies.
 
-Follow the pulse around the bend in ``curved_waveguide_field_propagation.png``.
+``curved_waveguide_sparameters.png`` shows reflection and conversion into the
+second output mode. Mode-2 transmission peaked at −2.63 dB near 4.5 GHz.
+At 5 GHz transmission was −6.05 dB in mode 1 and −2.92 dB in mode 2.
+The bend transfers more power into mode 2 at that frequency.
+
+In ``curved_waveguide_field_propagation.png``, follow the pulse around the
+bend from port 1 (orange) to port 2 (green).
 Compare with the straight guide over their shared 4–6 GHz range. Increase
 the bend radius and inspect how reflection and conversion change. If modal
 profiles exchange character with frequency, check how the tracker matched
@@ -1484,19 +1506,22 @@ Example 3: a pyramidal horn antenna
 -----------------------------------
 
 The hollow rectangular feed expands through nine staircased PEC sections.
-An internal port with ``matched=True`` launches the fundamental TE10-like
-mode over 8–12 GHz.
+Its rear edge coincides with the matched port at x = 12 mm, leaving
+4 mm of air before the main grid's PML. The port launches the fundamental
+TE10-like mode over 8–12 GHz.
 
 :download:`Complete Python model <../../examples/features/eigenmode_ports/example_3_antenna_and_farfield/horn_antenna.py>`
 
-The 101-point band has 40 MHz spacing. ``frequencies`` adds four off-grid
-half-GHz bins after deduplication, giving 105 modal frequencies. The NTFF
-transform uses just nine of those bins. With ``anchors="auto"``, the
-reference run started with 10 anchors covering the significant pulse
-spectrum. Refinement added 15. The two guards near 4.94 and 6.06 GHz
-were below cutoff. The monitor kept those fields as generalized
-references, while one-watt source synthesis used the 23 propagating
-anchors. All 105 measurement frequencies passed the power-wave checks.
+The 101-point band has 40 MHz spacing. The NTFF transform needs nine
+frequencies at 0.5 GHz intervals. Four fall between the uniform bins,
+so ``frequencies`` brings the measurement count to 105.
+
+With ``anchors="auto"``, the port tracks the mode across the pulse
+spectrum. In the reference run midpoint refinement added 15 solves
+to the 10 initial anchors. The guards near 4.94 and 6.06 GHz were below
+cutoff. The monitor kept their fields as generalized references, while
+one-watt source synthesis used the 23 propagating anchors. All 105
+measurement frequencies passed the coefficient and power-wave checks.
 
 .. code-block:: console
 
@@ -1517,7 +1542,7 @@ and PML. KSIR requires all six physical faces. Use a rectangular transform
 window and include each physical port, including passive ports, in
 ``NTFFAntennaPorts``.
 
-Directivity describes the radiation pattern; gain includes radiation
+Directivity describes the radiation pattern. Gain includes radiation
 efficiency, and realized gain also includes feed mismatch. The closed surface
 is possible because the region behind the physical feed is homogeneous air.
 Refine the mesh and vary the NTFF surface, feed length, auxiliary PML, and
@@ -1535,8 +1560,12 @@ time window before using the values quantitatively.
 Example 4: the complete dominant-mode S matrix
 ----------------------------------------------
 
-A microstrip with a central 2 mm series gap provides nontrivial reflection
-and transmission. One dominant quasi-TEM mode is monitored at each port.
+A shielded microstrip has a central 2 mm series gap. The PEC ground,
+side walls and lid form a 12 mm wide shield around the 4 mm strip. The
+two matched ports at x = 16 and 80 mm face the gap and monitor the
+dominant quasi-TEM mode. The strip, substrate and shield stop at the port
+planes, leaving 8 mm of air before each main-grid PML. Each port has its
+own terminated auxiliary guide.
 ``build_scene()`` returns both the scene and its two-case ``EigenmodeStudy``.
 The cases change the same excitation object between ports 1 and 2.
 
@@ -1548,17 +1577,20 @@ The cases change the same excitation object between ports 1 and 2.
    python -m examples.features.eigenmode_ports.example_4_complete_s_matrix.plot_results
 
 The aggregate ``complete_s_matrix_study.h5`` contains the 2 by 2 matrix at
-101 frequencies from 4 to 8 GHz. Each port used 15 initial anchors plus
-three from refinement in the reference run. The second FDTD case reuses
-the first build's geometry and modal basis. The solver retains all measured incident waves,
+101 frequencies from 4 to 8 GHz. With ``anchors="auto"`` and automatic
+tracking, midpoint refinement added five anchors to the initial 15 at each
+port. The second FDTD case reuses the first build's geometry and modal
+basis. The solver retains all measured incident waves,
 including those at nominally passive channels, and solves ``B = S A``.
 Incomplete or ill-conditioned incident bases invalidate the affected matrix
 bins while retaining the measured matrices and diagnostics.
 
 ``complete_s_matrix.png`` plots magnitude and phase for all four entries.
 All 101 frequencies passed the power-wave checks. At 6 GHz, S11 was
-−0.91 dB and S21 was −9.88 dB. The stored complex values agreed exactly
-for both S21 and S12 and for S11 and S22 on this symmetric grid.
+−0.23 dB and S21 was −12.79 dB. The stored complex values agreed exactly
+for both S21 and S12 and for S11 and S22 on this symmetric grid. As a
+power check, sum the squared magnitudes down each column. In the reference
+run both sums stayed within 0.000032 of one across the band.
 To resume an interrupted study, pass
 ``--restart 2`` with the same output stem and an existing compatible aggregate.
 
@@ -1567,12 +1599,14 @@ To resume an interrupted study, pass
 Example 5: a phased array and active S-parameters
 -------------------------------------------------
 
-Four open apertures with matched feeds lie 18 mm apart along y. All four
-channels are driven in one run, with equal amplitudes and a constant -108
-degree progressive phase. Each port uses a single 10 GHz modal anchor.
-With only one anchor the tracker has no intervals to refine. The array
-therefore uses a fixed profile across the band. To check sensitivity to
-the launch profile, repeat with ``anchors="auto"`` on all four ports.
+Four open apertures lie 18 mm apart along y. Their metal guides begin
+at the matched planes at x = 18 mm, with 10 mm of air between the guide
+ends and the main grid's PML. All four channels are driven in one run
+with equal amplitudes and a phase step of −108°. Each port uses
+``anchors="auto"`` to track its fundamental mode.
+Midpoint refinement added 15 solves to each port's 10 initial anchors.
+Two low-frequency guards fell below cutoff, leaving 23 propagating
+anchors per feed.
 
 :download:`Complete Python model <../../examples/features/eigenmode_ports/example_5_phased_array/phased_array.py>`
 
@@ -1590,30 +1624,39 @@ from an internal full-sphere quadrature, even though only the cut is saved.
 ``phased_array_active_sparameters.csv`` and HDF5 ``active_S`` describe this
 coherent array state. Active reflection at channel q is its outgoing wave
 divided by its measured incident wave, so it depends on all drive weights.
-At 10 GHz the reference run gave active reflection magnitudes of −5.92,
-−8.81, −9.43 and −13.19 dB for ports 1 through 4. Use separate study
-cases to recover independent columns of the S matrix.
+All 52 active coefficients passed the power-wave checks. At 10 GHz
+the active reflection magnitudes were −5.93, −8.80, −9.44 and −13.18 dB
+for ports 1 through 4. Use separate study cases to recover independent
+columns of the S matrix.
 
 The array-factor target is approximately 30 degrees from +x toward +y at
 10 GHz. On the one-degree angular grid the simulated beam peaked at
-35°, 32°, 28°, 25° and 23° for 8, 9, 10, 11 and 12 GHz, respectively.
+36°, 32°, 28°, 25° and 23° for 8, 9, 10, 11 and 12 GHz, respectively.
 A fixed phase increment produces beam squint. Aperture patterns, mutual
-coupling and the grid can also shift the simulated peak. Try true delays through ``delay_s`` and compare the
-frequency dependence. Keep each delayed pulse within the recording window.
+coupling and the grid can also shift the simulated peak. Try true delays
+through ``delay_s`` and compare the frequency dependence. Keep each delayed
+pulse within the recording window.
 
 .. _eigenmode-port-cutoff:
 
 Example 6: near and below cutoff
 --------------------------------
 
-The 6 mm wide air-filled rectangular guide has analytical TE10 cutoff near
-24.9827 GHz. Seven of its 100 requested DFT points lie below cutoff.
-Explicit anchors sample every below-cutoff bin, the first nine propagating
-bins, and more widely spaced points thereafter. Additional candidates cover
-the automatic pulse's transition spectrum. In the CPU run, automatic
-midpoint refinement added 17 candidates to the initial 38 on each port.
-The 55 candidate frequencies include 46 propagating anchors. These extra
-solves refine the modal interpolation while the DFT still samples 100 points.
+Two matched ports face each other across 12 mm of air-filled rectangular
+guide. Its 6 mm width sets the analytical TE10 cutoff at 24.9827 GHz.
+Seven of the 100 requested frequencies lie below cutoff.
+
+Inspect ``near_cutoff.vtkhdf`` from the geometry preview. The four PEC
+walls run from x = 4 to 16 mm, ending exactly at the two port planes.
+The main grid has 2.4 mm of PML on each x face and none on the y and z
+faces. The air gaps behind ports 1 and 2 are 1.6 and 9.6 mm, respectively.
+
+Both ports track TE10 with ``anchors="auto"``. Midpoint refinement
+narrows the interval between evanescent and propagating anchors while
+it contains a measurement frequency. In the CPU run each port started
+with nine anchors and added 44, giving 53 modal solves and 48 propagating
+anchors. The last evanescent anchor was at 24.952 GHz and the first
+propagating one was at 24.991 GHz. The 100 DFT bins stayed fixed.
 
 :download:`Complete Python model <../../examples/features/eigenmode_ports/example_6_near_cutoff/near_cutoff.py>`
 
@@ -1623,22 +1666,25 @@ solves refine the modal interpolation while the DFT still samples 100 points.
    python -m examples.features.eigenmode_ports.example_6_near_cutoff.near_cutoff
    python -m examples.features.eigenmode_ports.example_6_near_cutoff.plot_results
 
-``near_cutoff_sparameters.png`` compares coefficient-valid S11/S21 and the
-analytical uniform-guide attenuation and phase. Shading identifies the
-below-cutoff region. The CPU run retained all 100 transmission
-coefficients. Only 93 bins passed ``power_wave_valid_S``, starting at
-24.992 GHz. The first seven passed ``coefficient_valid_S`` and describe
-the decaying field. At exact cutoff the forward and backward solutions
-coincide. Inspect conditioning, shift the output frequencies and refine
-the anchor sampling to check sensitivity.
+``near_cutoff_sparameters.png`` compares S11 and S21 with the analytical
+attenuation and phase of TE10. All 100 transmission bins passed
+``coefficient_valid_S``. The first seven describe the evanescent field.
+Use the squared magnitude as a power ratio only where
+``power_wave_valid_S`` is true. This applies to 93 bins starting at
+24.992 GHz. At exact cutoff the forward and backward solutions coincide.
+Check accuracy separately. The ideal uniform guide has zero reflection,
+yet the CPU run gave S11 of −6.01 dB at the first propagating bin, only
+9.7 MHz above cutoff. From 26 GHz onward S11 stayed below −42 dB.
+Inspect conditioning, increase the recording time and test a thicker
+auxiliary PML before interpreting small reflections near cutoff.
 
 .. figure:: ../../images_shared/near_cutoff_sparameters.png
-   :alt: Near-cutoff S-parameter magnitude and unwrapped phase, with below-cutoff frequencies shaded and an analytical TE10 comparison.
+   :alt: TE10 magnitude and phase compared with theory, with a detail of modal solves and DFT bins near cutoff.
    :width: 85%
 
-   Example 6: the shaded frequencies lie below TE10 cutoff. The plotted
-   generalized coefficient can describe a decaying field there, but not a
-   transported real-power ratio.
+   The shaded frequencies lie below TE10 cutoff. The bottom panel shows
+   the additional modal solves near cutoff. Open circles mark bins with
+   a transmission coefficient only. Filled squares mark valid power waves.
 
 .. _eigenmode-port-circular:
 
@@ -1647,6 +1693,9 @@ Example 7: automatic circular TE11 tracking
 
 The two TE11 modes share an effective index. Compare the transverse
 electric vectors in the geometry preview to distinguish the polarizations.
+The matched ports sit on the end faces of the PEC block at z = 24 mm
+and 64 mm. Only air extends into the domain PMLs. Automatic tracking
+finds the pair, and midpoint refinement adds anchors where needed.
 The :ref:`circular-guide walkthrough <eigenmode-example-7>` includes
 the model, both launch commands and the measured S-parameters. The
 :download:`equivalent hash input <../../examples/features/eigenmode_ports/example_7_auto_degenerate_te11/auto_degenerate_te11.in>`
@@ -1675,10 +1724,15 @@ Example 8: automatic crossing in a square anisotropic bore
 ----------------------------------------------------------
 
 A square PEC guide filled with ``diag(2.25, 1, 1)`` has TE10 and TE02
-branches whose raw eigenvalue ranks exchange. Both ports automatically
-track channels 3 and 4 through that crossing. Inspect the modal fields,
+branches whose raw eigenvalue ranks exchange. The PEC walls and
+anisotropic fill end at the matched ports, leaving air between the
+guide and both domain PMLs. Both ports use automatic anchors,
+tracking and midpoint refinement. At the 14.45 GHz
+band centre, mode 3 is TE02 and mode 4 is TE10. Inspect the modal fields,
 launch either channel, then check modal S11/S21 and the off-centre probe's
 polarization. See :ref:`eigenmode-example-8` for both launched-mode runs
 and the tracking diagnostics.
 
-:download:`Complete Python model <../../examples/features/eigenmode_ports/example_8_C2v_square_anisotropic_crossing/auto_mode_crossing.py>`.
+The :download:`Python model <../../examples/features/eigenmode_ports/example_8_C2v_square_anisotropic_crossing/auto_mode_crossing.py>`
+sets ``transition=0.3e9`` to keep the pulse above TE02 cutoff.
+This band setting is available only in Python.

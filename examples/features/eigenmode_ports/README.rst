@@ -46,8 +46,14 @@ For undriven mode profiles and dispersion, start with the
 Run settings and files
 ----------------------
 
-Each model defines ``build_scene()`` and calls ``gprMax.run``. All use automatic
-tracking. The numbered scripts accept ``--geometry-only`` for a preview and
+All eight numbered examples end the physical feeds at matched port
+planes, clear of the main-grid PML. Set ``matched=True`` on driven and
+passive ports. The solver builds and terminates each auxiliary guide.
+With ``anchors="auto"``, the default tracker follows the modes and adds
+midpoint solves where needed. The measurement bins stay fixed.
+
+Each model defines ``build_scene()`` and calls ``gprMax.run``.
+The numbered scripts accept ``--geometry-only`` for a preview and
 ``--output PATH`` to change the output stem. Examples 1–6 accept ``--gpu N``
 for CUDA. Their plotters read the default files beside the scripts, so keep
 the default stem when following the guides. Examples 7 and 8 use double

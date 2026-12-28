@@ -151,6 +151,7 @@ def _assert_examples_are_available(workspace: Path) -> None:
     assert (guide / "figures" / "comparison.png").is_file()
     assert (features / "eigenmode_ports" / "example_7_auto_degenerate_te11" / "auto_degenerate_te11.in").is_file()
     assert (features / "eigenmode_ports" / "matched_contact" / "matched_contact.py").is_file()
+    assert (features / "eigenmode_ports" / "matched_contact" / "matched_contact.in").is_file()
     assert not list(features.rglob("*_EigenmodeExcitation.png"))
     # These scripts share helpers with other examples. Their imports must
     # work in a copied tree without the developer-only testing package.
@@ -159,6 +160,13 @@ def _assert_examples_are_available(workspace: Path) -> None:
         subprocess.run([sys.executable, str(script), "--help"], cwd=copied, check=True)
     standalone = copied / "examples" / "dgtd"
     coupled = copied / "examples" / "dgtd_subgrid"
+    for folder in (standalone / "buried_cylinder", coupled / "buried_targets"):
+        assert (folder / "run.py").is_file()
+        assert (folder / "README.md").is_file()
+    assert (standalone / "_shared" / "plot_ascan.py").is_file()
+    assert (coupled / "buried_targets" / "compare.py").is_file()
+    for table in ("summary.csv", "echoes.csv"):
+        assert (coupled / "buried_targets" / "results" / table).is_file()
     for category in (standalone, coupled):
         assert (category / "buried_pipe" / "run.py").is_file()
         assert (category / "pec_sphere" / "figures" / "rcs.png").is_file()

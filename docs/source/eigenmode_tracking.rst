@@ -31,6 +31,9 @@ Run this complete FDTD script with gprMax installed. It monitors two
 modes at each port and excites only the first at port 1. The frequency
 band selects the output samples. The tracker can solve at additional
 frequencies to follow the shapes between samples.
+The two PEC walls end at the matched planes. Each end has 30 mm of
+air before the main-grid PML. Setting ``matched=True`` creates both
+auxiliary terminations and places the launch in the first one.
 
 .. code-block:: python
 
@@ -40,17 +43,19 @@ frequencies to follow the shapes between samples.
    import numpy as np
 
    s = g.Scene()
-   s.add(g.Domain(p1=(0.160, 0.040, inf)))
+   s.add(g.Domain(p1=(0.160, 0.064, inf)))
    s.add(g.DomainMode("TM"))
    s.add(g.Discretisation(p1=(0.001,) * 3))
-   s.add(g.PMLThickness(thickness=(10, 0, 0, 10, 0, 0)))
+   s.add(g.PMLThickness(thickness=(10, 5, 0, 10, 5, 0)))
    s.add(g.TimeWindow(time=5e-9))
+   for y in (0.010, 0.052):
+       s.add(g.Box(p1=(0.040, y, 0), p2=(0.120, y + 0.002, inf), material_id="pec"))
    s.add(g.EigenmodeBand(id="band", fmin=9e9, fmax=10e9, points=11))
    for port, x, direction in [(1, 0.040, "+"), (2, 0.120, "-")]:
        s.add(g.EigenmodePort(
-           port=port, p1=(x, 0, 0), p2=(x, 0.040, inf),
+           port=port, p1=(x, 0.012, 0), p2=(x, 0.052, inf),
            direction=direction, modes=(1, 2), tracking="auto", anchors="auto",
-           plot_fields=False,
+           matched=True, plot_fields=False,
        ))
    s.add(g.EigenmodeExcitation(port=1, mode=1, waveform="auto"))
    g.run(scenes=[s], outputfile="tracked", hide_progress_bars=True)
@@ -224,7 +229,7 @@ Thresholds must be finite and in ``(0, 1]``; ``extra_candidates`` and
      - Additional internal eigenpairs requested per solve, subject to solver size, to find competing branches or missing partners.
    * - ``midpoint_refinement``
      - ``True``
-     - Subdivide wide automatic anchor intervals in the measurement band and refine intervals that fail the midpoint test. When false, skip the initial subdivision and only warn about interpolation errors. Ambiguous matches can still trigger solves.
+     - Subdivide wide automatic anchor intervals in the measurement band and refine intervals that fail the midpoint test. With automatic anchors, also bisect a tracked propagation change that brackets a measurement bin. When false, skip both automatic subdivisions and only warn about interpolation errors. Ambiguous matches can still trigger solves.
    * - ``midpoint_tolerance``
      - ``3e-4``
      - Maxwell residual threshold for intervals overlapping the measurement band. Intervals wholly outside the band use ten times this threshold. Only channels eligible for excitation at both ends enter the test.
@@ -510,7 +515,7 @@ For circular TE11 propagating along z, assign the channels once:
 
    scene.add(gprMax.EigenmodePort(
        port=1, p1=(0, 0, 0.02), p2=(0.05, 0.05, 0.02), direction="+",
-       modes=(1, 2), anchors="auto", tracking="auto",
+       modes=(1, 2), anchors="auto", tracking="auto", matched=True,
        mode_polarizations="y",  # The partner is automatically -x.
    ))
    scene.add(gprMax.EigenmodeExcitation(port=1, mode=1, waveform="auto"))
@@ -518,17 +523,17 @@ For circular TE11 propagating along z, assign the channels once:
 Here mode 1 is vertically polarized (global y); changing only ``mode=1`` to
 ``mode=2`` launches horizontal polarization (global -x). Reversing propagation
 does not change these electric-field labels. ``anchors="auto"`` selects the
-frequency anchors; it does not enable automatic mode tracking. Set
-``tracking="auto"`` explicitly to discover pairs without ``degenerate``.
+frequency anchors. The default ``tracking="auto"`` follows field patterns
+and discovers pairs without ``degenerate``.
 
 Equivalent hash options follow the existing anchor and plotting arguments:
 
 .. code-block:: none
 
    ## One direction for every detected pair:
-   #eigenmode_port: 1 0 0 0.02 0.05 0.05 0.02 + 1,2 auto tracking=auto mode_polarizations=y
+   #eigenmode_port: 1 0 0 0.02 0.05 0.05 0.02 + 1,2 auto matched=true tracking=auto mode_polarizations=y
    ## One diagonal direction; its orthogonal partner is inferred:
-   #eigenmode_port: 1 0 0 0.02 0.05 0.05 0.02 + 1,2 auto tracking=auto mode_polarizations=1,1,0
+   #eigenmode_port: 1 0 0 0.02 0.05 0.05 0.02 + 1,2 auto matched=true tracking=auto mode_polarizations=1,1,0
 
 Use one definition per port and no spaces inside hash option values. Omitting
 the option corresponds to Python ``None``. Older files can still use a semicolon-separated pair. A mapping from mode
@@ -795,23 +800,22 @@ Circular guide with a TE11 pair
 
 The 20–24 GHz model uses a circular PEC bore with ``averaging="y"``
 to preserve :ref:`shared wall samples <eigenmode-pec-wall-sampling>`.
-The input has a :ref:`matched feed <virtual-waveguide>`. At the far
-end the guide continues into the domain PML. Both ports use the same
-aperture, modes and anchor frequencies. The two outer anchors cover
-the spectral tails of the pulse.
+Both ports use :ref:`matched guides <virtual-waveguide>` with the
+same aperture and modes. The automatic anchor selection covers the
+measurement band and the spectral tails of the pulse.
 
-Here is the port definition from the model. The source and receiver
-face each other along z.
+The source and receiver face each other along z. Place them on the
+two end faces of the PEC block. Air separates each face from the
+eight-cell domain PML. Each matched port has its own absorber.
 
 .. code-block:: python
 
-   anchors = (16.9e9, 20e9, 21e9, 22e9, 23e9, 24e9, 27.1e9)
-   feed = {"length_cells": 32, "pml_cells": 16, "source_clearance_cells": 4}
-   for port, z, direction in ((1, 0.024, "+"), (2, 0.064, "-")):
+   z1, z2 = 0.024, 0.064
+   for port, z, direction in ((1, z1, "+"), (2, z2, "-")):
        scene.add(gprMax.EigenmodePort(
            port=port, p1=(0.001, 0.001, z), p2=(0.015, 0.015, z),
-           direction=direction, modes=(1, 2), anchors=anchors,
-           verification="fast", plot_fields=True, matched=feed if port == 1 else False,
+           direction=direction, modes=(1, 2), anchors="auto",
+           matched=True, plot_fields=True,
        ))
 
 The default tracker selects orthogonal x and y polarizations.
@@ -832,9 +836,10 @@ mesh comparison.
 
 Compare ``te11_x_results.png`` and ``te11_y_results.png``. The receiver
 and the transmitted channel should retain the launched polarization.
-The double-precision CPU runs added six anchors to the seven requested
-frequencies. Peak co-polarized S11 was −74.46 dB for either launch.
-The largest departure of co-polarized S21 from 0 dB was 0.0000207 dB.
+In the double-precision CPU runs, each port began with six automatic
+anchors. Midpoint refinement added eight, bringing the total to 14.
+Peak co-polarized S11 was −75.87 dB for either launch.
+The largest departure of co-polarized S21 from 0 dB was 0.0000188 dB.
 All 41 bins passed the power-wave checks in both runs, with no
 unresolved tracking intervals.
 
@@ -863,19 +868,23 @@ Anisotropic square guide with a branch crossing
 -----------------------------------------------
 
 A 16 × 16 mm square PEC bore is filled
-with ``diag(2.25, 1, 1)``. Both ports request ``modes=(3, 4)`` with default
-tracking. Their propagation curves cross at approximately 14.416 GHz.
-Adaptive refinement inserted the reference anchor at 14.45 GHz, just above
-the crossing. The tracker labels TE02 (Ex) as mode 3 and TE10 (Ey) as mode 4
-at that anchor and follows the fields as the raw eigenvalue ranks exchange.
+with ``diag(2.25, 1, 1)``. Both matched ports request ``modes=(3, 4)`` with
+automatic tracking. Their propagation curves cross at approximately
+14.416 GHz. The initial automatic anchors include the band centre at
+14.45 GHz, just above the crossing. The tracker labels TE02 (Ex) as
+mode 3 and TE10 (Ey) as mode 4 at that anchor and follows the fields
+as the raw eigenvalue ranks exchange.
 If you change the anchor bank, check the reference index and probe traces
 before assigning a physical polarization to a channel number.
 
-The anchors cover the 13.1–15.8 GHz band and its spectral guards.
+The six initial anchors cover the 13.1–15.8 GHz band and its spectral
+guards. The Python model uses ``transition=0.3e9`` to keep the lower
+guard above TE02 cutoff. Midpoint refinement added 20 anchors per port.
 The PEC walls are built after the anisotropic fill to preserve the
-same wall constraints in the modal and FDTD solves. Sixteen-cell PMLs
-terminate both ends. An off-centre receiver samples both Ex and Ey
-because TE02 has an Ex node at the centre.
+same wall constraints in the modal and FDTD solves. Both the walls
+and the fill end at the port planes, z = 28 mm and 80 mm. The domain
+PMLs lie in air beyond those planes. An off-centre receiver samples
+both Ex and Ey because TE02 has an Ex node at the centre.
 
 .. code-block:: console
 
@@ -908,11 +917,11 @@ and :download:`result plotter <../../examples/features/eigenmode_ports/example_8
    Mode 4 launches TE10 with Ey polarization. Both full runs retain valid power-wave
    masks over the measurement band and have no unresolved tracking intervals.
 
-In the double-precision CPU runs, peak co-channel S11 was −66.64 dB for
-mode 3 and −92.66 dB for mode 4. The largest co-channel S21 magnitude
-deviation from 0 dB was 0.0000912 dB. These results concern the
-represented mesh and port sampling; they do not establish convergence to
-an exact continuum boundary. :download:`Recorded measurements
+In the double-precision CPU runs, peak co-channel S11 was −65.93 dB for
+mode 3 and −89.37 dB for mode 4. The largest co-channel S21 magnitude
+deviation from 0 dB was 0.0000120 dB. These results describe the
+represented mesh and port sampling. Establishing convergence to an
+exact continuum boundary requires a separate mesh study. :download:`Recorded measurements
 <../../examples/features/eigenmode_ports/example_8_C2v_square_anisotropic_crossing/recorded_results.json>`.
 
 .. _tracked-mode-gallery:
@@ -1009,7 +1018,14 @@ The first channel's effective index increases from about 0.986 to
 0.988 between 39 and 41 GHz on this mesh. To reproduce the recorded
 resolution and mode count, omit ``--spacing-mm`` and ``--modes``. Select
 a fresh ``--output`` directory for each run. Add ``--verification full``
-for convergence checks. For quantitative comparisons with analytical
+for convergence checks. In the copper and dielectric cases the script
+leaves room outside the original aperture to test windows enlarged by
+25% and 50% of its width on each side. These extra solves can be costly.
+Read ``confinement_counts`` and ``reason_counts`` for each case in
+``manifest.json``. Copper supports the wider windows, but automatic
+mesh verification is unavailable for surface-impedance rows.
+Rerun with smaller ``--spacing-mm`` to check mesh sensitivity separately.
+For quantitative comparisons with analytical
 solutions see :ref:`eigenmode_tracking_validation_catalog`.
 
 Recorded common modes

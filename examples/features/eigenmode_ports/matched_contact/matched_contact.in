@@ -1,0 +1,16 @@
+#title: Matched dielectric contact with 3 mm of air behind port 1
+#domain_mode: TE
+#domain: 0.051 0.024 inf
+#dx_dy_dz: 0.003 0.003 0.003
+#pml_cells: 0
+#omp_threads: 1
+#time_window: 2.6e-9
+
+## The physical dielectric-to-air step is 24 mm beyond the input plane.
+#material: 4 0 1 0 dielectric
+#box: 0.003 0 0 0.027 0.024 inf dielectric
+#waveform: ricker 1 1.5e9 pulse
+#eigenmode_band: band 1.5e9 1.5e9 1
+#eigenmode_port: 1 0.003 0 inf 0.003 0.024 inf + 1 auto matched=true
+#eigenmode_port: 2 0.051 0 inf 0.051 0.024 inf - 1 auto matched=true
+#eigenmode_excitation: 1 1 pulse

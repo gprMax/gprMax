@@ -7,7 +7,13 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 import gprMax
 from examples.features.eigenmode_tracking.plot_results import plot_case
-from examples.features.eigenmode_ports.example_8_C2v_square_anisotropic_crossing.auto_mode_crossing import ANCHORS
+
+# Keep a repeatable frequency sweep for this undriven dispersion plot.
+# The driven square-bore example selects its own anchors from a pulse.
+ANCHORS = (
+    12.8e9, 12.9e9, 13.0e9, 13.1e9, 13.2e9, 13.3e9, 13.4e9, 13.5e9, 13.6e9,
+    13.8e9, 14.0e9, 14.15e9, 14.3e9, 14.6e9, 14.9e9, 15.2e9, 15.5e9, 15.8e9, 16.1e9,
+)
 
 
 def build_scene(spacing=.00025):
@@ -46,4 +52,4 @@ if __name__ == '__main__':
     gprMax.run(scenes=[build_scene(args.spacing_mm*1e-3)],
                outputfile=args.output/'frequency_crossing', geometry_only=True,
                cpu_precision='double', hide_progress_bars=True, log_level=30)
-    plot_case(bank, geometry=(16, 8))
+    plot_case(bank)
