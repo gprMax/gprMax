@@ -1,10 +1,10 @@
 """Power-paired tangential traces between a rectangular Yee cavity and tetrahedra."""
 
-from itertools import product
+from itertools import chain, product
 
 import numpy as np
 from numpy.polynomial.legendre import leggauss
-from scipy.sparse import coo_matrix, diags
+from scipy.sparse import coo_matrix, csr_matrix, diags
 from scipy.spatial import cKDTree
 
 from gprMax import config
@@ -42,9 +42,7 @@ def _cross_masses(xy, ref, cell_area, quad):
         for axis, lower in enumerate((i, j)):
             poly = _clip(poly, axis, lower, 1)
             poly = _clip(poly, axis, lower + 1, -1)
-        # Component (0 or 1), then the two integer offsets in this tile.
-        keys = [(0, 0, 0), (0, 0, 1), (1, 0, 0), (1, 1, 0)]
-        cross_mass = np.zeros((ref.count, len(keys)))
+        cross_mass = np.zeros((ref.count, 4))
         area = 0.0
         for k in range(1, len(poly) - 1):
             tri = np.array([poly[0], poly[k], poly[k + 1]])
@@ -59,7 +57,7 @@ def _cross_masses(xy, ref, cell_area, quad):
             cross_mass += (basis.T * weights) @ edges * (jac * cell_area)
             area += jac / 2
         if area:
-            yield i, j, area, keys, cross_mass
+            yield i, j, area, cross_mass
 
 
 def _quadrature(p):
@@ -75,6 +73,11 @@ class _Triplets:
         self.rows, self.cols, self.values = [], [], []
 
     def append(self, rows, cols, values):
+        if np.isscalar(rows) and np.isscalar(cols) and np.isscalar(values):
+            self.rows.append(rows)
+            self.cols.append(cols)
+            self.values.append(values)
+            return
         rows, cols, values = np.broadcast_arrays(rows, cols, values)
         self.rows.extend(rows.ravel())
         self.cols.extend(cols.ravel())
@@ -92,6 +95,44 @@ def _field_indices(keys, shape):
         return np.empty(0, dtype=np.int64)
     array = np.array(keys, dtype=np.int64)
     return np.ravel_multi_index(array.T, (3, *shape))
+
+
+def _sample_owners(op, points):
+    """Locate staggered samples in bounded batches, retaining the first DG trace."""
+    from .geometry import control_points, reference_points
+
+    tree = cKDTree(points)
+    owner = np.full(len(points), -1, np.intp)
+    bary = np.empty((len(points), 4))
+    # Use each tetrahedron's own Bernstein hull. One large cell must not enlarge
+    # the search radius for all the small cells of a graded mesh.
+    for first in range(0, op.physical_count, 2048):
+        xyz = control_points(op, slice(first, min(first + 2048, op.physical_count)))
+        centers = xyz.mean(axis=1)
+        radii = np.linalg.norm(xyz - centers[:, None], axis=2).max(axis=1) * (1 + 1e-10)
+        counts = tree.query_ball_point(centers, radii, return_length=True)
+        end = np.cumsum(counts)
+        start = 0
+        while start < len(counts):
+            limit = (end[start - 1] if start else 0) + 32768
+            stop = max(start + 1, end.searchsorted(limit, side="right"))
+            near = tree.query_ball_point(centers[start:stop], radii[start:stop], return_sorted=False)
+            cells = np.repeat(np.arange(first + start, first + stop), counts[start:stop])
+            rows = np.fromiter(chain.from_iterable(near), np.intp, count=len(cells))
+            start = stop
+            pending = owner[rows] < 0
+            rows, cells = rows[pending], cells[pending]
+            if not len(rows):
+                continue
+            coords = reference_points(op, cells, points[rows])
+            inside = np.flatnonzero((coords >= -1e-9).all(axis=1))
+            # Candidate pairs are in ascending element order, so a point on
+            # a shared face has the same owner across query batch boundaries.
+            found, first_hit = np.unique(rows[inside], return_index=True)
+            hits = inside[first_hit]
+            owner[found] = cells[hits]
+            bary[found] = coords[hits]
+    return owner, bary
 
 
 class _InterfaceConflict(ValueError):
@@ -480,24 +521,25 @@ class YeeCoupling:
             area2 = abs(np.linalg.det((xy[1:] - xy[0]).T)) * dl[a] * dl[b]
             inverse_mass = reference_inverse_mass / area2
             tet_nodes = k * op.n + op.ref.faces[f]
-            for i, j, area, keys, cross_mass in _cross_masses(
-                xy, op.ref.triangle, dl[a] * dl[b], quad
-            ):
+            # Match the four columns of the Whitney reconstruction (1-v, v, 1-u, u).
+            components = np.array([a, a, b, b])[:, None]
+            drive_rows = 3 * (index * op.nf + nodes) + components
+            h_axes = 3 - axis - components
+            feedback_cols = 6 * tet_nodes + 3 + h_axes
+            # -e . (n x H) = (n x e) . H. Only n[axis] enters these two components.
+            sign = np.where(components == (axis + 1) % 3, normal[axis], -normal[axis])
+            for i, j, area, cross_mass in _cross_masses(xy, op.ref.triangle, dl[a] * dl[b], quad):
                 tile = (axis, side, i, j)
                 coverage[tile] = coverage.get(tile, 0.0) + area
                 base = np.zeros(3, dtype=int)
                 base[[axis, a, b]] = side, i, j
-                projection = inverse_mass @ cross_mass
-                for col, (local_component, di, dj) in enumerate(keys):
-                    component = (a, b)[local_component]
-                    cell = base + di * basis_vectors[a] + dj * basis_vectors[b]
-                    key = (component, *cell)
-                    edge = edges.setdefault(key, len(edges))
-                    drive.append(3 * (index * op.nf + nodes) + component, edge, projection[:, col])
-                    # -e . (n x H) = (n x e) . H. Use the same cross-mass for the reverse map.
-                    h_axis = 3 - axis - component
-                    sign = np.cross(normal, basis_vectors[component])[h_axis]
-                    feedback.append(edge, 6 * tet_nodes + 3 + h_axis, sign * cross_mass[:, col])
+                keys = (
+                    (a, *base), (a, *(base + basis_vectors[b])),
+                    (b, *base), (b, *(base + basis_vectors[a])),
+                )
+                edge = np.array([edges.setdefault(key, len(edges)) for key in keys])[:, None]
+                drive.append(drive_rows, edge, (inverse_mass @ cross_mass).T)
+                feedback.append(edge, feedback_cols, sign * cross_mass.T)
         lengths = self.hi - self.lo
         tile_count = 2 * sum(lengths[a] * lengths[(a + 1) % 3] for a in range(3))
         if len(coverage) != tile_count or not np.allclose(
@@ -660,36 +702,33 @@ class YeeCoupling:
 
     def _samples(self, op, grid, magnetic):
         """Evaluate DG at interior Yee output locations; samples inside opaque holes are zero."""
-        from .geometry import control_points, reference_points
-
-        keys, points = [], []
+        indices, points, fields = [], [], []
         for c in range(3):
             offset = np.eye(3)[c] / 2
             if magnetic:
                 offset = 0.5 - offset
             axes = [np.arange(lo + (off == 0), hi) for lo, hi, off in zip(self.lo, self.hi, offset)]
             coords = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
-            keys.extend((c, *coord) for coord in coords)
-            points.extend((coords + offset) * grid.dl)
-        ids = _field_indices(keys, grid.Ex.shape)
-        matrix = _Triplets()
-        if keys:
-            pts = np.asarray(points)
-            components = np.asarray(keys)[:, 0] + 3 * int(magnetic)
-            tree = cKDTree(pts)
-            assigned = np.zeros(len(pts), dtype=bool)
-            for k, xyz in enumerate(control_points(op, slice(op.physical_count))):
-                center = xyz.mean(0)
-                radius = np.linalg.norm(xyz - center, axis=1).max() * (1 + 1e-10)
-                rows = np.array(tree.query_ball_point(center, radius), dtype=int)
-                rows = rows[~assigned[rows]]
-                if not len(rows):
-                    continue
-                bary = reference_points(op, np.full(len(rows), k), pts[rows])
-                inside = np.all(bary >= -1e-9, axis=1)
-                rows = rows[inside]
-                if len(rows):
-                    cols = 6 * (k * op.n + np.arange(op.n)) + components[rows, None]
-                    matrix.append(rows[:, None], cols, op.ref.basis(bary[inside]))
-                    assigned[rows] = True
-        return ids, matrix.csr((len(ids), op.size))
+            indices.append(np.ravel_multi_index((c, *coords.T), (3, *grid.Ex.shape)))
+            points.append((coords + offset) * grid.dl)
+            fields.append(np.full(len(coords), c + 3 * int(magnetic)))
+        ids = np.concatenate(indices)
+        shape = (len(ids), op.size)
+        if not len(ids):
+            return ids, csr_matrix(shape)
+        cells, bary = _sample_owners(op, np.concatenate(points))
+        # One dense local basis per owned row. Build CSR directly and leave
+        # unowned rows empty so an opaque hole publishes exactly zero.
+        rows = np.flatnonzero(cells >= 0)
+        components = np.concatenate(fields)
+        offsets = np.r_[0, np.cumsum(cells >= 0) * op.n]
+        columns = np.empty((len(rows), op.n), dtype=np.intp)
+        weights = np.empty_like(columns, dtype=float)
+        for start in range(0, len(rows), 4096):
+            block = slice(start, start + 4096)
+            r = rows[block]
+            columns[block] = 6 * (cells[r, None] * op.n + np.arange(op.n)) + components[r, None]
+            weights[block] = op.ref.basis(bary[r])
+        matrix = csr_matrix((weights.ravel(), columns.ravel(), offsets), shape=shape)
+        matrix.eliminate_zeros()
+        return ids, matrix
