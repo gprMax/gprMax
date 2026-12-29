@@ -41,6 +41,23 @@ def test_missing_input_file_is_reported_without_traceback(monkeypatch, capsys, t
 
 
 @pytest.mark.unit
+def test_unresolved_home_is_reported_without_traceback(monkeypatch, capsys):
+    def unresolved_home(self):
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr("pathlib.Path.expanduser", unresolved_home)
+    monkeypatch.setattr(sys, "argv", ["gprMax", "~/model.in"])
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli()
+
+    assert excinfo.value.code == 2
+    error = capsys.readouterr().err
+    assert "cannot expand home directory: ~/model.in" in error
+    assert "Traceback" not in error
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("flag", ["-v", "--version"])
 def test_version_flag_prints_version_and_exits_zero(monkeypatch, capsys, flag):
     monkeypatch.setattr(sys, "argv", ["gprMax", flag])
