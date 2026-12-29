@@ -227,18 +227,22 @@ def store_outputs(G: FDTDGrid, iteration: int):
         iteration: Sample index on this grid's time axis.
     """
 
+    if G.symmetry_boundaries:
+        nx, ny, nz = int(G.nx), int(G.ny), int(G.nz)
+
     for rx in G.rxs:
         if not rx.outputs:
             continue
 
         # All channels share the same grid-local indices, which may change between runs.
-        coord = rx.coord
-        x, y, z = coord[0], coord[1], coord[2]
+        # Python integers are quicker to index with and compare than NumPy scalars.
+        x, y, z = rx.coord.tolist()
         for name, history in rx.outputs.items():
             calculate_current = _CURRENT_FUNCTIONS.get(name)
             if calculate_current is None:
                 history[iteration] = getattr(G, name)[x, y, z]
-            elif G.symmetry_boundaries:
+            elif G.symmetry_boundaries and (x in (0, nx) or y in (0, ny) or z in (0, nz)):
+                # Only on a domain face can the loop need its mirror image.
                 history[iteration] = getattr(G, f"calculate_{name}")(x, y, z)
             else:
                 history[iteration] = calculate_current(x, y, z, G.Hx, G.Hy, G.Hz, G)

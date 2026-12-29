@@ -35,12 +35,14 @@ Rough surfaces
 PMC symmetry boundaries
 -----------------------
 
-* Transmission lines and ``Ix``, ``Iy`` and ``Iz`` receivers on a PMC symmetry
-  face now use the current of the full model, on every solver. Previously the
-  Ampere loop left out the mirrored magnetic field, so the current was zero on
-  a minimum face and too small on a maximum face. For a transmission line this
-  also gave wrong fields, S11 and input impedance. Rerun affected models.
-  Zero-resistance voltage-source ports on a maximum face are corrected too.
+* Transmission lines on a PMC symmetry face, and ``Ix``, ``Iy`` and ``Iz``
+  receivers there for currents that lie in the face, now use the current of the
+  full model, on every solver. Previously the Ampere loop left out the mirrored
+  magnetic field, so the current was zero on a minimum face and too small on a
+  maximum face. For a transmission line this also gave wrong fields, S11 and
+  input impedance. Rerun affected models. Zero-resistance voltage-source ports
+  on a maximum face are corrected too; on a minimum face their port output is
+  still omitted.
   Models without a PMC symmetry face are unchanged.
 
 Execution

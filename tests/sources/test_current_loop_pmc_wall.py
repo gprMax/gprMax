@@ -6,7 +6,12 @@ no wall treatment, so it is an independent reference for transmission-line
 feeds and for ``Ix``/``Iy``/``Iz`` receivers placed on the wall.
 """
 
+import importlib.util
+import os
+import shutil
+import subprocess
 import sys
+from pathlib import Path
 
 import h5py
 import numpy as np
@@ -17,6 +22,9 @@ from gprMax.fields_outputs import store_outputs
 from gprMax.grid.fdtd_grid import FDTDGrid
 from gprMax.receivers import Rx
 
+ROOT = Path(__file__).resolve().parents[2]
+LAUNCHER = Path(sys.executable).parent / "mpiexec"
+MPIEXEC = str(LAUNCHER) if LAUNCHER.is_file() else shutil.which("mpiexec")
 CELLS = 12
 DL = np.array((0.002, 0.0025, 0.003))
 WALLS = [
@@ -31,8 +39,8 @@ WALLS = [
 ]
 
 
-def _scene(polarisation, walls, full):
-    """A wire fed by a transmission line, lying on every wall in ``walls``."""
+def _scene(polarisation, walls, full, source=gprMax.TransmissionLine, **source_options):
+    """A wire fed at its centre, lying on every wall in ``walls``."""
     axis = "xyz".index(polarisation)
     cells = np.full(3, CELLS)
     feed = np.full(3, 5)
@@ -62,8 +70,11 @@ def _scene(polarisation, walls, full):
             p1=tuple((feed - 2 * along) * DL), p2=tuple((feed + 3 * along) * DL), material_id="pec"
         ),
         gprMax.Edge(p1=tuple(feed * DL), p2=tuple((feed + along) * DL), material_id="free_space"),
-        gprMax.TransmissionLine(
-            p1=tuple(feed * DL), polarisation=polarisation, resistance=50, waveform_id="pulse"
+        source(
+            p1=tuple(feed * DL),
+            polarisation=polarisation,
+            waveform_id="pulse",
+            **(source_options or {"resistance": 50}),
         ),
         gprMax.Rx(p1=tuple((feed + along) * DL), id="wire", outputs=[f"I{polarisation}"]),
         gprMax.Rx(p1=tuple(remote * DL), id="remote", outputs=["Ex", "Ey", "Ez"]),
@@ -85,6 +96,10 @@ def _solve(output, polarisation, walls, full, **backend):
         log_level=40,
         **options,
     )
+    return _read(output, polarisation)
+
+
+def _read(output, polarisation):
     with h5py.File(output.with_suffix(".h5")) as f:
         receivers = {rx.attrs["Name"]: rx for rx in f["rxs"].values()}
         return {
@@ -110,6 +125,55 @@ def test_transmission_line_on_pmc_wall_matches_full_model(tmp_path, polarisation
     reference = _solve(tmp_path / "full", polarisation, walls, full=True)
     actual = _solve(tmp_path / "wall", polarisation, walls, full=False)
     _assert_matches(actual, reference, 1e-12)
+
+
+@pytest.mark.integration
+def test_zero_resistance_port_on_maximum_pmc_wall_matches_full_model(tmp_path):
+    impedance = []
+    for full in (True, False):
+        output = tmp_path / f"full_{full}"
+        port = {"resistance": 0, "id": "feed"}
+        gprMax.run(
+            scenes=[_scene("z", ("xmax",), full, gprMax.VoltageSource, **port)],
+            n=1,
+            outputfile=output,
+            hide_progress_bars=True,
+            log_level=40,
+            cpu_precision="double",
+        )
+        with h5py.File(output.with_suffix(".h5")) as f:
+            impedance.append(f["ports/feed/Zin"][:])
+
+    valid = np.isfinite(impedance[0])
+    assert np.count_nonzero(valid) > 1
+    np.testing.assert_allclose(impedance[1][valid], impedance[0][valid], rtol=1e-9)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    MPIEXEC is None or importlib.util.find_spec("mpi4py") is None,
+    reason="requires mpi4py and an MPI launcher",
+)
+@pytest.mark.parametrize("ranks", ("2,1,1", "1,2,1"), ids=("across-wall", "along-wall"))
+def test_two_ranks_on_pmc_wall_match_full_model(tmp_path, ranks):
+    environment = os.environ.copy()
+    environment.pop("MPI4PY_RC_FINALIZE", None)
+    environment.pop("FI_PROVIDER", None)
+    environment.setdefault("OMPI_MCA_rmaps_base_oversubscribe", "1")
+    environment.update(
+        PYTHONPATH=str(ROOT) + os.pathsep + environment.get("PYTHONPATH", ""), OMP_NUM_THREADS="1"
+    )
+    result = subprocess.run(
+        [MPIEXEC, "-n", "2", sys.executable, str(Path(__file__).resolve()), "wall", ranks],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    reference = _solve(tmp_path / "full", "z", ("x0",), full=True)
+    _assert_matches(_read(tmp_path / "wall", "z"), reference, 1e-12)
 
 
 @pytest.mark.gpu
@@ -176,3 +240,16 @@ def test_declared_wall_leaves_interior_currents_unchanged(component):
         samples.append(receiver.outputs[component][0])
 
     assert samples[0] == samples[1] != 0
+
+
+if __name__ == "__main__":
+    # Run under mpiexec by test_two_ranks_on_pmc_wall_match_full_model.
+    gprMax.run(
+        scenes=[_scene("z", ("x0",), full=False)],
+        n=1,
+        outputfile=sys.argv[1],
+        mpi=[int(count) for count in sys.argv[2].split(",")],
+        hide_progress_bars=True,
+        log_level=40,
+        cpu_precision="double",
+    )
