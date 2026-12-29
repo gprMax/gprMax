@@ -20,6 +20,8 @@ import logging
 import numpy as np
 from scipy import interpolate
 
+from .surface_transfer import InnerSurfaceTransfer
+
 logger = logging.getLogger(__name__)
 
 
@@ -66,6 +68,8 @@ class PrecursorNodesBase:
 
         self.initialize_magnetic_slices_array()
         self.initialize_electric_slices_array()
+        if self.ratio > 1:
+            self.transfer = InnerSurfaceTransfer(sub_grid, fdtd_grid.dl, self.dtype)
 
     def _initialize_fields(self):
         # Initialise the precursor arrays
@@ -240,49 +244,18 @@ class PrecursorNodesBase:
         return f_i
 
     def update_electric(self):
-        self.update_previous_timestep_fields(self.fn_e)
+        """Move the current E samples into history and take new ones."""
 
-        for obj in self.electric_slices:
-            f_m = self.get_transverse_e(obj)
-            f_i = self.interpolate_to_sub_grid(f_m, obj[1])
-            f = f_i
-            # f = f_i[self.ratio:-self.ratio, self.ratio:-self.ratio]
-            setattr(self, obj[0], f)
+        self.update_previous_timestep_fields(self.fn_e)
+        for name, field in self.transfer.electric((self.G.Ex, self.G.Ey, self.G.Ez)):
+            setattr(self, f"{name}_1", field)
 
     def update_magnetic(self):
-        # Copy previous time step magnetic field values to the previous
-        # time step variables
+        """Move the current H samples into history and take new ones."""
+
         self.update_previous_timestep_fields(self.fn_m)
-
-        for obj in self.magnetic_slices:
-            # Grab the main grid fields used to interpolate across the IS
-            # f = self.Hi[slice]
-            f_1, f_2 = self.get_transverse_h(obj)
-
-            if "left" in obj[0] or "bottom" in obj[0] or "front" in obj[0]:
-                w = self.l_weight
-            else:
-                w = self.r_weight
-            c1, c2 = calculate_weighting_coefficients(w, self.ratio)
-            # transverse interpolated h field
-            f_t = c1 * f_1 + c2 * f_2
-
-            # interpolate over a fine grid
-            f_i = self.interpolate_to_sub_grid(f_t, obj[1])
-
-            # A unity-ratio subgrid is intentionally used as an identity
-            # interface for validation. At every refining ratio, however,
-            # interpolation must change the sampling lattice; equality here
-            # indicates that the refinement/interpolation path was bypassed.
-            if self.ratio > 1 and np.array_equal(f_i, f_t):
-                raise RuntimeError(
-                    "Subgrid magnetic interpolation did not refine the precursor lattice."
-                )
-
-            # discard the outer nodes only required for interpolation
-            # f = f_i[self.ratio:-self.ratio, self.ratio:-self.ratio]
-            f = f_i
-            setattr(self, obj[0], f)
+        for name, field in self.transfer.magnetic((self.G.Hx, self.G.Hy, self.G.Hz)):
+            setattr(self, f"{name}_1", field)
 
 
 class PrecursorNodes(PrecursorNodesBase):
