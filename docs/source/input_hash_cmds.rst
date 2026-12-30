@@ -2985,7 +2985,12 @@ channel are stored.
 #snapshot:
 ----------
 
-Allows you to obtain information about the electromagnetic fields within a volume of the model at a given time instant. By default, the files use the open source `Visualization ToolKit (VTK) <http://www.vtk.org>`_ VTKHDF format and require ParaView 5.12 or newer for viewing. The syntax of this command is:
+Use ``#snapshot`` to save fields in a volume at one instant.
+For frequency-domain fields in a 3D DGTD region, use the Python API
+:ref:`DGTDVolumeDFT <dgtd-volume-dft>`. Its internal identifier
+``#dgtd_volume_dft`` is not an input-file command.
+
+By default, the files use the open source `Visualization ToolKit (VTK) <http://www.vtk.org>`_ VTKHDF format and require ParaView 5.12 or newer for viewing. The syntax of this command is:
 
 .. code-block:: none
 

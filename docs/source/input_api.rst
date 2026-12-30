@@ -2528,6 +2528,9 @@ model, start with :doc:`DGTD_migration`.
   the field order and time integrator with :ref:`DGTDSolver <dgtd-args-solver>`.
   For local refinement, see :ref:`DGTDMeshRefinement <dgtd-args-refinement>`
   and :ref:`DGTDHPRefinement <dgtd-args-hp>`.
+* Use :ref:`DGTDVolumeDFT <dgtd-volume-dft>` to record electric and
+  magnetic field spectra at selected frequencies on a Cartesian grid
+  inside a 3D standalone domain or DGTD subgrid.
 
 .. _pml-tuning:
 
