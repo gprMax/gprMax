@@ -530,6 +530,17 @@ filter are retained; the Python API also exposes experimental spline degrees
 2–5 with matching CPU/CUDA interpolation. OpenCL, Metal, and distributed MPI
 HSG execution are not supported.
 
+.. _subgrid-transfer:
+
+The filter also decides how fields pass between the grids. With the filter on, the
+default, a static field in one grid stays static in the other, provided that
+the main grid around the Inner Surface is uniform or layered and contains no
+perfect conductor. If metal or a small object crosses the Inner Surface, or with
+``filter=False``, gprMax uses an earlier transfer in which a static electric
+field drives a magnetic field that grows slowly in long runs. For
+late-time results, keep such objects inside or outside the subgrid, away from the
+Inner Surface. The Outer Surface should also stay out of the main grid PML.
+
 Setting ``ratio=1`` creates an equal-resolution embedded region: the HSG
 ownership and coupling machinery is retained, but field transfer is direct
 and no subgrid-boundary PML, filter, spatial interpolation, or temporal

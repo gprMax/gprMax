@@ -839,7 +839,7 @@ class PrecursorNodesFiltered(PrecursorNodesBase):
 
 
 class PrecursorNodesCurlFree(PrecursorNodesFiltered):
-    """CPU precursors that keep a static field free of circulation.
+    """Filtered precursors that keep a static field free of circulation.
 
     See ``surface_transfer`` for the method, and ``InnerSurfaceTransfer.suits``
     for the models that use it. The Outer Surface must average along each main

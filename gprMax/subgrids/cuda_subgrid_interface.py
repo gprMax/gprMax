@@ -210,8 +210,9 @@ class CUDASubgridInterface:
                 np.int32(g.main_id_lookup[main_name]), np.int32(co),
                 np.int32(sign_n), np.int32(sign_f), np.int32(mid),
                 np.int32(g.ratio), np.int32(g.is_os_sep),
-                np.int32(g.n_boundary_cells), np.int32(g.ny_matcoeffs),
-                np.int32(g.main_nx), np.int32(g.main_ny), np.int32(g.main_nz),
+                np.int32(g.n_boundary_cells), np.int32(g.os_samples),
+                np.int32(g.ny_matcoeffs), np.int32(g.main_nx),
+                np.int32(g.main_ny), np.int32(g.main_nz),
                 np.int32(g.main_ny), np.int32(g.main_nz),
                 np.int32(g.sub_ny), np.int32(g.sub_nz),
                 coeffs_dev, g.main_id,
@@ -235,7 +236,7 @@ class SubgridGeometry:
     subgrid and reused for the whole run.
     """
 
-    def __init__(self, *, nwx, nwy, nwz, ratio, is_os_sep, n_boundary_cells,
+    def __init__(self, *, nwx, nwy, nwz, ratio, is_os_sep, n_boundary_cells, os_samples,
                  i0, j0, k0, i1, j1, k1,
                  sub_shape, main_shape, sub_id, main_id,
                  id_lookup, main_id_lookup, ny_matcoeffs):
@@ -243,6 +244,7 @@ class SubgridGeometry:
         self.ratio = ratio
         self.is_os_sep = is_os_sep
         self.n_boundary_cells = n_boundary_cells
+        self.os_samples = os_samples
         self.i0, self.j0, self.k0 = i0, j0, k0
         self.i1, self.j1, self.k1 = i1, j1, k1
         self.sub_nx, self.sub_ny, self.sub_nz = sub_shape

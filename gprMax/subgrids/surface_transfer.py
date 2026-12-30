@@ -46,8 +46,12 @@ be zero, and close to a rod it loses accuracy. ``InnerSurfaceTransfer.suits``
 finds these models. They keep the earlier transfer, as does ``filter=False``.
 """
 
+import logging
+
 import numpy as np
 from scipy.interpolate import InterpolatedUnivariateSpline
+
+logger = logging.getLogger(__name__)
 
 AXES = "xyz"
 # Names of the lower and upper face normal to each axis
@@ -83,6 +87,18 @@ def smooth(before, centre, after):
     """Three-point filter that removes a field alternating in sign."""
 
     return 0.25 * before + 0.5 * centre + 0.25 * after
+
+
+def allows_curl_free_transfer(main_grid, subgrid):
+    """True if this filtered subgrid can use the transfer of this module. Logs if not."""
+
+    if InnerSurfaceTransfer(subgrid, main_grid.Ex.dtype).suits(main_grid):
+        return True
+    logger.info(
+        f"[{subgrid.name}] A perfect conductor or an object crosses the Inner Surface, so this "
+        "subgrid uses the earlier field transfer. Fields can grow slowly in long runs."
+    )
+    return False
 
 
 class InnerSurfaceTransfer:
@@ -178,6 +194,35 @@ class InnerSurfaceTransfer:
             plane.append(smooth(values[:, :-2], values[:, 1:-1], values[:, 2:]))
         return plane
 
+    def samples(self, magnetic):
+        """Yield (name, component, planes, weights) for each tangential component, for device kernels.
+
+        ``planes`` index the main grid edges on each plane the normal filter
+        reads, without the extra edges that the filter along the face reads.
+        ``weights`` are the matrices for the two axes of the face.
+        """
+
+        field, axis_weights = (
+            "eh"[magnetic],
+            (self.electric_weights, self.magnetic_weights)[magnetic],
+        )
+        for normal, face, position in self._faces():
+            first, second = (axis for axis in range(3) if axis != normal)
+            for component in (first, second):
+                index = [
+                    slice(s.start + 1, s.stop - 1)
+                    for s in next(self._layers(normal, position, component, magnetic))
+                ]
+                planes = []
+                for layer in range(position - 1 - magnetic, position + 2):
+                    index[normal] = layer
+                    planes.append(tuple(index))
+                # Edge weights along the component, node weights across it
+                weights = tuple(
+                    axis_weights[axis][int(axis == component)] for axis in (first, second)
+                )
+                yield f"{field}{AXES[component]}_{face}", component, planes, weights
+
     def suits(self, main_grid):
         """True if the main grid medium allows this transfer.
 
@@ -201,7 +246,9 @@ class InnerSurfaceTransfer:
                         others = tuple(a for a in range(3) if a != axis)
                         part = index[axis]
                         lowest[axis][part] = np.minimum(lowest[axis][part], block.min(axis=others))
-                        highest[axis][part] = np.maximum(highest[axis][part], block.max(axis=others))
+                        highest[axis][part] = np.maximum(
+                            highest[axis][part], block.max(axis=others)
+                        )
                 layered = {a for a in layered if (highest[a] <= lowest[a]).all()}
         return bool(layered)
 

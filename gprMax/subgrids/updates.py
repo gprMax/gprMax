@@ -29,7 +29,7 @@ from .precursor_nodes import (
     PrecursorNodesFiltered,
 )
 from .subgrid_hsg import SubGridHSG
-from .surface_transfer import InnerSurfaceTransfer
+from .surface_transfer import allows_curl_free_transfer
 
 logger = logging.getLogger(__name__)
 
@@ -52,13 +52,9 @@ def create_updates(model: Model):
         if sg_type == SubGridHSG and sg.equal_resolution:
             precursors = PrecursorNodesEqualResolution(model.G, sg)
         elif sg_type == SubGridHSG and sg.filter:
-            if InnerSurfaceTransfer(sg, model.G.Ex.dtype).suits(model.G):
+            if allows_curl_free_transfer(model.G, sg):
                 precursors = PrecursorNodesCurlFree(model.G, sg)
             else:
-                logger.info(
-                    f"[{sg.name}] A perfect conductor or an object crosses the Inner Surface, so this "
-                    "subgrid uses the earlier field transfer. Fields can grow slowly in long runs."
-                )
                 precursors = PrecursorNodesFiltered(model.G, sg)
         elif sg_type == SubGridHSG:
             precursors = PrecursorNodes(model.G, sg)

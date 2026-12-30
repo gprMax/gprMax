@@ -260,10 +260,10 @@ class SubGridHSG(SubGridBase):
             does not guarantee stability. Ignored when ``ratio=1``, where transfer
             is direct.
         filter (bool): Turn on the 3-pole filter. Increases numerical stability.
-            On the CPU it also allows the transfer that keeps a static field
-            from driving a growing one. That transfer is used where the main
-            grid around the Inner Surface is uniform or layered and contains no
-            perfect conductor. Defaults to True. Ignored when ``ratio=1``.
+            It also allows the transfer that keeps a static field from driving
+            a growing one. That transfer is used where the main grid around the
+            Inner Surface is uniform or layered and contains no perfect
+            conductor. Defaults to True. Ignored when ``ratio=1``.
     """
 
     @property

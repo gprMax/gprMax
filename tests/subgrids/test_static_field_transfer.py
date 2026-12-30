@@ -99,7 +99,9 @@ def test_edge_weights_are_differences_of_the_node_weights(ratio, order):
     nodes = node_weights(source, np.arange(7 * ratio + 1) / ratio, order)
     potential = np.random.default_rng(0).normal(size=8)
     np.testing.assert_allclose(
-        edge_weights(nodes, ratio) @ np.diff(potential), np.diff(nodes @ potential) * ratio, atol=1e-11
+        edge_weights(nodes, ratio) @ np.diff(potential),
+        np.diff(nodes @ potential) * ratio,
+        atol=1e-11,
     )
 
 
@@ -136,7 +138,10 @@ def test_filter_removes_a_field_that_alternates_from_cell_to_cell(coupled_grids,
         field = getattr(pair.main, family + component)
         field[:] = (-1.0) ** np.indices(field.shape)[axis]
     largest = {}
-    for name, precursors in (("plain", pair.precursors), ("filtered", PrecursorNodesCurlFree(pair.main, pair.sub))):
+    for name, precursors in (
+        ("plain", pair.precursors),
+        ("filtered", PrecursorNodesCurlFree(pair.main, pair.sub)),
+    ):
         sample_main_grid(precursors, family)
         names = precursors.fn_e if family == "E" else precursors.fn_m
         largest[name] = max(abs(getattr(precursors, name)).max() for name in names)
@@ -231,7 +236,12 @@ def _magnetic_history(path, subgrid):
     if subgrid:
         scene.add(gprMax.SubGridHSG(p1=(9 * d,) * 3, p2=(13 * d,) * 3, ratio=3, id="empty"))
     gprMax.run(
-        scenes=[scene], outputfile=path, subgrid=subgrid, cpu_precision="double", hide_progress_bars=True, log_level=40
+        scenes=[scene],
+        outputfile=path,
+        subgrid=subgrid,
+        cpu_precision="double",
+        hide_progress_bars=True,
+        log_level=40,
     )
     with h5py.File(path.with_suffix(".h5")) as output:
         return np.stack([output[f"rxs/rx1/H{axis}"][()] for axis in AXES])

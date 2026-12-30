@@ -88,6 +88,18 @@ Geometry import
   instead of undefined behaviour. Using NumPy >= 2.2 is recommended
   regardless.
 
+Subgrids
+--------
+
+* The transfer between the main grid and a refining HSG subgrid no longer
+  turns a static electric field into a magnetic field that grows for the rest
+  of the run. CPU and CUDA use the corrected transfer with ``filter=True`` (the
+  default) where the main grid around the Inner Surface is uniform or layered
+  and contains no perfect conductor. Results of these models change: rerun
+  them before comparing with earlier output. Other models, ``filter=False`` and
+  ``ratio=1`` keep the earlier transfer and their results. See
+  :ref:`the notes on subgrid transfer <subgrid-transfer>`.
+
 Source and receiver names
 -------------------------
 

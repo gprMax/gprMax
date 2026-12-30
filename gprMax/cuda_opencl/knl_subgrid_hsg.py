@@ -161,6 +161,25 @@ update_is = {
 }
 
 
+# Mean of the subgrid samples centred on one node along the direction of the
+# field component, as edge_mean() in cython/fields_updates_hsg.pyx. It is the
+# line integral along one main grid edge. `samples` is r, or 1 for the centre
+# sample alone. The calling kernel sets `axis`, that direction.
+
+EDGE_MEAN = """
+    ptrdiff_t step = axis == 0 ? (ptrdiff_t)S_NY * S_NZ : (axis == 1 ? S_NZ : 1);
+    ptrdiff_t at_n = ((ptrdiff_t)i1 * S_NY + j1) * S_NZ + k1;
+    ptrdiff_t at_f = ((ptrdiff_t)i3 * S_NY + j3) * S_NZ + k3;
+    $REAL inc_n = 0;
+    $REAL inc_f = 0;
+    for (int d = -(samples / 2); d <= samples / 2; ++d) {
+        inc_n += inc_field[at_n + d * step];
+        inc_f += inc_field[at_f + d * step];
+    }
+    inc_n = inc_n / samples * sign_n;
+    inc_f = inc_f / samples * sign_f;
+"""
+
 # HSG SUBGRID - OUTER SURFACE (OS) CORRECTION, ELECTRIC
 #
 # Ports update_electric_os() from cython/fields_updates_hsg.pyx.
@@ -191,6 +210,7 @@ update_electric_os = {
             const int r,
             const int s,
             const int nb,
+            const int samples,
             const int NY_MATCOEFFS,
             const int ID_NX,
             const int ID_NY,
@@ -224,6 +244,7 @@ update_electric_os = {
             const int r,
             const int s,
             const int nb,
+            const int samples,
             const int NY_MATCOEFFS,
             const int ID_NX,
             const int ID_NY,
@@ -295,16 +316,19 @@ update_electric_os = {
         i3 = l_s;  j3 = m_s;   k3 = n_s_r;
     }
 
+    // The H component lies across the half-cell offset, so along m if mid
+    int axis = mid == 1 ? (face == 1 ? 1 : 2) : (face == 2 ? 1 : 0);
+    """
+        + EDGE_MEAN
+        + """
     // Near face
     ptrdiff_t id_n = (((ptrdiff_t)lookup_id * ID_NX + i0) * ID_NY + j0) * ID_NZ + k0;
     int mat_n = ID[id_n];
-    $REAL inc_n = inc_field[((ptrdiff_t)i1 * S_NY + j1) * S_NZ + k1] * sign_n;
     field[((ptrdiff_t)i0 * F_NY + j0) * F_NZ + k0] += coeffs[(ptrdiff_t)mat_n * NY_MATCOEFFS + co] * inc_n;
 
     // Far face
     ptrdiff_t id_f = (((ptrdiff_t)lookup_id * ID_NX + i2) * ID_NY + j2) * ID_NZ + k2;
     int mat_f = ID[id_f];
-    $REAL inc_f = inc_field[((ptrdiff_t)i3 * S_NY + j3) * S_NZ + k3] * sign_f;
     field[((ptrdiff_t)i2 * F_NY + j2) * F_NZ + k2] += coeffs[(ptrdiff_t)mat_f * NY_MATCOEFFS + co] * inc_f;
     """
     ),
@@ -341,6 +365,7 @@ update_magnetic_os = {
             const int r,
             const int s,
             const int nb,
+            const int samples,
             const int NY_MATCOEFFS,
             const int ID_NX,
             const int ID_NY,
@@ -374,6 +399,7 @@ update_magnetic_os = {
             const int r,
             const int s,
             const int nb,
+            const int samples,
             const int NY_MATCOEFFS,
             const int ID_NX,
             const int ID_NY,
@@ -445,16 +471,19 @@ update_magnetic_os = {
         i3 = l_s;  j3 = m_s;   k3 = n_s_r;
     }
 
+    // The E component lies along the half-cell offset, so along l if mid
+    int axis = mid == 1 ? (face == 2 ? 1 : 0) : (face == 1 ? 1 : 2);
+    """
+        + EDGE_MEAN
+        + """
     // Near face
     ptrdiff_t id_n = (((ptrdiff_t)lookup_id * ID_NX + i0) * ID_NY + j0) * ID_NZ + k0;
     int mat_n = ID[id_n];
-    $REAL inc_n = inc_field[((ptrdiff_t)i1 * S_NY + j1) * S_NZ + k1] * sign_n;
     field[((ptrdiff_t)i0 * F_NY + j0) * F_NZ + k0] += coeffs[(ptrdiff_t)mat_n * NY_MATCOEFFS + co] * inc_n;
 
     // Far face
     ptrdiff_t id_f = (((ptrdiff_t)lookup_id * ID_NX + i2) * ID_NY + j2) * ID_NZ + k2;
     int mat_f = ID[id_f];
-    $REAL inc_f = inc_field[((ptrdiff_t)i3 * S_NY + j3) * S_NZ + k3] * sign_f;
     field[((ptrdiff_t)i2 * F_NY + j2) * F_NZ + k2] += coeffs[(ptrdiff_t)mat_f * NY_MATCOEFFS + co] * inc_f;
     """
     ),

@@ -22,6 +22,7 @@ The following kernels cover the CPU operations:
 
     gather_taps      slice extraction, the 3-tap stabilising filter and the
                      transverse blend, collapsed into one weighted sum
+    gather_smoothed  gather_taps with the 3-tap filter also along the face
     bilinear_interp  main grid - subgrid spatial interpolation, replacing
                      degree-one scipy.interpolate.RectBivariateSpline
     spline_rows/columns  separable FITPACK interpolation for degrees 2-5
@@ -115,6 +116,43 @@ gather_taps = {
            + w1 * src[base1 + off]
            + w2 * src[base2 + off]
            + w3 * src[base3 + off];
+    """
+    ),
+}
+
+
+# GATHER + WEIGHTED SUM + FILTER ALONG THE FACE
+#
+# As gather_taps, with the 0.25/0.5/0.25 filter also applied along both axes
+# of the slice. The strides reach one main grid edge past each side of the
+# [n_a, n_b] output. Used by the curl-free transfer (see surface_transfer.py).
+
+gather_smoothed = {
+    "args_cuda": Template(
+        gather_taps["args_cuda"].template.replace("void gather_taps", "void gather_smoothed")
+    ),
+    "func": Template(
+        """
+    $CUDA_IDX
+
+    if (i >= n_a * n_b) return;
+
+    int a = i / n_b;
+    int b = i % n_b;
+    ptrdiff_t off = (ptrdiff_t)a * stride_a + (ptrdiff_t)b * stride_b;
+
+    $REAL value = 0;
+    for (int da = -1; da <= 1; ++da) {
+        for (int db = -1; db <= 1; ++db) {
+            ptrdiff_t at = off + da * stride_a + db * stride_b;
+            $REAL weight = (da == 0 ? ($REAL)0.5 : ($REAL)0.25) * (db == 0 ? ($REAL)0.5 : ($REAL)0.25);
+            value += weight * (w0 * src[base0 + at]
+                             + w1 * src[base1 + at]
+                             + w2 * src[base2 + at]
+                             + w3 * src[base3 + at]);
+        }
+    }
+    dst[i] = value;
     """
     ),
 }
