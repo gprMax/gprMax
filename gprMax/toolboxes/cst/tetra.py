@@ -9,7 +9,15 @@ import numpy as np
 from gprMax.dgtd import MAX_FIELD_ORDER
 from gprMax.dgtd.reference import ReferenceTet
 
-from .native import element, field_metadata, frequency_index, numbers, tree_item, write_xml
+from .native import (
+    element,
+    field_metadata,
+    frequency_index,
+    numbers,
+    tree_item,
+    volume_vector,
+    write_xml,
+)
 
 
 def _surfaces(project, vertices, cells, volumes):
@@ -209,13 +217,13 @@ def write_fields(directory, project, volume, geometry, excitation):
     bounds, flip = geometry
     n = len(flip)
     mesh = volume["tetrahedra"]
-    ids = mesh["element_ids"][:]
+    ids = mesh["element_id"][:]
     basis, reversed_basis = _sample_matrix(mesh["barycentric"][:])
     entries = []
     for field in "EH":
         for hz in project.frequencies(field.lower() + "field"):
-            index = frequency_index(volume["frequency_hz"][:], hz)
-            data = mesh[field][index]
+            index = frequency_index(volume["frequency"][:], hz)
+            data = volume_vector(mesh, field, index)
             if not np.isfinite(data).all():
                 raise ValueError("Nonfinite DGTD tetrahedral spectrum")
             values = np.zeros((n, 10, 3), complex)

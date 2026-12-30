@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from scipy.constants import mu_0
 
-from gprMax.dgtd.volume_dft import DGTDVolumeDFT
+from gprMax import DGTDVolumeDFT, EigenmodePort
 from gprMax.toolboxes.cst import build_scene, publish, read_project
 from gprMax.toolboxes.cst.archive import evaluate
 from gprMax.toolboxes.cst.farfield import _deposit, display_mesh, farfield_entries
@@ -125,7 +125,33 @@ def test_history_to_scene(tmp_path):
 
     assert volumes() == []
     model.monitors.update(e=("efield", 2.4e9), h=("hfield", 2.4e9), h2=("hfield", 2.5e9))
-    assert volumes()[0].kwargs["frequencies"] == (2.4e9, 2.5e9)
+    cartesian, tetrahedral = volumes()
+    assert cartesian.frequencies == tetrahedral.frequencies == (2.4e9, 2.5e9)
+    assert not cartesian.save_tetrahedra and tetrahedral.save_tetrahedra
+    assert cartesian.shape == (65, 65, 33)
+    assert tetrahedral.p1[0] == cartesian.p1[0] == 0  # Magnetic symmetry plane.
+    assert tetrahedral.p1[1] < cartesian.p1[1]
+    assert np.all(np.array(tetrahedral.p2) > cartesian.p2)
+
+
+@pytest.mark.parametrize("points,extra", [(5, ()), (4, ()), (5, (2.1e9, 2.9e9))])
+def test_broadband_launch_keeps_display_frequency_and_measurement_grid(tmp_path, points, extra):
+    from gprMax.dgtd.modal_refinement import initial_frequencies
+    from gprMax.dgtd.standalone import _objects
+    from gprMax.eigenmode_config import EigenmodeBandSpec, EigenmodeTrackingConfig
+
+    project = read_project(_project(tmp_path))
+    scene = build_scene(project, points=points, anchors=extra, duration=5e-9)
+    port = next(obj for obj in _objects(scene) if isinstance(obj, EigenmodePort))
+    anchors = port.kwargs["anchors"]
+    if points == 5 and not extra:
+        assert anchors == "auto"
+    else:
+        assert len(anchors) > 1  # A singleton forces a constant launch profile.
+    band = EigenmodeBandSpec("cst", *project.band, points, significant_range=(1.25e9, 3.75e9))
+    frequencies = initial_frequencies(band, anchors, EigenmodeTrackingConfig())
+    assert frequencies[0] <= 1.25e9 and frequencies[-1] >= 3.75e9
+    assert {*extra, project.mode_frequency, *band.dft_frequencies} <= set(frequencies)
 
 
 def test_transient_limits_and_mesh_selection(tmp_path):
@@ -354,15 +380,16 @@ def test_volume_records_and_invalid_samples(tmp_path):
     project = read_project(_project(tmp_path))
     project.monitors["electric"] = ("efield", 2.5e9)
     with h5py.File(tmp_path / "fields.h5", "w") as volume:
-        volume["frequency_hz"] = [2.5e9]
+        volume["frequency"] = [2.5e9]
         for a in "xyz":
-            volume[a + "_m"] = [0, 0.001, 0.002]
+            volume[a] = [0, 0.001, 0.002]
         xyz = np.arange(81).reshape(3, 3, 3, 3) * (1 + 2j)
         valid = np.ones((3, 3, 3), bool)
         valid[0, -1, 0] = False
         xyz[~valid] = np.nan
         volume["valid"] = valid
-        volume["E"] = xyz[None]
+        for j, a in enumerate("xyz"):
+            volume["E" + a] = xyz[None, ..., j]
         mesh = display_mesh(project, volume, None)
         mesh[1] = np.r_[-0.001, mesh[1], 0.003]
         bounds = write_metadata(tmp_path, project, mesh)
@@ -479,14 +506,16 @@ def test_frequency_template_and_native_tetrahedra(tmp_path):
         g["tet"] = [[0, 1, 2, 3], [0, 1, 2, 4], [0, 1, 2, 5]]
         g["tet_names"] = [b"board", b"free_space"]
         g["tet_group"] = [0, 1, 1]
-        x = f.create_group("volume_dft")
-        x["frequency_hz"] = [2.75e9]
+        x = f.create_group("volume_dft/volume2")
+        x["frequency"] = [2.75e9]
         for a in "xyz":
-            x[a + "_m"] = [0.0, 0.001]
+            x[a] = [0.0, 0.001]
         t = x.create_group("tetrahedra")
-        t["element_ids"] = [0, 1]
+        t["element_id"] = [0, 1]
         t["barycentric"] = ReferenceTet(2).nodes
-        t["E"] = np.arange(60).reshape(1, 2, 10, 3) * (1.0 + 2j)
+        field = np.arange(60).reshape(1, 2, 10, 3) * (1.0 + 2j)
+        for j, a in enumerate("xyz"):
+            t["E" + a] = field[..., j]
     publish(source, target, modes=modes, solution=tmp_path / "solution.h5", viewer=template)
     assert target.read_bytes() == template.read_bytes()
     result = tmp_path / "view/Result"

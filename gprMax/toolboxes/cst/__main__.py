@@ -19,7 +19,7 @@ def _compare_levels(directory, report, solve):
     if not accepted:
         print("No refinement accepted. No mesh comparison is available.")
         return
-    previous = None
+    previous = last_reason = None
     comparisons = []
     for level, mesh in enumerate([report["base_mesh_sha256"], *accepted]):
         if level == len(accepted):

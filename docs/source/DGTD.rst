@@ -23,6 +23,8 @@ After the first run, choose the next step for your model.
   :ref:`volume spectra <dgtd-volume-dft>` or
   :ref:`radiation patterns <dgtd-radiation>`. The :ref:`worked examples
   <dgtd-examples>` include surveys, antennas and scattering studies.
+* **Work with a CST project.** Use the :doc:`CST toolbox <inc_CST>` to import
+  a supported model and view port modes, fields and S-parameters in CST.
 
 See :doc:`DGTD_API_reference` for arguments and :doc:`DGTD_theory` for the
 equations and stability limits.

@@ -50,6 +50,38 @@ def _bounds(project, pml):
     return lo, hi, clearance, planes
 
 
+def _reference_pulse(low, high, duration=np.inf):
+    """Estimate the automatic drive before the mesh time step is available."""
+    span = min(duration, 16 / min(low, high - low))
+    samples = max(32768, int(np.ceil(32 * high * span)))
+    if samples > 2**20:
+        raise ValueError("Very narrow or low bands need an explicit --duration-ns limit")
+    dt = span / samples
+    return EigenmodeBandpassWaveform(
+        band_id="cst",
+        fmin=low,
+        fmax=high,
+        amplitude=1,
+        dt=dt,
+        sample_count=samples,
+        spectral_threshold=1e-3,
+    )
+
+
+def _modal_anchors(project, points, anchors, duration):
+    """Keep the display frequency without requesting a constant launch profile."""
+    low, high = project.band
+    extra = np.unique((*anchors, project.mode_frequency))
+    if not np.all((low <= extra) & (extra <= high)):
+        raise ValueError("CST modal anchors must lie in the project band")
+    sweep = np.linspace(low, high, points)
+    if all(np.isclose(sweep, f, rtol=8 * np.finfo(float).eps, atol=0).any() for f in extra):
+        return "auto"
+    # Explicit anchors must span the drive, including its Gaussian shoulders.
+    pulse = _reference_pulse(low, high, duration)
+    return (pulse.lower_stop, *extra, pulse.upper_stop)
+
+
 def transient_settings(project, duration=None):
     """Use CST's energy ratio and pulse-count limit with the actual DGTD source.
 
@@ -60,21 +92,8 @@ def transient_settings(project, duration=None):
     """
     low, high = project.band
     if duration is None:
-        span = 16 / min(low, high - low)
-        samples = max(32768, int(np.ceil(32 * high * span)))
-        if samples > 2**20:
-            raise ValueError("Very narrow or low bands need an explicit --duration-ns limit")
-        dt = span / samples
-        pulse = EigenmodeBandpassWaveform(
-            band_id="cst",
-            fmin=low,
-            fmax=high,
-            amplitude=1,
-            dt=dt,
-            sample_count=samples,
-            spectral_threshold=1e-3,
-        )
-        duration = project.pulse_widths * (2 * pulse.chi + dt)
+        pulse = _reference_pulse(low, high)
+        duration = project.pulse_widths * (2 * pulse.chi + pulse.dt)
     if not np.isfinite(duration) or duration <= 0:
         raise ValueError("CST simulation time limit must be positive and finite")
     stopping = None
@@ -172,7 +191,7 @@ def build_scene(
         raise ValueError("Check the modal sweep and the monitor frequencies against the band")
     domain.add(g.EigenmodeBand(id="cst", fmin=low, fmax=high, points=points))
     # Keep CST's display frequency in the basis even for an even-length sweep.
-    extra = tuple(sorted(set((*anchors, project.mode_frequency))))
+    modal_anchors = _modal_anchors(project, points, anchors, duration)
     for port in project.ports.values():
         domain.add(
             g.EigenmodePort(
@@ -182,21 +201,22 @@ def build_scene(
                 p2=port.hi,
                 direction="-" if port.orientation.endswith("max") else "+",
                 matched=True,
-                anchors=extra,
+                anchors=modal_anchors,
                 tracking="auto",
                 tracking_config={
                     "midpoint_refinement": True,
-                    "max_solves": max(400, 8 * (points + len(extra))),
+                    "max_solves": max(400, 8 * (points + len(anchors) + 1)),
                 },
             )
         )
     domain.add(g.EigenmodeFieldOutput(filename="cst", ports=tuple(project.ports)))
     domain.add(g.EigenmodeExcitation(port=source[0], mode=source[1], waveform="auto"))
     if near:
+        # The Cartesian viewer requires a grid inside the Huygens box. The
+        # tetrahedral viewer needs the surrounding air up to the PML as well.
+        domain.add(g.DGTDVolumeDFT(clip(lo - margin / 3), hi + margin / 3, volume_shape, near))
         domain.add(
-            g.DGTDVolumeDFT(
-                clip(lo - margin / 3), hi + margin / 3, volume_shape, near, save_tetrahedra=True
-            )
+            g.DGTDVolumeDFT(clip(lo - margin), hi + margin, (2, 2, 2), near, save_tetrahedra=True)
         )
     if far:
         if angular_step <= 0 or angular_step >= 180 or 180 % angular_step:

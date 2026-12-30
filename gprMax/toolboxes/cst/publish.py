@@ -79,9 +79,14 @@ def publish(project, target, *, modes, solution=None, scattering=(), viewer=None
         if solution is not None:
             with h5py.File(solution, "r") as f:
                 excitation = _excitation(model, f, curves)
-                near = f["volume_dft"] if model.frequencies("efield", "hfield") else None
-                far = f["ntff/box/frequency/radiation"] if model.frequencies("farfield") else None
                 tetra = model.solver == "HF Frequency Domain"
+                near = None
+                if model.frequencies("efield", "hfield"):
+                    path = "volume_dft/volume2" if tetra else "volume_dft/volume1"
+                    if path not in f:
+                        raise ValueError(f"Missing {path}. Rerun the CST scene for near fields")
+                    near = f[path]
+                far = f["ntff/box/frequency/radiation"] if model.frequencies("farfield") else None
                 if tetra and ("dgtd" not in f or (near is not None and "tetrahedra" not in near)):
                     raise ValueError(
                         "Missing DGTD mesh or element spectra. Rerun with save_tetrahedra=True"

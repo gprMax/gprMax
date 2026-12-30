@@ -68,8 +68,8 @@ What to inspect
 The saved patch requests farfields at 2.205, 2.45 and 2.695 GHz. To obtain
 near fields, add frequency-domain E-field and/or H-field monitors in CST
 and save before running the toolbox. No near-field monitor means no volume
-DFT allocation. E and H share one accumulator at each distinct requested
-near-field frequency. The farfield transform uses just the saved farfield
+DFT allocation. Both viewers use the same set of distinct near-field
+frequencies. The farfield transform uses just the saved farfield
 frequencies and completes the symmetry images.
 
 Huygens surface sampling
@@ -134,10 +134,12 @@ difference. A rejected refinement provides no evidence of mesh convergence.
 
 ``--points 51`` controls the uniform modal measurement sweep.
 ``--anchors-ghz 2.2 2.45 2.7`` adds optional modal references in the band.
-Automatic overlap tracking and midpoint refinement apply to the launch
-and field export. The 51 measurement frequencies normally yield at least
-101 selectable frequencies per mode, including tested midpoints. These
-additional solves leave the near- and far-field frequencies unchanged. For multiple channels,
+The launch basis includes the CST display frequency and covers the drive
+spectrum beyond the measurement band. DGTD tracks modes using the joint
+electric and magnetic field overlap. It checks the Maxwell residual at
+interval midpoints and adds solves where the overlap or residual requires
+refinement. These extra frequencies leave the S-parameter sweep and the
+near- and far-field monitor frequencies unchanged. For multiple channels,
 select one isolated drive with ``--source PORT MODE``.
 
 ``--order``, ``--duration-ns``, ``--volume-shape NX NY NZ`` and
@@ -160,22 +162,20 @@ The Python interface exposes the same operations.
            solution="solved_dgtd/simulation.h5",
            scattering=["solved_dgtd/simulation_sparameters.csv"])
 
-For a standalone single-process 3D DGTD domain, add one
-``g.DGTDVolumeDFT(p1, p2, shape, frequencies)`` with Cartesian corners
-in metres, inclusive point counts and increasing frequencies in Hz.
-The solver accumulates the six components at the nodes of selected
-tetrahedra, then interpolates once per bin. Memory scales with selected
-nodes times frequency count. The result in ``/volume_dft/{E,H}`` is complex
-with axes frequency, x, y, z, component. Each value is the unwindowed sum
+The toolbox uses two ``DGTDVolumeDFT`` monitors so either CST viewer can
+open the same run. The Cartesian monitor fits inside the Huygens box.
+The solver accumulates all six field components at selected tetrahedral
+nodes, then interpolates once per bin. The ``/volume_dft/volume1`` group
+stores complex ``Ex``, ``Ey``, ``Ez``, ``Hx``, ``Hy`` and ``Hz`` arrays with
+axes ``frequency``, ``x``, ``y`` and ``z``. Each value is the unwindowed sum
 of field times ``dt * exp(-2j*pi*f*n*dt)`` starting at n = 0, in V s/m or
-A s/m. No source division is applied. The group includes ``frequency_hz``,
-``x_m``, ``y_m``, ``z_m`` and ``valid``. Outside the mesh and in PML the
-samples are NaN. On a shared face the lowest indexed tetrahedron owns the trace.
+A s/m. Samples marked false in ``valid`` are NaN in HDF5 and zero in CST.
 
-For CST, ``save_tetrahedra=True`` also keeps the independent nodal traces in
-``/volume_dft/tetrahedra/{E,H}`` for each physical non-PML element. The
-element IDs index ``/dgtd/tet``. CST M3T records store four corner values
-and six edge midpoints per element, preserving P1 and P2 polynomials.
+The second monitor extends to the PML so the tetrahedral viewer includes
+the surrounding air. It uses ``save_tetrahedra=True`` and stores independent
+nodal traces in ``/volume_dft/volume2/tetrahedra``. The ``element_id`` values
+index ``/dgtd/tet``. CST M3T records store four corner values and six edge
+midpoints per element, preserving P1 and P2 polynomials.
 Higher orders are sampled at these same ten points for display. The SLIM
 mesh uses the original linear tetrahedra. The Cartesian lattice is an
 additional output and does not control the tetrahedral field resolution.

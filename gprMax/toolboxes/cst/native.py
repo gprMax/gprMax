@@ -226,14 +226,19 @@ def field_metadata(label, field, frequency, bounds, frames=1, plane=None):
     return root, groups
 
 
+def volume_vector(group, field, index):
+    """Read one frequency from the Cartesian or element-local DGTD components."""
+    return np.stack([group[field + axis][index] for axis in "xyz"], axis=-1)
+
+
 def write_volume(directory, project, volume, bounds, excitation, mesh):
     """Write a complex, node-centred CST Result3D object for each requested field."""
-    axes = [volume[a + "_m"][:] for a in "xyz"]
+    axes = [volume[a][:] for a in "xyz"]
     entries = []
     for field in "EH":
         for hz in project.frequencies(field.lower() + "field"):
-            index = frequency_index(volume["frequency_hz"][:], hz)
-            data = volume[field][index]
+            index = frequency_index(volume["frequency"][:], hz)
+            data = volume_vector(volume, field, index)
             data[~volume["valid"][:]] = 0
             # The native viewer mirrors CST symmetry planes. Extra cells
             # outside the requested DFT region carry no measured field.

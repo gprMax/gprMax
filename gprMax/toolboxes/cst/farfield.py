@@ -21,7 +21,7 @@ def _physical(project, xyz):
 
 def display_mesh(project, volume, radiation):
     """Keep every near-field sample in place and extend to the Huygens faces."""
-    axes = [volume[a + "_m"][:] for a in "xyz"] if volume is not None else [None] * 3
+    axes = [volume[a][:] for a in "xyz"] if volume is not None else [None] * 3
     if radiation is None:
         if volume is None:
             corners = np.array([(b.lo, b.hi) for b in project.solids.values()])
