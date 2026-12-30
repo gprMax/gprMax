@@ -32,14 +32,18 @@ cell corners for E and cell centres for H.
   constant along its own axis and linear across it.
 * **Extent.** H nodes sit half a cell off the surface, so the H samples extend
   one main grid cell past each end of a face.
-* **Filter.** The three-point filter acts along the normal of each face. Two
-  faces that share a box edge would then give it different potentials. The
-  filter is therefore faded out, as the gradient of a potential, on the nodes
-  next to the box edges.
+* **Filter.** A three-point filter acts along all three axes on every component.
+  Each face then samples one common filtered field, so two faces that share a box
+  edge agree there. A filter along the face normal alone does not have this
+  property. No cell size enters, so the rule holds for any dx, dy and dz.
 
-The filter is needed for late-time stability. Without it, this transfer together
-with the edge averages on the Outer Surface lets a high-frequency oscillation
-grow slowly.
+The filter is also needed for late-time stability. Without it, a wave that
+alternates in sign from cell to cell along a face is passed on and can grow.
+
+Filtering along a face also mixes the fields on both sides of an object that
+crosses it. Inside a perfect conductor that gives a field to edges where it must
+be zero, and close to a rod it loses accuracy. ``InnerSurfaceTransfer.suits``
+finds these models. They keep the earlier transfer, as does ``filter=False``.
 """
 
 import numpy as np
@@ -75,22 +79,25 @@ def edge_weights(nodes, ratio):
     return -np.cumsum(np.diff(nodes, axis=0), axis=1)[:, :-1] * ratio
 
 
+def smooth(before, centre, after):
+    """Three-point filter that removes a field alternating in sign."""
+
+    return 0.25 * before + 0.5 * centre + 0.25 * after
+
+
 class InnerSurfaceTransfer:
-    """Interpolate the tangential main grid field onto the six Inner Surface faces.
+    """Filter and interpolate the tangential main grid field onto the six Inner Surface faces.
 
     Args:
         subgrid: SubGridBaseGrid giving the Inner Surface position in main grid
-            cells, the refinement ratio, spline order and filter setting.
-        spacing: main grid cell sizes (dx, dy, dz) in metres.
+            cells, the refinement ratio and the spline order.
         dtype: precision of the fields.
     """
 
-    def __init__(self, subgrid, spacing, dtype):
+    def __init__(self, subgrid, dtype):
         self.lower = (subgrid.i0, subgrid.j0, subgrid.k0)
         self.upper = (subgrid.i1, subgrid.j1, subgrid.k1)
         self.ratio = subgrid.ratio
-        self.filter = subgrid.filter
-        self.spacing = tuple(float(d) for d in spacing)
         self.electric_weights, self.magnetic_weights = [], []
         for cells in np.subtract(self.upper, self.lower):
             nodes, edges = self._electric_axis(int(cells), subgrid.interpolation)
@@ -145,36 +152,61 @@ class InnerSurfaceTransfer:
         yield f"{field}{AXES[first]}_{face}", edges_1 @ coarse[0] @ nodes_2.T
         yield f"{field}{AXES[second]}_{face}", nodes_1 @ coarse[1] @ edges_2.T
 
-    def _plane(self, fields, normal, position, magnetic):
-        """Return both tangential components on one plane of main grid nodes.
+    def _layers(self, normal, position, component, magnetic):
+        """Index the edges of one component on the three planes the filter reads.
 
         Edge q joins nodes q and q + 1 for E, but q - 1 and q for H, whose nodes
-        are the centres of cells q.
+        are the centres of cells q. One extra node on every side feeds the filter.
         """
 
         shift = int(magnetic)
-        first, second = (axis for axis in range(3) if axis != normal)
-        nodes = [slice(self.lower[a] - shift, self.upper[a] + 1) for a in range(3)]
-        edges = [slice(s.start + shift, s.stop - 1 + shift) for s in nodes]
+        index = [slice(self.lower[a] - shift - 1, self.upper[a] + 2) for a in range(3)]
+        nodes = index[component]
+        index[component] = slice(nodes.start + shift, nodes.stop - 1 + shift)
+        for layer in (position - 1, position, position + 1):
+            index[normal] = slice(layer, layer + 1)
+            yield tuple(index)
 
-        def sample(component, along_normal):
-            index = [edges[a] if a == component else nodes[a] for a in range(3)]
-            index[normal] = along_normal
-            return fields[component][tuple(index)]
+    def _plane(self, fields, normal, position, magnetic):
+        """Return both filtered tangential components on one plane of nodes."""
 
-        if not self.filter:
-            return [sample(first, position), sample(second, position)]
-
-        plane = [
-            0.25 * sample(c, position - 1) + 0.5 * sample(c, position) + 0.25 * sample(c, position + 1)
-            for c in (first, second)
-        ]
-        # The filter adds a quarter of the second difference of the potential.
-        # Remove that on the border nodes: one row for E, and for H the two rows
-        # that straddle the surface of the adjoining face.
-        added = 0.25 * (sample(normal, position + shift) - sample(normal, position - 1 + shift))
-        border = 1 + shift
-        added[border:-border, border:-border] = 0
-        plane[0] -= np.diff(added, axis=0) * (self.spacing[normal] / self.spacing[first])
-        plane[1] -= np.diff(added, axis=1) * (self.spacing[normal] / self.spacing[second])
+        plane = []
+        for component in (axis for axis in range(3) if axis != normal):
+            layers = self._layers(normal, position, component, magnetic)
+            values = smooth(*(fields[component][index].squeeze(normal) for index in layers))
+            values = smooth(values[:-2], values[1:-1], values[2:])
+            plane.append(smooth(values[:, :-2], values[:, 1:-1], values[:, 2:]))
         return plane
+
+    def suits(self, main_grid):
+        """True if the main grid medium allows this transfer.
+
+        Of the edges that the filter reads, none may be a perfect conductor, and
+        the material may change along one axis at most.
+        """
+
+        conductors = [m.numID for m in main_grid.materials if m.is_pec or m.is_pmc]
+        layered = {0, 1, 2}
+        for component in range(3):
+            for family, magnetic in (("E", False), ("H", True)):
+                ids = main_grid.ID[main_grid.IDlookup[family + AXES[component]]]
+                # Lowest and highest material on each plane normal to each axis
+                lowest = [np.full(n, np.iinfo(ids.dtype).max, ids.dtype) for n in ids.shape]
+                highest = [np.zeros(n, ids.dtype) for n in ids.shape]
+                for index in self._sampled(component, magnetic):
+                    block = ids[index]
+                    if np.isin(block, conductors).any():
+                        return False
+                    for axis in range(3):
+                        others = tuple(a for a in range(3) if a != axis)
+                        part = index[axis]
+                        lowest[axis][part] = np.minimum(lowest[axis][part], block.min(axis=others))
+                        highest[axis][part] = np.maximum(highest[axis][part], block.max(axis=others))
+                layered = {a for a in layered if (highest[a] <= lowest[a]).all()}
+        return bool(layered)
+
+    def _sampled(self, component, magnetic):
+        for normal, _, position in self._faces():
+            if normal != component:
+                for plane in (position - 1, position) if magnetic else (position,):
+                    yield from self._layers(normal, plane, component, magnetic)

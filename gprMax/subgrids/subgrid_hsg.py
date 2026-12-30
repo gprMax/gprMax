@@ -365,6 +365,7 @@ class SubGridHSG(SubGridBaseGrid):
             self.ratio,
             self.is_os_sep,
             self.n_boundary_cells,
+            self.os_samples,
             config.get_model_config().ompthreads,
         )
 
@@ -389,6 +390,7 @@ class SubGridHSG(SubGridBaseGrid):
             self.ratio,
             self.is_os_sep,
             self.n_boundary_cells,
+            self.os_samples,
             config.get_model_config().ompthreads,
         )
 
@@ -414,6 +416,7 @@ class SubGridHSG(SubGridBaseGrid):
             self.ratio,
             self.is_os_sep,
             self.n_boundary_cells,
+            self.os_samples,
             config.get_model_config().ompthreads,
         )
 
@@ -438,6 +441,7 @@ class SubGridHSG(SubGridBaseGrid):
             self.ratio,
             self.is_os_sep,
             self.n_boundary_cells,
+            self.os_samples,
             config.get_model_config().ompthreads,
         )
 
@@ -463,6 +467,7 @@ class SubGridHSG(SubGridBaseGrid):
             self.ratio,
             self.is_os_sep,
             self.n_boundary_cells,
+            self.os_samples,
             config.get_model_config().ompthreads,
         )
 
@@ -487,6 +492,7 @@ class SubGridHSG(SubGridBaseGrid):
             self.ratio,
             self.is_os_sep,
             self.n_boundary_cells,
+            self.os_samples,
             config.get_model_config().ompthreads,
         )
 
@@ -530,6 +536,7 @@ class SubGridHSG(SubGridBaseGrid):
             self.ratio,
             self.is_os_sep,
             self.n_boundary_cells,
+            self.os_samples,
             config.get_model_config().ompthreads,
         )
 
@@ -554,6 +561,7 @@ class SubGridHSG(SubGridBaseGrid):
             self.ratio,
             self.is_os_sep,
             self.n_boundary_cells,
+            self.os_samples,
             config.get_model_config().ompthreads,
         )
 
@@ -579,6 +587,7 @@ class SubGridHSG(SubGridBaseGrid):
             self.ratio,
             self.is_os_sep,
             self.n_boundary_cells,
+            self.os_samples,
             config.get_model_config().ompthreads,
         )
 
@@ -603,6 +612,7 @@ class SubGridHSG(SubGridBaseGrid):
             self.ratio,
             self.is_os_sep,
             self.n_boundary_cells,
+            self.os_samples,
             config.get_model_config().ompthreads,
         )
 
@@ -628,6 +638,7 @@ class SubGridHSG(SubGridBaseGrid):
             self.ratio,
             self.is_os_sep,
             self.n_boundary_cells,
+            self.os_samples,
             config.get_model_config().ompthreads,
         )
 
@@ -652,6 +663,7 @@ class SubGridHSG(SubGridBaseGrid):
             self.ratio,
             self.is_os_sep,
             self.n_boundary_cells,
+            self.os_samples,
             config.get_model_config().ompthreads,
         )
 

@@ -431,15 +431,14 @@ class TestUpdateFromMainGrid:
         c.precursors.update_magnetic()
         assert np.allclose(c.precursors.hx_front_1, 4.0)
 
-    def test_refining_ratio_samples_every_fine_node(self, coupled_grids):
+    def test_refining_ratio_rejects_bypassed_magnetic_interpolation(
+        self, coupled_grids, monkeypatch
+    ):
         c = coupled_grids(ratio=3)
-        names = c.precursors.fn_e + c.precursors.fn_m
-        shapes = {name: getattr(c.precursors, f"{name}_1").shape for name in names}
+        monkeypatch.setattr(c.precursors, "interpolate_to_sub_grid", lambda field, coords: field)
 
-        c.precursors.update_electric()
-        c.precursors.update_magnetic()
-
-        assert {name: getattr(c.precursors, f"{name}_1").shape for name in names} == shapes
+        with pytest.raises(RuntimeError, match="did not refine"):
+            c.precursors.update_magnetic()
 
     def test_unity_ratio_allows_identity_magnetic_interpolation(self, coupled_grids):
         c = coupled_grids(ratio=1)

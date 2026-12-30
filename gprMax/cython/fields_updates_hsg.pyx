@@ -24,9 +24,9 @@ from gprMax.config cimport float_or_double
 
 
 cdef inline float_or_double edge_mean(
-    float_or_double[:, :, :] field, Py_ssize_t i, Py_ssize_t j, Py_ssize_t k, int axis, int r
+    float_or_double[:, :, :] field, Py_ssize_t i, Py_ssize_t j, Py_ssize_t k, int axis, int samples
 ) noexcept nogil:
-    """Mean of the r subgrid samples centred on (i, j, k) along ``axis``.
+    """Mean of the subgrid samples centred on (i, j, k) along ``axis``.
 
     With ``axis`` the direction of the field component, this is its line
     integral along one main grid edge. Sampling the centre alone would give a
@@ -35,14 +35,14 @@ cdef inline float_or_double edge_mean(
     """
     cdef float_or_double total = 0
     cdef Py_ssize_t d
-    for d in range(-(r // 2), r // 2 + 1):
+    for d in range(-(samples // 2), samples // 2 + 1):
         if axis == 0:
             total = total + field[i + d, j, k]
         elif axis == 1:
             total = total + field[i, j + d, k]
         else:
             total = total + field[i, j, k + d]
-    return total / r
+    return total / samples
 
 
 cpdef void update_electric_os(
@@ -66,6 +66,7 @@ cpdef void update_electric_os(
     int r,
     int s,
     int nb,
+    int samples,
     int nthreads
 ):
     """
@@ -86,6 +87,8 @@ cpdef void update_electric_os(
         r: int for subgrid ratio.
         s: int for separation of inner and outer surfaces.
         nb: int for number of boundary cells.
+        samples: int for subgrid samples averaged along each main grid edge,
+                r or 1.
     """
 
     cdef Py_ssize_t l, m, l_s, m_s, n_s_l, n_s_r, material_e_l, material_e_r
@@ -149,13 +152,13 @@ cpdef void update_electric_os(
             # Get the material at main grid index
             material_e_l = ID[lookup_id, i0, j0, k0]
             # Get the associated indident field from the subgrid
-            inc_n = edge_mean(inc_field, i1, j1, k1, axis, r) * sign_n
+            inc_n = edge_mean(inc_field, i1, j1, k1, axis, samples) * sign_n
             # Update the main grid E field with the corrected H field
             field[i0, j0, k0] += updatecoeffsE[material_e_l, co] * inc_n
 
             # Update the right face
             material_e_r = ID[lookup_id, i2, j2, k2]
-            inc_f = edge_mean(inc_field, i3, j3, k3, axis, r) * sign_f
+            inc_f = edge_mean(inc_field, i3, j3, k3, axis, samples) * sign_f
             field[i2, j2, k2] += updatecoeffsE[material_e_r, co] * inc_f
 
 
@@ -180,6 +183,7 @@ cpdef void update_magnetic_os(
     int r,
     int s,
     int nb,
+    int samples,
     int nthreads
 ):
     """
@@ -245,14 +249,14 @@ cpdef void update_magnetic_os(
                 i3, j3, k3 = l_s, m_s, n_s_r
 
             material_e_l = ID[lookup_id, i0, j0, k0]
-            inc_n = edge_mean(inc_field, i1, j1, k1, axis, r) * sign_n
+            inc_n = edge_mean(inc_field, i1, j1, k1, axis, samples) * sign_n
 
             # Make sure these are the correct grid
             field[i0, j0, k0] += updatecoeffsH[material_e_l, co] * inc_n
 
             # Far face
             material_e_r = ID[lookup_id, i2, j2, k2]
-            inc_f = edge_mean(inc_field, i3, j3, k3, axis, r) * sign_f
+            inc_f = edge_mean(inc_field, i3, j3, k3, axis, samples) * sign_f
             field[i2, j2, k2] += updatecoeffsH[material_e_r, co] * inc_f
 
 
