@@ -859,13 +859,15 @@ Use ``matched={"length_cells": 40, "pml_cells": 16}`` to tune the
 auxiliary guide or ``matched=False`` to keep a physical feed. Both solvers
 take these settings directly on ``EigenmodePort``.
 
-Automatic FDTD tracking can insert additional mode-solve frequencies while
+Automatic tracking on either solver can insert extra frequencies for low
+overlap or a high interpolated Maxwell residual while
 preserving the DFT bins on ``EigenmodeBand``. Use the port's ``anchors``
 for initial solves. ``EigenmodeExcitation.frequency`` and
 ``EigenmodeExcitation.frequencies`` are ignored with a warning. Set
 ``tracking="legacy"`` for the older FDTD tracking method. Manual degenerate
 groups select that method unless automatic tracking is requested explicitly.
-DGTD uses its own finite-element tracking and verification settings.
+DGTD always tracks automatically and solves its finite-element equations
+at every measurement bin. Both solvers accept ``tracking_config`` on the port.
 On either domain, set ``mode_solver="cuda"`` or ``mode_solver="metal"``
 on a 2D or 3D port to use the :ref:`GPU mode solver <dgtd-cuda-modes>`.
 The default is CPU, even when time stepping runs on the GPU.

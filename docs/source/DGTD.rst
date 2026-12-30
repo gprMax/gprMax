@@ -19,7 +19,8 @@ After the first run, choose the next step for your model.
 * **Excite the model.** Choose :ref:`a dipole <dgtd-point-dipoles>`,
   :ref:`a feed <dgtd-feeds>`, :ref:`an eigenmode port <dgtd-eigenmode-port>`
   or :ref:`a plane wave <dgtd-scattered-plane-wave>`.
-* **Check the result.** Read :ref:`receiver traces <dgtd-shot-data>` or
+* **Check the result.** Read :ref:`receiver traces <dgtd-shot-data>`,
+  :ref:`volume spectra <dgtd-volume-dft>` or
   :ref:`radiation patterns <dgtd-radiation>`. The :ref:`worked examples
   <dgtd-examples>` include surveys, antennas and scattering studies.
 
@@ -1135,7 +1136,12 @@ Both ratios must meet their tolerances for the specified number of consecutive
 intervals after the drive has decayed. For dipoles and driven terminals,
 an explicit stop time delays eligibility through the gate. Otherwise
 the solver checks the applied Runge–Kutta stages and Adams–Bashforth
-intervals, including pulses between recorded samples. A requested snapshot
+intervals, including pulses between recorded samples. The modal drive check
+combines the spatial contributions of each launched mode before estimating
+its decay. A weak delayed drive can therefore keep a run active. A passive
+network must also discharge its capacitor and pole states, even if the
+terminal has no output request. Use a fixed duration for an active network.
+A requested snapshot
 delays stopping until its output time. The default check interval is one
 period of the lowest positive monitored frequency. For a scene with only
 receivers or lumped terminals, supply frequencies in Hz on the policy,
@@ -1703,9 +1709,9 @@ waveform once, then choose one of the three feeds below.
 DGTD computes :math:`V=-L\langle E_z\rangle` from the gap length
 :math:`L` along the polarization axis and the volume average of the field.
 The name selects the entire physical group. The polarisation selects
-the direction across it. DGTD ignores ``p1`` and ``p2`` whenever ``gap`` is
-set, even if the points lie elsewhere. An empty or unknown name is an
-error. A named volume keeps the feed cross section fixed during refinement.
+the direction across it. If you also supply ``p1`` or ``p2``, DGTD issues
+one warning naming the ignored endpoints and uses the named group.
+An empty or unknown name is an error. A named volume keeps the feed cross section fixed during refinement.
 The output ``Position`` is now the centroid of the selected region.
 
 For a line feed, replace the dictionary above with the two endpoints in metres.
@@ -1758,6 +1764,15 @@ incident signal and mesh resolution.
 
 For a subgrid, use ``out["dgtd/tls/tl1"]``. Inspect ``source_valid``
 and ``mesh_valid`` separately to see why a frequency was excluded.
+
+For lines, voltage sources and network port outputs, ``spectrum_limit=10``
+stops the reported spectrum at the mesh limit for ten samples per shortest
+wavelength. Change this number to select a different resolution. Use
+``spectrum_limit="nyquist"`` to keep the full FFT including underresolved
+frequencies. This leaves the resolution mask in place. Filter impedance
+and admittance with ``valid_Zin`` and ``valid_Yin`` respectively.
+A passive network can have a measurable impedance without a driven
+reflection coefficient.
 
 Magnetic frill on a PEC wall
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -1932,6 +1947,12 @@ requested mode and each column to a frequency.
   using a ratio. Restrict power comparisons to ``power_wave_valid_S`` or
   ``power_wave_valid_active_S``. The raw complex ``incident`` and
   ``outgoing`` spectra remain available on every channel.
+* For antenna normalization, incident power uses the driven modes only.
+  Accepted power includes all propagating channels and their cross terms.
+  The ``power_basis_valid`` mask separates transporting modes from
+  evanescent diagnostics. Check ``power_matrix_valid`` before using
+  ``power_matrix`` and ``electric_cross_power_matrix``. A failed
+  verification on a transporting channel invalidates that power calculation.
 
 .. _dgtd-open-verification:
 
@@ -2077,12 +2098,42 @@ or increase the number of DG steps per Yee half step.
 Tracking modes and choosing polarizations
 """""""""""""""""""""""""""""""""""""""""
 
-Both Yee and native DGTD ports default to ``tracking="auto"``. Native
-DGTD ports require automatic tracking and solve the finite-element problem
-at every measurement frequency. They insert intermediate solves when the
-overlap drops below ``tracking_overlap``. The Yee midpoint residual test
-checks interpolation between solves. Its ``midpoint_refinement=True`` default
-and ``midpoint_tolerance`` setting apply only to Yee ports.
+Both Yee and DGTD ports default to ``tracking="auto"``. DGTD uses this
+method for both line and triangular ports. Every requested measurement
+frequency gets a finite-element solve. Automatic source anchors also
+cover the significant sampled spectrum of the drive. To specify extra
+anchors yourself, include the ends of this spectrum if it extends beyond
+the measurement band.
+
+Two checks can insert additional frequencies.
+
+* The squared normalized overlap of the electric and magnetic fields
+  tracks the identity of each mode. Both solvers scale the magnetic field
+  by the free-space impedance. DGTD integrates these products over the
+  aperture. An ambiguous match or a score below ``tracking_overlap=0.8``
+  triggers a new solve between the two frequencies.
+* At the arithmetic midpoint, the solver interpolates the fields and
+  effective index, then checks the Maxwell equations with the materials
+  and wall impedances evaluated there. It solves at the midpoint only if
+  the residual exceeds ``midpoint_tolerance=3e-4``. A mode must carry
+  forward power at both ends of the interval to enter this check.
+  Intervals wholly outside the measurement band use ten times the tolerance.
+
+Set ``tracking_config={"midpoint_refinement": False}`` on ``EigenmodePort``
+to record the residuals without adding solves for interpolation error.
+The overlap check stays active. ``max_solves`` limits additional adaptive
+and verification solves. Required initial frequencies do not use this
+budget. A loss of mode identity always stops the build.
+
+The launch and ``EigenmodeFieldOutput`` use the complete set of solved
+frequencies. S parameters remain on the original ``EigenmodeBand`` bins.
+Each port's ``mode_tracking`` group records ``requested_frequencies``,
+``adaptive_frequencies``, ``insertion_reasons`` and ``final_frequencies``
+in the results and the mode file. For N final frequencies, the N−1
+intervals have ``midpoint_residuals``, ``midpoint_tolerances`` and a
+``midpoint_tested`` mask per requested mode. A NaN residual means that no
+mode qualified. The attributes ``MidpointRefinementEnabled``,
+``NativeSolveCount`` and ``VerificationSolveCount`` describe the run.
 
 At the lowest frequency mode 1 has the largest real part of the squared
 propagation constant. As frequency increases, the solver compares the fields
@@ -2404,6 +2455,11 @@ The power-wave validity masks identify usable bins. The embedded complex
 fields retain their relative phases, so another set of scan weights can be
 evaluated from the same study.
 
+.. toctree::
+   :hidden:
+
+   DGTD_volume_dft
+
 .. _dgtd-scattering:
 
 Plane waves, absorbers and radiation
@@ -2573,11 +2629,34 @@ under ``pml``.
 Far field
 ---------
 
-The monopole builder places an ``NTFFSurface`` around the antenna to record
-the fields needed for its radiation pattern. During the run, the
-near-to-far-field (NTFF) transform samples electric and magnetic fields
-on this closed surface. From those samples it computes the far field at
-the requested frequencies and angles.
+The monopole example uses a near-to-far-field (NTFF) transform to
+calculate its radiation pattern from fields on an ``NTFFSurface``.
+Each active rectangle of the box must follow interior mesh faces. With
+native solids and STEP geometry, gprMax fits the rectangles during mesh
+generation. For imported Gmsh geometry,
+partition the air at the observation box before meshing. The
+:download:`horn CAD file <../../examples/dgtd_subgrid/horn/dgtd_horn.geo>`
+shows how to add an interior shell. If a fixed mesh lacks matching
+triangles, the error identifies the face and its covered area.
+
+Each triangle contributes once. At each synchronized sample the solver
+matches the nodes on both sides and forms equivalent electric and
+magnetic currents. Let :math:`\mathbf n` point out of the box, let
+:math:`\langle u\rangle` denote the arithmetic mean of the two traces
+and let :math:`[u]=u_\mathrm{inside}-u_\mathrm{outside}`. With local wave
+impedance :math:`Z` the standalone upwind currents are
+
+.. math::
+
+   \mathbf J^* = \mathbf n \times \langle\mathbf H\rangle -
+                  \frac{[\mathbf E_t]}{2Z}, \qquad
+   \mathbf M^* = -\mathbf n \times \langle\mathbf E\rangle -
+                  \frac{Z[\mathbf H_t]}{2}.
+
+Only tangential field jumps contribute. A DGTD subgrid uses the
+centered currents, retaining the two cross products alone. In 2D the
+same choice of trace supplies the scalar and its normal derivative on
+each contour edge.
 
 Place the closed ``NTFFSurface`` in a homogeneous, lossless region between
 the antenna and the exterior absorber. Put every active point source
@@ -2586,8 +2665,9 @@ the full source path when scanning. A source on the box is ambiguous.
 The monopole's box has a half-width
 of 18 mm, leaving 3 mm to the inner PML edge. The example inserts a vacuum
 box of half-width 20 mm before adding the conductors. This partitions the
-mesh so that a tetrahedron crossing the observation surface cannot also
-extend into the absorber.
+mesh so that the tetrahedra on both sides of the observation surface
+stay clear of the absorber.
+
 ``NTFFFrequencyTransform`` samples the surface fields. ``NTFFFarField``
 specifies angular cuts and field components. Here :math:`\phi=0^\circ` and
 :math:`\theta` runs from the positive to the negative antenna axis.
@@ -2606,13 +2686,14 @@ use the same phase origin and frequency samples.
    region.add(g.NTFFFarField(id="cut_yz", transform_id="ff", theta=theta,
                              phi=np.full(theta.shape, 90.0), outputs=("Etheta", "Ephi")))
 
-The CUDA and Metal recorders accumulate up to 64 frequencies per kernel
-launch. For each frequency, they track six field components at every node
-of each tetrahedron cut by the surface. CUDA uses a complex double for
-each sum. Metal uses two complex single-precision values, one for the sum
-and one to compensate for rounding error. At P2 the accumulators take
-960 bytes per intersected tetrahedron per frequency on either GPU.
-Additional angular cuts using the same transform share this storage.
+The equivalent-current transform accumulates four tangential components
+per face node and frequency. CUDA uses complex doubles and Metal uses
+compensated complex single-precision sums. For a P2 triangle with six
+nodes, either backend uses 384 bytes per frequency for these sums.
+Additional angular cuts share the same transform. The frequency group
+records the spatial ``trace``, ``sample_count``, ``sampling_interval``,
+``sampling_offset`` and ``accumulator_bytes``. This byte count excludes
+mesh data, projection buffers and other device allocations.
 
 .. _dgtd-radiation:
 
@@ -2641,8 +2722,16 @@ can be beyond the simulation mesh.
                             time_origin="first_arrival"))
    domain.add(g.KSIRFarField(65, 0, "scan", id="cut", outputs=["Etheta"]))
 
-The Kirchhoff surface integral (KSIR) uses each DG field and its outward
-normal derivative, including the geometric Jacobian for curved elements.
+The Kirchhoff surface integral (KSIR) uses the arithmetic mean of each
+field and the mean of its two normal derivatives. The solver
+differentiates each element polynomial separately and uses the same
+outward box normal on both sides, including on curved elements. The
+frequency group reports ``normal_derivative_jump_rms``, the area-weighted
+root mean square of the difference for each frequency and field
+component. With ``save_surface_dft=True``, inspect
+``surface_dft/normal_derivative_jump`` for the signed difference at every
+quadrature point. Large jumps indicate where to check mesh convergence.
+
 Place every receiver strictly outside a closed box. For points very close
 to a face, check convergence under mesh refinement because the Green
 function varies rapidly. Use ``KSIRFrequencyRxArray`` and
@@ -2652,8 +2741,8 @@ origin. Finite-distance outputs keep the physical spreading and delay.
 ``NTFFTimeFarField`` and its array variant report range-normalized
 waveforms using the equivalent currents on the closed surface.
 
-The fields share the DG output clock. With CUDA or native Metal, the GPU projects the
-fields on the cut elements and, for KSIR, their outward derivatives.
+The fields share the DG output clock. With CUDA or native Metal, the GPU
+projects both traces and, for KSIR, their outward derivatives.
 It keeps a short history and deposits delayed contributions into the
 receiver or far-field time bins, including layered far fields. The host
 reads the completed signals. Allow time for the pulse
@@ -2687,7 +2776,9 @@ For an air region over a dielectric called ``soil``, a mesh interface at
 
 Use positive frequencies, isotropic material IDs and lossless observation
 half-spaces. Finite layers can include loss or dispersion in frequency
-transforms. The direct time transform requires a lossless nondispersive
+transforms. Both sides of each triangle must lie in the same local
+layer. The upwind current uses its complex impedance at each frequency.
+The direct time transform requires a lossless nondispersive
 stack and propagating paths. Its ``impulse_tolerance`` and
 ``max_impulses`` bound the internal reflection calculation. Avoid exact
 grazing directions. A single terminal ``"pec"`` can close either end of

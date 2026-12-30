@@ -301,7 +301,7 @@ Use this command for native solids, STEP assemblies or a ``.geo`` file. A ``.msh
      - In increasing resolution: ``extremely_coarse``, ``extra_coarse``, ``coarser``, ``coarse``, ``normal``, ``fine``, ``finer``, ``extra_fine``, ``extremely_fine``. ``very_coarse`` and ``very_fine`` are aliases for the corresponding ``extra_`` presets.
    * - ``max_frequency``
      - Inferred
-     - Highest frequency to resolve, in Hz. By default gprMax takes the maximum of eigenmode-band limits, NTFF, KSIR, SAR and radiometry frequencies, explicit ``Convergence`` frequencies and four times the frequency of nonzero analytical waveforms. Impulses and user waveforms supply no band. Set this explicitly if no band is available.
+     - Highest frequency to resolve, in Hz. By default gprMax takes the maximum of eigenmode-band limits, NTFF, KSIR, SAR, radiometry and positive DGTDVolumeDFT frequencies, explicit ``Convergence`` frequencies and four times the frequency of nonzero analytical waveforms. Impulses and user waveforms supply no band. Set this explicitly if no band is available.
    * - ``elements_per_wavelength``
      - Preset
      - Positive target number of bulk edges per material phase wavelength.
@@ -882,7 +882,7 @@ and ``NetworkTerminal`` in 3D. In 2D, only ``VoltageSource`` is available.
      - ID of a waveform declared for the region.
    * - ``gap``
      - ``None``
-     - Name of the physical mesh group. DGTD averages over this group and ignores both endpoints.
+     - Name of the physical mesh group. DGTD averages over this group and warns if it overrides either endpoint.
    * - ``start``, ``stop``
      - Both ``None``
      - Optional drive interval in seconds. Supply both, with ``0 <= start < stop``.
@@ -926,13 +926,16 @@ The DG line loads the gap with a matched semi-infinite line and records its inci
      - ID of a waveform declared for the region.
    * - ``gap``
      - ``None``
-     - Name of the physical mesh group. DGTD averages over this group and ignores both endpoints.
+     - Name of the physical mesh group. DGTD averages over this group and warns if it overrides either endpoint.
    * - ``start``, ``stop``
      - Both ``None``
      - Optional drive interval in seconds. Supply both, with ``0 <= start < stop``.
    * - ``resistance``
      - Required
      - Positive characteristic resistance in ohms.
+   * - ``spectrum_limit``
+     - ``10.0``
+     - Minimum samples per shortest wavelength. Use ``"nyquist"`` to retain the full spectrum and its mesh validity mask.
 
 Rational network loads
 ----------------------
@@ -1052,10 +1055,10 @@ internal measurement plane in a continuing physical feed.
      - Optional nonnegative separation in metres toward the feed with matching off. A matched guide sets its own offset.
    * - ``anchors``
      - ``"auto"``
-     - Optional additional tracking frequencies in Hz within the band.
+     - Extra frequencies in Hz. Together with the measurement bins these must cover the significant drive spectrum.
    * - ``tracking_config``
      - ``None``
-     - A mapping or ``EigenmodeTrackingConfig``. Both 2D and 3D use ``residual_tolerance``, ``extra_candidates``, ``tracking_overlap``, ``max_depth``, ``min_relative_step`` and ``max_solves``. Vector ports also use ``cluster_gap`` and ``subspace_margin``. For :ref:`full verification <dgtd-open-verification>`, set ``verification_overlap``, ``beta_drift_tolerance`` and ``edge_fraction_max``.
+     - A mapping or ``EigenmodeTrackingConfig``. Both 2D and 3D use ``residual_tolerance``, ``extra_candidates``, ``tracking_overlap``, ``assignment_margin``, ``unmatched_cost``, ``midpoint_refinement``, ``midpoint_tolerance``, ``max_depth``, ``min_relative_step`` and ``max_solves``. Vector ports also use ``cluster_gap`` and ``subspace_margin``. For :ref:`full verification <dgtd-open-verification>`, set ``verification_overlap``, ``beta_drift_tolerance`` and ``edge_fraction_max``.
    * - ``tracking``, ``verification``
      - ``"auto"``, ``"fast"``
      - Automatic tracking on the modal FEM mesh. Choose ``verification="full"`` to compare against a refined aperture. See :ref:`dgtd-open-verification`.
@@ -1196,6 +1199,7 @@ and :ref:`dgtd-coupled-scan` to read signals from both grids.
    :py:obj:`.Rx`, Yes, Yes, Yes, Yes, Yes
    :py:obj:`.RxArray`, Yes, Yes, Yes, Yes, Yes
    :py:obj:`.Snapshot`, Yes, Yes, Yes, Yes, Yes
+   :ref:`DGTDVolumeDFT <dgtd-volume-dft>`, Yes, No, No, Yes, No
    :py:obj:`.SAR`, Check, Check, Check, Check, Check
    :py:obj:`.Radiometry`, Check, Check, Check, Check, Check
 
@@ -1225,6 +1229,9 @@ Field sampling arguments
    * - ``Snapshot``
      - ``p1``, ``p2``, ``dl``, ``filename``, ``iterations`` or ``time``, optional ``outputs`` and ``fileext``
      - Cartesian sampling volume in metres. Select a zero-based iteration or time in seconds. The default file format is ``.vtkhdf``.
+   * - ``DGTDVolumeDFT``
+     - ``p1``, ``p2``, ``shape``, ``frequencies``, optional ``save_tetrahedra=False``
+     - Inclusive Cartesian corners in metres, point counts along x, y and z, and frequencies in Hz. Save all six :ref:`complex field spectra <dgtd-volume-dft>`. Optionally retain both sides of shared faces as element-local data.
 
 
 Oriented current receivers
