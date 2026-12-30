@@ -10,6 +10,30 @@ import pytest
 import gprMax as g
 
 
+def test_modal_drive_gate_uses_the_combined_launch_sheet():
+    from scipy.sparse import csr_matrix
+
+    from gprMax.dgtd.convergence import _drive_end, _modal_envelope
+
+    # Both time series have long tails. The tails cancel to below tolerance
+    # on the aperture, including across the streaming chunk boundary.
+    t = np.arange(16500)
+    a = np.ones(len(t))
+    b = -a.copy()
+    b[1] = 0
+    basis = [csr_matrix([[1, 0, 0]]), csr_matrix([[1, 0, 1e-7]])]
+    port = SimpleNamespace(
+        lifts=[(None, a), (None, b)], lift_basis=basis, time=t, drives=[object()]
+    )
+    ports = SimpleNamespace(modal=[port], lumped=[], networks=[])
+    np.testing.assert_allclose(_modal_envelope(port), np.hypot(a + b, 1e-7 * b))
+    assert _drive_end(ports, [], t, 1e-4) == 1
+    b[-2] += 0.1
+    assert _drive_end(ports, [], t, 1e-4) == t[-2]
+    port.drives.append(object())
+    assert _drive_end(ports, [], t, 1e-4) == t[-1]
+
+
 def pulse_case(path, convergence, gpu=None, method="rk4", *, metal=None):
     scene = g.Scene()
     scene.add(g.OMPThreads(n=1))

@@ -55,6 +55,8 @@ class Project:
     symmetry: dict = field(default_factory=dict)
     monitors: dict = field(default_factory=dict)
     mode_frequency: float = 0
+    steady_state_db: float | None = -40.0
+    pulse_widths: int = 20
     solver: str = ""
     settings: dict = field(default_factory=dict)
 
@@ -64,6 +66,23 @@ class Project:
 
 def _arguments(text):
     return tuple(next(csv.reader([text.strip()], skipinitialspace=True, strict=True)))
+
+
+def _stop_rule(settings, key, args):
+    """Keep each TD criterion until replaced or cleared later in the history."""
+    if key == "removeallstopcriteria":
+        for name in list(settings):
+            if name.startswith("criterion:"):
+                del settings[name]
+        settings[key] = ""
+    else:
+        fields = _arguments(args)
+        if len(fields) < 4:
+            raise ValueError("Incomplete CST transient stop criterion")
+        settings["criterion:" + fields[0].lower()] = fields[3]
+
+
+_STOP_RULES = {"removeallstopcriteria", "addstopcriterion", "addstopcriterionwithtargetfrequency"}
 
 
 def _commands(lines):
@@ -93,6 +112,9 @@ def _commands(lines):
             if not key.startswith("."):
                 raise ValueError(f"Unsupported CST statement {line}")
             key = key[1:].lower()
+            if name == "solver" and key in _STOP_RULES:
+                _stop_rule(properties, key, args)
+                continue
             if name == "wcs" and not key.startswith("setworkplane"):
                 raise ValueError("Local working coordinates are unsupported")
             properties[key] = args.strip()
@@ -118,7 +140,13 @@ def _commands(lines):
                 )
             ):
                 continue
-            yield key, _arguments(args.strip().removeprefix("(").removesuffix(")"))
+            args = args.strip().removeprefix("(").removesuffix(")")
+            if key.startswith("solver.") and key[7:] in _STOP_RULES:
+                properties = {}
+                _stop_rule(properties, key[7:], args)
+                yield "solver", properties
+            else:
+                yield key, _arguments(args)
     if stack:
         raise ValueError("Unclosed CST history block")
 
@@ -152,13 +180,20 @@ def _extrusion(picked, solids, props, number, length):
 
 
 def _material(props, number):
-    if _scalar(props, "type").lower() != "normal":
-        raise ValueError("Only isotropic normal materials are supported")
+    kind = _scalar(props, "type").lower()
+    if kind not in ("normal", "lossy metal"):
+        raise ValueError("Expected an isotropic normal material or a lossy metal")
     _disabled(props, "usegeneraldispersioneps", "usegeneraldispersionmue")
     if any(
         _scalar(props, k, "none").lower() != "none" for k in ("dispmodelmue", "dispmodeleps")
     ) or any(number(_scalar(props, k, "0")) for k in ("tand", "tandm")):
         raise ValueError("CST dispersion and loss tangent require an explicit material fit")
+    if kind == "lossy metal":
+        sigma = number(_scalar(props, "kappa", "0"))
+        if sigma <= 0 or number(_scalar(props, "mue", "1")) != 1:
+            raise ValueError("Expected positive conductivity and nonmagnetic lossy metal")
+        _disabled(props, "useroughness", "usecoating")
+        return dict(conductivity=sigma)
     return dict(
         er=number(_scalar(props, "epsilon", "1")),
         mr=number(_scalar(props, "mue", "1")),
@@ -195,11 +230,19 @@ def _apply(project, history, length, frequency):
                 settings = project.settings.setdefault(name, {})
                 if "reset" in props:
                     settings.clear()
+                if name == "solver" and "removeallstopcriteria" in props:
+                    _stop_rule(settings, "removeallstopcriteria", "")
                 settings.update(props)
             elif name in ("changesolvertype", "changesolverandmeshtype"):
                 project.solver = props[0]
             elif name == "solver.frequencyrange":
                 project.band = tuple(frequency * number(x) for x in props)
+            elif name in (
+                "solver.steadystatelimit",
+                "solver.numberofpulsewidths",
+                "solver.steadystatedurationtype",
+            ):
+                project.settings.setdefault("solver", {})[name.split(".")[1]] = props[0]
             elif name == "material":
                 if "changecolour" not in props:
                     project.materials[_scalar(props, "name")] = _material(props, number)
@@ -297,6 +340,25 @@ def parse_project(parameters, history):
     if not 0 < low < high:
         raise ValueError("DGTD modal bands need 0 < fmin < fmax")
     solver = project.settings.get("solver", {})
+    if (
+        _scalar(solver, "steadystatedurationtype", "Number of pulses").casefold()
+        != "number of pulses"
+    ):
+        raise ValueError("Only the CST Number of pulses duration type is supported")
+    limit = _scalar(solver, "steadystatelimit", "-40")
+    if limit.strip().casefold() == "no check":
+        project.steady_state_db = None
+    else:
+        project.steady_state_db = evaluate(limit, parameters)
+        if not -80 <= project.steady_state_db <= 0:
+            raise ValueError("CST SteadyStateLimit must be between -80 and 0 dB or No Check")
+    widths = evaluate(_scalar(solver, "numberofpulsewidths", "20"), parameters)
+    if widths <= 0 or widths != int(widths):
+        raise ValueError("CST NumberOfPulseWidths must be a positive integer")
+    project.pulse_widths = int(widths)
+    for key, active in solver.items():
+        if key.startswith("criterion:") and active.casefold() not in ("false", "0"):
+            raise ValueError(f"Active custom CST stop criterion is unsupported: {key[10:]}")
     factor = evaluate(_scalar(solver, "setmodefreqfactor", "0.5"), parameters)
     if not 0 <= factor <= 1:
         raise ValueError("CST mode frequency factor must be between zero and one")

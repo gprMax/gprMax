@@ -773,6 +773,10 @@ class VectorPort:
         self.lifts = []
         if sheets:
             basis, coeff = _factor_rows(sheets)
+            # A column of the frequency interpolation can have a long tail
+            # that cancels in the physical right-hand side. Keep the sparse
+            # spatial rows so the stopping check can evaluate their sum.
+            self.lift_basis = basis
             self.time = dt * np.arange(iterations)
             samples = base_samples(self.drives, band, dt, iterations, waveforms)
             if any(d.plot_waveform for d in self.drives):

@@ -8,6 +8,26 @@ from ..convergence import TransientMonitor
 from .rk4 import RK_C
 
 
+def _modal_envelope(port):
+    """Norm of the applied launch sheet, independent of its factorisation.
+
+    For B.T = Q R the norm of B.T @ signals is that of R @ signals.
+    Fold only the active spatial columns and stream blocks of time steps.
+    Forming the Gram matrix instead would square the condition number.
+    """
+    from scipy import sparse
+
+    rows = sparse.vstack(port.lift_basis, format="csr")
+    basis = rows[:, np.unique(rows.indices)].toarray()
+    r = np.linalg.qr(basis.T, mode="r")
+    envelope = np.empty(len(port.time))
+    for start in range(0, len(envelope), 16384):
+        block = slice(start, start + 16384)
+        signals = np.stack([signal[block] for _, signal in port.lifts])
+        envelope[block] = np.linalg.norm(r @ signals, axis=0)
+    return envelope
+
+
 def _drive_end(ports, waves, times, tolerance, dipoles=(), *, ab_startup=None):
     """Latest significant prescribed sample, including propagation across the TF/SF box."""
     def inactive(wave):
@@ -90,6 +110,9 @@ def _drive_end(ports, waves, times, tolerance, dipoles=(), *, ab_startup=None):
 
     end = 0.0
     for port in ports.modal:
+        if hasattr(port, "lift_basis") and len(port.drives) == 1:
+            end = max(end, last(port.time, _modal_envelope(port)))
+            continue
         for _, values in port.lifts:
             end = max(end, last(port.time, values))
     for port in ports.lumped:

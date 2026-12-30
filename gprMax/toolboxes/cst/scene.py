@@ -4,6 +4,7 @@ import numpy as np
 from scipy.constants import c
 
 import gprMax as g
+from gprMax.eigenmode_config import EigenmodeBandpassWaveform
 
 from .archive import evaluate
 from .project import AXES, FACES, _scalar
@@ -49,10 +50,46 @@ def _bounds(project, pml):
     return lo, hi, clearance, planes
 
 
+def transient_settings(project, duration=None):
+    """Use CST's energy ratio and pulse-count limit with the actual DGTD source.
+
+    The time integrator's step is not available until after meshing. Estimate
+    the full support of the automatic Gaussian-edged drive on a separate
+    reference grid and round it up. The stop check uses the solver's own time
+    samples, including the effect of the modal launch and delayed sources.
+    """
+    low, high = project.band
+    if duration is None:
+        span = 16 / min(low, high - low)
+        samples = max(32768, int(np.ceil(32 * high * span)))
+        if samples > 2**20:
+            raise ValueError("Very narrow or low bands need an explicit --duration-ns limit")
+        dt = span / samples
+        pulse = EigenmodeBandpassWaveform(
+            band_id="cst",
+            fmin=low,
+            fmax=high,
+            amplitude=1,
+            dt=dt,
+            sample_count=samples,
+            spectral_threshold=1e-3,
+        )
+        duration = project.pulse_widths * (2 * pulse.chi + dt)
+    if not np.isfinite(duration) or duration <= 0:
+        raise ValueError("CST simulation time limit must be positive and finite")
+    stopping = None
+    if project.steady_state_db is not None:
+        # SteadyStateLimit is a power ratio, not a field amplitude ratio.
+        energy = min(10.0 ** (project.steady_state_db / 10.0), np.nextafter(1.0, 0.0))
+        stopping = g.Convergence(energy_tolerance=energy, interval=0.5 / low)
+    return duration, stopping
+
+
 def build_scene(
     project,
     *,
-    duration=8e-9,
+    duration=None,
+    refinements=0,
     order=2,
     pml=0.020,
     points=51,
@@ -65,8 +102,17 @@ def build_scene(
     """Map the saved band, PEC/dielectric solids, symmetry walls, ports and monitors.
 
     Lengths and times are SI. The source is a one-based (port, mode) pair.
+    Duration caps the automatic stopping check. Refinements selects up to
+    two local mesh adaptation pilots before the final transient.
     Additional modal anchors (Hz) change the launch basis, never the field DFT bins.
     """
+    if (
+        isinstance(refinements, bool)
+        or not isinstance(refinements, (int, np.integer))
+        or not 0 <= refinements <= 2
+    ):
+        raise ValueError("Specify 0, 1 or 2 mesh refinements")
+    duration, stopping = transient_settings(project, duration)
     if not project.solids or not project.ports:
         raise ValueError("Expected solids and at least one waveguide port")
     if source is None:
@@ -86,7 +132,12 @@ def build_scene(
         axis = AXES[i]
         wall = "pmc" if project.symmetry[axis] == "magnetic" else "pec"
         domain.add(g.SymmetryBoundary(face=axis + "0", type=wall))
-    domain.add(g.DGTDSolver(field_order=order, precision=precision))
+    refinement = g.DGTDMeshRefinement(max_passes=refinements) if refinements else False
+    domain.add(
+        g.DGTDSolver(
+            field_order=order, precision=precision, convergence=stopping, mesh_refinement=refinement
+        )
+    )
     domain.add(
         g.DGTDMesh(
             preset="coarse", max_frequency=project.band[1], geometry_order=1, max_size=margin / 3
@@ -99,7 +150,10 @@ def build_scene(
         # Partition free space at the Huygens box to keep traces clear of PML.
         domain.add(g.Box(p1=inner[0], p2=inner[1], material_id="free_space"))
     for name, params in project.materials.items():
-        domain.add(g.Material(id=name, **params))
+        if "conductivity" in params:
+            domain.add(g.SurfaceImpedance(id=name, **params, fit_frequency_range=project.band))
+        else:
+            domain.add(g.Material(id=name, **params))
     for box in project.solids.values():
         lower = clip(box.lo)
         if np.any(np.asarray(box.hi) <= lower):
