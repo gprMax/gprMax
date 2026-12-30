@@ -7,10 +7,10 @@
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#project-information
 
 import os
-from pathlib import Path
 import re
 import sys
 import time
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -47,7 +47,19 @@ autodoc_mock_imports = [
 numfig = True
 
 templates_path = ["_templates"]
-exclude_patterns = []
+try:
+    import reframe  # noqa: F401
+except ImportError:
+    # ReFrame imports the POSIX-only grp module, so its guide and API reference
+    # pages cannot be built on Windows. Leave them out of builds there.
+    exclude_patterns = [
+        "reframe_test_suite.rst",
+        "developer_reference/reframe_tests.tests.*",
+    ]
+    # index.rst and testing.rst link to the excluded page.
+    suppress_warnings = ["toc.excluded", "ref.doc"]
+else:
+    exclude_patterns = []
 
 
 # -- Options for HTML output -------------------------------------------------
