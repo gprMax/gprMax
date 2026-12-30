@@ -10,24 +10,18 @@ from scipy.constants import epsilon_0, mu_0
 import gprMax as g
 from gprMax.dgtd.bulk import BulkMedia
 from gprMax.dgtd.native_ntff import NativeNTFF
-from gprMax.dgtd.reference import ReferenceTet
 from gprMax.materials import Material
 from tests.dgtd.test_dgtd_native_ntff import cube
 
 
 def slab(axis="z", er=2.25):
-    op = cube()
-    delta = 0.5 * np.eye(3)["xyz".index(axis)]
-    lower = op.xyz * (1 - delta)
-    op.xyz = np.concatenate((lower + delta, lower))
-    op.inverse = np.linalg.inv((op.xyz[:, 1:] - op.xyz[:, :1]).transpose(0, 2, 1))
-    op.physical_count = len(op.xyz)
-    op.ref = ReferenceTet(1)
-    op.n = op.ref.count
+    idx = "xyz".index(axis)
+    op = cube(layer=idx)
+    group = (op.xyz[:, :, idx].mean(axis=1) < 0.5).astype(int)
     materials = [Material(0, "air"), Material(1, "ground")]
     materials[1].er = er
     op.bulk = BulkMedia(
-        dict(tet_names=["air", "ground"], tet_group=np.repeat([0, 1], 6)),
+        dict(tet_names=["air", "ground"], tet_group=group),
         SimpleNamespace(solid_cad=None, materials={}),
         materials,
         epsilon_0,

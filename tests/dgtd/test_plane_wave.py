@@ -279,6 +279,10 @@ def test_scattering_receivers_and_rcs(tmp_path, method, device, request):
                     atol=1e-13,
                 )
         xf = native["ntff/scatter/frequency/band"]
+        assert xf.attrs["trace"] == ("centered" if coupled else "upwind")
+        assert xf.attrs["sample_count"] == len(measured)
+        assert xf.attrs["sampling_interval"] == h.attrs["dt"]
+        assert xf.attrs["sampling_offset"] == 0
         assert xf["rcs_valid"][0]
         assert abs(xf["incident_electric"][0, 2]) > 0
         rcs = xf["far_field/back/fields/rcs"][0, 0]

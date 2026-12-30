@@ -18,11 +18,12 @@ from gprMax.user_objects.cmds_output import (
     NTFFSurface,
 )
 
+from .flux_ntff import Flux, accumulator_bytes
 from .plane_wave import PLANE_WAVES, PlaneWave, wave_axes
 from .radiation_sources import active_drives, check_enclosure
 from .saved_ntff import write_conventions
 from .study import scaled_waveform
-from .traces2d import LineDFT, LineTrace, in_plane, port_line, rectangle
+from .traces2d import LineTrace, in_plane, port_line, rectangle
 
 
 def _polarization(obj, mode):
@@ -188,8 +189,49 @@ def cylindrical_electric(
     return result[..., None] * (w if tm else impedance * np.cross(w, directions))
 
 
+class _ContourSpectrum:
+    """Resident DFT of the two oriented tangential fields on each edge node."""
+
+    def __init__(self, edges, tm, impedance, count, *, subgrid):
+        self.ids = np.concatenate([a.ids for a in edges], axis=1)
+        self.flux = Flux.contour(edges, tm, impedance, subgrid=subgrid)
+        self.count = count
+        self.sums = self.record = None
+
+    def bind_device(self, state):
+        if hasattr(state, "gpudata"):
+            from .cuda_observations import flux_dft
+
+            self.sums, self.record = flux_dft(self.flux, self.count, state.dtype)
+        elif hasattr(state, "bind_surface_dft"):
+            from .metal_observations import SurfaceSpectrum
+
+            device = SurfaceSpectrum(state.backend, None, self.count, flux=self.flux)
+            self.sums, self.record = device.sums, device.record
+        else:
+            return False
+        self.state = state
+        return True
+
+    def sample(self, state, weights):
+        if self.record is not None:
+            self.record(self.state, weights)
+        else:
+            if self.sums is None:
+                self.sums = np.zeros((self.count, len(self.flux.codes)), complex)
+            self.sums += weights[:, None] * self.flux.sample(state)
+
+    def spectrum(self):
+        data = self.sums if self.record is None else self.sums.get()
+        if data.dtype == np.float32:
+            data = data.view(np.complex64)
+        if not np.all(np.isfinite(data)):
+            raise FloatingPointError("Nonfinite DGTD NTFF contour spectrum")
+        return data.reshape(self.count, *self.ids.shape[1:], 2)
+
+
 class _ContourDFT:
-    def __init__(self, op, surface, transform, waves, dt, steps):
+    def __init__(self, op, surface, transform, waves, dt, steps, *, subgrid):
         if surface.omit_faces:
             raise ValueError("2D DGTD NTFF requires a closed contour")
         self.edges, cells, self.speed, self.impedance = _contour(op, surface)
@@ -235,7 +277,7 @@ class _ContourDFT:
         if getattr(self.wave, "profile", None) is not None:
             raise ValueError("Scattering-width normalization requires lossless homogeneous illumination")
         self.window = _window(transform.window, steps, np.float64)
-        self.dft = LineDFT(np.concatenate([a.ids for a in self.edges], axis=1), len(f))
+        self.dft = _ContourSpectrum(self.edges, self.tm, self.impedance, len(f), subgrid=subgrid)
         self.requests = {}
 
     def request(self, obj, single):
@@ -278,6 +320,11 @@ class _ContourDFT:
         group.attrs.update(
             window=transform.window,
             formulation="cylindrical",
+            trace=self.dft.flux.trace,
+            sample_count=count,
+            sampling_interval=self.dt,
+            sampling_offset=0.0,
+            accumulator_bytes=accumulator_bytes(self.dft.sums),
             solver="DGTD",
             wave_speed=self.speed,
             impedance=self.impedance,
@@ -307,16 +354,11 @@ class _ContourDFT:
         positions = np.concatenate([a.points.reshape(-1, 2) for a in self.edges])
         normals = np.concatenate([np.tile(a.normal, (a.weights.size, 1)) for a in self.edges])
         weights = np.concatenate([a.weights.ravel() for a in self.edges])
-        fields = (self.edges[0].basis @ self.dft.spectrum()).reshape(len(self.frequencies), -1, 3)
-        tangent = np.column_stack((-normals[:, 1], normals[:, 0]))
+        fields = (self.edges[0].basis @ self.dft.spectrum()).reshape(len(self.frequencies), -1, 2)
         z = self.impedance
         k = 2 * np.pi * self.frequencies / self.speed
-        if self.tm:
-            scalar = fields[..., 0]
-            derivative = 1j * k[:, None] * z * (fields[..., 1:] * tangent).sum(-1)
-        else:
-            scalar = fields[..., 2]
-            derivative = -1j * k[:, None] / z * (fields[..., :2] * tangent).sum(-1)
+        scalar = fields[..., 0]
+        derivative = 1j * k[:, None] * (z if self.tm else -1 / z) * fields[..., 1]
         if transform.save_surface_dft:
             surface = group.create_group("surface_dft")
             surface["positions"], surface["normals"] = xyz(positions, self.plane), xyz(normals)
@@ -360,7 +402,10 @@ class _ContourDFT:
 class Waves2D:
     """Stage-time incidents and streaming native DG contour DFTs."""
 
-    def __init__(self, op, objects, waveforms, dt, steps, *, incident_floor_db=-40.0, other_sources=False):
+    def __init__(
+        self, op, objects, waveforms, dt, steps, *,
+        incident_floor_db=-40.0, other_sources=False, subgrid=False,
+    ):
         self.incident_floor_db = incident_floor_db
         self.waves = [
             PlaneWave2D(o, op, waveforms, dt, steps) for o in objects if isinstance(o, PLANE_WAVES)
@@ -380,7 +425,7 @@ class Waves2D:
                 if name in self.monitors or obj.surface_id not in surfaces:
                     raise ValueError("Duplicate NTFF transform or unknown NTFF surface")
                 self.monitors[name] = _ContourDFT(
-                    op, surfaces[obj.surface_id], obj, self.waves, dt, steps
+                    op, surfaces[obj.surface_id], obj, self.waves, dt, steps, subgrid=subgrid
                 )
         for obj in objects:
             if isinstance(obj, (NTFFFarField, NTFFFarFieldArray)):

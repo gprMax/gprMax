@@ -1,7 +1,4 @@
-"""Radiation and finite-distance observers on a box cutting a tetrahedral DG mesh."""
-
-from functools import lru_cache
-from itertools import combinations
+"""Radiation and finite-distance observers on paired tetrahedral faces."""
 
 import numpy as np
 
@@ -41,157 +38,12 @@ from gprMax.user_objects.cmds_output import (
     _ksir_outputs,
 )
 
-from . import ksir, layered_ntff
+from . import flux_ntff, ksir, layered_ntff
 from .radiation_sources import active_drives, check_enclosure
-from .geometry import control_points, reference_points
+from .geometry import control_points
 from .saved_ntff import write_conventions
 from .symmetry import Completion
 from .time_ntff import compile_observers
-
-
-@lru_cache(None)
-def _subtets(order):
-    """Tessellate a Lagrange lattice with identical splits on both sides of each face."""
-    from .reference import multiindices
-
-    lattice = multiindices(order, 3)[:, 1:]
-    indices = {tuple(p): i for i, p in enumerate(lattice)}
-    pieces = []
-    for p in lattice:
-        depth = order - p.sum()
-        if not depth:
-            continue
-        a, b, c = p + np.eye(3, dtype=int)
-        pieces.append((p, a, b, c))
-        if depth >= 2:
-            # The interior diagonal of this octahedron does not affect its faces.
-            bc, ac, ab = p + (1 - np.eye(3, dtype=int))
-            ring = [b, c, ac, ab, b]
-            pieces.extend((a, bc, i, j) for i, j in zip(ring, ring[1:]))
-            if depth >= 3:
-                pieces.append((p + 1, bc, ac, ab))
-    return np.array([[indices[tuple(x)] for x in tet] for tet in pieces])
-
-
-def _partition(op, possible):
-    """Partition the physical integration plane only, without flattening the field map."""
-    curved = getattr(op, "curved", None)
-    for k in np.flatnonzero(possible):
-        if curved is None or curved.lookup[k] < 0:
-            yield k, op.xyz[k]
-        else:
-            for piece in op.geometry_nodes[k, _subtets(op.geometry_order)]:
-                yield k, piece
-
-
-def _trace_basis(op, owners, xyz):
-    """Use the exact inverse map and correct ownership near a curved cell boundary."""
-    bary = np.empty((len(owners), 4))
-    for start in range(0, len(owners), 4096):
-        indices = slice(start, start + 4096)
-        bary[indices] = reference_points(op, owners[indices], xyz[indices])
-    curved = getattr(op, "curved", None)
-    if curved is not None:
-        from .field_monitors import FieldLocator
-
-        # A physical quadrature point can lie across the true curved face
-        # from its partition triangle. Never extrapolate the neighboring DG field.
-        outside = np.flatnonzero(~(bary >= -1e-10).all(axis=1))
-        if len(outside):
-            owners[outside], bary[outside] = FieldLocator(op).coordinates(xyz[outside])
-            if np.any(owners[outside] < 0):
-                raise ValueError("The NTFF surface leaves the curved DGTD field volume")
-    return op.ref.basis(bary)
-
-
-def _clip(polygon, axis, bound, sign):
-    """Clip an ordered convex polygon to one half-space."""
-    out = []
-    for a, b in zip(polygon, np.roll(polygon, -1, axis=0)):
-        da, db = sign * (a[axis] - bound), sign * (b[axis] - bound)
-        if da >= 0:
-            out.append(a)
-        if (da > 0 and db < 0) or (da < 0 and db > 0):
-            out.append(a + da / (da - db) * (b - a))
-    return np.asarray(out)
-
-
-def _surface_rule(op, surface):
-    lower, upper = np.asarray(surface.lower_bound), np.asarray(surface.upper_bound)
-    labels = {a + suffix for a in "xyz" for suffix in ("0", "max")}
-    if (
-        lower.shape != (3,)
-        or upper.shape != (3,)
-        or not np.all(upper > lower)
-        or not set(surface.omit_faces) < labels
-        or len(set(surface.omit_faces)) != len(surface.omit_faces)
-    ):
-        raise ValueError("Invalid DGTD NTFF box bounds or omitted faces")
-    eps = 64 * np.finfo(float).eps * max(np.abs(op.xyz).max(), (upper - lower).max())
-    physical = control_points(op, slice(op.physical_count))
-    lo, hi = physical.min(axis=1), physical.max(axis=1)
-    # A Duffy product rule integrates the P4 trace times a smooth far-zone phase.
-    points, weights = np.polynomial.legendre.leggauss(max(3, int(op.ref.powers[0].sum())))
-    s, t = np.meshgrid((points + 1) / 2, (points + 1) / 2, indexing="ij")
-    area_rule = (np.outer(weights, weights) * (1 - s) / 4).ravel()
-    s, t = s.ravel(), t.ravel()
-    positions, areas, normals, elements = [], [], [], []
-    for axis in range(3):
-        u, v = [i for i in range(3) if i != axis]
-        for sign, plane, suffix in ((-1, lower[axis], "0"), (1, upper[axis], "max")):
-            if "xyz"[axis] + suffix in surface.omit_faces:
-                continue
-            possible = (
-                (hi[:, axis] >= plane - eps)
-                & (lo[:, axis] <= plane + eps)
-                & (hi[:, u] > lower[u])
-                & (lo[:, u] < upper[u])
-                & (hi[:, v] > lower[v])
-                & (lo[:, v] < upper[v])
-            )
-            start = len(areas)
-            for k, tet in _partition(op, possible):
-                d = tet[:, axis] - plane
-                d[np.abs(d) < eps] = 0.0
-                # At a conforming face take the interior trace exactly once.
-                if np.min(sign * d) >= 0.0:
-                    continue
-                cuts = list(tet[d == 0])
-                for a, b in combinations(range(4), 2):
-                    if d[a] * d[b] < 0:
-                        cuts.append(tet[a] + (tet[b] - tet[a]) * d[a] / (d[a] - d[b]))
-                if len(cuts) < 3:
-                    continue
-                poly = np.asarray(cuts)
-                center = poly.mean(axis=0)
-                poly = poly[np.argsort(np.arctan2(poly[:, v] - center[v], poly[:, u] - center[u]))]
-                for ax, bound, direction in (
-                    (u, lower[u], 1),
-                    (u, upper[u], -1),
-                    (v, lower[v], 1),
-                    (v, upper[v], -1),
-                ):
-                    poly = _clip(poly, ax, bound, direction)
-                    if len(poly) < 3:
-                        break
-                for i in range(1, len(poly) - 1):
-                    a, b, c = poly[0], poly[i], poly[i + 1]
-                    jac = np.linalg.norm(np.cross(b - a, c - a))
-                    if jac <= eps**2:
-                        continue
-                    positions.append(a + s[:, None] * (b - a) + ((1 - s) * t)[:, None] * (c - a))
-                    areas.append(jac * area_rule)
-                    normals.append(np.broadcast_to(sign * np.eye(3)[axis], (s.size, 3)))
-                    elements.append(np.full(s.size, k))
-            covered = sum(np.sum(w) for w in areas[start:])
-            expected = (upper[u] - lower[u]) * (upper[v] - lower[v])
-            if not np.isclose(covered, expected, rtol=1e-8, atol=0):
-                raise ValueError(
-                    f"DGTD mesh covers {covered:g} of {expected:g} m² on NTFF face {'xyz'[axis]}{suffix}"
-                )
-    xyz, owners = np.concatenate(positions), np.concatenate(elements)
-    basis = _trace_basis(op, owners, xyz)
-    return xyz, np.concatenate(normals), np.concatenate(areas), owners, basis
 
 
 def _cuda_surface_dft(indices, frequencies, *, field_dtype=np.float64):
@@ -255,24 +107,12 @@ def _cuda_surface_dft(indices, frequencies, *, field_dtype=np.float64):
 class _SurfaceTrace:
     """Fitted trace geometry shared by time and frequency observers."""
 
-    def __init__(self, op, surface, pml_nodes=(), *, derivative=False, medium=None):
+    def __init__(self, op, surface, pml_nodes=(), *, derivative=False, medium=None, subgrid=False):
+        self.subgrid = subgrid
         self.images = Completion(surface, getattr(op, "symmetry_planes", ()), medium)
         self.surface = surface = self.images.completed
         self.medium = medium
         self.omitted = surface.omit_faces
-        self.xyz, self.normals, self.area, owners, self.basis = _surface_rule(
-            op, self.images.physical
-        )
-        elements, self.rows = np.unique(owners, return_inverse=True)
-        if np.intersect1d(elements, np.asarray(pml_nodes, dtype=int) // op.n).size:
-            raise ValueError("DGTD NTFF traces overlap a domain or port backing PML element")
-        media = op.medium[elements]
-        bulk = getattr(op, "bulk", None)
-        if medium is None:
-            if bulk is not None and np.any(bulk.special[elements]):
-                raise ValueError("DGTD NTFF traces require an isotropic nondispersive exterior")
-            if np.any(media[:, 2:4]) or not np.all(media == media[0]):
-                raise ValueError("DGTD NTFF surface must be in one lossless medium")
         if medium is not None or not surface.omit_faces:
             walls = op.scatterer_vertices
             if medium is not None and medium.termination is not None:
@@ -282,12 +122,31 @@ class _SurfaceTrace:
                 raise ValueError(
                     "A closed DGTD NTFF surface must strictly enclose all physical PEC, PMC and SIBC faces"
                 )
+        self.pairs = pairs = flux_ntff.FacePairs(op, self.images.physical)
+        self.xyz, self.normals, self.area = pairs.xyz, pairs.normals, pairs.area
+        self.rows = pairs.rows
+        elements = np.unique(np.concatenate((pairs.inside, pairs.outside)))
+        if np.intersect1d(elements, np.asarray(pml_nodes, dtype=int) // op.n).size:
+            raise ValueError("DGTD NTFF traces overlap a domain or port backing PML element")
+        media = op.medium[elements]
+        bulk = getattr(op, "bulk", None)
+        if bulk is not None and np.any(bulk.law_ids[pairs.inside] != bulk.law_ids[pairs.outside]):
+            raise ValueError("Both traces of each DGTD NTFF face must have the same material")
+        if medium is None:
+            if bulk is not None and np.any(bulk.special[elements]):
+                raise ValueError("DGTD NTFF traces require an isotropic nondispersive exterior")
+            if np.any(media[:, 2:4]) or not np.all(media == media[0]):
+                raise ValueError("DGTD NTFF surface must be in one lossless medium")
+        if medium is not None or not surface.omit_faces:
             physical = control_points(op, slice(op.physical_count))
+            tol = 1e-10 * max(np.subtract(surface.upper_bound, surface.lower_bound))
             outside = np.any(
-                (physical < surface.lower_bound) | (physical > surface.upper_bound), axis=(1, 2)
+                (physical < np.asarray(surface.lower_bound) - tol)
+                | (physical > np.asarray(surface.upper_bound) + tol),
+                axis=(1, 2),
             )
             if medium is not None:
-                layered_ntff.check_trace(op, self, owners, outside, physical)
+                layered_ntff.check_trace(op, self, pairs, outside, physical)
             elif not np.all(op.medium[: op.physical_count][outside] == media[0]) or (
                 bulk is not None and np.any(bulk.special[: op.physical_count][outside])
             ):
@@ -296,8 +155,6 @@ class _SurfaceTrace:
                 )
         self.speed = np.sqrt(media[0, 0] * media[0, 1])
         self.impedance = media[0, 4]
-        self.indices = (elements[:, None] * op.n * 6 + np.arange(op.n * 6)).ravel().astype(np.int32)
-        self.n = op.n
         self.origin = (
             (np.asarray(surface.lower_bound) + surface.upper_bound) / 2
             if surface.origin is None
@@ -305,18 +162,27 @@ class _SurfaceTrace:
         )
         if self.origin.shape != (3,) or not np.isfinite(self.origin).all():
             raise ValueError("DGTD NTFF origin must contain three finite coordinates")
-        self.derivative = None
+        self.derivative = self.flux = None
         if derivative:
             if self.omitted:
                 raise ValueError("DGTD KSIR requires a closed integration surface")
-            self.derivative = ksir.normal_weights(op, owners, self.xyz, self.basis, self.normals)
+            nodes, self.basis, self.derivative = pairs.ksir_rule(op)
+        else:
+            nodes, self.basis = pairs.nodes, pairs.basis
+            z, layers = pairs.impedance(op, medium)
+            self.flux = flux_ntff.Flux.surface(pairs, z, layers, subgrid=subgrid)
+            self.face_impedance = z[0, layers].real
+        self.n = self.basis.shape[1]
+        self.indices = (nodes[..., None] * 6 + np.arange(6)).ravel().astype(np.int32)
         self.images.geometry(self)
 
 
 class _SurfaceDFT(_SurfaceTrace):
-    def __init__(self, op, surface, transform, dt, steps, incident=(), pml_nodes=(), medium=None):
+    def __init__(
+        self, op, surface, transform, dt, steps, incident=(), pml_nodes=(), medium=None, *, subgrid=False
+    ):
         self.ksir = type(transform) is KSIRFrequencyTransform
-        super().__init__(op, surface, pml_nodes, derivative=self.ksir, medium=medium)
+        super().__init__(op, surface, pml_nodes, derivative=self.ksir, medium=medium, subgrid=subgrid)
         self.receivers = []
         self.frequencies = np.asarray(transform.frequencies, dtype=float)
         f = self.frequencies
@@ -351,6 +217,7 @@ class _SurfaceDFT(_SurfaceTrace):
         self.dt, self.window = dt, _window(transform.window, steps, np.float64)
         self.total = None
         self.kernel = None
+        self.count = 0
 
     def record(self, fields, time):
         index = int(round(time / self.dt))
@@ -358,24 +225,34 @@ class _SurfaceDFT(_SurfaceTrace):
         if self.total is None:
             self.offset = index
             if hasattr(fields, "bind_surface_dft"):
-                self.total = fields.bind_surface_dft(self.indices, len(self.frequencies))
+                from .metal_observations import SurfaceSpectrum
+
+                self.total = SurfaceSpectrum(
+                    fields.backend, self.indices, len(self.frequencies), flux=self.flux
+                )
                 self.kernel = self.total.record
             elif hasattr(fields, "gpudata"):
                 from .cuda_observations import SurfaceSpectrum
 
-                self.total = SurfaceSpectrum(self.indices, len(self.frequencies))
+                self.total = SurfaceSpectrum(
+                    self.indices, len(self.frequencies), flux=self.flux, field_dtype=fields.dtype
+                )
                 self.kernel = self.total.record
             else:
-                self.total = np.zeros((len(self.frequencies), self.indices.size), complex)
+                width = self.indices.size if self.ksir else len(self.flux.codes)
+                self.total = np.zeros((len(self.frequencies), width), complex)
         coeff = (
             self.dt
             * self.window[index - self.offset]
             * np.exp(-2j * np.pi * self.frequencies * time)
         )
+        self.count += 1
         if self.kernel is not None:
             self.kernel(fields, coeff)
         else:
-            sampled = np.asarray(fields).reshape(-1)[self.indices]
+            sampled = (
+                np.asarray(fields).reshape(-1)[self.indices] if self.ksir else self.flux.sample(fields)
+            )
             self.total += coeff[:, None] * sampled
 
     def currents(self):
@@ -383,13 +260,13 @@ class _SurfaceDFT(_SurfaceTrace):
             raise ValueError("DGTD NTFF transform has no field samples")
         if not self.images.active and hasattr(self.total, "currents"):
             return self.total.currents(self)
-        (fields,) = ksir.trace_phasors(self, include_derivative=False)
+        data = flux_ntff.cartesian(ksir.nodal_spectrum(self), self)
         return EquivalentCurrentPhasors(
             self.xyz,
             self.normals,
             self.area,
-            np.cross(self.normals, fields[:, :, 3:]),
-            -np.cross(self.normals, fields[:, :, :3]),
+            np.ascontiguousarray(data[:, :, :3]),
+            np.ascontiguousarray(data[:, :, 3:]),
         )
 
 
@@ -481,6 +358,7 @@ class NativeNTFF:
         other_sources=False,
         incident_floor_db=-40.0,
         nthreads=1,
+        subgrid=False,
     ):
         self.nthreads = nthreads
 
@@ -523,6 +401,7 @@ class NativeNTFF:
                 incident,
                 pml_nodes,
                 medium,
+                subgrid=subgrid,
             )
             self.requests[key] = {}
         self.associations = {}
@@ -589,7 +468,9 @@ class NativeNTFF:
 
         def make_trace(surface, derivative, transform):
             medium = None if transform is None else time_media[transform.ID]
-            trace = _SurfaceTrace(op, surface, pml_nodes, derivative=derivative, medium=medium)
+            trace = _SurfaceTrace(
+                op, surface, pml_nodes, derivative=derivative, medium=medium, subgrid=subgrid
+            )
             check_enclosure(trace.surface, drives, op=op)
             return trace
 
@@ -612,6 +493,15 @@ class NativeNTFF:
             group = h5.require_group(f"ntff/{transform.surface_id}/frequency/{key}")
             group["frequencies"] = monitor.frequencies
             group.attrs["window"] = transform.window
+            sums = getattr(monitor.total, "sums", monitor.total)
+            group.attrs.update(
+                trace="centered_field_and_normal_derivative" if monitor.ksir else monitor.flux.trace,
+                sampling_interval=monitor.dt,
+                sampling_offset=monitor.offset * monitor.dt,
+                sample_count=monitor.count,
+                face_pairs=len(monitor.pairs.inside),
+                accumulator_bytes=flux_ntff.accumulator_bytes(sums),
+            )
             group.attrs["formulation"] = "ksir" if monitor.ksir else "equivalent_current"
             group.attrs["solver"] = "DGTD"
             write_conventions(group, monitor.origin, monitor.omitted)
@@ -629,7 +519,14 @@ class NativeNTFF:
             if monitor.images.active:
                 device_evaluate = None
             if monitor.ksir:
-                traces = ksir.trace_phasors(monitor)
+                field, derivative, jump = ksir.trace_phasors(monitor, include_jump=True)
+                traces = field, derivative
+                group["normal_derivative_jump_rms"] = np.sqrt(
+                    np.einsum("q,fqc->fc", monitor.area, abs(jump) ** 2) / monitor.area.sum()
+                )
+                group["normal_derivative_jump_rms"].attrs["components"] = np.asarray(
+                    ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz"), "S2"
+                )
                 for receiver in monitor.receivers:
                     receiver.write_frequency(group, monitor, traces)
             elif device_evaluate is None or transform.save_surface_dft:
@@ -682,6 +579,8 @@ class NativeNTFF:
                 surface["area_weights"] = monitor.area
                 if monitor.ksir:
                     surface["field"], surface["normal_derivative"] = traces
+                    surface["normal_derivative_jump"] = jump
+                    surface["normal_derivative_jump"].attrs["orientation"] = "inside_minus_outside"
                     surface.attrs["components"] = np.asarray(
                         ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz"), "S2"
                     )

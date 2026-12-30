@@ -15,6 +15,7 @@ from gprMax.ntff.interface import (
 from gprMax.ntff.time_domain import CollocatedSurface, KSIRTimeDomainMonitor
 from gprMax.user_objects import cmds_output as output
 
+from .flux_ntff import cartesian
 from .ksir import Receiver
 
 
@@ -146,31 +147,29 @@ class TimeSurface:
             self.count += 1
             return
         t = self.trace
-        nodal = np.asarray(fields).reshape(-1)[t.indices].reshape(-1, t.n, 6)
-        if not np.isfinite(nodal).all():
-            raise FloatingPointError("Nonfinite DGTD time-domain surface samples")
-        # A sparse multiplication projects all six traces. Matrix columns are
-        # the nodes of the selected elements, independent of the full mesh.
-        if not self.count:
-            from scipy.sparse import csr_matrix
+        if self.receivers:
+            nodal = np.asarray(fields).reshape(-1)[t.indices].reshape(-1, 6)
+            if not np.isfinite(nodal).all():
+                raise FloatingPointError("Nonfinite DGTD time-domain surface samples")
+            if not self.count:
+                from scipy.sparse import csr_matrix
 
-            def projection(basis):
                 cols = (t.rows[:, None] * t.n + np.arange(t.n)).ravel()
                 offsets = np.arange(len(t.rows) + 1) * t.n
-                return csr_matrix(
-                    (basis.ravel(), cols, offsets), shape=(len(t.rows), len(nodal) * t.n)
+                self.project, self.gradient = (
+                    csr_matrix((basis.ravel(), cols, offsets), shape=(len(t.rows), len(nodal)))
+                    for basis in (t.basis, t.derivative)
                 )
-
-            self.project = projection(t.basis)
-            if self.receivers:
-                self.gradient = projection(t.derivative)
-        values = t.images.reflect(self.project @ nodal.reshape(-1, 6))
-        if self.receivers:
-            derivative = t.images.reflect(self.gradient @ nodal.reshape(-1, 6))
+            values = t.images.reflect(self.project @ nodal)
+            derivative = t.images.reflect(self.gradient @ nodal)
             for _, monitor in self.receivers:
                 monitor.observe_collocated(self.count, values, derivative)
-        for monitor, _, _ in self.far:
-            monitor.observe_collocated(self.count, values)
+        else:
+            currents = cartesian(t.flux.sample(fields).real, t)[0]
+            if not np.isfinite(currents).all():
+                raise FloatingPointError("Nonfinite DGTD time-domain surface samples")
+            for monitor, _, _ in self.far:
+                monitor.observe_collocated_currents(self.count, currents)
         self.count += 1
 
     def write(self, root):
@@ -183,6 +182,12 @@ class TimeSurface:
             group = parent.create_group(f"time/{receiver.id}")
             _metadata(group, monitor, result)
             self.trace.images.write(group)
+            group.attrs.update(
+                trace="centered_field_and_normal_derivative",
+                sampling_interval=self.dt,
+                sample_count=self.count,
+                face_pairs=len(self.trace.pairs.inside),
+            )
             group.attrs["time_origin"] = result.time_origin
             for key in ("time_origins", "valid_lengths", "fully_supported_lengths"):
                 group[key] = getattr(result, key)
@@ -194,6 +199,10 @@ class TimeSurface:
             self.trace.images.write(group)
             group.attrs.update(
                 formulation="equivalent_current_1997",
+                trace=self.trace.flux.trace,
+                sampling_interval=self.dt,
+                sample_count=self.count,
+                face_pairs=len(self.trace.pairs.inside),
                 coordinate_system="spherical",
                 range_normalized=True,
                 interpolation="linear",
@@ -231,11 +240,9 @@ def compile_observers(children, surfaces, make_trace, dt, steps, nthreads):
             surface_id = obj.surface_id
         if surface_id not in surfaces:
             raise ValueError(f"Unknown DGTD time-domain surface {surface_id!r}")
-        key = (surface_id, transform.ID if transform else None)
+        derivative = isinstance(obj, output.KSIRTimeRx)
+        key = (surface_id, transform.ID if transform else None, derivative)
         if key not in observers:
-            derivative = transform is None and any(
-                isinstance(o, output.KSIRTimeRx) and o.surface_id == surface_id for o in children
-            )
             trace = make_trace(surfaces[surface_id], derivative, transform)
             observers[key] = TimeSurface(trace, dt, steps, nthreads)
         if isinstance(obj, output.KSIRTimeRx):

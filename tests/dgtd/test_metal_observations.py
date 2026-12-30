@@ -145,7 +145,7 @@ def test_metal_port_spectrum_with_time_offset(metal_dgtd_device, monkeypatch):
 
 
 def test_metal_radiation_tiles(metal_dgtd_device):
-    op = cube()
+    op = cube((0.11, 0.18, 0.07), (0.91, 0.89, 0.87))
     op.k, op.nf = op.physical_count, op.ref.faces.shape[1]
     backend = Metal.standalone(op, metal_dgtd_device)
     objects = [
@@ -159,10 +159,10 @@ def test_metal_radiation_tiles(metal_dgtd_device):
         cpu.record(fields, 0.02 * i)
         gpu.record(backend.buffer(fields), 0.02 * i)
     monitor = gpu.monitors["s"]
-    # Split every weight between two identical patches to cross a tile boundary.
+    # Split every weight between four identical patches to cross a tile boundary.
     for key in ("xyz", "normals", "area", "basis", "rows"):
-        setattr(monitor, key, np.repeat(getattr(monitor, key), 2, axis=0))
-    monitor.area *= 0.5
+        setattr(monitor, key, np.repeat(getattr(monitor, key), 4, axis=0))
+    monitor.area *= 0.25
     assert len(monitor.xyz) > 1024
     rays = rng.standard_normal((137, 3))
     rays /= np.linalg.norm(rays, axis=1, keepdims=True)

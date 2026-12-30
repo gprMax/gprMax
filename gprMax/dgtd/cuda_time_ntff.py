@@ -155,7 +155,9 @@ class TimeProjection:
             np.int32(count),
             np.int32(len(t.rows)),
             np.int32(t.n),
-            _upload(t.indices[:: 6 * t.n][t.rows], np.int64),
+            _upload(t.rows, np.int32),
+            _upload(t.indices[::6], np.int32),
+            _upload(t.face_impedance) if surface.far and not t.subgrid else np.uintp(0),
             _upload(t.basis),
             _upload(t.derivative) if surface.receivers else np.uintp(0),
         )

@@ -638,7 +638,12 @@ def _run_coupled(
     segment=False,
 ):
     geo = tmp_path / "dk.geo"
-    geo.write_text(BOX.replace("36,36,36", "-6,-6,-6"))
+    geo.write_text(BOX.replace("36,36,36", "-6,-6,-6") + """
+Box(2)={-4,-4,-4,8,8,8};
+obs()=Boundary{Volume{2};};
+Delete{ Volume{2}; }
+Surface{obs()} In Volume{1};
+""")
     scene = g.Scene()
     for obj in (
         g.Domain(p1=(0.09,) * 3),

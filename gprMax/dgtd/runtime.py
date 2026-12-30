@@ -345,6 +345,7 @@ class DGTDRuntime:
                 other_sources=external_drive,
                 incident_floor_db=region.solver.rcs_incident_floor_db,
                 nthreads=getattr(backend, "threads", 1),
+                subgrid=True,
             )
             if any(isinstance(o, (multi.Rx, multi.RxArray, output.Snapshot, output.DGTDVolumeDFT)) for o in children):
                 directory = None

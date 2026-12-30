@@ -705,7 +705,20 @@ class _Region:
                 raise ValueError(
                     "Native DG solids require region bounds and cannot be mixed with imported CAD"
                 )
+            from gprMax.user_objects.cmds_output import NTFFSurface
+
+            from .flux_ntff import surface_planes
+
             planes = [plane for obj in incident for plane in box_planes(obj)]
+            seen = {(tuple(a), tuple(b)) for a, b in planes}
+            for obj in port_objects:
+                if isinstance(obj, NTFFSurface):
+                    for _, axis, _, a, b in surface_planes(obj):
+                        rectangle = (tuple(a), tuple(b))
+                        # Symmetry cuts are already part of the outer boundary.
+                        if rectangle not in seen and a[axis] not in (self.p1[axis], self.p2[axis]):
+                            planes.append((a.tolist(), b.tolist()))
+                            seen.add(rectangle)
             for obj in port_objects:
                 if type(obj).__name__ != "EigenmodePort":
                     continue

@@ -90,23 +90,23 @@ __global__ void observe_love(int count, const double2 *nodal, const int *rows,
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= count) return;
     int p = first + i%points;
-    const double2 *u = nodal + size_t(i/points)*width + rows[p]*n*6;
-    double2 field[6] = {};
+    const double2 *u = nodal + size_t(i/points)*width + rows[p]*n*4;
+    double2 field[4] = {};
     for (int a = 0; a < n; ++a) {
         double b = basis[size_t(p)*n + a];
         #pragma unroll
-        for (int c = 0; c < 6; ++c) {
-            field[c].x += b*u[a*6+c].x;
-            field[c].y += b*u[a*6+c].y;
+        for (int c = 0; c < 4; ++c) {
+            field[c].x += b*u[a*4+c].x;
+            field[c].y += b*u[a*4+c].y;
         }
     }
+    int axis = normal[3*p] != 0 ? 0 : (normal[3*p+1] != 0 ? 1 : 2);
     #pragma unroll
-    for (int c=0; c<6; ++c) {
-        int a=(c+1)%3, b=(c+2)%3, k=c<3 ? 3 : 0;
-        double sign=c<3 ? 1.0 : -1.0;
-        double s=sign*normal[3*p+a], t=sign*normal[3*p+b];
-        currents[6*i+c]=make_double2(s*field[k+b].x-t*field[k+a].x,
-                                     s*field[k+b].y-t*field[k+a].y);
+    for (int c = 0; c < 2; ++c) {
+        double2 *out = currents + 6*i + 3*c;
+        out[axis] = make_double2(0, 0);
+        out[(axis+1)%3] = field[2*c];
+        out[(axis+2)%3] = field[2*c+1];
     }
 }
 

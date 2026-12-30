@@ -105,20 +105,78 @@ def trace_dft(backend, history, width, frequencies, dt, start, stop, drive=None,
     return result
 
 
+def flux_dft(flux, frequencies, field_dtype):
+    """Accumulate tangential currents or 2D contour fields from resident trace pairs."""
+    from pycuda import gpuarray as ga
+    from pycuda.compiler import SourceModule
+
+    width = len(flux.codes)
+    if max(width, frequencies, flux.penalty.size) > np.iinfo(np.int32).max:
+        raise ValueError("DGTD upwind DFT exceeds the CUDA index range")
+    indices = ga.to_gpu(flux.indices)
+    codes = ga.to_gpu(flux.codes)
+    penalty = ga.to_gpu(np.ascontiguousarray(flux.penalty, np.complex128))
+    total = ga.zeros((frequencies, width), np.complex128)
+    stride = 0 if len(flux.penalty) == 1 else flux.penalty.shape[1]
+    batch = 64
+    module = SourceModule(
+        """
+        struct Weights { double values[2 * BINS]; };
+        __global__ void upwind_dft(const int4 *ids, const int *codes, const double2 *penalty,
+                                   const DG_FIELD *field, double2 *total, int width, int stride,
+                                   int first, int count, const Weights weights) {
+            int i = blockIdx.x * blockDim.x + threadIdx.x;
+            if (i >= width) return;
+            int4 q = ids[i];
+            int code = codes[i];
+            double mean = (code > 0 ? 0.5 : -0.5) * ((double)field[q.x] + field[q.y]);
+            double jump = (double)field[q.z] - field[q.w];
+            for (int bin = 0; bin < count; ++bin) {
+                double2 z = penalty[(first + bin) * stride + abs(code) - 1];
+                double2 c = make_double2(weights.values[2 * bin], weights.values[2 * bin + 1]);
+                size_t j = (size_t)(first + bin) * width + i;
+                double re = mean + z.x * jump, im = z.y * jump;
+                double2 v = total[j];
+                v.x += c.x * re - c.y * im;
+                v.y += c.y * re + c.x * im;
+                total[j] = v;
+            }
+        }
+        """,
+        options=[f"-DBINS={batch}", "-DDG_FIELD=" + ("float" if field_dtype == np.float32 else "double")],
+    )
+    kernel = module.get_function("upwind_dft")
+    kernel.prepare(f"PPPPPiiii{batch * np.dtype(np.complex128).itemsize}s")
+
+    def record(fields, coeff):
+        for first in range(0, frequencies, batch):
+            weights = coeff[first : first + batch]
+            kernel.prepared_call(
+                ((width + 255) // 256, 1), (256, 1, 1),
+                indices.gpudata, codes.gpudata, penalty.gpudata, fields.gpudata, total.gpudata,
+                width, stride, first, len(weights), weights.tobytes(),
+            )
+
+    return total, record
+
+
 class SurfaceSpectrum:
     """Resident nodal DFT with a bounded cache of projected Love currents."""
 
     # Two simultaneous FP64 complex six-vectors need at most 48 MiB.
     capacity = 1 << 18
 
-    def __init__(self, indices, frequencies):
+    def __init__(self, indices, frequencies, *, flux=None, field_dtype=np.float64):
         from pycuda import gpuarray
 
         from .backends import CUDAKernels
         from .native_ntff import _cuda_surface_dft
 
         self.backend = CUDAKernels(gpuarray)
-        self.sums, self.accumulate = _cuda_surface_dft(indices, frequencies)
+        self.sums, self.accumulate = (
+            _cuda_surface_dft(indices, frequencies, field_dtype=field_dtype)
+            if flux is None else flux_dft(flux, frequencies, field_dtype)
+        )
         self.previous = self.geometry = self.cached = None
         self.checked = False
 
@@ -183,7 +241,8 @@ class SurfaceSpectrum:
         if not np.isfinite(data).all():
             raise FloatingPointError("Nonfinite DGTD surface currents")
         return EquivalentCurrentPhasors(
-            surface.xyz, surface.normals, surface.area, data[:, :, :3], data[:, :, 3:]
+            surface.xyz, surface.normals, surface.area,
+            np.ascontiguousarray(data[:, :, :3]), np.ascontiguousarray(data[:, :, 3:])
         )
 
     def evaluate(self, surface, directions):

@@ -734,10 +734,24 @@ and a scan using ``SrcSteps``.
 Add ``Rx``, ``RxArray`` or ``Snapshot`` to the subgrid to sample its
 element polynomials. Place probes on either side of a discontinuity to
 resolve both traces. A point exactly on an interface uses the first
-containing tetrahedron. A DG-owned ``NTFFSurface`` can collect fields
-for a frequency-domain near-to-far-field transform. Place the entire
-surface in homogeneous lossless material. A normalized scattering
-measurement needs a single active plane wave across the entire model.
+containing tetrahedron.
+
+A subgrid-owned ``NTFFSurface`` follows paired interior faces in 3D or
+edges in 2D. The subgrid uses a **centered trace**. It averages the
+electric and magnetic fields on the two elements at each matched node
+and uses these averages to form equivalent currents. Both traces are
+sampled together once per Yee time step, including with local time
+stepping. The frequency group records ``trace="centered"``. For KSIR,
+both normal derivatives use the same outward box normal before averaging.
+See :ref:`dgtd-radiation` for the derivative jump diagnostic.
+
+Keep both adjacent elements clear of ports, walls, absorbing layers and
+the coupling boundary. For a homogeneous transform use a single lossless
+material. Native CAD generation fits the active rectangles automatically.
+With imported geometry, partition the mesh at the requested surface as
+in the :download:`horn example <../../examples/dgtd_subgrid/horn/dgtd_horn.geo>`.
+A normalized scattering measurement needs one active plane wave across
+the entire model.
 Disable additional drives in the host and every other subgrid. Passive
 probes can remain in place.
 

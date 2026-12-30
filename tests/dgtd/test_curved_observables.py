@@ -17,7 +17,7 @@ from gprMax.dgtd.geometry import (
     quadrature,
     reference_points,
 )
-from gprMax.dgtd.native_ntff import _surface_rule
+from gprMax.dgtd.flux_ntff import FacePairs
 from gprMax.dgtd.native_pml import CUBIC_DAMPING, NativePML
 from gprMax.dgtd.operator import DGOperator
 from gprMax.dgtd.plane_wave import PlaneWave, interface_faces
@@ -130,18 +130,20 @@ def test_mapped_probes_and_energy(q):
 
 @pytest.mark.parametrize("q", [2, 3])
 def test_mapped_ntff_integrates_cartesian_fields(q):
-    op = _box(q)
-    lo, hi = (0.09, 0.11, 0.06), (0.83, 0.92, 0.39)
+    op = _box(q, source=True)
+    lo, hi = (1 / 3,) * 3, (2 / 3,) * 3
     surface = g.NTFFSurface(p1=lo, p2=hi, id="box")
-    xyz, normals, area, owners, basis = _surface_rule(op, surface)
-    projected = np.einsum("qn,qnc->qc", basis, op.geometry_nodes[owners])
+    pairs = FacePairs(op, surface)
+    xyz, normals, area = pairs.xyz, pairs.normals, pairs.area
+    nodes = op.geometry_nodes.reshape(-1, 3)[pairs.nodes[pairs.rows, 0]]
+    projected = np.einsum("qn,qnc->qc", pairs.basis, nodes)
     np.testing.assert_allclose(projected, xyz, atol=5e-13, rtol=0)
     np.testing.assert_allclose(
         (area[:, None] * normals * projected).sum(axis=0),
         np.prod(np.subtract(hi, lo)),
         rtol=2e-12,
     )
-    assert np.all(op.curved.lookup[owners] >= 0)
+    assert np.any(op.curved.lookup[pairs.inside] >= 0)
 
 
 @pytest.mark.parametrize("q", [2, 3])

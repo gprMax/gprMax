@@ -46,6 +46,28 @@ kernel void surface_dft(device const int *ids, device float2 *total, device floa
     }
 }
 
+// One thread accumulates one tangential current at a paired face node.
+kernel void upwind_dft(device const int4 *ids, device const int *codes,
+                       device const float2 *penalty, constant int &stride,
+                       device float2 *total, device float2 *error,
+                       constant int &width, device const float *fields, constant int &first,
+                       constant int &count, constant float2 *weights, uint i [[thread_position_in_grid]])
+{
+    int4 q = ids[i];
+    int code = codes[i];
+    float mean = (code > 0 ? 0.5f : -0.5f) * (fields[q.x] + fields[q.y]);
+    float jump = fields[q.z] - fields[q.w];
+    for (int bin = 0; bin < count; ++bin) {
+        ulong j = ulong(first + bin) * width + i;
+        float2 value = float2(mean, 0) + penalty[(first + bin) * stride + abs(code) - 1] * jump;
+        float2 c = weights[bin];
+        float2 increment = value.x * c + value.y * float2(-c.y, c.x) - error[j];
+        float2 previous = total[j], sum = previous + increment;
+        error[j] = (sum - previous) - increment;
+        total[j] = sum;
+    }
+}
+
 // One group per final (frequency, channel), restoring the absolute phase
 // without a large per-sample phase table or a host readback of tile sums.
 kernel void finish_trace(device const float2 *partial, device const float2 *origins,

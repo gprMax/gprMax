@@ -1,6 +1,6 @@
 """Spatial coverage, phase and normalization on native DG Huygens boxes."""
 
-from itertools import permutations
+from itertools import combinations, permutations, product
 from types import SimpleNamespace
 
 import h5py
@@ -8,41 +8,47 @@ import numpy as np
 import pytest
 
 import gprMax as g
-from gprMax.dgtd.native_ntff import NativeNTFF, _port_power, _surface_rule
-from gprMax.dgtd.reference import ReferenceTet
+from gprMax.dgtd.flux_ntff import FacePairs, surface_planes
+from gprMax.dgtd.native_ntff import NativeNTFF, _port_power
+from gprMax.dgtd.operator import DGOperator
+from gprMax.materials import Material
 
 
-def cube():
-    vertices = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
-    tets = []
-    for axes in permutations(range(3)):
-        tets.append(
-            vertices[[0, axes[0] + 1]].tolist()
-            + [(vertices[axes[0] + 1] + vertices[axes[1] + 1]).tolist(), [1.0, 1.0, 1.0]]
-        )
-    xyz = np.array(tets)
-    ref = ReferenceTet(4)
-    return SimpleNamespace(
-        xyz=xyz,
-        physical_count=len(xyz),
-        scatterer_vertices=np.empty((0, 3)),
-        ref=ref,
-        n=ref.count,
-        inverse=np.linalg.inv((xyz[:, 1:] - xyz[:, :1]).transpose(0, 2, 1)),
-        medium=np.tile([1.0, 1.0, 0.0, 0.0, 1.0], (6, 1)),
+def cube(lo=(0.1,) * 3, hi=(0.9,) * 3, *, layer=None):
+    """Structured test mesh with a fitted inner box and both element windings."""
+    lines = [np.unique([0, l, h, 1]) for l, h in zip(lo, hi)]
+    if layer is not None:
+        lines[layer] = np.unique([*lines[layer], 0.5])
+    vertices = np.stack(np.meshgrid(*lines, indexing="ij"), axis=-1).reshape(-1, 3)
+    shape = np.array(list(map(len, lines)))
+    paths = np.array([
+        np.vstack((np.zeros(3, int), np.cumsum(np.eye(3, dtype=int)[list(axes)], axis=0)))
+        for axes in permutations(range(3))
+    ])
+    cells = np.concatenate([corner + paths for corner in product(*map(range, shape - 1))])
+    tet = np.ravel_multi_index(cells.transpose(2, 0, 1), shape)
+    faces = np.concatenate([np.sort(tet[:, f], axis=1) for f in combinations(range(4), 3)])
+    tri, counts = np.unique(faces, axis=0, return_counts=True)
+    tri = tri[counts == 1]
+    mesh = dict(
+        vertices=vertices, tet=tet, tri=tri, tet_group=np.zeros(len(tet), int),
+        tet_names=np.array(["air"]), tri_group=np.zeros(len(tri), int), tri_names=np.array(["pec"]),
     )
+    spec = SimpleNamespace(order=4 if layer is None else 1, materials={}, boundaries={}, courant=0.8)
+    return DGOperator(mesh, spec, [Material(0, "air")], {}, 1, 1)
 
 
-@pytest.mark.parametrize(
-    "lo,hi", [((0, 0, 0), (1, 1, 1)), ((0.11, 0.23, 0.07), (0.85, 0.96, 0.79))]
-)
-def test_clipped_box_integrates_nodal_polynomials(lo, hi):
-    op = cube()
+def test_fitted_box_integrates_nodal_polynomials():
+    lo, hi = (0.11, 0.23, 0.07), (0.85, 0.96, 0.79)
+    op = cube(lo, hi)
     surface = g.NTFFSurface(p1=lo, p2=hi, id="box")
-    x, normals, area, owners, basis = _surface_rule(op, surface)
-    nodes = op.ref.nodes @ op.xyz
-    interpolated = np.einsum("qn,qn->q", basis, nodes[owners, :, 0] ** 2 * nodes[owners, :, 2] ** 2)
-    np.testing.assert_allclose(interpolated, x[:, 0] ** 2 * x[:, 2] ** 2, atol=1e-13)
+    pairs = FacePairs(op, surface)
+    x, normals, area = pairs.xyz, pairs.normals, pairs.area
+    nodes = (op.ref.nodes @ op.xyz).reshape(-1, 3)
+    for side in (0, 1):
+        points = nodes[pairs.nodes[pairs.rows, side]]
+        interpolated = np.einsum("qn,qn->q", pairs.basis, points[..., 0] ** 2 * points[..., 2] ** 2)
+        np.testing.assert_allclose(interpolated, x[:, 0] ** 2 * x[:, 2] ** 2, atol=1e-13)
     # Gauss' theorem for F=x gives the enclosed volume on each axis.
     np.testing.assert_allclose(
         (area[:, None] * normals * x).sum(axis=0), np.prod(np.subtract(hi, lo))
@@ -50,7 +56,7 @@ def test_clipped_box_integrates_nodal_polynomials(lo, hi):
 
 
 def test_plane_wave_on_closed_surface_cancels(tmp_path):
-    op = cube()
+    op = cube((0.05, 0.03, 0.07), (0.94, 0.89, 0.96))
     f = 0.08
     nodes = op.ref.nodes @ op.xyz
     objects = [
@@ -81,7 +87,7 @@ def test_cuda_surface_dft_partial_frequency_batch(gpu_device):
     """Check complex currents on both sides of a 64-frequency launch boundary."""
     from pycuda import driver, gpuarray
 
-    op = cube()
+    op = cube((0.05,) * 3, (0.95,) * 3)
     objects = [
         g.NTFFSurface(p1=(0.05,) * 3, p2=(0.95,) * 3, id="box"),
         g.NTFFFrequencyTransform("box", "f", np.linspace(0.1, 42.0, 67)),
@@ -112,7 +118,7 @@ def test_metal_surface_dft_partial_frequency_batch(metal_dgtd_device, monkeypatc
     """Accumulate more than one tile of complex weights without a field readback."""
     from gprMax.dgtd.metal import Metal
 
-    op = cube()
+    op = cube((0.05,) * 3, (0.95,) * 3)
     op.k, op.nf = op.physical_count, op.ref.faces.shape[1]
     backend = Metal.standalone(op, metal_dgtd_device)
     objects = [
@@ -190,7 +196,7 @@ def scattering_objects(frequency, override=None, ksir=False):
 )
 @pytest.mark.parametrize("ksir", [False, True])
 def test_single_bin_rcs_uses_full_band_reference(tmp_path, frequency, floor, override, valid, ksir):
-    op = cube()
+    op = cube((0.05,) * 3, (0.95,) * 3)
     objects, wave = scattering_objects(frequency, override, ksir)
     trans = NativeNTFF(op, objects, 1 / 32, 64, [wave], incident_floor_db=floor)
     rng = np.random.default_rng(12)
@@ -208,13 +214,13 @@ def test_single_bin_rcs_uses_full_band_reference(tmp_path, frequency, floor, ove
 
 
 def test_reject_ambiguous_rcs_pml_and_nonfinite_fields():
-    op = cube()
+    op = cube((0.05,) * 3, (0.95,) * 3)
     objects, wave = scattering_objects(1)
     for waves, driven in (([wave, wave], False), ([wave], True)):
         with pytest.raises(ValueError, match="exactly one"):
             NativeNTFF(op, objects, 0.1, 5, waves, other_sources=driven)
     with pytest.raises(ValueError, match="PML"):
-        NativeNTFF(op, objects, 0.1, 5, [wave], pml_nodes=[0])
+        NativeNTFF(op, objects, 0.1, 5, [wave], pml_nodes=[FacePairs(op, objects[0]).outside[0] * op.n])
     trans = NativeNTFF(op, objects, 0.1, 5, [wave])
     trans.record(np.full((op.physical_count, op.n, 6), np.nan), 0)
     with pytest.raises(FloatingPointError, match="Nonfinite"):
@@ -222,9 +228,7 @@ def test_reject_ambiguous_rcs_pml_and_nonfinite_fields():
 
 
 def test_closed_enclosure_checks_physical_walls(tmp_path):
-    from gprMax.dgtd.operator import DGOperator
     from gprMax.impedance_surfaces import SurfaceImpedanceModel
-    from gprMax.materials import Material
     from tests.dgtd.test_dgtd_coax import native_mesh
 
     solids = [("Sphere", dict(p1=(x, 0.5, 0.5), r=0.055, material_id="pec")) for x in (0.3, 0.7)]
@@ -237,7 +241,10 @@ def test_closed_enclosure_checks_physical_walls(tmp_path):
             outer="pec",
             solids=solids,
             impedance_walls=["copper"],
-            planes=[],
+            planes=[
+                (a.tolist(), b.tolist())
+                for _, _, _, a, b in surface_planes(g.NTFFSurface((0.04,) * 3, (0.96,) * 3, "box"))
+            ],
         ),
     )
     spec = SimpleNamespace(order=2, materials={}, boundaries={}, courant=0.8)
@@ -268,7 +275,7 @@ def test_closed_enclosure_checks_physical_walls(tmp_path):
 @pytest.mark.parametrize("time_domain", [True, False])
 @pytest.mark.parametrize("drive", [g.HertzianDipole, g.MagneticDipole])
 def test_closed_surface_encloses_active_dipoles(time_domain, drive):
-    op = cube()
+    op = cube((0.2,) * 3, (0.8,) * 3)
     request = (
         g.NTFFTimeFarField(90, 0, "box") if time_domain
         else g.NTFFFrequencyTransform("box", "freq", [0.1])
@@ -295,11 +302,11 @@ def test_closed_surface_encloses_active_dipoles(time_domain, drive):
 def test_disabled_plane_does_not_change_the_source_index():
     objects, wave = scattering_objects(1)
     disabled = SimpleNamespace(**vars(wave), active=False)
-    observer = NativeNTFF(cube(), objects, 0.1, 5, [wave, disabled])
+    observer = NativeNTFF(cube((0.05,) * 3, (0.95,) * 3), objects, 0.1, 5, [wave, disabled])
     assert observer.single_source
     assert observer.monitors["f"].incident is wave
     with pytest.raises(ValueError, match="plane_wave_index"):
-        NativeNTFF(cube(), objects, 0.1, 5, [disabled, wave])
+        NativeNTFF(cube((0.05,) * 3, (0.95,) * 3), objects, 0.1, 5, [disabled, wave])
 
 
 def test_closed_surface_checks_only_driven_network_terminals():
@@ -310,8 +317,8 @@ def test_closed_surface_checks_only_driven_network_terminals():
         g.NTFFFrequencyTransform("box", "freq", [0.1]),
         terminal,
     ]
-    assert NativeNTFF(cube(), children, 0.025, 400).active
+    assert NativeNTFF(cube((0.2,) * 3, (0.8,) * 3), children, 0.025, 400).active
     with pytest.raises(ValueError, match="strictly enclose NetworkTerminal"):
-        NativeNTFF(cube(), [excitation, *children], 0.025, 400)
+        NativeNTFF(cube((0.2,) * 3, (0.8,) * 3), [excitation, *children], 0.025, 400)
     excitation._dgtd_scale = 0
-    assert NativeNTFF(cube(), [excitation, *children], 0.025, 400).active
+    assert NativeNTFF(cube((0.2,) * 3, (0.8,) * 3), [excitation, *children], 0.025, 400).active

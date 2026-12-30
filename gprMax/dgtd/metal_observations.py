@@ -167,17 +167,24 @@ class SurfaceSpectrum:
 
     capacity = 1 << 18
 
-    def __init__(self, backend, indices, frequencies):
+    def __init__(self, backend, indices, frequencies, *, flux=None):
         self.backend = backend
-        self.width = indices.size
+        self.width = indices.size if flux is None else len(flux.codes)
         self.sums = backend.zeros(2 * self.width * frequencies)
+        if flux is None:
+            name = "surface_dft"
+            tables = (backend.buffer(indices),)
+        else:
+            name = "upwind_dft"
+            penalty = np.ascontiguousarray(flux.penalty, dtype=np.complex64)
+            tables = (
+                backend.buffer(flux.indices),
+                backend.buffer(flux.codes),
+                backend.buffer(penalty.view(np.float32)),
+                0 if len(penalty) == 1 else penalty.shape[1],
+            )
         self.accumulate = backend.kernel(
-            "surface_dft",
-            self.width,
-            backend.buffer(indices),
-            self.sums,
-            backend.zeros(self.sums.size),
-            self.width,
+            name, self.width, *tables, self.sums, backend.zeros(self.sums.size), self.width
         )
         self.previous = self.cached = self.geometry = None
         self.checked = False
@@ -201,6 +208,7 @@ class SurfaceSpectrum:
         """Bound the projected current cache independently of the surface size."""
         self.validate()
         if self.geometry is None:
+            self.nodes = surface.n
             self.geometry = tuple(map(self.backend.buffer, (
                 surface.rows, surface.basis, surface.normals,
                 np.column_stack((surface.xyz - surface.origin, surface.area)),
@@ -220,7 +228,7 @@ class SurfaceSpectrum:
         values = self.backend.zeros(12 * nf * n)
         self.backend.kernel(
             "love_currents", nf * n, src[2 * f * self.width :], *self.geometry[:3],
-            values, n, self.width, p,
+            values, n, self.width, p, self.nodes,
         )()
         if not previous:
             self.cached = tile, values
@@ -263,7 +271,8 @@ class SurfaceSpectrum:
         if not np.isfinite(data).all():
             raise FloatingPointError("Nonfinite DGTD field spectrum")
         return EquivalentCurrentPhasors(
-            surface.xyz, surface.normals, surface.area, data[:, :, 0], data[:, :, 1]
+            surface.xyz, surface.normals, surface.area,
+            np.ascontiguousarray(data[:, :, 0]), np.ascontiguousarray(data[:, :, 1])
         )
 
     def evaluate(self, surface, directions):

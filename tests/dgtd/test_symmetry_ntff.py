@@ -11,7 +11,7 @@ from tests.dgtd.test_dgtd_native_ntff import cube
 
 
 def _observer():
-    op = cube()
+    op = cube((0, 0.6, 0.1), (0.4, 1, 0.9))
     op.symmetry_planes = (
         SymmetryPlane("x0", 0, 0, "pec"),
         SymmetryPlane("ymax", 1, 1, "pmc"),
@@ -30,7 +30,7 @@ def _observer():
 def _check(path, convert=lambda x: x):
     op, children = _observer()
     observer = NativeNTFF(op, children, 0.1, 20)
-    fields = np.ones((6, op.n, 6)) * 10
+    fields = np.ones((op.physical_count, op.n, 6)) * 10
     observer.record(convert(fields), 0)
     with h5py.File(path, "w") as h5:
         observer.write(h5)
@@ -120,7 +120,7 @@ def _time_far(tmp_path, convert=lambda field: field):
     )
     dt = 0.025
     observer = NativeNTFF(op, children, dt, 400)
-    fields = np.random.default_rng(19).normal(size=(6, op.n, 6))
+    fields = np.random.default_rng(19).normal(size=(op.physical_count, op.n, 6))
     for index in range(400):
         time = index * dt
         observer.record(convert(fields * np.exp(-(((time - 5) / 0.75) ** 2))), time)

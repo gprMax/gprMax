@@ -47,7 +47,7 @@ def normal_weights(op, elements, xyz, basis, normals):
     )
 
 
-def trace_phasors(monitor, *, include_derivative=True):
+def nodal_spectrum(monitor):
     """Copy only the selected nodal DFTs on device backends, once after collection."""
     total = monitor.total
     if total is None:
@@ -58,8 +58,18 @@ def trace_phasors(monitor, *, include_derivative=True):
             total = total.view(np.complex64)
     if not np.all(np.isfinite(total)):
         raise FloatingPointError("Nonfinite DGTD NTFF field spectrum")
-    nodal = total.reshape(len(monitor.frequencies), -1, monitor.n, 6)
-    matrices = (monitor.basis, monitor.derivative) if include_derivative else (monitor.basis,)
+    return total
+
+
+def trace_phasors(monitor, *, include_jump=False):
+    nodal = nodal_spectrum(monitor).reshape(len(monitor.frequencies), -1, monitor.n, 6)
+    matrices = [monitor.basis, monitor.derivative]
+    if include_jump:
+        # Both blocks already differentiate along the same outward normal.
+        # Undo the half weights before subtracting outside from inside.
+        jump = 2 * monitor.derivative
+        jump[:, monitor.n // 2 :] *= -1
+        matrices.append(jump)
     return tuple(
         monitor.images.reflect(
             np.stack([np.einsum("qn,qnc->qc", matrix, f[monitor.rows]) for f in nodal])

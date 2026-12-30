@@ -114,20 +114,27 @@ kernel void planar_pilot_indicator(device const packed_float3 *fields,
 kernel void love_currents(device const float2 *spectrum, device const int *rows,
                           device const float *basis, device const packed_float3 *normals,
                           device packed_float3 *result, constant int &points,
-                          constant int &width, constant int &offset, uint i [[thread_position_in_grid]])
+                          constant int &width, constant int &offset, constant int &nodes,
+                          uint i [[thread_position_in_grid]])
 {
     int q = offset + i % points;
-    ulong first = ulong(i / points) * width + rows[q] * np * 6;
-    float2 v[6] = {};
-    for (int j = 0; j < np; ++j) {
-        float w = basis[q * np + j];
-        for (int c = 0; c < 6; ++c) v[c] += w * spectrum[first + 6 * j + c];
+    ulong first = ulong(i / points) * width + rows[q] * nodes * 4;
+    float2 v[4] = {};
+    for (int j = 0; j < nodes; ++j) {
+        float w = basis[q * nodes + j];
+        for (int c = 0; c < 4; ++c) v[c] += w * spectrum[first + 4 * j + c];
     }
     float3 n = normals[q];
-    result[4*i] = packed_float3(cross(n, float3(v[3].x, v[4].x, v[5].x)));
-    result[4*i+1] = packed_float3(cross(n, float3(v[3].y, v[4].y, v[5].y)));
-    result[4*i+2] = packed_float3(-cross(n, float3(v[0].x, v[1].x, v[2].x)));
-    result[4*i+3] = packed_float3(-cross(n, float3(v[0].y, v[1].y, v[2].y)));
+    int axis = n.x != 0 ? 0 : (n.y != 0 ? 1 : 2);
+    for (int c = 0; c < 2; ++c) {
+        float3 re(0), im(0);
+        for (int j = 0; j < 2; ++j) {
+            re[(axis + j + 1) % 3] = v[2*c+j].x;
+            im[(axis + j + 1) % 3] = v[2*c+j].y;
+        }
+        result[4*i+2*c] = packed_float3(re);
+        result[4*i+2*c+1] = packed_float3(im);
+    }
 }
 
 // One SIMD group integrates a tile of a ray. Keeping the four partial

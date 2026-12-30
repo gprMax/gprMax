@@ -387,6 +387,7 @@ class DGTDRuntime2D:
             grid.iterations,
             other_sources=external_drive,
             incident_floor_db=grid.dgtd_region.solver.rcs_incident_floor_db,
+            subgrid=True,
         )
         lines = self.geometry.lines
         if not hasattr(grid, "dgtd_pilot_targets"):

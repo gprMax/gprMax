@@ -433,21 +433,21 @@ class EquivalentCurrentTimeMonitor:
     def _deposit_magnetic_current(self, sample, offset, derivative):
         self._deposit(sample, offset, derivative, self.phi_basis, -self.theta_basis)
 
-    def observe_collocated(self, iteration, fields):
-        """Deposit both currents at the same half step on a collocated mesh."""
+    def observe_collocated_currents(self, iteration, currents):
+        """Deposit synchronized DG surface currents J and M at the same half step."""
         if iteration != self._next_electric or iteration >= self.iterations:
             raise ValueError("Collocated radiation samples must arrive in order")
-        if fields.shape != (self.npatches, 6):
-            raise ValueError("Expected six field values per quadrature point")
+        if currents.shape != (self.npatches, 6):
+            raise ValueError("Expected two current vectors per quadrature point")
         if iteration:
-            derivative = (fields - self._previous_electric) / self.dt
+            previous = self._previous_currents
             self._deposit_electric_current(
-                iteration - 1, 0.5, np.cross(self.normals, derivative[:, 3:])
+                iteration - 1, 0.5, (currents[:, :3] - previous[:, :3]) / self.dt
             )
             self._deposit_magnetic_current(
-                iteration - 1, 0.5, -np.cross(self.normals, derivative[:, :3])
+                iteration - 1, 0.5, (currents[:, 3:] - previous[:, 3:]) / self.dt
             )
-        self._previous_electric = fields
+        self._previous_currents = currents
         self._next_electric += 1
         self._next_magnetic += 1
 

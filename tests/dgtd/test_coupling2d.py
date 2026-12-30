@@ -490,6 +490,25 @@ def test_metal_rotated_native_receiver(tmp_path, metal_dgtd_device, mode, axis, 
 
 
 @pytest.mark.integration
+@requires_gmsh
+@pytest.mark.parametrize("mode", ("TM", "TE"))
+@pytest.mark.parametrize("device", ("cpu", pytest.param("cuda", marks=pytest.mark.gpu)))
+def test_centered_coupled_ntff(tmp_path, request, mode, device):
+    monitors = [
+        g.NTFFSurface(p1=(0.14, 0.12, inf), p2=(0.2, 0.16, inf), id="box"),
+        g.NTFFFrequencyTransform("box", "band", [1.5e9]),
+    ]
+    gpu = [request.getfixturevalue("gpu_device")] if device == "cuda" else None
+    _run(tmp_path / "coupled", mode, "z", local=True, monitors=monitors, gpu=gpu)
+    with h5py.File(tmp_path / "coupled.h5") as out:
+        xf = out["dgtd/ntff/box/frequency/band"]
+        assert xf.attrs["trace"] == "centered"
+        assert xf.attrs["sample_count"] == out.attrs["Iterations"]
+        assert xf.attrs["sampling_interval"] == out.attrs["dt"]
+        assert np.max(np.abs(xf["surface_dft/scalar"][:])) > 0
+
+
+@pytest.mark.integration
 @pytest.mark.gpu
 @requires_gmsh
 def test_metal_coupled_ntff(tmp_path, metal_dgtd_device):

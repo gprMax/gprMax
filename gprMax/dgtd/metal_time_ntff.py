@@ -111,10 +111,11 @@ class TimeProjection:
         self.empty = backend.zeros(1)
         parity = t.images.parity if t.images.active else np.ones((1, 6), np.int32)
         self.project = backend.kernel(
-            "dgtd_time_trace", count, backend.buffer(t.indices[::6 * t.n][t.rows]),
+            "dgtd_time_trace", count, backend.buffer(t.rows), backend.buffer(t.indices[::6]),
+            backend.buffer(t.face_impedance) if surface.far else self.empty,
             backend.buffer(t.basis), backend.buffer(t.derivative) if self.receivers else self.empty,
             backend.buffer(parity), backend.buffer(t.normals), self.invalid,
-            count, len(t.rows), int(bool(self.receivers)), int(bool(surface.far)),
+            count, len(t.rows), t.n, int(bool(self.receivers)), int(bool(surface.far)), int(t.subgrid),
         )
         self.far, self.outputs = [], {}
         if surface.far:

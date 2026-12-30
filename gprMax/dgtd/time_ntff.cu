@@ -1,7 +1,8 @@
 // Collocated tetrahedral fields. SourceModule supplies FIELD and the same
 // double atomic addition used by the FDTD retarded-time collector.
 extern "C" __global__ void project_trace(
-    int count, int physical, int nodes, const long long *start, const double *basis,
+    int count, int physical, int nodes, const int *pairs, const int *ids,
+    const double *impedance, const double *basis,
     const double *gradient, const FIELD *field, const signed char *parity,
     const double *normal, double *values, double *derivatives,
     double *electric_current, double *magnetic_current, int *invalid)
@@ -10,35 +11,47 @@ extern "C" __global__ void project_trace(
     if (i >= count) return;
     int row = i % physical;
     const signed char *sign = parity + 6 * (i / physical);
-    const FIELD *element = field + start[row];
+    int pair = pairs[row];
+    const int *offsets = ids + pair * nodes * (derivatives ? 1 : 2);
     double x[6] = {}, dx[6] = {};
     for (int j = 0; j < nodes; ++j) {
         size_t pos = (size_t)row * nodes + j;
         double a = basis[pos], b = derivatives ? gradient[pos] : 0.;
         #pragma unroll
         for (int c = 0; c < 6; ++c) {
-            double u = element[6*j+c];
-            x[c] += a * u;
-            if (derivatives) dx[c] += b * u;
+            double u = field[offsets[j] + c];
+            if (derivatives) {
+                x[c] += a * u;
+                dx[c] += b * u;
+            } else {
+                double v = field[offsets[nodes+j] + c];
+                x[c] += 0.5 * a * (u + v);
+                if (impedance) dx[c] += 0.5 * a * (u - v);
+            }
         }
     }
     #pragma unroll
     for (int c = 0; c < 6; ++c) {
         x[c] *= sign[c];
-        if (!isfinite(x[c]) || (derivatives && !isfinite(dx[c])))
+        dx[c] *= sign[c];
+        if (!isfinite(x[c]) || !isfinite(dx[c]))
             atomicExch(invalid, 1);
         if (derivatives) {
             values[c*count+i] = x[c];
-            derivatives[c*count+i] = sign[c] * dx[c];
+            derivatives[c*count+i] = dx[c];
         }
     }
     if (electric_current) {
-        // J = n x H, M = -n x E. Both currents are at the same instant.
+        // dx is half the inside-minus-outside jump, projected at the same instant.
+        double z = impedance ? impedance[pair] : 1.0;
         #pragma unroll
         for (int c = 0; c < 3; ++c) {
             int a = (c+1)%3, b = (c+2)%3;
-            electric_current[3*i+c] = normal[3*i+a]*x[3+b] - normal[3*i+b]*x[3+a];
-            magnetic_current[3*i+c] = normal[3*i+b]*x[a] - normal[3*i+a]*x[b];
+            double tangent = normal[3*i+c] == 0 ? 1.0 : 0.0;
+            electric_current[3*i+c] = normal[3*i+a]*x[3+b] - normal[3*i+b]*x[3+a]
+                - tangent * dx[c] / z;
+            magnetic_current[3*i+c] = normal[3*i+b]*x[a] - normal[3*i+a]*x[b]
+                - tangent * z * dx[3+c];
         }
     }
 }

@@ -57,6 +57,8 @@ def run_study(tmp_path, method, gpu=None, *, metal=None):
     geo.write_text(
         'SetFactory("OpenCASCADE");\nBox(1)={0,0,0,22.86,10.16,15};\n'
         's()=Boundary{Volume{1};};\nPhysical Volume("free_space")={1};\nPhysical Surface("pec")={s()};\n'
+        'Box(2)={3,2,3,15,6,9}; obs()=Boundary{Volume{2};};\n'
+        'Delete{ Volume{2}; } Surface{obs()} In Volume{1};\n'
     )
     region = g.DGTDDomain()
     region.add(g.GmshGeometry(geo, length_scale=1e-3))

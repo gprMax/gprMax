@@ -43,8 +43,18 @@ vGuide=newv; Volume(vGuide)={s};
 s=newsl; Surface Loop(s)={-throat,flare[],mouth};
 vHorn=newv; Volume(vHorn)={s};
 inner=newsl; Surface Loop(inner)={-feed,guide[],flare[],mouth};
-airVolumes[] = {};
-interfaces[] = {mouth,throat};
+// Match the six NTFF rectangles in dgtd_horn.py with paired interior faces.
+a=0.026; b=0.021; z=-0.025;
+Call Ring;
+obsBase=cap; oldpt[]=pt[]; oldedge[]=edge[];
+z=0.028;
+Call Ring;
+Call Sides;
+obsLoop=newsl; Surface Loop(obsLoop)={-obsBase,side[],cap};
+obsVolume=newv; Volume(obsVolume)={obsLoop,inner};
+inner=obsLoop;
+airVolumes[] = {obsVolume};
+interfaces[] = {mouth,throat,obsBase,side[],cap};
 If (offset == 0)
   // Keep the radiation traces and outer PML in separate elements.
   a=0.029; b=0.025; z=-0.027;

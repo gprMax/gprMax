@@ -140,7 +140,7 @@ def test_surface(cuda, bins, monkeypatch):
     from gprMax.ntff.equivalent_currents import evaluate_love_currents
     from tests.dgtd.test_dgtd_native_ntff import cube
 
-    op = cube()
+    op = cube((0.11, 0.18, 0.07), (0.91, 0.89, 0.87))
     objects = [
         g.NTFFSurface(p1=(0.11, 0.18, 0.07), p2=(0.91, 0.89, 0.87), id="box"),
         g.NTFFFrequencyTransform("box", "s", np.linspace(0, 8.3, bins), save_surface_dft=False),
@@ -149,8 +149,8 @@ def test_surface(cuda, bins, monkeypatch):
     mon = gpu.monitors["s"]
     rng = np.random.default_rng(33)
     for key in ("xyz", "normals", "area", "basis", "rows"):
-        setattr(mon, key, np.repeat(getattr(mon, key), 2, axis=0))
-    mon.area *= 0.5
+        setattr(mon, key, np.repeat(getattr(mon, key), 4, axis=0))
+    mon.area *= 0.25
     assert len(mon.xyz) > 1024
     rays = rng.normal(size=(13, 3))
     rays /= np.linalg.norm(rays, axis=1, keepdims=True)
@@ -185,7 +185,7 @@ def test_surface(cuda, bins, monkeypatch):
     result = mon.currents()
     for key in ("electric_current", "magnetic_current"):
         np.testing.assert_allclose(
-            getattr(result, key), np.repeat(getattr(ref, key), 2, axis=1), atol=2e-15
+            getattr(result, key), np.repeat(getattr(ref, key), 4, axis=1), atol=2e-15
         )
     gpu.record(cuda.buffer(np.full_like(u, np.nan)), 0.08)
     with pytest.raises(FloatingPointError):

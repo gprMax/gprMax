@@ -81,7 +81,7 @@ def resolve(op, backgrounds, transform, *, time=False):
     return medium
 
 
-def check_trace(op, trace, owners, outside, physical):
+def check_trace(op, trace, pairs, outside, physical):
     """Check the declared stack along the integral and in the surrounding mesh."""
     medium = trace.medium
     axis = "xyz".index(medium.axis)
@@ -113,7 +113,8 @@ def check_trace(op, trace, owners, outside, physical):
                 "The DGTD mesh on and outside the NTFF surface must match the layered background"
             )
 
-    check(owners, trace.xyz[:, axis])
+    for elements in (pairs.inside, pairs.outside):
+        check(elements[pairs.rows], trace.xyz[:, axis])
     # Classify both extrema just inside each exterior tetrahedron. Nodes exactly
     # on a shared interface belong to both adjacent materials.
     z = physical[outside, :, axis]

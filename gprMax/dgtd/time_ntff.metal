@@ -3,40 +3,54 @@
 #include <metal_stdlib>
 using namespace metal;
 
-kernel void dgtd_time_trace(device const int *start, device const float *basis,
+kernel void dgtd_time_trace(device const int *pairs, device const int *ids,
+                            device const float *impedance, device const float *basis,
                             device const float *gradient, device const int *parity,
                             device const packed_float3 *normals, device atomic_uint *invalid,
-                            constant int &count, constant int &physical, constant int &receivers,
-                            constant int &far, device const float *field,
+                            constant int &count, constant int &physical, constant int &nodes,
+                            constant int &receivers,
+                            constant int &far, constant int &subgrid, device const float *field,
                             device float *values, device float *derivatives,
                             device packed_float3 *electric, device packed_float3 *magnetic,
                             uint i [[thread_position_in_grid]])
 {
     int row = i % physical;
     device const int *signs = parity + 6 * (i / physical);
-    device const float *element = field + start[row];
+    int pair = pairs[row];
+    device const int *offsets = ids + pair * nodes * (receivers ? 1 : 2);
     float x[6] = {}, dx[6] = {};
-    for (int a = 0; a < np; ++a) {
-        int pos = row * np + a;
+    for (int a = 0; a < nodes; ++a) {
+        int pos = row * nodes + a;
         for (int c = 0; c < 6; ++c) {
-            float u = element[6 * a + c];
-            x[c] += basis[pos] * u;
-            if (receivers) dx[c] += gradient[pos] * u;
+            float u = field[offsets[a] + c];
+            if (receivers) {
+                x[c] += basis[pos] * u;
+                dx[c] += gradient[pos] * u;
+            } else {
+                float v = field[offsets[nodes+a] + c];
+                x[c] += 0.5f * basis[pos] * (u + v);
+                if (!subgrid) dx[c] += 0.5f * basis[pos] * (u - v);
+            }
         }
     }
     for (int c = 0; c < 6; ++c) {
         x[c] *= signs[c];
-        if (!isfinite(x[c]) || (receivers && !isfinite(dx[c])))
+        dx[c] *= signs[c];
+        if (!isfinite(x[c]) || !isfinite(dx[c]))
             atomic_store_explicit(invalid, 1u, memory_order_relaxed);
         if (receivers) {
             values[c * count + i] = x[c];
-            derivatives[c * count + i] = signs[c] * dx[c];
+            derivatives[c * count + i] = dx[c];
         }
     }
     if (far) {
         float3 n = normals[i];
-        electric[i] = packed_float3(cross(n, float3(x[3], x[4], x[5])));
-        magnetic[i] = packed_float3(cross(float3(x[0], x[1], x[2]), n));
+        float z = impedance[pair];
+        float3 tangent = 1.f - abs(n);
+        float3 de = tangent * float3(dx[0], dx[1], dx[2]);
+        float3 dh = tangent * float3(dx[3], dx[4], dx[5]);
+        electric[i] = packed_float3(cross(n, float3(x[3], x[4], x[5])) - de / z);
+        magnetic[i] = packed_float3(cross(float3(x[0], x[1], x[2]), n) - z * dh);
     }
 }
 

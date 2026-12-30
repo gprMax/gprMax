@@ -12,10 +12,11 @@ from tests.dgtd.test_dgtd_native_ntff import cube
 
 @pytest.mark.parametrize("q", [2, 3])
 def test_curved_gradient(q):
-    op = _box(q)
-    trace = _SurfaceTrace(op, g.NTFFSurface((0.1,) * 3, (0.9,) * 3, "box"), derivative=True)
+    op = _box(q, source=True)
+    trace = _SurfaceTrace(op, g.NTFFSurface((1 / 3,) * 3, (2 / 3,) * 3, "box"), derivative=True)
     # Isoparametric interpolation of physical x,y,z differentiates to the identity.
-    field = op.geometry_nodes[np.unique(trace.indices // (6 * op.n))[trace.rows]]
+    ids = trace.indices[::6].reshape(-1, trace.n) // 6
+    field = op.geometry_nodes.reshape(-1, 3)[ids[trace.rows]]
     np.testing.assert_allclose(
         np.einsum("qn,qnc->qc", trace.derivative, field), trace.normals, atol=1e-11
     )
@@ -99,10 +100,10 @@ def _time_objects():
     ]
 
 
-def _compare_time(path, convert=lambda state: state):
+def _compare_time(path, convert=lambda state: state, *, subgrid=False):
     op = cube()
     dt = 0.01
-    monitor = NativeNTFF(op, _time_objects(), dt, 680)
+    monitor = NativeNTFF(op, _time_objects(), dt, 680, subgrid=subgrid)
     rng = np.random.default_rng(31)
     field = rng.normal(size=(op.physical_count, op.n, 6))
     # A converged transient stops before the planned final sample.
@@ -113,6 +114,8 @@ def _compare_time(path, convert=lambda state: state):
     with h5py.File(path, "w") as h5:
         monitor.write(h5)
         group = h5["ntff/box"]
+        for key in ("time_far_field/ff1", "frequency/love"):
+            assert group[key].attrs["trace"] == ("centered" if subgrid else "upwind")
         for time, freq in (
             (group["time/rx1"], group["frequency/freq/receivers/rx1"]),
             (group["time_far_field/ff1"], group["frequency/love/far_field/ff1"]),
@@ -136,19 +139,21 @@ def _compare_time(path, convert=lambda state: state):
         )
 
 
-def test_direct_time_projection(tmp_path):
-    _compare_time(tmp_path / "time.h5")
+@pytest.mark.parametrize("subgrid", (False, True))
+def test_direct_time_projection(tmp_path, subgrid):
+    _compare_time(tmp_path / "time.h5", subgrid=subgrid)
 
 
 @pytest.mark.gpu
-def test_direct_time_projection_cuda(tmp_path, gpu_device):
+@pytest.mark.parametrize("subgrid", (False, True))
+def test_direct_time_projection_cuda(tmp_path, gpu_device, subgrid):
     import pycuda.driver as cuda
     from pycuda.gpuarray import to_gpu
 
     cuda.init()
     context = cuda.Device(gpu_device).make_context()
     try:
-        _compare_time(tmp_path / "time.h5", to_gpu)
+        _compare_time(tmp_path / "time.h5", to_gpu, subgrid=subgrid)
     finally:
         context.pop()
         context.detach()
@@ -305,17 +310,18 @@ def test_shortest_complete_collocated_history(tmp_path):
     with pytest.raises(ValueError, match="retarded surface history"):
         NativeNTFF(op, objects, 0.1, minimum - 1)
     for i in range(minimum):
-        observer.record(np.zeros((6, op.n, 6)), i * 0.1)
+        observer.record(np.zeros((op.physical_count, op.n, 6)), i * 0.1)
     with h5py.File(tmp_path / "short.h5", "w") as h5:
         observer.write(h5)
         assert len(h5["ntff/box/time_far_field/ff1/times"]) == 1
 
 
 @pytest.mark.gpu
-def test_metal_direct_time_projection(tmp_path, metal_dgtd_device):
+@pytest.mark.parametrize("subgrid", (False, True))
+def test_metal_direct_time_projection(tmp_path, metal_dgtd_device, subgrid):
     from gprMax.dgtd.metal import Metal
 
     op = cube()
     op.k, op.nf = op.physical_count, op.ref.faces.shape[1]
     backend = Metal.standalone(op, metal_dgtd_device)
-    _compare_time(tmp_path / "metal.h5", backend.buffer)
+    _compare_time(tmp_path / "metal.h5", backend.buffer, subgrid=subgrid)
