@@ -404,8 +404,6 @@ class ElementAbsorption(AbsorptionReference):
                 Algorithm="IEC/IEEE 62704-1 two-step cubical averaging",
                 DensityModel="material at each Cartesian cell centre",
                 BackgroundPolicy="cells outside selected tags are background",
-                RelativePeakTolerance=0.01,
-                RelativeIntegralTolerance=0.01,
                 Status="0 background, 1 unused, 2 covered, 3 valid centred cube",
             )
             for avg in result.spatial_averages:
@@ -416,7 +414,6 @@ class ElementAbsorption(AbsorptionReference):
                         item[field.name] = getattr(avg, field.name)
                 for name in ("origin", "spacing", "peak_position"):
                     item[name].attrs["Units"] = "m"
-                item["peak_history"].attrs["AxisOrder"] = "refinement,frequency"
                 item["sar"].attrs["AxisOrder"] = "frequency,cell"
         tags = group.create_group("tags")
         for i, name in enumerate(self.tag_names, 1):

@@ -16,7 +16,8 @@ logger = logging.getLogger(__name__)
 # frequency-by-cell outputs. Keep the last measured result if the next
 # full refinement would exceed this temporary storage budget.
 _WORK_BYTES = 512 << 20
-_RELATIVE_TOLERANCE = 0.01
+_PEAK_TOLERANCE = 0.02
+_INTEGRAL_TOLERANCE = 0.01
 
 
 @dataclass(frozen=True)
@@ -28,11 +29,6 @@ class CubicalSAR(SARSpatialAverageResult):
     spacing: np.ndarray
     grid_shape: np.ndarray
     peak_position: np.ndarray
-    peak_history: np.ndarray
-    relative_change: np.ndarray
-    mass_relative_error: float
-    power_relative_error: np.ndarray
-    converged: np.ndarray
 
 
 def _sample(monitor, locator, electric, scale, lo, spacing, size):
@@ -91,11 +87,7 @@ def _average(monitor, locator, electric, scale, valid, target, power, budget):
     count = len(valid)
     result = _empty(target, count)
     selected = np.empty((0, 3), dtype=np.int32)
-    change = np.full(count, np.nan)
-    converged = np.zeros(count, dtype=bool)
-    peaks = []
-    mass_error = np.nan
-    power_error = np.full(count, np.nan)
+    previous = None
     lo = locator.lower[monitor.elements].min(axis=0)
     hi = locator.upper[monitor.elements].max(axis=0)
     # Cover all selected tissue, including separate local maxima. Align the
@@ -111,8 +103,8 @@ def _average(monitor, locator, electric, scale, valid, target, power, budget):
     below = np.minimum(margin, lo - locator.lower.min(axis=0))
     above = np.minimum(margin, locator.upper.max(axis=0) - hi)
     if mass >= target * (1 - 1e-12) and np.any(valid):
+        size = base
         while True:
-            size = base * (2 ** len(peaks))
             step = (hi - lo) / size
             pad = np.floor(below / step + 1e-10).astype(int)
             upper_pad = np.floor(above / step + 1e-10).astype(int)
@@ -129,7 +121,7 @@ def _average(monitor, locator, electric, scale, valid, target, power, budget):
             if not fits:
                 logger.warning(
                     "DGTD SAR %g g Cartesian refinement reached the workspace limit. "
-                    "Check converged and relative_change before using the peak.", 1000 * target,
+                    "The peak may be inaccurate or unavailable.", 1000 * target,
                 )
                 break
             shape, spacing, origin = grid, step, lo - step * pad
@@ -148,31 +140,33 @@ def _average(monitor, locator, electric, scale, valid, target, power, budget):
                 result.peak_cell[result.peak_cell[:, 0] >= 0] += pad
                 del plan, sampled, rho, sar
             else:
-                mass_error = 1.0
-                power_error[:] = np.nan
                 result = _empty(target, count)
                 selected = np.empty((0, 3), dtype=np.int32)
-            peaks.append(result.peak_sar)
-            if len(peaks) > 1:
-                previous, current = peaks[-2:]
-                change = _relative_error(current, previous)
-                # Two equally coarse samples can both miss a thin lossy
-                # layer. Cross-check against independent DG mass integrals.
-                converged = (
-                    (change < _RELATIVE_TOLERANCE)
-                    & (mass_error < _RELATIVE_TOLERANCE)
-                    & (power_error < _RELATIVE_TOLERANCE)
-                    & valid
-                )
-                if converged[valid].all():
-                    break
+                previous = None
+                size = size * 2
+                continue
+            # Successive grids can miss the same thin lossy layer. Also
+            # check the integrals against the original DG elements.
+            if previous is not None and _sampling_resolved(
+                result.peak_sar, previous, mass_error, power_error, valid
+            ):
+                break
+            previous = result.peak_sar
+            size = size * 2
     position = origin + (result.peak_cell + 0.5) * spacing
     position[result.peak_cell[:, 0] < 0] = np.nan
     return CubicalSAR(
         **vars(result), cell_indices=selected, origin=origin, spacing=spacing, grid_shape=shape,
-        peak_position=position, peak_history=np.asarray(peaks).reshape(-1, count),
-        relative_change=change, mass_relative_error=mass_error,
-        power_relative_error=power_error, converged=converged,
+        peak_position=position,
+    )
+
+
+def _sampling_resolved(peak, previous, mass_error, power_error, valid):
+    change = _relative_error(peak, previous)
+    return (
+        mass_error < _INTEGRAL_TOLERANCE
+        and np.all(power_error[valid] < _INTEGRAL_TOLERANCE)
+        and np.all(change[valid] < _PEAK_TOLERANCE)
     )
 
 

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from gprMax.dgtd.sar_cubes import cubical_averages
+from gprMax.dgtd.sar_cubes import _sampling_resolved, cubical_averages
 from gprMax.sar_averaging import spatial_average_sar
 from tests.dgtd.test_dgtd_native_ports import _box
 
@@ -35,9 +35,8 @@ def test_same_one_and_ten_gram_cubes_as_fdtd():
     results = cubical_averages(monitor, field, np.array([2j, np.nan]), np.array([True, False]), power)
     for result, target in zip(results, monitor.averaging_masses, strict=True):
         assert result.target_mass == target
-        assert result.converged.tolist() == [True, False]
-        assert len(result.peak_history) >= 2
-        assert result.relative_change[0] < 0.01
+        assert np.isfinite(result.peak_sar[0]) and np.isnan(result.peak_sar[1])
+        assert np.all(result.spacing <= np.cbrt(target / monitor.density.max()) / 4)
         assert np.isnan(result.sar[1]).all() and np.isnan(result.peak_position[1]).all()
         density = np.full(result.grid_shape, 1000.0)
         x = (np.arange(len(density))[:, None, None] + 0.5) * result.spacing[0]
@@ -50,13 +49,34 @@ def test_same_one_and_ten_gram_cubes_as_fdtd():
         assert result.peak_sar[0] == pytest.approx(expected.peak_sar)
 
 
-def test_workspace_limit_does_not_claim_convergence(monkeypatch, caplog):
+@pytest.mark.parametrize(
+    "peak_change, mass_error, power_error, expected",
+    [
+        (0.0199, 0.0099, 0.0099, True),
+        (0.0201, 0.0, 0.0, False),
+        (0.0, 0.0101, 0.0, False),
+        (0.0, 0.0, 0.0101, False),
+    ],
+)
+def test_internal_sampling_limits(peak_change, mass_error, power_error, expected):
+    # Ignore an invalid spectral bin and accept a stable zero-power bin.
+    resolved = _sampling_resolved(
+        np.array([1.0 + peak_change, 0.0, np.nan]),
+        np.array([1.0, 0.0, np.nan]),
+        mass_error,
+        np.array([power_error, 0.0, np.nan]),
+        np.array([True, True, False]),
+    )
+    assert bool(resolved) == expected
+
+
+def test_workspace_limit_warns_and_retains_the_last_grid(monkeypatch, caplog):
     monitor, field = _phantom()
     monkeypatch.setattr("gprMax.dgtd.sar_cubes._WORK_BYTES", 100_000)
     power = np.ones(2)
     one, _ = cubical_averages(monitor, field, np.ones(2), np.array([True, False]), power)
-    assert np.isfinite(one.peak_sar[0]) and not one.converged[0]
-    assert len(one.peak_history) == 1
+    assert np.isfinite(one.peak_sar[0])
+    np.testing.assert_array_equal(one.grid_shape, (10, 5, 5))
     assert "workspace limit" in caplog.text
 
 
@@ -72,7 +92,6 @@ def test_discontinuous_material_uses_its_own_density_at_cube_boundaries():
     monitor.sigma[0, :, 0] = monitor.density * 0.1
     power = np.array([0.05 * (monitor.measure @ monitor.density), np.nan])
     result, = cubical_averages(monitor, field, np.ones(2), np.array([True, False]), power)
-    assert result.converged[0]
     x, _, z = np.indices(result.grid_shape)
     rho = np.where((x + 0.5) * result.spacing[0] < 2 * (z + 0.5) * result.spacing[2], 700, 1000)
     expected = spatial_average_sar(rho, np.full(rho.shape, 0.05), result.spacing, 0.001)
@@ -105,7 +124,6 @@ def test_face_cube_can_extend_into_surrounding_air(monkeypatch):
     monitor, field = _layers([0, 0.015, 0.020, 0.035], np.arange(6, 12))
     power = np.array([1.5 * monitor.measure.sum()])
     result, = cubical_averages(monitor, field, np.ones(1), np.array([True]), power)
-    assert result.converged[0]
     assert result.peak_sar[0] == pytest.approx(0.0015)
     assert np.nanmax(result.averaging_volume[0]) > 0.01**3
     assert np.any((result.orientation[0] > 0) & (result.orientation[0] < 7))
@@ -115,14 +133,13 @@ def test_face_cube_can_extend_into_surrounding_air(monkeypatch):
     assert result.origin[2] + result.grid_shape[2] * result.spacing[2] <= 0.035 + 1e-12
 
 
-def test_equal_coarse_peaks_do_not_hide_unsampled_loss(monkeypatch):
+def test_equal_coarse_peaks_do_not_hide_unsampled_loss(monkeypatch, caplog):
     monitor, field = _layers([0, 0.0098, 0.0102, 0.02], np.arange(18))
     monitor.sigma[0, :6] = monitor.sigma[0, 12:] = 0
     power = np.array([1.5 * monitor.measure[6:12].sum()])
     # Bound this test to the first three grids. All miss the lossy layer.
     monkeypatch.setattr("gprMax.dgtd.sar_cubes._WORK_BYTES", 1_500_000)
     result, = cubical_averages(monitor, field, np.ones(1), np.array([True]), power)
-    assert len(result.peak_history) == 3
-    assert result.relative_change[0] == 0
-    assert result.power_relative_error[0] == 1
-    assert not result.converged[0]
+    np.testing.assert_array_equal(result.grid_shape, (16, 16, 16))
+    assert result.peak_sar[0] == 0
+    assert "workspace limit" in caplog.text

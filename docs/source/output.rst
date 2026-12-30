@@ -340,11 +340,10 @@ of ``sar`` follows the rows of the group's own ``cell_indices``. These are
 zero-based Cartesian indices. The parent group's indices still identify
 tetrahedra. For a valid peak, ``peak_position`` is
 ``origin + (peak_cell + 0.5) * spacing`` in metres. A missing peak has
-indices (-1, -1, -1) and NaN coordinates. ``peak_history`` is indexed by
-refinement and frequency. ``relative_change`` compares the two most recent
-peak estimates. ``mass_relative_error`` and ``power_relative_error`` compare
-the Cartesian integrals with the original DG element integrals. Check
-``converged`` at each frequency before reporting a peak.
+indices (-1, -1, -1) and NaN coordinates. Both DGTD configurations
+report the same physical quantities as the fixed Yee grid. The
+:download:`tissue phantom <../../testing/dgtd/sar_phantom/run.py>` compares
+all three calculations with the same excitation and material.
 
 The density-, tag-, and grid-dependent averaging-cube geometry is constructed
 once for each requested mass and reused for every frequency. The compiled

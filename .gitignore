@@ -66,6 +66,7 @@ testing/other_codes/cst/under_test/
 /runs/microstrip_patch/
 /runs/mesh_refinement/
 /runs/pec_sphere/
+/runs/sar_phantom/
 /runs/sphere_sweep/
 /runs/subgrid_pec_sphere/
 /runs/subgrid_stability/

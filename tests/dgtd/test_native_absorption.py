@@ -71,11 +71,14 @@ def test_absorption_integrates_polynomial(short_tet, tmp_path, request, device):
         np.testing.assert_allclose(result["tags/free_space/mass_average_sar"][:], density / 800.0)
         averaged = result["spatial_average/0.01g"]
         assert "cubical" in averaged.parent.attrs["Algorithm"]
+        assert set(averaged) == {
+            "sar", "status", "averaging_mass", "averaging_volume", "orientation", "peak_cell", "peak_sar",
+            "grid_shape", "spacing", "origin", "cell_indices", "peak_position",
+        }
         assert averaged["peak_cell"].shape == (2, 3)
         assert np.all(averaged["peak_sar"][:] > 0)
-        assert averaged["converged"][:].all()
-        assert np.max(averaged["power_relative_error"][:]) < 0.01
-        assert averaged["mass_relative_error"][()] < 0.01
+        masses = averaged["averaging_mass"][:]
+        np.testing.assert_allclose(masses[masses > 0], 1e-5, rtol=1e-8)
         np.testing.assert_allclose(averaged["peak_sar"][:], np.nanmax(averaged["sar"][:], axis=1))
         np.testing.assert_allclose(
             averaged["peak_position"][:],
@@ -240,12 +243,13 @@ def test_coupled_absorption_uses_source_clock(tmp_path, planar, on_host, device,
         assert not group["absorbed_power_density"][:].any()
         if not planar:
             averages = h["dgtd/sar/sar1/spatial_average"]
-            assert averages["1g/converged"][0]
+            assert "converged" not in averages["1g"]
+            assert np.isfinite(averages["1g/peak_position"][0]).all()
             if on_host:
                 assert averages["1g/peak_sar"][0] == 0
             else:
                 assert averages["1g/peak_sar"][0] > 0
-            assert not averages["10g/converged"][0]
+            assert np.isnan(averages["10g/peak_position"][0]).all()
             assert np.isnan(averages["10g/peak_sar"][0])
         dt = h.attrs["dt"]
         if on_host:

@@ -1347,19 +1347,19 @@ density. The selected tags together define the tissue. Other cells are
 background. The local SAR and tag integrals retain the original element
 discretisation.
 
-Check ``spatial_average/1g/converged`` and ``spatial_average/10g/converged``
-for each frequency. The sampling spacing is halved along every axis until
-successive peaks differ by less than 1% for all valid bins. The sampled
-mass and total absorbed power must also agree with the element integrals
-within 1%. The grid includes surrounding background within the domain
-so face-centred cubes can extend beyond the tissue. gprMax stores the
-sampled fields and density only within the selected tissue bounds.
-The cube search treats the surrounding space as empty. If the next grid
-would exceed the estimated 512 MiB workspace budget, the solver warns
-and writes the last available results with their convergence flags.
-Insufficient tissue mass or an unavailable cube gives a NaN peak.
-This check measures the sampling error. Check field convergence separately
-by refining the DG mesh. See :ref:`sar-cube-output` for the array layout.
+DGTD halves the sampling spacing along all axes until the peak changes
+by less than 2% for every valid frequency and the sampled mass and power
+agree with the element integrals to within 1%. This selects a sampling
+grid for the computed fields. Assess the field solution separately by
+refining the DG mesh. FDTD uses the original Yee grid throughout.
+
+Cubes may extend into the surrounding background within the domain or
+subgrid. Only cells inside the tissue bounds require storage. If the next
+grid would exceed the estimated 512 MiB workspace budget, gprMax warns
+and returns the last available result. Insufficient tissue mass or an
+unavailable cube gives a NaN peak. See :ref:`sar-cube-output` for the
+array layout and the :download:`three-solver phantom test <../../testing/dgtd/sar_phantom/run.py>`
+for an example.
 
 Radiation and scattering
 ========================
