@@ -82,6 +82,59 @@ def test_plane_wave_on_closed_surface_cancels(tmp_path):
             np.testing.assert_allclose(far[component][:], 0, atol=3e-6)
 
 
+@pytest.mark.parametrize("ksir", [False, True])
+def test_spherical_peak_includes_only_this_cut_and_masks_zero_power(tmp_path, monkeypatch, ksir):
+    """A Huygens source has Dmax=3 at the pole, outside the Gauss nodes."""
+    from gprMax.dgtd import native_ntff
+
+    def radiator(n):
+        x, y, _ = np.eye(3)
+        e = x - n[:, :1] * n - np.cross(n, y)
+        return np.array([e, np.zeros_like(e)], dtype=complex)
+
+    if ksir:
+        transform, request = g.KSIRFrequencyTransform, g.KSIRFarField
+
+        def evaluate(xyz, normals, area, frequencies, n, *args):
+            e = radiator(n)
+            return e, np.cross(n, e)
+
+        monkeypatch.setattr(native_ntff.ksir, "far_fields", evaluate)
+    else:
+        transform, request = g.NTFFFrequencyTransform, g.NTFFFarField
+        monkeypatch.setattr(
+            native_ntff, "evaluate_love_currents", lambda currents, f, n, **kwargs: radiator(n)
+        )
+    op = cube()
+    objects = [
+        g.NTFFSurface((0.1,) * 3, (0.9,) * 3, "box"),
+        transform("box", "f", [0.1, 0.2]),
+        request(theta=0, phi=17, transform_id="f", id="pole", outputs=["directivity_dbi"]),
+        request(theta=90, phi=0, transform_id="f", id="cut", outputs=["directivity"]),
+    ]
+    observer = NativeNTFF(op, objects, 0.01, 2)
+    observer.record(np.zeros((op.physical_count, op.n, 6)), 0)
+    with h5py.File(tmp_path / "peaks.h5", "w") as output:
+        observer.write(output)
+        far = output["ntff/box/frequency/f/far_field"]
+        pole, cut = far["pole"], far["cut"]
+        assert pole.attrs["coordinate_system"] == "spherical"
+        assert pole.attrs["radiation_spectral_power_units"] == "W s^2"
+        assert pole.attrs["radiation_enclosure_radius_units"] == "m"
+        assert pole.attrs["radiation_enclosure_radius"] > 0
+        assert pole.attrs["radiation_quadrature_theta_order"] == 13
+        assert pole.attrs["radiation_quadrature_phi_order"] == 24
+        assert pole.attrs["maximum_directivity_sampling"] == "full-sphere quadrature plus requested directions"
+        np.testing.assert_allclose(pole["radiated_power"][:], [8 * np.pi / 3, 0])
+        np.testing.assert_array_equal(cut["radiated_power"][:], pole["radiated_power"][:])
+        np.testing.assert_allclose(pole["maximum_directivity"][:], [3, np.nan])
+        np.testing.assert_allclose(pole["maximum_directivity_dbi"][:], [10 * np.log10(3), np.nan])
+        np.testing.assert_allclose(pole["maximum_directivity_theta"][:], [0, np.nan])
+        np.testing.assert_allclose(pole["maximum_directivity_phi"][:], [17, np.nan])
+        assert cut["fields/directivity"][0, 0] < cut["maximum_directivity"][0] < 3
+        assert 0 < cut["maximum_directivity_theta"][0] < 90
+
+
 @pytest.mark.gpu
 def test_cuda_surface_dft_partial_frequency_batch(gpu_device):
     """Check complex currents on both sides of a 64-frequency launch boundary."""

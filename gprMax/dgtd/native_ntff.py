@@ -20,11 +20,15 @@ from gprMax.ntff.interface import (
     CARTESIAN_OUTPUTS,
     EXTERIOR_OUTPUTS,
     FAR_METRICS,
+    KSIRRadiationMetrics,
     OPEN_HUYGENS_SURFACE_WARNING,
     PORT_METRICS,
     SPHERICAL_OUTPUTS,
+    _refine_radiation_maximum,
     validate_identifier,
+    write_far_field_geometry,
     write_port_metrics,
+    write_radiation_metrics,
 )
 from gprMax.ntff.layered import evaluate_layered_currents
 from gprMax.user_objects.cmds_output import (
@@ -50,6 +54,25 @@ from .geometry import control_points
 from .saved_ntff import write_conventions
 from .symmetry import Completion
 from .time_ntff import compile_observers
+
+
+def _radiation_metrics(quad, intensity):
+    """Summarise the shared quadrature before refining the peak for each cut."""
+    power = intensity @ quad.weights
+    peak = np.argmax(intensity, axis=1)
+    maximum = intensity[np.arange(len(power)), peak]
+    directivity, dbi = directivity_from_intensity(maximum[:, None], power)
+    valid = np.isfinite(power) & (power > 0)
+    return KSIRRadiationMetrics(
+        radiated_power=power,
+        maximum_directivity=directivity[:, 0],
+        maximum_directivity_dbi=dbi[:, 0],
+        maximum_theta=np.where(valid, quad.theta[peak], np.nan),
+        maximum_phi=np.where(valid, quad.phi[peak], np.nan),
+        theta_order=quad.theta_order,
+        phi_order=quad.phi_order,
+        enclosure_radius=quad.enclosure_radius,
+    )
 
 
 def _cuda_surface_dft(indices, frequencies, *, field_dtype=np.float64):
@@ -618,10 +641,10 @@ class NativeNTFF:
                         / np.where(valid, incident_power, np.nan)[:, None]
                     )
                 far = group.create_group(f"far_field/{ident}")
-                far["theta"], far["phi"], far["directions"] = theta, phi, directions
-                far.attrs["range_normalized"] = True
+                write_far_field_geometry(
+                    far, theta, phi, directions, outputs, layered=medium is not None
+                )
                 if medium is not None:
-                    far.attrs["normalization"] = "r * exp(+j*k_observation_halfspace*r) * field"
                     far["observation_impedance"] = impedance
                     far["observation_material_index"] = np.where(
                         directions[:, "xyz".index(medium.axis)] > 0, 0, -1
@@ -661,7 +684,8 @@ class NativeNTFF:
                             )
                         _, e, _, z = evaluate(quad.theta, quad.phi)
                         quad_intensity = radiation_intensity(e, quad.theta, quad.phi, z)
-                        power = quad_intensity @ quad.weights
+                        radiation = _radiation_metrics(quad, quad_intensity)
+                        power = radiation.radiated_power
                     if selection is not None:
                         if medium is not None and not np.allclose(z, z[0, 0]):
                             raise ValueError("Embedded DGTD patterns need one exterior impedance")
@@ -690,7 +714,9 @@ class NativeNTFF:
                                 [np.isfinite(w).all(axis=1) for w in waves]
                             ),
                         )
-                    far["radiated_power"] = power
+                    write_radiation_metrics(
+                        far, _refine_radiation_maximum(radiation, intensity, theta, phi)
+                    )
                     if net_power is not None:
                         far["radiated_minus_surface_power"] = power - net_power
                         far["radiated_minus_surface_power"].attrs["units"] = "W s^2"

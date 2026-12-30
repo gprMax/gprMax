@@ -225,6 +225,7 @@ def write_exteriors(far, outputs, medium, quad, quad_intensity, power, theta, ph
         powers.append(quad_intensity[:, mask] @ quad.weights[mask])
         maxima.append(np.flatnonzero(region)[np.argmax(samples[:, region], axis=1)])
     powers = np.asarray(powers)
+    valid = np.isfinite(powers) & (powers > 0)
     peaks = samples[np.arange(len(power)), maxima]
     directivity, dbi = directivity_from_intensity(peaks.T, power)
     eps = medium.relative_permittivity[:, [0, -1]].T
@@ -240,7 +241,7 @@ def write_exteriors(far, outputs, medium, quad, quad_intensity, power, theta, ph
         peaks,
         directivity.T,
         dbi.T,
-        angles[0][maxima],
-        angles[1][maxima],
+        np.where(valid, angles[0][maxima], np.nan),
+        np.where(valid, angles[1][maxima], np.nan),
     )
     NTFFCompiledOutputs._write_exterior_regions(far, metrics, port, outputs)

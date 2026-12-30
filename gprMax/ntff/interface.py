@@ -598,6 +598,39 @@ def combine_port_spectra(
     )
 
 
+def write_far_field_geometry(group, theta, phi, directions, outputs, *, layered):
+    """Write the observation angles and range convention for frequency-domain cuts."""
+    group.attrs["coordinate_system"] = "spherical"
+    group.attrs["range_normalized"] = True
+    if layered:
+        group.attrs["normalization"] = "r * exp(+j*k_observation_halfspace*r) * field"
+        group.attrs["observation_medium"] = (
+            "positive-axis exterior for positive direction cosine; negative-axis exterior otherwise"
+        )
+    else:
+        group.attrs["normalization"] = "r * exp(+j*k*r) * field"
+    group.attrs["outputs"] = np.asarray(outputs, dtype="S20")
+    group["theta"] = theta
+    group["phi"] = phi
+    group["directions"] = directions
+
+
+def write_radiation_metrics(group, metrics):
+    """Store sphere-integrated power and sampled directivity maxima for Yee and DGTD."""
+    group.attrs["radiation_quadrature"] = "Gauss-Legendre theta, periodic phi"
+    group.attrs["radiation_spectral_power_units"] = "W s^2"
+    group.attrs["radiation_quadrature_theta_order"] = metrics.theta_order
+    group.attrs["radiation_quadrature_phi_order"] = metrics.phi_order
+    group.attrs["maximum_directivity_sampling"] = "full-sphere quadrature plus requested directions"
+    group.attrs["radiation_enclosure_radius"] = metrics.enclosure_radius
+    group.attrs["radiation_enclosure_radius_units"] = "m"
+    group["radiated_power"] = metrics.radiated_power
+    group["maximum_directivity"] = metrics.maximum_directivity
+    group["maximum_directivity_dbi"] = metrics.maximum_directivity_dbi
+    group["maximum_directivity_theta"] = metrics.maximum_theta
+    group["maximum_directivity_phi"] = metrics.maximum_phi
+
+
 def write_port_metrics(group, metrics, *, floor_db=-40.0, mask_dtype=np.uint8):
     """Store the measured waves and the reasons each normalization is valid."""
     power_group = group.create_group("port_power")
@@ -2099,33 +2132,13 @@ class NTFFCompiledOutputs:
             group = parent.create_group(spec.output_id)
             if result.rcs_valid is not None:
                 group["rcs_valid"] = parent.parent["rcs_valid"]
-            group.attrs["coordinate_system"] = "spherical"
-            group.attrs["range_normalized"] = True
-            if spec.transform_id in self.layered_media:
-                group.attrs["normalization"] = "r * exp(+j*k_observation_halfspace*r) * field"
-                group.attrs[
-                    "observation_medium"
-                ] = "positive-axis exterior for positive direction cosine; negative-axis exterior otherwise"
-            else:
-                group.attrs["normalization"] = "r * exp(+j*k*r) * field"
-            group.attrs["outputs"] = np.asarray(spec.outputs, dtype="S20")
-            group["theta"] = result.theta
-            group["phi"] = result.phi
-            group["directions"] = result.directions
+            write_far_field_geometry(
+                group, result.theta, result.phi, result.directions, spec.outputs,
+                layered=spec.transform_id in self.layered_media,
+            )
             if result.radiation_metrics is not None:
                 metrics = result.radiation_metrics
-                group.attrs["radiation_quadrature"] = "Gauss-Legendre theta, periodic phi"
-                group.attrs["radiation_spectral_power_units"] = "W s^2"
-                group.attrs["radiation_quadrature_theta_order"] = metrics.theta_order
-                group.attrs["radiation_quadrature_phi_order"] = metrics.phi_order
-                group.attrs["maximum_directivity_sampling"] = "full-sphere quadrature plus requested directions"
-                group.attrs["radiation_enclosure_radius"] = metrics.enclosure_radius
-                group.attrs["radiation_enclosure_radius_units"] = "m"
-                group["radiated_power"] = metrics.radiated_power
-                group["maximum_directivity"] = metrics.maximum_directivity
-                group["maximum_directivity_dbi"] = metrics.maximum_directivity_dbi
-                group["maximum_directivity_theta"] = metrics.maximum_theta
-                group["maximum_directivity_phi"] = metrics.maximum_phi
+                write_radiation_metrics(group, metrics)
                 if any(output in EXTERIOR_OUTPUTS for output in spec.outputs):
                     if metrics.exterior is None:
                         raise RuntimeError("planar-layered exterior metrics were requested but not calculated")

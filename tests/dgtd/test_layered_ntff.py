@@ -74,6 +74,8 @@ def _compare_time(path, convert=lambda state: state, *, pec=False):
         observer.write(h5)
         root = h5["ntff/box"]
         pattern = root["frequency/f/far_field/ff1"]
+        assert pattern["maximum_directivity"][0] >= np.max(pattern["fields/directivity"][0])
+        assert "observation_medium" in pattern.attrs
         transient = root["time_far_field/ff1"]
         assert np.all(transient["impulse_counts"][:] >= 0)
         assert transient.attrs["transform_id"] == "t"
@@ -100,6 +102,19 @@ def _compare_time(path, convert=lambda state: state, *, pec=False):
         np.testing.assert_allclose(
             saved.range_normalized_fields[component][0], reference[component]
         )
+
+
+def test_zero_layered_power_has_no_peak_angle(tmp_path):
+    op = slab()
+    observer = NativeNTFF(op, declarations(time=False), 1e-10, 2)
+    observer.record(np.zeros((op.physical_count, op.n, 6)), 0)
+    with h5py.File(tmp_path / "dark.h5", "w") as h5:
+        observer.write(h5)
+        pattern = h5["ntff/box/frequency/f/far_field/ff1"]
+        for side in ("positive_axis", "negative_axis"):
+            region = pattern["exterior_regions"][side]
+            for name in ("maximum_directivity", "maximum_theta", "maximum_phi"):
+                assert np.isnan(region[name][0])
 
 
 @pytest.mark.parametrize("pec", [True, False])

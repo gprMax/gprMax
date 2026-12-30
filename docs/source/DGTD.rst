@@ -2786,6 +2786,15 @@ records the spatial ``trace``, ``sample_count``, ``sampling_interval``,
 ``sampling_offset`` and ``accumulator_bytes``. This byte count excludes
 mesh data, projection buffers and other device allocations.
 
+For 3D directivity or efficiency requests, the far-field group includes
+``radiated_power``, ``maximum_directivity``, ``maximum_directivity_dbi`` and
+the corresponding ``maximum_directivity_theta`` and
+``maximum_directivity_phi`` angles in degrees. As in FDTD, the peak at
+each frequency includes the spherical quadrature and the directions in
+that request. A peak can lie outside the plotted cut. Only the quadrature
+contributes to radiated power. Its orders and the enclosure radius are
+stored as attributes. A zero-power pattern has no defined peak or angles.
+
 .. _dgtd-radiation:
 
 Time histories, finite-distance receivers and saved surfaces
