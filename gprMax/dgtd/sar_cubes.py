@@ -1,183 +1,292 @@
-"""Resample DG fields onto Cartesian cells for the shared cubical SAR calculation."""
+"""Search axis-aligned, fixed-mass cubes on the physical DG tetrahedral mesh."""
 
-import logging
-import math
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.spatial import cKDTree
 
-from gprMax.sar import SARSpatialAverageResult, average_tagged_cells
-from gprMax.sar_averaging import build_spatial_average_plan
+from gprMax.sar import SARSpatialAverageResult
+from gprMax.sar_averaging import (
+    FACE_VOLUME_TOLERANCE,
+    MAXIMUM_BACKGROUND_FRACTION,
+    UNUSED,
+    USED,
+    VALID,
+)
 
-from .field_monitors import FieldLocator
+from .geometry import control_points, geometry_basis, map_points
+from .sar_integrals import CubeIntegrals
 
-logger = logging.getLogger(__name__)
-# Peak working set includes the FDTD plan, its prefix integrals and the
-# frequency-by-cell outputs. Keep the last measured result if the next
-# full refinement would exceed this temporary storage budget.
-_WORK_BYTES = 512 << 20
-_PEAK_TOLERANCE = 0.02
-_INTEGRAL_TOLERANCE = 0.01
+# How far the cube extends below its anchor, in units of its side.
+# Rows 0..5 start on the -x,+x,-y,+y,-z,+z faces. Row 6 is centred.
+_BELOW = np.full((7, 3), 0.5)
+_BELOW[np.arange(6), np.arange(6) // 2] = np.arange(6) % 2
+_MASS_RTOL = 1e-10
 
 
 @dataclass(frozen=True)
 class CubicalSAR(SARSpatialAverageResult):
-    """Spatial results live on the final Cartesian grid for this target mass."""
+    """The second axis of sar indexes physical search positions in metres."""
 
-    cell_indices: np.ndarray
-    origin: np.ndarray
-    spacing: np.ndarray
-    grid_shape: np.ndarray
+    position: np.ndarray
     peak_position: np.ndarray
 
 
-def _sample(monitor, locator, electric, scale, lo, spacing, size):
-    """Evaluate the complex E polynomial before forming electric loss at each centre."""
-    owner = np.full(monitor.op.physical_count, -1, dtype=np.intp)
-    owner[monitor.elements] = np.arange(len(monitor.elements))
-    density = np.full(tuple(size), np.nan)
-    # Bound the nodal interpolation workspace independently of sweep width.
-    locations, samples = [], []
-    # Only query the tissue bounds. The surrounding cells are known
-    # background, but must participate in the shared FDTD cube search.
-    n = math.prod(map(int, size))
-    for start in range(0, n, 4096):
-        flat = np.arange(start, min(start + 4096, n))
-        cells = np.column_stack(np.unravel_index(flat, size))
-        ids, bary = locator.coordinates(lo + (cells + 0.5) * spacing)
-        selected = ids >= 0
-        if not selected.any():
-            continue
-        # Take the lowest selected physical element on coincident traces.
-        # Its field and material stay paired even at a density jump.
-        where = cells[selected]
-        element = owner[ids[selected]]
-        rho = monitor.density[element]
-        density[tuple(where.T)] = rho
-        basis = monitor.op.ref.basis(bary[selected])
-        local = np.empty((len(electric), len(where)))
-        for i in range(len(electric)):
-            field = np.einsum("ij,ijc->ic", basis, electric[i, element])
-            loss = np.sum(monitor.sigma[i, element] * abs(field) ** 2, axis=1)
-            local[i] = 0.5 * loss * abs(scale[i]) ** 2 / rho
-        locations.append(where)
-        samples.append(local)
-    if not locations:
-        return None
-    return density, np.concatenate(locations), np.concatenate(samples, axis=1)
+def _bounds(point, side, orientation):
+    lower = point - _BELOW[orientation] * side[:, None]
+    return lower, lower + side[:, None]
 
 
-def _empty(target, count):
-    return SARSpatialAverageResult(
-        target, np.empty((count, 0)), np.empty((count, 0), np.uint8),
-        np.empty((count, 0)), np.empty((count, 0)), np.empty((count, 0), np.int8),
-        np.full(count, np.nan), np.full((count, 3), -1, np.int32),
-    )
+class _Tissue:
+    """Use a spatial index to visit only tetrahedra near each candidate cube."""
 
+    def __init__(self, monitor, electric, scale, valid, power):
+        self.integrals = CubeIntegrals(monitor, electric, scale, valid)
+        self.power = power.T  # W per complete element and frequency
+        self.density = monitor.density
+        self.volume = monitor.measure
+        self.mass = self.volume @ self.density
+        op = monitor.op
+        self.domain = getattr(monitor, "cube_domain", None)
+        if self.domain is None:
+            # Use the same domain extent as the DG boundary operator, without
+            # constructing Bernstein coefficients for every untagged cell.
+            physical = (
+                op.xyz
+                if getattr(op, "geometry_nodes", None) is None
+                else op.geometry_nodes
+            )
+            physical = physical[: op.physical_count]
+            self.domain = (physical.min(axis=(0, 1)), physical.max(axis=(0, 1)))
+        tissue = control_points(op, monitor.elements)
+        self.lo = tissue.min(axis=1)
+        self.hi = tissue.max(axis=1)
+        self.lower, self.upper = self.lo.min(axis=0), self.hi.max(axis=0)
+        self.tree = cKDTree(0.5 * (self.lo + self.hi))
+        self.radius = 0.5 * (self.hi - self.lo).max()
 
-def _relative_error(measured, reference):
-    difference = abs(measured - reference)
-    result = np.full_like(difference, np.inf)
-    np.divide(difference, abs(reference), out=result, where=reference != 0)
-    result[difference == 0] = 0.0
-    return result
+        # A homogeneous solid block has a closed-form mass intersection.
+        # Use it only when selected elements fill its entire bounding box.
+        fills_box = np.isclose(
+            self.volume.sum(), np.prod(self.upper - self.lower), rtol=1e-12, atol=0
+        )
+        self.block = fills_box and np.all(self.density == self.density[0])
+        # Evaluate no fields at these anchors. They only place the cubes.
+        # Shared vertices and edge midpoints need a single search each.
+        bary = np.vstack((geometry_basis(2).nodes, np.full((1, 4), 0.25)))
+        points = map_points(op, monitor.elements, bary).reshape(-1, 3)
+        if fills_box:
+            mid = 0.5 * (self.lower + self.upper)
+            half = np.diag(0.5 * (self.upper - self.lower))
+            points = np.vstack((points, mid, mid - half, mid + half))
+        self.points = np.unique(points, axis=0)
 
+    def _pairs(self, lower, upper):
+        """Yield bounded batches of overlapping box and element indices."""
+        # The infinity-norm radius covers the largest element and box.
+        # Test the actual element hull bounds before doing any clipping.
+        batch = max(1, min(512, 262144 // len(self.lo)))
+        for start in range(0, len(lower), batch):
+            a, b = lower[start : start + batch], upper[start : start + batch]
+            radius = self.radius + 0.5 * (b - a).max(axis=1)
+            near = self.tree.query_ball_point(0.5 * (a + b), radius, p=np.inf)
+            ids = np.concatenate(near).astype(np.intp, copy=False)
+            boxes = np.repeat(
+                np.arange(start, start + len(near)), [len(row) for row in near]
+            )
+            for i in range(0, len(ids), 16384):
+                row = ids[i : i + 16384]
+                box = boxes[i : i + 16384]
+                lo, hi = self.lo[row], self.hi[row]
+                left, right = lower[box], upper[box]
+                hit = ((right > lo) & (left < hi)).all(axis=1)
+                if hit.any():
+                    inside = ((left <= lo) & (hi <= right)).all(axis=1)
+                    yield box[hit], row[hit], ~inside[hit]
 
-def _average(monitor, locator, electric, scale, valid, target, power, budget):
-    count = len(valid)
-    result = _empty(target, count)
-    selected = np.empty((0, 3), dtype=np.int32)
-    previous = None
-    lo = locator.lower[monitor.elements].min(axis=0)
-    hi = locator.upper[monitor.elements].max(axis=0)
-    # Cover all selected tissue, including separate local maxima. Align the
-    # outer cell faces with its bounds. Each subdivision halves all spacings.
-    step = 0.5 * np.cbrt(target / monitor.density.max())
-    base = np.maximum(1, np.ceil((hi - lo) / step).astype(np.int64))
-    origin, spacing, shape = lo, (hi - lo) / base, base
-    mass = monitor.measure @ monitor.density
-    # A boundary cube may extend beyond the selected material. No face-
-    # centred cube needs to grow past twice the longest tissue extent:
-    # by then all tissue in its forward half-space is already enclosed.
-    margin = 2 * (hi - lo).max()
-    below = np.minimum(margin, lo - locator.lower.min(axis=0))
-    above = np.minimum(margin, locator.upper.max(axis=0) - hi)
-    if mass >= target * (1 - 1e-12) and np.any(valid):
-        size = base
-        while True:
-            step = (hi - lo) / size
-            pad = np.floor(below / step + 1e-10).astype(int)
-            upper_pad = np.floor(above / step + 1e-10).astype(int)
-            grid = size + pad + upper_pad
-            # Prefix integrals are constant through surrounding air. Keep
-            # it in the physical bounds, outside the allocated arrays.
-            dense_bytes = math.prod(map(int, size)) * 112
-            staging_bytes = math.prod(map(int, size)) * (48 + 16 * count)
-            fits = dense_bytes + staging_bytes <= budget
-            if fits:
-                sampled = _sample(monitor, locator, electric, scale, lo, step, size)
-                if sampled is not None:
-                    fits = dense_bytes + len(sampled[1]) * (144 + 48 * count) <= budget
-            if not fits:
-                logger.warning(
-                    "DGTD SAR %g g Cartesian refinement reached the workspace limit. "
-                    "The peak may be inaccurate or unavailable.", 1000 * target,
-                )
+    def mass_volume(self, lower, upper):
+        """Return kilograms and occupied cubic metres for each box."""
+        if self.block:
+            extent = np.minimum(upper, self.upper) - np.maximum(lower, self.lower)
+            volume = np.prod(np.maximum(extent, 0), axis=1)
+            return volume * self.density[0], volume
+        mass = np.zeros(len(lower))
+        volume = np.zeros_like(mass)
+        for box, row, cut in self._pairs(lower, upper):
+            part = self.volume[row]
+            if cut.any():
+                which = box[cut]
+                part[cut] = self.integrals.measure(row[cut], lower[which], upper[which])
+            np.add.at(volume, box, part)
+            np.add.at(mass, box, part * self.density[row])
+        return mass, volume
+
+    def absorbed_power(self, lower, upper):
+        """Integrate the electric loss only after selecting target-mass cubes."""
+        total = np.zeros((len(lower), self.power.shape[1]))
+        for box, row, cut in self._pairs(lower, upper):
+            part = self.power[row]
+            if cut.any():
+                which = box[cut]
+                part[cut] = self.integrals.power(row[cut], lower[which], upper[which])
+            np.add.at(total, box, part)
+        return total
+
+    def _touches_faces(self, lower, upper):
+        # A centred cube must meet tissue on all six faces. Test thin
+        # inner strips by intersection volume, including oblique cuts.
+        touch = np.ones(len(lower), dtype=bool)
+        depth = (upper - lower) * 1e-7
+        for axis in range(3):
+            a, b = lower.copy(), upper.copy()
+            b[:, axis] = lower[:, axis] + depth[:, axis]
+            a[:, axis] = upper[:, axis] - depth[:, axis]
+            touch &= self.mass_volume(lower, b)[1] > 0
+            touch &= self.mass_volume(a, upper)[1] > 0
+        return touch
+
+    def find(self, points, orientation, target):
+        """Grow cubes monotonically to the requested mass, bounded by the domain."""
+        centred = orientation == 6
+        # Centred candidates must touch tissue at both ends of each axis.
+        lo, hi = (self.lower, self.upper) if centred else self.domain
+        below = _BELOW[orientation]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            limit = np.minimum(
+                np.where(below > 0, (points - lo) / below, np.inf),
+                np.where(below < 1, (hi - points) / (1 - below), np.inf),
+            ).min(axis=1)
+        if centred:
+            # No acceptable cube can contain more than 10% background.
+            limit = np.minimum(
+                limit,
+                np.cbrt(
+                    target / (self.density.min() * (1 - MAXIMUM_BACKGROUND_FRACTION))
+                ),
+            )
+        smallest = np.cbrt(target / self.density.max())
+        active = np.flatnonzero(limit >= smallest * (1 - _MASS_RTOL))
+        side = np.full(len(points), np.nan)
+        mass = np.full_like(side, np.nan)
+        occupied = np.full_like(side, np.nan)
+        low = np.zeros(len(points))
+        high = np.full(len(points), np.inf)
+        low_mass = np.zeros(len(points))
+        high_mass = np.full(len(points), np.inf)
+        trial = np.minimum(smallest, limit)
+        for step in range(80):
+            if not active.size:
                 break
-            shape, spacing, origin = grid, step, lo - step * pad
-            if sampled is not None:
-                rho, selected, sar = sampled
-                sample_mass = rho[tuple(selected.T)] * np.prod(spacing)
-                mass_error = abs(sample_mass.sum() - mass) / mass
-                power_error = _relative_error(sar @ sample_mass, power)
-                plan = build_spatial_average_plan(
-                    rho, spacing, target, background_cells=(pad, upper_pad)
-                )
-                result = average_tagged_cells(plan, rho, selected, sar, valid)
-                # Keep public cell indices on the physical grid, including
-                # its background. Preserve the invalid (-1, -1, -1) sentinel.
-                selected += pad
-                result.peak_cell[result.peak_cell[:, 0] >= 0] += pad
-                del plan, sampled, rho, sar
+            left, right = _bounds(points[active], trial[active], orientation)
+            m, v = self.mass_volume(left, right)
+            done = abs(m - target) <= _MASS_RTOL * target
+            found = active[done]
+            side[found], mass[found], occupied[found] = trial[found], m[done], v[done]
+            small = m < target
+            below_target, above_target = active[small], active[~small]
+            low[below_target], low_mass[below_target] = trial[below_target], m[small]
+            high[above_target], high_mass[above_target] = trial[above_target], m[~small]
+            active = active[~done & (~small | (trial[active] < limit[active]))]
+            # Double up to the domain limit until the mass is bracketed.
+            # For expensive cuts, interpolate in cube-root mass (linear
+            # with side in uniform tissue). Finish by bisection if a void
+            # or density jump slows interpolation.
+            trial[active] = np.minimum(2 * trial[active], limit[active])
+            ids = active[np.isfinite(high[active])]
+            if not self.block and step < 16:
+                a, b = np.cbrt(low_mass[ids]), np.cbrt(high_mass[ids])
+                fraction = (np.cbrt(target) - a) / (b - a)
+                trial[ids] = low[ids] + fraction * (high[ids] - low[ids])
             else:
-                result = _empty(target, count)
-                selected = np.empty((0, 3), dtype=np.int32)
-                previous = None
-                size = size * 2
-                continue
-            # Successive grids can miss the same thin lossy layer. Also
-            # check the integrals against the original DG elements.
-            if previous is not None and _sampling_resolved(
-                result.peak_sar, previous, mass_error, power_error, valid
-            ):
-                break
-            previous = result.peak_sar
-            size = size * 2
-    position = origin + (result.peak_cell + 0.5) * spacing
-    position[result.peak_cell[:, 0] < 0] = np.nan
+                trial[ids] = 0.5 * (low[ids] + high[ids])
+        if centred:
+            # Accept the inclusive background limit within the same
+            # tolerance used to locate the target-mass surface.
+            side[
+                occupied < (1 - MAXIMUM_BACKGROUND_FRACTION - _MASS_RTOL) * side**3
+            ] = np.nan
+            partial = np.flatnonzero(occupied < (1 - _MASS_RTOL) * side**3)
+            if partial.size:
+                left, right = _bounds(points[partial], side[partial], orientation)
+                side[partial[~self._touches_faces(left, right)]] = np.nan
+        return side, mass
+
+
+def _average(tissue, target, valid):
+    points = tissue.points
+    shape = len(valid), len(points)
+    sar = np.full(shape, np.nan)
+    mass = np.full(shape, np.nan)
+    volume = np.full(shape, np.nan)
+    status = np.zeros(shape, np.uint8)
+    status[valid] = UNUSED
+    orientation = np.zeros(shape, np.int8)
+    peaks = np.full(len(valid), np.nan)
+    rows = np.full(len(valid), -1, np.intp)
+    positions = np.full((len(valid), 3), np.nan)
+
+    def assign(ids, direction, sides, masses):
+        if not len(ids):
+            return
+        lower, upper = _bounds(points[ids], sides, direction)
+        values = tissue.absorbed_power(lower, upper).T / masses
+        for f in np.flatnonzero(valid):
+            improvement = ~np.isfinite(sar[f, ids]) | (values[f] > sar[f, ids])
+            selected = ids[improvement]
+            sar[f, selected] = values[f, improvement]
+            mass[f, selected] = masses[improvement]
+            volume[f, selected] = sides[improvement] ** 3
+            orientation[f, selected] = direction + 1
+
+    if tissue.mass >= target * (1 - _MASS_RTOL) and valid.any():
+        state = np.full(len(points), UNUSED, np.uint8)
+        side, enclosed = tissue.find(points, 6, target)
+        centres = np.flatnonzero(np.isfinite(side))
+        state[centres] = VALID
+        assign(centres, 6, side[centres], enclosed[centres])
+        # Propagate the largest covering value to mesh positions inside
+        # any centred cube. Each position has zero spatial extent.
+        tree = cKDTree(points)
+        for index in centres:
+            ids = np.asarray(
+                tree.query_ball_point(points[index], side[index] / 2, p=np.inf)
+            )
+            covered = ids[state[ids] != VALID]
+            state[covered] = USED
+            sar[:, covered] = np.fmax(sar[:, covered], sar[:, index, None])
+        boundary = np.flatnonzero(state == UNUSED)
+        status[valid] = state
+        if boundary.size:
+            candidates = [
+                tissue.find(points[boundary], direction, target)
+                for direction in range(6)
+            ]
+            smallest = np.fmin.reduce([s for s, _ in candidates])
+            for direction, (s, m) in enumerate(candidates):
+                take = s**3 <= (1 + FACE_VOLUME_TOLERANCE + _MASS_RTOL) * smallest**3
+                assign(boundary[take], direction, s[take], m[take])
+        for f in np.flatnonzero(valid):
+            # Covered points only repeat values. Report the generating cube.
+            available = np.flatnonzero(orientation[f] > 0)
+            if available.size:
+                peak = available[sar[f, available].argmax()]
+                rows[f], peaks[f], positions[f] = peak, sar[f, peak], points[peak]
+
     return CubicalSAR(
-        **vars(result), cell_indices=selected, origin=origin, spacing=spacing, grid_shape=shape,
-        peak_position=position,
-    )
-
-
-def _sampling_resolved(peak, previous, mass_error, power_error, valid):
-    change = _relative_error(peak, previous)
-    return (
-        mass_error < _INTEGRAL_TOLERANCE
-        and np.all(power_error[valid] < _INTEGRAL_TOLERANCE)
-        and np.all(change[valid] < _PEAK_TOLERANCE)
+        target,
+        sar,
+        status,
+        mass,
+        volume,
+        orientation,
+        peaks,
+        rows,
+        points,
+        positions,
     )
 
 
 def cubical_averages(monitor, electric, scale, valid, power):
-    """Use the same FDTD cube plans for standalone DG and coupled DG regions."""
-    if not monitor.averaging_masses:
-        return ()
-    locator = FieldLocator(monitor.op, monitor.elements)
-    results, remaining = [], _WORK_BYTES
-    for target in monitor.averaging_masses:
-        result = _average(monitor, locator, electric, scale, valid, target, power, remaining)
-        results.append(result)
-        remaining -= sum(a.nbytes for a in vars(result).values() if isinstance(a, np.ndarray))
-    return tuple(results)
+    """Return one direct cubical average per requested mass for either DGTD solver."""
+    tissue = _Tissue(monitor, electric, scale, valid, power)
+    return tuple(_average(tissue, target, valid) for target in monitor.averaging_masses)

@@ -58,6 +58,7 @@ CYTHON_MODULES = (
     "pml_updates_magnetic_HORIPML",
     "pml_updates_magnetic_MRIPML",
     "sar_averaging",
+    "sar_tetra",
     "snapshots",
     "symmetry_boundaries",
     "symmetry_boundaries_dispersive",

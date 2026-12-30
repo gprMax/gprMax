@@ -1737,7 +1737,7 @@ SAR. Missing or conflicting densities are rejected; ``Radiometry`` uses the
 same electric absorption calculation without density. See :doc:`output` for
 the equations and the supported tensor convention.
 
-``SAR`` selects the final voxelised cells belonging to one or more semantic
+``SAR`` selects FDTD cells or DGTD elements belonging to one or more semantic
 geometry tags. Every selected material must first have a mass density in
 kg/m\ :sup:`3`, assigned with :class:`MaterialDensity` or supplied by a
 material database. For example:
@@ -1765,12 +1765,14 @@ For a 3-D Hertzian dipole, use ``normalisation='current_moment'`` and give
 power flux rather than electric-field amplitude is the required physical
 normalisation.
 Spatial mass averaging is opt-in. With the default ``averaging_masses=()``,
-gprMax writes local cell SAR, absorbed-power density, and per-tag summaries
+gprMax writes local SAR, absorbed-power density and per-tag summaries
 without running the potentially expensive mass-averaging stage. Supply
 ``(0.001, 0.01)`` to request the standard 1 g and 10 g results, or any other
-positive masses in kg for research applications. Density is constant within
-each final tagged cell; only the included volume fraction of a cell changes
-at an averaging-cube boundary.
+positive masses in kg for research applications. FDTD uses the fraction
+of each tagged Yee cell inside the cube. Standalone DGTD and DGTD
+subgrids integrate the mass and electric loss over each tetrahedron's
+intersection with the cube. See :ref:`sar-cube-output` for the search
+positions and output arrays.
 
 For a one-watt accepted-power result from a named port, use:
 

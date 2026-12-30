@@ -58,6 +58,8 @@ UNUSED = np.uint8(1)
 USED = np.uint8(2)
 VALID = np.uint8(3)
 USED_CELL_VOLUME_THRESHOLD = 0.999
+MAXIMUM_BACKGROUND_FRACTION = 0.1
+FACE_VOLUME_TOLERANCE = 0.05
 
 
 @dataclass(frozen=True)
@@ -364,8 +366,8 @@ def _spatial_average_sar_python(
     spacing,
     target_mass: float,
     *,
-    maximum_background_fraction: float = 0.1,
-    face_volume_tolerance: float = 0.05,
+    maximum_background_fraction: float = MAXIMUM_BACKGROUND_FRACTION,
+    face_volume_tolerance: float = FACE_VOLUME_TOLERANCE,
 ) -> SpatialAverageSARResult:
     """Apply the IEC/IEEE two-step cubical mass-averaging procedure.
 
@@ -510,8 +512,8 @@ def build_spatial_average_plan(
     spacing,
     target_mass: float,
     *,
-    maximum_background_fraction: float = 0.1,
-    face_volume_tolerance: float = 0.05,
+    maximum_background_fraction: float = MAXIMUM_BACKGROUND_FRACTION,
+    face_volume_tolerance: float = FACE_VOLUME_TOLERANCE,
     nthreads: int = 1,
     background_cells=None,
 ) -> SpatialAverageSARPlan:
@@ -705,8 +707,8 @@ def spatial_average_sar(
     spacing,
     target_mass: float,
     *,
-    maximum_background_fraction: float = 0.1,
-    face_volume_tolerance: float = 0.05,
+    maximum_background_fraction: float = MAXIMUM_BACKGROUND_FRACTION,
+    face_volume_tolerance: float = FACE_VOLUME_TOLERANCE,
     nthreads: int = 1,
 ) -> SpatialAverageSARResult:
     """Apply IEC/IEEE averaging using compiled reusable geometry when available."""

@@ -309,7 +309,7 @@ neutral local quantities available without imposing a bioelectromagnetic
 1 g/10 g convention or its potentially substantial post-processing cost.
 When one or more target masses are explicitly requested, the output also
 writes ``spatial_average/<mass>g``. The standard 1 g and 10 g outputs are
-requested with ``averaging_masses=(0.001, 0.01)``. They use the two-step
+requested with ``averaging_masses=(0.001, 0.01)``. FDTD uses the two-step
 cubical mass-averaging procedure of IEC/IEEE 62704-1 [IEEE62704-1]_: first a
 cube is expanded symmetrically about each tissue voxel; remaining boundary
 voxels are then evaluated with six face-centred cubes. During centred-cube
@@ -333,22 +333,34 @@ Status values are 0 invalid/background, 1 unused boundary, 2 covered by a
 valid centred cube, and 3 a valid centred-cube location. Orientation 7 is a
 centred cube and 1--6 identify the face-centred directions.
 
-For a standalone DGTD domain or a DGTD subgrid, each mass group also
-records the Cartesian sampling grid. ``origin`` is the lower corner in
-metres. ``spacing`` and ``grid_shape`` are in x, y, z order. The second axis
-of ``sar`` follows the rows of the group's own ``cell_indices``. These are
-zero-based Cartesian indices. The parent group's indices still identify
-tetrahedra. For a valid peak, ``peak_position`` is
-``origin + (peak_cell + 0.5) * spacing`` in metres. A missing peak has
-indices (-1, -1, -1) and NaN coordinates. Both DGTD configurations
-report the same physical quantities as the fixed Yee grid. The
-:download:`tissue phantom <../../testing/dgtd/sar_phantom/run.py>` compares
-all three calculations with the same excitation and material.
+Standalone DGTD and DGTD subgrids place cubes at tetrahedron vertices,
+mapped edge midpoints and element barycentres. A solid rectangular
+selection also supplies its centre and the centres of its six faces.
+These positions determine where to search. The mass and power come
+from intersecting the cube with the selected elements, including the
+field variation within each cut element.
 
-The density-, tag-, and grid-dependent averaging-cube geometry is constructed
-once for each requested mass and reused for every frequency. The compiled
-OpenMP implementation therefore avoids repeating the expensive target-mass
-search for a frequency sweep.
+A centred DGTD cube must reach the target mass, touch tissue on all six
+faces and contain at most 10% background by volume. Positions inside a
+valid centred cube that have no centred cube of their own inherit the
+largest covering value. At each remaining position, gprMax tries six
+face-centred cubes. It keeps the largest SAR among candidates within
+5% of the smallest eligible volume. All solvers reuse the cube geometry
+across frequencies. FDTD and DGTD can find different peaks because
+their search positions and coverage tests differ.
+
+In each DGTD mass group, ``position`` stores the search coordinates in
+metres, one row per position with columns x, y, z. The arrays ``sar``,
+``status``, ``averaging_mass``, ``averaging_volume`` and ``orientation``
+have axes frequency and position. Orientation 0 means the position has
+no cube of its own. Orientations 1--6 identify the starting face in
+the order -x, +x, -y, +y, -z, +z. For each frequency, ``peak_cell`` is
+the zero-based row in ``position`` and ``peak_position`` gives those
+coordinates in metres. For a face-centred cube this is the centre of
+the starting face. A missing peak has index -1 and NaN coordinates.
+The parent group's ``cell_indices`` still identify tetrahedra.
+The :download:`tissue phantom <../../testing/dgtd/sar_phantom/run.py>`
+compares all three solvers with the same excitation and material.
 
 Spatial 1 g/10 g averaging is currently restricted to 3-D models. A reduced
 2-D field solution is invariant, so such an average would require a deliberate

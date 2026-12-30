@@ -75,6 +75,10 @@ class ElementAbsorption(AbsorptionReference):
                 "to retain invalid frequencies with NaN results."
             )
         self._select_elements(op, pml_nodes)
+        if self.averaging_masses and host is not None:
+            # The subgrid boundary is internal. Only the selected DG tissue
+            # contributes, but a cube can extend into untagged host space.
+            self.cube_domain = (np.zeros(3), np.asarray(host.size) * host.dl)
         self._bind_reference(objects, waveforms, waves, integration_dt, host, ab_startup)
         self.dft = SelectedDFT(self.indices, self.frequencies, self.grid_dt)
         self.result = None
@@ -339,7 +343,9 @@ class ElementAbsorption(AbsorptionReference):
         )
         if self.is_sar:
             sar = absorbed / self.density
-            averages = cubical_averages(self, electric, scale, valid, absorbed @ self.measure)
+            averages = ()
+            if self.averaging_masses:
+                averages = cubical_averages(self, electric, scale, valid, absorbed * self.measure)
             self.result = SARResult(**common, density=self.density, sar=sar, spatial_averages=averages)
         else:
             reference = self.target_power or self.target_flux or self.target_amplitude**2
@@ -401,10 +407,11 @@ class ElementAbsorption(AbsorptionReference):
         if self.averaging_masses:
             spatial = group.create_group("spatial_average")
             spatial.attrs.update(
-                Algorithm="IEC/IEEE 62704-1 two-step cubical averaging",
-                DensityModel="material at each Cartesian cell centre",
-                BackgroundPolicy="cells outside selected tags are background",
-                Status="0 background, 1 unused, 2 covered, 3 valid centred cube",
+                Algorithm="Two-step cubical averaging by tetrahedron-cube intersection",
+                DensityModel="material of each intersected tetrahedron",
+                BackgroundPolicy="Only selected tissue contributes mass and power",
+                Status="0 invalid, 1 boundary, 2 covered, 3 valid centred cube",
+                Orientation="0 no own cube, 1..6 starting face -x,+x,-y,+y,-z,+z, 7 centred",
             )
             for avg in result.spatial_averages:
                 item = spatial.create_group(mass_group_label(avg.target_mass))
@@ -412,9 +419,10 @@ class ElementAbsorption(AbsorptionReference):
                 for field in fields(avg):
                     if field.name != "target_mass":
                         item[field.name] = getattr(avg, field.name)
-                for name in ("origin", "spacing", "peak_position"):
+                for name in ("position", "peak_position"):
                     item[name].attrs["Units"] = "m"
-                item["sar"].attrs["AxisOrder"] = "frequency,cell"
+                item["peak_cell"].attrs["IndexFrame"] = "zero-based row in position"
+                item["sar"].attrs["AxisOrder"] = "frequency,position"
         tags = group.create_group("tags")
         for i, name in enumerate(self.tag_names, 1):
             selected = self.tag_id == i

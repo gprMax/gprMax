@@ -1,4 +1,4 @@
-"""Check cubical SAR sampling on a short transient in a 13.824 g phantom."""
+"""Compare cubical SAR for a short transient in a 13.824 g phantom."""
 
 import argparse
 from pathlib import Path
@@ -54,8 +54,36 @@ def build_scene(case: str) -> g.Scene:
     return scene
 
 
+def yee_cube_sar(group: h5py.Group, centre: np.ndarray, side: float, target: float) -> float:
+    """Integrate each Yee cell's loss over its overlap with a cube in metres."""
+    spacing = group.file.attrs["dx_dy_dz"]
+    start = group.attrs["CellIndexOrigin"] + group["cell_indices"][:] * spacing
+    overlap = np.minimum(start + spacing, centre + side / 2) - np.maximum(start, centre - side / 2)
+    volume = np.maximum(overlap, 0).prod(axis=1)
+    mass = volume @ group["density"][:]
+    if not np.isclose(mass, target, rtol=1e-10, atol=0):
+        raise ValueError("Reference cube misses the requested tissue mass")
+    return float(volume @ group["absorbed_power_density"][0] / mass)
+
+
+def centre_sar(group: h5py.Group, average: h5py.Group) -> float:
+    """Use the same cube at the phantom centre for all three field solutions."""
+    centre = np.full(3, 0.045)
+    if "position" in average:
+        # DGTD includes the centre of a homogeneous rectangular block.
+        at_centre = np.all(np.abs(average["position"][:] - centre) < 1e-12, axis=1)
+        rows = np.flatnonzero(at_centre & (average["orientation"][0] == 7))
+        if not rows.size:
+            raise ValueError("Missing centred DGTD cube")
+        return float(average["sar"][0, rows[0]])
+
+    # The phantom centre falls between Yee cell centres.
+    target = average.attrs["TargetMass"]
+    return yee_cube_sar(group, centre, np.cbrt(target / group["density"][0]), target)
+
+
 def report(path: Path) -> None:
-    """Print whole-phantom absorption and the two mass-averaged peaks."""
+    """Print absorbed power and compare each peak with a fixed reference cube."""
     with h5py.File(path, "r") as f:
         group = f["dgtd/sar/sar1"] if "dgtd/sar/sar1" in f else f["sar/sar1"]
         if not group["valid"][0]:
@@ -64,7 +92,16 @@ def report(path: Path) -> None:
         print(f"{path.name}  {body.attrs['Mass'] * 1e3:.3f} g  {body['absorbed_power'][0] * 1e9:.5f} nW")
         for key in ("1g", "10g"):
             average = group["spatial_average"][key]
-            print(f"  {key}  {average['peak_sar'][0] * 1e6:.5f} µW/kg")
+            peak = average["peak_sar"][0] * 1e6
+            centre = centre_sar(group, average) * 1e6
+            print(f"  {key}  peak {peak:.5f} µW/kg  centre {centre:.5f} µW/kg")
+        if "position" not in group["spatial_average/1g"]:
+            # Both recorded DGTD 1 g peaks were on the same upper edge.
+            # Only half this cube lies in tissue, so its volume is 2 cm³.
+            side = np.cbrt(2e-6)
+            point = np.array([0.033, 0.045, 0.057 - side / 2])
+            edge = yee_cube_sar(group, point, side, 1e-3)
+            print(f"  1g  upper-edge reference {edge * 1e6:.5f} µW/kg")
 
 
 def main():

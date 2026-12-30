@@ -1339,27 +1339,27 @@ over triangle area and reports power and mass per metre of invariant
 length.
 
 For 3D models, set ``averaging_masses=(0.001, 0.01)`` to request 1 g and
-10 g SAR. Standalone DGTD and DGTD subgrids use the same two-step cubical
-averaging routine as FDTD. Each mass has its own Cartesian sampling grid.
-At each cell centre gprMax evaluates the complex electric field in the
-containing element, then computes loss using that element's material and
-density. The selected tags together define the tissue. Other cells are
-background. The local SAR and tag integrals retain the original element
-discretisation.
+10 g SAR. Standalone DGTD and DGTD subgrids integrate absorbed power and
+mass directly over the parts of the selected tetrahedra inside each cube.
+The average is the integrated power in watts divided by the enclosed
+tissue mass in kilograms. A material interface can cut through the cube.
+Each material contributes its own density and electric loss.
 
-DGTD halves the sampling spacing along all axes until the peak changes
-by less than 2% for every valid frequency and the sampled mass and power
-agree with the element integrals to within 1%. This selects a sampling
-grid for the computed fields. Assess the field solution separately by
-refining the DG mesh. FDTD uses the original Yee grid throughout.
+For straight-sided elements the integration is exact for the DG field
+polynomial up to round-off. For curved elements, gprMax subdivides the
+parts crossed by cube faces to approximate the cut. It evaluates the
+field and volume Jacobian on the original curved map. Subdivision stops
+when the chord error bound falls below 0.05% of the element span or
+after four levels. This is a geometric tolerance. Assess the peak SAR
+separately by refining the DG mesh.
 
-Cubes may extend into the surrounding background within the domain or
-subgrid. Only cells inside the tissue bounds require storage. If the next
-grid would exceed the estimated 512 MiB workspace budget, gprMax warns
-and returns the last available result. Insufficient tissue mass or an
-unavailable cube gives a NaN peak. See :ref:`sar-cube-output` for the
-array layout and the :download:`three-solver phantom test <../../testing/dgtd/sar_phantom/run.py>`
-for an example.
+The search uses centred cubes first, then face-centred cubes at uncovered
+positions. A subgrid cube may extend into the host domain. Only tagged
+DG elements contribute to its mass and power. If there is insufficient
+tissue or no eligible cube, the peak is NaN. See :ref:`sar-cube-output`
+for the search positions and output layout. The
+:download:`three-solver phantom test <../../testing/dgtd/sar_phantom/run.py>`
+compares standalone DGTD, a DGTD subgrid and FDTD.
 
 Radiation and scattering
 ========================

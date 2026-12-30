@@ -10,7 +10,7 @@ python -m testing.dgtd.sar_phantom.run coupled --output runs/sar_phantom
 python -m testing.dgtd.sar_phantom.run dg --output runs/sar_phantom
 ```
 
-## Model and sampling
+## Model and excitation
 
 A 90 mm cubic domain has a 12 mm PML on every face. The tissue extends
 from 33 to 57 mm on each axis. Its relative permittivity is 1.5, relative
@@ -27,26 +27,55 @@ by the edge length. The standalone source already specifies current moment.
 
 The requested 175 ps window gives 62 field samples spaced 2.88875 ps
 apart on the Yee grid, including the coupled case. The P2 Verlet subgrid
-records on that host clock. Standalone P2 DGTD with RK4 recorded 589
-samples spaced 0.297619 ps apart.
+spans 30–60 mm along each axis and records on the host clock.
+Standalone P2 DGTD with RK4 recorded 589 samples spaced 0.297619 ps
+apart. Both DGTD models use straight-sided tetrahedra.
 
-## Recorded values
+## Peak averages
 
-| Solver | SAR sampling | Absorbed power (nW) | Peak 1 g (µW/kg) | Peak 10 g (µW/kg) |
-|---|---|---:|---:|---:|
-| FDTD | Fixed Yee grid | 5.09507 | 1.49561 | 0.49680 |
-| FDTD with DGTD subgrid | Resampled estimate | 5.28261 | 1.46731 | 0.48394 |
-| Standalone DGTD | Resampled estimate | 4.86973 | 1.55345 | 0.47193 |
+For each cube the solver divides the absorbed power inside it by the
+enclosed tissue mass. Only tissue contributes to either quantity.
+The peak is the largest average among the cubes the solver checked.
+FDTD uses fractional Yee cell volumes. DGTD integrates the electric
+loss directly over each tetrahedron or the portion cut by the cube.
+A cube may extend beyond the DGTD subgrid into untagged host air.
 
-DGTD integrates whole-body loss over the tetrahedra. For each averaging
-mass it samples the complex electric field on a Cartesian grid and applies
-the same cubical averaging calculation as FDTD. The subgrid spans 30–60 mm
-on each axis, leaving only 3 mm of air around the tissue. This limits the
-cubes available near a surface and can change the peak, especially for 10 g.
+| Solver | Total absorbed power (nW) | Peak 1 g (µW/kg) | Peak 10 g (µW/kg) |
+|---|---:|---:|---:|
+| FDTD | 5.09507 | 1.49561 | 0.49680 |
+| FDTD with DGTD subgrid | 5.28261 | 1.78646 | 0.51437 |
+| Standalone DGTD | 4.86973 | 1.55708 | 0.47335 |
+
+## Comparing identical cubes
+
+The Yee grid and the tetrahedral meshes offer different positions for
+the cube search. To remove this difference, the script also measures
+cubes centred at (45, 45, 45) mm. Their sides measure 10 mm for 1 g and
+21.54435 mm for 10 g. Both cubes lie entirely in the tissue.
+
+| Solver | Centre 1 g (µW/kg) | Centre 10 g (µW/kg) |
+|---|---:|---:|
+| FDTD | 0.16700 | 0.33780 |
+| FDTD with DGTD subgrid | 0.14966 | 0.31898 |
+| Standalone DGTD | 0.14039 | 0.29419 |
+
+Both DGTD runs found the 1 g peak at the upper edge of the tissue.
+The cube extends downwards from a face centred at (33, 45, 57) mm.
+Half of it lies in air, so it needs a side of 12.59921 mm to enclose
+1 g. The FDTD search has no candidate at this exact location. Integrating
+the saved Yee losses over this same cube gives **1.71850 µW/kg**.
+Relative to that value, the coupled result is 3.95% higher and standalone
+DGTD is 9.39% lower. This extra measurement leaves the original FDTD
+peak unchanged.
+
+At 10 g, all three peak cubes include the same tissue from x = 33 mm
+to x = 50.36111 mm across the full width and height of the phantom.
+For this common tissue volume, the subgrid result is 3.54% above FDTD
+and standalone DGTD is 4.72% below.
 
 The record spans less than one tenth of a 500 MHz cycle. Use these values
-to check short-transient processing. A steady-state comparison would
-require a longer record and equivalent space for the averaging cubes.
+to check short-transient processing. A steady-state comparison requires
+a longer record and a separate check of mesh resolution.
 
 The `phantom-*.h5` files store the results under `/sar/sar1` for Yee and
 standalone DGTD and `/dgtd/sar/sar1` for the coupled case. Read the power

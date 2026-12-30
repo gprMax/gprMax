@@ -73,16 +73,18 @@ def test_absorption_integrates_polynomial(short_tet, tmp_path, request, device):
         assert "cubical" in averaged.parent.attrs["Algorithm"]
         assert set(averaged) == {
             "sar", "status", "averaging_mass", "averaging_volume", "orientation", "peak_cell", "peak_sar",
-            "grid_shape", "spacing", "origin", "cell_indices", "peak_position",
+            "position", "peak_position",
         }
-        assert averaged["peak_cell"].shape == (2, 3)
+        assert averaged["peak_cell"].shape == (2,)
+        assert averaged["position"].shape == (averaged["sar"].shape[1], 3)
+        assert averaged["sar"].attrs["AxisOrder"] == "frequency,position"
         assert np.all(averaged["peak_sar"][:] > 0)
         masses = averaged["averaging_mass"][:]
         np.testing.assert_allclose(masses[masses > 0], 1e-5, rtol=1e-8)
         np.testing.assert_allclose(averaged["peak_sar"][:], np.nanmax(averaged["sar"][:], axis=1))
         np.testing.assert_allclose(
             averaged["peak_position"][:],
-            averaged["origin"][:] + (averaged["peak_cell"][:] + 0.5) * averaged["spacing"][:],
+            averaged["position"][:][averaged["peak_cell"][:]],
         )
         assert np.isnan(result["spatial_average/1g/sar"][:]).all()
         assert result["spatial_average/1.0000000000000002g"].attrs["TargetMass"] == adjacent
