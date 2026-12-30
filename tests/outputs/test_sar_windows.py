@@ -138,6 +138,33 @@ def test_hash_commands_remain_rectangular(command):
     assert output.window == "rectangular"
 
 
+@pytest.mark.parametrize("resistance", (0, 50))
+@pytest.mark.parametrize("window", ("rectangular", "hann", "hann_end"))
+def test_absorption_reference_follows_the_applied_voltage_clock(tmp_path, resistance, window):
+    scene = _lossy_scene()
+    drive = next(o for o in scene.grid_objects if isinstance(o, gprMax.VoltageSource))
+    drive.resistance = resistance
+    scene.add(gprMax.Radiometry(frequencies=1e9, tags="target", waveform_id="pulse", window=window))
+    gprMax.run(scenes=[scene], outputfile=tmp_path / "clock", cpu_precision="double", hide_progress_bars=True)
+    with h5py.File(tmp_path / "clock.h5") as h:
+        source = h["srcs/src1/excitation"]
+        dt = h.attrs["dt"]
+        offset = 0.5 * dt if resistance else 0.0
+        assert source.attrs["TimeSampleOffset"] == offset
+        samples = source["samples"][:]
+        time = dt * np.arange(samples.size) + offset
+        fraction = time / ((len(samples) - 1) * dt)
+        weight = np.ones_like(time)
+        if window == "hann":
+            weight = np.sin(np.pi * fraction) ** 2
+        elif window == "hann_end":
+            weight = np.cos(np.pi * np.maximum(fraction - 0.8, 0) / 0.4) ** 2
+        weight[fraction > 1] = 0
+        expected = dt * np.sum(weight * samples * np.exp(-2j * np.pi * 1e9 * time))
+        group = next(iter(h["radiometry"].values()))
+        np.testing.assert_allclose(group["source_spectrum"][:], expected, rtol=2e-12, atol=0)
+
+
 def test_decayed_lossy_target_preserves_sar_and_radiometry_with_end_taper(tmp_path):
     previous = None
     for time_ns in (4, 8):

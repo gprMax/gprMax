@@ -243,6 +243,13 @@ phase-rounding errors at spectral notches; it does not make normalisation by
 an arbitrarily weak source spectrum reliable. The source-support cutoff and
 validity masks still apply, and the transform output retains the configured
 complex precision.
+
+For a Yee electric dipole, a finite-resistance voltage source or a network
+terminal, the current or generator samples fall halfway between electric
+field samples. Both the source phase and the temporal window use these
+midpoints. A record of N electric fields contains N−1 current intervals.
+This also applies to a DGTD subgrid illuminated by a Yee source.
+
 Source and port normalisation are resolved across the complete model rather
 than only the grid containing the SAR output. Consequently, a source on the
 main grid can illuminate and normalise tagged tissue sampled at every fine

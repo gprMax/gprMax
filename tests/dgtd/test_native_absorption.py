@@ -251,8 +251,8 @@ def test_coupled_absorption_uses_source_clock(tmp_path, planar, on_host, device,
         if on_host:
             # The 20 field records span 19 updates. The last half-step
             # is outside the gate at the end of the time window.
-            t = np.arange(19) * dt
-            source = np.exp(-(t + 0.5 * dt) / 1e-11)
+            t = (np.arange(19) + 0.5) * dt
+            source = np.exp(-t / 1e-11)
         else:
             # The DG field DFT uses 20 host samples. Integrate the applied
             # dipole over the 19 intervening host intervals on its fine clock.

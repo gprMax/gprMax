@@ -154,7 +154,9 @@ class ElementAbsorption(AbsorptionReference):
             and getattr(obj, "_dgtd_scale", 1.0) != 0
         ]
         if not drives and host is not None:
-            self._source_samples, self._source_dt = self._build_source_samples()
+            self._prepare_yee_reference()
+            if self._source_time_offset:
+                self._source_ticks = 1
             return
         if len(drives) != 1 or (
             host is not None and any(getattr(s, "study_scale", 1.0) != 0 for s, _ in self._yee_bindings())
@@ -310,6 +312,8 @@ class ElementAbsorption(AbsorptionReference):
                 self._source_window = self._source_window[:intervals]
             else:
                 self._source_samples = self._source_samples[:count]
+                if hasattr(self, "_source_window"):
+                    self._source_window = self._source_window[:count]
             self.window = self.window[:count]
         source, db, source_valid, valid, scale, normalising, incident, flux = self._normalisation_data()
         absorbed, electric = self._integrate()

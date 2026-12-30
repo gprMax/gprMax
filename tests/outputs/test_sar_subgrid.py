@@ -237,7 +237,10 @@ def test_sar_runs_on_fine_timestep_and_writes_subgrid_group(tmp_path, source_on_
             assert api_output._monitor.window[0] == 1
             assert api_output._monitor.window[-1] == 0
             assert api_output._monitor._source_window[0] == 1
-            assert api_output._monitor._source_window[-1] == 0
+            # The final source sample is half a step before the field endpoint.
+            intervals = len(api_output._monitor._source_window)
+            last_weight = np.sin(np.pi / (0.8 * intervals)) ** 2
+            np.testing.assert_allclose(api_output._monitor._source_window[-1], last_weight)
         assert sar.attrs["CellIndexFrame"] == "subgrid-local"
         expected_origin = (
             np.asarray((0.03, 0.03, 0.03))

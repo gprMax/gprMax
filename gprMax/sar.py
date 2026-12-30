@@ -62,6 +62,7 @@ from gprMax.ports import (
     validate_spectrum_limit,
 )
 from gprMax.sar_averaging import apply_spatial_average_plan, build_spatial_average_plan
+from gprMax.waveforms import sample_drive
 
 if TYPE_CHECKING:
     from gprMax.grid.fdtd_grid import FDTDGrid
@@ -596,6 +597,18 @@ class AbsorptionReference:
                 )
         return bindings
 
+    def _prepare_yee_reference(self):
+        """Use the generator clock for both the DFT phase and the taper."""
+        samples, self._source_dt = self._build_source_samples()
+        if self._source_time_offset:
+            # N field records span N-1 physical current intervals. Evaluate
+            # the field window at the midpoint of each interval.
+            self._source_samples = samples[:-1]
+            self._source_window = _window(self.window_name, 2 * samples.size - 1, np.float64)[1::2]
+        else:
+            self._source_samples = samples
+            self._source_window = _window(self.window_name, samples.size, np.float64)
+
     def _build_source_samples(self):
         bindings = self._yee_bindings()
         if not bindings:
@@ -651,19 +664,17 @@ class AbsorptionReference:
         # lattice. Plane waves have position-dependent 3-D waveform tables,
         # so their incident reference remains the undelayed scalar waveform.
         source_type = self._source_type
+        half_step = source_type in ("HertzianDipole", "RationalNetworkTerminal") or (
+            source_type == "VoltageSource" and source.resistance != 0
+        )
+        self._source_time_offset = 0.5 * source_grid.dt if half_step else 0.0
         prepared = None
-        if source_type == "VoltageSource":
-            prepared = (
-                source.waveformvalues_wholedt
-                if float(source.resistance) == 0
-                else source.waveformvalues_halfdt
-            )
-        elif source_type == "HertzianDipole":
-            prepared = source.waveformvalues_halfdt
-        elif source_type in ("MagneticDipole", "TransmissionLine", "MagneticFrillSource"):
-            prepared = source.waveformvalues_wholedt
-        elif source_type == "RationalNetworkTerminal":
+        if source_type == "RationalNetworkTerminal":
             prepared = getattr(source, "waveform_half", None)
+        elif half_step:
+            prepared = source.waveformvalues_halfdt
+        elif source_type in ("VoltageSource", "MagneticDipole", "TransmissionLine", "MagneticFrillSource"):
+            prepared = source.waveformvalues_wholedt
         elif source_type == "EigenmodeSource":
             prepared = getattr(source, "broadband_input_waveform", None)
         if prepared is not None:
@@ -674,13 +685,7 @@ class AbsorptionReference:
                 ).copy(), float(source_grid.dt)
 
         samples = np.zeros(source_grid.iterations, dtype=self.real_dtype)
-        half_step = source_type == "RationalNetworkTerminal"
-        for iteration in range(source_grid.iterations):
-            time = (iteration + 0.5 * half_step) * source_grid.dt
-            if start <= time < stop:
-                samples[iteration] = source_scale * waveform.calculate_value(
-                    time - start, source_grid.dt
-                )
+        sample_drive(waveform, samples, source_grid.dt, start, stop, half=half_step, scale=source_scale)
         return samples, float(source_grid.dt)
 
     def _incident_admittance(self):
@@ -1085,10 +1090,7 @@ class SARMonitor(AbsorptionReference):
             self._source_samples = np.empty(0, dtype=self.real_dtype)
             self._source_window = np.empty(0, dtype=self.real_dtype)
             return
-        self._source_samples, self._source_dt = self._build_source_samples()
-        self._source_window = _window(
-            self.window_name, self._source_samples.size, np.dtype(np.float64)
-        )
+        self._prepare_yee_reference()
 
     @property
     def nbytes(self) -> int:
@@ -1555,10 +1557,7 @@ class SARMonitor(AbsorptionReference):
         if not self._mpi_distributed:
             raise RuntimeError("finalise_mpi requires an MPI SAR monitor")
         if self.normalisation in ("waveform", "current_moment", "incident_flux"):
-            self._source_samples, self._source_dt = self._build_source_samples()
-            self._source_window = _window(
-                self.window_name, self._source_samples.size, np.dtype(np.float64)
-            )
+            self._prepare_yee_reference()
         payload = self.merge_local_payloads(payloads)
         payload = self._collocate_mpi_payload(payload, global_shape)
         self._mpi_material_definitions = payload.material_definitions
