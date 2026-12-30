@@ -34,6 +34,11 @@ def _write_port(group, port, spectra, response_type):
         LaunchOffset_m=port.launch_offset,
     )
     group["beta_rad_per_m"] = port.beta
+    group["beta_rad_per_m"].attrs["Units"] = "rad/m"
+    group["power_basis_valid"] = port.propagating
+    group["electric_cross_power_matrix"] = port.cross_power
+    group["power_matrix"] = (port.cross_power + port.cross_power.conj().swapaxes(1, 2)) / 2
+    group["power_matrix_valid"] = (~port.propagating | port.power_valid).all(axis=0)
     group["tracking_overlap"] = port.overlap
     group["tracking_frequency"] = port.tracking_frequencies
     if np.any(np.isfinite(port.line_impedance)):
@@ -59,6 +64,11 @@ def _write_port(group, port, spectra, response_type):
         [_incident_ratio_valid(*vals) for vals in zip(a, physical, port.power_valid)]
     )
     group["incident_valid"] = incident_valid
+    group["frequency"].attrs["Units"] = group["tracking_frequency"].attrs["Units"] = "Hz"
+    for key in ("incident", "outgoing", "tracking_overlap", "coefficient_valid", "power_wave_valid"):
+        group[key].attrs["AxisOrder"] = "mode,frequency"
+    for key in ("power_matrix", "electric_cross_power_matrix"):
+        group[key].attrs["AxisOrder"] = "frequency,mode,mode"
     return incident_valid
 
 
@@ -186,6 +196,7 @@ def write_modal_results(h5, ports, dt, count, additional_drive, output_prefix=No
         values = np.full_like(outgoing, complex(np.nan, np.nan))
         np.divide(outgoing, incident, out=values, where=valid)
         group[key] = values
+        group[key].attrs["AxisOrder"] = "mode,frequency"
         group["coefficient_valid_" + key] = valid
         group["power_wave_valid_" + key] = power
         if source is not None and len(port.indices) == 1:

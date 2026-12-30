@@ -19,7 +19,7 @@ from gprMax.user_objects import cmds_singleuse as single
 from . import diagnostics
 from .backends import field_precision
 from .bulk import register_axes
-from .convergence import ConvergenceMonitor
+from .convergence import ConvergenceMonitor, modal_envelopes
 from .evolution2d import Evolution2D, check_pml_mesh, pml_profile
 from .lts import dyadic_strides
 from .mesh2d import read_mesh_2d, write_mesh_2d, write_preview_2d
@@ -60,6 +60,7 @@ class _Stopping(ConvergenceMonitor):
         self.stride = max(1, int(np.ceil(interval / self.dt)))
         self.eligible = max(spec.min_time, max(probes.snapshots, default=0) * self.dt)
         self.peak_energy = 0.0
+        self.network_peaks = ()
         self.previous, self.history = {}, []
         self.start = self.streak = 0
         self.dft = 0
@@ -103,7 +104,8 @@ class _Stopping(ConvergenceMonitor):
         self.eligible = np.ceil(self.eligible / self.dt) * self.dt
         for port in ports.modal:
             if port.drive_signals is not None:
-                last(np.abs(port.drive_signals).max(axis=0))
+                for envelope in modal_envelopes(port, port.drive_signals, self.dt):
+                    last(envelope)
         for wave in waves.waves:
             if getattr(wave, "profile", None) is not None:
                 self.eligible = max(self.eligible, wave.profile.drive_end(threshold))

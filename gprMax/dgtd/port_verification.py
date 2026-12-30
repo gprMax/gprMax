@@ -14,6 +14,7 @@ from scipy.optimize import linear_sum_assignment
 from gprMax.eigenmode_tracking import field_products
 
 from .line_modes import LineApertureFEM
+from .modal_refinement import tracking_vectors
 from .port_projection import _TRACES
 from .vector_modes import ApertureFEM
 
@@ -27,18 +28,15 @@ def padded_windows(lower, upper):
 
 def _features(frame, lift, rows, mass):
     def weighted(field):
-        if field.ndim == 3:  # One scalar at each node of a line.
-            field = field[..., None]
         if lift is not None:
             field = np.einsum("snq,mfqd->mfsnd", lift, field)
             field = field.reshape(len(field), -1, lift.shape[1], field.shape[-1])
         if rows is not None:
             field = field[:, rows]
-        values = (mass @ field).reshape(len(field), -1).T
-        # Give E and H equal weight independent of impedance.
-        return values / np.maximum(np.linalg.norm(values, axis=0), np.finfo(float).tiny)
+        return mass @ field
 
-    return np.vstack((weighted(frame.electric), weighted(frame.magnetic))) / np.sqrt(2)
+    e, h = frame.physical_fields()
+    return tracking_vectors(weighted(e), weighted(h))
 
 
 def _edge_fraction(frame, mass, edge):

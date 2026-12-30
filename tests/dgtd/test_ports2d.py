@@ -146,6 +146,9 @@ def test_signed_modal_launch_and_measurement(monkeypatch, tmp_path, family):
     ports.export(tmp_path / "case")
     with h5py.File(tmp_path / "line.modes.h5", "r") as h5:
         assert h5["ports/1/geometry_nodes"].shape[-2:] == (4, 3)
+        np.testing.assert_array_equal(h5["ports/1/frequencies"], src.tracking_frequencies)
+        assert len(src.tracking_frequencies) > len(src.frequencies) == 3
+        assert h5["ports/1/fields/Ex/values"].shape[:2] == (len(src.tracking_frequencies), 2)
         component = "Ez" if op.tm else "Hz"
         assert np.max(abs(h5[f"ports/1/fields/{component}/values"][:])) > 0
 

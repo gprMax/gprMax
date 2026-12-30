@@ -195,7 +195,11 @@ def test_exterior_efficiencies_use_full_port_power(tmp_path):
         port["frequency"] = [1e8]
         port["incident"] = [[2.0]]
         port["outgoing"] = [[1.0]]
-        port["power_wave_valid"] = [[True]]
+        port.attrs.update(ModeIndices=[1], ExcitationModes=[1])
+        for key in ("power_wave_valid", "coefficient_valid", "incident_valid", "power_basis_valid"):
+            port[key] = [[True]]
+        port["power_matrix_valid"] = [True]
+        port["power_matrix"] = port["electric_cross_power_matrix"] = [[[1.0]]]
         observer.write(h5)
         pattern = h5["ntff/box/frequency/f/far_field/ff1"]
         total = 0

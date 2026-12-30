@@ -1728,14 +1728,11 @@ class EigenmodeSource(Source):
 
     def _midpoint_tolerances(self, frequencies):
         """Keep the tighter residual target wherever an interval covers the DFT band."""
-        f = np.asarray(frequencies, dtype=float)
-        limits = np.full(len(f) - 1, self.tracking_config.midpoint_tolerance)
-        if self.dft_start is not None and self.dft_stop is not None:
-            # Outlying anchors still support broadband pulse synthesis. A
-            # relaxed residual there leaves more solves for the measured band.
-            guards = (f[1:] <= self.dft_start) | (f[:-1] >= self.dft_stop)
-            limits[guards] *= 10
-        return limits
+        from gprMax.eigenmode_config import midpoint_limits
+
+        return midpoint_limits(
+            frequencies, self.tracking_config.midpoint_tolerance, self.dft_start, self.dft_stop
+        )
 
     def _cutoff_intervals(self, frequencies):
         """Bisect a tracked propagation change only while it brackets a measured bin."""

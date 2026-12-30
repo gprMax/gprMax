@@ -456,6 +456,7 @@ class NativePorts:
         network_models=None,
         verlet=False,
         layout=None,
+        output_prefix=None,
     ):
         validate_modal_options(objects)
         by_type = {}
@@ -474,6 +475,7 @@ class NativePorts:
 
             numbers = set()
             ports = by_type.get("EigenmodePort", [])
+            requests = by_type.get("EigenmodeFieldOutput", ())
             with port_context(ports):
                 for obj in ports:
                     number = int(obj.kwargs["port"])
@@ -492,10 +494,23 @@ class NativePorts:
                             dt,
                             iterations,
                             waveforms,
+                            export_fields=output_prefix is not None and (
+                                obj.kwargs.get("plot_fields", False)
+                                or any(not r.ports or number in r.ports for r in requests)
+                            ),
                         )
                     )
             if drives:
                 raise ValueError(f"Unknown excited DG eigenmode ports {sorted(drives)}")
+        if output_prefix is not None:
+            from .mode_output import export_port_fields
+
+            prepared = {}
+            for port in self.modal:
+                if hasattr(port, "field_port"):
+                    prepared[port.number] = port.field_port
+                    del port.field_port
+            export_port_fields(objects, op, dt, output_prefix, prepared=prepared)
         for name in ("VoltageSource", "TransmissionLine", "MagneticFrillSource"):
             used = set()
             for number, obj in enumerate(by_type.get(name, []), 1):

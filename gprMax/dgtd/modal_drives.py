@@ -78,6 +78,8 @@ def base_samples(drives, band, dt, iterations, waveforms):
             spectral_threshold=band.spectral_threshold,
             transition=band.transition,
         )
+        band.significant_range = (waveform.significant_low, waveform.significant_high)
+        return waveform.samples
     else:
         if name not in waveforms:
             raise ValueError(f"Unknown DG eigenmode drive waveform {name!r}")

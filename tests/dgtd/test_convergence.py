@@ -177,3 +177,175 @@ def test_stopped_metal_record(tmp_path, method):
         energy = "dgtd/convergence/field_energy_J"
         expected = reference[energy][:]
         np.testing.assert_allclose(stopped[energy][:], expected, rtol=2e-4, atol=expected.max()*1e-9)
+
+
+def _network_checkpoints(backend, op, *, active=False):
+    """Exercise the actual terminal state and voltage projection with no NetworkPort."""
+    from gprMax.dgtd.convergence import ConvergenceMonitor
+    from gprMax.dgtd.field_monitors import FieldMonitors
+    from gprMax.dgtd.native_ports import NativePorts
+    from tests.dgtd.test_dgtd_native_ports import _copy
+
+    dt, steps = 0.025, 10
+    state, rhs = backend.zeros(op.size), backend.zeros(op.size)
+    objects = [
+        g.RationalNetwork(
+            "load", conductance=0.1, capacitance=0.25, poles=(-2 + 1j, -2 - 1j),
+            residues=(0.4 + 0.1j, 0.4 - 0.1j), allow_active=active,
+        ),
+        g.NetworkTerminal(network_id="load", id="feed", polarisation="x", gap="gap"),
+        g.Rx((1, 0.5, 0.5), outputs=["Ez"]),
+    ]
+    ports = NativePorts(objects, op, backend, state, rhs, dt, steps, {})
+    probes = FieldMonitors(op, backend, state, objects, dt, steps, None)
+    policy = g.Convergence(frequencies=(1.0,), interval=dt, consecutive=2)
+    monitor = ConvergenceMonitor(
+        policy, op, backend, ports, [], SimpleNamespace(monitors={}), probes, dt, steps
+    )
+    terminal = ports.networks[0]
+    assert terminal.output is None
+    # Start with a nonzero receiver DFT. Identical spectra and vanishing
+    # field energy at later checks would allow a stop at the third check.
+    values = np.zeros(op.size)
+    values[2::6] = 1
+    _copy(state, values)
+    probes.sample(state, 0)
+    x = np.array([1j, -1j])
+    if hasattr(terminal.x, "get"):
+        x = x.view(float).astype(terminal.x.dtype)
+    _copy(terminal.x, x)
+    for i in range(1, 7):
+        if i == 2:
+            # A conjugate pair at quadrature has zero total terminal current
+            # but a finite stored state in each pole.
+            values.fill(0)
+            _copy(state, values)
+            terminal.stage(i * dt, 0.0, 0.0, 0.0)
+            current = terminal.current
+            if hasattr(current, "get"):
+                current = current.get()
+            assert current[0] == pytest.approx(0)
+        if i == 4:
+            # Leave only a weak capacitor voltage. Its contribution to total
+            # field energy is below tolerance, but it has yet to decay.
+            _copy(terminal.x, x * 1e-6)
+            values[0::6] = 1e-6
+            _copy(state, values)
+        if i == 5:
+            values.fill(0)
+            _copy(state, values)
+        probes.sample(state, i)
+        converged = monitor.check(i, state.reshape((op.k, op.n, 6)))
+        assert converged == (i == 6)
+        assert monitor.streak == max(0, i - 4)
+    assert monitor.eligible == pytest.approx(4 * dt)
+    np.testing.assert_allclose(monitor.network_peaks[0][1], [1, 1, 2e-6], rtol=1e-5)
+    _copy(terminal.x, np.full_like(x, np.nan))
+    with pytest.raises(FloatingPointError, match="Nonfinite DGTD network state"):
+        monitor.check(7, state.reshape((op.k, op.n, 6)))
+
+
+@pytest.mark.unit
+def test_passive_network_state_without_output():
+    from gprMax.dgtd.backends import OpenMP
+    from tests.dgtd.test_dgtd_native_ports import _box
+
+    _network_checkpoints(OpenMP(1), _box())
+    with pytest.raises(ValueError, match="passive network"):
+        _network_checkpoints(OpenMP(1), _box(), active=True)
+
+
+@pytest.mark.gpu
+def test_passive_network_state_cuda(gpu_device, monkeypatch):
+    from pycuda import driver, gpuarray
+    from pycuda.compiler import SourceModule
+
+    import gprMax.config as config
+    from gprMax.dgtd.backends import CUDA
+    from tests.dgtd.test_dgtd_native_ports import _box
+
+    monkeypatch.setattr(config, "sim_config", SimpleNamespace(devices={"nvcc_opts": ["-w"]}))
+    context = driver.Device(gpu_device).make_context()
+    try:
+        grid = SimpleNamespace(gpuarray=gpuarray, Ex=np.empty(1))
+        backend = CUDA(SimpleNamespace(grid=grid, source_module=SourceModule))
+        _network_checkpoints(backend, _box())
+    finally:
+        context.pop()
+        context.detach()
+
+
+@pytest.mark.gpu
+def test_passive_network_state_metal(metal_dgtd_device):
+    from gprMax.dgtd.metal import Metal
+    from tests.dgtd.test_dgtd_native_ports import _box
+
+    op = _box()
+    _network_checkpoints(Metal.standalone(op, metal_dgtd_device), op)
+
+
+def _modal_drive_end(port, signals, dt, planar):
+    from gprMax.dgtd.convergence import _drive_end
+    from gprMax.dgtd.standalone2d import _Stopping
+
+    steps = signals.shape[1]
+    port.time = dt * np.arange(steps)
+    port.lifts = [(None, signal) for signal in signals]
+    port.drive_signals = signals
+    ports = SimpleNamespace(
+        dt=dt, modal=[port], lumped=[], networks=[], frequencies=[1.0], terminals=SimpleNamespace(bound=[])
+    )
+    if not planar:
+        return _drive_end(ports, [], port.time, 1e-4)
+    op = SimpleNamespace(spec=SimpleNamespace(time_integrator="rk4"), energy=None)
+    probes = SimpleNamespace(dt=dt, receivers=[], snapshots={})
+    sources = SimpleNamespace(dt=dt, loads=[])
+    waves = SimpleNamespace(waves=[], frequencies=[])
+    return _Stopping(g.Convergence(), op, probes, sources, ports, waves, steps).eligible
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("planar", [False, True])
+def test_modal_drive_end_uses_spatial_sum(planar):
+    from scipy.sparse import csr_matrix
+
+    from gprMax.dgtd.convergence import launch_envelope
+    from gprMax.dgtd.vector_port import _factor_rows
+
+    # A small difference between two nearly equal aperture profiles survives
+    # rank selection. The large, opposing tail coefficients should cancel.
+    rows = np.array([[1.0, 0.0, 0.0], [1.0, 1e-7, 0.0]])
+    _, coeff, factor = _factor_rows([csr_matrix(row) for row in rows])
+    pulse = np.zeros((2, 16))
+    pulse[0, 1], pulse[1, 6] = 1.0, 0.01
+    pulse[:, 12] = (1.0, -1.0)
+    signals = coeff.real.T @ pulse
+    expected = np.linalg.norm(rows.T @ pulse, axis=0)
+    np.testing.assert_allclose(launch_envelope(factor, signals), expected, atol=1e-14)
+    port = SimpleNamespace(drives=[object()], drive_factor=factor)
+    assert _modal_drive_end(port, signals, 0.01, planar) == pytest.approx(0.06)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("planar", [False, True])
+def test_modal_drive_end_preserves_weak_late_mode(planar):
+    from gprMax.dgtd.modal_drives import ModalDrive, drive_signals
+
+    dt = 0.01
+    pulse = np.zeros(16)
+    pulse[1] = 1.0
+    # Two driven modes contribute to the same independent lift. A global
+    # threshold would hide the second pulse, ten samples after the first.
+    drives = [
+        ModalDrive(1, "pulse", 1.0, 0.0, 0.0, False),
+        ModalDrive(2, "pulse", 1e-8, 0.0, 10 * dt, False),
+    ]
+    frequencies = np.array([1.0, 2.0])
+    profiles = np.array([[1.0], [2.0], [1.0], [2.0]])
+    signals = np.stack(list(drive_signals(pulse, dt, frequencies, profiles, drives)))
+    assert signals[0, 11] == pytest.approx(2e-8, abs=1e-14)
+    port = SimpleNamespace(
+        drives=drives, drive_factor=np.eye(1), drive_profiles=(pulse, profiles),
+        tracking_frequencies=frequencies,
+    )
+    assert _modal_drive_end(port, signals, dt, planar) == pytest.approx(0.11)

@@ -1,5 +1,7 @@
 """DG modal port on a material-conformal triangular aperture."""
 
+from copy import copy
+
 import numpy as np
 from scipy import linalg, sparse
 
@@ -8,9 +10,11 @@ from gprMax.eigenmode_config import EigenmodeTrackingConfig
 from .geometry import face_lifts, geometry_basis
 from .modal_drives import base_samples
 from .modal_drives import drive_signals as _drive_signals
+from .modal_refinement import ModalBank
 from .native_pml import NativePML
 from .native_ports import _lift, _Projection, _row, mode_indices
 from .port_projection import trace_projection
+from .port_tracking import _flux
 from .port_verification import (
     VerificationMesh,
     padded_windows,
@@ -44,8 +48,8 @@ def _launch_section(op, k, f, lo, hi, direction, offset, tol):
     back_xyz = (op.xyz if op.geometry_nodes is None else op.geometry_nodes)[backing]
     backing_faces = op.plus[backing, :, 0]
     exterior = backing_faces < 0
-    if np.any(backing_faces[exterior] != -1):
-        raise ValueError("Port launch section requires PEC or passive impedance conductor walls")
+    if np.any(backing_faces[exterior] < -2):
+        raise ValueError("Port launch section requires PEC, PMC or passive impedance walls")
     if np.any((back_xyz[:, :, axis] - lo[axis]) * sign > tol) or np.any(
         (back_xyz[:, :, axes] < lo[axes] - tol) | (back_xyz[:, :, axes] > hi[axes] + tol)
     ):
@@ -91,7 +95,7 @@ def _rim_laws(op, faces, ids, axis, window=None, *, matched_sign=None):
     # Select walls by their shared rim edges and exclude coplanar end caps.
     plane = op.vertices[ids[0], axis]
     tol = np.ptp(op.vertices[ids], axis=0).max() * 1e-8
-    wk, wf = np.nonzero(op.plus[:, :, 0] == -1)
+    wk, wf = np.nonzero(np.isin(op.plus[:, :, 0], (-1, -2)))
     triangles = op.tets[wk[:, None], fv[wf]]
     side = np.max(np.abs(op.vertices[triangles, axis] - plane), axis=1) > tol
     if matched_sign is not None:
@@ -103,6 +107,9 @@ def _rim_laws(op, faces, ids, axis, window=None, *, matched_sign=None):
         for edge in np.sort(triangle[pairs], axis=1):
             key = tuple(edge)
             if key not in rim:
+                continue
+            if op.plus[k, f, 0] == -2:
+                rim[key]["pmc"] = "pmc"
                 continue
             offset = op.wall[k, f, 0]
             if offset in op.dynamic_laws:
@@ -122,7 +129,7 @@ def _rim_laws(op, faces, ids, axis, window=None, *, matched_sign=None):
                 continue
         if len(laws) != 1:
             raise ValueError(
-                "Aperture rim must continue into one PEC or impedance sidewall on both sides"
+                "Aperture rim must continue into one PEC, PMC or impedance sidewall on both sides"
             )
         law = next(iter(laws.values()))
         if law is not None:
@@ -289,7 +296,9 @@ def _factor_rows(rows):
     coeff[piv] = linalg.solve_triangular(r[:rank, :rank], r[:rank]).T
     coeff *= norms[:, None]
     n = len(rows)
-    return [_row(cols, row, matrix.shape[1]) for row in basis], coeff[:n] + 1j * coeff[n:]
+    independent = [_row(cols, row, matrix.shape[1]) for row in basis]
+    # The retained rows are the first QR pivots, so basis.T = Q @ R11.
+    return independent, coeff[:n] + 1j * coeff[n:], r[:rank, :rank].copy()
 
 
 def _power_and_duals(e, h, mass):
@@ -387,9 +396,12 @@ class VectorPort:
         waveforms,
         *,
         fields_only=False,
+        export_fields=False,
     ):
         p = obj.kwargs
-        self.number, self.band = int(p["port"]), band
+        self.number = int(p["port"])
+        self.band = band = copy(band)
+        capture = export_fields or fields_only
         self.indices = mode_indices(p["modes"])
         self.drives = drives or ()
         if any(d.mode not in self.indices for d in self.drives):
@@ -481,54 +493,16 @@ class VectorPort:
                     )
                 launches.append((side, lk, lf, evaluate))
                 self.elements = np.union1d(self.elements, lk)
+        if self.drives:
+            samples = base_samples(self.drives, band, dt, iterations, waveforms)
         freq = np.asarray(band.dft_frequencies)
-        extra = p.get("anchors", "auto")
-        if isinstance(extra, str):
-            if extra != "auto":
-                raise ValueError("Vector port anchors must be auto or frequencies in the band")
-            extra = []
-        extra = np.atleast_1d(extra).astype(float)
-        if not np.isfinite(extra).all() or np.any((extra < band.fmin) | (extra > band.fmax)):
-            raise ValueError("Vector port tracking anchors must lie inside the measurement band")
-        frequencies = np.union1d(freq, extra)
         config = EigenmodeTrackingConfig.from_value(p.get("tracking_config"))
-        controls = {
-            "residual_tolerance",
-            "verification_overlap",
-            "beta_drift_tolerance",
-            "edge_fraction_max",
-            "extra_candidates",
-            "cluster_gap",
-            "subspace_margin",
-            "tracking_overlap",
-            "max_depth",
-            "min_relative_step",
-            "max_solves",
-        }
-        defaults = EigenmodeTrackingConfig()
-        unsupported = [
-            key
-            for key in vars(defaults)
-            if key not in controls and getattr(config, key) != getattr(defaults, key)
-        ]
-        if unsupported:
-            raise ValueError(f"Unsupported DG vector tracking controls: {', '.join(unsupported)}")
-        budget = (
-            max(config.max_solves, len(frequencies) * (1 + len(checks)))
-            if p.get("tracking_config") is None
-            else config.max_solves
-        )
-        # The shared FDTD config keeps its default. Only the low-order FEM
-        # search window is wider, unless the caller supplies an explicit gap.
-        settings = p.get("tracking_config")
         gap = config.cluster_gap
-        if self.element_order == 1 and (
-            settings is None or (hasattr(settings, "items") and "cluster_gap" not in settings)
-        ):
+        if self.element_order == 1 and gap == EigenmodeTrackingConfig().cluster_gap:
             gap = 1e-3
         selection = np.array(self.indices) - 1
         ntrack = self.indices[-1]
-        count = min(ntrack + max(1, config.extra_candidates), len(fem.free) - 1)
+        count = min(ntrack + config.extra_candidates, len(fem.free) - 1)
         if self.mode_solver in ("cuda", "metal"):
             from .port_modes import DIRECT_LIMIT, mode_capacity
 
@@ -543,29 +517,18 @@ class VectorPort:
         if count < ntrack:
             raise ValueError("Refine the aperture mesh for the requested mode count")
         # Include neighbouring modes before basis selection, even for a one-mode port.
-        previous = None
         rows, sheets, beta, impedance, overlap, valid = [], [], [], [], [], []
         line_impedances = []
-        self.tracking_frequencies = []
+        cross_power, propagating = [], []
         self.diagnostics = []
-        if fields_only:
+        if capture:
             self.field_mesh = (op.vertices[ids], conn.reshape(-1, 3), fem.bary)
             self.field_geometry = nodes_xyz
             self.field_samples = []
 
-        solves = 0
-
-        def track_at(hz, last, depth=0):
-            nonlocal solves
-            solves += 1
-            if solves > budget:
-                raise ValueError(
-                    "Vector port exceeded its solve budget; increase tracking_config.max_solves"
-                )
+        def align(frame, last):
             frame = fem.track(
-                fem.solve(hz, count, config.residual_tolerance, mode_solver=self.mode_solver),
-                last,
-                gap=gap,
+                frame, last, gap=gap, config=config,
                 subspace_margin=config.subspace_margin,
                 tracking_overlap=config.tracking_overlap,
                 residual_tolerance=config.residual_tolerance,
@@ -574,32 +537,26 @@ class VectorPort:
                 normal_axis=axis,
                 requested_modes=self.indices,
             )
-            if last is not None and np.min(frame.overlap[:ntrack]) < config.tracking_overlap:
-                start = self.tracking_frequencies[-1]
-                if depth >= config.max_depth or (hz - start) / hz <= config.min_relative_step:
-                    raise ValueError(
-                        f"Mode tracking lost overlap at {hz:g} Hz; inspect the aperture mesh and band"
-                    )
-                midpoint = track_at((start + hz) / 2, last, depth + 1)
-                return track_at(hz, midpoint, depth + 1)
-            self.tracking_frequencies.append(hz)
-            return frame
-
-        for hz in frequencies:
-            previous = frame = track_at(hz, previous)
-            if checks and (fields_only or hz in freq):
-                solves += len(checks)
-                if solves > budget:
-                    raise ValueError("Full port verification exceeded tracking_config.max_solves")
-                self.checks.append(verify_frame(checks, frame, config, selection, self.mode_solver, edge))
             volts = fem.terminal_voltages(frame)
             calibrated = np.isfinite(volts) & (abs(volts) > 0)
-            volts[~calibrated] = np.nan
             phase = np.ones(len(volts), complex)
             phase[calibrated] = volts[calibrated].conj() / abs(volts[calibrated])
             for field in frame.fields():
                 field *= phase[:, None, None, None]
             frame.transform *= phase[None, :]
+            frame.electric_dofs *= phase[None, :]
+            return frame
+
+        self.bank = ModalBank(fem, p, band, selection, count, align, len(checks))
+        self.bank.check_drives(self.drives, band)
+        self.tracking_frequencies = self.bank.frequencies
+        for hz, frame in self.bank.frames.items():
+            if checks:
+                result = verify_frame(checks, frame, config, selection, self.mode_solver, edge)
+                if capture or hz in freq:
+                    self.checks.append(result)
+            volts = fem.terminal_voltages(frame)
+            volts[abs(volts) == 0] = np.nan
             # Include an unrequested partner in both the dual projection and
             # the power test. A one-channel output still needs the full span.
             width = max([ntrack] + [max(g) + 1 for g in frame.groups if min(g) < ntrack])
@@ -609,7 +566,7 @@ class VectorPort:
             norm = np.linalg.norm(frame.electric[:width].reshape(width, -1), axis=1)
             norm /= np.linalg.norm(E.reshape(width, -1), axis=1)
             frame.transform[:, :width] /= norm[None, :]
-            if fields_only or hz in freq:
+            if capture or hz in freq:
                 # Both the field export and the projected waves report power
                 # only for channels that passed every requested check.
                 power_valid = power[selection]
@@ -639,7 +596,7 @@ class VectorPort:
                         angular_index=frame.angular_index,
                     )
                 )
-            if fields_only:
+            if capture:
                 # Retain the positive-normal basis, including longitudinal
                 # components, with the same normalization as port projection.
                 norm = norm[selection]
@@ -651,7 +608,8 @@ class VectorPort:
                 self.field_samples.append(
                     (hz, frame.beta[selection], frame.overlap[selection], power_valid, e, h)
                 )
-                continue
+                if fields_only:
+                    continue
             if hz in freq:
                 # The field impedance z is Et²/conj(flux). Replace its numerator
                 # with the squared terminal voltage to obtain the line impedance.
@@ -662,6 +620,8 @@ class VectorPort:
                 overlap.append(frame.overlap[selection])
                 impedance.append(z[selection])
                 valid.append(power_valid)
+                cross_power.append(_flux(fem, E[selection], H[selection]))
+                propagating.append(frame.propagating[selection])
                 for m in selection:
                     for offset, weights in ((0, dual_h[m]), (3, sign * dual_e[m])):
                         rows.append(
@@ -669,25 +629,40 @@ class VectorPort:
                         )
             for drive in self.drives:
                 m = drive.mode - 1
-                e, h = _launch_channel(frame, E, H, m, self.launch_offset)
+                if frame.propagating[m]:
+                    e, h = _launch_channel(frame, E, H, m, self.launch_offset)
+                else:
+                    e, h = np.zeros_like(E[m]), np.zeros_like(H[m])
                 sheets.append(_sheet_lift(op, axes, direction, sign, launches, e, h, rhs.size))
+        self.bank.frames.clear()
         if fields_only:
             return
+        if export_fields:
+            # Export every anchor, using the very same solves and verification.
+            self.field_port = copy(self)
+            del self.field_samples
+            measured = np.searchsorted(self.tracking_frequencies, freq)
+            self.diagnostics = [self.diagnostics[i] for i in measured]
+            if checks:
+                self.checks = [self.checks[i] for i in measured]
         self.beta, self.impedance, self.overlap, self.power_valid = (
             np.asarray(x).T for x in (beta, impedance, overlap, valid)
         )
         self.line_impedance = np.asarray(line_impedances).T
-        basis, coeff = _factor_rows(rows)
+        self.cross_power = np.asarray(cross_power)
+        self.propagating = np.asarray(propagating).T
+        basis, coeff, _ = _factor_rows(rows)
         self.coeff = coeff.reshape(len(freq), len(selection), 2, -1)
         self.projection = _Projection(backend, state, basis, iterations)
         self.lifts = []
         if sheets:
-            basis, coeff = _factor_rows(sheets)
+            basis, coeff, self.drive_factor = _factor_rows(sheets)
             self.time = dt * np.arange(iterations)
-            samples = base_samples(self.drives, band, dt, iterations, waveforms)
             if any(d.plot_waveform for d in self.drives):
                 self.plot_samples = samples
-            signals = _drive_signals(samples, dt, frequencies, coeff, self.drives)
+            if len(self.drives) > 1:
+                self.drive_profiles = samples, coeff
+            signals = _drive_signals(samples, dt, self.tracking_frequencies, coeff, self.drives)
             for row, drive_samples in zip(basis, signals):
                 self.lifts.append((_lift(backend, rhs, row), drive_samples))
 
@@ -708,6 +683,7 @@ class VectorPort:
 
     def write_diagnostics(self, group):
         write_verification(group, self)
+        self.bank.write(group)
         group.attrs.update(
             CrossSectionFEMOrder=self.element_order,
             CrossSectionModeSolver=self.mode_solver,

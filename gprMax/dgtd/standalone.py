@@ -201,7 +201,8 @@ def _advance(backend, op, medium, children, pml, h5):
 
     waveforms = {wave.ID: wave for wave in medium.waveforms}
     ports = NativePorts(
-        children, op, backend, state, rhs, dt, steps, waveforms, integration_dt=h, layout=layout
+        children, op, backend, state, rhs, dt, steps, waveforms, integration_dt=h, layout=layout,
+        output_prefix=getattr(medium, "modal_output_prefix", None),
     )
     absorber_nodes = ports.assert_outside_pml(op, pml.node_ids)
     dipoles = point_sources(op, children, waveforms, h)
@@ -542,9 +543,6 @@ def _prepare(spec, materials, children, *, cached_mesh=None, targets=None, pilot
             export=config.sim_config.geometry_only,
             targets=targets,
         )
-        from .virtual_guide import attach_virtual_guides
-
-        attach_virtual_guides(mesh, spec, children)
     else:
         from .bulk import register_axes
 
@@ -552,6 +550,11 @@ def _prepare(spec, materials, children, *, cached_mesh=None, targets=None, pilot
     from . import symmetry
 
     mesh, planes = symmetry.prepare(mesh, spec, children)
+    if cached_mesh is None:
+        from .virtual_guide import attach_virtual_guides
+
+        # Extrude the resolved physical sidewalls, including magnetic cuts.
+        attach_virtual_guides(mesh, spec, children)
     op = DGOperator(
         mesh,
         spec,
@@ -780,14 +783,14 @@ def run_domain(scene, model_config, cached_mesh=None, *, mpi_comm=None):
             obj.build(medium)
     children = case_objects(children, medium, None, config.sim_config.current_model)
     op.prepare_walls(plan.dt, RK_C)
-    from .mode_output import export_port_fields
-
     medium.modal_output_prefix = model_config.output_file_path
-    export_port_fields(
-        children, op, medium.dt, model_config.output_file_path,
-        preview=(medium.iterations, {w.ID: w for w in medium.waveforms})
-        if config.sim_config.geometry_only else None,
-    )
+    if config.sim_config.geometry_only:
+        from .mode_output import export_port_fields
+
+        export_port_fields(
+            children, op, medium.dt, model_config.output_file_path,
+            preview=(medium.iterations, {w.ID: w for w in medium.waveforms}),
+        )
     path = Path(model_config.output_file_path_ext)
     path.parent.mkdir(parents=True, exist_ok=True)
     mesh_output = MeshOutput(

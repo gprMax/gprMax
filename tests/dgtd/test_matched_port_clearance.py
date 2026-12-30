@@ -174,3 +174,30 @@ def test_matched_line_sees_device_and_isolates_physical_rear(tmp_path):
         transmission = abs(exit_port["S21"][0])
         assert reflection > 0.05 and transmission > 0.9
         assert reflection**2 + transmission**2 == pytest.approx(1, abs=0.01)
+
+
+@pytest.mark.parametrize("matched", [False, True])
+@pytest.mark.parametrize("direction", ["+", "-"])
+def test_magnetic_half_wr90_has_full_width_te10(tmp_path, matched, direction):
+    """The TE10 centre plane is magnetic on the physical and extruded sides."""
+    a, b, length = 0.02286, 0.01016, 0.012
+    z = (0 if direction == "+" else length) if matched else length / 2
+    domain = g.DGTDDomain((a / 2, b, length))
+    domain.add(g.DGTDMesh(max_frequency=10e9, geometry_order=1, max_size=0.004))
+    domain.add(g.SymmetryBoundary(face="xmax", type="pmc"))
+    domain.add(g.EigenmodeBand(id="band", fmin=9e9, fmax=10e9, points=3))
+    domain.add(g.EigenmodePort(
+        port=1, modes=1, direction=direction, p1=(0, 0, z), p2=(a / 2, b, z),
+        matched=matched, verification="full",
+    ))
+    domain.add(g.EigenmodeFieldOutput(filename="cut", ports=(1,)))
+    scene = g.Scene()
+    scene.add(g.OMPThreads(1))
+    scene.add(g.TimeWindow(iterations=2))
+    scene.add(domain)
+    g.run(scenes=[scene], outputfile=tmp_path / "guide", geometry_only=True, log_level=40)
+    with h5py.File(tmp_path / "cut.modes.h5") as output:
+        port = output["ports/1"]
+        expected = np.sqrt((2 * np.pi * port["frequencies"][:] / c) ** 2 - (np.pi / a) ** 2)
+        np.testing.assert_allclose(port["beta_rad_per_m"][:, 0], expected, rtol=2e-4)
+        assert port["power_wave_valid"][:].all()

@@ -51,12 +51,16 @@ def _write(path, ports):
                     group["sample_coordinates"] = triangle.basis(bary) @ port.field_geometry
                 freq, beta, overlap, power, e, mag = map(np.asarray, zip(*port.field_samples))
                 group["frequencies"], group["mode_indices"] = freq, port.indices
+                group["frequencies"].attrs["Units"] = "Hz"
                 group["beta_rad_per_m"], group["neff"] = beta, beta * c / (2 * np.pi * freq[:, None])
                 group["tracking_overlap"], group["power_wave_valid"] = overlap, power
                 for prefix, family in (("E", e), ("H", mag)):
                     for j, label in enumerate("xyz"):
-                        group.create_dataset(
+                        values = group.create_dataset(
                             f"fields/{prefix}{label}/values", data=family[..., j], compression="gzip", shuffle=True
+                        )
+                        values.attrs.update(
+                            AxisOrder="anchor,mode,triangle,node", Units="V/m" if prefix == "E" else "A/m"
                         )
         tmp.replace(path)
     finally:
@@ -99,7 +103,7 @@ def _plot(prefix, port):
         plt.close(fig)
 
 
-def export_port_fields(objects, op, dt, output_prefix, *, preview=None):
+def export_port_fields(objects, op, dt, output_prefix, *, preview=None, prepared=None):
     """Prepare only the requested bases; also works before state allocation."""
     requests = [o for o in objects if type(o).__name__ == "EigenmodeFieldOutput"]
     ports = {o.kwargs["port"]: o for o in objects if type(o).__name__ == "EigenmodePort"}
@@ -118,16 +122,18 @@ def export_port_fields(objects, op, dt, output_prefix, *, preview=None):
     bands = [o for o in objects if type(o).__name__ == "EigenmodeBand"]
     if len(bands) != 1:
         raise ValueError("Numerical port field output requires one EigenmodeBand")
-    band = _band(bands[0], dt)
-    solved = {}
+    solved = {} if prepared is None else prepared
     prefix = Path(output_prefix)
     prefix.parent.mkdir(parents=True, exist_ok=True)
     from .port_modes import port_context
 
-    with port_context(ports[index] for index in selected):
-        for index in sorted(selected):
-            obj = ports[index]
-            solved[index] = VectorPort(obj, None, band, op, None, None, None, dt, 0, {}, fields_only=True)
+    if prepared is None:
+        band = _band(bands[0], dt)
+        with port_context(ports[index] for index in selected):
+            for index in sorted(selected):
+                solved[index] = VectorPort(
+                    ports[index], None, band, op, None, None, None, dt, 0, {}, fields_only=True
+                )
     for request in requests:
         _write(prefix.parent / (request.filename + ".modes.h5"), [solved[i] for i in (request.ports or sorted(ports))])
     for number in sorted(plotting):

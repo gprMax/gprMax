@@ -129,15 +129,18 @@ def _note_options(report, objects, dg, spacing=None, prefix="", *, axis=None, dt
             manual = opts.get("degenerate") is not None
             tracking = str(opts.get("tracking", "legacy" if manual and not dg else "auto")).lower()
             report.record(name + ".tracking", tracking, automatic="tracking" not in opts)
-            if not dg and tracking == "auto":
+            if tracking == "auto":
                 from .eigenmode_config import EigenmodeTrackingConfig
 
-                if manual:
+                if manual and not dg:
                     report.ignore(name + ".degenerate (automatic tracking selects groups)")
                 raw = opts.get("tracking_config")
                 config = EigenmodeTrackingConfig.from_value(raw)
-                report.record(name + ".midpoint_refinement", config.midpoint_refinement,
-                              automatic=raw is None or (hasattr(raw, "items") and "midpoint_refinement" not in raw))
+                for key in ("tracking_overlap", "midpoint_tolerance", "midpoint_refinement"):
+                    report.record(
+                        name + "." + key, getattr(config, key),
+                        automatic=raw is None or (hasattr(raw, "items") and key not in raw),
+                    )
             if obj.matched:
                 guide = obj.matched
                 requested = opts.get("matched")
@@ -211,8 +214,7 @@ def _note_tracking(report, opts, prefix, axis):
     defaults = EigenmodeTrackingConfig()
     unused = []
     if axis is not None:
-        unused.extend(("assignment_margin", "unmatched_cost", "cluster_gap", "subspace_margin",
-                       "midpoint_tolerance", "midpoint_refinement"))
+        unused.extend(("cluster_gap", "subspace_margin"))
     if opts.get("verification", "fast") != "full" and not opts.get("open_aperture"):
         unused.extend(("verification_overlap", "edge_fraction_max", "beta_drift_tolerance"))
     for key in unused:

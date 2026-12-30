@@ -172,3 +172,27 @@ def test_planar_transient_superposition(tmp_path, mixed_cuda, request):
             assert np.linalg.norm(ab - a - b) / np.linalg.norm(ab) < 5e-5
         else:
             np.testing.assert_allclose(ab, a + b, atol=1e-11 * abs(ab).max(), rtol=1e-10)
+
+
+def test_antenna_power_only_counts_driven_physical_channels(tmp_path):
+    from gprMax.dgtd.native_ntff import _port_power
+
+    with h5py.File(tmp_path / "power.h5", "w") as h5:
+        port = h5.create_group("eigenmode_ports/port1")
+        port.attrs.update(IsSource=True, ModeIndices=[1, 2], ExcitationModes=[1])
+        port["frequency"] = [1e9, 2e9, 3e9]
+        port["incident"] = [[1.0] * 3, [0.5] * 3]
+        port["outgoing"] = np.zeros((2, 3))
+        port["power_matrix"] = port["electric_cross_power_matrix"] = np.tile(np.eye(2), (3, 1, 1))
+        port["power_basis_valid"] = [[True] * 3, [False, True, True]]
+        port["power_wave_valid"] = [[True] * 3, [False, True, False]]
+        port["power_matrix_valid"] = [True] * 3
+        port["coefficient_valid"] = port["incident_valid"] = np.ones((2, 3), bool)
+        association = g.NTFFAntennaPorts(transform_id="test", port_ids=("port1",))
+        bins = np.nextafter(port["frequency"][:], np.inf)
+        inc, accepted, valid = _port_power(h5, association, bins)
+        np.testing.assert_array_equal(valid, [True, True, False])
+        np.testing.assert_allclose(inc[:2], 1)
+        np.testing.assert_allclose(accepted[:2], [1, 1.25])
+        with pytest.raises(ValueError, match="modal band"):
+            _port_power(h5, association, [1.01e9])

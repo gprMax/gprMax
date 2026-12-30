@@ -288,6 +288,27 @@ def _format_anchor_suggestion(low: float, high: float) -> str:
     return ', '.join(f'{value:.12g}' for value in anchors)
 
 
+def subdivide_passband(frequencies, fmin, fmax):
+    """Limit 2 (b - a) / (b + a) to 0.10, with at most eight pieces per gap."""
+    f = np.asarray(frequencies)
+    band = f[(f >= fmin) & (f <= fmax)]
+    extra = []
+    for a, b in zip(band, band[1:]):
+        count = min(8, int(np.ceil(np.log(b / a) / np.log(1.05 / 0.95))))
+        if count > 1:
+            extra.extend(np.geomspace(a, b, count + 1)[1:-1])
+    return np.union1d(f, extra)
+
+
+def midpoint_limits(frequencies, tolerance, fmin, fmax):
+    """Spend more of the solve budget in the measurement band than on guards."""
+    f = np.asarray(frequencies, dtype=float)
+    limits = np.full(len(f) - 1, tolerance, dtype=float)
+    if fmin is not None and fmax is not None:
+        limits[(f[1:] <= fmin) | (f[:-1] >= fmax)] *= 10
+    return limits
+
+
 def automatic_anchor_frequencies(
     support_low: float,
     support_high: float,
@@ -311,17 +332,7 @@ def automatic_anchor_frequencies(
     )
     combined = np.unique(np.concatenate((generated, landmarks)))
     if refine_passband:
-        # Sample broad intervals before testing their midpoints. Limit the
-        # initial subdivision for extremely wide bands and leave the source
-        # spectrum outside the passband on the original guard grid.
-        extra = []
-        band = combined[(combined >= fmin) & (combined <= fmax)]
-        # 2 (b - a) / (b + a) <= 0.10 for consecutive frequencies.
-        for a, b in zip(band, band[1:]):
-            count = min(8, int(np.ceil(np.log(b / a) / np.log(1.05 / 0.95))))
-            if count > 1:
-                extra.extend(np.geomspace(a, b, count + 1)[1:-1])
-        combined = np.union1d(combined, extra)
+        combined = subdivide_passband(combined, fmin, fmax)
     return tuple(float(value) for value in combined)
 
 

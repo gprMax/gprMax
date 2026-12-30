@@ -4,11 +4,11 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy import linalg, sparse
-from scipy.optimize import linear_sum_assignment
 
 from gprMax.eigenmode_tracking import field_products
 from gprMax.impedance_surfaces import SurfaceImpedanceModel
 
+from .modal_refinement import assign_profiles, tracking_vectors
 from .reference import Simplex
 from .traces2d import line_derivative, line_rule
 
@@ -28,6 +28,15 @@ class LineModeFrame:
     symmetry: str
     mesh_symmetry: str
     mirror_parity: np.ndarray
+    propagating: np.ndarray
+    normal: np.ndarray
+    tm: bool
+
+    def physical_fields(self):
+        """Complete line profiles before the common global-axis orientation."""
+        if self.tm:
+            return self.electric[..., None], np.stack((self.magnetic, self.normal), axis=-1)
+        return np.stack((self.electric, -self.normal), axis=-1), self.magnetic[..., None]
 
     def propagation(self, distance):
         return np.diag(np.exp(-1j * self.beta * distance))
@@ -188,14 +197,7 @@ class LineApertureFEM:
         center = 1.03 * target + 0.01 + 0.5j * (loss.min() + loss.max())
         return center, 0.5 * np.ptp(loss)
 
-    def solve(self, frequency, count, residual_tolerance=1e-7, *, mode_solver="cpu"):
-        """Solve for beta at a fixed frequency, with exp(+i omega t - i beta n)."""
-        if mode_solver not in ("cpu", "cuda", "metal"):
-            raise ValueError("mode_solver must be 'cpu', 'cuda' or 'metal'")
-        if count < 1 or count > len(self.free):
-            raise ValueError("Refine the line aperture for the requested mode count")
-        if not np.isfinite(frequency) or frequency <= 0:
-            raise ValueError("The line FEM frequency must be finite and positive")
+    def _pencil(self, frequency, mode_solver):
         omega = 2 * np.pi * frequency
         coefficients = self._coefficients(frequency)
         group, mesh_group = self._symmetries(coefficients)
@@ -229,6 +231,52 @@ class LineApertureFEM:
                 load = -1j * omega * (1 / z if self.tm else z)
                 a[index, index] += load
                 loads[index] = load
+        return a, b, coefficients, loads, group, mesh_group
+
+    def longitudinal(self, scalar, frequency):
+        """Normal field from the mapped line derivative, before face orientation."""
+        dx = (self.edges - self.edges[:, :1]) @ line_derivative(self.geometry, self.ref.nodes).T
+        grad = (scalar @ line_derivative(self.ref, self.ref.nodes).T) / dx
+        inverse = self._coefficients(frequency)[:, 1]
+        return 1j * grad * inverse[None, :, None] / (2 * np.pi * frequency)
+
+    def midpoint_residual(self, low, high, modes):
+        """Apply the scalar pencil and both reconstructed Maxwell components."""
+        from .modal_refinement import relative_error
+
+        hz = (low.frequency + high.frequency) / 2
+        beta = (low.beta[modes] / low.frequency + high.beta[modes] / high.frequency) * (hz / 2)
+        a, b, coefficients, *_ = self._pencil(hz, "cpu")
+        e = (low.electric[modes] + high.electric[modes]) / 2
+        h = (low.magnetic[modes] + high.magnetic[modes]) / 2
+        scalar, companion = (e, -h) if self.tm else (h, e)
+        # The scalar is continuous at the shared vertices of adjacent line elements.
+        dofs = np.empty((len(modes), self.ndof), complex)
+        dofs[:, self.nodes] = scalar
+        u = dofs[:, self.free].T
+        residual = relative_error(a @ u, (b @ u) * beta**2)
+        expected = scalar * (beta[:, None] / (2 * np.pi * hz) * coefficients[:, 2])[:, :, None]
+
+        axial = (low.normal[modes] + high.normal[modes]) / 2
+        fields = np.stack((companion, axial)).reshape(2, len(modes), -1)
+        trial = np.stack((expected, self.longitudinal(scalar, hz))).reshape(fields.shape)
+        defect = relative_error(
+            fields.transpose(0, 2, 1).reshape(-1, len(modes)),
+            trial.transpose(0, 2, 1).reshape(-1, len(modes)),
+        )
+        return np.maximum(residual, defect).max()
+
+    def solve(self, frequency, count, residual_tolerance=1e-7, *, mode_solver="cpu"):
+        """Solve for beta at a fixed frequency, with exp(+i omega t - i beta n)."""
+        if mode_solver not in ("cpu", "cuda", "metal"):
+            raise ValueError("mode_solver must be 'cpu', 'cuda' or 'metal'")
+        if count < 1 or count > len(self.free):
+            raise ValueError("Refine the line aperture for the requested mode count")
+        if not np.isfinite(frequency) or frequency <= 0:
+            raise ValueError("The line FEM frequency must be finite and positive")
+        omega = 2 * np.pi * frequency
+        a, b, coefficients, loads, group, mesh_group = self._pencil(frequency, mode_solver)
+        transverse = coefficients[:, 2]
         if mode_solver in ("cuda", "metal"):
             from .port_modes import port_solver
 
@@ -301,35 +349,39 @@ class LineApertureFEM:
             group,
             mesh_group,
             parity,
+            propagating,
+            self.longitudinal(e if self.tm else h, frequency),
+            self.tm,
         )
 
-    def track(self, previous, current, *, mode_solver="cpu"):
-        """Associate scalar profiles by physical overlap and align their complex phase."""
-        a, b = ((f.electric if self.tm else f.magnetic) for f in (previous, current))
-        if mode_solver in ("cuda", "metal"):
-            weighted = np.einsum("eqr,ner->neq", self.mass, b)
-            dot = field_products(
-                a.reshape(len(a), -1).T, weighted.reshape(len(b), -1).T, mode_solver
-            )
-        else:
-            dot = np.einsum("meq,eqr,ner->mn", a.conj(), self.mass, b)
-        norms = [np.einsum("meq,eqr,mer->m", u.conj(), self.mass, u).real for u in (a, b)]
-        overlap = abs(dot) / np.sqrt(norms[0][:, None] * norms[1])
+    def _tracking_vectors(self, frame):
+        e, h = frame.physical_fields()
+        weight = np.linalg.cholesky(self.mass).swapaxes(-1, -2)
+        return tracking_vectors(weight @ e, weight @ h)
+
+    def track(self, previous, current, *, mode_solver="cpu", config=None):
+        """Associate line modes by full field overlap and align their complex phase."""
+        dot = field_products(self._tracking_vectors(previous), self._tracking_vectors(current), mode_solver)
+        overlap = abs(dot) ** 2
         if previous.symmetry == current.symmetry == "Cs":
             overlap[previous.mirror_parity[:, None] != current.mirror_parity] = 0
-        rows, order = linear_sum_assignment(-overlap)
+        order, score = assign_profiles(overlap, config, previous, current)
+        rows = np.arange(len(order))
         phase = np.exp(-1j * np.angle(dot[rows, order]))
         for name in (
             "beta",
             "electric",
             "magnetic",
+            "normal",
             "residual",
             "impedance",
             "power_valid",
+            "propagating",
             "mirror_parity",
         ):
             setattr(current, name, getattr(current, name)[order])
         current.electric *= phase[:, None, None]
         current.magnetic *= phase[:, None, None]
-        current.overlap = overlap[rows, order]
+        current.normal *= phase[:, None, None]
+        current.overlap = score
         return current

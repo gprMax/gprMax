@@ -1,5 +1,6 @@
 """Travelling-wave measurement and launch on finite-element line apertures."""
 
+from copy import copy
 from pathlib import Path
 
 import h5py
@@ -11,6 +12,7 @@ from gprMax.eigenmode_config import EigenmodeTrackingConfig
 from .geometry import quadrature
 from .line_modes import LineApertureFEM, rim_keys
 from .modal_drives import base_samples, drive_signals, group_drives, plot_drives
+from .modal_refinement import ModalBank
 from .modal_results import write_modal_results
 from .native_ports import _band, _row, mode_indices
 from .plane_wave import PLANE_WAVES
@@ -21,7 +23,7 @@ from .port_verification import (
     verify_frame,
     write_verification,
 )
-from .traces2d import LineDFT, LineTrace, line_derivative, port_line
+from .traces2d import LineDFT, LineTrace, port_line
 from .vector_modes import port_order
 from .vector_port import _factor_rows
 from .voltage2d import VoltageTerminals
@@ -132,18 +134,10 @@ def _reciprocal_rows(trace, frame, transfer, mass, selection):
     return np.stack((_profiles(trace, v, empty), _profiles(trace, empty, i)), axis=1)
 
 
-def _solve_band(fem, options, band, ntrack, check_solves=0):
-    frequencies = np.asarray(band.dft_frequencies)
-    extra = options.get("anchors", "auto")
-    if isinstance(extra, str):
-        if extra != "auto":
-            raise ValueError("DGTD port anchors must be auto or frequencies within the band")
-        extra = []
-    extra = np.atleast_1d(extra).astype(float)
-    if not np.isfinite(extra).all() or np.any((extra < band.fmin) | (extra > band.fmax)):
-        raise ValueError("2D port anchors must lie in the measurement band")
+def _solve_band(fem, options, band, selection, checks):
     config = EigenmodeTrackingConfig.from_value(options.get("tracking_config"))
     mode_solver = options.get("mode_solver", "cpu")
+    ntrack = selection[-1] + 1
     count = min(ntrack + config.extra_candidates, len(fem.free))
     if mode_solver in ("cuda", "metal"):
         from .port_modes import mode_capacity
@@ -151,37 +145,13 @@ def _solve_band(fem, options, band, ntrack, check_solves=0):
         count = min(count, mode_capacity(len(fem.free)))
     if count < ntrack:
         raise ValueError("Refine the line aperture to resolve the requested mode count")
-    requested = np.union1d(frequencies, extra)
-    budget = (
-        config.max_solves
-        if options.get("tracking_config")
-        else max(len(requested) + check_solves, config.max_solves)
-    ) - check_solves
-    solved = {}
 
-    def solve(f, previous, depth=0):
-        nonlocal budget
-        budget -= 1
-        if budget < 0:
-            raise ValueError("2D DGTD port exceeded tracking_config.max_solves")
-        frame = fem.solve(f, count, config.residual_tolerance, mode_solver=mode_solver)
-        if previous is not None:
-            frame = fem.track(previous, frame, mode_solver=mode_solver)
-            if frame.overlap[:ntrack].min() < config.tracking_overlap:
-                if (
-                    depth >= config.max_depth
-                    or f - previous.frequency < f * config.min_relative_step
-                ):
-                    raise ValueError(f"Line mode tracking lost overlap at {f:g} Hz")
-                mid = solve((previous.frequency + f) / 2, previous, depth + 1)
-                return solve(f, mid, depth + 1)
-        solved[f] = frame
-        return frame
+    def align(frame, previous):
+        if previous is None:
+            return frame
+        return fem.track(previous, frame, mode_solver=mode_solver, config=config)
 
-    previous = None
-    for frequency in requested:
-        previous = solve(frequency, previous)
-    return solved
+    return ModalBank(fem, options, band, selection, count, align, checks)
 
 
 class LinePort:
@@ -190,7 +160,7 @@ class LinePort:
     mode_name = "line_FEM"
     line_impedance = np.nan
 
-    def __init__(self, op, obj, drives, band, waveforms, dt, steps, *, fields_only):
+    def __init__(self, op, obj, drives, band, waveforms, dt, steps, *, fields_only, export_fields=False):
         p = obj.kwargs
         self.number, self.direction = int(p["port"]), p["direction"]
         self.corners = np.asarray([p["p1"], p["p2"]], float)
@@ -200,7 +170,8 @@ class LinePort:
         if not np.isfinite(self.launch_offset) or self.launch_offset < 0:
             raise ValueError("2D DGTD port launch_offset must be finite and nonnegative")
         self.pml_thickness = 0.0
-        self.band, self.dt = band, dt
+        self.band = band = copy(band)
+        self.dt = dt
         self.virtual_guide = guide = op.virtual_guides.get(self.number)
         a, b, sign = port_line(obj, op.mode)
         self.trace = trace = LineTrace(op, a, b, sign, guide=guide)
@@ -243,14 +214,22 @@ class LinePort:
                 if not np.array_equal(trial.cells[0, crop], trace.cells[0]):
                     raise ValueError("Open DG aperture verification requires nested conformal cuts")
                 checks.append(VerificationMesh(name, _line_fem(trial, p), crop=crop, edge=[0, -1]))
-        solved = _solve_band(fem, p, band, self.indices[-1], len(checks) * len(self.frequencies))
+        need_samples = drives and (not fields_only or any(d.plot_waveform for d in drives))
+        if need_samples:
+            samples = base_samples(drives, band, dt, steps, waveforms)
+        self.bank = _solve_band(fem, p, band, selection, len(checks))
+        if need_samples:
+            self.bank.check_drives(drives, band)
+        solved = self.bank.frames
+        if fields_only:
+            self.frequencies = self.bank.frequencies
         self.checks = []
         if checks:
             config = EigenmodeTrackingConfig.from_value(p.get("tracking_config"))
-            for frequency in self.frequencies:
-                frame = solved[frequency]
+            for frequency, frame in solved.items():
                 info = verify_frame(checks, frame, config, selection, self.mode_solver, edge)
-                self.checks.append(info)
+                if export_fields or fields_only or frequency in self.frequencies:
+                    self.checks.append(info)
                 frame.power_valid[selection] &= info["passed"]
         # In TE the signed tangent reverses with the port normal. Choose
         # consistent global electric polarity at opposite ends of a guide.
@@ -258,21 +237,33 @@ class LinePort:
             for frame in solved.values():
                 frame.electric *= -1
                 frame.magnetic *= -1
-        self.tracking_frequencies = np.array(list(solved))
-        self.frames = [solved[f] for f in self.frequencies]
-        self.beta, self.impedance, self.overlap, self.power_valid = (
-            np.array([getattr(frame, key)[selection] for frame in self.frames]).T
-            for key in ("beta", "impedance", "overlap", "power_valid")
-        )
+                frame.normal *= -1
+        self.tracking_frequencies = self.bank.frequencies
+        if export_fields and not fields_only:
+            self.field_port = copy(self)
+            self.field_port._select(solved, self.tracking_frequencies)
+            if checks:
+                measured = np.searchsorted(self.tracking_frequencies, self.frequencies)
+                self.checks = [self.checks[i] for i in measured]
+        self._select(solved, self.frequencies)
+        self.propagating = np.array([frame.propagating[selection] for frame in self.frames]).T
+        sign = -1 if fem.tm else 1
+        self.cross_power = np.asarray([
+            0.5 * sign * np.einsum(
+                "meq,eqr,ner->nm", frame.electric[selection], fem.mass,
+                frame.magnetic[selection].conj(),
+            )
+            for frame in self.frames
+        ])
         self.drives = drives
         self.drive_signals = None
         self._forward_only = bool(drives) and self.launch_offset == 0
-        if drives and (not fields_only or any(d.plot_waveform for d in drives)):
-            samples = base_samples(drives, band, dt, steps, waveforms)
+        if need_samples:
             if any(d.plot_waveform for d in drives):
                 self.plot_samples = samples
             if not fields_only:
                 self._drive(launch, solved, samples)
+        solved.clear()
         # Sample just the reference edge nodes. Stream their DFT so that
         # storage does not grow with the total number of time steps.
         self.dft = LineDFT(trace.ids[1:] if self._forward_only else trace.ids, len(self.frames))
@@ -280,6 +271,14 @@ class LinePort:
         transfer = fem.ref.basis(bary)
         self.projection = np.asarray(
             [_reciprocal_rows(trace, frame, transfer, fem.mass, selection) for frame in self.frames]
+        )
+
+    def _select(self, solved, frequencies):
+        self.frequencies = frequencies
+        self.frames = [solved[f] for f in frequencies]
+        self.beta, self.impedance, self.overlap, self.power_valid = (
+            np.array([getattr(frame, key)[self.selection] for frame in self.frames]).T
+            for key in ("beta", "impedance", "overlap", "power_valid")
         )
 
     def _drive(self, launch, solved, samples):
@@ -293,10 +292,14 @@ class LinePort:
                     for field in (frame.electric, frame.magnetic)
                 )
                 values = matrix @ _profiles(launch, e, h).ravel()
+                if not frame.propagating[drive.mode - 1]:
+                    values.fill(0)
                 rows.append(_row(np.arange(len(dofs)), values, len(dofs)))
-        basis, coeff = _factor_rows(rows)
+        basis, coeff, self.drive_factor = _factor_rows(rows)
         self.dofs = dofs
         self.drive_basis = sparse.vstack(basis).toarray()
+        if len(self.drives) > 1:
+            self.drive_profiles = samples, coeff
         self.drive_signals = np.stack(
             list(drive_signals(samples, self.dt, self.tracking_frequencies, coeff, self.drives))
         )
@@ -337,6 +340,7 @@ class LinePort:
 
     def write_diagnostics(self, group):
         write_verification(group, self)
+        self.bank.write(group)
         unknowns = len(self.fem.free)
         algorithm = "dense"
         if self.mode_solver in ("cuda", "metal"):
@@ -424,7 +428,10 @@ class Ports2D:
                         )
                     self.modal.append(
                         LinePort(
-                            op, obj, channels, band, waveforms, dt, steps, fields_only=fields_only
+                            op, obj, channels, band, waveforms, dt, steps, fields_only=fields_only,
+                            export_fields=key in self.plots or any(
+                                not request.ports or key in request.ports for request in self.requests
+                            ),
                         )
                     )
 
@@ -457,7 +464,7 @@ class Ports2D:
 
     def export(self, prefix, *, region_id=None):
         """Export requested FEM fields and optional modal-field plots."""
-        ports = {port.number: port for port in self.modal}
+        ports = {port.number: getattr(port, "field_port", port) for port in self.modal}
         prefix = Path(prefix)
         self.output_prefix = (
             prefix if region_id is None else prefix.with_name(f"{prefix.name}_{region_id}")
@@ -502,21 +509,14 @@ def _xyz(trace, values):
 
 
 def _fields(port, frame):
-    """Reconstruct the longitudinal component from the scalar's mapped derivative."""
-    trace, fem = port.trace, port.fem
+    """Orient transverse and longitudinal components in global coordinates."""
+    trace = port.trace
     selection = port.selection
     e, h = frame.electric[selection], frame.magnetic[selection]
     n, t = _xyz(trace, trace.normal), _xyz(trace, trace.tangent)
     w = np.eye(3)[trace.op.axes[2]]
     tm = trace.op.tm
-    scalar = e if tm else h
-
-    dx = (fem.edges - fem.edges[:, :1]) @ line_derivative(fem.geometry, fem.ref.nodes).T
-    grad = (
-        trace.tangent[trace.transverse] * (scalar @ line_derivative(fem.ref, fem.ref.nodes).T) / dx
-    )
-    inverse = fem._coefficients(frame.frequency)[:, 1]
-    normal = 1j * grad * inverse[None, :, None] / (2 * np.pi * frame.frequency)
+    normal = trace.tangent[trace.transverse] * frame.normal[selection]
     if tm:
         return e[..., None] * w, h[..., None] * t + normal[..., None] * n
     return e[..., None] * t - normal[..., None] * n, h[..., None] * w
@@ -537,6 +537,7 @@ def _export(group, port):
         verification=port.verification,
     )
     group["mode_indices"], group["frequencies"] = port.indices, port.frequencies
+    group["frequencies"].attrs["Units"] = "Hz"
     group["beta_rad_per_m"] = port.beta.T
     group["neff"] = port.beta.T * c / (2 * np.pi * port.frequencies[:, None])
     group["tracking_overlap"], group["power_wave_valid"] = port.overlap.T, port.power_valid.T
@@ -547,11 +548,14 @@ def _export(group, port):
     fields = np.asarray([_fields(port, frame) for frame in port.frames])
     for j, family in enumerate("EH"):
         for i, axis in enumerate("xyz"):
-            group.create_dataset(
+            values = group.create_dataset(
                 f"fields/{family}{axis}/values",
                 data=fields[:, j, ..., i],
                 compression="gzip",
                 shuffle=True,
+            )
+            values.attrs.update(
+                AxisOrder="anchor,mode,edge,node", Units="V/m" if family == "E" else "A/m"
             )
 
 

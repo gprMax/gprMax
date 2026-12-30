@@ -253,7 +253,9 @@ def test_tracking_controls_match_default_and_manual_group_policies():
     with pytest.raises(ValueError, match="degenerate"):
         scene_for(g.Domain, port(degenerate=(1, 2), tracking="auto")).validate(strict=True)
     report = scene_for(g.DGTDDomain, port(tracking_config={"midpoint_refinement": False})).validate()
-    assert "EigenmodePort[1].tracking_config.midpoint_refinement" in report.ignored
+    assert report.settings["EigenmodePort[1].midpoint_refinement"] is False
+    assert report.defaults["EigenmodePort[1].midpoint_tolerance"] == 3e-4
+    assert "EigenmodePort[1].tracking_config.midpoint_refinement" not in report.ignored
 
 
 def test_no_spacing_uses_native_dg_defaults_and_names_units():

@@ -85,14 +85,12 @@ class DGGeometry:
 
         region = grid.dgtd_region
         prefix = config.get_model_config().output_file_path
-        export_port_fields(
-            region.runtime_children,
-            self.op,
-            grid.dt,
-            prefix.with_name(f"{prefix.name}_{region.id}"),
-            preview=(grid.iterations, {w.ID: w for w in grid.waveforms})
-            if config.sim_config.geometry_only else None,
-        )
+        self.modal_output_prefix = prefix.with_name(f"{prefix.name}_{region.id}")
+        if config.sim_config.geometry_only:
+            export_port_fields(
+                region.runtime_children, self.op, grid.dt, self.modal_output_prefix,
+                preview=(grid.iterations, {w.ID: w for w in grid.waveforms}),
+            )
 
     def __init__(self, grid, *, targets=None, pilot=None):
         spec = grid.dgtd
@@ -313,6 +311,7 @@ class DGTDRuntime:
                 integration_dt=self.dt,
                 network_models=getattr(grid, "rationalnetworkmodels", None),
                 verlet=True,
+                output_prefix=getattr(geometry, "modal_output_prefix", None),
             )
             self.ports.additional_drive |= external_drive
             absorber_nodes = self.ports.assert_outside_pml(op, ())

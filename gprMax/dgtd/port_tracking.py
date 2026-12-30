@@ -13,21 +13,31 @@ from gprMax.eigenmode_tracking import (
     normalize_polarizations,
 )
 
+from .modal_refinement import assign_profiles, tracking_vectors
 from .port_characters import channel_characters
 
 
-def _features(fem, electric):
+def _weighted(fem, electric):
     # Cholesky embeds the exact triangle L2 product into Euclidean coordinates.
     if fem.geometry is None:
         weighted = np.linalg.cholesky(fem.trace_mass).T @ electric
         weighted *= np.sqrt(2 * fem.area)[:, None, None]
     else:
         weighted = np.linalg.cholesky(fem.mass).swapaxes(-1, -2) @ electric
-    x = weighted.reshape(len(electric), -1).T
+    return weighted
+
+
+def _features(fem, electric):
+    x = _weighted(fem, electric).reshape(len(electric), -1).T
     return x / np.linalg.norm(x, axis=0)
 
 
-def _assign(previous, old, new, margin, threshold):
+def _tracking_vectors(fem, frame):
+    e, h = frame.physical_fields()
+    return tracking_vectors(_weighted(fem, e), _weighted(fem, h))
+
+
+def _assign(previous, old, new, margin, threshold, config=None, current=None):
     """Reserve persistent spans before assigning individual columns."""
     score = abs(old.conj().T @ new) ** 2
     perm = np.full(len(score), -1, int)
@@ -47,8 +57,11 @@ def _assign(previous, old, new, margin, threshold):
     ids = np.flatnonzero(perm < 0)
     available = np.array(sorted(remaining), dtype=int)
     if len(ids):
-        rows, cols = linear_sum_assignment(-score[np.ix_(ids, available)])
-        perm[ids[rows]] = available[cols]
+        cols, overlap = assign_profiles(
+            score[np.ix_(ids, available)], config, previous, current, ids, available
+        )
+        perm[ids] = available[cols]
+        score[ids, perm[ids]] = overlap
     return perm, score[np.arange(len(perm)), perm], spans
 
 
@@ -247,6 +260,7 @@ def track_modes(
     residual_tolerance=1e-7,
     subspace_margin=0.02,
     tracking_overlap=0.8,
+    config=None,
 ):
     """Select physical channels while retaining every native propagation constant."""
     count = len(frame.beta)
@@ -258,9 +272,9 @@ def track_modes(
     spans = {}
     frame.individual_overlap = np.ones(count)
     if previous is not None:
-        old = _features(fem, previous.electric)
+        old = _tracking_vectors(fem, previous)
         perm, frame.individual_overlap, spans = _assign(
-            previous, old, _features(fem, frame.electric), subspace_margin, tracking_overlap
+            previous, old, _tracking_vectors(fem, frame), subspace_margin, tracking_overlap, config, frame
         )
         frame.beta = frame.beta[perm]
         frame.residual = frame.residual[perm]
@@ -332,8 +346,12 @@ def track_modes(
     frame.transform = transform
     cols = np.eye(count)[:, perm] @ (transform / norms[:, None])
     frame.channel_residual, frame.divergence = _diagnostics(frame, cols)
+    if frame.electric_dofs is not None:
+        frame.electric_dofs = frame.electric_dofs @ cols
+    diagonal = np.diag(_flux(fem, frame.electric, frame.magnetic))
+    frame.propagating = diagonal.real > 1e-7 * abs(diagonal)
     if previous is not None:
-        new = _features(fem, frame.electric)
+        new = _tracking_vectors(fem, frame) if accepted else None
         frame.overlap = frame.individual_overlap.copy()
         for ids in accepted:
             before = _orthonormal(old[:, ids])

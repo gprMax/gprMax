@@ -260,8 +260,8 @@ def _coupled_guide(
     tmp_path, method, geometry_only, order, *, gpu=None, metal=None, pair=False, mode_solver="cpu"
 ):
     scene, region, guides = _guide_scene(method, order, pair, mode_solver)
+    region.add(g.EigenmodeFieldOutput(filename="feed", ports=(1,)))
     if geometry_only:
-        region.add(g.EigenmodeFieldOutput(filename="feed", ports=(1,)))
         g.run(
             scenes=[scene],
             geometry_only=True,
@@ -316,6 +316,13 @@ def _coupled_guide(
                 assert port.attrs["CrossSectionFEMOrder"] == order
                 assert port.attrs["CrossSectionModeSolver"] == mode_solver
                 assert port.attrs["IsSource"] == (i == number)
+                if i == 1:
+                    with h5py.File(tmp_path / "feed.modes.h5") as fields:
+                        basis = fields["ports/1"]
+                        np.testing.assert_array_equal(
+                            port["mode_tracking/final_frequencies"], basis["frequencies"]
+                        )
+                        assert port["mode_tracking"].attrs["NativeSolveCount"] == 1
             field = dg["rxs/rx1/Ey"][:]
             column = h["study/eigenmode_response/S_column"][:]
             assert np.max(abs(field)) > 0

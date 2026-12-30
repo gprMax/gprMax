@@ -5,7 +5,33 @@ from math import isfinite
 import numpy as np
 
 from ..convergence import TransientMonitor
+from .modal_drives import drive_signals
 from .rk4 import RK_C
+
+
+def launch_envelope(factor, signals):
+    """Norm of the applied spatial lift, invariant under a change of row basis."""
+    width = max(1, (1 << 18) // len(signals))
+    result = np.empty(len(signals[0]))
+    for start in range(0, len(result), width):
+        block = slice(start, start + width)
+        coefficients = np.stack([signal[block] for signal in signals])
+        result[block] = np.linalg.norm(factor @ coefficients, axis=0)
+    return result
+
+
+def modal_envelopes(port, signals, dt):
+    """Threshold each driven mode independently, even when they share lift rows."""
+    if len(port.drives) == 1:
+        yield launch_envelope(port.drive_factor, signals)
+        return
+    # Reconstruct only one drive at a time, and only for convergence runs.
+    # A small late input can disappear in the norm of the combined source.
+    samples, profiles = port.drive_profiles
+    for i, drive in enumerate(port.drives):
+        coeff = profiles[i :: len(port.drives)]
+        separate = list(drive_signals(samples, dt, port.tracking_frequencies, coeff, [drive]))
+        yield launch_envelope(port.drive_factor, separate)
 
 
 def _drive_end(ports, waves, times, tolerance, dipoles=(), *, ab_startup=None):
@@ -90,8 +116,10 @@ def _drive_end(ports, waves, times, tolerance, dipoles=(), *, ab_startup=None):
 
     end = 0.0
     for port in ports.modal:
-        for _, values in port.lifts:
-            end = max(end, last(port.time, values))
+        if port.lifts:
+            signals = [values for _, values in port.lifts]
+            for envelope in modal_envelopes(port, signals, ports.dt):
+                end = max(end, last(port.time, envelope))
     for port in ports.lumped:
         end = max(end, terminal_end(port))
     for port in ports.networks:
@@ -160,6 +188,13 @@ class ConvergenceMonitor(TransientMonitor):
         self.surfaces = list(ntff.monitors.values())
         self.modal = ports.modal
         self.lumped = ports.lumped
+        self.network_peaks = []
+        for port in ports.networks:
+            if port.model.allow_active:
+                raise ValueError("DGTD convergence requires passive network terminals")
+            size = len(port.poles) + int(bool(port.model.capacitance))
+            if size:
+                self.network_peaks.append((port, np.zeros(size)))
         self.traces = [p.voltage for p in ports.networks if p.output]
         self.traces.extend(p.record for p in ports.networks if p.output)
         if probes.projection is not None:
@@ -233,6 +268,29 @@ class ConvergenceMonitor(TransientMonitor):
         self.start = self.streak = 0
         self.history = []
         self.frequencies = monitored
+
+    def check(self, i, fields):
+        # Individual pole currents can cancel at the port while energy remains
+        # in the network. Check the small state vectors only at checkpoints.
+        for port, peak in self.network_peaks:
+            state = port.x
+            if hasattr(state, "get"):
+                pairs = state.get().reshape(-1, 2)[: len(port.poles)]
+                amplitude = np.hypot(pairs[:, 0], pairs[:, 1])
+            else:
+                amplitude = np.abs(state)
+            if port.model.capacitance:
+                port.voltage.project()
+                voltage = port.voltage.values
+                if hasattr(voltage, "get"):
+                    voltage = voltage.get()
+                amplitude = np.append(amplitude, abs(voltage[0] - port.source(i * self.dt)))
+            if not np.isfinite(amplitude).all():
+                raise FloatingPointError("Nonfinite DGTD network state during convergence check")
+            np.maximum(peak, amplitude, out=peak)
+            if np.any(amplitude > np.sqrt(self.spec.energy_tolerance) * peak):
+                self.eligible = max(self.eligible, i * self.dt)
+        return super().check(i, fields)
 
     def energy(self, fields):
         if self.device_energy:

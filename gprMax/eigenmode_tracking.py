@@ -228,15 +228,27 @@ def _assign_step(
         old_vectors[:, old_remaining], new_vectors[:, new_remaining], mode_solver
     )
     overlap = np.clip(abs(products) ** 2, 0.0, 1.0)
-    drift = abs(new_values[new_remaining][None, :] - prediction[old_remaining, None])
-    drift /= np.maximum(1.0, abs(old_values[old_remaining]))[:, None]
+    matched, scores[old_remaining] = assign_individual_modes(
+        overlap, old_values[old_remaining], new_values[new_remaining], prediction[old_remaining], config
+    )
+    kept = matched >= 0
+    result[old_remaining[kept]] = new_remaining[matched[kept]]
+    return result, scores
+
+
+def assign_individual_modes(overlap, old_values, new_values, prediction, config):
+    """Match squared E/H overlaps, abstaining on weak or ambiguous assignments."""
+    result = np.full(len(old_values), -1, dtype=int)
+    scores = np.zeros(len(old_values), dtype=float)
+    drift = abs(new_values[None, :] - prediction[:, None])
+    drift /= np.maximum(1.0, abs(old_values))[:, None]
     cost = 1.0 - overlap + 0.1 * np.minimum(drift**2, 4.0)
     cost[overlap < config.tracking_overlap] = 1e6
-    augmented = np.column_stack((cost, np.full((len(old_remaining), len(old_remaining)), config.unmatched_cost)))
+    augmented = np.column_stack((cost, np.full((len(old_values), len(old_values)), config.unmatched_cost)))
     rows, columns = linear_sum_assignment(augmented)
     best_total = float(augmented[rows, columns].sum())
     for row, column in zip(rows, columns):
-        if column >= len(new_remaining) or cost[row, column] >= config.unmatched_cost:
+        if column >= len(new_values) or cost[row, column] >= config.unmatched_cost:
             continue
         alternative = augmented.copy()
         alternative[row, column] = 1e6
@@ -244,9 +256,8 @@ def _assign_step(
         margin = float(alternative[alt_rows, alt_columns].sum() - best_total)
         if margin < config.assignment_margin:
             continue
-        old = old_remaining[row]
-        result[old] = new_remaining[column]
-        scores[old] = overlap[row, column]
+        result[row] = column
+        scores[row] = overlap[row, column]
     return result, scores
 
 
@@ -555,6 +566,7 @@ def track_solver_bank(owner, frequencies, solvers, mode_count):
         "group_assignment_policy": "projected_subgroups_v2",
         "subspace_recovery": recovery,
         "reference_anchor": int(centre),
+        "final_frequencies": np.asarray(frequencies, dtype=float),
         "candidate_indices": original_mapping,
         "overlaps": overlaps,
         "residuals": public_residuals,
@@ -1717,6 +1729,22 @@ def _polarize_resolved_pairs(owner, grid, solvers, modes, electric, magnetic, re
     owner.polarization_diagnostics = records
 
 
+def write_anchor_diagnostics(root, config, requested, adaptive, final, residuals=None, tolerances=None):
+    """Common frequency axes and interpolation checks for Yee and DG mode files."""
+    for name, values in (
+        ("requested_frequencies", requested),
+        ("adaptive_frequencies", adaptive),
+        ("final_frequencies", final),
+    ):
+        root.create_dataset(name, data=np.asarray(values, dtype=float)).attrs["Units"] = "Hz"
+    if residuals is not None:
+        root["midpoint_residuals"] = residuals
+        if tolerances is not None:
+            root["midpoint_tolerances"] = tolerances
+        root.attrs["MidpointResidualTolerance"] = config.midpoint_tolerance
+        root.attrs["MidpointRefinementEnabled"] = config.midpoint_refinement
+
+
 def write_diagnostics(group, owner):
     if getattr(owner, 'polarization_diagnostics', None):
         root = group.create_group('polarization_subspaces')
@@ -1844,18 +1872,14 @@ def write_diagnostics(group, owner):
             "field_residuals", diagnostics["residuals"]
         )
         root["numerical_valid"] = diagnostics["numerical_valid"].astype(np.uint8)
-        root["requested_frequencies"] = diagnostics.get(
-            "requested_frequencies", np.empty(0, dtype=float)
+        write_anchor_diagnostics(
+            root, owner.tracking_config,
+            diagnostics.get("requested_frequencies", ()),
+            diagnostics.get("adaptive_frequencies", ()),
+            diagnostics.get("final_frequencies", ()),
+            diagnostics.get("midpoint_residuals"),
+            diagnostics.get("midpoint_tolerances"),
         )
-        root["adaptive_frequencies"] = diagnostics.get(
-            "adaptive_frequencies", np.empty(0, dtype=float)
-        )
-        if "midpoint_residuals" in diagnostics:
-            root["midpoint_residuals"] = diagnostics["midpoint_residuals"]
-            if "midpoint_tolerances" in diagnostics:
-                root["midpoint_tolerances"] = diagnostics["midpoint_tolerances"]
-            root.attrs["MidpointResidualTolerance"] = owner.tracking_config.midpoint_tolerance
-            root.attrs["MidpointRefinementEnabled"] = owner.tracking_config.midpoint_refinement
         unresolved = diagnostics.get("unresolved_intervals", ())
         root["unresolved_interval_lower_frequency"] = np.asarray(
             [np.nan if item[0] is None else item[0] for item in unresolved], dtype=float

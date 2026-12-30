@@ -141,7 +141,13 @@ def test_modal_antenna_power_counts_external_drives(tmp_path):
             group = output.create_group("eigenmode_ports/" + name)
             group.attrs["IsSource"] = driven
             group["frequency"] = frequencies
-            group["power_wave_valid"] = np.array([[True, True]])
+            group.attrs["ModeIndices"] = [1]
+            if driven:
+                group.attrs["ExcitationModes"] = [1]
+            for key in ("power_wave_valid", "coefficient_valid", "power_basis_valid"):
+                group[key] = [[True, True]]
+            group["power_matrix_valid"] = [True, True]
+            group["power_matrix"] = group["electric_cross_power_matrix"] = np.ones((2, 1, 1))
             group["incident_valid"] = np.array([[False, True]])
             group["incident"] = [[2.0, 2.0]] if driven else [[0.25, 0.25]]
             group["outgoing"] = [[1.0, 1.0]] if driven else [[0.5, 0.5]]

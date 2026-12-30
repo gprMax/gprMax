@@ -395,6 +395,8 @@ class _SurfaceDFT(_SurfaceTrace):
 
 def _port_power(root, association, frequencies, *, floor_db=-40.0):
     """Incident and accepted spectral power at the same reference planes as S."""
+    from gprMax.ports import frequency_subset_indices, modal_port_power
+
     incident, accepted = [], []
     valid = np.ones(len(frequencies), dtype=bool)
     for identifier in association.port_ids:
@@ -414,40 +416,36 @@ def _port_power(root, association, frequencies, *, floor_db=-40.0):
         port = root[paths[0]]
         if "incident" in port:
             band = port["frequency"][:]
-            indices = np.searchsorted(band, frequencies)
-            if np.any(indices >= len(band)) or not np.allclose(
-                band[indices], frequencies, rtol=1e-12, atol=0
-            ):
+            try:
+                indices = frequency_subset_indices(band, frequencies)
+            except ValueError as exc:
                 raise ValueError(
                     "DGTD antenna frequencies must be present in every associated modal band"
-                )
-            a, b = port["incident"][:][:, indices], port["outgoing"][:][:, indices]
-            inc = np.sum(np.abs(a) ** 2, axis=0)
-            acc = inc - np.sum(np.abs(b) ** 2, axis=0)
-            valid &= port["power_wave_valid"][:][:, indices].all(axis=0)
-            if port.attrs.get("IsSource", False):
-                # Use the incident spectrum over the full excitation band. An
-                # NTFF request can be a single bin at a source-spectrum zero.
-                if "incident_valid" in port:
-                    modes = np.asarray(port.attrs.get("ModeIndices", [1]))
-                    driven = np.isin(modes, port.attrs.get("ExcitationModes", modes))
-                    valid &= (
-                        port["incident_valid"][:]
-                        .reshape(-1, len(band))[driven][:, indices]
-                        .all(axis=0)
-                    )
-                elif "power_wave_valid_S" in port:
-                    valid &= port["power_wave_valid_S"][:][:, indices].all(axis=0)
-            else:
-                # A passive modal termination can absorb accepted power but
-                # supplies no external illumination to the antenna.
-                inc = np.zeros_like(inc)
+                ) from exc
+            modes = np.asarray(port.attrs["ModeIndices"])
+            driven = np.flatnonzero(np.isin(modes, port.attrs.get("ExcitationModes", ())))
+            inc, acc, ok = modal_port_power(
+                port["incident"][:][:, indices], port["outgoing"][:][:, indices],
+                port["power_basis_valid"][:][:, indices],
+                port["power_wave_valid"][:][:, indices] & port["coefficient_valid"][:][:, indices],
+                driven, port["power_matrix"][:][indices],
+                port["electric_cross_power_matrix"][:][indices],
+                port["power_matrix_valid"][:][indices],
+            )
+            valid &= ok
+            if driven.size:
+                valid &= port["incident_valid"][:][driven][:, indices].all(axis=0)
         else:
             network = "Inetwork" in port
             i = -port["Inetwork"][:] if network else port["Itotal"][:]
             v = port["Vtotal"][: len(i)]
             t = port["time"][:]
-            V, I = engineering_dft(np.column_stack((v, i)), frequencies, t[1] - t[0]).T
+            dt = port.attrs.get("SampleInterval")
+            if dt is None:
+                dt = t[1] - t[0]
+            V = engineering_dft(v, frequencies, dt, time_offset=t[0])
+            offset = port.attrs.get("CurrentTimeSampleOffset", t[0])
+            I = engineering_dft(i, frequencies, dt, time_offset=offset)
             z = port.attrs["ReferenceImpedance"]
             inc = np.abs(V + z * I) ** 2 / (8 * z)
             acc = 0.5 * (V * I.conj()).real

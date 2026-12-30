@@ -36,8 +36,11 @@ def test_vector_full_verification(tmp_path):
     with h5py.File(tmp_path / "full.modes.h5") as file:
         assert not file["ports/1/verification/passed"][:].any()
         assert not file["ports/1/power_wave_valid"][:].any()
-    with pytest.raises(ValueError, match="max_solves"):
-        prepare(tracking_config={"max_solves": 1})
+    # Required native anchors do not count against the adaptive/verification budget.
+    prepare(tracking_config={"max_solves": 1})
+    with h5py.File(tmp_path / "full.modes.h5") as file:
+        info = file["ports/1/mode_tracking"]
+        assert info.attrs["NativeSolveCount"] == info.attrs["VerificationSolveCount"] == 1
 
 
 @pytest.mark.integration

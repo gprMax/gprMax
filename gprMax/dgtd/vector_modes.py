@@ -115,9 +115,16 @@ class ModeFrame:
     mesh_group: PlanarGroup = PlanarGroup(0)
     mirror_parity: np.ndarray = None
     angular_index: np.ndarray = None
+    electric_dofs: np.ndarray = None
+    propagating: np.ndarray = None
 
     def fields(self):
         return self.electric, self.magnetic, self.longitudinal_e, self.longitudinal_h
+
+    def physical_fields(self):
+        e = np.concatenate((self.electric, self.longitudinal_e), axis=-1)
+        h = np.concatenate((self.magnetic, self.longitudinal_h), axis=-1)
+        return e, h
 
     def propagation(self, distance):
         """Translate channel amplitudes through a uniform length in metres."""
@@ -210,11 +217,16 @@ class ApertureFEM:
         face = np.empty(len(edges), int)
         face[self.edge] = np.arange(len(t))[:, None]
         self.rim_faces = []
-        pec = counts == 1
+        conductors = counts == 1
+        pec = conductors.copy()
         for i in np.flatnonzero(pec):
             a, b = edges[i]
             law = wall_impedances.get((a, b))
-            if law is not None:
+            if law == "pmc":
+                # Natural magnetic boundary. Neither an electric constraint
+                # nor a conductor contributing to the TEM voltage path.
+                pec[i] = conductors[i] = False
+            elif law is not None:
                 self.robin.append((i, np.linalg.norm(xy[b] - xy[a]), law))
                 self.rim_faces.append(face[i])
                 pec[i] = False
@@ -227,7 +239,7 @@ class ApertureFEM:
             if self.robin:
                 selected = [i for i, _, _ in self.robin]
                 self._rim_mass(xy[edges[selected]], edge_nodes[selected])
-        self.voltage_path = self._voltage_path(points, edges, counts)
+        self.voltage_path = self._voltage_path(points, edges, conductors)
 
     def _map_shapes(self, affine):
         # Affine shapes are exact polynomials. Transform these evaluations by
@@ -340,9 +352,9 @@ class ApertureFEM:
         self.sample = ref.basis(self.bary)
         self.measure = (2 * self.area)[:, None, None] * ref.mass
 
-    def _voltage_path(self, points, edges, counts):
+    def _voltage_path(self, points, edges, conductors):
         """An inner-to-outer integration path for a two-conductor cross section."""
-        rim = edges[counts == 1]
+        rim = edges[conductors]
         vertices, links = np.unique(rim, return_inverse=True)
         a, b = links.reshape(-1, 2).T
         boundary = sparse.coo_matrix((np.ones(len(a)), (a, b)), shape=(len(vertices),) * 2)
@@ -429,7 +441,8 @@ class ApertureFEM:
                 lower = min(lower, right.imag.min())
         return target + 0.5j * (lower + upper), 0.5 * (upper - lower)
 
-    def solve(self, frequency, count, residual_tolerance=1e-7, *, mode_solver="cpu"):
+    def _pencil(self, frequency):
+        """Assemble the material and rim terms without solving the eigenproblem."""
         omega = 2 * np.pi * frequency
         if self.frequency_tensors is None:
             eps = np.repeat(
@@ -463,8 +476,8 @@ class ApertureFEM:
         Q = self.matrix(
             stiffness - k2 * eps[:, 2, None, None] * dot(self.scalar, self.scalar), n, n, (nv, nv)
         )
+        impedances = []
         if self.robin:
-            impedances = []
             for index, length, law in self.robin:
                 if hasattr(law, "impedance"):
                     law.require_fit_frequency(frequency, purpose="DGTD eigenmode port")
@@ -491,6 +504,13 @@ class ApertureFEM:
         rhs = sparse.bmat([[M, G], [None, sparse.csc_matrix((nv, nv))]], format="csc")[self.free][
             :, self.free
         ]
+        return lhs, rhs, eps, mu, impedances
+
+    def solve(self, frequency, count, residual_tolerance=1e-7, *, mode_solver="cpu"):
+        lhs, rhs, eps, mu, impedances = self._pencil(frequency)
+        omega = 2 * np.pi * frequency
+        k2 = (omega * self.length / c) ** 2
+        e, n, ne = self.et, self.ez, self.ne
         if lhs.shape[0] < count + 1:
             raise ValueError("Refine the port aperture to resolve the requested modes")
         # A purely real shift can miss the dominant branch of an anisotropic
@@ -572,8 +592,9 @@ class ApertureFEM:
             * np.einsum("fqi,fim->mfq", self.curl, fields[e])
             / (omega * mu_0 * self.length * mu[None, :, 2, None])
         )
-        # Keep only pencil actions for the residual and weak Gauss checks at
-        # this frequency. Never retain sparse LU factors across anchors.
+        # Store physical Ez, since the auxiliary potential varies with beta.
+        fields[ne:] *= 1j * self.length * beta
+        # Never retain sparse LU factors across anchors.
         actions = left, rhs @ vectors[:, order], self._gauss(E, w, eps)
         return ModeFrame(
             beta,
@@ -587,9 +608,61 @@ class ApertureFEM:
             self.symmetry.physical,
             self.symmetry.mesh,
             actions,
+            electric_dofs=fields,
             aperture_group=self.symmetry.aperture,
             mesh_group=self.symmetry.mesh_group,
         )
+
+    def midpoint_residual(self, low, high, modes):
+        """Test interpolated physical fields, including the full split-pair operator."""
+        from .modal_refinement import relative_error
+
+        hz = (low.frequency + high.frequency) / 2
+        omega = 2 * np.pi * hz
+        lhs, rhs, _, mu, _ = self._pencil(hz)
+        # Rotation can couple a selected polarization to an unrequested partner.
+        involved = set(modes)
+        for frame in (low, high):
+            for group in frame.groups:
+                if involved.intersection(group):
+                    involved.update(group)
+        ids = sorted(involved)
+        columns = np.searchsorted(ids, modes)
+
+        def propagation(frame):
+            transform = frame.transform[np.ix_(ids, ids)]
+            native = frame.beta[ids] * (hz / frame.frequency)
+            return np.linalg.solve(transform, native[:, None] * transform)
+
+        beta = (propagation(low) + propagation(high)) / 2
+        trial = (low.electric_dofs[:, ids] + high.electric_dofs[:, ids]) / 2
+        # Recover w from physical longitudinal E only after interpolating.
+        scaled = self.length * beta
+        trial[self.ne:] = np.linalg.solve((1j * scaled).T, trial[self.ne:].T).T
+        free = trial[self.free]
+        left = (lhs @ free)[:, columns]
+        right = (rhs @ free) @ (scaled @ scaled[:, columns])
+        pencil = relative_error(left, right)
+        scalar = trial[self.ne + self.ez]
+        grad = np.stack([d @ scalar for d in self.grad_s], axis=-2)
+        electric = np.einsum("fqid,fim->fqdm", self.vector, trial[self.et])
+        rotated = (electric + grad)[:, :, ::-1] * np.array([-1, 1])[:, None]
+        ht = (rotated @ beta[:, columns]) / (omega * mu_0 * mu[:, None, :2, None])
+        hz_field = 1j * (self.curl @ trial[self.et][:, :, columns])
+        hz_field /= omega * mu_0 * self.length * mu[:, None, 2, None]
+        reconstructed = np.concatenate(
+            (self.sample @ ht.transpose(3, 0, 1, 2),
+             self.sample @ hz_field.transpose(2, 0, 1)[..., None]), axis=-1
+        )
+        interpolated = np.concatenate(
+            ((low.magnetic[modes] + high.magnetic[modes]) / 2,
+             (low.longitudinal_h[modes] + high.longitudinal_h[modes]) / 2), axis=-1
+        )
+        # A combined field norm remains well scaled when Hz vanishes.
+        magnetic = relative_error(
+            reconstructed.reshape(len(modes), -1).T, interpolated.reshape(len(modes), -1).T
+        )
+        return np.maximum(pencil, magnetic).max()
 
     def _gauss(self, E, w, eps):
         """Weak div(epsilon E) on interior scalar test functions, in scaled coordinates."""
