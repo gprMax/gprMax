@@ -359,6 +359,9 @@ class DGTDSolver:
     In 3D, receiver_trace="lowest" samples the lowest-numbered tetrahedron
     at a shared trace. "average" uses the same equal weights as a dipole
     in a homogeneous interior, for Rx and RxArray only.
+    ntff_trace="upwind" records the four tangential Love-current components
+    on a fitted, two-sided Huygens box at synchronized output times. It
+    requires standalone 3D DGTD with affine elements and CPU or CUDA.
     """
 
     field_order: int = 2
@@ -372,6 +375,7 @@ class DGTDSolver:
     receiver_trace: str = "lowest"
     precision: str = "native"
     hp_refinement: bool | DGTDHPRefinement | None = None
+    ntff_trace: str = "interior"
 
     def __post_init__(self):
         if (
@@ -410,6 +414,8 @@ class DGTDSolver:
                     raise ValueError("Use a callable hp order map when remeshing")
         _validate_lts_levels(self.lts_levels)
         _validate_receiver_trace(self.receiver_trace)
+        if self.ntff_trace not in ("interior", "upwind"):
+            raise ValueError("DGTD ntff_trace must be 'interior' or 'upwind'")
         if self.courant is not None:
             _validate_courant(self.courant)
         if (
@@ -601,6 +607,10 @@ class _Region:
         bounds = None if self.p1 is None else (self.p1, self.p2)
         plane = resolve_dg_mode(mode, bounds, host_mode=host_mode)
         _validate_receiver_trace(self.solver.receiver_trace, plane)
+        if self.solver.ntff_trace == "upwind" and (
+            plane is not None or not isinstance(self, DGTDDomain)
+        ):
+            raise ValueError("Upwind NTFF requires standalone 3D DGTD")
         integrator = self._time_integrator()
         port_objects = (*objects, *self.children) if isinstance(self, DGTDDomain) else self.children
         for obj in port_objects:

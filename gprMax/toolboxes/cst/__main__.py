@@ -89,6 +89,12 @@ def main(argv=None):
     parser.add_argument("--source", type=int, nargs=2, metavar=("PORT", "MODE"))
     parser.add_argument("--volume-shape", type=int, nargs=3, default=(65, 65, 33))
     parser.add_argument(
+        "--ntff-trace",
+        choices=("interior", "upwind"),
+        default="interior",
+        help="Use the interior trace or a synchronized two-sided upwind trace for farfields",
+    )
+    parser.add_argument(
         "--angular-step", type=int, default=5, help="Farfield angular spacing in degrees"
     )
     args = parser.parse_args(argv)
@@ -117,6 +123,7 @@ def main(argv=None):
             model,
             duration=duration,
             refinements=level,
+            ntff_trace=args.ntff_trace,
             order=args.order,
             points=args.points,
             anchors=[hz * 1e9 for hz in args.anchors_ghz],

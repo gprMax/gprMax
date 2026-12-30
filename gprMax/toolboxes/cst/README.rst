@@ -72,6 +72,45 @@ DFT allocation. E and H share one accumulator at each distinct requested
 near-field frequency. The farfield transform uses just the saved farfield
 frequencies and completes the symmetry images.
 
+Huygens surface sampling
+------------------------
+
+For a project with farfield monitors, use ``--ntff-trace upwind`` or
+``build_scene(project, ntff_trace="upwind")`` to form the two-sided
+Maxwell trace. The toolbox partitions the free space at the Huygens box
+and adds an outer partition short of the absorber. This changes the mesh.
+The default ``interior`` uses the field inside the box on a fitted face
+and the containing element on a cut. Both use the same DFT time grid as
+the port and near-field monitors.
+
+For the upwind option, the electric and magnetic surface currents are
+
+.. math::
+
+   \mathbf J^* = \mathbf n \times \{\mathbf H\} - [\mathbf E_t]/(2Z),
+   \qquad
+   \mathbf M^* = -\mathbf n \times \{\mathbf E\} - Z[\mathbf H_t]/2.
+
+The normal points outward, braces denote the two-sided mean, brackets
+mean inside minus outside, and Z is the wave impedance in the surrounding
+medium. The code samples the two synchronized traces at each face node,
+including the initial and last observations. Accumulating time-step
+residuals directly would mix in the element lift, predictor states or
+intermediate stages. On CUDA, one kernel gathers both traces and updates
+the four tangential phasors without a host readback at each step.
+
+For P2 and three frequencies, 676 physical triangles use 676 × 6 × 4 × 3
+complex numbers in the accumulator (0.74 MiB at double precision).
+Interpolation to surface quadrature points and symmetry completion happen
+at convergence checks and output. The HDF5 surface currents keep the same
+layout. The transform's ``trace`` attribute identifies the selected method.
+
+This option uses ``g.DGTDSolver(ntff_trace="upwind")`` for single-process
+3D CPU or CUDA runs. It requires affine tetrahedra, a face-aligned box
+and physical elements on both sides in the same lossless medium, clear
+of the PML. It applies to equivalent-current frequency transforms.
+The separate volume DFT is allocated only for requested near fields.
+
 Solver choices
 --------------
 

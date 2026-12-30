@@ -234,6 +234,7 @@ def _advance(backend, op, medium, children, pml, h5):
         waveforms=waveforms,
         incident_floor_db=medium.rcs_incident_floor_db,
         nthreads=getattr(backend, "threads", 1),
+        trace=medium.ntff_trace,
     )
     pml_stage = pml.bind(backend, state, rhs, layout=layout)
     drive = backend.zeros(1)
@@ -725,6 +726,8 @@ def run_domain(scene, model_config, cached_mesh=None, *, mpi_comm=None):
             raise ValueError("DGTDVolumeDFT requires single-process 3D standalone DGTD")
     if spec.hp_refinement is not None and mpi_comm is not None:
         raise ValueError("DGTD hp refinement requires a single process")
+    if region.solver.ntff_trace == "upwind" and (mpi_comm is not None or solver == "metal"):
+        raise ValueError("Upwind NTFF requires single-process CPU or CUDA DGTD")
     if mpi_comm is not None:
         from .distributed import distributed_advance
 
@@ -744,6 +747,7 @@ def run_domain(scene, model_config, cached_mesh=None, *, mpi_comm=None):
     create_built_in_materials(medium)
     medium.convergence = region.solver.convergence
     medium.rcs_incident_floor_db = region.solver.rcs_incident_floor_db
+    medium.ntff_trace = region.solver.ntff_trace
     medium.dt = None  # The mesh and pole frequencies jointly determine the DG step.
     for obj in children:
         if isinstance(obj, (multi.Material, multi.MaterialFromDatabase, multi.SurfaceImpedance)):

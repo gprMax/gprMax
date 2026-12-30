@@ -90,6 +90,7 @@ def build_scene(
     *,
     duration=None,
     refinements=0,
+    ntff_trace="interior",
     order=2,
     pml=0.020,
     points=51,
@@ -135,7 +136,11 @@ def build_scene(
     refinement = g.DGTDMeshRefinement(max_passes=refinements) if refinements else False
     domain.add(
         g.DGTDSolver(
-            field_order=order, precision=precision, convergence=stopping, mesh_refinement=refinement
+            field_order=order,
+            precision=precision,
+            convergence=stopping,
+            mesh_refinement=refinement,
+            ntff_trace=ntff_trace,
         )
     )
     domain.add(
@@ -147,6 +152,11 @@ def build_scene(
     near = project.frequencies("efield", "hfield")
     if far:
         inner = clip(lo - margin / 2), tuple(hi + margin / 2)
+        if ntff_trace == "upwind":
+            # Leave a gap to the stretch. A vertex on its nominal boundary
+            # can acquire a nonzero PML rate through coordinate roundoff.
+            guard = 0.9 * margin
+            domain.add(g.Box(p1=clip(lo - guard), p2=tuple(hi + guard), material_id="free_space"))
         # Partition free space at the Huygens box to keep traces clear of PML.
         domain.add(g.Box(p1=inner[0], p2=inner[1], material_id="free_space"))
     for name, params in project.materials.items():

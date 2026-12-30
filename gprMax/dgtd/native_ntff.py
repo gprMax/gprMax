@@ -34,6 +34,7 @@ from gprMax.user_objects.cmds_output import (
     NTFFAntennaPorts,
     NTFFFarField,
     NTFFFarFieldArray,
+    NTFFFrequencyTransform,
     NTFFLayeredBackground,
     NTFFLayeredFrequencyTransform,
     NTFFLayeredTimeTransform,
@@ -171,6 +172,9 @@ def _surface_rule(op, surface):
                     (v, lower[v], 1),
                     (v, upper[v], -1),
                 ):
+                    # Roundoff at a shared box edge can create an extra sliver
+                    # on the wrong owner. Use the plane tolerance on all axes.
+                    poly[np.abs(poly[:, ax] - bound) < eps, ax] = bound
                     poly = _clip(poly, ax, bound, direction)
                     if len(poly) < 3:
                         break
@@ -255,7 +259,9 @@ def _cuda_surface_dft(indices, frequencies, *, field_dtype=np.float64):
 class _SurfaceTrace:
     """Fitted trace geometry shared by time and frequency observers."""
 
-    def __init__(self, op, surface, pml_nodes=(), *, derivative=False, medium=None):
+    def __init__(
+        self, op, surface, pml_nodes=(), *, derivative=False, medium=None, trace="interior"
+    ):
         self.images = Completion(surface, getattr(op, "symmetry_planes", ()), medium)
         self.surface = surface = self.images.completed
         self.medium = medium
@@ -296,7 +302,15 @@ class _SurfaceTrace:
                 )
         self.speed = np.sqrt(media[0, 0] * media[0, 1])
         self.impedance = media[0, 4]
-        self.indices = (elements[:, None] * op.n * 6 + np.arange(op.n * 6)).ravel().astype(np.int32)
+        self.upwind = None
+        if trace == "upwind":
+            from .upwind_ntff import UpwindTrace
+
+            self.upwind = UpwindTrace(op, owners, self.xyz, self.normals, self.basis, pml_nodes)
+            self.indices = self.rows = self.basis = None
+        else:
+            indices = elements[:, None] * op.n * 6 + np.arange(op.n * 6)
+            self.indices = indices.ravel().astype(np.int32)
         self.n = op.n
         self.origin = (
             (np.asarray(surface.lower_bound) + surface.upper_bound) / 2
@@ -314,9 +328,14 @@ class _SurfaceTrace:
 
 
 class _SurfaceDFT(_SurfaceTrace):
-    def __init__(self, op, surface, transform, dt, steps, incident=(), pml_nodes=(), medium=None):
+    def __init__(
+        self, op, surface, transform, dt, steps, incident=(), pml_nodes=(), medium=None,
+        trace="interior",
+    ):
         self.ksir = type(transform) is KSIRFrequencyTransform
-        super().__init__(op, surface, pml_nodes, derivative=self.ksir, medium=medium)
+        if trace == "upwind" and type(transform) is not NTFFFrequencyTransform:
+            raise ValueError("Upwind NTFF requires a homogeneous equivalent-current transform")
+        super().__init__(op, surface, pml_nodes, derivative=self.ksir, medium=medium, trace=trace)
         self.receivers = []
         self.frequencies = np.asarray(transform.frequencies, dtype=float)
         f = self.frequencies
@@ -348,7 +367,13 @@ class _SurfaceDFT(_SurfaceTrace):
         self.incident = incident[index] if index is not None and medium is None else None
         if getattr(self.incident, "profile", None) is not None:
             raise ValueError("RCS normalization requires lossless homogeneous illumination")
-        self.dt, self.window = dt, _window(transform.window, steps, np.float64)
+        self.dt = dt
+        # A long convergence cap need not allocate a vector of identical
+        # weights. Keep slicing and incident-spectrum normalization unchanged.
+        if transform.window.lower() in ("rectangular", "boxcar", "none"):
+            self.window = np.broadcast_to(np.float64(1), (steps,))
+        else:
+            self.window = _window(transform.window, steps, np.float64)
         self.total = None
         self.kernel = None
 
@@ -357,7 +382,9 @@ class _SurfaceDFT(_SurfaceTrace):
         # Accept samples at 0 ... (N-1)dt or dt ... Ndt, per caller.
         if self.total is None:
             self.offset = index
-            if hasattr(fields, "bind_surface_dft"):
+            if self.upwind is not None:
+                self.total, self.kernel = self.upwind.bind(fields, len(self.frequencies))
+            elif hasattr(fields, "bind_surface_dft"):
                 self.total = fields.bind_surface_dft(self.indices, len(self.frequencies))
                 self.kernel = self.total.record
             elif hasattr(fields, "gpudata"):
@@ -381,6 +408,8 @@ class _SurfaceDFT(_SurfaceTrace):
     def currents(self):
         if self.total is None:
             raise ValueError("DGTD NTFF transform has no field samples")
+        if self.upwind is not None:
+            return self.upwind.currents(self)
         if not self.images.active and hasattr(self.total, "currents"):
             return self.total.currents(self)
         (fields,) = ksir.trace_phasors(self, include_derivative=False)
@@ -483,8 +512,11 @@ class NativeNTFF:
         other_sources=False,
         incident_floor_db=-40.0,
         nthreads=1,
+        trace="interior",
     ):
         self.nthreads = nthreads
+        if trace not in ("interior", "upwind"):
+            raise ValueError("Unknown DGTD NTFF trace")
 
         def named(kind):
             result = {}
@@ -525,6 +557,7 @@ class NativeNTFF:
                 incident,
                 pml_nodes,
                 medium,
+                trace=trace,
             )
             self.requests[key] = {}
         self.associations = {}
@@ -616,6 +649,8 @@ class NativeNTFF:
             group.attrs["window"] = transform.window
             group.attrs["formulation"] = "ksir" if monitor.ksir else "equivalent_current"
             group.attrs["solver"] = "DGTD"
+            if not monitor.ksir:
+                group.attrs["trace"] = "upwind" if monitor.upwind is not None else "interior"
             write_conventions(group, monitor.origin, monitor.omitted)
             monitor.images.write(group)
             medium = monitor.medium
