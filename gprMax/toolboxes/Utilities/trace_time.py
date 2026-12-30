@@ -29,8 +29,11 @@ def receiver_time_offset(component, dt):
 
 def _nearest_attribute(group, name):
     while True:
-        if name == "dt" and group.name == "/dgtd" and "host_dt" in group.attrs:
-            # Subgrid terminal histories and probes use the Yee output clock.
+        if name == "dt" and "host_dt" in group.attrs and (
+            group.name == "/dgtd" or group.name.startswith("/dgtd/")
+        ):
+            # Each named patch in a multi-region simulation has its own
+            # integration step, but all traces use the Yee output clock.
             return group.attrs["host_dt"]
         if name in group.attrs:
             return group.attrs[name]
@@ -100,7 +103,9 @@ def read_time_history(dataset, *, allow_matrix=False):
     group = dataset.parent
     family = group.parent.name.rsplit("/", 1)[-1]
     component = dataset.name.rsplit("/", 1)[-1]
-    interval = dataset.attrs.get("SampleInterval", _nearest_attribute(group, "dt"))
+    interval = dataset.attrs.get("SampleInterval", group.attrs.get("SampleInterval"))
+    if interval is None:
+        interval = _nearest_attribute(group, "dt")
     if interval is None or not np.isfinite(float(interval)) or float(interval) <= 0:
         raise ValueError(f"Invalid or missing sample interval for {dataset.name}")
     dt = float(interval)
