@@ -135,14 +135,19 @@ def build_scene(
     domain.add(g.EigenmodeFieldOutput(filename="cst", ports=tuple(project.ports)))
     domain.add(g.EigenmodeExcitation(port=source[0], mode=source[1], waveform="auto"))
     if near:
-        domain.add(g.DGTDVolumeDFT(clip(lo - margin / 3), hi + margin / 3, volume_shape, near))
+        domain.add(
+            g.DGTDVolumeDFT(
+                clip(lo - margin / 3), hi + margin / 3, volume_shape, near, save_tetrahedra=True
+            )
+        )
     if far:
         if angular_step <= 0 or angular_step >= 180 or 180 % angular_step:
             raise ValueError("Angular step must be a proper divisor of 180 degrees")
         theta = np.arange(0, 181, angular_step)
         phi = np.arange(0, 360, angular_step)
         domain.add(g.NTFFSurface(*inner, "box", origin=(0, 0, 0)))
-        domain.add(g.NTFFFrequencyTransform("box", "radiation", far, save_surface_dft=False))
+        # CST recomputes the angular pattern from the complex Huygens surface.
+        domain.add(g.NTFFFrequencyTransform("box", "radiation", far, save_surface_dft=True))
         domain.add(
             g.NTFFFarField(
                 theta=np.tile(theta, len(phi)),

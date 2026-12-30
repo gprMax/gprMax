@@ -46,6 +46,8 @@ class Project:
 
     parameters: dict
     band: tuple
+    length_scale: float = 1e-3
+    frequency_scale: float = 1e9
     solids: dict = field(default_factory=dict)
     materials: dict = field(default_factory=dict)
     ports: dict = field(default_factory=dict)
@@ -277,10 +279,17 @@ def parse_project(parameters, history):
     length = _LENGTH[general["length"].lower()]
     band = general["frequency"]
     unit = _FREQUENCY[band["unit"].lower()]
-    project = Project(parameters, (float(band["minimum"]) * unit, float(band["maximum"]) * unit))
+    project = Project(
+        parameters,
+        (float(band["minimum"]) * unit, float(band["maximum"]) * unit),
+        length_scale=length,
+        frequency_scale=unit,
+    )
     _apply(project, history["history"], length, unit)
-    if project.solver != "HF Time Domain":
-        raise ValueError(f"Expected HF Time Domain, found {project.solver!r}")
+    if project.solver not in ("HF Time Domain", "HF Frequency Domain"):
+        raise ValueError(
+            f"Expected an HF time or frequency domain project, found {project.solver!r}"
+        )
     boundary = project.settings["boundary"]
     project.boundaries = {face: _scalar(boundary, face).lower() for face in FACES}
     project.symmetry = {a: _scalar(boundary, a + "symmetry", "none").lower() for a in AXES}
@@ -296,5 +305,5 @@ def parse_project(parameters, history):
 
 
 def read_project(path):
-    """Read a saved CST HF time-domain project into SI model data."""
+    """Read a saved CST HF time or frequency domain project into SI model data."""
     return parse_project(*read_history(path))
