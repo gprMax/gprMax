@@ -1,4 +1,4 @@
-"""Experimental CST 2025 HF time-domain project interchange for standalone DGTD."""
+"""Experimental CST 2025 HF project interchange for standalone DGTD."""
 
 from .project import read_project
 from .publish import publish

@@ -2,7 +2,7 @@
 
 import argparse
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import gprMax as g
@@ -21,6 +21,9 @@ def main(argv=None):
     action.add_argument("--output", type=Path, help="New, unused .cst project path")
     parser.add_argument(
         "--modes-only", action="store_true", help="Mesh and solve the port cross sections"
+    )
+    parser.add_argument(
+        "--viewer", type=Path, help="Matching HF frequency domain .cst for the published copy"
     )
     parser.add_argument("--gpu", type=int, help="CUDA device index (default CPU)")
     parser.add_argument("--order", type=int, default=2, help="DGTD polynomial order")
@@ -42,6 +45,10 @@ def main(argv=None):
         print(json.dumps(fields, indent=2))
         return
     target = check_target(args.output)
+    if args.viewer is not None and read_project(args.viewer) != replace(
+        model, solver="HF Frequency Domain"
+    ):
+        parser.error("The frequency domain viewer must match the saved model and monitors")
     scene = build_scene(
         model,
         duration=args.duration_ns * 1e-9,
@@ -65,6 +72,7 @@ def main(argv=None):
     output = publish(
         args.project,
         target,
+        viewer=args.viewer,
         modes=directory / "cst.modes.h5",
         solution=None if args.modes_only else directory / "simulation.h5",
         scattering=[] if args.modes_only else [directory / "simulation_sparameters.csv"],

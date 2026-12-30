@@ -1,6 +1,5 @@
 """Portable CST history, signal database, field-map and pattern checks."""
 
-import gzip
 import json
 import sqlite3
 import struct
@@ -9,11 +8,13 @@ import zlib
 import h5py
 import numpy as np
 import pytest
+from scipy.constants import mu_0
 
 from gprMax.dgtd.volume_dft import DGTDVolumeDFT
 from gprMax.toolboxes.cst import build_scene, publish, read_project
 from gprMax.toolboxes.cst.archive import evaluate
-from gprMax.toolboxes.cst.maps import Maps, far_maps, near_maps
+from gprMax.toolboxes.cst.farfield import _deposit, display_mesh, farfield_entries
+from gprMax.toolboxes.cst.native import write_metadata, write_volume
 
 HISTORY = """
 ChangeSolverType "HF Time Domain"
@@ -148,7 +149,8 @@ def test_refuse_unknown_operations_and_corrupted_records(tmp_path):
 def _modes(path):
     with h5py.File(path, "w") as f:
         group = f.create_group("ports/1")
-        group.attrs.update(normal_axis=1, CrossSectionFEMOrder=1)
+        group.attrs.update(normal_axis=1, plane_m=0.004, direction="+", CrossSectionFEMOrder=1)
+        group["beta_rad_per_m"] = [[60.0], [70.0], [80.0]]
         group["vertices"] = np.array([[0, 4, 0], [2, 4, 0], [0, 4, 2]]) * 1e-3
         group["triangles"] = [[0, 1, 2]]
         group["barycentric"] = np.eye(3)
@@ -157,13 +159,6 @@ def _modes(path):
         data = np.arange(1, 4)[:, None, None, None] * np.array([1, 3, 5])
         for component in ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz"):
             group[f"fields/{component}/values"] = data * (1 + 2j)
-
-
-def _pixels(path, dtype):
-    blob = path.read_bytes()
-    start = blob.index(b"\x1f\x8b")
-    assert len(blob) - start == struct.unpack("<I", blob[start - 4 : start])[0]
-    return np.frombuffer(gzip.decompress(blob[start:]), dtype)
 
 
 def test_publish_mode_grid_and_complex_signal(tmp_path):
@@ -184,12 +179,23 @@ def test_publish_mode_grid_and_complex_signal(tmp_path):
     assert source.read_bytes() == target.read_bytes() == initial
     result = tmp_path / "copy" / "Result"
     tree = (result / "Model.res").read_text()
-    assert "size=i:25" in tree
-    assert r"1D Results\gprMax\S1(1),1(1)" in tree
-    assert r"2D/3D Results\gprMax\Modes\Port 1 Mode 1\2.5 GHz (reference)\Ex" in tree
-    pixels = _pixels(result / "gprmax_000006.dat", "<c16").reshape(65, 65)
-    assert pixels[0, -1] == 6 + 12j and pixels[-1, 0] == 10 + 20j
-    assert pixels[16, 16] == 5 + 10j and pixels[-1, -1] == 0
+    assert "size=i:3" in tree
+    assert r"1D Results\S-Parameters\S1,1" in tree
+    assert r"2D/3D Results\Port Modes\Port1\e1" in tree
+    assert r"2D/3D Results\Port Modes\Port1\h1" in tree
+    assert tree.count("type=s:MODEMAP") == 2 and "COLOURMAP" not in tree
+    pmm = (result / "Port1_e1.pmm").read_bytes()
+    assert struct.unpack_from("<i", pmm, 20)[0] == 3
+    offsets = struct.unpack_from("<3i", pmm, len(pmm) - 12)
+    assert [struct.unpack_from("<id", pmm, i) for i in offsets] == [(0, 2.5e9), (1, 2e9), (2, 3e9)]
+    ref = result / "Port1_e1[2.5].prt"
+    assert ref.read_bytes() == (result / "adapt_Port1_e1.prt").read_bytes()
+    values = np.loadtxt(ref.read_text().splitlines()[29:]).reshape(6, 49, 49)
+    np.testing.assert_allclose(values[:, 0, 0], [2, 2, 2, 4, 4, 4])
+    assert values[0, 0, -1] == 10 and values[0, -1, 0] == 6
+    assert values[0, 12, 12] == 5 and values[0, -1, -1] == 0
+    meta = json.loads((result / "Port1_Info1[2.5].mmd").read_text())
+    assert meta["port mode meta data"]["mode meta data"][0]["gamma imag (beta)"] == 70
     db = sqlite3.connect(result / "Storage.sdb")
     try:
         blob = db.execute("SELECT bData FROM SigData1").fetchone()[0]
@@ -205,34 +211,173 @@ def test_publish_mode_grid_and_complex_signal(tmp_path):
         publish(source, tmp_path / "partial.cst", modes=modes)
 
 
-def test_requested_maps_and_full_sphere_order(tmp_path):
-    model = read_project(_project(tmp_path))
-    model.monitors["electric"] = ("efield", 2.5e9)
-    maps = Maps(tmp_path)
-    with h5py.File(tmp_path / "fields.h5", "w") as f:
-        volume = f.create_group("volume_dft")
+def test_volume_records_and_invalid_samples(tmp_path):
+    project = read_project(_project(tmp_path))
+    project.monitors["electric"] = ("efield", 2.5e9)
+    with h5py.File(tmp_path / "fields.h5", "w") as volume:
         volume["frequency_hz"] = [2.5e9]
-        for axis in "xyz":
-            volume[axis + "_m"] = [0, 0.001, 0.002]
-        volume["valid"] = np.ones((3, 3, 3), bool)
-        volume["E"] = np.ones((1, 3, 3, 3, 3), complex)
-        volume["E"].attrs["units"] = "V s/m"
-        near_maps(maps, model, f)
-        assert len(maps.names) == 15
-        assert not any(r"\H" in name for name in maps.names)
-        group = f.create_group("ntff/box/frequency/radiation")
-        group["frequencies"] = [2.75e9]
-        pattern = group.create_group("far_field/pattern")
-        pattern["theta"] = [0, 90, 180, 0, 90, 180]
-        pattern["phi"] = [0, 0, 0, 180, 180, 180]
-        pattern["radiated_power"] = [4.0]
-        pattern["fields/Etheta"] = np.arange(6)[None, :] + 2j
-        pattern["fields/Ephi"] = np.zeros((1, 6), complex)
-        pattern["fields/directivity_dbi"] = np.arange(6)[None, :] - 3.0
-        far_maps(maps, model, f)
-    assert len(maps.names) == 18
-    (path,) = tmp_path.glob("*.ffs")
-    rows = np.loadtxt(path, skiprows=12)
-    np.testing.assert_array_equal(rows[:, 0], np.repeat([0, 180, 360], 3))
-    np.testing.assert_allclose(rows[:, 2], [0, 0.5, 1, 1.5, 2, 2.5, 0, 0.5, 1])
-    np.testing.assert_allclose(rows[:, 3], 1.0)
+        for a in "xyz":
+            volume[a + "_m"] = [0, 0.001, 0.002]
+        xyz = np.arange(81).reshape(3, 3, 3, 3) * (1 + 2j)
+        valid = np.ones((3, 3, 3), bool)
+        valid[0, -1, 0] = False
+        xyz[~valid] = np.nan
+        volume["valid"] = valid
+        volume["E"] = xyz[None]
+        mesh = display_mesh(project, volume, None)
+        mesh[1] = np.r_[-0.001, mesh[1], 0.003]
+        bounds = write_metadata(tmp_path, project, mesh)
+        (entry,) = write_volume(tmp_path, project, volume, bounds, "1", mesh)
+    assert "type=s:EFIELD3D" in entry
+    assert r"treepath=s:2D/3D Results\E-Field\e-field (f=2.5) [1]" in entry
+    (path,) = tmp_path.glob("*.m3d")
+    data = path.read_bytes()
+    assert struct.unpack_from("<7i", data) == (-100, -1, 45, 45, 45, 0, 1)
+    assert struct.unpack_from("<d", data, 208) == (2.5e9,)
+    blocks = np.frombuffer(data, dtype="<f4", offset=608).reshape(6, 3, 5, 3).transpose(3, 2, 1, 0)
+    np.testing.assert_equal(
+        blocks[:, 1:-1, :, :3] + 1j * blocks[:, 1:-1, :, 3:], np.nan_to_num(xyz)
+    )
+    assert not blocks[:, [0, -1]].any()
+
+
+def test_conservative_huygens_scatter():
+    u = np.array([1.0, 3.0, 6.0, 8.0])
+    v = np.array([0.0, 1.0, 2.0])
+    x, y = np.array([0.3, 4.5, 7.9]), np.array([0.5, 2.0, 1.8])
+    samples = np.array([1 + 2j, -3j, 2.5])
+    field = _deposit(u, v, x, y, samples)
+    np.testing.assert_allclose(
+        [field.sum(), (field * u).sum(), (field * v[:, None]).sum()],
+        [samples.sum(), samples @ x, samples @ y],
+    )
+
+
+@pytest.mark.parametrize("symmetric", [False, True])
+@pytest.mark.parametrize("frequency_domain", [False, True])
+def test_farfield_monitor_and_poynting_power(tmp_path, symmetric, frequency_domain):
+    model = read_project(_project(tmp_path))
+    if frequency_domain:
+        model.solver = "HF Frequency Domain"
+    if not symmetric:
+        model.symmetry["x"] = "none"
+    with h5py.File(tmp_path / "case.h5", "w") as f:
+        f["frequencies"] = [2.75e9]
+        f["far_field/pattern/radiated_power"] = [1.0]
+        with pytest.raises(ValueError, match="surface DFT"):
+            display_mesh(model, None, f)
+        surf = f.create_group("surface_dft")
+        normals = np.repeat(np.eye(3), 2, axis=0) * np.tile([-1, 1], 3)[:, None]
+        surf["positions"] = normals * 0.015
+        surf["normals"] = normals
+        surf["area_weights"] = np.ones(6) * 1.0e-3
+        surf["magnetic_current"] = np.roll(normals, 1, axis=1)[None, :, :].astype(complex)
+        surf["electric_current"] = np.roll(normals, 2, axis=1)[None, :, :].astype(complex)
+        mesh = display_mesh(model, None, f)
+        (entry,) = farfield_entries(tmp_path, model, f, mesh, "1")
+    assert "type=s:FARFIELD" in entry
+    assert r"treepath=s:Farfields\pattern [1]" in entry
+    b = (tmp_path / "pattern_1.ffm").read_bytes()
+    assert b.startswith(b"**FarfieldMonitor**")
+    fmt = "<19i4di13dqqi"
+    header = struct.unpack_from(fmt, b, 31 + len("pattern"))
+    assert header[12] == (11 if symmetric else 10)
+    assert header[19:21] == (2.75e9, 1e9)
+    if frequency_domain:
+        # The tetrahedral viewer reconstructs its own integration mesh.
+        shape = (len(mesh[0]) - (1 if symmetric else 2), len(mesh[1]) - 2, len(mesh[2]) - 2)
+        assert header[-3:] == (0, np.prod(shape) - 1, 0)
+    else:
+        assert header[-3] == (0 if symmetric else 1) + len(mesh[0]) * (1 + len(mesh[1]))
+    k = 31 + len("pattern") + struct.calcsize(fmt)
+    power = 0.0
+    for face in range(6):
+        nu, nv = header[2 * face : 2 * face + 2]
+        if symmetric and face == 0:
+            assert nu == nv == 0
+            continue
+        data = np.frombuffer(b, dtype="<f4", count=8 * nu * nv, offset=k).reshape(8, nv, nu)
+        k += 8 * nu * nv * 4
+        eu, ev = data[:2] + 1j * data[2:4]
+        bu, bv = data[4:6] + 1j * data[6:8]
+        lengths = [0.015 if symmetric else 0.03, 0.03, 0.03]
+        du = lengths[(face // 2 + 1) % 3] / (nu - 1)
+        dv = lengths[(face // 2 + 2) % 3] / (nv - 1)
+        # Half-width dual cells at the limits of each face.
+        w = np.ones((nv, nu))
+        w[[0, -1], :] *= 2
+        a = (w * eu * bv.conj()).real.sum()
+        w[:] = 1
+        w[:, [0, -1]] *= 2
+        bpart = (w * ev * bu.conj()).real.sum()
+        power += (1 if face % 2 else -1) * (a - bpart) / (du * dv)
+    assert k == len(b)
+    assert power * (2 if symmetric else 1) / (2 * mu_0) == pytest.approx(1.0, abs=2e-5)
+
+
+def test_frequency_template_and_native_tetrahedra(tmp_path):
+    from gprMax.dgtd.reference import ReferenceTet
+
+    modes = tmp_path / "modes.h5"
+    _modes(modes)
+    history = HISTORY.replace('"Farfield"', '"Efield"')
+    target = tmp_path / "view.cst"
+    source = _project(tmp_path, history)
+    fem = tmp_path / "fd"
+    fem.mkdir()
+    template = _project(fem, history.replace("HF Time Domain", "HF Frequency Domain"))
+    model = read_project(template)
+    assert model.solver == "HF Frequency Domain"
+    with pytest.raises(ValueError, match="matching"):
+        publish(source, target, modes=modes, viewer=source)
+    with h5py.File(tmp_path / "solution.h5", "w") as f:
+        g = f.create_group("dgtd")
+        g.attrs.update(physical_tetrahedra=2, geometry_order=1)
+        g["vertices"] = (
+            np.array([[0, 0, 0], [2, 0, 0], [0, 2, 0], [0, 0, 1], [0, 0, -1], [0, 0, 2]]) * 1e-3
+        )
+        # One reversed cell and an auxiliary guide cell.
+        g["tet"] = [[0, 1, 2, 3], [0, 1, 2, 4], [0, 1, 2, 5]]
+        g["tet_names"] = [b"board"]
+        g["tet_group"] = [0, 0, 0]
+        x = f.create_group("volume_dft")
+        x["frequency_hz"] = [2.75e9]
+        for a in "xyz":
+            x[a + "_m"] = [0.0, 0.001]
+        t = x.create_group("tetrahedra")
+        t["element_ids"] = [0, 1]
+        t["barycentric"] = ReferenceTet(2).nodes
+        t["E"] = np.arange(60).reshape(1, 2, 10, 3) * (1.0 + 2j)
+    publish(source, target, modes=modes, solution=tmp_path / "solution.h5", viewer=template)
+    assert target.read_bytes() == template.read_bytes()
+    result = tmp_path / "view/Result"
+    index = (result / "Model.res").read_text()
+    assert "type=s:EFIELD3D_TET" in index
+    assert "HFIELD3D" not in index
+    slim = (result / "3d.slim").read_bytes()
+    header = slim[: slim.index(b"end\n")]
+    assert b"element node 5\n" in header and b"element tetrahedron 2\n" in header
+    assert (result / "meshrelated.info").is_file()
+    assert b"element triangle 1" in (result / "Port1.slim").read_bytes()
+    pmm = (result / "Port1_e1.pmm").read_bytes()
+    assert struct.unpack_from("<2i", pmm, 16) == (16, 3)
+    sct = (result / "Port1_e1(#0000).sct").read_bytes()
+    assert struct.unpack_from("<d", sct, 109) == (2.5e9,)
+    assert struct.unpack_from("<d", (result / "Port1_eInfo1(#0000).pmf").read_bytes(), 328) == (
+        2.5e9,
+    )
+    modal = np.frombuffer(sct, dtype="<c16", offset=450 + 4 + 3 * 3 * 8).reshape(6, 3)
+    # Positive normal requires swapping the last two vertices in this example.
+    np.testing.assert_allclose(modal[:, 0], np.array([2, 10, 6, 8, 4, 6]) * (1 + 2j))
+    assert "Tetrahedral" in (result / "Model.mss").read_text()
+    assert 'type="TETRAHEDRAL"' in (result / "model.gex").read_text()
+    (m3t,) = result.glob("*.m3t")
+    b = m3t.read_bytes()
+    assert struct.unpack_from("<3i", b, 26) == (2, 3, 10)
+    assert struct.unpack_from("<3i", b, 38) == (-1, 1, 1)
+    assert struct.unpack_from("<d", b, 74) == (2.75e9,)
+    fields = np.frombuffer(b, dtype="<f4", offset=247).reshape(2, 2, 10, 3)
+    # CST orders the four corners first. DG uses simplex multi-indices.
+    np.testing.assert_array_equal(fields[0, 0, :, 0], [0, 12, 21, 27, 3, 6, 9, 15, 18, 24])
+    np.testing.assert_array_equal(fields[0, 1, :4, 0], [42, 30, 51, 57])
+    np.testing.assert_array_equal(fields[1], 2 * fields[0])

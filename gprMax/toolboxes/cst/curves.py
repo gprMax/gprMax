@@ -97,14 +97,16 @@ def _initialize(db):
     )
 
 
-def write_curves(result, series):
+def write_curves(result, series, *, single_mode=False):
     entries = []
     with closing(sqlite3.connect(result / "Storage.sdb")) as db, db:
         _initialize(db)
         for i, (key, rows) in enumerate(sorted(series.items()), 1):
             out_port, out_mode, in_port, in_mode = key
-            name = f"gprmax_{out_port}_{out_mode}_{in_port}_{in_mode}.sig"
+            name = f"cS{out_port}({out_mode}){in_port}({in_mode}).sig"
             label = f"S{out_port}({out_mode}),{in_port}({in_mode})"
+            if single_mode:
+                label = f"S{out_port},{in_port}"
             db.execute("INSERT INTO SigHeader VALUES (?,?,0,2,1,4,1,1)", (i, name))
             db.execute("INSERT INTO SigMetaBlobData VALUES (?,?)", (i, _metadata()))
             db.execute("INSERT INTO SigData1 VALUES (?,?)", (i, _signal(rows)))
@@ -117,7 +119,7 @@ def write_curves(result, series):
                     "creation=s:external",
                     "lifetime=s:rebuild",
                     "result=s:1",
-                    rf"treepath=s:1D Results\gprMax\{label}",
+                    rf"treepath=s:1D Results\S-Parameters\{label}",
                     f"files=s:{name}",
                     "",
                 ]

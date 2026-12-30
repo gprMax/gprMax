@@ -9,13 +9,14 @@ class DGTDVolumeDFT(UserObject):
     """Accumulate the raw time integral of the six fields at frequencies in Hz.
 
     The regular axes include both corners (metres). Samples outside the physical
-    tetrahedra or in the PML are masked. Add one request to a standalone domain.
+    tetrahedra or in the PML are masked. With save_tetrahedra, also keep the
+    per-element traces on the complete linear, non-PML physical mesh.
     """
 
     order = 20
     hash = "#dgtd_volume_dft"
 
-    def __init__(self, p1, p2, shape, frequencies):
+    def __init__(self, p1, p2, shape, frequencies, *, save_tetrahedra=False):
         lo, hi = np.asarray((p1, p2), float)
         n = np.asarray(shape)
         freq = np.asarray(frequencies, float)
@@ -31,7 +32,13 @@ class DGTDVolumeDFT(UserObject):
             or np.any(np.diff(freq) <= 0)
         ):
             raise ValueError("Volume DFT needs increasing positive frequencies in Hz")
-        super().__init__(p1=tuple(lo), p2=tuple(hi), shape=tuple(n), frequencies=tuple(freq))
+        super().__init__(
+            p1=tuple(lo),
+            p2=tuple(hi),
+            shape=tuple(n),
+            frequencies=tuple(freq),
+            save_tetrahedra=save_tetrahedra,
+        )
 
 
 class VolumeSpectrum:
@@ -49,11 +56,22 @@ class VolumeSpectrum:
         self.axes = [np.linspace(a, b, n) for a, b, n in zip(cfg["p1"], cfg["p2"], self.shape)]
         xyz = np.stack(np.meshgrid(*self.axes, indexing="ij"), axis=-1).reshape(-1, 3)
         cells, weights = FieldLocator(op).locate(xyz)
-        self.valid = (cells >= 0) & ~np.isin(cells, np.asarray(pml_nodes, int) // op.n)
+        pml = np.asarray(pml_nodes, int) // op.n
+        self.valid = (cells >= 0) & ~np.isin(cells, pml)
         if not self.valid.any():
             raise ValueError("Volume DFT contains no samples in the physical mesh outside PML")
         self.weights = weights[self.valid]
-        ids, self.owner = np.unique(cells[self.valid], return_inverse=True)
+        self.tetrahedra = None
+        if cfg["save_tetrahedra"]:
+            if op.geometry_order != 1:
+                raise ValueError("Tetrahedral DFT export requires linear geometry")
+            ids = np.setdiff1d(np.arange(op.physical_count), pml)
+            self.owner = np.searchsorted(ids, cells[self.valid])
+            # Indices address /dgtd/tet. Retain separate degrees of freedom
+            # on both sides of a face without duplicating the mesh.
+            self.tetrahedra = dict(barycentric=op.ref.nodes, element_ids=ids)
+        else:
+            ids, self.owner = np.unique(cells[self.valid], return_inverse=True)
         self.n = op.n
         # Use the same resident scatter/gather kernels as native surface transforms.
         indices = (ids[:, None] * op.n * 6 + np.arange(op.n * 6)).ravel()
@@ -99,7 +117,17 @@ class VolumeSpectrum:
             group[label + "_m"] = axis
         group["frequency_hz"] = self.freq
         group["valid"] = self.valid.reshape(self.shape)
+        if self.tetrahedra is not None:
+            mesh = group.create_group("tetrahedra")
+            mesh.attrs["axes"] = "frequency,element,node,component"
+            for name, value in self.tetrahedra.items():
+                mesh[name] = value
         for label, offset, unit in (("E", 0, "V s/m"), ("H", 3, "A s/m")):
+            fields = sums.reshape(len(self.freq), -1, self.n, 6)[..., offset : offset + 3]
+            if self.tetrahedra is not None:
+                mesh.create_dataset(label, data=fields, compression="gzip", shuffle=True).attrs[
+                    "units"
+                ] = unit
             ds = group.create_dataset(
                 label,
                 (len(self.freq), *self.shape, 3),
@@ -108,9 +136,7 @@ class VolumeSpectrum:
                 shuffle=True,
             )
             ds.attrs["units"] = unit
-            for j, values in enumerate(sums.reshape(len(self.freq), -1, self.n, 6)):
+            for j, values in enumerate(fields):
                 data = np.full((len(self.valid), 3), np.nan, dtype=complex)
-                data[self.valid] = np.einsum(
-                    "ij,ijk->ik", self.weights, values[self.owner, :, offset : offset + 3]
-                )
+                data[self.valid] = np.einsum("ij,ijk->ik", self.weights, values[self.owner])
                 ds[j] = data.reshape(*self.shape, 3)
