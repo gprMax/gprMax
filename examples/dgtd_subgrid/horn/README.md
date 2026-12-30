@@ -47,6 +47,18 @@ with h5py.File("runs/subgrid_horn/hybrid.h5") as result:
 
 A deeper reflection minimum means less power returns to the source. Directivity measures how strongly the radiated power concentrates in one direction. The five patterns span 8–12 GHz at 1 GHz intervals. The reflection sweep uses finer spacing.
 
+In a double-precision run with Gmsh 4.15.2, all 41 reflection samples were valid. The minimum was −41.27 dB at 8.4 GHz. Peak directivity was 11.77 dBi at 10 GHz. These values depend on the mesh and the recording window.
+
+The monitor inside the subgrid averages both traces on each of 608 paired triangles at every Yee sample. The 3 ns run recorded 1,559 samples. Check `band.attrs["trace"]` for `"centered"` and `band.attrs["sample_count"]` for the actual count. The standalone DGTD run uses the upwind trace.
+
+For a power check, compare the radiated power with the power accepted by this lossless antenna. The table gives the range of their ratio over all five frequencies. Ratios above one indicate numerical error. Treat the efficiency and the depth of the reflection minimum as sensitive to the recording window and the mesh.
+
+| Settings | Tetrahedra | Paired faces | Radiated / accepted power | Minimum S₁₁ at 8.4 GHz |
+|---|---:|---:|---:|---:|
+| Default, 3 ns | 9,001 | 608 | 0.9858–1.0066 | −41.27 dB |
+| `--ns 6` | 9,001 | 608 | 0.9717–1.0177 | −45.28 dB |
+| `--preset coarse`, 3 ns | 20,128 | 956 | 0.9935–1.0029 | −39.93 dB |
+
 ## Change one part of the model
 
 Give each run a different `--output` stem to keep the results separate.

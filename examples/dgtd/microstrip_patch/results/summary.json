@@ -6,22 +6,22 @@
     "precision": "float64",
     "gmsh_version": "4.15.2",
     "preset": "coarse",
-    "mesh_hash": "e093c228eb046bf82a445cb4b526906c81065f9e10e1c72415b123da133a8de3",
-    "tetrahedra": 34054,
-    "physical_tetrahedra": 34054,
-    "curved_tetrahedra": 3872,
+    "mesh_hash": "24bf7a3cddace95d2c5293b88deeaed020a258ac46f306e0fc45ab73e80620ef",
+    "tetrahedra": 46877,
+    "physical_tetrahedra": 36077,
+    "curved_tetrahedra": 5922,
     "time_integrator": "lts-ab3",
     "lts_levels": 4,
     "stride_counts": {
-      "1": 3263,
-      "2": 1440,
-      "4": 2580,
-      "8": 26771
+      "1": 11143,
+      "2": 1453,
+      "4": 2764,
+      "8": 31517
     },
-    "integration_dt_s": 7.662318556296586e-15,
-    "output_dt_s": 6.129854845037269e-14,
-    "recorded_steps": 81569,
-    "solve_seconds": 985.640061500002,
+    "integration_dt_s": 8.409806507171884e-15,
+    "output_dt_s": 6.727845205737507e-14,
+    "recorded_steps": 74319,
+    "solve_seconds": 1083.7023656442761,
     "ports": {
       "port1": {
         "valid_bins": 23,
@@ -29,11 +29,11 @@
       }
     },
     "refinement": {
-      "base_tetrahedra": 32267,
-      "pilot_tetrahedra": 4387,
+      "base_tetrahedra": 42104,
+      "pilot_tetrahedra": 6781,
       "accepted": true,
       "reason": "accepted",
-      "elapsed_seconds": 82.08251970000128
+      "elapsed_seconds": 74.97083944827318
     }
   },
   "comsol": {

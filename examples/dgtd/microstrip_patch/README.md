@@ -56,8 +56,8 @@ The circles in the feed cross-sections mark the nominal pin and bore. Inspect ho
 
 ![Patch outline and coaxial port discretizations](figures/mesh.png)
 
-Zoom in on the [reflection samples](results/s11.csv) near 3.7 GHz. Compare both the frequency of the minimum and its depth. The recording window can affect the depth of a narrow dip.
+Zoom in on the [reflection samples](results/s11.csv) near 3.7 GHz. The lowest sampled DGTD reflection was −28.39 dB at 3.725 GHz, one 25 MHz sample above the COMSOL and FDTD minima. The fixed 5 ns recording window can affect the depth of a narrow dip.
 
 ![Input reflection across the sweep and near resonance](figures/reflection.png)
 
-The [radiation patterns](figures/patterns.png) use one normalization for each pair of xz and yz cuts. This preserves the relative levels between the two planes. See the [angular samples](results/patterns.csv) for the complete set of frequencies.
+DGTD samples the upwind flux across the 1,368 paired faces of the Huygens box. The [radiation patterns](figures/patterns.png) use one normalization for each pair of xz and yz cuts. This preserves the relative levels between the two planes. See the [angular samples](results/patterns.csv) for the complete set of frequencies.
