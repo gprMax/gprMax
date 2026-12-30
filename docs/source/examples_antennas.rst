@@ -204,43 +204,167 @@ When the simulation is run two geometry files for the antenna are produced along
 B-scan with a bowtie antenna model
 ==================================
 
-:download:`cylinder_Bscan_GSSI_1500.py <../../examples/gpr/antennas/gssi_1500/cylinder_Bscan_GSSI_1500.py>`
-
-This example demonstrates how to create a B-scan with an antenna model. The scenario is purposely simple to illustrate the method. A metal cylinder of diameter 20mm is buried in a dielectric half-space which has a relative permittivity of six. The simulation uses the model of an antenna similar to a GSSI 1.5GHz antenna.
+The :download:`GSSI 1500 example <../../examples/gpr/antennas/gssi_1500/cylinder_Bscan_GSSI_1500.py>`
+moves a model of a 1.5 GHz antenna over a metal cylinder. The cylinder
+has a diameter of 20 mm. Its axis runs along *y* at *x* = 240 mm,
+90 mm below the surface of a lossless half-space with relative permittivity
+six. The 480 × 148 × 235 mm domain uses a 1 mm Yee grid and a 6 ns record.
 
 .. literalinclude:: ../../examples/gpr/antennas/gssi_1500/cylinder_Bscan_GSSI_1500.py
     :language: python
-    :linenos:
+    :start-at: def build_scene
+    :end-before: def reference_meshes(
 
 .. figure:: ../../images_shared/cylinder_Bscan_GSSI_1500.png
-    :width: 600 px
+    :width: 600px
 
-    FDTD geometry mesh showing a metal cylinder buried in a half-space and an antenna model similar to a GSSI 1.5GHz antenna.
+    FDTD geometry of the antenna, dielectric half-space and buried cylinder.
 
-The antenna must be moved to a new position for every single A-scan (trace) in the B-scan. This is done using a for loop and creating a new scene (with a new antenna position) for each A-scan. In this example the B-scan distance will be 270mm with a trace every 5mm, so 54 model runs will be required.
+Each A-scan needs a new scene because the entire antenna moves. The 54
+antenna centres run from *x* = 110 to 375 mm in steps of 5 mm, with
+*y* = 74 mm and the underside of the skid at *z* = 170 mm. Use a step
+that is a multiple of the Yee spacing to keep the antenna geometry fixed
+relative to the grid.
 
-.. code-block:: none
+FDTD B-scan
+-----------
 
-    gprMax.run(scenes=scenes, n=54, geometry_only=False, outputfile=fn, gpu=None)
+Run the model from the repository root, merge the 54 A-scans and plot
+the receiving bowtie. Omit ``--gpu 0`` to run on CPU.
 
-.. note::
+.. code-block:: console
 
-    If you are moving an antenna model within a simulation, e.g. to generate a B-scan, you should ensure that the step size you choose is a multiple of the spatial resolution of the simulation. Otherwise when the position of antenna is converted to cell coordinates the geometry maybe altered.
+    python examples/gpr/antennas/gssi_1500/cylinder_Bscan_GSSI_1500.py --gpu 0 --output gssi_fdtd
+    python -m gprMax.toolboxes.Utilities.outputfiles_merge gssi_fdtd
+    python -m gprMax.toolboxes.Plotting.plot_Bscan gssi_fdtd_merged.h5 Ey --trace-group name:rxbowtie
 
-Results
--------
-
-After merging the A-scans into a single file you can now view an image of the B-scan using the command (see :ref:`output` section and README.rst for the ``gprMax/toolboxes/Plotting`` package):
-
-.. code-block:: none
-
-    python -m gprMax.toolboxes.Plotting.plot_Bscan examples/gpr/antennas/gssi_1500/cylinder_Bscan_GSSI_1500_merged.h5 Ey
-
-:numref:`cylinder_Bscan_GSSI_1500_results` shows the B-scan (of the Ey field component). The initial part of the signal (~1-2 ns) represents the direct wave from transmitter to receiver. Then comes a hyperbolic response from the metal cylinder.
+In :numref:`cylinder_Bscan_GSSI_1500_results`, the direct wave between
+the two bowties arrives around 1–2 ns. The hyperbola that follows is
+the reflection from the cylinder.
 
 .. _cylinder_Bscan_GSSI_1500_results:
 
 .. figure:: ../../images_shared/cylinder_Bscan_GSSI_1500_results.png
     :width: 600px
 
-    B-scan of the model of a metal cylinder buried in a dielectric half-space with a model of an antenna similar to a GSSI 1.5GHz antenna.
+    Original FDTD B-scan of the electric field at the receiving bowtie.
+
+The original B-scan used an earlier antenna model with a 1.5 GHz
+Gaussian pulse, a 50 Ω source and an unloaded receiving gap. Its
+absorber had a relative permittivity of 1.7 and conductivity of
+0.59 S/m. The comparison below reruns FDTD with the current library
+parameters so that both solvers use the same excitation and load.
+
+Continuous bowties in DGTD subgrids
+------------------------------------
+
+The coupled model places one :doc:`DGTD subgrid <DGTD_subgrid>` around
+each bowtie. Each box spans 32 × 71 × 8 mm. The HDPE skid, circuit
+board and absorber continue through the four vertical coupling faces.
+Their interfaces are at *z* = 174 and 176 mm.
+The shield, case, soil and cylinder remain on the same Yee grid.
+The script meshes both bowties once at the central position and
+translates these meshes with the antenna. This keeps the tetrahedra
+at the feeds fixed relative to the tips throughout the scan.
+
+Each bowtie follows the nominal dimensions of the library model.
+Two flat PEC triangles, each 22 mm wide and 14 mm high, meet the
+22 × 15 mm rectangular extensions. Their tips reach the ends of the
+1 mm terminal. The FDTD model approximates the slopes with stepped
+plates and connects the last millimetre on each side with PEC edges.
+
+.. figure:: ../../examples/gpr/antennas/gssi_1500/results/gssi_1500_geometry.png
+    :width: 800px
+    :alt: Stepped Yee plates and continuous DGTD triangles with a 1 mm tip-to-tip terminal.
+
+    Receiving bowtie near the feed. The green segment marks the terminal.
+    The centre and right panels show the actual PEC facets on the finest
+    tetrahedral mesh.
+
+Both simulations use a 1 V Gaussian source with a frequency parameter
+of 1.71 GHz and a 230 Ω source resistance. The current absorber has
+a relative permittivity of 1.58 and conductivity of 0.428 S/m. The receiving bowtie has a
+925 Ω load. FDTD records :math:`E_y` on the loaded edge. In DGTD a
+resistive network spans the same gap, from *y* = 73 to 74 mm at
+*z* = 174 mm. The gap average is :math:`-V_{\mathrm{total}}/(1\,\mathrm{mm})`.
+A second receiver on the Yee grid measures :math:`E_y` in the soil at
+the edge centred on (240, 73.5, 106) mm.
+
+The :download:`comparison script <../../examples/gpr/antennas/gssi_1500/compare.py>`
+runs three of the original 54 positions with FDTD and P2 DGTD
+bowties. It repeats shot 27 directly above the cylinder with two
+finer DGTD meshes. All eight runs use the same 3,117 output times.
+Gmsh 4.15.2 generated the meshes using a maximum frequency of
+5.6 GHz. The CUDA runs used single precision on the Yee grid
+and double precision inside the two DGTD subgrids.
+
+Save the comparison script and the model in the same directory.
+To regenerate the plots from the :download:`recorded traces <../../examples/gpr/antennas/gssi_1500/results/gssi_1500.npz>`,
+run the second command alone.
+
+.. code-block:: console
+
+    python examples/gpr/antennas/gssi_1500/compare.py --gpu 0
+    python examples/gpr/antennas/gssi_1500/compare.py --data examples/gpr/antennas/gssi_1500/results/gssi_1500.npz
+
+.. figure:: ../../examples/gpr/antennas/gssi_1500/results/gssi_1500.png
+    :width: 800px
+    :alt: Receiving bowtie and soil fields at antenna positions x = 150, 240 and 330 mm.
+
+    Fresh FDTD and coupled traces for the receiving bowtie (above)
+    and the soil probe (below). The centre column includes the
+    two finer DGTD meshes. All fields retain their original amplitudes and times.
+
+The :download:`numerical results <../../examples/gpr/antennas/gssi_1500/results/metrics.csv>`
+include the peak voltage across the transmitting gap and the minimum
+received field between 2 and 4 ns. The table gives these values for
+shot 27. The tetrahedron count includes both bowties.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Bowties
+     - Tetrahedra
+     - Peak Tx (V)
+     - Minimum Rx (V/m)
+     - Time (ns)
+   * - FDTD
+     - —
+     - 0.323
+     - −10.534
+     - 2.253
+   * - DGTD fine
+     - 15,513
+     - 0.686
+     - −4.731
+     - 2.213
+   * - DGTD finer
+     - 29,406
+     - 0.625
+     - −5.285
+     - 2.219
+   * - DGTD extra fine
+     - 54,932
+     - 0.677
+     - −4.572
+     - 2.211
+
+The successive refinements changed the bowtie trace by 11.41%
+and 27.77%, and the soil trace by 12.77% and 22.82%. These values
+use the :math:`L^2` norm of the difference over the entire record
+divided by the norm of the finer trace. **The traces have not converged.**
+
+The finest DGTD bowtie trace differs from FDTD by 71.26% relative to
+the FDTD trace. The peak voltage across the transmitting gap also
+differs, despite the common generator waveform. This comparison changes
+both the conductor geometry and the field discretisation, so it cannot
+attribute the discrepancy to either change alone.
+
+To generate a complete coupled B-scan, run all 54 positions with
+``--subgrid``. The receiving terminal stores voltage in volts.
+
+.. code-block:: console
+
+    python examples/gpr/antennas/gssi_1500/cylinder_Bscan_GSSI_1500.py --subgrid --preset fine --gpu 0 --output gssi_hybrid
+    python -m gprMax.toolboxes.Utilities.outputfiles_merge gssi_hybrid
+    python -m gprMax.toolboxes.Plotting.plot_Bscan gssi_hybrid_merged.h5 Vtotal --trace-group dgtd/rx/ports/receive
