@@ -2053,9 +2053,16 @@ Tracking modes and choosing polarizations
 Both Yee and native DGTD ports default to ``tracking="auto"``. Native
 DGTD ports require automatic tracking and solve the finite-element problem
 at every measurement frequency. They insert intermediate solves when the
-overlap drops below ``tracking_overlap``. The Yee midpoint residual test
-checks interpolation between solves. Its ``midpoint_refinement=True`` default
-and ``midpoint_tolerance`` setting apply only to Yee ports.
+overlap drops below ``tracking_overlap``. Yee ports also test midpoint
+interpolation by default. For native 3D DGTD ports, enable this test with
+``tracking_config={"midpoint_refinement": True}``. The tracked midpoint's
+power-normalised transverse electric and magnetic fields are compared with
+linear interpolation of the endpoint fields in the aperture L2 norm. The
+solver subdivides the interval if either relative error exceeds
+``midpoint_tolerance`` (default 0.0003) or the overlap test fails. Accepted
+midpoints enter the launch basis and field output. The S-parameter sweep
+keeps its original sample frequencies. A depth or solve limit raises an
+error if the requested accuracy cannot be achieved.
 
 At the lowest frequency mode 1 has the largest real part of the squared
 propagation constant. As frequency increases, the solver compares the fields

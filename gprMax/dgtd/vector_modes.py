@@ -214,7 +214,11 @@ class ApertureFEM:
         for i in np.flatnonzero(pec):
             a, b = edges[i]
             law = wall_impedances.get((a, b))
-            if law is not None:
+            if law == "pmc":
+                # Natural magnetic wall. Keep the tangential electric DOFs
+                # free without adding a finite-impedance boundary integral.
+                pec[i] = False
+            elif law is not None:
                 self.robin.append((i, np.linalg.norm(xy[b] - xy[a]), law))
                 self.rim_faces.append(face[i])
                 pec[i] = False

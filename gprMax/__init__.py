@@ -38,6 +38,7 @@ from .dgtd.user_objects import (
     STEPGeometry,
     SubGridDGTD,
 )
+from .dgtd.volume_dft import DGTDVolumeDFT
 from .eigenmode_config import EigenmodeTrackingConfig
 from .gprMax import run as run
 from .ntff import (

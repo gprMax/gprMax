@@ -91,7 +91,7 @@ def _rim_laws(op, faces, ids, axis, window=None, *, matched_sign=None):
     # Select walls by their shared rim edges and exclude coplanar end caps.
     plane = op.vertices[ids[0], axis]
     tol = np.ptp(op.vertices[ids], axis=0).max() * 1e-8
-    wk, wf = np.nonzero(op.plus[:, :, 0] == -1)
+    wk, wf = np.nonzero(np.isin(op.plus[:, :, 0], (-1, -2)))
     triangles = op.tets[wk[:, None], fv[wf]]
     side = np.max(np.abs(op.vertices[triangles, axis] - plane), axis=1) > tol
     if matched_sign is not None:
@@ -103,6 +103,9 @@ def _rim_laws(op, faces, ids, axis, window=None, *, matched_sign=None):
         for edge in np.sort(triangle[pairs], axis=1):
             key = tuple(edge)
             if key not in rim:
+                continue
+            if op.plus[k, f, 0] == -2:
+                rim[key]["pmc"] = "pmc"
                 continue
             offset = op.wall[k, f, 0]
             if offset in op.dynamic_laws:
@@ -122,7 +125,7 @@ def _rim_laws(op, faces, ids, axis, window=None, *, matched_sign=None):
                 continue
         if len(laws) != 1:
             raise ValueError(
-                "Aperture rim must continue into one PEC or impedance sidewall on both sides"
+                "Aperture rim must continue into one PEC, PMC or impedance sidewall on both sides"
             )
         law = next(iter(laws.values()))
         if law is not None:
@@ -370,6 +373,46 @@ def _launch_channel(frame, electric, magnetic, mode, offset):
     )
 
 
+def _refine_anchors(frequencies, solve, profile, config, ntrack):
+    """Track in frequency order and test linear interpolation of both launch fields.
+
+    Re-track the upper half after subdivision because a new predecessor can
+    change the modal assignment. Keep every accepted midpoint in the launch
+    basis. Only explicitly requested frequencies get measurement rows.
+    """
+
+    def interval(left, high, depth):
+        low = left[0].frequency
+        mid = (low + high) / 2
+        if not low < mid < high:
+            raise ValueError("Vector port midpoint cannot be resolved in floating point")
+        middle = solve(mid, left[0])
+        if np.min(middle.overlap[:ntrack]) >= config.tracking_overlap:
+            right = solve(high, middle)
+            if np.min(right.overlap[:ntrack]) >= config.tracking_overlap:
+                center, end = profile(middle), profile(right)
+                residual = center - (left[1] + end) / 2
+                error = np.linalg.norm(residual, axis=-1) / np.maximum(
+                    np.linalg.norm(center, axis=-1), np.finfo(float).tiny
+                )
+                if np.max(error) <= config.midpoint_tolerance:
+                    yield middle
+                    yield right
+                    return right, end
+        if depth >= config.max_depth or (high - low) / high <= config.min_relative_step:
+            raise ValueError(
+                f"Vector port midpoint refinement unresolved in [{low:g}, {high:g}] Hz"
+            )
+        left = yield from interval(left, mid, depth + 1)
+        return (yield from interval(left, high, depth + 1))
+
+    first = solve(frequencies[0], None)
+    left = first, profile(first)
+    yield first
+    for high in frequencies[1:]:
+        left = yield from interval(left, high, 0)
+
+
 class VectorPort:
     mode_name = "vector_FEM"
 
@@ -488,11 +531,21 @@ class VectorPort:
                 raise ValueError("Vector port anchors must be auto or frequencies in the band")
             extra = []
         extra = np.atleast_1d(extra).astype(float)
-        if not np.isfinite(extra).all() or np.any((extra < band.fmin) | (extra > band.fmax)):
+        if extra.ndim != 1 or not np.isfinite(extra).all():
+            raise ValueError("Expected a finite list of vector port anchor frequencies")
+        # The same nominal frequency can be entered in GHz and generated
+        # independently by linspace. Do not try to bisect a one-ULP interval.
+        for j, hz in enumerate(extra):
+            nearest = freq[np.argmin(abs(freq - hz))]
+            if abs(nearest - hz) <= 8 * np.spacing(nearest):
+                extra[j] = nearest
+        if np.any((extra < band.fmin) | (extra > band.fmax)):
             raise ValueError("Vector port tracking anchors must lie inside the measurement band")
         frequencies = np.union1d(freq, extra)
         config = EigenmodeTrackingConfig.from_value(p.get("tracking_config"))
         controls = {
+            "midpoint_refinement",
+            "midpoint_tolerance",
             "residual_tolerance",
             "verification_overlap",
             "beta_drift_tolerance",
@@ -543,7 +596,6 @@ class VectorPort:
         if count < ntrack:
             raise ValueError("Refine the aperture mesh for the requested mode count")
         # Include neighbouring modes before basis selection, even for a one-mode port.
-        previous = None
         rows, sheets, beta, impedance, overlap, valid = [], [], [], [], [], []
         line_impedances = []
         self.tracking_frequencies = []
@@ -555,14 +607,14 @@ class VectorPort:
 
         solves = 0
 
-        def track_at(hz, last, depth=0):
+        def solve_at(hz, last):
             nonlocal solves
             solves += 1
             if solves > budget:
                 raise ValueError(
                     "Vector port exceeded its solve budget; increase tracking_config.max_solves"
                 )
-            frame = fem.track(
+            return fem.track(
                 fem.solve(hz, count, config.residual_tolerance, mode_solver=self.mode_solver),
                 last,
                 gap=gap,
@@ -574,6 +626,9 @@ class VectorPort:
                 normal_axis=axis,
                 requested_modes=self.indices,
             )
+
+        def track_at(hz, last, depth=0):
+            frame = solve_at(hz, last)
             if last is not None and np.min(frame.overlap[:ntrack]) < config.tracking_overlap:
                 start = self.tracking_frequencies[-1]
                 if depth >= config.max_depth or (hz - start) / hz <= config.min_relative_step:
@@ -585,18 +640,53 @@ class VectorPort:
             self.tracking_frequencies.append(hz)
             return frame
 
-        for hz in frequencies:
-            previous = frame = track_at(hz, previous)
-            if checks and (fields_only or hz in freq):
-                solves += len(checks)
-                if solves > budget:
-                    raise ValueError("Full port verification exceeded tracking_config.max_solves")
-                self.checks.append(verify_frame(checks, frame, config, selection, self.mode_solver, edge))
+        def calibration(frame):
             volts = fem.terminal_voltages(frame)
             calibrated = np.isfinite(volts) & (abs(volts) > 0)
             volts[~calibrated] = np.nan
             phase = np.ones(len(volts), complex)
             phase[calibrated] = volts[calibrated].conj() / abs(volts[calibrated])
+            return volts, phase
+
+        def tracked():
+            # Preserve overlap-only tracking unless midpoint checks were requested.
+            explicit = isinstance(settings, EigenmodeTrackingConfig) or (
+                settings is not None and "midpoint_refinement" in settings
+            )
+            if explicit and config.midpoint_refinement:
+                # L L^T = M, so the Euclidean norm of L^T E is the aperture L2
+                # norm. Use the same power and TEM phase as the launch sheets.
+                weight = np.linalg.cholesky(mass).swapaxes(-1, -2)
+
+                def profile(frame):
+                    e, h = _power_and_duals(
+                        frame.electric[selection], frame.magnetic[selection], mass
+                    )[:2]
+                    _, phase = calibration(frame)
+                    fields = (weight @ np.stack((e, h))).reshape(2, len(selection), -1)
+                    return fields * phase[selection, None]
+
+                for frame in _refine_anchors(frequencies, solve_at, profile, config, ntrack):
+                    self.tracking_frequencies.append(frame.frequency)
+                    yield frame
+            else:
+                last = None
+                for value in frequencies:
+                    last = track_at(value, last)
+                    yield last
+
+        launch_frequencies = []
+        for frame in tracked():
+            hz = frame.frequency
+            launch_frequencies.append(hz)
+            if checks and (fields_only or hz in freq):
+                solves += len(checks)
+                if solves > budget:
+                    raise ValueError("Full port verification exceeded tracking_config.max_solves")
+                self.checks.append(
+                    verify_frame(checks, frame, config, selection, self.mode_solver, edge)
+                )
+            volts, phase = calibration(frame)
             for field in frame.fields():
                 field *= phase[:, None, None, None]
             frame.transform *= phase[None, :]
@@ -687,7 +777,9 @@ class VectorPort:
             samples = base_samples(self.drives, band, dt, iterations, waveforms)
             if any(d.plot_waveform for d in self.drives):
                 self.plot_samples = samples
-            signals = _drive_signals(samples, dt, frequencies, coeff, self.drives)
+            signals = _drive_signals(
+                samples, dt, np.asarray(launch_frequencies), coeff, self.drives
+            )
             for row, drive_samples in zip(basis, signals):
                 self.lifts.append((_lift(backend, rhs, row), drive_samples))
 

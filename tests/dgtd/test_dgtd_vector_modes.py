@@ -18,12 +18,22 @@ from gprMax.dgtd.native_ports import NativePorts
 from gprMax.dgtd.operator import DGOperator
 from gprMax.dgtd.reference import Simplex
 from gprMax.dgtd.vector_modes import ApertureFEM
-from gprMax.dgtd.vector_port import _drive_signals, _power_and_duals
+from gprMax.dgtd.vector_port import _drive_signals, _power_and_duals, _refine_anchors
+from gprMax.eigenmode_config import EigenmodeTrackingConfig
 from gprMax.materials import Material
 
 
 def rectangle(
-    nx, ny, *, lossy=False, loaded=False, square=False, resistance=None, tensors=None, order=1
+    nx,
+    ny,
+    *,
+    lossy=False,
+    loaded=False,
+    square=False,
+    resistance=None,
+    tensors=None,
+    order=1,
+    magnetic_symmetry=False,
 ):
     a, b = 0.02286, 0.02286 if square else 0.01016
     points = np.array(
@@ -44,6 +54,8 @@ def rectangle(
         np.broadcast_arrays(1 / eps, 1 / mu_0, se / eps, sm / mu_0, np.sqrt(mu_0 / eps))
     )
     walls = {}
+    if magnetic_symmetry:
+        walls.update({(j, j + 1): "pmc" for j in range(ny)})
     if resistance is not None:
         edges, counts = np.unique(
             np.sort(faces[:, ApertureFEM.pairs].reshape(-1, 2), axis=1), axis=0, return_counts=True
@@ -58,6 +70,36 @@ def rectangle(
         wall_impedances=walls,
         frequency_tensors=tensors,
     )
+
+
+def test_magnetic_rim_is_half_of_a_double_width_guide():
+    # At 5 GHz the full-width TE10 propagates. Replacing the plane of
+    # magnetic symmetry by a conductor puts the mode below cutoff.
+    fem = rectangle(6, 3, order=2, magnetic_symmetry=True)
+    frame = fem.solve(5e9, 3)
+    reference = np.sqrt((2 * np.pi * 5e9 / c) ** 2 - (np.pi / (2 * 0.02286)) ** 2)
+    np.testing.assert_allclose(frame.beta[0], reference, rtol=5e-6)
+
+
+def test_midpoint_error_and_overlap_both_refine_the_tracking_grid():
+    def solve(hz, previous):
+        overlap = 1.0 if previous is None or hz - previous.frequency <= 0.25 else 0.5
+        return SimpleNamespace(frequency=hz, overlap=np.array([overlap]))
+
+    def profile(frame):
+        return np.array([[1.0], [frame.frequency**2]])
+
+    config = EigenmodeTrackingConfig(midpoint_tolerance=0.01)
+    frames = list(_refine_anchors([1.0, 2.0], solve, profile, config, 1))
+    grid = np.array([frame.frequency for frame in frames])
+    assert grid[0] == 1 and grid[-1] == 2 and np.all(np.diff(grid) > 0)
+    assert all(frame.overlap[0] >= config.tracking_overlap for frame in frames)
+    assert len(grid) > 5  # overlap alone would have accepted quarter intervals
+    for left, mid, right in zip(grid[::2], grid[1::2], grid[2::2]):
+        assert mid == (left + right) / 2
+        assert abs(mid**2 - (left**2 + right**2) / 2) <= config.midpoint_tolerance * mid**2
+    with pytest.raises(ValueError, match="unresolved"):
+        list(_refine_anchors([1.0, 2.0], solve, profile, replace(config, max_depth=0), 1))
 
 
 @pytest.mark.parametrize("order,tolerance", [(1, 1e-3), (2, 5e-6), (3, 1e-8), (4, 1e-11)])

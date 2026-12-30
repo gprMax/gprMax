@@ -31,6 +31,7 @@ from .point_sources import point_sources, stepped_objects
 from .rk4 import RK_C, RK4Stepper
 from .study import bind_case, case_objects, write_case
 from .user_objects import native_objects
+from .volume_dft import DGTDVolumeDFT, VolumeSpectrum
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,7 @@ def _objects(scene):
     ]
     children.extend(scene.dgtd_domain.step_materials(children))
     accepted = (
+        DGTDVolumeDFT,
         *native_objects(),
         *mixing_types(),
         single.DomainMode,
@@ -77,6 +79,7 @@ def _objects(scene):
     if scene.dgtd_region is not None or scene.subgrid_objects:
         raise ValueError("A standalone DGTD domain cannot contain a Yee subgrid")
     unique = (
+        DGTDVolumeDFT,
         single.TimeWindow,
         single.Title,
         single.OutputDir,
@@ -131,6 +134,7 @@ def _pml_thickness(children, op):
 def _compact_eligible(op, medium, children):
     """Some diagnostics and modal apertures still index the common nodal grid."""
     expanded = (
+        DGTDVolumeDFT,
         multi.EigenmodePort, output.NTFFSurface, output.Snapshot, output.SAR, output.Radiometry,
     )
     return (
@@ -317,10 +321,15 @@ def _advance(backend, op, medium, children, pml, h5):
                 h5["dgtd/hp"].attrs.update(
                     tier_bytes=stepper.tier_bytes, register_bytes=stepper.register_bytes
                 )
-    absorption = [] if pilot is not None else bind_absorption(
+    spectra = [] if pilot is not None else bind_absorption(
         op, children, medium, incident, h, pml_nodes=absorber_nodes,
         ab_startup=stepper.startup_ticks if plan else None,
     )
+    if pilot is None:
+        spectra.extend(
+            VolumeSpectrum(obj, op, dt, absorber_nodes)
+            for obj in children if isinstance(obj, DGTDVolumeDFT)
+        )
     integrator = RK4Stepper(
         maxwell, rk, ports, drives_on_mesh, bulk, dynamic_wall=bool(op.history_size), pml=pml_stage
     )
@@ -382,7 +391,7 @@ def _advance(backend, op, medium, children, pml, h5):
             time = i * dt
             ports.sample(i, time)
             monitors.sample(fields, i)
-            for request in absorption:
+            for request in spectra:
                 request.sample(fields, i)
             if ntff.active:
                 ntff.record(fields, time)
@@ -448,7 +457,7 @@ def _advance(backend, op, medium, children, pml, h5):
     for index, source in enumerate(dipoles, 1):
         source.write(h5["dgtd"], index)
     monitors.write(h5, count)
-    for request in absorption:
+    for request in spectra:
         request.write(h5, count)
     study = getattr(medium, "study", None)
     selections = (
@@ -542,9 +551,6 @@ def _prepare(spec, materials, children, *, cached_mesh=None, targets=None, pilot
             export=config.sim_config.geometry_only,
             targets=targets,
         )
-        from .virtual_guide import attach_virtual_guides
-
-        attach_virtual_guides(mesh, spec, children)
     else:
         from .bulk import register_axes
 
@@ -552,6 +558,11 @@ def _prepare(spec, materials, children, *, cached_mesh=None, targets=None, pilot
     from . import symmetry
 
     mesh, planes = symmetry.prepare(mesh, spec, children)
+    if cached_mesh is None:
+        # Extrude the actual symmetry wall along the guide, including PMC rims.
+        from .virtual_guide import attach_virtual_guides
+
+        attach_virtual_guides(mesh, spec, children)
     op = DGOperator(
         mesh,
         spec,
@@ -709,6 +720,9 @@ def run_domain(scene, model_config, cached_mesh=None, *, mpi_comm=None):
         mode=mode,
     )
     advance = None
+    if any(isinstance(obj, DGTDVolumeDFT) for obj in children):
+        if spec.mode is not None or mpi_comm is not None:
+            raise ValueError("DGTDVolumeDFT requires single-process 3D standalone DGTD")
     if spec.hp_refinement is not None and mpi_comm is not None:
         raise ValueError("DGTD hp refinement requires a single process")
     if mpi_comm is not None:
