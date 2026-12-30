@@ -75,12 +75,49 @@ frequencies and completes the symmetry images.
 Solver choices
 --------------
 
-The default is an 8 ns P2 solve with a coarse linear tetrahedral mesh,
+The default is a P2 solve with a coarse linear tetrahedral mesh,
 20 mm UPML, a matched guide and one auto-generated broadband drive.
 These are starting values for checking the workflow. Check convergence
 in mesh, time window, PML spacing and aperture resolution before using
 results for design. The CST FIT mesh and its numerical dispersion are
 independent of the DGTD discretisation.
+
+The time limit comes from the saved transient solver's **Number of pulses**.
+The toolbox estimates the support of the automatic DGTD pulse from the
+project band. For the patch, 20 pulses give about 50.6 ns. CST and DGTD
+have different excitation waveforms. Use ``--duration-ns`` to supply a
+different upper bound. ``--inspect`` includes this limit in seconds.
+
+The saved **SteadyStateLimit** sets the residual energy threshold. For
+example, -40 dB means stored electromagnetic energy at most 0.0001 times
+its largest sampled value. After the drive decays, gprMax also requires
+the relative change in the cumulative complex modal waves and monitored
+Huygens currents to be at most 0.001. Both checks must pass three times
+in succession, spaced by half a period at the lower band edge. These are
+DGTD checks. The FD viewer's solver settings do not control this run.
+``No Check`` uses the entire time limit. Absent settings default to -40 dB
+and 20 pulses. Active custom stop rules and other duration types are
+rejected. Inspect ``convergence.json`` beside the raw output. A reason of
+``time_window`` means the checks did not pass before the limit. Full
+checkpoint histories are in ``/dgtd/convergence`` in the HDF5 file.
+
+Use ``--refinements 1`` or ``--refinements 2`` to run up to two P1 pilots
+for local mesh adaptation before the final transient. The default is
+zero. Each proposal can be rejected, for example if its estimated work
+exceeds twice the baseline. See ``convergence.json`` for the decisions and
+``/dgtd/mesh_refinement`` for the selected regions and costs. To measure
+the effect on the results, request additional full solves as follows.
+
+.. code-block:: console
+
+   python -m gprMax.toolboxes.cst patch_fit.cst --viewer patch_fem.cst --gpu 0 --refinements 2 --compare-refinements --output adapted.cst
+
+The published project uses the last accepted mesh. The optional comparison
+reruns each preceding level in ``level_0/``, ``level_1/`` as needed, checks the
+mesh identities, and writes ``mesh_comparison.json`` with the maximum absolute
+change of each complex S-parameter on common valid frequencies. Check the
+frequency counts and both time convergence statuses before interpreting a
+difference. A rejected refinement provides no evidence of mesh convergence.
 
 ``--points 51`` controls the uniform modal measurement sweep.
 ``--anchors-ghz 2.2 2.45 2.7`` adds optional modal references in the band.
@@ -103,7 +140,7 @@ The Python interface exposes the same operations.
    from gprMax.toolboxes.cst import read_project, build_scene, publish
 
    project = read_project("patch_fem.cst")
-   scene = build_scene(project, duration=8e-9, points=51, anchors=(2.45e9,))
+   scene = build_scene(project, points=51, anchors=(2.45e9,), refinements=1)
    # Recreate the view from the matching files produced by the CLI above.
    publish("patch_fem.cst", "another_copy.cst",
            modes="solved_dgtd/cst.modes.h5",
@@ -130,6 +167,21 @@ Higher orders are sampled at these same ten points for display. The SLIM
 mesh uses the original linear tetrahedra. The Cartesian lattice is an
 additional output and does not control the tetrahedral field resolution.
 
+For example, on a shared edge each element evaluates its own complex
+vector polynomial at the edge midpoint. The two records may disagree
+even in their tangential component. There is no averaging or projection
+onto shared Nédélec degrees of freedom in the volume exporter. Port modes
+have their own triangular finite element basis.
+
+On the patch at 2.45 GHz, CST 2025 point exports at 160 interior edge
+midpoints agreed with the arithmetic mean over incident tetrahedra in
+one material. At 80 dielectric-air edges, approaching from each material
+gave the mean on that side. A query exactly on the interface picked the
+dielectric side in this test. These are observations of the viewer, not a
+continuity guarantee. Use the adjacent element records in HDF5 to evaluate
+jumps or compute fluxes. A conforming FEM reconstruction would require
+shared, consistently oriented tangential moments on edges and faces.
+
 For farfields, rerun older simulations that lack the saved Huygens surface DFT.
 The exporter deposits the tangential fields onto the staggered integration
 grid, preserving their spatial moments and the radiated power used by CST
@@ -141,10 +193,14 @@ Scope
 
 The reader supports the example's parameter arithmetic, axis-aligned bricks,
 straight picked Z-face extrusions, material changes and renames, PEC and
-isotropic non-dispersive materials, free-coordinate waveguide ports without
+isotropic non-dispersive materials with constant conductivity, smooth
+nonmagnetic lossy metals, free-coordinate waveguide ports without
 offsets, vacuum with expanded open boundaries, and symmetry planes. It does
-not execute VBA. General CAD operations, arbitrary macros, lossy dispersion,
-arbitrary subvolume monitors and CST-specific solver settings are outside
+not execute VBA. A lossy metal uses a surface impedance fit over the saved
+frequency band. A constant substrate conductivity matches a specified
+loss tangent at only one frequency. General CAD operations, arbitrary
+macros, explicit loss tangent and dispersive dielectric models,
+arbitrary subvolume monitors and other CST solver settings are outside
 the adapter. Review ``--inspect`` when using a different project.
 The result layout is experimental and version-specific. The input archive
 and the solver outputs are the reproducible source of the views.

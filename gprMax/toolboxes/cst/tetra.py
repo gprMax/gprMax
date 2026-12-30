@@ -94,6 +94,30 @@ def _mesh_info(path, face_count, cell_count):
     path.write_text("\n".join(lines), encoding="ascii", newline="\n")
 
 
+def _background(gex, uid):
+    """CST skips field samples on tets without a visible volume in model.gex."""
+    shapes = gex.find("Components")
+    materials = gex.find("Materials")
+    if not any(material.get("name") == "Vacuum" for material in materials):
+        vacuum = element(materials, "Material", name="Vacuum", priority=1)
+        element(vacuum, "Drawstyle", color="0 1 1", transparency=1, linestrength=1)
+    shape = element(
+        shapes,
+        "Shape",
+        name=r"Components\gprMax:background",
+        id=len(shapes) + 1,
+        visible=1,
+        material="Vacuum",
+        line_material="",
+    )
+    element(shape, "MeshGroup0D", list="")
+    element(shape, "MeshGroup1D", list="")
+    faces = element(shape, "MeshGroup2D")
+    for group in ("Pos", "Neg", "DS"):
+        element(faces, group, list="")
+    element(shape, "MeshGroup3D", list=uid)
+
+
 def write_tetrahedra(directory, project, dgtd):
     """Retain the mesh of the simulation domain. Exclude auxiliary port guides."""
     n = int(dgtd.attrs["physical_tetrahedra"])
@@ -108,15 +132,18 @@ def write_tetrahedra(directory, project, dgtd):
     scale = project.length_scale
     centre = xyz.mean(axis=1)
     names = dgtd["tet_names"].asstr()[:][dgtd["tet_group"][:n]]
-    volumes = np.full(n, 6 * len(project.solids) + 1)
+    background = 6 * len(project.solids) + 1
+    volumes = np.full(n, background)
     gex = xml.parse(directory / "model.gex").getroot()
     shapes = gex.find("Components")
     for i, (box, shape) in enumerate(zip(project.solids.values(), shapes), 1):
         match = (names == box.material) & (centre >= box.lo).all(1) & (centre <= box.hi).all(1)
         if match.any():
-            uid = 6 * len(project.solids) + 1 + i
+            uid = background + i
             volumes[match] = uid
             shape.find("MeshGroup3D").set("list", str(uid))
+    if np.any(volumes == background):
+        _background(gex, background)
     faces, groups = _surfaces(project, vertices, cells, volumes)
     _slim(directory / "3d.slim", vertices / scale, faces, groups, cells, volumes)
     _mesh_info(directory / "meshrelated.info", 6 * len(project.solids), 1 + len(project.solids))
@@ -178,6 +205,7 @@ def _sample_matrix(nodes):
 
 
 def write_fields(directory, project, volume, geometry, excitation):
+    """Write element-local vector samples. Do not merge tangential DG traces."""
     bounds, flip = geometry
     n = len(flip)
     mesh = volume["tetrahedra"]

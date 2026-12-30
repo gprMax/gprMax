@@ -4,6 +4,7 @@ import json
 import sqlite3
 import struct
 import zlib
+from xml.etree import ElementTree as xml
 
 import h5py
 import numpy as np
@@ -125,6 +126,144 @@ def test_history_to_scene(tmp_path):
     assert volumes() == []
     model.monitors.update(e=("efield", 2.4e9), h=("hfield", 2.4e9), h2=("hfield", 2.5e9))
     assert volumes()[0].kwargs["frequencies"] == (2.4e9, 2.5e9)
+
+
+def test_transient_limits_and_mesh_selection(tmp_path):
+    from gprMax.toolboxes.cst.scene import transient_settings
+
+    rules = """
+With Solver
+ .SteadyStateLimit "-50"
+ .SteadyStateDurationType "Number of pulses"
+ .NumberOfPulseWidths "12"
+ .SteadyStateDurationTime "0.1"
+ .RemoveAllStopCriteria
+ .AddStopCriterion "All S-Parameters", "0.01", "2", "False"
+End With
+With FDSolver
+ .AddStopCriterion "All S-Parameters", "0.01", "2", "Tet", "True"
+End With
+"""
+    default = read_project(_project(tmp_path))
+    model = read_project(_project(tmp_path, HISTORY + rules))
+    assert model.steady_state_db == -50 and model.pulse_widths == 12
+    limit, policy = transient_settings(model)
+    assert limit > 8e-9
+    assert limit == pytest.approx(0.6 * transient_settings(default)[0], abs=1e-15)
+    assert policy.energy_tolerance == 1e-5
+    assert policy.interval == 0.5 / model.band[0]
+    for level in (0, 1, 2):
+        solver = build_scene(model, duration=5e-9, refinements=level).dgtd_domain.solver
+        assert solver.convergence == policy
+        assert (solver.mesh_refinement.max_passes if level else solver.mesh_refinement) == level
+    for bad in (True, -1, 0.5, 3):
+        with pytest.raises(ValueError, match="mesh refinements"):
+            build_scene(model, refinements=bad)
+    with pytest.raises(ValueError, match="time limit"):
+        transient_settings(model, np.nan)
+    rules += 'Solver.SteadyStateLimit "No Check"\n'
+    fixed = read_project(_project(tmp_path, HISTORY + rules))
+    assert transient_settings(fixed) == (limit, None)
+    enabled = rules.replace('"False"', '"True"').replace(
+        "End With\nWith FDSolver",
+        '.AddStopCriterion "All Probes", "0.01", "2", "False"\nEnd With\nWith FDSolver',
+    )
+    with pytest.raises(ValueError, match="Active custom"):
+        read_project(_project(tmp_path, HISTORY + enabled))
+    cleared = read_project(_project(tmp_path, HISTORY + enabled + "Solver.RemoveAllStopCriteria"))
+    assert cleared.steady_state_db is None
+    for command in (
+        'SteadyStateLimit "-81"',
+        'NumberOfPulseWidths "1.5"',
+        'SteadyStateDurationType "Time"',
+    ):
+        with pytest.raises(ValueError):
+            read_project(_project(tmp_path, HISTORY + "Solver." + command))
+
+
+def test_copper_and_conducting_dielectric(tmp_path):
+    import gprMax as g
+    from gprMax.dgtd.standalone import _objects
+
+    commands = (
+        HISTORY
+        + """
+With Material
+ .Name "copper"
+ .Type "Lossy metal"
+ .Kappa "5.8e7"
+ .Mue "1"
+End With
+Solid.ChangeMaterial "patch:ground", "copper"
+"""
+    )
+    model = read_project(_project(tmp_path, commands))
+    assert model.materials["board"]["se"] == 0.001
+    assert model.solids["patch:ground"].material == "copper"
+    (wall,) = (obj for obj in _objects(build_scene(model)) if isinstance(obj, g.SurfaceImpedance))
+    assert wall.kwargs["conductivity"] == 58e6
+    assert wall.kwargs["fit_frequency_range"] == model.band
+    with pytest.raises(ValueError, match="positive conductivity"):
+        read_project(_project(tmp_path, commands.replace("5.8e7", "0")))
+    with pytest.raises(ValueError, match="useroughness"):
+        read_project(_project(tmp_path, commands.replace('.Mue "1"', '.UseRoughness "True"')))
+
+
+def test_refinement_comparison_and_time_limit(tmp_path, monkeypatch, capsys):
+    from gprMax.toolboxes.cst import __main__ as cli
+
+    source = _project(tmp_path)
+    target = tmp_path / "solved.cst"
+    levels = []
+
+    def solve(*, scenes, outputfile, **kwargs):
+        refinement = scenes[0].dgtd_domain.solver.mesh_refinement
+        level = refinement.max_passes if refinement else 0
+        levels.append(level)
+        with h5py.File(outputfile.with_suffix(".h5"), "w") as f:
+            f.attrs.update(dt=1e-12, Iterations=101)
+            mesh = f.create_group("dgtd")
+            mesh.attrs.update(physical_tetrahedra=10 + level, mesh_sha256=f"m{level}")
+            if level:
+                info = mesh.create_group("mesh_refinement")
+                info.attrs["base_mesh_sha256"] = "m0"
+                for i in range(1, level + 1):
+                    info.create_group(f"pass_{i}").attrs.update(
+                        accepted=True, reason="accepted", candidate_mesh_sha256=f"m{i}"
+                    )
+            g = mesh.create_group("convergence")
+            g.attrs.update(
+                reason="converged" if level else "time_window",
+                energy_tolerance=1e-4,
+                dft_tolerance=1e-3,
+                consecutive=3,
+                eligible_after_s=1e-11,
+                requested_samples=201 if level else 101,
+            )
+            g["time_s"] = [1e-10]
+            g["relative_energy"] = [1e-6]
+            g["relative_dft_change"] = [1e-4 if level else np.inf]
+            g["consecutive_passes"] = [3 if level else 0]
+        outputfile.with_name("simulation_sparameters.csv").write_text(
+            "frequency_hz,source_port,source_mode,destination_port,destination_mode,"
+            "S_real,S_imag,power_wave_valid,coefficient_valid\n"
+            f"2e9,1,1,1,1,0.1,{level*0.25},1,1\n"
+            f"3e9,1,1,1,1,{level},0,1,{int(level>0)}\n"
+        )
+
+    monkeypatch.setattr(cli.g, "run", solve)
+    monkeypatch.setattr(cli, "publish", lambda *args, **kwargs: target)
+    cli.main([str(source), "--output", str(target), "--refinements", "2", "--compare-refinements"])
+    assert levels == [2, 0, 1]
+    directory = tmp_path / "solved_dgtd"
+    report = json.loads((directory / "convergence.json").read_text())
+    assert report["reason"] == "converged"
+    first, second = json.loads((directory / "mesh_comparison.json").read_text())
+    assert not first["both_transients_converged"] and second["both_transients_converged"]
+    assert first["channels"][0]["common_points"] == 1
+    assert first["channels"][0]["max_abs_delta_s"] == 0.25
+    assert second["channels"][0]["max_abs_delta_s"] == 1
+    assert "time limit reached before convergence" in capsys.readouterr().out
 
 
 def test_refuse_unknown_operations_and_corrupted_records(tmp_path):
@@ -338,8 +477,8 @@ def test_frequency_template_and_native_tetrahedra(tmp_path):
         )
         # One reversed cell and an auxiliary guide cell.
         g["tet"] = [[0, 1, 2, 3], [0, 1, 2, 4], [0, 1, 2, 5]]
-        g["tet_names"] = [b"board"]
-        g["tet_group"] = [0, 0, 0]
+        g["tet_names"] = [b"board", b"free_space"]
+        g["tet_group"] = [0, 1, 1]
         x = f.create_group("volume_dft")
         x["frequency_hz"] = [2.75e9]
         for a in "xyz":
@@ -370,7 +509,15 @@ def test_frequency_template_and_native_tetrahedra(tmp_path):
     # Positive normal requires swapping the last two vertices in this example.
     np.testing.assert_allclose(modal[:, 0], np.array([2, 10, 6, 8, 4, 6]) * (1 + 2j))
     assert "Tetrahedral" in (result / "Model.mss").read_text()
-    assert 'type="TETRAHEDRAL"' in (result / "model.gex").read_text()
+    geometry = xml.parse(result / "model.gex")
+    assert geometry.find("MeshType").get("type") == "TETRAHEDRAL"
+    # An unassigned SLIM volume displays as zero field throughout the air.
+    cells = np.frombuffer(slim[-2 * 5 * 4 :], dtype="<i4").reshape(2, 5)
+    for uid, name in zip(cells[:, 4], ["board", "Vacuum"]):
+        shape = geometry.find(f"./Components/Shape[@material='{name}']")
+        assert shape.get("visible") == "1"
+        assert shape.find("MeshGroup3D").get("list") == str(uid)
+        assert geometry.find(f"./Materials/Material[@name='{name}']") is not None
     (m3t,) = result.glob("*.m3t")
     b = m3t.read_bytes()
     assert struct.unpack_from("<3i", b, 26) == (2, 3, 10)
@@ -380,4 +527,7 @@ def test_frequency_template_and_native_tetrahedra(tmp_path):
     # CST orders the four corners first. DG uses simplex multi-indices.
     np.testing.assert_array_equal(fields[0, 0, :, 0], [0, 12, 21, 27, 3, 6, 9, 15, 18, 24])
     np.testing.assert_array_equal(fields[0, 1, :4, 0], [42, 30, 51, 57])
+    # The x-directed midpoint shared by these two elements retains both
+    # tangential traces, even though the second tetrahedron was reoriented.
+    np.testing.assert_array_equal(fields[0, :, 4, 0], [3, 33])
     np.testing.assert_array_equal(fields[1], 2 * fields[0])
