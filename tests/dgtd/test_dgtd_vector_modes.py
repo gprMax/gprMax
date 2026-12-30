@@ -23,7 +23,16 @@ from gprMax.materials import Material
 
 
 def rectangle(
-    nx, ny, *, lossy=False, loaded=False, square=False, resistance=None, tensors=None, order=1
+    nx,
+    ny,
+    *,
+    lossy=False,
+    loaded=False,
+    square=False,
+    resistance=None,
+    tensors=None,
+    order=1,
+    magnetic_symmetry=False,
 ):
     a, b = 0.02286, 0.02286 if square else 0.01016
     points = np.array(
@@ -44,6 +53,8 @@ def rectangle(
         np.broadcast_arrays(1 / eps, 1 / mu_0, se / eps, sm / mu_0, np.sqrt(mu_0 / eps))
     )
     walls = {}
+    if magnetic_symmetry:
+        walls.update({(j, j + 1): "pmc" for j in range(ny)})
     if resistance is not None:
         edges, counts = np.unique(
             np.sort(faces[:, ApertureFEM.pairs].reshape(-1, 2), axis=1), axis=0, return_counts=True
@@ -58,6 +69,15 @@ def rectangle(
         wall_impedances=walls,
         frequency_tensors=tensors,
     )
+
+
+def test_magnetic_rim_is_half_of_a_double_width_guide():
+    # At 5 GHz the full-width TE10 propagates. Replacing the plane of
+    # magnetic symmetry by a conductor puts the mode below cutoff.
+    fem = rectangle(6, 3, order=2, magnetic_symmetry=True)
+    frame = fem.solve(5e9, 3)
+    reference = np.sqrt((2 * np.pi * 5e9 / c) ** 2 - (np.pi / (2 * 0.02286)) ** 2)
+    np.testing.assert_allclose(frame.beta[0], reference, rtol=5e-6)
 
 
 @pytest.mark.parametrize("order,tolerance", [(1, 1e-3), (2, 5e-6), (3, 1e-8), (4, 1e-11)])

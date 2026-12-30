@@ -90,6 +90,7 @@ Start with :doc:`inc_README` to install gprMax and
     inc_LandmineModels
     inc_Materials
     inc_GeometryImport
+    inc_CST
     inc_STLtoVoxel
     inc_STEPtoVoxel
     inc_gprMaxLogo
