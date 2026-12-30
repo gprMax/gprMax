@@ -428,12 +428,14 @@ class DGTDSolver:
 
 def _frequency(objects, convergence=None):
     from gprMax.user_objects.cmds_multiuse import EigenmodeBand, Waveform
-    from gprMax.user_objects.cmds_output import KSIRFrequencyTransform, Radiometry, SAR
+    from gprMax.user_objects.cmds_output import DGTDVolumeDFT, KSIRFrequencyTransform, Radiometry, SAR
 
     candidates = list(convergence.frequencies) if convergence is not None else []
     for obj in objects:
         if isinstance(obj, EigenmodeBand):
             candidates.append(obj.kwargs["fmax"])
+        elif isinstance(obj, DGTDVolumeDFT):
+            candidates.extend(f for f in obj.frequencies if f > 0)
         elif isinstance(obj, (KSIRFrequencyTransform, Radiometry, SAR)):
             candidates.extend(np.atleast_1d(obj.frequencies))
         elif isinstance(obj, Waveform):
@@ -616,7 +618,7 @@ class _Region:
         if plane is None:
             validate_modal_options(port_objects, self.solver.field_order)
         else:
-            from gprMax.user_objects.cmds_output import NetworkPort, NTFFAntennaPorts
+            from gprMax.user_objects.cmds_output import DGTDVolumeDFT, NetworkPort, NTFFAntennaPorts
 
             from .virtual_line import line_guides
 
@@ -629,6 +631,7 @@ class _Region:
                 multi.RationalNetwork,
                 multi.NetworkTerminal,
                 multi.NetworkExcitation,
+                DGTDVolumeDFT,
                 NetworkPort,
                 NTFFAntennaPorts,
             )
@@ -888,6 +891,7 @@ def native_objects():
         multi.Rx,
         multi.RxArray,
         output.Snapshot,
+        output.DGTDVolumeDFT,
         output.Radiometry,
         output.SAR,
     )

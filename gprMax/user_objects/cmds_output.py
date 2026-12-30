@@ -65,6 +65,52 @@ from gprMax.utilities.utilities import round_int
 logger = logging.getLogger(__name__)
 
 
+class DGTDVolumeDFT(OutputUserObject):
+    """Sample E and H spectra on a Cartesian grid in a 3D DGTD region.
+
+    Args:
+        p1, p2 (tuple): Lower and upper corners in metres, inclusive.
+        shape (tuple): Number of points along x, y and z. Use one point
+            on an axis with equal bounds.
+        frequencies (sequence): Distinct frequencies in Hz.
+        save_tetrahedra (bool): Also export element-local nodal spectra
+            and the physical geometry of the selected tetrahedra.
+    """
+
+    @property
+    def order(self):
+        return 17
+
+    @property
+    def hash(self):
+        return "#dgtd_volume_dft"
+
+    def __init__(self, p1, p2, shape, frequencies, save_tetrahedra=False):
+        bounds = np.asarray((p1, p2), dtype=float)
+        if bounds.shape != (2, 3) or not np.isfinite(bounds).all() or np.any(bounds[1] < bounds[0]):
+            raise ValueError("DGTDVolumeDFT requires finite, ordered 3D corners in metres")
+        shape = tuple(shape)
+        if len(shape) != 3 or any(isinstance(n, bool) or not isinstance(n, Integral) or n < 1 for n in shape):
+            raise ValueError("DGTDVolumeDFT shape requires three positive integers")
+        if np.any((bounds[0] == bounds[1]) != (np.asarray(shape) == 1)):
+            raise ValueError("DGTDVolumeDFT requires one point exactly on axes with equal bounds")
+        bins = np.atleast_1d(np.asarray(frequencies, dtype=float))
+        if (bins.ndim != 1 or not bins.size or not np.isfinite(bins).all()
+                or np.any(bins < 0) or np.unique(bins).size != bins.size):
+            raise ValueError("DGTDVolumeDFT requires distinct, finite, nonnegative frequencies in Hz")
+        if not isinstance(save_tetrahedra, bool):
+            raise ValueError("DGTDVolumeDFT save_tetrahedra must be boolean")
+        self.p1, self.p2 = map(tuple, bounds)
+        self.shape, self.frequencies = shape, tuple(bins)
+        self.save_tetrahedra = save_tetrahedra
+        super().__init__(
+            p1=self.p1, p2=self.p2, shape=shape, frequencies=self.frequencies, save_tetrahedra=save_tetrahedra
+        )
+
+    def build(self, model, grid):
+        raise ValueError("DGTDVolumeDFT requires a 3D DGTDDomain or SubGridDGTD")
+
+
 class EigenmodeFieldOutput(OutputUserObject):
     """Export tracked modal E/H bases during a serial 3D model build.
 

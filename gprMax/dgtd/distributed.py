@@ -77,6 +77,7 @@ def distributed_advance(comm, spec, children, solver):
         multi.RxArray,
         *PLANE_WAVES,
         output.Snapshot,
+        output.DGTDVolumeDFT,
         output.SAR,
         output.Radiometry,
         output.NTFFSurface,
@@ -360,6 +361,7 @@ def _coordinator(comm, dims, backend, op, medium, children, pml, h5):
             nthreads=backend.threads,
         )
         surface = [m.indices for m in radiation.monitors.values()]
+        surface.extend(v.indices for v in monitors.volumes)
         centers = op.xyz.mean(axis=1)
         parts = _volume_parts
 

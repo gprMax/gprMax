@@ -23,6 +23,7 @@ from gprMax.user_objects.cmds_output import SAR, Radiometry
 from .geometry import map_points, mass_matrices
 from .plane_wave import PLANE_WAVES
 from .point_sources import interval_currents
+from .selected_dft import SelectedDFT
 from .study import scaled_waveform
 
 
@@ -116,7 +117,8 @@ class ElementAbsorption(AbsorptionReference):
             )
         self._select_elements(op, pml_nodes)
         self._bind_reference(objects, waveforms, waves, integration_dt, host, ab_startup)
-        self.total = self.accumulate = self.result = None
+        self.dft = SelectedDFT(self.indices, self.frequencies, self.grid_dt)
+        self.result = None
         self.output = SimpleNamespace(result=None)
         spec.owner._monitor = self.output
 
@@ -266,33 +268,10 @@ class ElementAbsorption(AbsorptionReference):
         return self.port_spectrum
 
     def sample(self, state, index):
-        """Use the same resident GPU accumulator as the equivalent-current DFT."""
-        if self.total is None:
-            if hasattr(state, "bind_surface_dft"):
-                self.backend = "Metal"
-                spectrum = state.bind_surface_dft(self.indices, len(self.frequencies))
-                self.total, self.accumulate = spectrum.sums, spectrum.record
-            elif hasattr(state, "gpudata"):
-                from .native_ntff import _cuda_surface_dft
-
-                self.backend = "CUDA"
-                self.total, self.accumulate = _cuda_surface_dft(
-                    self.indices, len(self.frequencies), field_dtype=state.dtype
-                )
-            else:
-                self.backend = "CPU"
-                self.total = np.zeros((len(self.frequencies), len(self.indices)), complex)
-        phase = np.exp(-2j * np.pi * self.frequencies * (index * self.grid_dt))
-        coeff = self.grid_dt * self.window[index] * phase
-        if self.accumulate is None:
-            self.total += coeff[:, None] * np.asarray(state).ravel()[self.indices]
-        else:
-            self.accumulate(state, coeff)
+        self.dft.sample(state, index, self.window[index])
 
     def _integrate(self):
-        values = self.total.get() if hasattr(self.total, "get") else self.total
-        if not np.iscomplexobj(values):  # Interleaved single-precision Metal storage.
-            values = values.view(np.complex64)
+        values = self.dft.read()
         if not np.isfinite(values).all():
             raise FloatingPointError("Nonfinite DGTD electric spectrum in absorption output")
         op, ids = self.op, self.elements
@@ -374,7 +353,7 @@ class ElementAbsorption(AbsorptionReference):
             self.result = RadiometryResult(**common, normalised_absorption_density=absorbed / reference)
         self._write_hdf5(root)
         self.output.result = self.result
-        self.total = self.accumulate = None
+        self.dft = None
 
     def _write_hdf5(self, root):
         result = self.result
@@ -390,7 +369,7 @@ class ElementAbsorption(AbsorptionReference):
             Window=self.window_name,
             TargetAmplitude=self.target_amplitude,
             SourceFloorDB=self.source_floor_db,
-            CollectionBackend=self.backend,
+            CollectionBackend=self.dft.backend,
             PMLCellPolicy="excluded",
             ExcludedPMLCellCount=self.excluded,
             FieldCollocation="DG nodal polynomial integrated with physical mass matrix",

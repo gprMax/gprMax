@@ -131,7 +131,7 @@ def _pml_thickness(children, op):
 def _compact_eligible(op, medium, children):
     """Some diagnostics and modal apertures still index the common nodal grid."""
     expanded = (
-        multi.EigenmodePort, output.NTFFSurface, output.Snapshot, output.SAR, output.Radiometry,
+        multi.EigenmodePort, output.NTFFSurface, output.Snapshot, output.DGTDVolumeDFT, output.SAR, output.Radiometry,
     )
     return (
         op.curved is None

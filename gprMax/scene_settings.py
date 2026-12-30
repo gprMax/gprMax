@@ -508,7 +508,10 @@ def _resolve_yee(scene, report, device, preview):
     from .dgtd.patches import region_inputs
     from .grid.fdtd_grid import yee_cfl_step
     from .impedance_surfaces import MAX_SIBC_TIMESTEP_FACTOR
+    from .user_objects.cmds_output import DGTDVolumeDFT
 
+    if _find(scene.output_objects, DGTDVolumeDFT) is not None:
+        raise ValueError("DGTDVolumeDFT requires a 3D DGTDDomain or SubGridDGTD")
     for obj in scene.domain_settings:
         if not isinstance(obj, Convergence):
             report.ignore(f"{type(obj).__name__} (standalone DGTD only)")

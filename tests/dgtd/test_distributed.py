@@ -79,6 +79,7 @@ def _run(output, dims, kind):
     region.add(g.Radiometry(frequencies=[0.25e9], waveform_id="drive", tags="body", id="abs"))
     if kind == "dipole":
         region.add(g.PMLThickness(thickness_m=0.003))
+        region.add(g.DGTDVolumeDFT((0.022,) * 3, (0.038,) * 3, (3,) * 3, (0.25e9, 0.5e9)))
         # The sheet crosses the x partition. The two study cases excite it
         # from opposite sides, so both ranks must advance local pole states.
         region.add(g.SurfaceImpedance(id="film", preset="copper", fit_frequency_range=(1e8, 5e9), fit_order=3))
@@ -223,6 +224,8 @@ def _compare(tmp_path, suffix, dims, kind, devices):
                 tolerance = 3e-5 if metal else 2e-12
                 assert np.linalg.norm(actual[local] - expected[local]) < tolerance * scale
         channels = ["dgtd/final_fields", "rxs/rx1/Ez"]
+        if kind == "dipole":
+            channels.extend(["volume_dft/volume1/Ez", "volume_dft/volume1/Hx"])
         if kind != "line2d":
             channels.extend(["rxs/rx1/Iz" if kind == "plane2d" else "rxs/rx1/Ix",
                              "radiometry/abs/absorbed_power_density"])

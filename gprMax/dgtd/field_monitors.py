@@ -9,12 +9,13 @@ from scipy.spatial import cKDTree
 
 from gprMax._version import __version__
 from gprMax.user_objects.cmds_multiuse import Rx, RxArray
-from gprMax.user_objects.cmds_output import Snapshot
+from gprMax.user_objects.cmds_output import DGTDVolumeDFT, Snapshot
 from gprMax.vtkhdf_filehandlers.vtk_image_data import VtkImageData
 
 from .current_loop import CURRENTS, current_row, loop_center, loop_size
 from .geometry import control_points, reference_points
 from .native_ports import _Projection, _row
+from .volume_dft import VolumeDFT
 
 COMPONENTS = ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz")
 
@@ -147,8 +148,9 @@ class FieldMonitors:
         self.current_loops = {}
         self.current_centers = {}
         self.snapshots = {}
+        self.volumes = []
         self.projection = None
-        requested = [obj for obj in objects if isinstance(obj, (Rx, RxArray, Snapshot))]
+        requested = [obj for obj in objects if isinstance(obj, (Rx, RxArray, Snapshot, DGTDVolumeDFT))]
         if not requested:
             return
         self.receiver_trace = op.receiver_trace
@@ -160,6 +162,9 @@ class FieldMonitors:
         rows = []
         paths = set()
         for obj in requested:
+            if isinstance(obj, DGTDVolumeDFT):
+                self.volumes.append(VolumeDFT(obj, locator, dt, pml_cells))
+                continue
             if isinstance(obj, Snapshot):
                 snap = FieldSnapshot(obj, locator, dt, steps, directory)
                 if snap.path in paths:
@@ -191,11 +196,15 @@ class FieldMonitors:
     def sample(self, fields, index):
         if self.projection:
             self.projection.sample(index)
+        for volume in self.volumes:
+            volume.sample(fields, index)
         if index in self.snapshots:
             for snap in self.snapshots[index]:
                 snap.write(fields, self.backend)
 
     def write(self, root, count=None):
+        for i, volume in enumerate(self.volumes, 1):
+            volume.write(root.create_group(f"volume_dft/volume{i}"), COMPONENTS)
         root.attrs["nrx"] = len(self.receivers)
         root.attrs["ReceiverOrder"] = "construction"
         if self.projection:
