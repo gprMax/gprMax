@@ -4133,6 +4133,41 @@ lists each check.
    :download:`complex reflection samples <../../examples/dgtd/microstrip_patch/results/s11.csv>`
    include the finer sweep around resonance.
 
+.. _dgtd-patch-2450:
+
+Check time and mesh convergence on a 2.45 GHz patch
+---------------------------------------------------
+
+The separate :download:`2.45 GHz model <../../examples/dgtd/patch_2450/run.py>`
+uses :download:`the same geometry <../../examples/dgtd/patch_2450/geometry.json>`
+for a PEC patch on a lossless substrate and a copper patch on a lossy
+substrate. Both use a matched coaxial feed. The model records 51 uniform
+reflection samples from 1.715 to 3.185 GHz. Two additional samples allow
+power normalization at exactly 2.205 and 2.695 GHz. The far field uses
+the upwind trace at both frequencies and at 2.45 GHz. The volume monitor
+records complex electric and magnetic fields at 2.45 GHz.
+
+.. code-block:: console
+
+   python -m examples.dgtd.patch_2450.run copper --gpu 0
+   python -m examples.dgtd.patch_2450.run copper --passes 1 --gpu 0
+   python -m examples.dgtd.patch_2450.report runs/patch_2450/copper_p1_pass0.h5 runs/patch_2450/copper_p1_pass1.h5 --output runs/mesh
+
+In an exploratory P1/Q1 calculation the copper transient met the stopping
+criteria after 11.082 ns. A longer run on the same mesh to 16.914 ns
+changed complex reflection by at most 0.0000443. One accepted refinement
+pass changed it by 0.0115. For PEC the corresponding mesh change was
+0.0890. All sampled minima remained at 2.4206 GHz with 29.4 MHz spacing.
+The time checks alone do not establish spatial convergence.
+
+The exploratory solves used fast feed checks. On a separate subdivided
+aperture the P1/Q1 squared overlap of 0.985416 fell below the full
+verification threshold of 0.999. P2/Q2 reached 0.999788 in a geometry
+preview. Use ``--order 2 --verify-feed`` to request that configuration.
+See the :download:`run instructions <../../examples/dgtd/patch_2450/README.md>`
+and :download:`comparison script <../../examples/dgtd/patch_2450/report.py>`
+for the raw spectra, time history and validity checks.
+
 .. _dgtd-inset-refinement:
 
 Refine the mesh around an inset feed

@@ -25,6 +25,7 @@ See [DGTD subgrids](../dgtd_subgrid/) to keep a Yee grid outside the target.
 | [Coax-fed monopole](coaxial_monopole/) | Read feed reflection and the radiation pattern. |
 | [WR-90 horn](horn/) | Launch a waveguide mode and compare directivity cuts. |
 | [Microstrip patch](microstrip_patch/) | Locate the resonance of a fed patch. |
+| [2.45 GHz patch](patch_2450/) | Compare a PEC patch on a lossless board with copper on a lossy board. |
 | [Inset-fed patch](mesh_refinement/) | Inspect pilot marks and compare reflection before and after refinement. |
 | [STEP assembly](step_assembly/) | Preview a CAD antenna before solving. |
 | [MPI](mpi/) | Split a lossy slab calculation across CPU ranks. |
