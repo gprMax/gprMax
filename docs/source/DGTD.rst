@@ -3995,14 +3995,14 @@ guide. It recorded 14,911 samples over 1.2 ns. All seven requested
 frequencies passed both validity checks, with :math:`S_{11}` of −8.16 dB
 at 6 GHz. The exact mesh and time step may vary with the Gmsh version.
 
-An earlier run of the separate
-:download:`monopole benchmark <../../examples/dgtd/coaxial_monopole/run_dgtd.py>`
-used a physical feed section with a PML termination. Its pilot accepted
-a mesh of 23,671 tetrahedra. The reflection of −8.15 dB at 6 GHz
-corresponds to 15.3% of the incident power returning to the
-feed, since the reflected power fraction is :math:`|S_{11}|^2`. The rest
-of the incident power enters the device. For the current matched feed,
-see the :ref:`refinement example <dgtd-monopole-refinement>`.
+The separate :download:`monopole benchmark <../../examples/dgtd/coaxial_monopole/run_dgtd.py>`
+uses a matched coaxial feed and :ref:`mesh refinement <dgtd-monopole-refinement>`.
+The accepted mesh has 22,076 physical tetrahedra and 12,240 in the matched
+guide. The run recorded 16,793 samples. The near-to-far-field transform
+used the upwind flux across 924 interior faces. At 6 GHz the reflection
+is −8.15 dB at the numerical port impedance and −8.16 dB at 50 Ω.
+The latter corresponds to 15.3% of the incident power returning to the
+feed, since the reflected power fraction is :math:`|S_{11}|^2`.
 
 If a requested frequency is missing, inspect its validity flag, the incident
 pulse spectrum and the modal propagation constant in ``beta_rad_per_m``.
@@ -4041,10 +4041,10 @@ The Yee driver uses 1–18 GHz for automatic tracking. A mode ambiguity
 below 1 GHz can then be trimmed from the lower spectral guard while
 retaining broadband coverage of every comparison frequency.
 Across seven frequencies, the largest differences from COMSOL in
-:math:`|S_{11}|` expressed in dB are 4.55 dB for FDTD and 0.050 dB for
+:math:`|S_{11}|` expressed in dB are 4.55 dB for FDTD and 0.065 dB for
 DGTD. Each radiation cut is normalized to its own maximum. At 3, 4.5
 and 6 GHz the relative :math:`L^2` errors in linear cut amplitude are
-14.59%, 27.14% and 9.31% for FDTD and 0.135%, 0.175% and 0.241% for DGTD.
+14.59%, 27.14% and 9.31% for FDTD and 0.173%, 0.257% and 0.176% for DGTD.
 The :download:`mesh comparison <../../examples/dgtd/coaxial_monopole/results/summary.json>`
 records three adaptive refinements at 6 GHz and checks at all three
 radiation frequencies.
@@ -4203,7 +4203,7 @@ The archived Yee reference uses automatic tracking with midpoint
 refinement. The solver added 16 mode solves and kept 24 propagating
 anchors. All 41 reflection samples passed the coefficient and power
 checks. The lowest sampled :math:`S_{11}` occurs at 8.4 GHz in all three
-solvers, with −40.61 dB for FDTD, −39.68 dB for DGTD and −39.34 dB for
+solvers, with −40.61 dB for FDTD, −40.20 dB for DGTD and −39.34 dB for
 COMSOL.
 
 The COMSOL RF reference uses quadratic Nédélec fields, cubic geometry

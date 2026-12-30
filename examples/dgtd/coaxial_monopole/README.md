@@ -40,11 +40,13 @@ The Yee driver requests a 1–18 GHz band around the seven 3–6 GHz comparison 
 
 ## Read the plots
 
-The [reflection table](results/monopole_s11.csv) gives complex S11 at a 50 Ω reference impedance. A value near 0 dB means that most of the incident power returns to the source. Look for the decrease in reflected power toward 6 GHz.
+The [reflection table](results/monopole_s11.csv) gives complex S11 at a 50 Ω reference impedance. A value near 0 dB means that most of the incident power returns to the source. At 6 GHz, the DGTD result is −8.16 dB, so 15.3% of the incident power returns to the feed.
 
 ![Monopole S11 magnitude and phase from 3 to 6 GHz](figures/monopole_s11.png)
 
 Each [radiation cut](results/monopole_patterns.csv) is normalized to its own peak. Compare the angles of the peaks and nulls. The normalized curves show pattern shape and cannot tell you how much power the antenna radiates.
+
+The DGTD near-to-far-field transform uses the upwind flux from both sides of 924 interior mesh faces. The [relative L² errors](results/summary.json) in normalized field amplitude against COMSOL are 0.173% at 3 GHz, 0.257% at 4.5 GHz and 0.176% at 6 GHz.
 
 ![Normalized monopole radiation patterns](figures/monopole.png)
 

@@ -151,37 +151,37 @@
     "adaptive_anchors": 0
   },
   "dgtd": {
-    "output_dt_s": 8.361786635077695e-14,
-    "recorded_steps": 14352,
+    "output_dt_s": 7.146260123868509e-14,
+    "recorded_steps": 16793,
     "order": 2,
-    "mesh_hash": "53ee1a4658dd64e7179f1e89083b68989a77116f64a643f9a7104ceaca001c8e",
-    "tetrahedra": 23671,
+    "mesh_hash": "8044a4e8f2fcfff3fa358a1699a2dfd8584704b5709bf1764c991b6239d4c50e",
+    "tetrahedra": 34316,
     "gmsh_version": "4.15.2",
     "backend": "CUDA",
     "time_integrator": "lts-ab3",
     "line_impedance_ohm": [
-      49.93115538573381,
-      49.93115538573528,
-      49.93115538573457,
-      49.931155385735366,
-      49.93115538573507,
-      49.931155385736545,
-      49.93115538573555
+      49.9309054365108,
+      49.93090543650951,
+      49.93090543651148,
+      49.93090543651051,
+      49.930905436510876,
+      49.93090543651073,
+      49.93090543651047
     ],
     "geometry_order": 2,
     "precision": "float64",
     "preset": "coarse",
-    "physical_tetrahedra": 23671,
-    "curved_tetrahedra": 5668,
+    "physical_tetrahedra": 22076,
+    "curved_tetrahedra": 7447,
     "lts_levels": 4,
     "stride_counts": {
-      "1": 4657,
-      "2": 4592,
-      "4": 2464,
-      "8": 11958
+      "1": 12675,
+      "2": 4173,
+      "4": 2656,
+      "8": 14812
     },
-    "integration_dt_s": 1.045223329384712e-14,
-    "solve_seconds": 205.86337400000048,
+    "integration_dt_s": 8.932825154835636e-15,
+    "solve_seconds": 294.9383604861796,
     "ports": {
       "port1": {
         "valid_bins": 7,
@@ -191,18 +191,18 @@
       }
     },
     "refinement": {
-      "base_tetrahedra": 23773,
-      "pilot_tetrahedra": 3845,
+      "base_tetrahedra": 34358,
+      "pilot_tetrahedra": 6268,
       "accepted": true,
       "reason": "accepted",
-      "elapsed_seconds": 16.632281199999852
+      "elapsed_seconds": 21.295869935303926
     },
-    "max_complex_S11_error": 0.005866599337967872,
-    "max_abs_S11_error_dB": 0.049965753420565306,
+    "max_complex_S11_error": 0.006984981251770193,
+    "max_abs_S11_error_dB": 0.06454220326393667,
     "relative_cut_amplitude_errors": [
-      0.001349411771228652,
-      0.0017467508154275818,
-      0.0024096098291695304
+      0.0017267154876532676,
+      0.0025731434070833856,
+      0.0017578087678151774
     ]
   },
   "comsol": {
