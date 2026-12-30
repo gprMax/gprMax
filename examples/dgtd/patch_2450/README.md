@@ -79,6 +79,46 @@ python -m examples.dgtd.patch_2450.run copper --passes 1
 python -m examples.dgtd.patch_2450.report runs/patch_2450/copper_p1_pass0.h5 runs/patch_2450/copper_p1_pass1.h5 --output runs/mesh
 ```
 
+## P2/Q2 results with independent feed verification
+
+![Reflection at 50 ohms and two normalized pattern cuts at three frequencies](figures/comparison.png)
+
+These double-precision CUDA runs used Gmsh 4.15.2 and NVIDIA TITAN RTX
+devices. Each solve met both stopping criteria for three consecutive
+checks. All 53 feed samples passed the full power-wave checks. The
+minimum squared field overlap on the independently refined aperture
+was 0.999788. The maximum impedance error against the vacuum coax
+solution was 0.0227%.
+
+| Case | Tetrahedra | Stop (ns) | Relative energy | Relative DFT change | Time loop (s) | Wall time (s) | Host peak (MiB) | Sampled GPU maximum (MiB) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| PEC | 35,057 | 13.411 | 1.10e−8 | 3.27e−4 | 1,453 | 1,489 | 469 | 494 |
+| Copper | 35,095 | 11.662 | 4.06e−9 | 2.32e−4 | 1,221 | 1,256 | 472 | 580 |
+
+The sampled 50 Ω reflection minima were −24.35 dB for PEC and −20.22 dB
+for copper, both at 2.4794 GHz. The largest complex difference between
+the two materials was 0.1448 at that frequency. The largest difference
+in normalized field magnitude across the three pairs of cuts was 0.00861.
+At 2.45 GHz the ratio of radiated to accepted power was 96.66% for PEC
+and 71.73% for copper. The 3.34% deficit in the lossless model is a
+numerical uncertainty to investigate before interpreting physical losses.
+
+| Raw data | Reflection | Pattern cuts | Power |
+|---|---|---|---|
+| PEC | [Complex S₁₁](results/pec_s11.csv) | [Fields](results/pec_patterns.csv) | [Power and efficiency](results/pec_power.csv) |
+| Copper | [Complex S₁₁](results/copper_s11.csv) | [Fields](results/copper_patterns.csv) | [Power and efficiency](results/copper_power.csv) |
+
+Changing from the exploratory P1/Q1 base runs below to P2/Q2 shifted
+both sampled minima up by two frequency intervals. Complex S₁₁ changed
+by up to 0.417 for PEC and 0.301 for copper. Both field and geometry
+order changed. Further spatial refinement is needed to assess accuracy.
+
+```console
+python -m examples.dgtd.patch_2450.run pec --order 2 --verify-feed --gpu 0
+python -m examples.dgtd.patch_2450.run copper --order 2 --verify-feed --gpu 0
+python -m examples.dgtd.patch_2450.report runs/patch_2450/pec_p2_pass0.h5 runs/patch_2450/copper_p2_pass0.h5 --output runs/materials-p2 --plot
+```
+
 ## Exploratory P1/Q1 measurements
 
 The following double-precision CUDA runs used NVIDIA TITAN RTX devices,

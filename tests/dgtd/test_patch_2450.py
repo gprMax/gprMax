@@ -1,6 +1,7 @@
 """Contracts for the separate 2.45 GHz material and mesh comparison."""
 
 from importlib.util import find_spec
+from pathlib import Path
 
 import h5py
 import numpy as np
@@ -35,6 +36,35 @@ def test_material_pair_and_exact_power_bins():
     np.testing.assert_array_equal(FREQUENCIES[[17, 26, 35]], PATTERNS)
     assert pec[g.NTFFFrequencyTransform]["frequencies"] == PATTERNS
     assert pec[g.DGTDVolumeDFT]["frequencies"] == (2.45e9,)
+
+
+@pytest.mark.parametrize("case, minimum_db", [("pec", -24.35), ("copper", -20.22)])
+def test_verified_patch_data(case, minimum_db):
+    root = Path(__file__).resolve().parents[2] / "examples" / "dgtd" / "patch_2450" / "results"
+
+    def read(quantity):
+        return np.genfromtxt(
+            root / f"{case}_{quantity}.csv", delimiter=",", names=True, dtype=None, encoding="utf-8"
+        )
+
+    ports, power, cuts = read("s11"), read("power"), read("patterns")
+    np.testing.assert_array_equal(ports["frequency_Hz"], FREQUENCIES)
+    assert np.all(ports["coefficient_valid"] & ports["power_valid"])
+    sweep = ports[ports["uniform"]]
+    np.testing.assert_array_equal(sweep["frequency_Hz"], SWEEP)
+    reflection = np.hypot(sweep["S11_50ohm_real"], sweep["S11_50ohm_imag"])
+    assert sweep["frequency_Hz"][reflection.argmin()] == 2.4794e9
+    assert 20 * np.log10(reflection.min()) == pytest.approx(minimum_db, abs=0.005)
+    np.testing.assert_array_equal(power["frequency_Hz"], PATTERNS)
+    assert np.all(power["gain_valid"] & power["realized_gain_valid"])
+    native = ports[np.isin(ports["frequency_Hz"], PATTERNS)]
+    s11 = native["S11_real"] + 1j * native["S11_imag"]
+    np.testing.assert_allclose(power["accepted"] / power["incident"], 1 - abs(s11) ** 2)
+    np.testing.assert_allclose(power["radiated"] / power["accepted"], power["radiation_efficiency"])
+    for frequency in PATTERNS:
+        pattern = cuts[cuts["frequency_Hz"] == frequency]
+        assert len(pattern) == 2 * 37
+        assert pattern["normalized_E"].max() == pytest.approx(1)
 
 
 def test_common_valid_complex_sweep_skips_extra_bins(tmp_path):
