@@ -198,7 +198,9 @@ def find_mass_cube(
     for iteration in range(64):
         _set_bounds(center, &spacing[0], high, orientation, lower, upper)
         mass = _cuboid(mass_prefix, &spacing[0], lower, upper)
-        if mass >= target_mass:
+        # A boundary cube can reach the target only at maximum_side.
+        # Use the same roundoff tolerance as the bisection below.
+        if mass >= target_mass - mass_tolerance:
             break
         low = high
         if high >= maximum_side:
@@ -265,6 +267,7 @@ cdef inline bint _find_mass_geometry(
     const double[:, :, :] tissue_prefix,
     const double* spacing,
     const int* cell,
+    const double[:, ::1] air,
     double target_mass,
     int orientation,
     double* result_side,
@@ -274,7 +277,8 @@ cdef inline bint _find_mass_geometry(
     """Find target-mass cube geometry without evaluating absorbed power."""
 
     cdef:
-        double domain[3]
+        double below[3]
+        double above[3]
         double center[3]
         double lower[3]
         double upper[3]
@@ -288,25 +292,23 @@ cdef inline bint _find_mass_geometry(
         double mass_tolerance = max(1e-12 * target_mass, 2.220446049250313e-16)
         int axis, positive, iteration, item
     for item in range(3):
-        domain[item] = (mass_prefix.shape[item] - 1) * spacing[item]
         center[item] = (cell[item] + 0.5) * spacing[item]
+        # Prefix lookups clamp to the stored density grid. Outside it both
+        # tissue mass and absorbed power are zero up to the physical bounds.
+        below[item] = center[item] + air[0, item]
+        above[item] = (mass_prefix.shape[item] - 1) * spacing[item] - center[item] + air[1, item]
     if orientation == 6:
         maximum_side = 2 * min(
-            center[0], domain[0] - center[0],
-            center[1], domain[1] - center[1],
-            center[2], domain[2] - center[2],
+            below[0], above[0], below[1], above[1], below[2], above[2]
         )
     else:
         axis = orientation // 2
         positive = orientation % 2 == 0
-        axial = (
-            domain[axis] - center[axis] + 0.5 * spacing[axis]
-            if positive else center[axis] + 0.5 * spacing[axis]
-        )
-        maximum_side = axial
+        axial = above[axis] if positive else below[axis]
+        maximum_side = axial + 0.5 * spacing[axis]
         for item in range(3):
             if item != axis:
-                transverse = 2 * min(center[item], domain[item] - center[item])
+                transverse = 2 * min(below[item], above[item])
                 maximum_side = min(maximum_side, transverse)
     if maximum_side <= 0:
         return False
@@ -314,7 +316,9 @@ cdef inline bint _find_mass_geometry(
     for iteration in range(64):
         _set_bounds(center, spacing, high, orientation, lower, upper)
         mass = _cuboid(mass_prefix, spacing, lower, upper)
-        if mass >= target_mass:
+        # A boundary cube can reach the target only at maximum_side.
+        # Use the same roundoff tolerance as the bisection below.
+        if mass >= target_mass - mass_tolerance:
             break
         low = high
         if high >= maximum_side:
@@ -398,6 +402,7 @@ cdef inline void _build_one_centered_candidate(
     const double[:, :, :] tissue_prefix,
     const unsigned char[:, :, :] tissue,
     const double* spacing,
+    const double[:, ::1] air,
     int c0,
     int c1,
     int c2,
@@ -421,6 +426,7 @@ cdef inline void _build_one_centered_candidate(
         tissue_prefix,
         spacing,
         cell,
+        air,
         target_mass,
         6,
         &side,
@@ -447,6 +453,7 @@ cdef inline void _build_one_face_plan(
     const double[:, :, :] mass_prefix,
     const double[:, :, :] tissue_prefix,
     const double* spacing,
+    const double[:, ::1] air,
     int c0,
     int c1,
     int c2,
@@ -468,6 +475,7 @@ cdef inline void _build_one_face_plan(
             tissue_prefix,
             spacing,
             cell,
+            air,
             target_mass,
             orientation,
             &side,
@@ -581,6 +589,7 @@ def build_centered_plan(
     const unsigned char[:, :, ::1] tissue,
     const int[:, ::1] cells,
     const double[::1] spacing,
+    const double[:, ::1] air,
     double target_mass,
     double maximum_background_fraction,
     int delta_min,
@@ -590,6 +599,8 @@ def build_centered_plan(
 ):
     """Build all centred-cube geometry in parallel."""
 
+    if air.shape[0] != 2 or air.shape[1] != 3:
+        raise ValueError("Expected lower and upper background extents on each axis")
     cdef Py_ssize_t index
     for index in prange(
         cells.shape[0], nogil=True, schedule="static", num_threads=nthreads
@@ -599,6 +610,7 @@ def build_centered_plan(
             tissue_prefix,
             tissue,
             &spacing[0],
+            air,
             cells[index, 0],
             cells[index, 1],
             cells[index, 2],
@@ -684,12 +696,15 @@ def build_face_plan(
     const double[:, :, ::1] tissue_prefix,
     const int[:, ::1] cells,
     const double[::1] spacing,
+    const double[:, ::1] air,
     double target_mass,
     double[:, ::1] sides,
     double[:, ::1] masses,
 ):
     """Build six face-centred candidate geometries for boundary cells."""
 
+    if air.shape[0] != 2 or air.shape[1] != 3:
+        raise ValueError("Expected lower and upper background extents on each axis")
     cdef Py_ssize_t index
     for index in prange(
         cells.shape[0], nogil=True, schedule="static", num_threads=nthreads
@@ -698,6 +713,7 @@ def build_face_plan(
             mass_prefix,
             tissue_prefix,
             &spacing[0],
+            air,
             cells[index, 0],
             cells[index, 1],
             cells[index, 2],

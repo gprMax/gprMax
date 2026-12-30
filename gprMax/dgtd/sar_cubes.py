@@ -35,11 +35,11 @@ class CubicalSAR(SARSpatialAverageResult):
     converged: np.ndarray
 
 
-def _sample(monitor, locator, electric, scale, lo, spacing, size, pad, shape):
+def _sample(monitor, locator, electric, scale, lo, spacing, size):
     """Evaluate the complex E polynomial before forming electric loss at each centre."""
     owner = np.full(monitor.op.physical_count, -1, dtype=np.intp)
     owner[monitor.elements] = np.arange(len(monitor.elements))
-    density = np.full(tuple(shape), np.nan)
+    density = np.full(tuple(size), np.nan)
     # Bound the nodal interpolation workspace independently of sweep width.
     locations, samples = [], []
     # Only query the tissue bounds. The surrounding cells are known
@@ -54,7 +54,7 @@ def _sample(monitor, locator, electric, scale, lo, spacing, size, pad, shape):
             continue
         # Take the lowest selected physical element on coincident traces.
         # Its field and material stay paired even at a density jump.
-        where = cells[selected] + pad
+        where = cells[selected]
         element = owner[ids[selected]]
         rho = monitor.density[element]
         density[tuple(where.T)] = rho
@@ -115,15 +115,15 @@ def _average(monitor, locator, electric, scale, valid, target, power, budget):
             size = base * (2 ** len(peaks))
             step = (hi - lo) / size
             pad = np.floor(below / step + 1e-10).astype(int)
-            grid = size + pad + np.floor(above / step + 1e-10).astype(int)
-            # Prefix integrals and the active-frequency cube calculation
-            # span the whole grid. The six face candidates, frequency arrays
-            # and cell coordinates only need storage for tagged samples.
-            dense_bytes = math.prod(map(int, grid)) * 112
+            upper_pad = np.floor(above / step + 1e-10).astype(int)
+            grid = size + pad + upper_pad
+            # Prefix integrals are constant through surrounding air. Keep
+            # it in the physical bounds, outside the allocated arrays.
+            dense_bytes = math.prod(map(int, size)) * 112
             staging_bytes = math.prod(map(int, size)) * (48 + 16 * count)
             fits = dense_bytes + staging_bytes <= budget
             if fits:
-                sampled = _sample(monitor, locator, electric, scale, lo, step, size, pad, grid)
+                sampled = _sample(monitor, locator, electric, scale, lo, step, size)
                 if sampled is not None:
                     fits = dense_bytes + len(sampled[1]) * (144 + 48 * count) <= budget
             if not fits:
@@ -138,8 +138,14 @@ def _average(monitor, locator, electric, scale, valid, target, power, budget):
                 sample_mass = rho[tuple(selected.T)] * np.prod(spacing)
                 mass_error = abs(sample_mass.sum() - mass) / mass
                 power_error = _relative_error(sar @ sample_mass, power)
-                plan = build_spatial_average_plan(rho, spacing, target)
+                plan = build_spatial_average_plan(
+                    rho, spacing, target, background_cells=(pad, upper_pad)
+                )
                 result = average_tagged_cells(plan, rho, selected, sar, valid)
+                # Keep public cell indices on the physical grid, including
+                # its background. Preserve the invalid (-1, -1, -1) sentinel.
+                selected += pad
+                result.peak_cell[result.peak_cell[:, 0] >= 0] += pad
                 del plan, sampled, rho, sar
             else:
                 mass_error = 1.0

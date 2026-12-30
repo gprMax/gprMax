@@ -288,3 +288,47 @@ def test_density_fingerprint_covers_chunk_boundaries_and_final_chunk():
         assert _density_fingerprint(density) != original
         density.flat[position] = 1000.0
     assert _density_fingerprint(density) == original
+
+
+@pytest.mark.parametrize("target", [0.001, 0.01])
+def test_implicit_air_matches_explicit_background_cells(target):
+    rng = np.random.default_rng(128)
+    spacing = (0.003, 0.002, 0.0025)
+    rho = rng.uniform(800, 1200, (11, 14, 10))
+    rho[0:3, 4:8, 3:7] = np.nan
+    sar = rng.uniform(0, 3, rho.shape)
+    pads = np.array([[1, 5, 0], [5, 2, 4]])
+    physical = np.pad(rho, pads.T, constant_values=np.nan)
+    explicit = spatial_average_sar(physical, np.pad(sar, pads.T), spacing, target)
+    plan = build_spatial_average_plan(rho, spacing, target, background_cells=pads)
+    compact = apply_spatial_average_plan(plan, sar, rho)
+    crop = tuple(slice(low, low + n) for low, n in zip(pads[0], rho.shape))
+    assert np.any((compact.orientation > 0) & (compact.orientation < 7))
+    for name in ("status", "orientation", "averaging_mass", "averaging_volume", "sar"):
+        np.testing.assert_allclose(
+            getattr(compact, name), getattr(explicit, name)[crop], rtol=1e-9, atol=1e-14
+        )
+    assert compact.peak_sar == pytest.approx(explicit.peak_sar)
+    np.testing.assert_array_equal(compact.peak_cell + pads[0], explicit.peak_cell)
+
+
+@pytest.mark.parametrize("padding", [(1, 2, 3), [[1.5] * 3] * 2, [[-1] * 3] * 2])
+def test_reject_invalid_background_cells(padding):
+    with pytest.raises(ValueError, match="background_cells"):
+        build_spatial_average_plan(np.ones((2, 2, 2)), (0.001,) * 3, 0.001, background_cells=padding)
+
+
+def test_exact_target_on_last_available_cube_includes_corner_hotspot():
+    density = np.full((6, 6, 6), 1000.0)
+    spacing = (0.01 / 3,) * 3
+    padding = np.array([[1, 0, 1], [0, 2, 1]])
+    sar = np.zeros_like(density)
+    sar[5, 1, 5] = 1.0
+    explicit = spatial_average_sar(
+        np.pad(density, padding.T, constant_values=np.nan), np.pad(sar, padding.T), spacing, 0.001
+    )
+    plan = build_spatial_average_plan(density, spacing, 0.001, background_cells=padding)
+    compact = apply_spatial_average_plan(plan, sar, density)
+    for result in (compact, explicit):
+        assert result.peak_sar == pytest.approx(1 / 27)
+        assert np.isfinite(result.sar).sum() == density.size

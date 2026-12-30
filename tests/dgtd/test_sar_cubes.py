@@ -98,7 +98,10 @@ def _layers(z, elements):
     return monitor, np.ones((1, len(elements), op.n, 3), dtype=complex)
 
 
-def test_face_cube_can_extend_into_surrounding_air():
+def test_face_cube_can_extend_into_surrounding_air(monkeypatch):
+    # Two levels of tissue fit, but storing the surrounding air would
+    # exceed the available memory before the second level.
+    monkeypatch.setattr("gprMax.dgtd.sar_cubes._WORK_BYTES", 85_000)
     monitor, field = _layers([0, 0.015, 0.020, 0.035], np.arange(6, 12))
     power = np.array([1.5 * monitor.measure.sum()])
     result, = cubical_averages(monitor, field, np.ones(1), np.array([True]), power)
@@ -107,6 +110,8 @@ def test_face_cube_can_extend_into_surrounding_air():
     assert np.nanmax(result.averaging_volume[0]) > 0.01**3
     assert np.any((result.orientation[0] > 0) & (result.orientation[0] < 7))
     assert result.origin[2] < 0.015
+    assert 0.015 < result.peak_position[0, 2] < 0.020
+    assert np.any(np.all(result.cell_indices == result.peak_cell[0], axis=1))
     assert result.origin[2] + result.grid_shape[2] * result.spacing[2] <= 0.035 + 1e-12
 
 

@@ -1352,7 +1352,9 @@ for each frequency. The sampling spacing is halved along every axis until
 successive peaks differ by less than 1% for all valid bins. The sampled
 mass and total absorbed power must also agree with the element integrals
 within 1%. The grid includes surrounding background within the domain
-so face-centred cubes can extend beyond the tissue. If the next grid
+so face-centred cubes can extend beyond the tissue. gprMax stores the
+sampled fields and density only within the selected tissue bounds.
+The cube search treats the surrounding space as empty. If the next grid
 would exceed the estimated 512 MiB workspace budget, the solver warns
 and writes the last available results with their convergence flags.
 Insufficient tissue mass or an unavailable cube gives a NaN peak.
