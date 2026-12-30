@@ -167,6 +167,118 @@ explicit incident and total voltage/current histories or the independent
 current-wave terminal checks. The transmission line also stores its own
 authoritative S11, Zin, and Yin datasets for direct HDF5 access.
 
+Comparing the wire dipole with standalone DGTD
+----------------------------------------------
+
+The :download:`standalone DGTD model <../../examples/antennas/wire_dipole/antenna_wire_dipole_dgtd.py>`
+keeps the original dimensions, pulse, 10 mm PML and observation windows.
+The Yee grid uses its default HORIPML and DGTD uses a uniaxial PML.
+The gap starts at the centre and extends 1 mm along +z, leaving 75 mm and
+74 mm of PEC. The Yee edge has no explicit radius. DGTD uses a 0.23 mm
+radius, the approximate effective radius of a wire on a 1 mm Yee grid
+(`Taniguchi et al. <https://doi.org/10.1541/ieejpes.128.263>`_).
+DGTD averages the axial electric field over the vacuum gap between the
+wire faces. FDTD measures one edge voltage and corrects its discrete gap
+admittance.
+
+Two magnetic symmetry planes through the wire reduce the DGTD domain to
+one quadrant. Each quadrant sees the same voltage and a quarter of the
+total current. For this reason the DGTD voltage source uses 200 Ω and
+the transmission line uses 292 Ω. Divide the stored DGTD impedance by
+four to recover the full antenna impedance. The reflection coefficient
+needs no scaling. The NTFF transform completes the surface and accounts
+for all four images when computing gain.
+
+Run the 60 ns voltage-source model from the repository root with
+
+.. code-block:: console
+
+    python examples/antennas/wire_dipole/antenna_wire_dipole_dgtd.py --case fs --mesh graded --gpu 0
+
+Use ``--case pattern`` for the 40 ns radiation example or ``--case tl`` for
+the 10 ns line. Omit ``--gpu 0`` for CPU. Each case accepts three mesh options.
+
+* ``yee`` runs the original 1 mm FDTD model.
+* ``baseline`` uses automatic Gmsh sizing with targets of 1.2–8 mm.
+  Gmsh can create smaller elements to fit the wire.
+* ``graded`` uses :download:`a separate mesh generator <../../examples/antennas/wire_dipole/graded_wire_mesh.py>`.
+  Twelve facets follow the wire circumference. The first radial interval
+  is 0.24 mm wide. Farther out, larger elements meet the square NTFF and
+  PML boundaries. The axial spacing increases from 1 mm at the gap and
+  wire tips to about 7.4 mm along the arms.
+
+Both DGTD meshes use P1 fields and linear tetrahedra. In the 60 ns
+model the baseline mesh has 6,000 tetrahedra and the graded mesh has
+7,254. The mean cross-sectional area of the faceted arms increases
+from 64.2% to 95.5% of the nominal circular area.
+
+.. figure:: ../../images_shared/antenna_wire_dipole_comparison.png
+    :width: 840px
+
+    Voltage-source reflection and input resistance, transmission-line
+    reflection and absolute realized gain at 950 MHz. The markers on
+    the transmission-line plot show the original frequency samples.
+
+The impedance and reflection columns below use the 60 ns voltage-source
+record at the FFT bin nearest 950 MHz. The radiation columns use the
+separate 40 ns run at exactly 950 MHz, with peaks taken over all 2,664
+requested directions.
+
+.. list-table::
+    :header-rows: 1
+
+    * - Mesh
+      - Input impedance (Ω)
+      - :math:`|S_{11}|` (dB)
+      - Peak directivity (dBi)
+      - Peak realized gain (dBi)
+      - Radiation efficiency
+    * - FDTD
+      - 72.79 + j1.84
+      - −14.60
+      - 2.139
+      - 1.988
+      - 99.99%
+    * - DGTD baseline
+      - 96.01 + j13.13
+      - −9.73
+      - 2.145
+      - 1.466
+      - 92.39%
+    * - DGTD graded
+      - 82.40 − j6.15
+      - −12.08
+      - 2.136
+      - 1.729
+      - 95.03%
+
+Changing the DGTD mesh shifts peak directivity by only 0.009 dB but
+changes reflection by 2.36 dB. The graded result remains 2.52 dB above
+the FDTD reflection and 0.26 dB below its realized gain. The larger
+pattern model gives a graded input impedance of 74.81 − j6.22 Ω at
+the nearest bin. The impedance still depends on the mesh and domain.
+These two meshes change both the conductor fit and the surrounding
+elements, so this comparison does not establish impedance convergence.
+
+The :download:`comparison script <../../examples/antennas/wire_dipole/compare_wire_dipole.py>`
+reads the stored voltage-wave spectra and the 950 MHz full-sphere pattern.
+The :download:`reproduction instructions <../../examples/antennas/wire_dipole/README.rst>`
+cover all nine runs and how to redraw the figure from the
+:download:`voltage-source spectra <../../examples/antennas/wire_dipole/results/fs.csv>`,
+:download:`line spectra <../../examples/antennas/wire_dipole/results/tl.csv>`
+and :download:`full-sphere samples <../../examples/antennas/wire_dipole/results/pattern.csv>`.
+The :download:`run summary <../../examples/antennas/wire_dipole/results/summary.json>`
+includes the actual time steps and frequency bins.
+
+The transmission-line example uses the same positive 1 V Gaussian pulse
+in both solvers. In FDTD the incident wave travels five line cells before
+reaching the gap. Its recorded peak is about 17 ps later than in DGTD,
+which specifies the incident voltage directly at the gap. The 10 ns
+record gives roughly 100 MHz between bins. At the bin nearest 1 GHz,
+:math:`|S_{11}|` for the 73 Ω line is −9.77 dB in FDTD and −11.14 dB
+on the graded DGTD mesh.
+The 950 MHz point falls between line samples.
+
 
 .. _example-bowtie:
 
