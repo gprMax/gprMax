@@ -286,7 +286,7 @@ reference for its radar cross section (RCS) from 2 to 5 GHz.
 For this sphere, adding a **DGTD subgrid** reduced the root mean square
 (RMS) error across the band from **8.3090% to 0.0899%** while keeping
 the surrounding Yee grid. **Standalone DGTD** gave the lowest RMS error
-at **0.0409%**. Both fitted models met the accuracy targets.
+at **0.0298%**. Both fitted models met the accuracy targets.
 
 .. list-table:: Relative error in linear RCS over both principal planes
    :class: api-parameters
@@ -304,9 +304,9 @@ at **0.0409%**. Both fitted models met the accuracy targets.
      - 10.4353%
      - Fail
    * - DGTD
-     - 14,913 curved and straight tetrahedra
-     - 0.0409%
-     - 0.0705%
+     - 22,700 curved and straight tetrahedra
+     - 0.0298%
+     - 0.0377%
      - Pass
    * - FDTD with a DGTD subgrid
      - 0.625 mm Yee cells and 1,260 tetrahedra in a 40 mm cube
@@ -327,6 +327,12 @@ frequency**. The second limit catches a large error at a single
 frequency that the average could hide. Standalone DGTD had its largest
 error at 2 GHz. The coupled model had its largest error at 5 GHz,
 where the exterior grid has the fewest cells per wavelength.
+
+The standalone model also needs a resolution check. At a 7 GHz mesh
+design frequency, 18,404 tetrahedra gave a band RMS error of 0.0845%.
+The 2 GHz error of 0.2113% exceeded the per-frequency limit. Raising
+the design frequency to 8 GHz reduced the worst error to 0.0377%.
+Both runs use the same pulse, observation surface and time window.
 
 Why refine the surrounding grid?
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -357,7 +363,7 @@ Reproduce the comparison
 Run from a source checkout or a workspace created with
 ``python -m gprMax.examples copy``. Choose a new output directory.
 The fine Yee grid has 192 cells along each axis. Omit ``--gpu 0``
-for CPU execution. Omit ``--check-resolution`` to skip the two
+for CPU execution. Omit ``--check-resolution`` to skip the three
 coarser controls.
 
 .. code-block:: console
@@ -390,10 +396,11 @@ A 70 mm total-field/scattered-field box encloses the target. An 80 mm
 near-to-far-field surface records the scattered wave. Each run requests
 2.4 ns of physical time. The solver determines the time step.
 
-Both fitted models use cubic fields and cubic geometry (P3/Q3) with
-a 7 GHz mesh design frequency. In standalone DGTD the vacuum partition
-keeps injection elements clear of the absorber. In the coupled model
-the sphere belongs to the subgrid. The host supplies the plane wave and
+Both fitted models use cubic fields and cubic geometry (P3/Q3).
+Standalone DGTD uses an 8 GHz mesh design frequency. An 88 mm vacuum
+partition keeps the tetrahedra on both sides of the fitted observation
+surface clear of the absorber. In the coupled model the sphere belongs
+to a subgrid with a 7 GHz mesh design frequency. The host supplies the plane wave and
 the monitor. The subgrid uses :ref:`broadband phase matching
 <dgtd-interface-matching>`. These placements are visible in the scene
 builder below.

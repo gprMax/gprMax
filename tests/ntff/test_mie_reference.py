@@ -82,10 +82,11 @@ def test_migration_sphere_results_match_recorded_cuts():
     # Values rounded to the precision displayed in the guide, in percent.
     for name, expected_rms, expected_peak, meets_target in [
         ("fdtd", 8.3090, 10.4353, False),
-        ("dgtd", 0.0409, 0.0705, True),
+        ("dgtd", 0.0298, 0.0377, True),
         ("hybrid", 0.0899, 0.1384, True),
         ("fdtd_coarse", 16.9640, 21.4921, False),
         ("hybrid_coarse", 0.2826, 0.4350, False),
+        ("dgtd_coarse", 0.0845, 0.2113, False),
     ]:
         cuts = data[f"{name}_m2"].reshape(ref.shape)
         rms, peak, passed = sphere.score(sphere.angular_errors(cuts, ref))

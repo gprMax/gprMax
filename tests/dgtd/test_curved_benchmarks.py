@@ -41,6 +41,10 @@ def test_sphere_plot_checks_only_the_selected_rcs_frequency(tmp_path):
 
     plot_rcs(path)
     assert (tmp_path / "rcs.png").stat().st_size > 0
+    samples = np.genfromtxt(tmp_path / "rcs.csv", names=True, delimiter=",")
+    np.testing.assert_array_equal(samples["angle_deg"], ANGLE)
+    for plane in ("H", "E"):
+        np.testing.assert_array_equal(samples[f"{plane}_m2"], np.ones_like(ANGLE))
     with h5py.File(path, "r+") as h:
         h["ntff/box/frequency/band/rcs_valid"][list(FREQ).index(3.5e9)] = False
     with pytest.raises(ValueError, match="too weak at 3.5 GHz"):

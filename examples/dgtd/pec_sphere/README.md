@@ -1,7 +1,7 @@
 # Scatter a plane wave from a PEC sphere in standalone DGTD
 
 Illuminate a perfectly conducting sphere of radius 16 mm with a 3.5 GHz
-Ricker pulse travelling along +x. A 90 mm tetrahedral domain surrounds the sphere. The injection box is 40 mm wide. The 42 mm observation box samples the scattered field before it enters the 15 mm absorber.
+Ricker pulse travelling along +x. A 90 mm tetrahedral domain surrounds the sphere. The injection box is 40 mm wide. The 42 mm observation box uses the upwind flux from the two tetrahedra sharing each face. It samples the scattered field before it enters the 15 mm absorber.
 
 ## Run a single case
 
@@ -24,9 +24,13 @@ file for the shared [plotter](../../dgtd/pec_sphere/plot_rcs.py).
 
 Open `runs/sphere/rcs.png`. The two cuts start in the forward direction
 and end at 180° in backscatter. The stored radar cross section is in m².
-The plot converts it to mm². In the illustrated CPU run the relative L2
-errors against the Mie series were 0.112% and 0.188% in the H and E planes,
-respectively. These are single-frequency measurements on one mesh.
+The plot converts it to mm². The illustrated double-precision CUDA run used
+8,083 tetrahedra with second-order fields and quadratic geometry. At 3.5 GHz
+the relative L2 errors against the Mie series were 0.182% in the H plane
+and 0.186% in the E plane. See the [unsmoothed samples](results/rcs.csv)
+for both cuts. Across all seven frequencies and both planes, the maximum
+difference between CPU and CUDA radar cross sections, divided by the CPU
+peak, was below 9 × 10⁻¹⁵ on the same mesh.
 
 The plotter checks that the incident power supports a valid RCS at
 3.5 GHz. For a broadband comparison, read `ntff/box/frequency/band/rcs_valid`

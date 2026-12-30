@@ -26,16 +26,17 @@ RMS_LIMIT_PERCENT = 0.1
 PEAK_LIMIT_PERCENT = 0.2
 
 
-def build_scene(case, spacing=YEE_SPACING):
+def build_scene(case, spacing=YEE_SPACING, *, dgtd_max_frequency=8e9):
     """Change the spatial discretisation while keeping excitation and outputs fixed."""
     scene = g.Scene()
     sphere = g.Sphere(p1=CENTRE, r=RADIUS, material_id="pec")
     if case == "dgtd":
         scene.add(g.DGTDDomain(p1=(0.120,) * 3))
-        scene.add(g.DGTDMesh("coarse", max_frequency=7e9))
+        scene.add(g.DGTDMesh("coarse", max_frequency=dgtd_max_frequency))
         scene.add(g.DGTDSolver(field_order=3))
-        # This vacuum partition keeps the injection elements out of the PML.
-        scene.add(g.Box(p1=(0.020,) * 3, p2=(0.100,) * 3, material_id="free_space"))
+        # Leave one layer of air tetrahedra beyond the 80 mm Huygens box.
+        # Both sides of each sampled face must stay clear of the PML.
+        scene.add(g.Box(p1=(0.016,) * 3, p2=(0.104,) * 3, material_id="free_space"))
         scene.add(sphere)
     elif case in ("fdtd", "hybrid"):
         scene.add(g.Domain(p1=(0.120,) * 3))
@@ -179,7 +180,7 @@ def main():
     parser.add_argument("--repeat", type=int, default=1, help="complete runs per solver")
     parser.add_argument(
         "--check-resolution", action="store_true",
-        help="also run FDTD and the coupled model with twice the Yee spacing",
+        help="also run each solver with coarser spatial resolution",
     )
     args = parser.parse_args()
     if args.repeat < 1:
@@ -204,18 +205,21 @@ def main():
                 *[f"error_{f / 1e9:g}GHz_percent" for f in FREQUENCIES],
             ]
         )
-        runs = [(case, YEE_SPACING) for case in CASES]
+        runs = [(case, case, {}) for case in CASES]
         if args.check_resolution:
-            runs.extend((case, 2 * YEE_SPACING) for case in ("fdtd", "hybrid"))
-        for case, spacing in runs:
-            label = case if spacing == YEE_SPACING else f"{case}_coarse"
+            runs.extend([
+                ("fdtd_coarse", "fdtd", dict(spacing=2 * YEE_SPACING)),
+                ("hybrid_coarse", "hybrid", dict(spacing=2 * YEE_SPACING)),
+                ("dgtd_coarse", "dgtd", dict(dgtd_max_frequency=7e9)),
+            ])
+        for label, case, settings in runs:
             timings = []
             # Standalone DGTD already uses double precision on both devices.
             options = {} if args.gpu is None else {"gpu": [args.gpu]}
             if case != "dgtd":
                 options["cpu_precision" if args.gpu is None else "gpu_precision"] = "double"
             for run in range(1, args.repeat + 1):
-                scene = build_scene(case, spacing)
+                scene = build_scene(case, **settings)
                 target = args.output / f"{label}_{run}"
                 start = perf_counter()
                 g.run(scenes=[scene], outputfile=target, **options)

@@ -27,12 +27,14 @@ def plot_rcs(filename):
         cuts = read_rcs(h, index=index)
 
     fig, axes = plt.subplots(1, 2, figsize=(9, 3.7), layout="constrained", sharey=True)
+    columns = [ANGLE]
     for ax, data, plane, polarisation in zip(
         axes, cuts, ("H", "E"), ("perpendicular", "parallel"), strict=True
     ):
         reference = pec_sphere_bistatic_rcs(
             FREQ[index], RADIUS, np.deg2rad(ANGLE), polarisation=polarisation
         )
+        columns.extend((data, reference))
         error = np.linalg.norm(data - reference) / np.linalg.norm(reference)
         print(f"{plane}-plane relative L2 error at 3.5 GHz = {error:.3%}")
         ax.plot(ANGLE, reference * 1e6, color="#175878", label="Mie solution")
@@ -42,6 +44,10 @@ def plot_rcs(filename):
         ax.grid(alpha=0.2)
     axes[0].set_ylabel("Radar cross section (mm²)")
     axes[1].legend()
+    np.savetxt(
+        filename.with_name("rcs.csv"), np.column_stack(columns), delimiter=",",
+        header="angle_deg,H_m2,Mie_H_m2,E_m2,Mie_E_m2", comments="",
+    )
     figure = filename.with_name("rcs.png")
     fig.savefig(figure, dpi=150)
     plt.close(fig)
