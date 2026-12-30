@@ -1139,6 +1139,11 @@ period of the lowest positive monitored frequency. For a scene with only
 receivers or lumped terminals, supply frequencies in Hz on the policy,
 for example ``scene.add(g.Convergence(frequencies=(3e9, 4.5e9, 6e9)))``.
 
+For a single driven vector mode the solver checks the norm of the combined
+launch sheet. Individual interpolation coefficients can have long tails
+that cancel when applied to the aperture. With simultaneous drives the
+solver retains the individual checks so a delayed excitation stays visible.
+
 In the HDF5 file, ``Iterations`` gives the number of samples actually recorded.
 ``dgtd/convergence`` records the stop reason, requested and completed sample
 counts, checkpoint times, field energy (``field_energy_J`` in 3D or
@@ -1532,6 +1537,39 @@ sample times. A snapshot samples the centres of the complete output cells
 that fit between its bounds at the requested spacing. Values inside metal cutouts or outside the physical
 mesh are NaN. Open the VTKHDF file from the run's ``_snaps`` directory in
 ParaView, or select ``fileext=".h5"`` to read component arrays with h5py.
+
+Volume spectra
+^^^^^^^^^^^^^^
+
+For a single-process standalone 3D run, add one ``DGTDVolumeDFT`` to
+record complex electric and magnetic fields at selected frequencies.
+Give the corners in metres, the inclusive point counts and a strictly
+increasing sequence of positive frequencies in Hz below Nyquist.
+
+.. code-block:: python
+
+   domain.add(g.DGTDVolumeDFT(
+       p1=(-0.01, -0.01, -0.01), p2=(0.01, 0.01, 0.01),
+       shape=(41, 41, 41), frequencies=(1.0e9, 1.5e9),
+       save_tetrahedra=True,
+   ))
+
+The solver accumulates nodal fields at synchronized output times and
+interpolates the spectra after the final sample. For each field component
+the result is the unnormalised sum
+:math:`\Delta t \sum_n F(n\Delta t)\exp(-2\pi i f n\Delta t)`.
+The HDF5 datasets ``volume_dft/E`` and ``volume_dft/H`` have axes
+frequency, x, y, z and component. Units are V s/m and A s/m.
+Check ``volume_dft/valid`` for points outside the physical mesh or in
+the PML. Invalid samples are NaN. Shared points use the lowest indexed
+tetrahedron.
+
+The optional ``save_tetrahedra=True`` requires affine geometry. It retains
+all physical non-PML elements, including those outside the sampling box.
+Use ``volume_dft/tetrahedra/element_ids`` to index ``dgtd/tet`` and
+``barycentric`` in the same group to locate the nodal E and H spectra.
+This preserves the separate traces on either side of a shared face.
+Omit this option to accumulate only elements needed by the Cartesian grid.
 
 .. _dgtd-terrain:
 
@@ -2575,6 +2613,34 @@ specifies angular cuts and field components. Here :math:`\phi=0^\circ` and
 .. literalinclude:: ../../examples/dgtd/coaxial_monopole/monopole.py
    :language: python
    :pyobject: add_radiation_cut
+
+For conventional frequency-domain radiation monitors the default
+``DGTDSolver(ntff_trace="interior")`` uses the interior trace on a
+conforming face and evaluates the local polynomial where the surface
+cuts an element. To use both sides, choose
+``DGTDSolver(ntff_trace="upwind")`` in a single-process standalone 3D
+CPU or CUDA run. Fit the integration box to mesh faces, for example by
+adding a free-space box at those bounds before adding the antenna.
+Place another partition between this box and the PML if necessary.
+Both neighboring elements must be affine, in the same homogeneous lossless
+medium and outside the absorber. The solver checks these conditions.
+
+At each common output time, the upwind method combines the two traces
+at the paired face nodes. With outward normal :math:`\mathbf n`,
+wave impedance :math:`Z`, mean denoted by braces and jump defined as
+interior minus exterior, the equivalent currents are
+
+.. math::
+
+   \mathbf J^* = \mathbf n \times \{\mathbf H\} - [\mathbf E_t]/(2Z),
+   \qquad
+   \mathbf M^* = -\mathbf n \times \{\mathbf E\} - Z[\mathbf H_t]/2.
+
+Only four tangential components per physical face node and frequency
+enter the DFT. The solver interpolates to quadrature points and completes
+symmetry images when evaluating the spectra. The transform group records
+the selected method in its ``trace`` attribute. The surface-current output
+layout and requested observation frequencies are unchanged.
 
 To request a second cut at :math:`\phi=90^\circ` from the same surface
 transform, add a second far-field object with its own ID. Both cuts then
