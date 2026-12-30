@@ -20,30 +20,14 @@ def centre_mm(shot):
     return 105 + 5 * shot
 
 
-def bowtie(role, x_mm, preset, geometry=None):
-    """Model the nominal PEC sheets at the HDPE–PCB interface in each cavity."""
+def add_bowtie(patch, role, x_mm, *, include_sheets=True):
+    """Use the same physical tips, extensions and loads for each DGTD solver."""
 
     def point(dx, y, z=174):
         # Dimensions relative to the bowtie axis and the lower edge of the case.
         return ((x_mm + dx) * DL, (20 + y) * DL, z * DL)
 
-    patch = g.SubGridDGTD(point(-16, 18, 172), point(16, 89, 180), id=role)
-    patch.add(g.DGTDSolver(field_order=2, receiver_trace="average"))
-    if geometry is not None:
-        patch.add(geometry)
-    else:
-        patch.add(g.DGTDMesh(preset=preset, max_frequency=5.6e9, geometry_order=1))
-
-        # Preserve the host interfaces at z=174 and 176 mm on the four side faces.
-        for z1, z2, material in [
-            (172, 174, "hdpe"),
-            (174, 176, "pcb"),
-            (176, 180, "absorber1"),
-        ]:
-            patch.add(
-                g.Box(p1=point(-16, 18, z1), p2=point(16, 89, z2), material_id=material)
-            )
-
+    if include_sheets:
         # Each 22 mm by 14 mm triangle meets a 22 mm by 15 mm rectangular extension.
         for base, tip in [(39, 53), (68, 54)]:
             patch.add(
@@ -78,21 +62,41 @@ def bowtie(role, x_mm, preset, geometry=None):
         patch.add(g.NetworkPort("receive", spectrum_limit="nyquist"))
     else:
         raise ValueError("Choose 'tx' or 'rx'")
+
+
+def bowtie(role, x_mm, preset, geometry=None):
+    """Model the nominal PEC sheets at the HDPE–PCB interface in each cavity."""
+
+    def point(dx, y, z=174):
+        # Dimensions relative to the bowtie axis and the lower edge of the case.
+        return ((x_mm + dx) * DL, (20 + y) * DL, z * DL)
+
+    patch = g.SubGridDGTD(point(-16, 18, 172), point(16, 89, 180), id=role)
+    patch.add(g.DGTDSolver(field_order=2, receiver_trace="average"))
+    if geometry is not None:
+        patch.add(geometry)
+    else:
+        patch.add(g.DGTDMesh(preset=preset, max_frequency=5.6e9, geometry_order=1))
+
+        # Preserve the host interfaces at z=174 and 176 mm on the four side faces.
+        for z1, z2, material in [
+            (172, 174, "hdpe"),
+            (174, 176, "pcb"),
+            (176, 180, "absorber1"),
+        ]:
+            patch.add(
+                g.Box(p1=point(-16, 18, z1), p2=point(16, 89, z2), material_id=material)
+            )
+
+    add_bowtie(patch, role, x_mm, include_sheets=geometry is None)
     return patch
 
 
-def build_scene(shot, *, subgrid=False, preset="fine", meshes=None):
-    """Use the same host, antenna, half-space and cylinder for both calculations."""
-    x = centre_mm(shot) * DL
-    scene = g.Scene()
-    scene.add(g.Title(name="GSSI 1500 cylinder B-scan"))
-    scene.add(g.Domain(p1=DOMAIN))
-    scene.add(g.Discretisation(p1=(DL,) * 3))
-    scene.add(g.TimeWindow(time=6e-9))
-    scene.add(g.OMPThreads(n=2))
-    scene.add(g.Material(er=6, se=0, mr=1, sm=0, id="half_space"))
-    scene.add(g.Box(p1=(0, 0, 0), p2=(*DOMAIN[:2], 0.170), material_id="half_space"))
-    scene.add(
+def add_target(owner):
+    """Use the full 148 mm PEC cylinder and soil interface on either mesh."""
+    owner.add(g.Material(er=6, se=0, mr=1, sm=0, id="half_space"))
+    owner.add(g.Box(p1=(0, 0, 0), p2=(*DOMAIN[:2], 0.170), material_id="half_space"))
+    owner.add(
         g.Cylinder(
             p1=(0.240, 0, 0.080),
             p2=(0.240, DOMAIN[1], 0.080),
@@ -101,8 +105,25 @@ def build_scene(shot, *, subgrid=False, preset="fine", meshes=None):
         )
     )
 
+
+def antenna(x_mm):
+    """Build the current toolbox model at the original physical position."""
+    return antenna_like_GSSI_1500(x_mm * DL, 0.074, 0.170, resolution=DL)
+
+
+def build_scene(shot, *, subgrid=False, preset="fine", meshes=None):
+    """Use the same host, antenna, half-space and cylinder for both calculations."""
+    x_mm = centre_mm(shot)
+    scene = g.Scene()
+    scene.add(g.Title(name="GSSI 1500 cylinder B-scan"))
+    scene.add(g.Domain(p1=DOMAIN))
+    scene.add(g.Discretisation(p1=(DL,) * 3))
+    scene.add(g.TimeWindow(time=6e-9))
+    scene.add(g.OMPThreads(n=2))
+    add_target(scene)
+
     # Each trace needs its own scene because the whole antenna moves.
-    for obj in antenna_like_GSSI_1500(x, 0.074, 0.170, resolution=DL):
+    for obj in antenna(x_mm):
         # The subgrids replace all stepped plates, wire links, the loaded
         # receiving edge and the voltage source. Keep the common waveform.
         if subgrid and isinstance(obj, (g.Plate, g.Edge, g.VoltageSource, g.Rx)):
@@ -111,10 +132,10 @@ def build_scene(shot, *, subgrid=False, preset="fine", meshes=None):
 
     scene.add(g.Rx(p1=SOIL_PROBE, id="soil", outputs=["Ey"]))
     if subgrid:
-        origin = ((centre_mm(shot) - centre_mm(CENTRE)) * DL, 0, 0)
+        origin = ((x_mm - centre_mm(CENTRE)) * DL, 0, 0)
         for role, offset in (("tx", 29), ("rx", -30)):
             geometry = g.GmshGeometry(meshes[role], origin=origin) if meshes else None
-            scene.add(bowtie(role, centre_mm(shot) + offset, preset, geometry))
+            scene.add(bowtie(role, x_mm + offset, preset, geometry))
     return scene
 
 

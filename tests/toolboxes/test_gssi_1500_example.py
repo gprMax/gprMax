@@ -3,11 +3,12 @@
 import csv
 from pathlib import Path
 
+import h5py
 import numpy as np
 import pytest
 
 import gprMax as g
-from examples.gpr.antennas.gssi_1500 import compare
+from examples.gpr.antennas.gssi_1500 import compare, standalone
 from examples.gpr.antennas.gssi_1500 import cylinder_Bscan_GSSI_1500 as model
 
 
@@ -31,7 +32,12 @@ def test_exact_gssi_uses_matching_host_and_terminals(shot, x):
         "material_id": "half_space",
     }
     assert isinstance(common[1], g.Cylinder)
-    assert common[1].kwargs["material_id"] == "pec"
+    assert common[1].kwargs == {
+        "p1": (0.240, 0, 0.080),
+        "p2": (0.240, 0.148, 0.080),
+        "r": 0.010,
+        "material_id": "pec",
+    }
     assert not any(isinstance(o, g.VoltageSource) for o in coupled.grid_objects)
 
     tx, rx = coupled.dgtd_regions
@@ -69,6 +75,44 @@ def test_exact_gssi_uses_matching_host_and_terminals(shot, x):
             np.testing.assert_allclose(gap.kwargs[f"p{number}"], points[-1])
 
 
+@pytest.mark.parametrize(
+    ("shot", "mesh"),
+    [(9, "base"), (27, "base"), (45, "base"), (27, "refined"), (27, "curved")],
+)
+def test_standalone_matches_the_antenna_and_buried_target(shot, mesh):
+    host = model.build_scene(shot, subgrid=True)
+    scene = standalone.build_scene(shot, mesh=mesh)
+    domain = scene.dgtd_domain
+    assert domain.p1 == (0, 0, 0)
+    assert domain.p2 == model.DOMAIN == (0.480, 0.148, 0.235)
+    assert domain.solver.receiver_trace == "average"
+    assert domain.solver.field_order == domain.mesh.geometry_order == (1 if mesh == "base" else 2)
+
+    def parameters(objects, types):
+        return [(type(obj), obj.kwargs) for obj in objects if isinstance(obj, types)]
+
+    assert parameters(scene.single_use_objects, g.TimeWindow) == parameters(host.single_use_objects, g.TimeWindow)
+    # The only omitted material is the stepped model's receiving resistor.
+    bulk = [o for o in host.grid_objects if o.kwargs.get("id") != "rxres"]
+    for kind in (g.Material, g.Waveform):
+        assert parameters(domain.children, kind) == parameters(bulk, kind)
+    count = len(host.geometry_objects)
+    for (name, params), obj in zip(domain.solids[:count], host.geometry_objects, strict=True):
+        assert name == type(obj).__name__
+        assert params["material_id"] == obj.kwargs["material_id"]
+        assert params.get("r") == obj.kwargs.get("r")
+        for endpoint in ("p1", "p2"):
+            np.testing.assert_allclose(params[endpoint], obj.kwargs[endpoint])
+
+    patches = host.dgtd_regions
+    assert domain.solids[count:] == [s for p in patches for s in p.solids if s[0] in ("Triangle", "Plate")]
+    devices = (g.VoltageSource, g.RationalNetwork, g.NetworkTerminal, g.NetworkPort)
+    assert parameters(domain.children, devices) == [v for p in patches for v in parameters(p.children, devices)]
+    [(_, soil)] = parameters(domain.children, g.Rx)
+    assert soil["outputs"] == ["Ey"]
+    np.testing.assert_allclose(soil["p1"], np.array(model.SOIL_PROBE) + [0, model.DL / 2, 0])
+
+
 def test_full_scan_translates_reference_meshes(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(model.g, "run", lambda **options: calls.append(options))
@@ -93,6 +137,50 @@ def test_full_scan_translates_reference_meshes(tmp_path, monkeypatch):
             np.testing.assert_allclose(terminal.kwargs["p2"], ref.kwargs["p2"] + offset)
 
 
+def test_standalone_reader_checks_positions_and_preserves_sampling(tmp_path):
+    t = np.linspace(0, 6e-9, 61)
+    signal = np.sin(2 * np.pi * 1e9 * t)
+    with h5py.File(tmp_path / "center.h5", "w") as out:
+        out.attrs["dt"] = t[1]
+        domain = out.create_group("dgtd")
+        domain.attrs.update(order=1, geometry_order=1)
+        domain.create_dataset("tet", shape=(42, 4), dtype=np.int32)
+        source = out.create_group("ports/source")
+        load = out.create_group("ports/receive")
+        for port, x in ((source, 0.269), (load, 0.210)):
+            port.attrs.update(P1=[x, 0.073, 0.174], P2=[x, 0.074, 0.174], GapLength=0.001)
+            port["time"] = t
+        source.attrs["Resistance"] = 230
+        source["Vgenerator"] = np.exp(-2 * np.pi**2 * (1.71e9 * t - 1) ** 2)
+        source["Vtotal"] = signal
+        load.attrs["Conductance"] = 1 / 925
+        load["Vtotal"] = -signal * 0.001
+        load["Inetwork"] = -signal * 0.001 / 925
+        soil = out.create_group("rxs/rx1")
+        soil.attrs["Position"] = (0.240, 0.0735, 0.106)
+        soil["Ey"] = signal * 2
+
+        record = compare.read_standalone(out, 240)
+        np.testing.assert_array_equal(record["time_s"], t)
+        np.testing.assert_allclose(record["bowtie"], signal)
+        np.testing.assert_allclose(record["soil"], signal * 2)
+        with pytest.raises(AssertionError):
+            compare.read_standalone(out, 150)
+        soil.attrs["Position"] = model.SOIL_PROBE
+        with pytest.raises(AssertionError):
+            compare.read_standalone(out, 240)
+
+
+def test_trace_difference_interpolates_only_on_the_shared_time_interval():
+    # The extra Yee sample beyond 6 ns must never count as DGTD data.
+    t = np.linspace(0, 6, 121)
+    ref_time = np.linspace(0, 6.001, 27)
+    reference = 1 + 2 * ref_time
+    reference[-1] = 5000
+    assert compare.relative_l2(ref_time, reference, t, 1 + 2 * t) == pytest.approx(0)
+    assert compare.relative_l2(ref_time, reference, t, 1.5 * (1 + 2 * t)) == pytest.approx(50)
+
+
 def test_gssi_metrics_from_native_traces():
     folder = Path(model.__file__).parent / "results"
     with np.load(folder / "gssi_1500.npz") as data:
@@ -115,6 +203,27 @@ def test_gssi_metrics_from_native_traces():
                 < n
                 < data[f"extra_fine_{role}_tetrahedra"][0]
             )
+        for col, shot in enumerate(data["shots"]):
+            variants = compare.standalone_cases(data, shot)
+            expected = list(compare.STANDALONE) if shot == 27 else ["standalone"]
+            assert variants == expected
+            for case in variants:
+                key = f"{case}_{shot:02}"
+                time = data[f"{key}_time_s"]
+                assert time.size > data["time_s"].size and np.all(np.diff(time) > 0)
+                np.testing.assert_allclose(time[[0, -1]], [0, 6e-9], atol=1e-20)
+                for probe in compare.PROBES:
+                    t, signal, tx = compare.trace(data, col, case, probe)
+                    np.testing.assert_array_equal(t, time)
+                    assert signal.shape == t.shape and np.isfinite(signal).all()
+                    assert np.any(signal) and tx > 0
+                if shot == 27:
+                    boundary = data[f"{key}_cylinder_mm"]
+                    error_mm = np.abs(np.linalg.norm(boundary, axis=1) - 10)
+                    assert error_mm.max() < (0.5 if case == "standalone" else 0.02)
+                    assert np.ptp(boundary, axis=0).min() > 19
+                    assert np.isfinite(data[f"{key}_section_mm"]).all()
+        assert data["standalone_curved_27_tetrahedra"] > data["standalone_refined_27_tetrahedra"]
         computed = list(compare.rows(data))
     with (folder / "metrics.csv").open() as table:
         for record, row in zip(csv.DictReader(table), computed, strict=True):

@@ -2,7 +2,13 @@
 Antenna models
 **************
 
-This section provides some example models of antennas. Each example comes with an input file which you can download and run.
+Compare FDTD and :doc:`standalone DGTD <DGTD>` for a
+:ref:`wire dipole <example-wire-dipole>`, a :ref:`MALA bowtie <example-bowtie>`
+and three positions of a :ref:`GSSI B-scan <example-gssi-bscan>`.
+The standalone meshes fit the antenna conductors and, in the B-scan,
+the soil surface and buried cylinder. A separate B-scan comparison uses
+:doc:`DGTD subgrids <DGTD_subgrid>` around the two bowties and keeps the
+cylinder and surrounding soil on the Yee grid.
 
 .. _example-wire-dipole:
 
@@ -201,6 +207,8 @@ When the simulation is run two geometry files for the antenna are produced along
     Ey field output from the receiver bowtie of a model of an antenna similar to a MALA 1.2GHz antenna.
 
 
+.. _example-gssi-bscan:
+
 B-scan with a bowtie antenna model
 ==================================
 
@@ -208,11 +216,11 @@ The :download:`GSSI 1500 example <../../examples/gpr/antennas/gssi_1500/cylinder
 moves a model of a 1.5 GHz antenna over a metal cylinder. The cylinder
 has a diameter of 20 mm. Its axis runs along *y* at *x* = 240 mm,
 90 mm below the surface of a lossless half-space with relative permittivity
-six. The 480 × 148 × 235 mm domain uses a 1 mm Yee grid and a 6 ns record.
+six. All runs use a 480 × 148 × 235 mm domain and a 6 ns record.
 
 .. literalinclude:: ../../examples/gpr/antennas/gssi_1500/cylinder_Bscan_GSSI_1500.py
     :language: python
-    :start-at: def build_scene
+    :start-at: def add_target
     :end-before: def reference_meshes(
 
 .. figure:: ../../images_shared/cylinder_Bscan_GSSI_1500.png
@@ -253,59 +261,168 @@ The original B-scan used an earlier antenna model with a 1.5 GHz
 Gaussian pulse, a 50 Ω source and an unloaded receiving gap. Its
 absorber had a relative permittivity of 1.7 and conductivity of
 0.59 S/m. The comparison below reruns FDTD with the current library
-parameters so that both solvers use the same excitation and load.
+parameters so that all three models use the same excitation and load.
 
-Continuous bowties in DGTD subgrids
-------------------------------------
+Standalone DGTD and FDTD
+-------------------------
 
-The coupled model places one :doc:`DGTD subgrid <DGTD_subgrid>` around
-each bowtie. Each box spans 32 × 71 × 8 mm. The HDPE skid, circuit
-board and absorber continue through the four vertical coupling faces.
-Their interfaces are at *z* = 174 and 176 mm.
-The shield, case, soil and cylinder remain on the same Yee grid.
-The script meshes both bowties once at the central position and
-translates these meshes with the antenna. This keeps the tetrahedra
-at the feeds fixed relative to the tips throughout the scan.
+The :download:`standalone DGTD model <../../examples/gpr/antennas/gssi_1500/standalone.py>`
+meshes the antenna, shield, soil and buried cylinder together. Shots 9,
+27 and 45 place the antenna centre at *x* = 150, 240 and 330 mm.
+All three use the original domain. The cylinder spans the full 148 mm
+in *y* in both solvers.
 
+The antenna comes from ``gprMax/toolboxes/GPRAntennaModels/GSSI.py``
+(`Warren and Giannopoulos <https://doi.org/10.1190/1.3548506>`_,
+`updated model <https://doi.org/10.1109/TGRS.2018.2869027>`_,
+`CC BY-SA 4.0 <https://creativecommons.org/licenses/by-sa/4.0/>`_).
 Each bowtie follows the nominal dimensions of the library model.
 Two flat PEC triangles, each 22 mm wide and 14 mm high, meet the
 22 × 15 mm rectangular extensions. Their tips reach the ends of the
-1 mm terminal. The FDTD model approximates the slopes with stepped
-plates and connects the last millimetre on each side with PEC edges.
+1 mm terminal. FDTD approximates the slopes with stepped plates and
+connects the last millimetre on each side with PEC edges. Both DGTD
+models fit the continuous sheets.
 
 .. figure:: ../../examples/gpr/antennas/gssi_1500/results/gssi_1500_geometry.png
     :width: 800px
     :alt: Stepped Yee plates and continuous DGTD triangles with a 1 mm tip-to-tip terminal.
 
     Receiving bowtie near the feed. The green segment marks the terminal.
-    The centre and right panels show the actual PEC facets on the finest
-    tetrahedral mesh.
+    The centre and right panels show the PEC facets from the finest
+    antenna subgrid.
 
-Both simulations use a 1 V Gaussian source with a frequency parameter
-of 1.71 GHz and a 230 Ω source resistance. The current absorber has
-a relative permittivity of 1.58 and conductivity of 0.428 S/m. The receiving bowtie has a
-925 Ω load. FDTD records :math:`E_y` on the loaded edge. In DGTD a
-resistive network spans the same gap, from *y* = 73 to 74 mm at
-*z* = 174 mm. The gap average is :math:`-V_{\mathrm{total}}/(1\,\mathrm{mm})`.
-A second receiver on the Yee grid measures :math:`E_y` in the soil at
-the edge centred on (240, 73.5, 106) mm.
+All current runs use a 1 V Gaussian pulse with a frequency parameter
+of 1.71 GHz and a 230 Ω source resistance. The main absorber has a
+relative permittivity of 1.58 and conductivity of 0.428 S/m. The
+receiving bowtie has a 925 Ω load. FDTD records :math:`E_y` on the
+loaded edge. In DGTD a resistive network spans the same gap from
+*y* = 73 to 74 mm at *z* = 174 mm. The gap average is
+:math:`-V_{\mathrm{total}}/(1\,\mathrm{mm})`.
+A second receiver measures :math:`E_y` in the soil at (240, 73.5, 106) mm,
+the centre of the corresponding Yee edge.
 
-The :download:`comparison script <../../examples/gpr/antennas/gssi_1500/compare.py>`
-runs three of the original 54 positions with FDTD and P2 DGTD
-bowties. It repeats shot 27 directly above the cylinder with two
-finer DGTD meshes. All eight runs use the same 3,117 output times.
-Gmsh 4.15.2 generated the meshes using a maximum frequency of
-5.6 GHz. The CUDA runs used single precision on the Yee grid
-and double precision inside the two DGTD subgrids.
+The standalone runs use four levels of local time stepping, double
+precision and a 10 mm uniaxial PML. FDTD uses a 1 mm grid, single precision and
+a 10-cell PML. The base DGTD mesh uses linear fields and linear geometry
+(P1/Q1). At shot 27, ``refined`` raises both orders to two using the same
+2 GHz design frequency and 4–14 mm size targets. The ``curved`` run
+retains P2/Q2 and uses a 2.8 GHz design frequency and 2.5–12 mm size
+targets. Gmsh 4.15.2 generated the meshes. Geometric features such as
+the feed can require smaller elements than these targets.
 
-Save the comparison script and the model in the same directory.
-To regenerate the plots from the :download:`recorded traces <../../examples/gpr/antennas/gssi_1500/results/gssi_1500.npz>`,
-run the second command alone.
+.. figure:: ../../examples/gpr/antennas/gssi_1500/results/gssi_1500_cylinder.png
+    :width: 850px
+    :alt: Cross-sections of the Yee cells and three standalone tetrahedral meshes at the buried cylinder.
+
+    Cylinder cross-section at *y* = 73.5 mm. The dashed circle marks the
+    nominal 10 mm radius. The DGTD panels cut the stored tetrahedra and
+    PEC faces, including the quadratic geometry in the two P2 runs.
+
+.. figure:: ../../examples/gpr/antennas/gssi_1500/results/gssi_1500_standalone.png
+    :width: 800px
+    :alt: FDTD and standalone DGTD fields at the receiving bowtie and in the soil at three scan positions.
+
+    The receiving bowtie (top) and the soil probe (bottom) at their
+    original times and amplitudes. Shot 27 lies directly above the
+    cylinder. Its reflected pulse arrives earlier than at the two
+    off-centre positions.
+
+The :download:`numerical results <../../examples/gpr/antennas/gssi_1500/results/metrics.csv>`
+include the peak transmitting voltage and the minimum received field
+between 2 and 4 ns. The table gives the results for shot 27. The
+tetrahedron counts cover the whole domain.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Solver and mesh
+     - Tetrahedra
+     - Peak Tx (V)
+     - Minimum Rx (V/m)
+     - Time (ns)
+   * - FDTD
+     - —
+     - 0.323
+     - −10.534
+     - 2.253
+   * - P1/Q1 base
+     - 55,796
+     - 0.561
+     - −4.363
+     - 2.297
+   * - P2/Q2 refined
+     - 55,796
+     - 0.588
+     - −5.209
+     - 2.261
+   * - P2/Q2 curved
+     - 98,794
+     - 0.601
+     - −5.183
+     - 2.259
+
+The :math:`L^2` differences use the norm of the difference divided by the
+norm of the reference trace. The script linearly interpolates the trial
+trace onto the reference times within the shared interval. For the
+comparison with FDTD, this gives 3,116 Yee samples within 6 ns. It does
+not shift or rescale the signals. Peaks use each solver's own samples.
+
+At shot 27 the change from P1/Q1 to P2/Q2 at the original sizing
+was 44.62% at the bowtie and 22.84% in the soil. Reducing the element
+sizes at fixed P2/Q2 changed the traces by 4.00% and 3.04%,
+respectively, relative to the finer mesh. The finer P2/Q2 traces differ
+from FDTD by 50.52% at the bowtie and 40.67% in the soil.
+These changes show that the results remain sensitive to the mesh.
+The feed discretisation, representation of the cylinder and absorbing
+boundaries all differ between solvers.
+
+Reproducing the comparison
+---------------------------
+
+To redraw all figures from the :download:`recorded traces <../../examples/gpr/antennas/gssi_1500/results/gssi_1500.npz>`,
+use the :download:`comparison script <../../examples/gpr/antennas/gssi_1500/compare.py>`
+with NumPy and Matplotlib.
 
 .. code-block:: console
 
-    python examples/gpr/antennas/gssi_1500/compare.py --gpu 0
     python examples/gpr/antennas/gssi_1500/compare.py --data examples/gpr/antennas/gssi_1500/results/gssi_1500.npz
+
+To run the models, keep all three Python files in the same directory.
+Run the following commands from the repository root. Omit ``--gpu 0`` for
+CPU. The final command runs the FDTD and coupled cases, reads the five
+standalone outputs and writes the figures, archive and table to
+``gssi_1500_comparison``.
+
+.. code-block:: console
+
+    python examples/gpr/antennas/gssi_1500/standalone.py --shot 9 --gpu 0 --output gssi/shot09
+    python examples/gpr/antennas/gssi_1500/standalone.py --shot 27 --gpu 0 --output gssi/center
+    python examples/gpr/antennas/gssi_1500/standalone.py --shot 45 --gpu 0 --output gssi/shot45
+    python examples/gpr/antennas/gssi_1500/standalone.py --shot 27 --mesh refined --gpu 0 --output gssi/refined
+    python examples/gpr/antennas/gssi_1500/standalone.py --shot 27 --mesh curved --gpu 0 --output gssi/curved
+    python examples/gpr/antennas/gssi_1500/compare.py --gpu 0 --standalone gssi
+
+Use ``--plot-only --standalone gssi`` on the last command to read existing
+HDF5 files. To compare new standalone runs with the archived FDTD and
+coupled results, combine ``--data`` with ``--standalone gssi``.
+
+Antenna-only DGTD subgrids
+----------------------------
+
+In this separate comparison, **FDTD still models the cylinder and soil**.
+The coupled model places one :doc:`DGTD subgrid <DGTD_subgrid>` around
+each bowtie. The shield and case remain on the Yee grid. Each subgrid
+spans 32 × 71 × 8 mm. The HDPE skid, circuit board and absorber continue
+through the four vertical coupling faces. Their interfaces are at
+*z* = 174 and 176 mm.
+
+The script meshes both bowties once at the central position and
+translates these meshes with the antenna. This keeps the tetrahedra
+at the feeds fixed relative to the tips throughout the scan. Each
+position uses P2 fields. At shot 27, the script repeats the calculation
+with two finer antenna meshes. All eight FDTD and coupled runs use
+the same 3,117 output times. The subgrids use double precision and a
+maximum design frequency of 5.6 GHz.
 
 .. figure:: ../../examples/gpr/antennas/gssi_1500/results/gssi_1500.png
     :width: 800px
@@ -315,10 +432,8 @@ run the second command alone.
     and the soil probe (below). The centre column includes the
     two finer DGTD meshes. All fields retain their original amplitudes and times.
 
-The :download:`numerical results <../../examples/gpr/antennas/gssi_1500/results/metrics.csv>`
-include the peak voltage across the transmitting gap and the minimum
-received field between 2 and 4 ns. The table gives these values for
-shot 27. The tetrahedron count includes both bowties.
+At shot 27, the two antenna subgrids give the following results.
+The tetrahedron count includes both bowties.
 
 .. list-table::
    :header-rows: 1
@@ -349,12 +464,12 @@ shot 27. The tetrahedron count includes both bowties.
      - −4.572
      - 2.211
 
-The successive refinements changed the bowtie trace by 11.41%
+The successive antenna refinements changed the bowtie trace by 11.41%
 and 27.77%, and the soil trace by 12.77% and 22.82%. These values
 use the :math:`L^2` norm of the difference over the entire record
 divided by the norm of the finer trace. **The traces have not converged.**
 
-The finest DGTD bowtie trace differs from FDTD by 71.26% relative to
+The finest coupled bowtie trace differs from FDTD by 71.26% relative to
 the FDTD trace. The peak voltage across the transmitting gap also
 differs, despite the common generator waveform. This comparison changes
 both the conductor geometry and the field discretisation, so it cannot
