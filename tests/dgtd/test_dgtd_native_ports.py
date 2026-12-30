@@ -126,29 +126,35 @@ def test_directed_terminal_support_and_pilot_inputs(constructor):
     with pytest.raises(ValueError, match="missing"):
         terminal_rows(op, constructor(**args, gap="missing", polarisation="x"))
 
-    # A quadratic field gives an analytic integral. Also test a path lying
-    # on a shared face, where the two traces must contribute only once.
-    for y in (0.3, 0.55):
-        a, b = (0, y, 0.55), (2, y, 0.55)
+    # Integrate a quadratic along each axis. The second path lies on a
+    # shared face, where the two traces must contribute only once.
+    for axis, a, b in (
+        (0, (0, 0.3, 0.55), (2, 0.3, 0.55)),
+        (0, (0, 0.55, 0.55), (2, 0.55, 0.55)),
+        (1, (0.6, 0, 0.55), (0.6, 1, 0.55)),
+        (2, (0.6, 0.55, 0), (0.6, 0.55, 1)),
+    ):
         forward = constructor(**args, p1=a, p2=b)
         backward = constructor(**args, p1=b, p2=a)
+        assert forward.polarisation == backward.polarisation == "xyz"[axis]
         assert _inputs([forward], medium) != _inputs([backward], medium)
         cells, length, measure, lift, beta = terminal_rows(op, forward)
-        assert len(cells) > 1 and length == 2
+        assert len(cells) > 1 and length == b[axis] - a[axis]
         fields = np.zeros((op.k, op.n, 6))
-        x = (op.ref.nodes @ op.xyz)[..., 0]
-        fields[..., 0] = 3 + x + x**2
-        np.testing.assert_allclose(measure @ fields.ravel(), -(6 + 2 + 8 / 3))
+        x = (op.ref.nodes @ op.xyz)[..., axis]
+        fields[..., axis] = 3 + x + x**2
+        exact = -(3 * length + length**2 / 2 + length**3 / 3)
+        np.testing.assert_allclose(measure @ fields.ravel(), exact)
         mass = mass_matrices(op, cells)
-        rhs = lift.toarray().reshape(fields.shape)[cells, :, 0]
-        work = np.einsum("ki,kij,kj->", fields[cells, :, 0], mass, rhs)
+        rhs = lift.toarray().reshape(fields.shape)[cells, :, axis]
+        work = np.einsum("ki,kij,kj->", fields[cells, :, axis], mass, rhs)
         np.testing.assert_allclose(measure @ fields.ravel(), work)
         assert beta > 0
         reverse = terminal_rows(op, backward)
         np.testing.assert_allclose(reverse[2].toarray(), -measure.toarray())
         np.testing.assert_allclose(reverse[3].toarray(), -lift.toarray())
     with pytest.raises(ValueError, match="outside"):
-        terminal_rows(op, constructor(**args, p1=a, p2=(3, y, 0.55)))
+        terminal_rows(op, constructor(**args, p1=(0, 0.3, 0.55), p2=(3, 0.3, 0.55)))
 
 
 def _check_network(backend, tmp_path):
