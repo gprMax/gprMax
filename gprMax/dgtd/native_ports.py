@@ -12,12 +12,13 @@ from scipy import sparse
 from gprMax.eigenmode_config import EigenmodeBandSpec
 from gprMax.ntff.conventions import engineering_dft
 from gprMax.ntff.interface import validate_identifier
-from gprMax.ports import DEFAULT_INCIDENT_FLOOR_DB, VoltageSourcePortResult
+from gprMax.ports import VoltageSourcePortResult
 
 from .modal_drives import group_drives
 from .modal_results import write_modal_results
 from .study import scaled_waveform
 from .terminal import terminal_metadata, terminal_rows as _terminal_rows
+from .terminal_spectrum import terminal_spectrum
 
 
 def _row(indices, values, size):
@@ -118,17 +119,6 @@ def _lift(backend, rhs, vector, feedback=None, gain=0.0):
             rhs[ids] += value * weights
 
     return add
-
-
-def _frequency_waves(voltage, current, impedance):
-    """Unit-peak phasors give cycle-average power |a|² − |b|²."""
-    root = 2 * np.sqrt(2 * impedance)
-    return (voltage + impedance * current) / root, (voltage - impedance * current) / root
-
-
-def _divide(values, reference, valid):
-    result = np.full(np.shape(values), complex(np.nan, np.nan))
-    return np.divide(values, reference, out=result, where=valid)
 
 
 def _band(obj, dt):
@@ -402,78 +392,49 @@ class _Lumped:
             group["Vinc"], group["Iinc"] = generator, generator / self.R
         # Keep all PortStudy columns on the requested frequency bins when
         # individual transients meet the convergence criterion at different times.
-        samples = self.study_samples or len(times)
-        freq = np.fft.rfftfreq(samples, self.dt)
-        V, I = np.fft.rfft(v, n=samples) * self.dt, np.fft.rfft(current, n=samples) * self.dt
-        if not self.R and offset:
-            I *= np.exp(-2j * np.pi * freq * offset)
-        a, b = _frequency_waves(V, I, self.ref)
-        peak = np.max(np.abs(a), initial=0)
-        source_valid = (
-            np.isfinite(b)
-            & np.isfinite(a)
-            & (peak > 0)
-            & (np.abs(a) >= peak * 10 ** (DEFAULT_INCIDENT_FLOOR_DB / 20))
+        V, I, inc, ref, result, metadata = terminal_spectrum(
+            self.op, v, current, self.dt, self.ref, self.limit, samples=self.study_samples,
+            current_offset=getattr(self, "current_offset", 0.0),
         )
-        group.attrs["IncidentFloorDB"] = DEFAULT_INCIDENT_FLOOR_DB
-        resolution = self.op.bulk.wavelength_resolution(self.op, freq)
-        mesh_valid = resolution >= (10.0 if self.limit == "nyquist" else self.limit)
-        valid = mesh_valid & source_valid
-        s11 = _divide(b, a, valid)
-        zin = _divide(V, I, np.abs(I) > 0)
-        yin = _divide(I, V, np.abs(V) > 0)
+        group.attrs.update(**metadata)
+        if self.tl:
+            group["time_voltage"] = group["time"]
+            group["time_current"] = group["time"]
         for key, value in dict(
-            frequency=freq,
-            S11=s11,
-            valid_S11=valid,
-            Zin=zin,
-            Yin=yin,
-            source_valid=source_valid,
-            mesh_valid=mesh_valid,
-            polynomial_intervals_per_wavelength=resolution,
+            frequency=result["frequency"],
+            S11=result["s11"],
+            valid_S11=result["valid_s11"],
+            Zin=result["zin"],
+            Yin=result["yin"],
+            valid_Zin=result["valid_zin"],
+            valid_Yin=result["valid_yin"],
+            source_valid=result["source_valid"],
+            mesh_valid=result["mesh_valid"],
+            incident_relative_dB=result["incident_relative_db"],
+            polynomial_intervals_per_wavelength=result["cells_per_minimum_wavelength"],
             Vtotal_spectrum=V,
             Itotal_spectrum=I,
-            Vincident_spectrum=(V + self.ref * I) / 2,
-            Vreflected_spectrum=(V - self.ref * I) / 2,
+            Vincident_spectrum=inc,
+            Vreflected_spectrum=ref,
         ).items():
             group[key] = value
         if not self.tl:
-            with np.errstate(divide="ignore", invalid="ignore"):
-                inc_db = 20 * np.log10(np.abs(a) / peak) if peak else np.full(freq.shape, -np.inf)
-                vpeak = np.max(np.abs(v))
-                tail = (
-                    20 * np.log10(np.max(np.abs(v[-max(1, len(v) // 20) :])) / vpeak)
-                    if vpeak
-                    else -np.inf
-                )
             self.obj._monitor = SimpleNamespace(
                 output_id=self.name.split("/", 1)[1],
                 reference_impedance=self.ref,
-                gap_capacitance=0.0,  # DG measures the physical volume gap directly.
+                gap_capacitance=0.0,
                 result=VoltageSourcePortResult(
                     time=times,
                     total_voltage=v,
                     generator_voltage=generator,
-                    frequency=freq,
-                    incident_spectrum=(V + self.ref * I) / 2,
-                    reflected_source_spectrum=(V - self.ref * I) / 2,
+                    incident_spectrum=inc,
+                    reflected_source_spectrum=ref,
                     total_spectrum=V,
                     gap_correction=np.zeros_like(V),
-                    s11_source=s11,
-                    zin_source=zin,
-                    s11=s11,
-                    valid_s11=valid,
-                    zin=zin,
-                    yin=yin,
-                    source_valid=source_valid,
-                    mesh_valid=mesh_valid,
-                    gap_correction_valid=np.ones(freq.shape, bool),
-                    valid_zin=valid & np.isfinite(zin),
-                    valid_yin=valid & np.isfinite(yin),
-                    incident_relative_db=inc_db,
-                    cells_per_minimum_wavelength=resolution,
-                    tail_relative_db=tail,
-                )
+                    s11_source=result["s11"],
+                    zin_source=result["zin"],
+                    **result,
+                ),
             )
 
 

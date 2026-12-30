@@ -27,6 +27,7 @@ def pulse_case(path, convergence, gpu=None, method="rk4", *, metal=None):
             polarisation="z",
             waveform_id="pulse",
             resistance=500,
+            spectrum_limit="nyquist",
             start=0.4e-9,
             stop=1.1e-9,
         )

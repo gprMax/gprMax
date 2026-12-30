@@ -56,7 +56,7 @@ def _check_ports(backend, tmp_path):
         (gprMax.VoltageSource, 0.0),
     ]:
         source_obj = constructor(
-            p1=(1, 0.5, 0.5), gap="gap", polarisation="x", waveform_id="src", resistance=resistance
+            gap="gap", polarisation="x", waveform_id="src", resistance=resistance
         )
         _copy(state, np.zeros(op.size))
         _copy(rhs, np.zeros(op.size))
@@ -113,7 +113,8 @@ def test_directed_terminal_support_and_pilot_inputs(constructor):
     )
     medium = SimpleNamespace(waveforms=[])
     named = constructor(**args, gap="gap", polarisation="x")
-    redundant = constructor(**args, gap="gap", polarisation="x", p1=(-3, -4, -5), p2=(1, 3, 4))
+    with pytest.warns(UserWarning, match="overrides p1 and p2"):
+        redundant = constructor(**args, gap="gap", polarisation="x", p1=(-3, -4, -5), p2=(1, 3, 4))
     assert _inputs([named], medium) == _inputs([redundant], medium)
     assert _inputs([named], medium) != _inputs(
         [constructor(**args, p1=(1, 0.4, 0.5), polarisation="x")], medium
@@ -123,7 +124,7 @@ def test_directed_terminal_support_and_pilot_inputs(constructor):
     for first, second in zip(terminal_rows(op, named)[2:4], terminal_rows(op, redundant)[2:4]):
         np.testing.assert_array_equal(first.toarray(), second.toarray())
     with pytest.raises(ValueError, match="missing"):
-        terminal_rows(op, constructor(**args, gap="missing", polarisation="x", p1=(1, 0.4, 0.5)))
+        terminal_rows(op, constructor(**args, gap="missing", polarisation="x"))
 
     # A quadratic field gives an analytic integral. Also test a path lying
     # on a shared face, where the two traces must contribute only once.
@@ -164,7 +165,7 @@ def _check_network(backend, tmp_path):
         ("reactive", 0.1, 0.25, (-2 + 1j, -2 - 1j), (0.4 + 0.1j, 0.4 - 0.1j)),
     ]:
         model = gprMax.RationalNetwork("load", conductance=g, capacitance=c, poles=p, residues=r)
-        terminal = gprMax.NetworkTerminal((1.0, 0.5, 0.5), "x", "load", "feed", gap="gap")
+        terminal = gprMax.NetworkTerminal(None, "x", "load", "feed", gap="gap")
         excitation = gprMax.NetworkExcitation("feed", "src")
         output = gprMax.NetworkPort("feed", spectrum_limit="nyquist")
         objects = [model, terminal, excitation, output]
@@ -203,7 +204,7 @@ def _check_network(backend, tmp_path):
             assert group["valid_S11"][:].any()
         with pytest.raises(ValueError, match="own gap"):
             NativePorts(
-                [*objects, gprMax.NetworkTerminal((1, 0.5, 0.5), "x", "load", "other", gap="gap")],
+                [*objects, gprMax.NetworkTerminal(None, "x", "load", "other", gap="gap")],
                 op,
                 backend,
                 state,
@@ -223,16 +224,15 @@ def test_explicit_gap_rates_share_the_wave_step():
 
     op = _box()
     # Both loads act on the same two-metre gap, with beta = L² / volume = 2.
-    point = (1, 0.5, 0.5)
     loads = [
-        gprMax.VoltageSource(point, "x", 1e-4, "drive", gap="gap"),
-        gprMax.TransmissionLine(point, "x", 2e-4, "drive", gap="gap"),
+        gprMax.VoltageSource(None, "x", 1e-4, "drive", gap="gap"),
+        gprMax.TransmissionLine(None, "x", 2e-4, "drive", gap="gap"),
     ]
     rate = 2 / 1e-4 + 2 / 2e-4
     assert rk_step_limit(op, []) == op.dt_limit
     assert rk_step_limit(op, loads) == pytest.approx(1 / (1 / op.dt_limit + rate / 2.5))
     assert np.all(rate * ab_step_limits(op, loads) < 0.5)
-    hard = gprMax.VoltageSource(point, "x", 0, "drive", gap="gap")
+    hard = gprMax.VoltageSource(None, "x", 0, "drive", gap="gap")
     np.testing.assert_array_equal(ab_step_limits(op, [hard]), ab_step_limits(op, []))
 
 
@@ -257,7 +257,7 @@ def _check_verlet_network(backend):
     poles, residues = (-2 + 1j, -2 - 1j), (0.4 + 0.1j, 0.4 - 0.1j)
     objects = [
         gprMax.RationalNetwork("net", conductance=g, capacitance=c, poles=poles, residues=residues),
-        gprMax.NetworkTerminal((1, 0.5, 0.5), "x", "net", "drive", gap="gap"),
+        gprMax.NetworkTerminal(None, "x", "net", "drive", gap="gap"),
         gprMax.NetworkExcitation("drive", "ramp"),
         gprMax.NetworkPort("drive", spectrum_limit="nyquist"),
     ]
@@ -380,7 +380,6 @@ def test_delayed_hard_source_imposes_gap_voltage_at_its_start():
     op = _box()
     state = np.zeros(op.size)
     source = gprMax.VoltageSource(
-        p1=(1, 0.5, 0.5),
         gap="gap",
         polarisation="x",
         waveform_id="src",
@@ -430,3 +429,31 @@ def test_native_dg_ports_cuda(tmp_path, gpu_device, monkeypatch):
     finally:
         with_context.pop()
         with_context.detach()
+
+
+@pytest.mark.parametrize("limit", [10, "nyquist"])
+def test_terminal_spectrum_clock_and_limit(limit):
+    """A matched load observed a half step late still gives zero reflection."""
+    from gprMax.dgtd.terminal_spectrum import terminal_spectrum
+
+    def resolution(op, frequencies):
+        return np.where(frequencies <= 2, 12.0, 5.0)
+
+    op = SimpleNamespace(bulk=SimpleNamespace(wavelength_resolution=resolution))
+    dt = 1 / 32
+    t = np.arange(32) * dt
+    v = np.cos(4 * np.pi * t)
+    i = np.cos(4 * np.pi * (t + dt / 2)) / 50
+    _, _, inc, ref, result, meta = terminal_spectrum(
+        op, v, i, dt, 50, limit, current_offset=dt / 2,
+    )
+    assert len(inc) == (17 if limit == "nyquist" else 3)
+    assert meta["MeshFrequencyLimit"] == 2
+    assert meta["CurrentTimeSampleOffset"] == dt / 2
+    np.testing.assert_allclose(inc[2], 0.5, atol=1e-14)
+    np.testing.assert_allclose(ref[2], 0, atol=1e-14)
+    for key in ("valid_s11", "valid_zin", "valid_yin"):
+        np.testing.assert_array_equal(np.flatnonzero(result[key]), [2])
+    np.testing.assert_allclose(result["zin"][2], 50)
+    np.testing.assert_allclose(result["yin"][2], 0.02)
+    assert not result["mesh_valid"][3:].any()

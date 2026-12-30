@@ -7,16 +7,15 @@ import numpy as np
 from gprMax.network_ports import RationalNetworkModel
 from gprMax.ntff.interface import validate_identifier
 from gprMax.ports import (
-    DEFAULT_INCIDENT_FLOOR_DB,
     RationalNetworkPortOutput,
     RationalNetworkPortResult,
-    _safe_complex_divide,
 )
 
 from .native_ports import _History, _lift, _Projection, _terminal_rows
 from .rk4 import RK_A, RK_B
 from .study import scaled_waveform
 from .terminal import terminal_metadata
+from .terminal_spectrum import terminal_spectrum
 
 
 def _indexed(objects, field):
@@ -357,54 +356,25 @@ class NetworkGap:
         generator = np.array([self.source(t) for t in times])
         if not np.isfinite([v, current, generator]).all():
             raise ValueError(f"Nonfinite DGTD network port trace at {self.obj.ID!r}")
-        f = np.fft.rfftfreq(len(times), self.dt)
-        cells = self.op.bulk.wavelength_resolution(self.op, f)
-        full_band = self.output.spectrum_limit == "nyquist"
-        mesh_valid = cells >= (10.0 if full_band else self.output.spectrum_limit)
-        first_unresolved = np.flatnonzero(~mesh_valid)
-        stop = int(first_unresolved[0]) if len(first_unresolved) else len(f)
-        mesh_limit = f[stop - 1]
-        keep = slice(None) if full_band else slice(stop)
-        f, cells, mesh_valid = f[keep], cells[keep], mesh_valid[keep]
-        vs, ins, gs = (self.dt * np.fft.rfft(x)[keep] for x in (v, current, generator))
-        # The network current points into the load; power waves use current into the EM domain.
-        its = -ins
+        # Recorded current enters the load. Power waves use current into the EM domain.
         zref = self.output.reference_impedance
-        inc, ref = (vs + zref * its) / 2, (vs - zref * its) / 2
-        s11, sok = _safe_complex_divide(ref, inc, complex)
-        zin, zok = _safe_complex_divide(vs, its, complex)
-        yin, yok = _safe_complex_divide(its, vs, complex)
-        peak = np.max(abs(inc), initial=0.0)
-        db = np.full_like(f, -np.inf)
-        nonzero = abs(inc) > 0
-        db[nonzero] = 20 * np.log10(abs(inc[nonzero]) / peak)
-        srcok = (self.wave is not None) & (db >= DEFAULT_INCIDENT_FLOOR_DB)
-        tail = np.max(np.abs(v[-max(1, len(v) // 20) :]))
-        tail_db = 20 * np.log10(tail / np.max(np.abs(v))) if tail else -np.inf
+        vs, its, inc, ref, result, metadata = terminal_spectrum(
+            self.op, v, -current, self.dt, zref, self.output.spectrum_limit,
+            network=True, driven=self.wave is not None,
+        )
+        gs = self.dt * np.fft.rfft(generator)[:len(vs)]
         self.result = RationalNetworkPortResult(
             time=times,
             generator_voltage=generator,
             total_voltage=v,
             network_current=current,
-            frequency=f,
             generator_spectrum=gs,
             total_voltage_spectrum=vs,
-            network_current_spectrum=ins,
+            network_current_spectrum=-its,
             terminal_current_spectrum=its,
             incident_voltage_spectrum=inc,
             reflected_voltage_spectrum=ref,
-            s11=s11,
-            zin=zin,
-            yin=yin,
-            source_valid=srcok,
-            mesh_valid=mesh_valid,
-            gap_correction_valid=np.ones_like(mesh_valid),
-            valid_s11=srcok & sok & mesh_valid,
-            valid_zin=zok & mesh_valid,
-            valid_yin=yok & mesh_valid,
-            incident_relative_db=db,
-            cells_per_minimum_wavelength=cells,
-            tail_relative_db=tail_db,
+            **result,
         )
         group = h5.create_group(f"ports/{self.obj.ID}")
         group.attrs.update(
@@ -421,15 +391,7 @@ class NetworkGap:
             Conductance=self.model.conductance,
             Capacitance=self.model.capacitance,
             TimeSampleOffset=0.0,
-            GapCorrection="none",
-            TailRelativeLevelDB=tail_db,
-            IncidentFloorDB=DEFAULT_INCIDENT_FLOOR_DB,
-            MinimumWavelengthCells=10.0 if full_band else self.output.spectrum_limit,
-            SpectrumLimitMode="nyquist" if full_band else "minimum_wavelength_cells",
-            MeshFrequencyLimit=mesh_limit,
-            NyquistFrequency=0.5 / self.dt,
-            IndependentFrequencyResolution=1 / (len(times) * self.dt),
-            Window="rectangular",
+            **metadata,
         )
         group["poles"], group["residues"] = self.poles, self.residues
         RationalNetworkPortOutput.write_datasets(group, self.result)

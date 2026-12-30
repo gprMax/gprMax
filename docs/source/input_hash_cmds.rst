@@ -1875,7 +1875,7 @@ Allows you to introduce a one-dimensional transmission line model [MAL1994]_ at 
 
 .. code-block:: none
 
-    #transmission_line: c1 f1 f2 f3 f4 str1 [f5 f6] [p2 x2 y2 z2]
+    #transmission_line: c1 f1 f2 f3 f4 str1 [f5 f6] [limit] [p2 x2 y2 z2]
 
 * ``c1`` is the polarisation of the transmission line and can be ``x``, ``y``, or ``z``.
 * ``f1 f2 f3`` are the coordinates (x,y,z) of the transmission line in the model.
@@ -1885,12 +1885,15 @@ Allows you to introduce a one-dimensional transmission line model [MAL1994]_ at 
 * ``f5 f6`` are optional parameters. ``f5`` is a time delay in starting the excitation of the transmission line. ``f6`` is a time to remove the excitation of the transmission line. If the time window is longer than the excitation of the transmission line removal time then the excitation of the transmission line will stop after the excitation of the transmission line removal time. If the excitation of the transmission line removal time is longer than the time window then the excitation of the transmission line will be active for the entire time window. If ``f5 f6`` are omitted the excitation of the transmission line will start at the beginning of time window and stop at the end of the time window.
 * ``str1`` is the identifier of the waveform that should be used with the source.
 
+* ``limit`` is the minimum number of cells per shortest wavelength (default 10).
+  Use ``nyquist`` for the full FFT with the mesh validity mask.
+
 Time histories of incident and total voltage and current are saved to the
 output file. gprMax also calculates S11, input impedance, and input admittance
 automatically after the simulation. The line resistance is used as the S11
 reference impedance; ``Zin`` is derived from S11, while an independently
 de-embedded current result is saved as ``Zin_current`` for verification. The
-frequency axis, validity masks, and lambda/10 mesh limit are stored with the
+frequency axis, validity masks, and selected mesh limit are stored with the
 results. No separate receiver-port command is required for a transmission-line
 source. The complete schema and equations are documented in the
 :ref:`Simulation Output <output>` section.

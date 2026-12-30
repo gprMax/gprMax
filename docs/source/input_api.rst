@@ -1146,8 +1146,8 @@ snapped ``P1`` and ``P2`` in metres, the midpoint as ``Position`` and the full
 ``GapLength``. ``GridPosition`` identifies the lower edge index.
 
 Only DGTD accepts ``gap``, the name of a physical mesh group. With a name,
-supply ``polarisation`` to choose the field direction. DGTD ignores both
-endpoints. See :ref:`dgtd-terminal-geometry` for the three placement options.
+supply ``polarisation`` to choose the field direction. DGTD warns if either
+endpoint is supplied and ignores both. See :ref:`dgtd-terminal-geometry` for the three placement options.
 
 Voltage Source
 --------------

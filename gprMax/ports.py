@@ -266,6 +266,84 @@ def frequency_subset_indices(available_frequencies, requested_frequencies):
     return np.asarray(safe_indices, dtype=np.intp)
 
 
+def modal_port_power(
+    incident_modal, outgoing_modal, power_wave_valid, result_valid, excitation_positions,
+    power_matrix, cross_power_matrix, power_matrix_valid,
+):
+    """Evaluate driven incident and net accepted power on the physical modal subspace.
+
+    Modal arrays are mode-major and matrices frequency-major. Exclude
+    evanescent diagnostics, but reject incomplete physical-mode measurements.
+    """
+    incident_power = np.zeros(incident_modal.shape[1], dtype=incident_modal.real.dtype)
+    accepted_power = np.zeros_like(incident_power)
+    physical_power_valid = np.zeros((incident_modal.shape[1],), dtype=bool)
+    for frequency_index in range(incident_modal.shape[1]):
+        physical_modes = np.flatnonzero(power_wave_valid[:, frequency_index])
+        if (
+            physical_modes.size == 0
+            or not power_matrix_valid[frequency_index]
+            or not np.all(result_valid[physical_modes, frequency_index])
+        ):
+            continue
+        if excitation_positions.size and not np.all(
+            power_wave_valid[excitation_positions, frequency_index]
+        ):
+            continue
+
+        incident = incident_modal[physical_modes, frequency_index]
+        outgoing = outgoing_modal[physical_modes, frequency_index]
+        physical_power_matrix = power_matrix[frequency_index][
+            np.ix_(physical_modes, physical_modes)
+        ]
+        physical_cross_power_matrix = cross_power_matrix[frequency_index][
+            np.ix_(physical_modes, physical_modes)
+        ]
+        if not (
+            np.all(np.isfinite(incident))
+            and np.all(np.isfinite(outgoing))
+            and np.all(np.isfinite(physical_power_matrix))
+            and np.all(np.isfinite(physical_cross_power_matrix))
+        ):
+            continue
+
+        total_electric = incident + outgoing
+        total_magnetic = incident - outgoing
+        accepted_value = np.real(
+            np.vdot(
+                total_magnetic,
+                physical_cross_power_matrix @ total_electric,
+            )
+        )
+        incident_value = 0.0
+        if excitation_positions.size:
+            local_excitation_positions = np.asarray(
+                [
+                    int(np.flatnonzero(physical_modes == position)[0])
+                    for position in excitation_positions
+                ],
+                dtype=np.intp,
+            )
+            excitation_amplitudes = incident[local_excitation_positions]
+            excitation_power_matrix = physical_power_matrix[
+                np.ix_(local_excitation_positions, local_excitation_positions)
+            ]
+            incident_value = np.real(
+                np.vdot(
+                    excitation_amplitudes,
+                    excitation_power_matrix @ excitation_amplitudes,
+                )
+            )
+        if not np.isfinite(accepted_value) or not np.isfinite(incident_value):
+            continue
+
+        accepted_power[frequency_index] = accepted_value
+        incident_power[frequency_index] = incident_value
+        physical_power_valid[frequency_index] = True
+
+    return incident_power, accepted_power, physical_power_valid
+
+
 def evaluate_port_power_spectrum(
     output,
     grid: "FDTDGrid",
@@ -343,8 +421,6 @@ def evaluate_port_power_spectrum(
                 f"eigenmode port {output.output_id!r} has an inconsistent cross-power matrix"
             )
 
-        accepted_power = np.zeros(frequency.shape, dtype=real_dtype)
-        incident_power = np.zeros(frequency.shape, dtype=real_dtype)
         excitation_positions = np.empty(0, dtype=np.intp)
         if output.is_source:
             excitation_modes = getattr(output, "excitation_mode_indices", None)
@@ -366,69 +442,10 @@ def evaluate_port_power_spectrum(
         result_valid = np.asarray(output.result.power_wave_valid, dtype=bool)[:, frequency_indices]
         power_matrix_valid = np.asarray(output.power_matrix_valid, dtype=bool)[frequency_indices]
         modal_valid = result_valid & power_wave_valid & power_matrix_valid[np.newaxis, :]
-        physical_power_valid = np.zeros(frequency.shape, dtype=bool)
-        for frequency_index in range(frequency.size):
-            physical_modes = np.flatnonzero(power_wave_valid[:, frequency_index])
-            if (
-                physical_modes.size == 0
-                or not power_matrix_valid[frequency_index]
-                or not np.all(result_valid[physical_modes, frequency_index])
-            ):
-                continue
-            if excitation_positions.size and not np.all(
-                power_wave_valid[excitation_positions, frequency_index]
-            ):
-                continue
-
-            incident = incident_modal[physical_modes, frequency_index]
-            outgoing = outgoing_modal[physical_modes, frequency_index]
-            physical_power_matrix = power_matrix[frequency_index][
-                np.ix_(physical_modes, physical_modes)
-            ]
-            physical_cross_power_matrix = cross_power_matrix[frequency_index][
-                np.ix_(physical_modes, physical_modes)
-            ]
-            if not (
-                np.all(np.isfinite(incident))
-                and np.all(np.isfinite(outgoing))
-                and np.all(np.isfinite(physical_power_matrix))
-                and np.all(np.isfinite(physical_cross_power_matrix))
-            ):
-                continue
-
-            total_electric = incident + outgoing
-            total_magnetic = incident - outgoing
-            accepted_value = np.real(
-                np.vdot(
-                    total_magnetic,
-                    physical_cross_power_matrix @ total_electric,
-                )
-            )
-            incident_value = 0.0
-            if excitation_positions.size:
-                local_excitation_positions = np.asarray(
-                    [
-                        int(np.flatnonzero(physical_modes == position)[0])
-                        for position in excitation_positions
-                    ],
-                    dtype=np.intp,
-                )
-                excitation_amplitudes = incident[local_excitation_positions]
-                excitation_power_matrix = physical_power_matrix[
-                    np.ix_(local_excitation_positions, local_excitation_positions)
-                ]
-                incident_value = np.real(
-                    np.vdot(
-                        excitation_amplitudes,
-                        excitation_power_matrix @ excitation_amplitudes,
-                    )
-                )
-            if not np.isfinite(accepted_value) or not np.isfinite(incident_value):
-                continue
-
-            accepted_power[frequency_index] = accepted_value
-            incident_power[frequency_index] = incident_value
-            physical_power_valid[frequency_index] = True
+        incident_power, accepted_power, physical_power_valid = modal_port_power(
+            incident_modal, outgoing_modal, power_wave_valid, result_valid, excitation_positions,
+            power_matrix, cross_power_matrix, power_matrix_valid,
+        )
 
         # Generalized coefficients are retained below cutoff for modal/S
         # diagnostics, but they are not power waves and therefore do not
@@ -707,6 +724,19 @@ def model_port_output_registry(model: "Model") -> dict[str, PortOutputBinding]:
                 raise ValueError(f"antenna port reference {port_id!r} is ambiguous")
             registry[port_id] = PortOutputBinding(output=output, grid=grid)
     return registry
+
+
+def terminal_mesh_band(frequency, resolution, minimum):
+    """Return the resolution mask, last contiguous bin and limiting bin.
+
+    A numeric spectrum limit ends the band at the first unresolved positive
+    frequency. The Nyquist override retains the full axis with the same mask.
+    """
+    valid = resolution >= minimum
+    invalid = np.flatnonzero((frequency > 0) & ~valid)
+    if invalid.size:
+        return valid, int(invalid[0]) - 1, int(invalid[0])
+    return valid, len(frequency) - 1, len(frequency) - 1
 
 
 def validate_spectrum_limit(value) -> SpectrumLimit:
@@ -1078,15 +1108,9 @@ class RationalNetworkPortOutput:
         self.aligned_samples = count
         full_frequency = np.fft.rfftfreq(count, d=grid.dt)
         cells, limiting_material = minimum_wavelength_sampling(grid, full_frequency)
-        mesh_valid_full = cells >= self.minimum_wavelength_cells
-        positive_invalid = np.flatnonzero((full_frequency > 0) & ~mesh_valid_full)
-        if positive_invalid.size:
-            first_invalid = int(positive_invalid[0])
-            last_mesh_index = max(0, first_invalid - 1)
-            limiting_index = first_invalid
-        else:
-            last_mesh_index = full_frequency.size - 1
-            limiting_index = last_mesh_index
+        mesh_valid_full, last_mesh_index, limiting_index = terminal_mesh_band(
+            full_frequency, cells, self.minimum_wavelength_cells
+        )
         self._frequency_slice = (
             slice(None) if self.spectrum_limit_mode == "nyquist" else slice(0, last_mesh_index + 1)
         )
@@ -1555,15 +1579,9 @@ class VoltageSourcePortMonitor:
         self.aligned_samples = nsamples
         full_frequency = np.fft.rfftfreq(nsamples, d=grid.dt)
         cells, limiting_material = minimum_wavelength_sampling(grid, full_frequency)
-        mesh_valid_full = cells >= self.minimum_wavelength_cells
-        positive_invalid = np.flatnonzero((full_frequency > 0) & ~mesh_valid_full)
-        if positive_invalid.size:
-            first_invalid = int(positive_invalid[0])
-            last_mesh_index = max(0, first_invalid - 1)
-            limiting_index = first_invalid
-        else:
-            last_mesh_index = full_frequency.size - 1
-            limiting_index = last_mesh_index
+        mesh_valid_full, last_mesh_index, limiting_index = terminal_mesh_band(
+            full_frequency, cells, self.minimum_wavelength_cells
+        )
 
         self.nyquist_frequency = float(1 / (2 * grid.dt))
         self.mesh_frequency_limit = float(full_frequency[last_mesh_index])
@@ -2090,15 +2108,9 @@ class TransmissionLinePortOutput:
         nsamples = int(grid.iterations)
         full_frequency = np.fft.rfftfreq(nsamples, d=grid.dt)
         cells, limiting_material = minimum_wavelength_sampling(grid, full_frequency)
-        mesh_valid_full = cells >= self.minimum_wavelength_cells
-        positive_invalid = np.flatnonzero((full_frequency > 0) & ~mesh_valid_full)
-        if positive_invalid.size:
-            first_invalid = int(positive_invalid[0])
-            last_mesh_index = max(0, first_invalid - 1)
-            limiting_index = first_invalid
-        else:
-            last_mesh_index = full_frequency.size - 1
-            limiting_index = last_mesh_index
+        mesh_valid_full, last_mesh_index, limiting_index = terminal_mesh_band(
+            full_frequency, cells, self.minimum_wavelength_cells
+        )
 
         self.nsamples = nsamples
         self.reference_impedance = float(self.source.resistance)
@@ -2374,7 +2386,9 @@ def prepare_transmission_line_ports(grid: "FDTDGrid") -> None:
     for index, source in enumerate(grid.transmissionlines, start=1):
         output = getattr(source, "port_output", None)
         if output is None:
-            output = TransmissionLinePortOutput(source, index)
+            output = TransmissionLinePortOutput(
+                source, index, getattr(source, "spectrum_limit", DEFAULT_MINIMUM_WAVELENGTH_CELLS)
+            )
             source.port_output = output
         else:
             output.source_index = index
@@ -2387,7 +2401,9 @@ def finalise_transmission_line_ports(grid: "FDTDGrid") -> None:
     for index, source in enumerate(grid.transmissionlines, start=1):
         output = getattr(source, "port_output", None)
         if output is None:
-            output = TransmissionLinePortOutput(source, index)
+            output = TransmissionLinePortOutput(
+                source, index, getattr(source, "spectrum_limit", DEFAULT_MINIMUM_WAVELENGTH_CELLS)
+            )
             source.port_output = output
         else:
             output.source_index = index
@@ -2466,15 +2482,9 @@ class MagneticFrillPortOutput:
         nsamples = int(grid.iterations)
         full_frequency = np.fft.rfftfreq(nsamples, d=grid.dt)
         cells, limiting_material = minimum_wavelength_sampling(grid, full_frequency)
-        mesh_valid_full = cells >= self.minimum_wavelength_cells
-        positive_invalid = np.flatnonzero((full_frequency > 0) & ~mesh_valid_full)
-        if positive_invalid.size:
-            first_invalid = int(positive_invalid[0])
-            last_mesh_index = max(0, first_invalid - 1)
-            limiting_index = first_invalid
-        else:
-            last_mesh_index = full_frequency.size - 1
-            limiting_index = last_mesh_index
+        mesh_valid_full, last_mesh_index, limiting_index = terminal_mesh_band(
+            full_frequency, cells, self.minimum_wavelength_cells
+        )
 
         self.nsamples = nsamples
         self.reference_impedance = float(self.source.Z0)

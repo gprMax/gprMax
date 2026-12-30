@@ -1,5 +1,7 @@
 """Input conventions shared by electric feeds on Yee and DGTD meshes."""
 
+import warnings
+
 import numpy as np
 
 
@@ -13,6 +15,15 @@ def terminal_geometry(p1, p2, polarisation, gap):
     if gap is not None:
         if not isinstance(gap, str) or not gap.strip():
             raise ValueError("gap must name a non-empty DGTD physical group")
+        if polarisation is None:
+            raise ValueError("A named DGTD gap requires polarisation")
+        if p1 is not None or p2 is not None:
+            points = " and ".join(name for name, value in (("p1", p1), ("p2", p2)) if value is not None)
+            warnings.warn(
+                f"gap={gap!r} overrides {points}. Omit {points} when using a named DGTD gap.",
+                UserWarning,
+                stacklevel=3,
+            )
         p1 = p2 = None
     elif p1 is None:
         raise ValueError("A terminal needs p1 or a named DGTD gap")

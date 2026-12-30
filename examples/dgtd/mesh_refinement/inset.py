@@ -40,7 +40,6 @@ def build_scene(*, mesh_refinement=False):
     region.add(g.Waveform(wave_type="ricker", freq=5e9, amp=1, id="pulse"))
     region.add(
         g.VoltageSource(
-            p1=(0, -0.01925, 0.0008),
             polarisation="z",
             waveform_id="pulse",
             resistance=50,

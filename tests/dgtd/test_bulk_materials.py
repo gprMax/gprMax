@@ -316,7 +316,7 @@ def coupled_trace(tmp_path, gpu, mixed, *, dispersive=True, terminal=None, lts=F
     scene.add(g.Waveform(wave_type="sine", freq=2e9, amp=1, id="s"))
     if terminal:
         # Keep the point strictly inside a tetrahedron, away from the short edge.
-        point = (0.04123, 0.04252, 0.04151) if local else (0.042,) * 3
+        point = (0.04123, 0.04252, 0.04151) if local else None
         gap = None if local else terminal
         region.add(
             g.VoltageSource(

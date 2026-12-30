@@ -1841,6 +1841,7 @@ class TransmissionLine(GridUserObject):
         resistance: float required for internal resistance (Ohms) of
                         voltage source.
         waveform_id: string required for identifier of waveform used with source.
+        spectrum_limit: Minimum samples per shortest wavelength or "nyquist".
         start: float optional to delay start time (secs) of source.
         stop: float optional to time (secs) to remove source.
     """
@@ -1864,7 +1865,10 @@ class TransmissionLine(GridUserObject):
         gap: Optional[str] = None,
         *,
         p2: Optional[Tuple[float, float, float]] = None,
+        spectrum_limit=DEFAULT_PORT_SPECTRUM_LIMIT,
     ):
+        from gprMax.ports import validate_spectrum_limit
+
         if resistance is None or waveform_id is None:
             raise TypeError("TransmissionLine requires resistance and waveform_id")
         p1, self.p2, polarisation = terminal_geometry(p1, p2, polarisation, gap)
@@ -1877,6 +1881,9 @@ class TransmissionLine(GridUserObject):
             stop=stop,
         )
 
+        self.spectrum_limit = validate_spectrum_limit(spectrum_limit)
+        if self.spectrum_limit != DEFAULT_PORT_SPECTRUM_LIMIT:
+            self.kwargs["spectrum_limit"] = self.spectrum_limit
         if gap is not None:
             self.kwargs["gap"] = gap
         if self.p2 is not None:
@@ -1972,6 +1979,7 @@ class TransmissionLine(GridUserObject):
         t.ID = f"{t.__class__.__name__}({x},{y},{z})"
         t.study_id = getattr(self, "_study_id", None)
         t.resistance = self.resistance
+        t.spectrum_limit = self.spectrum_limit
         t.waveformID = self.waveform_id
 
         if self.start is None or self.stop is None:

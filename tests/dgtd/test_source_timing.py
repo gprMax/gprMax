@@ -174,15 +174,14 @@ def test_convergence_counts_voltage_and_slope_at_the_applied_time(source, scheme
         expected = t + h
     wave = Waveform()
     wave.type, wave.userfunc = "user", lambda t: float(t == target)
-    point = (1, 0.5, 0.5)
     if source == "network":
         objects = [
             g.RationalNetwork("load", conductance=0.3, capacitance=0.25),
-            g.NetworkTerminal(point, "x", "load", "feed", gap="gap"),
+            g.NetworkTerminal(network_id="load", id="feed", polarisation="x", gap="gap"),
             g.NetworkExcitation("feed", "pulse"),
         ]
     else:
-        objects = [g.VoltageSource(point, "x", 0.0, "pulse", gap="gap")]
+        objects = [g.VoltageSource(resistance=0, waveform_id="pulse", polarisation="x", gap="gap")]
     ports = NativePorts(
         objects, op, OpenMP(1), np.zeros(op.size), np.zeros(op.size),
         ticks * h, len(times), {"pulse": wave}, integration_dt=h,

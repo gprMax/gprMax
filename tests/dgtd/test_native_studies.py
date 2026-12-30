@@ -139,9 +139,11 @@ def test_voltage_study_power_waves_and_restart(short_tet, tmp_path, request, dev
                 v, current = np.fft.rfft(port["Vtotal"][:]), np.fft.rfft(port["Itotal"][:])
                 incident.append((v + z * current) / np.sqrt(z))
                 outgoing.append((v - z * current) / np.sqrt(z))
+                expected = np.fft.rfftfreq(len(port["Vtotal"]), h.attrs["dt"])
+                np.testing.assert_allclose(port["frequency"], expected[:len(result.valid_s)])
             for i in range(2):
                 valid = result.valid_s[:, i, j]
-                np.testing.assert_allclose(result.s[valid, i, j], outgoing[i][valid] / incident[j][valid], atol=2e-12)
+                np.testing.assert_allclose(result.s[valid, i, j], outgoing[i][:len(valid)][valid] / incident[j][:len(valid)][valid], atol=2e-12)
             assert h["study/port_response"].attrs["DrivenPortID"] == result.port_ids[j]
     assert a.result is not None and b.result is not None
     with h5py.File(result.output_file) as aggregate:

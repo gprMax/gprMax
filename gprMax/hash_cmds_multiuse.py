@@ -417,10 +417,15 @@ def process_multicmds(multicmds):
                 logger.error(message)
                 raise ValueError(message)
 
+            limit = 10.0
+            if len(tmp) in (7, 9):
+                value = tmp.pop()
+                limit = "nyquist" if value.lower() == "nyquist" else float(value)
             if len(tmp) == 6:
                 tl = TransmissionLine(
                     polarisation=tmp[0],
                     p2=p2,
+                    spectrum_limit=limit,
                     p1=(float(tmp[1]), float(tmp[2]), float(tmp[3])),
                     resistance=float(tmp[4]),
                     waveform_id=tmp[5],
@@ -429,6 +434,7 @@ def process_multicmds(multicmds):
                 tl = TransmissionLine(
                     polarisation=tmp[0],
                     p2=p2,
+                    spectrum_limit=limit,
                     p1=(float(tmp[1]), float(tmp[2]), float(tmp[3])),
                     resistance=float(tmp[4]),
                     waveform_id=tmp[5],

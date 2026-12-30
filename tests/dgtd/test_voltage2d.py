@@ -32,9 +32,11 @@ def _scene(family, resistance, method, *, group=True, geometry=None):
             )
         )
     if geometry is None:
-        geometry = dict(
-            p1=(0.021, 0.019, np.inf), polarisation=p, gap="feed_gap" if group else None
-        )
+        geometry = dict(polarisation=p)
+        if group:
+            geometry["gap"] = "feed_gap"
+        else:
+            geometry["p1"] = (0.021, 0.019, np.inf)
     terminal = g.VoltageSource(**geometry, resistance=resistance, waveform_id="pulse", id="feed")
     domain.add(terminal)
     domain.add(g.Rx(p1=(0.04, 0.022, np.inf), outputs=["E" + p]))
@@ -73,7 +75,8 @@ def test_gap_or_directed_segment(tmp_path):
     named = dict(gap="feed_gap", polarisation="y")
     attrs, v, field = run("named", **named)
     np.testing.assert_allclose(attrs["Position"][:2], (0.02, 0.0175))
-    _, v2, field2 = run("ignored", **named, p1=(-1, -1, -1), p2=(1, 2, 3))
+    with pytest.warns(UserWarning, match="overrides p1 and p2"):
+        _, v2, field2 = run("ignored", **named, p1=(-1, -1, -1), p2=(1, 2, 3))
     np.testing.assert_allclose(v2, v)
     np.testing.assert_allclose(field2, field)
     a, b = (0.021, 0.012, np.inf), (0.021, 0.024, np.inf)

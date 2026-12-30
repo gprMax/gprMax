@@ -1,5 +1,6 @@
 """One circuit per directed series of Yee edges, including port sampling."""
 
+import warnings
 from types import SimpleNamespace
 
 import h5py
@@ -39,6 +40,21 @@ def _feed(kind, **where):
     return g.VoltageSource(
         resistance=0 if kind == "hard" else 50, waveform_id="pulse", id="feed", **where
     )
+
+
+@pytest.mark.parametrize("kind", ["hard", "soft", "line", "network"])
+@pytest.mark.parametrize("points", [("p1",), ("p2",), ("p1", "p2")])
+def test_named_gap_warns_once_for_overridden_points(kind, points):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        clean = _feed(kind, gap="feed", polarisation="x")
+    coords = dict.fromkeys(points, (1, 2, 3))
+    with pytest.warns(UserWarning, match="gap='feed' overrides " + " and ".join(points)) as caught:
+        redundant = _feed(kind, gap="feed", polarisation="x", **coords)
+    assert len(caught) == 1
+    assert caught[0].filename == __file__
+    assert redundant.kwargs == clean.kwargs
+    assert redundant.point is redundant.p2 is None
 
 
 def test_hash_commands_keep_legacy_suffixes():
@@ -207,3 +223,14 @@ def test_device_series_terminal_matches_cpu(tmp_path, kind, backend, request):
     for a, b in zip(cpu, result):
         tolerance = 1e-10 if precision == "double" else 2e-5
         np.testing.assert_allclose(a, b, atol=tolerance * np.max(abs(a)), rtol=tolerance)
+
+
+@pytest.mark.parametrize("suffix,limit", [("nyquist", "nyquist"), ("0 1e-9 12", 12.0)])
+def test_line_spectrum_limit_and_endpoints(suffix, limit):
+    line, = get_user_objects(
+        [f"#transmission_line: z 1 2 3 50 drive {suffix} p2 1 2 4"], checkessential=False
+    )
+    assert line.spectrum_limit == limit
+    assert line.p2 == (1, 2, 4)
+    with pytest.raises(ValueError, match="spectrum_limit"):
+        _feed("line", p1=(1, 2, 3), p2=(1, 2, 4), spectrum_limit=-1)
