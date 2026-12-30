@@ -16,6 +16,7 @@
 # along with gprMax. If not, see <https://www.gnu.org/licenses/>.
 
 import argparse
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -312,8 +313,14 @@ def test_update_electric_sources(config_mock, make_kernel_grid):
     dipole.coord[:] = (1, 2, 3)
     dipole.polarisation = "z"
     dipole.dl = grid.dz
-    dipole.start = dipole.stop = grid.dt
-    dipole.waveformvalues_halfdt = np.array([3, -2, 1], dtype=grid.Ez.dtype)
+    # The dipole caches the gated current at half steps before the
+    # update kernel reads it. Include only the middle half step.
+    grid.iterations = 3
+    grid.waveforms.append(SimpleNamespace(ID="current", calculate_value=lambda t, dt: -2))
+    dipole.waveformID = "current"
+    dipole.start, dipole.stop = grid.dt, 2 * grid.dt
+    dipole.calculate_waveform_values(grid)
+    np.testing.assert_array_equal(dipole.waveformvalues_halfdt, [0, -2, 0, 0])
     grid.hertziandipoles.append(dipole)
     updates = CPUUpdates(grid)
     for iteration in range(3):
