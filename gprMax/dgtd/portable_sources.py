@@ -7,6 +7,7 @@ from gprMax.user_objects.cmds_multiuse import (
     HertzianDipole,
     MagneticDipole,
     Rx,
+    RxArray,
 )
 
 from .current_loop import CURRENTS
@@ -28,7 +29,7 @@ def prepare_reference_objects(
             and obj.outputs is not None
             and any(field in CURRENTS for field in obj.outputs)
         )
-        if inferred_loop or isinstance(obj, DiscretePlaneWaveVector):
+        if inferred_loop or isinstance(obj, (DiscretePlaneWaveVector, RxArray)):
             prepared = copy(obj)
             prepared._dgtd_reference_spacing = spacing
             objects[index] = prepared

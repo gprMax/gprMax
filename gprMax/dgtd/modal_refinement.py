@@ -69,7 +69,7 @@ def initial_frequencies(band, anchors, config):
         if extra.ndim != 1 or not len(extra) or not np.isfinite(extra).all() or np.any(extra <= 0):
             raise ValueError("DGTD port anchors must be finite positive frequencies")
         # Measurement frequencies are always part of the DGTD source bank.
-        if min(extra.min(), f[0]) > low or max(extra.max(), f[-1]) < high:
+        if len(extra) > 1 and (min(extra.min(), f[0]) > low or max(extra.max(), f[-1]) < high):
             raise ValueError(
                 f"Explicit DGTD anchors must cover the significant drive from {low:g} to {high:g} Hz"
             )
@@ -163,12 +163,24 @@ class ModalBank:
         for hz in requested:
             previous = interval(previous, solve(hz), 0)
         self.frequencies = np.array(list(self.frames))
+        self.drive_checked = False
+        self.constant = not automatic and np.size(anchors) == 1
+        # A singleton is an intentional constant launch profile as on Yee.
+        # Native measurement and output bases still use every requested bin.
+        if self.constant:
+            index = np.argmin(abs(self.frequencies - np.ravel(anchors)[0]))
+            self.launch_frequencies = self.frequencies[index:index + 1]
+        else:
+            self.launch_frequencies = self.frequencies
         self.limits = midpoint_limits(
             self.frequencies, config.midpoint_tolerance, band.fmin, band.fmax
         )
 
     def check_drives(self, drives, band):
+        self.drive_checked = bool(drives)
         for drive in drives:
+            if self.constant and not self.frames[self.launch_frequencies[0]].propagating[drive.mode - 1]:
+                raise ValueError(f"Driven DGTD mode {drive.mode} carries no power at its single anchor")
             if not any(self.frames[f].propagating[drive.mode - 1] for f in band.dft_frequencies):
                 raise ValueError(f"Driven DGTD mode {drive.mode} carries no forward power in the band")
 
@@ -176,6 +188,9 @@ class ModalBank:
         tracking = group.create_group("mode_tracking")
         tracking.attrs.update(
             Tracking="auto",
+            DriveSpectrumChecked=self.drive_checked,
+            ConstantLaunchProfile=self.constant,
+            ClusterGap=self.config.cluster_gap,
             Verification=self.verification,
             ReferenceAnchorIndex=0,
             TrackingOverlapThreshold=self.config.tracking_overlap,
@@ -186,6 +201,7 @@ class ModalBank:
             tracking, self.config, self.requested, self.inserted, self.frequencies,
             np.asarray(self.errors), self.limits,
         )
+        tracking["launch_frequencies"] = self.launch_frequencies
         tracking["insertion_reasons"] = np.asarray(self.reasons, dtype="S8")
         tracking["midpoint_tested"] = np.asarray(self.tested, dtype=bool).reshape(
             len(self.errors), self.mode_count

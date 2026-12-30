@@ -110,3 +110,73 @@ def test_open_aperture(tmp_path, plane, guided):
             np.testing.assert_array_equal(fields["ports/1/power_wave_valid"][:], port["power_wave_valid"][:].T)
         if not guided:
             assert not port["power_wave_valid"][:].any()
+
+
+def test_repeated_root_split_is_not_hidden_by_constant_group_mean():
+    from types import SimpleNamespace
+
+    from gprMax.dgtd.port_verification import VerificationMesh
+    from gprMax.eigenmode_config import EigenmodeTrackingConfig
+
+    def modes(beta):
+        e = np.eye(3, dtype=complex)[:2, None, None, :]
+        h = np.cross([0.0, 0.0, 1.0], e) / 377
+        return SimpleNamespace(
+            frequency=3e9, beta=np.asarray(beta, complex), physical_fields=lambda: (e, h),
+            groups=[(0, 1)], residual=np.zeros(2),
+        )
+
+    mesh = SimpleNamespace(mass=np.ones((1, 1, 1)), solve=lambda *args, **kw: modes([99, 101]))
+    check = VerificationMesh("mesh", mesh).compare(modes([100, 100]), EigenmodeTrackingConfig())
+    np.testing.assert_allclose(check["overlap"], 1)
+    np.testing.assert_allclose(check["beta_drift"], 0.01)
+    assert not check["passed"].any()
+
+
+@pytest.mark.parametrize(
+    "roots,passed",
+    [
+        ([100, 100], True),
+        ([100 - 0.03j, 100 + 0.03j], False),  # under the drift limit, split beyond the cluster gap
+        ([100 - 2j, 100 + 2j], False),
+        ([100], False),
+        ([100, 100, 100], False),
+    ],
+)
+def test_trial_multiplicity_and_complex_roots(roots, passed):
+    from types import SimpleNamespace
+
+    from gprMax.dgtd.port_verification import VerificationMesh
+    from gprMax.eigenmode_config import EigenmodeTrackingConfig
+
+    def frame(beta, rotation):
+        e = rotation @ np.eye(3, dtype=complex)[:len(beta)]
+        fields = e[:, None, None, :]
+        return SimpleNamespace(
+            frequency=3e9, beta=np.asarray(beta, complex),
+            physical_fields=lambda: (fields, fields / 377), groups=[(0, 1)],
+            residual=np.zeros(len(beta)),
+        )
+
+    basis = np.array([[1, 1j], [1j, 1]]) / np.sqrt(2)
+    base = frame([100, 100], basis)
+    trial = frame(roots, np.eye(len(roots)))
+    mesh = SimpleNamespace(mass=np.ones((1, 1, 1)), solve=lambda *args, **kw: trial)
+    result = VerificationMesh("mesh", mesh).compare(base, EigenmodeTrackingConfig())
+    np.testing.assert_array_equal(result["passed"], [passed, passed])
+
+
+def test_aligned_propagation_detects_interchanged_split_channels():
+    from gprMax.dgtd.port_verification import _compare_block
+    from gprMax.eigenmode_tracking import matched_beta_drift
+
+    roots = np.array([101 - 0.02j, 99 - 0.03j])
+    assert matched_beta_drift(roots, roots[::-1], 50) == 0
+    assert matched_beta_drift(np.array([100, 100]), np.array([99, 101]), 50) == pytest.approx(0.01)
+    # Swapping both the columns and their roots is a pure relabelling.
+    a = np.eye(2)
+    overlap, drift = _compare_block(a, a[:, ::-1], roots, roots[::-1], 50)
+    assert overlap == pytest.approx(1.0) and drift < 1e-12
+    # The same roots on the wrong field profiles change physical propagation.
+    overlap, drift = _compare_block(a, a[:, ::-1], roots, roots, 50)
+    assert overlap == pytest.approx(1.0) and drift > 0.01

@@ -5,11 +5,8 @@ conditions and sampling clock. A hit skips time stepping. Mesh marks,
 order selection and the production field are always computed afresh.
 """
 
-import hashlib
-import json
 import logging
 import os
-from dataclasses import fields, is_dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import perf_counter
@@ -17,34 +14,12 @@ from zipfile import BadZipFile
 
 import numpy as np
 
+from gprMax.study_identity import fingerprint
 
 logger = logging.getLogger(__name__)
 
 # Bump when the sensor, sample schedule or pilot evolution semantics change.
-_FORMAT = "dgtd-hp-pilot-v1"
-
-
-def _encode(value):
-    if isinstance(value, np.ndarray):
-        if value.dtype.hasobject:
-            return value.tolist()
-        digest = hashlib.sha256(np.ascontiguousarray(value).view(np.uint8)).hexdigest()
-        return {"shape": value.shape, "dtype": value.dtype.str, "sha256": digest}
-    if isinstance(value, np.generic):
-        return value.item()
-    if isinstance(value, complex):
-        return {"real": value.real, "imag": value.imag}
-    if isinstance(value, Path):
-        return str(value)
-    if hasattr(value, "model_hash"):
-        return value.model_hash
-    if is_dataclass(value):
-        return {f.name: getattr(value, f.name) for f in fields(value)}
-    raise TypeError(f"uncacheable {type(value).__name__}")
-
-
-def _digest(data):
-    return hashlib.sha256(json.dumps(data, default=_encode, sort_keys=True).encode()).hexdigest()
+_FORMAT = "dgtd-hp-pilot-v2"
 
 
 def _inputs(objects, medium):
@@ -143,9 +118,9 @@ def _keys(pilot, medium, objects, steps, host):
             drives.append(medium.srcsteps * config.get_model_config().model_num)
         if sim.study is not None:
             drives.append(sim.study.cases[sim.current_model])
-    excitation = _digest(drives)
+    excitation = fingerprint(drives)
     group = pilot.hp.pilot_group
-    key = _digest(
+    key = fingerprint(
         (
             _FORMAT,
             sim.general["solver"],
@@ -166,6 +141,7 @@ def _keys(pilot, medium, objects, steps, host):
             # anisotropy corrections and the complete electric pole matrices.
             op.bulk.verlet_blocks,
             pilot.sensor.ids,
+            sorted(pilot.indices),
             medium.dt,
             steps,
             host,

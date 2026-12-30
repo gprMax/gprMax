@@ -84,7 +84,7 @@ def pilot_objects(children, *, fit_ports=True):
     return result
 
 
-def pilot_steps(policy, objects, xyz, dt, steps):
+def pilot_steps(policy, objects, xyz, dt, steps, *, op=None, medium=None):
     """Allow the pulse to reach the device even when the final record is long."""
     from gprMax.user_objects.cmds_multiuse import EigenmodeBand, Waveform
 
@@ -92,10 +92,14 @@ def pilot_steps(policy, objects, xyz, dt, steps):
         duration = policy.pilot_duration
     else:
         frequencies = []
-        delay = 0.0
-        duration = 0.0
+        delay = gated_until = duration = 0.0
         for obj in objects:
+            if getattr(obj, "_dgtd_scale", 1) == 0:
+                continue
             params = obj.kwargs
+            stop = params.get("stop")
+            if stop is not None and np.isfinite(stop):
+                gated_until = max(gated_until, stop)
             if isinstance(obj, Waveform) and params["wave_type"].lower() not in ("impulse", "user"):
                 if params["freq"] > 0:
                     frequencies.append(params["freq"])
@@ -106,25 +110,109 @@ def pilot_steps(policy, objects, xyz, dt, steps):
             delay = max(delay, params.get("delay_s") or 0, params.get("start") or 0)
         if frequencies:
             duration = max(duration, 2.5 / min(frequencies))
-        crossing = np.linalg.norm(np.ptp(xyz, axis=0)) / c
+        # Allow a diagonal transit at the slowest material phase speed.
+        # For unbanded inputs use the instantaneous constitutive coefficients.
+        slowness = 1 / c
+        if op is not None:
+            inverse = op.bulk.inverse_by_group
+            slow = 1 / np.sqrt(inverse[:, :3].min(axis=1) * inverse[:, 3:].min(axis=1))
+            slowness = max(slowness, slow.max())
+            if frequencies:
+                band = np.asarray(frequencies, float)
+                for group in np.unique(op.bulk.groups):
+                    slowness = max(slowness, (op.bulk._inverse_wavelength(group, band) / band).max())
+        crossing = np.linalg.norm(np.ptp(xyz, axis=0)) * slowness
+        if medium is not None:
+            for wave in medium.waveforms:
+                if wave.type != "user" or not wave.amp:
+                    continue
+                # A table can contain a long quiet lead-in. Include the last
+                # nonzero interpolation interval, then allow a transit.
+                if hasattr(wave.userfunc, "x") and hasattr(wave.userfunc, "y"):
+                    time, values = wave.userfunc.x, wave.userfunc.y
+                    active = np.flatnonzero(values)
+                    if active.size:
+                        end = time[min(active[-1] + 1, len(time) - 1)]
+                        gated_until = max(gated_until, delay + end)
         if not duration:
             # No carrier or analysis band was supplied, e.g. a user waveform.
             duration = 0.2 * (steps - 1) * dt
-        duration = delay + max(crossing, duration)
+        duration = max(delay + max(crossing, duration), gated_until + crossing)
     if duration >= (steps - 1) * dt:
         return steps
     return 1 + int(np.ceil(duration / dt))
 
 
+def pilot_indices(steps, dt=None, objects=()):
+    """Stratify the transfer budget without repeatedly hitting the same drive phase."""
+    if steps <= 33:
+        return set(range(steps))
+    uniform = np.rint(np.linspace(0, steps - 1, 33)).astype(int)
+    chosen = {0, steps - 1}
+    carriers, unknown = set(), False
+    if dt is not None:
+        from gprMax.user_objects import cmds_multiuse as multi
+
+        for obj in objects:
+            if getattr(obj, "_dgtd_scale", 1) == 0:
+                continue
+            p = obj.kwargs
+            if isinstance(obj, multi.Waveform):
+                if p.get("wave_type", "").lower() in ("impulse", "user") or not p.get("freq"):
+                    unknown = True
+                else:
+                    carriers.add(p["freq"])
+            elif isinstance(obj, multi.ExcitationFile):
+                unknown = True
+            elif isinstance(obj, multi.EigenmodeBand):
+                carriers.add((p["fmin"] + p["fmax"]) / 2)
+            start, stop = p.get("start") or p.get("delay_s") or 0, p.get("stop")
+            if stop is not None and np.isfinite(stop):
+                # Include the first completed field step after a narrow gate.
+                chosen.add(max(0, min(steps - 1, int(np.ceil(stop / dt)))))
+            elif start:
+                chosen.add(max(0, min(steps - 1, 1 + int(np.floor(start / dt)))))
+    if carriers and not unknown and chosen.issubset(uniform):
+        # For sin(wt+phase), the largest relative error in mean square over
+        # all phases is |mean(exp(2iwt))|. Retain evenly spaced samples when
+        # at least half of each carrier's cycle-average energy is visible,
+        # even at the worst phase. This avoids disturbing well-spread samples.
+        if all(abs(np.mean(np.exp(4j * np.pi * f * dt * uniform))) <= 0.5 for f in carriers):
+            return set(uniform)
+    if len(chosen) >= 33:
+        return set(np.asarray(sorted(chosen))[np.rint(np.linspace(0, len(chosen) - 1, 33)).astype(int)])
+    # Stratify the ranks of the remaining samples, avoiding duplicate picks
+    # even on a 34-step record. Irrational offsets disrupt periodic aliases.
+    count = 33 - len(chosen)
+    limits = np.linspace(0, steps - len(chosen), count + 1, dtype=int)
+    offsets = (np.arange(1, count + 1) * ((np.sqrt(5) - 1) / 2)) % 1
+    ranks = limits[:-1] + (np.diff(limits) * offsets).astype(int)
+    for index in sorted(chosen):
+        ranks += ranks >= index
+    return chosen.union(ranks)
+
+
+def localized_marks(score, fraction, tolerance):
+    """Do not break ties by mesh numbering for spatially uniform fields."""
+    if not np.isfinite(score).all():
+        raise FloatingPointError("Nonfinite DGTD pilot indicator")
+    if not len(score) or np.ptp(score) <= tolerance * score.max():
+        return np.empty(0, int)
+    count = int(np.ceil(len(score) * fraction))
+    selected = np.argsort(-score, kind="stable")[:count]
+    return selected[score[selected] > 0]
+
+
 class Pilot:
     """Stream derivative or hp indicators at synchronized samples."""
 
-    def __init__(self, policy, op, steps, dt, *, pml=None):
+    def __init__(self, policy, op, steps, dt, *, pml=None, objects=()):
         self.op = op
         self.dt = dt
         self.steps = steps
-        self.indices = set(np.rint(np.linspace(0, steps - 1, min(steps, 33))).astype(int))
+        self.indices = pilot_indices(steps, dt, objects)
         self.count = 0
+        self.tolerance = 1e-10
         self.device_sample = None
         self.method = policy.indicator
         if self.method == "auto":
@@ -184,6 +272,7 @@ class Pilot:
         if hasattr(values, "get"):
             values = values.get()
         values = values[self.ids]
+        self.tolerance = max(self.tolerance, 8 * np.finfo(values.dtype).eps)
         delta = values[:, 1:] - values[:, :1]
         delta[..., 3:] *= Z0
         if self.method == "divergence":
@@ -209,20 +298,14 @@ class Pilot:
                 self.hp.smoothness_threshold, fraction, policy=self.hp, goal_op=goal_op
             )
             return self.ids[ranks], self.indicators.mark_scores[ranks]
-        tolerance = 1e-10
+        tolerance = self.tolerance
         if self.device_sample is not None:
             self.accumulated[:] = self.device_sums.get()
             # A uniform physical gradient on unequal elements incurs rounding
             # in the uploaded inverse Jacobians and in the device reduction.
             tolerance = max(tolerance, 8 * np.finfo(self.device_sums.dtype).eps)
         score = np.sqrt(self.accumulated / max(self.count, 1))
-        if not np.isfinite(score).all():
-            raise FloatingPointError("Nonfinite DGTD pilot indicator")
-        if not len(score) or np.ptp(score) <= tolerance * score.max():
-            return self.ids[:0], score[:0]
-        count = int(np.ceil(len(score) * fraction))
-        selected = np.argsort(-score, kind="stable")[:count]
-        selected = selected[score[selected] > 0]
+        selected = localized_marks(score, fraction, tolerance)
         return self.ids[selected], score[selected]
 
 
@@ -246,7 +329,7 @@ def _centers(op, ids):
     return map_points(op, ids, np.full((1, 4), 0.25))[:, 0]
 
 
-def edge_samples(vertices, faces, centers, reach, size):
+def edge_samples(vertices, faces, centers, reach, size, *, projected=None):
     """Project nearby marks onto open PEC edges, excluding shared diagonals."""
     edges = np.vstack([faces[:, [i, (i + 1) % 3]] for i in range(3)])
     edges, first, counts = np.unique(
@@ -284,7 +367,7 @@ def edge_samples(vertices, faces, centers, reach, size):
     midpoints = cKDTree((start + end) / 2)
     radius = (lengths / 2 + deviation).max()
     selected = set()
-    for point, limit in zip(centers, reach):
+    for row, (point, limit) in enumerate(zip(centers, reach)):
         ids = midpoints.query_ball_point(point, limit + radius)
         if not ids:
             continue
@@ -295,6 +378,8 @@ def edge_samples(vertices, faces, centers, reach, size):
         nearest = d.argmin()
         if np.isfinite(d[nearest]):
             selected.add(ids[nearest])
+            if projected is not None:
+                projected[row] = True
     if not selected:
         return np.empty((0, 3))
     if faces.shape[1] > 3:
@@ -311,7 +396,7 @@ def edge_samples(vertices, faces, centers, reach, size):
     )
 
 
-def local_targets(policy, spec, base, pilot, ids, number):
+def local_targets(policy, spec, base, pilot, ids, number, *, report=None):
     """Apply a local reduction relative to the requested physical size limits."""
     mesh = pilot.op.mesh
     cells = control_points(pilot.op, ids)
@@ -329,7 +414,10 @@ def local_targets(policy, spec, base, pilot, ids, number):
         faces = _pec_triangles(mesh, spec)
         if len(faces):
             reach = np.linalg.norm(np.ptp(cells, axis=1), axis=1)
-            points = edge_samples(mesh["vertices"], faces, centers, reach, size)
+            projected = np.zeros(len(centers), dtype=bool)
+            points = edge_samples(
+                mesh["vertices"], faces, centers, reach, size, projected=projected
+            )
             if points is not None:
                 centers = points
                 kind = "pec_edges"
@@ -345,13 +433,17 @@ def local_targets(policy, spec, base, pilot, ids, number):
                 else:
                     centroid = triangles.mean(axis=1)
                 tree = cKDTree(centroid)
-                nearby = {i for group in tree.query_ball_point(centers, reach) for i in group}
+                patches = tree.query_ball_point(centers, reach)
+                nearby = {i for group in patches for i in group}
                 if nearby:
+                    projected[:] = [bool(group) for group in patches]
                     patch = triangles[sorted(nearby)]
                     centers = np.vstack(
                         (np.unique(patch.reshape(-1, 3), axis=0), centroid[sorted(nearby)])
                     )
                     kind = "pec_surface"
+            if report is not None and kind != "volume":
+                report["unprojected_marks"] = int((~projected).sum())
     return kind, np.column_stack((centers, np.full(len(centers), size)))
 
 
@@ -451,7 +543,9 @@ class Refinement:
             if self.targets is None:
                 return points, sizes
             return np.vstack((self.targets[0], points)), np.r_[self.targets[1], sizes]
-        kind, added = local_targets(self.policy, self.spec, self.base, pilot, ids, number)
+        kind, added = local_targets(
+            self.policy, self.spec, self.base, pilot, ids, number, report=report
+        )
         report.update(projection=kind, targets=added)
         if not len(added):
             report["reason"] = "no nearby PEC edge"
@@ -479,6 +573,8 @@ class Refinement:
             "samples": pilot.count,
             "indicator": pilot.method,
         }
+        if getattr(pilot, "indices", None) is not None:
+            report["sample_steps"] = np.asarray(sorted(pilot.indices), dtype=int)
         self.reports.append(report)
         try:
             report.update(getattr(pilot, "cache_report", {}))

@@ -45,7 +45,8 @@ def test_absorption_integrates_polynomial(short_tet, tmp_path, request, device):
         window="hann",
         target_amplitude=2.0,
     )
-    sar = g.SAR(**common, normalisation="current_moment", averaging_masses=(1e-5, 1e-3))
+    adjacent = np.nextafter(1e-3, np.inf)
+    sar = g.SAR(**common, normalisation="current_moment", averaging_masses=(1e-5, 1e-3, adjacent))
     scene.dgtd_domain.add(sar)
     scene.add(g.Radiometry(**common, id="abs"))
     _run(scene, tmp_path / "e", request=request, device=device)
@@ -68,8 +69,20 @@ def test_absorption_integrates_polynomial(short_tet, tmp_path, request, device):
         np.testing.assert_allclose(result["element_volume"][:], volume)
         np.testing.assert_allclose(result["absorbed_power_density"][:, 0], density)
         np.testing.assert_allclose(result["tags/free_space/mass_average_sar"][:], density / 800.0)
-        np.testing.assert_allclose(result["spatial_average/0.01g/peak_sar"][:], density / 800.0)
+        averaged = result["spatial_average/0.01g"]
+        assert "cubical" in averaged.parent.attrs["Algorithm"]
+        assert averaged["peak_cell"].shape == (2, 3)
+        assert np.all(averaged["peak_sar"][:] > 0)
+        assert averaged["converged"][:].all()
+        assert np.max(averaged["power_relative_error"][:]) < 0.01
+        assert averaged["mass_relative_error"][()] < 0.01
+        np.testing.assert_allclose(averaged["peak_sar"][:], np.nanmax(averaged["sar"][:], axis=1))
+        np.testing.assert_allclose(
+            averaged["peak_position"][:],
+            averaged["origin"][:] + (averaged["peak_cell"][:] + 0.5) * averaged["spacing"][:],
+        )
         assert np.isnan(result["spatial_average/1g/sar"][:]).all()
+        assert result["spatial_average/1.0000000000000002g"].attrs["TargetMass"] == adjacent
         np.testing.assert_allclose(sar.result.sar[:, 0], density / 800.0)
         np.testing.assert_allclose(h["radiometry/abs/tags/free_space/normalised_absorption"][:], density * volume / 4)
 
@@ -181,21 +194,10 @@ def test_te_loop_matches_opposite_legs(tmp_path, device, request):
         assert not np.any(h["rxs/rx1/Iz"][:])
 
 
-def test_mass_average_shares_tied_outer_shell():
-    from gprMax.dgtd.absorption import _mass_average
-
-    points = np.array([[0.0, 0, 0], [1.0, 0, 0], [-1.0, 0, 0]])
-    result = _mass_average(
-        2.0, points, np.ones(3), np.array([1.0, 2.0, 3.0]), np.array([[1.0, 2.0, 9.0]]), np.arange(3)
-    )
-    np.testing.assert_allclose(result.sar[0], [(1 + (2 * 2 + 3 * 9) / 5) / 2, 2.0, 9.0])
-    np.testing.assert_allclose(result.averaging_volume, [1.4, 1.0, 2.0 / 3])
-    assert result.peak_cell[0] == 2
-
-
 @pytest.mark.parametrize("planar", [True, False])
 @pytest.mark.parametrize("on_host", [True, False])
-def test_coupled_absorption_uses_source_clock(tmp_path, planar, on_host):
+@pytest.mark.parametrize("device", DEVICES)
+def test_coupled_absorption_uses_source_clock(tmp_path, planar, on_host, device, request):
     scene = g.Scene()
     end = np.inf if planar else 0.09
     axis = np.inf if planar else 0.042
@@ -214,20 +216,42 @@ def test_coupled_absorption_uses_source_clock(tmp_path, planar, on_host):
     region = g.SubGridDGTD((0.036, 0.036, 0 if planar else 0.036), (0.048, 0.048, np.inf if planar else 0.048))
     region.add(g.DGTDSolver(field_order=2, time_integrator="verlet"))
     region.add(g.DGTDMesh("coarse", max_frequency=2e9, match_yee=True, geometry_order=1))
+    if not planar:
+        tag = "free_space" if on_host else "body"
+        if not on_host:
+            region.add(g.Material(id="tissue", er=1.5, se=0.04, mr=1, sm=0))
+            region.add(g.Box(
+                p1=(0.037,) * 3, p2=(0.047,) * 3, material_id="tissue", tag=tag,
+            ))
+        region.add(g.MaterialDensity(material_ids="free_space" if on_host else "tissue", density=1000.0 if on_host else 1200.0))
+        region.add(g.SAR(
+            frequencies=0.5e9, waveform_id="drive", tags=tag, averaging_masses=(1e-3, 1e-2),
+        ))
     if on_host:
         scene.add(g.HertzianDipole((0.024, 0.042, axis), "z", "drive"))
     else:
         region.add(g.HertzianDipole((0.042, 0.042, axis), "z", "drive"))
     region.add(g.Radiometry(frequencies=0.5e9, waveform_id="drive", tags="free_space", id="abs"))
     scene.add(region)
-    _run(scene, tmp_path / "c")
+    _run(scene, tmp_path / "c", request=request, device=device)
     with h5py.File(tmp_path / "c.h5") as h:
         group = h["dgtd/radiometry/abs"]
         assert group["valid"][0]
         assert not group["absorbed_power_density"][:].any()
+        if not planar:
+            averages = h["dgtd/sar/sar1/spatial_average"]
+            assert averages["1g/converged"][0]
+            if on_host:
+                assert averages["1g/peak_sar"][0] == 0
+            else:
+                assert averages["1g/peak_sar"][0] > 0
+            assert not averages["10g/converged"][0]
+            assert np.isnan(averages["10g/peak_sar"][0])
         dt = h.attrs["dt"]
         if on_host:
-            t = np.arange(20) * dt
+            # The 20 field records span 19 updates. The last half-step
+            # is outside the gate at the end of the time window.
+            t = np.arange(19) * dt
             source = np.exp(-(t + 0.5 * dt) / 1e-11)
         else:
             # The DG field DFT uses 20 host samples. Integrate the applied

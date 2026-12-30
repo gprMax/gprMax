@@ -157,7 +157,8 @@ class TestVoltageSourceCalculateWaveformValues:
         # _ConstantWaveform returns 2.5 for any t >= 0.
         values = src.waveformvalues_wholedt if resistance == 0 else src.waveformvalues_halfdt
         unused = src.waveformvalues_halfdt if resistance == 0 else src.waveformvalues_wholedt
-        assert np.all(values == 2.5)
+        np.testing.assert_array_equal(values[:-1], 2.5)
+        assert values[-1] == (0 if resistance else 2.5)
         assert unused is None
         # Shape is iterations + 1 (so the solver can index past the last step).
         assert values.shape == (G.iterations + 1,)
@@ -166,7 +167,7 @@ class TestVoltageSourceCalculateWaveformValues:
         w = make_constant_waveform(value=1.0)
         G = fake_grid(iterations=10, dt=1.0, waveforms=[w])
         src = _make_voltage_source(polarisation="x", resistance=50.0)
-        # Window covers only iterations 3..6 inclusive (t = 3..6).
+        # The half-step samples at 3.5, 4.5 and 5.5 lie inside the gate.
         src.start = 3.0
         src.stop = 6.0
 
@@ -174,7 +175,7 @@ class TestVoltageSourceCalculateWaveformValues:
 
         # Outside window: zero. Inside: 1.0.
         for it in range(G.iterations + 1):
-            t = G.dt * it
+            t = G.dt * (it + 0.5)
             expected = 1.0 if src.start <= t <= src.stop else 0.0
             assert src.waveformvalues_halfdt[it] == expected
 
@@ -364,7 +365,8 @@ class TestHertzianDipoleCalculateWaveformValues:
 
         assert src.waveformvalues_halfdt is not None
         assert src.waveformvalues_wholedt is None  # never set
-        assert np.all(src.waveformvalues_halfdt == 2.0)
+        np.testing.assert_array_equal(src.waveformvalues_halfdt[:-1], 2.0)
+        assert src.waveformvalues_halfdt[-1] == 0
 
 
 class TestNonWaveformExcitationPassthrough:
@@ -383,7 +385,8 @@ class TestNonWaveformExcitationPassthrough:
 
         src.calculate_waveform_values(G)
 
-        assert np.all(src.waveformvalues_halfdt == 1.0)
+        np.testing.assert_array_equal(src.waveformvalues_halfdt[:-1], 1.0)
+        assert src.waveformvalues_halfdt[-1] == 0
 
 
 class TestHertzianDipoleUpdateElectric:
@@ -582,7 +585,8 @@ class TestTransmissionLineCalculateWaveformValues:
         tl.calculate_waveform_values(G)
 
         assert np.all(tl.waveformvalues_wholedt == 1.0)
-        assert np.all(tl.waveformvalues_halfdt == 1.0)
+        np.testing.assert_array_equal(tl.waveformvalues_halfdt[:-1], 1.0)
+        assert tl.waveformvalues_halfdt[-1] == 0
 
 
 class TestTransmissionLineUpdateABC:
@@ -999,3 +1003,32 @@ class TestDpwInitializeFields1D:
 
 
 pytestmark = pytest.mark.unit
+
+@pytest.mark.parametrize("kind", ["voltage", "dipole", "line"])
+def test_generator_gates_on_its_physical_sample_clock(fake_grid, make_constant_waveform, kind):
+    dt = 1e-12
+    grid = fake_grid(iterations=48, dt=dt, waveforms=[make_constant_waveform(value=2.)])
+    if kind == "line":
+        source = TransmissionLine(iterations=48, dt=dt)
+        source.resistance, source.waveformID, source.polarisation = 50., "wf", "z"
+    elif kind == "dipole":
+        source = _make_hertzian(polarisation="z")
+    else:
+        source = _make_voltage_source(polarisation="z", resistance=50.)
+    source.start, source.stop = 1.4 * dt, 1.6 * dt
+    source.calculate_waveform_values(grid)
+    np.testing.assert_array_equal(np.flatnonzero(source.waveformvalues_halfdt), [1])
+    if kind == "line":
+        np.testing.assert_array_equal(source.waveformvalues_wholedt, 0)
+        source.calculate_incident_V_I(grid)
+        grid.calculate_Iz = lambda *xyz: 0.
+        fields = _zero_fields()
+        for i in range(20):
+            source.update_magnetic(i, None, None, *fields, grid)
+            source.update_electric(i, None, None, *fields, grid)
+        assert source.voltage[source.antpos] != 0
+    else:
+        grid.IDlookup, ID, updatecoeffsE, _ = _make_id_arrays()
+        fields = _zero_fields()
+        source.update_electric(1, updatecoeffsE, ID, *fields, grid)
+        assert fields[2][0, 0, 0] != 0

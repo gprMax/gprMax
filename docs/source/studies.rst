@@ -110,6 +110,20 @@ via ``Study.from_csv``.
   objects or a modal study for a port inside the DGTD subgrid. The
   other study types cannot schedule objects inside that subgrid.
 
+For standalone DGTD, absolute case coordinates override ``SrcSteps`` and
+``RxSteps`` for study objects. In a 2D model, use ``inf`` on the invariant
+axis to select the model plane, including when its origin is translated.
+For hp selection, gprMax collects all planned dipole locations and all
+receiver locations that record in at least one case. The resulting field
+orders stay fixed for the study. A field pilot uses the first active
+case by case ID. A modal study pilots the lowest port and mode pair and
+uses one tracked basis per aperture across the complete sweep.
+
+When receiver or terminal convergence frequencies are inferred from
+carriers, the monitoring band includes waveform overrides in active
+cases. Specify ``Convergence(frequencies=...)`` for sampled or impulse
+drives. Each case needs at least one recorded quantity to monitor.
+
 A standalone scene can also load a measured drive with
 ``g.ExcitationFile("pulse.txt")``. The header names each waveform column.
 Use a leading ``time`` column in seconds for measured data. Without one the
@@ -150,10 +164,20 @@ identify declarations, not receiver group numbers. Prefer explicit IDs where
 supported and keep them stable across files.
 
 Use Python ``i=N`` or command-line ``-i N`` to resume at one-based
-case N. Output numbering remains absolute. This is a restart at a case
-boundary, not a checkpoint within a time step. Port and eigenmode studies
-reuse compatible saved aggregate data; use a separate output prefix for a
-changed experiment.
+case N. Output numbering remains absolute. Each case starts with fresh
+fields. A restarted port or eigenmode study can reuse earlier columns
+from ``<prefix>_study.h5`` only when the saved ``StudyIdentity`` matches.
+This versioned digest covers the schedule, ordered terminals, modal
+reference planes, driving waveforms, observation requests, material
+coefficients and solver clocks. For DGTD it also covers the realised
+mesh, field orders and local time tiers.
+
+Reversing the endpoints of a terminal changes its voltage and current
+references, even if its resistance is unchanged. Use a new output prefix
+for this or any other change to the experiment. If a prior aggregate
+has no identity or fails the check, run all cases again from case 1.
+The aggregate is replaced only after the new file has been written
+successfully. Individual case files are written as each solve finishes.
 
 Read results by task
 --------------------
@@ -467,6 +491,9 @@ For the two channels above, ``cases.csv`` contains:
     case_id,object_id,port,mode
     p1m1,eigenmode_excitation_1,1,1
     p2m1,eigenmode_excitation_1,2,1
+
+Port and mode identifiers in Python, CSV and JSON must be positive
+integers. Boolean and fractional identifiers are invalid.
 
 The matrix convention is
 ``S[frequency, output_channel, input_channel]``. ``channel_ports`` and

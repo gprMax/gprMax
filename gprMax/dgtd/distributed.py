@@ -191,7 +191,7 @@ class _Observations(OpenMP):
 def _load_rows(op, sources, times, planar):
     """Only transmit the stage samples to the ranks intersecting each load."""
     if planar:
-        from .point_sources import line_current
+        from .drive_sampling import stage_value
 
         for cells, c, w, wave, start, stop, _, _ in sources.loads:
             nodes = cells[:, None] * op.n + np.arange(op.n)
@@ -200,13 +200,15 @@ def _load_rows(op, sources, times, planar):
             # RK_C[0] is zero. The serial stepper uses that interval start
             # to integrate a gate even when no stage falls inside it.
             signal = np.asarray([
-                line_current(wave, start, stop, sources.dt, t, stages[0])
+                stage_value(wave, start, stop, sources.dt, t, stages[0])
                 for stages in times for t in stages
             ])
             yield ids, row, signal.reshape(times.shape)
     else:
         for src in sources:
-            signal = np.asarray([src.value(t) for t in times.ravel()])
+            signal = np.asarray([
+                src.value(t, stages[0]) for stages in times for t in stages
+            ])
             yield src.row.indices, src.row.data, signal.reshape(times.shape)
 
 

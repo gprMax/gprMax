@@ -45,7 +45,10 @@ import h5py
 import numpy as np
 import numpy.typing as npt
 
+from gprMax import study_identity
+from gprMax.eigenmode_config import modal_index, mode_indices
 from gprMax.utilities.input_io import read_input_text
+from gprMax.waveforms import sample_drive
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +144,8 @@ class Study:
         self.source_path = Path(source_path).resolve() if source_path is not None else None
         self.source_text = source_text
         self._scene_bound = False
+        self._identity = None
+        self._planned_points = {}
         self._runtime_baselines: dict[str, dict[str, Any]] = {}
         self._current_resolved_case: Optional[dict[str, Any]] = None
 
@@ -149,7 +154,9 @@ class Study:
 
         self.validate_parameters()
         self._scene_bound = False
+        self._identity = None
         self._runtime_baselines.clear()
+        self._planned_points.clear()
         self._current_resolved_case = None
 
     def validate_parameters(self) -> None:
@@ -527,7 +534,7 @@ class Study:
         from gprMax.user_inputs import MainGridUserInput
 
         point = tuple(float(value) for value in position)
-        if len(point) != 3 or not all(math.isfinite(value) for value in point):
+        if len(point) != 3 or any(math.isnan(value) for value in point):
             raise ValueError(
                 f"Study object '{study_id}' position must contain three finite values."
             )
@@ -596,26 +603,11 @@ class Study:
 
     def _resample_source(self, grid, source, scale: float) -> None:
         waveform = next(w for w in grid.waveforms if w.ID == source.waveformID)
-        if source.waveformvalues_halfdt is not None:
-            half_values = np.zeros(grid.iterations + 1, dtype=grid.Ex.dtype)
-            for iteration in range(grid.iterations + 1):
-                time = grid.dt * iteration
-                if source.start <= time <= source.stop:
-                    half_values[iteration] = scale * waveform.calculate_value(
-                        time - source.start + 0.5 * grid.dt,
-                        grid.dt,
-                    )
-            source.waveformvalues_halfdt = half_values
-        if source.waveformvalues_wholedt is not None:
-            whole_values = np.zeros(grid.iterations + 1, dtype=grid.Ex.dtype)
-            for iteration in range(grid.iterations + 1):
-                time = grid.dt * iteration
-                if source.start <= time <= source.stop:
-                    whole_values[iteration] = scale * waveform.calculate_value(
-                        time - source.start,
-                        grid.dt,
-                    )
-            source.waveformvalues_wholedt = whole_values
+        for name, half in (("waveformvalues_halfdt", True), ("waveformvalues_wholedt", False)):
+            if getattr(source, name) is not None:
+                values = np.empty(grid.iterations + 1, dtype=grid.Ex.dtype)
+                sample_drive(waveform, values, grid.dt, source.start, source.stop, half=half, scale=scale)
+                setattr(source, name, values)
         source.study_scale = scale
 
     def collect_case(self, model) -> None:
@@ -1271,6 +1263,9 @@ class PortStudy(Study):
             missing = ", ".join(study_id for study_id in voltage_ids if study_id not in drive_ids)
             raise ValueError(f"PortStudy has no driven case for: {missing}.")
         self._case_drive_ids = drive_ids
+        self._declarations = study_identity.declarations(
+            self.cases, [*scene.grid_objects, *scene.output_objects]
+        )
 
     def apply_case(self, model) -> None:
         for monitor in getattr(model.G, "port_monitors", ()):
@@ -1327,6 +1322,7 @@ class PortStudy(Study):
         import gprMax.config as config
 
         self._bind_runtime_ports(model)
+        study_identity.bind_fdtd(self, model)
         ordered = [self._port_monitors[study_id] for study_id in self._port_source_ids]
         self._collect_column(
             ordered,
@@ -1454,6 +1450,7 @@ class PortStudy(Study):
         case_ids = [""] * nports
         if len(self._columns) < nports and self._aggregate_output_path.exists():
             with h5py.File(self._aggregate_output_path, "r") as previous:
+                study_identity.require_match(previous, self._identity)
                 previous_ports = tuple(item.decode() for item in previous["port_ids"][...])
                 previous_sources = tuple(item.decode() for item in previous["source_ids"][...])
                 compatible = (
@@ -1534,7 +1531,7 @@ class PortStudy(Study):
         from gprMax.ntff.conventions import FORWARD_TRANSFORM_KERNEL, PHASOR_TIME_DEPENDENCE
 
         result = self.result
-        with h5py.File(result.output_file, "w") as output:
+        with study_identity.aggregate(result.output_file, self._identity) as output:
             output.attrs["gprMax"] = __version__
             output.attrs["StudyType"] = self.type
             output.attrs["MatrixConvention"] = "S[frequency, output_port, input_port]"
@@ -1816,6 +1813,10 @@ class ModalWeight:
     phase_deg: float = 0.0
     delay_s: float = 0.0
 
+    def __post_init__(self):
+        object.__setattr__(self, "port", modal_index(self.port, "port"))
+        object.__setattr__(self, "mode", modal_index(self.mode, "mode"))
+
 
 @dataclass(frozen=True)
 class EmbeddedFarFieldSpec:
@@ -1857,7 +1858,7 @@ class ArrayState:
             raise ValueError(f"Array state {state_id!r} requires at least one modal drive")
         if not all(isinstance(item, ModalWeight) for item in values):
             raise TypeError("Array-state drives must all be ModalWeight instances")
-        channels = [(int(item.port), int(item.mode)) for item in values]
+        channels = [(item.port, item.mode) for item in values]
         if len(channels) != len(set(channels)):
             raise ValueError(f"Array state {state_id!r} contains a duplicate port/mode drive")
         object.__setattr__(self, "id", state_id)
@@ -2194,13 +2195,16 @@ def modal_array_weights(
     """
 
     frequency = np.asarray(frequency)
-    channel_ports = np.asarray(channel_ports, dtype=np.int64)
-    channel_modes = np.asarray(channel_modes, dtype=np.int64)
+    channel_ports = np.asarray(channel_ports, dtype=object)
+    channel_modes = np.asarray(channel_modes, dtype=object)
     if frequency.ndim != 1:
         raise ValueError("Modal array frequencies must be one-dimensional.")
     if channel_ports.shape != channel_modes.shape or channel_ports.ndim != 1:
         raise ValueError("Modal channel port/mode arrays must be matching vectors.")
-    channels = {(int(port), int(mode)): index for index, (port, mode) in enumerate(zip(channel_ports, channel_modes))}
+    channels = {
+        (modal_index(port, "port"), modal_index(mode, "mode")): index
+        for index, (port, mode) in enumerate(zip(channel_ports, channel_modes))
+    }
     if len(channels) != channel_ports.size:
         raise ValueError("Modal channel port/mode pairs must be unique.")
     result = np.zeros((frequency.size, channel_ports.size), dtype=np.complex128)
@@ -2208,7 +2212,7 @@ def modal_array_weights(
     for excitation in excitations:
         if not isinstance(excitation, ModalWeight):
             raise TypeError("Modal excitations must be ModalWeight instances.")
-        channel = (int(excitation.port), int(excitation.mode))
+        channel = (excitation.port, excitation.mode)
         if channel not in channels:
             raise ValueError(f"Modal weight references unavailable port {channel[0]}, mode {channel[1]}.")
         if channel in seen:
@@ -2430,6 +2434,7 @@ class EigenmodeStudy(Study):
             raise TypeError("EigenmodeStudy codebook must be an ArrayCodebook instance")
         self.codebook = codebook
         self._excitation = None
+        self._dgtd_banks = {}
         self._case_channels: list[tuple[int, int]] = []
         self._channels: tuple[tuple[int, int], ...] = ()
         self._runtime_grid = None
@@ -2452,6 +2457,7 @@ class EigenmodeStudy(Study):
         self._runtime_ports.clear()
         self._runtime_monitors.clear()
         self._runtime_guides.clear()
+        self._dgtd_banks.clear()
         self._waveform = None
         self._columns.clear()
         self._current_column = None
@@ -2524,11 +2530,9 @@ class EigenmodeStudy(Study):
 
         available: set[tuple[int, int]] = set()
         for port in ports:
-            port_number = int(port.kwargs["port"])
-            modes = port.kwargs.get("modes", (1,))
-            if np.isscalar(modes):
-                modes = tuple(range(1, int(modes) + 1))
-            available.update((port_number, int(mode)) for mode in modes)
+            port_number = modal_index(port.kwargs["port"], "port")
+            modes = mode_indices(port.kwargs.get("modes", (1,)))
+            available.update((port_number, mode) for mode in modes)
 
         scheduled: list[tuple[int, int]] = []
         for case in self.cases:
@@ -2555,7 +2559,7 @@ class EigenmodeStudy(Study):
                 )
             if "port" not in state.parameters or "mode" not in state.parameters:
                 raise ValueError(f"EigenmodeStudy case '{case.id}' requires both port and mode.")
-            channel = (int(state.parameters["port"]), int(state.parameters["mode"]))
+            channel = (modal_index(state.parameters["port"], "port"), modal_index(state.parameters["mode"], "mode"))
             if channel not in available:
                 raise ValueError(
                     f"EigenmodeStudy case '{case.id}' requests unavailable channel "
@@ -2571,6 +2575,9 @@ class EigenmodeStudy(Study):
             raise ValueError(
                 "EigenmodeStudy requires one case for every declared modal channel; " f"missing {missing}."
             )
+        self._declarations = study_identity.declarations(
+            self.cases, (item for _, objects in containers for item in objects)
+        )
         self._case_channels = scheduled
         self._channels = tuple(sorted(available))
         if self.codebook is not None:
@@ -2768,14 +2775,10 @@ class EigenmodeStudy(Study):
             raise ValueError("An eigenmode study requires its scheduled modal drive to be the sole excitation")
         port, mode = self._case_channels[case_index]
         self._record_activation(model_config, case_index, port, mode)
-        return [
-            (
-                EigenmodeExcitation(**dict(obj.kwargs, port=port, mode=mode))
-                if isinstance(obj, EigenmodeExcitation)
-                else obj
-            )
-            for obj in children
-        ]
+        excitation = EigenmodeExcitation(**dict(self._excitation.kwargs, port=port, mode=mode))
+        excitation._reusable_study = True
+        excitation._dgtd_banks = self._dgtd_banks
+        return [excitation if isinstance(obj, EigenmodeExcitation) else obj for obj in children]
 
     def collect_dgtd(self, root, case_index, embedded):
         """Collect the same wave matrices as a Yee study from native DG port outputs."""
@@ -2812,6 +2815,7 @@ class EigenmodeStudy(Study):
 
         import gprMax.config as config
 
+        study_identity.bind_fdtd(self, model)
         grid = self._runtime_grid
         input_channel = self._case_channels[config.sim_config.current_model]
         if getattr(grid, "dgtd_case_children", None) is not None:
@@ -2941,6 +2945,8 @@ class EigenmodeStudy(Study):
     def finalise(self) -> Optional[EigenmodeStudyResult]:
         """Assemble and store the de-embedded complete modal S matrix."""
 
+        self._dgtd_banks.clear()
+
         if not self._columns or self._aggregate_output_path is None:
             return None
         first = next(iter(self._columns.values()))
@@ -2959,6 +2965,7 @@ class EigenmodeStudy(Study):
 
         if len(self._columns) < channel_count and self._aggregate_output_path.exists():
             with h5py.File(self._aggregate_output_path, "r") as previous:
+                study_identity.require_match(previous, self._identity)
                 previous_channels = tuple(
                     zip(
                         previous["channel_ports"][...].astype(int),
@@ -3246,7 +3253,7 @@ class EigenmodeStudy(Study):
         from gprMax.ntff.conventions import FORWARD_TRANSFORM_KERNEL, PHASOR_TIME_DEPENDENCE
 
         result = self.result
-        with h5py.File(result.output_file, "w") as output:
+        with study_identity.aggregate(result.output_file, self._identity) as output:
             output.attrs["gprMax"] = __version__
             output.attrs["StudyType"] = self.type
             output.attrs["MatrixConvention"] = "S[frequency, output_channel, input_channel]"

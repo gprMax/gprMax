@@ -47,7 +47,7 @@ from gprMax.fdfd_eigenmode_solver.surface_impedance_operator import (
 )
 from gprMax.modal_window import pec_electric_masks, pmc_symmetry_window_edges, release_pmc_edges
 from gprMax.terminal_geometry import device_axis, edge_view, prescribe_voltage, terminal_edges
-from gprMax.waveforms import Waveform
+from gprMax.waveforms import Waveform, sample_drive
 
 from .cython.eigenmode_source import update_eigenmode_electric as updateEigenmode_electric
 from .cython.eigenmode_source import update_eigenmode_magnetic as updateEigenmode_magnetic
@@ -3374,15 +3374,7 @@ class VoltageSource(Source):
                 waveform.validate()
             values = np.zeros((G.iterations + 1), dtype=config.sim_config.dtypes["float_or_double"])
             setattr(self, name, values)
-            offset = 0.0 if self.resistance == 0 else 0.5 * G.dt
-
-            for iteration in range(G.iterations + 1):
-                time = G.dt * iteration
-                if time >= self.start and time <= self.stop:
-                    # Set the time of the waveform evaluation to account for any
-                    # delay in the start
-                    time -= self.start
-                    values[iteration] = waveform.calculate_value(time + offset, G.dt)
+            sample_drive(waveform, values, G.dt, self.start, self.stop, half=bool(self.resistance))
 
         self._cache_waveform_values(G, names)
 
@@ -3437,7 +3429,7 @@ class VoltageSource(Source):
             self._previous_voltage = free + beta * current
             return
 
-        if iteration * G.dt >= self.start and iteration * G.dt <= self.stop:
+        if self.waveformvalues_halfdt[iteration]:
             i = self.xcoord
             j = self.ycoord
             k = self.zcoord
@@ -3542,15 +3534,9 @@ class HertzianDipole(Source):
                 (G.iterations + 1), dtype=config.sim_config.dtypes["float_or_double"]
             )
 
-            for iteration in range(G.iterations + 1):
-                time = G.dt * iteration
-                if time >= self.start and time <= self.stop:
-                    # Set the time of the waveform evaluation to account for any
-                    # delay in the start
-                    time -= self.start
-                    self.waveformvalues_halfdt[iteration] = waveform.calculate_value(
-                        time + 0.5 * G.dt, G.dt
-                    )
+            sample_drive(
+                waveform, self.waveformvalues_halfdt, G.dt, self.start, self.stop, half=True
+            )
 
         self._cache_waveform_values(G, names)
 
@@ -3567,7 +3553,7 @@ class HertzianDipole(Source):
             G: FDTDGrid class describing a grid in a model.
         """
 
-        if iteration * G.dt >= self.start and iteration * G.dt <= self.stop:
+        if self.waveformvalues_halfdt[iteration]:
             i = self.xcoord
             j = self.ycoord
             k = self.zcoord
@@ -3813,9 +3799,9 @@ def transmission_line_host_arrays(transmissionlines, G):
     int32_max = np.iinfo(np.int32).max
 
     # Columns are x, y, z, polarisation, state offset, number of active line
-    # cells, source position, antenna position, first active iteration, and
-    # last active iteration. Keep this layout in sync with knl_transmission_line.py.
-    info = np.zeros((ntl, 10), dtype=np.int32)
+    # cells, source position and antenna position. The generator gate is
+    # already applied on each lattice. The passive line stays connected.
+    info = np.zeros((ntl, 8), dtype=np.int32)
     resistance = np.zeros(ntl, dtype=real)
     abcv0 = np.zeros(ntl, dtype=real)
     abcv1 = np.zeros(ntl, dtype=real)
@@ -3830,7 +3816,6 @@ def transmission_line_host_arrays(transmissionlines, G):
 
     voltage = np.zeros(nstate, dtype=real)
     current = np.zeros(nstate, dtype=real)
-    times = G.dt * np.arange(G.iterations, dtype=np.float64)
     offset = 0
 
     for i, tl in enumerate(transmissionlines):
@@ -3842,14 +3827,6 @@ def transmission_line_host_arrays(transmissionlines, G):
         if tl.polarisation not in ("x", "y", "z"):
             raise ValueError(f"Invalid transmission-line polarisation {tl.polarisation!r}.")
 
-        active = np.flatnonzero((times >= tl.start) & (times <= tl.stop))
-        if active.size:
-            first_active = int(active[0])
-            last_active = int(active[-1])
-        else:
-            first_active = 1
-            last_active = 0
-
         info[i, :] = (
             tl.xcoord,
             tl.ycoord,
@@ -3859,8 +3836,6 @@ def transmission_line_host_arrays(transmissionlines, G):
             tl.nl,
             tl.srcpos,
             tl.antpos,
-            first_active,
-            last_active,
         )
         resistance[i] = tl.resistance
         abcv0[i] = tl.abcv0
@@ -4016,16 +3991,10 @@ class TransmissionLine(Source):
                 (G.iterations + 1), dtype=config.sim_config.dtypes["float_or_double"]
             )
 
-            for iteration in range(G.iterations + 1):
-                time = G.dt * iteration
-                if time >= self.start and time <= self.stop:
-                    # Set the time of the waveform evaluation to account for any
-                    # delay in the start
-                    time -= self.start
-                    self.waveformvalues_wholedt[iteration] = waveform.calculate_value(time, G.dt)
-                    self.waveformvalues_halfdt[iteration] = waveform.calculate_value(
-                        time + 0.5 * G.dt, G.dt
-                    )
+            sample_drive(waveform, self.waveformvalues_wholedt, G.dt, self.start, self.stop)
+            sample_drive(
+                waveform, self.waveformvalues_halfdt, G.dt, self.start, self.stop, half=True
+            )
 
         self._cache_waveform_values(G, names)
 
@@ -4177,12 +4146,11 @@ class TransmissionLine(Source):
             G: FDTDGrid class describing a grid in a model.
         """
 
-        if iteration * G.dt >= self.start and iteration * G.dt <= self.stop:
-            self.update_voltage(iteration, G)
-            axis = "xyz".index(self.polarisation)
-            prescribe_voltage(
-                self, (Ex, Ey, Ez)[axis], (G.dx, G.dy, G.dz)[axis], self.voltage[self.antpos]
-            )
+        self.update_voltage(iteration, G)
+        axis = "xyz".index(self.polarisation)
+        prescribe_voltage(
+            self, (Ex, Ey, Ez)[axis], (G.dx, G.dy, G.dz)[axis], self.voltage[self.antpos]
+        )
 
     def update_magnetic(self, iteration: int, updatecoeffsH, ID, Hx, Hy, Hz, G: FDTDGrid):
         """Updates current value in transmission line from magnetic field values
@@ -4198,15 +4166,14 @@ class TransmissionLine(Source):
             G: FDTDGrid class describing a grid in a model.
         """
 
-        if iteration * G.dt >= self.start and iteration * G.dt <= self.stop:
-            loop = getattr(G, f"calculate_I{self.polarisation}")
-            if self.span == 1:
-                self.current[self.antpos] = loop(self.xcoord, self.ycoord, self.zcoord)
-            else:
-                self.current[self.antpos] = (
-                    sum(loop(*edge) for edge in terminal_edges(self)) / self.span
-                )
-            self.update_current(iteration, G)
+        loop = getattr(G, f"calculate_I{self.polarisation}")
+        if self.span == 1:
+            self.current[self.antpos] = loop(self.xcoord, self.ycoord, self.zcoord)
+        else:
+            self.current[self.antpos] = (
+                sum(loop(*edge) for edge in terminal_edges(self)) / self.span
+            )
+        self.update_current(iteration, G)
 
 
 MAGNETIC_FRILL_MAX_TERMS = 4

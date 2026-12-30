@@ -130,8 +130,11 @@ def test_domain_switch_previews_yee_array_shortcuts(end, step, count, reason):
     array = g.RxArray((0.022, 0.02, inf), (end, 0.02, inf), (step, 0, 0))
     report = _receiver_scene(g.Domain, array).validate()
     assert f"count={count}," in report.settings["RxArray[1]"]
+    if step == 0:
+        report = _receiver_scene(g.DGTDDomain, array).validate()
+        assert f"count={count}," in report.settings["RxArray[1]"]
     with pytest.raises(ValueError, match=reason):
-        _receiver_scene(g.DGTDDomain, array).validate()
+        _receiver_scene(g.DGTDDomain, array, spacing=False).validate()
 
 
 @pytest.mark.parametrize("axis", [2, None])

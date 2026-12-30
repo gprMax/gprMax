@@ -907,21 +907,7 @@ class EigenmodePortMonitor:
             0.5 * (self.power_matrix + np.swapaxes(np.conj(self.power_matrix), 1, 2)),
             dtype=complex_dtype,
         )
-        self.power_matrix_valid = np.zeros(nf, dtype=bool)
-        for frequency_index, matrix in enumerate(self.power_matrix):
-            active_modes = np.flatnonzero(self.power_basis_valid[:, frequency_index])
-            if active_modes.size == 0:
-                continue
-            active_matrix = np.asarray(
-                matrix[np.ix_(active_modes, active_modes)],
-                dtype=np.complex128,
-            )
-            if not np.all(np.isfinite(active_matrix)):
-                continue
-            eigenvalues = np.linalg.eigvalsh(active_matrix)
-            scale = max(float(np.max(np.abs(eigenvalues), initial=0.0)), 1.0)
-            tolerance = 64 * np.finfo(real_dtype).eps * scale
-            self.power_matrix_valid[frequency_index] = not np.any(eigenvalues < -tolerance)
+        self.power_matrix_valid = power_matrix_valid(self.power_matrix, self.power_basis_valid, real_dtype)
 
         self.measure = real_dtype.type(measure)
         self.handedness = int(handedness)
@@ -1201,6 +1187,26 @@ class EigenmodePortMonitor:
             group["active_S_driven"] = self.active_s_driven.astype(np.uint8)
             group["coefficient_valid_active_S"] = self.active_s_coefficient_valid.astype(np.uint8)
             group["power_wave_valid_active_S"] = self.active_s_power_wave_valid.astype(np.uint8)
+
+
+def power_matrix_valid(matrix_bank, basis, real_dtype):
+    """Check the finite positive-semidefinite block of transporting modes."""
+    valid = np.zeros(len(matrix_bank), dtype=bool)
+    for frequency_index, matrix in enumerate(matrix_bank):
+        active_modes = np.flatnonzero(basis[:, frequency_index])
+        if active_modes.size == 0:
+            continue
+        active_matrix = np.asarray(
+            matrix[np.ix_(active_modes, active_modes)],
+            dtype=np.complex128,
+        )
+        if not np.all(np.isfinite(active_matrix)):
+            continue
+        eigenvalues = np.linalg.eigvalsh(active_matrix)
+        scale = max(float(np.max(np.abs(eigenvalues), initial=0.0)), 1.0)
+        tolerance = 64 * np.finfo(real_dtype).eps * scale
+        valid[frequency_index] = not np.any(eigenvalues < -tolerance)
+    return valid
 
 
 def _incident_ratio_valid(denominator, coefficient_valid, power_wave_mask):

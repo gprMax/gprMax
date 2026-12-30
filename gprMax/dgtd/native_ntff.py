@@ -1,5 +1,7 @@
 """Radiation and finite-distance observers on paired tetrahedral faces."""
 
+import warnings
+
 import numpy as np
 
 from gprMax.ntff.antenna import (
@@ -18,8 +20,11 @@ from gprMax.ntff.interface import (
     CARTESIAN_OUTPUTS,
     EXTERIOR_OUTPUTS,
     FAR_METRICS,
+    OPEN_HUYGENS_SURFACE_WARNING,
+    PORT_METRICS,
     SPHERICAL_OUTPUTS,
     validate_identifier,
+    write_port_metrics,
 )
 from gprMax.ntff.layered import evaluate_layered_currents
 from gprMax.user_objects.cmds_output import (
@@ -39,7 +44,8 @@ from gprMax.user_objects.cmds_output import (
 )
 
 from . import flux_ntff, ksir, layered_ntff
-from .radiation_sources import active_drives, check_enclosure
+from .antenna_power import port_metrics
+from .radiation_sources import active_drives, check_antenna_drives, check_enclosure
 from .geometry import control_points
 from .saved_ntff import write_conventions
 from .symmetry import Completion
@@ -195,13 +201,8 @@ class _SurfaceDFT(_SurfaceTrace):
             or np.unique(f).size != f.size
         ):
             raise ValueError("DGTD NTFF frequencies must be unique and within the Nyquist band")
-        enclosed = [
-            i
-            for i, wave in enumerate(incident)
-            if getattr(wave, "active", True)
-            and np.all(np.asarray(surface.lower_bound) < wave.lo)
-            and np.all(np.asarray(surface.upper_bound) > wave.hi)
-        ]
+        check_enclosure(self.surface, (), planes=incident)
+        enclosed = [i for i, wave in enumerate(incident) if getattr(wave, "active", True)]
         index = transform.plane_wave_index
         if index is not None and (
             not isinstance(index, (int, np.integer)) or index not in enclosed
@@ -212,8 +213,11 @@ class _SurfaceDFT(_SurfaceTrace):
         if index is None and len(enclosed) == 1:
             index = enclosed[0]
         self.incident = incident[index] if index is not None and medium is None else None
-        if getattr(self.incident, "profile", None) is not None:
-            raise ValueError("RCS normalization requires lossless homogeneous illumination")
+        self.profiled = getattr(self.incident, "profile", None) is not None
+        if self.profiled:
+            # A valid exterior trace still defines a raw frequency transform.
+            # A layered source has no single homogeneous reference wave.
+            self.incident = None
         self.dt, self.window = dt, _window(transform.window, steps, np.float64)
         self.total = None
         self.kernel = None
@@ -270,76 +274,22 @@ class _SurfaceDFT(_SurfaceTrace):
         )
 
 
-def _port_power(root, association, frequencies, *, floor_db=-40.0):
-    """Incident and accepted spectral power at the same reference planes as S."""
-    from gprMax.ports import frequency_subset_indices, modal_port_power
+def _port_power(root, association, frequencies, *, floor_db=-40.0, op=None):
+    """Return signed powers and the validity of the incident reference."""
+    result = port_metrics(root, association, frequencies, op=op, floor_db=floor_db)
+    return result.incident_power, result.accepted_power, result.realized_gain_valid
 
-    incident, accepted = [], []
-    valid = np.ones(len(frequencies), dtype=bool)
-    for identifier in association.port_ids:
-        validate_identifier("DGTD antenna port", identifier)
-        paths = [
-            path
-            for path in (
-                f"eigenmode_ports/{identifier}",
-                f"ports/{identifier}",
-                f"tls/{identifier}",
-                f"frills/{identifier}",
-            )
-            if path in root
-        ]
-        if len(paths) != 1:
-            raise ValueError(f"DGTD antenna port {identifier!r} is missing or ambiguous")
-        port = root[paths[0]]
-        if "incident" in port:
-            band = port["frequency"][:]
-            try:
-                indices = frequency_subset_indices(band, frequencies)
-            except ValueError as exc:
-                raise ValueError(
-                    "DGTD antenna frequencies must be present in every associated modal band"
-                ) from exc
-            modes = np.asarray(port.attrs["ModeIndices"])
-            driven = np.flatnonzero(np.isin(modes, port.attrs.get("ExcitationModes", ())))
-            inc, acc, ok = modal_port_power(
-                port["incident"][:][:, indices], port["outgoing"][:][:, indices],
-                port["power_basis_valid"][:][:, indices],
-                port["power_wave_valid"][:][:, indices] & port["coefficient_valid"][:][:, indices],
-                driven, port["power_matrix"][:][indices],
-                port["electric_cross_power_matrix"][:][indices],
-                port["power_matrix_valid"][:][indices],
-            )
-            valid &= ok
-            if driven.size:
-                valid &= port["incident_valid"][:][driven][:, indices].all(axis=0)
-        else:
-            network = "Inetwork" in port
-            i = -port["Inetwork"][:] if network else port["Itotal"][:]
-            v = port["Vtotal"][: len(i)]
-            t = port["time"][:]
-            dt = port.attrs.get("SampleInterval")
-            if dt is None:
-                dt = t[1] - t[0]
-            V = engineering_dft(v, frequencies, dt, time_offset=t[0])
-            offset = port.attrs.get("CurrentTimeSampleOffset", t[0])
-            I = engineering_dft(i, frequencies, dt, time_offset=offset)
-            z = port.attrs["ReferenceImpedance"]
-            inc = np.abs(V + z * I) ** 2 / (8 * z)
-            acc = 0.5 * (V * I.conj()).real
-            if network and not port.attrs.get("WaveformID", ""):
-                inc = np.zeros_like(inc)
-            elif "Vincident_spectrum" in port:
-                peak = np.max(np.abs(port["Vincident_spectrum"][:]), initial=0.0)
-                if peak > 0:
-                    valid &= np.abs((V + z * I) / 2) >= 10 ** (floor_db / 20) * peak
-        incident.append(inc)
-        accepted.append(acc)
-    if not incident or len(set(association.port_ids)) != len(incident):
-        raise ValueError("DGTD antenna normalization requires a nonempty list of distinct ports")
-    inc = np.sum(incident, axis=0)
-    peak = np.max(inc, initial=0.0)
-    valid &= (inc > 0) & (inc >= peak * 10 ** (floor_db / 10))
-    return inc, np.sum(accepted, axis=0), valid
+
+def _net_surface_power(monitor, first, second):
+    """Net time-average spectral flux from E,H or J=n×H, M=−n×E.
+
+    Only the real flux is common to both representations. Keep the temporary
+    storage bounded to one frequency even for large saved surfaces.
+    """
+    return np.array([
+        0.5 * np.einsum("q,qc,qc->", monitor.area, monitor.normals, np.cross(a, b.conj())).real
+        for a, b in zip(first, second)
+    ])
 
 
 class NativeNTFF:
@@ -355,12 +305,14 @@ class NativeNTFF:
         *,
         pml_nodes=(),
         waveforms=None,
+        ports=None,
         other_sources=False,
         incident_floor_db=-40.0,
         nthreads=1,
         subgrid=False,
     ):
         self.nthreads = nthreads
+        self.op = op
 
         def named(kind):
             result = {}
@@ -455,23 +407,40 @@ class NativeNTFF:
                         monitor.medium is None or monitor.medium.termination is not None
                     ):
                         raise ValueError("Exterior metrics require two open layered half-spaces")
-                    if "rcs" in outputs and (
-                        not self.single_source or monitor.incident is None or monitor.images.active
-                    ):
+                    if "rcs" in outputs and monitor.images.active:
+                        raise ValueError("DGTD RCS cannot use a symmetry-completed surface")
+                    if "rcs" in outputs and monitor.profiled:
+                        raise ValueError("RCS normalization requires lossless homogeneous illumination")
+                    if "rcs" in outputs and (not self.single_source or monitor.incident is None):
                         raise ValueError(
                             "DGTD RCS requires exactly one enclosed TF/SF source and no other excitation"
                         )
                     requests[identifier] = theta, phi, outputs
         self.incident_floor_db = incident_floor_db
-        for monitor in self.monitors.values():
+        warned = set()
+        for key, monitor in self.monitors.items():
             check_enclosure(monitor.surface, drives, op=op)
+            if monitor.omitted and monitor.surface.ID not in warned and (
+                monitor.medium is None or monitor.medium.termination is None
+            ):
+                warnings.warn(OPEN_HUYGENS_SURFACE_WARNING, RuntimeWarning, stacklevel=2)
+                warned.add(monitor.surface.ID)
+            if any(set(outputs).intersection(PORT_METRICS) for _, _, outputs in self.requests[key].values()):
+                if key not in self.associations:
+                    raise ValueError("DGTD gain and efficiency require NTFFAntennaPorts")
+                if self.transforms[key].window != "rectangular":
+                    raise ValueError("DGTD antenna power normalization requires a rectangular DFT window")
+                check_antenna_drives(
+                    self.associations[key], monitor.frequencies, ports, drives,
+                    external=other_sources or bool(active_planes),
+                )
 
         def make_trace(surface, derivative, transform):
             medium = None if transform is None else time_media[transform.ID]
             trace = _SurfaceTrace(
                 op, surface, pml_nodes, derivative=derivative, medium=medium, subgrid=subgrid
             )
-            check_enclosure(trace.surface, drives, op=op)
+            check_enclosure(trace.surface, drives, op=op, planes=incident)
             return trace
 
         self.time_monitors = compile_observers(children, surfaces, make_trace, dt, steps, nthreads)
@@ -552,7 +521,7 @@ class NativeNTFF:
                 floor = transform.rcs_incident_floor_db
                 if floor is None:
                     floor = self.incident_floor_db
-                valid = (relative_db >= floor) & self.single_source
+                valid = (relative_db >= floor) & self.single_source & (not monitor.images.active)
                 group["incident_relative_power_db"] = relative_db
                 group["rcs_valid"] = valid
                 group.attrs["rcs_incident_floor_db"] = floor
@@ -560,18 +529,7 @@ class NativeNTFF:
                 group["incident_electric"] = spectrum[:, None] * wave.electric
                 group["incident_electric"].attrs["position"] = reference
             port_power = None
-            if key in self.associations:
-                if transform.window != "rectangular":
-                    raise ValueError(
-                        "DGTD antenna power normalization requires a rectangular DFT window"
-                    )
-                port_power = _port_power(h5, self.associations[key], monitor.frequencies)
-                if monitor.images.active:
-                    # Every independent feed in the reduced model has one
-                    # copy in each image. Preserve the per-bin validity mask.
-                    incident, accepted, mask = port_power
-                    n = monitor.images.count
-                    port_power = n * incident, n * accepted, mask
+            net_power = None
             if transform.save_surface_dft:
                 surface = group.create_group("surface_dft")
                 surface["positions"] = monitor.xyz
@@ -587,6 +545,16 @@ class NativeNTFF:
                 else:
                     surface["electric_current"] = currents.electric_current
                     surface["magnetic_current"] = currents.magnetic_current
+                if medium is None and not monitor.omitted:
+                    vectors = (
+                        (field[..., :3], field[..., 3:]) if monitor.ksir
+                        else (currents.electric_current, currents.magnetic_current)
+                    )
+                    net_power = _net_surface_power(monitor, *vectors)
+                    group["net_surface_power"] = net_power
+                    group["net_surface_power"].attrs.update(
+                        units="W s^2", definition="0.5 Re integral n dot (E x conj(H)) dA"
+                    )
 
             def evaluate(theta, phi):
                 directions = spherical_directions(theta, phi, degrees=True)
@@ -675,15 +643,7 @@ class NativeNTFF:
                             factor * abs(np.einsum("fdc,dc->fd", electric, basis)) ** 2
                         )
                     far["rcs_valid"] = group["rcs_valid"]
-                metrics = {
-                    "gain",
-                    "gain_dbi",
-                    "realized_gain",
-                    "realized_gain_dbi",
-                    "radiation_efficiency",
-                    "total_efficiency",
-                    "exterior_efficiency",
-                }
+                metrics = set(PORT_METRICS)
                 selection = selected.get((key, ident))
                 exterior = set(EXTERIOR_OUTPUTS).intersection(outputs)
                 if (
@@ -731,30 +691,38 @@ class NativeNTFF:
                             ),
                         )
                     far["radiated_power"] = power
+                    if net_power is not None:
+                        far["radiated_minus_surface_power"] = power - net_power
+                        far["radiated_minus_surface_power"].attrs["units"] = "W s^2"
                     fields["directivity"], fields["directivity_dbi"] = directivity_from_intensity(
                         intensity, power
                     )
                 if metrics & set(outputs):
                     if port_power is None:
-                        raise ValueError("DGTD gain and efficiency require NTFFAntennaPorts")
-                    inc, acc, power_valid = port_power
-                    powers = far.require_group("port_power")
-                    powers["incident_power"], powers["accepted_power"] = inc, acc
-                    for label, efficiency, denominator in (
-                        ("gain", "radiation_efficiency", acc),
-                        ("realized_gain", "total_efficiency", inc),
+                        port_power = port_metrics(
+                            h5, self.associations[key], monitor.frequencies, op=self.op,
+                            image_count=monitor.images.count, complete=True,
+                        )
+                    write_port_metrics(far, port_power, mask_dtype=bool)
+                    powers = far["port_power"]
+                    if monitor.images.active:
+                        powers.attrs["symmetry_image_count"] = monitor.images.count
+                    if net_power is not None:
+                        powers["surface_minus_accepted_power"] = net_power - port_power.accepted_power
+                        powers["surface_minus_accepted_power"].attrs["units"] = "W s^2"
+                    for label, efficiency, denominator, mask in (
+                        ("gain", "radiation_efficiency", port_power.accepted_power, port_power.gain_valid),
+                        ("realized_gain", "total_efficiency", port_power.incident_power, port_power.realized_gain_valid),
                     ):
-                        significant = np.max(np.abs(denominator), initial=0) * 1e-12
-                        mask = power_valid & np.isfinite(denominator) & (denominator > significant)
                         usable = np.where(mask, denominator, np.nan)
                         fields[label], fields[label + "_dbi"] = directivity_from_intensity(
                             intensity, usable
                         )
                         fields[efficiency] = power / usable
-                        powers[label + "_valid"] = mask
                 if exterior:
                     layered_ntff.write_exteriors(
-                        far, outputs, medium, quad, quad_intensity, power, theta, phi, intensity
+                        far, outputs, medium, quad, quad_intensity, power, theta, phi, intensity,
+                        port_power,
                     )
                 for name in outputs:
                     if name in exterior:

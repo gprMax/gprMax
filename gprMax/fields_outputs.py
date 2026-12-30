@@ -211,6 +211,25 @@ def _write_frill_source_excitation(group, source, grid):
     _create_sample_dataset(excitation, "samples", source.waveformvalues_wholedt[:iterations])
 
 
+def write_receiver_layout(root, definitions, order="construction"):
+    """Record acquisition identity independently of moving receiver positions."""
+    root.attrs["ReceiverOrderSchemaVersion"] = RECEIVER_ORDER_SCHEMA_VERSION
+    root.attrs["ReceiverTimingSchemaVersion"] = RECEIVER_TIMING_SCHEMA_VERSION
+    root.attrs["ReceiverOrder"] = order
+    if order == "construction" and definitions is not None:
+        root.attrs["ReceiverLayout"] = hashlib.sha256(
+            json.dumps(definitions, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+
+
+def write_receiver_quantity(dataset, component, dt, offset):
+    """Use SI quantities and the solver's physical sample offset."""
+    dataset.attrs.update(
+        SampleInterval=float(dt), TimeSampleOffset=float(offset), Quantity=component,
+        Units={"E": "V/m", "H": "A/m", "I": "A"}[component[0]],
+    )
+
+
 def _receiver_time_offset(component, dt):
     """Return the physical Yee-time offset for a receiver component."""
 
@@ -594,13 +613,10 @@ def write_hd5_data(basegrp, grid: FDTDGrid, is_subgrid: bool = False):
         if public_rxs and getattr(grid, "is_distributed", False):
             raise ValueError("Distributed public receivers require global build indices")
         receiver_order = "runtime"
-    basegrp.attrs["ReceiverOrderSchemaVersion"] = RECEIVER_ORDER_SCHEMA_VERSION
-    basegrp.attrs["ReceiverOrder"] = receiver_order
-    if receiver_order == "construction":
-        if definitions is not None and len(definitions) == len(public_rxs):
-            basegrp.attrs["ReceiverLayout"] = hashlib.sha256(
-                json.dumps(definitions, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
-            ).hexdigest()
+    write_receiver_layout(
+        basegrp, definitions if definitions is not None and len(definitions) == len(public_rxs) else None,
+        receiver_order,
+    )
 
     # Create group, add positional data and write field component arrays for receivers
     for rxindex, rx in enumerate(public_rxs):
@@ -622,9 +638,7 @@ def write_hd5_data(basegrp, grid: FDTDGrid, is_subgrid: bool = False):
 
         for output in rx.outputs:
             dataset = grp.create_dataset(output, data=rx.outputs[output][:count])
-            dataset.attrs["SampleInterval"] = float(grid.dt)
-            dataset.attrs["TimeSampleOffset"] = _receiver_time_offset(output, grid.dt)
-            dataset.attrs["Quantity"] = output
+            write_receiver_quantity(dataset, output, grid.dt, _receiver_time_offset(output, grid.dt))
             if output in getattr(rx, "impedance_fields", {}):
                 from .impedance_outputs import write_receiver_fields
 

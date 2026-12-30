@@ -14,6 +14,7 @@ import numpy as np
 
 import gprMax.config as config
 from gprMax.materials import create_built_in_materials
+from gprMax.study_identity import bind_dgtd
 from gprMax.user_objects import cmds_multiuse as multi
 from gprMax.user_objects import cmds_output as output
 from gprMax.user_objects import cmds_singleuse as single
@@ -28,8 +29,8 @@ from .operator import DGOperator, read_mesh
 from .plane_wave import bind_plane_waves
 from .precision import mixed_mode
 from .point_sources import point_sources, stepped_objects
-from .rk4 import RK_C, RK4Stepper
-from .study import bind_case, case_objects, write_case
+from .rk4 import RK_A, RK_B, RK_C, RK4Stepper
+from .study import bind_case, case_objects, pilot_case, plan_objects, write_case
 from .user_objects import native_objects
 
 logger = logging.getLogger(__name__)
@@ -229,6 +230,7 @@ def _advance(backend, op, medium, children, pml, h5):
         incident,
         pml_nodes=absorber_nodes,
         waveforms=waveforms,
+        ports=ports,
         incident_floor_db=medium.rcs_incident_floor_db,
         nthreads=getattr(backend, "threads", 1),
     )
@@ -323,7 +325,8 @@ def _advance(backend, op, medium, children, pml, h5):
         ab_startup=stepper.startup_ticks if plan else None,
     )
     integrator = RK4Stepper(
-        maxwell, rk, ports, drives_on_mesh, bulk, dynamic_wall=bool(op.history_size), pml=pml_stage
+        maxwell, rk, ports, incident, bulk, dynamic_wall=bool(op.history_size), pml=pml_stage,
+        dipoles=dipoles,
     )
 
     def tick():
@@ -340,6 +343,10 @@ def _advance(backend, op, medium, children, pml, h5):
             medium.convergence, op, backend, ports, incident, ntff, monitors, dt, steps, dipoles,
             ab_startup=stepper.startup_ticks if plan else None,
         )
+        stopping.bind_histories([
+            *([wall_storage[0]] if op.history_size else []),
+            *getattr(bulk, "polarizations", ()),
+        ])
     # Keep small command buffers in flight. Snapshot and convergence reads
     # synchronise only when they need the shared device arrays.
     submit = getattr(backend, "submit", None)
@@ -366,9 +373,9 @@ def _advance(backend, op, medium, children, pml, h5):
                 row.extend(port.interval_drive(start, h) for port in ports.lumped)
                 start += h
             return row
-        for c in RK_C:
-            row.extend(source.drive(start + c * h) for source in dipoles)
-            row.extend(port.stage_drive(start + c * h) for port in ports.lumped)
+        for a, b, c in zip(RK_A, RK_B, RK_C):
+            row.extend(source.value(start + c * h, start) for source in dipoles)
+            row.extend(port.stage_drive(start + c * h, start, a, b) for port in ports.lumped)
         return row
 
     if pilot is None:
@@ -387,7 +394,7 @@ def _advance(backend, op, medium, children, pml, h5):
                 request.sample(fields, i)
             if ntff.active:
                 ntff.record(fields, time)
-            if stopping is not None and i and i % stopping.stride == 0:
+            if stopping is not None and i and (i % stopping.stride == 0 or i == steps - 1):
                 converged = stopping.check(i, fields)
             last = converged or i == steps - 1
             if (last or (plan and stepper.started)) and ports.needs_rate:
@@ -668,13 +675,15 @@ def _refine(region, spec, base, materials, children, model_config, solver):
         for obj in objects:
             if isinstance(obj, (multi.Waveform, multi.ExcitationFile)):
                 obj.build(medium)
-        objects = case_objects(objects, medium, None, config.sim_config.current_model)
+        objects = pilot_case(objects, medium, None)
         medium.study = medium.convergence = None
-        steps = pilot_steps(policy, objects, plan.op.vertices, plan.dt, medium.iterations)
+        steps = pilot_steps(
+            policy, objects, plan.op.vertices, plan.dt, medium.iterations, op=plan.op, medium=medium
+        )
         medium.iterations = steps
         medium.timewindow = (steps - 1) * plan.dt
         plan.op.prepare_walls(plan.dt, RK_C)
-        medium.pilot = Pilot(policy, plan.op, steps, plan.dt, pml=plan.pml)
+        medium.pilot = Pilot(policy, plan.op, steps, plan.dt, pml=plan.pml, objects=objects)
         return evolve_pilot(
             medium.pilot,
             medium,
@@ -767,6 +776,7 @@ def run_domain(scene, model_config, cached_mesh=None, *, mpi_comm=None):
             region, spec, medium, children, model_config, solver, cached_mesh, advance=advance
         )
     children = stepped_objects(children, None, model_config.model_num)
+    children = plan_objects(children, medium, spec, model_config.model_num)
     from .hp_selection import needs_pilot
 
     plan = _prepare(spec, medium, children, cached_mesh=cached_mesh)
@@ -781,6 +791,7 @@ def run_domain(scene, model_config, cached_mesh=None, *, mpi_comm=None):
     for obj in children:
         if isinstance(obj, (multi.Waveform, multi.ExcitationFile)):
             obj.build(medium)
+    bind_dgtd(plan)
     children = case_objects(children, medium, None, config.sim_config.current_model)
     op.prepare_walls(plan.dt, RK_C)
     medium.modal_output_prefix = model_config.output_file_path

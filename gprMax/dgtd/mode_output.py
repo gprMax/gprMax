@@ -128,11 +128,18 @@ def export_port_fields(objects, op, dt, output_prefix, *, preview=None, prepared
     from .port_modes import port_context
 
     if prepared is None:
+        from .modal_drives import group_drives, study_band
+
         band = _band(bands[0], dt)
+        steps, waveforms = preview or (0, {})
+        excitations = [o for o in objects if type(o).__name__ == "EigenmodeExcitation"] if preview else []
+        drives = group_drives(excitations)
+        study_band(band, excitations, drives, dt, steps, waveforms)
         with port_context(ports[index] for index in selected):
             for index in sorted(selected):
                 solved[index] = VectorPort(
-                    ports[index], None, band, op, None, None, None, dt, 0, {}, fields_only=True
+                    ports[index], drives.get(index, ()), band, op, None, None, None,
+                    dt, steps, waveforms, fields_only=True
                 )
     for request in requests:
         _write(prefix.parent / (request.filename + ".modes.h5"), [solved[i] for i in (request.ports or sorted(ports))])

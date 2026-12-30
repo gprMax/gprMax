@@ -55,6 +55,8 @@ def _entity_sizes(gmsh, sizing):
             raise ValueError(f"DGTD CAD volume {tag} requires one named physical material group")
         name = _physical_name(gmsh, 3, groups[0])
         material = sizing["materials"].get(name, name)
+        if material in sizing.get("sizing_errors", {}):
+            raise ValueError(sizing["sizing_errors"][material])
         if material not in sizing["media"]:
             raise ValueError(
                 f"DGTD volume {name!r} requires a bulk material with a finite mesh target in the requested band"

@@ -9,15 +9,16 @@ from types import SimpleNamespace
 import numpy as np
 from scipy import sparse
 
-from gprMax.eigenmode_config import EigenmodeBandSpec
+from gprMax.eigenmode_config import EigenmodeBandSpec, mode_indices
 from gprMax.ntff.conventions import engineering_dft
 from gprMax.ntff.interface import validate_identifier
 from gprMax.ports import VoltageSourcePortResult
 
-from .modal_drives import group_drives
+from .drive_sampling import gated_value, stage_value
+from .modal_drives import group_drives, study_band
 from .modal_results import write_modal_results
 from .study import scaled_waveform
-from .terminal import terminal_metadata, terminal_rows as _terminal_rows
+from .terminal import terminal_metadata, terminal_rows as _terminal_rows, validate_support
 from .terminal_spectrum import terminal_spectrum
 
 
@@ -159,16 +160,6 @@ def _band(obj, dt):
     )
 
 
-def mode_indices(modes):
-    raw = np.atleast_1d(modes)
-    if len(raw) == 0 or any(isinstance(v, (bool, np.bool_)) or int(v) != v or v < 1 for v in raw):
-        raise ValueError("Native DG modes must be positive integer indices")
-    indices = tuple(range(1, int(raw[0]) + 1)) if np.isscalar(modes) else tuple(map(int, raw))
-    if tuple(sorted(set(indices))) != indices:
-        raise ValueError("Native DG modes must be unique and increasing")
-    return indices
-
-
 def validate_modal_options(objects, field_order=4):
     """Check options even when a geometry-only run stops before constructing a backend."""
     from .port_symmetry import symmetry_order
@@ -258,6 +249,14 @@ class _Lumped:
             raise ValueError("Invalid DG terminal drive interval")
         self.dt = dt
         self.integration_dt = integration_dt
+        # Record the applied generator separately from the instantaneous history.
+        # A planar terminal has two resistive half-steps per Maxwell step.
+        self.applied = None
+        self.applied_dt = integration_dt / 2 if hasattr(op, "components") else integration_dt
+        if self.R and obj.start is not None:
+            self.applied_ticks = round(dt / self.applied_dt)
+            self.applied = np.zeros(self.applied_ticks * (iterations - 1))
+            self._drive_residual = 0.0
         self.pending_sample = None
         self.last_current_sample = -1
         self.drive_derivatives = np.zeros(iterations)
@@ -282,11 +281,9 @@ class _Lumped:
             self.projection.project()
             self.constrain(self.voltage(time) / self.beta)
 
-    def voltage(self, t):
-        return (
-            self.drive.calculate_value(t - self.start, self.integration_dt)
-            if self.start <= t <= self.stop
-            else 0.0
+    def voltage(self, t, interval=None, *, step=None):
+        return stage_value(
+            self.drive, self.start, self.stop, self.integration_dt, t, interval, step=step
         )
 
     def sample(self, index, time):
@@ -296,12 +293,33 @@ class _Lumped:
         if self.R == 0:
             self.pending_sample = (index, time)
 
-    def stage_drive(self, t):
-        return (2 if self.tl else 1) * self.voltage(t) / self.R
+    def _record_drive(self, time, value, a=0.0, b=1.0):
+        """Combine applied RK stages with the same low-storage weights as the fields."""
+        index = round(time / self.applied_dt)
+        if not 0 <= index < len(self.applied):
+            return  # A coupled host can advance past the last recorded voltage.
+        if not a:
+            self.applied[index] = self._drive_residual = 0.0
+        self._drive_residual = a * self._drive_residual + value
+        self.applied[index] += b * self._drive_residual
+
+    def stage_drive(self, t, interval=None, a=0.0, b=0.0):
+        voltage = self.voltage(t, interval)
+        if self.applied is not None and interval is not None and b:
+            self._record_drive(interval, voltage, a, b)
+        return (2 if self.tl else 1) * voltage / self.R
+
+    def midpoint_voltage(self, time, step):
+        start = time - step / 2
+        value = self.voltage(time, start, step=step)
+        if self.applied is not None:
+            self._record_drive(start, value)
+        return value
 
     def interval_drive(self, t, dt):
-        offset = np.sqrt(3.0) / 6
-        mean = 0.5 * (self.voltage(t + (0.5 - offset)*dt) + self.voltage(t + (0.5 + offset)*dt))
+        mean = gated_value(self.drive, self.start, self.stop, self.integration_dt, t, dt)
+        if self.applied is not None:
+            self._record_drive(t, mean)
         return (2 if self.tl else 1) * mean / self.R
 
     def voltage_rate(self, t):
@@ -315,12 +333,12 @@ class _Lumped:
             return (3 * self.voltage(t) - 4 * self.voltage(t - d) + self.voltage(t - 2 * d)) / (2 * d)
         return (self.voltage(t + d) - self.voltage(t - d)) / (2 * d)
 
-    def stage(self, t, *, constraint=None):
+    def stage(self, t, *, constraint=None, interval=None, a=0.0, b=0.0):
         if self.R:
             self.observe()
             # A matched semi-infinite line with specified incident voltage
             # delivers I=(2 V_inc−V)/Z0 at its device reference plane.
-            self.add(self.stage_drive(t))
+            self.add(self.stage_drive(t, interval, a, b))
         else:
             project, add = constraint or (self.free.project, self.add)
             project()
@@ -378,8 +396,6 @@ class _Lumped:
             current = self.constraint_current(0, count)
             offset = getattr(self, "current_offset", 0.0)
             group["time_current"] = times[:count] + offset
-            if offset:
-                group.attrs["CurrentTimeOffset_s"] = offset
             times, v, generator = times[:count], v[:count], generator[:count]
         if (
             not np.isfinite(v).all()
@@ -390,11 +406,25 @@ class _Lumped:
         group["Itotal"] = current
         if self.tl:
             group["Vinc"], group["Iinc"] = generator, generator / self.R
+        applied = None
+        if self.applied is not None:
+            applied = self.applied[:(len(times) - 1) * self.applied_ticks]
+            if not np.isfinite(applied).all():
+                raise FloatingPointError(f"Nonfinite DGTD applied voltage at {self.name!r}")
+            trace = group.create_dataset("Vgenerator_applied", data=applied)
+            trace.attrs.update(
+                Units="V", SampleInterval=self.applied_dt, TimeSampleOffset=self.applied_dt / 2,
+                WaveformID=self.obj.waveform_id, InputScale=getattr(self.obj, "_dgtd_scale", 1.0),
+            )
         # Keep all PortStudy columns on the requested frequency bins when
         # individual transients meet the convergence criterion at different times.
         V, I, inc, ref, result, metadata = terminal_spectrum(
             self.op, v, current, self.dt, self.ref, self.limit, samples=self.study_samples,
             current_offset=getattr(self, "current_offset", 0.0),
+            incident_voltage=(generator if self.tl else generator / 2) if self.R else None,
+            driven=bool(np.any(generator if applied is None else applied)),
+            applied_voltage=applied, applied_dt=self.applied_dt,
+            matched=self.tl, frill=self.frill is not None,
         )
         group.attrs.update(**metadata)
         if self.tl:
@@ -469,7 +499,9 @@ class NativePorts:
             if len(by_type.get("EigenmodeBand", [])) != 1:
                 raise ValueError("Native DG eigenmode ports require one EigenmodeBand")
             band = _band(by_type["EigenmodeBand"][0], dt)
-            drives = group_drives(by_type.get("EigenmodeExcitation", ()))
+            excitations = by_type.get("EigenmodeExcitation", ())
+            drives = group_drives(excitations)
+            study_band(band, excitations, drives, dt, iterations, waveforms)
             from .port_modes import port_context
             from .vector_port import VectorPort
 
@@ -560,15 +592,9 @@ class NativePorts:
         if any(p.output and p.obj.ID in voltage_ids for p in self.networks):
             raise ValueError("DG voltage and network port outputs require distinct IDs")
         self.all = self.modal + self.lumped + self.networks
-        from .plane_wave import PLANE_WAVES
+        from .radiation_sources import has_nonmodal_drive
 
-        self.additional_drive = bool(
-            self.lumped
-            or by_type.get("HertzianDipole")
-            or by_type.get("MagneticDipole")
-            or any(p.drive_id for p in self.networks)
-            or any(isinstance(o, PLANE_WAVES) for o in objects)
-        )
+        self.additional_drive = has_nonmodal_drive(objects, waveforms)
         layers = [p.pml for p in self.modal if len(p.pml.node_ids)]
         self.backing_nodes = (
             np.concatenate([q.node_ids for q in layers]) if layers else np.empty(0, int)
@@ -593,16 +619,16 @@ class NativePorts:
                 raise ValueError(
                     "DG terminal gap overlaps an eigenmode port measurement or launch plane"
                 )
+        validate_support(
+            op,
+            [(p.obj, p.R == 0) for p in self.lumped if p.frill is None]
+            + [(p.obj, True) for p in self.networks],
+        )
         for port in self.hard + self.networks:
-            for other in self.lumped + self.networks:
-                if (
-                    other is not port
-                    and port.obj.polarisation.lower() == other.obj.polarisation.lower()
-                    and np.intersect1d(port.elements, other.elements).size
-                ):
-                    raise ValueError(
-                        "A DG network or hard voltage constraint requires its own gap and polarization"
-                    )
+            for other in self.lumped:
+                if (other.frill is not None and port.obj.polarisation == other.obj.polarisation
+                        and np.intersect1d(port.elements, other.elements).size):
+                    raise ValueError("DG network or hard voltage gap overlaps a frill aperture")
 
     def assert_outside_pml(self, op, node_ids):
         """Validate domain/port separation and return the nodes of both absorbers."""
@@ -628,11 +654,13 @@ class NativePorts:
         for port in self.hard:
             port.impose(time)
 
-    def stage(self, time, a=0.0, b=0.0, dt=0.0):
-        for port in self.modal + self.lumped:
+    def stage(self, time, a=0.0, b=0.0, dt=0.0, *, interval=None):
+        for port in self.modal:
             port.stage(time)
+        for port in self.lumped:
+            port.stage(time, interval=interval, a=a, b=b)
         for port in self.networks:
-            port.stage(time, a, b, dt)
+            port.stage(time, a, b, dt, interval=interval)
 
     def assign_fast_elements(self, op, plan):
         """Keep terminals and all modal feeds on the fine clock across study cases."""

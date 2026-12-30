@@ -8,10 +8,11 @@ import numpy as np
 import pytest
 
 import gprMax as g
-from gprMax.dgtd.hp_cache import _digest, _inputs
+from gprMax.dgtd.hp_cache import _inputs
 from gprMax.dgtd.virtual_guide import configurations
 from gprMax.grid.fdtd_grid import FDTDGrid
 from gprMax.hash_cmds_file import get_user_objects
+from gprMax.study_identity import fingerprint
 from tests.cmds_multiuse.test_eigenmode_subgrid import _subgrid_scene
 from tests.eigenmode.ports.test_eigenmode_study import _study, _two_virtual_port_scene
 from tests.eigenmode.ports.test_virtual_waveguide_integration import _uniform_waveguide_scene
@@ -107,7 +108,7 @@ def test_inline_options_reject_conflicts_and_invalid_types():
 def test_dgtd_cache_uses_bound_guide_settings():
     def key(setting):
         port = _port(matched=setting)
-        return _digest(_inputs([port], SimpleNamespace(waveforms=[])))
+        return fingerprint(_inputs([port], SimpleNamespace(waveforms=[])))
 
     assert key(True) == key({}) == key({"length_cells": 30})
     assert key(True) != key({"length_cells": 44})

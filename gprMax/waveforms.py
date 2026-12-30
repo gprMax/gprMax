@@ -22,6 +22,14 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 
+def sample_drive(waveform, values, dt, start, stop, *, half=False, scale=1.0):
+    """Gate and evaluate the generator at the same physical Yee sample time."""
+    offset = 0.5 * dt if half else 0.0
+    for index in range(len(values)):
+        t = index * dt + offset
+        values[index] = scale * waveform.calculate_value(t - start, dt) if start <= t <= stop else 0.0
+
+
 class Waveform:
     """Definitions of waveform shapes that can be used with sources."""
 

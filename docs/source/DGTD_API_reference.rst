@@ -301,10 +301,13 @@ Use this command for native solids, STEP assemblies or a ``.geo`` file. A ``.msh
      - In increasing resolution: ``extremely_coarse``, ``extra_coarse``, ``coarser``, ``coarse``, ``normal``, ``fine``, ``finer``, ``extra_fine``, ``extremely_fine``. ``very_coarse`` and ``very_fine`` are aliases for the corresponding ``extra_`` presets.
    * - ``max_frequency``
      - Inferred
-     - Highest frequency to resolve, in Hz. By default gprMax takes the maximum of eigenmode-band limits, NTFF, KSIR, SAR, radiometry and positive DGTDVolumeDFT frequencies, explicit ``Convergence`` frequencies and four times the frequency of nonzero analytical waveforms. Impulses and user waveforms supply no band. Set this explicitly if no band is available.
+     - Highest frequency to resolve, in Hz. By default gprMax takes the maximum of eigenmode-band limits, NTFF, KSIR, SAR, radiometry and positive DGTDVolumeDFT frequencies, explicit ``Convergence`` frequencies and four times the frequency of nonzero analytical waveforms. This includes drives that reference a waveform declared in another subgrid. Impulses and user waveforms supply no band. Set this explicitly if no band is available.
    * - ``elements_per_wavelength``
      - Preset
      - Positive target number of bulk edges per material phase wavelength.
+   * - ``elements_per_attenuation_length``
+     - ``None``
+     - Optional positive target number of bulk edges per 1/e decay length of field amplitude. The smaller of the phase and attenuation targets controls bulk spacing.
    * - ``interface_factor``
      - Preset
      - Multiplier in (0, 1] applied to the smaller adjacent bulk size at a material jump or wall.
@@ -377,7 +380,7 @@ Add this command when changing the polynomial representation, time update or bac
      - Finite, nonpositive incident power threshold in dB relative to the full-band peak. Sets the default for DGTD RCS and 2D scattering width.
    * - ``receiver_trace``
      - ``"lowest"``
-     - Use the lowest-numbered element at a shared trace. In 3D choose ``"average"`` for equal weighting on homogeneous interior traces. See :ref:`dgtd-point-dipoles`.
+     - Use the lowest-numbered element at a shared trace. Choose ``"average"`` for equal weighting on homogeneous interior traces in 2D and 3D. See :ref:`dgtd-point-dipoles`.
 
 .. _dgtd-args-refinement:
 
@@ -407,13 +410,13 @@ See :ref:`dgtd-mesh-refinement`.
      - Positive integer. Each pass runs a fresh pilot and proposes a new mesh. Extra passes include earlier local sizes. The first rejected pass ends refinement.
    * - ``pilot_duration``
      - ``None``
-     - Positive seconds. Automatic sizing uses the source timing, frequency or modal bandwidth and a propagation estimate. The pilot stops within its available record.
+     - Positive seconds. Automatic sizing includes drive gates and sampled waveform tables, the frequency or modal bandwidth, and a material transit estimate. The pilot stops within its available record.
    * - ``indicator``
      - ``"auto"``
      - In 2D the default uses peak field gradients. Any indicator places marks on adjoining wall edges when present. In 3D the default uses magnetic divergence for standalone domains and field gradients for subgrids, with projection onto nearby open PEC edges or a closed PEC surface where available. Explicit ``"divergence"`` or ``"gradient"`` keeps 3D marks at cell centres.
    * - ``fraction``
      - ``0.01``
-     - Fraction of eligible pilot cells to select, in (0, 1].
+     - Fraction of eligible pilot cells to select, in (0, 1]. A uniform derivative score produces no marks.
    * - ``target_size``
      - ``None``
      - Positive local size in metres. In 2D the first automatic target is :math:`0.7\sqrt{2A}` for the nearest original triangle of area :math:`A`. In 3D it is 40% of the wall target in a standalone domain and 60% in a subgrid. Subsequent automatic targets shrink by 20% per pass. The ``min_size`` floor still applies.
@@ -945,8 +948,11 @@ The terminal voltage comes from the region average or the directed line integral
 The network pole currents advance with the electromagnetic fields.
 Standalone AB3 uses the same interval prediction for the circuit and
 the fields. A subgrid solves the load and the material response at the
-electric midpoint. Keep terminals with the same polarization in separate
-gap volumes.
+electric midpoint. A hard constraint or a network must have a voltage
+independent of the other loads. Keep these gaps separate for the same
+polarisation. Finite resistive branches can share a point or a named
+volume. Directed segments may meet at an endpoint, but must not share a
+length, even if they run in opposite directions.
 For capacitive networks, use a generator voltage continuous across the
 start and stop of its drive window. The current calculation uses the
 waveform derivative within that interval.
@@ -1055,7 +1061,7 @@ internal measurement plane in a continuing physical feed.
      - Optional nonnegative separation in metres toward the feed with matching off. A matched guide sets its own offset.
    * - ``anchors``
      - ``"auto"``
-     - Extra frequencies in Hz. Together with the measurement bins these must cover the significant drive spectrum.
+     - One frequency in Hz fixes the launch profile. For multiple anchors, the combined anchors and measurement bins must cover the significant drive spectrum. The solver retains every measurement bin in either case.
    * - ``tracking_config``
      - ``None``
      - A mapping or ``EigenmodeTrackingConfig``. Both 2D and 3D use ``residual_tolerance``, ``extra_candidates``, ``tracking_overlap``, ``assignment_margin``, ``unmatched_cost``, ``midpoint_refinement``, ``midpoint_tolerance``, ``max_depth``, ``min_relative_step`` and ``max_solves``. Vector ports also use ``cluster_gap`` and ``subspace_margin``. For :ref:`full verification <dgtd-open-verification>`, set ``verification_overlap``, ``beta_drift_tolerance`` and ``edge_fraction_max``.
@@ -1225,7 +1231,7 @@ Field sampling arguments
      - Point in global metres. Select any of Ex, Ey, Ez, Hx, Hy and Hz. The default stores all six. Ix, Iy and Iz each require a physical current loop.
    * - ``RxArray``
      - ``p1``, ``p2``, ``dl``
-     - Lower and upper coordinates and spacing along each axis, in metres. Equal endpoints select one point on that axis.
+     - Lower and upper coordinates and spacing along each axis, in metres. Equal endpoints select one point on that axis. In standalone DGTD with ``Discretisation``, zero spacing along a varying axis selects one reference cell.
    * - ``Snapshot``
      - ``p1``, ``p2``, ``dl``, ``filename``, ``iterations`` or ``time``, optional ``outputs`` and ``fileext``
      - Cartesian sampling volume in metres. Select a zero-based iteration or time in seconds. The default file format is ``.vtkhdf``.
@@ -1252,8 +1258,9 @@ current in amperes through a 4 mm by 2 mm rectangle centred on the probe.
 Supply the full x, y and z widths in metres or a single side length. Each
 requested current uses the two widths perpendicular to its axis. Orient
 the integral by the right-hand rule around the positive axis. The loop
-includes displacement current. Keep the entire path within the mesh and
-outside PML. On affine elements the solver splits each leg at element
+includes displacement current. The solver applies ``receiver_trace`` where
+a leg follows a shared element boundary. Keep the entire path within
+the mesh and outside PML. On affine elements the solver splits each leg at element
 crossings and uses polynomial Gauss quadrature. Curved meshes use adaptive
 subdivision near crossings. In 2D a side parallel to the invariant axis
 uses the specified physical length and the field at its projected point.
@@ -1331,12 +1338,26 @@ mass-average SAR or integrated normalised absorption. A 2D run integrates
 over triangle area and reports power and mass per metre of invariant
 length.
 
-Optional 3D ``averaging_masses`` are in kg. At each selected element centre
-a spherical neighbourhood grows through selected centres in order of
-distance. The last shell contributes the same fraction of each tied
-element's volume to reach the target mass. Status zero means the selected
-mass is insufficient. This spherical estimate is for research only.
-IEC/IEEE cubical averaging is available on the FDTD grid.
+For 3D models, set ``averaging_masses=(0.001, 0.01)`` to request 1 g and
+10 g SAR. Standalone DGTD and DGTD subgrids use the same two-step cubical
+averaging routine as FDTD. Each mass has its own Cartesian sampling grid.
+At each cell centre gprMax evaluates the complex electric field in the
+containing element, then computes loss using that element's material and
+density. The selected tags together define the tissue. Other cells are
+background. The local SAR and tag integrals retain the original element
+discretisation.
+
+Check ``spatial_average/1g/converged`` and ``spatial_average/10g/converged``
+for each frequency. The sampling spacing is halved along every axis until
+successive peaks differ by less than 1% for all valid bins. The sampled
+mass and total absorbed power must also agree with the element integrals
+within 1%. The grid includes surrounding background within the domain
+so face-centred cubes can extend beyond the tissue. If the next grid
+would exceed the estimated 512 MiB workspace budget, the solver warns
+and writes the last available results with their convergence flags.
+Insufficient tissue mass or an unavailable cube gives a NaN peak.
+This check measures the sampling error. Check field convergence separately
+by refining the DG mesh. See :ref:`sar-cube-output` for the array layout.
 
 Radiation and scattering
 ========================

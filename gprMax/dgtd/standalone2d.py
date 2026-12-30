@@ -12,6 +12,7 @@ import h5py
 import numpy as np
 
 import gprMax.config as config
+from gprMax.study_identity import bind_dgtd
 from gprMax.user_objects import cmds_multiuse as multi
 from gprMax.user_objects import cmds_output as output
 from gprMax.user_objects import cmds_singleuse as single
@@ -19,7 +20,7 @@ from gprMax.user_objects import cmds_singleuse as single
 from . import diagnostics
 from .backends import field_precision
 from .bulk import register_axes
-from .convergence import ConvergenceMonitor, modal_envelopes
+from .convergence import ConvergenceMonitor, inactive, modal_envelopes, terminal_spectrum
 from .evolution2d import Evolution2D, check_pml_mesh, pml_profile
 from .lts import dyadic_strides
 from .mesh2d import read_mesh_2d, write_mesh_2d, write_preview_2d
@@ -31,7 +32,7 @@ from .refinement import pilot_objects, pilot_settings, pilot_steps, write_report
 from .refinement2d import Pilot2D, refine2d
 from .rk4 import RK_C
 from .standalone import _pml_thickness, _solve
-from .study import case_objects, write_case
+from .study import case_objects, pilot_case, plan_objects, write_case
 from .stepping2d import PlanarStepper
 from .waves2d import Waves2D
 
@@ -47,7 +48,16 @@ class _Stopping(ConvergenceMonitor):
         self.surfaces = []
         self.energy = op.energy
         self.frequencies = np.unique(np.r_[spec.frequencies, ports.frequencies, waves.frequencies])
-        if spec.frequencies and not (probes.receivers or ports.terminals):
+        recorded = getattr(probes, "study_receivers", {})
+        # Both CPU read() and the concatenated device projections store all
+        # three live field components first, then the optional current loops.
+        self.receiver_mask = np.asarray([
+            recorded.get(i, (None, True))[1] and field in outputs
+            for i, (_, _, outputs) in enumerate(probes.receivers) for field in op.components
+        ] + [
+            recorded.get(i, (None, True))[1] for i, _ in getattr(probes, "current_rows", ())
+        ], dtype=bool)
+        if spec.frequencies and not (self.receiver_mask.any() or ports.terminals):
             raise ValueError("Explicit DGTD convergence frequencies require a receiver or voltage terminal")
         if not self.frequencies.size:
             raise ValueError("DGTD convergence needs receiver frequencies, a port or NTFF")
@@ -63,6 +73,7 @@ class _Stopping(ConvergenceMonitor):
         self.network_peaks = ()
         self.previous, self.history = {}, []
         self.start = self.streak = 0
+        self.terminal_dft = {}
         self.dft = 0
         self.offset = 0
         threshold = 0.1 * min(spec.dft_tolerance, np.sqrt(spec.energy_tolerance))
@@ -82,12 +93,16 @@ class _Stopping(ConvergenceMonitor):
         intervals = (steps - 1) * ticks
         startup = intervals if op.spec.time_integrator == "rk4" else 2 * ticks
         for _, _, _, wave, start, stop, _, _ in sources.loads:
+            if inactive(wave):
+                continue
             if np.isfinite(stop):
                 self.eligible = max(self.eligible, stop)
             else:
-                values = interval_currents(wave, start, stop, dt, intervals, startup, planar=True)
+                values = interval_currents(wave, start, stop, dt, intervals, startup)
                 last(values, delay=dt, dt=dt)
         for terminal in ports.terminals.bound:
+            if inactive(terminal.drive):
+                continue
             if np.isfinite(terminal.stop):
                 self.eligible = max(self.eligible, terminal.stop)
                 continue
@@ -112,17 +127,22 @@ class _Stopping(ConvergenceMonitor):
                 continue
             travel = np.dot(abs(wave.uv_direction), wave.hi - wave.lo) / wave.speed
             active = np.arange(len(wave.table)) * wave.dt <= wave.stop - wave.start
-            last(wave.table[active], wave.start + travel)
+            last(wave.table[active], wave.start + travel, dt=wave.dt)
 
     def spectra(self, index):
         count = index + 1
-        for kind, monitor in (("port", self.ports), ("surface", self.waves)):
-            for i, spectrum in enumerate(monitor.spectra(count)):
-                yield (kind, i), spectrum.reshape(len(spectrum), 1, -1)
+        for i, spectrum in enumerate(self.ports.spectra(count)):
+            # A strong incident mode must never hide a changing weak reflection.
+            yield ("port", i), spectrum.reshape(len(spectrum), -1, 1)
+        for i, spectrum in enumerate(self.waves.spectra(count)):
+            yield ("surface", i), spectrum.reshape(len(spectrum), 1, -1)
         for i, port in enumerate(self.ports.terminals.bound):
-            data = port.projection.spectrum(self.frequencies, self.dt, stop=count)
-            yield ("terminal", i), data.reshape(len(self.frequencies), 1, -1)
-        if self.probes.receivers:
+            # A hard-source reaction at index is pending until the next RHS.
+            # Use the same completed interval for both voltage and current.
+            block = terminal_spectrum(port, self.frequencies, self.dt, self.start, index)
+            self.terminal_dft[i] = self.terminal_dft.get(i, 0) + block
+            yield ("terminal", i), self.terminal_dft[i][..., None]
+        if self.receiver_mask.any():
             projection = self.probes.projection
             if projection is not None and (
                 hasattr(projection.history, "gpudata") or hasattr(projection.history, "trace_dft")
@@ -138,7 +158,7 @@ class _Stopping(ConvergenceMonitor):
                 block = self.dt * (phase @ data)
             # The previous checkpoint still references the preceding array.
             # Updating it in place would make every receiver delta zero.
-            self.dft = self.dft + block
+            self.dft = self.dft + block[:, self.receiver_mask]
             self.offset = count
             yield "receivers", self.dft[..., None]
 
@@ -233,7 +253,9 @@ def _bind(plan, objects):
         medium.dt,
         medium.iterations,
         incident_floor_db=medium.rcs_incident_floor_db,
+        integration_dt=plan.dt,
     )
+    plan.waves.assign_fast_elements(plan.strides)
     plan.ports = Ports2D(
         op,
         objects,
@@ -288,6 +310,7 @@ def _advance(backend, op, medium, objects, plan, h5):
     stopping = None
     if medium.convergence is not None and plan.pilot is None:
         stopping = _Stopping(medium.convergence, op, probes, sources, ports, waves, steps)
+        stopping.bind_histories(stepper.state[rows] for rows in system.history_slices)
     field_state = stepper.field_state
     device = not isinstance(field_state, np.ndarray)
     full_sample = not device
@@ -338,7 +361,7 @@ def _advance(backend, op, medium, objects, plan, h5):
         for i in range(steps):
             if stepper.expand is not None:
                 stepper.expand()
-            check = stopping and i and i % stopping.stride == 0
+            check = stopping and i and (i % stopping.stride == 0 or i == steps - 1)
             if expand_observation is not None and (check or i in probes.snapshots):
                 expand_observation()
             state = None
@@ -416,11 +439,14 @@ def _refine(region, spec, medium, objects, base, model_config, solver):
     def simulate(targets):
         children = pilot_objects(objects)
         plan = _prepare(pilot_spec, medium, children, targets=targets)
-        children = case_objects(children, plan.medium, spec.mode, config.sim_config.current_model)
+        children = pilot_case(children, plan.medium, spec.mode)
         plan.medium.iterations = pilot_steps(
-            policy, children, plan.op.mesh.vertices, plan.dt, plan.medium.iterations
+            policy, children, plan.op.mesh.vertices, plan.dt, plan.medium.iterations,
+            op=plan.op, medium=plan.medium,
         )
-        plan.pilot = Pilot2D(plan.op, policy, steps=plan.medium.iterations)
+        plan.pilot = Pilot2D(
+            plan.op, policy, steps=plan.medium.iterations, dt=plan.dt, objects=children
+        )
 
         def advance():
             _bind(plan, children)
@@ -440,6 +466,7 @@ def run_domain_2d(region, spec, medium, children, model_config, solver, cached_m
     from .hp_selection import needs_pilot
 
     objects = stepped_objects(children, spec.mode, model_config.model_num)
+    objects = plan_objects(objects, medium, spec, model_config.model_num)
     plan = _prepare(spec, medium, objects, cached_mesh)
     if needs_pilot(region.solver) and cached_mesh is None and not config.sim_config.geometry_only:
         plan = _refine(region, spec, medium, objects, plan, model_config, solver)
@@ -448,6 +475,7 @@ def run_domain_2d(region, spec, medium, children, model_config, solver, cached_m
     diagnostics.clocks(plan, plan.widths)
     path = Path(model_config.output_file_path_ext)
     path.parent.mkdir(parents=True, exist_ok=True)
+    bind_dgtd(plan)
     objects = case_objects(objects, medium, spec.mode, config.sim_config.current_model)
     _bind(plan, objects)
     plan.ports.export(model_config.output_file_path)

@@ -305,3 +305,14 @@ def test_pilot_metal_parity(tmp_path, metal_dgtd_device, dimension):
     np.testing.assert_array_equal(actual, orders)
     np.testing.assert_allclose(scores, smoothness, rtol=1e-4, atol=1e-5)
     assert np.linalg.norm(samples - trace) < 5e-5 * np.linalg.norm(trace)
+
+
+def test_hp_jump_integrates_physical_tangential_trace_with_edge_measure():
+    op = _pair("TM", "rk4", p=2)
+    fields = np.zeros((2, op.n, 3))
+    # The diagonal face runs from (1, 0) to (0, 1). The exact integral
+    # of a squared quadratic trace x^4 along this edge is sqrt(2)/5.
+    fields[0, :, op.scalar] = op.uv[0, :, 0] ** 2
+    sensor = Sensor(op, np.arange(2))
+    sensor.sample(fields)
+    np.testing.assert_allclose(sensor.jump, np.sqrt(2) / (5 * op.perimeter))

@@ -273,3 +273,128 @@ def test_invalid_drive_rejected_without_mutating_template(short_tet, tmp_path, p
         _run(scene, tmp_path / "bad", study)
     assert src.point == POINT and src.waveform_id == "pulse" and src.start is None
     assert not (tmp_path / "bad.h5").exists()
+
+
+@pytest.mark.parametrize("change", ["polarity", "sampled_waveform"])
+def test_port_restart_requires_same_signed_experiment(short_tet, tmp_path, change):
+    def solve(restart):
+        scene = _tet(short_tet, 200)
+        tau = 2e-11 if restart and change == "sampled_waveform" else 1e-11
+        scene.add(g.Waveform(wave_type="user", id="pulse", user_func=lambda t: np.exp(-t / tau)))
+        p1, p2 = POINT, (0.005, 0.002, 0.001)
+        if restart and change == "polarity":
+            p1, p2 = p2, p1
+        a = g.VoltageSource(POINT, "x", 500, "pulse", id="entry")
+        b = g.VoltageSource(p1, "x", 1250, "pulse", id="exit", p2=p2)
+        scene.add(a)
+        scene.add(b)
+        study = g.PortStudy([
+            g.StudyCase("drive_b", [g.ObjectState(b)]),
+            g.StudyCase("drive_a", [g.ObjectState(a)]),
+        ])
+        return _run(scene, tmp_path / "mixed", study, **({"i": 2} if restart else {}))["study"]
+
+    aggregate = solve(False).output_file
+    with h5py.File(aggregate) as h:
+        assert h.attrs["StudyIdentity"].startswith("v1:")
+    original = aggregate.read_bytes()
+    with pytest.raises(ValueError, match="not compatible"):
+        solve(True)
+    assert aggregate.read_bytes() == original
+
+
+def test_hp_uses_absolute_recording_sites_before_allocating_orders(tmp_path):
+    def run(name, point, *, move=False):
+        domain = g.DGTDDomain((0, 0, 0), (0.06, 0.06, np.inf))
+        domain.add(g.DGTDMesh("extremely_coarse", max_frequency=1e9, max_size=0.01))
+        hp = g.DGTDHPRefinement(
+            selector="cost", goal="receivers", goal_radius=0.004, goal_strength=8,
+            max_work_ratio=0.7, pilot=False,
+        )
+        domain.add(g.DGTDSolver(field_order=2, time_integrator="rk4", hp_refinement=hp))
+        domain.add(g.TimeWindow(iterations=120))
+        scene = g.Scene()
+        scene.add(domain)
+        scene.add(g.OMPThreads(n=1))
+        scene.add(g.DomainMode("TM"))
+        scene.add(g.Waveform(wave_type="user", id="pulse", user_func=lambda t: np.exp(-t / 1e-10)))
+        src = g.HertzianDipole((0.028, 0.029, np.inf), "z", "pulse")
+        rx = g.Rx(point, id="obs", outputs=["Ez"])
+        scene.add(src)
+        scene.add(rx)
+        study = None
+        if move:
+            mute = g.Rx(point, id="unused", outputs=["Ez"])
+            scene.add(mute)
+            study = g.GPRStudy([g.StudyCase("move", [
+                g.ObjectState(src), g.ObjectState(rx, position=target), g.ObjectState(mute, record=False),
+            ])])
+        _run(scene, tmp_path / name, study)
+        with h5py.File(tmp_path / f"{name}.h5") as h:
+            return h["dgtd/hp/orders"][:], h["dgtd/hp/goal_seed"][:], h["rxs/rx1/Ez"][:]
+
+    target = (0.049, 0.052, np.inf)
+    moved = run("moved", (0.016, 0.013, np.inf), move=True)
+    fresh = run("fresh", target)
+    assert np.any(fresh[-1])
+    for a, b in zip(moved, fresh):
+        np.testing.assert_array_equal(a, b)
+
+
+def test_convergence_uses_scheduled_carriers_and_only_recorded_receivers(tmp_path):
+    scene = _planar()
+    for key, frequency in (("first", 1e9), ("second", 2e9)):
+        scene.add(g.Waveform(id=key, wave_type="gaussian", amp=1.0, freq=frequency))
+    src = g.HertzianDipole((0.021, 0.024, np.inf), "z", "first")
+    rx = g.Rx((0.026, 0.021, np.inf), outputs=["Ez"])
+    scene.add(src)
+    scene.add(rx)
+    scene.add(g.Convergence(interval=1.2e-11))
+    study = g.GPRStudy([
+        g.StudyCase(name, [g.ObjectState(src, waveform_id=name)]) for name in ("first", "second")
+    ])
+    _run(scene, tmp_path / "c", study)
+    for i in (1, 2):
+        with h5py.File(tmp_path / f"c{i}.h5") as h:
+            conv = h["dgtd/convergence"]
+            np.testing.assert_array_equal(conv["frequencies_Hz"][:], [1e9, 2e9])
+            assert conv["time_s"][-1] == pytest.approx(
+                (h.attrs["Iterations"] - 1) * h.attrs["dt"], abs=1e-24
+            )
+    muted = g.GPRStudy([g.StudyCase("muted", [g.ObjectState(src), g.ObjectState(rx, record=False)])])
+    with pytest.raises(ValueError, match="receiver"):
+        _run(scene, tmp_path / "muted", muted)
+
+
+def test_hp_study_uses_same_representative_on_restart_and_case_permutation(tmp_path):
+    def run(name, order, **kwargs):
+        domain = g.DGTDDomain((0, 0, 0.15), (0.06, 0.06, np.inf))
+        domain.add(g.DGTDMesh("extremely_coarse", max_frequency=1e9, max_size=0.01))
+        hp = g.DGTDHPRefinement(selector="cost", goal="receivers", max_work_ratio=0.7)
+        domain.add(g.DGTDSolver(field_order=2, time_integrator="rk4", hp_refinement=hp))
+        domain.add(g.TimeWindow(iterations=64))
+        scene = g.Scene()
+        scene.add(domain)
+        scene.add(g.OMPThreads(n=1))
+        scene.add(g.DomainMode("TM"))
+        scene.add(g.Waveform(wave_type="sine", freq=1e9, amp=1, id="pulse"))
+        src = g.HertzianDipole((0.028, 0.029, np.inf), "z", "pulse")
+        rx = g.Rx((0.012, 0.015, np.inf), outputs=["Ez"])
+        scene.add(src)
+        scene.add(rx)
+        cases = []
+        for case in order:
+            x = 0.013 if case == "a" else 0.045
+            cases.append(g.StudyCase(case, [
+                g.ObjectState(src, position=(x, 0.029, np.inf)),
+                g.ObjectState(rx, position=(x, 0.027, -np.inf)),
+            ]))
+        _run(scene, tmp_path / name, g.GPRStudy(cases), **kwargs)
+        with h5py.File(tmp_path / f"{name}{order.index('b') + 1}.h5") as h:
+            np.testing.assert_allclose(h["rxs/rx1"].attrs["Position"], [0.045, 0.027, 0.15])
+            return h["dgtd/hp/orders"][:], h["dgtd/hp/goal_seed"][:], h["rxs/rx1/Ez"][:]
+
+    original = run("scan", "ab")
+    for repeat in (run("scan", "ab", i=2), run("reversed", "ba")):
+        for a, b in zip(original, repeat):
+            np.testing.assert_array_equal(a, b)

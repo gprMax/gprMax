@@ -71,6 +71,8 @@ class DGTDMesh:
     min_size floors the requested target; Gmsh may make smaller elements to fit CAD.
     geometry_order="auto" fits the CAD with the field degree up to cubic.
     Supply 1, 2 or 3 to choose the geometry independently of the field order.
+    elements_per_attenuation_length optionally limits edge lengths using
+    the shortest 1/e amplitude decay length in the sampled material band.
     terrain_intervals fixes the number of roughness intervals along each
     active direction. The moisture field uses twice as many intervals.
     """
@@ -87,6 +89,7 @@ class DGTDMesh:
     match_yee: bool = False
     geometry_order: str | int = "auto"
     terrain_intervals: int = 8
+    elements_per_attenuation_length: float | None = None
     presets = tuple(_PRESETS)
 
     def __post_init__(self):
@@ -137,6 +140,7 @@ class DGTDMesh:
             min_size=self.min_size,
             max_size=self.max_size,
             boundary_size=self.boundary_size,
+            elements_per_attenuation_length=self.elements_per_attenuation_length,
             preset=self.preset,
         )
 
@@ -356,7 +360,7 @@ class DGTDSolver:
     locally refined CAD mesh, or supply DGTDMeshRefinement for control.
     hp_refinement=True adds a P2 pilot and selects local field degrees.
     When both are enabled the same P2 pilot guides both decisions.
-    In 3D, receiver_trace="lowest" samples the lowest-numbered tetrahedron
+    receiver_trace="lowest" samples a single containing element
     at a shared trace. "average" uses the same equal weights as a dipole
     in a homogeneous interior, for Rx and RxArray only.
     """
@@ -602,7 +606,7 @@ class _Region:
 
         bounds = None if self.p1 is None else (self.p1, self.p2)
         plane = resolve_dg_mode(mode, bounds, host_mode=host_mode)
-        _validate_receiver_trace(self.solver.receiver_trace, plane)
+        _validate_receiver_trace(self.solver.receiver_trace)
         integrator = self._time_integrator()
         port_objects = (*objects, *self.children) if isinstance(self, DGTDDomain) else self.children
         for obj in port_objects:
@@ -654,6 +658,20 @@ class _Region:
                 "Declare ordered solids together on the scene or together on the DG region"
             )
         solids = self.solids or [_solid_definition(obj) for obj in scene_geometry]
+        if bounds is not None:
+            axes = [i for i in range(3) if plane is None or i != plane.invariant_axis]
+            for kind, params in solids:
+                if kind != "Box":
+                    continue
+                corners = np.asarray([params["p1"], params["p2"]], dtype=float)
+                if corners.shape != (2, 3) or not np.isfinite(corners[:, axes]).all():
+                    raise ValueError("DGTD Box requires finite coordinates on every active axis")
+                lo, hi = corners[:, axes]
+                if np.any(hi <= lo):
+                    raise ValueError("DGTD Box requires strictly ordered p1 and p2 on each active axis")
+                lower, upper = np.asarray(bounds)[:, axes]
+                if np.any((hi <= lower) | (lo >= upper)):
+                    raise ValueError(f"DGTD Box {corners.tolist()} lies outside the domain")
         if solids:
             from .solid_aliases import resolve_solid_walls
 

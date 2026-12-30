@@ -11,6 +11,7 @@ from gprMax.ports import (
     RationalNetworkPortResult,
 )
 
+from .drive_sampling import cut_interval, gated_value
 from .native_ports import _History, _lift, _Projection, _terminal_rows
 from .rk4 import RK_A, RK_B
 from .study import scaled_waveform
@@ -240,10 +241,20 @@ class NetworkGap:
                 self.r += h * (self.poles * x + self.residues * u)
                 x += b * self.r
 
-    def stage(self, t, a, b, h):
+    def stage(self, t, a, b, h, *, interval=None):
         self.voltage.project()
         self.free_voltage()
-        self._evaluate(self.x, self.kernel, self.source(t), self.source_rate(t), a, b, h)
+        clipped = self.wave and interval is not None and cut_interval(
+            self.wave, self.start, self.stop, self.h, interval, h
+        )
+        if clipped and self.pending is not None:
+            # Record the instantaneous current, independent of integration quadrature.
+            self._evaluate(self.x, self.kernel, self.source(t), self.source_rate(t), 0, 0, 0)
+            self.voltage.save(self.pending)
+            self.record.save(self.pending)
+            self.pending = None
+        drive, rate = self.interval_drive(interval, h) if clipped else (self.source(t), self.source_rate(t))
+        self._evaluate(self.x, self.kernel, drive, rate, a, b, h)
         if self.pending is not None:
             self.voltage.save(self.pending)
             self.record.save(self.pending)
@@ -326,13 +337,16 @@ class NetworkGap:
         self.midpoint(*self.midpoint_drive(start, end))
 
     def midpoint_drive(self, start, end):
+        if self.wave and cut_interval(self.wave, self.start, self.stop, self.h, start, end - start):
+            return self.interval_drive(start, end - start)
         s0, s1 = self.source(start), self.source(end)
         return 0.5 * (s0 + s1), (s1 - s0) / self.h
 
     def interval_drive(self, time, dt):
         """Mean voltage and capacitive drive rate on the AB interval."""
-        middle, delta = time + dt / 2, dt * np.sqrt(3.0) / 6
-        drive = (self.source(middle - delta) + self.source(middle + delta)) / 2
+        if not self.wave:
+            return 0.0, 0.0
+        drive = gated_value(self.wave, self.start, self.stop, self.h, time, dt)
         rate = (self.source(time + dt) - self.source(time)) / dt if self.model.capacitance else 0.0
         return drive, rate
 
@@ -360,7 +374,7 @@ class NetworkGap:
         zref = self.output.reference_impedance
         vs, its, inc, ref, result, metadata = terminal_spectrum(
             self.op, v, -current, self.dt, zref, self.output.spectrum_limit,
-            network=True, driven=self.wave is not None,
+            network=True, driven=bool(np.any(generator)),
         )
         gs = self.dt * np.fft.rfft(generator)[:len(vs)]
         self.result = RationalNetworkPortResult(

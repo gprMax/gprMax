@@ -8,21 +8,38 @@ from gprMax.user_objects import cmds_multiuse as multi
 from gprMax.user_objects.cmds_output import Snapshot
 
 from .current_loop import CURRENTS, current_row, loop_center, loop_size
-from .field_monitors import FieldSnapshot, array_points, components
-from .point_sources import current_moment, line_current, stepped_objects as stepped_objects
+from .drive_sampling import gated_value, stage_value
+from .field_monitors import (
+    FieldSnapshot,
+    array_points,
+    components,
+    receiver_group,
+    warn_pml,
+    write_receiver_header,
+)
+from .point_sources import stepped_objects as stepped_objects
 from .study import scaled_waveform
 
 
-def _point(op, xyz):
+def planar_point(xyz, axis, plane):
+    """Resolve a point against the actual plane, including translated origins."""
     point = np.array(xyz, dtype=float, copy=True)
-    w = op.axes[2]
     if point.shape != (3,):
         raise ValueError("DGTD requires an xyz point")
-    if np.isposinf(point[w]):
-        point[w] = op.spec.bounds[0][w]
+    if not np.isinf(point[axis]) and not np.isclose(point[axis], plane, rtol=1e-7, atol=1e-12):
+        raise ValueError(
+            f"2D DGTD point must lie on the invariant {'xyz'[axis]}={plane:g} m plane. "
+            "Use inf for the invariant coordinate."
+        )
+    point[axis] = plane
     if not np.isfinite(point).all():
         raise ValueError("Only the invariant coordinate can be inf")
     return point
+
+
+def _point(op, xyz):
+    axis = op.axes[2]
+    return planar_point(xyz, axis, op.spec.bounds[0][axis])
 
 
 def _source_cells(op, uv):
@@ -31,20 +48,25 @@ def _source_cells(op, uv):
     cell = cells[0]
     if cell < 0:
         raise ValueError("DGTD line source is outside the meshed plane")
-    active = bary[0] > 1e-9
+    return _shared_cells(op, cell, bary[0], "line source")
+
+
+def _shared_cells(op, cell, bary, description):
+    """Use reciprocal basis weights for loads and probes at edges and vertices."""
+    active = bary > 1e-9
     if active.all():
-        return cells, bary
+        return np.array([cell]), bary[None]
     corners = op.mesh.tri[cell, active]
     ids = np.flatnonzero(np.isin(op.mesh.tri[: op.physical_count], corners).sum(axis=1) == len(corners))
     local = np.zeros((len(ids), 3))
-    for vertex, value in zip(corners, bary[0, active]):
+    for vertex, value in zip(corners, bary[active]):
         local[op.mesh.tri[ids] == vertex] = value
     if len(np.unique(op.bulk.law_ids[ids])) != 1:
         raise ValueError(
-            "A DGTD line source cannot lie on a material interface. Place it strictly inside one material."
+            f"A DGTD {description} cannot lie on a material interface. Place it strictly inside one material."
         )
     if np.any((op.plus[ids] < 0) & (local == 0)):
-        raise ValueError("A DGTD line source cannot lie on a wall")
+        raise ValueError(f"A DGTD {description} cannot lie on a wall")
     return ids, local
 
 
@@ -54,6 +76,7 @@ class LineSources:
     def __init__(self, op, objects, waveforms, dt):
         self.dt = dt
         self.loads = []
+        self.input_scales = []
         for obj in objects:
             if not isinstance(obj, (multi.HertzianDipole, multi.MagneticDipole)):
                 continue
@@ -77,6 +100,7 @@ class LineSources:
             stop = np.inf if obj.stop is None else obj.stop
             if not np.isfinite(start) or start < 0 or not stop > start:
                 raise ValueError("Require nonnegative line-source start and a later stop")
+            self.input_scales.append(getattr(obj, "_dgtd_scale", 1.0))
             self.loads.append(
                 (
                     ids,
@@ -128,16 +152,16 @@ class LineSources:
                 if step:
                     # Verlet passes a shear midpoint. Magnetic kicks last
                     # half a fine step but use the same waveform clock as E.
-                    value = current_moment(wave, start, stop, self.dt, time - step / 2, step)
+                    value = gated_value(wave, start, stop, self.dt, time - step / 2, step)
                 elif ab:
                     # The fine tier applies (23 f_n - 16 f_{n-1} + 5 f_{n-2}) / 12
                     # to the entire RHS. Solve for the scalar rate that gives
                     # exactly this interval's current, including at RK handoff.
                     previous, older = history[i]
-                    mean = current_moment(wave, start, stop, self.dt, time, self.dt)
+                    mean = gated_value(wave, start, stop, self.dt, time, self.dt)
                     value = (12 * mean + 16 * previous - 5 * older) / 23
                 else:
-                    value = line_current(wave, start, stop, self.dt, time, interval)
+                    value = stage_value(wave, start, stop, self.dt, time, interval)
                 if ids is not None and time == interval:
                     # Metal saves the first RK stage directly into the AB tier.
                     history[i] = value, history[i][0]
@@ -152,6 +176,8 @@ class LineSources:
             src.attrs.update(
                 Position=point,
                 component=name,
+                units="A" if name.startswith("E") else "V",
+                input_scale=self.input_scales[i - 1],
                 waveform=wave.ID,
                 start=start,
                 stop=stop,
@@ -164,6 +190,8 @@ class FieldMonitors2D:
 
     def __init__(self, op, objects, dt, steps, directory):
         self.op, self.dt = op, dt
+        self.receiver_trace = op.spec.receiver_trace
+        self.pml_receivers = set()
         self.receivers, self.snapshots = [], {}
         self.study_receivers = {}
         self.current_loops = {}
@@ -213,9 +241,42 @@ class FieldMonitors2D:
             self.current_matrix = vstack(list(self.current_rows.values()), format="csr")
             self.current_data = np.zeros((steps, len(self.current_rows)))
         if self.receivers:
-            self.cells, self.weights = self.locate(np.array([r[0] for r in self.receivers]))
-            if np.any(self.cells < 0):
-                raise ValueError("A receiver is outside the meshed DGTD plane")
+            self.receiver_matrix = self._receiver_matrix()
+            warn_pml(len(self.pml_receivers))
+
+    def _receiver_matrix(self):
+        """Compile one interpolation row per point, shared by all active fields."""
+        from scipy.sparse import csr_matrix
+
+        op = self.op
+        points = np.array([r[0] for r in self.receivers])
+        cells, bary = op.locate(points[:, op.axes[:2]])
+        if np.any(cells < 0):
+            raise ValueError("A receiver is outside the meshed DGTD plane")
+        self.pml_receivers.update(np.flatnonzero(op.pml_nodes[cells].any(axis=1)) + 1)
+        rows = np.arange(len(cells))
+        if self.receiver_trace == "average":
+            shared = np.flatnonzero(bary.min(axis=1) <= 1e-9)
+            if len(shared):
+                extra_rows, extra_cells, extra_coords = [], [], []
+                for i in shared:
+                    owners, local = _shared_cells(op, cells[i], bary[i], "receiver")
+                    if len(owners) > 1 and op.pml_nodes[owners].any():
+                        raise ValueError("Averaged DGTD receiver overlaps a PML element")
+                    cells[i], bary[i] = owners[0], local[0]
+                    extra_rows.extend([i] * (len(owners) - 1))
+                    extra_cells.extend(owners[1:])
+                    extra_coords.extend(local[1:])
+                if extra_rows:
+                    rows = np.r_[rows, extra_rows]
+                    cells = np.r_[cells, extra_cells]
+                    bary = np.vstack((bary, extra_coords))
+        weights = op.ref.basis(bary) / np.bincount(rows)[rows, None]
+        nodes = cells[:, None] * op.n + np.arange(op.n)
+        return csr_matrix(
+            (weights.ravel(), (rows.repeat(op.n), nodes.ravel())),
+            shape=(len(points), op.k * op.n),
+        )
 
     @property
     def device_snapshots(self):
@@ -241,9 +302,8 @@ class FieldMonitors2D:
         if self.receivers:
             rows = []
             size = state.size if prolong is None else self.op.size
-            for cell, weight in zip(self.cells, self.weights):
-                nodes = 3 * (cell * self.op.n + np.arange(self.op.n))
-                rows.extend(_row(nodes + c, weight, size) for c in range(3))
+            for row in self.receiver_matrix:
+                rows.extend(_row(3 * row.indices + c, row.data, size) for c in range(3))
             self.projection = project(state, rows)
         if self.current_rows:
             self.current_projection = project(
@@ -269,12 +329,17 @@ class FieldMonitors2D:
     def _snapshot(self, obj, steps, directory):
         # Keep the existing 3D file schema with one cell centered on the live plane.
         obj = copy(obj)
-        lo, hi = (_point(self.op, p) for p in (obj.lower_bound, obj.upper_bound))
         w = self.op.axes[2]
+        plane = self.op.spec.bounds[0][w]
+        lo, hi = np.array((obj.lower_bound, obj.upper_bound), dtype=float, copy=True)
+        if (not np.isinf(lo[w]) and not lo[w] <= plane) or (
+            not np.isinf(hi[w]) and not hi[w] >= plane
+        ):
+            raise ValueError("A 2D DGTD snapshot must include the active plane")
         dl = np.array(obj.dl, dtype=float)
         if dl[w] == 0:
             dl[w] = min(dl[list(self.op.axes[:2])])
-        lo[w] = self.op.spec.bounds[0][w] - dl[w] / 2
+        lo[w] = plane - dl[w] / 2
         hi[w] = lo[w] + dl[w]
         obj.lower_bound, obj.upper_bound, obj.dl = lo, hi, dl
         return FieldSnapshot(obj, self, self.dt, steps, directory)
@@ -283,7 +348,7 @@ class FieldMonitors2D:
         if self.projection is not None:
             self.projection.sample(iteration)
         elif self.receivers:
-            self.data[iteration] = np.einsum("ki,kij->kj", self.weights, state[self.cells])
+            self.data[iteration] = self.receiver_matrix @ state.reshape(-1, 3)
         if self.current_projection is not None:
             self.current_projection.sample(iteration)
         elif self.current_rows:
@@ -294,12 +359,13 @@ class FieldMonitors2D:
                 snap.write(fields, active=self.op.components)
 
     def write(self, root, count):
+        from gprMax.fields_outputs import write_receiver_quantity
+
         self.read(0, count)
-        root.attrs.update(nrx=len(self.receivers), ReceiverOrder="construction")
+        write_receiver_header(root, self.receivers, self.study_receivers)
         currents = {key: i for i, key in enumerate(self.current_rows)}
         for i, (point, name, fields) in enumerate(self.receivers, 1):
-            group = root.create_group(f"rxs/rx{i}")
-            group.attrs.update(Position=point, Name=name or f"Rx{i}", BuildIndex=i - 1)
+            group = receiver_group(root, i, point, name, self.receiver_trace, i in self.pml_receivers)
             if i - 1 in self.current_loops:
                 group.attrs["CurrentLoopWidths_m"] = self.current_loops[i - 1]
             if i - 1 in self.study_receivers:
@@ -315,7 +381,6 @@ class FieldMonitors2D:
                 else:
                     data = np.zeros(count)
                 ds = group.create_dataset(f, data=data)
-                ds.attrs.update(SampleInterval=self.dt, TimeSampleOffset=0.0, Quantity=f)
+                write_receiver_quantity(ds, f, self.dt, 0.0)
                 if f in CURRENTS:
-                    ds.attrs["Units"] = "A"
                     ds.attrs["CurrentLoopCenter_m"] = self.current_centers[i - 1, f]

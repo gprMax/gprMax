@@ -565,6 +565,21 @@ def test_eigenmode_study_restart_preserves_completed_columns(tmp_path):
         np.testing.assert_array_equal(complete["S"][:, :, 0], original)
 
 
+@pytest.mark.integration
+def test_eigenmode_study_rejects_restart_after_reference_plane_move(tmp_path):
+    output = tmp_path / "modal"
+    scene, excitation = _two_port_waveguide_scene()
+    args = dict(outputfile=output, hide_progress_bars=True, log_level=40)
+    gprMax.run(scenes=[scene], study=_study(excitation), **args)
+    scene, excitation = _two_port_waveguide_scene()
+    port = next(item for item in scene.grid_objects if isinstance(item, gprMax.EigenmodePort))
+    for key in ("p1", "p2"):
+        _, y, z = port.kwargs[key]
+        port.kwargs[key] = (0.012, y, z)
+    with pytest.raises(ValueError, match="not compatible"):
+        gprMax.run(scenes=[scene], study=_study(excitation), i=2, **args)
+
+
 def test_modal_array_weights_and_embedded_response_synthesis():
     frequency = np.asarray((1e9, 2e9))
     excitations = (
@@ -1552,3 +1567,18 @@ def test_device_eigenmode_study_matches_cpu(tmp_path, request, backend, virtual)
         tmp_path, backend, virtual=virtual, broadband=not virtual,
         **backend_options(request, backend, "single"),
     )
+
+
+@pytest.mark.parametrize("amplitude", [0., 1.])
+def test_yee_active_s_only_for_a_live_additional_drive(tmp_path, amplitude):
+    scene, _ = _two_port_waveguide_scene()
+    scene.add(gprMax.OMPThreads(1))
+    scene.add(gprMax.Waveform(wave_type="contsine", amp=amplitude, freq=5e9, id="other"))
+    scene.add(gprMax.HertzianDipole((.03, .025, INF), "z", "other"))
+    prefix = tmp_path / "mixed"
+    gprMax.run(scenes=[scene], outputfile=prefix, hide_progress_bars=True, log_level=50)
+    with h5py.File(prefix.with_suffix(".h5")) as h:
+        for index in (1, 2):
+            p = h[f"eigenmode_ports/port{index}"]
+            assert ("active_S" in p) == bool(amplitude)
+            assert ("S" in p) != bool(amplitude)

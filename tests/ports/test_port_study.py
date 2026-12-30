@@ -460,3 +460,21 @@ def test_port_study_restart_uses_dotted_aggregate_name(tmp_path):
         assert complete.attrs["Complete"]
         assert complete.attrs["CasesCompleted"] == 2
         np.testing.assert_array_equal(complete["S_source"][...], original)
+
+
+@pytest.mark.integration
+def test_port_study_restart_rejects_changed_dielectric(tmp_path):
+    output = tmp_path / "array"
+    for er in (2.0, 3.0):
+        scene, sources = _two_port_scene()
+        scene.add(gprMax.Material(er=er, se=0, mr=1, sm=0, id="load"))
+        scene.add(gprMax.Box(p1=(0.006,) * 3, p2=(0.008,) * 3, material_id="load"))
+        args = dict(
+            scenes=[scene], outputfile=output, study=_two_port_study(sources),
+            hide_progress_bars=True, log_level=40,
+        )
+        if er == 2.0:
+            gprMax.run(**args)
+        else:
+            with pytest.raises(ValueError, match="not compatible"):
+                gprMax.run(**args, i=2)

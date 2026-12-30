@@ -139,7 +139,8 @@ class VerletTerminals:
     def lumped_drive(self, start, end):
         middle = 0.5 * (start + end)
         return self.inverse @ [
-            (2 if p.tl else 1) * p.voltage(middle if p.R else end) for p in self.ports.lumped
+            (2 if p.tl else 1) * (p.midpoint_voltage(middle, end - start) if p.R else p.voltage(end))
+            for p in self.ports.lumped
         ]
 
     def step(self):

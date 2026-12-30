@@ -87,6 +87,7 @@ def _partition(model, axis, bounds, solids, planes, outer, impedance_walls=(), s
     hi[axis] = lo[axis]
     box = (2, _rectangle(occ, cad, lo, hi, axis))
     labels, tools = ["free_space"], []
+    declared = {}
     opaque = {"pec", "pmc", *impedance_walls}
     for kind, p in solids:
         if kind == "Grass":
@@ -104,6 +105,8 @@ def _partition(model, axis, bounds, solids, planes, outer, impedance_walls=(), s
             entity = _solid(occ, cad, "Box" if kind == "Water" else kind, p, axis, lo[axis])
         if entity[0] == 1 and p["material_id"] not in opaque:
             raise ValueError("A 2D DGTD Plate requires an opaque boundary law")
+        if kind != "Water":
+            declared[len(labels)] = (kind, entity[0])
         tools.append(entity)
         labels.append(p["material_id"])
     if step is not None:
@@ -127,6 +130,7 @@ def _partition(model, axis, bounds, solids, planes, outer, impedance_walls=(), s
             elif (dim, tag) in inside:
                 media[tag] = name
     occ.synchronize()
+    cad.check_intersections(model, ancestry, declared, 2)
     groups = defaultdict(list)
     for entity in model.getEntities(2):
         name = media.get(entity[1])
@@ -201,6 +205,8 @@ def _limits(model, options):
     for face in model.getEntities(2):
         name = _label(model, face)
         material = sizing["materials"].get(name, name)
+        if material in sizing.get("sizing_errors", {}):
+            raise ValueError(sizing["sizing_errors"][material])
         if material not in sizing["media"]:
             raise ValueError(f"Unknown or invalid DGTD bulk material {material!r} on {name!r}")
         medium = sizing["media"][material]
@@ -228,7 +234,7 @@ def _limits(model, options):
     report = {
         k: v
         for k, v in sizing.items()
-        if k not in ("media", "materials", "boundaries", "length_scale") and v is not None
+        if k not in ("media", "materials", "boundaries", "length_scale", "sizing_errors") and v is not None
     }
     report.update(materials=media, wall_curves=walls, material_interface_curves=jumps)
     return limits, report

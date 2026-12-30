@@ -79,7 +79,7 @@ class PlaneWave2D:
 
     amplitude, mean = PlaneWave.amplitude, PlaneWave.mean
 
-    def __init__(self, obj, op, waveforms, dt, steps):
+    def __init__(self, obj, op, waveforms, dt, steps, *, integration_dt=None):
         p = obj.kwargs
         _validate_dpw_precompute(obj, p.get("precompute", True))
         if any(key in p for key in ("termination", "pml_cells", "pml_order", "pml_r0_db")):
@@ -89,6 +89,7 @@ class PlaneWave2D:
         self.lo, self.hi = (in_plane(p[key], op.mode) for key in ("p1", "p2"))
         self.direction, self.electric = _polarization(obj, op.mode)
         edges, cells, self.speed, self.impedance = _contour(op, obj, illumination=True)
+        self.elements = cells
         if not isinstance(obj, DiscretePlaneWaveAxial):
             material = p.get("material_id", "free_space")
             if any(
@@ -109,12 +110,15 @@ class PlaneWave2D:
             or self.stop <= self.start
         ):
             raise ValueError("DGTD plane-wave start and stop must specify a positive time interval")
-        self.dt = dt
+        # Interpolate incident traces on the fine integration clock. The
+        # contour DFT and its reference still use the synchronized samples.
+        self.dt = dt if integration_dt is None else integration_dt
         wave = scaled_waveform(obj, waveforms[p["waveform_id"]])
         self.active = getattr(wave, "amp", 1.0) != 0
         # Match the double sample table consumed by the CUDA trace kernels.
+        count = int(np.ceil(steps * dt / self.dt)) + 2
         self.table = np.array(
-            [wave.calculate_value(i * dt, dt) for i in range(steps + 2)], dtype=np.float64
+            [wave.calculate_value(i * self.dt, self.dt) for i in range(count)], dtype=np.float64
         )
         if not np.isfinite(self.table).all():
             raise ValueError("Plane-wave waveform contains nonfinite values")
@@ -274,8 +278,9 @@ class _ContourDFT:
         if i is None and len(active) == 1:
             i = active[0]
         self.wave = None if i is None else waves[i]
-        if getattr(self.wave, "profile", None) is not None:
-            raise ValueError("Scattering-width normalization requires lossless homogeneous illumination")
+        self.profiled = getattr(self.wave, "profile", None) is not None
+        if self.profiled:
+            self.wave = None
         self.window = _window(transform.window, steps, np.float64)
         self.dft = _ContourSpectrum(self.edges, self.tm, self.impedance, len(f), subgrid=subgrid)
         self.requests = {}
@@ -297,7 +302,9 @@ class _ContourDFT:
             raise ValueError(
                 f"Unsupported 2D NTFF outputs {unsupported}. Use scattering_width for 2D scattering"
             )
-        if "scattering_width" in outputs and not single:
+        if "scattering_width" in outputs and self.profiled:
+            raise ValueError("Scattering-width normalization requires lossless homogeneous illumination")
+        if "scattering_width" in outputs and (not single or self.wave is None):
             raise ValueError(
                 "Scattering width requires one enclosed plane wave and no other sources"
             )
@@ -366,6 +373,11 @@ class _ContourDFT:
             surface["scalar"], surface["normal_derivative"] = scalar, derivative
             surface.attrs["axes"] = self.axes[:2]
             surface.attrs["scalar_component"] = ("E" if self.tm else "H") + "xyz"[self.axes[2]]
+            # With t = w × n, E_w × H_t points inward and E_t × H_w outward.
+            group["net_surface_power"] = (-0.5 if self.tm else 0.5) * np.einsum(
+                "q,fq,fq->f", weights, scalar, fields[..., 1].conj()
+            ).real
+            group["net_surface_power"].attrs.update(units="W s^2/m", per_unit_length=True)
         for name, (theta, phi, directions, outputs) in self.requests.items():
             far = group.create_group(f"far_field/{name}")
             far["theta"], far["phi"], far["directions"] = theta, phi, directions
@@ -404,11 +416,12 @@ class Waves2D:
 
     def __init__(
         self, op, objects, waveforms, dt, steps, *,
-        incident_floor_db=-40.0, other_sources=False, subgrid=False,
+        incident_floor_db=-40.0, other_sources=False, subgrid=False, integration_dt=None,
     ):
         self.incident_floor_db = incident_floor_db
         self.waves = [
-            PlaneWave2D(o, op, waveforms, dt, steps) for o in objects if isinstance(o, PLANE_WAVES)
+            PlaneWave2D(o, op, waveforms, dt, steps, integration_dt=integration_dt)
+            for o in objects if isinstance(o, PLANE_WAVES)
         ]
         drives = tuple(active_drives(objects, waveforms))
         single = sum(w.active for w in self.waves) == 1 and not drives and not other_sources
@@ -439,6 +452,13 @@ class Waves2D:
     @property
     def frequencies(self):
         return np.array([f for monitor in self.monitors.values() for f in monitor.frequencies])
+
+    def assign_fast_elements(self, strides):
+        # Each incident-field lift straddles two cells. Both must use an
+        # interval no wider than a knot of the retarded waveform table.
+        if strides is not None:
+            for wave in self.waves:
+                strides[wave.elements] = 1
 
     def bind_device(self, state):
         return all(monitor.dft.bind_device(state) for monitor in self.monitors.values())

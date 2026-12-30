@@ -36,11 +36,12 @@ Read `ports/1/verification/mesh_overlap` and `ports/1/power_wave_valid` in
 analytic impedance for the circular vacuum coax is 49.940 Ω. The P1/Q1
 preview gave a minimum squared field overlap of 0.985416 against a
 subdivided aperture, below the full verification threshold of 0.999.
-It invalidated all 53 power bins. Quadratic fields on straight elements
-(`--order 2 --geometry-order 1`) reached 0.998442, still below threshold.
-With quadratic fields and geometry (P2/Q2), the overlap reached 0.999788
-and all 53 bins passed. In each preview the largest error in effective
-index was below 9 × 10⁻¹⁴. This check alone cannot establish field overlap.
+It invalidated all 53 measurement bins and both source guards. Quadratic
+fields on straight elements (`--order 2 --geometry-order 1`) reached
+0.998442, still below threshold. With quadratic fields and geometry
+(P2/Q2), the overlap reached 0.999788 and all 55 frequencies passed.
+The largest effective-index error across these previews was below
+6 × 10⁻¹³. Effective index alone cannot establish field overlap.
 
 ## Solve the pair
 

@@ -3,6 +3,7 @@
 import numpy as np
 
 from .native_ports import _row
+from .segment_intersections import mapped_cuts
 
 CURRENTS = ("Ix", "Iy", "Iz")
 
@@ -86,18 +87,13 @@ def segment_weights(op, locator, pml, a, b, *, label="current_loop", average=Non
     degree = int(op.ref.powers[0].sum())
     order = degree // 2 + 1
     if op.geometry_order > 1:
-        # Chord crossings only seed the quadrature for curved cells. Bisect
-        # intervals spanning multiple physical owners before integrating.
-        order = degree + 3
-        breaks = np.unique(np.r_[breaks, np.linspace(0.0, 1.0, 17)])
-        for _ in range(18):
-            mid = (breaks[:-1] + breaks[1:]) * 0.5
-            points = ends[0] + np.sort(np.r_[mid, breaks])[:, None] * (ends[1] - ends[0])
-            owner = op.locate(points)[0] if planar else locator.coordinates(points)[0]
-            split = (owner[::2][:-1] != owner[1::2]) | (owner[::2][1:] != owner[1::2])
-            if not split.any():
-                break
-            breaks = np.sort(np.r_[breaks, mid[split]])
+        # Curvature can create two crossings between samples with the same
+        # owner. Integrate each actual piece separately, including slivers.
+        order = degree + 4
+        crossings = np.asarray(mapped_cuts(op, ends))
+        breaks = np.sort(np.r_[breaks, crossings[(crossings > 0) & (crossings < 1)]])
+        breaks = breaks[np.r_[True, np.diff(breaks) > 1e-11]]
+        breaks[-1] = 1.0
     z, w = np.polynomial.legendre.leggauss(order)
     half = np.diff(breaks) / 2
     abscissa = (breaks[:-1, None] + half[:, None] * (1 + z)).ravel()
@@ -107,6 +103,8 @@ def segment_weights(op, locator, pml, a, b, *, label="current_loop", average=Non
         cells, bary = op.locate(points)
         if np.any(cells < 0):
             raise ValueError(f"DGTD {label} extends outside the meshed plane")
+        if average is None:
+            average = op.spec.receiver_trace == "average"
         if average:
             cells, bary, weights = _average_planar_traces(op, cells, bary, weights)
         if op.pml_nodes[cells].any():

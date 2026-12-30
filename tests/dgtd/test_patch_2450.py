@@ -118,7 +118,12 @@ def test_matched_coax_tem_mode(tmp_path, case, order, full):
     g.run(scenes=[scene], outputfile=tmp_path / case, geometry_only=True, hide_progress_bars=True)
     with h5py.File(tmp_path / f"{case}_feed.modes.h5") as f:
         p = f["ports/1"]
-        np.testing.assert_array_equal(p["frequencies"][:], FREQUENCIES)
+        # The sampled source requires two guards outside the measured band.
+        frequencies = p["frequencies"][:]
+        assert p["mode_tracking"].attrs["DriveSpectrumChecked"]
+        assert frequencies[0] < FREQUENCIES[0] and frequencies[-1] > FREQUENCIES[-1]
+        np.testing.assert_array_equal(frequencies[1:-1], FREQUENCIES)
+        np.testing.assert_array_equal(p["mode_tracking/launch_frequencies"], frequencies)
         assert p["power_wave_valid"][:].all()
         if full:
             assert p["verification/mesh_passed"][:].all()

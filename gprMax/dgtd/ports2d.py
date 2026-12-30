@@ -11,11 +11,11 @@ from gprMax.eigenmode_config import EigenmodeTrackingConfig
 
 from .geometry import quadrature
 from .line_modes import LineApertureFEM, rim_keys
-from .modal_drives import base_samples, drive_signals, group_drives, plot_drives
+from .modal_drives import launch_samples, drive_signals, group_drives, plot_drives, study_band, study_bank
 from .modal_refinement import ModalBank
 from .modal_results import write_modal_results
 from .native_ports import _band, _row, mode_indices
-from .plane_wave import PLANE_WAVES
+from .radiation_sources import has_nonmodal_drive
 from .port_verification import (
     VerificationMesh,
     padded_windows,
@@ -214,11 +214,11 @@ class LinePort:
                 if not np.array_equal(trial.cells[0, crop], trace.cells[0]):
                     raise ValueError("Open DG aperture verification requires nested conformal cuts")
                 checks.append(VerificationMesh(name, _line_fem(trial, p), crop=crop, edge=[0, -1]))
-        need_samples = drives and (not fields_only or any(d.plot_waveform for d in drives))
-        if need_samples:
-            samples = base_samples(drives, band, dt, steps, waveforms)
-        self.bank = _solve_band(fem, p, band, selection, len(checks))
-        if need_samples:
+        samples = launch_samples(drives, band, dt, steps, waveforms, fields_only=fields_only)
+        self.bank = study_bank(
+            band, op, self.number, self.element_order, lambda: _solve_band(fem, p, band, selection, len(checks))
+        )
+        if samples is not None:
             self.bank.check_drives(drives, band)
         solved = self.bank.frames
         if fields_only:
@@ -258,7 +258,7 @@ class LinePort:
         self.drives = drives
         self.drive_signals = None
         self._forward_only = bool(drives) and self.launch_offset == 0
-        if need_samples:
+        if samples is not None:
             if any(d.plot_waveform for d in drives):
                 self.plot_samples = samples
             if not fields_only:
@@ -285,7 +285,8 @@ class LinePort:
         owners, weights = _launch_map(self.fem, self.trace, launch)
         dofs, matrix = launch.lift(sign=-1)
         rows = []
-        for frame in solved.values():
+        for hz in self.bank.launch_frequencies:
+            frame = solved[hz]
             for drive in self.drives:
                 e, h = (
                     (field[drive.mode - 1][owners] * weights).sum(-1)
@@ -301,7 +302,7 @@ class LinePort:
         if len(self.drives) > 1:
             self.drive_profiles = samples, coeff
         self.drive_signals = np.stack(
-            list(drive_signals(samples, self.dt, self.tracking_frequencies, coeff, self.drives))
+            list(drive_signals(samples, self.dt, self.bank.launch_frequencies, coeff, self.drives))
         )
 
     def add(self, rhs, time):
@@ -391,7 +392,8 @@ class Ports2D:
         self.fields_only = fields_only
         self.terminals = VoltageTerminals(op, objects, waveforms, dt, steps)
         ports, bands = {}, []
-        drives = group_drives(o for o in objects if type(o).__name__ == "EigenmodeExcitation")
+        excitations = [o for o in objects if type(o).__name__ == "EigenmodeExcitation"]
+        drives = group_drives(excitations)
         self.requests, self.plots = [], []
         for obj in objects:
             kind = type(obj).__name__
@@ -410,12 +412,10 @@ class Ports2D:
             raise ValueError("Unknown 2D DGTD eigenmode excitation port")
         if ports and len(bands) != 1:
             raise ValueError("2D DGTD eigenmode ports require one EigenmodeBand")
-        self.additional_drive = bool(self.terminals) or any(
-            isinstance(o, PLANE_WAVES) or type(o).__name__ in ("HertzianDipole", "MagneticDipole")
-            for o in objects
-        )
+        self.additional_drive = has_nonmodal_drive(objects, waveforms)
         if ports:
             band = _band(bands[0], dt)
+            study_band(band, excitations, drives, dt, steps, waveforms)
             self.frequencies = np.asarray(band.dft_frequencies)
             from .port_modes import port_context
 

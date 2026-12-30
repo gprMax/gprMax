@@ -273,9 +273,12 @@ def track_modes(
     frame.individual_overlap = np.ones(count)
     if previous is not None:
         old = _tracking_vectors(fem, previous)
+        new = _tracking_vectors(fem, frame)
         perm, frame.individual_overlap, spans = _assign(
-            previous, old, _tracking_vectors(fem, frame), subspace_margin, tracking_overlap, config, frame
+            previous, old, new, subspace_margin, tracking_overlap, config, frame
         )
+        # Rotate free singletons with the same full E/H product as assignment.
+        correlations = np.einsum("ij,ij->j", new[:, perm].conj(), old)
         frame.beta = frame.beta[perm]
         frame.residual = frame.residual[perm]
         for field in frame.fields():
@@ -337,7 +340,7 @@ def track_modes(
         if previous is None:
             transform[j, j] = _canonical(fem, frame.electric[j : j + 1])[0, 0]
         else:
-            corr = np.vdot(frame.electric[j], fem.mass @ previous.electric[j])
+            corr = correlations[j]
             if corr:
                 transform[j, j] = corr / abs(corr)
     frame.groups = tuple(accepted)

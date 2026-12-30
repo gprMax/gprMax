@@ -42,6 +42,7 @@ import numpy.typing as npt
 
 import gprMax.config as config
 from gprMax.terminal_geometry import device_axis, edge_view
+from gprMax.waveforms import sample_drive
 
 
 def _phi1(value: complex) -> complex:
@@ -423,17 +424,8 @@ class RationalNetworkTerminal:
         stop = min(float(self.stop), float(grid.timewindow))
         if self.start < 0 or stop <= self.start:
             raise ValueError(f"network terminal {self.ID!r} has an invalid excitation interval")
-        for iteration in range(grid.iterations + 1):
-            time = iteration * grid.dt
-            if self.start <= time <= stop:
-                self.waveform_whole[iteration] = waveform.calculate_value(
-                    time - self.start, grid.dt
-                )
-            half_time = time + 0.5 * grid.dt
-            if iteration < grid.iterations and self.start <= half_time <= stop:
-                self.waveform_half[iteration] = waveform.calculate_value(
-                    half_time - self.start, grid.dt
-                )
+        sample_drive(waveform, self.waveform_whole, grid.dt, self.start, stop)
+        sample_drive(waveform, self.waveform_half, grid.dt, self.start, stop, half=True)
         self.waveform_whole *= self.study_scale
         self.waveform_half *= self.study_scale
 

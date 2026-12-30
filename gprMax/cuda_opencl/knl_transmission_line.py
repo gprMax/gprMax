@@ -94,8 +94,7 @@ update_transmission_line_magnetic = {
     "func": Template(
         """
     // tl_info columns: x, y, z, polarisation, state offset, line length,
-    // source position, antenna position, first active iteration, last active
-    // iteration. One work-item advances one complete line.
+    // source position and antenna position. The generator samples are gated.
 
     $CUDA_IDX
 
@@ -111,8 +110,6 @@ update_transmission_line_magnetic = {
         int nl = tl_info[i * $NY_TLINFO + 5];
         int srcpos = tl_info[i * $NY_TLINFO + 6];
         int antpos = tl_info[i * $NY_TLINFO + 7];
-        int first_active = tl_info[i * $NY_TLINFO + 8];
-        int last_active = tl_info[i * $NY_TLINFO + 9];
         int antenna = offset + antpos;
 
         // CPU output is sampled at the start of the time step. The line state
@@ -121,41 +118,39 @@ update_transmission_line_magnetic = {
         Vtotal[i * $NY_TLOUTPUTS + iteration] = voltage[antenna];
         Itotal[i * $NY_TLOUTPUTS + iteration] = current[antenna];
 
-        if (iteration >= first_active && iteration <= last_active) {
-            // Average the oriented Ampere loops along the same series path.
-            $REAL loop_sum = 0;
-            for (int edge = 0; edge < edge_count; ++edge) {
-                if (polarisation == 0) {
-                    if (y != 0 && z != 0)
-                        loop_sum += dy * (Hy[IDX3D_FIELDS(x,y,z-1)] - Hy[IDX3D_FIELDS(x,y,z)]) +
-                                    dz * (Hz[IDX3D_FIELDS(x,y,z)] - Hz[IDX3D_FIELDS(x,y-1,z)]);
-                    ++x;
-                }
-                else if (polarisation == 1) {
-                    if (x != 0 && z != 0)
-                        loop_sum += dx * (Hx[IDX3D_FIELDS(x,y,z)] - Hx[IDX3D_FIELDS(x,y,z-1)]) +
-                                    dz * (Hz[IDX3D_FIELDS(x-1,y,z)] - Hz[IDX3D_FIELDS(x,y,z)]);
-                    ++y;
-                }
-                else {
-                    if (x != 0 && y != 0)
-                        loop_sum += dx * (Hx[IDX3D_FIELDS(x,y-1,z)] - Hx[IDX3D_FIELDS(x,y,z)]) +
-                                    dy * (Hy[IDX3D_FIELDS(x,y,z)] - Hy[IDX3D_FIELDS(x-1,y,z)]);
-                    ++z;
-                }
+        // Average the oriented Ampere loops along the same series path.
+        $REAL loop_sum = 0;
+        for (int edge = 0; edge < edge_count; ++edge) {
+            if (polarisation == 0) {
+                if (y != 0 && z != 0)
+                    loop_sum += dy * (Hy[IDX3D_FIELDS(x,y,z-1)] - Hy[IDX3D_FIELDS(x,y,z)]) +
+                                dz * (Hz[IDX3D_FIELDS(x,y,z)] - Hz[IDX3D_FIELDS(x,y-1,z)]);
+                ++x;
             }
-            current[antenna] = direction * loop_sum / edge_count;
-
-            // Advance all non-terminal transmission-line current samples.
-            for (int linepos = 0; linepos < nl - 1; linepos++) {
-                int pos = offset + linepos;
-                current[pos] -= (line_coefficient / resistance[i]) *
-                    (voltage[pos + 1] - voltage[pos]);
+            else if (polarisation == 1) {
+                if (x != 0 && z != 0)
+                    loop_sum += dx * (Hx[IDX3D_FIELDS(x,y,z)] - Hx[IDX3D_FIELDS(x,y,z-1)]) +
+                                dz * (Hz[IDX3D_FIELDS(x-1,y,z)] - Hz[IDX3D_FIELDS(x,y,z)]);
+                ++y;
             }
-            current[offset + srcpos - 1] +=
-                (line_coefficient / resistance[i]) *
-                waveform_half[i * $NY_TLWAVES + iteration];
+            else {
+                if (x != 0 && y != 0)
+                    loop_sum += dx * (Hx[IDX3D_FIELDS(x,y-1,z)] - Hx[IDX3D_FIELDS(x,y,z)]) +
+                                dy * (Hy[IDX3D_FIELDS(x,y,z)] - Hy[IDX3D_FIELDS(x-1,y,z)]);
+                ++z;
+            }
         }
+        current[antenna] = direction * loop_sum / edge_count;
+
+        // Advance all non-terminal transmission-line current samples.
+        for (int linepos = 0; linepos < nl - 1; linepos++) {
+            int pos = offset + linepos;
+            current[pos] -= (line_coefficient / resistance[i]) *
+                (voltage[pos + 1] - voltage[pos]);
+        }
+        current[offset + srcpos - 1] +=
+            (line_coefficient / resistance[i]) *
+            waveform_half[i * $NY_TLWAVES + iteration];
     }
 """
     ),
@@ -233,9 +228,9 @@ update_transmission_line_electric = {
         """
     $CUDA_IDX
 
-    // Like the CPU source loop, advance every active line in list order.
+    // Like the CPU source loop, advance every line in list order.
     // Coincident terminals overwrite the same electric edge, so the last
-    // active line must win. Their private line states must all advance.
+    // line must win. Their private line states must all advance.
     if (i == 0) {
         for (int source = 0; source < NTL; source++) {
             int x = tl_info[source * $NY_TLINFO + 0];
@@ -249,45 +244,41 @@ update_transmission_line_electric = {
             int nl = tl_info[source * $NY_TLINFO + 5];
             int srcpos = tl_info[source * $NY_TLINFO + 6];
             int antpos = tl_info[source * $NY_TLINFO + 7];
-            int first_active = tl_info[source * $NY_TLINFO + 8];
-            int last_active = tl_info[source * $NY_TLINFO + 9];
 
-            if (iteration >= first_active && iteration <= last_active) {
-                for (int linepos = 1; linepos < nl; linepos++) {
-                    int pos = offset + linepos;
-                    voltage[pos] -= resistance[source] * line_coefficient *
-                        (current[pos] - current[pos - 1]);
-                }
-                voltage[offset + srcpos] +=
-                    line_coefficient * waveform_whole[source * $NY_TLWAVES + iteration];
+            for (int linepos = 1; linepos < nl; linepos++) {
+                int pos = offset + linepos;
+                voltage[pos] -= resistance[source] * line_coefficient *
+                    (current[pos] - current[pos - 1]);
+            }
+            voltage[offset + srcpos] +=
+                line_coefficient * waveform_whole[source * $NY_TLWAVES + iteration];
 
-                // First-order absorbing boundary at the remote end of the line.
-                $REAL boundary_voltage = abc_coefficient *
-                    (voltage[offset + 1] - abcv0[source]) + abcv1[source];
-                voltage[offset] = boundary_voltage;
-                abcv0[source] = boundary_voltage;
-                abcv1[source] = voltage[offset + 1];
+            // First-order absorbing boundary at the remote end of the line.
+            $REAL boundary_voltage = abc_coefficient *
+                (voltage[offset + 1] - abcv0[source]) + abcv1[source];
+            voltage[offset] = boundary_voltage;
+            abcv0[source] = boundary_voltage;
+            abcv1[source] = voltage[offset + 1];
 
-                $REAL terminal_voltage = direction * voltage[offset + antpos];
-                if (edge_count > 1) {
+            $REAL terminal_voltage = direction * voltage[offset + antpos];
+            if (edge_count > 1) {
         """
         + MEAN_FIELD
         + """
-                    $REAL step = polarisation == 0 ? dx : (polarisation == 1 ? dy : dz);
-                    $REAL correction = -terminal_voltage / (step * edge_count) - mean_field;
+                $REAL step = polarisation == 0 ? dx : (polarisation == 1 ? dy : dz);
+                $REAL correction = -terminal_voltage / (step * edge_count) - mean_field;
         """
         + CORRECT_FIELD
         + """
-                }
-                else if (polarisation == 0) {
-                    Ex[IDX3D_FIELDS(x,y,z)] = -terminal_voltage / dx;
-                }
-                else if (polarisation == 1) {
-                    Ey[IDX3D_FIELDS(x,y,z)] = -terminal_voltage / dy;
-                }
-                else {
-                    Ez[IDX3D_FIELDS(x,y,z)] = -terminal_voltage / dz;
-                }
+            }
+            else if (polarisation == 0) {
+                Ex[IDX3D_FIELDS(x,y,z)] = -terminal_voltage / dx;
+            }
+            else if (polarisation == 1) {
+                Ey[IDX3D_FIELDS(x,y,z)] = -terminal_voltage / dy;
+            }
+            else {
+                Ez[IDX3D_FIELDS(x,y,z)] = -terminal_voltage / dz;
             }
         }
     }

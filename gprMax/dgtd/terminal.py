@@ -194,3 +194,41 @@ def terminal_rows(op, obj):
     if not np.isfinite(beta) or beta <= 0:
         raise ValueError("Unresolved DGTD terminal gap")
     return cells, gap.length, _row(ids, gap.measure, op.size), _row(ids, response, op.size), beta
+
+
+def _overlap(a, b, axis):
+    """Only a shared length of a directed feed counts as a duplicate segment."""
+    if "P2" not in a.metadata or "P2" not in b.metadata:
+        # Point and named gaps may have parallel finite circuit branches.
+        return False
+    transverse = np.arange(3) != axis
+    tol = 64 * np.finfo(float).eps * max(abs(a.bounds).max(), abs(b.bounds).max())
+    if np.any(abs(a.bounds[0, transverse] - b.bounds[0, transverse]) > tol):
+        return False
+    x, y = a.bounds[:, axis], b.bounds[:, axis]
+    return min(x.max(), y.max()) - max(x.min(), y.min()) > tol
+
+
+def validate_support(op, terminals):
+    """Check physical duplicates and coupling before restricting rows to an MPI rank."""
+    from itertools import combinations
+
+    for (obj, constrained), (other, other_constrained) in combinations(terminals, 2):
+        direction = obj.polarisation.lower()
+        if direction != other.polarisation.lower():
+            continue
+        a, b = _gap(op, obj), _gap(op, other)
+        if _overlap(a, b, "xyz".index(direction)):
+            raise ValueError("Overlapping DG terminals require their own gap and polarisation")
+        if not (constrained or other_constrained) or not np.intersect1d(a.cells, b.cells).size:
+            continue
+        # The hard and network solvers impose one scalar constraint at a
+        # time. A nonzero mass pairing would change an earlier voltage.
+        _, _, voltage, _, beta = terminal_rows(op, obj)
+        _, _, _, lift, other_beta = terminal_rows(op, other)
+        cross = voltage.multiply(lift).sum()
+        if abs(cross) > 1e-12 * np.sqrt(beta * other_beta):
+            raise ValueError(
+                "A DG network or hard voltage constraint requires its own gap and polarisation "
+                "with a voltage row independent of the other terminal loads"
+            )

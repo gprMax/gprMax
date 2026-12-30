@@ -1,6 +1,5 @@
 """Resolve planar backgrounds on DG elements and retain them for HDF5 replay."""
 
-from types import SimpleNamespace
 
 import numpy as np
 from scipy.constants import c, epsilon_0, mu_0
@@ -214,7 +213,7 @@ def write_time_metadata(group, monitor, transform):
         group[key] = getattr(monitor, key)
 
 
-def write_exteriors(far, outputs, medium, quad, quad_intensity, power, theta, phi, intensity):
+def write_exteriors(far, outputs, medium, quad, quad_intensity, power, theta, phi, intensity, port):
     """Integrate hemispheres separately, refining maxima with the requested cut."""
     axis = "xyz".index(medium.axis)
     angles = np.concatenate((quad.theta, theta)), np.concatenate((quad.phi, phi))
@@ -244,7 +243,4 @@ def write_exteriors(far, outputs, medium, quad, quad_intensity, power, theta, ph
         angles[0][maxima],
         angles[1][maxima],
     )
-    port = None
-    if "exterior_efficiency" in outputs:
-        port = SimpleNamespace(**{name: values[:] for name, values in far["port_power"].items()})
     NTFFCompiledOutputs._write_exterior_regions(far, metrics, port, outputs)

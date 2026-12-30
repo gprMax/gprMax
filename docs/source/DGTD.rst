@@ -286,14 +286,19 @@ configured number of levels, or one for uniform stepping. For LTS-AB3,
 ``physical_triangles`` excludes matched guide extensions.
 
 Use global xyz positions, with ``inf`` on the invariant axis for a point.
-Give ``RxArray`` a zero step on that axis. A ``Snapshot`` contains a single
-physical plane. ``SrcSteps`` and ``RxSteps`` move the respective points
+The solver replaces ``inf`` with the coordinate of the active plane.
+If you specify a finite coordinate it must lie on that plane.
+Give ``RxArray`` a zero step on that axis. The bounds of a ``Snapshot``
+must include the active plane, which forms a single layer in the file.
+``SrcSteps`` and ``RxSteps`` move the respective points
 in the physical plane. Inactive Cartesian receiver components read as zero.
 The native mesh is in ``/dgtd`` with ``tri`` cells and ``edge`` boundaries.
 The standalone ``final_fields`` array has shape ``(triangles, nodes, 3)``.
 The ``field_components`` attribute identifies its channels. Native subgrid
 receivers are under ``/dgtd/rxs``. Inspect ``SampleInterval`` and
 ``TimeSampleOffset`` for the time axis of each receiver channel.
+Each line source records its ``units`` (A for electric current, V for
+magnetic current) and ``input_scale``, the factor applied to its waveform.
 
 On CUDA and Metal, planar domains and subgrids evaluate modal and plane-wave loads
 on the device, including intervals that also contain a line current.
@@ -365,7 +370,11 @@ hard-current trace uses the first fine electric midpoint of each host interval.
 For plane waves use an in-plane propagation vector and polarization
 compatible with the selected fields. Place the closed total-field contour
 and the near-to-far-field contour in a homogeneous lossless exterior away
-from the absorber. For a single incident wave use ``NTFFFarField`` with
+from the absorber. The observation contour must strictly enclose every
+active TF/SF contour. With local time stepping, the two cells on each
+TF/SF edge use the fine integration step. The incident waveform is
+tabulated on that clock. The contour DFT and its incident reference use
+the synchronized output times. For a single incident wave use ``NTFFFarField`` with
 ``outputs=("scattering_width",)`` and in-plane observation directions.
 The resulting ``fields/scattering_width`` is in metres. In a coupled
 model, the host and all other subgrids must have no additional active
@@ -375,6 +384,9 @@ Set ``rcs_incident_floor_db`` on ``NTFFFrequencyTransform`` to override the
 solver's incident power threshold for this contour. The default is −40 dB
 relative to the full-band peak. Read ``scattering_width_valid`` to identify
 usable frequencies. Weaker bins contain ``NaN``.
+With ``save_surface_dft=True``, the frequency group also reports
+``net_surface_power``, the outward spectral flux through the contour
+per metre along the invariant axis, in W s²/m.
 
 Planar models on Apple Silicon
 ------------------------------
@@ -1039,6 +1051,15 @@ and requests 20 points per circle to resolve the feed. Set ``max_frequency``
 to the highest frequency of interest. Omit ``DGTDMesh`` when importing a fixed
 ``.msh``.
 
+In a lossy medium you can also set ``elements_per_attenuation_length``.
+For example, a value of 4 targets four edges over the distance in which a
+wave's amplitude falls to 1/e. The smaller of this target and the wavelength
+target determines the bulk size before the other size limits apply.
+The material sizing record includes ``attenuation_length_m`` and
+``limiting_scale``. An undamped Lorentz pole in the design band makes a
+wavelength target undefined for that material. Use a fixed ``.msh`` or
+specify the mesh sizes in a ``.geo`` file with ``DGTDMesh(preset=None)``.
+
 For a refinement study, replace the ``DGTDMesh`` declaration inside
 ``add_monopole(region)`` with the one below. It limits the target near
 material jumps and walls to 1 mm while allowing the bulk target to
@@ -1138,10 +1159,17 @@ an explicit stop time delays eligibility through the gate. Otherwise
 the solver checks the applied Runge–Kutta stages and Adams–Bashforth
 intervals, including pulses between recorded samples. The modal drive check
 combines the spatial contributions of each launched mode before estimating
-its decay. A weak delayed drive can therefore keep a run active. A passive
-network must also discharge its capacitor and pole states, even if the
-terminal has no output request. Use a fixed duration for an active network.
-A requested snapshot
+its decay. A weak delayed drive can therefore keep a run active.
+A disabled generator leaves its passive load in place without extending
+the gate. Each recorded receiver component, terminal voltage and current,
+and incident and outgoing mode is checked independently. Hard-terminal
+current uses completed samples through the preceding interval.
+
+Passive networks must discharge their capacitor and pole states, even
+when the terminal has no output request. Dispersive materials and
+impedance walls must also decay. At each checkpoint gprMax compares
+each stored state block's squared norm with its own previous maximum.
+Use a fixed duration for an active network. A requested snapshot
 delays stopping until its output time. The default check interval is one
 period of the lowest positive monitored frequency. For a scene with only
 receivers or lumped terminals, supply frequencies in Hz on the policy,
@@ -1150,7 +1178,8 @@ for example ``scene.add(g.Convergence(frequencies=(3e9, 4.5e9, 6e9)))``.
 In the HDF5 file, ``Iterations`` gives the number of samples actually recorded.
 ``dgtd/convergence`` records the stop reason, requested and completed sample
 counts, checkpoint times, field energy (``field_energy_J`` in 3D or
-``field_energy_J_per_m`` in 2D) and both convergence ratios.
+``field_energy_J_per_m`` in 2D) and both convergence ratios. The final
+sample is checked even if it lies between regular checkpoints.
 Port spectra and receiver histories use the completed record. A tapered NTFF
 window keeps the weights defined by the requested maximum duration. For
 bounded transients, a rectangular window makes the convergence comparison
@@ -1301,12 +1330,29 @@ excitation and time step.
 
 * In 2D, the pilot tracks the peak gradient of the energy-scaled fields
   across all pilot samples, weighted by the square root of triangle area.
-  A marked triangle at a wall places its target on the wall edge.
+  On curved cells it integrates the squared physical gradient with the
+  mapped area weights. A spatially uniform score shows no preferred
+  location. A marked triangle at a wall places its target on the wall edge.
 * In 3D, the pilot takes the RMS of the indicator over up to 33 field
   samples. The default indicator is magnetic divergence for a standalone
   domain and field gradient for a subgrid. Curved cells use physical
   volume weights for the mapped derivatives. Marks for a curved PEC
   edge or surface use the geometry nodes to follow the wall.
+  The pass attribute ``unprojected_marks`` counts marked cells too far
+  from the PEC target to contribute a size constraint. When the model
+  also has remote dielectric features, choose
+  ``indicator="gradient"`` to keep 3D targets at the marked cell centres.
+
+Automatic pilot duration accounts for finite drive gates, sampled
+waveform tables and an estimated diagonal transit through the slowest
+material. Specify ``pilot_duration`` in seconds for delayed arrivals or
+long ringdown. A 3D pilot or an hp pilot first checks the phase coverage
+of its evenly spaced samples at known carrier and modal centre frequencies.
+It staggers sample times when any phase would capture less than half
+the carrier's mean square, when the carrier is unknown, or when drive
+gates require additional samples. The HDF5 dataset
+``mesh_refinement/pass_1/sample_steps`` records the selected zero-based
+step numbers. Each later pass has its own group.
 
 Gmsh regenerates the original CAD with local targets in addition to the
 requested production sizes. The solver checks the resulting element count,
@@ -1438,10 +1484,14 @@ These values apply at every mesh size and field order.
 
 Set ``polarisation`` to ``"x"``, ``"y"`` or ``"z"``. The waveform runs
 from local time zero at the optional ``start`` time and is gated off after
-``stop``. Both times are in seconds. RK4 evaluates the waveform at each
-stage. AB3 and Verlet integrate the drive over the active part of each
-interval with two-point Gauss quadrature. Source elements advance on the
-finest local time step.
+``stop``. Both times are in seconds. On a full active interval RK4
+evaluates the waveform at each stage. When a gate cuts a step, RK4 uses
+the mean over that step so it can capture pulses between stages.
+AB3 and Verlet also use interval means. Two-point Gauss quadrature
+integrates only the active portion, then divides by the full interval
+duration. This rule also applies to resistive voltage sources,
+transmission lines and network drives. A hard source still constrains
+the endpoint voltage. Source elements advance on the finest local time step.
 
 Each source tests the element basis at its exact position and applies the
 inverse physical mass matrix, including the Jacobian of a curved element.
@@ -1454,9 +1504,9 @@ Receiver traces and reciprocity
 -------------------------------
 
 The default ``receiver_trace="lowest"`` samples the lowest-numbered
-tetrahedron at a shared face, edge or vertex. For a reciprocity check
+element at a shared face, edge or vertex. For a reciprocity check
 with this default, place both the source and the receiver strictly
-inside tetrahedra. At a shared location the dipole splits its load
+inside elements. At a shared location the dipole splits its load
 among the neighbours, while the default receiver samples only one.
 
 To use the same spatial weights when exchanging a dipole and a probe,
@@ -1466,8 +1516,9 @@ set ``receiver_trace="average"`` on the region's solver.
 
     region.add(g.DGTDSolver(field_order=3, receiver_trace="average"))
 
-This setting applies to ``Rx`` and ``RxArray`` on a 3D DGTD mesh. It takes
-the arithmetic mean of the field traces from all containing tetrahedra.
+This setting applies to ``Rx`` and ``RxArray`` on 2D and 3D DGTD meshes.
+It takes the arithmetic mean of the field traces from all containing
+triangles or tetrahedra.
 At a shared point, averaging requires a homogeneous interior. The solver
 rejects a shared location on a material jump, wall, domain boundary or
 PML element. Snapshots and probes on the Yee grid keep their existing
@@ -1518,7 +1569,7 @@ receiver arrays in a fixed mesh.
 
 To examine the field at a feed, place an ``Rx`` at its physical coordinates in
 metres. DGTD evaluates the element polynomial at that point. On a shared
-face, edge or vertex the probe uses the lowest-numbered tetrahedron by
+face, edge or vertex the probe uses the lowest-numbered element by
 default. For equal weighting in a homogeneous interior, set
 ``DGTDSolver(receiver_trace="average")`` as described in :ref:`dgtd-point-dipoles`.
 To measure a field jump across a material interface, put one probe on
@@ -1534,9 +1585,14 @@ each side.
                          outputs=["Ex", "Ez"], fileext=".vtkhdf"))
 
 An ``RxArray`` records all six field components at regularly spaced points.
+With a standalone ``Discretisation``, zero spacing on a varying axis
+selects one reference cell. Otherwise specify a positive spacing there.
 Receiver histories appear under ``rxs/rx1``, ``rxs/rx2`` and subsequent
-groups in declaration order. Electric and magnetic fields have the same
-sample times. A snapshot samples the centres of the complete output cells
+groups in declaration order. The zero-based ``BuildIndex`` distinguishes
+repeated names across runs with the same ``ReceiverLayout``. Check
+``InPML`` before interpreting a field inside an absorbing layer.
+Field datasets record ``Units`` in V/m or A/m. Electric and magnetic
+fields have the same sample times. A snapshot samples the centres of the complete output cells
 that fit between its bounds at the requested spacing. Values inside metal cutouts or outside the physical
 mesh are NaN. Open the VTKHDF file from the run's ``_snaps`` directory in
 ParaView, or select ``fileext=".h5"`` to read component arrays with h5py.
@@ -1765,6 +1821,21 @@ incident signal and mesh resolution.
 For a subgrid, use ``out["dgtd/tls/tl1"]``. Inspect ``source_valid``
 and ``mesh_valid`` separately to see why a frequency was excluded.
 
+When you specify ``start`` and ``stop`` on a transmission line, magnetic
+frill or finite-resistance voltage source, the port also records
+``Vgenerator_applied`` in volts. Each entry is the mean drive applied
+over an integration interval. For a planar resistance this is a half-step.
+The dataset's ``SampleInterval`` and ``TimeSampleOffset`` locate each
+entry at the interval midpoint. The transform includes only intervals
+completed by the final output sample.
+
+``Vgenerator`` and ``Vinc`` retain their instantaneous output samples.
+A short pulse can fall entirely between these samples. The incident
+and total current spectra use the applied drive and the measured port
+response so the pulse still contributes. Check the port attribute
+``GeneratorSpectrumSampling="interval_mean"`` for this convention.
+The incident signal and mesh validity masks still apply.
+
 For lines, voltage sources and network port outputs, ``spectrum_limit=10``
 stops the reported spectrum at the mesh limit for ten samples per shortest
 wavelength. Change this number to select a different resolution. Use
@@ -1940,9 +2011,11 @@ requested mode and each column to a frequency.
   each excited channel. ``active_S_driven`` marks those rows. Undriven
   rows contain NaN. See also ``<output>_active_sparameters.csv``. Separate
   single-drive cases are needed to identify all columns of a network.
-  On a coupled grid, an active source on the Yee host or another subgrid
-  also makes the port response a simultaneous-drive measurement. A
-  passive subgrid leaves the isolated column available.
+  An additional active dipole, plane wave or terminal in the same
+  region, on the Yee host or on another subgrid also makes the port
+  response a simultaneous-drive measurement. Passive loads and sources
+  with zero waveform amplitude or zero study scale leave the isolated
+  column available.
 * Inspect ``coefficient_valid_S`` or ``coefficient_valid_active_S`` before
   using a ratio. Restrict power comparisons to ``power_wave_valid_S`` or
   ``power_wave_valid_active_S``. The raw complex ``incident`` and
@@ -1982,8 +2055,12 @@ In the simulation or mode-field file, ``verification/passed`` is ordered by
 frequency and then requested mode. Inspect ``mesh_overlap``,
 ``mesh_beta_drift`` and the corresponding ``padding_25_`` and
 ``padding_50_`` datasets for failed checks. Drift is
-:math:`|\Delta\beta|/\max(|\beta|, k_0)`. Edge fractions measure the
-largest fraction of electric or magnetic squared norm on the outermost
+:math:`|\Delta\beta|/\max(|\beta|, k_0)`. When modes form a group, the trial solve must recover
+the same multiplicity. The solver checks the worst drift after matching
+the complex propagation constants and the relative change in the
+propagation operator on aligned subspaces. The larger value is reported.
+Together these checks distinguish a change of basis from a split pair of
+roots. Edge fractions measure the largest fraction of electric or magnetic squared norm on the outermost
 elements. Adjust ``verification_overlap``, ``beta_drift_tolerance`` and
 ``edge_fraction_max`` via ``tracking_config``. Failed checks clear the
 power validity mask. Verification solves count towards ``max_solves``.
@@ -2101,9 +2178,14 @@ Tracking modes and choosing polarizations
 Both Yee and DGTD ports default to ``tracking="auto"``. DGTD uses this
 method for both line and triangular ports. Every requested measurement
 frequency gets a finite-element solve. Automatic source anchors also
-cover the significant sampled spectrum of the drive. To specify extra
-anchors yourself, include the ends of this spectrum if it extends beyond
-the measurement band.
+cover the significant sampled spectrum of the drive. A single explicit
+anchor fixes the launch profile while the receiving modes are still
+solved at every measurement frequency. When specifying several anchors,
+include the ends of the significant spectrum if it extends beyond the
+measurement band. A geometry preview uses the same drive spectrum when
+the time window is long enough. For a shorter preview, check
+``mode_tracking`` attribute ``DriveSpectrumChecked`` before using the
+exported frequencies to plan a transient.
 
 Two checks can insert additional frequencies.
 
@@ -2510,6 +2592,15 @@ enclose the physical scatterers, including conducting sheets and the faces
 of excluded PEC, PMC and impedance solids. Keep its integration elements
 clear of the domain absorber and any port backing PML.
 
+Both frequency and direct-time observations must strictly enclose
+each active TF/SF box. A wave with zero amplitude or zero study
+scale retains its original declaration index and is skipped when
+choosing an incident reference. If illumination uses a layered or
+dispersive profile, you can request raw fields on a suitable exterior
+surface. RCS and planar scattering width require a single homogeneous,
+lossless reference wave. Symmetry-completed surfaces cannot supply an
+RCS reference. Their ``rcs_valid`` entries are false when present.
+
 Read the Boolean array ``rcs_valid`` in the transform group before plotting.
 The default incident spectral power floor is −40 dB relative to the peak
 over the sampled source record. Set ``rcs_incident_floor_db`` on
@@ -2707,6 +2798,13 @@ For a layered exterior, the material on the box and outside it must follow
 the declared stack. A face may cross layer interfaces but should never
 lie along one.
 
+An equivalent-current frequency transform with an explicitly omitted
+face warns about incomplete radiation data. An external feed must lie
+beyond an omitted face and fit within its transverse bounds. Keep both
+endpoints of a terminal or the entire named gap on the same side of the
+opening. Symmetry images and a specified terminating PEC plane provide
+their own closure.
+
 In this example a source near the origin radiates into a homogeneous
 background. Coordinates are global metres. The finite-distance receiver
 can be beyond the simulation mesh.
@@ -2757,6 +2855,39 @@ the second. Add each receiver's ``time_origins`` offset to ``times``
 when using ``first_arrival``. Frequency results have shape
 ``(frequency, point)`` or ``(frequency, direction)``. Prefix paths
 with ``dgtd/`` for a DG region coupled to a Yee host.
+
+Checking antenna power
+^^^^^^^^^^^^^^^^^^^^^^
+
+For gain or efficiency, associate every measured port, including passive
+loads, with ``NTFFAntennaPorts`` or ``KSIRAntennaPorts`` and use a rectangular
+window. Use one ``NetworkPort`` per excited network terminal. Exclude
+additional dipoles, plane waves and external drives from this calculation.
+Raw far fields and directivity can be requested independently.
+
+The far-field group's ``port_power`` arrays identify each port and give
+its incident and signed accepted powers at the transform frequencies.
+A passive load can absorb power and thus contribute negative accepted
+power. Only active feeds contribute external incident power. Inspect
+``mesh_valid``, ``terminal_valid`` and ``source_valid`` before comparing
+``gain_valid`` and ``realized_gain_valid``. The incident reference includes
+the peak of each driven terminal's stored spectrum, even for a single
+requested frequency. When a gated feed stores ``Vgenerator_applied``,
+the antenna and absorption calculations use that history and its fine
+sample times to include pulses between output samples. The solver evaluates each
+terminal's wavelength resolution at the requested frequencies, including
+between native FFT bins. A near-zero net accepted power can invalidate
+gain while realised gain remains defined.
+
+With ``save_surface_dft=True`` on a closed homogeneous box, the frequency
+group stores ``net_surface_power`` in W s². This is the integral of the
+real outward Poynting flux from the sampled field phasors, including
+their common pulse-transform scale. The far-field group reports
+``radiated_minus_surface_power`` when it integrates the pattern, and
+``port_power/surface_minus_accepted_power`` when it computes gain or
+efficiency. On a lossless antenna these differences help locate a
+power imbalance. Test longer records and mesh refinement. In a lossy
+antenna the region inside the box can absorb part of the accepted power.
 
 Layered radiation
 ^^^^^^^^^^^^^^^^^
@@ -2872,8 +3003,11 @@ degrees stay fixed throughout the transient.
 
 A pilot samples up to 33 field states. It measures the energy lost by
 projecting P2 fields onto P1 in each physical cell, and the jumps of
-tangential electric and magnetic fields on shared faces. Normal field
-jumps at dielectric interfaces do not enter this jump term. A large
+tangential electric and magnetic fields on shared faces. The jump
+integral uses physical edge lengths in 2D and face areas in 3D, with
+mapped tangents and normals on curved elements. gprMax divides each
+cell's sum by its perimeter or surface area. Normal field jumps at
+dielectric interfaces do not enter this jump term. A large
 unresolved fraction flags a cell for possible h refinement. Among
 smoother cells, the selection favors a large inradius relative to the
 local wavelength and a strong residual. Results transfer to the

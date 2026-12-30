@@ -286,6 +286,8 @@ def _note_mesh(report, region, objects, *, explicit_mesh, prefix="", device=None
         description += ", nominal free-space frequency from Discretisation"
     if prefix:
         description += f", match_yee={mesh.match_yee}"
+    if mesh.elements_per_attenuation_length is not None:
+        description += f", elements_per_attenuation_length={mesh.elements_per_attenuation_length:g}"
     for key in ("min_size", "max_size", "boundary_size"):
         length = getattr(mesh, key)
         if length is not None:
@@ -361,7 +363,7 @@ def _implicit_thickness(objects):
     )
 
 
-def _shared_convergence(scene, report, *, yee_axis=None):
+def _shared_convergence(scene, report, *, yee_axis=None, study=None):
     """Resolve the same policy for a scene and for a standalone DG solver."""
     from .user_objects import cmds_output as output
 
@@ -425,12 +427,25 @@ def _shared_convergence(scene, report, *, yee_axis=None):
         raise ValueError("Explicit Convergence frequencies require a receiver or recorded terminal")
     if not spec.frequencies and not has_spectrum:
         drives = {getattr(o, "kwargs", {}).get("waveform_id") for o in objects}
-        frequencies = sorted({
-            float(o.kwargs["freq"]) for o in objects if isinstance(o, multi.Waveform)
-            and o.kwargs.get("id") in drives
+        available = {
+            o.kwargs.get("id"): float(o.kwargs["freq"])
+            for o in objects if isinstance(o, multi.Waveform)
             and o.kwargs.get("wave_type", "").lower() not in ("user", "impulse")
             and o.kwargs.get("freq") and o.kwargs.get("amp") != 0
-        })
+        }
+        if study is not None:
+            # Keep the same automatic observation band for every case, including
+            # waveform IDs activated only by the study.
+            overrides = {
+                state.parameters["waveform_id"]
+                for case in study.cases for state in case.states
+                if "waveform_id" in state.parameters and state.parameters.get("active", True)
+                and state.parameters.get("scale", 1.0)
+            }
+            if overrides - available.keys():
+                raise ValueError("Specify Convergence(frequencies=...) for sampled or impulse study sources")
+            drives.update(overrides)
+        frequencies = sorted({available[key] for key in drives & available.keys()})
         if not frequencies:
             raise ValueError("Specify Convergence(frequencies=...) for sampled or impulse sources")
         spec = replace(spec, frequencies=tuple(frequencies))
@@ -600,7 +615,7 @@ def _resolve_yee(scene, report, device, preview):
     return scene
 
 
-def resolve_scene(scene, *, strict=False, device=None, precision=None, explicit_precision=None, preview=True):
+def resolve_scene(scene, *, strict=False, device=None, precision=None, explicit_precision=None, preview=True, study=None):
     """Prepare one Python scene. Preserve shared object identity for study binding."""
     if not isinstance(strict, bool):
         raise TypeError("strict must be True or False")
@@ -624,7 +639,7 @@ def resolve_scene(scene, *, strict=False, device=None, precision=None, explicit_
         if duplicates:
             raise ValueError("Duplicate single-use commands exist in the input: " + ", ".join(duplicates) + ".")
     else:
-        scene = _shared_convergence(scene, report)
+        scene = _shared_convergence(scene, report, study=study)
     scene = _default_formulation(scene, report, dg)
     resolve = _resolve_dg if dg else _resolve_yee
     prepared = resolve(scene, report, device, preview)
@@ -655,7 +670,7 @@ def prepare_run(sim):
         prepared, report = resolve_scene(
             scene, strict=strict, device="Metal+OpenMP" if sim.general.get("metal_fp64") else sim.general["solver"],
             precision=sim.general["precision"], explicit_precision=getattr(sim.args, "_explicit_precision", None),
-            preview=False,
+            preview=False, study=sim.study,
         )
         resolved[id(scene)] = prepared
         reports.append(report)

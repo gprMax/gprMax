@@ -755,6 +755,14 @@ the entire model.
 Disable additional drives in the host and every other subgrid. Passive
 probes can remain in place.
 
+For gain and efficiency, associate all port outputs on the measuring
+subgrid. The host and other subgrids must have no active sources.
+With ``save_surface_dft=True``, compare the net spectral flux on a
+closed homogeneous box with the antenna's accepted power and the
+integrated far field. The centered electric and magnetic traces use
+the same synchronized time, including in a subcycled model.
+See :ref:`dgtd-radiation` for the power diagnostics.
+
 **Find a snapshot.** With ``outputfile="scan"``, the host writes
 ``scan_snaps/field.h5`` for a snapshot named ``field``. A subgrid with
 ``id="near"`` writes ``scan_snaps/near/field.h5``. The same directory

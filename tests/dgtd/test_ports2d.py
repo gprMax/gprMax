@@ -405,3 +405,52 @@ def test_geometry_only_exports_a_line_basis_without_a_drive_record(tmp_path):
         assert abs(port["fields/Hx/values"][:]).max() > 0
         assert abs(port["fields/Ez/values"][:]).max() > 0
         np.testing.assert_allclose(port["fields/Ex/values"][:], 0)
+
+
+@needs_gmsh
+@pytest.mark.parametrize("subgrid", [False, True])
+def test_retarded_plane_uses_fine_table_and_synchronized_spectrum(monkeypatch, subgrid):
+    commands = [
+        g.DiscretePlaneWaveAngles(
+            p1=(.18, .14, np.inf), p2=(.42, .26, np.inf),
+            theta=90, phi=31, psi=90, waveform_id="drive",
+        ),
+        g.NTFFSurface((.10, .06, np.inf), (.50, .34, np.inf), "box"),
+        g.NTFFFrequencyTransform("box", "f", [1e9]),
+    ]
+    op = _operator(monkeypatch, "TM", commands)
+    dt, steps = 4e-12, 8
+    waveform = SimpleNamespace(calculate_value=lambda t, h: float(abs(t - dt / 2) < h / 4))
+    run = Waves2D(op, commands, {"drive": waveform}, dt, steps, integration_dt=dt / 4, subgrid=subgrid)
+    wave = run.waves[0]
+    assert wave.amplitude(dt / 2) == 1.
+    assert wave.dt == dt / 4 and run.monitors["f"].dt == dt
+    strides = np.full(op.k, 4)
+    run.assign_fast_elements(strides)
+    assert np.all(strides[wave.elements] == 1) and np.any(strides == 4)
+
+
+@needs_gmsh
+@pytest.mark.parametrize("family", ["TM", "TE"])
+@pytest.mark.parametrize("subgrid", [False, True])
+def test_planar_net_surface_power_per_unit_length(monkeypatch, tmp_path, family, subgrid):
+    commands = [
+        g.NTFFSurface((.10, .06, np.inf), (.50, .34, np.inf), "box"),
+        g.NTFFFrequencyTransform("box", "f", [1e9], save_surface_dft=True),
+    ]
+    op = _operator(monkeypatch, family, commands)
+    dt = 4.e-12
+    run = Waves2D(op, commands, {}, dt, 1, subgrid=subgrid)
+    state = np.zeros((op.k, op.n, 3))
+    # Both polarisations have E × H = (x, 0, 0). Its integral through
+    # the closed contour equals the enclosed area for unit depth.
+    if family == "TM":
+        state[..., 0], state[..., 2] = 1., -op.uv[..., 0]
+    else:
+        state[..., 1], state[..., 2] = op.uv[..., 0], 1.
+    run.sample(state, 0)
+    with h5py.File(tmp_path / "contour.h5", "w") as h5:
+        run.write(h5, 1)
+        power = h5["ntff/box/frequency/f/net_surface_power"]
+        assert power.attrs["units"] == "W s^2/m"
+        np.testing.assert_allclose(power[0], .5 * dt**2 * .40 * .28, rtol=1.e-12)

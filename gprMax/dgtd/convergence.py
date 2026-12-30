@@ -30,16 +30,18 @@ def modal_envelopes(port, signals, dt):
     samples, profiles = port.drive_profiles
     for i, drive in enumerate(port.drives):
         coeff = profiles[i :: len(port.drives)]
-        separate = list(drive_signals(samples, dt, port.tracking_frequencies, coeff, [drive]))
+        frequencies = port.bank.launch_frequencies if hasattr(port, "bank") else port.tracking_frequencies
+        separate = list(drive_signals(samples, dt, frequencies, coeff, [drive]))
         yield launch_envelope(port.drive_factor, separate)
+
+
+def inactive(wave):
+    """An omitted study source retains the passive terminal and its original gate."""
+    return wave is None or getattr(wave, "amp", 1.0) == 0
 
 
 def _drive_end(ports, waves, times, tolerance, dipoles=(), *, ab_startup=None):
     """Latest significant prescribed sample, including propagation across the TF/SF box."""
-    def inactive(wave):
-        # A disabled study drive keeps its original gate and a zero gain.
-        return wave is None or getattr(wave, "amp", 1.0) == 0
-
     def last(times, values):
         envelope = np.abs(values)
         if not np.isfinite(envelope).all():
@@ -143,6 +145,35 @@ def _drive_end(ports, waves, times, tolerance, dipoles=(), *, ab_startup=None):
 
 def terminal_spectrum(port, frequencies, dt, start, stop):
     """Use the resident time traces and stream only a bounded block of inputs."""
+    if getattr(port, "applied", None) is not None:
+        from gprMax.ntff.conventions import engineering_dft
+
+        # Count each generator interval with its completed endpoint. Adjacent
+        # checkpoints share that endpoint without transforming any interval twice.
+        first = max(start - 1, 0) * port.applied_ticks
+        end = max(stop - 1, 0) * port.applied_ticks
+        drive = np.zeros(len(frequencies), complex)
+        for j in range(first, end, 16384):
+            drive += engineering_dft(
+                port.applied[j:min(j + 16384, end)], frequencies, port.applied_dt,
+                time_offset=(j + 0.5) * port.applied_dt,
+            )
+        voltage = port.projection.spectrum(frequencies, dt, start, stop)[:, 0]
+        if port.frill is not None:
+            voltage = 2 * drive - voltage
+        return np.column_stack((voltage, port.terminal_current(drive, voltage)))
+
+    history = port.projection.history
+    if not (hasattr(history, "gpudata") or hasattr(history, "trace_dft")):
+        t = np.arange(start, stop) * dt
+        phase = dt * np.exp(-2j * np.pi * frequencies[:, None] * t)
+        voltage = port.projection.read(start, stop)[0]
+        if port.R:
+            drive = np.array([port.voltage(ti) for ti in t])
+            current = port.terminal_current(drive, voltage)
+        else:
+            current = port.constraint_current(start, stop)
+        return phase @ np.column_stack((voltage, current))
     result = np.zeros((len(frequencies), 2), complex)
     result[:, 0] = port.projection.spectrum(frequencies, dt, start, stop)[:, 0]
     for first in range(start, stop, 16384):
@@ -197,7 +228,14 @@ class ConvergenceMonitor(TransientMonitor):
                 self.network_peaks.append((port, np.zeros(size)))
         self.traces = [p.voltage for p in ports.networks if p.output]
         self.traces.extend(p.record for p in ports.networks if p.output)
-        if probes.projection is not None:
+        self.receiver_projection = probes.projection
+        self.receiver_mask = None
+        if getattr(probes, "study_receivers", None):
+            self.receiver_mask = np.asarray([
+                probes.study_receivers.get(i, (None, True))[1]
+                for i, (_, _, fields, _) in enumerate(probes.receivers) for _ in fields
+            ], dtype=bool)
+        if probes.projection is not None and (self.receiver_mask is None or self.receiver_mask.any()):
             self.traces.append(probes.projection)
         bands = [m.frequencies for m in self.surfaces] + [p.band.dft_frequencies for p in self.modal]
         inferred = np.unique(np.concatenate(bands)) if bands else ()
@@ -269,7 +307,20 @@ class ConvergenceMonitor(TransientMonitor):
         self.history = []
         self.frequencies = monitored
 
+    def bind_histories(self, histories):
+        """Track each passive wall or dispersive block independently of field energy."""
+        self.histories = tuple(histories)
+        self.history_peaks = np.zeros(len(self.histories))
+
     def check(self, i, fields):
+        for j, state in enumerate(getattr(self, "histories", ())):
+            values = state.get() if hasattr(state, "get") else state
+            norm = np.linalg.norm(np.asarray(values, dtype=float).ravel())
+            if not np.isfinite(norm):
+                raise FloatingPointError("Nonfinite DGTD material or wall state during convergence check")
+            self.history_peaks[j] = max(self.history_peaks[j], norm)
+            if norm > np.sqrt(self.spec.energy_tolerance) * self.history_peaks[j]:
+                self.eligible = max(self.eligible, i * self.dt)
         # Individual pole currents can cancel at the port while energy remains
         # in the network. Check the small state vectors only at checkpoints.
         for port, peak in self.network_peaks:
@@ -318,24 +369,14 @@ class ConvergenceMonitor(TransientMonitor):
         for i, projection in enumerate(self.traces):
             key = ("trace", i)
             block = projection.spectrum(self.trace_frequencies, self.dt, self.start, stop)
+            if projection is self.receiver_projection and self.receiver_mask is not None:
+                block = block[:, self.receiver_mask]
             self.accumulated[key] = self.accumulated.get(key, 0) + block
             yield key, self.accumulated[key][..., None]
         if self.lumped:
             for i, port in enumerate(self.lumped):
                 key = ("terminal", i)
-                history = port.projection.history
-                if hasattr(history, "gpudata") or hasattr(history, "trace_dft"):
-                    block = terminal_spectrum(port, self.trace_frequencies, self.dt, self.start, stop)
-                else:
-                    t = np.arange(self.start, stop) * self.dt
-                    phase = self.dt * np.exp(-2j * np.pi * self.trace_frequencies[:, None] * t)
-                    voltage = port.projection.read(self.start, stop)[0]
-                    if port.R:
-                        drive = np.array([port.voltage(ti) for ti in t])
-                        current = port.terminal_current(drive, voltage)
-                    else:
-                        current = port.constraint_current(self.start, stop)
-                    block = phase @ np.column_stack((voltage, current))
+                block = terminal_spectrum(port, self.trace_frequencies, self.dt, self.start, stop)
                 self.accumulated[key] = self.accumulated.get(key, 0) + block
                 yield key, self.accumulated[key][..., None]
         for i, surface in enumerate(self.surfaces):

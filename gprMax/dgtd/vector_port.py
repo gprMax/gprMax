@@ -8,7 +8,7 @@ from scipy import linalg, sparse
 from gprMax.eigenmode_config import EigenmodeTrackingConfig
 
 from .geometry import face_lifts, geometry_basis
-from .modal_drives import base_samples
+from .modal_drives import launch_samples, study_bank
 from .modal_drives import drive_signals as _drive_signals
 from .modal_refinement import ModalBank
 from .native_pml import NativePML
@@ -493,13 +493,14 @@ class VectorPort:
                     )
                 launches.append((side, lk, lf, evaluate))
                 self.elements = np.union1d(self.elements, lk)
-        if self.drives:
-            samples = base_samples(self.drives, band, dt, iterations, waveforms)
+        samples = launch_samples(self.drives, band, dt, iterations, waveforms, fields_only=fields_only)
         freq = np.asarray(band.dft_frequencies)
-        config = EigenmodeTrackingConfig.from_value(p.get("tracking_config"))
+        settings = p.get("tracking_config")
+        if self.element_order == 1 and not isinstance(settings, EigenmodeTrackingConfig):
+            # Preserve the P1 default only when the caller omitted cluster_gap.
+            settings = {"cluster_gap": 1e-3, **(settings or {})}
+        config = EigenmodeTrackingConfig.from_value(settings)
         gap = config.cluster_gap
-        if self.element_order == 1 and gap == EigenmodeTrackingConfig().cluster_gap:
-            gap = 1e-3
         selection = np.array(self.indices) - 1
         ntrack = self.indices[-1]
         count = min(ntrack + config.extra_candidates, len(fem.free) - 1)
@@ -547,8 +548,12 @@ class VectorPort:
             frame.electric_dofs *= phase[None, :]
             return frame
 
-        self.bank = ModalBank(fem, p, band, selection, count, align, len(checks))
-        self.bank.check_drives(self.drives, band)
+        self.bank = study_bank(
+            band, op, self.number, self.element_order,
+            lambda: ModalBank(fem, dict(p, tracking_config=config), band, selection, count, align, len(checks)),
+        )
+        if samples is not None:
+            self.bank.check_drives(self.drives, band)
         self.tracking_frequencies = self.bank.frequencies
         for hz, frame in self.bank.frames.items():
             if checks:
@@ -627,6 +632,8 @@ class VectorPort:
                         rows.append(
                             _row(nodes[:, :, None] + offset + axes, mass @ weights, state.size)
                         )
+            if self.bank.constant and hz != self.bank.launch_frequencies[0]:
+                continue
             for drive in self.drives:
                 m = drive.mode - 1
                 if frame.propagating[m]:
@@ -662,7 +669,7 @@ class VectorPort:
                 self.plot_samples = samples
             if len(self.drives) > 1:
                 self.drive_profiles = samples, coeff
-            signals = _drive_signals(samples, dt, self.tracking_frequencies, coeff, self.drives)
+            signals = _drive_signals(samples, dt, self.bank.launch_frequencies, coeff, self.drives)
             for row, drive_samples in zip(basis, signals):
                 self.lifts.append((_lift(backend, rhs, row), drive_samples))
 

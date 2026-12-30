@@ -760,6 +760,31 @@ def _physical_enclosure(solver):
     return bool(physical("pmc_a_mask")[0] and physical("pmc_a_mask")[-1])
 
 
+def matched_beta_drift(reference, trial, k0):
+    """Smallest worst relative error over one-to-one complex root matches."""
+    a, b = np.asarray(reference), np.asarray(trial)
+    if a.shape != b.shape or not a.size:
+        return np.inf
+    cost = abs(a[:, None] - b) / np.maximum(abs(a[:, None]), k0)
+    if not np.isfinite(cost).all():
+        return np.inf
+    if a.size == 1:
+        return float(cost[0, 0])
+    # Minimising the sum of distances can sacrifice one channel. Find
+    # the smallest threshold that admits a complete matching instead.
+    thresholds = np.unique(cost)
+    left, right = 0, len(thresholds) - 1
+    while left < right:
+        mid = (left + right) // 2
+        blocked = cost > thresholds[mid]
+        rows, cols = linear_sum_assignment(blocked)
+        if blocked[rows, cols].any():
+            left = mid + 1
+        else:
+            right = mid
+    return float(thresholds[left])
+
+
 def _verification_check(
     base,
     mode,
@@ -804,9 +829,9 @@ def _verification_check(
             scored.append((float(np.min(singular) ** 2), group))
         score, selected = max(scored, key=lambda item: item[0])
     residual = max(solver_mode_residual(variant, candidate) for candidate in selected)
-    base_beta = np.mean(np.asarray(base.beta)[list(base_group)])
-    variant_beta = np.mean(np.asarray(variant.beta)[list(selected)])
-    beta_drift = float(abs(variant_beta - base_beta) / max(abs(base_beta), base.k0))
+    beta_drift = matched_beta_drift(
+        np.asarray(base.beta)[list(base_group)], np.asarray(variant.beta)[list(selected)], base.k0
+    )
     passed = bool(
         np.isfinite(residual)
         and residual <= config.residual_tolerance

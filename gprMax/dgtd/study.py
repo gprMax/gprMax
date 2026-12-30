@@ -28,21 +28,100 @@ def scaled_waveform(obj, waveform):
     return wave
 
 
-def _position(baseline, parameters, mode, key):
+def _position(baseline, parameters, mode, key, plane=0.0):
     position = np.array(parameters.get("position", baseline.point), dtype=float, copy=True)
     if position.shape != (3,):
         raise ValueError(f"Study object {key!r} needs three physical coordinates in metres")
     if mode is not None:
-        axis = mode.invariant_axis
-        if np.isposinf(position[axis]):
-            position[axis] = 0.0
-        if "position" in parameters:
-            original = baseline.point[axis]
-            if position[axis] != (0.0 if np.isposinf(original) else original):
-                raise ValueError(f"Study object {key!r} cannot move along the invariant axis")
+        from .monitors2d import planar_point
+
+        position = planar_point(position, mode.invariant_axis, plane)
     if not np.isfinite(position).all():
         raise ValueError(f"Study object {key!r} needs finite physical coordinates")
     return tuple(map(float, position))
+
+
+def plan_objects(objects, medium, spec, index):
+    """Bind physical locations before allocating degrees and local time tiers.
+
+    The solver uses one fixed hp space for all cases. Include the union of
+    source sites and recorded receiver sites in that allocation, while each
+    actual field solve keeps only its own objects.
+    """
+    from gprMax.user_objects.cmds_multiuse import HertzianDipole, MagneticDipole, Rx
+
+    study = medium.study
+    if study is None or study.type not in ("gpr", "port"):
+        return objects
+    plane = medium.study_plane = spec.bounds[0][spec.mode.invariant_axis] if spec.mode else 0.0
+    states = {s.object: s.parameters for s in study.cases[index].states}
+    result = []
+    for item in objects:
+        key = getattr(item, "_study_id", None)
+        if key not in study.registry or not isinstance(item, (Rx, HertzianDipole, MagneticDipole)):
+            result.append(item)
+            continue
+        obj = copy(item)
+        baseline = study.registry[key]
+        obj.point = _position(baseline, states.get(key, {}), spec.mode, key, plane)
+        obj.kwargs = dict(item.kwargs, p1=obj.point)
+        if spec.hp_refinement is not None:
+            if key not in study._planned_points:
+                points = set()
+                for case in study.cases:
+                    parameters = next((s.parameters for s in case.states if s.object == key), {})
+                    if isinstance(obj, Rx) and not parameters.get("record", True):
+                        continue
+                    point = _position(baseline, parameters, spec.mode, key, plane)
+                    points.add(point)
+                study._planned_points[key] = tuple(sorted(points))
+            obj._dgtd_hp_points = study._planned_points[key]
+        result.append(obj)
+    return result
+
+
+def hp_objects(objects):
+    """Expand only the geometry seen by the hp work and observation models."""
+    for obj in objects:
+        points = getattr(obj, "_dgtd_hp_points", None)
+        if points is None:
+            yield obj
+        else:
+            for point in points:
+                item = copy(obj)
+                item.point = point
+                yield item
+
+
+def pilot_case(objects, medium, mode):
+    """Use the same representative excitation even when resuming at a later case."""
+    study = medium.study
+    if study is None:
+        return objects
+    if study.type == "eigenmode":
+        from gprMax.user_objects.cmds_multiuse import EigenmodeExcitation
+
+        port, channel = min(study._case_channels)
+        result = []
+        for obj in objects:
+            if isinstance(obj, EigenmodeExcitation):
+                obj = EigenmodeExcitation(**dict(obj.kwargs, port=port, mode=channel))
+                obj._reusable_study = True
+            result.append(obj)
+        return result
+
+    # Prefer a nonzero scheduled drive and use the case ID to break ties.
+    def priority(i):
+        case = study.cases[i]
+        active = any(
+            "waveform_id" in study.registry[s.object].kwargs
+            and s.parameters.get("active", True) and s.parameters.get("scale", 1.0)
+            for s in case.states
+        )
+        return not active, case.id
+
+    case = min(range(len(study.cases)), key=priority)
+    return case_objects(objects, medium, mode, case)
 
 
 def _drive(obj, parameters, active, medium, key, *, source_scale):
@@ -103,7 +182,7 @@ def case_objects(objects, medium, mode, index):
         if getattr(obj, "gap", None) is not None:
             record["gap"] = obj.gap
         elif hasattr(obj, "point"):
-            obj.point = _position(baseline, parameters, mode, key)
+            obj.point = _position(baseline, parameters, mode, key, getattr(medium, "study_plane", 0.0))
             obj.kwargs["p1"] = record["position"] = obj.point
             if getattr(obj, "p2", None) is not None:
                 record["p2"] = obj.p2

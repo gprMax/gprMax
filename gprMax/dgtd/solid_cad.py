@@ -85,12 +85,30 @@ def step_module(name="step_cad"):
     return module
 
 
+def check_intersections(model, ancestry, declared, dimension):
+    """Require a positive volume, area or sheet intersection after clipping."""
+    inside = set(ancestry[0])
+    faces = None
+    for i, (kind, dim) in declared.items():
+        if dim == dimension:
+            support = inside
+        else:
+            if faces is None:
+                faces = set(model.getBoundary(list(inside), combined=False, oriented=False))
+                for entity in inside:
+                    faces.update(model.mesh.getEmbedded(*entity))
+            support = faces
+        if support.isdisjoint(ancestry[i]):
+            raise ValueError(f"DGTD {kind} has no intersection with the domain")
+
+
 def build(gmsh, bounds, solids, planes, outer, impedance_walls=(), step=None):
     occ = gmsh.model.occ
     lo, hi = np.asarray(bounds, dtype=float)
     box = occ.addBox(*lo, *(hi - lo))
     labels = ["free_space"]
     tools = []
+    declared = {}
     for kind, p in solids:
         start = np.asarray(p["p1"], dtype=float) if "p1" in p else None
         dim = 3
@@ -136,6 +154,8 @@ def build(gmsh, bounds, solids, planes, outer, impedance_walls=(), step=None):
                 dim = 3
         else:
             raise ValueError(f"Unsupported DG solid {kind}")
+        if kind != "Water":
+            declared[len(labels)] = (kind, dim)
         tools.append((dim, tag))
         labels.append("pec" if kind == "ThinWire" else p["material_id"])
     wall_names = {"pec", "pmc", *impedance_walls}
@@ -162,6 +182,7 @@ def build(gmsh, bounds, solids, planes, outer, impedance_walls=(), step=None):
             if dim == 3:
                 media[tag] = label
     occ.synchronize()
+    check_intersections(gmsh.model, ancestry, declared, 3)
     walls = {}
     for tag, name in media.items():
         if name in wall_names:

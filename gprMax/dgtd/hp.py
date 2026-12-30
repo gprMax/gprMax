@@ -229,7 +229,9 @@ def configure(op, objects, pml_elements=(), *, protected=(), pilot=None, pml=Non
     if policy is None:
         return None
     from .hp_selection import recommend
+    from .study import hp_objects
 
+    objects = list(hp_objects(objects))
     mask, fast, points = _pin(op, objects, pml_elements, protected)
     if policy.protect is not None:
         extra = np.asarray(policy.protect(_centers(op)))

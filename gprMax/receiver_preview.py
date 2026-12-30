@@ -36,11 +36,25 @@ def _yee_axis(lo, hi, requested, cell):
     return count, first, last, pitch, rounded
 
 
-def _dg_axis(lo, hi, step, i, key):
+def dg_intervals(lo, hi, step):
+    """Count complete intervals and snap roundoff-scale endpoint differences."""
+    ratio = (hi - lo) / step
+    nearest = round(ratio)
+    # A user may supply a float32 pitch and double-precision corners.
+    # Limit the tolerance in pitch units even for very large grids.
+    tolerance = min(1e-3, 2 * np.finfo(np.float32).eps * max(1, ratio))
+    if nearest > 0 and abs(ratio - nearest) <= tolerance:
+        return nearest, (hi - lo) / nearest
+    return math.floor(ratio), step
+
+
+def dg_axis(lo, hi, step, i, key, spacing=None):
     """Match dgtd.field_monitors.array_points including its endpoint tolerance."""
     axis = "xyz"[i]
     if hi < lo:
         raise ValueError(f"DGTD {key} needs ordered bounds on {axis}, with p2[{i}] >= p1[{i}]")
+    if hi > lo and step == 0 and spacing is not None:
+        step = spacing[i]
     if step < 0 or (hi > lo and step == 0):
         raise ValueError(
             f"DGTD {key} has dl[{i}]={step:g} on {axis}. Use positive spacing in metres "
@@ -51,8 +65,8 @@ def _dg_axis(lo, hi, step, i, key):
     intervals = (hi - lo) / step
     if not math.isfinite(intervals):
         return None
-    count = 1 + math.floor(intervals + 1e-10)
-    return count, lo, lo + (count - 1) * step, step, False
+    count, pitch = dg_intervals(lo, hi, step)
+    return count + 1, lo, lo + count * pitch, pitch, False
 
 
 def note_array(report, obj, *, dg, spacing, axis, key):
@@ -82,12 +96,12 @@ def note_array(report, obj, *, dg, spacing, axis, key):
                 f"Set dl[{i}]=0 (currently {step:g} m)."
             )
         if math.isinf(lo) or math.isinf(hi):
-            if dg and (i != axis or lo == -math.inf or hi == -math.inf):
+            if dg and i != axis:
                 raise ValueError(
                     f"DGTD {key} needs finite bounds on {'xyz'[i]}. "
                     "Use inf only on the invariant axis of a 2D domain."
                 )
-            if i == axis and lo == hi == math.inf:
+            if i == axis and math.isinf(lo) and math.isinf(hi):
                 # A DG domain may use a nonzero origin. Only the mesh owns
                 # its invariant coordinate. Yee uses layer 0 in TM, 1 in TE.
                 if dg:
@@ -101,7 +115,7 @@ def note_array(report, obj, *, dg, spacing, axis, key):
                     hi = settings["Grid cells"][i] * spacing[i]
             else:
                 return defer()
-        row = _dg_axis(lo, hi, step, i, key) if dg else _yee_axis(lo, hi, step, spacing[i])
+        row = dg_axis(lo, hi, step, i, key, spacing) if dg else _yee_axis(lo, hi, step, spacing[i])
         if row is None:
             return defer()
         rows.append(row)

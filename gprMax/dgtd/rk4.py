@@ -36,16 +36,18 @@ class RK4Stepper:
         *,
         dynamic_wall,
         pml=None,
+        dipoles=(),
     ):
         self.maxwell = maxwell
         self.field_update = field_update
         self.ports = ports
         self.incident = incident
+        self.dipoles = dipoles
         self.bulk = bulk
         self.dynamic_wall = dynamic_wall
         self.pml = pml
 
-    def rhs(self, time, stage=0, a=0.0, b=0.0, dt=0.0):
+    def rhs(self, time, stage=0, a=0.0, b=0.0, dt=0.0, *, interval=None):
         """A zero-duration stage also supplies the final constrained port current."""
         if self.ports is not None:
             self.ports.pre_stage(time)
@@ -59,12 +61,14 @@ class RK4Stepper:
             self.bulk.stage(a, b, dt)
         for wave in self.incident:
             wave.stage(time)
+        for dipole in self.dipoles:
+            dipole.rk_stage(time, interval)
         if self.ports is not None:
-            self.ports.stage(time, a, b, dt)
+            self.ports.stage(time, a, b, dt, interval=interval)
 
     def step(self, time, dt):
         for stage, (a, b, c) in enumerate(zip(RK_A, RK_B, RK_C)):
-            self.rhs(time + c * dt, stage, a, b, dt)
+            self.rhs(time + c * dt, stage, a, b, dt, interval=time)
             self.field_update(a, b, dt)
         if self.dynamic_wall:
             self.maxwell(len(RK_C))

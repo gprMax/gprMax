@@ -29,6 +29,23 @@ from scipy.special import erf
 logger = logging.getLogger(__name__)
 
 
+def modal_index(value, name):
+    """Require a one-based integer before conversion, including JSON and NumPy values."""
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)) or value < 1:
+        raise ValueError(f"Eigenmode {name} must be a positive integer.")
+    return int(value)
+
+
+def mode_indices(modes):
+    """Expand a scalar count or validate a sequence of one-based mode IDs."""
+    if np.isscalar(modes):
+        return tuple(range(1, modal_index(modes, "mode count") + 1))
+    indices = tuple(modal_index(v, "mode") for v in modes)
+    if not indices or tuple(sorted(set(indices))) != indices:
+        raise ValueError("Eigenmode modes must be unique and strictly increasing.")
+    return indices
+
+
 @dataclass(frozen=True)
 class EigenmodeTrackingConfig:
     """Numerical controls for automatic eigenmode tracking."""
@@ -108,6 +125,10 @@ def sampled_waveform_spectrum(waveform, dt: float, sample_count: int):
     return samples, frequencies, spectrum
 
 
+class InsufficientDriveWindow(ValueError):
+    """The requested record cannot yet represent the modal excitation."""
+
+
 class EigenmodeBandpassWaveform:
     """Finite band-pass pulse with Gaussian-smoothed asymmetric edges."""
 
@@ -140,7 +161,7 @@ class EigenmodeBandpassWaveform:
         padded_count = _padded_sample_count(self.sample_count)
         frequencies = np.fft.rfftfreq(padded_count, d=self.dt)
         if frequencies.size < 3:
-            raise ValueError('The time window is too short to construct an eigenmode bandpass waveform.')
+            raise InsufficientDriveWindow('The time window is too short to construct an eigenmode bandpass waveform.')
         nyquist = frequencies[-1]
         if fmax >= nyquist:
             raise ValueError(
@@ -150,7 +171,7 @@ class EigenmodeBandpassWaveform:
 
         passband = (frequencies >= fmin) & (frequencies <= fmax)
         if not np.any(passband):
-            raise ValueError(
+            raise InsufficientDriveWindow(
                 f'The time window is too short to sample eigenmode band {band_id!r}. '
                 'Increase the time window.'
             )
@@ -218,7 +239,7 @@ class EigenmodeBandpassWaveform:
         )
         half_width_samples = int(np.max(circular_offsets, initial=0))
         if 2 * half_width_samples + 1 > self.sample_count:
-            raise ValueError(
+            raise InsufficientDriveWindow(
                 f'The time window is too short to contain the automatic waveform '
                 f'for eigenmode band {band_id!r}. Increase the time window or widen '
                 'the frequency band.'

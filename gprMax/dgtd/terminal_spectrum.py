@@ -10,9 +10,19 @@ from gprMax.ports import (
 )
 
 
+def applied_terminal_spectra(voltage, instantaneous, applied, resistance, *, matched, frill):
+    """Form power waves from the actual drive, preserving measured voltage response."""
+    incident = applied if matched else applied / 2
+    if frill:
+        # The reported frill voltage includes twice the prescribed incident wave.
+        voltage = voltage + 2 * (applied - instantaneous)
+    return voltage, (2 * incident - voltage) / resistance, incident
+
+
 def terminal_spectrum(
     op, voltage, current, dt, reference, limit, *, samples=None, current_offset=0.0,
-    network=False, driven=True,
+    network=False, driven=True, incident_voltage=None, applied_voltage=None,
+    applied_dt=None, matched=False, frill=False,
 ):
     """Current enters the EM domain. Apply its actual sampling time before forming waves."""
     count = samples or len(voltage)
@@ -26,7 +36,24 @@ def terminal_spectrum(
     v, i = (dt * np.fft.rfft(x, n=count)[keep] for x in (voltage, current))
     if current_offset:
         i *= np.exp(-2j * np.pi * f * current_offset)
-    inc, ref = (v + reference * i) / 2, (v - reference * i) / 2
+    if applied_voltage is not None:
+        # Keep exactly the output bins, including zero-padding for a stopped study.
+        # The applied history ends at the last observed sample, with no extra step.
+        ticks = round(dt / applied_dt)
+        applied = applied_dt * np.fft.rfft(applied_voltage, n=ticks * count)[:len(f)]
+        applied *= np.exp(-1j * np.pi * f * applied_dt)
+        instantaneous = dt * np.fft.rfft(incident_voltage, n=count)[keep] if frill else None
+        v, i, inc = applied_terminal_spectra(
+            v, instantaneous, applied, reference, matched=matched, frill=frill
+        )
+        ref = v - inc
+    elif incident_voltage is None:
+        inc, ref = (v + reference * i) / 2, (v - reference * i) / 2
+    else:
+        # A matched source specifies the incident wave exactly. Subtracting
+        # two response spectra can manufacture a drive from roundoff.
+        inc = dt * np.fft.rfft(incident_voltage, n=count)[keep]
+        ref = v - inc
     peak = abs(inc).max(initial=0)
     db = np.full_like(f, -np.inf)
     nonzero = abs(inc) > 0
@@ -52,4 +79,10 @@ def terminal_spectrum(
         IndependentFrequencyResolution=1 / (len(voltage) * dt), Window="rectangular",
         SampleInterval=dt, CurrentTimeSampleOffset=current_offset,
     )
+    if applied_voltage is not None:
+        metadata.update(
+            GeneratorSpectrumSampling="interval_mean",
+            GeneratorSampleInterval=applied_dt,
+            GeneratorTimeSampleOffset=applied_dt / 2,
+        )
     return v, i, inc, ref, result, metadata

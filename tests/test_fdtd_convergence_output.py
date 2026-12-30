@@ -88,7 +88,19 @@ def test_voltage_port_uses_only_completed_samples(
                 # This also checks every per-frequency mask and both current/voltage clocks.
                 for group in ("ports/feed", "srcs/src1/excitation", *(("rxs/rx1",) if receiver else ())):
                     for key in fixed[group]:
-                        np.testing.assert_array_equal(early[group][key][:], fixed[group][key][:])
+                        actual, reference = early[group][key][:], fixed[group][key][:]
+                        if resistance and group == "srcs/src1/excitation" and key == "samples":
+                            # The early run consumes the last half-step within
+                            # its requested window. The shorter fixed window
+                            # ends at E(N-1), before that generator sample.
+                            t_last = (count - 0.5) * fixed.attrs["dt"]
+                            assert fixed[group].attrs["SourceStopTime"] < t_last
+                            assert early[group].attrs["SourceStopTime"] > t_last
+                            assert reference[-1] == 0
+                            np.testing.assert_array_equal(actual, feed._monitor.source.waveformvalues_halfdt[:count])
+                            np.testing.assert_array_equal(actual[:-1], reference[:-1])
+                        else:
+                            np.testing.assert_array_equal(actual, reference)
 
 
 def test_unfinished_voltage_transient_keeps_full_window(tmp_path):

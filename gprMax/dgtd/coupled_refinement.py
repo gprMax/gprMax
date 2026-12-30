@@ -112,12 +112,14 @@ def _advance(model, scene, active):
         if key not in active:
             continue
         policy = active[key].policy
-        steps = refinement.pilot_steps(policy, objects, bounds, grid.dt, grid.iterations)
         op = owner.dgtd_geometry.op
+        steps = refinement.pilot_steps(
+            policy, objects, bounds, grid.dt, grid.iterations, op=op, medium=grid
+        )
         if owner.dgtd.mode is None:
-            pilot = refinement.Pilot(policy, op, steps, grid.dt)
+            pilot = refinement.Pilot(policy, op, steps, grid.dt, objects=objects)
         else:
-            pilot = Pilot2D(op, policy, steps=steps)
+            pilot = Pilot2D(op, policy, steps=steps, dt=grid.dt, objects=objects)
         owner.dgtd_pilot = pilots[key] = pilot
 
     duration = max(pilot.steps for pilot in pilots.values())

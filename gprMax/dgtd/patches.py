@@ -15,22 +15,25 @@ def region_inputs(scene):
 
     regions = scene.resolve_dgtd_regions()
     host = (*scene.grid_objects, *scene.output_objects)
-    # A waveform added to a DGTD subgrid is built on the host. Use it to size a
-    # sibling only if the sibling has no design band of its own.
+    # Waveforms are global even when declared on a sibling. Keep each
+    # region's own band and all drives it references, in either declaration order.
     waves = ()
     if len(regions) > 1:
         waves = tuple(
             obj for region in regions for obj in region.children if isinstance(obj, Waveform)
         )
     for region in regions:
-        if (
-            waves
-            and region.mesh.max_frequency is None
-            and _frequency((*host, *region.children), region.solver.convergence) is None
-        ):
-            yield region, (*host, *waves)
-        else:
+        if not waves or region.mesh.max_frequency is not None:
             yield region, host
+            continue
+        local = (*host, *region.children)
+        referenced = {
+            obj.kwargs["waveform_id"] for obj in local if "waveform_id" in getattr(obj, "kwargs", {})
+        }
+        shared = tuple(w for w in waves if w.kwargs.get("id") in referenced and w not in region.children)
+        if _frequency((*local, *shared), region.solver.convergence) is None:
+            shared = waves  # A passive patch can infer the band of a remote transmitter.
+        yield region, (*host, *shared)
 
 
 def _validate_mode_filenames(host_outputs, regions):

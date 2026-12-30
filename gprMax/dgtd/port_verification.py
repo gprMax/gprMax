@@ -11,7 +11,7 @@ import numpy as np
 from scipy.constants import c
 from scipy.optimize import linear_sum_assignment
 
-from gprMax.eigenmode_tracking import field_products
+from gprMax.eigenmode_tracking import _persistent_groups, field_products, matched_beta_drift
 
 from .line_modes import LineApertureFEM
 from .modal_refinement import tracking_vectors
@@ -36,7 +36,27 @@ def _features(frame, lift, rows, mass):
         return mass @ field
 
     e, h = frame.physical_fields()
+    # beta labels the native roots. Undo any physical channel rotation
+    # before normalising individual columns or comparing propagation.
+    if getattr(frame, "groups", ()) and getattr(frame, "transform", None) is not None:
+        inverse = np.linalg.inv(frame.transform)
+        e, h = (np.einsum("i...,ij->j...", field, inverse) for field in (e, h))
     return tracking_vectors(weighted(e), weighted(h))
+
+
+def _compare_block(a, b, original, trial, k0):
+    """Compare both the physical subspace and its propagation operator."""
+    if np.linalg.matrix_rank(a) < len(original) or np.linalg.matrix_rank(b) < len(original):
+        return 0.0, np.inf
+    qa, ra = np.linalg.qr(a)
+    qb, rb = np.linalg.qr(b)
+    u, singular, vh = np.linalg.svd(qa.conj().T @ qb)
+    align = u @ vh
+    base_operator = (ra * original) @ np.linalg.inv(ra)
+    test_operator = (rb * trial) @ np.linalg.inv(rb)
+    delta = base_operator - align @ test_operator @ align.conj().T
+    operator_drift = np.linalg.norm(delta, ord=2) / max(k0, max(abs(original)))
+    return singular.min() ** 2, max(matched_beta_drift(original, trial, k0), operator_drift)
 
 
 def _edge_fraction(frame, mass, edge):
@@ -69,19 +89,32 @@ class VerificationMesh:
         a = _features(base, self.lift, None, root)
         b = _features(trial, None, self.crop, root)
         scores = abs(field_products(a, b, mode_solver)) ** 2
-        idx, other = linear_sum_assignment(-scores)
-        overlap = scores[idx, other]
+        idx, matched = linear_sum_assignment(-scores)
+        other = np.zeros(a.shape[1], dtype=int)
+        other[idx] = matched
+        available = np.zeros(len(other), dtype=bool)
+        available[idx] = True
+        overlap = np.zeros(len(other))
+        overlap[idx] = scores[idx, matched]
         beta = trial.beta[other]
         k0 = 2 * np.pi * base.frequency / c
         drift = abs(base.beta - beta) / np.maximum(abs(base.beta), k0)
+        drift[~available] = np.inf
         # A repeated root can rotate freely under refinement. Compare its whole
         # span, using the smallest squared cosine of the principal angles.
-        for group in getattr(base, "groups", ()):
+        groups = getattr(base, "groups", ())
+        if groups:
+            clusters = _persistent_groups(trial.beta / k0, config.cluster_gap)
+        for group in groups:
             ids = np.asarray(group)
-            qa, qb = (np.linalg.qr(v)[0] for v in (a[:, ids], b[:, other[ids]]))
-            overlap[ids] = np.linalg.svd(qa.conj().T @ qb, compute_uv=False).min() ** 2
-            reference = np.mean(base.beta[ids])
-            drift[ids] = abs(reference - np.mean(beta[ids])) / max(abs(reference), k0)
+            members = other[ids]
+            if not available[ids].all():
+                available[ids] = False
+                continue
+            overlap[ids], drift[ids] = _compare_block(
+                a[:, ids], b[:, members], base.beta[ids], beta[ids], k0
+            )
+            available[ids] = any(set(block) == set(members) for block in clusters)
         edge = np.zeros_like(drift)
         if self.edge is not None:
             edge = _edge_fraction(trial, self.fem.mass, self.edge)[other]
@@ -91,7 +124,8 @@ class VerificationMesh:
             "edge_fraction": edge,
             "residual": trial.residual[other],
             "passed": (
-                (drift <= config.beta_drift_tolerance)
+                available
+                & (drift <= config.beta_drift_tolerance)
                 & (overlap >= config.verification_overlap)
                 & (edge <= config.edge_fraction_max)
                 & (trial.residual[other] <= config.residual_tolerance)

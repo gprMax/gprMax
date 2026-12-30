@@ -1,6 +1,6 @@
 """Physical-coordinate field probes and cell-centred snapshots on tetrahedra."""
 
-from numbers import Integral
+import logging
 from pathlib import Path
 
 import h5py
@@ -8,6 +8,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from gprMax._version import __version__
+from gprMax.receiver_preview import dg_axis, dg_intervals
 from gprMax.user_objects.cmds_multiuse import Rx, RxArray
 from gprMax.user_objects.cmds_output import DGTDVolumeDFT, Snapshot
 from gprMax.vtkhdf_filehandlers.vtk_image_data import VtkImageData
@@ -17,21 +18,26 @@ from .geometry import control_points, reference_points
 from .native_ports import _Projection, _row
 from .volume_dft import VolumeDFT
 
+logger = logging.getLogger(__name__)
+
 COMPONENTS = ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz")
 
 
 class FieldLocator:
     """Find one or all containing tetrahedra at a shared trace."""
 
-    def __init__(self, op):
+    def __init__(self, op, elements=None):
         self.op = op
+        self.elements = elements
         # A curved edge can leave both the corner hull and the hull of its
         # interpolation nodes. The Bernstein hull bounds the map.
         xyz = control_points(op, slice(op.physical_count))
+        self.lower, self.upper = xyz.min(axis=1), xyz.max(axis=1)
+        if elements is not None:
+            xyz = xyz[elements]
         centres = xyz.mean(axis=1)
         self.tree = cKDTree(centres)
         self.radius = np.linalg.norm(xyz - centres[:, None], axis=2).max() * (1 + 1e-10)
-        self.lower, self.upper = xyz.min(axis=1), xyz.max(axis=1)
 
     def locate(self, points):
         cells, bary = self.coordinates(points)
@@ -44,6 +50,8 @@ class FieldLocator:
         if not idx.size:
             return idx, idx, np.empty((0, 4))
         candidates = np.concatenate(near).astype(np.intp, copy=False)
+        if self.elements is not None:
+            candidates = self.elements[candidates]
         keep = np.all(
             (block[idx] >= self.lower[candidates] - 1e-10 * self.radius)
             & (block[idx] <= self.upper[candidates] + 1e-10 * self.radius),
@@ -77,12 +85,21 @@ class FieldLocator:
         self._validate(points)
         cells = np.full(len(points), -1)
         bary = np.zeros((len(points), 4))
-        for first in range(0, len(points), 512):
-            idx, candidates, coords = self.containing(points[first : first + 512])
+        first = 0
+        while first < len(points):
+            block = points[first:first + 512]
+            if self.tree.n > 128:
+                # One large simplex may give a search radius containing a
+                # dense patch. Bound candidate storage before making lists.
+                counts = self.tree.query_ball_point(block, self.radius, return_length=True)
+                limit = np.searchsorted(np.cumsum(counts), 65536, side="right")
+                block = block[:max(1, limit)]
+            idx, candidates, coords = self.containing(block)
             # KD-tree candidates are sorted, so shared traces have a consistent owner.
             rows, hits = np.unique(idx, return_index=True)
             cells[first + rows] = candidates[hits]
             bary[first + rows] = coords[hits]
+            first += len(block)
         return cells, bary
 
     def receiver_weights(self, points, pml_cells):
@@ -127,13 +144,45 @@ def components(outputs, *, receiver=False):
 
 def array_points(obj):
     lo, hi, step = np.asarray((obj.lower_point, obj.upper_point, obj.dl), dtype=float)
-    if not np.isfinite([lo, hi, step]).all() or np.any(hi < lo) or np.any(step < 0) or np.any((hi > lo) & (step == 0)):
+    if not np.isfinite([lo, hi, step]).all() or np.any(hi < lo) or np.any(step < 0):
         raise ValueError("DG RxArray requires ordered bounds and positive spacing on each sampled axis")
-    axes = [
-        np.array([a]) if a == b else a + d * np.arange(int(np.floor((b - a) / d + 1e-10)) + 1)
-        for a, b, d in zip(lo, hi, step)
-    ]
+    axes = []
+    spacing = getattr(obj, "_dgtd_reference_spacing", None)
+    for i, (a, b, d) in enumerate(zip(lo, hi, step)):
+        axis = dg_axis(a, b, d, i, "RxArray", spacing)
+        if axis is None:
+            raise ValueError("DG RxArray spacing requires a finite number of intervals")
+        count, _, _, pitch, _ = axis
+        axes.append(a + pitch * np.arange(count))
     return np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
+
+
+def write_receiver_header(root, receivers, study):
+    from gprMax.fields_outputs import write_receiver_layout
+
+    root.attrs["nrx"] = len(receivers)
+    definitions = [
+        (row[1], sorted(row[2]), study[i][0] if i in study else None)
+        for i, row in enumerate(receivers)
+    ]
+    write_receiver_layout(root, definitions)
+
+
+def receiver_group(root, number, point, name, policy, in_pml):
+    group = root.create_group(f"rxs/rx{number}")
+    group.attrs.update(
+        Position=point, Name=f"Rx{number}" if name is None else name, BuildIndex=number - 1,
+        NameKind="generated" if name is None else "user", ReceiverTrace=policy, InPML=in_pml,
+    )
+    return group
+
+
+def warn_pml(count):
+    if count:
+        logger.warning(
+            "%d DGTD receivers sample PML elements. Check InPML before interpreting field values.",
+            count,
+        )
 
 
 class FieldMonitors:
@@ -145,6 +194,7 @@ class FieldMonitors:
         self.dt = dt
         self.receivers = []
         self.study_receivers = {}
+        self.pml_receivers = set()
         self.current_loops = {}
         self.current_centers = {}
         self.snapshots = {}
@@ -180,6 +230,8 @@ class FieldMonitors:
             for point, cell, w in locator.receiver_weights(points, pml_cells):
                 offsets = 6 * (cell * op.n + np.arange(op.n))
                 self.receivers.append((point, getattr(obj, "id", None), fields, len(rows)))
+                if pml_cells is not None and pml_cells[cell].any():
+                    self.pml_receivers.add(len(self.receivers))
                 for f in fields:
                     if f in CURRENTS:
                         self.current_loops[len(self.receivers)] = lengths
@@ -188,6 +240,7 @@ class FieldMonitors:
                         rows.append(current_row(op, center, f, lengths, locator=locator, pml=pml_cells))
                     else:
                         rows.append(_row(offsets + COMPONENTS.index(f), w, op.size))
+        warn_pml(len(self.pml_receivers))
         if rows:
             if layout is not None:
                 rows = [layout.row(row) for row in rows]
@@ -205,18 +258,13 @@ class FieldMonitors:
     def write(self, root, count=None):
         for i, volume in enumerate(self.volumes, 1):
             volume.write(root.create_group(f"volume_dft/volume{i}"), COMPONENTS)
-        root.attrs["nrx"] = len(self.receivers)
-        root.attrs["ReceiverOrder"] = "construction"
+        from gprMax.fields_outputs import write_receiver_quantity
+
+        write_receiver_header(root, self.receivers, self.study_receivers)
         if self.projection:
             data = self.projection.read(stop=count)
             for i, (point, name, fields, start) in enumerate(self.receivers, 1):
-                group = root.create_group(f"rxs/rx{i}")
-                group.attrs.update(
-                    Position=point,
-                    Name=name or f"Rx{i}",
-                    BuildIndex=i - 1,
-                    ReceiverTrace=self.receiver_trace,
-                )
+                group = receiver_group(root, i, point, name, self.receiver_trace, i in self.pml_receivers)
                 if i in self.current_loops:
                     group.attrs["CurrentLoopWidths_m"] = self.current_loops[i]
                 if i - 1 in self.study_receivers:
@@ -226,27 +274,21 @@ class FieldMonitors:
                         continue
                 for j, field in enumerate(fields):
                     ds = group.create_dataset(field, data=data[start + j])
-                    ds.attrs.update(SampleInterval=self.dt, TimeSampleOffset=0.0, Quantity=field)
+                    write_receiver_quantity(ds, field, self.dt, 0.0)
                     if field in CURRENTS:
-                        ds.attrs["Units"] = "A"
                         ds.attrs["CurrentLoopCenter_m"] = self.current_centers[i, field]
 
 
 class FieldSnapshot:
     def __init__(self, obj, locator, dt, steps, directory):
-        self.index = obj.requested_iterations
-        if self.index is None and obj.time is not None and np.isfinite(obj.time) and obj.time >= 0:
-            from gprMax.utilities.utilities import round_int
-
-            self.index = round_int(obj.time / dt)
-        if isinstance(self.index, bool) or not isinstance(self.index, Integral) or not 0 <= self.index < steps:
-            raise ValueError("Snapshot requires a valid time or zero-based iteration")
+        self.index = obj.resolve_iteration(dt, steps)
         self.time = self.index * dt
         self.fields = components(obj.outputs)
         lo, hi, dl = np.asarray((obj.lower_bound, obj.upper_bound, obj.dl), dtype=float)
         if not np.isfinite([lo, hi, dl]).all() or np.any(hi <= lo) or np.any(dl <= 0):
             raise ValueError("DG snapshot requires finite ordered bounds and positive spacing")
-        self.shape = tuple(np.floor((hi - lo) / dl + 1e-10).astype(int))
+        self.shape, pitch = zip(*(dg_intervals(a, b, d) for a, b, d in zip(lo, hi, dl)))
+        dl = np.asarray(pitch)
         if min(self.shape) < 1:
             raise ValueError("DG snapshot spacing must fit at least one output cell along each axis")
         self.origin, self.spacing = lo, dl
@@ -303,3 +345,4 @@ class FieldSnapshot:
                 )
                 for field in self.fields:
                     h[field] = interpolate(field)
+                    h[field].attrs["Units"] = "V/m" if field.startswith("E") else "A/m"

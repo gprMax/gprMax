@@ -390,3 +390,41 @@ def test_study_csv_rejects_partial_position_and_duplicate_object(tmp_path):
     )
     with pytest.raises(ValueError, match="more than once"):
         Study.from_csv("gpr", duplicate)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("delta", [-0.015, 0.015])
+def test_absolute_case_overrides_out_of_bounds_linear_steps(tmp_path, delta):
+    scene, src, rx = _scene()
+    scene.add(gprMax.SrcSteps(p1=(delta, 0, 0)))
+    scene.add(gprMax.RxSteps(p1=(delta, 0, 0)))
+    cases = []
+    for index, x in enumerate((0.01, 0.011)):
+        cases.append(gprMax.StudyCase(str(index), [
+            gprMax.ObjectState(src, position=(x, 0.01, 0.01)),
+            gprMax.ObjectState(rx, position=(0.015, 0.01, 0.01)),
+        ]))
+    gprMax.run(
+        scenes=[scene], outputfile=tmp_path / "scan", study=gprMax.GPRStudy(cases), i=2,
+        hide_progress_bars=True, log_level=40,
+    )
+    with h5py.File(tmp_path / "scan2.h5") as h:
+        np.testing.assert_allclose(h["rxs/rx1"].attrs["Position"], (0.015, 0.01, 0.01))
+        assert np.any(h["rxs/rx1/Ez"][:])
+
+
+@pytest.mark.parametrize("bad", [1.2, True, np.bool_(True), np.float64(1.2), 0, -1])
+@pytest.mark.parametrize("key", ["port", "mode"])
+def test_modal_channels_are_integers_before_coercion(key, bad):
+    from gprMax.studies import ArrayCodebook, ModalWeight
+
+    args = dict(port=1, mode=1)
+    args[key] = bad
+    with pytest.raises(ValueError, match="positive integer"):
+        ModalWeight(**args)
+    with pytest.raises(ValueError, match="positive integer"):
+        gprMax.EigenmodeExcitation(**args)
+    if not isinstance(bad, np.generic):
+        spec = dict(schema=ArrayCodebook.schema, states=[dict(id="demo", drives=[args])])
+        with pytest.raises(ValueError, match="positive integer"):
+            ArrayCodebook.from_json_text(json.dumps(spec))

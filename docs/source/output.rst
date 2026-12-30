@@ -93,8 +93,10 @@ precedes that update at :math:`(N-1)\Delta t`. Use ``SampleInterval`` and
 ``TimeSampleOffset`` on each receiver dataset to reconstruct its time axis.
 The receiver and scalar excitation arrays contain exactly :math:`N` samples.
 ``SourceStartTime`` and ``SourceStopTime`` describe the configured source gate,
-which can extend beyond the recorded samples. Hard voltage and network
-ports use :math:`N` samples. Resistive voltage ports use :math:`N-1` because
+which can extend beyond the recorded samples. A resistive source can
+therefore have a nonzero final half-step after early stopping. A fixed
+window ending at the last recorded electric sample cuts off this half-step.
+Hard voltage and network ports use :math:`N` samples. Resistive voltage ports use :math:`N-1` because
 they average adjacent electric samples. Each port's ``frequency`` dataset
 reflects its actual trace length.
 
@@ -290,6 +292,11 @@ The TMz and TEz cell collocation, local SAR, and absorbed power per unit
 length are compared with exact lossy-cylinder series in
 :ref:`sar-2d-cylinder-validation`.
 
+.. _sar-cube-output:
+
+Cubical SAR averaging
+~~~~~~~~~~~~~~~~~~~~~
+
 Spatial averaging is not performed by default. This keeps the application-
 neutral local quantities available without imposing a bioelectromagnetic
 1 g/10 g convention or its potentially substantial post-processing cost.
@@ -318,6 +325,19 @@ group contains ``sar``, ``status``, ``averaging_mass``,
 Status values are 0 invalid/background, 1 unused boundary, 2 covered by a
 valid centred cube, and 3 a valid centred-cube location. Orientation 7 is a
 centred cube and 1--6 identify the face-centred directions.
+
+For a standalone DGTD domain or a DGTD subgrid, each mass group also
+records the Cartesian sampling grid. ``origin`` is the lower corner in
+metres. ``spacing`` and ``grid_shape`` are in x, y, z order. The second axis
+of ``sar`` follows the rows of the group's own ``cell_indices``. These are
+zero-based Cartesian indices. The parent group's indices still identify
+tetrahedra. For a valid peak, ``peak_position`` is
+``origin + (peak_cell + 0.5) * spacing`` in metres. A missing peak has
+indices (-1, -1, -1) and NaN coordinates. ``peak_history`` is indexed by
+refinement and frequency. ``relative_change`` compares the two most recent
+peak estimates. ``mass_relative_error`` and ``power_relative_error`` compare
+the Cartesian integrals with the original DG element integrals. Check
+``converged`` at each frequency before reporting a peak.
 
 The density-, tag-, and grid-dependent averaging-cube geometry is constructed
 once for each requested mass and reused for every frequency. The compiled
@@ -390,6 +410,9 @@ one. It is optional, not a correction for an insufficiently long simulation.
 
 ``incident_power`` and ``accepted_power`` normalisation require
 ``window='rectangular'`` because the native port spectra are untapered.
+For a terminal feed the reference peak includes its stored incident
+spectrum, even for a request at a single frequency. A weak bin can
+therefore fall below ``source_floor_db`` when requested on its own.
 Other windows are rejected before time stepping. The HDF5 output records
 ``Window`` and, for ``hann_end``, ``WindowTaperFraction=0.2``. Existing full
 Hann weights and rectangular results are unchanged. This restriction and
@@ -534,10 +557,11 @@ principal datasets are:
 
 Both matrices use axis order
 ``S[frequency, output_port, input_port]``. The ``Complete`` attribute states
-whether every input-port column is present. A restarted study loads compatible
-columns from an existing aggregate file and replaces the newly evaluated
-columns; an incompatible existing file is rejected rather than mixed with new
-results.
+whether every input-port column is present. Voltage and eigenmode studies
+store a versioned ``StudyIdentity`` attribute in the aggregate. A restart
+checks it before reusing any column. If the identity is missing or differs,
+run the full study from case 1 or use a new output prefix.
+See :doc:`studies` for the compatibility checks.
 
 Every eigenmode-study case instead contains
 ``study/eigenmode_response``. ``InputPort`` and ``InputMode`` identify the
@@ -1609,10 +1633,13 @@ ranks; it does not change field normalisation or array ordering.
                     terminal_current_per_port
                     incident_power_per_port
                     accepted_power_per_port
+                    mesh_valid_per_port
+                    terminal_valid_per_port
                     incident_power
                     accepted_power
                     reflected_power
                     incident_relative_db
+                    source_valid
                     mesh_valid
                     terminal_valid
                     gain_valid
@@ -1851,10 +1878,15 @@ with the spatial step, time step, and trace length of the grid that owns it.
 ``terminal_valid`` is also the combined modal-power validity
 mask when a modal port is present. The validity datasets should always be
 applied before plotting. The default
-gain bandwidth includes frequencies whose total incident spectrum is within
-``40 dB`` of its peak and for which the mesh and port reconstruction are
-valid. Invalid derived results are stored as ``NaN`` rather than a plausible
-but ill-conditioned value.
+gain bandwidth includes frequencies where the total incident power is
+within ``40 dB`` of the reference peak and the mesh and port reconstruction
+are valid. The reference is the larger of the peak total incident power
+at the requested frequencies and the highest incident power in any
+driven terminal's stored spectrum. Passive loads supply no incident power.
+This keeps a weak frequency from setting its own reference when requested
+alone. Check ``mesh_valid_per_port`` and ``terminal_valid_per_port`` to
+identify which port limits the result. Invalid derived results are stored
+as ``NaN``.
 
 When requested, ``far_field/<output_id>/fields/rcs`` contains real, linear
 bistatic radar cross section in square metres. It is not stored in dBsm. For

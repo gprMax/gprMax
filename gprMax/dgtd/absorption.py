@@ -12,10 +12,10 @@ from gprMax.sar import (
     AbsorptionReference,
     RadiometryResult,
     SARResult,
-    SARSpatialAverageResult,
     SARSpec,
     _material_loss_conductivity,
     _warn_magnetic_absorption,
+    mass_group_label,
 )
 from gprMax.user_objects import cmds_multiuse as multi
 from gprMax.user_objects.cmds_output import SAR, Radiometry
@@ -23,6 +23,7 @@ from gprMax.user_objects.cmds_output import SAR, Radiometry
 from .geometry import map_points, mass_matrices
 from .plane_wave import PLANE_WAVES
 from .point_sources import interval_currents
+from .sar_cubes import cubical_averages
 from .selected_dft import SelectedDFT
 from .study import scaled_waveform
 
@@ -37,50 +38,6 @@ def bind_absorption(op, objects, medium, waves, integration_dt, *, pml_nodes=(),
         ElementAbsorption(op, spec, objects, medium, waves, integration_dt, pml_nodes, host, ab_startup)
         for spec in (*requests.sar_specs, *requests.radiometry_specs)
     ]
-
-
-def _mass_average(target, centers, measure, density, sar, indices):
-    """Grow a ball through element centers, fractionally weighting its last shell."""
-    from scipy.spatial import cKDTree
-
-    mass = measure * density
-    averaged = np.full_like(sar, np.nan)
-    volume = np.full(len(mass), np.nan)
-    status = np.zeros(len(mass), dtype=np.uint8)
-    peak = np.full(len(sar), np.nan)
-    location = np.full(len(sar), -1, dtype=int)
-    if mass.sum() >= target:
-        tree = cKDTree(centers)
-        for i, point in enumerate(centers):
-            count = min(16, len(mass))
-            while True:
-                distance, ids = tree.query(point, k=np.arange(1, count + 1))
-                end = np.searchsorted(np.cumsum(mass[ids]), target)
-                # Avoid splitting a shell at equal distances due to tree ordering.
-                if count == len(mass) or (end + 1 < count and distance[-1] > distance[end] * (1 + 1e-12)):
-                    break
-                count = min(2 * count, len(mass))
-            radius = distance[min(end, count - 1)]
-            shell = np.isclose(distance, radius, rtol=1e-12, atol=0)
-            inner = (distance < radius) & ~shell
-            weight = inner.astype(float)
-            weight[shell] = (target - mass[ids[inner]].sum()) / mass[ids[shell]].sum()
-            averaged[:, i] = sar[:, ids] @ (weight * mass[ids]) / target
-            volume[i] = measure[ids] @ weight
-            status[i] = 1
-        valid = np.isfinite(averaged).all(axis=1)
-        location[valid] = indices[averaged[valid].argmax(axis=1)]
-        peak[valid] = averaged[valid].max(axis=1)
-    return SARSpatialAverageResult(
-        target_mass=target,
-        sar=averaged,
-        status=status,
-        averaging_mass=np.where(status, target, np.nan),
-        averaging_volume=volume,
-        orientation=np.full(len(mass), -1, dtype=np.int8),
-        peak_sar=peak,
-        peak_cell=location,
-    )
 
 
 class ElementAbsorption(AbsorptionReference):
@@ -102,6 +59,8 @@ class ElementAbsorption(AbsorptionReference):
             waveform_ids=waveforms,
             planar=self.planar,
         )
+        if self.planar and self.averaging_masses:
+            raise ValueError("SAR spatial mass averaging requires a 3D model")
         self.cells_per_wavelength, self.limiting_material = op.bulk.wavelength_resolution(
             op, self.frequencies, return_limiting=True
         )
@@ -228,14 +187,31 @@ class ElementAbsorption(AbsorptionReference):
             return
         start = obj.kwargs.get("start") or 0.0
         stop = obj.kwargs.get("stop") or np.inf
-        if (host is not None or ab_startup is not None) and isinstance(
+        # Preserve the usual sample-time waveform for ungated RK sources.
+        # A partial gate has support between samples and needs the applied
+        # stage integral even during the first RK step.
+        gated = obj.kwargs.get("start") is not None or obj.kwargs.get("stop") is not None
+        if gated and (
+            isinstance(obj, (multi.TransmissionLine, multi.MagneticFrillSource))
+            or (isinstance(obj, multi.VoltageSource) and obj.resistance > 0)
+        ):
+            # The live terminal records the voltage actually applied at every
+            # integration step. Its output is available before absorption.write().
+            self._applied_group = {
+                "VoltageSource": "ports",
+                "TransmissionLine": "tls",
+                "MagneticFrillSource": "frills",
+            }[self._source_type]
+            return
+        if (host is not None or ab_startup is not None or gated) and isinstance(
             obj, (multi.HertzianDipole, multi.MagneticDipole)
         ):
             # Each magnetic Verlet kick lasts half the duration of an
             # electric drift. Both evaluate the impulse on the fine clock.
             magnetic_kick = host is not None and isinstance(obj, multi.MagneticDipole)
             step = integration_dt / 2 if magnetic_kick else integration_dt
-            self._interval_reference(wave, start, stop, integration_dt, step, ab_startup or 0)
+            startup = len(self.window) if host is None and ab_startup is None else ab_startup or 0
+            self._interval_reference(wave, start, stop, integration_dt, step, startup)
             return
         self._source_samples = np.array(
             [wave.calculate_value(t - start, integration_dt) if start <= t <= stop else 0.0 for t in times]
@@ -251,7 +227,7 @@ class ElementAbsorption(AbsorptionReference):
         self._source_time_offset = step / 2
         self._source_window = _window(self.window_name, 2 * intervals + 1, self.real_dtype)[1::2]
         self._source_samples = interval_currents(
-            wave, start, stop, dt, intervals, startup, planar=self.planar, step=step
+            wave, start, stop, dt, intervals, startup, step=step
         )
         if not self._source_samples.any():
             raise ValueError(
@@ -294,25 +270,40 @@ class ElementAbsorption(AbsorptionReference):
         else:
             centers = map_points(op, ids, np.full((1, 4), 0.25))[:, 0]
         self.measure, self.centers = measure, centers
-        return power / measure
+        return power / measure, E
 
     def write(self, root, count):
         if self.port_id is not None:
-            from .native_ntff import _port_power
+            from .antenna_power import port_metrics
 
-            inc, accepted, valid = _port_power(
+            self.port_spectrum = port_metrics(
                 root,
                 SimpleNamespace(port_ids=[self.port_id]),
                 self.frequencies,
-                floor_db=self.source_floor_db,
-            )
-            self.port_spectrum = SimpleNamespace(
-                incident_power=inc,
-                accepted_power=accepted,
-                terminal_valid=valid,
-                mesh_valid=self.mesh_valid,
-            )
+                floor_db=self.source_floor_db, op=self.op,
+            ).port_spectra[0]
         else:
+            if hasattr(self, "_applied_group"):
+                traces = [
+                    port["Vgenerator_applied"]
+                    for port in root[self._applied_group].values()
+                    if "Vgenerator_applied" in port
+                    and port["Vgenerator_applied"].attrs["WaveformID"] == self.waveform_id
+                    and port["Vgenerator_applied"].attrs["InputScale"] != 0
+                ]
+                if len(traces) != 1:
+                    raise ValueError(
+                        f"DGTD {self.kind} waveform {self.waveform_id!r} requires one applied voltage history"
+                    )
+                trace = traces[0]
+                self._source_dt = trace.attrs["SampleInterval"]
+                self._source_time_offset = trace.attrs["TimeSampleOffset"]
+                self._source_ticks = round(self.grid_dt / self._source_dt)
+                # The field window was fixed before stepping. Preserve its end
+                # time even if convergence truncated the recorded interval.
+                intervals = (len(self.window) - 1) * self._source_ticks
+                self._source_window = _window(self.window_name, 2 * intervals + 1, self.real_dtype)[1::2]
+                self._source_samples = trace[:]
             if hasattr(self, "_source_ticks"):
                 intervals = (count - 1) * self._source_ticks
                 self._source_samples = self._source_samples[:intervals]
@@ -321,7 +312,8 @@ class ElementAbsorption(AbsorptionReference):
                 self._source_samples = self._source_samples[:count]
             self.window = self.window[:count]
         source, db, source_valid, valid, scale, normalising, incident, flux = self._normalisation_data()
-        absorbed = self._integrate() * np.abs(scale[:, None]) ** 2
+        absorbed, electric = self._integrate()
+        absorbed *= np.abs(scale[:, None]) ** 2
         absorbed[~valid] = np.nan
         common = dict(
             frequency=self.frequencies,
@@ -343,10 +335,7 @@ class ElementAbsorption(AbsorptionReference):
         )
         if self.is_sar:
             sar = absorbed / self.density
-            averages = tuple(
-                _mass_average(m, self.centers, self.measure, self.density, sar, self.elements)
-                for m in self.averaging_masses
-            )
+            averages = cubical_averages(self, electric, scale, valid, absorbed @ self.measure)
             self.result = SARResult(**common, density=self.density, sar=sar, spatial_averages=averages)
         else:
             reference = self.target_power or self.target_flux or self.target_amplitude**2
@@ -408,15 +397,23 @@ class ElementAbsorption(AbsorptionReference):
         if self.averaging_masses:
             spatial = group.create_group("spatial_average")
             spatial.attrs.update(
-                Algorithm="DG element-center spherical average with fractional outer shell",
-                Status="0 insufficient selected mass, 1 available",
+                Algorithm="IEC/IEEE 62704-1 two-step cubical averaging",
+                DensityModel="material at each Cartesian cell centre",
+                BackgroundPolicy="cells outside selected tags are background",
+                RelativePeakTolerance=0.01,
+                RelativeIntegralTolerance=0.01,
+                Status="0 background, 1 unused, 2 covered, 3 valid centred cube",
             )
             for avg in result.spatial_averages:
-                item = spatial.create_group(f"{avg.target_mass * 1000:g}g")
+                item = spatial.create_group(mass_group_label(avg.target_mass))
                 item.attrs.update(TargetMass=avg.target_mass, TargetMassUnits="kg")
                 for field in fields(avg):
                     if field.name != "target_mass":
                         item[field.name] = getattr(avg, field.name)
+                for name in ("origin", "spacing", "peak_position"):
+                    item[name].attrs["Units"] = "m"
+                item["peak_history"].attrs["AxisOrder"] = "refinement,frequency"
+                item["sar"].attrs["AxisOrder"] = "frequency,cell"
         tags = group.create_group("tags")
         for i, name in enumerate(self.tag_names, 1):
             selected = self.tag_id == i

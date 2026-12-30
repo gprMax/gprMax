@@ -3,6 +3,10 @@
 Use ``spectrum_limit=10`` for a ten-cell wavelength limit, or
 ``spectrum_limit="nyquist"`` to retain all FFT bins with the mesh mask.
 
+The start and stop times gate the line generator. The line stays connected
+throughout the run so the launched pulse can reach the antenna and
+reflections can travel back after the generator switches off.
+
 The source automatically writes ``/tls/tlN`` in creation order, or
 ``/subgrids/<subgrid ID>/tls/tlN`` for a CPU or CUDA HSG source. ``Vinc`` and
 ``Vtotal`` are incident and total line voltages (V); ``Iinc`` and ``Itotal``

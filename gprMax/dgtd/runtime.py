@@ -318,8 +318,6 @@ class DGTDRuntime:
             for source in geometry.dipoles:
                 source.check_pml(op, absorber_nodes)
                 dipoles.append(source.bind(backend, rhs[: op.size]))
-            if not self.ports.all:
-                self.ports = None
             self.incident = bind_plane_waves(
                 children,
                 op,
@@ -342,11 +340,14 @@ class DGTDRuntime:
                 self.incident,
                 pml_nodes=absorber_nodes,
                 waveforms=waveforms,
+                ports=self.ports,
                 other_sources=external_drive,
                 incident_floor_db=region.solver.rcs_incident_floor_db,
                 nthreads=getattr(backend, "threads", 1),
                 subgrid=True,
             )
+            if not self.ports.all:
+                self.ports = None
             if any(isinstance(o, (multi.Rx, multi.RxArray, output.Snapshot, output.DGTDVolumeDFT)) for o in children):
                 directory = None
                 if any(isinstance(o, output.Snapshot) for o in children):

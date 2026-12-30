@@ -349,3 +349,70 @@ def test_modal_drive_end_preserves_weak_late_mode(planar):
         tracking_frequencies=frequencies,
     )
     assert _modal_drive_end(port, signals, dt, planar) == pytest.approx(0.11)
+
+
+def _planar_monitor(*, amp=0.0):
+    from gprMax.dgtd.standalone2d import _Stopping
+
+    ns = SimpleNamespace
+    dt = 1e-11
+    load = (None, None, None, ns(amp=amp), 1e-9, 8e-9, None, None)
+    return _Stopping(
+        g.Convergence(frequencies=(1e9,), consecutive=2),
+        ns(energy=float, spec=ns(time_integrator="rk4"), components=("Ez", "Hx", "Hy")),
+        ns(dt=dt, receivers=[(None, None, ["Ez"]), (None, None, ["Hx"])],
+           snapshots=[], study_receivers={1: ("off", False)}, projection=None,
+           read=lambda start, stop: np.zeros((stop - start, 6))),
+        ns(dt=dt, loads=[load]),
+        ns(frequencies=[], terminals=ns(bound=[]), modal=[], spectra=lambda _: []),
+        ns(frequencies=[], waves=[], spectra=lambda _: []),
+        1001,
+    )
+
+
+@pytest.mark.parametrize("channel", [(0, 1), (1, 0), (1, 1)])
+def test_planar_modal_changes_are_independent_per_mode_and_direction(channel):
+    monitor = _planar_monitor()
+    samples = np.zeros((1, 2, 2), complex)
+    samples[0, 0, 0] = 1.0
+    samples[0, *channel] = 1e-4
+    monitor.ports.spectra = lambda _: [samples.copy()]
+    assert not monitor.check(1, 1.0)
+    samples[0, *channel] *= 2
+    assert not monitor.check(2, 0.0)
+    assert monitor.history[-1][3] == pytest.approx(0.5)
+    samples[0, *channel] *= 1j
+    assert not monitor.check(3, 0.0)
+    assert monitor.history[-1][3] == pytest.approx(np.sqrt(2))
+
+
+def test_planar_convergence_filters_inactive_gates_recordings_and_stored_states():
+    monitor = _planar_monitor()
+    assert monitor.eligible == 0
+    assert _planar_monitor(amp=1e-12).eligible >= 8e-9
+    np.testing.assert_array_equal(monitor.receiver_mask, [True, False, False, False, False, False])
+    wall, pole = np.ones(2), np.ones(4)
+    monitor.bind_histories([wall, pole])
+    monitor.ports.spectra = lambda _: [np.ones((1, 2, 1))]
+    assert not monitor.check(1, 1.0)
+    wall[:] = 0
+    assert not monitor.check(2, 0.0)
+    assert not monitor.check(3, 0.0)
+    pole[:] = 0
+    assert not monitor.check(4, 0.0)
+    assert monitor.check(5, 0.0)
+
+
+def test_planar_hard_terminal_uses_completed_voltage_and_current_samples():
+    monitor = _planar_monitor()
+    voltage = np.array([1.0, 2.0, np.nan])
+    current = np.array([0.1, 0.3, np.nan])
+    monitor.ports.terminals.bound = [SimpleNamespace(
+        R=0,
+        projection=SimpleNamespace(history=None, read=lambda a, b: [voltage[a:b]]),
+        constraint_current=lambda a, b: current[a:b],
+    )]
+    value = dict(monitor.spectra(2))[("terminal", 0)]
+    phase = np.exp(-2j * np.pi * monitor.frequencies[:, None] * monitor.dt * np.arange(2))
+    expected = monitor.dt * (phase @ np.column_stack((voltage[:2], current[:2])))
+    np.testing.assert_allclose(value[..., 0], expected, atol=1e-25)

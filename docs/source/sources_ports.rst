@@ -170,7 +170,9 @@ require accepted/incident power and a rectangular-window transform:
   All powers use the owning grid's spatial/temporal discretisation.
 * Include signed accepted powers. A passive load can receive coupled energy
   and therefore contribute negative power into the antenna. Summing only
-  driven ports gives a different efficiency definition.
+  driven ports gives a different efficiency definition. A passive rational
+  network contributes zero externally supplied incident power even if
+  a mismatch returns a wave to the antenna.
 * For modal power-normalised gain use an equivalent-current transform and
   NTFFAntennaPorts. A closed KSIR surface can reconstruct fields around a
   virtual-guide-fed antenna, but that does not enable KSIR's conventional

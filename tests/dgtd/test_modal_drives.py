@@ -196,3 +196,76 @@ def test_antenna_power_only_counts_driven_physical_channels(tmp_path):
         np.testing.assert_allclose(accepted[:2], [1, 1.25])
         with pytest.raises(ValueError, match="modal band"):
             _port_power(h5, association, [1.01e9])
+
+
+@pytest.mark.parametrize("anchors", ["auto", (9.5e9,)])
+def test_preview_and_launch_use_same_sampled_bank(tmp_path, anchors):
+    from gprMax.dgtd.mode_output import export_port_fields
+
+    op, objects, *_ = _second_mode_guide(False, conductivity=0)
+    objects[0].kwargs.update(modes=(1,), anchors=anchors)
+    dt, steps = 1e-12, 8192
+    waves = {"off": SimpleNamespace(amp=0.0)}
+    commands = [
+        g.EigenmodeBand(id="guide", fmin=9e9, fmax=10e9, points=3),
+        *objects,
+        g.EigenmodeExcitation(port=1, mode=1),
+        g.EigenmodeFieldOutput("basis", (1,)),
+        g.HertzianDipole((0.01, 0.005, 0.01), "y", "off"),
+    ]
+    export_port_fields(commands, op, dt, tmp_path / "preview", preview=(steps, waves))
+    with h5py.File(tmp_path / "basis.modes.h5") as h:
+        preview = h["ports/1/frequencies"][:]
+    run = NativePorts(
+        commands, op, OpenMP(1), np.zeros(op.size), np.zeros(op.size),
+        dt, steps, waves, output_prefix=tmp_path / "run",
+    )
+    assert not run.additional_drive
+    bank = run.modal[0].bank
+    np.testing.assert_array_equal(preview, bank.frequencies)
+    if anchors == "auto":
+        assert preview[0] < 9e9 and preview[-1] > 10e9
+    else:
+        np.testing.assert_array_equal(bank.launch_frequencies, anchors)
+        assert all(f in preview for f in (9e9, 9.5e9, 10e9))
+
+
+@pytest.mark.parametrize(
+    "propagating,verified,amplitude,expected",
+    [
+        ([[True], [True]], [[True], [False]], [[1], [0]], [False]),
+        ([[False]], [[False]], [[1]], [False]),
+        ([[True, True]], [[True, False]], [[1, 1e-9]], [True, False]),
+    ],
+)
+def test_modal_coefficient_and_power_masks(tmp_path, propagating, verified, amplitude, expected):
+    from gprMax.dgtd.modal_drives import ModalDrive
+    from gprMax.dgtd.modal_results import write_modal_results
+
+    incident = np.asarray(amplitude, complex)
+    modes, bins = incident.shape
+    frequencies = np.arange(1, bins + 1) * 1e9
+    ones = np.ones_like(incident.real)
+    port = SimpleNamespace(
+        number=1, indices=list(range(1, modes + 1)), mode_name="guide", normal="z", direction="+",
+        corners=np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 0.0]]), beta=ones, line_impedance=ones,
+        band=SimpleNamespace(
+            dft_frequencies=frequencies, fmin=frequencies[0], fmax=frequencies[-1], spectral_threshold=1e-3,
+        ),
+        drives=[ModalDrive(1, "auto", 1.0, 0.0, 0.0, False)],
+        write_termination=lambda group: None, write_diagnostics=lambda group: None,
+        launch_offset=0, tracking_frequencies=frequencies, overlap=ones,
+        power_valid=np.array(verified), propagating=np.array(propagating),
+        cross_power=np.array([np.eye(modes)] * bins, complex),
+        spectra=lambda dt, count: (
+            1.25 * incident, 0.75 * incident, incident, 0.25 * incident, ones.astype(bool), ones,
+        ),
+    )
+    with h5py.File(tmp_path / "modal.h5", "w") as h:
+        write_modal_results(h, [port], 1e-12, 8192, False)
+        group = h["eigenmode_ports/port1"]
+        np.testing.assert_array_equal(group["power_matrix_valid"], expected)
+        np.testing.assert_array_equal(group["power_wave_valid_S"][0], expected)
+        assert group["coefficient_valid_S"][0, 0]
+        if bins == 2:
+            assert not group["incident_valid"][0, 1]

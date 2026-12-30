@@ -12,7 +12,7 @@ import pytest
 import gprMax.config as config
 from gprMax.dgtd import _MeshSizing, _RegionSpec
 from gprMax.dgtd.operator import _sizing_options, read_mesh
-from gprMax.materials import Material
+from gprMax.materials import DispersiveMaterial, Material
 
 
 @pytest.fixture
@@ -45,6 +45,45 @@ def test_mesh_uses_phase_wavelength_and_field_degree(media):
     assert _MeshSizing(f, elements_per_wavelength=7).resolution(4) == 7
 
 
+def test_attenuation_bound_is_opt_in_and_resolves_amplitude_decay(media):
+    air, glass = media
+    constants = config.sim_config.em_consts
+    f = 2e9
+    # Equal electric and magnetic loss tangents give k = k0 * sqrt(er * mr) * (1 - j).
+    glass.se = glass.er * 2 * np.pi * f * constants["e0"]
+    glass.sm = glass.mr * 2 * np.pi * f * constants["m0"]
+    wavelength = constants["c"] / (f * np.sqrt(glass.er * glass.mr))
+    cad = {"solids": [("Box", {"material_id": glass.ID})]}
+    spec = _RegionSpec(None, solid_cad=cad, mesh_sizing=_MeshSizing(f))
+    default = _sizing_options(spec, media)["media"][glass.ID]
+    assert default["bulk_target_m"] == pytest.approx(wavelength / 5)
+    sizing = _MeshSizing(f, elements_per_attenuation_length=4)
+    spec = _RegionSpec(None, solid_cad=cad, mesh_sizing=sizing)
+    records = _sizing_options(spec, media)["media"]
+    assert records[air.ID]["limiting_scale"] == "wavelength"
+    assert records[air.ID]["attenuation_length_m"] is None
+    assert records[glass.ID]["limiting_scale"] == "attenuation"
+    assert records[glass.ID]["bulk_target_m"] == pytest.approx(wavelength / (8 * np.pi))
+
+
+def test_mesh_diagnoses_undamped_poles_only_in_used_media(media):
+    pole = DispersiveMaterial(2, "pole")
+    pole.type, pole.poles = "lorentz", 1
+    pole.tau, pole.alpha, pole.deltaer = [1e9], [0], [2]
+    materials = [*media, pole]
+
+    def size(name):
+        cad = {"solids": [("Box", {"material_id": name})]}
+        spec = _RegionSpec(None, solid_cad=cad, mesh_sizing=_MeshSizing(2e9))
+        return _sizing_options(spec, materials)["media"]
+
+    assert set(size("glass")) == {"free_space", "glass"}
+    with pytest.raises(ValueError, match=r"'pole'.*undamped Lorentz.*1e\+09 Hz"):
+        size("pole")
+    with pytest.raises(ValueError, match="Unknown DGTD material.*missing"):
+        size("missing")
+
+
 @pytest.mark.parametrize(
     "setting",
     [
@@ -53,6 +92,8 @@ def test_mesh_uses_phase_wavelength_and_field_degree(media):
         dict(interface_factor=np.nan),
         dict(interface_factor=1.1),
         dict(elements_per_wavelength=-3),
+        dict(elements_per_attenuation_length=-1),
+        dict(elements_per_attenuation_length=True),
         dict(curvature_points=2),
     ],
 )

@@ -27,12 +27,49 @@ from .geometry import CurvedElements, geometry_basis
 from .reference import ReferenceTet
 
 
+def _sizing_ids(spec, materials):
+    """Restrict native sizing to actual material IDs, including tagged and mixed media."""
+    cad = spec.solid_cad
+    if cad is None or "step" in cad:
+        return None  # The CAD worker resolves imported physical groups.
+    mapped = mapped_materials(spec)
+    names = {"free_space"}
+    for kind, params in cad.get("solids", ()):
+        if kind == "FractalBox":
+            names.update(params["bins"])
+        elif "material_id" in params:
+            name = params["material_id"]
+            names.add(mapped.get(name, name))
+    names.difference_update(("pec", "pmc", *cad.get("impedance_walls", ())))
+    unknown = names - {m.ID for m in materials}
+    if unknown:
+        raise ValueError(f"Unknown DGTD material IDs in native solids: {sorted(unknown)}")
+    return names
+
+
+def _attenuation_length(axes, frequency):
+    """Shortest 1/e amplitude length for waves along the principal axes."""
+    if len(axes) == 1:
+        alpha = np.max(abs(material_propagation(axes[0], frequency).imag))
+    else:
+        eps = [np.sqrt(complex_relative_permittivity(m, frequency)) for m in axes]
+        mu = [np.sqrt(complex_relative_permeability(m, frequency)) for m in axes]
+        k = 2 * np.pi * frequency / config.sim_config.em_consts["c"]
+        alpha = max(
+            np.max(abs((k * e * m).imag))
+            for i, e in enumerate(eps) for j, m in enumerate(mu) if i != j
+        )
+    return float(1 / alpha) if alpha > 0 else None
+
+
 def _sizing_options(spec, materials):
     sizing = spec.mesh_sizing
     resolution = sizing.resolution(spec.order)
+    used = _sizing_ids(spec, materials)
     media = {}
+    errors = {}
     for material in materials:
-        if material.is_pec or material.is_pmc:
+        if material.is_pec or material.is_pmc or (used is not None and material.ID not in used):
             continue
         properties = [float(x) for x in (material.er, material.se, material.mr, material.sm)]
         if (
@@ -42,6 +79,19 @@ def _sizing_options(spec, materials):
         ):
             continue
         axes = material.directional_materials or (material,)
+        singular = next((
+            f for m in axes if "lorentz" in m.type
+            for f, damping in zip(m.tau, m.alpha) if damping == 0 and f <= sizing.max_frequency
+        ), None)
+        if singular is not None:
+            errors[material.ID] = (
+                f"Material {material.ID!r} has an undamped Lorentz resonance at {singular:g} Hz. "
+                "The wavelength is undefined there. Supply a fixed .msh mesh or a .geo file "
+                "with DGTDMesh(preset=None) to use geometric sizing."
+            )
+            if used is not None:
+                raise ValueError(errors[material.ID])
+            continue
         if len(axes) == 1 and not isinstance(material, DispersiveMaterial):
             beta = material_propagation(material, [sizing.max_frequency])[0].real
         else:
@@ -61,6 +111,19 @@ def _sizing_options(spec, materials):
             )
             if material.directional_materials or isinstance(material, DispersiveMaterial):
                 media[material.ID]["axis_material_ids"] = [m.ID for m in axes]
+            if sizing.elements_per_attenuation_length is not None:
+                record = media[material.ID]
+                frequencies = diagnostic_frequencies(axes, sizing.max_frequency)
+                length = _attenuation_length(axes, frequencies)
+                record.update(
+                    elements_per_attenuation_length=float(sizing.elements_per_attenuation_length),
+                    attenuation_length_m=length,
+                    limiting_scale="wavelength",
+                )
+                if length is not None:
+                    target = length / sizing.elements_per_attenuation_length
+                    if target < record["bulk_target_m"]:
+                        record.update(bulk_target_m=target, limiting_scale="attenuation")
     for kind, params in (spec.solid_cad or {}).get("solids", ()):
         if kind == "FractalBox":
             bins = [media[name] for name in params["bins"]]
@@ -77,6 +140,7 @@ def _sizing_options(spec, materials):
         boundary_size=sizing.boundary_size,
         length_scale=float(spec.length_scale),
         media=media,
+        sizing_errors=errors,
         materials=mapped_materials(spec),
         boundaries={k: str(getattr(v, "ID", v)) for k, v in spec.boundaries.items()},
     )

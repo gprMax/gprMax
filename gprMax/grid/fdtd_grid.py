@@ -1499,7 +1499,13 @@ class FDTDGrid:
         # every component of step_size was <= 0 (e.g. an all-negative
         # step), even though SrcSteps/RxSteps accepted and logged it.
         if any(step_size != 0):
+            study = getattr(config.sim_config, "study", None)
+            registry = getattr(study, "registry", {})
             for item in items:
+                # Absolute study states, including omitted objects restored to
+                # their origins, supersede linear stepping and its bounds check.
+                if getattr(item, "study_id", None) in registry:
+                    continue
                 # The one-time "won't be stepped outside the grid" check
                 # must run on the first model actually processed in this
                 # run - step_number == config.sim_config.model_start, not

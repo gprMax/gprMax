@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 import h5py
@@ -230,6 +231,48 @@ class SARSpatialAverageResult:
     orientation: npt.NDArray[np.int8]
     peak_sar: npt.NDArray[np.floating]
     peak_cell: npt.NDArray[np.integer]
+
+
+def mass_group_label(target_mass):
+    """Shift the round-trip decimal kg value to grams without rounding the group name."""
+    sign, digits, exponent = Decimal(repr(float(target_mass))).as_tuple()
+    grams = Decimal((sign, digits, exponent + 3))
+    return f"{grams:f}g"
+
+
+def average_tagged_cells(plan, density_volume, cell_indices, sar, valid):
+    """Apply a single FDTD cube plan to every usable frequency on a sparse grid."""
+    grid_shape = density_volume.shape
+    averaged_sar = np.full(sar.shape, np.nan, dtype=sar.dtype)
+    status = np.zeros(sar.shape, dtype=np.uint8)
+    averaging_mass = np.full(sar.shape, np.nan, dtype=sar.dtype)
+    averaging_volume = np.full(sar.shape, np.nan, dtype=sar.dtype)
+    orientation = np.zeros(sar.shape, dtype=np.int8)
+    peak_sar = np.full((len(sar),), np.nan, dtype=sar.dtype)
+    peak_cell = np.full((len(sar), 3), -1, dtype=np.int32)
+    for frequency_index in np.flatnonzero(valid):
+        local_volume = np.zeros(grid_shape, dtype=np.float64)
+        local_volume[tuple(cell_indices.T)] = sar[frequency_index]
+        averaged = apply_spatial_average_plan(plan, local_volume, density_volume)
+        selection = tuple(cell_indices.T)
+        averaged_sar[frequency_index] = averaged.sar[selection]
+        status[frequency_index] = averaged.status[selection]
+        averaging_mass[frequency_index] = averaged.averaging_mass[selection]
+        averaging_volume[frequency_index] = averaged.averaging_volume[selection]
+        orientation[frequency_index] = averaged.orientation[selection]
+        peak_sar[frequency_index] = averaged.peak_sar
+        if averaged.peak_cell is not None:
+            peak_cell[frequency_index] = averaged.peak_cell
+    return SARSpatialAverageResult(
+        target_mass=plan.target_mass,
+        sar=averaged_sar,
+        status=status,
+        averaging_mass=averaging_mass,
+        averaging_volume=averaging_volume,
+        orientation=orientation,
+        peak_sar=peak_sar,
+        peak_cell=peak_cell,
+    )
 
 
 @dataclass(frozen=True)
@@ -724,7 +767,10 @@ class AbsorptionReference:
                 dtype=self.real_dtype,
             )
             positive_incident = np.isfinite(incident_power) & (incident_power > 0)
-            incident_peak = float(np.max(incident_power[positive_incident], initial=0.0))
+            incident_peak = max(
+                spectrum.incident_power_peak,
+                float(np.max(incident_power[positive_incident], initial=0.0)),
+            )
             if incident_peak > 0:
                 relative_db[positive_incident] = np.asarray(
                     10 * np.log10(incident_power[positive_incident] / incident_peak),
@@ -735,12 +781,15 @@ class AbsorptionReference:
                 & positive_incident
                 & (relative_db >= self.source_floor_db)
             )
-            power_peak = float(np.max(np.abs(normalising_power), initial=0.0))
+            # A nearly reactive port can have roundoff-sized accepted
+            # power in every bin, even when its incident wave is strong.
+            finite = np.isfinite(normalising_power)
+            power_peak = max(incident_peak, np.max(np.abs(normalising_power[finite]), initial=0.0))
             power_defined = (
                 spectrum.terminal_valid
                 & spectrum.mesh_valid
-                & np.isfinite(normalising_power)
-                & (normalising_power > np.finfo(self.real_dtype).eps * power_peak)
+                & finite
+                & (normalising_power > 64 * np.finfo(self.real_dtype).eps * power_peak)
             )
             valid &= source_valid & power_defined
             scale[power_defined] = np.sqrt(
@@ -1465,37 +1514,8 @@ class SARMonitor(AbsorptionReference):
                     for target_mass in self.averaging_masses
                 )
         for plan in getattr(self, "_spatial_average_plans", None) or ():
-            averaged_sar = np.full(sar.shape, np.nan, dtype=self.real_dtype)
-            status = np.zeros(sar.shape, dtype=np.uint8)
-            averaging_mass = np.full(sar.shape, np.nan, dtype=self.real_dtype)
-            averaging_volume = np.full(sar.shape, np.nan, dtype=self.real_dtype)
-            orientation = np.zeros(sar.shape, dtype=np.int8)
-            peak_sar = np.full(self.frequencies.shape, np.nan, dtype=self.real_dtype)
-            peak_cell = np.full((self.frequencies.size, 3), -1, dtype=np.int32)
-            for frequency_index in np.flatnonzero(valid):
-                local_volume = np.zeros(grid_shape, dtype=np.float64)
-                local_volume[tuple(payload.cell_indices.T)] = sar[frequency_index]
-                averaged = apply_spatial_average_plan(plan, local_volume, density_volume)
-                selection = tuple(payload.cell_indices.T)
-                averaged_sar[frequency_index] = averaged.sar[selection]
-                status[frequency_index] = averaged.status[selection]
-                averaging_mass[frequency_index] = averaged.averaging_mass[selection]
-                averaging_volume[frequency_index] = averaged.averaging_volume[selection]
-                orientation[frequency_index] = averaged.orientation[selection]
-                peak_sar[frequency_index] = averaged.peak_sar
-                if averaged.peak_cell is not None:
-                    peak_cell[frequency_index] = averaged.peak_cell
             spatial_results.append(
-                SARSpatialAverageResult(
-                    target_mass=plan.target_mass,
-                    sar=averaged_sar,
-                    status=status,
-                    averaging_mass=averaging_mass,
-                    averaging_volume=averaging_volume,
-                    orientation=orientation,
-                    peak_sar=peak_sar,
-                    peak_cell=peak_cell,
-                )
+                average_tagged_cells(plan, density_volume, payload.cell_indices, sar, valid)
             )
         self.result = SARResult(
             frequency=np.asarray(self.frequencies, dtype=self.real_dtype),
@@ -1672,9 +1692,7 @@ class SARMonitor(AbsorptionReference):
             spatial_group.attrs["DensityModel"] = "constant within each tagged FDTD cell"
             spatial_group.attrs["BackgroundPolicy"] = "cells outside selected tags are background"
             for averaged in result.spatial_averages:
-                mass_grams = 1000 * averaged.target_mass
-                label = f"{mass_grams:g}g"
-                averaged_group = spatial_group.create_group(label)
+                averaged_group = spatial_group.create_group(mass_group_label(averaged.target_mass))
                 averaged_group.attrs["TargetMass"] = averaged.target_mass
                 averaged_group.attrs["TargetMassUnits"] = "kg"
                 averaged_group["sar"] = averaged.sar

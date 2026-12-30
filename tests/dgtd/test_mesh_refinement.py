@@ -98,7 +98,11 @@ def test_pilot_derivatives_use_physical_axes_and_exclude_pml_and_guide():
 def test_edge_projection_excludes_shared_diagonal_and_far_marks():
     vertices = np.array([[0.0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]])
     faces = np.array([[0, 1, 2], [0, 2, 3]])
-    points = edge_samples(vertices, faces, [[0.47, 0.4, 0], [3, 3, 3]], [0.5, 0.1], 0.25)
+    projected = np.zeros(2, dtype=bool)
+    points = edge_samples(
+        vertices, faces, [[0.47, 0.4, 0], [3, 3, 3]], [0.5, 0.1], 0.25, projected=projected
+    )
+    np.testing.assert_array_equal(projected, [True, False])
     np.testing.assert_allclose(points[:, 0], np.linspace(0, 1, 5))
     np.testing.assert_allclose(points[:, 1:], 0)
 
@@ -393,3 +397,106 @@ def test_refinement_metal_parity(tmp_path, method):
     assert results[0][0] == results[1][0]
     for expected, actual in zip(results[0][1:], results[1][1:]):
         np.testing.assert_allclose(actual, expected, rtol=3e-5, atol=3e-5 * np.max(abs(expected)))
+
+
+@pytest.mark.parametrize("phase", [0, 4])
+def test_staggered_pilot_does_not_alias_a_sixteen_step_period(phase):
+    op = SimpleNamespace(physical_count=2, inverse=np.tile(np.eye(3), (2, 1, 1)), yee=[])
+    drive = g.Waveform(id="periodic", wave_type="sine", freq=1 / (16e-12), amp=1)
+    pilot = Pilot(g.DGTDMeshRefinement(indicator="gradient"), op, 257, 1e-12, objects=[drive])
+    fields = np.zeros((2, 4, 6))
+    for i in range(257):
+        fields[0, 1, 0] = np.sin(np.pi * ((i + phase) % 8) / 8)
+        pilot.sample(fields, i)
+    assert pilot.count == 33
+    np.testing.assert_array_equal(pilot.marks(0.5)[0], [0])
+
+
+@pytest.mark.parametrize("modal", [True, False])
+def test_even_pilot_sampling_is_preserved_when_carrier_phases_are_well_spread(modal):
+    from gprMax.dgtd.refinement import pilot_indices
+
+    def indices(f):
+        waveform = (
+            g.EigenmodeBand(id="band", fmin=0.8 * f, fmax=1.2 * f, points=3)
+            if modal else g.Waveform(id="wave", wave_type="sine", freq=f, amp=1)
+        )
+        return pilot_indices(257, 1e-12, [waveform])
+
+    uniform = set(range(0, 257, 8))
+    assert indices(1 / 32e-12) == uniform
+    assert indices(1 / 16e-12) != uniform
+
+
+def test_pilot_budget_includes_slow_media_sample_tables_and_gates():
+    from gprMax.dgtd.refinement import pilot_indices
+
+    policy = g.DGTDMeshRefinement()
+    vertices = np.eye(2)
+    op = SimpleNamespace(bulk=SimpleNamespace(inverse_by_group=np.full((1, 6), 1e8)))
+    wave = SimpleNamespace(
+        type="user", amp=1,
+        userfunc=SimpleNamespace(x=np.array([0, 39e-9, 40e-9]), y=np.array([0, 1, 0])),
+    )
+    objects = [SimpleNamespace(kwargs=dict(start=5e-9, stop=5.1e-9))]
+    steps = pilot_steps(
+        policy, objects, vertices, 1e-9, 201, op=op, medium=SimpleNamespace(waveforms=[wave])
+    )
+    assert steps == 61
+    picks = pilot_indices(steps, 1e-9, objects)
+    assert len(picks) == 33
+    assert {0, 6, steps - 1} <= picks
+    assert picks == pilot_indices(steps, 1e-9, objects)
+
+
+@pytest.mark.parametrize(
+    "dtype, noise", [(float, 0), (float, 1e-12), (np.float32, 2 * np.finfo(np.float32).eps)]
+)
+def test_uniform_planar_gradient_does_not_break_ties_by_mesh_numbering(dtype, noise):
+    from gprMax.dgtd.refinement2d import Pilot2D
+    from tests.dgtd.test_standalone2d import _pair
+
+    op = _pair("TM", "rk4", p=1)
+    for sign in [-1, 1]:
+        fields = np.zeros((2, 3, 3), dtype=dtype)
+        fields[..., 0] = op.xyz[..., 0]
+        fields[1] *= 1 + sign * noise
+        pilot = Pilot2D(op, g.DGTDMeshRefinement(fraction=0.5), steps=1)
+        pilot.sample(fields)
+        points, sizes = pilot.targets(op)
+        assert not len(points) and not len(sizes)
+
+
+@pytest.mark.parametrize("indicator", ["gradient", "divergence"])
+def test_planar_pilot_uses_the_mapped_gradient_and_area(indicator):
+    from scipy.integrate import quad
+
+    from gprMax.dgtd.refinement2d import Pilot2D
+    from tests.dgtd.test_standalone2d import _pair
+
+    op = _pair("TM", "rk4", p=1)
+    # x = r (1 + a s), y = s. The test field u = r has a nonuniform
+    # physical gradient despite a constant reference derivative.
+    a = 0.2
+
+    def mapped(bary):
+        r, s = bary[:, 1:].T
+        xy = np.stack((r * (1 + a * s), s), axis=-1)
+        jac = np.zeros((2, len(r), 2, 2))
+        jac[:, :, 0, 0] = 1 + a * s
+        jac[:, :, 1, 0] = a * r
+        jac[:, :, 1, 1] = 1
+        return np.broadcast_to(xy, (2, len(r), 2)), jac
+
+    op.geometry_order, op.map = 2, mapped
+    op.mass *= 1 + a / 3
+    pilot = Pilot2D(op, g.DGTDMeshRefinement(indicator=indicator), steps=1)
+    values = np.zeros((2, 3, 3))
+    values[:, 1, op.vector[0]] = 1
+    pilot.sample(values)
+    if indicator == "gradient":
+        assert pilot.transform.shape == (2, 2, 2)
+        integral = quad(lambda s: ((1 - s) + a**2 * (1 - s)**3 / 3) / (1 + a * s), 0, 1)[0]
+    else:
+        integral = quad(lambda s: (1 - s) / (1 + a * s), 0, 1)[0]
+    np.testing.assert_allclose(pilot.scores, np.sqrt(integral), rtol=1e-9)

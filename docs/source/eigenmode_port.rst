@@ -1137,8 +1137,10 @@ monitored modes at that port. All six masks share the ``(M, F)`` shape of
 ``incident``, ``outgoing``, and ``S``. The mode axis follows the port's
 ``ModeIndices`` attribute and the frequency axis follows ``frequency``. Raw
 spectra exist for passive-only runs, while ``S`` and its masks exist only for
-one isolated modal drive. Multiple drives, including a simultaneous
-source in a DGTD subgrid, write ``active_S``,
+one isolated modal drive. An additional active source on the same
+grid, the host or a subgrid changes the measurement to a simultaneous
+drive. Muted sources and passive loads leave the isolated column available.
+Multiple drives write ``active_S``,
 ``active_S_driven``, ``coefficient_valid_active_S``, and
 ``power_wave_valid_active_S``. Undriven entries have no active-S ratio.
 

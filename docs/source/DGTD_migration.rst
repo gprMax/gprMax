@@ -574,8 +574,8 @@ build. Run a small model through output before starting a scan.
      - Give ``Waveform`` its ``user_time`` array in seconds. For
        ``ExcitationFile`` use an explicit leading ``time`` column in seconds.
    * - A line of receivers
-     - DGTD preview rejects a positive invariant step, an implicit
-       step on a varying axis or an infinite active endpoint.
+     - DGTD requires a zero invariant step and finite active endpoints.
+       A zero step on a varying axis needs a standalone ``Discretisation``.
      - Use finite active endpoints and positive steps on varying axes.
        For a line along x use ``dl=(dx, 0, 0)`` with fixed y and z.
    * - A dipole on a material interface

@@ -122,8 +122,8 @@ def test_receiver_trace_validation():
     for kind in (g.DGTDDomain, g.SubGridDGTD):
         region = kind((0, 0, 0), (1, 1, np.inf))
         region.add(g.DGTDSolver(receiver_trace="average"))
-        with pytest.raises(ValueError, match="receiver_trace.*3D"):
-            region.make_spec()
+        region.add(g.DGTDMesh(max_frequency=1e9))
+        assert region.make_spec().receiver_trace == "average"
 
 
 def test_receiver_trace_default_and_homogeneous_average(tmp_path):

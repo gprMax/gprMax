@@ -71,15 +71,14 @@ def float64_config(monkeypatch):
     )
 
 
-def test_transmission_line_host_arrays_pack_state_and_activity(float64_config):
+def test_transmission_line_host_arrays_pack_state_and_drive(float64_config):
     line = _line()
     grid = SimpleNamespace(iterations=4, dt=0.1)
 
     arrays = transmission_line_host_arrays([line], grid)
 
-    # The host reproduces the CPU source's direct iteration*dt comparison;
-    # 3*0.1 is slightly greater than the requested stop time 0.3.
-    assert arrays["info"].tolist() == [[2, 3, 4, 2, 0, 3, 1, 2, 2, 2]]
+    # The two gated waveform tables drive a continuously connected line.
+    assert arrays["info"].tolist() == [[2, 3, 4, 2, 0, 3, 1, 2]]
     np.testing.assert_array_equal(arrays["voltage"], line.voltage)
     np.testing.assert_array_equal(arrays["current"], line.current)
     np.testing.assert_array_equal(arrays["waveform_whole"][0], line.waveformvalues_wholedt)
@@ -127,7 +126,7 @@ def compiled_transmission_line_electric(tmp_path_factory):
     body = knl_transmission_line.update_transmission_line_electric["func"].substitute(
         CUDA_IDX="int i = thread_index;",
         REAL="double",
-        NY_TLINFO=10,
+        NY_TLINFO=8,
         NY_TLWAVES=5,
     )
     source = path / "kernel.cpp"
@@ -177,7 +176,7 @@ def test_coincident_transmission_lines_match_cpu_order_and_state(
     if reverse:
         lines.reverse()
     if inactive_last:
-        lines[-1].start, lines[-1].stop = 0.05, 0.15
+        lines[-1].waveformvalues_wholedt[2:] = 0
     arrays = transmission_line_host_arrays(lines, grid)
     expected = [np.full((5, 5, 5), value) for value in (1.0, 2.0, 3.0)]
     actual = [field.copy() for field in expected]
@@ -273,7 +272,7 @@ def test_transmission_line_template_substitutions_are_complete(backend, kernel):
         {
             "CUDA_IDX": "int i = 0;" if backend == "cuda" else "",
             "REAL": "double",
-            "NY_TLINFO": 10,
+            "NY_TLINFO": 8,
             "NY_TLWAVES": 5,
             "NY_TLOUTPUTS": 5,
         }

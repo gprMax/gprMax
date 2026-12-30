@@ -124,3 +124,20 @@ def test_codebook_loaders_share_validation(tmp_path, text, error):
         g.ArrayCodebook.from_json(path)
     with pytest.raises(ValueError, match=error):
         g.ArrayCodebook.from_json_text(text)
+
+
+def test_restart_rejects_unidentified_aggregate_and_does_not_publish_partial_file(tmp_path):
+    from gprMax.study_identity import aggregate, require_match
+
+    path = tmp_path / "legacy_study.h5"
+    with h5py.File(path, "w") as h:
+        h["S"] = np.eye(2)
+    original = path.read_bytes()
+    with h5py.File(path) as h, pytest.raises(ValueError, match="identity is missing"):
+        require_match(h, "fresh")
+    with pytest.raises(RuntimeError, match="interrupted"):
+        with aggregate(path, "fresh") as staged:
+            staged["S"] = np.zeros((2, 2))
+            raise RuntimeError("interrupted write")
+    assert path.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [path]

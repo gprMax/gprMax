@@ -89,6 +89,7 @@ class PortPowerSpectrum:
     mode_power_matrix: Optional[npt.NDArray[np.complexfloating]] = None
     mode_cross_power_matrix: Optional[npt.NDArray[np.complexfloating]] = None
     modal_valid: Optional[npt.NDArray[np.bool_]] = None
+    incident_power_peak: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -110,6 +111,13 @@ def _port_mesh_valid(output, grid, frequencies):
     return np.asarray(cells >= minimum, dtype=bool)
 
 
+def terminal_incident_power_peak(voltage, impedance, valid=True):
+    """Retain a native-band reference even for a single off-grid request."""
+    magnitude = np.abs(voltage)
+    peak = np.max(magnitude, where=np.isfinite(magnitude) & valid, initial=0.)
+    return float(peak) ** 2 / (2 * impedance)
+
+
 def _power_spectrum_result(
     output,
     grid,
@@ -126,6 +134,20 @@ def _power_spectrum_result(
     terminal_voltage = np.asarray(terminal_voltage, dtype=complex_dtype)
     terminal_current = np.asarray(terminal_current, dtype=complex_dtype)
     reference_impedance = float(output.reference_impedance)
+    result = output.result
+    # A passive load can return a reference wave when mismatched. It
+    # contributes signed net power but no externally supplied incident power.
+    driven = getattr(getattr(output, "terminal", None), "excited", True) and (
+        not hasattr(result, "generator_voltage") or np.any(result.generator_voltage)
+    )
+    peak = 0.0
+    if driven:
+        native = getattr(result, "incident_spectrum", getattr(result, "incident_voltage_spectrum", ()))
+        peak = terminal_incident_power_peak(
+            native, reference_impedance, getattr(result, "gap_correction_valid", True),
+        )
+    else:
+        incident_voltage = np.zeros_like(incident_voltage)
     incident_power = np.asarray(
         np.abs(incident_voltage) ** 2 / (2 * reference_impedance),
         dtype=real_dtype,
@@ -153,6 +175,7 @@ def _power_spectrum_result(
         accepted_power=accepted_power,
         mesh_valid=_port_mesh_valid(output, grid, frequency),
         terminal_valid=np.asarray(terminal_valid, dtype=bool) & finite,
+        incident_power_peak=peak,
     )
 
 

@@ -3,11 +3,12 @@
 from functools import partial
 
 import numpy as np
+from scipy import sparse
 
 from gprMax.ntff.interface import validate_identifier
 
 from .native_ports import _lift, _Lumped
-from .terminal import terminal_rows
+from .terminal import terminal_rows, validate_support
 
 
 class VoltageTerminals:
@@ -16,7 +17,7 @@ class VoltageTerminals:
     def __init__(self, op, objects, waveforms, dt, steps):
         self.op, self.waveforms, self.dt, self.steps = op, waveforms, dt, steps
         self.gaps, self.bound, self.hard, self.resistive = [], [], [], []
-        used, ids = set(), set()
+        ids = set()
         for obj in objects:
             if type(obj).__name__ != "VoltageSource":
                 continue
@@ -25,11 +26,8 @@ class VoltageTerminals:
             if name in ids:
                 raise ValueError(f"Duplicate DG voltage-source port ID {name!r}")
             ids.add(name)
-            rows = terminal_rows(op, obj)
-            if used.intersection(rows[3].indices):
-                raise ValueError("Each 2D voltage terminal needs its own gap and polarisation")
-            used.update(rows[3].indices)
-            self.gaps.append((obj, rows))
+            self.gaps.append((obj, terminal_rows(op, obj)))
+        validate_support(op, [(obj, obj.resistance == 0) for obj, _ in self.gaps])
 
     def __bool__(self):
         return bool(self.gaps)
@@ -41,6 +39,7 @@ class VoltageTerminals:
                 strides[rows[0]] = 1
 
     def bind(self, backend, state, rhs, h):
+        self.relaxation_step = h / 2
         for number, (obj, rows) in enumerate(self.gaps, 1):
             # State also contains local histories or Yee boundary traces.
             for row in rows[2:4]:
@@ -62,18 +61,40 @@ class VoltageTerminals:
             port.current_offset = 0.5 * h if self.op.centered and not port.R else 0.0
             self.bound.append(port)
             if port.R:
-                # Integrate the rank-one RC relaxation exactly for each half
-                # step. This avoids a mesh-dependent stiffness restriction.
-                gain = -np.expm1(-0.5 * h * port.beta / port.R) / port.beta
-                add = _lift(backend, state, port.lift, port.projection.values, gain)
-                self.resistive.append((port, add, gain))
+                self.resistive.append(port)
             else:
                 self.hard.append(port)
+        if self.resistive:
+            self._bind_relaxation(backend, state)
+
+    def _bind_relaxation(self, backend, state):
+        # Integrate the coupled RC relaxation for all finite branches.
+        # In resistance-scaled coordinates the voltage-rate matrix is
+        # symmetric positive semidefinite, even for coincident point loads.
+        ports = self.resistive
+        voltage = sparse.vstack([p.voltage_row for p in ports], format="csr")
+        lift = sparse.vstack([p.lift for p in ports], format="csr")
+        inv = 1 / np.sqrt([p.R for p in ports])
+        matrix = inv[:, None] * (voltage @ lift.T).toarray() * inv
+        rates, vectors = np.linalg.eigh(matrix)
+        gains = np.full(len(ports), self.relaxation_step)
+        positive = rates > 0
+        gains[positive] = -np.expm1(-self.relaxation_step * rates[positive]) / rates[positive]
+        basis = inv[:, None] * vectors
+        self.transfer = (basis * gains) @ basis.T
+        free = backend.zeros(len(ports))
+        self.observe = backend.matrix(sparse.csr_matrix(self.transfer) @ voltage, state, free)
+        self.inject = [
+            _lift(backend, state, p.lift, free[i : i + 1], 1.0) for i, p in enumerate(ports)
+        ]
 
     def relax(self, time):
-        for port, add, gain in self.resistive:
-            port.projection.project()
-            add(gain * port.voltage(time))
+        if self.resistive:
+            step = self.relaxation_step
+            self.observe()
+            drive = [p.midpoint_voltage(time, step) for p in self.resistive]
+            for add, current in zip(self.inject, self.transfer @ drive):
+                add(current)
 
     def constrain(self, time):
         for port in self.hard:

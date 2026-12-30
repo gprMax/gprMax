@@ -115,6 +115,7 @@ def run_study(tmp_path, method, gpu=None, *, metal=None):
         s = agg["S"][:]
         assert s.shape == (3, 2, 2) and np.isfinite(s).all()
     tiers = []
+    tracking = {}
     for i in (1, 2):
         with h5py.File(tmp_path / f"demo{i}.h5") as h:
             assert h["dgtd"].attrs["time_integrator"] == method
@@ -128,7 +129,9 @@ def run_study(tmp_path, method, gpu=None, *, metal=None):
                 port = h[f"eigenmode_ports/port{p}"]
                 assert port.attrs["Tracking"] == "auto"
                 np.testing.assert_array_equal(port["frequency"], [8e9, 10e9, 12e9])
-                assert np.all(np.isin(port["frequency"][:], port["tracking_frequency"][:]))
+                basis = port["tracking_frequency"][:]
+                assert np.all(np.isin(port["frequency"][:], basis))
+                np.testing.assert_array_equal(tracking.setdefault(p, basis), basis)
                 threshold = g.EigenmodeTrackingConfig().tracking_overlap
                 assert np.all(port["tracking_overlap"][:] >= threshold)
                 assert np.all(port["power_wave_valid_S"][:])

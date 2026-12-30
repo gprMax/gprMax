@@ -10,17 +10,18 @@ import pytest
 import gprMax as g
 from gprMax.dgtd import standalone2d
 from gprMax.dgtd.backends import OpenMP
-from gprMax.dgtd.convergence import _drive_end
+from gprMax.dgtd.convergence import _drive_end, terminal_spectrum
 from gprMax.dgtd.distributed import _load_rows
 from gprMax.dgtd.evolution2d import Evolution2D
 from gprMax.dgtd.monitors2d import LineSources
 from gprMax.dgtd.native_ports import NativePorts
-from gprMax.dgtd.rk4 import RK_C
+from gprMax.dgtd.point_sources import interval_currents, point_sources
+from gprMax.dgtd.rk4 import RK_A, RK_B, RK_C
 from gprMax.dgtd.stepping2d import PlanarStepper
 from gprMax.waveforms import Waveform
 from tests.dgtd.test_dgtd_api import short_tet as short_tet
 from tests.dgtd.test_dgtd_native_ports import _box
-from tests.dgtd.test_native_studies import ALT, POINT, _run
+from tests.dgtd.test_native_studies import ALT, DEVICES, POINT, _run
 from tests.dgtd.test_standalone2d import _pair
 
 
@@ -99,6 +100,131 @@ def test_distributed_line_gate_matches_serial_rk_stages():
             rhs.fill(0)
             inject(time, stages[0])
             np.testing.assert_allclose(sample * row, rhs[indices])
+
+
+@pytest.mark.parametrize("kind", [g.HertzianDipole, g.MagneticDipole])
+@pytest.mark.parametrize("offset", [0.02, 0.12, 0.20])
+def test_distributed_point_gate_matches_serial_and_integrated_load(kind, offset):
+    op = _box()
+    dt = 0.01
+    wave = SimpleNamespace(calculate_value=lambda t, dt: 2.0)
+    start, stop = (1 + offset) * dt, (1 + offset + 0.06) * dt
+    drive = kind((1.0, 0.5, 0.5), "x", "pulse", start=start, stop=stop)
+    (source,) = point_sources(op, [drive], {"pulse": wave}, dt)
+    times = (np.arange(3)[:, None] + RK_C) * dt
+    ids, weights, signal = next(_load_rows(op, [source], times, planar=False))
+    rhs = np.zeros(op.size)
+    local = source.bind(OpenMP(1), rhs)
+    np.testing.assert_allclose(signal[1], 0.12)
+    for stages, samples in zip(times, signal):
+        for time, value in zip(stages, samples):
+            rhs.fill(0)
+            local.rk_stage(time, stages[0])
+            np.testing.assert_allclose(value * weights, rhs[ids])
+    for startup in (0, 1, 2, 3):
+        mean = interval_currents(wave, start, stop, dt, 3, startup)
+        np.testing.assert_allclose(mean, [0, 0.12, 0])
+
+
+@pytest.mark.parametrize("source, gain", [("voltage", 1), ("line", 2), ("network", 1)])
+@pytest.mark.parametrize("offset", [0.02, 0.12, 0.2])
+def test_finite_resistance_drives_integrate_only_active_fraction(source, gain, offset):
+    op = _box()
+    dt, conductance = 0.01, 0.02
+    start, stop = (2 + offset) * dt, (2 + offset + 0.06) * dt
+    wave = SimpleNamespace(calculate_value=lambda t, dt: 1.0)
+    if source == "network":
+        devices = [
+            g.RationalNetwork("load", conductance=conductance),
+            g.NetworkTerminal(network_id="load", id="feed", polarisation="x", gap="gap"),
+            g.NetworkExcitation("feed", "pulse", start=start, stop=stop),
+        ]
+    else:
+        constructor = g.VoltageSource if source == "voltage" else g.TransmissionLine
+        devices = [constructor(
+            polarisation="x", gap="gap", resistance=1 / conductance,
+            waveform_id="pulse", start=start, stop=stop,
+        )]
+    backend = OpenMP(1)
+    state, rhs = np.zeros(op.size), np.zeros(op.size)
+    ports = NativePorts(devices, op, backend, state, rhs, dt, 6, {"pulse": wave})
+    expected = -gain * conductance * 0.06
+    for stage in RK_C:
+        rhs.fill(0)
+        ports.stage((2 + stage) * dt, dt=dt, interval=2 * dt)
+        np.testing.assert_allclose(rhs.reshape(op.k, op.n, 6)[:, :, 0], expected)
+    ports.bind_interval_fields(backend, state)
+    for network in ports.networks:
+        network.bind_ab(backend, SimpleNamespace(mean=state))
+    rhs.fill(0)
+    ports.interval(2 * dt, dt)
+    np.testing.assert_allclose(rhs.reshape(op.k, op.n, 6)[:, :, 0], expected)
+
+
+@pytest.mark.parametrize("kind,method", [
+    (kind, method)
+    for kind in (g.VoltageSource, g.TransmissionLine)
+    for method in ("rk4", "ab3", "verlet")
+] + [(g.VoltageSource, "planar")])
+def test_gated_incident_spectrum_uses_completed_drive_intervals(tmp_path, kind, method):
+    from gprMax.dgtd.voltage2d import VoltageTerminals
+
+    h, count = 0.01, 8
+    dt = h if method == "rk4" else 2 * h
+    wave = SimpleNamespace(calculate_value=lambda t, dt: 1.0)
+    placement = dict(p1=(0.52, 0.2, 0)) if method == "planar" else dict(gap="gap")
+    obj = kind(
+        **placement, polarisation="x", resistance=50, waveform_id="pulse",
+        start=2.02 * h, stop=2.08 * h, spectrum_limit="nyquist",
+    )
+    backend = OpenMP(1)
+    op = _pair("TE", "rk4") if method == "planar" else _box()
+    state, rhs = np.zeros(op.size), np.zeros(op.size)
+    if method == "planar":
+        terminals = VoltageTerminals(op, [obj], {"pulse": wave}, dt, count + 3)
+        terminals.bind(backend, state, rhs, 2 * h)
+        port = terminals.bound[0]
+    else:
+        ports = NativePorts(
+            [obj], op, backend, state, rhs, dt, count + 3, {"pulse": wave},
+            integration_dt=h, verlet=method == "verlet",
+        )
+        ports.bind_interval_fields(backend, state)
+        port = ports.lumped[0]
+    for i in range(count):
+        port.sample(i, i * dt)
+        if i == count - 1:
+            break
+        for j in range(round(dt / h)):
+            t = i * dt + j * h
+            if method == "rk4":
+                for a, b, c in zip(RK_A, RK_B, RK_C):
+                    ports.stage(t + c * h, a, b, h, interval=t)
+            elif method == "ab3":
+                ports.interval(t, h)
+            elif method == "verlet":
+                port.midpoint_voltage(t + h / 2, h)
+            else:
+                terminals.relax(t + h / 2)
+    with h5py.File(tmp_path / "gate.h5", "w") as h5:
+        port.write(h5, np.arange(count) * dt)
+        result = h5[port.name]
+        assert not result["Vgenerator"][:].any()
+        trace = result["Vgenerator_applied"]
+        assert len(trace) == (count - 1) * round(dt / h)
+        assert trace.attrs["TimeSampleOffset"] == h / 2
+        assert trace.attrs["SampleInterval"] == h
+        assert trace[2] == pytest.approx(0.06)
+        f = result["frequency"][:]
+        expected = 0.06 * h * np.exp(-2j * np.pi * f * 2.5 * h)
+        if kind is g.VoltageSource:
+            expected *= 0.5
+        np.testing.assert_allclose(result["Vincident_spectrum"][:], expected)
+        assert result["source_valid"][:].all()
+        current = (2 * expected - result["Vtotal_spectrum"][:]) / 50
+        np.testing.assert_allclose(result["Itotal_spectrum"][:], current)
+        blocks = [terminal_spectrum(port, f, dt, i, j) for i, j in [(0, 2), (2, count)]]
+        np.testing.assert_allclose(sum(blocks)[:, 1], current, atol=1e-14)
 
 
 @pytest.mark.integration
@@ -243,6 +369,33 @@ def test_3d_convergence_waits_for_drive_between_outputs(short_tet, tmp_path, sou
     stopped = run("stopped", dt, stop=True)
     assert 150 < np.argmax(abs(full)) < len(stopped)
     np.testing.assert_allclose(stopped, full[:len(stopped)])
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("kind,path", [
+    (g.VoltageSource, "ports/port1"),
+    (g.TransmissionLine, "tls/tl1"),
+])
+@pytest.mark.parametrize("device", DEVICES)
+def test_gated_absorption_uses_applied_terminal_voltage(short_tet, tmp_path, kind, path, request, device):
+    from tests.dgtd.test_native_absorption import _scene
+
+    scene = _scene(short_tet)
+    scene.add(kind(POINT, "z", 500, "pulse", start=1e-15, stop=3e-15))
+    args = dict(frequencies=0.55e9, waveform_id="pulse", tags="free_space")
+    scene.add(g.SAR(**args, id="raw"))
+    scene.add(g.Radiometry(**args, id="taper", window="hann"))
+    _run(scene, tmp_path / "gate", request=request, device=device)
+    with h5py.File(tmp_path / "gate.h5") as h:
+        assert not h[f"{path}/Vgenerator"][:].any()
+        trace = h[f"{path}/Vgenerator_applied"]
+        dt = trace.attrs["SampleInterval"]
+        assert trace[0] > 0 and not trace[1:].any()
+        raw = dt * trace[0] * np.exp(-1j * np.pi * 0.55e9 * dt)
+        taper = np.hanning(2 * len(trace) + 1)[1]
+        for output, expected in (("sar/raw", raw), ("radiometry/taper", taper * raw)):
+            assert h[f"{output}/valid"][0]
+            np.testing.assert_allclose(h[f"{output}/source_spectrum"][0], expected, rtol=1e-12)
 
 
 @pytest.mark.integration

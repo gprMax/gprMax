@@ -1843,7 +1843,7 @@ class TransmissionLine(GridUserObject):
         waveform_id: string required for identifier of waveform used with source.
         spectrum_limit: Minimum samples per shortest wavelength or "nyquist".
         start: float optional to delay start time (secs) of source.
-        stop: float optional to time (secs) to remove source.
+        stop: Optional end time of the excitation in seconds. The passive line remains connected.
     """
 
     @property
@@ -3192,6 +3192,15 @@ class EigenmodePort(GridUserObject):
     )
 
     def __init__(self, **kwargs):
+        from gprMax.eigenmode_config import modal_index, mode_indices
+
+        if "port" in kwargs:
+            kwargs["port"] = modal_index(kwargs["port"], "port")
+        if "modes" in kwargs:
+            if np.isscalar(kwargs["modes"]):
+                kwargs["modes"] = modal_index(kwargs["modes"], "mode count")
+            else:
+                kwargs["modes"] = mode_indices(kwargs["modes"])
         if kwargs.get("mode_solver", "cpu") not in ("cpu", "cuda", "metal"):
             raise ValueError("EigenmodePort mode_solver must be 'cpu', 'cuda' or 'metal'")
         if "open_aperture" in kwargs and not isinstance(kwargs["open_aperture"], (bool, np.bool_)):
@@ -3233,15 +3242,9 @@ class EigenmodePort(GridUserObject):
             raise ValueError(f"{self.params_str()} p1 and p2 must each contain three coordinates.")
         if direction not in ("+", "-"):
             raise ValueError(f"{self.params_str()} direction must be + or -.")
-        if np.isscalar(modes_arg):
-            mode_count = int(modes_arg)
-            modes = tuple(range(1, mode_count + 1))
-        else:
-            modes = tuple(int(value) for value in modes_arg)
-        if not modes or any(mode < 1 for mode in modes):
-            raise ValueError(f"{self.params_str()} modes must contain positive one-based indices.")
-        if modes != tuple(sorted(set(modes))):
-            raise ValueError(f"{self.params_str()} modes must be unique and strictly increasing.")
+        from gprMax.eigenmode_config import mode_indices
+
+        modes = mode_indices(modes_arg)
         anchors_arg = self.kwargs.get("anchors", "auto")
         if isinstance(anchors_arg, str):
             if anchors_arg.lower() != "auto":
@@ -3464,6 +3467,11 @@ class EigenmodeExcitation(GridUserObject):
     )
 
     def __init__(self, **kwargs):
+        from gprMax.eigenmode_config import modal_index
+
+        for name in ("port", "mode"):
+            if name in kwargs:
+                kwargs[name] = modal_index(kwargs[name], name)
         super().__init__(**kwargs)
 
     @staticmethod

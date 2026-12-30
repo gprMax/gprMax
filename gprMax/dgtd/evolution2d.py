@@ -170,8 +170,12 @@ class Evolution2D:
             self.size += len(owners)
         self.blocks.insert(0, curl - sparse.diags(loss, shape=curl.shape))
         self.entries = []
+        self.history_slices = [slice(self.field_size, self.size)] if self.size > self.field_size else []
         self._pml(rates, curl)
+        first = self.size
         self._poles()
+        if self.size > first:
+            self.history_slices.append(slice(first, self.size))
         matrix = sparse.vstack(self.blocks, format="csr")
         matrix.resize(self.size, self.size)
         if self.entries:

@@ -47,11 +47,9 @@ def _validate_interface_matching(value):
         raise ValueError(f"DGTD interface_matching must be one of {INTERFACE_MATCHING}")
 
 
-def _validate_receiver_trace(value, mode=None):
+def _validate_receiver_trace(value):
     if not isinstance(value, str) or value not in ("lowest", "average"):
         raise ValueError("DGTD receiver_trace must be 'lowest' or 'average'")
-    if mode is not None and value != "lowest":
-        raise ValueError("DGTD receiver_trace='average' requires a 3D domain")
 
 
 def _validate_lts_levels(value):
@@ -101,11 +99,15 @@ class _MeshSizing:
     max_size: float | None = None
     boundary_size: float | None = None
     preset: str | None = None
+    elements_per_attenuation_length: float | None = None
 
     def __post_init__(self):
-        for name in ("max_frequency", "elements_per_wavelength", "interface_factor", "growth_rate"):
+        for name in (
+            "max_frequency", "elements_per_wavelength", "elements_per_attenuation_length",
+            "interface_factor", "growth_rate",
+        ):
             value = getattr(self, name)
-            if name == "elements_per_wavelength" and value is None:
+            if name.startswith("elements_per_") and value is None:
                 continue
             if (
                 isinstance(value, bool)
@@ -181,7 +183,7 @@ class _RegionSpec:
     def __post_init__(self):
         object.__setattr__(self, "origin", _geometry_origin(self.origin))
         _validate_geometry_order(self.geometry_order)
-        _validate_receiver_trace(self.receiver_trace, self.mode)
+        _validate_receiver_trace(self.receiver_trace)
         if self.precision == "mixed" and self.time_integrator in SUBGRID_INTEGRATORS:
             raise ValueError("Mixed DGTD precision requires a standalone domain")
         if (

@@ -388,7 +388,12 @@ class DGTDRuntime2D:
             other_sources=external_drive,
             incident_floor_db=grid.dgtd_region.solver.rcs_incident_floor_db,
             subgrid=True,
+            integration_dt=self.dt,
         )
+        if waves.waves and self.geometry.strides is not None:
+            self.geometry.strides = self.geometry.strides.copy()
+            waves.assign_fast_elements(self.geometry.strides)
+            self.geometry.metadata["slow_triangles"] = np.count_nonzero(self.geometry.strides > 1)
         lines = self.geometry.lines
         if not hasattr(grid, "dgtd_pilot_targets"):
             ports.export(model.output_file_path, region_id=grid.dgtd_region.id)

@@ -7,7 +7,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from .bulk import _element_lengths
-from .geometry import face_geometry, map_points, mass_matrices
+from .geometry import map_points, mass_matrices, quadrature
 from .reference import Simplex
 
 # Keep a small background weight in cells the sampled pulse hasn't reached.
@@ -151,9 +151,20 @@ class Indicators:
         return priority, smoothness
 
 
-def _faces(op, active):
-    """Interior trace pairs in the same orientation, each visited once."""
+def _faces(op, active, surface):
+    """Pair interior traces and integrate on their physical edge or face."""
     planar = hasattr(op, "perimeter")
+    if planar:
+        rule, weights = quadrature(1, 2 * (op.ref.order + op.geometry_order) + 2)
+        basis = op.ref.edge.basis(rule)
+        surface[:] = op.perimeter
+    else:
+        # The fourth face entry is twice the area divided by the Jacobian.
+        areas = op.faces[:, :, 3] / (2 * abs(np.linalg.det(op.inverse))[:, None])
+        curved = op.curved
+        if curved is not None:
+            areas[curved.ids] = curved.surface @ curved.weights
+        surface[:] = areas.sum(axis=1)
     for f, face in enumerate(op.ref.faces):
         other = op.plus[:, f] if planar else op.plus[:, f, 0] // op.n
         cells = np.flatnonzero(active & (other > np.arange(op.k)))
@@ -164,17 +175,23 @@ def _faces(op, active):
         right = other[cells]
         if planar:
             linked = op.n * right[:, None] + op.ref.faces[op.other[cells, f], ::-1]
-            _, _, tangent = op.edge_geometry(f, op.ref.edge.nodes[:, 1])
-            direction = tangent[cells]
-        else:
-            linked = op.plus[cells, f]
-            if op.curved is None:
-                direction = op.faces[cells, f, None, :3]
-            else:
-                _, direction, _ = face_geometry(
-                    op, cells, np.full(len(cells), f), op.ref.triangle.nodes
+            _, metric, tangent = op.edge_geometry(f, rule[:, 1])
+            yield cells, right, left, linked, tangent[cells], basis, metric[cells] * weights
+            continue
+        linked = op.plus[cells, f]
+        if curved is not None:
+            mapped = curved.lookup[cells] >= 0
+            if mapped.any():
+                rows = curved.lookup[cells[mapped]]
+                yield (
+                    cells[mapped], right[mapped], left[mapped], linked[mapped],
+                    curved.normals[rows, f], curved.trace, curved.surface[rows, f] * curved.weights,
                 )
-        yield cells, right, left, linked, direction
+                cells, right = cells[~mapped], right[~mapped]
+                left, linked = left[~mapped], linked[~mapped]
+        if len(cells):
+            # Flat faces share one exact reference mass and a constant normal.
+            yield cells, right, left, linked, op.faces[cells, f, None, :3], None, areas[cells, f]
 
 
 class Sensor:
@@ -194,7 +211,8 @@ class Sensor:
         self.planar = hasattr(op, "perimeter")
         active = np.zeros(op.k, dtype=bool)
         active[self.ids] = True
-        self.faces = tuple(_faces(op, active))
+        self.surface = np.empty(op.k)
+        self.faces = tuple(_faces(op, active, self.surface))
         self.total, self.tail, self.jump = np.zeros((3, op.k))
         self.inverse = op.inverse_mass if self.planar else op.bulk.inverse_mass(np.arange(op.k))
         # Normalizing an affine mass by volume cancels its determinant.
@@ -228,8 +246,10 @@ class Sensor:
             self.tail[ids] += (high * (mass @ high)).sum(axis=(1, 2))
             self.total[ids] += (values * (mass @ values)).sum(axis=(1, 2))
         flat = fields.reshape(-1, fields.shape[-1])
-        for cells, right, left_trace, right_trace, direction in self.faces:
+        for cells, right, left_trace, right_trace, direction, basis, weight in self.faces:
             jump = flat[left_trace] - flat[right_trace]
+            if basis is not None:
+                jump = basis @ jump
             if self.planar:
                 v = list(self.op.vector)
                 jump[..., v] = direction * (jump[..., v] * direction).sum(axis=-1, keepdims=True)
@@ -237,15 +257,20 @@ class Sensor:
                 vector = jump.reshape(*jump.shape[:2], 2, 3)
                 normal = direction[:, :, None, :]
                 vector -= normal * (vector * normal).sum(axis=-1, keepdims=True)
-            mean = (jump * jump).mean(axis=1)
+            if basis is None:
+                mass = self.op.ref.triangle.mass
+                integral = (jump * (mass @ jump)).sum(axis=1) * (weight / mass.sum())[:, None]
+            else:
+                integral = (jump**2 * weight[..., None]).sum(axis=1)
             for side in (cells, right):
+                mean = integral / self.surface[side, None]
                 np.add.at(self.jump, side, (mean / self.inverse[side]).sum(axis=1))
 
     def finish(self):
         """Return root-sum-square residuals and energy fractions, suppressing roundoff."""
         total = self.total[self.ids]
         tail = self.tail[self.ids]
-        jump = self.jump[self.ids] / len(self.op.ref.faces)
+        jump = self.jump[self.ids]
         if not np.isfinite(total + tail + jump).all():
             raise FloatingPointError("Nonfinite DGTD hp pilot indicator")
         scale = np.maximum(total, np.finfo(float).tiny)

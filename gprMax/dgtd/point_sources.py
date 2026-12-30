@@ -7,6 +7,7 @@ import numpy as np
 from gprMax.user_objects import cmds_multiuse as multi
 from gprMax.user_objects import cmds_singleuse as single
 
+from .drive_sampling import gated_value, stage_value
 from .field_monitors import COMPONENTS, FieldLocator
 from .geometry import mass_matrices
 from .native_ports import _lift, _row
@@ -64,38 +65,7 @@ def point_sources(op, objects, waveforms, dt, *, verlet=False):
     return [PointSource(locator, obj, waveforms, dt, verlet) for obj in sources]
 
 
-def current_moment(wave, start, stop, dt, time, step=0.0):
-    """Instantaneous current or mean over a gated AB interval or Verlet shear."""
-    if not step:
-        return wave.calculate_value(time - start, dt) if start <= time <= stop else 0.0
-    # An impulse has a second discontinuity one integration step after onset.
-    # Clip both edges before quadrature, even when the gate spans many steps.
-    if getattr(wave, "type", None) == "impulse":
-        stop = min(stop, start + dt)
-    left, right = max(time, start), min(time + step, stop)
-    if right <= left:
-        return 0.0
-    # A two-point Gauss rule integrates a cubic on the active interval.
-    midpoint = (left + right) / 2 - start
-    radius = (right - left) * (3**0.5 / 6)
-    return (right - left) / (2 * step) * (
-        wave.calculate_value(midpoint - radius, dt) + wave.calculate_value(midpoint + radius, dt)
-    )
-
-
-def line_current(wave, start, stop, dt, time, interval=None):
-    """Keep smooth RK stage values, integrating partial gates on the fine clock."""
-    if interval is not None:
-        if getattr(wave, "type", None) == "impulse":
-            stop = min(stop, start + dt)
-        if interval >= stop or interval + dt <= start:
-            return 0.0
-        if interval < start or interval + dt > stop:
-            return current_moment(wave, start, stop, dt, interval, dt)
-    return current_moment(wave, start, stop, dt, time)
-
-
-def interval_currents(wave, start, stop, dt, intervals, startup, *, planar, step=None):
+def interval_currents(wave, start, stop, dt, intervals, startup, *, step=None):
     """Mean load per AB interval or Verlet shear, keeping the fine waveform clock."""
     step = dt if step is None else step
     samples = np.empty(intervals)
@@ -105,15 +75,11 @@ def interval_currents(wave, start, stop, dt, intervals, startup, *, planar, step
             mean = residual = 0.0
             for a, b, c in zip(RK_A, RK_B, RK_C):
                 stage = time + c * dt
-                value = (
-                    line_current(wave, start, stop, dt, stage, time)
-                    if planar
-                    else current_moment(wave, start, stop, dt, stage)
-                )
+                value = stage_value(wave, start, stop, dt, stage, time)
                 residual = a * residual + value
                 mean += b * residual
         else:
-            mean = current_moment(wave, start, stop, dt, time, step)
+            mean = gated_value(wave, start, stop, dt, time, step)
         samples[i] = mean
     return samples
 
@@ -143,6 +109,7 @@ class PointSource:
         if obj.waveform_id not in waveforms:
             raise ValueError(f"Unknown DGTD dipole waveform {obj.waveform_id!r}")
         self.wave = scaled_waveform(obj, waveforms[obj.waveform_id])
+        self.input_scale = getattr(obj, "_dgtd_scale", 1.0)
 
         _, cells, bary = locator.containing(self.position[None])
         if not cells.size:
@@ -173,12 +140,15 @@ class PointSource:
         source.add = _lift(backend, rhs, row)
         return source
 
-    def value(self, time):
-        return self.drive(time)
+    def value(self, time, interval=None):
+        return stage_value(self.wave, self.start, self.stop, self.dt, time, interval)
+
+    def rk_stage(self, time, interval):
+        self.add(self.value(time, interval))
 
     def drive(self, time, step=0.0):
         """Instantaneous RK drive or mean over an AB interval or Verlet shear."""
-        return current_moment(self.wave, self.start, self.stop, self.dt, time, step)
+        return gated_value(self.wave, self.start, self.stop, self.dt, time, step)
 
     def stage(self, time, step=0.0):
         self.add(self.drive(time, step))
@@ -192,6 +162,7 @@ class PointSource:
             start=self.start,
             stop=self.stop,
             normalization="integrated current moment",
+            input_scale=self.input_scale,
             units="V m" if self.magnetic else "A m",
         )
         source.create_dataset("elements", data=self.elements)

@@ -671,6 +671,39 @@ class Snapshot(OutputUserObject):
         self.time = time
         self.outputs = outputs
 
+    def resolve_iteration(self, dt, steps):
+        """Resolve an observation on the zero-based electric field clock."""
+        if self._requested_iterations is not None and self._requested_time is not None:
+            logger.warning(f"{self.params_str()} Time and iterations were both specified, using 'iterations'")
+
+        if self._requested_iterations is not None:
+            if isinstance(self._requested_iterations, bool) or not isinstance(
+                self._requested_iterations, Integral
+            ):
+                raise ValueError(f"{self.params_str()} iterations must be an integer.")
+            iterations = int(self._requested_iterations)
+
+        elif self._requested_time is not None:
+            if (
+                isinstance(self._requested_time, bool)
+                or not isinstance(self._requested_time, Real)
+                or not np.isfinite(self._requested_time)
+                or self._requested_time < 0
+            ):
+                raise ValueError(f"{self.params_str()} time must be finite and non-negative.")
+            iterations = round_int(float(self._requested_time) / dt)
+
+        else:
+            raise ValueError(f"{self} specify a time or number of iterations")
+
+        if iterations < 0 or iterations >= steps:
+            raise ValueError(
+                f"{self.params_str()} snapshot iteration {iterations} is outside the "
+                f"valid range 0 to {steps - 1}."
+            )
+
+        return iterations
+
     def _calculate_upper_bound(
         self, start: npt.NDArray[np.int32], step: npt.NDArray[np.int32], size: npt.NDArray[np.int32]
     ) -> npt.NDArray[np.int32]:
@@ -712,37 +745,7 @@ class Snapshot(OutputUserObject):
         if any(discretised_dl < 1):
             raise ValueError(f"{self.params_str()} the step size should not be less than the spatial discretisation.")
 
-        if self._requested_iterations is not None and self._requested_time is not None:
-            logger.warning(f"{self.params_str()} Time and iterations were both specified, using 'iterations'")
-
-        # Snapshot iteration n is the solver's zero-based electric-field time
-        # level: E is at n*dt and H is at (n-1/2)*dt. The solver visits the
-        # range 0 <= n < grid.iterations.
-        if self._requested_iterations is not None:
-            if isinstance(self._requested_iterations, bool) or not isinstance(
-                self._requested_iterations, Integral
-            ):
-                raise ValueError(f"{self.params_str()} iterations must be an integer.")
-            iterations = int(self._requested_iterations)
-
-        elif self._requested_time is not None:
-            if (
-                isinstance(self._requested_time, bool)
-                or not isinstance(self._requested_time, Real)
-                or not np.isfinite(self._requested_time)
-                or self._requested_time < 0
-            ):
-                raise ValueError(f"{self.params_str()} time must be finite and non-negative.")
-            iterations = round_int(float(self._requested_time) / grid.dt)
-
-        else:
-            raise ValueError(f"{self} specify a time or number of iterations")
-
-        if iterations < 0 or iterations >= grid.iterations:
-            raise ValueError(
-                f"{self.params_str()} snapshot iteration {iterations} is outside the "
-                f"valid range 0 to {grid.iterations - 1}."
-            )
+        iterations = self.resolve_iteration(grid.dt, grid.iterations)
 
         # Store the resolved value apart from the request so a time-based
         # snapshot re-resolves on every rebuild instead of warning each time.

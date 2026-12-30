@@ -815,13 +815,19 @@ class Model:
         grids = [self.G] + self.subgrids
         from gprMax.eigenmode_ports import finalise_eigenmode_ports
 
-        patch_drive = False
-        if getattr(self.G, "dgtd_regions", ()) and any(g.eigenmodeports for g in grids):
-            from gprMax.dgtd.radiation_sources import has_patch_drive
+        if any(g.eigenmodeports for g in grids):
+            from gprMax.dgtd.radiation_sources import has_patch_drive, has_yee_drive
 
-            patch_drive = has_patch_drive(self.G, {w.ID: w for w in self.G.waveforms})
-        for grid in grids:
-            finalise_eigenmode_ports(grid, additional_drive=patch_drive)
+            waveforms = [{w.ID: w for w in g.waveforms} for g in grids]
+            patch_drive = has_patch_drive(self.G, waveforms[0])
+            for grid in grids:
+                if grid.eigenmodeports:
+                    # The local modal channel count is handled by the port writer.
+                    extra = patch_drive or any(
+                        has_yee_drive(g, waves, include_modal=g is not grid)
+                        for g, waves in zip(grids, waveforms)
+                    )
+                    finalise_eigenmode_ports(grid, additional_drive=extra)
         for grid in grids:
             for port in getattr(grid, "port_monitors", ()):
                 port.finalise(grid)

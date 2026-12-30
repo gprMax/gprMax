@@ -1,12 +1,13 @@
 """Coherent excitation of several modal channels on one physical DG aperture."""
 
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 
-from gprMax.eigenmode_config import EigenmodeBandpassWaveform
+from gprMax.eigenmode_config import EigenmodeBandpassWaveform, modal_index
 
 
 @dataclass(frozen=True)
@@ -32,12 +33,8 @@ def group_drives(excitations):
     names = set()
     for obj in excitations:
         p = obj.kwargs
-        if any(
-            key not in p or isinstance(p[key], bool) or int(p[key]) != p[key] or p[key] <= 0
-            for key in ("port", "mode")
-        ):
-            raise ValueError("DG eigenmode drives require positive integer port and mode numbers")
-        number, mode = int(p["port"]), int(p["mode"])
+        number = modal_index(p.get("port"), "port")
+        mode = modal_index(p.get("mode"), "mode")
         channels = drives.setdefault(number, [])
         if any(d.mode == mode for d in channels):
             raise ValueError(f"Duplicate DG waveguide excitation on port {number}, mode {mode}")
@@ -64,8 +61,46 @@ def group_drives(excitations):
     return drives
 
 
+def study_band(band, excitations, drives, dt, steps, waveforms):
+    """All ports in a modal sweep need the same guard range in every column."""
+    if len(excitations) == 1 and getattr(excitations[0], "_reusable_study", False):
+        band._study_samples = base_samples(next(iter(drives.values())), band, dt, steps, waveforms)
+        band._study_banks = getattr(excitations[0], "_dgtd_banks", None)
+    return band
+
+
+def study_bank(band, op, port, element_order, build):
+    """Reuse a pristine tracked basis per aperture and mesh within a fixed study."""
+    cache = getattr(band, "_study_banks", None)
+    if cache is None:
+        return build()
+    mesh = op.mesh.mesh_hash if hasattr(op, "perimeter") else op.mesh_hash
+    key = (port, mesh, op.spec.order, element_order, band.significant_range)
+    if key not in cache:
+        cache[key] = build()
+    # Projection and TE orientation update frame arrays in place, and the 3D
+    # runtime releases the frames once it has built its observation rows.
+    return deepcopy(cache[key])
+
+
+def launch_samples(drives, band, dt, steps, waveforms, *, fields_only):
+    """Use the transient source plan in previews whenever the record permits."""
+    from gprMax.eigenmode_config import InsufficientDriveWindow
+
+    if not drives:
+        return None
+    try:
+        return base_samples(drives, band, dt, steps, waveforms)
+    except InsufficientDriveWindow:
+        if not fields_only or any(d.plot_waveform for d in drives):
+            raise
+        return None
+
+
 def base_samples(drives, band, dt, iterations, waveforms):
     """Sample the common incident envelope once for an aperture."""
+    if hasattr(band, "_study_samples"):
+        return band._study_samples
     name = drives[0].waveform
     if name == "auto":
         waveform = EigenmodeBandpassWaveform(
