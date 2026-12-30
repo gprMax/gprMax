@@ -287,7 +287,10 @@ Bowtie antenna model
 
 :download:`antenna_like_MALA_1200_fs.py <../../examples/gpr/antennas/antenna_like_MALA_1200_fs.py>`
 
-This example demonstrates how to use one of the built-in antenna models in a simulation. Using a model of an antenna rather than a simple source, such as a Hertzian dipole, can improve the accuracy of the results of a simulation for many situations. It is especially important when the target is in the near-field of the antenna and there are complex interactions between the antenna and the environment. The simulation uses the model of an antenna similar to a MALA 1.2GHz antenna.
+This free-space example uses the built-in model of an antenna similar to
+a MALA 1.2 GHz antenna. It includes the two bowties, their shield and
+absorber, the circuit board and the plastic skid. These parts influence
+the near field and the coupling between the transmitter and receiver.
 
 .. literalinclude:: ../../examples/gpr/antennas/antenna_like_MALA_1200_fs.py
     :language: python
@@ -298,12 +301,19 @@ This example demonstrates how to use one of the built-in antenna models in a sim
 
     FDTD geometry mesh showing an antenna model similar to a MALA 1.2GHz antenna (skid removed for illustrative purposes).
 
-The antenna model is loaded from a Python module and the objects from the antenna model are added to the scene. The arguments for the ``antenna_like_MALA_1200`` function specify its (x, y, z) location as 0.132m, 0.095m, 0.100m using a 1mm spatial resolution. In this example the antenna is the only object in the model, i.e. the antenna is in free space. More information on using the built-in antenna models can be found in the ``gprMax/toolboxes/GPRAntennaModels`` package.
+The arguments to ``antenna_like_MALA_1200`` place the centre of the
+underside of the skid at (132, 95, 100) mm on a 1 mm Yee grid.
+The model uses a Gaussian waveform with a nominal frequency of 0.978 GHz
+and a 1000 Ω source resistance. Both solvers use
+`Craig Warren's antenna model <https://doi.org/10.1190/1.3548506>`_
+from ``gprMax/toolboxes/GPRAntennaModels/MALA.py``
+(`CC BY-SA 4.0 <https://creativecommons.org/licenses/by-sa/4.0/>`_).
 
 Results
 -------
 
-When the simulation is run two geometry files for the antenna are produced along with an output file which contains a single receiver (the antenna output). You can view the results (see :ref:`output` section and README.rst for the ``gprMax/toolboxes/Plotting`` package) using the command:
+The original FDTD example records a single receiver in the gap of the
+receiving bowtie. Plot its electric field with
 
 .. code-block:: none
 
@@ -317,6 +327,116 @@ When the simulation is run two geometry files for the antenna are produced along
     :width: 600 px
 
     Ey field output from the receiver bowtie of a model of an antenna similar to a MALA 1.2GHz antenna.
+
+Comparing the bowties with standalone DGTD
+------------------------------------------
+
+The :download:`comparison script <../../examples/gpr/antennas/compare_mala_1200.py>`
+uses the same antenna placement, materials, source, 264 × 189 × 220 mm
+domain, 10 mm absorbing layers and 6 ns window as the original model.
+It builds the :doc:`DGTD <DGTD>` mesh directly from the toolbox dimensions.
+Gmsh fits the four zero-thickness PEC triangles to their 52 mm bases and
+25 mm heights. It also meshes the shield, including its slotted cylindrical
+posts, cavities, absorber, circuit board and both skid layers. The linear
+tetrahedra approximate the cylindrical surfaces with planar facets.
+
+.. figure:: ../../images_shared/antenna_like_MALA_1200_dgtd_geometry.png
+    :width: 800px
+    :alt: Yee edges and fitted DGTD faces at the transmitting bowtie, with six chip resistors and a central feed gap.
+
+    The transmitting bowtie at z = 106 mm. Each pair of conductive
+    edge chains on the left represents one chip resistor. On the right,
+    a two-point network terminal connects the bowtie to the cavity wall.
+
+DGTD uses six 470 Ω resistors at the transmitter and six 150 Ω resistors
+at the receiver. The four short PEC links beside the feed and receiver
+gaps impose zero voltage along their original 1 mm paths. The receiving
+gap is open. Its average :math:`E_y` is the negative of the terminal
+voltage divided by the 1 mm gap length, measured along positive y.
+An extra probe samples the air 4 mm below the skid beneath the same gap.
+The toolbox places the gap centre at y = 93 mm. Rounding to the 1 mm
+Yee grid puts both measurement points at y = 92.5 mm in FDTD.
+
+The original FDTD example sets the lower and upper resistor conductivities
+for four and three cells respectively. The actual paths span three
+and four cells. Their effective DC resistances are 352.5 and 626.7 Ω at
+the transmitter and 112.5 and 200 Ω at the receiver. A second FDTD run
+changes only these conductivities to match the nominal chip resistances.
+For two parallel chains of :math:`n` edges on a cubic grid with spacing
+:math:`\Delta`, the required conductivity is :math:`n/(2 R \Delta)`.
+
+Both DGTD runs use P1 fields and four levels of local time stepping.
+The coarse and fine meshes have 72,603 and 119,531 tetrahedra respectively.
+Refinement increases the number of triangular faces on the transmitting
+bowtie from 130 to 204 and reduces the target spacing at each gap from
+1.5 to 1.2 mm. The results used Gmsh 4.15.2 and double precision.
+
+Run the comparison from the repository root. Omit ``--gpu 0`` for CPU.
+
+.. code-block:: console
+
+    python examples/gpr/antennas/compare_mala_1200.py --gpu 0
+
+To redraw the plot from the :download:`recorded traces <../../examples/gpr/antennas/mala_1200.npz>`
+without repeating the simulations, use
+
+.. code-block:: console
+
+    python examples/gpr/antennas/compare_mala_1200.py --data examples/gpr/antennas/mala_1200.npz
+
+.. figure:: ../../images_shared/antenna_like_MALA_1200_dgtd.png
+    :width: 800px
+    :alt: Electric field at the receiving gap and under the skid in the original and nominal-load Yee runs and on two DGTD meshes.
+
+    The top panels show the four receiver traces. The lower panels
+    isolate the effect of changing the Yee conductivities and refining
+    the DGTD mesh. The script interpolates DGTD values onto the 3,116
+    Yee sample times within 6 ns without shifting or normalising the traces.
+
+.. list-table:: Positive peaks over the 6 ns window
+    :header-rows: 1
+    :widths: 28 18 18 18 18
+
+    * - Model
+      - Feed voltage (V)
+      - Current (mA)
+      - Bowtie (V/m)
+      - Air (mV/m)
+    * - FDTD, original
+      - 0.08782
+      - 0.91319
+      - 5.0648
+      - 171.655
+    * - FDTD, nominal loads
+      - 0.08782
+      - 0.91318
+      - 5.0571
+      - 171.390
+    * - DGTD, coarse
+      - 0.42071
+      - 0.57930
+      - 3.2690
+      - 115.573
+    * - DGTD, fine
+      - 0.48965
+      - 0.51052
+      - 2.7878
+      - 97.935
+
+The current is :math:`(V_\mathrm{generator}-V_\mathrm{feed})/(1000\,\Omega)`
+with the voltage and current peaks evaluated on each solver's own clock.
+The nominal loads change the two FDTD traces by 1.44% and 1.24% relative
+to the originals. The fine DGTD traces differ from nominal-load FDTD by
+53.91% and 53.95%. Each percentage is the :math:`L^2` norm of the trace
+difference divided by the norm of the reference trace.
+
+**The DGTD amplitudes remain sensitive to refinement.** With the fine
+traces as reference, the coarse mesh differs by 18.91% at the receiving
+gap and 20.50% below the skid. The two DGTD pulses peak at the same
+time at the gap, yet the peak current delivered by the source changes
+with the mesh. A :ref:`line terminal <dgtd-terminal-geometry>` sets a
+length with no fixed cross section. For quantitative feed studies, use
+a measured contact area and check the response as the mesh is refined.
 
 
 .. _example-gssi-bscan:
