@@ -9,7 +9,7 @@ from .diagnostics import compare_scattering, write_summary
 from .project import read_project, source_channels
 from .publish import check_target, publish
 from .scene import build_scene
-from .terminals import terminal_column
+from .terminals import feed_report, terminal_column
 
 
 def _compare_levels(directory, report, solve):
@@ -62,7 +62,11 @@ def run_project(
     compare_refinements=False,
     **options,
 ):
-    """Solve the saved excitation list as independent columns, or one coherent array."""
+    """Solve the saved excitation list as independent columns, or one coherent array.
+
+    Feed dimensions follow build_scene. For discrete face ports, face_thicknesses
+    maps each port number to the total extrusion thickness in metres.
+    """
     model = read_project(project)
     target = check_target(target)
     if options.get("points") is None:
@@ -85,6 +89,15 @@ def run_project(
             raise ValueError("No CST source channels selected")
     if modes_only:
         sources = sources[:1]
+    feeds = feed_report(
+        model,
+        feed_widths=options.get("feed_widths"),
+        feed_radii=options.get("feed_radii"),
+        face_thicknesses=options.get("face_thicknesses"),
+        load_radii=options.get("load_radii"),
+        load_widths=options.get("load_widths"),
+        curvature_points=options.get("curvature_points"),
+    )
     directories = []
     reports = []
     active = drives is not None and len(drives) > 1
@@ -92,8 +105,17 @@ def run_project(
         directory = root if len(sources) == 1 else root / f"port{channel[0]}_mode{channel[1]}"
 
         def solve(folder, level, channel=channel):
-            scene = build_scene(model, refinements=level, source=channel, drives=drives, **options)
+            # Pilot refinement starts on the original mesh. Reproduce that
+            # mesh at level zero without introducing a new feed sizing trial.
+            settings = (
+                dict(options, feed_refinement=False) if refinements and not level else options
+            )
+            scene = build_scene(model, refinements=level, source=channel, drives=drives, **settings)
             folder.mkdir(parents=True)
+            if feeds:
+                (folder / "volume_feeds.json").write_text(
+                    json.dumps(feeds, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+                )
             g.run(
                 scenes=[scene],
                 outputfile=folder / "simulation",

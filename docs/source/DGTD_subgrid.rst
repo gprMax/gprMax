@@ -111,7 +111,7 @@ bottom of the subgrid, the side closest to the PML.
 sets the starting sizes. With ``mesh_refinement=True``, a P1 pilot
 driven by a copy of the Yee host picks the top 1% of eligible triangles
 by field variation and chooses local sizes for Gmsh.
-The subgrid mesh grew from 266 to 277 triangles. The production
+With Gmsh 4.15.2 the subgrid mesh grew from 266 to 275 triangles. The production
 solve used quadratic geometry and fields with 12 local Verlet substeps
 per Yee half step. Check ``interface_matching`` and
 ``substeps_per_half_step`` in the ``/dgtd`` attributes of ``targets.h5``.
@@ -172,7 +172,7 @@ the full DGTD model meshes the air, soil and absorbing layers with
 triangles.
 
 .. figure:: ../../examples/dgtd_subgrid/buried_targets/figures/comparison.png
-   :alt: Compared with full P4 DGTD, the subgrid reduces the relative echo error from 18.32 to 2.87 percent. Full P2 DGTD gives 1.02 percent at higher cost.
+   :alt: Compared with full P4 DGTD, the subgrid reduces the relative echo error from 18.32 to 2.74 percent. Full P2 DGTD gives 1.02 percent at higher cost.
 
    The upper traces nearly coincide. The lower panel shows the
    difference from the refined reference. The bars compare the error
@@ -188,24 +188,25 @@ triangles.
    * - 5 mm FDTD
      - 0
      - 18.32%
-     - 0.20 s
+     - 0.19 s
    * - 5 mm FDTD with a DGTD subgrid
-     - 277
-     - 2.87%
-     - 6.60 s
+     - 275
+     - 2.74%
+     - 4.46 s
    * - Standalone DGTD
      - 1,216
      - 1.02%
-     - 16.18 s
+     - 19.70 s
 
 FDTD gives the quickest first look. Adding the subgrid reduced the
-relative error by more than a factor of six and took 41% of the full
+relative error by more than a factor of six and took 23% of the full
 DGTD time. Full P2 DGTD gave the closest agreement of the three.
 Subgrid size, mesh resolution and host spacing all affect that balance.
 
-**Reference check.** A separate full-domain DGTD solve used fourth-order
-fields (P4), cubic geometry (Q3), the ``extra_fine`` preset at 3 GHz
-and automatic refinement. It had 11,554 triangles. Repeating with the
+**Reference check.** The CPU comparison uses two archived CUDA echoes
+from full-domain DGTD with fourth-order fields (P4), cubic geometry
+(Q3) and automatic refinement. The ``extra_fine`` preset at 3 GHz
+produced 11,554 triangles. Repeating with the
 ``finer`` preset and 7,239 triangles changed the echo by 0.00033% in
 relative :math:`L^2` norm. This checks sensitivity to mesh refinement.
 Both references share the same solver, domain and absorbing layers.
@@ -220,7 +221,7 @@ whole record. The target and control can have different meshes and time
 steps, so the difference includes residuals from remeshing and interpolation.
 
 The times are medians of three double-precision ``g.run`` calls with
-two OpenMP threads on an Intel Xeon Silver 4210.
+two OpenMP threads on a shared Intel Xeon Silver 4210.
 They include meshing, pilot work, time stepping and output. Soil-only
 controls and both P4 references are excluded from the three CPU times.
 
@@ -511,9 +512,14 @@ feed. Use the global coordinates of a point inside that material.
                               resistance=500, waveform_id="pulse", id="feed"))
 
 See :ref:`dgtd-voltage-feed` for the voltage and current conventions.
-The 500 Ω source uses the tetrahedron containing its centre as the gap.
-For a physical feed with a fixed extent, use ``gap`` to name a meshed
-volume. Read the terminal voltage from ``/dgtd/ports/feed/Vtotal``.
+The 500 Ω source uses a square column centred on ``feed_point``.
+Its length is 1/10 of the free-space wavelength at the design frequency.
+With ``p1`` and ``p2``, their separation gives the length. The same rules
+apply to transmission lines and network terminals. The complete volume
+must fit inside the patch. A named physical ``gap`` is usually preferable
+for antenna impedance. See :ref:`dgtd-terminal-geometry` for dimensions and
+sign conventions. The coupled mesh pilot reuses the same column. Read
+the terminal voltage from ``/dgtd/ports/feed/Vtotal``.
 
 The solver updates the current, conductivity and polarization together
 at the electric midpoint. Set ``resistance=0`` to impose the waveform
@@ -1647,7 +1653,15 @@ Mie reference as the :ref:`standalone calculation <dgtd-sphere>`.
    :alt: Two cuts measured in the surrounding Cartesian mesh
 
    The subgrid calculation measures on the Yee grid. Its error includes
-   propagation through the coupling surface and the host grid.
+   propagation through the coupling surface and the host grid. On the
+   1,379-element P2/Q2 mesh, the :download:`angular cuts <../../examples/dgtd_subgrid/pec_sphere/results/rcs.csv>`
+   at 3.5 GHz gave relative :math:`L^2` errors against Mie theory of
+   0.346% in the H plane and 0.610% in the E plane.
+
+This example uses the default Yee check for nonzero incident power.
+To apply the same −40 dB cutoff as a native DGTD monitor, set
+``rcs_incident_floor_db=-40`` on the host ``KSIRFrequencyTransform``.
+The Yee transform then writes ``ntff/box/frequency/band/rcs_valid``.
 
 To check the error introduced by the exterior grid, see the
 :ref:`high-accuracy sphere comparison <solver-sphere-comparison>`. It
@@ -1675,10 +1689,10 @@ decision, curved element count, time tiers, RCS errors and timing in
 .. figure:: ../../testing/dgtd/subgrid_pec_sphere/figures/orders.png
    :alt: Error against Mie theory and the distribution of local steps for the DGTD subgrid
 
-   P2/Q2 achieved the lowest band RMS error (0.879%) in the subgrid
-   sweep. The subgrid results include propagation on the Yee grid
-   and transmission through the interface. Each run allowed four
-   levels, and the meshes used two.
+   In this separate order sweep the pilot selected 1,372 tetrahedra
+   for P2/Q2. This case gave the lowest RMS error across the seven
+   frequencies (0.879%). Each run allowed four levels, and the meshes
+   used two.
 
 .. figure:: ../../testing/dgtd/subgrid_pec_sphere/figures/geometry.png
    :alt: Error and production solve times for linear and automatic geometry
@@ -1689,7 +1703,7 @@ decision, curved element count, time tiers, RCS errors and timing in
    runs on a shared machine.
 
 For the :ref:`standalone order study <dgtd-sphere-orders>` in
-``examples/dgtd/pec_sphere``, use ``--modes standalone subgrid`` to
+``testing/dgtd/pec_sphere``, use ``--modes standalone subgrid`` to
 exercise both domains with automatic local time stepping. Omit
 ``--gpu 0`` in either study to use OpenMP.
 

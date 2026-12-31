@@ -101,9 +101,7 @@ class TestRxAllowableOutputs:
         ]
 
     def test_defaultoutputs_is_first_six(self):
-        """The default outputs are the E and H components; the trailing
-        Ix/Iy/Iz currents only make sense for transmission-line sources.
-        """
+        """The receiver records E and H by default. Edge currents are optional."""
         assert Rx.defaultoutputs == ["Ex", "Ey", "Ez", "Hx", "Hy", "Hz"]
 
     def test_allowableoutputs_dev_now_includes_currents(self):

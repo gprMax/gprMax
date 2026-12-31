@@ -1,7 +1,7 @@
 Horn antenna comparison
 =======================
 
-This directory compares gprMax with the CST Studio Suite time-domain
+This directory compares gprMax FDTD with the CST Studio Suite time-domain
 finite-integration-technique (FIT) solver and frequency-domain
 finite-element-method (FEM) solver with adaptive mesh refinement for a
 rectangular pyramidal horn reconstructed from ``horn.sab``.
@@ -34,9 +34,21 @@ All three solver traces use the shared CST-comparison style: gprMax is blue and
 solid, CST FIT is yellow and dashed, and CST FEM is pink and dashed with the
 FEM trace drawn on top.
 
-The ``#virtual_waveguide`` command in ``horn_antenna.in`` moves the modal source
-into a 21-cell auxiliary guide with 12 termination cells and 6 clear cells. The
-horn model itself is the retained integration case for that virtual termination.
+The ``matched=true length_cells=21`` settings on ``#eigenmode_port`` place
+the source in a 21-cell auxiliary guide with 12 PML cells and 6 clear
+cells. Both principal planes peak at boresight for all five frequencies.
+The table gives boresight directivity in dBi from a single-precision
+CUDA run and the `retained CST cuts <horn_farfield_principal_planes_cst.csv>`_.
+
+=============== =========== ======= =======
+Frequency (GHz) gprMax FDTD CST FIT CST FEM
+=============== =========== ======= =======
+8               17.94       17.92   17.93
+9               18.78       18.76   18.87
+10              19.77       19.80   19.79
+11              20.40       20.42   20.45
+12              21.00       20.85   21.20
+=============== =========== ======= =======
 
 Repository contents
 -------------------

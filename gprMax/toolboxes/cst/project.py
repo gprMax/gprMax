@@ -1,6 +1,7 @@
 """Interpret the supported declarative subset of CST Microwave Studio history."""
 
 import csv
+import math
 import re
 from dataclasses import dataclass, field, replace
 
@@ -25,6 +26,7 @@ _OBJECTS = {
     "combineresults",
     "farfieldarray",
     "discreteport",
+    "discretefaceport",
     "lumpedelement",
 }
 _IGNORE = {
@@ -34,6 +36,31 @@ _IGNORE = {
     "discretizer",
     "iesolver",
     "farfieldplot",
+}
+_FACE_PORT_OPTIONS = {
+    "reset",
+    "create",
+    "portnumber",
+    "label",
+    "type",
+    "impedance",
+    "setp1",
+    "setp2",
+    "invertdirection",
+    "localcoordinates",
+    "centeredge",
+    "monitor",
+    "allowfullsize",
+    "facetype",
+    "useprojection",
+    "reverseprojection",
+    "lumpedelementname",
+    "deletelumpedelement",
+    "voltageamplitude",
+    "voltagephase",
+    "currentamplitude",
+    "voltageportimpedance",
+    "currentportadmittance",
 }
 
 
@@ -146,6 +173,8 @@ def _commands(lines):
         lower = line.lower()
         if lower.startswith("with "):
             name = lower.split()[1]
+            if stack and (name == "discretefaceport" or stack[0][0] == "discretefaceport"):
+                raise ValueError("Nested CST face port blocks are unsupported")
             if not stack and name not in _SETTINGS | _OBJECTS | _IGNORE | {"wcs"}:
                 raise ValueError(f"Unsupported CST block {name}")
             stack.append((name, {}))
@@ -164,6 +193,16 @@ def _commands(lines):
                 raise ValueError(f"Unsupported CST statement {line}")
             key, args = match.groups()
             key = key[1:].lower()
+            if name == "background" and key in ("reset", "resetbackground"):
+                # Drop earlier assignments in this block as well as saved
+                # settings from preceding history entries.
+                properties.clear()
+                key = "reset"
+            if name == "discretefaceport":
+                if key not in _FACE_PORT_OPTIONS:
+                    raise ValueError(f"Unsupported CST face port option {key}")
+                if key in properties or "create" in properties or (key == "reset" and properties):
+                    raise ValueError("Expected one unambiguous CST face port definition")
             if name == "combineresults" and key == "setexcitationvalues":
                 properties.setdefault("channels", []).append(_args(args))
                 continue
@@ -193,7 +232,7 @@ def _commands(lines):
                 raise ValueError(f"Unsupported CST statement {line}")
             key, args = command.groups()
             key = key.lower()
-            if key.startswith(
+            if key == "solid.setmeshstepwidthtet" or key.startswith(
                 (
                     "mesh.",
                     "meshadaption3d.",
@@ -202,8 +241,6 @@ def _commands(lines):
                     "solid.setsolid",
                     "postprocess1d.",
                     "material.setunitinmaterial",
-                    "pick.nextpick",
-                    "pick.pickendpoint",
                     "component.new",
                 )
             ):
@@ -221,6 +258,46 @@ def _disabled(block, *keys):
     for key in keys:
         if _scalar(block, key, "false").lower() not in ("false", "0"):
             raise ValueError(f"Unsupported CST option {key}")
+
+
+def _segment_axis(start, end):
+    axes = [i for i, (a, b) in enumerate(zip(start, end)) if a != b]
+    if len(axes) != 1:
+        raise ValueError("CST terminals and edges must be nonzero axis-aligned segments")
+    return axes[0]
+
+
+def _face_dimensions(props, edges, ends, axis):
+    """Validate the picked rectangle against the ordered reference points."""
+    if len(edges) != 2:
+        raise ValueError("A CST face port requires two Pick.AddEdge selections")
+    _disabled(props, "useprojection", "reverseprojection")
+    if (
+        _scalar(props, "facetype", "Linear").lower() != "linear"
+        or _scalar(props, "allowfullsize", "true").lower() not in ("true", "1")
+        or _scalar(props, "lumpedelementname")
+    ):
+        raise ValueError("Expected a full-size linear CST face port from explicit edges")
+    # CST uses picked edges to construct the sheet. SetP1 and SetP2 are
+    # references, so they cannot substitute for missing or inconsistent picks.
+    start, end = edges[0]
+    width_axis = _segment_axis(start, end)
+    width = abs(start[width_axis] - end[width_axis])
+    if width_axis == axis or not math.isfinite(width):
+        raise ValueError("CST face port requires finite edges transverse to the port axis")
+    for (a, b), centre in zip(edges, ends):
+        if (
+            _segment_axis(a, b) != width_axis
+            or not math.isclose(abs(a[width_axis] - b[width_axis]), width, rel_tol=1e-12)
+            or any(
+                not math.isclose((u + v) / 2, c, rel_tol=1e-12, abs_tol=1e-15)
+                for u, v, c in zip(a, b, centre)
+            )
+        ):
+            raise ValueError(
+                "CST face port requires equal transverse edges centred on SetP1 and SetP2"
+            )
+    return width_axis, width
 
 
 def _extrusion(picked, solids, props, number, length):
@@ -277,6 +354,8 @@ def _apply(project, history, length, frequency):
         return tuple(zip(*(sorted(length * number(x) for x in pair) for pair in values)))
 
     picked = None
+    point_picked = False
+    edges = []
     for entry in history:
         if entry["type"] != "vba":
             raise ValueError("Unsupported history entry type")
@@ -290,6 +369,8 @@ def _apply(project, history, length, frequency):
                 raise ValueError("Unexpected model operation in anchor macro")
             continue
         for name, props in _commands(lines):
+            if edges and name not in ("pick.addedge", "pick.clearallpicks", "discretefaceport"):
+                raise ValueError("Expected a CST face port after Pick.AddEdge")
             if name in _SETTINGS:
                 settings = project.settings.setdefault(name, {})
                 if "reset" in props:
@@ -391,12 +472,21 @@ def _apply(project, history, length, frequency):
             elif name == "material":
                 if "changecolour" not in props:
                     project.materials[_scalar(props, "name")] = _material(props, number)
+            elif name in ("pick.nextpick", "pick.pickendpoint"):
+                point_picked = True
+            elif name == "pick.addedge":
+                if picked or point_picked or len(edges) >= 2 or len(props) != 6:
+                    raise ValueError("Expected two Pick.AddEdge selections of six coordinates each")
+                xyz = tuple(length * number(value) for value in props)
+                edges.append((xyz[:3], xyz[3:]))
             elif name == "pick.pickfacefromid":
                 if picked:
                     raise ValueError("Multiple picked faces are unsupported")
                 picked = props
             elif name == "pick.clearallpicks":
                 picked = None
+                point_picked = False
+                edges.clear()
             elif name in ("cylinder", "sphere"):
                 key = _scalar(props, "component") + ":" + _scalar(props, "name")
                 if key in project.solids or "create" not in props:
@@ -464,8 +554,9 @@ def _apply(project, history, length, frequency):
                     key if k == old else k: replace(v, name=key) if k == old else v
                     for k, v in project.solids.items()
                 }
-            elif name in ("discreteport", "lumpedelement"):
+            elif name in ("discreteport", "discretefaceport", "lumpedelement"):
                 _disabled(props, "localcoordinates")
+                is_face = name == "discretefaceport"
                 if (
                     "create" not in props
                     or number(_scalar(props, "radius", "0"))
@@ -475,15 +566,25 @@ def _apply(project, history, length, frequency):
                 ends = []
                 for key in ("setp1", "setp2"):
                     values = _args(props.get(key, ""))
-                    if len(values) != 4 or values[0].lower() not in ("false", "0"):
+                    if is_face:
+                        if len(values) != 4 or values[0].lower() not in ("true", "1"):
+                            raise ValueError("Expected picked SetP1 and SetP2 for a CST face port")
+                    elif len(values) != 4 or values[0].lower() not in ("false", "0"):
                         raise ValueError("Use explicit coordinates for CST terminals")
                     ends.append(tuple(length * number(v) for v in values[1:]))
-                if sum(a != b for a, b in zip(*ends)) != 1:
-                    raise ValueError("CST terminals must be nonzero axis-aligned segments")
-                if _scalar(props, "invertdirection", "false").lower() in ("true", "1"):
+                axis = _segment_axis(*ends)
+                if is_face:
+                    width_axis, width = _face_dimensions(props, edges, ends, axis)
+                    edges.clear()
+                invert = _scalar(props, "invertdirection", "false").lower()
+                if invert in ("true", "1"):
                     ends.reverse()
-                if name == "discreteport":
+                elif invert not in ("false", "0"):
+                    raise ValueError("Invalid CST InvertDirection flag")
+                if name != "lumpedelement":
                     kind = _scalar(props, "type", "SParameter").lower()
+                    if is_face and kind != "sparameter":
+                        raise ValueError("Expected an S-parameter CST face port")
                     if kind not in ("sparameter", "voltage"):
                         raise ValueError("Expected a discrete S-parameter or voltage port")
                     voltage = number(_scalar(props, "voltage", "1")) if kind == "voltage" else None
@@ -493,7 +594,12 @@ def _apply(project, history, length, frequency):
                     resistance = number(_scalar(props, "impedance", "50"))
                     if index < 1 or index in project.discrete or resistance <= 0:
                         raise ValueError("Invalid discrete port number or impedance")
-                    project.discrete[index] = Terminal(*ends, resistance, voltage=voltage)
+                    if is_face:
+                        project.discrete[index] = Terminal(
+                            *ends, resistance, face_axis=width_axis, face_width=width
+                        )
+                    else:
+                        project.discrete[index] = Terminal(*ends, resistance, voltage=voltage)
                 else:
                     kind = _scalar(props, "settype", "rlcparallel").lower()
                     if kind not in ("rlcparallel", "rlcserial"):
@@ -538,6 +644,8 @@ def _apply(project, history, length, frequency):
                 project.monitors[_scalar(props, "name")] = kind, hz
             elif name != "wcs":
                 raise ValueError(f"Unsupported CST command {name}")
+    if edges:
+        raise ValueError("Unused Pick.AddEdge selections at end of CST history")
 
 
 def parse_project(parameters, history):

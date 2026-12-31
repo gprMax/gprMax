@@ -26,17 +26,21 @@ Read the results
 ----------------
 
 The plots show the fundamental mode at 17 frequencies from 18 to 26 GHz.
-At 22 GHz, the 1,200-step double-precision TM runs gave the following
-insertion losses, measured as :math:`-20\log_{10}|S_{21}|`.
+The table gives the insertion loss :math:`-20\log_{10}|S_{21}|` at 22 GHz
+and the largest reflection :math:`20\log_{10}|S_{11}|` across the band
+for the 1,200-step double-precision TM runs.
 
-* A perfect magnetic conductor (PMC) uses infinite surface resistance.
-  Its transmission differs from 0 dB by less than 0.00001 dB.
-* A constant 5 Ω surface resistance gives 0.2384 dB of loss.
-* A four-pole Foster fit for a 10,000 S/m conductor gives 0.1402 dB.
-* The fitted copper preset gives 0.0018 dB. Its curve almost coincides
-  with the PMC curve at this scale.
+===================  =========  ====================  ==============
+Wall                 Loss (dB)  Peak reflection (dB)  Port 1 anchors
+===================  =========  ====================  ==============
+PMC                  ≈ 0        −119.03               8
+5 Ω                  0.2384     −82.67                19
+10,000 S/m (Foster)  0.1402     −81.43                16
+Copper               0.0018     −81.38                16
+===================  =========  ====================  ==============
 
-All four runs gave reflection below −81 dB across the band. The small
+The perfect magnetic conductor (PMC) uses infinite surface resistance.
+Its transmission differs from 0 dB by less than 0.00001 dB. The small
 ripples in the reflection plot are sensitive to the time window and
 anchor spacing. A PMC wall also changes the field pattern. Use the
 finite-conductivity cases to compare losses in similar modes.
@@ -51,9 +55,8 @@ window's artificial PEC rim. The walls stop clear of all four PMLs.
 
 The automatic pulse uses a 5 GHz transition on each side of the band.
 Each port starts with eight automatic anchors. The default tracker checks
-the interpolated fields at interval midpoints. It added eleven anchors
-for the 5 Ω wall, eight each for the two fitted conductors and none for
-the PMC. The table shows the final count at port 1.
+the interpolated fields at interval midpoints and adds anchors where
+needed. The table shows the final count at port 1.
 
 The 10,000 S/m model fits 12–36 GHz with a maximum relative impedance
 error of 0.111%. This covers the pulse transitions and the outer anchors

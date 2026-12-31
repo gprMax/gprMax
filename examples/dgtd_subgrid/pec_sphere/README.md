@@ -24,13 +24,16 @@ file for the shared [plotter](../../dgtd/pec_sphere/plot_rcs.py).
 
 Open `runs/coupled_sphere/rcs.png`. The two cuts start in the forward direction
 and end at 180° in backscatter. The stored radar cross section is in m².
-The plot converts it to mm². In the illustrated CPU run the relative L2
-errors against the Mie series were 0.346% and 0.610% in the H and E planes,
-respectively. These are single-frequency measurements on one mesh.
+The plot converts it to mm². The illustrated CPU run used 1,379 tetrahedra
+with P2 fields and quadratic geometry. At 3.5 GHz the relative L2 errors
+against the Mie series were 0.346% in the H plane and 0.610% in the E plane.
+The [angular samples](results/rcs.csv) give both cuts and the Mie reference.
 
-The plotter checks that the incident power supports a valid RCS at
-3.5 GHz. For a broadband comparison, check `ntff/box/frequency/band/rcs_valid`
-on the Yee host before using the RCS at each frequency.
+The Yee host checks for nonzero incident power by default. The plotter
+checks that the 3.5 GHz RCS samples are finite. For a broadband comparison
+with the standalone DGTD power threshold, add `rcs_incident_floor_db=-40`
+to `KSIRFrequencyTransform` in [host.py](host.py). The host then writes
+`ntff/box/frequency/band/rcs_valid`. Use only frequencies with a true flag.
 
 Inspect [build_scene](run_dgtd.py). Change the mesh or field order and
 repeat in a fresh directory. For a comparison with the same pulse, radius

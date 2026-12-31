@@ -345,11 +345,29 @@ class Scene:
         )
         return objects
 
+    def _build_before_geometry(self, objects, grid):
+        """A tagged terminal depends on the final cell labels, including overwrites."""
+        from gprMax.user_objects.cmds_multiuse import (
+            NetworkExcitation, NetworkTerminal, TransmissionLine, VoltageSource,
+        )
+
+        terminals = (NetworkTerminal, TransmissionLine, VoltageSource)
+        if not any(isinstance(obj, terminals) and obj.gap is not None for obj in objects):
+            self.build_grid_objects(objects, grid)
+            return []
+        # Keep all terminals in their original order for automatic IDs and
+        # source indices, and bind network excitations after their terminals.
+        deferred = (*terminals, NetworkExcitation)
+        self.build_grid_objects([obj for obj in objects if not isinstance(obj, deferred)], grid)
+        return [obj for obj in objects if isinstance(obj, deferred)]
+
     def process_multi_use_objects(self, model: Model):
         host_children = [child for region in self.dgtd_regions for child in region.host_children]
-        self.build_grid_objects([*self.grid_objects, *host_children], model.G)
-        self.build_output_objects(self.output_objects, model, model.G)
+        deferred = self._build_before_geometry([*self.grid_objects, *host_children], model.G)
+        if not deferred:
+            self.build_output_objects(self.output_objects, model, model.G)
         self.build_model_objects(self.subgrid_objects, model)
+        return deferred
 
     def process_geometry_objects(self, geometry_objects: List[GeometryUserObject], grid: FDTDGrid):
         # Check for fractal boxes and modifications and pre-process them first
@@ -437,10 +455,14 @@ class Scene:
             # object. This reference allows the multi and geo user objects
             # to build in the correct subgrid.
             subgrid = subgrid_object.subgrid
-            self.build_grid_objects(subgrid_object.children_grid, subgrid)
-            self.build_output_objects(subgrid_object.children_output, model, subgrid)
+            deferred = self._build_before_geometry(subgrid_object.children_grid, subgrid)
+            if not deferred:
+                self.build_output_objects(subgrid_object.children_output, model, subgrid)
             self.process_geometry_objects(subgrid_object.children_geometry, subgrid)
             self._build_internal_pml_enclosures(subgrid)
+            if deferred:
+                self.build_grid_objects(deferred, subgrid)
+                self.build_output_objects(subgrid_object.children_output, model, subgrid)
 
     def initialise_geometry_tags(self, model: Model):
         """Create one model-wide registry and optional cell maps per grid."""
@@ -522,7 +544,7 @@ class Scene:
                 )
 
             # Process multiple commands
-            self.process_multi_use_objects(model)
+            deferred = self.process_multi_use_objects(model)
 
             # Discover semantic tags, including catalogues stored in imported
             # geometry, before selecting the compact map dtype.
@@ -537,6 +559,9 @@ class Scene:
             # Process the main grid geometry commands
             self.process_geometry_objects(self.geometry_objects, model.G)
             self._build_internal_pml_enclosures(model.G)
+            if deferred:
+                self.build_grid_objects(deferred, model.G)
+                self.build_output_objects(self.output_objects, model, model.G)
 
             # Process all the commands for subgrids
             self.process_subgrid_objects(model)

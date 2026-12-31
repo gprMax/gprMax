@@ -100,9 +100,8 @@ def build_scene(feed="voltage"):
             )
         )
 
-        # Device receivers do not currently expose native Iz. Save the four H
-        # samples in gprMax's CPU Iz expression and reconstruct its Ampere
-        # contour exactly during HDF5 post-processing.
+        # Save the four H samples that allow the native Iz contour integral
+        # to be reconstructed during HDF5 post-processing.
         scene.add(
             gprMax.Rx(
                 p1=feed_position,

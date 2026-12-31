@@ -296,6 +296,8 @@ def test_refinement_comparison_and_time_limit(tmp_path, monkeypatch, capsys):
     def solve(*, scenes, outputfile, **kwargs):
         refinement = scenes[0].dgtd_domain.solver.mesh_refinement
         level = refinement.max_passes if refinement else 0
+        if not level:
+            assert not scenes[0].dgtd_domain.mesh.feed_refinement
         levels.append(level)
         with h5py.File(outputfile.with_suffix(".h5"), "w") as f:
             f.attrs.update(dt=1e-12, Iterations=101)
@@ -623,7 +625,91 @@ def test_cst_lumped_network_admittance(series, r, l, c):
     np.testing.assert_allclose(model.admittance(f), expected, rtol=1e-12)
 
 
-def test_discrete_and_volume_feed(tmp_path):
+@pytest.mark.parametrize("axis", [0, 1, 2])
+def test_automatic_square_feed_orientation(axis):
+    from scipy.constants import c
+
+    from gprMax.toolboxes.cst.project import Project
+    from gprMax.toolboxes.cst.terminals import Terminal, volume_feeds
+
+    p1 = (0.002, 0.003, 0.004)
+    p2 = tuple(np.asarray(p1) - 0.004 * np.eye(3)[axis])
+    model = Project({}, (2e9, 3e9), discrete={1: Terminal(p1, p2, 50)})
+    feed = volume_feeds(model)["cst_gap_1"]
+    assert feed.automatic and feed.radius is None
+    assert (feed.axis, feed.start, feed.end) == (axis, p1, p2)
+    lo, hi = feed.bounds
+    width = np.sqrt(np.pi) * c / (100 * model.band[1])
+    np.testing.assert_allclose(hi - lo, np.where(np.arange(3) == axis, 0.004, width))
+    np.testing.assert_allclose(hi + lo, np.add(p1, p2))
+    model.band = (2e9, 6e9)
+    assert volume_feeds(model)["cst_gap_1"].width == pytest.approx(width / 2)
+
+
+def test_feed_refinement_report_and_fixed_mesh_option(tmp_path, monkeypatch):
+    from gprMax.toolboxes.cst import __main__ as cli
+    from gprMax.toolboxes.cst.diagnostics import write_summary
+
+    source = _project(tmp_path)
+    target = tmp_path / "solved.cst"
+    flags = []
+
+    def run(project, output, **options):
+        flags.append(options["feed_refinement"])
+        return output
+
+    monkeypatch.setattr(cli, "run_project", run)
+    cli.main([str(source), "--output", str(target)])
+    cli.main([str(source), "--output", str(target), "--fixed-feed-mesh"])
+    assert flags == [True, False]
+    with h5py.File(tmp_path / "simulation.h5", "w") as f:
+        f.attrs.update(dt=1e-12, Iterations=101)
+        mesh = f.create_group("dgtd")
+        mesh.attrs.update(physical_tetrahedra=12, mesh_sha256="improved")
+        mesh.create_group("feed_refinement").attrs.update(
+            accepted=True,
+            reason="accepted",
+            base_tetrahedra=10,
+            work_ratio=1.25,
+        )
+    write_summary(tmp_path)
+    report = json.loads((tmp_path / "convergence.json").read_text())
+    assert report["feed_refinement"] == dict(
+        accepted=True, reason="accepted", base_tetrahedra=10, work_ratio=1.25
+    )
+
+
+def test_automatic_square_feed_fits_contact_and_terminal_spacing():
+    from gprMax.toolboxes.cst.project import Project, Solid
+    from gprMax.toolboxes.cst.terminals import Terminal, feed_report, volume_feeds
+
+    # A 4 mm gap between two 4 mm square dipole arms. The shunt is 1 mm
+    # from the drive, so automatic squares can just share a lateral face.
+    port = Terminal((0, 0, -0.002), (0, 0, 0.002), 50)
+    load = Terminal((0.001, 0, 0.002), (0.001, 0, -0.002), 100)
+    arm = Solid("arm", "PEC", (-0.002, -0.002, 0.002), (0.002, 0.002, 0.025))
+    model = Project({}, (2e9, 3e9), solids={"arm": arm}, discrete={1: port}, loads=[load])
+    drive, shunt = "cst_gap_1", "cst_load_gap_1"
+    info = feed_report(model)
+    for gap in (drive, shunt):
+        assert info[gap]["width"] == pytest.approx(0.001)
+        assert info[gap]["limited_by"].startswith("spacing")
+        assert info[gap]["initial_width_m"] > info[gap]["width"]
+    assert volume_feeds(model, feed_widths={1: 0.0012})[shunt].width == pytest.approx(0.0008)
+    assert volume_feeds(model, load_radii={1: 0.0004})[drive].width == pytest.approx(0.0012)
+    with pytest.raises(ValueError, match="overlaps"):
+        volume_feeds(model, feed_widths={1: 0.0012}, load_radii={1: 0.0005})
+    model.loads = [port]
+    with pytest.raises(ValueError, match="overlaps"):
+        volume_feeds(model)
+    model.loads = [Terminal((0.0015, 0, 0.002), (0.0015, 0, -0.002), 100)]
+    gap = volume_feeds(model)[shunt]
+    assert gap.width == pytest.approx(0.001)
+    assert gap.limited_by == "contact with arm"
+    assert gap.bounds[1][0] == arm.hi[0]
+
+
+def test_discrete_and_volume_feed(tmp_path, capsys):
     import gprMax as g
     from gprMax.dgtd.standalone import _objects
     from gprMax.toolboxes.cst.project import source_channels
@@ -653,15 +739,96 @@ End With
     model = read_project(_project(tmp_path, commands))
     assert source_channels(model) == [(3, 1)]
     assert model.loads[0].series
-    objects = list(_objects(build_scene(model)))
-    assert any(isinstance(o, g.NetworkTerminal) for o in objects)
+    from scipy.constants import c
+
+    from gprMax.toolboxes.cst.__main__ import main
+    from gprMax.toolboxes.cst.terminals import volume_feeds
+
+    with pytest.warns(UserWarning, match="vacuum volume feeds.*automatic square width"):
+        scene = build_scene(model)
+    assert scene.dgtd_domain.mesh.feed_refinement
+    objects = list(_objects(scene))
+    load = next(o for o in objects if isinstance(o, g.NetworkTerminal))
+    assert load.gap == "cst_load_gap_1" and load.polarisation == "z"
     feed = next(o for o in objects if isinstance(o, g.TransmissionLine))
-    assert feed.p2 == (0.0, 0.0, 0.003) and feed.resistance == 75
-    objects = list(_objects(build_scene(model, feed_widths={3: 1e-3})))
-    feed = next(o for o in objects if isinstance(o, g.TransmissionLine))
-    assert feed.gap == "cst_gap_3" and feed.polarisation == "z"
+    assert feed.gap == "cst_gap_3" and feed.resistance == 75
+    assert feed.p2 is None
+    width = np.sqrt(np.pi) * c / (100 * model.band[1])
+    solids = {d["tag"]: d for k, d in scene.dgtd_domain.solids if k == "Box" and d.get("tag")}
+    assert set(solids) == {"cst_load_gap_1", "cst_gap_3"}
+    for gap in solids.values():
+        assert gap["material_id"] == "free_space"
+        np.testing.assert_allclose(np.subtract(gap["p2"], gap["p1"]), [width, width, 1e-3])
+    with pytest.warns(UserWarning):
+        refined = build_scene(
+            model,
+            points=5,
+            refinements=2,
+            max_size=1e-3,
+            curvature_points=24,
+            feed_refinement=False,
+        )
+    assert not refined.dgtd_domain.mesh.feed_refinement
+    assert refined.dgtd_domain.solids == scene.dgtd_domain.solids
+    with pytest.warns(UserWarning):
+        mixed = build_scene(model, feed_radii={3: 6e-4}, load_widths={1: 1e-3})
+    explicit = {d["tag"]: (k, d) for k, d in mixed.dgtd_domain.solids if d.get("tag")}
+    kind, port = explicit[feed.gap]
+    assert kind == "Cylinder" and port["r"] == 6e-4
+    kind, resistor = explicit[load.gap]
+    assert kind == "Box"
+    np.testing.assert_allclose(np.subtract(resistor["p2"], resistor["p1"]), [1e-3] * 3)
     with pytest.raises(ValueError, match="discrete ports"):
         build_scene(model, feed_widths={1: 1e-3})
+    with pytest.raises(ValueError, match="width or a radius"):
+        build_scene(model, feed_widths={3: 1e-3}, feed_radii={3: 1e-3})
+    with pytest.raises(ValueError, match="width or a radius"):
+        build_scene(model, load_widths={1: 1e-3}, load_radii={1: 1e-3})
+    with pytest.raises(ValueError, match="overlaps"):
+        build_scene(model, feed_radii={3: 2e-3})
+    with pytest.raises(ValueError, match="one-based"):
+        build_scene(model, load_radii={0: 1e-3})
+    for value in (-1, 0, np.inf, np.nan):
+        with pytest.raises(ValueError, match="positive finite"):
+            volume_feeds(model, feed_radii={3: value})
+        with pytest.raises(ValueError, match="positive finite"):
+            volume_feeds(model, load_widths={1: value})
+
+    source = _project(tmp_path, commands)
+    main([str(source), "--inspect"])
+    info = json.loads(capsys.readouterr().out)["volume_feeds"]
+    assert set(info) == {feed.gap, load.gap}
+    for item in info.values():
+        assert item["automatic"] and item["shape"] == "square" and item["sides"] == 4
+        assert item["radius"] is None and item["width"] == pytest.approx(width)
+        assert item["fmax_hz"] == model.band[1]
+        assert item["mesh_area_m2"] == item["nominal_area_m2"] == pytest.approx(width**2)
+    main([str(source), "--inspect", "--feed-width-mm", "3", "0.6", "--load-width-mm", "1", "0.3"])
+    info = json.loads(capsys.readouterr().out)["volume_feeds"]
+    assert info[feed.gap]["width"] == pytest.approx(6e-4)
+    assert info[load.gap]["width"] == pytest.approx(3e-4)
+    assert not any(item["automatic"] for item in info.values())
+    main([str(source), "--inspect", "--feed-radius-mm", "3", "0.6", "--load-radius-mm", "1", "0.3"])
+    info = json.loads(capsys.readouterr().out)["volume_feeds"]
+    assert info["cst_gap_3"]["radius"] == pytest.approx(6e-4)
+    assert not info["cst_gap_3"]["automatic"]
+    assert info["cst_gap_3"]["mesh_area_m2"] == pytest.approx(8 * np.sin(np.pi / 8) * (6e-4) ** 2)
+    assert info["cst_gap_3"]["nominal_area_m2"] == pytest.approx(np.pi * (6e-4) ** 2)
+    assert info["cst_load_gap_1"]["radius"] == pytest.approx(3e-4)
+    with pytest.raises(SystemExit):
+        main([str(source), "--inspect", "--feed-radius-mm", "3.2", "1"])
+    voltage = commands.replace("SParameter", "Voltage").replace(
+        '.Impedance "75"', '.InvertDirection "True"'
+    )
+    voltage = voltage.replace('.SetL "1e-9"', '.SetL "0"').replace('.SetC "2e-12"', '.SetC "0"')
+    with pytest.warns(UserWarning):
+        scene = build_scene(read_project(_project(tmp_path, voltage)))
+    sources = [o for o in _objects(scene) if isinstance(o, g.VoltageSource)]
+    assert {o.gap for o in sources} == {"cst_load_gap_1", "cst_gap_3"}
+    drive = next(
+        o for o in _objects(scene) if isinstance(o, g.Waveform) and o.kwargs["id"] == "cst_line_3"
+    )
+    assert drive.kwargs["amp"] == -1
     with pytest.raises(ValueError, match="axis-aligned"):
         read_project(_project(tmp_path, commands.replace('"0","0","3"', '"1","0","3"')))
 
@@ -807,9 +974,11 @@ End With
     )
     model = read_project(_project(tmp_path, commands))
     assert model.voltage_port == 4
-    scene = build_scene(model)
+    with pytest.warns(UserWarning, match="volume feeds"):
+        scene = build_scene(model)
     source = next(o for o in scene.dgtd_domain.children if isinstance(o, g.VoltageSource))
     assert source.resistance == 0 and source.id == "cst_line_4"
+    assert source.gap == "cst_gap_4"
 
 
 def test_valid_rcs_frequencies_and_components(tmp_path):

@@ -21,9 +21,10 @@ def pulse_case(path, convergence, gpu=None, method="rk4", *, metal=None):
     box.add(g.DGTDSolver(field_order=1, time_integrator=method, convergence=convergence))
     box.add(g.Waveform(wave_type="ricker", amp=1, freq=4e9, id="pulse"))
     point = (0.009, 0.009, 0.008)
+    # All three orthogonal drives share the same lossy volume.
     box.add(
         g.VoltageSource(
-            p1=point,
+            gap="load",
             polarisation="z",
             waveform_id="pulse",
             resistance=500,
@@ -34,10 +35,10 @@ def pulse_case(path, convergence, gpu=None, method="rk4", *, metal=None):
     )
     box.add(
         g.VoltageSource(
-            point,
-            "x",
-            0,
-            "pulse",
+            gap="load",
+            polarisation="x",
+            resistance=0,
+            waveform_id="pulse",
             id="hard",
             start=0.3e-9,
             stop=1e-9,
@@ -52,7 +53,7 @@ def pulse_case(path, convergence, gpu=None, method="rk4", *, metal=None):
             residues=(2e7,),
         )
     )
-    box.add(g.NetworkTerminal(point, "y", "circuit", "network"))
+    box.add(g.NetworkTerminal(gap="load", polarisation="y", network_id="circuit", id="network"))
     box.add(g.NetworkExcitation("network", "pulse", start=0.45e-9, stop=1.15e-9))
     box.add(g.NetworkPort("network", spectrum_limit="nyquist"))
     box.add(g.Rx(p1=point, outputs=("Ez",)))

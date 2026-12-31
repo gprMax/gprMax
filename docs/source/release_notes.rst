@@ -30,6 +30,25 @@ Switching solvers and stopping transients
   and KSIR transforms. This setting marks weakly excited bins invalid.
   Existing thresholds are preserved when the option is omitted.
 
+Volume ports and CST projects
+-----------------------------
+
+* In 3D FDTD, ``VoltageSource``, ``TransmissionLine`` and ``NetworkTerminal``
+  accept :ref:`tagged voxel volumes <fdtd-volume-terminal>` through
+  ``gap`` and ``polarisation``. Points and endpoint pairs retain their
+  existing Yee-edge behaviour.
+* In 3D DGTD, ``VoltageSource``, ``TransmissionLine`` and ``NetworkTerminal``
+  use :ref:`finite feed volumes <dgtd-terminal-geometry>`. With one point
+  the assumed length is 1/10 of the design free-space wavelength. Two
+  endpoints set the length. A named gap supplies the physical geometry.
+  Existing point and line models can therefore give different impedances.
+* Eligible standalone LTS-AB3 runs automatically try local mesh refinement
+  beside feeds while preserving the requested field order and dimensions.
+* :doc:`inc_CST` describes the CST frequency-domain project interface,
+  supported ports and monitors, exported results and current limitations.
+  The importer extrudes supported rectangular discrete face ports into
+  finite DGTD feeds. Use ``--face-thickness-mm`` to set their thickness.
+
 Opaque sheets and diagonal contacts
 -----------------------------------
 
@@ -59,6 +78,13 @@ Matched eigenmode ports
 DGTD and Yee–DGTD subgrids
 --------------------------
 
+* The :doc:`CST toolbox <inc_CST>` imports supported tetrahedral
+  frequency-domain projects, runs standalone 3D DGTD and writes a new CST
+  project with frequency-domain results. See :doc:`CST_validation` for the
+  numerical comparisons and their limitations.
+* When an isolated waveguide mode crosses cutoff, the DGTD tracker uses
+  electric-field overlap to preserve its phase reference. This corrects
+  a phase error in broadband transmission through a straight guide.
 * :doc:`DGTD` solves Maxwell's equations on a Gmsh mesh with P1–P6 fields
   (P2 by default) on Cython/OpenMP, CUDA or Metal. Standalone runs support
   LTS-AB3 (default), AB3 and RK4. All three work with plane waves,

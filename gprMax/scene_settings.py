@@ -108,24 +108,54 @@ def _default_formulation(scene, report, dg):
 
 def _feed_warning(obj, prefix, *, planar):
     owner = f"DGTD subgrid {prefix.removesuffix('.')!r}" if prefix else "standalone DGTD"
-    if obj.p2 is None:
-        element = "triangle" if planar else "tetrahedron"
-        reason = f"a one-point feed whose size depends on the containing {element}"
-    else:
-        dimension = "width" if planar else "cross section"
-        reason = f"a two-point feed (p1, p2) with no fixed {dimension}"
-    alternative = "a named area" if planar else "a volume feed"
+    if not planar:
+        reason = (
+            "a one-point feed centred at p1 with length 1/10 of the free-space wavelength "
+            "at the design frequency and an automatic square cross section"
+            if obj.p2 is None else "a two-point feed with an automatic square cross section"
+        )
+        return (
+            f"In {owner}, {type(obj).__name__} at p1={obj.point} uses {reason}. "
+            "The input impedance depends on the feed dimensions. "
+            "For a physical feed gap, a volume feed specified with gap and polarisation "
+            "is usually preferable."
+        )
+    reason = (
+        "a one-point feed whose size depends on the containing triangle"
+        if obj.p2 is None else "a two-point feed (p1, p2) with no fixed width"
+    )
     return (
         f"In {owner}, {type(obj).__name__} at p1={obj.point} uses {reason}. "
         "Mesh refinement can change the input impedance. "
-        f"To keep the dimensions fixed, use {alternative} with "
+        "To keep the dimensions fixed, use a named area with "
         f"gap='<physical group name>' and polarisation={obj.polarisation!r}."
     )
 
 
-def _note_options(report, objects, dg, spacing=None, prefix="", *, axis=None, dt=None):
+def _feed_step_warning(region, prefix):
+    """Recommend the local integrator available to this DGTD region."""
+    integrator = region._time_integrator()
+    local = "lts-verlet" if prefix else "lts-ab3"
+    if integrator == local and region.solver.lts_levels > 1:
+        return ""
+    owner = f"DGTD subgrid {region.id!r}" if prefix else "standalone DGTD"
+    impact = (
+        "require many DGTD substeps per Yee step"
+        if prefix else "significantly reduce the global time step"
+    )
+    setting = f"time_integrator='{local}' with lts_levels=4"
+    return (
+        f"In {owner}, resolving a small feed may require very fine elements "
+        f"and a high local polynomial order. With {integrator} this can {impact}. "
+        f"Use {setting} or a larger feed area if it matches the physical contact."
+    )
+
+
+def _note_options(report, objects, region, spacing=None, prefix="", *, axis=None, dt=None):
+    dg = region is not None
     arrays = 0
     terminals = (multi.VoltageSource, multi.TransmissionLine, multi.NetworkTerminal)
+    step_warning = _feed_step_warning(region, prefix) if dg and axis is None else ""
     for obj in objects:
         opts = getattr(obj, "kwargs", {})
         if isinstance(obj, multi.Waveform) and "user_values" in opts and "user_time" not in opts:
@@ -219,8 +249,13 @@ def _note_options(report, objects, dg, spacing=None, prefix="", *, axis=None, dt
                     report.record(prefix + "Rx.current_loop", f"{spacing} m, Yee edge centred", automatic=True)
         if not dg:
             continue
-        if isinstance(obj, terminals) and obj.gap is None:
-            report.feed_warnings.append(_feed_warning(obj, prefix, planar=axis is not None))
+        if isinstance(obj, terminals):
+            messages = [] if obj.gap is not None else [_feed_warning(obj, prefix, planar=axis is not None)]
+            if step_warning:
+                messages.append(step_warning)
+                step_warning = ""  # Once per region, even in a multiport network.
+            if messages:
+                report.feed_warnings.append(" ".join(messages))
         if isinstance(obj, multi.DiscretePlaneWaveAngles) and "max_angle_diff" in opts:
             report.ignore(f"{prefix}DiscretePlaneWaveAngles.max_angle_diff (exact incidence on DGTD)")
         if isinstance(obj, (multi.HertzianDipole, multi.MagneticDipole)):
@@ -529,7 +564,7 @@ def _resolve_dg(scene, report, device, preview):
             report.ignore("Discretisation for mesh sizing only (retained for physical conversions)")
     _note_geometry(report, ((type(o).__name__, o.kwargs) for o in scene.geometry_objects))
     _note_geometry(report, region.solids)
-    _note_options(report, objects, True, spacing, axis=axis)
+    _note_options(report, objects, region, spacing, axis=axis)
     _note_boundaries(report, objects, True, axis, implicit_pml, spacing)
     _note_mesh(report, region, (*scene.grid_objects, *scene.output_objects),
                explicit_mesh=explicit_mesh, device=device)
@@ -628,11 +663,11 @@ def _resolve_yee(scene, report, device, preview):
         report, (*commands, *scene.grid_objects), False, axis, _implicit_thickness(commands),
         spacing, grid_counts=counts,
     )
-    _note_options(report, (*commands, *scene.grid_objects), False, spacing, axis=axis, dt=dt)
+    _note_options(report, (*commands, *scene.grid_objects), None, spacing, axis=axis, dt=dt)
     for region, objects in region_inputs(scene):
         prefix = f"{region.id}."
         _note_geometry(report, region.solids, prefix)
-        _note_options(report, region.children, True, prefix=prefix, axis=axis)
+        _note_options(report, region.children, region, prefix=prefix, axis=axis)
         _note_mesh(report, region, objects, explicit_mesh="mesh" in region._declarations,
                    prefix=prefix, device=device)
         if preview:

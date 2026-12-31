@@ -28,8 +28,8 @@ def test_endpoint_inputs(kind):
         _feed(kind, p1=a, p2=b, gap="chip")
     with pytest.raises(ValueError, match="gap"):
         _feed(kind, gap="", polarisation="x")
-    with pytest.raises(ValueError, match="DGTD"):
-        _feed(kind, gap="chip", polarisation="x").build(None)
+    named = _feed(kind, gap="chip", polarisation="x")
+    assert named.gap == "chip" and named.point is None and named.p2 is None
 
 
 def _feed(kind, **where):
@@ -72,7 +72,7 @@ def test_named_gap_warns_once_for_overridden_points(kind, points):
 @pytest.mark.parametrize("kind", ["hard", "soft", "line", "network"])
 @pytest.mark.parametrize(
     "placement,reason",
-    [({"polarisation": "z"}, "containing tetrahedron"), ({"p2": (0.5, 0.5, 0.6)}, "cross section")],
+    [({"polarisation": "z"}, "1/10 of the free-space wavelength"), ({"p2": (0.5, 0.5, 0.6)}, "cross section")],
 )
 def test_only_dgtd_terminals_recommend_volume_feed(kind, placement, reason):
     mesh = g.DGTDMesh(max_frequency=1e9)
@@ -87,7 +87,46 @@ def test_only_dgtd_terminals_recommend_volume_feed(kind, placement, reason):
         with pytest.warns(UserWarning, match="input impedance.*volume feed") as caught:
             scene.validate()
         assert len(caught) == 1 and reason in str(caught[0].message)
+        assert "physical feed gap" in str(caught[0].message)
         assert caught[0].filename == __file__
+
+
+@pytest.mark.parametrize("kind", ["hard", "soft", "line", "network"])
+@pytest.mark.parametrize(
+    "method,levels,coupled,advice",
+    [
+        ("rk4", 4, False, "lts-ab3"),
+        ("ab3", 4, False, "lts-ab3"),
+        ("lts-ab3", 1, False, "lts-ab3"),
+        ("lts-ab3", 4, False, None),
+        ("verlet", 4, True, "lts-verlet"),
+        ("lts-verlet", 1, True, "lts-verlet"),
+        ("lts-verlet", 4, True, None),
+        ("auto", 4, True, None),
+    ],
+)
+def test_dgtd_feed_step_advice_is_per_region(kind, method, levels, coupled, advice):
+    solver = g.DGTDSolver(time_integrator=method, lts_levels=levels)
+    mesh = g.DGTDMesh(max_frequency=1e9)
+    if coupled:
+        region = g.SubGridDGTD((0.2,) * 3, (0.8,) * 3, mesh=mesh, solver=solver)
+        scene = _feed_scene(g.Domain((1,) * 3), g.Discretisation((0.01,) * 3), region)
+    else:
+        region = g.DGTDDomain((1,) * 3, mesh=mesh, solver=solver)
+        scene = _feed_scene(region)
+    region.add(_feed(kind, gap="first", polarisation="z"))
+    region.add(_feed("line", gap="second", polarisation="z"))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        scene.validate()
+    if advice is None:
+        assert not caught
+        return
+    assert len(caught) == 1 and caught[0].filename == __file__
+    message = str(caught[0].message)
+    assert f"time_integrator='{advice}'" in message
+    assert "larger feed area" in message and "polynomial order" in message
+    assert ("substeps per Yee step" if coupled else "global time step") in message
 
 
 @pytest.mark.parametrize("placement", [{"polarisation": "y"}, {"p2": (0.5, 0.6, np.inf)}])

@@ -363,6 +363,8 @@ def test_disabled_plane_does_not_change_the_source_index():
 
 
 def test_closed_surface_checks_only_driven_network_terminals():
+    op = cube((0.2,) * 3, (0.8,) * 3)
+    op.spec.feed_frequency = 3e9
     terminal = g.NetworkTerminal((0.1, 0.5, 0.5), "z", "load", "feed")
     excitation = g.NetworkExcitation("feed", "pulse")
     children = [
@@ -370,8 +372,8 @@ def test_closed_surface_checks_only_driven_network_terminals():
         g.NTFFFrequencyTransform("box", "freq", [0.1]),
         terminal,
     ]
-    assert NativeNTFF(cube((0.2,) * 3, (0.8,) * 3), children, 0.025, 400).active
+    assert NativeNTFF(op, children, 0.025, 400).active
     with pytest.raises(ValueError, match="strictly enclose NetworkTerminal"):
-        NativeNTFF(cube((0.2,) * 3, (0.8,) * 3), [excitation, *children], 0.025, 400)
+        NativeNTFF(op, [excitation, *children], 0.025, 400)
     excitation._dgtd_scale = 0
-    assert NativeNTFF(cube((0.2,) * 3, (0.8,) * 3), [excitation, *children], 0.025, 400).active
+    assert NativeNTFF(op, [excitation, *children], 0.025, 400).active

@@ -67,7 +67,7 @@ from gprMax.surface_impedance_presets import (
     fit_conductivity_surface_impedance,
     fit_metal_surface_impedance,
 )
-from gprMax.terminal_geometry import terminal_edges, terminal_geometry, yee_terminal
+from gprMax.terminal_geometry import attach_terminal, terminal_edges, terminal_geometry, terminal_placement
 from gprMax.user_objects.user_objects import GridUserObject
 from gprMax.waveforms import Waveform as WaveformUser
 
@@ -947,15 +947,18 @@ class SurfaceImpedance(GridUserObject):
 
 
 class NetworkTerminal(GridUserObject):
-    """Connect a rational network model to an electric Yee edge or DGTD gap.
+    """Connect a rational network model to an electric edge, segment or volume gap.
 
     Args:
         p1: Source position or first terminal endpoint in metres.
         p2: Optional second endpoint of an axis-aligned terminal in metres.
+            3D DGTD uses an automatic square volume between the endpoints.
+            Omitting p2 centres the volume at p1 with length 1/10 of the
+            free-space wavelength at the design frequency.
         polarisation: Electric field axis x, y or z. Inferred for an endpoint pair.
         network_id: Identifier of a preceding :class:`RationalNetwork`.
         id: Unique terminal and HDF5 port identifier.
-        gap: DGTD physical volume name. Overrides both endpoints and requires
+        gap: FDTD geometry tag or DGTD physical volume. Overrides both endpoints and requires
             an explicit polarisation.
     """
 
@@ -990,8 +993,6 @@ class NetworkTerminal(GridUserObject):
         self.ID = id
 
     def build(self, grid: FDTDGrid):
-        if self.gap is not None:
-            raise ValueError("NetworkTerminal gap names a DGTD mesh volume; omit it on a Yee grid")
         if config.get_model_config().mode != "3D":
             raise ValueError(f"{self.params_str()} currently supports only 3-D models")
         from gprMax.studies import SourceStudy
@@ -1015,7 +1016,7 @@ class NetworkTerminal(GridUserObject):
             ) from exc
 
         uip = self._create_uip(grid)
-        point, point_within_grid, coord, span = yee_terminal(self, uip)
+        point, point_within_grid, coord, span, volume = terminal_placement(self, uip)
         grid.networkterminal_specs[self.ID] = {
             "polarisation": self.polarisation,
             "network_id": self.network_id,
@@ -1023,6 +1024,8 @@ class NetworkTerminal(GridUserObject):
         }
         if self.p2 is not None:
             grid.networkterminal_specs[self.ID]["p2"] = tuple(self.p2)
+        if volume is not None:
+            grid.networkterminal_specs[self.ID].update(point=tuple(volume.centre), gap=volume.gap)
         if not point_within_grid:
             return
         if any(
@@ -1034,8 +1037,7 @@ class NetworkTerminal(GridUserObject):
             )
 
         terminal = RationalNetworkTerminal(self.ID, model, coord, self.polarisation)
-        terminal.span = span
-        terminal.has_endpoints = self.p2 is not None
+        attach_terminal(terminal, self, span, volume)
         grid.networkterminals.append(terminal)
         position = uip.round_to_grid_static_point(point)
         logger.info(
@@ -1126,7 +1128,10 @@ class VoltageSource(GridUserObject):
         polarisation: Electric field axis x, y or z. Inferred for an endpoint pair.
         p1: Source position or first terminal endpoint in metres.
         p2: Optional second endpoint of an axis-aligned terminal in metres.
-        gap: DGTD physical group name. Overrides both endpoints and requires
+            3D DGTD uses an automatic square volume between the endpoints.
+            Omitting p2 centres the volume at p1 with length 1/10 of the
+            free-space wavelength at the design frequency.
+        gap: FDTD geometry tag or DGTD physical group. Overrides both endpoints and requires
             an explicit polarisation.
         resistance: float required for internal resistance (Ohms) of
                         voltage source.
@@ -1202,7 +1207,7 @@ class VoltageSource(GridUserObject):
         self.id = id
         self.spectrum_limit = spectrum_limit
         self.reference_impedance = reference_impedance
-        self.gap = gap  # Optional Gmsh physical volume for a DG terminal.
+        self.gap = gap
         self._source = None
         self._monitor = None
         self._port_output_id = None
@@ -1331,7 +1336,10 @@ class VoltageSource(GridUserObject):
         voltage_source.coord = coord
         voltage_source.coordorigin = coord.copy()
         uip = self._create_uip(grid)
-        x, y, z = uip.discretise_static_point(uip.resolve_inf_point(self.point))
+        if self.gap is None:
+            x, y, z = uip.discretise_static_point(uip.resolve_inf_point(self.point))
+        else:
+            x, y, z = grid.local_to_global_coordinate(coord) if grid.is_distributed else coord
         voltage_source.ID = f"{voltage_source.__class__.__name__}({x},{y},{z})"
         voltage_source.study_id = getattr(self, "_study_id", None)
         voltage_source.resistance = self.resistance
@@ -1432,14 +1440,12 @@ class VoltageSource(GridUserObject):
         # A Scene may be built again against a new grid. Do not carry runtime
         # source/monitor ownership or a previously assigned automatic ID into
         # the new build.
-        if self.gap is not None:
-            raise ValueError("VoltageSource gap names a Gmsh volume and requires a DGTD region")
         self._source = None
         self._monitor = None
         self._port_output_id = None
         # Check the position of the voltage source
         uip = self._create_uip(grid)
-        point, point_within_grid, discretised_point, span = yee_terminal(self, uip)
+        point, point_within_grid, discretised_point, span, volume = terminal_placement(self, uip)
 
         # Every MPI rank parses the same scene. Reserve the public ID before
         # reducing the point object to its owning rank so automatic IDs remain
@@ -1454,8 +1460,7 @@ class VoltageSource(GridUserObject):
         if point_within_grid:
             self._validate_parameters(grid, discretised_point)
             voltage_source = self._create_voltage_source(grid, discretised_point)
-            voltage_source.span = span
-            voltage_source.has_endpoints = self.p2 is not None
+            attach_terminal(voltage_source, self, span, volume)
             grid.add_source(voltage_source)
             self._source = voltage_source
             if config.get_model_config().mode == "3D":
@@ -1836,7 +1841,10 @@ class TransmissionLine(GridUserObject):
         polarisation: Electric field axis x, y or z. Inferred for an endpoint pair.
         p1: Source position or first terminal endpoint in metres.
         p2: Optional second endpoint of an axis-aligned terminal in metres.
-        gap: DGTD physical group name. Overrides both endpoints and requires
+            3D DGTD uses an automatic square volume between the endpoints.
+            Omitting p2 centres the volume at p1 with length 1/10 of the
+            free-space wavelength at the design frequency.
+        gap: FDTD geometry tag or DGTD physical group. Overrides both endpoints and requires
             an explicit polarisation.
         resistance: float required for internal resistance (Ohms) of
                         voltage source.
@@ -1897,17 +1905,13 @@ class TransmissionLine(GridUserObject):
         self.stop = stop
 
     def build(self, grid: FDTDGrid):
-        if self.gap is not None:
-            raise ValueError("TransmissionLine gap names a Gmsh volume and requires a DGTD region")
         # Check the position of the voltage source
         uip = self._create_uip(grid)
-        point, point_within_grid, discretised_point, span = yee_terminal(self, uip)
+        point, point_within_grid, discretised_point, span, volume = terminal_placement(self, uip)
 
         if point_within_grid:
             self._validate_parameters(grid)
-            transmission_line = self._create_transmission_line(grid, discretised_point)
-            transmission_line.span = span
-            transmission_line.has_endpoints = self.p2 is not None
+            transmission_line = self._create_transmission_line(grid, discretised_point, span, volume)
             grid.add_source(transmission_line)
             position = uip.round_to_grid_static_point(point)
             self._log(grid, transmission_line, *position)
@@ -1969,13 +1973,17 @@ class TransmissionLine(GridUserObject):
                 )
 
     def _create_transmission_line(
-        self, grid: FDTDGrid, coord: npt.NDArray[np.int32]
+        self, grid: FDTDGrid, coord: npt.NDArray[np.int32], span=1, volume=None
     ) -> TransmissionLineUser:
         t = TransmissionLineUser(grid.iterations, grid.dt)
+        attach_terminal(t, self, span, volume)
         t.polarisation = self.polarisation
         t.coord = coord
         uip = self._create_uip(grid)
-        x, y, z = uip.discretise_static_point(uip.resolve_inf_point(self.point))
+        if self.gap is None:
+            x, y, z = uip.discretise_static_point(uip.resolve_inf_point(self.point))
+        else:
+            x, y, z = grid.local_to_global_coordinate(coord) if grid.is_distributed else coord
         t.ID = f"{t.__class__.__name__}({x},{y},{z})"
         t.study_id = getattr(self, "_study_id", None)
         t.resistance = self.resistance

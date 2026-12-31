@@ -60,15 +60,18 @@ def test_receiver_array_matches_individual_points(planar):
 
 
 def _network():
+    # Congruent interior positions keep the two integrated voltage rows
+    # identical up to a translation by two z cells on the graded mesh.
     return [
-        g.NetworkTerminal((0.12, 0.12, 0.22), "z", "load", "a"),
-        g.NetworkTerminal((0.7, 0.7, 0.82), "z", "load", "b"),
+        g.NetworkTerminal((0.06, 0.095, 0.22), "z", "load", "a"),
+        g.NetworkTerminal((0.06, 0.095, 0.72), "z", "load", "b"),
     ]
 
 
 @pytest.mark.parametrize("za,zb", [(25.0, 100.0), (100.0, 25.0)])
 def test_power_wave_weight_uses_output_impedance_by_terminal_id(za, zb):
     op = cube(4, 3)
+    op.spec.feed_frequency = 3e9
     policy = g.DGTDHPRefinement(selector="cost", goal="s_parameters")
     a, b = _network()
     # Identical z gap lengths. Reverse the outputs to test ID lookup.
@@ -90,9 +93,11 @@ def test_power_wave_weight_uses_output_impedance_by_terminal_id(za, zb):
 
 @pytest.mark.parametrize("impedance", [0, -1, np.nan])
 def test_network_impedance_must_be_positive(impedance):
+    op = cube(2, 2)
+    op.spec.feed_frequency = 3e9
     objects = [*_network(), g.NetworkPort("a", reference_impedance=impedance)]
     with pytest.raises(ValueError, match="reference_impedance"):
-        influence(cube(2, 2), objects, g.DGTDHPRefinement(selector="cost", goal="s_parameters"))
+        influence(op, objects, g.DGTDHPRefinement(selector="cost", goal="s_parameters"))
 
 
 @pytest.mark.parametrize("planar", [True, False])

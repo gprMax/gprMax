@@ -42,8 +42,8 @@ files and Python API models can be found together.
     This directory also includes plane waves and subgridding examples.
 
 ``jupyter-notebooks/``
-    Interactive tutorials. These are retained separately while their older
-    paths and commands are modernised.
+    Interactive tutorials on 2D A-scans and B-scans, source waveforms and
+    port measurements.
 
 Equivalent text input and Python API versions of a model are stored in the
 same directory wherever both are available. Keep full solver output, mesh previews and logs in a separate run

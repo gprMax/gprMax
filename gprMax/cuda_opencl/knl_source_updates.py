@@ -17,7 +17,13 @@
 
 from string import Template
 
-from gprMax.cuda_opencl.terminal import CORRECT_FIELD, DECODE_AXIS, MEAN_FIELD
+from gprMax.cuda_opencl.terminal import (
+    CORRECT_FIELD,
+    DECODE_AXIS,
+    MEAN_FIELD,
+    volume_correct,
+    volume_sum,
+)
 
 update_hertzian_dipole = {
     "args_cuda": Template(
@@ -327,6 +333,40 @@ update_voltage_source = {
             // lands on E(n+1); keep waveform tables on their physical lattice.
             int hard_sample = iteration + 1;
             int active = hard_sample >= first_active && hard_sample <= last_active;
+
+            // Volume terminals have sparse xyz triples instead of an axial stride.
+            // Impose one weighted voltage, retaining the orthogonal field components.
+            if (x < 0) {
+                if (resistance == 0 && !active) continue;
+                $REAL step = polarisation == 0 ? dx : (polarisation == 1 ? dy : dz);
+                $REAL weighted_field, correction;
+        """
+        + volume_sum("srcinfo1", "srcinfo2")
+        + """
+                $REAL free_voltage = -step * weighted_field;
+                $REAL norm = step * srcinfo2[z];
+                if (resistance == 0) {
+                    $REAL target = srcwaveforms[IDX2D_SRCWAVES(source,hard_sample)];
+                    correction = (free_voltage - target) / norm;
+                }
+                else {
+                    // All contributing edges have the same material.
+                    int material = ID[IDX4D_ID(polarisation,srcinfo1[-x],srcinfo1[1-x],srcinfo1[2-x])];
+                    $REAL area = polarisation == 0 ? dy*dz : (polarisation == 1 ? dx*dz : dx*dy);
+                    $REAL coefficient = updatecoeffsE[IDX2D_MAT(material,4)] / area;
+                    $REAL beta = norm * coefficient;
+                    $REAL old_voltage = iteration == 0 ? 0 : srcinfo2[NVOLTSRC + source];
+                    $REAL generator = srcwaveforms[IDX2D_SRCWAVES(source,iteration)];
+                    $REAL amps = (generator - (free_voltage + old_voltage) / 2) /
+                                 (resistance + beta / 2);
+                    correction = -coefficient * amps;
+                    srcinfo2[NVOLTSRC + source] = free_voltage + beta * amps;
+                }
+        """
+        + volume_correct("srcinfo1", "srcinfo2")
+        + """
+                continue;
+            }
 
             if (edge_count > 1) {
                 if (resistance == 0 && !active) continue;

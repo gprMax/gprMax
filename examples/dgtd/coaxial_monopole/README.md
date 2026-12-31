@@ -52,12 +52,19 @@ The DGTD near-to-far-field transform uses the upwind flux from both sides of 924
 
 ## Replace the antenna with a matched line
 
-Run a 12 mm vacuum coax with a port at each end. The ideal line reflects no energy and transmits a wave delayed by the travel time between ports.
+Run a 12 mm vacuum coax with a matched eigenmode port at each end. Each port continues the coax into a 30-layer auxiliary guide with a 12-layer PML. The ideal line reflects no energy and transmits a wave delayed by the travel time between the two port planes.
 
 ```console
 python -m examples.dgtd.coaxial_monopole.run_dgtd --through
 ```
 
-Read `runs/coaxial_monopole/through_cpu.h5` or inspect the [saved transmission and reflection samples](results/through.csv). The [reference plot](figures/through.png) compares CPU and CUDA results. Rebuilding that plot requires both runs.
+Read `runs/coaxial_monopole/through_cpu.h5` or inspect the [saved transmission and reflection samples](results/through.csv). Over the seven frequencies from 3 to 6 GHz, the largest reflection is −116.48 dB. The largest transmission phase error relative to TEM theory is 0.000394°.
+
+To rebuild the [reference plot](figures/through.png), keep the CPU through-line output and the standalone monopole output in `runs/coaxial_monopole`. Run the same line on CUDA and extract both results.
+
+```console
+python -m examples.dgtd.coaxial_monopole.run_dgtd --through --gpu 0
+python -m examples.dgtd.coaxial_monopole.plot --runs runs/coaxial_monopole --dgtd-only --through
+```
 
 Add `--coupled` to either DGTD solver invocation with `run_dgtd` to put the tetrahedral region inside a Yee host. The host supplies the exterior PML and sets the output clock. On the CPU this writes `dgtd_subgrid.h5` for the monopole or `subgrid_through_cpu.h5` for the line.

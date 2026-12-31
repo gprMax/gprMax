@@ -132,6 +132,28 @@ def test_patch_antenna_plotter_reads_bundled_sparameter_data():
     assert np.all(np.isfinite(magnitude_db))
 
 
+def test_patch_farfield_plotter_reads_cst_cuts_without_raw_exports(tmp_path):
+    path = (
+        Path(__file__).resolve().parents[3]
+        / "testing/other_codes/cst/patch_antenna/farfield/plot_patch_farfield_comparison.py"
+    )
+    spec = importlib.util.spec_from_file_location("patch_farfield_plotter", path)
+    plotter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(plotter)
+    plotter.CST_FEM_PATH = tmp_path / "fem.txt"
+    plotter.CST_FIT_PATH = tmp_path / "fit.txt"
+
+    fem, fit = plotter.load_cst_references()
+
+    for cuts in (fem, fit):
+        assert set(cuts) == {0, 90, 180, 270}
+        for theta, directivity in cuts.values():
+            np.testing.assert_array_equal(theta, np.arange(181))
+            assert np.isfinite(directivity).all()
+    assert fem[0][1][0] == pytest.approx(5.735)
+    assert fit[0][1][0] == pytest.approx(6.998)
+
+
 def test_example_snapshots_are_sorted_by_physical_time_and_can_be_capped(
     tmp_path,
 ):

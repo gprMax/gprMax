@@ -47,12 +47,20 @@ def refine_regions(grid, template):
     for owner, region in zip(patches, scene.dgtd_regions, strict=True):
         sizing = owner.dgtd.mesh_sizing
         frequency = sizing.max_frequency if sizing else None
+        # Reuse the physical feed verbatim. The pilot can replace the mesh
+        # frequency (which includes monitors) and omit output objects.
+        region._pilot_columns = owner.dgtd.terminal_columns, owner.dgtd.feed_frequency
         if not needs_pilot(region.solver):
             # The original frequency may have come from a now omitted output.
             if frequency is not None and region.mesh.max_frequency is None:
                 region.mesh = replace(region.mesh, max_frequency=frequency)
             continue
         policy, region.mesh, region.solver = refinement.pilot_settings(region, frequency)
+        # A coupled pilot rebuilds the CAD. Preserve the cross section of
+        # linear axial feeds when the pilot uses a coarser mesh preset.
+        solids = (owner.dgtd.solid_cad or {}).get("solids", ())
+        if any("axial_feed_sides" in params for _, params in solids):
+            region.mesh = replace(region.mesh, curvature_points=sizing.curvature_points)
         if owner.dgtd.mode is not None:
             # A lower-degree planar pilot may lack a calibrated matching profile.
             region.interface_matching = "none"

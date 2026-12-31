@@ -7,10 +7,12 @@ from types import SimpleNamespace
 import h5py
 import numpy as np
 import pytest
+from scipy.constants import c
 
 import gprMax as g
 import gprMax.config as config
 from gprMax.dgtd import BROADBAND_PROFILES
+from gprMax.dgtd.feed import automatic_width
 from gprMax.dgtd.operator import read_mesh
 from gprMax.materials import Material
 
@@ -275,9 +277,11 @@ def test_ab3_default_courant_damps_a_short_pec_tet(tmp_path, method, short_tet):
     region.add(g.DGTDSolver(field_order=1, time_integrator=method))
     point = (0.002, 0.002, 0.001)
     region.add(g.Waveform(wave_type="ricker", amp=1, freq=20e9, id="pulse"))
+    # Excite the same full tetrahedron used to calibrate this decay test.
     region.add(
         g.VoltageSource(
-            p1=point, polarisation="x", waveform_id="pulse", resistance=1000, start=0, stop=1.5e-10
+            gap="free_space", polarisation="x", waveform_id="pulse", resistance=1000,
+            start=0, stop=1.5e-10
         )
     )
     region.add(g.Rx(p1=point, outputs=["Ex"]))
@@ -748,12 +752,17 @@ Surface{obs()} In Volume{1};
         assert group.attrs["order"] == order
         assert json.loads(group.attrs["mesh_sizing"])["preset"] == "coarse"
         received = group[signal][:]
-        if segment:
+        if native:
             attrs = group[signal].parent.attrs
             np.testing.assert_allclose(attrs["Position"], (0.042,) * 3)
-            np.testing.assert_allclose(attrs["P1"], placement["p1"])
-            np.testing.assert_allclose(attrs["P2"], placement["p2"])
-            assert attrs["GapLength"] == pytest.approx(0.004)
+            length = 0.004 if segment else c / (10 * 8e9)
+            np.testing.assert_allclose(attrs["P1"], (0.042, 0.042, 0.042 - length / 2))
+            np.testing.assert_allclose(attrs["P2"], (0.042, 0.042, 0.042 + length / 2))
+            assert attrs["GapLength"] == pytest.approx(length)
+            assert attrs["FeedFrequency"] == 8e9
+            assert attrs["FeedModel"] == "square"
+            assert attrs["FeedWidth"] == pytest.approx(automatic_width(8e9))
+            assert attrs["FeedArea"] == pytest.approx(automatic_width(8e9)**2)
         transmitted = h5["rxs/rx1/Ez"][:]
         if metal:
             assert group.attrs["backend"] == "Metal"

@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 
 import h5py
+import numpy as np
 
 from .curves import read_scattering
 
@@ -20,6 +21,11 @@ def run_summary(solution):
             refinement=[],
             reason="disabled",
         )
+        if "feed_refinement" in mesh:
+            result["feed_refinement"] = {
+                key: value.item() if isinstance(value, np.generic) else value
+                for key, value in mesh["feed_refinement"].attrs.items()
+            }
         if "mesh_refinement" in mesh:
             refinement = mesh["mesh_refinement"]
             result["base_mesh_sha256"] = refinement.attrs["base_mesh_sha256"]

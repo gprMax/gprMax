@@ -197,6 +197,8 @@ def test_antenna_archive_matches_defaults(case, run, bins, window_ns):
     assert meta["time_integrator"] == "lts-ab3" and meta["lts_levels"] == 4
     assert set(meta["stride_counts"]) <= {"1", "2", "4", "8"}
     assert sum(meta["stride_counts"].values()) == meta["tetrahedra"]
+    # Each matched feed adds a PML-terminated guide behind its physical port.
+    assert 0 < meta["physical_tetrahedra"] < meta["tetrahedra"]
     assert (meta["curved_tetrahedra"] > 0) == (case != "horn")
     assert meta["output_dt_s"] == pytest.approx(8 * meta["integration_dt_s"], abs=0)
     duration_ns = (meta["recorded_steps"] - 1) * meta["output_dt_s"] * 1e9

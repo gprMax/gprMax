@@ -1,13 +1,14 @@
-"""Axis-aligned CST wires and linear lumped elements on a DGTD domain."""
+"""Axis-aligned CST edge ports, rectangular face ports and linear lumped elements."""
 
 import csv
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 
 import h5py
 import numpy as np
 from scipy.special import dawsn
 
 import gprMax as g
+from gprMax.dgtd.feed import automatic_width, box_contact_limit, spacing_limit, square_bounds
 from gprMax.ports import DEFAULT_INCIDENT_FLOOR_DB
 
 
@@ -20,6 +21,8 @@ class Terminal:
     capacitance: float = 0
     series: bool = False
     voltage: float | None = None
+    face_axis: int | None = None
+    face_width: float | None = None
 
 
 def admittance(load):
@@ -47,43 +50,289 @@ def admittance(load):
     return dict(poles=(p, q), residues=(p / (l * (p - q)), q / (l * (q - p))))
 
 
-def _feed_geometry(domain, project, number, feed, width):
-    """Optionally replace the ideal line by a square, vacuum-filled DGTD gap."""
-    if width is None:
-        return dict(p1=feed.p1, p2=feed.p2), 1
-    if not np.isfinite(width) or width <= 0:
-        raise ValueError("A volume feed requires a positive finite width")
-    delta = np.subtract(feed.p2, feed.p1)
-    axis = int(np.argmax(abs(delta)))
-    transverse = (delta == 0) * width / 2
-    lo = np.minimum(feed.p1, feed.p2) - transverse
-    hi = np.maximum(feed.p1, feed.p2) + transverse
-    for box in project.solids.values():
-        overlap = np.minimum(hi, box.hi) - np.maximum(lo, box.lo)
-        if box.material.lower() != "vacuum" and np.all(overlap > 1e-12):
-            raise ValueError(f"Volume feed {number} intersects {box.name}")
+@dataclass(frozen=True)
+class Feed:
+    tag: str
+    axis: int
+    start: tuple
+    end: tuple
+    radius: float | None = None
+    width: float | None = None
+    automatic: bool = False
+    limited_by: str | None = None
+    face_axis: int | None = None
+    thickness: float | None = None
+
+    @property
+    def span(self):
+        return 2 * self.radius if self.radius is not None else self.width
+
+    @property
+    def bounds(self):
+        if self.face_axis is None:
+            return square_bounds(self.start, self.end, self.axis, self.span)
+        pad = np.full(3, self.thickness / 2)
+        pad[self.axis] = 0
+        pad[self.face_axis] = self.width / 2
+        return np.array(
+            [np.minimum(self.start, self.end) - pad, np.maximum(self.start, self.end) + pad]
+        )
+
+    @property
+    def description(self):
+        if self.radius is not None:
+            return f"{self.tag} radius {self.radius:g} m"
+        prefix = "automatic " if self.automatic else ""
+        suffix = f" limited by {self.limited_by}" if self.limited_by else ""
+        if self.thickness is not None:
+            return (
+                f"{self.tag} face width {self.width:g} m, "
+                f"{prefix}thickness {self.thickness:g} m{suffix}"
+            )
+        return f"{self.tag} {prefix}square width {self.width:g} m{suffix}"
+
+    def add(self, domain):
+        options = dict(material_id="free_space", tag=self.tag)
+        if self.radius is None:
+            lo, hi = self.bounds
+            domain.add(g.Box(p1=tuple(lo), p2=tuple(hi), **options))
+        else:
+            first, last = sorted((self.start, self.end))
+            domain.add(g.Cylinder(p1=first, p2=last, r=self.radius, **options))
+        return dict(gap=self.tag, polarisation="xyz"[self.axis])
+
+
+def _fit_square(feed, solids, neighbors):
+    """Fit inferred squares before checking intersections, independent of port ordering."""
+    width, reason = feed.width, None
+    for solid in solids:
+        if solid.kind == "brick" and solid.material.lower() == "pec":
+            limit = box_contact_limit(feed.start, feed.end, feed.axis, solid.lo, solid.hi)
+            if limit < width:
+                width, reason = limit, f"contact with {solid.name}"
+    for other in neighbors:
+        if feed is other or feed.axis != other.axis:
+            continue
+        if other.thickness is not None:
+            # The face has a fixed transverse width, even when its depth was inferred.
+            lo, hi = other.bounds
+            a, b = sorted((feed.start[feed.axis], feed.end[feed.axis]))
+            if min(b, hi[feed.axis]) <= max(a, lo[feed.axis]) + 1e-12:
+                continue
+            distances = np.maximum(lo - feed.start, feed.start - hi)
+            limit = 2 * np.delete(distances, feed.axis).max()
+        else:
+            limit = spacing_limit(
+                feed.start,
+                feed.end,
+                feed.axis,
+                other.start,
+                other.end,
+                None if other.automatic else other.span,
+            )
+        if limit <= 0:
+            raise ValueError(f"{feed.tag} overlaps {other.tag}. No space for a finite feed.")
+        if limit < width:
+            width, reason = limit, f"spacing to {other.tag}"
+    return replace(feed, width=width, limited_by=reason)
+
+
+def _overlaps(a, b):
+    """A shared face or edge leaves both volume interiors intact."""
+    return np.all(np.minimum(a[1], b[1]) - np.maximum(a[0], b[0]) > 1e-12)
+
+
+def _face_depth(width, frequency):
+    """Keep the sheet approximation independent of the tetrahedral mesh."""
+    return min(width, automatic_width(frequency)) / 4
+
+
+def _face_feed(project, number, wire, thickness):
+    """Extrude a picked rectangle symmetrically without changing either contact edge."""
+    axis = int(np.argmax(abs(np.subtract(wire.p2, wire.p1))))
+    width, side = wire.face_width, wire.face_axis
     tag = f"cst_gap_{number}"
-    domain.add(g.Box(p1=tuple(lo), p2=tuple(hi), material_id="free_space", tag=tag))
-    return dict(gap=tag, polarisation="xyz"[axis]), np.sign(delta[axis])
+    if (
+        side not in (0, 1, 2)
+        or side == axis
+        or width is None
+        or not np.isfinite(width)
+        or width <= 0
+    ):
+        raise ValueError(f"{tag} requires a positive face width perpendicular to the port axis")
+    normal = 3 - axis - side
+    automatic = thickness is None
+    if automatic:
+        thickness = _face_depth(width, project.band[1])
+    if not np.isfinite(thickness) or thickness <= 0:
+        raise ValueError(f"{tag} requires a positive finite face thickness")
+    reason = None
+    a, b = sorted((wire.p1[axis], wire.p2[axis]))
+    for solid in project.solids.values():
+        if solid.kind != "brick" or solid.material.lower() != "pec":
+            continue
+        lo, hi = solid.lo, solid.hi
+        if abs(hi[axis] - a) > 1e-12 and abs(lo[axis] - b) > 1e-12:
+            continue
+        clearance = np.minimum(np.subtract(wire.p1, lo), np.subtract(hi, wire.p1))
+        if min(clearance[side], clearance[normal]) < -1e-12:
+            continue
+        if width > 2 * clearance[side] + 1e-12:
+            raise ValueError(f"{tag} picked face width extends beyond the contact on {solid.name}")
+        limit = 2 * clearance[normal]
+        if limit <= 0 or (not automatic and thickness > limit + 1e-12):
+            raise ValueError(f"{tag} face thickness does not fit the contact on {solid.name}")
+        if automatic and thickness > limit:
+            thickness, reason = limit, f"contact with {solid.name}"
+    return Feed(
+        tag,
+        axis,
+        wire.p1,
+        wire.p2,
+        width=width,
+        face_axis=side,
+        automatic=automatic,
+        thickness=thickness,
+        limited_by=reason,
+    )
 
 
-def add_terminals(domain, project, drives, feed_widths=None):
-    feed_widths = feed_widths or {}
-    if set(feed_widths) - project.discrete.keys():
-        raise ValueError("Only discrete ports support a volume feed")
+def volume_feeds(
+    project,
+    feed_widths=None,
+    feed_radii=None,
+    load_radii=None,
+    load_widths=None,
+    *,
+    face_thicknesses=None,
+):
+    """Resolve physical dimensions once per band, independently of mesh and DFT bins."""
+    feed_widths, feed_radii = feed_widths or {}, feed_radii or {}
+    face_thicknesses = face_thicknesses or {}
+    faces = {number for number, port in project.discrete.items() if port.face_axis is not None}
+    if face_thicknesses.keys() - faces:
+        raise ValueError("Face thickness requires an existing discrete face port")
+    if faces & (feed_widths.keys() | feed_radii.keys()):
+        raise ValueError("A CST face port fixes its width. Specify only the face thickness.")
+    load_widths, load_radii = load_widths or {}, load_radii or {}
+    if (feed_widths.keys() | feed_radii.keys()) - project.discrete.keys():
+        raise ValueError("Feed dimensions require existing discrete ports")
+    if (load_widths.keys() | load_radii.keys()) - set(range(1, len(project.loads) + 1)):
+        raise ValueError("Load dimensions use one-based lumped element numbers in history order")
+    if feed_widths.keys() & feed_radii.keys() or load_widths.keys() & load_radii.keys():
+        raise ValueError("Specify either a width or a radius for each port or load")
+    terminals = []
+
+    def add(tag, wire, radius, width):
+        automatic = radius is None and width is None
+        if automatic:
+            width = automatic_width(project.band[1])
+        size = radius if width is None else width
+        if size is None or not np.isfinite(size) or size <= 0:
+            raise ValueError(f"{tag} requires a positive finite radius or width")
+        axis = int(np.argmax(abs(np.subtract(wire.p2, wire.p1))))
+        terminals.append(Feed(tag, axis, wire.p1, wire.p2, radius, width, automatic))
+
+    for number, wire in project.discrete.items():
+        if number in faces:
+            terminals.append(_face_feed(project, number, wire, face_thicknesses.get(number)))
+        else:
+            add(f"cst_gap_{number}", wire, feed_radii.get(number), feed_widths.get(number))
+    for index, wire in enumerate(project.loads, 1):
+        add(f"cst_load_gap_{index}", wire, load_radii.get(index), load_widths.get(index))
+
+    feeds = {}
+    for feed in terminals:
+        if feed.automatic and feed.thickness is None:
+            feed = _fit_square(feed, project.solids.values(), terminals)
+        tag = feed.tag
+        bounds = feed.bounds
+
+        # Reject ambiguous intersections before a later solid can silently
+        # replace part of a named gap. Bounds are conservative for round CAD.
+        for solid in project.solids.values():
+            if solid.material.lower() != "vacuum" and _overlaps(bounds, (solid.lo, solid.hi)):
+                raise ValueError(
+                    f"{tag} overlaps the bounds of {solid.name}. Check feed dimensions."
+                )
+        for other in feeds.values():
+            if _overlaps(bounds, other.bounds):
+                raise ValueError(
+                    f"{tag} overlaps the bounds of {other.tag}. "
+                    "Check the terminal positions and cross sections."
+                )
+        feeds[tag] = feed
+
+    return feeds
+
+
+def feed_report(
+    project,
+    *,
+    feed_widths=None,
+    feed_radii=None,
+    load_radii=None,
+    load_widths=None,
+    face_thicknesses=None,
+    curvature_points=None,
+):
+    """Describe the nominal and faceted areas of each CST gap in SI units."""
+    feeds = volume_feeds(
+        project, feed_widths, feed_radii, load_radii, load_widths, face_thicknesses=face_thicknesses
+    )
+    if not feeds:
+        return {}
+    n = (
+        g.DGTDMesh("coarse", curvature_points=curvature_points)
+        .sizing(project.band[1])
+        .curvature_points
+    )
+    result = {}
+    for tag, feed in feeds.items():
+        if feed.radius is not None:
+            ideal = np.pi * feed.radius**2
+            area = n / 2 * np.sin(2 * np.pi / n) * feed.radius**2
+            shape = "circular"
+        elif feed.thickness is not None:
+            ideal = area = feed.width * feed.thickness
+            shape = "rectangle"
+        else:
+            ideal = area = feed.width**2
+            shape = "square"
+        result[tag] = dict(
+            **asdict(feed),
+            shape=shape,
+            initial_width_m=automatic_width(project.band[1])
+            if feed.automatic and shape == "square"
+            else None,
+            fmax_hz=project.band[1],
+            sides=int(n) if feed.radius is not None else 4,
+            nominal_area_m2=ideal,
+            mesh_area_m2=area,
+        )
+        if feed.thickness is not None:
+            result[tag].update(
+                normal_axis=3 - feed.axis - feed.face_axis,
+                initial_thickness_m=_face_depth(feed.width, project.band[1])
+                if feed.automatic
+                else None,
+            )
+    return result
+
+
+def add_terminals(domain, project, drives, feeds):
     if (project.discrete or project.loads) and any(v != "none" for v in project.symmetry.values()):
-        raise ValueError("CST line terminals require a full model without symmetry")
+        raise ValueError("CST volume terminals require a full model without symmetry")
 
     for i, load in enumerate(project.loads):
         name = f"cst_load_{i}"
+        geometry = feeds[f"cst_load_gap_{i + 1}"].add(domain)
         if load.resistance and not load.inductance and not load.capacitance:
-            # A resistor is an unconstrained current load. Adjacent wires may
-            # share a tetrahedron without a coupled voltage constraint.
+            # A pure resistance needs no internal network state.
             domain.add(g.Waveform(wave_type="ricker", amp=0, freq=sum(project.band) / 2, id=name))
             domain.add(
                 g.VoltageSource(
-                    p1=load.p1,
-                    p2=load.p2,
+                    **geometry,
                     resistance=load.resistance,
                     waveform_id=name,
                     id=name,
@@ -91,7 +340,7 @@ def add_terminals(domain, project, drives, feed_widths=None):
             )
             continue
         domain.add(g.RationalNetwork(id=name, **admittance(load)))
-        domain.add(g.NetworkTerminal(p1=load.p1, p2=load.p2, network_id=name, id=f"load_{i}"))
+        domain.add(g.NetworkTerminal(**geometry, network_id=name, id=f"load_{i}"))
     if not project.discrete:
         return
     if set(drives) - {(n, 1) for n in project.discrete}:
@@ -101,8 +350,10 @@ def add_terminals(domain, project, drives, feed_widths=None):
     for number, feed in sorted(project.discrete.items()):
         amplitude, phase, delay = drives.get((number, 1), (0, 0, 0))
         name = f"cst_line_{number}"
-        geometry, sign = _feed_geometry(domain, project, number, feed, feed_widths.get(number))
-        amplitude *= sign
+        geometry = feeds[f"cst_gap_{number}"].add(domain)
+        # Named gaps use the positive axis. Restore the directed CST reference.
+        if feed.p1 > feed.p2:
+            amplitude = -amplitude
         if feed.voltage is not None:
             amplitude *= feed.voltage
         if coherent:

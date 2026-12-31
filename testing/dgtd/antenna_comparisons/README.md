@@ -4,14 +4,14 @@ Use the [coaxial monopole and through-line](../../../examples/dgtd/coaxial_monop
 
 ## Standalone port benchmarks
 
-The four standalone benchmarks use the default settings of the DGTD comparison drivers. A P1 pilot evaluates the coarse mesh before the P2 solve. Automatic geometry selects Q2. The LTS-AB3 solver can assign up to four step sizes. The pilot can keep the original mesh and a planar model can have zero curved elements.
+The three radiating DGTD cases use upwind numerical fluxes from both sides of each fitted Huygens face. The matched through-line tests the feed without a radiation monitor. The counts below include the auxiliary tetrahedra in each matched guide. A P1 pilot evaluates the coarse mesh before the P2 solve. Automatic geometry selects Q2. The LTS-AB3 solver can assign up to four step sizes. The pilot can keep the original mesh and a planar model can have zero curved elements.
 
 | Benchmark | Final tetrahedra | Curved | Pilot decision | Result |
 | --- | ---: | ---: | --- | --- |
-| [Coax through-line](../../../examples/dgtd/coaxial_monopole/figures/through.png) | 15,742 | 7,338 | Unchanged mesh | Peak S11 of −109.29 dB and maximum phase error of 0.000454° over 3–6 GHz |
-| [Monopole](../../../examples/dgtd/coaxial_monopole/figures/monopole_s11.png) | 23,671 | 5,668 | Accepted | Maximum S11 differences of 0.050 dB and 0.67° from COMSOL. [Pattern errors](../../../examples/dgtd/coaxial_monopole/figures/monopole.png) of 0.135%, 0.175% and 0.241% at 3, 4.5 and 6 GHz |
-| [WR-90 horn](../../../examples/dgtd/horn/figures/reflection.png) | 25,064 | 0 | No nearby PEC edge | Sampled S11 minimum at 8.4 GHz for DGTD (−39.68 dB) and COMSOL (−39.34 dB) |
-| [Microstrip patch](../../../examples/dgtd/microstrip_patch/figures/reflection.png) | 34,054 | 3,872 | Accepted | Normalized pattern errors of 0.32–1.52% against COMSOL, with a 25 MHz shift in the sampled S11 minimum |
+| [Coax through-line](../../../examples/dgtd/coaxial_monopole/figures/through.png) | 32,322 | 10,878 | Unchanged mesh | Peak S11 of −116.48 dB and maximum phase error of 0.000394° over 3–6 GHz |
+| [Monopole](../../../examples/dgtd/coaxial_monopole/figures/monopole_s11.png) | 34,316 | 7,447 | Accepted | Maximum S11 differences of 0.065 dB and 0.60° from COMSOL. [Pattern errors](../../../examples/dgtd/coaxial_monopole/figures/monopole.png) of 0.173%, 0.257% and 0.176% at 3, 4.5 and 6 GHz |
+| [WR-90 horn](../../../examples/dgtd/horn/figures/reflection.png) | 27,579 | 0 | Accepted | Sampled S11 minimum at 8.4 GHz for DGTD (−40.20 dB) and COMSOL (−39.34 dB) |
+| [Microstrip patch](../../../examples/dgtd/microstrip_patch/figures/reflection.png) | 46,877 | 5,922 | Accepted | Normalized pattern errors of 0.38–1.93% against COMSOL, with a 25 MHz shift in the sampled S11 minimum |
 
 The DGTD runs use double precision and Gmsh 4.15.2. All four ran on CUDA and the through-line also ran on OpenMP. The [coaxial](../../../examples/dgtd/coaxial_monopole/results/summary.json), [horn](../../../examples/dgtd/horn/results/summary.json) and [patch](../../../examples/dgtd/microstrip_patch/results/summary.json) summaries give the actual step populations and valid port samples. The CPU and CUDA jobs shared the machine, so the loop times describe these runs only.
 
@@ -35,15 +35,15 @@ Both standalone benchmarks start from coarse sizing, use P2 fields with automati
 
 ### Matched through-line S11 and S21
 
-The straight vacuum coax has a 2 mm inner radius and a 4.6 mm bore radius. Its eigenmode ports are 12 mm apart and terminate in 5 mm of axial PML. At the native line impedance, TEM theory gives S11 = 0 and S21 = exp(−j2πfL/c). The 0.7 ns runs use the [same seven frequencies](../../../examples/dgtd/coaxial_monopole/results/through.csv) from 3 to 6 GHz. The largest reflection is −109.29 dB and the maximum phase error is 0.000454°. The largest departure from 0 dB transmission is 0.0000162 dB.
+The straight vacuum coax has a 2 mm inner radius and a 4.6 mm bore radius. Its eigenmode ports are 12 mm apart. Each port has a matched auxiliary guide with 30 axial layers, including 12 PML layers. At the native line impedance, TEM theory gives S11 = 0 and S21 = exp(−j2πfL/c). The 0.7 ns runs use the [same seven frequencies](../../../examples/dgtd/coaxial_monopole/results/through.csv) from 3 to 6 GHz. The largest reflection is −116.48 dB and the maximum phase error is 0.000394°. The largest departure from 0 dB transmission is 0.0000419 dB.
 
 ![Coax transmission and reflection relative to TEM](../../../examples/dgtd/coaxial_monopole/figures/through.png)
 
-The pilot kept the 15,742-element mesh, including 7,338 curved tetrahedra. The solver advances 8,070 tetrahedra at h, 2,951 at 2h, 2,122 at 4h and 2,599 at 8h. The largest absolute difference between four-thread OpenMP and CUDA over both complex S-parameters is 2.48 × 10⁻¹⁶.
+The pilot kept the 32,322-element mesh, with 7,482 tetrahedra in the physical domain and 24,840 in the two matched guides. The solver advances 26,419 tetrahedra at h, 2,375 at 2h, 1,657 at 4h and 1,871 at 8h. The largest absolute difference between four-thread OpenMP and CUDA over both complex S-parameters is 8.57 × 10⁻¹⁶.
 
 ### Radiating monopole
 
-The monopole extends the pin 12 mm above a 1 mm thick PEC ground disk of radius 14 mm. All three solvers use vacuum and the same feed plane 6 mm below the ground. COMSOL RF 6.4 uses quadratic Nédélec fields and cubic geometry. A boundary eigenmode analysis at 6 GHz supplies the fundamental TEM mode for its Numeric waveguide port. gprMax FDTD voxelizes the conductors on a 0.5 mm Yee grid and terminates the feed with a virtual waveguide. gprMax DGTD meshes the conductors and uses an eigenmode port backed by PML. The pilot recommended local refinement. The 1.2 ns DGTD run used the accepted mesh of 23,671 tetrahedra, including 5,668 curved elements.
+The monopole extends the pin 12 mm above a 1 mm thick PEC ground disk of radius 14 mm. All three solvers use vacuum and the same feed plane 6 mm below the ground. COMSOL RF 6.4 uses quadratic Nédélec fields and cubic geometry. A boundary eigenmode analysis at 6 GHz supplies the fundamental TEM mode for its Numeric waveguide port. gprMax FDTD voxelizes the conductors on a 0.5 mm Yee grid and terminates the feed with a virtual waveguide. gprMax DGTD meshes the conductors and uses an eigenmode port backed by PML. The pilot recommended local refinement. The 1.2 ns DGTD run used the accepted mesh of 34,316 tetrahedra, including 7,447 curved elements.
 
 #### Monopole S11 at 50 Ω
 
@@ -56,14 +56,14 @@ For FDTD, the lower requested endpoint is 1 GHz. This keeps a low-frequency mode
 | Frequency (GHz) | COMSOL (dB) | gprMax DGTD (dB) | gprMax FDTD (dB) |
 | ---: | ---: | ---: | ---: |
 | 3.0 | −0.921 | −0.936 | −0.665 |
-| 3.5 | −1.821 | −1.810 | −1.086 |
-| 4.0 | −2.704 | −2.711 | −1.825 |
-| 4.5 | −3.207 | −3.206 | −3.128 |
-| 5.0 | −3.898 | −3.932 | −5.367 |
-| 5.5 | −5.698 | −5.746 | −8.906 |
+| 3.5 | −1.821 | −1.817 | −1.086 |
+| 4.0 | −2.704 | −2.714 | −1.825 |
+| 4.5 | −3.207 | −3.183 | −3.128 |
+| 5.0 | −3.898 | −3.927 | −5.367 |
+| 5.5 | −5.698 | −5.763 | −8.906 |
 | 6.0 | −8.209 | −8.159 | −12.756 |
 
-Across the band, gprMax DGTD differs from COMSOL by at most 0.050 dB in magnitude and 0.67° in phase. The maximum magnitude difference for gprMax FDTD is 4.547 dB.
+Across the band, gprMax DGTD differs from COMSOL by at most 0.065 dB in magnitude and 0.60° in phase. The maximum magnitude difference for gprMax FDTD is 4.547 dB.
 
 #### Radiation patterns
 
@@ -73,7 +73,7 @@ Each φ = 0° cut is normalized to its own peak. The relative field error compar
 
 | Solver | 3 GHz | 4.5 GHz | 6 GHz |
 | --- | ---: | ---: | ---: |
-| gprMax DGTD | 0.135% | 0.175% | 0.241% |
+| gprMax DGTD | 0.173% | 0.257% | 0.176% |
 | gprMax FDTD | 14.59% | 27.14% | 9.31% |
 
 See the [angular samples](../../../examples/dgtd/coaxial_monopole/results/monopole_patterns.csv) and [raw COMSOL modal coefficients and fields](../../../examples/dgtd/coaxial_monopole/results/comsol_monopole_cut.csv).
@@ -108,7 +108,7 @@ python testing/dgtd/compare_integrators.py line runs/line_one/through_cpu.h5 run
 
 A 22.86 × 10.16 mm vacuum guide feeds a 30 mm PEC flare with a 42 × 32 mm aperture. The common TE10 reference plane lies 12 mm behind the throat. The E-plane is yz, the H-plane is xz and boresight is +z. The Yee model uses 0.635 × 0.635 × 1 mm cells with staircased walls. COMSOL uses quadratic Nédélec fields, cubic geometry and a spherical PML.
 
-The standalone DGTD run uses P2 fields, automatic Q2 geometry and LTS-AB3 over 3 ns. The coarse mesh has 21,896 physical tetrahedra and 3,168 in the virtual feed. The walls are planar, so all 25,064 elements are affine. The pilot found no nearby PEC edge to refine. The four-level limit allowed the solver to use 5,004 elements at h, 17,437 at 2h and 2,623 at 4h.
+The standalone DGTD run uses P2 fields, automatic Q2 geometry and LTS-AB3 over 3 ns. The pilot refined the initial mesh from 27,026 to 27,579 tetrahedra, with 24,411 in the physical domain and 3,168 in the virtual feed. The walls are planar, so all elements are affine. The solver advanced 3,368 elements at h, 13,107 at 2h, 11,100 at 4h and 4 at 8h.
 
 ![Reflection of the WR-90 horn at the TE10 feed plane](../../../examples/dgtd/horn/figures/reflection.png)
 
@@ -116,7 +116,7 @@ The standalone DGTD run uses P2 fields, automatic Q2 geometry and LTS-AB3 over 3
 | --- | ---: | ---: | ---: | ---: |
 | COMSOL | −39.34 dB | 8.4 GHz | Reference | Reference |
 | gprMax FDTD | −40.61 dB | 8.4 GHz | 0.01952 | 0.142 dB |
-| gprMax DGTD | −39.68 dB | 8.4 GHz | 0.00594 | 0.103 dB |
+| gprMax DGTD | −40.20 dB | 8.4 GHz | 0.00428 | 0.091 dB |
 
 COMSOL excites the rectangular TE10 mode with 1 W. Both gprMax solvers use the fundamental eigenmode. COMSOL refined the mesh at 8.4 GHz from 70,386 to 84,341 tetrahedra. The ten-frequency sweep used that mesh. A further check with 102,250 tetrahedra changed complex S11 by 0.00010 at 8.4 GHz.
 
@@ -124,7 +124,7 @@ The [reflection table](../../../examples/dgtd/horn/results/s11.csv) contains 41 
 
 ![Directivity in the principal planes from 8 to 12 GHz](../../../examples/dgtd/horn/figures/patterns.png)
 
-The [angular samples](../../../examples/dgtd/horn/results/far_field_cuts.csv) give directivity every 5°. For each plane and frequency, the [beam and power table](../../../examples/dgtd/horn/results/metrics.csv) specifies the angular interval used for the RMS error in dB. The last column above gives the largest of these ten errors. Integrated radiation was 97.68–99.10% of the accepted power in DGTD and 101.39–103.41% in COMSOL across the five pattern frequencies. The excess above 100% in the lossless model is a numerical power balance error. The [run summary](../../../examples/dgtd/horn/results/summary.json) separates the COMSOL adaptation, frequency sweep and mesh check times. The Yee and DGTD timings cover different machines and solve scopes.
+The [angular samples](../../../examples/dgtd/horn/results/far_field_cuts.csv) give directivity every 5°. For each plane and frequency, the [beam and power table](../../../examples/dgtd/horn/results/metrics.csv) specifies the angular interval used for the RMS error in dB. The last column above gives the largest of these ten errors. Integrated radiation was 98.39–99.44% of the accepted power in DGTD and 101.39–103.41% in COMSOL across the five pattern frequencies. The excess above 100% in the lossless model is a numerical power balance error. The [run summary](../../../examples/dgtd/horn/results/summary.json) separates the COMSOL adaptation, frequency sweep and mesh check times. The Yee and DGTD timings cover different machines and solve scopes.
 
 ## Coax-fed microstrip patch
 
@@ -150,15 +150,15 @@ The [angular samples](../../../examples/dgtd/microstrip_patch/results/patterns.c
 | --- | ---: | ---: | ---: | ---: |
 | COMSOL | 3.700 GHz | −35.36 dB | Reference | Reference |
 | gprMax FDTD | 3.700 GHz | −20.93 dB | 0.0761 | 1.09–11.90% |
-| gprMax DGTD | 3.725 GHz | −38.48 dB | 0.0768 | 0.32–1.52% |
+| gprMax DGTD | 3.725 GHz | −28.39 dB | 0.0972 | 0.38–1.93% |
 
-COMSOL and FDTD reach their sampled minima at the same frequency. The DGTD minimum lies one 25 MHz sample higher and is 3.12 dB deeper than the COMSOL minimum. The two gprMax solvers have similar RMS differences in complex S11 over all 23 samples. DGTD gives the smaller pattern error at each of the eleven radiation frequencies. At each frequency the relative L2 error divides the norm of the differences in 74 normalized linear field amplitudes by the norm of the COMSOL amplitudes. At 3.75 GHz the errors are 0.39% for DGTD and 1.69% for FDTD.
+COMSOL and FDTD reach their sampled minima at the same frequency. The DGTD minimum lies one 25 MHz sample higher and is 6.97 dB shallower than the COMSOL minimum. FDTD gives the smaller RMS difference in complex S11 over all 23 samples. DGTD gives the smaller pattern error at each of the eleven radiation frequencies. At each frequency the relative L2 error divides the norm of the differences in 74 normalized linear field amplitudes by the norm of the COMSOL amplitudes. At 3.75 GHz the errors are 0.45% for DGTD and 1.69% for FDTD.
 
 ### Check convergence
 
 Three adaptive refinements at 3.7 GHz increased the COMSOL mesh from 73,965 to 145,023 tetrahedra. We used the Numeric waveguide port on the final mesh and repeated six samples on the preceding mesh of 113,730 tetrahedra. The largest change in complex S11 at the four checks from 3.675 to 3.750 GHz was 0.00084. At 5.5 GHz the change was 0.01170. The largest relative change in the normalized pattern was 0.202%.
 
-The FDTD comparison used 5,194 steps on a 160³ grid. The double-precision DGTD run started with 32,267 tetrahedra at coarse sizing. The 4,387-element pilot led to a refined mesh with 34,054 tetrahedra, including 3,872 curved elements. LTS-AB3 used all four levels and recorded 81,569 samples. The [run summary](../../../examples/dgtd/microstrip_patch/results/summary.json) gives the step populations, mesh hash, timing and port validity checks.
+The FDTD comparison used 5,194 steps on a 160³ grid. The double-precision DGTD run started with 42,104 tetrahedra at coarse sizing. The 6,781-element pilot led to a refined mesh with 46,877 tetrahedra, including 5,922 curved elements. LTS-AB3 used all four levels and recorded 74,319 samples. The [run summary](../../../examples/dgtd/microstrip_patch/results/summary.json) gives the step populations, mesh hash, timing and port validity checks.
 
 ## Coupled horn checks
 

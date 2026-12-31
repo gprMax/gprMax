@@ -15,6 +15,8 @@ Start with :doc:`inc_README` to install gprMax and
   :ref:`two-port waveguide <eigenmode-first-model>`. Use
   :doc:`eigenmode_tracking` to check that each mode keeps its identity
   across the frequency band.
+* **Start from a CST project.** The :doc:`CST toolbox <inc_CST>` reads a
+  saved frequency-domain model and exports standalone DGTD results to CST.
 * **Look up a command or result.** See :doc:`input_api` and
   :doc:`input_hash_cmds` for input syntax, :doc:`DGTD_API_reference` for
   command placement and :doc:`output` for HDF5 paths and sample times.
@@ -52,6 +54,7 @@ Start with :doc:`inc_README` to install gprMax and
     DGTD_subgrid
     DGTD_API_reference
     DGTD_theory
+    DGTD_feed_resolution
     DGTD_subgrid_theory
 
 .. toctree::

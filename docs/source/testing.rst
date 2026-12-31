@@ -128,11 +128,13 @@ requirements and run the usual CPU selection from the repository root:
 The MPI extra is needed for the complete developer test suite. Core serial
 users do not need it.
 
-CI splits this coverage: ``tests.yml`` runs ``-m unit`` on multiple platforms;
-``pytest.yml`` runs ``-m "not unit and not gpu and not slow"``. Slow and real
-device tests require separate runs. Distributed fractal tests use Python 3.12
-with FFTW and ``mpi4py-fft``; real parallel geometry/snapshot tests also require
-MPI-enabled HDF5/h5py. Run the complete locally available suite with:
+The ``tests.yml`` workflow runs ``-m unit`` on multiple platforms.
+In ``pytest.yml`` a separate CPU job runs ``-m "not gpu"`` on ``tests/dgtd``
+and ``tests/test_guide_examples.py``. The other job excludes both paths
+and selects ``-m "not unit and not gpu and not slow"``. GPU tests require a
+separate run. Distributed fractal tests use Python 3.12 with FFTW and
+``mpi4py-fft``. Parallel geometry and snapshot tests also require MPI-enabled
+HDF5/h5py. To run the complete locally available suite, use
 
 .. code-block:: console
 
@@ -240,6 +242,12 @@ a private host-optimised Linux or macOS source build with
 
 Analytical validation
 =====================
+
+The :ref:`cylindrical feed test <cst-feed-study>` checks the DGTD terminal
+impedance and local electric and magnetic fields against an analytical PEC
+cavity solution. The :doc:`CST comparisons <CST_validation>` independently
+check solver agreement and native result readback. The archive reader and
+export tests in ``tests/toolboxes/test_cst.py`` run without CST.
 
 The higher-resolution drivers in ``testing/validation`` compare normal-incidence
 plane-wave reflection, Hertzian-dipole fields and antenna metrics, and PEC or

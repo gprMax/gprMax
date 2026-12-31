@@ -119,7 +119,7 @@ From the repository root, run with:
     python examples/rcs/pec_sphere/plot_pec_sphere_rcs.py
 
 Omit ``-gpu 0`` to run on the CPU. A GPU is recommended for this
-:math:`320^3`-cell model. The model also writes a fine VTK HDF geometry view
+:math:`320^3`-cell model. The model also writes a VTK HDF geometry view
 for inspection in ParaView.
 
 .. _pec-sphere-backscatter-rcs:
@@ -173,7 +173,9 @@ use P2 fields on straight-sided tetrahedra.
     DGTD subgrid, 23.25878, 7.76237, 0.69018, 2.29551, 1.40202
 
 **Why can the peaks differ?** Each solver divides the absorbed power
-inside a cube by the tissue mass it encloses. The peak is the largest
+inside a cube by the tissue mass it encloses. Standalone DGTD and the
+DGTD subgrid integrate over the portions of the tetrahedra inside the
+cube, so the average uses the original material boundaries. The peak is the largest
 average among the :ref:`cube positions searched <sar-cube-output>`.
 The centre columns use identical cubes centred at (45, 45, 45) mm, with
 sides of 10 mm and 21.54435 mm for 1 g and 10 g respectively.
@@ -245,7 +247,11 @@ High dielectric example
 
 :download:`cylinder_fs.py <../../examples/features/subgrids/cylinder_fs.py>`
 
-This example is a basic demonstration of how to use subgrids. The geometry is 3D (required for any use of subgrids) and is of a water-filled (high dielectric constant) cylindrical object in freespace. The subgrid encloses the cylindrical object using a fine spatial discretisation (1mm), and a courser spatial discretisation (5mm) is used in the rest of the model (main grid). A simple Hertzian dipole source is used with a waveform shaped as the first derivative of a gaussian.
+This example uses a 3D Huygens subgrid (``SubGridHSG``) to resolve a
+water cylinder in free space. The 20 mm diameter spans 20 cells on the
+1 mm subgrid and just four cells on the 5 mm main grid. A Hertzian
+dipole excites the model with the first derivative of a Gaussian pulse.
+For examples of DGTD subgrids in 2D and 3D, see :doc:`DGTD_subgrid`.
 
 .. figure:: ../../images_shared/cylinder_subgrid.png
     :width: 600px
@@ -256,17 +262,18 @@ This example is a basic demonstration of how to use subgrids. The geometry is 3D
     :language: python
     :linenos:
 
-Much of the functionality demonstrated in this example is standard use of our :ref:`Python API <input-api>`, so mainly the parts that relate to the subgrid will be described here. Lines 20-25 specify the spatial discretisation of the course main grid (5mm) and fine subgrid (1mm). Lines 56-60 specify the centres and radius of the cylinder and coordinates of a bounding box which will be used to set the domain of the subgrid.
+The cylinder endpoints and radius determine the opposite corners
+``sg1`` and ``sg2`` of the subgrid. Pass these corners and the odd
+refinement ratio ``ratio=5`` to ``SubGridHSG`` and add it to the main
+scene. Use ``subgrid.add()`` for the water material, its single-pole
+Debye dispersion and the cylinder itself. ``calculate_water_properties()``
+supplies the material parameters.
 
-The subgrid object is created on line 63 (providing its extent, the ratio of the spatial resolution, and a string identifier) and then added to the main scene on line 64. Any objects that are to be placed within the subgrid can be added to the subgrid scene (through the variable ``subgrid``) in the same way as the main grid/scene.
-
-In lines 67-71 the material used to represent water is created and added to the subgrid. The function ``calculate_water_properties()`` is used to help define the properties of water which is represented as a dispersive material using a single pole Debye model.
-
-Lines 74-75 define a cylinder object with the material ``water`` that we just created, and then add it to the subgrid.
-
-On lines 78-81 a view of the subgrid geometry is added to the subgrid object.
-
-Finally, on line 95 when the model is run the keyword arguments ``subgrid`` and ``autotranslate`` are given and set to ``True``. The ``subgrid`` argument tells gprMax that subgrids are being used, and the ``autotranslate`` argument allows the user to specify subgrid objects using main grid coordinates which will then be internally translated to local subgrid coordinates. Without using this option the user would have to specify subgrid objects in local subgrid coordinates.
+The call to ``gprMax.run()`` enables subgridding with ``subgrid=True``.
+Setting ``autotranslate=True`` lets you specify the cylinder and the
+subgrid geometry view in main grid coordinates. The model writes a
+geometry view for each grid and five main grid snapshots at 1 ns
+intervals, starting at 0.5 ns.
 
 
 Antenna modelling example
@@ -328,12 +335,31 @@ Through our :ref:`Python API <input-api>` there is the ability to :ref:`customis
 
 This example demonstrates how different formulations of PML and PML parameters can be adjusted and used.
 
-The model is of an elongated-thin PEC plate (25 x 100 mm). The y-directed electric field  (Ey) is monitored one cell away from the plate, and a z-directed Hertzian dipole source is placed diagonally opposite the field monitoring point and at 1 mm above one of the PEC sheet corner. Only three cells of free space separate the plate target from the inner surface of the PMLs.
-
-The performance of each PML can be compared with a reference solution using the same model with a substantially larger domain.
+A z-directed Hertzian dipole sits 1 mm above one corner of a
+25 × 100 mm PEC plate. A receiver measures :math:`E_y` one cell beyond
+the opposite corner. Only three cells of free space separate the
+plate from the inner surface of the PML. The
+:download:`reference model <../../testing/models_pmls/pml_3D_pec_plate/pml_3D_pec_plate_ref.py>`
+moves each boundary 75 mm farther away, keeping the plate, source
+and receiver in the same relative positions.
 
 .. literalinclude:: ../../testing/models_pmls/pml_3D_pec_plate/pml_3D_pec_plate.py
     :language: python
     :linenos:
 
-In lines 43-122 a dictionary with different PML formulations and parameters is created.
+The ``pmls`` dictionary defines five cases. Each uses a ten-cell PML
+and 2,100 time steps. The
+:download:`comparison script <../../testing/models_pmls/pml_3D_pec_plate/plot_pml_comparison.py>`
+takes the largest absolute difference in :math:`E_y` at the
+``plate_corner`` receiver from sample 210 onwards and normalises it by
+the peak absolute reference field (851.29 V/m). More negative values
+mean smaller errors for this model.
+
+.. csv-table:: Maximum relative field error in double precision
+    :header: "PML", "Error (dB)"
+
+    CFS-PML, −71.9
+    HORIPML-1, −54.8
+    HORIPML-2, −76.7
+    MRIPML-1, −71.9
+    MRIPML-2, −90.2

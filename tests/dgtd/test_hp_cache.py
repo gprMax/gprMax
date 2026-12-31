@@ -92,6 +92,15 @@ def test_exact_cache_keys_include_mutable_inputs(setup):
     assert _evaluate(*setup).cache_report["pilot_cache_hit"]
 
 
+def test_feed_width_changes_the_pilot_on_a_fixed_mesh(setup):
+    op, medium, source, policy = setup
+    line = g.TransmissionLine(p1=(0.1, 0.2, 0.3), p2=(0.5, 0.2, 0.3), waveform_id="pulse", resistance=50)
+    for width in (0.1, 0.08):
+        op.spec.terminal_columns = ((line.point, line.p2, width),)
+        assert not _evaluate(*setup, line).cache_report["pilot_cache_hit"]
+        assert _evaluate(*setup, line).cache_report["pilot_cache_hit"]
+
+
 def test_shared_excitation_still_keys_physics_and_clock(setup):
     op, medium, source, policy = setup
     group = replace(policy, pilot_group="array")

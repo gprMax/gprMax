@@ -2,9 +2,10 @@
 
 The CPU job for PR #833 timed out on 12 September 2026 at 81% completion:
 https://github.com/gprMax/gprMax/actions/runs/34694359428/job/103555163189
-The job has a 30-minute timeout including installation. Its selection is
-`not unit and not gpu and not slow`; the copper-wall and automatic-cutoff
-validation tests are already excluded and cannot explain this timeout.
+At the time, the job had a 30-minute timeout including installation.
+Its `not unit and not gpu and not slow` selection excluded the copper-wall
+and automatic-cutoff validation tests. The [current workflow](../../.github/workflows/pytest.yml)
+runs DGTD and guide tests in a separate CPU job.
 
 The GitHub log provides timestamps for groups of tests, not individual test
 durations. It shows about 240 seconds in `test_eigenmode_source_2d.py` and a

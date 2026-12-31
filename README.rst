@@ -124,6 +124,11 @@ start with runnable examples. The
 `DGTD API reference <https://docs.gprmax.com/en/latest/DGTD_API_reference.html>`_
 lists the available commands and their defaults.
 
+The `CST toolbox guide <https://docs.gprmax.com/en/latest/inc_CST.html>`_
+shows how to run a supported CST frequency-domain project with standalone
+DGTD and open the exported spectra and fields in CST. It covers port
+sweeps, phased arrays, scattering and the limits of the comparison with FEM.
+
 Using gprMax? Cite us
 ---------------------
 

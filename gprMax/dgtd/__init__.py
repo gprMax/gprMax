@@ -179,6 +179,8 @@ class _RegionSpec:
     virtual_lines: dict = field(default_factory=dict)
     precision: str = "native"
     hp_refinement: object | None = None
+    terminal_columns: tuple = ()
+    feed_frequency: float | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "origin", _geometry_origin(self.origin))

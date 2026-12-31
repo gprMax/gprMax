@@ -75,6 +75,8 @@ class DGTDMesh:
     the shortest 1/e amplitude decay length in the sampled material band.
     terrain_intervals fixes the number of roughness intervals along each
     active direction. The moisture field uses twice as many intervals.
+    feed_refinement enables a bounded local sizing trial for standalone
+    LTS-AB3 on native tetrahedral volume feeds.
     """
 
     preset: str | None = "normal"
@@ -90,6 +92,7 @@ class DGTDMesh:
     geometry_order: str | int = "auto"
     terrain_intervals: int = 8
     elements_per_attenuation_length: float | None = None
+    feed_refinement: bool = True
     presets = tuple(_PRESETS)
 
     def __post_init__(self):
@@ -102,11 +105,13 @@ class DGTDMesh:
             raise ValueError("DGTD terrain_intervals must be an integer of at least two")
         if not isinstance(self.match_yee, bool):
             raise ValueError("DGTD match_yee must be a boolean")
+        if not isinstance(self.feed_refinement, bool):
+            raise ValueError("DGTD feed_refinement must be a boolean")
         if self.preset is None:
             if any(
                 value is not None
                 for key, value in vars(self).items()
-                if key not in ("preset", "match_yee", "geometry_order", "terrain_intervals")
+                if key not in ("preset", "match_yee", "geometry_order", "terrain_intervals", "feed_refinement")
             ):
                 raise ValueError(
                     "CAD-only mesh sizing cannot be combined with physics sizing overrides"
@@ -762,6 +767,25 @@ class _Region:
             )
         from .pml_profiles import embed_slabs
 
+        terminal_columns = ()
+        feed_frequency = None
+        if plane is None:
+            from .feed import columns, partition
+
+            terminals = (multi.VoltageSource, multi.TransmissionLine, multi.NetworkTerminal)
+            automatic = [o for o in port_objects if isinstance(o, terminals) and o.gap is None]
+            if automatic:
+                if hasattr(self, "_pilot_columns"):
+                    terminal_columns, feed_frequency = self._pilot_columns
+                else:
+                    # Probes and convergence bins must not change a physical source.
+                    explicit = getattr(self, "_feed_max_frequency", self.mesh.max_frequency)
+                    feed_frequency = explicit or _frequency(
+                        o for o in (*objects, *self.children)
+                        if isinstance(o, (multi.Waveform, multi.EigenmodeBand))
+                    )
+                    terminal_columns = columns(cad, automatic, feed_frequency)
+                partition(cad, terminal_columns)
         embed_slabs(port_objects, cad, plane)
         if step is not None:
             step.configure(cad, plane, self.step_instances)
@@ -786,6 +810,25 @@ class _Region:
                 else _frequency((*objects, *self.children), self.solver.convergence)
             )
             sizing = self.mesh.sizing(frequency)
+            linear = self.mesh.geometry_order == 1 or (
+                self.mesh.geometry_order == "auto" and self.solver.field_order == 1
+            )
+            if linear and plane is None and tags:
+                # A fitted linear cylinder can have oblique side facets. For an
+                # axial feed, extrude the same polygon all the way between caps.
+                feed_axes = {
+                    (obj.gap, "xyz".index(obj.polarisation.lower()))
+                    for obj in port_objects
+                    if isinstance(obj, terminals) and obj.gap in tags
+                }
+                for kind, params in solids:
+                    if kind != "Cylinder" or params.get("tag") not in tags:
+                        continue
+                    axes = np.flatnonzero(np.subtract(params["p2"], params["p1"]))
+                    if len(axes) == 1 and (params["tag"], axes[0]) in feed_axes:
+                        if not np.isfinite(params["r"]) or params["r"] <= 0:
+                            raise ValueError("A cylindrical DGTD gap requires a positive finite radius")
+                        params["axial_feed_sides"] = int(sizing.curvature_points)
         return _RegionSpec(
             geometry=geo.path if geo else None,
             solid_cad=cad,
@@ -805,6 +848,8 @@ class _Region:
             bounds=bounds,
             mode=plane,
             virtual_lines=virtual,
+            terminal_columns=terminal_columns,
+            feed_frequency=feed_frequency,
             precision=self.solver.precision,
             hp_refinement=self.solver.hp_refinement,
         )

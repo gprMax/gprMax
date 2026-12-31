@@ -201,6 +201,7 @@ def _driven(backend, op, scheme, path):
     # An excited resistor near the UPML sends significant fields into the layer;
     # varying the tier on adjacent tets exercises the shared-face flux register.
     pml = NativePML(op, (0, 0, 0, 0, 0, 0.25))
+    op.spec.feed_frequency = 3e9
     source = VoltageSource((0.016, 0.021, 0.70), "y", 10.0, "sine", id="src")
     pulse = SimpleNamespace(ID="sine", calculate_value=lambda t, dt: np.sin(12 * t))
     h = 0.0003

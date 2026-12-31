@@ -152,6 +152,8 @@ def test_goal_changes_refinement_location():
 @pytest.mark.parametrize("dim", [2, 3])
 def test_lumped_wave_goals_and_empty_targets(dim):
     op = cube(2, 4) if dim == 3 else _pair("TM", "rk4", 4)
+    if dim == 3:
+        op.spec.feed_frequency = 3e9
     points = (
         [(0.15, 0.2, 0.25), (0.8, 0.85, 0.75)]
         if dim == 3

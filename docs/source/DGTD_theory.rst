@@ -282,6 +282,9 @@ the wave update while resolving the local circuit dynamics. The
 low-storage coefficients are given by
 `Carpenter and Kennedy <https://ntrs.nasa.gov/citations/19940028444>`_.
 
+For the spatial approximation of a terminal field and the role of
+local polynomial degree, see :doc:`DGTD_feed_resolution`.
+
 For uniform AB3, with the discrete Maxwell right-hand side :math:`F`,
 
 .. math::
@@ -588,8 +591,11 @@ used in the harmonic search. It checks the discrete symmetry labels reported
 in ``modal_basis`` at the stricter field tolerance.
 
 The tracker reserves the members of a persistent group before assigning
-individual modes. Let :math:`Q_1,Q_2` be the two electric field bases
-orthonormalized using the triangle mass matrices. Their overlap score is
+individual modes. It combines the electric and magnetic fields into
+:math:`(\mathbf E,\eta_0\mathbf H)`, where :math:`\eta_0` is the free-space
+impedance. Let :math:`Q_1,Q_2` be the bases at two successive frequencies
+after weighting by the triangle mass matrices and orthonormalizing.
+Their overlap score is
 
 .. math::
 
@@ -600,6 +606,12 @@ inside the same span leaves :math:`s=1`. A passing span can continue up
 to ten times the original search window, capped at :math:`10^{-3}` for
 this extension, provided the symmetry check still succeeds. The default
 overlap threshold is 0.8. Low scores trigger additional frequency solves.
+
+For an isolated mode the same joint field overlap normally sets the
+phase at the next frequency. Across cutoff the modal impedance changes
+between reactive and real. To preserve the voltage reference, the tracker
+uses the electric field overlap alone for this phase adjustment when
+that overlap is nonzero. Both fields still determine the mode identity.
 
 For a propagating pair the solver normalizes its Hermitian real-power
 matrix and uses a polar decomposition of transverse electric moments
@@ -639,6 +651,8 @@ the positive-frequency sheet spectrum multiplies the complex modal profile
 by the source spectrum. Conjugate negative frequencies supply the
 corresponding in-phase and quadrature time signals.
 
+.. _dgtd-coax-reference:
+
 Port observables and radiation
 ==============================
 
@@ -672,17 +686,22 @@ and reference-plane separation :math:`L=12` mm. Its TEM reference is
    The finite input reflection is the numerical residual for a matched
    line. Zero dB transmission and zero phase error are the analytic
    references in the middle and right panels. The OpenMP and CUDA
-   results overlap. On the 15,742-element P2/Q2 mesh, the peak
-   reflection over 3–6 GHz was −109.29 dB and the largest phase error
-   was 0.000454°. The :download:`complex samples <../../examples/dgtd/coaxial_monopole/results/through.csv>`
+   results overlap. The P2/Q2 mesh had 7,482 physical tetrahedra and
+   24,840 in the two matched guides. Over 3–6 GHz the peak reflection
+   was −116.48 dB. The largest transmission magnitude and phase errors
+   were 0.0000419 dB and 0.000394°. The :download:`complex samples <../../examples/dgtd/coaxial_monopole/results/through.csv>`
    include the TEM reference at each measured frequency.
 
 For a radiating device, integrate the Love currents
 :math:`\mathbf J_s=\mathbf n\times\mathbf H` and
 :math:`\mathbf M_s=-\mathbf n\times\mathbf E` on a closed surface in a
-homogeneous, lossless medium. The native NTFF clips the sampling surface
-against the tetrahedra, interpolates the fields at quadrature points and
-Fourier-transforms the currents. The exterior Green function gives the
+homogeneous, lossless medium. The two tetrahedra sharing an interior
+mesh face can give different tangential fields. The native DGTD
+transform pairs the face nodes and Fourier-transforms a single set of
+:ref:`numerical currents <dgtd-ntff-flux>` per face. Standalone DGTD
+uses the upwind flux, which includes tangential jump terms. Inside a
+DGTD subgrid the centered flux uses the mean of the two traces.
+The exterior Green function gives the
 transverse far field at each requested angle. The monopole comparison in
 :doc:`DGTD` uses both polarizations.
 
@@ -711,10 +730,17 @@ computed with the same time window.
 
 The PEC Mie series supplies the reference for a sphere of radius 16 mm in
 vacuum. A pulsed plane wave illuminates the sphere through a 40 mm
-total-field/scattered-field box. A 42 mm NTFF box samples the scattered field.
+total-field/scattered-field box in DGTD and a 36 mm box in FDTD. A 42 mm
+NTFF box samples the scattered field in both cases.
+
+To isolate the effect of mesh spacing, this study uses straight-sided
+tetrahedra (Q1), RK4 time stepping and no refinement pilot. At each size
+cap P1 and P2 use the same mesh. For curved geometry, adaptive refinement
+and local time stepping, see the :ref:`order study <dgtd-sphere-orders>`.
+
 Keeping P2 fixed and reducing the bulk mesh cap from 8 to 6 to
-4 mm reduces the band RMS angular RCS error from 2.57% to 1.43% to 0.67%.
-P1 on the same three meshes gives 4.74%, 2.46% and 1.14%, respectively.
+4 mm reduces the band RMS angular RCS error from 2.71% to 1.44% to 0.66%.
+P1 on the same three meshes gives 4.89%, 2.62% and 1.27%, respectively.
 At each frequency this metric is the relative :math:`L^2` error in linear
 RCS over 61 directions in each principal plane. All seven frequencies
 from 2 to 5 GHz carry equal weight. The 0.75 mm Yee control gave 10.37%

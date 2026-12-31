@@ -16,7 +16,10 @@ from tests.dgtd.test_native_frill import antenna
 @pytest.mark.parametrize("backend", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
 def test_source_study_scales_frill_and_preserves_passive_load(tmp_path, backend, request):
     region, frill = antenna()
-    line = g.TransmissionLine((0.021, 0.015, 0.003), "z", 1200.0, "w")
+    # Keep the line centred 3 mm above the ground plane.
+    line = g.TransmissionLine(
+        (0.021, 0.015, 0.001), "z", 1200.0, "w", p2=(0.021, 0.015, 0.005)
+    )
     region.add(line)
     scene = g.Scene()
     scene.add(region)

@@ -110,13 +110,23 @@ def bind_fdtd(study, model):
     for grid in [model.G, *model.subgrids]:
         geometry = getattr(grid, "dgtd_geometry", None)
         op = getattr(geometry, "op", None)
-        grids.append((
+        signature = (
             grid.dl, grid.dt, grid.iterations, grid.ID, grid.updatecoeffsE, grid.updatecoeffsH,
             getattr(grid, "updatecoeffsdispersive", None), grid.pmls["thickness"],
             grid.pmls["formulation"], grid.symmetry_boundaries, _waveforms(grid),
             _operator(op) if op is not None else None,
             getattr(geometry, "dt", None), getattr(geometry, "strides", None),
-        ))
+        )
+        # Moving a tag within a uniform material need not change any Yee
+        # coefficient. Include the actual projection and current support,
+        # retaining the original signature for grids without volume feeds.
+        volumes = [
+            (family, source.polarisation, source.volume)
+            for family in ("voltagesources", "transmissionlines", "networkterminals")
+            for source in getattr(grid, family, ())
+            if getattr(source, "volume", None) is not None
+        ]
+        grids.append((*signature, volumes) if volumes else signature)
     study._identity = fingerprint("fdtd", study._declarations, grids)
 
 

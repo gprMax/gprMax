@@ -8,6 +8,7 @@ from pathlib import Path
 from .project import read_project
 from .runner import run_project
 from .scene import transient_settings
+from .terminals import feed_report
 
 
 def main(argv=None):
@@ -72,15 +73,41 @@ def main(argv=None):
         default=5,
         help="Farfield angular spacing in degrees",
     )
-    parser.add_argument(
-        "--feed-width-mm",
+    feeds = parser.add_argument_group(
+        "Vacuum volume feeds",
+        "For line terminals, square width starts at sqrt(pi)*c/(100*fmax) in SI units, "
+        "limited by rectangular PEC contacts and parallel terminal spacing. "
+        "Face ports keep their CST width and are extruded normal to the face. "
+        "Override one dimension per terminal in mm. Loads are numbered from 1 in history order.",
+    )
+    feeds.add_argument(
+        "--fixed-feed-mesh",
+        action="store_true",
+        help="Skip automatic local sizing around feeds for fixed-mesh comparisons",
+    )
+    feeds.add_argument(
+        "--face-thickness-mm",
         type=float,
         nargs=2,
         action="append",
         default=[],
-        metavar=("PORT", "WIDTH"),
-        help="Replace a discrete line by a square vacuum feed",
+        metavar=("PORT", "SIZE"),
+        help="Total thickness in mm of the DGTD feed centred on a CST discrete face port",
     )
+    for kind, number, help_text in (
+        ("feed", "PORT", "Discrete line port"),
+        ("load", "LOAD", "Lumped element"),
+    ):
+        for dimension, shape in (("width", "square"), ("radius", "cylinder")):
+            feeds.add_argument(
+                f"--{kind}-{dimension}-mm",
+                type=float,
+                nargs=2,
+                action="append",
+                default=[],
+                metavar=(number, dimension.upper()),
+                help=f"{help_text} {shape} {dimension} in mm",
+            )
     args = parser.parse_args(argv)
     if args.modes_only and args.refinements:
         parser.error("Automatic mesh refinement requires a transient solve")
@@ -90,11 +117,31 @@ def main(argv=None):
     duration, _ = transient_settings(
         model, None if args.duration_ns is None else args.duration_ns * 1e-9
     )
+
+    def dimensions(entries):
+        values = {}
+        for number, size in entries:
+            if not number.is_integer() or number < 1 or number in values:
+                parser.error("Use distinct positive integer port or load numbers")
+            values[int(number)] = size * 1e-3
+        return values
+
+    feed_options = dict(
+        feed_widths=dimensions(args.feed_width_mm),
+        feed_radii=dimensions(args.feed_radius_mm),
+        face_thicknesses=dimensions(args.face_thickness_mm),
+        load_radii=dimensions(args.load_radius_mm),
+        load_widths=dimensions(args.load_width_mm),
+    )
     if args.inspect:
         fields = asdict(model)
         del fields["settings"]
         fields["sweep_points"] = args.points if args.points is not None else model.sweep_points
         fields["time_limit_s"] = duration
+        fields["feed_refinement"] = not args.fixed_feed_mesh
+        fields["volume_feeds"] = feed_report(
+            model, curvature_points=args.curvature_points, **feed_options
+        )
         print(json.dumps(fields, indent=2))
         return
     drives = None
@@ -104,11 +151,6 @@ def main(argv=None):
             if not port.is_integer() or not mode.is_integer() or (port, mode) in drives:
                 parser.error("Use distinct integer port and mode pairs")
             drives[int(port), int(mode)] = amplitude, phase, delay * 1e-9
-    widths = {}
-    for port, width in args.feed_width_mm:
-        if not port.is_integer() or port in widths:
-            parser.error("Use distinct integer port numbers for volume feeds")
-        widths[int(port)] = width * 1e-3
     output = run_project(
         args.project,
         args.output,
@@ -130,7 +172,8 @@ def main(argv=None):
         max_size=None if args.max_size_mm is None else args.max_size_mm * 1e-3,
         precision=args.precision,
         curvature_points=args.curvature_points,
-        feed_widths=widths,
+        feed_refinement=not args.fixed_feed_mesh,
+        **feed_options,
     )
     print(f"Open {output} in CST.")
 

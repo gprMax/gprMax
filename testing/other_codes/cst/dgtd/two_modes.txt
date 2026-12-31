@@ -1,0 +1,99 @@
+ChangeSolverType "HF Frequency Domain"
+With Units
+ .Geometry "mm"
+ .Frequency "GHz"
+ .Time "ns"
+End With
+Solver.FrequencyRange "8.8", "10.8"
+With Background
+ .ResetBackground
+ .Type "Normal"
+ .Epsilon "1"
+ .Mue "1"
+End With
+With Boundary
+ .Xmin "expanded open"
+ .Xmax "expanded open"
+ .Ymin "expanded open"
+ .Ymax "expanded open"
+ .Zmin "expanded open"
+ .Zmax "expanded open"
+End With
+With Brick
+ .Reset
+ .Name "left"
+ .Component "guide"
+ .Material "PEC"
+ .Xrange "-23.5", "-19.5"
+ .Yrange "-9.08", "9.08"
+ .Zrange "0","24"
+ .Create
+End With
+With Brick
+ .Reset
+ .Name "right"
+ .Component "guide"
+ .Material "PEC"
+ .Xrange "19.5", "23.5"
+ .Yrange "-9.08", "9.08"
+ .Zrange "0","24"
+ .Create
+End With
+With Brick
+ .Reset
+ .Name "upper"
+ .Component "guide"
+ .Material "PEC"
+ .Xrange "-19.5", "19.5"
+ .Yrange "5.08", "9.08"
+ .Zrange "0","24"
+ .Create
+End With
+With Brick
+ .Reset
+ .Name "lower"
+ .Component "guide"
+ .Material "PEC"
+ .Xrange "-19.5", "19.5"
+ .Yrange "-9.08", "-5.08"
+ .Zrange "0","24"
+ .Create
+End With
+With Port
+ .Reset
+ .PortNumber "1"
+ .NumberOfModes "2"
+ .Coordinates "Free"
+ .Orientation "zmin"
+ .PortOnBound "False"
+ .Xrange "-21.5", "21.5"
+ .Yrange "-7.08","7.08"
+ .Zrange "0","0"
+ .Create
+End With
+With Port
+ .Reset
+ .PortNumber "2"
+ .NumberOfModes "2"
+ .Coordinates "Free"
+ .Orientation "zmax"
+ .PortOnBound "False"
+ .Xrange "-21.5", "21.5"
+ .Yrange "-7.08","7.08"
+ .Zrange "24","24"
+ .Create
+End With
+
+With FDSolver
+ .Reset
+ .SetMethod "Tetrahedral", "Discrete samples only"
+ .OrderTet "Second"
+ .AutoNormImpedance "False"
+ .ResetExcitationList
+ .AddToExcitationList "All", "All"
+ .MeshAdaptionTet "True"
+ .ResetSampleIntervals "all"
+ .AddSampleInterval "8.8", "10.8", "5", "Equidistant", "False"
+ .UseParallelization "True"
+ .MaxCPUs "4"
+End With

@@ -93,8 +93,7 @@ for z_cell in range(flare_z_cell, mouth_z_cell):
 ## port and mode. Non-propagating candidates can serve as monitor references but
 ## are excluded from source and propagating-power interpolation. Modal-field
 ## plotting is disabled because its diagnostic mosaics are not needed here.
-#eigenmode_port: 1 0.064 0.056 0.025 0.088 0.066 0.025 + 1 auto n
-#virtual_waveguide: 1 21 12 6
+#eigenmode_port: 1 0.064 0.056 0.025 0.088 0.066 0.025 + 1 auto n matched=true length_cells=21
 #eigenmode_excitation: 1 1 auto y
 
 ## Closed six-face Huygens box. It encloses the complete physical horn and its

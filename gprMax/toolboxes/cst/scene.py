@@ -1,5 +1,7 @@
 """Build a standalone 3D DGTD transmission experiment from an evaluated CST model."""
 
+import warnings
+
 import numpy as np
 from scipy.constants import c
 
@@ -8,10 +10,10 @@ from gprMax.eigenmode_config import EigenmodeBandpassWaveform
 
 from .archive import evaluate
 from .project import AXES, FACES, _scalar, source_channels
-from .terminals import add_terminals
+from .terminals import add_terminals, volume_feeds
 
 
-def _bounds(project, pml):
+def _bounds(project, pml, feeds):
     bg = project.settings["background"]
     bc = project.settings["boundary"]
 
@@ -22,9 +24,8 @@ def _bounds(project, pml):
         _scalar(bg, "type").lower() != "normal"
         or value(bg, "epsilon", "1") != 1
         or value(bg, "mue", "1") != 1
-        or any(value(bg, f + "space", "0") for f in FACES)
     ):
-        raise ValueError("Expected vacuum background and no extra manual padding")
+        raise ValueError("Expected a vacuum background")
     if set(project.boundaries.values()) != {"expanded open"}:
         raise ValueError("The CST adapter currently requires expanded open exterior boundaries")
     if pml <= 0:
@@ -34,16 +35,35 @@ def _bounds(project, pml):
     for port in project.ports.values():
         lo = np.minimum(lo, port.lo)
         hi = np.maximum(hi, port.hi)
-    for wire in [*project.discrete.values(), *project.loads]:
-        lo = np.minimum(lo, np.minimum(wire.p1, wire.p2))
-        hi = np.maximum(hi, np.maximum(wire.p1, wire.p2))
+    for feed in feeds.values():
+        lower, upper = feed.bounds
+        lo = np.minimum(lo, lower)
+        hi = np.maximum(hi, upper)
     freq = sum(project.band) / 2
-    if _scalar(bc, "minimumdistanceatcenterfrequency", "true").lower() != "true":
+    if (
+        _scalar(bc, "minimumdistancetype", "fraction").lower() != "fraction"
+        or _scalar(bc, "minimumdistancereferencefrequencytype", "center").lower() != "center"
+        or _scalar(bc, "minimumdistanceatcenterfrequency", "true").lower() != "true"
+    ):
         raise ValueError("Only band-centre automatic boundary spacing is supported")
     denominator = value(bc, "minimumdistanceperwavelength", "4")
     if denominator <= 0:
         raise ValueError("Invalid CST clearance")
-    clearance = c / freq / denominator
+    automatic = c / freq / denominator
+    # CST's expanded open boundary uses the larger of the two spacings.
+    # Background distances are expressions in the same units as the solids.
+    spaces = [project.length_scale * value(bg, face + "space", "0") for face in FACES]
+    manual = spaces[0]
+    tolerance = 8 * np.finfo(float).eps
+    if any(spaces) and (
+        not np.allclose(spaces, manual, rtol=tolerance, atol=0)
+        or manual < automatic * (1 - tolerance)
+    ):
+        raise ValueError(
+            "Manual CST background spacing must be uniform on all six faces "
+            "and at least the automatic clearance"
+        )
+    clearance = max(automatic, manual)
     planes = {}
     for i, a in enumerate(AXES):
         kind = project.symmetry[a]
@@ -51,7 +71,8 @@ def _bounds(project, pml):
             if kind not in ("magnetic", "electric"):
                 raise ValueError(f"Unknown CST symmetry {kind}")
             planes[i] = (lo[i] + hi[i]) / 2
-    return lo, hi, clearance, planes
+    # Extra air must not coarsen the default mesh around the device.
+    return lo, hi, clearance, planes, automatic / 3
 
 
 def _reference_pulse(low, high, duration=np.inf):
@@ -152,6 +173,11 @@ def build_scene(
     consecutive=3,
     drives=None,
     feed_widths=None,
+    feed_radii=None,
+    face_thicknesses=None,
+    load_radii=None,
+    load_widths=None,
+    feed_refinement=True,
     angular_step=5,
     source=None,
     precision="native",
@@ -162,6 +188,11 @@ def build_scene(
     Duration caps the automatic stopping check. Refinements selects up to
     two local mesh adaptation pilots before the final transient.
     Additional modal anchors (Hz) change the launch basis, never the field DFT bins.
+    Discrete line ports and lumped loads default to square vacuum feeds sized
+    from the upper band edge. Override the width or radius per terminal.
+    For discrete face ports, face_thicknesses maps each port number to the
+    total thickness in metres normal to the original face, centred on it.
+    Set feed_refinement=False to skip the local sizing trial around feeds.
     """
     if (
         isinstance(refinements, bool)
@@ -201,7 +232,35 @@ def build_scene(
             or not 0 <= delay < duration
         ):
             raise ValueError(f"Invalid CST drive at port {port}, mode {mode}")
-    lo, hi, margin, planes = _bounds(project, pml)
+    feeds = volume_feeds(
+        project,
+        feed_widths=feed_widths,
+        feed_radii=feed_radii,
+        face_thicknesses=face_thicknesses,
+        load_radii=load_radii,
+        load_widths=load_widths,
+    )
+    lines = ", ".join(gap.description for gap in feeds.values() if gap.thickness is None)
+    faces = ", ".join(gap.description for gap in feeds.values() if gap.thickness is not None)
+    if lines:
+        warnings.warn(
+            f"DGTD replaces CST line terminals with vacuum volume feeds ({lines}). "
+            "The cross section affects impedance and stays fixed during mesh refinement. "
+            "Known dimensions can override the automatic size using feed_widths, feed_radii, "
+            "load_widths or load_radii. The CST project retains its original terminals.",
+            UserWarning,
+            stacklevel=2,
+        )
+    if faces:
+        warnings.warn(
+            f"DGTD approximates CST discrete face ports with vacuum volume feeds ({faces}). "
+            "The extrusion preserves the face width. Impedance depends on the total thickness "
+            "normal to the face, set with face_thicknesses or --face-thickness-mm. "
+            "The CST project retains the original face ports.",
+            UserWarning,
+            stacklevel=2,
+        )
+    lo, hi, margin, planes, default_size = _bounds(project, pml, feeds)
 
     def clip(x):
         return tuple(max(v, planes.get(i, -np.inf)) for i, v in enumerate(x))
@@ -226,8 +285,9 @@ def build_scene(
             preset="coarse",
             max_frequency=project.band[1],
             geometry_order=1,
+            feed_refinement=feed_refinement,
             curvature_points=curvature_points,
-            max_size=margin / 3 if max_size is None else max_size,
+            max_size=default_size if max_size is None else max_size,
         )
     )
     far = project.frequencies("farfield")
@@ -263,7 +323,7 @@ def build_scene(
     low, high = project.band
     if points < 2 or any(not low <= f <= high for f in near + far + [project.mode_frequency]):
         raise ValueError("Check the modal sweep and the monitor frequencies against the band")
-    add_terminals(domain, project, drives, feed_widths)
+    add_terminals(domain, project, drives, feeds)
     if scattering:
         _plane_wave(domain, project, lo, hi, margin)
     elif project.ports:

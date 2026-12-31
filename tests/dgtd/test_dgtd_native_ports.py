@@ -153,7 +153,7 @@ def test_directed_terminal_support_and_pilot_inputs(constructor):
         reverse = terminal_rows(op, backward)
         np.testing.assert_allclose(reverse[2].toarray(), -measure.toarray())
         np.testing.assert_allclose(reverse[3].toarray(), -lift.toarray())
-    with pytest.raises(ValueError, match="outside"):
+    with pytest.raises(ValueError, match="domain boundary"):
         terminal_rows(op, constructor(**args, p1=(0, 0.3, 0.55), p2=(3, 0.3, 0.55)))
 
 
@@ -323,10 +323,11 @@ def _driven_gap(backend, method, file, levels=4):
     from gprMax.dgtd.standalone import _advance
 
     op = _box()
-    point = (1.1, 0.41, 0.39)
+    # Both orthogonal loads use the same single tetrahedron on the fine clock.
+    op.volume_names[-1] = "src"
     pulse = SimpleNamespace(ID="pulse", calculate_value=lambda t, dt: np.sin(5 * t))
     objects = [
-        gprMax.VoltageSource(point, "x", 0.0, "pulse", id="hard"),
+        gprMax.VoltageSource(None, "x", 0.0, "pulse", id="hard", gap="src"),
         gprMax.RationalNetwork(
             "net",
             conductance=0.3,
@@ -334,7 +335,7 @@ def _driven_gap(backend, method, file, levels=4):
             poles=(-2 + 1j, -2 - 1j),
             residues=(0.4 + 0.1j, 0.4 - 0.1j),
         ),
-        gprMax.NetworkTerminal(point, "y", "net", "load"),
+        gprMax.NetworkTerminal(None, "y", "net", "load", gap="src"),
         gprMax.NetworkExcitation("load", "pulse"),
         gprMax.NetworkPort("load", spectrum_limit="nyquist"),
     ]

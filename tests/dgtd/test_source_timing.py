@@ -333,11 +333,13 @@ def test_3d_convergence_waits_for_drive_between_outputs(short_tet, tmp_path, sou
         region.add(g.Material(id="loss", er=1, se=0.8, mr=1, sm=90000))
         policy = g.Convergence(frequencies=(1e9,), interval=64 * dt, consecutive=2) if stop else None
         region.add(g.DGTDSolver(field_order=1, time_integrator="lts-ab3", lts_levels=4, convergence=policy))
+        # Use the same physical gap for the clock and both pulse runs.
+        # Only the latter include a waveform with a design frequency.
         if source == "terminal":
-            region.add(g.VoltageSource(POINT, "z", 500, "late"))
+            region.add(g.VoltageSource(gap="free_space", polarisation="z", resistance=500, waveform_id="late"))
         elif source == "network":
             region.add(g.RationalNetwork("load", conductance=0.002))
-            region.add(g.NetworkTerminal(POINT, "z", "load", "feed"))
+            region.add(g.NetworkTerminal(gap="free_space", polarisation="z", network_id="load", id="feed"))
             region.add(g.NetworkExcitation("feed", "late"))
         else:
             region.add(g.HertzianDipole(POINT, "z", "late"))
@@ -381,7 +383,9 @@ def test_gated_absorption_uses_applied_terminal_voltage(short_tet, tmp_path, kin
     from tests.dgtd.test_native_absorption import _scene
 
     scene = _scene(short_tet)
-    scene.add(kind(POINT, "z", 500, "pulse", start=1e-15, stop=3e-15))
+    scene.add(kind(
+        gap="free_space", polarisation="z", resistance=500, waveform_id="pulse", start=1e-15, stop=3e-15
+    ))
     args = dict(frequencies=0.55e9, waveform_id="pulse", tags="free_space")
     scene.add(g.SAR(**args, id="raw"))
     scene.add(g.Radiometry(**args, id="taper", window="hann"))
