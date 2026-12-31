@@ -22,7 +22,7 @@ import numpy as np
 import pytest
 
 from gprMax.toolboxes.Marimo.h5_reader import load_file
-from gprMax.toolboxes.Marimo.trace_matrix import process_trace, stack_traces
+from gprMax.toolboxes.Marimo.trace_matrix import process_trace, scan_positions, stack_traces
 
 DT = 4.717308673499368e-12
 ITERATIONS = 100
@@ -35,6 +35,7 @@ def _write_trace(
     iterations=ITERATIONS,
     components=("Ez",),
     dt=DT,
+    receiver_x=0.14,
 ):
     with h5py.File(path, "w") as f:
         f.attrs["Title"] = "synthetic"
@@ -48,7 +49,7 @@ def _write_trace(
 
         rx = f.create_group("rxs/rx1")
         rx.attrs["Name"] = "Rx(70,85,0)"
-        rx.attrs["Position"] = [0.14, 0.17, 0.0]
+        rx.attrs["Position"] = [receiver_x, 0.17, 0.0]
         for comp in components:
             dataset = rx.create_dataset(
                 comp, data=np.sin(np.linspace(0, 6.28, iterations)) * amplitude
@@ -211,7 +212,7 @@ class TestStackTraces:
         ]
         result = stack_traces(files)
         assert result["all_positions_physical"] is False
-        assert result["positions_x"][1] == 1.0  # fell back to index
+        assert result["positions_x"] == [0, 1]
 
     def test_component_choice_is_consistent_across_stack(self, tmp_path):
         files = [
@@ -230,3 +231,35 @@ class TestStackTraces:
         result = stack_traces(files, preferred_component="Ez", preferred_receiver="rx2")
         assert result["receiver"] == "rx2"
         assert np.all(result["matrix"] == 2.0)
+
+
+def test_receiver_only_scan_uses_receiver_positions(tmp_path):
+    positions = [0.032, 0.028, 0.030]
+    files = [
+        load_file(_write_trace(tmp_path / f"trace{i}.h5", 0.02, amplitude=i + 1, receiver_x=x))
+        for i, x in enumerate(positions)
+    ]
+
+    live_traces = [process_trace(data, "Ez", None) for data in files]
+    live_x, live_axis = scan_positions(
+        [trace["x"] for trace in live_traces],
+        [trace["receiver_x"] for trace in live_traces],
+        [1, 2, 3],
+    )
+    assert live_axis == "receiver"
+    assert live_x == positions
+
+    batch = stack_traces(files, sort_by_position=True)
+    assert batch["position_kind"] == "receiver"
+    assert batch["positions_x"] == sorted(positions)
+    np.testing.assert_allclose(
+        batch["matrix"], np.column_stack([live_traces[i]["array"] for i in (1, 2, 0)])
+    )
+
+
+def test_fixed_source_and_receiver_use_indices(tmp_path):
+    files = [load_file(_write_trace(tmp_path / f"trace{i}.h5", 0.02)) for i in range(2)]
+    result = stack_traces(files)
+    assert result["position_kind"] == "index"
+    assert result["positions_x"] == [0, 1]
+    assert not result["all_positions_physical"]

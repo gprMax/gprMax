@@ -16,6 +16,10 @@ identities are skipped with a warning; a missing requested receiver is not
 silently replaced by `rx1`. Review saved numeric selections when upgrading
 from the earlier v4 alphabetical numbering policy.
 
+B-scans use distinct source x-positions first, then distinct receiver
+x-positions for scans with a fixed transmitter. When neither set gives
+every trace a distinct coordinate, the axis uses trace or file indices.
+
 ## Installation
 
 Install gprMax with the optional dashboard dependencies:

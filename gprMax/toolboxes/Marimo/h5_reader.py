@@ -241,11 +241,7 @@ def list_receivers(file_data: FileData) -> list[str]:
 
 def list_recorded_receivers(file_data: FileData) -> list[str]:
     """Return receiver keys that carry trace data, excluding record=false ones."""
-    return [
-        key
-        for key, info in file_data["receivers"].items()
-        if info.get("recorded", True)
-    ]
+    return [key for key, info in file_data["receivers"].items() if info.get("recorded", True)]
 
 
 def get_trace(
@@ -287,9 +283,7 @@ def get_trace(
         arr = rx_info["components"][component]
     except KeyError:
         available = list_components(file_data, receiver)
-        raise KeyError(
-            f"Component '{component}' not found in {receiver}. Available: {available}"
-        )
+        raise KeyError(f"Component '{component}' not found in {receiver}. Available: {available}")
 
     return arr * polarity
 
@@ -421,6 +415,7 @@ def _read_receivers(f: h5py.File) -> dict[str, ReceiverInfo]:
             "identity": identities[f"rxs/{rx_key}"],
             "name": str(rx_attrs.get("Name", rx_key)),
             "position": position,
+            "has_position": "Position" in rx_attrs,
             "components": components,
             "component_meta": component_meta,
             "recorded": receiver_recorded(rx_group),
@@ -442,6 +437,7 @@ def _read_sources(f: h5py.File) -> dict[str, SourceInfo]:
         source_info: SourceInfo = {
             "type": str(src_attrs.get("Type", "unknown")),
             "position": list(map(float, src_attrs.get("Position", [0.0, 0.0, 0.0]))),
+            "has_position": "Position" in src_attrs,
         }
         if "excitation" in src_group:
             excitation_group = src_group["excitation"]
