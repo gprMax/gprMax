@@ -277,7 +277,7 @@ def track_modes(
         perm, frame.individual_overlap, spans = _assign(
             previous, old, new, subspace_margin, tracking_overlap, config, frame
         )
-        # Rotate free singletons with the same full E/H product as assignment.
+        # Use the joint E/H product for matching and continuation within each regime.
         correlations = np.einsum("ij,ij->j", new[:, perm].conj(), old)
         frame.beta = frame.beta[perm]
         frame.residual = frame.residual[perm]
@@ -341,6 +341,14 @@ def track_modes(
             transform[j, j] = _canonical(fem, frame.electric[j : j + 1])[0, 0]
         else:
             corr = correlations[j]
+            transporting = native_flux[j].real > 1e-7 * abs(native_flux[j])
+            if previous.propagating[j] != transporting:
+                # At cutoff the modal impedance switches between reactive and
+                # real. Including H here rotates the voltage reference only on
+                # ports with an evanescent guard below the measurement band.
+                electric = np.vdot(frame.electric[j], fem.mass @ previous.electric[j])
+                if electric:
+                    corr = electric
             if corr:
                 transform[j, j] = corr / abs(corr)
     frame.groups = tuple(accepted)

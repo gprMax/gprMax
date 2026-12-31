@@ -17,6 +17,9 @@ one or more local features. For a shared model,
 :doc:`DGTD_migration` shows how to change the domain, preview settings and
 compare the results. The Python API also supports the following workflows.
 
+* Import a supported CST frequency-domain project with the :doc:`CST
+  toolbox <inc_CST>`. Run standalone 3D DGTD and view the exported
+  S-parameters, fields and radiation patterns in CST.
 * Reuse geometry and materials across models, for example by importing
   a target and an antenna from separate Python modules.
 * Schedule repeat measurements with :doc:`studies` or use SciPy to
@@ -55,7 +58,10 @@ Hertzian electric and magnetic dipoles, hard or resistive voltage sources, and
 one-dimensional transmission-line feeds, coaxial magnetic-frill feeds and
 rational lumped-network terminals. The dipoles provide idealised local
 radiators, while voltage and transmission-line sources can feed explicit
-antenna geometries.
+antenna geometries. In 3D, voltage sources, transmission lines and
+network terminals support a named volume feed on a
+:ref:`voxelised Yee grid <fdtd-volume-terminal>` or a
+:ref:`conformal DGTD mesh <dgtd-terminal-geometry>`.
 
 An ``EigenmodePort`` launches or measures guided modes in 2D TM, 2D TE
 and 3D models. On a Yee grid, gprMax solves the finite-difference

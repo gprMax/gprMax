@@ -6,22 +6,22 @@
     "precision": "float64",
     "gmsh_version": "4.15.2",
     "preset": "coarse",
-    "mesh_hash": "299d58b33f81fba02678ae9528ec90c4cbf9f5e3e5ce4332849ef59b00be02db",
-    "tetrahedra": 15742,
-    "physical_tetrahedra": 15742,
-    "curved_tetrahedra": 7338,
+    "mesh_hash": "9203132885351bb92058e23814aedf227102eec47fada1c30d15ee0f307712eb",
+    "tetrahedra": 32322,
+    "physical_tetrahedra": 7482,
+    "curved_tetrahedra": 10878,
     "time_integrator": "lts-ab3",
     "lts_levels": 4,
     "stride_counts": {
-      "1": 8070,
-      "2": 2951,
-      "4": 2122,
-      "8": 2599
+      "1": 26419,
+      "2": 2375,
+      "4": 1657,
+      "8": 1871
     },
-    "integration_dt_s": 1.0484064222381978e-14,
-    "output_dt_s": 8.387251377905583e-14,
-    "recorded_steps": 8347,
-    "solve_seconds": 1358.9842855000024,
+    "integration_dt_s": 1.2719872074429422e-14,
+    "output_dt_s": 1.0175897659543537e-13,
+    "recorded_steps": 6880,
+    "solve_seconds": 4399.580570790917,
     "ports": {
       "port1": {
         "valid_bins": 7,
@@ -37,24 +37,24 @@
       }
     },
     "refinement": {
-      "base_tetrahedra": 15742,
-      "pilot_tetrahedra": 2846,
+      "base_tetrahedra": 32322,
+      "pilot_tetrahedra": 6208,
       "accepted": false,
       "reason": "unchanged mesh",
-      "elapsed_seconds": 160.34274729999743
+      "elapsed_seconds": 327.8912691436708
     },
     "line_impedance_ohm": [
-      49.93073468132216,
-      49.930734681322825,
-      49.93073468132228,
-      49.93073468132234,
-      49.93073468132243,
-      49.93073468132371,
-      49.93073468132293
+      49.93090542123323,
+      49.930905421233476,
+      49.93090542123329,
+      49.93090542123291,
+      49.930905421234286,
+      49.93090542123405,
+      49.93090542123287
     ],
-    "max_S11_dB": -109.2923044449138,
-    "max_abs_S21_error_dB": 1.622165150049902e-05,
-    "max_phase_error_deg": 0.0004538071056844993
+    "max_S11_dB": -116.47858509763071,
+    "max_abs_S21_error_dB": 4.187290053990336e-05,
+    "max_phase_error_deg": 0.0003940669920859083
   },
   "through_cuda": {
     "order": 2,
@@ -63,22 +63,22 @@
     "precision": "float64",
     "gmsh_version": "4.15.2",
     "preset": "coarse",
-    "mesh_hash": "299d58b33f81fba02678ae9528ec90c4cbf9f5e3e5ce4332849ef59b00be02db",
-    "tetrahedra": 15742,
-    "physical_tetrahedra": 15742,
-    "curved_tetrahedra": 7338,
+    "mesh_hash": "9203132885351bb92058e23814aedf227102eec47fada1c30d15ee0f307712eb",
+    "tetrahedra": 32322,
+    "physical_tetrahedra": 7482,
+    "curved_tetrahedra": 10878,
     "time_integrator": "lts-ab3",
     "lts_levels": 4,
     "stride_counts": {
-      "1": 8070,
-      "2": 2951,
-      "4": 2122,
-      "8": 2599
+      "1": 26419,
+      "2": 2375,
+      "4": 1657,
+      "8": 1871
     },
-    "integration_dt_s": 1.0484064222381978e-14,
-    "output_dt_s": 8.387251377905583e-14,
-    "recorded_steps": 8347,
-    "solve_seconds": 165.6972547999976,
+    "integration_dt_s": 1.2719872074429422e-14,
+    "output_dt_s": 1.0175897659543537e-13,
+    "recorded_steps": 6880,
+    "solve_seconds": 191.00625704973936,
     "ports": {
       "port1": {
         "valid_bins": 7,
@@ -94,26 +94,26 @@
       }
     },
     "refinement": {
-      "base_tetrahedra": 15742,
-      "pilot_tetrahedra": 2846,
+      "base_tetrahedra": 32322,
+      "pilot_tetrahedra": 6208,
       "accepted": false,
       "reason": "unchanged mesh",
-      "elapsed_seconds": 18.588729199997033
+      "elapsed_seconds": 22.58502673730254
     },
     "line_impedance_ohm": [
-      49.93073468132216,
-      49.930734681322825,
-      49.93073468132228,
-      49.93073468132234,
-      49.93073468132243,
-      49.93073468132371,
-      49.93073468132293
+      49.93090542123323,
+      49.930905421233476,
+      49.93090542123329,
+      49.93090542123291,
+      49.930905421234286,
+      49.93090542123405,
+      49.93090542123287
     ],
-    "max_S11_dB": -109.29230444481334,
-    "max_abs_S21_error_dB": 1.622165150049902e-05,
-    "max_phase_error_deg": 0.0004538071056888642
+    "max_S11_dB": -116.47858509750364,
+    "max_abs_S21_error_dB": 4.18729005456893e-05,
+    "max_phase_error_deg": 0.0003940669920680517
   },
-  "through_backend_max_complex_delta": 2.482534153247273e-16,
+  "through_backend_max_complex_delta": 8.568339948907339e-16,
   "fdtd": {
     "output_dt_s": 9.62916600773235e-13,
     "recorded_steps": 1248,

@@ -19,6 +19,11 @@ POINT = (0.002, 0.002, 0.001)
 ALT = (0.003, 0.001, 0.0008)
 DEVICES = ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)]
 
+# The user waveforms have no design frequency. Fit two disjoint 2 mm
+# columns inside short_tet, below its sloping face x + y + 2z = 10 mm.
+X_FEED = dict(p1=POINT, p2=(0.004, 0.002, 0.001))
+Y_FEED = dict(p1=(0.001, 0.001, 0.001), p2=(0.001, 0.003, 0.001))
+
 
 def _tet(mesh, steps=80):
     domain = g.DGTDDomain()
@@ -107,11 +112,14 @@ def test_dipole_cases_and_named_file_waveforms(short_tet, tmp_path, request, dev
 def test_voltage_study_power_waves_and_restart(short_tet, tmp_path, request, device, named):
     scene = _tet(short_tet, 200)
     scene.add(g.Waveform(wave_type="user", id="pulse", user_func=lambda t: np.exp(-t / 1e-11)))
-    where = dict(gap="free_space") if named else dict(p1=POINT)
+    if named:
+        x = y = dict(gap="free_space")
+    else:
+        x, y = X_FEED, Y_FEED
     a = g.VoltageSource(
-        **where, polarisation="x", resistance=500.0, waveform_id="pulse", id="entry"
+        **x, polarisation="x", resistance=500.0, waveform_id="pulse", id="entry"
     )
-    b = g.VoltageSource(POINT, "y", 1250.0, "pulse")
+    b = g.VoltageSource(**y, polarisation="y", resistance=1250.0, waveform_id="pulse")
     scene.add(a)
     scene.dgtd_domain.add(b)
     study = g.PortStudy(
@@ -156,11 +164,11 @@ def test_voltage_study_power_waves_and_restart(short_tet, tmp_path, request, dev
 def test_source_study_keeps_passive_loads_and_restores_generator(short_tet, tmp_path):
     scene = _tet(short_tet)
     scene.add(g.Waveform(id="pulse", wave_type="user", user_func=lambda t: 1.0))
-    line = g.TransmissionLine(POINT, "x", 1200.0, "pulse")
+    line = g.TransmissionLine(**X_FEED, polarisation="x", resistance=1200.0, waveform_id="pulse")
     feed = g.NetworkExcitation("feed", "pulse")
     scene.dgtd_domain.add(line)
     scene.add(g.RationalNetwork("load", conductance=0.001))
-    scene.add(g.NetworkTerminal(POINT, "y", "load", "feed"))
+    scene.add(g.NetworkTerminal(**Y_FEED, polarisation="y", network_id="load", id="feed"))
     scene.add(feed)
     scene.add(g.NetworkPort("feed", spectrum_limit="nyquist"))
     study = g.SourceStudy(
@@ -281,10 +289,11 @@ def test_port_restart_requires_same_signed_experiment(short_tet, tmp_path, chang
         scene = _tet(short_tet, 200)
         tau = 2e-11 if restart and change == "sampled_waveform" else 1e-11
         scene.add(g.Waveform(wave_type="user", id="pulse", user_func=lambda t: np.exp(-t / tau)))
-        p1, p2 = POINT, (0.005, 0.002, 0.001)
+        # Leave clearance for the whole square feed below the face x + y + 2z = 10 mm.
+        p1, p2 = POINT, (0.0045, 0.002, 0.001)
         if restart and change == "polarity":
             p1, p2 = p2, p1
-        a = g.VoltageSource(POINT, "x", 500, "pulse", id="entry")
+        a = g.VoltageSource((0.0005, 0.002, 0.001), "x", 500, "pulse", id="entry", p2=POINT)
         b = g.VoltageSource(p1, "x", 1250, "pulse", id="exit", p2=p2)
         scene.add(a)
         scene.add(b)

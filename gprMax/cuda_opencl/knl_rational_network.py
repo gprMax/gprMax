@@ -19,7 +19,13 @@
 
 from string import Template
 
-from gprMax.cuda_opencl.terminal import CORRECT_FIELD, DECODE_AXIS, MEAN_FIELD
+from gprMax.cuda_opencl.terminal import (
+    CORRECT_FIELD,
+    DECODE_AXIS,
+    MEAN_FIELD,
+    volume_correct,
+    volume_sum,
+)
 
 update_rational_network = {
     "args_cuda": Template(
@@ -165,25 +171,44 @@ update_rational_network = {
             history += half_real;
         }
 
-        // Only the oriented mean couples to the circuit. Preserve the
-        // differences between edges when applying the common current.
+        $REAL voltage_new;
+        if (x < 0) {
+            // A volume contributes one scalar constraint, regardless of the
+            // number of edges. Current flows into the load, out of the field.
+            $REAL weighted_field;
+        """
+        + volume_sum("info", "params")
+        + """
+            $REAL amps = (history - alpha * dl * weighted_field / edge_count) / denominator;
+            $REAL correction = source_coefficient * amps / area;
+        """
+        + volume_correct("info", "params")
+        + volume_sum("info", "params")
+        + """
+            // Use the actual stored fields, including precision rounding.
+            voltage_new = -(dl / edge_count) * weighted_field;
+        }
+        else {
+            // Only the oriented mean couples to the circuit. Preserve the
+            // differences between edges when applying the common current.
         """
         + MEAN_FIELD
         + """
-        $REAL electric = (direction * mean_field + source_coefficient * history / area) / denominator;
-        if (edge_count == 1) {
-            size_t field_index = IDX3D_FIELDS(x,y,z);
-            if (polarisation == 0) Ex[field_index] = direction * electric;
-            else if (polarisation == 1) Ey[field_index] = direction * electric;
-            else Ez[field_index] = direction * electric;
-        }
-        else {
-            $REAL correction = direction * electric - mean_field;
+            $REAL electric = (direction * mean_field + source_coefficient * history / area) / denominator;
+            if (edge_count == 1) {
+                size_t field_index = IDX3D_FIELDS(x,y,z);
+                if (polarisation == 0) Ex[field_index] = direction * electric;
+                else if (polarisation == 1) Ey[field_index] = direction * electric;
+                else Ez[field_index] = direction * electric;
+            }
+            else {
+                $REAL correction = direction * electric - mean_field;
         """
         + CORRECT_FIELD
         + """
+            }
+            voltage_new = -dl * electric;
         }
-        $REAL voltage_new = -dl * electric;
         $REAL input_new = voltage_new - generator_new;
         voltage[voltage_offset + iteration + 1] = voltage_new;
         current[current_offset + iteration] = alpha * voltage_new + history;

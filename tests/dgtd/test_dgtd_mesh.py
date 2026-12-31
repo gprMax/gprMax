@@ -226,3 +226,58 @@ def test_physics_mesh_keeps_embedded_sheet_and_finer_cad_field(tmp_path, media):
     d = np.linalg.norm(xyz.mean(axis=1) - [8, 8, 6], axis=1)
     h = np.cbrt(np.sqrt(2) * abs(np.linalg.det(xyz[:, 1:] - xyz[:, :1])))
     assert np.median(h[d < 4]) < 0.5 * np.median(h[d > 15])
+
+
+@pytest.mark.parametrize("radius", [-0.001, 0, np.inf, np.nan])
+def test_axial_cylinder_feed_rejects_invalid_radius(radius):
+    import gprMax as g
+
+    region = g.DGTDDomain((-0.004,) * 3, (0.004,) * 3)
+    region.add(g.DGTDMesh(max_frequency=3e9, geometry_order=1))
+    region.add(g.Cylinder(p1=(0, 0, 0), p2=(0, 0, 0.002), r=radius, tag="feed", material_id="free_space"))
+    region.add(g.TransmissionLine(gap="feed", polarisation="z", resistance=50, waveform_id="wave"))
+    with pytest.raises(ValueError, match="positive finite radius"):
+        region.make_spec()
+
+
+@pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
+@pytest.mark.parametrize("axis", [0, 1, 2])
+def test_axial_cylinder_feed_voltage_and_current(media, axis):
+    """The impressed unit current must cross both caps and no side facet."""
+    import gprMax as g
+    from gprMax.dgtd.operator import DGOperator
+    from gprMax.dgtd.terminal import terminal_rows
+
+    radius, length, n = 0.001, 0.004, 16
+    lo = -np.eye(3)[axis] * length / 2
+    hi = -lo
+    region = g.DGTDDomain((-0.004,) * 3, (0.004,) * 3)
+    region.add(g.DGTDMesh(max_frequency=3e9, geometry_order=1, curvature_points=n))
+    region.add(g.Cylinder(p1=hi, p2=lo, r=radius, tag="feed", material_id="free_space"))
+    source = g.TransmissionLine(
+        gap="feed", polarisation="xyz"[axis], resistance=50, waveform_id="wave"
+    )
+    region.add(source)
+    spec = region.make_spec()
+    mesh = read_mesh(spec, materials=media)
+    op = DGOperator(mesh, spec, media, {}, 1.0, 1.0)
+    cells, distance, measure, lift, beta = terminal_rows(op, source)
+    area = n * radius**2 * np.sin(2 * np.pi / n) / 2
+    assert distance == pytest.approx(length)
+    assert beta == pytest.approx(length / area)
+    assert measure.sum() == pytest.approx(-length)
+    # With unit permittivity, the electric source row is -J for one ampere.
+    current = -lift.toarray().reshape(op.k, op.n, 6)[cells, :, axis]
+    np.testing.assert_allclose(current, 1 / area, rtol=1e-12)
+    tet = mesh["tet"][cells]
+    facets = tet[:, list(combinations(range(4), 3))].reshape(-1, 3)
+    faces, counts = np.unique(np.sort(facets, axis=1), axis=0, return_counts=True)
+    xyz = mesh["vertices"][faces[counts == 1]]
+    normal = np.cross(xyz[:, 1] - xyz[:, 0], xyz[:, 2] - xyz[:, 0]) / 2
+    flux = np.abs(normal[:, axis]) * current[0, 0]
+    ends = np.zeros(len(xyz), dtype=bool)
+    for position in (lo[axis], hi[axis]):
+        cap = np.all(np.isclose(xyz[:, :, axis], position), axis=1)
+        assert flux[cap].sum() == pytest.approx(1.0, abs=1e-12)
+        ends |= cap
+    assert flux[~ends].sum() < 1e-12

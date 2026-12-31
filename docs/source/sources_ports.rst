@@ -217,6 +217,29 @@ For a series resistor the solver uses the mean of the old and new
 terminal voltages to find the current at the half step. The gap
 capacitance and conductance use the full length :math:`N\Delta l`.
 
+For a :ref:`tagged FDTD volume <fdtd-volume-terminal>`, every axial
+layer contains the same :math:`M` cells. Each cell contributes
+:math:`1/(4M)` to the weight of each of its four parallel edges.
+Contributions on shared edges add. The weights sum to one per layer.
+With electric field :math:`E_e` on edge :math:`e` and total terminal
+current :math:`I`, the solver uses
+
+.. math::
+
+    I_e=w_e I,\qquad V=-\Delta l\sum_e w_e E_e,\qquad
+    VI=-\Delta l\sum_e E_e I_e.
+
+The last identity equates terminal power to the sum of the powers at
+the edges. The circuit advances once for the full volume. The solver
+retains the physical material in the gap. The single-edge correction
+described below is disabled (``GapCorrection="none"``). For a hard
+source the solver recovers the reaction current from the magnetic
+loops, displacement current and conduction current. For a matched
+volume line, the driving voltage is twice the incident wave applied
+through the reference resistance. The spectra pair the mean of
+successive terminal voltages with the current halfway between those
+samples. The output keeps the integer-step ``Vtotal`` history.
+
 The automatic port is supported in domain-decomposed MPI CPU models. The source and
 its internal field monitors belong to one rank. For a hard source, magnetic
 halos are synchronised before the next current sample so an Ampere loop may

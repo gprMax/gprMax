@@ -122,7 +122,10 @@ def scene_for(policy, *, coupled=False, method="auto", drive=True):
     else:
         region = g.DGTDDomain(*bounds)
     region.add(g.DGTDSolver(time_integrator=method, mesh_refinement=policy))
-    region.add(g.DGTDMesh("fine", max_frequency=8e9, max_size=0.004, match_yee=coupled))
+    # Isolate the pilot from the independent feed refinement in the reference run.
+    region.add(g.DGTDMesh(
+        "fine", max_frequency=8e9, max_size=0.004, match_yee=coupled, feed_refinement=False
+    ))
     region.add(g.Material(id="board", er=2, mr=1, se=0.01, sm=0))
     region.add(g.AddDebyeDispersion(poles=1, er_delta=[0.2], tau=[1e-10], material_ids=["board"]))
     region.add(g.Box(p1=(0.039,) * 3, p2=(0.045,) * 3, material_id="board"))

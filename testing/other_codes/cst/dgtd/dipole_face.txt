@@ -1,0 +1,76 @@
+ChangeSolverType "HF Frequency Domain"
+With Units
+ .Geometry "mm"
+ .Frequency "GHz"
+ .Time "ns"
+End With
+Solver.FrequencyRange "2", "3"
+With Background
+ .ResetBackground
+ .Type "Normal"
+ .Epsilon "1"
+ .Mue "1"
+End With
+With Boundary
+ .Xmin "expanded open"
+ .Xmax "expanded open"
+ .Ymin "expanded open"
+ .Ymax "expanded open"
+ .Zmin "expanded open"
+ .Zmax "expanded open"
+End With
+With Brick
+ .Reset
+ .Name "top"
+ .Component "dipole"
+ .Material "PEC"
+ .Xrange "-2","2"
+ .Yrange "-2","2"
+ .Zrange "2","25"
+ .Create
+End With
+With Brick
+ .Reset
+ .Name "bottom"
+ .Component "dipole"
+ .Material "PEC"
+ .Xrange "-2","2"
+ .Yrange "-2","2"
+ .Zrange "-25","-2"
+ .Create
+End With
+
+Pick.AddEdge "-0.88561382775", "0", "-2", "0.88561382775", "0", "-2"
+Pick.AddEdge "-0.88561382775", "0", "2", "0.88561382775", "0", "2"
+With DiscreteFacePort
+ .Reset
+ .PortNumber "1"
+ .Type "SParameter"
+ .Impedance "50"
+ .SetP1 "True","0","0","-2"
+ .SetP2 "True","0","0","2"
+ .LocalCoordinates "False"
+ .InvertDirection "False"
+ .CenterEdge "False"
+ .AllowFullSize "True"
+ .FaceType "Linear"
+ .Create
+End With
+With FDSolver
+ .Reset
+ .SetMethod "Tetrahedral", "Discrete samples only"
+ .OrderTet "Second"
+ .AutoNormImpedance "False"
+ .ResetExcitationList
+ .AddToExcitationList "All", "All"
+ .MeshAdaptionTet "True"
+ .ResetSampleIntervals "all"
+ .AddSampleInterval "2", "3", "5", "Equidistant", "True"
+ .UseParallelization "True"
+ .MaxCPUs "4"
+End With
+With MeshAdaption3D
+ .SetType "HighFrequencyTet"
+ .MaxPasses "10"
+ .MaxDeltaS "0.002"
+End With

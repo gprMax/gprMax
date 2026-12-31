@@ -25,7 +25,13 @@ than coordinating a workgroup for each line.
 
 from string import Template
 
-from gprMax.cuda_opencl.terminal import CORRECT_FIELD, DECODE_AXIS, MEAN_FIELD
+from gprMax.cuda_opencl.terminal import (
+    CORRECT_FIELD,
+    DECODE_AXIS,
+    MEAN_FIELD,
+    volume_correct,
+    volume_sum,
+)
 
 update_transmission_line_magnetic = {
     "args_cuda": Template(
@@ -118,39 +124,42 @@ update_transmission_line_magnetic = {
         Vtotal[i * $NY_TLOUTPUTS + iteration] = voltage[antenna];
         Itotal[i * $NY_TLOUTPUTS + iteration] = current[antenna];
 
-        // Average the oriented Ampere loops along the same series path.
-        $REAL loop_sum = 0;
-        for (int edge = 0; edge < edge_count; ++edge) {
-            if (polarisation == 0) {
-                if (y != 0 && z != 0)
-                    loop_sum += dy * (Hy[IDX3D_FIELDS(x,y,z-1)] - Hy[IDX3D_FIELDS(x,y,z)]) +
-                                dz * (Hz[IDX3D_FIELDS(x,y,z)] - Hz[IDX3D_FIELDS(x,y-1,z)]);
-                ++x;
+        // A matched volume terminal advances its entire state in the E stage.
+        if (x >= 0) {
+            // Average the oriented Ampere loops along the same series path.
+            $REAL loop_sum = 0;
+            for (int edge = 0; edge < edge_count; ++edge) {
+                if (polarisation == 0) {
+                    if (y != 0 && z != 0)
+                        loop_sum += dy * (Hy[IDX3D_FIELDS(x,y,z-1)] - Hy[IDX3D_FIELDS(x,y,z)]) +
+                                    dz * (Hz[IDX3D_FIELDS(x,y,z)] - Hz[IDX3D_FIELDS(x,y-1,z)]);
+                    ++x;
+                }
+                else if (polarisation == 1) {
+                    if (x != 0 && z != 0)
+                        loop_sum += dx * (Hx[IDX3D_FIELDS(x,y,z)] - Hx[IDX3D_FIELDS(x,y,z-1)]) +
+                                    dz * (Hz[IDX3D_FIELDS(x-1,y,z)] - Hz[IDX3D_FIELDS(x,y,z)]);
+                    ++y;
+                }
+                else {
+                    if (x != 0 && y != 0)
+                        loop_sum += dx * (Hx[IDX3D_FIELDS(x,y-1,z)] - Hx[IDX3D_FIELDS(x,y,z)]) +
+                                    dy * (Hy[IDX3D_FIELDS(x,y,z)] - Hy[IDX3D_FIELDS(x-1,y,z)]);
+                    ++z;
+                }
             }
-            else if (polarisation == 1) {
-                if (x != 0 && z != 0)
-                    loop_sum += dx * (Hx[IDX3D_FIELDS(x,y,z)] - Hx[IDX3D_FIELDS(x,y,z-1)]) +
-                                dz * (Hz[IDX3D_FIELDS(x-1,y,z)] - Hz[IDX3D_FIELDS(x,y,z)]);
-                ++y;
-            }
-            else {
-                if (x != 0 && y != 0)
-                    loop_sum += dx * (Hx[IDX3D_FIELDS(x,y-1,z)] - Hx[IDX3D_FIELDS(x,y,z)]) +
-                                dy * (Hy[IDX3D_FIELDS(x,y,z)] - Hy[IDX3D_FIELDS(x-1,y,z)]);
-                ++z;
-            }
-        }
-        current[antenna] = direction * loop_sum / edge_count;
+            current[antenna] = direction * loop_sum / edge_count;
 
-        // Advance all non-terminal transmission-line current samples.
-        for (int linepos = 0; linepos < nl - 1; linepos++) {
-            int pos = offset + linepos;
-            current[pos] -= (line_coefficient / resistance[i]) *
-                (voltage[pos + 1] - voltage[pos]);
+            // Advance all non-terminal transmission-line current samples.
+            for (int linepos = 0; linepos < nl - 1; linepos++) {
+                int pos = offset + linepos;
+                current[pos] -= (line_coefficient / resistance[i]) *
+                    (voltage[pos + 1] - voltage[pos]);
+            }
+            current[offset + srcpos - 1] +=
+                (line_coefficient / resistance[i]) *
+                waveform_half[i * $NY_TLWAVES + iteration];
         }
-        current[offset + srcpos - 1] +=
-            (line_coefficient / resistance[i]) *
-            waveform_half[i * $NY_TLWAVES + iteration];
     }
 """
     ),
@@ -172,7 +181,7 @@ update_transmission_line_electric = {
             const $REAL* __restrict__ resistance,
             const $REAL* __restrict__ waveform_whole,
             $REAL* voltage,
-            const $REAL* __restrict__ current,
+            $REAL* current,
             $REAL* abcv0,
             $REAL* abcv1,
             $REAL* Ex,
@@ -193,7 +202,7 @@ update_transmission_line_electric = {
             __global const $REAL* restrict resistance,
             __global const $REAL* restrict waveform_whole,
             __global $REAL* voltage,
-            __global const $REAL* restrict current,
+            __global $REAL* current,
             __global $REAL* abcv0,
             __global $REAL* abcv1,
             __global $REAL* Ex,
@@ -215,7 +224,7 @@ update_transmission_line_electric = {
             device const $REAL* resistance,
             device const $REAL* waveform_whole,
             device $REAL* voltage,
-            device const $REAL* current,
+            device $REAL* current,
             device $REAL* abcv0,
             device $REAL* abcv1,
             device $REAL* Ex,
@@ -244,6 +253,30 @@ update_transmission_line_electric = {
             int nl = tl_info[source * $NY_TLINFO + 5];
             int srcpos = tl_info[source * $NY_TLINFO + 6];
             int antpos = tl_info[source * $NY_TLINFO + 7];
+
+            if (x < 0) {
+                // One matched Thevenin port across the complete weighted gap.
+                // waveform_whole supplies 2 Vinc at n+1/2 for a volume feed.
+                int antenna = offset + antpos;
+                $REAL weighted_field;
+        """
+        + volume_sum("tl_info", "resistance")
+        + """
+                $REAL step = polarisation == 0 ? dx : (polarisation == 1 ? dy : dz);
+                $REAL free_voltage = -step * weighted_field;
+                $REAL coefficient = abcv0[source];
+                $REAL beta = step * resistance[z] * coefficient;
+                $REAL generator = waveform_whole[source * $NY_TLWAVES + iteration];
+                $REAL amps = (generator - (free_voltage + voltage[antenna]) / 2) /
+                             (resistance[source] + beta / 2);
+                $REAL correction = -coefficient * amps;
+                current[antenna] = amps;
+                voltage[antenna] = free_voltage + beta * amps;
+        """
+        + volume_correct("tl_info", "resistance")
+        + """
+                continue;
+            }
 
             for (int linepos = 1; linepos < nl; linepos++) {
                 int pos = offset + linepos;

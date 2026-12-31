@@ -38,6 +38,7 @@
 ## ground geometry. It has 8 mm clearance from the ground/termination in x
 ## and y, 8 mm below the ground, and 24.4 mm above the patch.
 #ntff_surface: 0.0148 0.0100 0.0092 0.1052 0.1500 0.0440 patch_surface
-#ntff_frequency: patch_surface patch_farfield_band 2.2e9 2.25e9 2.3e9 2.35e9 2.4e9 2.45e9 2.5e9 2.55e9 2.6e9 2.65e9 2.7e9 rectangular
+## Evaluate the full sphere at the frequency of the two CST reference exports.
+#ntff_frequency: patch_surface patch_farfield_band 2.45e9 rectangular
 #ntff_antenna_ports: patch_farfield_band port1
 #ntff_far_field_array: 0 180 1 0 359 1 patch_farfield_band full_sphere Etheta Ephi radiation_intensity directivity_dbi gain_dbi realized_gain_dbi radiation_efficiency total_efficiency

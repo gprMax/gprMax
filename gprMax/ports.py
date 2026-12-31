@@ -18,7 +18,7 @@
 """Frequency-domain powers for terminal and modal antenna ports.
 
 Voltage-source ports use the known Thevenin generator voltage and the electric
-field sampled on one electric Yee edge. Transmission-line sources already
+field sampled on the terminal's Yee edges. Transmission-line sources already
 carry incident and terminal voltage/current histories, so their S11 and input
 impedance are calculated automatically without an additional receiver.
 Eigenmode ports retain their native generalized multi-mode travelling-wave
@@ -208,6 +208,8 @@ def _finite_source_gap_admittance(output, frequency, dt, complex_dtype):
     """
 
     frequency = np.asarray(frequency, dtype=np.float64)
+    if getattr(output, "volume", False):
+        return np.zeros(frequency.shape, dtype=complex_dtype)
     omega_discrete = (2 / dt) * np.tan(np.pi * frequency * dt)
     nyquist = np.isclose(
         frequency * dt,
@@ -505,7 +507,7 @@ def evaluate_port_power_spectrum(
                 time_offset=output.hard_voltage_time_offset,
             )
             loop_current = engineering_dft(
-                output._hard_loop_current,
+                getattr(output, "_hard_terminal_current", output._hard_loop_current),
                 frequency,
                 grid.dt,
                 time_offset=output.hard_current_time_offset,
@@ -619,12 +621,19 @@ def evaluate_port_power_spectrum(
 
     if isinstance(output, TransmissionLinePortOutput):
         source = output.source
-        incident_voltage = engineering_dft(source.Vinc, frequency, grid.dt)
-        terminal_voltage = engineering_dft(source.Vtotal, frequency, grid.dt)
-        terminal_current = np.asarray(
-            (2 * incident_voltage - terminal_voltage) / output.reference_impedance,
-            dtype=complex_dtype,
-        )
+        if output.volume:
+            incident, voltage = output._matched_voltages()
+            incident_voltage, terminal_voltage, terminal_current = (
+                engineering_dft(trace, frequency, grid.dt, time_offset=-0.5 * grid.dt)
+                for trace in (incident, voltage, source.Itotal[:output.nsamples])
+            )
+        else:
+            incident_voltage = engineering_dft(source.Vinc, frequency, grid.dt)
+            terminal_voltage = engineering_dft(source.Vtotal, frequency, grid.dt)
+            terminal_current = np.asarray(
+                (2 * incident_voltage - terminal_voltage) / output.reference_impedance,
+                dtype=complex_dtype,
+            )
         return _power_spectrum_result(
             output,
             grid,
@@ -1037,6 +1046,15 @@ class RationalNetworkPortResult:
     tail_relative_db: float
 
 
+def _terminal_position(source, grid, *, gathered=False):
+    """Use the physical gap centroid even when the first sampled edge is off-centre."""
+    if getattr(source, "volume_edges", None) is not None:
+        return np.array(source.volume.centre, dtype=np.float64)
+    if not gathered and hasattr(grid, "local_to_global"):
+        return np.asarray(grid.local_to_global(source.coord), dtype=np.float64)
+    return np.asarray(source.coord * np.asarray((grid.dx, grid.dy, grid.dz)), dtype=np.float64)
+
+
 class RationalNetworkPortOutput:
     """Post-process a sparse rational-network terminal as an antenna port."""
 
@@ -1084,10 +1102,7 @@ class RationalNetworkPortOutput:
         self.terminal.output = self
         # Coordinates have been converted to global indices by the terminal
         # gather; replace the owner-rank-local position cached by prepare().
-        self.source_position = np.asarray(
-            self.terminal.coord * np.asarray((grid.dx, grid.dy, grid.dz)),
-            dtype=np.float64,
-        )
+        self.source_position = _terminal_position(self.terminal, grid, gathered=True)
 
     def prepare(self, grid: "FDTDGrid") -> None:
         if not self.terminal.prepared:
@@ -1105,6 +1120,9 @@ class RationalNetworkPortOutput:
             self.terminal.background_relative_permittivity
         )
         self.background_conductivity = float(self.terminal.background_conductivity)
+        self.volume = getattr(self.terminal, "volume_edges", None) is not None
+        if self.volume:
+            self.area = self.terminal.volume.area
         self.gap_capacitance = (
             config.sim_config.em_consts["e0"]
             * self.background_relative_permittivity
@@ -1112,18 +1130,13 @@ class RationalNetworkPortOutput:
             / self.dl
         )
         self.background_conductance = self.background_conductivity * self.area / self.dl
+        if self.volume:
+            # The resolved feed is part of the physical structure.
+            self.gap_capacitance = self.background_conductance = 0.0
 
         self._prepare_spectrum(grid, grid.iterations)
         self.dt = float(grid.dt)
-        if hasattr(grid, "local_to_global"):
-            self.source_position = np.asarray(
-                grid.local_to_global(self.terminal.coord), dtype=np.float64
-            )
-        else:
-            self.source_position = np.asarray(
-                self.terminal.coord * np.asarray((grid.dx, grid.dy, grid.dz)),
-                dtype=np.float64,
-            )
+        self.source_position = _terminal_position(self.terminal, grid)
         self.prepared = True
 
     def _prepare_spectrum(self, grid: "FDTDGrid", count: int) -> None:
@@ -1307,7 +1320,7 @@ class RationalNetworkPortOutput:
         group.attrs["BackgroundConductivity"] = self.background_conductivity
         group.attrs["GapCapacitance"] = self.gap_capacitance
         group.attrs["BackgroundConductance"] = self.background_conductance
-        group.attrs["GapCorrection"] = "discrete_parallel_admittance"
+        group.attrs["GapCorrection"] = "none" if self.volume else "discrete_parallel_admittance"
         group.attrs["TimeSampleOffset"] = 0.5 * self.dt
         group.attrs["Window"] = "rectangular"
         group.attrs["IncidentFloorDB"] = self.incident_floor_db
@@ -1421,6 +1434,7 @@ class VoltageSourcePortMonitor:
         for name in (
             "_hard_current_time",
             "_hard_loop_current",
+            "_hard_terminal_current",
             "_hard_loop_current_spectrum",
             "_hard_terminal_current_spectrum",
             "_hard_source_plane_valid",
@@ -1445,15 +1459,23 @@ class VoltageSourcePortMonitor:
             for source in grid.voltagesources
             if getattr(source, "port_id", None) == self.output_id
         ]
-        if len(sources) != 1 or len(receivers) != abs(getattr(sources[0], "span", 1)):
+        edges = list(terminal_edges(sources[0])) if len(sources) == 1 else []
+        if len(sources) != 1 or len(receivers) != len(edges):
             raise RuntimeError(
                 f"Voltage-source port {self.output_id!r} could not uniquely rebind its MPI "
                 f"receiver/source ({len(receivers)} receiver(s), {len(sources)} source(s))"
             )
-        receivers.sort(key=lambda rx: tuple(rx.coord))
+        if getattr(sources[0], "volume_edges", None) is not None:
+            # MPI gathers the source coordinate and receivers globally while
+            # the per-edge offsets still refer to the owning rank's grid.
+            edges = sources[0].coord + (sources[0].volume_edges - edges[0])
+            order = {tuple(edge): i for i, edge in enumerate(edges)}
+            receivers.sort(key=lambda rx: order.get(tuple(rx.coord), -1))
+        else:
+            receivers.sort(key=lambda rx: tuple(rx.coord))
         if sources[0].polarisation != self.source.polarisation or any(
             not np.array_equal(edge, rx.coord)
-            for edge, rx in zip(terminal_edges(sources[0]), receivers)
+            for edge, rx in zip(edges, receivers)
         ):
             # Both gathered objects use global coordinates; the monitor's old
             # source reference can still be in the owner's local coordinates.
@@ -1469,14 +1491,19 @@ class VoltageSourcePortMonitor:
         # to the global MPI-grid index. ``source_position`` may previously have
         # been cached while preparing the monitor on its owning rank, where the
         # same coordinate was rank-local.
-        self.source_position = np.asarray(
-            self.source.coord * np.asarray((grid.dx, grid.dy, grid.dz)),
-            dtype=np.float64,
-        )
+        self.source_position = _terminal_position(self.source, grid, gathered=True)
 
     def _oriented_history(self, component, dtype):
-        """Use the same oriented mean for E and the transverse Ampere loops."""
+        """Project electric samples and transverse Ampere loops onto the terminal."""
         span = getattr(self.source, "span", 1)
+        if self.volume:
+            weights = self.source.volume_weights
+            history = np.zeros_like(self.receiver.outputs[component], dtype=dtype)
+            for weight, receiver in zip(weights, self.receivers, strict=True):
+                history += weight * receiver.outputs[component]
+            # The caller multiplies E by the total length. A unit current
+            # deposits w on the edges, so its projection has norm w · w.
+            return history / (span if component[0] == "E" else np.dot(weights, weights))
         if span == 1:
             return np.asarray(self.receiver.outputs[component], dtype=dtype)
         return np.sum([rx.outputs[component] for rx in self.receivers], axis=0, dtype=dtype) / span
@@ -1500,6 +1527,7 @@ class VoltageSourcePortMonitor:
                 f"Voltage-source port {self.output_id!r} receiver is no longer source-bound"
             )
         self.hard_source = self.source.resistance == 0
+        self.volume = getattr(self.source, "volume_edges", None) is not None
         if self.hard_source:
             component_id = f"E{self.source.polarisation}"
             material_num_id = int(
@@ -1538,7 +1566,8 @@ class VoltageSourcePortMonitor:
                 "on a dispersive material edge"
             )
 
-        self.dl, self.area = self._edge_geometry(grid)
+        self.dl, self._cell_area = self._edge_geometry(grid)
+        self.area = self.source.volume.area if self.volume else self._cell_area
         self.dl *= abs(getattr(self.source, "span", 1))
         self.reference_impedance = float(self.source.reference_impedance)
         if not np.isfinite(self.reference_impedance) or self.reference_impedance <= 0:
@@ -1559,6 +1588,10 @@ class VoltageSourcePortMonitor:
             / self.dl
         )
         self.background_conductance = self.background_conductivity * self.area / self.dl
+        if self.volume:
+            # Preserve the physical feed. A single-edge parallel capacitance
+            # and conductance correction would move the reference plane.
+            self.gap_capacitance = self.background_conductance = 0.0
 
         source_material_id = int(self.source.source_material_numID)
         source_material = grid.materials[source_material_id]
@@ -1568,7 +1601,7 @@ class VoltageSourcePortMonitor:
                 (float(source_material.se) - self.background_conductivity) * self.area / self.dl
             )
             tolerance = 64 * np.finfo(dtype).eps
-            if abs(getattr(self.source, "span", 1)) == 1 and not np.isclose(
+            if not self.volume and abs(getattr(self.source, "span", 1)) == 1 and not np.isclose(
                 added_conductance,
                 1 / self.reference_impedance,
                 rtol=tolerance,
@@ -1848,13 +1881,34 @@ class VoltageSourcePortMonitor:
         terminal_current = np.asarray(
             loop_spectrum - gap_admittance * total_spectrum, dtype=complex_dtype
         )
+        if self.volume:
+            # Ampere's law gives Iloop = Idrive - C*dV/dt - G*V for
+            # V = -dl*sum(w*E). Recover the reaction of the hard voltage
+            # constraint at the H half steps, including the initial clamp.
+            weights = self.source.volume_weights
+            scale = self._cell_area * self.source.span / (self.dl * np.dot(weights, weights))
+            eps = config.sim_config.em_consts["e0"] * self.background_relative_permittivity
+            previous = np.zeros_like(total_voltage)
+            previous[1:] = total_voltage[:-1]
+            self._hard_terminal_current = np.asarray(
+                loop_current + scale * (
+                    eps * (total_voltage - previous) / grid.dt
+                    + self.background_conductivity * (total_voltage + previous) / 2
+                ),
+                dtype=real_dtype,
+            )
+            _, reaction = engineering_rfft(
+                self._hard_terminal_current, grid.dt, time_offset=self.hard_current_time_offset
+            )
+            terminal_current = np.asarray(reaction[selection], dtype=complex_dtype)
 
+        source_current = terminal_current if self.volume else loop_spectrum
         incident_source = np.asarray(
-            0.5 * (total_spectrum + self.reference_impedance * loop_spectrum),
+            0.5 * (total_spectrum + self.reference_impedance * source_current),
             dtype=complex_dtype,
         )
         reflected_source = np.asarray(
-            0.5 * (total_spectrum - self.reference_impedance * loop_spectrum),
+            0.5 * (total_spectrum - self.reference_impedance * source_current),
             dtype=complex_dtype,
         )
         incident_spectrum = np.asarray(
@@ -1872,7 +1926,7 @@ class VoltageSourcePortMonitor:
             reflected_terminal, incident_spectrum, complex_dtype
         )
         zin_source, zin_source_defined = _safe_complex_divide(
-            total_spectrum, loop_spectrum, complex_dtype
+            total_spectrum, source_current, complex_dtype
         )
         zin, zin_defined = _safe_complex_divide(total_spectrum, terminal_current, complex_dtype)
         yin, yin_defined = _safe_complex_divide(terminal_current, total_spectrum, complex_dtype)
@@ -1968,7 +2022,7 @@ class VoltageSourcePortMonitor:
         group.attrs["BackgroundConductivity"] = self.background_conductivity
         group.attrs["GapCapacitance"] = self.gap_capacitance
         group.attrs["BackgroundConductance"] = self.background_conductance
-        group.attrs["GapCorrection"] = "discrete_parallel_admittance"
+        group.attrs["GapCorrection"] = "none" if self.volume else "discrete_parallel_admittance"
         group.attrs["TimeSampleOffset"] = (
             self.hard_voltage_time_offset if self.hard_source else 0.5 * self.dt
         )
@@ -2023,6 +2077,8 @@ class VoltageSourcePortMonitor:
             "cells_per_minimum_wavelength": result.cells_per_minimum_wavelength,
         }
         if self.hard_source:
+            if self.volume:
+                datasets["Iterminal"] = self._hard_terminal_current
             datasets.update(
                 {
                     "time_current": self._hard_current_time,
@@ -2039,12 +2095,7 @@ class VoltageSourcePortMonitor:
         """Cache immutable HDF5 context after the grid is fully built."""
 
         self.grid_dl = np.asarray((grid.dx, grid.dy, grid.dz), dtype=np.float64)
-        if hasattr(grid, "local_to_global"):
-            self.source_position = np.asarray(
-                grid.local_to_global(self.source.coord), dtype=np.float64
-            )
-        else:
-            self.source_position = np.asarray(self.source.coord * self.grid_dl, dtype=np.float64)
+        self.source_position = _terminal_position(self.source, grid)
         self.dt = float(grid.dt)
         self.source_index = grid.voltagesources.index(self.source) + 1
 
@@ -2088,7 +2139,9 @@ class TransmissionLinePortOutput:
     a time step and half a line cell relative to the terminal voltage node.
     ``S11_current`` and ``Zin_current`` therefore use the discrete 1D-line
     dispersion relation to separate and de-embed the current waves before
-    they are compared at the voltage reference plane.
+    they are compared at the voltage reference plane. A matched volume feed
+    already records current at that plane and uses the midpoint voltages
+    from the same circuit law.
     """
 
     def __init__(
@@ -2136,6 +2189,10 @@ class TransmissionLinePortOutput:
         )
 
         self.nsamples = nsamples
+        self.volume = getattr(self.source, "volume_edges", None) is not None
+        if self.volume:
+            self.source_position = _terminal_position(self.source, grid)
+            self.area = self.source.volume.area
         self.reference_impedance = float(self.source.resistance)
         self.nyquist_frequency = float(1 / (2 * grid.dt))
         self.mesh_frequency_limit = float(full_frequency[last_mesh_index])
@@ -2164,6 +2221,15 @@ class TransmissionLinePortOutput:
             )
         self.dt = float(grid.dt)
         self.prepared = True
+
+    def _matched_voltages(self):
+        """Pair the applied wave and terminal voltage at the stored current times."""
+        total = self.source.Vtotal[:self.nsamples]
+        # Sample 0 is the quiescent state before the first E solve. Keeping
+        # it mirrors Iinc/Itotal and retains the native line frequency grid.
+        midpoint = np.zeros_like(total)
+        midpoint[1:] = 0.5 * (total[:-1] + total[1:])
+        return self.source.Iinc[:self.nsamples] * self.reference_impedance, midpoint
 
     def _line_half_cell_phase(self, frequency, grid):
         """Return exp(j*k*dl/2) for the propagating discrete line modes."""
@@ -2204,8 +2270,12 @@ class TransmissionLinePortOutput:
                 )
             histories[name] = values
 
-        frequency_full, incident_voltage_full = engineering_rfft(histories["Vinc"], grid.dt)
-        _, total_voltage_full = engineering_rfft(histories["Vtotal"], grid.dt)
+        incident, voltage = histories["Vinc"], histories["Vtotal"]
+        if self.volume:
+            incident, voltage = self._matched_voltages()
+        offset = -0.5 * grid.dt if self.volume else 0.0
+        frequency_full, incident_voltage_full = engineering_rfft(incident, grid.dt, time_offset=offset)
+        _, total_voltage_full = engineering_rfft(voltage, grid.dt, time_offset=offset)
         # Index n stores I at (n - 1/2) dt. Applying the physical sample-time
         # offset here preserves all N samples and the voltage FFT grid.
         _, incident_current_full = engineering_rfft(
@@ -2246,7 +2316,12 @@ class TransmissionLinePortOutput:
         # For the discrete line phase step K,
         #   Z0 Iseg = Vinc exp(-jK/2) - Vref exp(+jK/2),
         # which gives the current-derived reflected voltage used below.
-        half_cell_phase, line_propagation_valid = self._line_half_cell_phase(frequency, grid)
+        if self.volume:
+            # The matched terminal has no intervening line segment.
+            half_cell_phase = np.ones(frequency.shape, dtype=complex_dtype)
+            line_propagation_valid = np.ones(frequency.shape, dtype=bool)
+        else:
+            half_cell_phase, line_propagation_valid = self._line_half_cell_phase(frequency, grid)
         reflected_from_current = np.full(frequency.shape, np.nan + 1j * np.nan, dtype=complex_dtype)
         inverse_half_cell_phase = np.conj(half_cell_phase)
         reflected_from_current[line_propagation_valid] = (
@@ -2345,7 +2420,13 @@ class TransmissionLinePortOutput:
         group.attrs["WaveformID"] = self.source.waveformID
         group.attrs["ReferenceImpedance"] = self.reference_impedance
         group.attrs["ZinPrimaryMethod"] = "voltage_wave_S11"
-        group.attrs["CurrentCheckMethod"] = "discrete_line_wave_deembedding"
+        if self.volume:
+            group.attrs["CurrentCheckMethod"] = "matched_terminal"
+            group.attrs["GapCorrection"] = "none"
+            group.attrs["VoltageSpectrumSampling"] = "interval_mean"
+            group.attrs["VoltageSpectrumTimeOffset"] = -0.5 * self.dt
+        else:
+            group.attrs["CurrentCheckMethod"] = "discrete_line_wave_deembedding"
         group.attrs["TimeVoltageOffset"] = 0.0
         group.attrs["TimeCurrentOffset"] = -0.5 * self.dt
         group.attrs["Window"] = "rectangular"

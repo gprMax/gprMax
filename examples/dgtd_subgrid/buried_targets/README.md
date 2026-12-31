@@ -23,8 +23,8 @@ PML belongs to the Yee grid.
 The `coarse` preset sets the initial mesh size. With
 `mesh_refinement=True` a short pilot chooses where to refine and
 how small to make the triangles. Set it to `False` to skip the pilot.
-The Yee spacing stays at 5 mm in both cases. In the run shown here,
-the subgrid grew from 266 to 277 triangles. The production run uses
+The Yee spacing stays at 5 mm in both cases. With Gmsh 4.15.2,
+the subgrid grew from 266 to 275 triangles. The production run uses
 P2 fields, curved Q2 elements and local Verlet steps. The plotter reads
 the accepted mesh from `targets.h5`. Crosses mark refinement targets.
 
@@ -53,12 +53,13 @@ with the results from your own machine.
 Each method uses its own soil-only control. All ten recordings are
 linearly interpolated onto the same 2 ps grid before subtraction. The
 full-record error includes any residuals from changing the mesh or
-interpolating traces with different time steps. The reference
-uses full P4 DGTD with Q3 geometry, a 3 GHz design frequency, the
+interpolating traces with different time steps. The CPU results here
+use the two archived CUDA echoes as references. Both use full P4 DGTD
+with Q3 geometry and a 3 GHz design frequency. The reference uses the
 `extra_fine` preset and automatic refinement. The relative L2 difference
 between that echo and a second P4 calculation with the `finer` preset
 was 0.00033%. The 5 mm FDTD, coupled and standalone P2 results differed
-from the reference by 18.32%, 2.87% and 1.02%, respectively. These
+from the reference by 18.32%, 2.74% and 1.02%, respectively. These
 numbers describe this shot and resolution.
 
 For one buried cylinder on a full triangular mesh, see the

@@ -386,10 +386,8 @@ class Study:
                 if isinstance(registry[study_id], Rx):
                     allowed = _RECEIVER_PARAMETERS
                 elif isinstance(registry[study_id], VoltageSource):
-                    # A finite-resistance source changes the electric-edge
-                    # update coefficients during geometry construction. Its
-                    # position and resistance are therefore immutable in a
-                    # reused model; only the generator drive may vary.
+                    # Edge coefficients and volume current weights belong
+                    # to the fixed terminal. Only the generator may vary.
                     allowed = _SOURCE_PARAMETERS - {"position"}
                 else:
                     allowed = _SOURCE_PARAMETERS
@@ -442,7 +440,7 @@ class Study:
                 self._resample_source(model.G, item, scale=0.0)
                 resolved["objects"][study_id] = {
                     "active": False,
-                    "position": [float(item.coord[i] * model.G.dl[i]) for i in range(3)],
+                    "position": _study_position(item, model.G),
                     "waveform_id": item.waveformID,
                     "start": float(item.start),
                     "stop": float(item.stop),
@@ -451,7 +449,7 @@ class Study:
             elif not _is_source(item) and study_id not in resolved["objects"]:
                 item.study_record = True
                 resolved["objects"][study_id] = {
-                    "position": [float(item.coord[i] * model.G.dl[i]) for i in range(3)],
+                    "position": _study_position(item, model.G),
                     "record": True,
                 }
 
@@ -561,7 +559,7 @@ class Study:
         applied: dict[str, Any] = {}
         if "position" in parameters:
             item.coord = self.resolve_position(grid, item, study_id, parameters["position"])
-        applied["position"] = [float(item.coord[i] * grid.dl[i]) for i in range(3)]
+        applied["position"] = _study_position(item, grid)
 
         if not _is_source(item):
             record = bool(parameters.get("record", True))
@@ -840,9 +838,7 @@ class SourceStudy(Study):
                 "scale": scale,
             }
             if hasattr(item, "coord"):
-                resolved["objects"][study_id]["position"] = [
-                    float(item.coord[index] * model.G.dl[index]) for index in range(3)
-                ]
+                resolved["objects"][study_id]["position"] = _study_position(item, model.G)
             if hasattr(item, "ID"):
                 resolved["objects"][study_id]["terminal_id"] = str(item.ID)
 
@@ -1483,28 +1479,35 @@ class PortStudy(Study):
                 continue
             if not np.array_equal(data["frequency"], frequency):
                 raise RuntimeError("PortStudy collected inconsistent frequency axes.")
+            if not np.array_equal(data["reference_impedance"], first["reference_impedance"]):
+                raise RuntimeError("PortStudy reference impedance changed between reused runs.")
             if not np.allclose(data["gap_correction"], first["gap_correction"], equal_nan=True):
                 raise RuntimeError("PortStudy gap correction changed between reused runs.")
             s_source[:, :, input_index] = data["column"]
             valid_source[:, :, input_index] = data["valid_column"]
             case_ids[input_index] = data["case_id"]
 
+        correct_gaps = np.any(first["gap_correction"])
         if not all(case_ids):
             missing_ports = ", ".join(self._port_ids[index] for index, case_id in enumerate(case_ids) if not case_id)
             logger.warning(
                 "PortStudy output is incomplete; no compatible prior aggregate supplied "
-                f"columns for: {missing_ports}. Corrected matrix values remain invalid."
+                f"columns for: {missing_ports}."
             )
 
-        from gprMax.ports import correct_smatrix_for_parallel_gaps
+        if correct_gaps:
+            from gprMax.ports import correct_smatrix_for_parallel_gaps
 
-        s_corrected, matrix_valid = correct_smatrix_for_parallel_gaps(
-            s_source,
-            first["gap_correction"],
-            complex_dtype,
-        )
-        matrix_valid &= first["gap_valid"] & np.all(valid_source, axis=(1, 2))
-        valid_corrected = np.broadcast_to(matrix_valid[:, np.newaxis, np.newaxis], s_source.shape).copy()
+            s_corrected, matrix_valid = correct_smatrix_for_parallel_gaps(
+                s_source, first["gap_correction"], complex_dtype
+            )
+            matrix_valid &= first["gap_valid"] & np.all(valid_source, axis=(1, 2))
+            valid_corrected = np.broadcast_to(matrix_valid[:, np.newaxis, np.newaxis], s_source.shape).copy()
+        else:
+            # Resolved feeds already measure the physical reference plane.
+            # No matrix inversion or other drive columns are needed.
+            s_corrected = s_source.copy()
+            valid_corrected = valid_source.copy()
         s_corrected[~valid_corrected] = np.nan + 1j * np.nan
 
         self.result = PortStudyResult(
@@ -1536,7 +1539,9 @@ class PortStudy(Study):
             output.attrs["StudyType"] = self.type
             output.attrs["MatrixConvention"] = "S[frequency, output_port, input_port]"
             output.attrs["WaveNormalisation"] = "power_wave_real_reference_impedance"
-            output.attrs["GapCorrection"] = "multiport_diagonal_shunt_admittance"
+            output.attrs["GapCorrection"] = (
+                "multiport_diagonal_shunt_admittance" if np.any(result.gap_correction) else "none"
+            )
             output.attrs["phasor_time_sign"] = PHASOR_TIME_DEPENDENCE
             output.attrs["forward_transform_sign"] = FORWARD_TRANSFORM_KERNEL
             output.attrs["CasesCompleted"] = sum(bool(case_id) for case_id in result.case_ids)
@@ -3531,6 +3536,14 @@ def _validated_state_parameters(parameters):
                 raise ValueError(f"Study parameter '{name}' must be finite.")
             parameters[name] = value
     return parameters
+
+
+def _study_position(item, grid):
+    """Report a volume feed at the centroid of its occupied voxels."""
+    volume = getattr(item, "volume", None)
+    if volume is not None:
+        return volume.centre.tolist()
+    return [float(item.coord[i] * grid.dl[i]) for i in range(3)]
 
 
 def _is_source(item: Any) -> bool:

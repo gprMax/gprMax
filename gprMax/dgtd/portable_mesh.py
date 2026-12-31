@@ -94,4 +94,7 @@ def prepare_mesh(scene, region, spacing, invariant_axis, *, preview=False):
                 "to set the design band explicitly.",
                 frequency,
             )
+    # This inferred mesh frequency can include monitors or depend on Yee
+    # spacing. Only an explicit band or the drive should size a terminal.
+    region._feed_max_frequency = None
     region.add(DGTDMesh(max_frequency=frequency, max_size=max_size))

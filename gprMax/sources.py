@@ -31,6 +31,7 @@ import gprMax.config as config
 if TYPE_CHECKING:
     from gprMax.grid.fdtd_grid import FDTDGrid
 
+from gprMax.cuda_opencl.terminal import pack_volume_edges
 from gprMax.eigenmode_plotting import plot_eigenmode_excitation, plot_eigenmode_port_fields
 from gprMax.fdfd_eigenmode_solver.fdfd_1d_mode_solver import FDFD_1D_mode_solver
 from gprMax.fdfd_eigenmode_solver.fdfd_2d_mode_solver import FDFD_2D_mode_solver
@@ -3320,6 +3321,26 @@ class EigenmodeReceiver(EigenmodeSource):
         self._plot_eigenmode_fields()
 
 
+def _volume_thevenin(source, field, grid, generator, previous):
+    """Couple one midpoint Thevenin current to the whole weighted terminal."""
+    axis = "xyz".index(source.polarisation)
+    dl = (grid.dx, grid.dy, grid.dz)[axis]
+    area = (grid.dy * grid.dz, grid.dx * grid.dz, grid.dx * grid.dy)[axis]
+    indices = tuple(source.volume_edges.T)
+    weights = source.volume_weights
+    # Geometry validation guarantees one active material on all these edges.
+    material = grid.ID[(grid.IDlookup["E" + source.polarisation], *source.coord)]
+    coefficient = grid.updatecoeffsE[material, 4] / area
+    electric = field[indices]
+    free = -dl * np.dot(weights, electric)
+    # Use the transpose of the voltage functional to distribute the current.
+    # Its squared norm is the response of terminal voltage to one ampere.
+    beta = dl * coefficient * np.dot(weights, weights)
+    current = (generator - 0.5 * (previous + free)) / (source.resistance + 0.5 * beta)
+    field[indices] = electric - coefficient * current * weights
+    return free + beta * current, current
+
+
 class VoltageSource(Source):
     """A voltage source can be a hard source if it's resistance is zero,
     i.e. the time variation of the specified electric field component
@@ -3411,6 +3432,16 @@ class VoltageSource(Source):
             self.impose_electric_field(iteration + 1, Ex, Ey, Ez, G)
             return
 
+        if getattr(self, "volume_edges", None) is not None:
+            self._previous_voltage, _ = _volume_thevenin(
+                self,
+                (Ex, Ey, Ez)["xyz".index(self.polarisation)],
+                G,
+                self.waveformvalues_halfdt[iteration],
+                self._previous_voltage if iteration else 0.0,
+            )
+            return
+
         if abs(self.span) > 1:
             # Solve V = Vfree + beta I and R I = Vg - (Vold + V)/2 once.
             # A zero generator sample leaves the resistance connected.
@@ -3484,7 +3515,7 @@ class VoltageSource(Source):
         self.background_mr = float(material.mr)
         self.background_sm = float(material.sm)
         self.background_is_dispersive = hasattr(material, "poles")
-        if abs(self.span) > 1:
+        if abs(self.span) > 1 or getattr(self, "volume_edges", None) is not None:
             # The series resistor acts on the sum of all edge voltages.
             # Its implicit correction is applied in update_electric().
             self.source_material_numID = self.background_material_numID
@@ -3725,7 +3756,13 @@ def htod_src_arrays(sources, G, queue=None):
             srcwaves[i, :] = src.waveformvalues_wholedt
 
     if sources and sources[0].__class__.__name__ == "VoltageSource":
-        if any(abs(getattr(src, "span", 1)) > 1 and src.resistance for src in sources):
+        if any(
+            src.resistance
+            and (
+                abs(getattr(src, "span", 1)) > 1 or getattr(src, "volume_edges", None) is not None
+            )
+            for src in sources
+        ):
             # One previous terminal voltage per source, after the resistances.
             srcinfo2 = np.concatenate((srcinfo2, np.zeros_like(srcinfo2)))
         # Keep the existing four-int coordinate stride.
@@ -3747,6 +3784,7 @@ def htod_src_arrays(sources, G, queue=None):
             dtype=np.int32,
         )
         srcinfo1 = np.concatenate((srcinfo1.ravel(), activity.ravel()))
+        srcinfo1, srcinfo2 = pack_volume_edges(sources, srcinfo1, srcinfo2, stride=4)
 
     # Copy arrays to compute device
     if config.sim_config.general["solver"] == "cuda":
@@ -3844,10 +3882,20 @@ def transmission_line_host_arrays(transmissionlines, G):
         current[offset : offset + tl.nl] = tl.current[: tl.nl]
         waveform_whole[i, :] = tl.waveformvalues_wholedt
         waveform_half[i, :] = tl.waveformvalues_halfdt
+        if getattr(tl, "volume_edges", None) is not None:
+            # A matched volume port needs no remote boundary. Reuse its ABC
+            # coefficient slot for the homogeneous electric response and its
+            # electric drive table for the open-circuit voltage at half steps.
+            axis = "xyz".index(tl.polarisation)
+            material = G.ID[(G.IDlookup["E" + tl.polarisation], *tl.coord)]
+            area = (G.dy * G.dz, G.dx * G.dz, G.dx * G.dy)[axis]
+            abcv0[i] = G.updatecoeffsE[material, 4] / area
+            waveform_whole[i, :] = 2 * tl.waveformvalues_halfdt
         Vtotal[i, :] = tl.Vtotal
         Itotal[i, :] = tl.Itotal
         offset += tl.nl
 
+    info, resistance = pack_volume_edges(transmissionlines, info, resistance, stride=8)
     return {
         "info": info,
         "resistance": resistance,
@@ -4007,6 +4055,19 @@ class TransmissionLine(Source):
             G: FDTDGrid class describing a grid in a model.
         """
 
+        if getattr(self, "volume_edges", None) is not None:
+            # A matched volume feed specifies the incident wave at the terminal.
+            # Its coupled voltage and current occupy just one line state.
+            self.nl = self.antpos + 1
+            if self.voltage.size < self.nl:
+                self.voltage = np.zeros(self.nl, dtype=self.voltage.dtype)
+                self.current = np.zeros_like(self.voltage)
+            self._reset_update_state()
+            self.Vinc[:] = self.waveformvalues_wholedt
+            self.Iinc[0] = 0
+            self.Iinc[1:] = self.waveformvalues_halfdt[:-1] / self.resistance
+            return
+
         if self._incident_nl <= self.antpos:
             raise ValueError(
                 f"{self.__class__.__name__} needs an internal line longer than "
@@ -4146,8 +4207,18 @@ class TransmissionLine(Source):
             G: FDTDGrid class describing a grid in a model.
         """
 
-        self.update_voltage(iteration, G)
         axis = "xyz".index(self.polarisation)
+        if getattr(self, "volume_edges", None) is not None:
+            # A matched line has Thevenin voltage 2*Vinc and impedance Z0.
+            self.voltage[self.antpos], self.current[self.antpos] = _volume_thevenin(
+                self,
+                (Ex, Ey, Ez)[axis],
+                G,
+                2 * self.waveformvalues_halfdt[iteration],
+                self.voltage[self.antpos],
+            )
+            return
+        self.update_voltage(iteration, G)
         prescribe_voltage(
             self, (Ex, Ey, Ez)[axis], (G.dx, G.dy, G.dz)[axis], self.voltage[self.antpos]
         )
@@ -4166,6 +4237,9 @@ class TransmissionLine(Source):
             G: FDTDGrid class describing a grid in a model.
         """
 
+        if getattr(self, "volume_edges", None) is not None:
+            # The E solve supplies the simultaneous terminal current.
+            return
         loop = getattr(G, f"calculate_I{self.polarisation}")
         if self.span == 1:
             self.current[self.antpos] = loop(self.xcoord, self.ycoord, self.zcoord)

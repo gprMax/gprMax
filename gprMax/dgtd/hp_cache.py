@@ -96,6 +96,10 @@ def _keys(pilot, medium, objects, steps, host):
     else:
         mesh = op.mesh_hash
         walls = (op.wall, op.wall_coeff, tuple(op.dynamic_laws.items()))
+        # For imported meshes the mesh hash alone cannot identify the
+        # physical integration volume of a two-point source.
+        if getattr(spec, "terminal_columns", ()):
+            passive.append(("terminal_columns", spec.terminal_columns))
     if host:
         if sim.get_scene().subgrid_objects:
             # The parent coefficient arrays omit the independently evolving

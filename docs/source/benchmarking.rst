@@ -85,54 +85,24 @@ output layout.
 Apple Metal GPU Benchmarking
 =============================
 
-For macOS users with Apple Silicon (M-series) based GPUs, a dedicated Metal benchmarking script is available in the ``testing/benchmarking`` sub-package:
+On a Mac with Apple silicon, run the same FDTD scene on the CPU and
+Metal GPU with
 
-This script provides comprehensive benchmarking capabilities specifically designed for the Apple Metal backend:
+.. code-block:: console
 
-Features
---------
+   python -m testing.benchmarking.benchmark_metal
 
-* **Automated domain size testing**: Tests multiple domain sizes from 50×50×50 to 400×400×400 cells by default
-* **CPU vs Metal comparison**: Runs identical simulations on both CPU and Metal backends for direct performance comparison
-* **Performance visualization**: Generates plots showing throughput (Mcells/s) and speedup ratios
-* **Data export**: Saves the configuration, individual timings, throughput, and speedup results as JSON
-* **Validation integration**: Can be combined with PML validation testing
+The defaults use single precision, eight CPU threads, 1 mm cubic cells,
+1,500 iterations and ten domain sizes from 50 to 400 cells per side.
+Each backend runs one warm-up and three timed repeats at each size.
+The order alternates between repeats. Throughput in millions of cell updates
+per second uses the median elapsed time of the full ``gprMax.run`` call,
+including setup and output. The speedup compares those median times.
 
-Usage
------
+The script writes timings and settings to ``metal_benchmark_results.json``
+and plots throughput and speedup in ``metal_benchmark_results.png``.
+For a short functional check without a plot, use
 
-To run the Metal benchmarking suite:
+.. code-block:: console
 
-.. code-block:: none
-
-    (gprMax)$ python -m testing.benchmarking.benchmark_metal
-
-For a quick functional test before a full benchmark, reduce the domain,
-iterations, repeats, and warmups:
-
-.. code-block:: none
-
-    (gprMax)$ python -m testing.benchmarking.benchmark_metal --sizes 24 --iterations 4 --repeats 1 --warmups 0 --no-plot --output /tmp/metal_benchmark.json
-
-The script will automatically:
-
-1. Build identical Python-API scenes for different domain sizes
-2. Run simulations using both CPU and Metal backends
-3. Calculate performance metrics using the standard formula above
-4. Save JSON results and, unless ``--no-plot`` is specified, generate a comparison plot
-
-Visualization Tools
-===================
-
-The ``benchmark_metal.py`` script includes plotting support for:
-
-* **Multi-platform comparison**: Compare results across different hardware configurations
-* **Custom data visualization**: Load and plot benchmark data from various sources
-* **Performance trend analysis**: Visualize performance scaling with domain size
-* **Publication-ready plots**: Generate high-quality figures for reports and papers
-
-The generated plots compare the performance characteristics of Apple Metal and
-the CPU solver across the requested domain sizes.
-
-.. figure:: ../../images_shared/GPU_NVIDIA.png
-    :width: 600px
+   python -m testing.benchmarking.benchmark_metal --sizes 24 --iterations 4 --repeats 1 --warmups 0 --no-plot --output /tmp/metal_benchmark.json

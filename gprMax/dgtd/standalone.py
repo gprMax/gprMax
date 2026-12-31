@@ -780,12 +780,16 @@ def run_domain(scene, model_config, cached_mesh=None, *, mpi_comm=None):
     from .hp_selection import needs_pilot
 
     plan = _prepare(spec, medium, children, cached_mesh=cached_mesh)
-    if (
-        needs_pilot(region.solver)
-        and cached_mesh is None
-        and not config.sim_config.geometry_only
-    ):
-        plan = _refine(region, spec, plan, medium, children, model_config, solver)
+    if cached_mesh is None:
+        if needs_pilot(region.solver):
+            if not config.sim_config.geometry_only:
+                plan = _refine(region, spec, plan, medium, children, model_config, solver)
+        elif region.mesh.feed_refinement:
+            from .feed_refinement import refine_feeds
+
+            plan = refine_feeds(
+                plan, children, lambda targets: _prepare(spec, medium, children, targets=targets)
+            )
     mesh, op, pml, medium = plan.mesh, plan.op, plan.pml, plan.medium
     diagnostics.clocks(plan, pml.thickness)
     for obj in children:
@@ -824,6 +828,8 @@ def run_domain(scene, model_config, cached_mesh=None, *, mpi_comm=None):
             if spacing is not None:
                 group.attrs["reference_spacing_m"] = spacing
             mesh_output.write(group)
+            if "feed_refinement" in mesh:
+                group.create_group("feed_refinement").attrs.update(mesh["feed_refinement"])
             if getattr(op, "hp", None) is not None:
                 from .hp import write_hp
 

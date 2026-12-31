@@ -23,6 +23,8 @@ After the first run, choose the next step for your model.
   :ref:`volume spectra <dgtd-volume-dft>` or
   :ref:`radiation patterns <dgtd-radiation>`. The :ref:`worked examples
   <dgtd-examples>` include surveys, antennas and scattering studies.
+* **Work with a CST project.** Use the :doc:`CST toolbox <inc_CST>` to import
+  a supported model and view port modes, fields and S-parameters in CST.
 
 See :doc:`DGTD_API_reference` for arguments and :doc:`DGTD_theory` for the
 equations and stability limits.
@@ -1773,35 +1775,131 @@ one warning naming the ignored endpoints and uses the named group.
 An empty or unknown name is an error. A named volume keeps the feed cross section fixed during refinement.
 The output ``Position`` is now the centroid of the selected region.
 
-For a line feed, replace the dictionary above with the two endpoints in metres.
+If you know the endpoints but have no meshed gap, give the two centres
+of the end faces in metres. For example, this feed is 2 mm long.
 
 .. code-block:: python
 
    gap = dict(p1=(0.040, 0.040, 0.030), p2=(0.040, 0.040, 0.032))
 
-The segment must be nonzero and parallel to one coordinate axis.
-DGTD infers ``polarisation`` and checks any value you supply. It integrates
-:math:`V=-\int_{p_1}^{p_2}\mathbf{E}\cdot d\mathbf{l}` across all intersected
-elements and distributes the terminal current with the same integration
-weights. Reversing the endpoints reverses the reference direction.
-The output stores ``P1``, ``P2``, their midpoint as ``Position`` and the
-length in ``GapLength``.
+In 3D, DGTD automatically creates a **square current column** between
+these points. The segment must be nonzero and parallel to one coordinate
+axis. DGTD infers ``polarisation`` and checks any value you supply.
+Reversing the endpoints reverses the voltage and current references.
+The voltage is the volume average of the axial field times the signed
+negative length. DGTD distributes current over the same cross section.
 
-With only ``p1`` and ``polarisation``, the containing tetrahedron defines
-both the length and the average, and ``Position`` remains the supplied point.
+With just ``p1`` and ``polarisation``, DGTD centres a column on ``p1``
+and sets its length to **one tenth of the free-space wavelength** at
+the design frequency. The direction is the positive coordinate axis.
+For example, at 3 GHz the length is 9.993 mm. Both placement methods
+use the same rule for the width.
+
+.. math::
+
+   \lambda_0 = c_0/f_{\max},\qquad
+   w = \sqrt{\pi}\,\lambda_0/100,\qquad A=w^2.
+
+The square has the area of a circle of radius :math:`\lambda_0/100`.
+DGTD limits the width to fit recognised PEC end faces and the spacing
+between parallel automatic feeds. The design frequency comes from an
+explicit ``DGTDMesh(max_frequency=...)`` or the source band. A standard
+waveform contributes four times its carrier frequency. Changing a probe,
+DFT bin, mesh preset or pilot resolution leaves the dimensions fixed.
+With no available band, a two-point feed uses one quarter of its length
+as its width. A one-point feed needs a frequency to define its length.
 
 .. warning::
 
-   Standalone DGTD and DGTD subgrids warn when you use a one-point or
-   two-point feed. With one point, refining the mesh changes the size
-   of the tetrahedron that carries the current. Two points fix the
-   length of the feed but leave its cross section unspecified. In both
-   cases the input impedance can change as you refine the mesh.
+   DGTD warns when it infers feed dimensions. For a one-point feed the
+   assumed length is 1/10 wavelength. A physical feed gap specified with
+   ``gap`` and ``polarisation`` is usually preferable because its dimensions
+   affect the input impedance. DGTD rejects a column that crosses a wall
+   or extends outside the model. It never shortens the specified length
+   to fit the mesh.
 
-   For antenna impedance and reflection measurements, use a volume
-   feed. Give the gap its physical dimensions in the mesh and select
-   it with ``gap`` and ``polarisation``. Check convergence with those
-   dimensions held fixed.
+For native solids the mesh conforms to the column and preserves the
+surrounding material definitions. On an imported mesh DGTD integrates
+over the parts of tetrahedra inside the column. Affine cuts use polynomial
+quadrature on the clipped volume. Curved cuts use deterministic numerical
+integration and can require a fitted gap if the integral fails to settle.
+
+The terminal output records ``P1``, ``P2``, their midpoint as ``Position``,
+``GapLength``, ``FeedModel``, ``FeedWidth``, ``FeedArea``, ``FeedBounds`` and,
+when available, ``FeedFrequency`` in SI units. The endpoint attributes
+include both inferred end centres for a one-point feed. These 3D DGTD
+rules apply to standalone domains and subgrids. FDTD and planar DGTD
+retain their own placement rules.
+
+.. _dgtd-feed-physics:
+
+Why a physical feed needs a cross section
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Two points fix a path and give a direction for measuring voltage. They
+do not specify the area carrying the current. Near a long, thin current
+filament, Ampère's law gives :math:`H_\phi \simeq I/(2\pi r)`. The
+magnetic energy per unit length in an annulus is then proportional to
+:math:`\ln(r_{\rm outer}/r_{\rm inner})`. With no physical inner radius,
+the computed field close to the source depends on how the mesh represents
+the filament. An impedance measured at that same source can change even
+when distant fields appear stable.
+
+When the physical dimensions are known, use a **named volume**. For
+example, in a vacuum gap between flat conductor faces use
+
+.. code-block:: python
+
+   region.add(g.Cylinder(p1=(0.040, 0.040, 0.030),
+                         p2=(0.040, 0.040, 0.032),
+                         r=0.001, tag="feed_gap", material_id="free_space"))
+   gap = dict(gap="feed_gap", polarisation="z")
+
+Fit the two end faces to the conductors. Preserve the material in the
+gap and avoid cutting away metal. Use a tagged ``Box`` for a rectangular
+contact, or an existing physical group for an imported mesh. The same
+rule applies inside a 3D DGTD subgrid. Keep the whole feed away from the
+subgrid boundary. For a 2D voltage terminal the corresponding region is
+an area with the solver's extrusion convention.
+
+For an axial prism of length :math:`L` and area :math:`A`, the voltage
+and impressed current density use the same spatial weighting,
+
+.. math::
+
+   V = -\frac{1}{A}\int_{\Omega_g} E_z\,d\Omega,\qquad
+   \mathbf J_{\rm imp} = \frac{I}{A}\,\hat{\mathbf z},\qquad
+   -\int_{\Omega_g}\mathbf E\cdot\mathbf J_{\rm imp}\,d\Omega=VI.
+
+For a uniform round current the magnetostatic field **inside** the
+column varies as :math:`I r/(2\pi a^2)` and vanishes on the axis.
+This local argument explains the regularisation. The full transient
+also includes displacement current, conductor charges and fringing.
+
+**Charge balance.** Current crosses the end faces with opposite outward
+signs and has zero normal component on the sides of a straight prism.
+The continuity equation :math:`\partial_t\rho=-\nabla\cdot\mathbf J`
+still requires the terminal charges and any conductor return current
+to balance. A line current can satisfy continuity with appropriate
+endpoint charges. A finite area alone proves neither local charge
+conservation nor a discrete Gauss law. The work identity above checks
+the reciprocal coupling of the circuit and field.
+
+For a tagged axial ``Cylinder`` with **linear** native DGTD geometry,
+the mesher extrudes one inscribed polygon with ``curvature_points``
+sides. This keeps side facets parallel to the current. A cylinder with
+independently triangulated rings can have tilted side facets. Curved
+native geometry and imported meshes retain their own geometry maps.
+Hold the physical cross section fixed while refining the surrounding
+mesh. Then check the circle resolution separately.
+
+Small feeds can require fine elements and higher local field orders.
+For standalone DGTD, use ``lts-ab3`` to reduce the impact on the global
+step. For a DGTD subgrid, use ``lts-verlet`` to limit the extra work per
+Yee step. These are the respective automatic choices. Both allow up to
+four time levels. See :doc:`DGTD_feed_resolution` for the effect of
+radius and order on accuracy and time steps, and :ref:`cst-feed-study`
+for numerical tests and related methods.
 
 .. _dgtd-line-feed:
 
@@ -2732,6 +2830,8 @@ HDF5 stores custom profiles under ``dgtd/pml``. For this example
 in the absorber. Each terminated modal port stores its resolved grading
 under ``pml``.
 
+.. _dgtd-ntff-flux:
+
 Far field
 ---------
 
@@ -2824,9 +2924,8 @@ lie along one.
 
 An equivalent-current frequency transform with an explicitly omitted
 face warns about incomplete radiation data. An external feed must lie
-beyond an omitted face and fit within its transverse bounds. Keep both
-endpoints of a terminal or the entire named gap on the same side of the
-opening. Symmetry images and a specified terminating PEC plane provide
+beyond an omitted face and fit within its transverse bounds. Keep the entire
+automatic feed volume or named gap on the same side of the opening. Symmetry images and a specified terminating PEC plane provide
 their own closure.
 
 In this example a source near the origin radiates into a homogeneous
@@ -3839,8 +3938,10 @@ grid, see :ref:`dgtd-subgrid-plane-wave`.
 .. figure:: ../../examples/dgtd/pec_sphere/figures/rcs.png
    :alt: Two cuts through the standalone sphere scattering pattern
 
-   Standalone DGTD measures the scattered field immediately outside the
-   plane-wave injection surface.
+   Standalone DGTD samples the upwind flux just outside the plane-wave
+   injection surface. On the 8,083-element P2/Q2 mesh, the relative
+   :math:`L^2` errors against Mie theory at 3.5 GHz were 0.182% in the
+   H plane and 0.186% in the E plane.
 
 .. _dgtd-sphere-orders:
 
@@ -3853,9 +3954,10 @@ Comparing field and geometry orders
    The same geometry decision is visible on a sphere. The top row shows
    sections through occupied Yee cells. The bottom row shows the triangular
    surface of the excluded metal volume. The panels show the effect of
-   changing the surface resolution with the DG field order fixed at P2.
-   This archived sweep used linear geometry. For scattering errors with
-   curved elements, see :ref:`solver-sphere-comparison`.
+   changing the surface resolution. The :ref:`fixed-spacing study
+   <dgtd-mie-reference>` uses these straight-sided meshes for both P1 and
+   P2 fields. For scattering errors with curved elements, see
+   :ref:`solver-sphere-comparison`.
 
 From the directory containing ``examples/``, run the command below for
 P2 fields on quadratic geometry with an 8 mm bulk mesh cap. It writes
@@ -3890,10 +3992,13 @@ compares the same geometry choices in a Yee host.
 .. figure:: ../../testing/dgtd/pec_sphere/figures/orders.png
    :alt: Angular RCS errors and local step populations for field orders one through four
 
-   Standalone sphere with LTS-AB3. The band RMS error fell from 5.479% at
-   P1/Q1 to 0.296% at P2/Q2. On the same 7,094-element cubic mesh, P3/Q3
-   gave 0.152% and P4/Q3 gave 0.054%. The right panel counts tetrahedra
-   at each occupied step size.
+   Over seven frequencies from 2 to 5 GHz, the RMS angular RCS error
+   fell from 5.323% at P1/Q1 to 0.264% at P2/Q2. On the same 8,096-element
+   cubic mesh, P3/Q3 gave 0.143% and P4/Q3 gave 0.056%. The right panel
+   counts tetrahedra at each occupied step size.
+
+Download the :download:`mesh counts, errors and timings <../../testing/dgtd/pec_sphere/results/orders.csv>`
+and the :download:`angular RCS samples and Mie reference <../../testing/dgtd/pec_sphere/results/orders_rcs.csv>`.
 
 .. _dgtd-antenna:
 
@@ -3965,10 +4070,12 @@ material assignment to fix before solving.
 .. figure:: ../../images_shared/dgtd_coax_monopole_mesh.png
    :alt: Axial sections of the straight coax mesh and the finite-ground monopole mesh. Orange segments mark the reference planes.
 
-   Sections through the simulated meshes. In the left panel the annulus
-   carries the wave between two reference planes. In the right panel the
-   annulus opens at the ground disk and the mesh continues into the radiation
-   region. The white conductors contain no field elements.
+   Sections through the physical meshes. Orange lines mark the port
+   reference planes. The matched guides beyond those planes are omitted.
+   In the left panel the annulus carries the wave between the two ports.
+   In the right panel the annulus opens at the ground disk and the mesh
+   continues into the radiation region. The white conductors contain
+   no field elements.
 
 .. _dgtd-monopole-refinement:
 
@@ -4032,8 +4139,8 @@ frequency by value and check the validity flags.
            print(name, mesh.attrs["physical_tetrahedra"], out.attrs["Iterations"],
                  f"{s11_db:.3f} dB")
 
-On an NVIDIA TITAN RTX with Gmsh 4.15.2, the pilot marked 22 of
-2,132 eligible tetrahedra and set a 2 mm local size on nearby conductor
+On an NVIDIA TITAN RTX with Gmsh 4.15.2, the pilot marked 28 of
+2,800 eligible tetrahedra and set a 2 mm local size on nearby conductor
 surfaces. The solver accepted this mesh. Both runs used 12,240 additional
 tetrahedra in the matched guide.
 
@@ -4046,22 +4153,35 @@ tetrahedra in the matched guide.
      - Stepping time
      - :math:`S_{11}` at 6 GHz
    * - Baseline
-     - 19,665
-     - 14,911
-     - 285.20 s
-     - −8.156 dB
+     - 22,118
+     - 15,779
+     - 304.08 s
+     - −8.146 dB
    * - One pass
-     - 19,759
-     - 17,738
-     - 326.18 s
-     - −8.155 dB
+     - 22,076
+     - 16,793
+     - 294.94 s
+     - −8.150 dB
 
-Only 94 physical tetrahedra were added, but the smaller stable time
-step required 19% more samples. The pilot and remeshing took another
-18.74 s. Across all seven frequencies from 3 to 6 GHz, the largest
-change in reflection magnitude was 0.0011 dB. This measures sensitivity
-to one refinement pass. Check the radiation pattern separately if it
-determines your design.
+Local refinement changed the mesh around the conductors. Remeshing the
+whole domain gave 42 fewer physical tetrahedra, yet the smaller stable
+step required 6.4% more samples. The pilot and remeshing took another
+21.30 s. These timings are single runs on a shared machine.
+
+Across the :download:`seven samples at the native port impedance <../../examples/dgtd/coaxial_monopole/results/monopole_refinement.csv>`
+from 3 to 6 GHz, the largest change in reflection magnitude was
+0.0041 dB at 6 GHz. This measures sensitivity to one refinement pass.
+Check the radiation pattern separately if it determines your design.
+
+To reproduce the mesh sections and CSV from a source checkout, keep
+the two monopole outputs in the repository root. Run the
+:ref:`through-line control <dgtd-coax-reference>` and then the
+:download:`plotting script <../plots/coaxial_monopole.py>`.
+
+.. code-block:: console
+
+   python -m examples.dgtd.coaxial_monopole.run_dgtd --through
+   python -m docs.plots.coaxial_monopole
 
 Increase ``fraction`` to mark more of the pilot mesh or set ``target_size``
 in metres to control the local size. Increase ``max_passes`` to repeat
@@ -4148,9 +4268,9 @@ angular cut to its own peak.
 
 The supplied example requests seven reflection samples and a ``pattern``
 array of shape ``(3, 37)``. A CUDA run of this example with automatic
-mode tracking used 19,665 physical tetrahedra and 12,240 in the matched
-guide. It recorded 14,911 samples over 1.2 ns. All seven requested
-frequencies passed both validity checks, with :math:`S_{11}` of −8.16 dB
+mode tracking used 22,118 physical tetrahedra and 12,240 in the matched
+guide. It recorded 15,779 samples over 1.2 ns. All seven requested
+frequencies passed both validity checks, with :math:`S_{11}` of −8.146 dB
 at 6 GHz. The exact mesh and time step may vary with the Gmsh version.
 
 The separate :download:`monopole benchmark <../../examples/dgtd/coaxial_monopole/run_dgtd.py>`

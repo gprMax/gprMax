@@ -326,6 +326,9 @@ Use this command for native solids, STEP assemblies or a ``.geo`` file. A ``.msh
    * - ``terrain_intervals``
      - ``8``
      - Number of roughness intervals in each active direction. Use an integer of at least 2. The moisture field uses twice this count.
+   * - ``feed_refinement``
+     - ``True``
+     - Try one local mesh reduction near volume feeds in eligible standalone 3D LTS-AB3 runs. See :doc:`DGTD_feed_resolution`.
    * - ``match_yee``
      - ``False``
      - Boolean for a DGTD subgrid. Split each Cartesian face tile into two triangles on the coupling surface.
@@ -861,7 +864,10 @@ VoltageSource
 
 Choose a named region, two endpoints or a single point as described in
 :ref:`dgtd-terminal-geometry`. The same rules apply to ``TransmissionLine``
-and ``NetworkTerminal`` in 3D. In 2D, only ``VoltageSource`` is available.
+and ``NetworkTerminal`` in 3D. Automatic feeds have a square cross section.
+A single point centres a column of length 1/10 of the design free-space
+wavelength. Two endpoints set the length explicitly. In 2D, only
+``VoltageSource`` is available.
 
 .. list-table::
    :class: api-parameters
@@ -873,7 +879,7 @@ and ``NetworkTerminal`` in 3D. In 2D, only ``VoltageSource`` is available.
      - Expected input
    * - ``p1``
      - Unless ``gap`` is set
-     - Point in global metres. Selects one element when used alone.
+     - Global metres. With no ``p2``, the centre of a 3D column or a point selecting a 2D triangle.
    * - ``p2``
      - ``None``
      - Keyword-only second endpoint in metres. The segment must follow one axis. Omit in TM.
@@ -917,7 +923,7 @@ The DG line loads the gap with a matched semi-infinite line and records its inci
      - Expected input
    * - ``p1``
      - Unless ``gap`` is set
-     - Point in global metres. Selects one element when used alone.
+     - Global metres. With no ``p2``, the centre of a 3D column or a point selecting a 2D triangle.
    * - ``p2``
      - ``None``
      - Keyword-only second endpoint in metres. The segment must follow one axis. Omit in TM.
@@ -944,15 +950,13 @@ Rational network loads
 ----------------------
 
 See :ref:`dgtd-network-feed` for a driven parallel RC circuit.
-The terminal voltage comes from the region average or the directed line integral.
+The 3D terminal voltage uses the field average over the named or automatic volume.
 The network pole currents advance with the electromagnetic fields.
 Standalone AB3 uses the same interval prediction for the circuit and
 the fields. A subgrid solves the load and the material response at the
 electric midpoint. A hard constraint or a network must have a voltage
 independent of the other loads. Keep these gaps separate for the same
-polarisation. Finite resistive branches can share a point or a named
-volume. Directed segments may meet at an endpoint, but must not share a
-length, even if they run in opposite directions.
+polarisation. Finite resistive branches can share a named volume. Automatic feed volumes may touch at an end face. Their interiors must be separate.
 For capacitive networks, use a generator voltage continuous across the
 start and stop of its drive window. The current calculation uses the
 waveform derivative within that interval.

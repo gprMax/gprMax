@@ -49,9 +49,15 @@ slow tests::
 
     python -m pytest -m "not gpu and not slow"
 
-CI splits this coverage: ``tests.yml`` runs ``-m unit`` on several platforms,
-and ``pytest.yml`` runs ``-m "not unit and not gpu and not slow"``. Slow and
-real-device tests need a separate local or hardware-enabled run.
+`tests.yml <../.github/workflows/tests.yml>`_ runs ``-m unit`` on several
+platforms. The two CPU jobs in
+`pytest.yml <../.github/workflows/pytest.yml>`_ run these selections::
+
+    python -m pytest -m "not gpu" tests/dgtd tests/test_guide_examples.py
+    python -m pytest --ignore=tests/dgtd --ignore=tests/test_guide_examples.py -m "not unit and not gpu and not slow"
+
+The first job includes slow DGTD and guide tests. Real-device tests need
+a separate hardware-enabled run.
 
 Run only compact integration tests::
 

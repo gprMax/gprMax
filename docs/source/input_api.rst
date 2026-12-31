@@ -1124,7 +1124,7 @@ Placing an electric terminal
 
 ``VoltageSource``, ``TransmissionLine`` and ``NetworkTerminal`` share the same
 placement options. With ``p1`` and ``polarisation``, FDTD uses one Yee edge and
-DGTD uses the element containing the point. To specify both ends, pass
+3D DGTD centres a volume feed on the point. To specify both ends, pass
 ``p2`` by keyword. For example, this 50 Ω source spans four edges on a
 Yee grid with 0.5 mm spacing along :math:`z`.
 
@@ -1145,13 +1145,64 @@ share an electric edge with another terminal. The output stores the
 snapped ``P1`` and ``P2`` in metres, the midpoint as ``Position`` and the full
 ``GapLength``. ``GridPosition`` identifies the lower edge index.
 
-DGTD warns for one-point and two-point feeds because their effective
-cross section can change with mesh refinement, affecting input impedance.
-To keep the feed geometry fixed, use ``gap`` to select a named physical
+In 3D DGTD both placement methods use a square volume feed. With one
+point the length along ``polarisation`` is 1/10 of the free-space
+wavelength at the design frequency. Supplying ``p2`` sets the length
+directly. Mesh refinement preserves these dimensions. DGTD warns when
+it infers the dimensions because they affect the input impedance.
+A physical feed gap is usually preferable. Use ``gap`` to select a named
 volume in 3D or area in 2D and supply ``polarisation`` to choose the field
-direction. Only DGTD accepts ``gap``. If you also supply endpoints, DGTD
-warns that the named group takes precedence and ignores both points.
+direction. In both solvers, ``gap`` takes precedence over any points
+supplied. The solver warns and ignores both points.
 See :ref:`dgtd-terminal-geometry` for examples.
+
+.. _fdtd-volume-terminal:
+
+Tagged FDTD volume feeds
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+In 3D FDTD, set ``gap`` to the geometry tag of a volume between the
+conductors. Supply the direction of current with ``polarisation``.
+The following example uses a 2 mm square contact and a 4 mm gap.
+It assumes a waveform called ``pulse`` and a grid fine enough to
+resolve the contact.
+
+.. code-block:: python
+
+    scene.add(gprMax.Box(
+        p1=(0.039, 0.039, 0.030), p2=(0.041, 0.041, 0.034),
+        material_id="free_space", tag="feed_gap",
+    ))
+    feed = dict(gap="feed_gap", polarisation="z")
+    scene.add(gprMax.TransmissionLine(**feed, resistance=50, waveform_id="pulse"))
+
+To use the same geometry with a voltage source, replace the last line
+with ``scene.add(gprMax.VoltageSource(**feed, resistance=50, waveform_id="pulse"))``.
+For a rational network registered as ``load``, use
+``scene.add(gprMax.NetworkTerminal(**feed, network_id="load", id="port1"))``.
+Add ``NetworkExcitation`` to drive it and ``NetworkPort`` to measure it.
+Only one of these terminals may occupy the gap at a time.
+
+The final voxel labels define the support. A box, a straight cylinder
+or another connected section extruded along a coordinate axis works
+if the section remains identical in every layer. A taper would need
+transverse currents to prevent charge accumulating inside the feed.
+The terminal requires a single active, nondispersive electric material
+and room for the transverse magnetic loops. Keep its edges out of
+the PML, off PEC, clear of other feeds and on one MPI rank. Add the
+tagged region as part of the intended material geometry. An overlapping
+solid added later can overwrite its cells.
+
+The voltage and current refer to the entire volume. A matched line
+specifies the incident wave at the terminal. Its reference resistance
+applies once, regardless of the number of cells. A finite cross section
+spreads current over neighbouring edges, avoiding a line current whose
+effective radius shrinks with mesh spacing. Compare the realised area
+when refining the grid. The source and terminal output attributes
+``GapVolumeGroup``, ``FeedArea`` (m²), ``FeedBounds`` (m) and
+``FeedEdgeCount`` describe the discretised geometry. ``Position`` is
+its centroid and ``P1`` and ``P2`` are the centres of the two end faces.
+See :ref:`cst-dipole-comparison` for a box and cylinder example.
 
 Voltage Source
 --------------

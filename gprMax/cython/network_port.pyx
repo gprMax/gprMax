@@ -45,6 +45,8 @@ cpdef double update_rational_network_terminal(
     float_or_double[:, :, ::1] electric,
     int axis=0,
     int span=1,
+    const int[:, :] volume_edges=None,
+    const double[:] volume_weights=None,
 ):
     """Correct one terminal's provisional field and advance its sparse states once."""
 
@@ -73,7 +75,24 @@ cpdef double update_rational_network_terminal(
         )
         history = history + state_old.real
 
-    if span == 1:
+    if volume_edges is not None:
+        # The weights sum to one in each axial cut. dl spans all cuts.
+        # Solve the same scalar recurrence once, then distribute its current.
+        if (volume_weights is None or volume_edges.shape[1] != 3
+                or volume_edges.shape[0] != volume_weights.shape[0] or span <= 0):
+            raise ValueError("Invalid volume terminal dimensions")
+        for edge in range(volume_edges.shape[0]):
+            i, j, k = volume_edges[edge, 0], volume_edges[edge, 1], volume_edges[edge, 2]
+            mean += volume_weights[edge] * electric[i, j, k]
+        current_half = (history - alpha * dl * mean / count) / denominator
+        correction = source_coefficient * current_half / area
+        voltage_new = 0.0
+        for edge in range(volume_edges.shape[0]):
+            i, j, k = volume_edges[edge, 0], volume_edges[edge, 1], volume_edges[edge, 2]
+            electric[i, j, k] += correction * volume_weights[edge]
+            voltage_new -= volume_weights[edge] * electric[i, j, k]
+        voltage_new *= dl / count
+    elif span == 1:
         electric[i, j, k] = (
             electric[i, j, k] + source_coefficient * history / area
         ) / denominator

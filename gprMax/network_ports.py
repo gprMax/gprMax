@@ -22,7 +22,7 @@ The driving-point admittance of a network is represented by
     Y(s) = G + s C + sum(residue / (s - pole)).
 
 Each placed terminal owns only its pole states and time histories. The field
-coupling is a local correction to one electric edge; it does not allocate
+coupling is a local correction to the terminal's electric edges; it does not allocate
 dispersive state over the complete FDTD mesh.
 
 The shared model describes the network; each terminal holds independent dynamic
@@ -41,6 +41,7 @@ import numpy as np
 import numpy.typing as npt
 
 import gprMax.config as config
+from gprMax.cuda_opencl.terminal import pack_volume_edges
 from gprMax.terminal_geometry import device_axis, edge_view
 from gprMax.waveforms import sample_drive
 
@@ -202,7 +203,7 @@ class RationalNetworkModel:
 
 
 class RationalNetworkTerminal:
-    """One rational network connected to one electric Yee edge.
+    """One rational network connected to a Yee edge, path or weighted volume.
 
     ``coord`` is an integer ``(i, j, k)`` in the owning grid's field arrays;
     ``polarisation`` selects Ex, Ey or Ez. Terminal voltage uses ``-dl * E``,
@@ -376,7 +377,11 @@ class RationalNetworkTerminal:
                 f"network terminal {self.ID!r} has a non-real local update coefficient"
             )
         self.alpha = float(np.real(alpha_complex))
-        denominator = 1 + self.source_coefficient * self.alpha * self.dl / self.area
+        response_length = self.dl
+        if getattr(self, "volume_edges", None) is not None:
+            # Each edge both contributes to V and receives a fraction of I.
+            response_length = self.dl / self.span * np.dot(self.volume_weights, self.volume_weights)
+        denominator = 1 + self.source_coefficient * self.alpha * response_length / self.area
         if not np.isfinite(denominator) or denominator <= tolerance:
             raise ValueError(
                 f"network terminal {self.ID!r} has a singular or non-passive local update denominator"
@@ -480,8 +485,14 @@ class RationalNetworkTerminal:
             field,
             "xyz".index(self.polarisation),
             self.span,
+            getattr(self, "volume_edges", None),
+            getattr(self, "volume_weights", None),
         )
-        if self.span == 1:
+        if getattr(self, "volume_edges", None) is not None:
+            self.voltage[iteration + 1] = -self.dl / self.span * np.dot(
+                self.volume_weights, field[tuple(self.volume_edges.T)]
+            )
+        elif self.span == 1:
             self.voltage[iteration + 1] = -self.dl * field[self.xcoord, self.ycoord, self.zcoord]
         else:
             self.voltage[iteration + 1] = -self.dl * edge_view(field, self).sum() / self.span
@@ -577,6 +588,7 @@ def rational_network_host_arrays(terminals, grid) -> dict[str, np.ndarray]:
             state_imag[section] = np.imag(terminal.states)
         offset += pole_count
 
+    info, params = pack_volume_edges(terminals, info, params, stride=6)
     return {
         "info": info,
         "params": params,

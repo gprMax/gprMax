@@ -40,17 +40,21 @@ def _run(path, method, source, gpu=None, metal=None):
     else:
         # Keep a three-way PML corner and plenty of unprotected volume.
         region.add(g.PMLThickness(thickness_m=(0.002, 0.002, 0.002, 0, 0, 0)))
-        point = (0.01,) * 3
-        region.add(g.VoltageSource(point, "z", 200, "pulse", id="feed"))
+        support = dict(p1=(0.01,) * 3)
+        if source == "network":
+            # The three orthogonal loads share one physical gap.
+            region.add(g.Box(p1=(0.0085,) * 3, p2=(0.0115,) * 3, material_id="free_space", tag="gap"))
+            support = dict(gap="gap")
+        region.add(g.VoltageSource(**support, polarisation="z", resistance=200, waveform_id="pulse", id="feed"))
         outputs += ["ports/feed/Vtotal", "ports/feed/Itotal"]
         if source == "network":
-            region.add(g.VoltageSource(point, "y", 0, "pulse", id="hard"))
+            region.add(g.VoltageSource(None, "y", 0, "pulse", id="hard", gap="gap"))
             region.add(
                 g.RationalNetwork(
                     "circuit", conductance=0.004, capacitance=1e-14, poles=(-2e10,), residues=(2e7,)
                 )
             )
-            region.add(g.NetworkTerminal(point, "x", "circuit", "load"))
+            region.add(g.NetworkTerminal(None, "x", "circuit", "load", gap="gap"))
             region.add(g.NetworkExcitation("load", "pulse"))
             region.add(g.NetworkPort("load", spectrum_limit="nyquist"))
             outputs += ["ports/hard/Itotal", "ports/load/Vtotal", "ports/load/Inetwork"]

@@ -5,12 +5,10 @@ from dataclasses import dataclass
 import numpy as np
 
 from .geometry import (
-    control_points,
     jacobians,
     map_points,
     mass_matrices,
     quadrature,
-    reference_points,
 )
 
 
@@ -22,22 +20,6 @@ class _Gap:
     lift: np.ndarray
     bounds: np.ndarray
     metadata: dict
-
-
-def _tetrahedron(op, point):
-    if point.shape != (3,) or not np.all(np.isfinite(point)):
-        raise ValueError("DG lumped terminal needs a finite 3D position")
-    hull = control_points(op, slice(op.physical_count))
-    tol = 1e-8 * np.ptp(hull, axis=1)
-    candidates = np.flatnonzero(
-        np.all((point >= hull.min(axis=1) - tol) & (point <= hull.max(axis=1) + tol), axis=1)
-    )
-    bary = reference_points(op, candidates, point)
-    inside = np.all(bary >= -1e-8, axis=1)
-    if not inside.any():
-        raise ValueError("DG lumped terminal p1 is outside the mesh")
-    # Preserve the deepest interior hit, breaking ties by Gmsh element index.
-    return candidates[inside][[np.argmax(bary[inside].min(axis=1))]]
 
 
 def _group(op, name, planar):
@@ -73,25 +55,49 @@ def _centroid(op, cells, planar):
 
 def _segment(op, obj, planar, axis):
     from .current_loop import segment_weights
-    from .field_monitors import FieldLocator
     from .monitors2d import _point
 
     if planar and op.tm:
         raise ValueError("A TM voltage terminal uses a unit extrusion. Omit p2 or name a gap.")
-    ends = np.array([obj.point, obj.p2], dtype=float)
     if planar:
-        ends = np.array([_point(op, point) for point in ends])
+        ends = np.array([_point(op, point) for point in (obj.point, obj.p2)])
+    else:
+        from .feed import automatic_width, endpoints, moments, square_bounds
+
+        frequency = getattr(op.spec, "feed_frequency", None)
+        ends = endpoints(obj, axis, frequency)
     if not np.isfinite(ends).all():
         raise ValueError("DGTD terminal endpoints must be finite")
     delta = ends[1, axis] - ends[0, axis]
     # Integrate in canonical order so reversing the path negates the exact same row.
     a, b = ends if delta > 0 else ends[::-1]
-    locator = None if planar else FieldLocator(op)
-    ids, basis = segment_weights(op, locator, None, a, b, label="terminal segment", average=True)
+    if not planar:
+        key = tuple(a), tuple(b)
+        widths = getattr(op.spec, "terminal_columns", ())
+        width = next((w for low, high, w in widths if (low, high) == key), None)
+        if width is None:
+            if widths:
+                raise ValueError("DGTD feed endpoints changed after mesh preparation")
+            width = automatic_width(frequency) if frequency is not None else abs(delta) / 4
+        bounds = square_bounds(a, b, axis, width)
+        cells, integral = moments(op, bounds)
+        measure = -np.sign(delta) * integral / width**2
+        mass = mass_matrices(op, cells)
+        lift = np.linalg.solve(mass, measure[..., None])[..., 0]
+        metadata = dict(
+            Position=ends.mean(axis=0), P1=ends[0], P2=ends[1],
+            FeedModel="square", FeedWidth=width, FeedArea=width**2, FeedBounds=bounds,
+        )
+        if frequency is not None:
+            metadata["FeedFrequency"] = frequency
+        if obj.p2 is None:
+            metadata["Position"] = obj.point
+        return _Gap(cells, abs(delta), measure, lift, bounds, metadata)
+    ids, basis = segment_weights(op, None, None, a, b, label="terminal segment", average=True)
     cells, index = np.unique(ids.ravel(), return_inverse=True)
     measure = np.zeros((len(cells), op.n))
     np.add.at(measure, index, -delta * basis)
-    mass = op.mass[cells] if planar else mass_matrices(op, cells)
+    mass = op.mass[cells]
     lift = np.linalg.solve(mass, measure[..., None])[..., 0]
     metadata = dict(Position=ends.mean(axis=0), P1=ends[0], P2=ends[1])
     return _Gap(cells, abs(delta), measure, lift, ends, metadata)
@@ -102,15 +108,13 @@ def _resolve(op, obj, axis, planar):
 
     if obj.gap is not None:
         cells = _group(op, obj.gap, planar)
-    elif getattr(obj, "p2", None) is not None:
+    elif not planar or getattr(obj, "p2", None) is not None:
         return _segment(op, obj, planar, axis)
-    elif planar:
+    else:
         uv = _point(op, obj.point)[list(op.axes[:2])]
         cells, _ = op.locate(uv[None])
         if cells[0] < 0:
             raise ValueError("2D DGTD VoltageSource lies outside the meshed plane")
-    else:
-        cells = _tetrahedron(op, np.asarray(obj.point, dtype=float))
 
     geometry = getattr(op, "geometry_nodes", None)
     nodes = (op.xyz if geometry is None else geometry)[cells]
@@ -162,7 +166,9 @@ def _gap(op, obj):
 
 def terminal_bounds(op, obj):
     """Return the complete support for PML and radiation-surface checks."""
-    if getattr(obj, "gap", None) is None and getattr(obj, "p2", None) is None:
+    from gprMax.user_objects import cmds_multiuse as multi
+
+    if not isinstance(obj, (multi.VoltageSource, multi.TransmissionLine, multi.NetworkTerminal)):
         return (obj.point,)
     return _gap(op, obj).bounds
 
@@ -203,6 +209,8 @@ def _overlap(a, b, axis):
         return False
     transverse = np.arange(3) != axis
     tol = 64 * np.finfo(float).eps * max(abs(a.bounds).max(), abs(b.bounds).max())
+    if "FeedArea" in a.metadata and "FeedArea" in b.metadata:
+        return np.all(np.minimum(a.bounds[1], b.bounds[1]) - np.maximum(a.bounds[0], b.bounds[0]) > tol)
     if np.any(abs(a.bounds[0, transverse] - b.bounds[0, transverse]) > tol):
         return False
     x, y = a.bounds[:, axis], b.bounds[:, axis]
@@ -215,6 +223,11 @@ def validate_support(op, terminals):
 
     for (obj, constrained), (other, other_constrained) in combinations(terminals, 2):
         direction = obj.polarisation.lower()
+        if (obj.gap is None) != (other.gap is None):
+            auto, named = (obj, other) if obj.gap is None else (other, obj)
+            if not hasattr(op, "components"):
+                if np.intersect1d(_gap(op, auto).cells, _gap(op, named).cells).size:
+                    raise ValueError("An automatic DGTD feed overlaps a named gap. Use separate volumes.")
         if direction != other.polarisation.lower():
             continue
         a, b = _gap(op, obj), _gap(op, other)

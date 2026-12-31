@@ -123,6 +123,17 @@ def build(gmsh, bounds, solids, planes, outer, impedance_walls=(), step=None):
             delta = np.asarray(p["p2"]) - start
             if kind in ("Box", "Water"):
                 tag = occ.addBox(*np.minimum(start, start + delta), *np.abs(delta))
+            elif "axial_feed_sides" in p:
+                # For a uniform axial current, every lateral facet must have
+                # zero normal current, even after independent surface meshing.
+                n = p["axial_feed_sides"]
+                angle = 2 * np.pi * np.arange(n) / n
+                axis = np.argmax(abs(delta))
+                ring = np.tile(start, (n, 1))
+                ring[:, (axis + 1) % 3] += p["r"] * np.cos(angle)
+                ring[:, (axis + 2) % 3] += p["r"] * np.sin(angle)
+                cap = polygon(occ, ring)
+                tag = next(t for d, t in occ.extrude([(2, cap)], *delta) if d == 3)
             elif kind in ("Cylinder", "ThinWire"):
                 tag = occ.addCylinder(*start, *delta, p["r"] if kind == "Cylinder" else p["radius"])
             else:

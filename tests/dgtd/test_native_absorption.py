@@ -117,7 +117,9 @@ def test_planar_absorption_tag_per_unit_length(tmp_path, request, device, family
 
 def test_absorption_incident_power_and_mesh_mask(short_tet, tmp_path):
     scene = _scene(short_tet, density=False)
-    scene.add(g.VoltageSource(POINT, "z", 500.0, "pulse", id="port"))
+    scene.add(g.VoltageSource(
+        gap="free_space", polarisation="z", resistance=500.0, waveform_id="pulse", id="port"
+    ))
     scene.add(
         g.Radiometry(
             frequencies=[0.55e9, 4e9],

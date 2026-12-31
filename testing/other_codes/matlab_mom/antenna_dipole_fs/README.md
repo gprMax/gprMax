@@ -29,11 +29,10 @@ Iz = dx [Hx(i,j-1,k) - Hx(i,j,k)]
 ```
 
 This is the discrete line integral of the four circulating magnetic-field
-samples and includes the total current enclosed by the Yee dual face. Native
-`Ix`, `Iy`, and `Iz` receiver outputs are currently available with the CPU
-solver only. The comparison therefore saves the same four H samples at three
-receiver positions and reconstructs exactly this expression, allowing the
-identical method to run with CUDA, OpenCL, and Metal. The adjacent electric
+samples and includes the total current enclosed by the Yee dual face. The
+CPU, CUDA, OpenCL and Metal solvers can record `Ix`, `Iy` and `Iz` directly
+when requested. This comparison saves four H samples at three receiver
+positions to reconstruct the contour integral explicitly. The adjacent electric
 voltages are averaged onto the magnetic-field half-time step before taking
 `Zin = V / I`.
 
