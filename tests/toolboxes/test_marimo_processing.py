@@ -478,3 +478,18 @@ class TestSubtractTraces:
     def test_integer_input_does_not_truncate(self):
         result = subtract_traces(np.array([3, 3]), np.array([1, 2]))
         assert result == pytest.approx([2.0, 1.0])
+
+
+def test_gain_curve_rejects_non_positive_max_gain():
+    t = np.linspace(0.0, 3.0, 10)
+    with pytest.raises(ValueError, match="max_gain must be positive"):
+        gain_curve(t, "linear", factor=1.0, max_gain=0.0)
+    with pytest.raises(ValueError, match="max_gain must be positive"):
+        gain_curve(t, "linear", factor=1.0, max_gain=-5.0)
+
+
+def test_fft_spectrum_rejects_invalid_dt():
+    for waveform in (np.ones(16), np.zeros(16)):
+        for bad_dt in (0.0, -1e-12, np.nan, np.inf):
+            with pytest.raises(ValueError, match="dt must be finite and greater than zero"):
+                fft_spectrum(waveform, dt=bad_dt)

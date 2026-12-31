@@ -115,7 +115,10 @@ def gain_curve(
     curve = np.clip(curve, 0.0, None)
 
     if max_gain is not None:
-        curve = np.minimum(curve, float(max_gain))
+        max_gain_val = float(max_gain)
+        if max_gain_val <= 0:
+            raise ValueError(f"max_gain must be positive, got {max_gain_val}")
+        curve = np.minimum(curve, max_gain_val)
 
     return curve
 
@@ -304,6 +307,10 @@ def fft_spectrum(
         raise ValueError(f"waveform must be 1D, got shape {arr.shape}")
     if arr.size == 0:
         raise ValueError("waveform is empty")
+
+    dt = float(dt)
+    if not np.isfinite(dt) or dt <= 0:
+        raise ValueError("dt must be finite and greater than zero")
 
     from gprMax.utilities.utilities import fft_power
 

@@ -197,3 +197,10 @@ class TestPermittivityFromApex:
     def test_bad_depth_rejected(self):
         with pytest.raises(ValueError, match="depth must be positive"):
             permittivity_from_apex(2.2, 0.0, OFFSET, RADIUS, DELAY)
+
+    def test_permittivity_from_apex_rejects_invalid_radius(self):
+        with pytest.raises(ValueError, match="radius cannot be negative"):
+            permittivity_from_apex(t_apex_ns=2.0, depth=0.1, radius=-0.01)
+
+        with pytest.raises(ValueError, match="reaches the surface"):
+            permittivity_from_apex(t_apex_ns=2.0, depth=0.1, radius=0.1)
