@@ -33,6 +33,7 @@ from .dgtd.user_objects import (
     DGTDHPRefinement,
     DGTDMesh,
     DGTDMeshRefinement,
+    DGTDSheetGap,
     DGTDSolver,
     GmshGeometry,
     STEPGeometry,

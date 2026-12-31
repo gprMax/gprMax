@@ -175,7 +175,7 @@ def test_planar_transient_superposition(tmp_path, mixed_cuda, request):
 
 
 def test_antenna_power_only_counts_driven_physical_channels(tmp_path):
-    from gprMax.dgtd.native_ntff import _port_power
+    from gprMax.dgtd.antenna_power import port_metrics
 
     with h5py.File(tmp_path / "power.h5", "w") as h5:
         port = h5.create_group("eigenmode_ports/port1")
@@ -190,12 +190,12 @@ def test_antenna_power_only_counts_driven_physical_channels(tmp_path):
         port["coefficient_valid"] = port["incident_valid"] = np.ones((2, 3), bool)
         association = g.NTFFAntennaPorts(transform_id="test", port_ids=("port1",))
         bins = np.nextafter(port["frequency"][:], np.inf)
-        inc, accepted, valid = _port_power(h5, association, bins)
-        np.testing.assert_array_equal(valid, [True, True, False])
-        np.testing.assert_allclose(inc[:2], 1)
-        np.testing.assert_allclose(accepted[:2], [1, 1.25])
+        power = port_metrics(h5, association, bins)
+        np.testing.assert_array_equal(power.realized_gain_valid, [True, True, False])
+        np.testing.assert_allclose(power.incident_power[:2], 1)
+        np.testing.assert_allclose(power.accepted_power[:2], [1, 1.25])
         with pytest.raises(ValueError, match="modal band"):
-            _port_power(h5, association, [1.01e9])
+            port_metrics(h5, association, [1.01e9])
 
 
 @pytest.mark.parametrize("anchors", ["auto", (9.5e9,)])

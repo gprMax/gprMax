@@ -39,6 +39,28 @@ _PRESETS = {
 
 
 @dataclass(frozen=True)
+class DGTDSheetGap:
+    """A fitted rectangular current sheet between opposite contact edges.
+
+    p1 and p2 are diagonal corners in metres. Supply tag as the terminal gap
+    and select the in-plane current direction with polarisation.
+    """
+
+    p1: tuple
+    p2: tuple
+    tag: str
+
+    def __post_init__(self):
+        ends = np.asarray([self.p1, self.p2], dtype=float)
+        if ends.shape != (2, 3) or not np.isfinite(ends).all() or np.count_nonzero(ends[1] != ends[0]) != 2:
+            raise ValueError("A DGTD sheet gap needs two finite corners of an axis-aligned rectangle")
+        if not isinstance(self.tag, str) or not self.tag.strip() or "\0" in self.tag:
+            raise ValueError("Use a nonempty sheet gap tag")
+        object.__setattr__(self, "p1", tuple(ends.min(axis=0)))
+        object.__setattr__(self, "p2", tuple(ends.max(axis=0)))
+
+
+@dataclass(frozen=True)
 class GmshGeometry:
     """A named Gmsh CAD model (.geo) or an already meshed model (.msh).
 
@@ -75,8 +97,8 @@ class DGTDMesh:
     the shortest 1/e amplitude decay length in the sampled material band.
     terrain_intervals fixes the number of roughness intervals along each
     active direction. The moisture field uses twice as many intervals.
-    feed_refinement enables a bounded local sizing trial for standalone
-    LTS-AB3 on native tetrahedral volume feeds.
+    feed_refinement grades native meshes near lines and sheet rims. Standalone
+    LTS-AB3 can also try a local refinement near lines and tagged volume gaps.
     """
 
     preset: str | None = "normal"
@@ -543,6 +565,7 @@ class _Region:
         self.geometry = None
         self.step_instances = []
         self.solids = []
+        self.sheet_gaps = {}
         self.mesh = DGTDMesh()
         self.solver = DGTDSolver()
         self.children = []
@@ -561,6 +584,11 @@ class _Region:
         from .virtual_guide import reject_legacy_guide
 
         reject_legacy_guide(obj)
+        if isinstance(obj, DGTDSheetGap):
+            if obj.tag in self.sheet_gaps:
+                raise ValueError(f"Duplicate sheet gap {obj.tag!r}")
+            self.sheet_gaps[obj.tag] = (obj.p1, obj.p2)
+            return
         if isinstance(obj, STEPGeometry) and isinstance(self.geometry, STEPGeometry):
             if obj == self.geometry or obj in self.step_instances:
                 raise ValueError("Duplicate STEPGeometry placement")
@@ -767,10 +795,24 @@ class _Region:
             )
         from .pml_profiles import embed_slabs
 
+        if self.sheet_gaps:
+            if plane is not None:
+                raise ValueError("A sheet gap requires a 3D DGTD region")
+            names = set(geo.materials if geo else tags)
+            names.update(solid.get("material_id") for _, solid in solids if isinstance(solid.get("material_id"), str))
+            names.update(("free_space", "pec", "pmc"))
+            for tag, rectangle in self.sheet_gaps.items():
+                if tag in names:
+                    raise ValueError(f"Sheet gap {tag!r} conflicts with a volume group")
+                if cad is not None:
+                    if rectangle in seen:
+                        raise ValueError(f"Sheet gap {tag!r} coincides with another fitted surface")
+                    cad["planes"].append(rectangle)
+                    seen.add(rectangle)
         terminal_columns = ()
         feed_frequency = None
         if plane is None:
-            from .feed import columns, partition
+            from .feed import columns
 
             terminals = (multi.VoltageSource, multi.TransmissionLine, multi.NetworkTerminal)
             automatic = [o for o in port_objects if isinstance(o, terminals) and o.gap is None]
@@ -784,8 +826,7 @@ class _Region:
                         o for o in (*objects, *self.children)
                         if isinstance(o, (multi.Waveform, multi.EigenmodeBand))
                     )
-                    terminal_columns = columns(cad, automatic, feed_frequency)
-                partition(cad, terminal_columns)
+                    terminal_columns = columns(cad, automatic, feed_frequency, self.sheet_gaps.values())
         embed_slabs(port_objects, cad, plane)
         if step is not None:
             step.configure(cad, plane, self.step_instances)
@@ -848,7 +889,9 @@ class _Region:
             bounds=bounds,
             mode=plane,
             virtual_lines=virtual,
+            grade_feeds=self.mesh.feed_refinement,
             terminal_columns=terminal_columns,
+            terminal_sheets=dict(self.sheet_gaps),
             feed_frequency=feed_frequency,
             precision=self.solver.precision,
             hp_refinement=self.solver.hp_refinement,

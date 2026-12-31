@@ -34,3 +34,23 @@ Keep `_shared/` and the neighbouring example folders together. They provide
 the common run, plotting and analytical routines. Put large HDF5 outputs in
 a separate run directory. The full validation studies are in
 `testing/dgtd` in the source checkout.
+
+## Radiating dipole
+
+Compare [a regularized line and a meshed cylinder](dipole/README.md) on
+the same 50 mm PEC dipole. The example includes the complex impedance and
+reflection spectra, a plotting script and a mesh study.
+
+## Lumped ports
+
+Run [lumped_ports.py](lumped_ports.py) with one geometry (`point`, `line`,
+`sheet`, `cylinder` or `box`) and one circuit (`voltage`, `tl` or `network`).
+These two runs drive the same contacts with equivalent 50 Ω sources.
+
+```console
+python -m examples.dgtd.lumped_ports line voltage
+python -m examples.dgtd.lumped_ports line tl
+```
+
+The [lumped-port guide](https://docs.gprmax.com/en/latest/DGTD.html#dgtd-lumped-examples)
+explains the geometry, voltage scaling and current directions.

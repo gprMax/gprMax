@@ -74,10 +74,10 @@ def main(argv=None):
         help="Farfield angular spacing in degrees",
     )
     feeds = parser.add_argument_group(
-        "Vacuum volume feeds",
-        "For line terminals, square width starts at sqrt(pi)*c/(100*fmax) in SI units, "
-        "limited by rectangular PEC contacts and parallel terminal spacing. "
-        "Face ports keep their CST width and are extruded normal to the face. "
+        "DGTD line, sheet and volume feeds",
+        "For line terminals, radius starts at c/(100*fmax) in SI units, "
+        "limited by PEC contact size and parallel terminal spacing. "
+        "Face ports use fitted sheets of the picked width. Supply a thickness for a volume. "
         "Override one dimension per terminal in mm. Loads are numbered from 1 in history order.",
     )
     feeds.add_argument(
@@ -92,13 +92,13 @@ def main(argv=None):
         action="append",
         default=[],
         metavar=("PORT", "SIZE"),
-        help="Total thickness in mm of the DGTD feed centred on a CST discrete face port",
+        help="Extrude a CST face port into a volume of this total thickness in mm (default: fitted sheet)",
     )
     for kind, number, help_text in (
         ("feed", "PORT", "Discrete line port"),
         ("load", "LOAD", "Lumped element"),
     ):
-        for dimension, shape in (("width", "square"), ("radius", "cylinder")):
+        for dimension, shape in (("width", "square"), ("radius", "line"), ("cylinder-radius", "volume")):
             feeds.add_argument(
                 f"--{kind}-{dimension}-mm",
                 type=float,
@@ -129,6 +129,8 @@ def main(argv=None):
     feed_options = dict(
         feed_widths=dimensions(args.feed_width_mm),
         feed_radii=dimensions(args.feed_radius_mm),
+        feed_cylinder_radii=dimensions(args.feed_cylinder_radius_mm),
+        load_cylinder_radii=dimensions(args.load_cylinder_radius_mm),
         face_thicknesses=dimensions(args.face_thickness_mm),
         load_radii=dimensions(args.load_radius_mm),
         load_widths=dimensions(args.load_width_mm),

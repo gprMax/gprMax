@@ -1,4 +1,4 @@
-"""One bounded, geometry-only sizing trial around native volume terminals."""
+"""One bounded, geometry-only sizing trial around native DGTD line and volume terminals."""
 
 import logging
 from copy import copy
@@ -8,7 +8,7 @@ import numpy as np
 from gprMax.user_objects import cmds_multiuse as multi
 
 from .geometry import mass_matrices
-from .terminal import terminal_bounds, terminal_rows
+from .terminal import terminal_metadata, terminal_rows
 
 logger = logging.getLogger(__name__)
 
@@ -40,9 +40,9 @@ def _measure(plan, feeds, limit):
     areas, ratios, targets = [], [], []
     for obj in feeds:
         cells, length = terminal_rows(op, obj)[:2]
-        # An automatic square may intersect only part of a tetrahedron.
+        # Resolve the projected current on its numerical support.
         if obj.gap is None:
-            area = np.prod(np.ptp(terminal_bounds(op, obj), axis=0)) / length
+            area = np.pi * terminal_metadata(op, obj)["FeedSupportRadius"]**2
         else:
             area = mass_matrices(op, cells).sum() / length
         radius = np.sqrt(area / np.pi)

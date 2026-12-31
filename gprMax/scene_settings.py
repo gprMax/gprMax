@@ -106,19 +106,20 @@ def _default_formulation(scene, report, dg):
     return prepared
 
 
-def _feed_warning(obj, prefix, *, planar):
+def _feed_warning(obj, prefix, *, planar, radius=None):
     owner = f"DGTD subgrid {prefix.removesuffix('.')!r}" if prefix else "standalone DGTD"
     if not planar:
         reason = (
             "a one-point feed centred at p1 with length 1/10 of the free-space wavelength "
-            "at the design frequency and an automatic square cross section"
-            if obj.p2 is None else "a two-point feed with an automatic square cross section"
+            "at the design frequency"
+            if obj.p2 is None else "a two-point feed"
         )
         return (
-            f"In {owner}, {type(obj).__name__} at p1={obj.point} uses {reason}. "
-            "The input impedance depends on the feed dimensions. "
-            "For a physical feed gap, a volume feed specified with gap and polarisation "
-            "is usually preferable."
+            f"In {owner}, {type(obj).__name__} at p1={obj.point} uses {reason} "
+            f"with a circular cross section. Line-port regularization uses radius = {radius:.9g} m"
+            f"{' (automatic)' if obj.radius == 'auto' else ''}. "
+            "The input impedance depends on the radius. For more accurate results, "
+            "consider a volume feed matching the physical feed gap using gap and polarisation."
         )
     reason = (
         "a one-point feed whose size depends on the containing triangle"
@@ -151,9 +152,15 @@ def _feed_step_warning(region, prefix):
     )
 
 
-def _note_options(report, objects, region, spacing=None, prefix="", *, axis=None, dt=None):
+def _has_lines(objects):
+    return any(isinstance(o, (multi.VoltageSource, multi.TransmissionLine, multi.NetworkTerminal))
+               and o.gap is None for o in objects)
+
+
+def _note_options(report, objects, region, spacing=None, prefix="", *, axis=None, dt=None, spec=None):
     dg = region is not None
     arrays = 0
+    lines = iter(spec.terminal_columns if spec is not None else ())
     terminals = (multi.VoltageSource, multi.TransmissionLine, multi.NetworkTerminal)
     step_warning = _feed_step_warning(region, prefix) if dg and axis is None else ""
     for obj in objects:
@@ -247,10 +254,15 @@ def _note_options(report, objects, region, spacing=None, prefix="", *, axis=None
                 lengths = loop_size(obj, fields, reference_spacing=spacing)
                 if lengths is not None and obj.current_loop is None:
                     report.record(prefix + "Rx.current_loop", f"{spacing} m, Yee edge centred", automatic=True)
+        if isinstance(obj, terminals) and obj.radius != "auto" and (not dg or axis is not None):
+            raise ValueError("An explicit terminal radius is only supported by 3D DGTD.")
         if not dg:
             continue
         if isinstance(obj, terminals):
-            messages = [] if obj.gap is not None else [_feed_warning(obj, prefix, planar=axis is not None)]
+            messages = []
+            if obj.gap is None:
+                radius = next(lines)[2] if axis is None else None
+                messages.append(_feed_warning(obj, prefix, planar=axis is not None, radius=radius))
             if step_warning:
                 messages.append(step_warning)
                 step_warning = ""  # Once per region, even in a multiport network.
@@ -564,16 +576,17 @@ def _resolve_dg(scene, report, device, preview):
             report.ignore("Discretisation for mesh sizing only (retained for physical conversions)")
     _note_geometry(report, ((type(o).__name__, o.kwargs) for o in scene.geometry_objects))
     _note_geometry(report, region.solids)
-    _note_options(report, objects, region, spacing, axis=axis)
-    _note_boundaries(report, objects, True, axis, implicit_pml, spacing)
-    _note_mesh(report, region, (*scene.grid_objects, *scene.output_objects),
-               explicit_mesh=explicit_mesh, device=device)
-    if preview:
-        region.make_spec(
+    spec = None
+    if preview or (axis is None and _has_lines(objects)):
+        spec = region.make_spec(
             (*scene.grid_objects, *scene.output_objects),
             scene_geometry=scene.geometry_objects,
             mode=requested,
         )
+    _note_options(report, objects, region, spacing, axis=axis, spec=spec)
+    _note_boundaries(report, objects, True, axis, implicit_pml, spacing)
+    _note_mesh(report, region, (*scene.grid_objects, *scene.output_objects),
+               explicit_mesh=explicit_mesh, device=device)
     return scene
 
 
@@ -667,11 +680,12 @@ def _resolve_yee(scene, report, device, preview):
     for region, objects in region_inputs(scene):
         prefix = f"{region.id}."
         _note_geometry(report, region.solids, prefix)
-        _note_options(report, region.children, region, prefix=prefix, axis=axis)
+        spec = None
+        if preview or (axis is None and _has_lines(region.children)):
+            spec = region.make_spec(objects, host_mode=effective)
+        _note_options(report, region.children, region, prefix=prefix, axis=axis, spec=spec)
         _note_mesh(report, region, objects, explicit_mesh="mesh" in region._declarations,
                    prefix=prefix, device=device)
-        if preview:
-            region.make_spec(objects, host_mode=effective)
     return scene
 
 

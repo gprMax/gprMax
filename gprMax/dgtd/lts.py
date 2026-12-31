@@ -30,13 +30,20 @@ def terminal_rates(op, children):
 
     from .native_networks import network_models, network_modes
     from .native_ports import _terminal_rows
+    from .terminal import terminal_correction
 
     rate = np.zeros(op.k)
     models = network_models(obj for obj in children if isinstance(obj, multi.RationalNetwork))
     for obj in children:
-        if isinstance(obj, (multi.VoltageSource, multi.TransmissionLine)) and obj.resistance > 0:
-            elements, _, _, _, beta = _terminal_rows(op, obj)
-            rate[elements] += beta / obj.resistance
+        if isinstance(obj, (multi.VoltageSource, multi.TransmissionLine)):
+            correction = terminal_correction(op, obj)
+            if correction or obj.resistance > 0:
+                elements, _, _, _, beta = _terminal_rows(op, obj)
+                if correction:
+                    model, _ = correction.combine(obj.resistance)
+                    rate[elements] += np.max(np.abs(network_modes(model, beta)))
+                else:
+                    rate[elements] += beta / obj.resistance
         elif isinstance(obj, multi.MagneticFrillSource):
             from .frill import aperture
 
@@ -46,7 +53,11 @@ def terminal_rates(op, children):
             if obj.network_id not in models:
                 raise ValueError(f"Unknown DGTD rational network {obj.network_id!r}")
             elements, _, _, _, beta = _terminal_rows(op, obj)
-            rate[elements] += np.max(np.abs(network_modes(models[obj.network_id], beta)))
+            model = models[obj.network_id]
+            correction = terminal_correction(op, obj)
+            if correction:
+                model, _ = correction.combine(model)
+            rate[elements] += np.max(np.abs(network_modes(model, beta)))
     if not np.isfinite(rate).all():
         raise ValueError("Nonfinite DGTD terminal or network response rate")
     return rate

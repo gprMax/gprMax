@@ -140,7 +140,7 @@ What the importer accepts
      - No mixed modal and discrete S-matrix, reference-plane offset, custom
        polarisation adjustment, current port, arbitrary circuit or automatic
        de-embedding. See :ref:`cst-volume-feeds` for the face geometry
-       requirements and the finite-volume approximation.
+       requirements and the optional volume approximation.
    * - Monitors
      - In-band **frequency** monitors for E, H and farfield. Use a stored
        linear plane wave for scattering.
@@ -202,8 +202,9 @@ Discrete ports and lumped loads
 
 The two endpoints of a zero-radius CST discrete edge port or lumped element
 specify its length, axis and reference direction. They must be distinct,
-explicitly positioned and aligned with x, y or z. DGTD centres a tagged
-vacuum volume on each segment. The end faces pass through the endpoints.
+explicitly positioned and aligned with x, y or z. DGTD imports the directed
+segment as a :ref:`finite-radius line <dgtd-line-theory>` by default.
+You can instead request a tagged box or cylinder spanning the gap.
 The copied CST history retains the original terminals.
 
 **CST edge and face ports.** In CST Studio Suite 2024 SP5, choosing
@@ -236,81 +237,69 @@ projected faces and picks that require CAD topology lookup are
 unsupported. Check the saved history if the GUI uses a different
 selection command.
 
-DGTD keeps the picked width, the terminal separation and the current
-direction. It extrudes the sheet equally on both sides along its
-normal. The default total thickness is one quarter of the smaller
-of the picked width and the automatic square width defined below.
-A narrower rectangular PEC contact can further limit that thickness.
-For the example the current flows along z and the width lies along x.
-The feed extends 0.2214 mm on either side of the sheet along y.
+By default DGTD fits a :ref:`zero-thickness sheet <dgtd-args-sheet>`
+to the picked face. It preserves the terminal direction, separation,
+width and reference resistance. In this example the current flows
+along z and spreads uniformly over the picked width along x. The
+sheet stays at :math:`y=0`. DGTD uses the :ref:`electric flux trace
+<dgtd-sheet-theory>` for voltage and includes the magnetic jump in
+the circuit feedback. Check mesh sensitivity around the sheet edges.
 
 .. code-block:: console
 
    python -m gprMax.toolboxes.cst dipoleFace.cst --inspect
-   python -m gprMax.toolboxes.cst dipoleFace.cst --output face.cst --face-thickness-mm 1 0.4
+   python -m gprMax.toolboxes.cst dipoleFace.cst --output sheet.cst
+   python -m gprMax.toolboxes.cst dipoleFace.cst --output volume.cst --face-thickness-mm 1 0.4
 
-In Python use ``face_thicknesses={1: 0.0004}`` for the same 0.4 mm
-total thickness. A face fixes the width, so the edge-port width and
-radius switches do not apply. The report records ``face_axis`` for the
-picked width, ``normal_axis`` for the extrusion, ``axis`` for the
-current and ``thickness`` in metres.
+The last command requests a rectangular volume with a total thickness
+of 0.4 mm, extending 0.2 mm on either side of the original face.
+In Python use ``face_thicknesses={1: 0.0004}``. This changes the
+current distribution and can change the impedance. Width and radius
+switches apply only to edge ports. The report records ``shape="sheet"``
+and ``sheet_area_m2`` for the default, or ``shape="rectangle"`` and
+the requested thickness for an extrusion. In both cases ``face_axis``
+is the width direction, ``normal_axis`` the normal and ``axis`` the
+current direction. The original CST solver retains its own port model.
 
-Thickness is a modelling choice. CST calculates the field over a sheet.
-DGTD distributes the terminal current throughout a rectangular volume.
-Changing its thickness can change the reactance. Check sensitivity to
-thickness at fixed width and repeat the mesh study at fixed dimensions.
-For a physical connector, model its conductors and dielectric explicitly
-and excite a waveguide port on a suitable cross section.
+**Edge ports and lumped elements.** By default, DGTD keeps the
+two endpoints and regularizes the current using a disk of radius
+:math:`a`. The initial radius is :math:`c_0/(100 f_{\max})`. The
+solver limits the automatic radius to one quarter of the available
+radial clearance. For example, a centred feed between two 4 mm square
+PEC faces at a 3 GHz band limit starts at 0.9993 mm and uses 0.5 mm.
+The circular support can extend beyond that radius. The solver warns
+with the actual radius. The current projection creates no CAD solid.
+This radius is independent of the virtual correction on a CST edge.
 
-**Automatic square feeds for edge ports and loads.** No sizing options are required. The toolbox
-uses the upper edge :math:`f_{\max}` of the saved band to calculate the
-initial side length of each square cross section,
-
-.. math::
-
-   w_0 = \sqrt{\pi}\,\frac{c_0}{100 f_{\max}}.
-
-This gives the same area as a circle of radius :math:`c_0/(100 f_{\max})`
-in vacuum. Linear tetrahedra represent the flat sides exactly. For a
-2–3 GHz project the initial width is 1.77123 mm and the area is 3.13725 mm².
-The toolbox reduces automatic widths to fit the geometry.
-
-* For an endpoint on a rectangular PEC brick face, the width is limited
-  to twice the distance from the endpoint to the nearest edge of the face.
-* For parallel terminals that overlap along their axis, let :math:`d`
-  be the larger of their two transverse coordinate separations. Two
-  automatic squares are each limited to width :math:`d`. For example, a
-  port and shunt 1 mm apart along x have 1 mm square cross sections that
-  share a side. If one terminal has an explicit width or diameter
-  :math:`D`, the other is limited to :math:`2d-D`.
-
-The resulting width stays fixed across DFT bins, excitation columns and
-mesh refinement. Changing the upper band edge can change the estimate.
-The cross section affects input impedance. Use measured dimensions when
-available and specify a fixed size when comparing different bands.
+Choose a single setting per terminal. Here port 1 is converted four
+ways. Each option leaves the CST geometry in the output copy intact.
 
 .. code-block:: console
 
    python -m gprMax.toolboxes.cst dipole.cst --inspect
    python -m gprMax.toolboxes.cst dipole.cst --output automatic.cst
-   python -m gprMax.toolboxes.cst dipole.cst --output round.cst --feed-radius-mm 1 1.5
-   python -m gprMax.toolboxes.cst dipole.cst --output square.cst --feed-width-mm 1 2.65
+   python -m gprMax.toolboxes.cst dipole.cst --output line.cst --feed-radius-mm 1 0.5
+   python -m gprMax.toolboxes.cst dipole.cst --output cylinder.cst --feed-cylinder-radius-mm 1 0.5
+   python -m gprMax.toolboxes.cst dipole.cst --output square.cst --feed-width-mm 1 0.886226925
    python -m gprMax.toolboxes.cst shunt.cst --output loaded.cst --feed-width-mm 1 0.8 --load-width-mm 1 0.8
 
-Repeat a switch for each port or load that needs an override. Width
-means the side of a square block. Radius means the distance to the
-cylinder rim. Use only one shape per terminal. Port numbers are CST
-numbers. Lumped elements are numbered from one in history order.
-Use ``--load-radius-mm 1 0.4`` for a round first load with a 0.4 mm radius.
+``--feed-radius-mm`` sets the physical line radius. For a fitted volume
+use ``--feed-cylinder-radius-mm`` for a cylinder or ``--feed-width-mm``
+for a square block. The examples above give the same nominal area.
+For the corresponding load options replace ``feed`` by ``load``.
+Ports use their CST numbers. Loads are numbered from one in history
+order. See the :ref:`lumped-port examples <dgtd-lumped-examples>`
+to compare lines, sheets, cylinders and blocks.
 
 Check ``volume_feeds`` in the inspection output or ``volume_feeds.json``
-in each run folder. For an automatic square, ``initial_width_m`` gives
-the estimate, ``width`` gives the actual side length in metres and
-``limited_by`` identifies any restriction. For round feeds ``radius``
-is in metres. The ``nominal_area_m2`` and ``mesh_area_m2`` values agree for
-square feeds. Round feeds use an inscribed polygon. Start and end
-coordinates follow the CST direction. Axis indices 0, 1 and 2 mean x, y
-and z.
+in each run folder. For ``shape="line"``, ``initial_radius_m`` gives
+the automatic starting value, ``radius`` the selected radius and
+``support`` the planned projection radius. The final support and
+correction are recorded on the HDF5 terminal. ``limited_by`` describes
+any restriction. Lines have a ``nominal_area_m2`` and no meshed area.
+For a volume compare ``mesh_area_m2`` with the nominal area, particularly
+for an inscribed polygon on a cylinder. Start and end coordinates follow
+the CST direction. Axis indices 0, 1 and 2 mean x, y and z.
 
 Use a full model with no symmetry. Check that the entire cross section
 fits the contact faces, especially for round conductors and explicit
@@ -324,11 +313,11 @@ Read :ref:`dgtd-feed-physics` for the field and current equations and
 For a square with the same nominal area as a circle, use width
 :math:`\sqrt{\pi}a`. For the exact area of the polygonal mesh use
 :math:`\sqrt{A_n}` from the comparison. Hold that width fixed during
-refinement. See :doc:`DGTD_feed_resolution` for the time-step limits
+refinement. See :ref:`dgtd-feed-resolution` for the time-step limits
 and the role of the first layer of elements around a feed.
 
 Use :download:`the dipole history <../../testing/other_codes/cst/dgtd/dipole.txt>`
-to reproduce the first four commands. The shunt command requires a
+to reproduce the first five commands. The shunt command requires a
 separate model with one lumped element.
 
 * A discrete S-parameter port connects to a matched DGTD transmission line
@@ -401,8 +390,9 @@ DGTD time and mesh controls
 
 Python lengths and times are metres and seconds. Drive tuples give
 amplitude, phase in degrees and delay in seconds. Use ``feed_widths={1: 0.004}``
-for a square feed or ``feed_radii={1: 0.0015}`` for a round feed. Set
-``load_widths={1: 0.0008}`` or ``load_radii={1: 0.0004}`` to override the
+for a square feed, ``feed_radii={1: 0.0005}`` for a regularized line
+or ``feed_cylinder_radii={1: 0.0005}`` for a fitted cylinder. Set
+``load_widths``, ``load_radii`` or ``load_cylinder_radii`` to override the
 first lumped element. ``build_scene`` prepares one transient and
 ``run_project`` orchestrates the sweep and publication.
 
@@ -414,13 +404,15 @@ and reductions. Use ``--order``, ``--max-size-mm`` and ``--pml-mm`` to study spa
 For curved boundaries, ``--curvature-points`` sets the target number of
 mesh edges per circle while keeping the viewer geometry linear.
 
-By default, DGTD checks the first layer of elements around volume feeds
+By default, DGTD checks the first layer of elements around line supports and volume feeds
 and can try one finer mesh within a work budget. This preserves the
 physical feed dimensions. Check ``feed_refinement`` in ``convergence.json``
 or ``/dgtd/feed_refinement`` in ``simulation.h5`` for the decision and
 reason. The trial applies to models without waveguide ports or separate
 adaptation pilots. Use ``--fixed-feed-mesh`` or ``feed_refinement=False`` to
-skip it when reproducing a fixed mesh study.
+skip it when reproducing a fixed mesh study. The same option disables
+initial grading around lines and fitted sheet edges. A fitted sheet
+keeps its picked geometry on every mesh.
 
 ``--refinements 1`` or ``2`` requests local adaptation pilots. A proposal
 can be rejected on cost or quality grounds. ``--compare-refinements``

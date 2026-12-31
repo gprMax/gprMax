@@ -741,6 +741,25 @@ The identity concerns a single material update. A stability analysis
 of the full algorithm must also account for the exterior Yee recurrence,
 subcycling and the interface exchange.
 
+Fitted sheet terminals
+=======================
+
+The :ref:`sheet-port jump <dgtd-sheet-theory>` uses the central flux
+inside a 3D subgrid. Each trace supplies half of the tangential electric
+field. For sheet width :math:`w`, direction :math:`\mathbf t` and
+rectangle :math:`A`, the voltage is
+
+.. math::
+
+   V=-\frac{1}{2w}\int_A \mathbf t\cdot
+      (\mathbf E^-+\mathbf E^+)\,dA.
+
+The electric mass dual injects the same half weight on each side.
+Consequently the work of the sheet is :math:`VI` for current into the
+field. The Verlet circuit uses this average in its midpoint solve.
+Both neighbours of every sheet triangle advance on the fine clock.
+The exported ``FeedFluxResistance`` is zero.
+
 Terminals in a dispersive volume
 ================================
 
@@ -784,6 +803,27 @@ Here :math:`\bar S` is the average of the two generator samples.
 Use the solved :math:`\bar V=V^n+w(F-BI)` to advance
 :math:`x_j^{n+1}=2\bar x_j-x_j^n`. Reported currents use the
 instantaneous gap equations at the host sample times.
+
+Finite-radius lines at the midpoint
+------------------------------------
+
+A point or endpoint pair uses the same :ref:`radial projection
+<dgtd-line-theory>` as standalone DGTD. Both ``verlet`` and
+``lts-verlet`` apply the projection and its reciprocal lift on the
+patch clock. The Yee exchange uses the fields on the patch boundary.
+The numerical support of the line must fit entirely inside that patch.
+
+For a compensated line, :math:`P` samples the field over the smooth
+support. With load admittance :math:`Y_L` and series correction
+:math:`Z_c`, insert the poles and residues of
+:math:`Y_L/(1+Z_cY_L)` into the midpoint equations above. For a source
+of resistance :math:`R` use :math:`1/(R+Z_c)`, including :math:`R=0`
+for a continuously driven ideal source. The circuit and fields advance
+together. At a host sample, the physical terminal voltage is
+:math:`S+RI` for current directed into the load. The exported source
+current ``Itotal`` points in the opposite direction. A network uses the
+load-voltage observation derived in :ref:`dgtd-line-theory`. A directly
+projected disk or a named volume uses the original midpoint equations.
 
 Impedance walls
 ================

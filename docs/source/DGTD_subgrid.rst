@@ -5,7 +5,7 @@ Using a DGTD subgrid
 Choose a subgrid when a local feature needs a fitted mesh and most
 of the domain can stay Cartesian. The first example measures how much
 a fitted subgrid reduces the error in a buried-target echo and how much
-CPU time it costs. To adapt an existing model, see :doc:`DGTD_migration` and
+CPU time it costs. To adapt an existing model, see :ref:`dgtd-migration` and
 the :ref:`command table <solver-commands>`.
 
 The Yee grid surrounds a rectangular subgrid of triangles in 2D or
@@ -24,7 +24,7 @@ Worked examples include a :ref:`buried pipe survey <dgtd-subgrid-pipe>`,
 a :ref:`horn antenna <dgtd-subgrid-horn>` and a :ref:`plane-wave
 scattering calculation <dgtd-subgrid-plane-wave>`.
 See the :ref:`SubGridDGTD arguments <dgtd-args-subgrid>` in
-:doc:`DGTD_API_reference` for subgrid settings and
+:ref:`dgtd-api-reference` for subgrid settings and
 :doc:`DGTD_subgrid_theory` for the field exchange and energy balance.
 
 .. contents:: On this page
@@ -511,15 +511,46 @@ feed. Use the global coordinates of a point inside that material.
    region.add(g.VoltageSource(p1=feed_point, polarisation="z",
                               resistance=500, waveform_id="pulse", id="feed"))
 
+For a rectangular current sheet add :ref:`DGTDSheetGap <dgtd-args-sheet>`
+to the subgrid, then specify its name in ``gap`` with an in-plane
+``polarisation``. Keep both sides inside the DGTD region, away from
+the coupling interface. Subgrids use the central electric trace.
+See :ref:`dgtd-sheet-theory` for the voltage and current convention.
+
 See :ref:`dgtd-voltage-feed` for the voltage and current conventions.
-The 500 Ω source uses a square column centred on ``feed_point``.
+The 500 Ω source uses a finite-radius line centred on ``feed_point``.
 Its length is 1/10 of the free-space wavelength at the design frequency.
-With ``p1`` and ``p2``, their separation gives the length. The same rules
-apply to transmission lines and network terminals. The complete volume
-must fit inside the patch. A named physical ``gap`` is usually preferable
-for antenna impedance. See :ref:`dgtd-terminal-geometry` for dimensions and
-sign conventions. The coupled mesh pilot reuses the same column. Read
-the terminal voltage from ``/dgtd/ports/feed/Vtotal``.
+With ``p1`` and ``p2`` their separation gives the length. Voltage sources,
+transmission lines and network terminals take ``radius="auto"`` by default
+or a positive radius in metres. The warning gives the resolved radius.
+Keep the complete numerical support inside the patch. The coupled mesh
+pilot preserves the physical dimensions. Use a named volume ``gap`` with
+``polarisation`` for higher accuracy.
+
+Read the terminal voltage from ``/dgtd/ports/feed/Vtotal``. The terminal
+attributes ``FeedRadius``, ``FeedSupportRadius`` and ``FeedCompensation``
+describe the regularization. Both Verlet methods advance any series
+compensation with the load. See :ref:`dgtd-terminal-geometry` and
+:ref:`dgtd-line-theory` for the geometry and circuit model.
+
+To compare the same contacts inside the patch, reuse the
+:ref:`lumped-port example <dgtd-lumped-examples>`. Place both conductors
+and any tagged volume in the ``SubGridDGTD`` object using global
+coordinates. For example, if ``feed_point`` lies midway between two
+contacts separated by 4 mm along :math:`z`, replace the voltage source
+above with the following incident-wave drive. Define ``pulse`` with
+half the voltage-source amplitude for the same generator voltage.
+
+.. code-block:: python
+
+   x, y, z = feed_point
+   region.add(g.TransmissionLine(p1=(x, y, z - 0.002),
+                                 p2=(x, y, z + 0.002), radius=0.0004,
+                                 resistance=500, waveform_id="pulse"))
+
+For a fitted volume, replace ``p1``, ``p2`` and ``radius`` with
+``gap="feed_gap", polarisation="z"`` after adding the tagged solid to
+the patch. Read the line traces from ``/dgtd/tls/tl1``.
 
 The solver updates the current, conductivity and polarization together
 at the electric midpoint. Set ``resistance=0`` to impose the waveform

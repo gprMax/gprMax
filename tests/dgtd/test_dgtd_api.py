@@ -12,7 +12,6 @@ from scipy.constants import c
 import gprMax as g
 import gprMax.config as config
 from gprMax.dgtd import BROADBAND_PROFILES
-from gprMax.dgtd.feed import automatic_width
 from gprMax.dgtd.operator import read_mesh
 from gprMax.materials import Material
 
@@ -760,9 +759,9 @@ Surface{obs()} In Volume{1};
             np.testing.assert_allclose(attrs["P2"], (0.042, 0.042, 0.042 + length / 2))
             assert attrs["GapLength"] == pytest.approx(length)
             assert attrs["FeedFrequency"] == 8e9
-            assert attrs["FeedModel"] == "square"
-            assert attrs["FeedWidth"] == pytest.approx(automatic_width(8e9))
-            assert attrs["FeedArea"] == pytest.approx(automatic_width(8e9)**2)
+            assert attrs["FeedModel"] == "finite_radius"
+            assert attrs["FeedRadius"] == pytest.approx(c / 8e11)
+            assert attrs["FeedArea"] == pytest.approx(np.pi * (c / 8e11)**2)
         transmitted = h5["rxs/rx1/Ez"][:]
         if metal:
             assert group.attrs["backend"] == "Metal"

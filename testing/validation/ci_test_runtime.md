@@ -60,3 +60,21 @@ $env:OPENBLAS_NUM_THREADS = '1'
 $env:MPLBACKEND = 'Agg'
 python -m pytest tests/cmds_multiuse/test_eigenmode_source_2d.py tests/ntff/test_hash_command.py --durations=20
 ```
+
+
+## DGTD port and subgrid regressions
+
+In local Linux CPU runs, the three standalone eigenmode study cases
+took about 228 seconds together, down from 397 seconds. The 1.25 ns
+window includes the transmitted peak and the 1 ns field snapshot. The
+tests still check the launch bank and the scattering matrix with RK4,
+AB3 and LTS-AB3.
+
+The 3D independent-region test took about 40 seconds, down from 206
+seconds. Its two empty patches now use linear geometry and match the
+flat Yee interface. The test keeps the P2 fields, both region orders
+and the original comparison. These timings depend on host load.
+
+The discrete port tests use short transients and check the physical
+terminal equation and DFT windows. The longer cavity and radiating
+dipole mesh studies are reproducible with the [validation drivers](README.rst).

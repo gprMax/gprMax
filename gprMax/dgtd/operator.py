@@ -172,7 +172,10 @@ def read_mesh(spec, dl=None, *, materials=(), export=False, targets=None):
         if spec.mesh_sizing is not None and (
             spec.solid_cad is not None or spec.geometry.suffix.lower() == ".geo"
         ):
+            from .feed import feed_targets
+
             options["sizing"] = _sizing_options(spec, materials)
+            targets = feed_targets(spec, targets)
         if targets is not None:
             # Pass large mark lists outside argv. Coordinates and sizes are in
             # global metres until this conversion to the original CAD frame.

@@ -6,6 +6,19 @@ from dataclasses import dataclass
 import numpy as np
 
 
+def terminal_radius(value, gap):
+    """Validate the optional DGTD radius before any mesh is built."""
+    from numbers import Real
+
+    if isinstance(value, str) and value == "auto":
+        return value
+    if gap is not None:
+        raise ValueError("A named gap defines the full geometry. Omit radius.")
+    if isinstance(value, bool) or not isinstance(value, Real) or not np.isfinite(value) or value <= 0:
+        raise ValueError("radius must be 'auto' or a positive finite length in metres")
+    return float(value)
+
+
 def terminal_geometry(p1, p2, polarisation, gap):
     """Resolve placement precedence before either solver inspects coordinates.
 

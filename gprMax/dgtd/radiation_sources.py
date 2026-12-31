@@ -55,14 +55,14 @@ def check_antenna_drives(association, frequencies, ports, drives, *, external=Fa
     for obj in drives:
         if isinstance(obj, multi.NetworkTerminal) and (
             obj.ID not in requested or ports is not None and not any(
-                p.obj.ID == obj.ID and p.output is not None for p in ports.networks
+                p.line is None and p.port_id == obj.ID and p.output is not None for p in ports.networks
             )
         ):
             raise ValueError(f"DGTD antenna gain requires a NetworkPort for excited terminal {obj.ID!r}")
     if ports is None:
         return
     identifiers = [p.name.rsplit("/", 1)[-1] for p in ports.lumped]
-    identifiers.extend(p.obj.ID for p in ports.networks if p.output is not None)
+    identifiers.extend(p.port_id for p in ports.networks if p.output is not None)
     for p in ports.modal:
         identifiers.append(f"port{p.number}")
         frequency_subset_indices(p.band.dft_frequencies, frequencies)

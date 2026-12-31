@@ -226,8 +226,7 @@ class ConvergenceMonitor(TransientMonitor):
             size = len(port.poles) + int(bool(port.model.capacitance))
             if size:
                 self.network_peaks.append((port, np.zeros(size)))
-        self.traces = [p.voltage for p in ports.networks if p.output]
-        self.traces.extend(p.record for p in ports.networks if p.output)
+        self.traces = [p for p in ports.networks if p.output]
         self.receiver_projection = probes.projection
         self.receiver_mask = None
         if getattr(probes, "study_receivers", None):

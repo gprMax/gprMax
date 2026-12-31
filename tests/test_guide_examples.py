@@ -44,7 +44,7 @@ def test_starter_download_matches_first_program(guide):
     assert script.read_text(encoding="utf-8") == _guide_block(guide, None)
 
 
-def _apply_guide_diff(code, section, index, *, guide="DGTD_migration", reverse=False):
+def _apply_guide_diff(code, section, index, *, guide="DGTD", reverse=False):
     """Apply the guide's changed lines, checking each removed block occurs exactly once."""
     changes = _guide_block(guide, section, index, language="diff")
     for group in changes.strip().split("\n\n"):
@@ -88,7 +88,7 @@ def _run_program(code, tmp_path):
         pytest.param("DGTD", "dgtd-planar-pulse", ["planar.h5"], marks=pytest.mark.slow),
         ("DGTD_subgrid", None, ["targets.h5"]),
         ("DGTD_subgrid", "dgtd-scan", ["survey.dgtd.scan.json"]),
-        ("DGTD_API_reference", None, []),
+        ("DGTD", "dgtd-api-reference", []),
     ],
 )
 def test_first_program_is_self_contained(guide, section, outputs, tmp_path):
@@ -104,7 +104,7 @@ def test_first_program_is_self_contained(guide, section, outputs, tmp_path):
         diagnostics = _run_program(_guide_block(guide, section, 1), tmp_path)
         assert diagnostics.stdout.count("All numerical checks passed True") == 2
         assert diagnostics.stdout.count("Unresolved intervals 0") == 2
-    if guide == "DGTD_API_reference":
+    if section == "dgtd-api-reference":
         assert "geometry_order=3" in result.stdout
         assert "field_order=3" in result.stdout
     for name in outputs:
@@ -138,9 +138,9 @@ def test_first_program_is_self_contained(guide, section, outputs, tmp_path):
 def test_migration_free_space(tmp_path):
     pytest.importorskip("gmsh")
     section = "solver-shared-model"
-    yee = _guide_block("DGTD_migration", section)
+    yee = _guide_block("DGTD", section)
     dgtd = _apply_guide_diff(yee, section, 0)
-    compare = _guide_block("DGTD_migration", section, 1)
+    compare = _guide_block("DGTD", section, 1)
     for code in (yee, dgtd, compare):
         _run_program(code, tmp_path)
     for code in (yee, dgtd):
@@ -155,7 +155,7 @@ def test_migration_free_space(tmp_path):
 def test_migration_mesh_previews(tmp_path):
     pytest.importorskip("gmsh")
     section = "solver-migration"
-    yee = _guide_block("DGTD_migration", section)
+    yee = _guide_block("DGTD", section)
     for code in (yee, _apply_guide_diff(yee, section, 0), _apply_guide_diff(yee, section, 1)):
         preview = code.replace("geometry_only=False", "geometry_only=True")
         _run_program(preview.replace("geometry_order=2", "geometry_order=1"), tmp_path)
@@ -175,7 +175,7 @@ def test_migration_mesh_previews(tmp_path):
 def test_migrate_yee_cylinder(tmp_path):
     pytest.importorskip("gmsh")
     section = "solver-migration"
-    yee = _guide_block("DGTD_migration", section)
+    yee = _guide_block("DGTD", section)
     dgtd = _apply_guide_diff(yee, section, 0)
     coupled = _apply_guide_diff(yee, section, 1)
     for script in (yee, dgtd, coupled):
@@ -183,12 +183,12 @@ def test_migrate_yee_cylinder(tmp_path):
 
     _run_program(_apply_guide_diff(yee, section, 2), tmp_path)
     _run_program(_apply_guide_diff(coupled, section, 3), tmp_path)
-    _run_program(_guide_block("DGTD_migration", section, 1), tmp_path)
+    _run_program(_guide_block("DGTD", section, 1), tmp_path)
 
     for index, code in enumerate((dgtd, coupled)):
         assert _apply_guide_diff(code, section, index, reverse=True) == yee
     _run_program(_apply_guide_diff(yee, section, 4), tmp_path)
-    _run_program(_guide_block("DGTD_migration", section, 2), tmp_path)
+    _run_program(_guide_block("DGTD", section, 2), tmp_path)
 
     traces = {}
     for name in ("fdtd", "dgtd", "yee_empty", "coupled_empty", "coupled", "yee_restored"):

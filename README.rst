@@ -115,13 +115,13 @@ and radar cross section calculations, subject to the dimensional and
 placement requirements of each solver.
 
 `Switching between FDTD and DGTD
-<https://docs.gprmax.com/en/latest/DGTD_migration.html>`_ shows which lines
+<https://docs.gprmax.com/en/latest/DGTD.html#dgtd-migration>`_ shows which lines
 to change in a Yee model and compares all three solvers against the Mie
 solution for a conducting sphere. The
 `standalone DGTD guide <https://docs.gprmax.com/en/latest/DGTD.html>`_
 and `DGTD subgrid guide <https://docs.gprmax.com/en/latest/DGTD_subgrid.html>`_
 start with runnable examples. The
-`DGTD API reference <https://docs.gprmax.com/en/latest/DGTD_API_reference.html>`_
+`DGTD API reference <https://docs.gprmax.com/en/latest/DGTD.html#dgtd-api-reference>`_
 lists the available commands and their defaults.
 
 The `CST toolbox guide <https://docs.gprmax.com/en/latest/inc_CST.html>`_

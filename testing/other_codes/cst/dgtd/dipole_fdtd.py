@@ -12,12 +12,14 @@ from tempfile import TemporaryDirectory
 
 import h5py
 import numpy as np
+from scipy.constants import c
 
 import gprMax as g
-from gprMax.dgtd.feed import automatic_width
 from gprMax.terminal_geometry import gap_weights
 
 CENTER = np.array([44, 44, 67])
+# Match the area of the 3 GHz comparison cylinder, in millimetres.
+WIDTH_MM = np.sqrt(np.pi) * (c / (100 * 3e9)) * 1e3
 
 
 def point(x, y, z):
@@ -27,7 +29,7 @@ def point(x, y, z):
 
 def _weighted_edges(step_mm, sheet=False):
     """Assign uniform volume current by exact overlap of transverse Yee dual cells."""
-    w = automatic_width(3e9) * 1e3
+    w = WIDTH_MM
     n = round(1 / step_mm)
     nodes = np.arange(-n, n + 1) * step_mm
     widths = np.clip(w / 2 + step_mm / 2 - abs(nodes), 0, step_mm)
@@ -52,7 +54,7 @@ def model(step_mm, duration_ns, shape=None):
         scene.add(g.Box(p1=point(-2, -2, z0), p2=point(2, 2, z1), material_id="pec"))
     if shape:
         args = {"tag": "feed_gap", "material_id": "free_space"}
-        half = automatic_width(3e9) * 500
+        half = WIDTH_MM / 2
         if shape == "box":
             scene.add(g.Box(p1=point(-half, -half, -2), p2=point(half, half, 2), **args))
         elif shape == "cylinder":

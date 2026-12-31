@@ -86,8 +86,13 @@ frequency-domain reference. Readback measures the export path only.
 
 .. _cst-feed-study:
 
-What changes when a line becomes a volume
------------------------------------------
+Comparing line, sheet and volume feeds
+--------------------------------------
+
+See :ref:`dgtd-line-validation` for the current finite-radius line
+and its gprMax comparison with a fitted cylinder and a Yee volume feed. The earlier
+studies below use either an unregularized line or a specified volume.
+Use the explicit dimensions below when reproducing the square feeds.
 
 The dipole has two PEC rods with 4 mm square cross sections. Their
 ends are at :math:`z=\pm 2` mm and :math:`z=\pm 25` mm. A 50 Ω port
@@ -162,7 +167,7 @@ and CST calculates its field over the face.
      - 0.1060 − 0.0453j
      - −18.77
      - 61.57 − 5.65j
-   * - DGTD P2 automatic volume
+   * - DGTD P2 square volume
      - 0.1111 − 0.0335j
      - −18.71
      - 62.34 − 4.23j
@@ -268,7 +273,7 @@ clearance to 30 mm and uses a 12 mm PML.
 **Mesh sensitivity.** Each entry is the largest absolute complex S11
 change over the five bins. The FDTD columns compare 1, 0.5 and 1/3 mm
 spacing. DGTD uses maximum element sizes of 6, 4 and 3 mm, each with
-the same automatic square and local sizing enabled.
+the same 1.771228 mm square and local sizing enabled.
 
 .. list-table::
    :header-rows: 1
@@ -296,7 +301,7 @@ FDTD sheet by up to
 0.07091 and from the DGTD volume by up to 0.07122. A stable face-port
 result does not demonstrate equality to a prescribed uniform sheet or
 volume source. The measured differences do not establish the accuracy
-of the automatic width for a particular physical connector.
+of the chosen width for a particular physical connector.
 
 **Reproduction.** The :download:`comparison CSV
 <../../testing/other_codes/cst/dgtd/dipole_comparison.csv>` contains
@@ -305,12 +310,12 @@ the complex response and impedance at each frequency. In CST run the
 :download:`face <../../testing/other_codes/cst/dgtd/dipole_face.txt>`
 histories. Apply the final ``MeshAdaption3D`` block from the face
 history to either model for the tight run, and omit it for the default.
-Use the edge project for the automatic DGTD conversion. Use separate
+Use the edge project with an explicit DGTD square width. Use separate
 output names when repeating the commands at different mesh sizes.
 
 .. code-block:: console
 
-   python -m gprMax.toolboxes.cst dipole.cst --output auto3.cst --max-size-mm 3 --pml-mm 12 --points 5 --duration-ns 4 --order 2 --gpu 0
+   python -m gprMax.toolboxes.cst dipole.cst --output square3.cst --feed-width-mm 1 1.7712276555 --max-size-mm 3 --pml-mm 12 --points 5 --duration-ns 4 --order 2 --gpu 0
    python -m testing.other_codes.cst.dgtd.dipole_fdtd line --step-mm 0.3333333333333333 --gpu 0
    python -m testing.other_codes.cst.dgtd.dipole_fdtd sheet --sheet --step-mm 0.3333333333333333 --gpu 0
    python -m testing.other_codes.cst.dgtd.dipole_fdtd volume --volume --step-mm 0.3333333333333333 --gpu 0
@@ -321,15 +326,15 @@ Extruding a CST face in DGTD
 
 Use the original tight face history to isolate thickness effects.
 Keep the 1.77123 mm width along x, the 4 mm gap along z, and the
-50 Ω reference. The default volume extends 0.44281 mm in total
+50 Ω reference. The archived volume extends 0.44281 mm in total
 along y. To halve its thickness, specify 0.22140 mm. Each example
 below keeps the original sheet in the CST project. The DGTD run
 directory records the actual volume in ``volume_feeds.json``.
 
 .. code-block:: console
 
-   python -m gprMax.toolboxes.cst dipoleFace.cst --output face4.cst --max-size-mm 4 --pml-mm 12 --points 5 --duration-ns 4 --order 2 --gpu 0
-   python -m gprMax.toolboxes.cst dipoleFace.cst --output face3.cst --max-size-mm 3 --pml-mm 12 --points 5 --duration-ns 4 --order 2 --gpu 0
+   python -m gprMax.toolboxes.cst dipoleFace.cst --output face4.cst --max-size-mm 4 --pml-mm 12 --points 5 --duration-ns 4 --order 2 --gpu 0 --face-thickness-mm 1 0.442806913875
+   python -m gprMax.toolboxes.cst dipoleFace.cst --output face3.cst --max-size-mm 3 --pml-mm 12 --points 5 --duration-ns 4 --order 2 --gpu 0 --face-thickness-mm 1 0.442806913875
    python -m gprMax.toolboxes.cst dipoleFace.cst --output thin4.cst --max-size-mm 4 --pml-mm 12 --points 5 --duration-ns 4 --order 2 --gpu 0 --face-thickness-mm 1 0.2214034569375
 
 Compare the first two runs to estimate mesh sensitivity at fixed
@@ -440,7 +445,7 @@ geometry or maximum size still generates a new mesh.
 
 .. code-block:: console
 
-   python -m gprMax.toolboxes.cst dipole.cst --output round.cst --feed-radius-mm 1 1.5 --fixed-feed-mesh --max-size-mm 6 --pml-mm 12 --duration-ns 4 --points 5 --gpu 0
+   python -m gprMax.toolboxes.cst dipole.cst --output round.cst --feed-cylinder-radius-mm 1 1.5 --fixed-feed-mesh --max-size-mm 6 --pml-mm 12 --duration-ns 4 --points 5 --gpu 0
    python -m gprMax.toolboxes.cst dipole.cst --output square.cst --feed-width-mm 1 2.624557445088908 --fixed-feed-mesh --max-size-mm 6 --pml-mm 12 --duration-ns 4 --points 5 --gpu 0
 
 The :download:`dipole results <../../testing/other_codes/cst/dgtd/feeds.csv>`
@@ -526,11 +531,11 @@ Reproduce the unloaded dipole with the same history and Gmsh 4.15.2.
 
 .. code-block:: console
 
-   python -m gprMax.toolboxes.cst dipole.cst --output automatic.cst --order 1 --max-size-mm 4 --pml-mm 12 --duration-ns 3.25 --no-convergence --points 5 --gpu 0
+   python -m gprMax.toolboxes.cst dipole.cst --output automatic.cst --feed-width-mm 1 1.7712276555 --order 1 --max-size-mm 4 --pml-mm 12 --duration-ns 3.25 --no-convergence --points 5 --gpu 0
 
 The trial measures the largest outward reach of the first layer of
 tetrahedra beside the feed in units of the equal-area radius. The
-:doc:`radial estimate <DGTD_feed_resolution>` gives a P1 target of 0.328.
+:ref:`radial estimate <dgtd-feed-resolution>` gives a P1 target of 0.328.
 The work ratio estimates candidate updates per simulated second relative
 to the original mesh. Only the selected mesh was time stepped.
 
@@ -560,15 +565,16 @@ to the original mesh. Only the selected mesh was time stepped.
      - 69,671
 
 For the shunt, add a 100 Ω resistor across the gap at x = 1 mm and
-y = 0. The spacing limits both square widths to 1 mm. The worst reach
+y = 0. Set ``--feed-width-mm 1 1 --load-width-mm 1 1`` for the
+two adjacent 1 mm squares. The worst reach
 decreased by only 2.43%, below the required 5%, so DGTD retained the
 original mesh.
 
-The unloaded toolbox run used the named volume ``cst_gap_1``. For the
-native run, omit that box and specify the 50 Ω transmission line with
-``p1=(0, 0, -0.002)`` and ``p2=(0, 0, 0.002)`` in the same scene.
-Both generated a 1.771228 mm square with area 3.137247 mm² on different
-meshes. Their maximum complex S11 difference was 0.00207. Neither trial
+The unloaded toolbox run used the named volume ``cst_gap_1``. The
+archived native run used the former automatic square between the
+same endpoints. Both generated a 1.771228 mm square of area
+3.137247 mm² on different meshes. For that geometry today add a
+tagged ``Box`` and specify ``gap`` and ``polarisation="z"``. Their maximum complex S11 difference was 0.00207. Neither trial
 reached the radial target. These DGTD runs test mesh selection and have
 no matched FEM reference.
 
@@ -774,7 +780,7 @@ the measured field error increased. Uniform P2 gave much smaller errors
 at the same fine step as the mixed P1/P2 layer run. The three P1 cases
 passed 3, 9 and 8 of the 24 original checks respectively. The validation
 script exits with an error for these cases and saves the comparisons.
-The best-fit errors in :doc:`DGTD_feed_resolution` measure what a local
+The best-fit errors in :ref:`dgtd-feed-resolution` measure what a local
 polynomial can represent. They omit propagation, interelement fluxes
 and errors in the surrounding field.
 

@@ -142,14 +142,17 @@ def test_two_point_trial_and_fixed_mesh_output(tmp_path):
             if not enabled:
                 assert "feed_refinement" not in mesh
                 base_area = line.attrs["FeedArea"]
-                base_count = mesh.attrs["tetrahedra"]
+                base_radius = line.attrs["FeedRadius"]
                 continue
             assert line.attrs["FeedArea"] == pytest.approx(base_area)
             report = mesh["feed_refinement"].attrs
-            assert report["base_tetrahedra"] == base_count
+            # Enabling automatic sizing grades the initial line support before
+            # the optional second mesh is compared against that graded base.
+            assert line.attrs["FeedRadius"] == pytest.approx(base_radius)
+            assert report["base_tetrahedra"] > 0
             if report["accepted"]:
                 assert report["candidate_span_ratio"] < report["base_span_ratio"]
                 assert report["work_ratio"] <= 2 and report["base_dt"] <= 2 * report["candidate_dt"]
                 assert mesh.attrs["tetrahedra"] == report["candidate_tetrahedra"]
             else:
-                assert mesh.attrs["tetrahedra"] == base_count
+                assert mesh.attrs["tetrahedra"] == report["base_tetrahedra"]

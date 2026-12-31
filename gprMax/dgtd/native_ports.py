@@ -18,7 +18,7 @@ from .drive_sampling import gated_value, stage_value
 from .modal_drives import group_drives, study_band
 from .modal_results import write_modal_results
 from .study import scaled_waveform
-from .terminal import terminal_metadata, terminal_rows as _terminal_rows, validate_support
+from .terminal import terminal_correction, terminal_metadata, terminal_rows as _terminal_rows, validate_support
 from .terminal_spectrum import terminal_spectrum
 
 
@@ -232,7 +232,6 @@ class _Lumped:
         if layout is not None:
             V, lift = layout.row(V), layout.row(lift, lift=True)
         self.voltage_row, self.lift = V, lift
-        self.projection = _Projection(backend, state, [V], iterations)
         if obj.waveform_id not in waveforms:
             raise ValueError(f"Unknown DG terminal drive waveform {obj.waveform_id!r}")
         self.drive = scaled_waveform(obj, waveforms[obj.waveform_id])
@@ -263,6 +262,10 @@ class _Lumped:
         self.study_samples = iterations if hasattr(obj, "_dgtd_scale") and not self.tl else None
         self.limit = getattr(obj, "spectrum_limit", 10.0)
         self.op = op
+        self.correction = None if rows is not None else terminal_correction(op, obj)
+        if self.correction:
+            return  # NetworkGap owns the combined pole states, projection and histories.
+        self.projection = _Projection(backend, state, [V], iterations)
         if self.R:
             if not verlet and self.beta * integration_dt / self.R > 2.7:
                 raise ValueError(
@@ -362,10 +365,13 @@ class _Lumped:
         free = self.free.read(start, stop)[0]
         return np.where(np.isnan(derivative), 0, (derivative - free) / self.beta)
 
-    def write(self, h5, times):
+    def write(self, h5, times, *, measured_current=None):
         group = h5.create_group(self.name)
-        v = self.projection.read(stop=len(times))[0]
         generator = np.array([self.voltage(t) for t in times])
+        if measured_current is None:
+            v = self.projection.read(stop=len(times))[0]
+        else:
+            v = ((2 if self.tl else 1) * generator - self.R * measured_current).astype(measured_current.dtype)
         if self.frill is not None:
             v = 2 * generator - v
             group.attrs.update(
@@ -379,13 +385,15 @@ class _Lumped:
             Polarisation=self.obj.polarisation,
             Resistance=self.R,
             GapLength=self.length,
-            GapVolumeGroup=getattr(self.obj, "gap", None) or "",
+            GapVolumeGroup="" if "GapSheetGroup" in self.geometry else (getattr(self.obj, "gap", None) or ""),
             SourceType=type(self.obj).__name__,
             TimeSampleOffset=0.0,
         )
         group["time"], group["Vtotal"], group["Vgenerator"] = times, v, generator
         group.attrs["ReferenceImpedance"] = self.ref
-        if self.R:
+        if measured_current is not None:
+            current = measured_current
+        elif self.R:
             current = self.terminal_current(generator, v)
         else:
             # The constraint force (I) enforces the prescribed dV/dt. An
@@ -543,6 +551,9 @@ class NativePorts:
                     prepared[port.number] = port.field_port
                     del port.field_port
             export_port_fields(objects, op, dt, output_prefix, prepared=prepared)
+        from .native_networks import NetworkGap, bind_networks
+
+        line_ports = []
         for name in ("VoltageSource", "TransmissionLine", "MagneticFrillSource"):
             used = set()
             for number, obj in enumerate(by_type.get(name, []), 1):
@@ -571,8 +582,14 @@ class NativePorts:
                     verlet,
                     layout=layout,
                 )
-                self.lumped.append(term)
-        from .native_networks import bind_networks
+                if term.correction:
+                    line_ports.append(NetworkGap(
+                        obj, term.R, obj, SimpleNamespace(reference_impedance=term.ref),
+                        op, backend, state, rhs, waveforms, dt, iterations, integration_dt,
+                        verlet=verlet, layout=layout, line=term,
+                    ))
+                else:
+                    self.lumped.append(term)
 
         self.networks = bind_networks(
             by_type,
@@ -589,8 +606,10 @@ class NativePorts:
             layout=layout,
         )
         voltage_ids = {p.name.split("/")[-1] for p in self.lumped if not p.tl}
+        voltage_ids.update(p.port_id for p in line_ports if not p.line.tl)
         if any(p.output and p.obj.ID in voltage_ids for p in self.networks):
             raise ValueError("DG voltage and network port outputs require distinct IDs")
+        self.networks.extend(line_ports)
         self.all = self.modal + self.lumped + self.networks
         from .radiation_sources import has_nonmodal_drive
 

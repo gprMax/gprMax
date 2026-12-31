@@ -97,7 +97,9 @@ def run_study(tmp_path, method, gpu=None, *, metal=None):
     study = g.EigenmodeStudy(cases, codebook=book)
     scene = g.Scene()
     scene.add(region)
-    scene.add(g.TimeWindow(time=2.5e-9))
+    # Both launches peak near 0.57 ns. Keep the 1 ns snapshot and a
+    # post-snapshot record for the three-bin S matrix and pattern checks.
+    scene.add(g.TimeWindow(time=1.25e-9))
     scene.add(g.OMPThreads(2))
     g.run(
         scenes=[scene],
@@ -186,7 +188,7 @@ def test_standalone_eigenmode_study_cuda(tmp_path, gpu_device, cpu_study):
 def test_standalone_eigenmode_study_metal(tmp_path, cpu_study):
     method, scattering = cpu_study
     observed = run_study(tmp_path, method, metal=True)
-    # The reflected waves are close to zero after up to 22,000 float32 steps.
+    # Small reflected waves are sensitive to accumulated float32 roundoff.
     np.testing.assert_allclose(observed, scattering, rtol=5e-5, atol=1e-5)
 
 

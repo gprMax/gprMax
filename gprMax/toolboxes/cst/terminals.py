@@ -5,10 +5,13 @@ from dataclasses import asdict, dataclass, replace
 
 import h5py
 import numpy as np
+from scipy.constants import c as speed_of_light
 from scipy.special import dawsn
 
 import gprMax as g
-from gprMax.dgtd.feed import automatic_width, box_contact_limit, spacing_limit, square_bounds
+from gprMax.dgtd.feed import (
+    contact_limit, gap_spacing_limit, line_dimensions, spacing_limit, square_bounds,
+)
 from gprMax.ports import DEFAULT_INCIDENT_FLOOR_DB
 
 
@@ -62,6 +65,16 @@ class Feed:
     limited_by: str | None = None
     face_axis: int | None = None
     thickness: float | None = None
+    support: float | None = None
+    cylinder: bool = False
+
+    @property
+    def line(self):
+        return self.radius is not None and not self.cylinder
+
+    @property
+    def sheet(self):
+        return self.face_axis is not None and self.thickness is None
 
     @property
     def span(self):
@@ -71,7 +84,7 @@ class Feed:
     def bounds(self):
         if self.face_axis is None:
             return square_bounds(self.start, self.end, self.axis, self.span)
-        pad = np.full(3, self.thickness / 2)
+        pad = np.full(3, (self.thickness or 0.) / 2)
         pad[self.axis] = 0
         pad[self.face_axis] = self.width / 2
         return np.array(
@@ -81,7 +94,10 @@ class Feed:
     @property
     def description(self):
         if self.radius is not None:
-            return f"{self.tag} radius {self.radius:g} m"
+            kind = "cylinder" if self.cylinder else "line"
+            return f"{self.tag} {kind} radius {self.radius:g} m"
+        if self.sheet:
+            return f"{self.tag} sheet width {self.width:g} m"
         prefix = "automatic " if self.automatic else ""
         suffix = f" limited by {self.limited_by}" if self.limited_by else ""
         if self.thickness is not None:
@@ -92,63 +108,63 @@ class Feed:
         return f"{self.tag} {prefix}square width {self.width:g} m{suffix}"
 
     def add(self, domain):
+        if self.line:
+            return dict(p1=self.start, p2=self.end, radius="auto" if self.automatic else self.radius)
+        if self.sheet:
+            domain.add(g.DGTDSheetGap(*self.bounds, tag=self.tag))
+            return dict(gap=self.tag, polarisation="xyz"[self.axis])
         options = dict(material_id="free_space", tag=self.tag)
-        if self.radius is None:
-            lo, hi = self.bounds
-            domain.add(g.Box(p1=tuple(lo), p2=tuple(hi), **options))
-        else:
+        if self.cylinder:
             first, last = sorted((self.start, self.end))
             domain.add(g.Cylinder(p1=first, p2=last, r=self.radius, **options))
+        else:
+            lo, hi = self.bounds
+            domain.add(g.Box(p1=tuple(lo), p2=tuple(hi), **options))
         return dict(gap=self.tag, polarisation="xyz"[self.axis])
 
 
-def _fit_square(feed, solids, neighbors):
-    """Fit inferred squares before checking intersections, independent of port ordering."""
-    width, reason = feed.width, None
+def _fit_line(feed, solids, neighbors, frequency):
+    """Use the same contact and spacing rules as the native DGTD line."""
+    width, reason = 8 * max(feed.radius, speed_of_light / (100 * frequency)), None
     for solid in solids:
-        if solid.kind == "brick" and solid.material.lower() == "pec":
-            limit = box_contact_limit(feed.start, feed.end, feed.axis, solid.lo, solid.hi)
-            if limit < width:
-                width, reason = limit, f"contact with {solid.name}"
+        if solid.material.lower() != "pec":
+            continue
+        if solid.kind != "brick" and solid.axis != feed.axis:
+            continue
+        radius = None if solid.kind == "brick" else solid.radius
+        limit = contact_limit(feed.start, feed.end, feed.axis, solid.lo, solid.hi, radius)
+        if limit < width:
+            width, reason = limit, f"contact with {solid.name}"
     for other in neighbors:
         if feed is other or feed.axis != other.axis:
             continue
-        if other.thickness is not None:
-            # The face has a fixed transverse width, even when its depth was inferred.
-            lo, hi = other.bounds
-            a, b = sorted((feed.start[feed.axis], feed.end[feed.axis]))
-            if min(b, hi[feed.axis]) <= max(a, lo[feed.axis]) + 1e-12:
-                continue
-            distances = np.maximum(lo - feed.start, feed.start - hi)
-            limit = 2 * np.delete(distances, feed.axis).max()
+        if other.line:
+            limit = spacing_limit(feed.start, feed.end, feed.axis, other.start, other.end)
         else:
-            limit = spacing_limit(
-                feed.start,
-                feed.end,
-                feed.axis,
-                other.start,
-                other.end,
-                None if other.automatic else other.span,
-            )
+            limit = gap_spacing_limit(feed.start, feed.end, feed.axis, *other.bounds)
         if limit <= 0:
             raise ValueError(f"{feed.tag} overlaps {other.tag}. No space for a finite feed.")
         if limit < width:
             width, reason = limit, f"spacing to {other.tag}"
-    return replace(feed, width=width, limited_by=reason)
+    if not feed.automatic and width / 2 <= feed.radius:
+        raise ValueError(f"{feed.tag} overlaps a contact edge or another terminal")
+    radius, support = line_dimensions(frequency, abs(feed.end[feed.axis] - feed.start[feed.axis]),
+                                      width / 2, "auto" if feed.automatic else feed.radius)
+    return replace(feed, radius=radius, support=support, limited_by=reason)
 
 
 def _overlaps(a, b):
-    """A shared face or edge leaves both volume interiors intact."""
-    return np.all(np.minimum(a[1], b[1]) - np.maximum(a[0], b[0]) > 1e-12)
-
-
-def _face_depth(width, frequency):
-    """Keep the sheet approximation independent of the tetrahedral mesh."""
-    return min(width, automatic_width(frequency)) / 4
+    """Allow touching boundaries. A zero-width coordinate can lie inside a solid."""
+    a, b = np.asarray(a), np.asarray(b)
+    # Strict inequalities let a sheet touch a box. Coplanar sheets can
+    # still overlap in the other two dimensions.
+    inside = (a[1] > b[0] + 1e-12) & (b[1] > a[0] + 1e-12)
+    coplanar = (a[0] == a[1]) & (b[0] == b[1]) & (abs(a[0] - b[0]) <= 1e-12)
+    return np.all(inside | coplanar)
 
 
 def _face_feed(project, number, wire, thickness):
-    """Extrude a picked rectangle symmetrically without changing either contact edge."""
+    """Fit the picked sheet, or extrude it only on an explicit thickness request."""
     axis = int(np.argmax(abs(np.subtract(wire.p2, wire.p1))))
     width, side = wire.face_width, wire.face_axis
     tag = f"cst_gap_{number}"
@@ -161,12 +177,8 @@ def _face_feed(project, number, wire, thickness):
     ):
         raise ValueError(f"{tag} requires a positive face width perpendicular to the port axis")
     normal = 3 - axis - side
-    automatic = thickness is None
-    if automatic:
-        thickness = _face_depth(width, project.band[1])
-    if not np.isfinite(thickness) or thickness <= 0:
+    if thickness is not None and (not np.isfinite(thickness) or thickness <= 0):
         raise ValueError(f"{tag} requires a positive finite face thickness")
-    reason = None
     a, b = sorted((wire.p1[axis], wire.p2[axis]))
     for solid in project.solids.values():
         if solid.kind != "brick" or solid.material.lower() != "pec":
@@ -180,10 +192,8 @@ def _face_feed(project, number, wire, thickness):
         if width > 2 * clearance[side] + 1e-12:
             raise ValueError(f"{tag} picked face width extends beyond the contact on {solid.name}")
         limit = 2 * clearance[normal]
-        if limit <= 0 or (not automatic and thickness > limit + 1e-12):
+        if thickness is not None and thickness > limit + 1e-12:
             raise ValueError(f"{tag} face thickness does not fit the contact on {solid.name}")
-        if automatic and thickness > limit:
-            thickness, reason = limit, f"contact with {solid.name}"
     return Feed(
         tag,
         axis,
@@ -191,9 +201,7 @@ def _face_feed(project, number, wire, thickness):
         wire.p2,
         width=width,
         face_axis=side,
-        automatic=automatic,
         thickness=thickness,
-        limited_by=reason,
     )
 
 
@@ -205,46 +213,56 @@ def volume_feeds(
     load_widths=None,
     *,
     face_thicknesses=None,
+    feed_cylinder_radii=None,
+    load_cylinder_radii=None,
 ):
     """Resolve physical dimensions once per band, independently of mesh and DFT bins."""
     feed_widths, feed_radii = feed_widths or {}, feed_radii or {}
     face_thicknesses = face_thicknesses or {}
+    feed_cylinder_radii = feed_cylinder_radii or {}
+    load_cylinder_radii = load_cylinder_radii or {}
     faces = {number for number, port in project.discrete.items() if port.face_axis is not None}
     if face_thicknesses.keys() - faces:
         raise ValueError("Face thickness requires an existing discrete face port")
-    if faces & (feed_widths.keys() | feed_radii.keys()):
+    if faces & (feed_widths.keys() | feed_radii.keys() | feed_cylinder_radii.keys()):
         raise ValueError("A CST face port fixes its width. Specify only the face thickness.")
     load_widths, load_radii = load_widths or {}, load_radii or {}
-    if (feed_widths.keys() | feed_radii.keys()) - project.discrete.keys():
+    if (feed_widths.keys() | feed_radii.keys() | feed_cylinder_radii.keys()) - project.discrete.keys():
         raise ValueError("Feed dimensions require existing discrete ports")
-    if (load_widths.keys() | load_radii.keys()) - set(range(1, len(project.loads) + 1)):
+    if (load_widths.keys() | load_radii.keys() | load_cylinder_radii.keys()) - set(range(1, len(project.loads) + 1)):
         raise ValueError("Load dimensions use one-based lumped element numbers in history order")
-    if feed_widths.keys() & feed_radii.keys() or load_widths.keys() & load_radii.keys():
-        raise ValueError("Specify either a width or a radius for each port or load")
+    for widths, radii, cylinders in (
+        (feed_widths, feed_radii, feed_cylinder_radii),
+        (load_widths, load_radii, load_cylinder_radii),
+    ):
+        if widths.keys() & radii.keys() or cylinders.keys() & (widths.keys() | radii.keys()):
+            raise ValueError("Specify only a width or a radius (line or cylinder) per port or load")
     terminals = []
 
-    def add(tag, wire, radius, width):
+    def add(tag, wire, radius, width, cylinder):
+        if cylinder is not None:
+            radius = cylinder
         automatic = radius is None and width is None
         if automatic:
-            width = automatic_width(project.band[1])
+            radius = speed_of_light / (100 * project.band[1])
         size = radius if width is None else width
         if size is None or not np.isfinite(size) or size <= 0:
             raise ValueError(f"{tag} requires a positive finite radius or width")
         axis = int(np.argmax(abs(np.subtract(wire.p2, wire.p1))))
-        terminals.append(Feed(tag, axis, wire.p1, wire.p2, radius, width, automatic))
+        terminals.append(Feed(tag, axis, wire.p1, wire.p2, radius, width, automatic, cylinder=cylinder is not None))
 
     for number, wire in project.discrete.items():
         if number in faces:
             terminals.append(_face_feed(project, number, wire, face_thicknesses.get(number)))
         else:
-            add(f"cst_gap_{number}", wire, feed_radii.get(number), feed_widths.get(number))
+            add(f"cst_gap_{number}", wire, feed_radii.get(number), feed_widths.get(number), feed_cylinder_radii.get(number))
     for index, wire in enumerate(project.loads, 1):
-        add(f"cst_load_gap_{index}", wire, load_radii.get(index), load_widths.get(index))
+        add(f"cst_load_gap_{index}", wire, load_radii.get(index), load_widths.get(index), load_cylinder_radii.get(index))
 
     feeds = {}
     for feed in terminals:
-        if feed.automatic and feed.thickness is None:
-            feed = _fit_square(feed, project.solids.values(), terminals)
+        if feed.line:
+            feed = _fit_line(feed, project.solids.values(), terminals, project.band[1])
         tag = feed.tag
         bounds = feed.bounds
 
@@ -274,25 +292,32 @@ def feed_report(
     load_radii=None,
     load_widths=None,
     face_thicknesses=None,
+    feed_cylinder_radii=None,
+    load_cylinder_radii=None,
     curvature_points=None,
 ):
-    """Describe the nominal and faceted areas of each CST gap in SI units."""
+    """Report physical line dimensions and fitted gap areas in SI units."""
     feeds = volume_feeds(
-        project, feed_widths, feed_radii, load_radii, load_widths, face_thicknesses=face_thicknesses
+        project, feed_widths, feed_radii, load_radii, load_widths, face_thicknesses=face_thicknesses,
+        feed_cylinder_radii=feed_cylinder_radii, load_cylinder_radii=load_cylinder_radii,
     )
     if not feeds:
         return {}
-    n = (
-        g.DGTDMesh("coarse", curvature_points=curvature_points)
-        .sizing(project.band[1])
-        .curvature_points
-    )
     result = {}
     for tag, feed in feeds.items():
-        if feed.radius is not None:
+        sides = 4
+        if feed.cylinder:
+            sides = g.DGTDMesh("coarse", curvature_points=curvature_points).sizing(project.band[1]).curvature_points
             ideal = np.pi * feed.radius**2
-            area = n / 2 * np.sin(2 * np.pi / n) * feed.radius**2
+            area = sides / 2 * np.sin(2 * np.pi / sides) * feed.radius**2
             shape = "circular"
+        elif feed.line:
+            ideal = np.pi * feed.radius**2
+            area = sides = None
+            shape = "line"
+        elif feed.sheet:
+            shape = "sheet"
+            ideal = area = sides = None
         elif feed.thickness is not None:
             ideal = area = feed.width * feed.thickness
             shape = "rectangle"
@@ -302,27 +327,25 @@ def feed_report(
         result[tag] = dict(
             **asdict(feed),
             shape=shape,
-            initial_width_m=automatic_width(project.band[1])
-            if feed.automatic and shape == "square"
+            initial_radius_m=speed_of_light / (100 * project.band[1])
+            if feed.automatic and shape == "line"
             else None,
             fmax_hz=project.band[1],
-            sides=int(n) if feed.radius is not None else 4,
+            sides=sides,
             nominal_area_m2=ideal,
             mesh_area_m2=area,
         )
-        if feed.thickness is not None:
+        if feed.face_axis is not None:
             result[tag].update(
                 normal_axis=3 - feed.axis - feed.face_axis,
-                initial_thickness_m=_face_depth(feed.width, project.band[1])
-                if feed.automatic
-                else None,
+                sheet_area_m2=feed.width * abs(feed.end[feed.axis] - feed.start[feed.axis]),
             )
     return result
 
 
 def add_terminals(domain, project, drives, feeds):
     if (project.discrete or project.loads) and any(v != "none" for v in project.symmetry.values()):
-        raise ValueError("CST volume terminals require a full model without symmetry")
+        raise ValueError("CST discrete terminals require a full model without symmetry")
 
     for i, load in enumerate(project.loads):
         name = f"cst_load_{i}"
@@ -352,7 +375,7 @@ def add_terminals(domain, project, drives, feeds):
         name = f"cst_line_{number}"
         geometry = feeds[f"cst_gap_{number}"].add(domain)
         # Named gaps use the positive axis. Restore the directed CST reference.
-        if feed.p1 > feed.p2:
+        if "gap" in geometry and feed.p1 > feed.p2:
             amplitude = -amplitude
         if feed.voltage is not None:
             amplitude *= feed.voltage
@@ -437,7 +460,9 @@ def terminal_column(directory, project, sources, points):
 
             def orientation(number):
                 feed = project.discrete[number]
-                return -1 if lines[number].attrs.get("GapVolumeGroup") and feed.p1 > feed.p2 else 1
+                attrs = lines[number].attrs
+                named = attrs.get("GapVolumeGroup") or attrs.get("GapSheetGroup")
+                return -1 if named and feed.p1 > feed.p2 else 1
 
             inc *= orientation(source)
             for number in [source] if active else ports:

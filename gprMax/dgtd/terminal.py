@@ -20,6 +20,8 @@ class _Gap:
     lift: np.ndarray
     bounds: np.ndarray
     metadata: dict
+    correction: object = None
+    magnetic: tuple | None = None
 
 
 def _group(op, name, planar):
@@ -58,11 +60,14 @@ def _segment(op, obj, planar, axis):
     from .monitors2d import _point
 
     if planar and op.tm:
-        raise ValueError("A TM voltage terminal uses a unit extrusion. Omit p2 or name a gap.")
+        raise ValueError(
+            "A TM voltage terminal uses a unit extrusion. Omit p2 or name a gap."
+        )
     if planar:
         ends = np.array([_point(op, point) for point in (obj.point, obj.p2)])
     else:
-        from .feed import automatic_width, endpoints, moments, square_bounds
+        from .feed import endpoints
+        from .line_projection import project_line
 
         frequency = getattr(op.spec, "feed_frequency", None)
         ends = endpoints(obj, axis, frequency)
@@ -72,28 +77,21 @@ def _segment(op, obj, planar, axis):
     # Integrate in canonical order so reversing the path negates the exact same row.
     a, b = ends if delta > 0 else ends[::-1]
     if not planar:
-        key = tuple(a), tuple(b)
-        widths = getattr(op.spec, "terminal_columns", ())
-        width = next((w for low, high, w in widths if (low, high) == key), None)
-        if width is None:
-            if widths:
-                raise ValueError("DGTD feed endpoints changed after mesh preparation")
-            width = automatic_width(frequency) if frequency is not None else abs(delta) / 4
-        bounds = square_bounds(a, b, axis, width)
-        cells, integral = moments(op, bounds)
-        measure = -np.sign(delta) * integral / width**2
+        cells, integral, bounds, metadata, correction = project_line(
+            op, obj, axis, a, b, frequency
+        )
+        measure = -np.sign(delta) * integral
         mass = mass_matrices(op, cells)
         lift = np.linalg.solve(mass, measure[..., None])[..., 0]
-        metadata = dict(
-            Position=ends.mean(axis=0), P1=ends[0], P2=ends[1],
-            FeedModel="square", FeedWidth=width, FeedArea=width**2, FeedBounds=bounds,
-        )
+        metadata.update(Position=ends.mean(axis=0), P1=ends[0], P2=ends[1])
         if frequency is not None:
             metadata["FeedFrequency"] = frequency
         if obj.p2 is None:
             metadata["Position"] = obj.point
-        return _Gap(cells, abs(delta), measure, lift, bounds, metadata)
-    ids, basis = segment_weights(op, None, None, a, b, label="terminal segment", average=True)
+        return _Gap(cells, abs(delta), measure, lift, bounds, metadata, correction)
+    ids, basis = segment_weights(
+        op, None, None, a, b, label="terminal segment", average=True
+    )
     cells, index = np.unique(ids.ravel(), return_inverse=True)
     measure = np.zeros((len(cells), op.n))
     np.add.at(measure, index, -delta * basis)
@@ -103,10 +101,84 @@ def _segment(op, obj, planar, axis):
     return _Gap(cells, abs(delta), measure, lift, ends, metadata)
 
 
+def _sheet(op, obj, axis, rectangle):
+    """Integrate the impressed surface-current jump and its electric flux trace."""
+    from . import SUBGRID_INTEGRATORS
+    from .flux_ntff import rectangle_traces
+    from .line_circuit import SheetFlux
+
+    a, b = np.asarray(rectangle)
+    normal = int(np.flatnonzero(a == b)[0])
+    if axis == normal:
+        raise ValueError("A sheet gap requires an in-plane polarisation")
+    length, width = (b - a)[[axis, 3 - normal - axis]]
+    tol = max(max(length, width) * 1e-9, np.max(np.abs(rectangle)) * 1e-14)
+    bary, weights = quadrature(2, op.ref.order + 2 * (op.geometry_order - 1))
+    k, f, other, _, _, area = rectangle_traces(
+        op, normal, 1, a, b, bary, weights, tol, f"sheet gap {obj.gap!r}"
+    )
+    cells = np.r_[k, other]
+    if (
+        np.unique(op.bulk.law_ids[cells]).size != 1
+        or op.bulk.special[cells].any()
+        or op.medium[cells, 2:4].any()
+    ):
+        raise ValueError(
+            "A DGTD sheet gap needs one lossless isotropic material on both sides"
+        )
+    # op.plus pairs each right trace with the corresponding left basis node.
+    nodes = np.vstack((op.ref.faces[f], op.plus[k, f] % op.n))
+    integral = area @ op.ref.triangle.basis(bary) / (2 * width)
+    measure = np.zeros((len(cells), op.n))
+    measure[np.arange(len(cells))[:, None], nodes] = -np.vstack((integral, integral))
+    lift = np.linalg.solve(mass_matrices(op, cells), measure[..., None])[..., 0]
+    correction = magnetic = None
+    central = op.spec.time_integrator in SUBGRID_INTEGRATORS
+    if not central:
+        if (
+            getattr(obj, "resistance", None) == 0
+            and getattr(obj, "stop", None) is not None
+        ):
+            raise ValueError(
+                "A gated hard voltage requires a volume gap or a positive series resistance"
+            )
+        eta = op.medium[cells[0], 4]
+        correction = SheetFlux(eta * length / (2 * width))
+        # t × n selects the component of H on the lower side. The magnetic
+        # lift has the opposite sign to its coefficient in the voltage row.
+        direction = np.cross(np.eye(3)[axis], np.eye(3)[normal])
+        component = 3 - normal - axis
+        signs = np.repeat([1.0, -1.0], len(k))
+        magnetic = (component, -eta * direction[component] * signs[:, None])
+    metadata = dict(
+        Position=(a + b) / 2,
+        FeedModel="sheet",
+        FeedWidth=width,
+        FeedSheetArea=length * width,
+        FeedBounds=np.asarray(rectangle),
+        GapSheetGroup=obj.gap,
+        FeedFlux="central" if central else "upwind",
+        FeedFluxResistance=0.0 if central else correction.resistance,
+    )
+    return _Gap(
+        cells,
+        length,
+        measure,
+        lift,
+        np.asarray(rectangle),
+        metadata,
+        correction,
+        magnetic,
+    )
+
+
 def _resolve(op, obj, axis, planar):
     from .monitors2d import _point
 
     if obj.gap is not None:
+        rectangle = getattr(op.spec, "terminal_sheets", {}).get(obj.gap)
+        if rectangle is not None:
+            return _sheet(op, obj, axis, rectangle)
         cells = _group(op, obj.gap, planar)
     elif not planar or getattr(obj, "p2", None) is not None:
         return _segment(op, obj, planar, axis)
@@ -124,7 +196,7 @@ def _resolve(op, obj, axis, planar):
         length = float(np.ptp(nodes[..., op.axes.index(axis) if planar else axis]))
     mass = op.mass[cells] if planar else mass_matrices(op, cells)
     integrals = mass.sum(axis=1)
-    # A named gap (or the legacy single simplex) measures V = -L <E>.
+    # A named gap (or a single triangle in 2D) measures V = -L <E>.
     scale = -length / integrals.sum()
     measure = scale * integrals
     lift = np.full_like(integrals, scale)
@@ -135,7 +207,9 @@ def _resolve(op, obj, axis, planar):
         position = _centroid(op, cells, planar)
         bounds = np.array([nodes.min(axis=(0, 1)), nodes.max(axis=(0, 1))])
         if planar:
-            coords = np.broadcast_to(np.asarray(op.spec.bounds[0], float), (3, 3)).copy()
+            coords = np.broadcast_to(
+                np.asarray(op.spec.bounds[0], float), (3, 3)
+            ).copy()
             coords[:, op.axes[:2]] = np.vstack((position, bounds))
             position, bounds = coords[0], coords[1:]
     return _Gap(cells, length, measure, lift, bounds, dict(Position=position))
@@ -155,7 +229,13 @@ def _gap(op, obj):
     key = (direction, obj.gap)
     if obj.gap is None:
         p2 = getattr(obj, "p2", None)
-        key += (tuple(obj.point), None if p2 is None else tuple(p2))
+        key += (
+            tuple(obj.point),
+            None if p2 is None else tuple(p2),
+            obj.radius,
+            getattr(obj, "resistance", None) == 0
+            and getattr(obj, "stop", None) is not None,
+        )
     if key not in op._terminal_gaps:
         op._terminal_gaps[key] = _resolve(op, obj, "xyz".index(direction), planar)
     gap = op._terminal_gaps[key]
@@ -168,9 +248,17 @@ def terminal_bounds(op, obj):
     """Return the complete support for PML and radiation-surface checks."""
     from gprMax.user_objects import cmds_multiuse as multi
 
-    if not isinstance(obj, (multi.VoltageSource, multi.TransmissionLine, multi.NetworkTerminal)):
+    if not isinstance(
+        obj, (multi.VoltageSource, multi.TransmissionLine, multi.NetworkTerminal)
+    ):
         return (obj.point,)
     return _gap(op, obj).bounds
+
+
+def terminal_correction(op, obj):
+    if hasattr(op, "components"):
+        return None
+    return _gap(op, obj).correction
 
 
 def terminal_metadata(op, obj):
@@ -193,13 +281,32 @@ def terminal_rows(op, obj):
     else:
         width = 6
         axis = "xyz".index(obj.polarisation.lower())
-        inverse = op.bulk.inverse_mass(cells)[:, axis] if op.bulk else op.medium[cells, 0]
+        inverse = (
+            op.bulk.inverse_mass(cells)[:, axis] if op.bulk else op.medium[cells, 0]
+        )
     ids = width * (cells[:, None] * op.n + np.arange(op.n)) + axis
     response = gap.lift * inverse[:, None]
-    beta = np.sum(gap.measure * response)
+    measure = gap.measure
+    if gap.magnetic is not None:
+        component, factor = gap.magnetic
+        ids = np.vstack((ids, ids - axis + 3 + component))
+        measure = np.vstack((measure, factor * measure))
+        response = np.vstack((response, -factor * gap.lift * op.medium[cells, 1, None]))
+    # The E and H contributions may cancel. Bound both for explicit time stepping.
+    beta = (
+        np.sum(abs(measure * response))
+        if gap.magnetic is not None
+        else np.sum(measure * response)
+    )
     if not np.isfinite(beta) or beta <= 0:
         raise ValueError("Unresolved DGTD terminal gap")
-    return cells, gap.length, _row(ids, gap.measure, op.size), _row(ids, response, op.size), beta
+    return (
+        cells,
+        gap.length,
+        _row(ids, measure, op.size),
+        _row(ids, response, op.size),
+        beta,
+    )
 
 
 def _overlap(a, b, axis):
@@ -210,7 +317,10 @@ def _overlap(a, b, axis):
     transverse = np.arange(3) != axis
     tol = 64 * np.finfo(float).eps * max(abs(a.bounds).max(), abs(b.bounds).max())
     if "FeedArea" in a.metadata and "FeedArea" in b.metadata:
-        return np.all(np.minimum(a.bounds[1], b.bounds[1]) - np.maximum(a.bounds[0], b.bounds[0]) > tol)
+        return np.all(
+            np.minimum(a.bounds[1], b.bounds[1]) - np.maximum(a.bounds[0], b.bounds[0])
+            > tol
+        )
     if np.any(abs(a.bounds[0, transverse] - b.bounds[0, transverse]) > tol):
         return False
     x, y = a.bounds[:, axis], b.bounds[:, axis]
@@ -227,13 +337,20 @@ def validate_support(op, terminals):
             auto, named = (obj, other) if obj.gap is None else (other, obj)
             if not hasattr(op, "components"):
                 if np.intersect1d(_gap(op, auto).cells, _gap(op, named).cells).size:
-                    raise ValueError("An automatic DGTD feed overlaps a named gap. Use separate volumes.")
+                    raise ValueError(
+                        "An automatic DGTD feed overlaps a named gap. Use separate volumes."
+                    )
         if direction != other.polarisation.lower():
             continue
         a, b = _gap(op, obj), _gap(op, other)
         if _overlap(a, b, "xyz".index(direction)):
-            raise ValueError("Overlapping DG terminals require their own gap and polarisation")
-        if not (constrained or other_constrained) or not np.intersect1d(a.cells, b.cells).size:
+            raise ValueError(
+                "Overlapping DG terminals require their own gap and polarisation"
+            )
+        if (
+            not (constrained or other_constrained)
+            or not np.intersect1d(a.cells, b.cells).size
+        ):
             continue
         # The hard and network solvers impose one scalar constraint at a
         # time. A nonzero mass pairing would change an earlier voltage.

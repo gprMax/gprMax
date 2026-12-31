@@ -12,7 +12,7 @@ import gprMax as g
 import gprMax.config as config
 from gprMax.dgtd.frill import aperture
 from gprMax.dgtd.geometry import mass_matrices
-from gprMax.dgtd.native_ntff import _port_power
+from gprMax.dgtd.antenna_power import port_metrics
 from gprMax.dgtd.operator import DGOperator, read_mesh
 from gprMax.materials import Material
 
@@ -74,11 +74,11 @@ def test_terminated_frill(tmp_path, method, backend, request):
         assert np.isfinite(i).all() and np.any(i)
         np.testing.assert_allclose(v + 50 * i, 2 * feed["Vinc"][:], atol=1e-13)
         assert np.any(v[2:] * i[2:] < 0)
-        incident, accepted, valid = _port_power(
+        power = port_metrics(
             f, SimpleNamespace(port_ids=["frill1"]), np.array([1e9])
         )
         times = feed["time"][:]
         phase = np.exp(-2j * np.pi * 1e9 * times) * (times[1] - times[0])
-        assert valid[0]
-        np.testing.assert_allclose(incident, abs(feed["Vinc"][:] @ phase) ** 2 / 100, rtol=1e-12)
-        np.testing.assert_allclose(accepted, 0.5 * ((v @ phase) * (i @ phase).conj()).real)
+        assert power.realized_gain_valid[0]
+        np.testing.assert_allclose(power.incident_power, abs(feed["Vinc"][:] @ phase) ** 2 / 100, rtol=1e-12)
+        np.testing.assert_allclose(power.accepted_power, 0.5 * ((v @ phase) * (i @ phase).conj()).real)

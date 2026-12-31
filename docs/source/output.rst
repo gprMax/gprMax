@@ -955,6 +955,15 @@ This timing-aware source schema is used by the
 :ref:`SFCW toolbox <sfcw>`, and the :ref:`FMCW toolbox <fmcw>`, and is also
 available for other file-based deconvolution and post-processing.
 
+For DGTD lumped ports, check the placement and sign convention in
+:ref:`dgtd-lumped-examples`. A 3D regularized line records
+``FeedRadius`` and ``FeedSupportRadius`` separately. ``FeedCompensation``
+identifies the terminal voltage calculation. A named volume records
+``GapVolumeGroup``. A fitted sheet records ``GapSheetGroup``, ``FeedWidth``,
+``FeedSheetArea`` and ``FeedFlux``. Use ``ReferenceImpedance`` for
+power waves. See :ref:`dgtd-terminal-geometry` for the full list.
+
+
 Within each individual ``tl`` group are the following attributes:
 
 * ``Position`` is the x, y, z position (in metres) of the source in the model.

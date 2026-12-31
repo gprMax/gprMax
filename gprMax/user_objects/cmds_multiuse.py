@@ -67,7 +67,7 @@ from gprMax.surface_impedance_presets import (
     fit_conductivity_surface_impedance,
     fit_metal_surface_impedance,
 )
-from gprMax.terminal_geometry import attach_terminal, terminal_edges, terminal_geometry, terminal_placement
+from gprMax.terminal_geometry import attach_terminal, terminal_edges, terminal_geometry, terminal_placement, terminal_radius
 from gprMax.user_objects.user_objects import GridUserObject
 from gprMax.waveforms import Waveform as WaveformUser
 
@@ -952,13 +952,14 @@ class NetworkTerminal(GridUserObject):
     Args:
         p1: Source position or first terminal endpoint in metres.
         p2: Optional second endpoint of an axis-aligned terminal in metres.
-            3D DGTD uses an automatic square volume between the endpoints.
-            Omitting p2 centres the volume at p1 with length 1/10 of the
-            free-space wavelength at the design frequency.
+            In 3D DGTD omitting p2 centres the line at p1 and uses 1/10 of the
+            free-space design wavelength for its length.
+        radius: 3D DGTD line radius in metres, or 'auto' (default). A named gap
+            already defines the complete cross section.
         polarisation: Electric field axis x, y or z. Inferred for an endpoint pair.
         network_id: Identifier of a preceding :class:`RationalNetwork`.
         id: Unique terminal and HDF5 port identifier.
-        gap: FDTD geometry tag or DGTD physical volume. Overrides both endpoints and requires
+        gap: FDTD geometry tag or DGTD volume or sheet tag. Overrides both endpoints and requires
             an explicit polarisation.
     """
 
@@ -979,6 +980,7 @@ class NetworkTerminal(GridUserObject):
         gap: Optional[str] = None,
         *,
         p2: Optional[Tuple[float, float, float]] = None,
+        radius: float | str = "auto",
     ):
         if network_id is None or id is None:
             raise TypeError("NetworkTerminal requires network_id and id")
@@ -988,6 +990,9 @@ class NetworkTerminal(GridUserObject):
             self.kwargs["p2"] = self.p2
         self.point = p1
         self.gap = gap
+        self.radius = terminal_radius(radius, gap)
+        if self.radius != "auto":
+            self.kwargs["radius"] = self.radius
         self.polarisation = polarisation
         self.network_id = network_id
         self.ID = id
@@ -1128,10 +1133,11 @@ class VoltageSource(GridUserObject):
         polarisation: Electric field axis x, y or z. Inferred for an endpoint pair.
         p1: Source position or first terminal endpoint in metres.
         p2: Optional second endpoint of an axis-aligned terminal in metres.
-            3D DGTD uses an automatic square volume between the endpoints.
-            Omitting p2 centres the volume at p1 with length 1/10 of the
-            free-space wavelength at the design frequency.
-        gap: FDTD geometry tag or DGTD physical group. Overrides both endpoints and requires
+            In 3D DGTD omitting p2 centres the line at p1 and uses 1/10 of the
+            free-space design wavelength for its length.
+        radius: 3D DGTD line radius in metres, or 'auto' (default). A named gap
+            already defines the complete cross section.
+        gap: FDTD geometry tag or DGTD physical group or sheet tag. Overrides both endpoints and requires
             an explicit polarisation.
         resistance: float required for internal resistance (Ohms) of
                         voltage source.
@@ -1172,6 +1178,7 @@ class VoltageSource(GridUserObject):
         gap: Optional[str] = None,
         *,
         p2: Optional[Tuple[float, float, float]] = None,
+        radius: float | str = "auto",
     ):
         if resistance is None or waveform_id is None:
             raise TypeError("VoltageSource requires resistance and waveform_id")
@@ -1208,6 +1215,9 @@ class VoltageSource(GridUserObject):
         self.spectrum_limit = spectrum_limit
         self.reference_impedance = reference_impedance
         self.gap = gap
+        self.radius = terminal_radius(radius, gap)
+        if self.radius != "auto":
+            self.kwargs["radius"] = self.radius
         self._source = None
         self._monitor = None
         self._port_output_id = None
@@ -1841,10 +1851,11 @@ class TransmissionLine(GridUserObject):
         polarisation: Electric field axis x, y or z. Inferred for an endpoint pair.
         p1: Source position or first terminal endpoint in metres.
         p2: Optional second endpoint of an axis-aligned terminal in metres.
-            3D DGTD uses an automatic square volume between the endpoints.
-            Omitting p2 centres the volume at p1 with length 1/10 of the
-            free-space wavelength at the design frequency.
-        gap: FDTD geometry tag or DGTD physical group. Overrides both endpoints and requires
+            In 3D DGTD omitting p2 centres the line at p1 and uses 1/10 of the
+            free-space design wavelength for its length.
+        radius: 3D DGTD line radius in metres, or 'auto' (default). A named gap
+            already defines the complete cross section.
+        gap: FDTD geometry tag or DGTD physical group or sheet tag. Overrides both endpoints and requires
             an explicit polarisation.
         resistance: float required for internal resistance (Ohms) of
                         voltage source.
@@ -1873,6 +1884,7 @@ class TransmissionLine(GridUserObject):
         gap: Optional[str] = None,
         *,
         p2: Optional[Tuple[float, float, float]] = None,
+        radius: float | str = "auto",
         spectrum_limit=DEFAULT_PORT_SPECTRUM_LIMIT,
     ):
         from gprMax.ports import validate_spectrum_limit
@@ -1898,6 +1910,9 @@ class TransmissionLine(GridUserObject):
             self.kwargs["p2"] = self.p2
         self.point = p1
         self.gap = gap
+        self.radius = terminal_radius(radius, gap)
+        if self.radius != "auto":
+            self.kwargs["radius"] = self.radius
         self.polarisation = polarisation
         self.resistance = resistance
         self.waveform_id = waveform_id

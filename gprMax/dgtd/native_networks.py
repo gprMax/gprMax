@@ -1,4 +1,4 @@
-"""Rational one-port admittances coupled to power-conjugate DGTD volume gaps."""
+"""Rational one-port admittances and line and sheet corrections in DGTD."""
 
 from types import SimpleNamespace
 
@@ -15,7 +15,7 @@ from .drive_sampling import cut_interval, gated_value
 from .native_ports import _History, _lift, _Projection, _terminal_rows
 from .rk4 import RK_A, RK_B
 from .study import scaled_waveform
-from .terminal import terminal_metadata
+from .terminal import terminal_correction, terminal_metadata
 from .terminal_spectrum import terminal_spectrum
 
 
@@ -136,7 +136,18 @@ class NetworkGap:
         *,
         verlet=False,
         layout=None,
+        line=None,
     ):
+        self.line = line
+        self.port_id = line.name.rsplit("/", 1)[-1] if line else obj.ID
+        self.factor = 2 if line and line.tl else 1
+        self.load = model
+        correction = terminal_correction(op, obj)
+        observation = None
+        if correction:
+            if not line:
+                model.validate_passivity(np.fft.rfftfreq(steps, dt), tolerance=1e-12)
+            model, observation = correction.combine(model)
         self.obj, self.model, self.output = obj, model, output
         self.geometry = terminal_metadata(op, obj)
         self.dt, self.h = dt, h
@@ -190,6 +201,15 @@ class NetworkGap:
         else:
             self.x = np.zeros_like(self.poles)
             self.r = np.zeros_like(self.x)
+        self.observe_load = None
+        if observation is not None and output:
+            from .native_ports import _row
+
+            self.direct_voltage, ratio = observation
+            values = np.column_stack((ratio.real, -ratio.imag)).ravel()
+            states = self.x if self.kernel is not None else self.x.view(np.float64)
+            row = _row(np.arange(values.size), values, values.size)
+            self.observe_load = _Projection(backend, states, [row], steps)
 
     def _device_stage(self, backend, state):
         return backend.ab_kernel(
@@ -210,7 +230,7 @@ class NetworkGap:
 
     def source(self, t):
         if self.wave and self.start <= t <= self.stop:
-            return self.wave.calculate_value(t - self.start, self.h)
+            return self.factor * self.wave.calculate_value(t - self.start, self.h)
         return 0.0
 
     def source_rate(self, t):
@@ -226,6 +246,8 @@ class NetworkGap:
     def sample(self, index, time):
         if self.output:
             self.pending = index
+            if self.observe_load is not None:
+                self.observe_load.sample(index)
 
     def _evaluate(self, x, kernel, source, rate, a, b, h):
         if kernel is not None:
@@ -254,6 +276,8 @@ class NetworkGap:
             self.record.save(self.pending)
             self.pending = None
         drive, rate = self.interval_drive(interval, h) if clipped else (self.source(t), self.source_rate(t))
+        if self.line and self.line.applied is not None and interval is not None and b:
+            self.line._record_drive(interval, drive / self.factor, a, b)
         self._evaluate(self.x, self.kernel, drive, rate, a, b, h)
         if self.pending is not None:
             self.voltage.save(self.pending)
@@ -337,6 +361,8 @@ class NetworkGap:
         self.midpoint(*self.midpoint_drive(start, end))
 
     def midpoint_drive(self, start, end):
+        if self.line and self.line.applied is not None:
+            return self.factor * self.line.midpoint_voltage((start + end) / 2, end - start), 0.
         if self.wave and cut_interval(self.wave, self.start, self.stop, self.h, start, end - start):
             return self.interval_drive(start, end - start)
         s0, s1 = self.source(start), self.source(end)
@@ -348,12 +374,14 @@ class NetworkGap:
             return 0.0, 0.0
         drive = gated_value(self.wave, self.start, self.stop, self.h, time, dt)
         rate = (self.source(time + dt) - self.source(time)) / dt if self.model.capacitance else 0.0
-        return drive, rate
+        return self.factor * drive, rate
 
     def interval(self, time, dt):
         self.observe_mean()
         self.free_voltage()
         drive, rate = self.interval_drive(time, dt)
+        if self.line and self.line.applied is not None:
+            self.line._record_drive(time, drive / self.factor)
         if self.predict is not None:
             self.predict(0)
             # The RK residual with a=b=0 stores the interval derivative.
@@ -363,11 +391,41 @@ class NetworkGap:
             self._evaluate(self.x, self.kernel, drive, rate, 0.0, 0.0, 0.0)
         self.inject(0.0)
 
+    def spectrum(self, frequencies, dt, start, stop):
+        """Monitor the same physical voltage and current as the saved terminal."""
+        current = self.record.spectrum(frequencies, dt, start, stop)
+        if self.line or self.observe_load is not None:
+            from gprMax.ntff.conventions import engineering_dft
+
+            generator = np.zeros_like(current)
+            if self.wave:
+                for first in range(start, stop, 16384):
+                    times = np.arange(first, min(first + 16384, stop)) * dt
+                    values = np.array([self.source(t) for t in times])
+                    generator[:, 0] += engineering_dft(values, frequencies, dt, time_offset=first * dt)
+        if self.line:
+            # The network state stores current entering the load.
+            return np.hstack((generator + self.line.R * current, -current))
+        voltage = self.voltage.spectrum(frequencies, dt, start, stop)
+        if self.observe_load is not None:
+            load = self.observe_load.spectrum(frequencies, dt, start, stop)
+            voltage = generator + self.direct_voltage * (voltage - generator) + load
+        if "GapSheetGroup" in self.geometry:
+            voltage -= self.geometry["FeedFluxResistance"] * current
+        return np.hstack((voltage, current))
+
     def write(self, h5, times):
         if self.output is None:
             return
         v, current = self.voltage.read(stop=len(times))[0], self.record.read(stop=len(times))[0]
+        if self.line:
+            self.line.write(h5, times, measured_current=-current)
+            return
         generator = np.array([self.source(t) for t in times])
+        if self.observe_load is not None:
+            v = generator + self.direct_voltage * (v - generator) + self.observe_load.read(stop=len(times))[0]
+        if "GapSheetGroup" in self.geometry:
+            v = v - self.geometry["FeedFluxResistance"] * current
         if not np.isfinite([v, current, generator]).all():
             raise ValueError(f"Nonfinite DGTD network port trace at {self.obj.ID!r}")
         # Recorded current enters the load. Power waves use current into the EM domain.
@@ -399,15 +457,15 @@ class NetworkGap:
             Polarisation=self.obj.polarisation,
             **self.geometry,
             GapLength=self.length,
-            GapVolumeGroup=self.obj.gap or "",
+            GapVolumeGroup="" if "GapSheetGroup" in self.geometry else (self.obj.gap or ""),
             ReferenceImpedance=zref,
             WaveformID=self.drive_id,
-            Conductance=self.model.conductance,
-            Capacitance=self.model.capacitance,
+            Conductance=self.load.conductance,
+            Capacitance=self.load.capacitance,
             TimeSampleOffset=0.0,
             **metadata,
         )
-        group["poles"], group["residues"] = self.poles, self.residues
+        group["poles"], group["residues"] = np.asarray(self.load.poles, complex), np.asarray(self.load.residues, complex)
         RationalNetworkPortOutput.write_datasets(group, self.result)
         # A scene may outlive its device queue and all of the integration buffers.
         self.output._monitor = SimpleNamespace(result=self.result)

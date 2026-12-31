@@ -64,8 +64,8 @@ def run_project(
 ):
     """Solve the saved excitation list as independent columns, or one coherent array.
 
-    Feed dimensions follow build_scene. For discrete face ports, face_thicknesses
-    maps each port number to the total extrusion thickness in metres.
+    Feed dimensions follow build_scene. Face ports default to fitted sheets.
+    Supply face_thicknesses to extrude selected faces into volumes in metres.
     """
     model = read_project(project)
     target = check_target(target)
@@ -93,6 +93,8 @@ def run_project(
         model,
         feed_widths=options.get("feed_widths"),
         feed_radii=options.get("feed_radii"),
+        feed_cylinder_radii=options.get("feed_cylinder_radii"),
+        load_cylinder_radii=options.get("load_cylinder_radii"),
         face_thicknesses=options.get("face_thicknesses"),
         load_radii=options.get("load_radii"),
         load_widths=options.get("load_widths"),

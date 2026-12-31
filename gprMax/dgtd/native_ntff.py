@@ -297,12 +297,6 @@ class _SurfaceDFT(_SurfaceTrace):
         )
 
 
-def _port_power(root, association, frequencies, *, floor_db=-40.0, op=None):
-    """Return signed powers and the validity of the incident reference."""
-    result = port_metrics(root, association, frequencies, op=op, floor_db=floor_db)
-    return result.incident_power, result.accepted_power, result.realized_gain_valid
-
-
 def _net_surface_power(monitor, first, second):
     """Net time-average spectral flux from E,H or J=n×H, M=−n×E.
 

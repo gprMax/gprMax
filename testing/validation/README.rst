@@ -8,7 +8,7 @@ solutions rather than with saved output from another gprMax version.
 Eigenmode tracking studies, including their classified result galleries, are
 listed in `eigenmode_tracking/README.rst <eigenmode_tracking/README.rst>`_.
 
-The `feed resolution guide <../../docs/source/DGTD_feed_resolution.rst>`_
+The `feed resolution guide <../../docs/source/DGTD_theory.rst#how-dgtd-resolves-a-feed>`_
 describes complementary tests. Run
 ``python -m testing.validation.cylindrical_feed --csv cavity.csv``
 for a time-domain gap in a PEC cavity, checked against an independent
@@ -19,6 +19,17 @@ the corresponding infinite current column.
 Run ``python -m testing.validation.feed_layer --csv probes.csv``
 to compare all three magnetic components in the first exterior layer
 with the cavity solution for uniform and mixed field orders.
+
+Run ``python -m testing.validation.sheet_feed --csv sheet.csv`` to compare
+a 4 mm square current sheet with the sine-mode solution of a PEC cavity.
+The script checks the terminal equation and reports relative errors in
+impedance and magnetic field at three complex frequencies.
+
+The `radiating dipole example <../../examples/dgtd/dipole/README.md>`_
+compares DGTD line and volume ports at fixed physical dimensions.
+Use ``python -m testing.validation.dipole_feeds study --case line0`` for
+one case. The example lists all ten runs, including the native Yee
+volume terminal. Repeat without ``--case`` to collect the mesh study.
 
 Run ``python -m testing.validation.voxel_feed`` to check a prescribed
 volume current on a tagged FDTD box and cylinder along each coordinate axis.

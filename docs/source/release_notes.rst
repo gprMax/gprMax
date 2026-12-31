@@ -19,7 +19,7 @@ Switching solvers and stopping transients
   coupled DGTD run requires the Gmsh Python module.
 * Choose ``Domain`` or ``DGTDDomain`` on a Python scene. The shared
   declarations, solver-specific settings and STEP workflows are listed
-  in :doc:`DGTD_migration`. Preview the active settings with ``Scene.validate()``.
+  in :ref:`dgtd-migration`. Preview the active settings with ``Scene.validate()``.
   Runs warn when numerical controls are inactive or selected automatically.
   Pass ``strict=True`` to reject inactive settings.
 * Standalone FDTD and DGTD accept ``scene.add(g.Convergence(...))``.
@@ -38,16 +38,22 @@ Volume ports and CST projects
   ``gap`` and ``polarisation``. Points and endpoint pairs retain their
   existing Yee-edge behaviour.
 * In 3D DGTD, ``VoltageSource``, ``TransmissionLine`` and ``NetworkTerminal``
-  use :ref:`finite feed volumes <dgtd-terminal-geometry>`. With one point
+  use :ref:`finite-radius lines <dgtd-terminal-geometry>` for point and
+  endpoint placements. Set ``radius="auto"`` (default) or a positive
+  radius in metres. A warning gives the resolved radius. With one point
   the assumed length is 1/10 of the design free-space wavelength. Two
   endpoints set the length. A named gap supplies the physical geometry.
   Existing point and line models can therefore give different impedances.
+* ``DGTDSheetGap`` defines a rectangular current sheet for 3D DGTD.
+  Standalone runs use the upwind electric flux including the imposed
+  magnetic jump. Subgrids use the central trace.
 * Eligible standalone LTS-AB3 runs automatically try local mesh refinement
   beside feeds while preserving the requested field order and dimensions.
 * :doc:`inc_CST` describes the CST frequency-domain project interface,
   supported ports and monitors, exported results and current limitations.
-  The importer extrudes supported rectangular discrete face ports into
-  finite DGTD feeds. Use ``--face-thickness-mm`` to set their thickness.
+  Edge ports use finite-radius DGTD lines. Rectangular discrete face
+  ports use :ref:`fitted current sheets <dgtd-args-sheet>`. Supply
+  ``--face-thickness-mm`` to request a volume instead.
 
 Opaque sheets and diagonal contacts
 -----------------------------------
@@ -65,7 +71,7 @@ Matched eigenmode ports
   terminated guide, ``matched=False`` for a physical feed, or a dictionary
   of guide settings. For ordinary volume materials the matched guide uses
   the device-side cross-section. The physical feed can end at a material
-  change or at a standalone domain face. See :doc:`DGTD_migration` for placement
+  change or at a standalone domain face. See :ref:`dgtd-migration` for placement
   and boundary conditions.
 * The FDTD declarations ``VirtualWaveguide`` and ``#virtual_waveguide``
   **will be removed in gprMax 5.0**. They currently

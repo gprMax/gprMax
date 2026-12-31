@@ -44,7 +44,13 @@ def test_independent_regions(tmp_path, mode, backend, request):
         if reverse and backend.startswith("metal"):
             request.getfixturevalue("metal_dgtd_device")
             options = dict(metal=True, gpu_precision="single" if backend == "metal" else "double")
-        run(scene(mode, reverse), path, gpu=gpu, **options)
+        model = scene(mode, reverse)
+        if mode == "3D":
+            # Reversing two empty patches tests ownership and time ordering.
+            # Match their flat interfaces to Yee faces to reduce fine substeps.
+            for patch in model.dgtd_regions:
+                patch.mesh = g.DGTDMesh("coarser", max_frequency=6e9, geometry_order=1, match_yee=True)
+        run(model, path, gpu=gpu, **options)
         with h5py.File(path.with_suffix(".h5")) as out:
             assert out["dgtd"].attrs["patch_count"] == 2
             fields = []

@@ -38,7 +38,7 @@ def run(project, mesh_file, output, layers, gpu, shape, base_order, max_size_mm)
     scene = build_scene(
         model, points=5, pml=0.012, max_size=max_size_mm * 1e-3, order=ceiling,
         duration=3.25e-9, energy_db=None, feed_refinement=False,
-        feed_radii={1: 0.0015} if shape == "round" else None,
+        feed_cylinder_radii={1: 0.0015} if shape == "round" else None,
         feed_widths=None if shape == "round" else {1: width},
     )
     domain = scene.dgtd_domain

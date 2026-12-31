@@ -9,7 +9,8 @@ import pytest
 
 import gprMax as g
 from gprMax.dgtd.flux_ntff import FacePairs, surface_planes
-from gprMax.dgtd.native_ntff import NativeNTFF, _port_power
+from gprMax.dgtd.antenna_power import port_metrics
+from gprMax.dgtd.native_ntff import NativeNTFF
 from gprMax.dgtd.operator import DGOperator
 from gprMax.materials import Material
 
@@ -211,10 +212,10 @@ def test_modal_antenna_power_counts_external_drives(tmp_path):
             group["incident"] = [[2.0, 2.0]] if driven else [[0.25, 0.25]]
             group["outgoing"] = [[1.0, 1.0]] if driven else [[0.5, 0.5]]
         ports = g.NTFFAntennaPorts(transform_id="band", port_ids=("port1", "port2"))
-        inc, acc, valid = _port_power(output, ports, frequencies)
-        np.testing.assert_array_equal(valid, [False, True])
-        np.testing.assert_allclose(inc, 4.0)
-        np.testing.assert_allclose(acc, 2.8125)
+        power = port_metrics(output, ports, frequencies)
+        np.testing.assert_array_equal(power.realized_gain_valid, [False, True])
+        np.testing.assert_allclose(power.incident_power, 4.0)
+        np.testing.assert_allclose(power.accepted_power, 2.8125)
 
 
 def scattering_objects(frequency, override=None, ksir=False):

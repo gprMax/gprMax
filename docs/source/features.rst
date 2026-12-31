@@ -14,7 +14,7 @@ and additional features. Choose ``Domain`` for FDTD on a Yee grid or
 ``DGTDDomain`` for :doc:`standalone DGTD <DGTD>` on triangles or
 tetrahedra. Add ``SubGridDGTD`` to an FDTD scene to fit a mesh around
 one or more local features. For a shared model,
-:doc:`DGTD_migration` shows how to change the domain, preview settings and
+:ref:`dgtd-migration` shows how to change the domain, preview settings and
 compare the results. The Python API also supports the following workflows.
 
 * Import a supported CST frequency-domain project with the :doc:`CST
@@ -25,7 +25,7 @@ compare the results. The Python API also supports the following workflows.
 * Schedule repeat measurements with :doc:`studies` or use SciPy to
   optimise the dimensions of a parametric antenna.
 * Check settings with ``scene.validate()`` before building a mesh. See
-  :doc:`DGTD_API_reference` for command placement and defaults.
+  :ref:`dgtd-api-reference` for command placement and defaults.
 
 Two-dimensional TM and TE modes
 ===============================
@@ -61,7 +61,9 @@ radiators, while voltage and transmission-line sources can feed explicit
 antenna geometries. In 3D, voltage sources, transmission lines and
 network terminals support a named volume feed on a
 :ref:`voxelised Yee grid <fdtd-volume-terminal>` or a
-:ref:`conformal DGTD mesh <dgtd-terminal-geometry>`.
+:ref:`conformal DGTD mesh <dgtd-terminal-geometry>`. The 3D DGTD
+solvers also support :ref:`finite-radius lines and rectangular sheet
+feeds <dgtd-lumped-examples>`.
 
 An ``EigenmodePort`` launches or measures guided modes in 2D TM, 2D TE
 and 3D models. On a Yee grid, gprMax solves the finite-difference

@@ -1,4 +1,4 @@
-"""Physical support and frequency sampling of the three-solver dipole comparison."""
+"""Physical feed support, frequency sampling and archived dipole observables."""
 
 import csv
 from collections import defaultdict
@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from gprMax.dgtd.feed import automatic_width
+from scipy.constants import c
 from testing.other_codes.cst.dgtd.dipole_fdtd import _weighted_edges
 
 RESULTS = Path(__file__).resolve().parents[2] / "testing/other_codes/cst/dgtd"
@@ -46,7 +46,7 @@ def test_saved_dipole_observables():
             key = (row["solver"], row["feed"], row["mesh_mm"], row["CST_delta_limit"])
             groups[key].append(float(row["frequency_GHz"]))
             if row["feed"] != "line":
-                assert float(row["feed_width_mm"]) == pytest.approx(automatic_width(3e9) * 1000)
+                assert float(row["feed_width_mm"]) == pytest.approx(np.sqrt(np.pi) * c / 3e8)
             reflection = _s11(row)
             impedance = complex(float(row["Zin_real_ohm"]), float(row["Zin_imag_ohm"]))
             assert 0 < abs(reflection) < 1
@@ -74,7 +74,7 @@ def test_cst_clearance_controls_use_same_sheet_reference():
 
 
 def test_voxel_areas_and_coincident_histories():
-    nominal = (automatic_width(3e9) * 1e3) ** 2
+    nominal = np.pi * (c / 3e8) ** 2
     coarse = defaultdict(list)
     rows = _rows("dipole_voxels.csv")
     assert len(rows) == 30
@@ -105,3 +105,31 @@ def test_matched_volume_ports_and_cst_readback():
     assert len(face) == 15
     assert all(row["stopping"] == "converged" for row in face)
     assert max(float(row["abs_delta_readback"]) for row in face) < 1e-12
+
+
+@pytest.mark.unit
+def test_gprmax_dipole_feeds():
+    directory = Path(__file__).resolve().parents[2] / "examples/dgtd/dipole/results"
+    table = np.genfromtxt(directory / "refinement.csv", names=True, dtype=None, encoding="utf-8", delimiter=",")
+    cases = {f"{key}{level}" for key in ("line", "volume") for level in range(3)}
+    assert set(table["case"]) == cases | {"yee2", "yee4", "yee5", "yee6"}
+    z = {}
+    for case in set(table["case"]):
+        rows = table[table["case"] == case]
+        f = rows["frequency_hz"]
+        np.testing.assert_allclose(f, np.linspace(2e9, 3e9, 41))
+        assert len(set(rows["cells"])) == 1 and rows["cells"][0] > 0
+        z[case] = rows["R_ohm"] + 1j * rows["X_ohm"]
+        s = rows["S_real"] + 1j * rows["S_imag"]
+        assert np.all(abs(s) <= 1)
+        np.testing.assert_allclose(s, (z[case] - 50) / (z[case] + 50))
+        assert np.all(rows["abs_delta_S_3_to_3_5_ns"] < 0.00018)
+        if case in ("line2", "volume2"):
+            spectrum = np.loadtxt(directory / (case[:-1] + ".csv"), delimiter=",", skiprows=1)
+            assert np.isfinite(spectrum).all() and np.all(np.diff(spectrum[:, 0]) > 0)
+            selected = spectrum[np.isin(spectrum[:, 0], f)]
+            np.testing.assert_allclose(selected, np.column_stack((f, z[case].real, z[case].imag, s.real, s.imag)))
+    # These are the mesh and inter-model differences quoted in the example.
+    assert max(abs(z["line1"] / z["line2"] - 1)) < 0.0145
+    assert max(abs(z["volume1"] / z["volume2"] - 1)) < 0.0118
+    assert max(abs(z["line2"] / z["volume2"] - 1)) < 0.0034

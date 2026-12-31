@@ -40,19 +40,19 @@ def _opposite(op, elements, faces, tol, label):
         or np.any(nodes // op.n != other[:, None])
     ):
         raise ValueError(
-            f"DGTD NTFF face {label} requires two physical neighbours away from walls, "
+            f"DGTD {label} requires two physical neighbours away from walls, "
             "coupling interfaces and ports"
         )
     local = nodes % op.n
     powers = op.ref.powers[local]
     opposite = (powers.sum(axis=1) == 0)
     if np.any(opposite.sum(axis=1) != 1):
-        raise ValueError(f"Invalid DGTD NTFF face-node pairing on {label}")
+        raise ValueError(f"Invalid DGTD face-node pairing on {label}")
     right_face = opposite.argmax(axis=1)
     if not np.allclose(
         op.faces[elements, faces, :3], -op.faces[other, right_face, :3], atol=1e-8, rtol=0
     ):
-        raise ValueError(f"DGTD NTFF neighbours on {label} must be on opposite sides")
+        raise ValueError(f"DGTD neighbours on {label} must be on opposite sides")
     right = op.ref.faces[right_face]
     left = elements[:, None] * op.n + op.ref.faces[faces]
     perm = np.argsort(local, axis=1)
@@ -60,14 +60,14 @@ def _opposite(op, elements, faces, tol, label):
         np.any(np.take_along_axis(local, perm, axis=1) != right)
         or np.any(op.plus[other, right_face] != np.take_along_axis(left, perm, axis=1))
     ):
-        raise ValueError(f"Non-reciprocal DGTD NTFF face-node pairing on {label}")
+        raise ValueError(f"Non-reciprocal DGTD face-node pairing on {label.removeprefix('NTFF face ')}")
 
     # Each local vertex must have the corresponding barycentric index on
     # the neighbour. This also checks the permutation of higher-order nodes.
     corners = op.ref.triangle.nodes.argmax(axis=0)
     vertices = powers[:, corners].argmax(axis=-1)
     if np.any(np.take_along_axis(powers, vertices[:, None, :], axis=2) != op.ref.triangle.powers):
-        raise ValueError(f"Incorrect DGTD NTFF face-node permutation on {label}")
+        raise ValueError(f"Incorrect DGTD face-node permutation on {label}")
     if getattr(op, "geometry_nodes", None) is None:
         left_map = op.xyz[elements[:, None], geometry_basis(1).faces[faces]]
         right_map = op.xyz[other[:, None], vertices]
@@ -77,8 +77,38 @@ def _opposite(op, elements, faces, tol, label):
         bary = np.eye(4)[vertices]
         right_map = ref.basis(ref.triangle.nodes @ bary) @ op.geometry_nodes[other]
     if not np.allclose(left_map, right_map, atol=tol, rtol=0):
-        raise ValueError(f"Noncoincident DGTD NTFF face maps on {label}")
+        raise ValueError(f"Noncoincident DGTD face maps on {label}")
     return other
+
+
+def rectangle_traces(op, axis, sign, a, b, bary, weights, tol, label):
+    """Pair both sides of a fitted interior rectangle in one face-node order."""
+    xyz = op.xyz[: op.physical_count]
+    # Only inspect the inside orientation. Omitted faces need not
+    # delimit a closed set of tetrahedra (e.g. a feed through a cut).
+    distance = sign * (xyz[:, :, axis] - a[axis])
+    on = abs(distance) <= tol
+    k = np.flatnonzero((on.sum(axis=1) == 3) & (distance.min(axis=1) < -tol))
+    f = distance[k].argmin(axis=1)
+    vertices = xyz[k[:, None], geometry_basis(1).faces[f]]
+    mask = np.all((vertices >= a - tol) & (vertices <= b + tol), axis=(1, 2))
+    k, f = k[mask], f[mask]
+    other = _opposite(op, k, f, tol, label)
+    points, normal, jac = face_geometry(op, k, f, bary)
+    outward = sign * np.eye(3)[axis]
+    if (
+        not np.allclose(normal, outward, atol=1e-8, rtol=0)
+        or np.any((points < a - tol) | (points > b + tol))
+    ):
+        raise ValueError(f"DGTD {label} must be planar with outward normals")
+    area = jac * weights
+    covered, expected = area.sum(), np.delete(b - a, axis).prod()
+    if not np.isclose(covered, expected, rtol=1e-8, atol=0):
+        raise ValueError(
+            f"DGTD mesh covers {covered:g} of {expected:g} m² on {label}. "
+            "Remesh with all active rectangles as conforming interior surfaces."
+        )
+    return k, f, other, points, outward, area
 
 
 class FacePairs:
@@ -92,30 +122,9 @@ class FacePairs:
         tol = max(np.max(extent) * 1e-9, np.max(np.abs(xyz)) * 1e-14)
         positions, areas, normals, owners, neighbours, local = [], [], [], [], [], []
         for label, axis, sign, a, b in surface_planes(surface):
-            # Only inspect the inside orientation. Omitted faces need not
-            # delimit a closed set of tetrahedra (e.g. a feed through a cut).
-            distance = sign * (xyz[:, :, axis] - a[axis])
-            on = abs(distance) <= tol
-            k = np.flatnonzero((on.sum(axis=1) == 3) & (distance.min(axis=1) < -tol))
-            f = distance[k].argmin(axis=1)
-            vertices = xyz[k[:, None], geometry_basis(1).faces[f]]
-            mask = np.all((vertices >= a - tol) & (vertices <= b + tol), axis=(1, 2))
-            k, f = k[mask], f[mask]
-            other = _opposite(op, k, f, tol, label)
-            points, normal, jac = face_geometry(op, k, f, bary)
-            outward = sign * np.eye(3)[axis]
-            if (
-                not np.allclose(normal, outward, atol=1e-8, rtol=0)
-                or np.any((points < a - tol) | (points > b + tol))
-            ):
-                raise ValueError(f"DGTD NTFF face {label} must be planar with outward normals")
-            area = jac * weights
-            covered, expected = area.sum(), np.delete(b - a, axis).prod()
-            if not np.isclose(covered, expected, rtol=1e-8, atol=0):
-                raise ValueError(
-                    f"DGTD mesh covers {covered:g} of {expected:g} m² on NTFF face {label}. "
-                    "Remesh with all active NTFF rectangles as conforming interior surfaces."
-                )
+            k, f, other, points, outward, area = rectangle_traces(
+                op, axis, sign, a, b, bary, weights, tol, f"NTFF face {label}"
+            )
             positions.append(points)
             normals.append(np.broadcast_to(outward, points.shape))
             areas.append(area)

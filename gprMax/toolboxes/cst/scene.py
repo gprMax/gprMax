@@ -174,6 +174,8 @@ def build_scene(
     drives=None,
     feed_widths=None,
     feed_radii=None,
+    feed_cylinder_radii=None,
+    load_cylinder_radii=None,
     face_thicknesses=None,
     load_radii=None,
     load_widths=None,
@@ -188,10 +190,11 @@ def build_scene(
     Duration caps the automatic stopping check. Refinements selects up to
     two local mesh adaptation pilots before the final transient.
     Additional modal anchors (Hz) change the launch basis, never the field DFT bins.
-    Discrete line ports and lumped loads default to square vacuum feeds sized
-    from the upper band edge. Override the width or radius per terminal.
-    For discrete face ports, face_thicknesses maps each port number to the
-    total thickness in metres normal to the original face, centred on it.
+    Discrete line ports and lumped loads default to finite-radius lines sized
+    from the upper band edge. Set a line radius in feed_radii or load_radii.
+    For a tagged volume give a square width or a cylinder radius instead.
+    Rectangular face ports use a fitted zero-thickness sheet by default.
+    Set face_thicknesses in metres to extrude selected faces symmetrically.
     Set feed_refinement=False to skip the local sizing trial around feeds.
     """
     if (
@@ -236,18 +239,28 @@ def build_scene(
         project,
         feed_widths=feed_widths,
         feed_radii=feed_radii,
+        feed_cylinder_radii=feed_cylinder_radii,
+        load_cylinder_radii=load_cylinder_radii,
         face_thicknesses=face_thicknesses,
         load_radii=load_radii,
         load_widths=load_widths,
     )
-    lines = ", ".join(gap.description for gap in feeds.values() if gap.thickness is None)
+    lines = ", ".join(gap.description for gap in feeds.values() if gap.face_axis is None)
     faces = ", ".join(gap.description for gap in feeds.values() if gap.thickness is not None)
     if lines:
         warnings.warn(
-            f"DGTD replaces CST line terminals with vacuum volume feeds ({lines}). "
+            f"DGTD uses finite-radius lines or explicitly sized volume feeds ({lines}). "
             "The cross section affects impedance and stays fixed during mesh refinement. "
             "Known dimensions can override the automatic size using feed_widths, feed_radii, "
             "load_widths or load_radii. The CST project retains its original terminals.",
+            UserWarning,
+            stacklevel=2,
+        )
+    sheets = ", ".join(gap.description for gap in feeds.values() if gap.sheet)
+    if sheets:
+        warnings.warn(
+            f"DGTD uses fitted zero-thickness sheets for CST face ports ({sheets}). "
+            "The current is uniform across the picked width. Check convergence at the sheet edges.",
             UserWarning,
             stacklevel=2,
         )

@@ -63,7 +63,7 @@ def test_solver_comparison_covers_public_api(solver_comparison):
 
 def test_dgtd_reference_covers_solver_comparison(solver_comparison):
     """Keep the shorter on-page tables consistent with the downloadable map."""
-    source = (DOCS / "DGTD_API_reference.rst").read_text(encoding="utf-8")
+    source = (DOCS / "DGTD.rst").read_text(encoding="utf-8").split(".. _dgtd-api-reference:", 1)[1]
     columns = ("Standalone 3D", "Standalone 2D", "Yee host", "Subgrid 3D", "Subgrid 2D")
     labels = {
         "Accepted": "Yes", "Restricted": "Check", "Rejected": "No",
@@ -89,13 +89,13 @@ def test_dgtd_reference_covers_solver_comparison(solver_comparison):
 
 def test_dgtd_constructor_argument_tables(solver_comparison):
     """Check keyword coverage independently of the examples' chosen arguments."""
-    reference = (DOCS / "DGTD_API_reference.rst").read_text(encoding="utf-8")
+    reference = (DOCS / "DGTD.rst").read_text(encoding="utf-8").split(".. _dgtd-api-reference:", 1)[1]
     for name, row in solver_comparison.items():
         if row["Area"] != "DGTD controls":
             continue
         # The hp policy table is shared with the worked refinement examples.
         source = (DOCS / "DGTD.rst").read_text(encoding="utf-8") if name == "DGTDHPRefinement" else reference
-        section = source.split(f"\n{name}\n---", 1)[1]
+        section = re.split(rf"\n{name}\n[-^]{{3}}", source, maxsplit=1)[1]
         table = section.split(".. list-table::", 1)[1].split("\n\n", 2)[1]
         fields = re.findall(r"^   \* - (.+)$", table, re.MULTILINE)
         documented = set(re.findall(r"``(\w+)``", " ".join(fields)))

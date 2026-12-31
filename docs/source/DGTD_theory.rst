@@ -283,7 +283,7 @@ low-storage coefficients are given by
 `Carpenter and Kennedy <https://ntrs.nasa.gov/citations/19940028444>`_.
 
 For the spatial approximation of a terminal field and the role of
-local polynomial degree, see :doc:`DGTD_feed_resolution`.
+local polynomial degree, see :ref:`dgtd-feed-resolution`.
 
 For uniform AB3, with the discrete Maxwell right-hand side :math:`F`,
 
@@ -400,6 +400,683 @@ For a TF/SF sheet the waveform reaches each node at a different time.
 The AB update integrates its delayed, piecewise linear signal over the
 fine interval, clipping to the active drive window and splitting at
 sample knots. Both traces of the sheet use the fine step.
+
+.. _dgtd-line-theory:
+
+Finite-radius line ports
+========================
+
+A pair of end points fixes a length :math:`\ell` and an orientation
+:math:`\hat{\mathbf t}`. It leaves the transverse distribution of
+current unspecified. For an ideal filament in a homogeneous medium,
+Ampère's law gives :math:`H_\phi=I/(2\pi r)` near the line. The magnetic
+energy per unit length between radii :math:`a` and :math:`R` is
+
+.. math::
+
+   \int_a^R \frac{\mu}{2}|H_\phi|^2\,2\pi r\,dr
+   = \frac{\mu I^2}{4\pi}\log\frac{R}{a}.
+
+Sending :math:`a` to zero therefore has no finite self-inductance limit.
+A mesh-dependent cutoff would change the input reactance on refinement.
+A finite-radius line in 3D DGTD represents an impressed axial current
+uniformly distributed over a disk of physical radius :math:`a`. Inside
+the disk the magnetostatic field varies as :math:`Ir/(2\pi a^2)`. The
+line adds no metal, wire boundary, skin effect or propagation law for
+an unknown current. A model of a physical wire or antenna still needs
+its conductor geometry.
+
+Two distinct lengths
+--------------------
+
+``radius`` sets :math:`a` in metres. For ``radius="auto"`` the nominal
+radius is :math:`a_0=c_0/(100 f_{\max})` using the design frequency in
+:ref:`dgtd-terminal-geometry`. A two-point terminal without a known
+band uses :math:`a_0=\ell/16`. A single point requires a band to infer
+its length. Let :math:`d` denote the available radial clearance from the
+axis. Native geometry accounts for the domain, recognised conductor end
+faces and parallel neighbours. Two automatic parallel lines each receive
+at most half their transverse separation. The construction uses
+
+.. math::
+
+   a_{\rm auto}=\min(a_0,d/4),\qquad
+   B=\min(0.9d,\,3.6\max(a_0,a)).
+
+An explicit :math:`a` replaces :math:`a_{\rm auto}`. The solver never
+shrinks an explicit radius to force a fit. The numerical support radius
+:math:`B` allows a smooth radial projection while leaving a margin at the
+edge of the contact. The factors 3.6 and 0.9 are engineering choices for
+the tested profile. They do not follow from Maxwell's equations. For a
+centred gap between 4 mm square PEC contacts at 3 GHz, :math:`d=2` mm,
+:math:`a=0.5` mm and :math:`B=1.8` mm. Geometry, frequency and the
+user's choice determine the radius before the pilot. Neither element
+size nor polynomial order enters this rule.
+
+The solver checks for two planar PEC contacts covering the whole
+support. Where they are present the compact correction requires a
+single, isotropic, lossless, nondispersive medium. The derivation assumes
+the longitudinal field is locally independent of the axial coordinate
+between the electrodes. It approximates only the short-range part of
+the response. With open ends or incomplete cap coverage the solver
+integrates the physical disk directly. A time-gated ideal voltage source
+also uses direct projection so that opening the circuit does not leave an
+inductor carrying an undefined current. These cases require sufficient
+mesh resolution at :math:`a`. Imported CAD may provide less clearance
+information before meshing. Check ``FeedCompensation`` and
+``FeedSupportRadius`` in the output. Use ``gap`` for a fitted distribution
+in a different shape, near a material interface or for accurate local fields.
+
+Projection and terminal power
+-----------------------------
+
+Set :math:`u=(r/B)^2` and :math:`\delta=(a/B)^2`. The target density
+per unit :math:`u` is :math:`p(u)=1/\delta` on
+:math:`0\le u<\delta` and zero elsewhere. The smooth density
+:math:`q(u)=(1-u)^3\sum_{i=0}^2 c_i u^i` on the unit interval satisfies
+
+.. math::
+
+   \sum_{i=0}^2 {\rm B}(i+j+1,4)c_i
+   = \int_0^1 u^j p(u)\,du = \frac{\delta^j}{j+1},
+   \qquad j=0,1,2.
+
+Here :math:`{\rm B}` is the Euler beta function. The first equation
+normalises the total current. The next two match the second and fourth
+radial moments. The polynomial can have signed lobes. It is used for the
+field coupling and does not describe a physical conductor.
+
+Let :math:`w=q(u)/(\pi B^2)` inside the support, with zero weight
+outside. Direct projection uses :math:`w=1/(\pi a^2)` on the disk.
+DGTD integrates each local basis function against the same density for
+excitation and observation. With electric mass matrix :math:`M_\epsilon`
+and field coefficients :math:`e`, define
+
+.. math::
+
+   b_i=-\int w\,\hat{\mathbf t}\cdot\boldsymbol\phi_i\,dV,
+   \qquad V_q=b^T e,\qquad
+   \left.\dot e\right|_{\rm port}=M_\epsilon^{-1} b I.
+
+The instantaneous field work is :math:`V_q I`. Reversing the endpoints
+negates both rows. For a constant axial field the measured voltage is
+:math:`-\ell E_t`. The smooth projection uses volume quadrature on the
+existing tetrahedra. A polar quadrature with axial integration handles
+direct disk projection or a poorly sampled cutoff. It clips rays against
+the barycentric faces of affine tetrahedra. Curved elements use the
+physical inverse map. The line requires no cylindrical mesh partition.
+
+Recovering the unresolved self impedance
+----------------------------------------
+
+For :math:`g=p,q` define three radial integrals
+
+.. math::
+
+   P_g(u)=\int_0^u g(v)\,dv,\qquad
+   F_g(u)=\frac12\int_u^1\frac{P_g(v)}{v}\,dv,\qquad
+   A_g(u)=\frac12\int_0^u F_g(v)\,dv.
+
+The radial Poisson equation for the axial potential gives
+:math:`F'_g=-P_g/(2u)`. The exterior logarithmic term is common to
+the two unit currents. In the expansion of the transverse Green
+operator :math:`(-\nabla_\perp^2+s^2\mu\epsilon)^{-1}` the leading
+quadratic form is the magnetic energy, the next is the squared potential
+and the third is the energy of the next Poisson solution. Subtracting
+the smooth response from the physical one gives the local coefficients
+
+.. math::
+
+   d_0=\frac12\int_0^1\frac{P_p^2-P_q^2}{u}\,du,\quad
+   d_1=\frac12\int_0^1(F_p^2-F_q^2)\,du,\quad
+   d_2=\frac12\int_0^1\frac{A_p^2-A_q^2}{u}\,du.
+
+Write :math:`K=\mu\ell/(2\pi)` and :math:`\tau=B\sqrt{\mu\epsilon}`.
+Matching :math:`sK[d_0-d_1(s\tau)^2+d_2(s\tau)^4]` through fifth order
+gives a series inductor and a parallel LC section in series with it,
+
+.. math::
+
+   Z_c(s)=s L_s+\frac{s L_p}{1+s^2 L_p C_p},\qquad
+   L_p=K\frac{d_1^2}{d_2},\quad L_s=Kd_0-L_p,\quad
+   C_p=\frac{\tau^2 d_2}{d_1 L_p}.
+
+The solver requires positive coefficients and :math:`d_0d_2>d_1^2`.
+For the 4 mm vacuum gap above, :math:`L_s=27.21` pH,
+:math:`L_p=28.74` pH and :math:`C_p=47.73` fF. No impedance samples
+enter this calculation. The expansion is local in space and in
+:math:`|s\tau|`. A single transient covers a frequency band, but a
+positive circuit does not establish accuracy at arbitrarily high
+frequency or near its LC resonance.
+
+Time stepping and observable voltage
+------------------------------------
+
+With generator :math:`S`, series resistance :math:`R` and current
+positive into the field, :math:`I=(S-V_q)/(R+Z_c)` in the Laplace
+domain. The reported physical terminal voltage is
+:math:`V=S-RI=V_q+Z_c I`. A matched transmission line has
+:math:`S=2V_{\rm inc}`. A hard source has :math:`R=0`. Its constraint
+applies to the physical terminal voltage. For a rational load
+:math:`Y=N/D` and :math:`Z_c=P/Q` the load current and physical voltage
+obey
+
+.. math::
+
+   \frac{I_{\rm load}}{V_q-S}=\frac{NQ}{DQ+NP},\qquad
+   \frac{V-S}{V_q-S}=\frac{DQ}{DQ+NP},\qquad I=-I_{\rm load}.
+
+The solver advances the common poles with the fields and observes both
+outputs from the same states. Standalone RK and AB runs include these
+poles in the local step bound. AB3 predicts their interval means on the
+fine clock. A DGTD subgrid eliminates the pole states in the electric
+midpoint solve for Verlet and local Verlet. The DFT uses the resulting
+physical voltage and current histories. There is no frequency-domain
+adjustment to a completed simulation.
+
+If :math:`I_p,V_p` denote the parallel inductor current and capacitor
+voltage, the correction stores
+:math:`U_c=(L_s I^2+L_p I_p^2+C_p V_p^2)/2`. Its power is
+:math:`\dot U_c=(V-V_q)I`. For a passive spatial operator with loss
+:math:`D_{\rm DG}\ge0` the combined continuous-time identity is
+
+.. math::
+
+   \frac{d}{dt}(U_{\rm DG}+U_c)=S I-RI^2-D_{\rm DG}.
+
+This is a passivity result for the spatial discretisation. Explicit time
+stepping still needs a stable step. Refine the tetrahedra and extend the
+record independently. Compare complex input impedance and reflection at
+the same radius. Near-field probes inside the numerical support see the
+smooth mesh field, which can be less accurate than the terminal voltage.
+For mesh controls see :ref:`dgtd-feed-resolution`.
+
+.. _dgtd-sheet-theory:
+
+Rectangular sheet ports
+=======================
+
+Use :ref:`DGTDSheetGap <dgtd-args-sheet>` when the current spreads
+over a known width between two parallel contact edges. Let the current
+direction be :math:`\mathbf t`, the gap length :math:`\ell`, the
+width :math:`w` and the sheet normal :math:`\mathbf n` from the
+minus to the plus side. For a current :math:`I` into the field, the
+imposed surface density and jump conditions are
+
+.. math::
+
+   \mathbf K=\mathbf t I/w,\qquad
+   \mathbf n\times(\mathbf H^+-\mathbf H^-)=\mathbf K,\qquad
+   \mathbf n\times(\mathbf E^+-\mathbf E^-)=0.
+
+This is a zero-thickness source. A finite width fixes the current
+density without choosing a line radius or an extrusion thickness.
+The magnetic field has a finite jump in the interior of the sheet.
+The edges can still have large field gradients. The sheet prescribes
+a uniform current across its width. A conductor with an unknown
+surface-current distribution needs a different model.
+
+**Upwind flux.** The mesh fits the rectangle with shared triangles.
+DGTD pairs their two traces in the same node order. In a single
+lossless isotropic medium of wave impedance :math:`\eta`, the
+tangential electric flux is
+
+.. math::
+
+   \mathbf E_t^* =
+   \{\mathbf E_t\}+\frac{\eta}{2}
+   \left[\mathbf n\times(\mathbf H^+-\mathbf H^-)-\mathbf K\right].
+
+Braces denote the arithmetic mean. The terminal measures
+:math:`V=-\int_A\mathbf t\cdot\mathbf E_t^*\,dA/w`. Let
+:math:`V_0` denote this same integral with the explicit current term
+removed. Then
+
+.. math::
+
+   V=V_0+D I,\qquad D=\frac{\eta\ell}{2w},\qquad
+   I=\frac{V_g-V_0}{R+D}.
+
+Here :math:`V_g` is the open-circuit voltage, twice the incident
+voltage for a transmission line, and :math:`R` is the source
+resistance. DGTD includes :math:`D` in every circuit update.
+The output restores :math:`V=V_g-RI` and uses the original reference
+resistance for power waves. When the field satisfies the prescribed
+jump, the two terms inside the square brackets cancel. Keeping only
+the split electric source would penalise the physical magnetic jump
+and introduce artificial loss.
+
+Each neighbouring element receives half the electric source integral
+and a magnetic correction with opposite signs on the two sides.
+For a passive network of admittance :math:`Y(s)`, the field sees
+:math:`Y/(1+D Y)`. The recorded network current enters the load, so
+the physical voltage is :math:`V_0-D I_{\rm load}`. This sign change
+also applies to the DFT used for convergence. In a subgrid the central
+flux averages the two electric traces. The magnetic correction and
+:math:`D` both vanish.
+
+**Mesh check.** With native CAD and automatic feed grading,
+the target size around the rim is the shorter side multiplied by
+:math:`\min(0.5,p/6)` for field order :math:`p`. The same size bounds
+and growth-rate condition as for lines apply. Refine the mesh at fixed
+length and width. To reproduce the circuit examples see
+:ref:`dgtd-lumped-examples`.
+
+**Analytical check.** The :download:`validation script
+<../../testing/validation/sheet_feed.py>` places a 4 mm wide sheet
+between the end plates of a 24 × 24 × 4 mm vacuum PEC cavity. It
+compares the input impedance and :math:`H_x/I` 6 mm from the centre
+against a separated sine-mode solution. For a square of side :math:`W`
+write :math:`\gamma_m=\sqrt{(m\pi)^2+(sW/c_0)^2}` and
+:math:`q_m=\sin(m\pi w/(2W))/(m\pi w/(2W))`. The impedance is
+
+.. math::
+
+   Z(s)=s\mu_0\ell\sum_{m=1,3,5,\ldots}
+             q_m^2\,\frac{\tanh(\gamma_m/2)}{\gamma_m}.
+
+One factor of :math:`q_m` represents the drive and the other the
+voltage average. To suppress late reflections in the finite record,
+the transform uses :math:`s=27\times10^9\,\mathrm{s}^{-1}+j2\pi f`
+at 2.5, 7 and 11 GHz. These are damped transient checks. The results
+below are the largest relative errors across those three points for
+P2 fields, LTS-AB3 and a record of 0.8 ns.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Mesh target
+     - Tetrahedra
+     - Impedance
+     - Magnetic field
+   * - 4 mm
+     - 800
+     - 0.2833%
+     - 0.2433%
+   * - 2 mm
+     - 1,969
+     - 0.1278%
+     - 0.1015%
+   * - 1 mm
+     - 12,318
+     - 0.0492%
+     - 0.0162%
+
+.. code-block:: console
+
+   python -m testing.validation.sheet_feed --csv sheet.csv
+
+.. _dgtd-feed-resolution:
+
+How DGTD resolves a feed
+========================
+
+For a 3D voltage source, transmission line or network terminal, give
+DGTD the physical ``gap`` and direction when known. Otherwise the
+solver projects a :ref:`finite-radius line <dgtd-line-theory>` onto
+the tetrahedra. The warning reports the radius in metres.
+Two endpoints set its length. One point centres a column of length
+1/10 of the design free-space wavelength. The dimensions stay fixed
+when DGTD changes the mesh. The default field order is P2. If you ask
+for P1, the automatic sizing trial keeps P1.
+
+Automatic local mesh sizing
+----------------------------
+
+For native 3D solids, automatic feed sizing initially requests an
+element size of :math:`B\min(0.6,p/6)` near the line axis and at four
+offsets of :math:`0.75B`. Here :math:`p` is the requested field order
+and :math:`B` the planned support radius. The mesh size bounds still
+apply. This grading requires a mesh growth rate of at least 1.2 and
+``feed_refinement=True``. The support can be wider than the physical
+current disk. No cylindrical interface is added to the mesh.
+
+With native 3D solids, standalone ``lts-ab3`` and more than one time
+level, DGTD checks the layer of tetrahedra touching the sides of each
+feed. For lines it examines the cells carrying the projected current
+and uses the actual projection radius as the reference radius. It uses
+the largest outward distance from each side face to the neighbouring
+cell's vertices. For a tagged volume the reference radius is
+that of a circle with the same area as the gap. End caps and the length along the feed axis do
+not contribute to this distance.
+
+When the ratio exceeds the 1% radial criterion below, the solver tries
+one local reduction in element size. It targets 60% of the worst
+distance for that feed, subject to ``min_size``. It keeps the new mesh
+only when all of these conditions hold.
+
+* The worst ratio falls by at least 5% and no other feed becomes
+  worse above the criterion.
+* Each represented area agrees to within 0.1% on the two meshes.
+* The number of cells, estimated work per unit of simulated time and
+  inverse fine time step each grow by at most a factor of two.
+
+This is a geometric estimate. It does **not** guarantee a 1% error
+in the fields, impedance or S11. The trial uses the actual LTS stride
+map, with driven cells on the fine step. It runs before time stepping
+and needs no pilot transient. Look under ``/dgtd/feed_refinement``
+for the decision, reason and available before-and-after estimates.
+See the :ref:`dipole and shunt tests <cst-feed-study>` for both outcomes.
+
+DGTD skips this trial for coupled subgrids, imported CAD and meshes,
+STEP assemblies, eigenmode ports, prescribed local order maps and
+explicit pilot refinement. It also skips remeshing when the mesh
+limits leave no useful target or ``growth_rate`` is below 1.2.
+For reproducing a particular fixed mesh use
+``DGTDMesh(feed_refinement=False)``. All these runs still use the same
+physical feed definition.
+
+Why exterior resolution matters
+--------------------------------
+
+.. figure:: ../../images_shared/dgtd_feed_resolution.png
+   :width: 820px
+   :align: center
+
+   On the left, the best fit to the exterior field on a single radial
+   line. On the right, the best fit on the actual neighbouring cells
+   of the dipole mesh. The two panels use different error measures.
+
+.. list-table:: Largest radial span divided by radius for a relative minimax fit of the ideal exterior field
+   :header-rows: 1
+   :widths: 18 28 28 26
+
+   * - Degree
+     - 1% error
+     - 2% error
+     - Field nodes per tetrahedron
+   * - P1
+     - 0.328
+     - 0.494
+     - 4
+   * - P2
+     - 0.995
+     - 1.400
+     - 10
+   * - P3
+     - 1.974
+     - 2.706
+     - 20
+   * - P4
+     - 3.247
+     - 4.396
+     - 35
+   * - P5
+     - 4.809
+     - 6.467
+     - 56
+   * - P6
+     - 6.658
+     - 8.916
+     - 84
+
+For example, take a 1 mm radius and a 1.5 mm span from the rim along
+a ray. P2 misses the 1% target on that ray. P3 has enough freedom to
+fit it. A very long edge parallel to the current does not enter this
+radial estimate. Check angular variation, end effects and the actual
+terminal response as well. These are **approximation limits** for a
+particular local field, independent of DGTD time integration.
+
+Field inside and outside the cylinder
+-------------------------------------
+
+Consider the straight part of an infinitely long uniform current column
+of radius :math:`a` along z. In the magnetostatic limit, Ampère's law
+gives
+
+.. math::
+
+   \mathbf H(x,y)=\frac{I}{2\pi}(-y,x,0)
+      \begin{cases}
+        a^{-2}, & r \le a,\\
+        r^{-2}, & r > a,
+      \end{cases}
+   \qquad r^2=x^2+y^2.
+
+The field is continuous at the rim but its radial derivative changes
+sign. Within an affine tetrahedron each component of a DGTD field belongs
+to :math:`\mathcal P_p(K)`, the space of polynomials of total degree at
+most :math:`p`. It has :math:`(p+1)(p+2)(p+3)/6` scalar coefficients.
+The ideal interior field is exactly linear in x and y. Outside, the
+direction rotates and the magnitude decays as :math:`1/r`. A fitted
+interface allows different polynomial derivatives on the two sides.
+An element crossing the rim would have to fit both branches at once.
+
+A zero-radius filament has a separate problem. Its magnetic energy
+integral contains :math:`\int_0^b dr/r`. Increasing the degree cannot
+supply a missing physical length scale. See :ref:`dgtd-feed-physics`
+for the voltage convention and the role of terminal charge.
+
+A sharp radial estimate
+-----------------------
+
+Restrict a polynomial of degree :math:`p` to a ray of length :math:`h_r`
+starting at the rim. The best relative fit to :math:`1/r` minimises
+:math:`\max_{a\le r\le a+h_r}|1-rP_p(r)|`. The residual has degree at
+most :math:`p+1` and takes the value one at zero. Conversely, every such
+residual defines a polynomial :math:`P_p`. Map the interval to
+:math:`[-1,1]` with :math:`x(r)=2(r-a)/h_r-1`. The optimal residual is
+
+.. math::
+
+   R(r)=\frac{T_{p+1}(x(r))}{T_{p+1}(x(0))},\qquad
+   e_p=\frac{1}{\cosh\!\left((p+1)\operatorname{arcosh}(1+2a/h_r)\right)}.
+
+Here :math:`T_k` is a Chebyshev polynomial. Its scaled extrema alternate
+at :math:`p+2` points. A smaller maximum error would make the difference
+between residuals cross zero at least :math:`p+1` times in the interval
+and once more at the origin, impossible for this degree. This is the
+`Chebyshev minimax construction
+<https://www2.stat.duke.edu/~mukee002/Lek-Heng/Golub_notes/notes16.pdf>`_
+applied to the cylindrical field.
+
+For a target relative error :math:`\epsilon`, define
+
+.. math::
+
+   B_p(\epsilon)=\frac{2}
+   {\cosh\!\left(\operatorname{arcosh}(1/\epsilon)/(p+1)\right)-1}.
+   \qquad h_r\le aB_p(\epsilon).
+
+Equivalently, at a fixed radial spacing the circular area that meets this
+one-dimensional approximation criterion is at least
+:math:`\pi(h_r/B_p)^2`. If the physical area is smaller, reduce
+:math:`h_r` or increase :math:`p`. For a ray starting farther away,
+replace :math:`a` by its starting radius. This explains why the sizing check starts at the first layer.
+
+Angular variation on a tetrahedron
+----------------------------------
+
+For an element entirely outside the ideal cylinder, write
+:math:`z=x+{\rm i}y`. The transverse field satisfies
+:math:`H_y+{\rm i}H_x=I/(2\pi z)`. Expand about a nonzero point
+:math:`z_c` in the transverse plane. A degree-p polynomial available
+in the DGTD space is
+
+.. math::
+
+   P_p(z)=\frac{1}{z_c}\sum_{m=0}^{p}
+       \left(1-\frac{z}{z_c}\right)^m,\qquad
+   1-zP_p(z)=\left(1-\frac{z}{z_c}\right)^{p+1}.
+
+For affine tetrahedra the largest distance from :math:`z_c` occurs at
+a projected vertex. Thus :math:`q^{p+1}`, with
+:math:`q=\max_i|z_i-z_c|/|z_c|`, bounds the relative error of this
+particular polynomial. The estimate is useful for :math:`q<1`.
+For a 1% target the sufficient values are :math:`q\le 0.215` at P2
+and :math:`q\le 0.316` at P3. This is conservative. An optimal fit can
+do better, particularly on elongated cells. For curved elements the
+mapping must also be taken into account.
+
+Measure the actual local approximation
+---------------------------------------
+
+Run the :download:`projection diagnostic
+<../../testing/validation/feed_polynomial.py>` on a standalone 3D
+solution with a tagged, convex prismatic transmission-line gap and an
+affine mesh. Select the one-based HDF5 line index with ``--port``.
+
+.. code-block:: console
+
+   python -m testing.validation.feed_polynomial round_dgtd/simulation.h5 --port 1 --degree 28 --csv projection.csv
+
+The diagnostic reads only the mesh. It integrates the static field of
+an infinite **polygonal** current column with the actual meshed cross
+section. The transverse field follows from the area integral of the
+two-dimensional Biot–Savart kernel. Integration by parts reduces it to
+a sum of line integrals of log distance along each polygon side. The
+script projects both transverse components onto the solver's simplex
+basis by weighted least squares. It reports
+
+.. math::
+
+   \eta_p(D)=\frac{\left(\sum_{K\subset D}
+     \|\mathbf H-\Pi_p\mathbf H\|_{L^2(K)}^2\right)^{1/2}}
+     {\|\mathbf H\|_{L^2(D)}}.
+
+Here :math:`D` is either the feed or the first exterior layer of
+tetrahedra sharing a side face with it. The CSV includes the largest
+individual cell error and the transverse spans relative to the
+equal-area radius. These spans include angular extent. They are distinct
+from the radial ray length in the first table.
+
+.. list-table:: Relative magnetic-field projection error on the 6 mm dipole mesh
+   :header-rows: 1
+   :widths: 35 15 15 15 20
+
+   * - Cross section
+     - Region
+     - P1
+     - P2
+     - P3
+   * - 16 sides, 3.057 mm²
+     - Inside
+     - 0.241%
+     - 0.168%
+     - 0.099%
+   * - 16 sides, 3.057 mm²
+     - Outside
+     - 2.803%
+     - 0.495%
+     - 0.119%
+   * - Square, 3.057 mm²
+     - Outside
+     - 6.712%
+     - 1.618%
+     - 0.531%
+   * - 16 sides, 6.888 mm²
+     - Outside
+     - 2.726%
+     - 0.464%
+     - 0.107%
+   * - Square, 6.888 mm²
+     - Outside
+     - 4.518%
+     - 0.758%
+     - 0.289%
+
+The 6 mm value is the global maximum size setting. The local tessellation
+varies with the shape. The square and the polygon therefore differ in
+both field and element shapes. A polygon also explains the small nonzero
+interior P1 error. The exact linear interior result holds for a circular
+column. See the :download:`P1–P6 projections
+<../../testing/validation/feed_polynomial.csv>` and the
+:ref:`dipole study <cst-feed-study>` for the underlying measurements.
+
+Using a higher local order
+--------------------------
+
+Use :ref:`local field orders <dgtd-hp>` with the higher degree as the
+ceiling and the lower degree on the ordinary cells. With P2 and P3 the
+number of scalar coefficients doubles on each promoted tetrahedron.
+The maximum degree also applies to protected cells such as absorbing
+layers, terminal supports and Yee contacts. Increasing the ceiling can
+therefore raise the total cost appreciably even for a small feed.
+
+Keep the CAD, radius, number of polygon sides, geometry order, UPML and
+time window identical when comparing two degree maps. Inspect
+``/dgtd/hp/orders`` and ``/dgtd/hp/protected`` in the output. The
+:ref:`cavity test <cst-feed-study>` includes displacement current and
+provides an independent check. In an antenna the end charges, fringing,
+conductor corners and return current require a separate S-parameter
+convergence test.
+
+Choosing the order with a time-step budget
+------------------------------------------
+
+For a P1 background, check the **exterior** cells first. At the 1%
+radial target P1 suffices for :math:`h_r/a\le 0.328`. P2 can help
+between 0.328 and 0.995. Beyond that, consider a better-shaped mesh or a
+higher local order. For polygonal or square gaps use the projection
+diagnostic to check the estimate. Keep P2 where it already resolves
+the field. A polynomial increase can improve a near-field probe
+without appreciably changing an S-parameter.
+
+There is no automatic first-layer promotion. Check the response of the
+full solver. In the :ref:`cylindrical cavity <cst-cavity>`, changing only
+the first exterior layer from P1 to P2 increased the error in its
+magnetic probes, while using P2 throughout reduced it. Check the mesh
+frequency limit of the background before spending extra work near the
+source.
+
+For each proposed order map, compare the stable fine step, the actual
+strides and the number of active field coefficients. For an affine,
+lossless, isotropic tetrahedron in a homogeneous medium the wave limit is
+
+.. math::
+
+   \Delta t_{{\rm wave},K}=\frac{C D_K}{v_K(p_K+1)^2},\qquad
+   D_K=\frac{6\,{\rm vol}(K)}{\sum_{F\subset\partial K}|F|}.
+
+Here :math:`C` is the Courant factor, :math:`v_K` the wave speed and
+:math:`D_K` the insphere diameter. At fixed shape, P1 to P2 multiplies
+this cell's wave limit by :math:`4/9` and P2 to P3 by :math:`9/16`.
+The global effect depends on which cell limits the step. Curvature,
+material response, trace terms, terminal loading and the PML can
+tighten the limit.
+
+For a conforming uniform column in a homogeneous dielectric, the
+magnitude of the instantaneous voltage rate per ampere is
+:math:`\beta=L/(\varepsilon A)`. This follows by integrating
+:math:`\partial_t E_z=-I/(\varepsilon A)` over the same gap used to
+measure voltage. For standalone AB3 a finite positive source or line
+resistance :math:`R` contributes :math:`\beta/R` to the explicit
+damping rate on every terminal cell. Even before the other rates are
+added, this gives the necessary condition
+
+.. math::
+
+   \Delta t_{\rm fine}\le\frac{\varepsilon A R}{2L}.
+
+For example, a 4 mm vacuum gap with 3.057 mm² cross section and a
+50 Ω line gives a load-only bound of about 169 fs. Both measured fine
+steps in the :ref:`dipole comparison <cst-feed-study>` are much smaller.
+This load bound does not apply to an ideal voltage constraint, a
+general rational network or the subgrid's midpoint circuit update.
+
+With ``lts-ab3`` and :math:`N` levels, a cell advances at most
+:math:`2^{N-1}\Delta t_{\rm fine}` per update. The four-level maximum
+gives strides 1, 2, 4 and 8. The feed stays on stride 1. If bulk cells
+already use stride 8, a smaller fine step means more bulk updates too.
+Compare ``integration_dt`` and ``element_time_stride`` under ``/dgtd``.
+A useful estimate of work per unit simulated time is
+:math:`\sum_K w_K/(s_K\Delta t_{\rm fine})`, where :math:`s_K` is
+the assigned stride and :math:`w_K` estimates work per update. Active
+field coefficients provide a first estimate. Actual face and device
+costs depend on the order map.
+
+Standalone ``ab3`` and ``rk4`` advance the entire mesh at one step.
+Consider ``lts-ab3`` for small feeds. For a Yee-coupled DGTD subgrid
+choose ``lts-verlet``. A small or high-order element can increase the
+number of DGTD substeps per Yee step. The host clock stays fixed.
+A larger physical contact can help when the model permits it. Preserve
+the specified area when comparing orders or deciding whether to refine.
+
+The :ref:`cavity study <cst-cavity>` shows that grading the mesh near
+the rim can improve the local magnetic field while the impedance error
+persists. The manual comparisons disable automatic feed sizing and
+include runs exceeding the default work budget. The optional transient
+mesh pilot has its own ``max_work_ratio`` setting (default 2).
 
 Convergence of a pulsed response
 ================================

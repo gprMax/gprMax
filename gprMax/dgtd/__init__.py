@@ -179,7 +179,9 @@ class _RegionSpec:
     virtual_lines: dict = field(default_factory=dict)
     precision: str = "native"
     hp_refinement: object | None = None
+    grade_feeds: bool = True
     terminal_columns: tuple = ()
+    terminal_sheets: dict = field(default_factory=dict)
     feed_frequency: float | None = None
 
     def __post_init__(self):

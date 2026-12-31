@@ -8,7 +8,7 @@ Introduction
 ============
 
 Practical workflows are in :doc:`sources_ports` and :doc:`studies`.
-See :doc:`DGTD_API_reference` for the commands available on triangles
+See :ref:`dgtd-api-reference` for the commands available on triangles
 and tetrahedra, their arguments and placement in a coupled model.
 The entries here describe the model objects and include their output
 contracts; complete HDF5 schemas are in :doc:`output`.
@@ -132,8 +132,8 @@ Domain
 If every command is supported by both solvers, replace ``Domain(p1=size)``
 with ``DGTDDomain(p1=size)``. Keep ``Discretisation`` to preserve the
 physical meaning of cell counts and dipole strengths. See
-:doc:`DGTD_migration` for a runnable comparison and
-:doc:`DGTD_API_reference` for command placement and restrictions.
+:ref:`dgtd-migration` for a runnable comparison and
+:ref:`dgtd-api-reference` for command placement and restrictions.
 
 Domain Mode
 -----------
@@ -1145,14 +1145,17 @@ share an electric edge with another terminal. The output stores the
 snapped ``P1`` and ``P2`` in metres, the midpoint as ``Position`` and the full
 ``GapLength``. ``GridPosition`` identifies the lower edge index.
 
-In 3D DGTD both placement methods use a square volume feed. With one
+In 3D DGTD both placement methods use a finite-radius line. Omit
+``radius`` or use ``radius="auto"`` for automatic sizing. To set the
+radius explicitly, supply a positive length in metres. This option
+applies only to 3D DGTD line terminals. With one
 point the length along ``polarisation`` is 1/10 of the free-space
 wavelength at the design frequency. Supplying ``p2`` sets the length
-directly. Mesh refinement preserves these dimensions. DGTD warns when
-it infers the dimensions because they affect the input impedance.
+directly. Mesh refinement preserves these dimensions. DGTD reports
+the regularization radius because it affects the input impedance.
 A physical feed gap is usually preferable. Use ``gap`` to select a named
-volume in 3D or area in 2D and supply ``polarisation`` to choose the field
-direction. In both solvers, ``gap`` takes precedence over any points
+volume or :ref:`fitted sheet <dgtd-args-sheet>` in 3D DGTD, or an area in
+2D DGTD. Supply ``polarisation`` to choose the field direction. In both solvers, ``gap`` takes precedence over any points
 supplied. The solver warns and ignores both points.
 See :ref:`dgtd-terminal-geometry` for examples.
 
@@ -1755,7 +1758,7 @@ Excitation File
 Use a leading ``time`` column in seconds to preserve the measured sample
 times across grids and solvers. Without that column, gprMax warns and
 assigns each row to a simulation time step starting at zero. It truncates
-extra rows or pads missing rows with zeros. See :doc:`DGTD_migration` for
+extra rows or pads missing rows with zeros. See :ref:`dgtd-migration` for
 a complete file-writing snippet.
 
 Receiver
@@ -2574,9 +2577,9 @@ options are ignored for ``ratio=1``.
 DGTD domains and subgrids
 =========================
 
-The :doc:`DGTD_API_reference` groups Python commands by task and shows
+The :ref:`dgtd-api-reference` groups Python commands by task and shows
 which commands apply in two or three dimensions. For an existing Yee
-model, start with :doc:`DGTD_migration`.
+model, start with :ref:`dgtd-migration`.
 
 * Choose :ref:`DGTDDomain <dgtd-args-domain>` for the whole domain or add
   :ref:`SubGridDGTD <dgtd-args-subgrid>` to a Yee scene.
