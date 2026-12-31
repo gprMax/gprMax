@@ -37,7 +37,6 @@ Out of scope (deferred — needs cython kernels + full FDTD grid):
 import math
 import sys
 import types
-from copy import deepcopy
 
 import numpy as np
 import pytest
@@ -587,6 +586,24 @@ class TestTransmissionLineCalculateWaveformValues:
         assert np.all(tl.waveformvalues_wholedt == 1.0)
         np.testing.assert_array_equal(tl.waveformvalues_halfdt[:-1], 1.0)
         assert tl.waveformvalues_halfdt[-1] == 0
+
+    def test_drive_is_zero_outside_start_stop_window(self, fake_grid, make_constant_waveform):
+        w = make_constant_waveform(value=1.0)
+        G = fake_grid(iterations=10, dt=1.0, waveforms=[w])
+        tl = TransmissionLine(iterations=10, dt=1.0)
+        tl.waveformID = "wf"
+        tl.start = 3.0
+        tl.stop = 6.0
+
+        tl.calculate_waveform_values(G)
+
+        # The gate includes t=6, but the half-step at index 6 samples t=6.5.
+        whole = np.zeros(11)
+        whole[3:7] = 1.0
+        half = np.zeros(11)
+        half[3:6] = 1.0
+        np.testing.assert_array_equal(tl.waveformvalues_wholedt, whole)
+        np.testing.assert_array_equal(tl.waveformvalues_halfdt, half)
 
 
 class TestTransmissionLineUpdateABC:

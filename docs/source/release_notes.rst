@@ -253,6 +253,19 @@ Eigenmode ports
   a physical wall, so a closed guide reduced by symmetry is classified like the
   full guide instead of reporting insufficient exterior geometry.
 
+Transmission lines and excitation files
+---------------------------------------
+
+* In FDTD, the start and stop times of ``TransmissionLine`` and
+  ``#transmission_line`` now gate only the excitation. The line can receive
+  signals before the generator starts and continues to load the antenna
+  after it stops. Previously, the voltage and current froze at the stop
+  time, which distorted S11, input impedance and admittance. Use a
+  zero-amplitude waveform for a passive receiving line.
+* ``ExcitationFile`` and ``#excitation_file`` now accept UTF-8 tables with
+  a byte order mark. The first column retains its correct name, including
+  an optional leading ``time`` column.
+
 Geometry import
 ---------------
 
@@ -266,6 +279,13 @@ Geometry import
   exactly one larger than the rigid arrays on every axis with a clear error
   instead of undefined behaviour. Using NumPy >= 2.2 is recommended
   regardless.
+
+Fractal surface materials
+-------------------------
+
+* ``#add_surface_water`` and ``#add_grass`` again accept a user-defined
+  ``water`` or ``grass`` material without dispersion. They previously stopped
+  with ``AttributeError: 'Material' object has no attribute 'tau'``.
 
 Source and receiver names
 -------------------------

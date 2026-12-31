@@ -1426,7 +1426,7 @@ For example, to add surface water that is 5 mm deep to an existing ``#fractal_bo
 
 .. note::
 
-    * The water is modelled using a single-pole Debye formulation with properties :math:`\epsilon_{rs} = 80.1`, :math:`\epsilon_{\infty} = 4.9`, and a relaxation time of :math:`\tau = 9.231 \times 10^{-12}` seconds (http://dx.doi.org/10.1109/TGRS.2006.873208). If you prefer, gprMax will use your own definition for water as long as it is named ``water``.
+    * The water is modelled using a single-pole Debye formulation with properties :math:`\epsilon_{rs} = 80.1`, :math:`\epsilon_{\infty} = 4.9`, and a relaxation time of :math:`\tau = 9.231 \times 10^{-12}` seconds (http://dx.doi.org/10.1109/TGRS.2006.873208). A material named ``water`` overrides this default and may be non-dispersive.
 
 #add_grass:
 -----------
@@ -1450,7 +1450,7 @@ As with ``#add_surface_roughness``, the surface must discretise to at least 2 ce
 
 .. note::
 
-    * The grass is modelled using a single-pole Debye formulation with properties :math:`\epsilon_{rs} = 18.5087`, :math:`\epsilon_{\infty} = 12.7174`, and a relaxation time of :math:`\tau = 1.0793 \times 10^{-11}` seconds (http://dx.doi.org/10.1007/BF00902994). If you prefer, gprMax will use your own definition for grass if you use a material named ``grass``. The geometry of the blades of grass are defined by the parametric equations: :math:`x = x_c +s_x {\left( \frac{t}{b_x} \right)}^2`, :math:`y = y_c +s_y {\left( \frac{t}{b_y} \right)}^2`, and :math:`z=t`, where :math:`s_x` and :math:`s_y` can be -1 or 1 which are randomly chosen, and where the constants :math:`b_x` and :math:`b_y` are random numbers based on a Gaussian distribution.
+    * The grass is modelled using a single-pole Debye formulation with properties :math:`\epsilon_{rs} = 18.5087`, :math:`\epsilon_{\infty} = 12.7174`, and a relaxation time of :math:`\tau = 1.0793 \times 10^{-11}` seconds (http://dx.doi.org/10.1007/BF00902994). A material named ``grass`` overrides this default and may be non-dispersive. The geometry of the blades of grass are defined by the parametric equations: :math:`x = x_c +s_x {\left( \frac{t}{b_x} \right)}^2`, :math:`y = y_c +s_y {\left( \frac{t}{b_y} \right)}^2`, and :math:`z=t`, where :math:`s_x` and :math:`s_y` can be -1 or 1 which are randomly chosen, and where the constants :math:`b_x` and :math:`b_y` are random numbers based on a Gaussian distribution.
 
 #geometry_objects_read:
 -----------------------
@@ -1595,9 +1595,9 @@ or ``#excitation_file``; the built-in command has no bandwidth parameter.
 #excitation_file:
 -----------------
 
-Allows you to specify an ASCII file that contains amplitude values that specify custom waveform(s) that can be used with sources in the model.
-
-The first row of each column must begin with a identifier string that will be used as the name of each waveform. Subsequent rows should contain amplitude values for the custom waveform you want to use. You can import multiple different waveforms (as columns of amplitude data) in a single file.
+Read custom source waveforms from a text file. Save the table as ASCII
+or UTF-8, with or without a UTF-8 byte order mark. The first row names
+each column. Each subsequent row gives one sample of each waveform.
 
 Ideally, there should be the same number of amplitude values as number of iterations in your model. If there are less amplitude values than the number of iterations in the model, the end of the sequence of amplitude values will be padded with zero values up to the number of iterations. If extra amplitude values are specified than needed then they are ignored.
 
@@ -1882,9 +1882,11 @@ Allows you to introduce a one-dimensional transmission line model [MAL1994]_ at 
 * Append ``p2 x2 y2 z2`` to specify the second endpoint in metres.
   See :ref:`terminal-geometry` for the placement rules.
 * ``f4`` is the characteristic resistance of the transmission line source in Ohms. It can be any value greater than zero and less than the impedance of free space (376.73 Ohms).
-* ``f5 f6`` are optional parameters. ``f5`` is a time delay in starting the excitation of the transmission line. ``f6`` is a time to remove the excitation of the transmission line. If the time window is longer than the excitation of the transmission line removal time then the excitation of the transmission line will stop after the excitation of the transmission line removal time. If the excitation of the transmission line removal time is longer than the time window then the excitation of the transmission line will be active for the entire time window. If ``f5 f6`` are omitted the excitation of the transmission line will start at the beginning of time window and stop at the end of the time window.
-* ``str1`` is the identifier of the waveform that should be used with the source.
-
+* ``str1`` is the waveform identifier.
+* ``f5 f6`` are the optional start and stop times of the excitation in
+  seconds. Supply both or omit both to drive the line for the full time
+  window. The generator output is zero before ``f5`` and after ``f6``.
+  The line remains connected to the grid throughout the simulation.
 * ``limit`` is the minimum number of cells per shortest wavelength (default 10).
   Use ``nyquist`` for the full FFT with the mesh validity mask.
 

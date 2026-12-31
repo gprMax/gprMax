@@ -99,8 +99,9 @@ update_transmission_line_magnetic = {
     ),
     "func": Template(
         """
-    // tl_info columns: x, y, z, polarisation, state offset, line length,
-    // source position and antenna position. The generator samples are gated.
+    // tl_info columns: x, y, z, encoded axis, state offset, line length,
+    // source position and antenna position. The excitation window gates only
+    // the precomputed drive. The passive line stays coupled on every step.
 
     $CUDA_IDX
 
@@ -118,9 +119,9 @@ update_transmission_line_magnetic = {
         int antpos = tl_info[i * $NY_TLINFO + 7];
         int antenna = offset + antpos;
 
-        // CPU output is sampled at the start of the time step. The line state
-        // has not changed during the bulk H update, so storing it here is
-        // equivalent and avoids an additional device-kernel launch.
+        // Store before refreshing the current, even outside the drive window.
+        // The bulk H update leaves the line unchanged, so this matches the
+        // CPU's start-of-step sample without an extra device-kernel launch.
         Vtotal[i * $NY_TLOUTPUTS + iteration] = voltage[antenna];
         Itotal[i * $NY_TLOUTPUTS + iteration] = current[antenna];
 
@@ -237,9 +238,9 @@ update_transmission_line_electric = {
         """
     $CUDA_IDX
 
-    // Like the CPU source loop, advance every line in list order.
-    // Coincident terminals overwrite the same electric edge, so the last
-    // line must win. Their private line states must all advance.
+    // Advance every line on every step in CPU source order. The last of
+    // several coincident terminals writes the final field value, while all
+    // their private line states keep evolving when the drive is zero.
     if (i == 0) {
         for (int source = 0; source < NTL; source++) {
             int x = tl_info[source * $NY_TLINFO + 0];

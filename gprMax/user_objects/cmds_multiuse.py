@@ -204,8 +204,8 @@ def _configure_dpw_time_window(user_object, source, grid):
 class ExcitationFile(GridUserObject):
     """Specify file containing amplitude values of custom waveforms.
 
-    The file should be an ASCII file, and the custom waveform shapes can
-    be used with sources in the model.
+    Save the waveform table as ASCII or UTF-8, with or without a UTF-8
+    byte order mark.
 
     Attributes:
         filepath (str | PathLike): Excitation file path.
@@ -256,8 +256,13 @@ class ExcitationFile(GridUserObject):
 
         logger.info(self.grid_name(grid) + f"Excitation file: {excitationfile}")
 
-        # Get waveform names
-        waveformIDs = np.loadtxt(excitationfile, max_rows=1, dtype=str, ndmin=1)
+        # Get waveform names. The header and the values are read in two passes,
+        # so both decode with utf-8-sig: a UTF-8 byte order mark is a permitted
+        # way to save an ASCII table, and it must not stay glued to the first
+        # column name, which would hide a leading time column.
+        waveformIDs = np.loadtxt(
+            excitationfile, max_rows=1, dtype=str, ndmin=1, encoding="utf-8-sig"
+        )
 
         # Read all waveform values into an array
         waveformvalues = np.loadtxt(
@@ -265,6 +270,7 @@ class ExcitationFile(GridUserObject):
             skiprows=1,
             dtype=config.sim_config.dtypes["float_or_double"],
             ndmin=2,
+            encoding="utf-8-sig",
         )
         if waveformvalues.shape[0] < 2:
             raise ValueError(f"{self} requires at least two waveform samples")
@@ -1861,8 +1867,11 @@ class TransmissionLine(GridUserObject):
             it must be below the free-space wave impedance.
         waveform_id: string required for identifier of waveform used with source.
         spectrum_limit: Yee cells or DGTD polynomial intervals per wavelength, or "nyquist".
-        start: float optional to delay start time (secs) of source.
-        stop: Optional end time of the excitation in seconds. The passive line remains connected.
+        start: Optional start time of the excitation in seconds.
+        stop: Optional end time of the excitation in seconds.
+
+    Supply both times to gate the generator. Before the start and after
+    the stop, the line remains connected as a passive load and receiver.
     """
 
     @property

@@ -62,8 +62,8 @@ from .cython.plane_wave import (
     updatePlaneWave_magnetic,
     updatePlaneWave_magnetic_axial,
 )
-from .utilities.utilities import round_value
 from .utilities.tfsf_background import validate_plane_wave_tfsf_background
+from .utilities.utilities import round_value
 
 logger = logging.getLogger(__name__)
 
@@ -3837,8 +3837,9 @@ def transmission_line_host_arrays(transmissionlines, G):
     int32_max = np.iinfo(np.int32).max
 
     # Columns are x, y, z, polarisation, state offset, number of active line
-    # cells, source position and antenna position. The generator gate is
-    # already applied on each lattice. The passive line stays connected.
+    # cells, source position and antenna position. Keep this eight-column
+    # layout in sync with knl_transmission_line.py. Only the drive arrays
+    # are windowed. The passive line stays connected at every iteration.
     info = np.zeros((ntl, 8), dtype=np.int32)
     resistance = np.zeros(ntl, dtype=real)
     abcv0 = np.zeros(ntl, dtype=real)
@@ -4197,6 +4198,10 @@ class TransmissionLine(Source):
         """Updates electric field value in the main grid from voltage value in
             the transmission line.
 
+        The precomputed generator drive is zero outside the excitation
+        window. The line still advances and loads the feed. For a volume
+        feed the electric solve supplies both voltage and current.
+
         Args:
             iteration: int of current iteration (timestep).
             updatecoeffsE: memory view of array of electric field update
@@ -4226,6 +4231,9 @@ class TransmissionLine(Source):
     def update_magnetic(self, iteration: int, updatecoeffsH, ID, Hx, Hy, Hz, G: FDTDGrid):
         """Updates current value in transmission line from magnetic field values
             in the main grid.
+
+        Refresh the antenna current on every step, including before the
+        drive starts and after it stops. Volume feeds use the electric solve.
 
         Args:
             iteration: int of current iteration (timestep).
@@ -6435,15 +6443,21 @@ class DiscretePlaneWave(Source):
             fields[axis, width:first] = 0
             if precompute:
                 history = self.waveformvalues_halfdt if magnetic else self.waveformvalues_wholedt
-                fields[axis, first : first + width] = projections[axis] * history[sample, axis, :width]
+                fields[axis, first : first + width] = (
+                    projections[axis] * history[sample, axis, :width]
+                )
             else:
                 strides = np.abs(self.m[:3])
                 delay = 0.5 * (strides.sum() - strides[axis] if magnetic else strides[axis])
                 for r in range(width):
-                    t = (iteration + (0.5 if magnetic else 1)) * G.dt - (r + delay) * self.ds / self.speed
+                    t = (iteration + (0.5 if magnetic else 1)) * G.dt - (
+                        r + delay
+                    ) * self.ds / self.speed
                     value = 0.0
                     if self.start <= t <= self.stop:
-                        value = getSource(t - self.start, self.waveform.freq, self.waveform.type.encode(), G.dt)
+                        value = getSource(
+                            t - self.start, self.waveform.freq, self.waveform.type.encode(), G.dt
+                        )
                     fields[axis, first + r] = projections[axis] * value
 
     def initialize_magnetic_fields_1D(self, G, iteration, precompute):

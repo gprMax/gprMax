@@ -1768,6 +1768,7 @@ Excitation File
         filepath='measured_waveforms.txt', kind='linear', fill_value=0
     ))
 
+Save the table as ASCII or UTF-8 with or without a byte order mark.
 Use a leading ``time`` column in seconds to preserve the measured sample
 times across grids and solvers. Without that column, gprMax warns and
 assigns each row to a simulation time step starting at zero. It truncates
