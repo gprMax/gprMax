@@ -15,32 +15,38 @@ dipole? Two 23 mm PEC rods with :math:`4\,\mathrm{mm}\times 4\,\mathrm{mm}`
 square cross sections face each other across a 4 mm vacuum gap.
 DGTD uses either a :ref:`regularized line <dgtd-line-theory>` or a
 fitted cylinder. Yee FDTD represents the cylinder on a Cartesian
-grid. COMSOL RF uses a fitted cylinder. The physical feed radius
-is 0.5 mm in all four models.
+grid. COMSOL RF uses a fitted cylinder. These four models use a
+physical feed radius of 0.5 mm. CST uses a line port defined by
+two points at the centres of the opposing rod faces.
 
 A 2.5 GHz Ricker pulse drives a 50 Ω port in both DGTD runs. Each uses
 P2 fields and four levels of local time stepping over 3.5 ns. FDTD
 uses the same pulse and analysis window. COMSOL solves the frequency-domain
-problem at nine frequencies between 2 and 3 GHz. All four spectra
+problem at nine frequencies between 2 and 3 GHz. CST selects its
+frequencies automatically over the same band. All five spectra
 refer to the full antenna at 50 Ω.
 
 .. figure:: ../../examples/dgtd/dipole/dipole.png
-   :alt: Two nearly coincident DGTD curves, a dotted Yee FDTD curve and nine circles for the COMSOL sweep.
+   :alt: At 2.5 GHz the CST line port gives 52.00 ohms of reactance and both DGTD feeds give 3.54 ohms.
    :align: center
 
-   Resistance, reactance and reflection for the two DGTD feeds and
-   the FDTD and COMSOL cylinders. The last panel shows the absolute
-   difference in complex :math:`S_{11}` between each time-domain run
-   and the refined COMSOL solution.
+   Resistance, reactance and reflection for the five runs. The red
+   curve shows the :download:`CST sweep <../../examples/dgtd/dipole/results/cst.csv>`.
+   The red dots mark the six frequencies that CST solved directly.
 
-.. list-table:: Input impedance at 2.5 GHz and maximum differences over nine shared frequencies
+At 2.5 GHz, the two-point CST port gives :math:`55.02+j52.00\,\Omega`.
+The largest difference from the DGTD line port is in the reactance.
+The table below compares the three time-domain runs with COMSOL at
+the nine frequencies they share.
+
+.. list-table:: Time-domain results relative to the refined COMSOL cylinder
    :header-rows: 1
    :widths: 32 24 22 22
 
    * - Solver and feed
-     - :math:`Z_\mathrm{in}` (Ω)
-     - Relative change in :math:`Z_\mathrm{in}`
-     - :math:`|\Delta S_{11}|`
+     - :math:`Z_\mathrm{in}` at 2.5 GHz (Ω)
+     - Max. relative difference in :math:`Z_\mathrm{in}`
+     - Max. :math:`|\Delta S_{11}|`
    * - DGTD, :download:`regularized line <../../examples/dgtd/dipole/results/line.csv>`
      - 61.827 + j3.539
      - 4.57%
@@ -60,9 +66,7 @@ refer to the full antenna at 50 Ω.
 
 The two DGTD curves nearly coincide. Their largest relative
 impedance differences from COMSOL occur at 2.5 GHz. The FDTD
-difference peaks at 2.25 GHz. The comparison uses only the nine
-shared frequencies and requires no interpolation. The
-:ref:`Yee mesh study <dgtd-dipole-yee>` shows how grid spacing
+difference peaks at 2.25 GHz. The :ref:`Yee mesh study <dgtd-dipole-yee>` shows how grid spacing
 affects the reactance.
 
 From a source checkout, run :download:`plot.py <../../examples/dgtd/dipole/plot.py>`
@@ -99,7 +103,21 @@ COMSOL sweep.
    python -m examples.dgtd.dipole.run_comsol refined.csv --level 1
    python -m examples.dgtd.dipole.plot --line line2.csv --volume volume2.csv --fdtd fdtd.csv --comsol refined.csv
 
-**The discrete port.** A PEC symmetry plane through the gap at
+The :download:`CST script <../../examples/dgtd/dipole/run_cst.py>`
+requires a CST solver license and the CST Python libraries. Run it in
+a new output directory. The discrete port spans the gap from
+:math:`z=-2` mm to :math:`z=2` mm. The native frequency-domain solver
+refines the tetrahedral mesh and selects the frequency samples.
+CST Studio Suite 2025 used seven mesh passes at 3 GHz and returned
+1,001 points on the broadband curve. The ``solved`` column identifies
+the six direct samples.
+
+.. code-block:: console
+
+   python -m examples.dgtd.dipole.run_cst cst_run
+   python -m examples.dgtd.dipole.plot --cst cst_run/cst.csv
+
+**The DGTD port.** A PEC symmetry plane through the gap at
 :math:`z=0` reduces the problem to the positive half. Current is the
 same in both halves. Each half has half the voltage and sees 25 Ω.
 The incident Ricker pulse on the half model has amplitude 0.25 V and

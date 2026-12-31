@@ -20,7 +20,7 @@ See [DGTD subgrids](../dgtd_subgrid/) to keep a Yee grid outside the target.
 |---|---|
 | [Buried pipe](buried_pipe/) | Pick the first return in a radargram. |
 | [PEC sphere](pec_sphere/) | Compare two scattering cuts against the Mie solution. |
-| [Radiating dipole](dipole/) | Compare two DGTD feeds with cylindrical feeds in Yee FDTD and COMSOL RF. |
+| [Radiating dipole](dipole/) | Compare two DGTD feeds with a two-point CST port and cylindrical feeds in Yee FDTD and COMSOL RF. |
 | [Coax-fed monopole](coaxial_monopole/) | Read feed reflection and the radiation pattern. |
 | [WR-90 horn](horn/) | Launch a waveguide mode and compare directivity cuts. |
 | [Microstrip patch](microstrip_patch/) | Locate the resonance of a fed patch. |

@@ -1,13 +1,23 @@
-"""Consistency of the saved DGTD, COMSOL and Yee dipole spectra."""
+"""Consistency of the saved DGTD, COMSOL, CST and Yee dipole spectra."""
 
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from examples.dgtd.dipole.plot import load
+from examples.dgtd.dipole.plot import load, load_cst
 
 RESULTS = Path(__file__).resolve().parents[2] / "examples/dgtd/dipole/results"
+
+
+@pytest.mark.unit
+def test_cst_dipole_sweep():
+    (f, z, s), solved = load_cst(RESULTS / "cst.csv")
+    np.testing.assert_allclose(f, np.linspace(2, 3, 1001))
+    np.testing.assert_array_equal(f[solved], [2, 2.185, 2.5, 2.601, 2.75, 3])
+    centre = solved[2]
+    assert z[centre] == pytest.approx(55.019 + 51.998j, abs=0.0005)
+    assert 20 * np.log10(abs(s[centre])) == pytest.approx(-7.02, abs=0.005)
 
 
 @pytest.mark.unit

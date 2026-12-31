@@ -37,7 +37,7 @@ as the antennas move.
      - Compare angular scattering cuts with Mie theory.
      - :download:`README <../../examples/dgtd/pec_sphere/README.md>` · :download:`Script <../../examples/dgtd/pec_sphere/run_dgtd.py>` · :download:`Plot <../../examples/dgtd/pec_sphere/figures/rcs.png>`
    * - :ref:`Dipole <dgtd-line-validation>`
-     - Compare two DGTD feeds with cylindrical feeds in Yee FDTD and COMSOL RF.
+     - Compare two DGTD feeds with a two-point CST port and cylindrical feeds in Yee FDTD and COMSOL RF.
      - :download:`README <../../examples/dgtd/dipole/README.md>` · :download:`Script <../../examples/dgtd/dipole/run.py>` · :download:`Plot <../../examples/dgtd/dipole/dipole.png>`
    * - :ref:`Coaxial monopole <dgtd-antenna>`
      - Relate the feed reflection to radiation.

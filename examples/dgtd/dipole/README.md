@@ -6,9 +6,10 @@ port through either a regularized line or a fitted cylinder. The physical
 feed radius is 0.5 mm. Both DGTD runs use P2 fields and four
 levels of local time stepping over 3.5 ns. Yee FDTD uses the same pulse
 and represents the cylinder on a Cartesian grid. COMSOL RF solves the
-cylindrical feed in the frequency domain.
+cylindrical feed in the frequency domain. CST uses a line port defined
+by two points at the centres of the opposing rod faces.
 
-## Compare the four runs
+## Compare the five runs
 
 From the repository root, run the following command with NumPy and
 Matplotlib installed. It reads the saved spectra without running a solver.
@@ -17,20 +18,20 @@ Matplotlib installed. It reads the saved spectra without running a solver.
 python -m examples.dgtd.dipole.plot --output comparison.png
 ```
 
-![Impedance and reflection for the DGTD line and cylinder, FDTD cylinder and COMSOL cylinder](dipole.png)
+![Resistance, reactance and reflection for the CST line port, both DGTD feeds and the FDTD and COMSOL cylinders](dipole.png)
 
-| Solver and feed | Input impedance at 2.5 GHz | Max. relative difference in Z | Max. absolute difference in complex S11 |
-| --- | ---: | ---: | ---: |
-| DGTD [regularized line](results/line.csv) | 61.827 + j3.539 Ω | 4.57% | 0.02289 |
-| DGTD [fitted cylinder](results/volume.csv) | 61.673 + j3.539 Ω | 4.73% | 0.02396 |
-| Yee FDTD [voxelized cylinder](results/fdtd.csv) | 61.417 + j1.806 Ω | 5.60% | 0.03152 |
-| COMSOL [fitted cylinder](results/comsol_1.csv) | 63.693 + j1.303 Ω | Reference | Reference |
+| Solver and feed | Input impedance at 2.5 GHz | Reflection at 2.5 GHz |
+| --- | ---: | ---: |
+| CST [two-point port](results/cst.csv) | 55.019 + j51.998 Ω | −7.02 dB |
+| DGTD [regularized line](results/line.csv) | 61.827 + j3.539 Ω | −19.15 dB |
+| DGTD [fitted cylinder](results/volume.csv) | 61.673 + j3.539 Ω | −19.24 dB |
+| Yee FDTD [voxelized cylinder](results/fdtd.csv) | 61.417 + j1.806 Ω | −19.68 dB |
+| COMSOL [fitted cylinder](results/comsol_1.csv) | 63.693 + j1.303 Ω | −18.35 dB |
 
-The table compares both level 2 DGTD runs and the finest Yee grid with
-the refined COMSOL solution at nine frequencies from 2 to 3 GHz,
-spaced 125 MHz apart. The last panel shows the magnitude of the
-difference in complex S11 at those frequencies. No interpolation is
-needed.
+The largest difference at 2.5 GHz is in the reactance. CST gives
+52.00 Ω, compared with 3.54 Ω for both DGTD feeds. The red dots mark
+the six frequencies that CST solved directly, including 2.5 GHz.
+The red curve shows the automatic broadband sweep.
 
 The two DGTD curves nearly coincide. Across all 41 DGTD samples in the
 band, the largest relative impedance difference is **0.34%** with the
@@ -49,7 +50,7 @@ python -m examples.dgtd.dipole.run volume0 --feed volume --level 0
 python -m examples.dgtd.dipole.plot --line line0.csv --volume volume0.csv --output coarse.png
 ```
 
-The plot uses the saved FDTD and COMSOL spectra by default. Repeat the DGTD runs
+The plot uses the saved FDTD, COMSOL and CST spectra by default. Repeat the DGTD runs
 at levels 1 and 2 to check mesh sensitivity. [run.py](run.py) builds the same
 antenna for both runs. The feed changes in two places.
 
@@ -85,26 +86,44 @@ feed. At 2.5 GHz the reactance changed from 3.551 Ω to 1.806 Ω between
 five and six cells per millimetre. The finest FDTD result still depends
 on grid spacing.
 
+## Run the CST frequency sweep
+
+[run_cst.py](run_cst.py) uses CST Studio Suite 2025 and its Python
+libraries. A CST solver license is required. Choose a new directory
+for the project and its results. Run the first command in the CST
+Python environment and the second in the plotting environment.
+
+```console
+python -m examples.dgtd.dipole.run_cst cst_run
+python -m examples.dgtd.dipole.plot --cst cst_run/cst.csv
+```
+
+The 50 Ω discrete port runs from (0, 0, −2) to (0, 0, 2) mm. CST
+uses its tetrahedral frequency-domain solver with automatic mesh
+refinement and frequency sampling from 2 to 3 GHz. The saved run took
+seven mesh passes at 3 GHz and ended with 4,206 tetrahedra. The
+`solved` column marks the six direct samples among the 1,001 points
+on the exported curve.
+
 ## Run the COMSOL frequency sweep
 
 [run_comsol.py](run_comsol.py) requires COMSOL 6.4, an RF Module license
 and the Python package MPh. On Windows, add COMSOL's `lib/win64` and
 `bin/win64` directories to `PATH` if Java cannot load the libraries.
-Run the frequency sweep and plot it with the saved DGTD and FDTD
-spectra.
+Run the frequency sweep and plot it with the other saved spectra.
 
 ```console
 python -m examples.dgtd.dipole.run_comsol refined.csv --level 1
 python -m examples.dgtd.dipole.plot --comsol refined.csv
 ```
 
-To compare four new spectra, use `fdtd.csv` and `refined.csv` from the
-preceding commands and rerun both DGTD models at level 2.
+To compare five new spectra, keep the FDTD, CST and COMSOL results from
+the preceding commands and rerun both DGTD models at level 2.
 
 ```console
 python -m examples.dgtd.dipole.run line2 --feed line --level 2
 python -m examples.dgtd.dipole.run volume2 --feed volume --level 2
-python -m examples.dgtd.dipole.plot --line line2.csv --volume volume2.csv --fdtd fdtd.csv --comsol refined.csv
+python -m examples.dgtd.dipole.plot --line line2.csv --volume volume2.csv --fdtd fdtd.csv --comsol refined.csv --cst cst_run/cst.csv
 ```
 
 COMSOL uses quadratic Nédélec edge elements. A uniform axial current
@@ -132,9 +151,10 @@ of radius 90 mm. DGTD uses a rectangular PML and a finite record.
 The CSV columns give frequency in Hz, resistance and reactance in ohms,
 and real and imaginary parts of S11 at 50 Ω. These values already refer
 to the **full** antenna. The Fourier transform uses a negative exponential.
-Use the same feed area and direction, the same gap and the same terminal
-reference plane. A different reference impedance changes S11. Compare
-the complex values at common frequencies before converting to decibels.
+A different reference impedance changes S11. Compare complex values
+at common frequencies before converting to decibels. The script reports
+differences from COMSOL at the nine frequencies shared with the
+time-domain runs.
 The mesh frequency check can shorten a coarse spectrum at the high end.
 
 ## Check mesh sensitivity with DGTD and Yee
