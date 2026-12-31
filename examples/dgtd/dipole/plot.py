@@ -32,10 +32,10 @@ def compare(line, volume, fdtd, comsol, output):
         color=ink,
         size=11,
     )
-    for path, label, colour, style, marker, order in [
-        (line, "DGTD · regularized line", blue, "--", "^", 3),
-        (volume, "DGTD · cylinder", orange, "-", "s", 2),
-        (fdtd, "FDTD · voxelized cylinder", "#833e9c", ":", "D", 4),
+    for path, solver, feed, colour, style, marker, order in [
+        (line, "DGTD", "regularized line", blue, "--", "^", 3),
+        (volume, "DGTD", "cylinder", orange, "-", "s", 2),
+        (fdtd, "FDTD", "voxelized cylinder", "#833e9c", ":", "D", 4),
     ]:
         fd, zd, sd = load(path)
         band = (fd >= f[0]) & (fd <= f[-1])
@@ -45,9 +45,11 @@ def compare(line, volume, fdtd, comsol, output):
             raise ValueError(f"{path} must include every COMSOL frequency.")
         dz, ds = abs(zd[shared] / z - 1), abs(sd[shared] - s)
         print(
-            f"{label} vs COMSOL: max relative ΔZ {dz.max():.3%} at {f[dz.argmax()]} GHz, "
-            f"max |ΔS11| {ds.max():.6f} at {f[ds.argmax()]} GHz"
+            f"{solver} {feed} vs COMSOL, max relative difference in Z {dz.max():.3%} "
+            f"at {f[dz.argmax()]} GHz, max absolute difference in S11 {ds.max():.6f} "
+            f"at {f[ds.argmax()]} GHz"
         )
+        label = f"{solver} · {feed}"
         for ax, y in zip(axes.flat, (zd.real, zd.imag, 20 * np.log10(abs(sd)))):
             ax.plot(fd, y, style, color=colour, label=label, lw=2, zorder=order)
         axes[1, 1].plot(f, ds, style, marker=marker, color=colour, lw=1.7, ms=5, mfc="white")

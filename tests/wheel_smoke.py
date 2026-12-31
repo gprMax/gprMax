@@ -171,13 +171,15 @@ def _assert_examples_are_available(workspace: Path) -> None:
         assert (folder / "run.py").is_file()
         assert (folder / "README.md").is_file()
     assert (standalone / "_shared" / "plot_ascan.py").is_file()
-    # Drawing the comparison uses the packaged spectra without a solver or COMSOL.
-    subprocess.run(
+    # Exercise redirected output on systems with a non-UTF-8 console, including Windows CI.
+    comparison = subprocess.run(
         [sys.executable, "-m", "examples.dgtd.dipole.plot", "--output", "comparison.png"],
         cwd=copied,
-        env={**os.environ, "MPLBACKEND": "Agg"},
+        env={**os.environ, "MPLBACKEND": "Agg", "PYTHONIOENCODING": "ascii:strict"},
+        stdout=subprocess.PIPE,
         check=True,
     )
+    assert comparison.stdout.count(b"vs COMSOL") == 3
     assert (copied / "comparison.png").stat().st_size > 0
     assert (coupled / "buried_targets" / "compare.py").is_file()
     for table in ("summary.csv", "echoes.csv"):
