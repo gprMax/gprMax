@@ -161,6 +161,40 @@ def test_processing_interpolation_gate_artifacts_and_reprocessing(tmp_path):
         prepared({}, {"default": run}, tmp_path / "changed")
 
 
+def test_processing_reuses_a_valid_retry_on_subsequent_recovery(tmp_path):
+    from gprMax.toolboxes.Optimisation.processing import PreparedEvaluator
+
+    run = trace_result(tmp_path)
+    runs = {"default": run}
+    reference = tmp_path / "reference.npz"
+    np.savez(reference, time=[0.5e-9, 1.5e-9], values=[1, 3], unit="V/m")
+    evaluator = Evaluation(
+        "gprMax.toolboxes.Optimisation.examples.advanced.waveform_matching:evaluate_waveform",
+        settings={"reference": str(reference)},
+        dependencies=(reference,),
+    )
+    directory = tmp_path / "processing"
+    result = PreparedEvaluator(evaluator)({}, runs, directory)
+    (directory / "waveforms.npz").write_bytes(b"damaged original artifact")
+    assert PreparedEvaluator(evaluator).recover_or_run({}, runs, directory, recover=True) == result
+    retry = tmp_path / "processing-0002"
+    assert (retry / "waveforms.npz").is_file()
+
+    # Ignore a newer incomplete attempt and recover from the last valid retry.
+    incomplete = tmp_path / "processing-0004"
+    incomplete.mkdir()
+    assert PreparedEvaluator(evaluator).recover_or_run({}, runs, directory, recover=True) == result
+    assert sorted(path.name for path in tmp_path.glob("processing*")) == [
+        "processing",
+        "processing-0002",
+        "processing-0004",
+    ]
+
+    (retry / "waveforms.npz").write_bytes(b"damaged retry artifact")
+    assert PreparedEvaluator(evaluator).recover_or_run({}, runs, directory, recover=True) == result
+    assert (tmp_path / "processing-0005" / "waveforms.npz").is_file()
+
+
 def test_processing_rejects_invalid_units_extrapolation_and_artifact_paths(tmp_path):
     from gprMax.toolboxes.Optimisation import ProcessingContext
 
