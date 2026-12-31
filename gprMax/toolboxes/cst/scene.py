@@ -135,7 +135,10 @@ def build_scene(
     refinement = g.DGTDMeshRefinement(max_passes=refinements) if refinements else False
     domain.add(
         g.DGTDSolver(
-            field_order=order, precision=precision, convergence=stopping, mesh_refinement=refinement
+            field_order=order,
+            precision=precision,
+            convergence=stopping,
+            mesh_refinement=refinement,
         )
     )
     domain.add(
@@ -147,8 +150,9 @@ def build_scene(
     near = project.frequencies("efield", "hfield")
     if far:
         inner = clip(lo - margin / 2), tuple(hi + margin / 2)
-        # Partition free space at the Huygens box to keep traces clear of PML.
-        domain.add(g.Box(p1=inner[0], p2=inner[1], material_id="free_space"))
+        # DGTD fits the Huygens faces. Keep both adjacent cells clear of the PML.
+        guard = 0.9 * margin
+        domain.add(g.Box(p1=clip(lo - guard), p2=tuple(hi + guard), material_id="free_space"))
     for name, params in project.materials.items():
         if "conductivity" in params:
             domain.add(g.SurfaceImpedance(id=name, **params, fit_frequency_range=project.band))

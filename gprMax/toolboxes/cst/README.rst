@@ -72,6 +72,19 @@ DFT allocation. E and H share one accumulator at each distinct requested
 near-field frequency. The farfield transform uses just the saved farfield
 frequencies and completes the symmetry images.
 
+Huygens surface sampling
+------------------------
+
+For farfield monitors, standalone DGTD fits the Huygens box to mesh
+faces and combines the two field traces with the upwind flux at each
+synchronised observation time. The toolbox adds a free-space partition
+between the box and the absorber so both adjacent elements lie outside
+the PML. The transform stores four tangential components per face node
+and frequency. At output it evaluates the surface quadrature, completes
+the symmetry images and writes the equivalent currents to
+``/ntff/box/frequency/radiation/surface_dft``. The CST farfield viewer
+uses these currents independently of any near-field monitors.
+
 Solver choices
 --------------
 
