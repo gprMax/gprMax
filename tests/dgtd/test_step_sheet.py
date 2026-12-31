@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 import gprMax as g
-from examples.dgtd.step_assembly.dgtd_step import ASSEMBLY
+from tests.dgtd.fixtures.step_assembly import ASSEMBLY
 from gprMax.dgtd.operator import read_mesh
 
 

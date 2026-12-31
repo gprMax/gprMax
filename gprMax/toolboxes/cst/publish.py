@@ -1,4 +1,4 @@
-"""Create a separate CST project with externally supplied gprMax results."""
+"""Write gprMax results beside a CST project or an optional project copy."""
 
 import shutil
 import tempfile
@@ -15,14 +15,28 @@ from .project import read_project
 from .tetra import write_fields, write_tetrahedra
 
 
-def check_target(target):
-    target = Path(target)
-    if target.suffix.lower() != ".cst":
-        raise ValueError("Specify a new .cst project path")
-    for path in (target, target.with_suffix("")):
-        if path.exists() or path.is_symlink():
-            raise FileExistsError(path)
-    return target
+def _require_unused(path):
+    if path.exists() or path.is_symlink():
+        raise FileExistsError(
+            f"{path} already exists. Choose a new project with --output or the Python target argument."
+        )
+
+
+def check_target(project, target, *, run=False):
+    """Check the result paths before starting an export or a DGTD run."""
+    output = Path(project if target is None else target)
+    if output.suffix.lower() != ".cst":
+        raise ValueError("Specify a .cst project path")
+    folder = output.with_suffix("")
+    if target is not None:
+        _require_unused(output)
+        _require_unused(folder)
+    elif folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+        raise FileExistsError(folder)
+    _require_unused(folder / "Result")
+    if run:
+        _require_unused(folder / "DGTD")
+    return output
 
 
 def _excitation(model, solution, curves):
@@ -54,10 +68,15 @@ def _excitation(model, solution, curves):
     return str(port) if model.ports[port].modes == 1 else f"{port},{mode}"
 
 
-def publish(project, target, *, modes=None, solution=None, scattering=(), active=False):
-    """Write a fresh CST HF Frequency Domain copy from one or more DGTD runs."""
+def publish(project, target=None, *, modes=None, solution=None, scattering=(), active=False):
+    """Write CST results beside project, or create a separate copy at target."""
+    output = check_target(project, target)
+    return _publish(project, output, modes=modes, solution=solution, scattering=scattering, active=active)
+
+
+def _publish(project, target, *, modes=None, solution=None, scattering=(), active=False):
+    """Publish to a checked destination whose DGTD directory may now exist."""
     project = Path(project)
-    target = check_target(target)
     model = read_project(project)
     solutions = (
         []
@@ -139,8 +158,10 @@ def publish(project, target, *, modes=None, solution=None, scattering=(), active
         index = ["MWS Result File Version 20150206", f"size=i:{size}", "", *entries]
         (result / "Model.res").write_text("\n".join(index) + "\n", encoding="ascii", newline="\r\n")
         folder = target.with_suffix("")
-        folder.mkdir()
+        folder.mkdir(exist_ok=True)
+        _require_unused(folder / "Result")
         result.rename(folder / "Result")
-        with project.open("rb") as src, target.open("xb") as dst:
-            shutil.copyfileobj(src, dst)
+        if target != project:
+            with project.open("rb") as src, target.open("xb") as dst:
+                shutil.copyfileobj(src, dst)
     return target

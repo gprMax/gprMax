@@ -2,7 +2,6 @@
 
 import ast
 import csv
-import json
 import os
 import re
 import subprocess
@@ -16,6 +15,28 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 GUIDES = ROOT / "docs" / "source"
+
+
+@pytest.mark.parametrize("solver", ["dgtd", "dgtd_subgrid"])
+def test_dgtd_example_gallery(solver):
+    gallery = (GUIDES / "DGTD_examples.rst").read_text(encoding="utf-8")
+    root = ROOT / "examples" / solver
+    index = (root / "README.md").read_text(encoding="utf-8")
+    for folder in root.iterdir():
+        if folder.name.startswith(("_", ".")) or folder.name == "README.md":
+            continue
+        assert folder.is_dir() and f"]({folder.name}/)" in index, folder
+        prefix = f"../../examples/{solver}/{folder.name}/"
+        assert prefix + "README.md>" in gallery
+        readme = (folder / "README.md").read_text(encoding="utf-8")
+        runner = next(p for p in (folder / "run.py", folder / "run_dgtd.py") if p.is_file())
+        assert prefix + runner.name + ">" in gallery
+        assert f"examples.{solver}.{folder.name}.{runner.stem}" in readme
+        plots = re.findall(r"!\[[^]]+\]\(([^)]+\.png)\)", readme)
+        assert any("mesh" not in plot and prefix + plot + ">" in gallery for plot in plots), folder
+        for plot in plots:
+            with (folder / plot).open("rb") as image:
+                assert image.read(8) == b"\x89PNG\r\n\x1a\n"
 
 
 def _guide_block(guide, section, index=0, *, language="python"):
@@ -32,7 +53,7 @@ def _guide_block(guide, section, index=0, *, language="python"):
 
 
 @pytest.mark.parametrize(
-    "guide", ["impedance_surfaces", "eigenmode_port", "eigenmode_tracking", "DGTD", "DGTD_subgrid"]
+    "guide", ["impedance_surfaces", "eigenmode_port", "eigenmode_tracking", "DGTD_subgrid"]
 )
 def test_starter_download_matches_first_program(guide):
     source = (GUIDES / f"{guide}.rst").read_text(encoding="utf-8")
@@ -44,7 +65,7 @@ def test_starter_download_matches_first_program(guide):
     assert script.read_text(encoding="utf-8") == _guide_block(guide, None)
 
 
-def _apply_guide_diff(code, section, index, *, guide="DGTD", reverse=False):
+def _apply_guide_diff(code, section, index, *, guide="DGTD_migration", reverse=False):
     """Apply the guide's changed lines, checking each removed block occurs exactly once."""
     changes = _guide_block(guide, section, index, language="diff")
     for group in changes.strip().split("\n\n"):
@@ -59,7 +80,7 @@ def _apply_guide_diff(code, section, index, *, guide="DGTD", reverse=False):
     return code
 
 
-def _run_program(code, tmp_path):
+def _run_program(code, tmp_path, *args):
     local_packages = {"examples", "tests", "testing"}
     for node in ast.walk(ast.parse(code)):
         if isinstance(node, ast.ImportFrom):
@@ -73,7 +94,7 @@ def _run_program(code, tmp_path):
     env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(ROOT), env.get("PYTHONPATH"))))
     env["MPLBACKEND"] = "Agg"
     return subprocess.run(
-        [sys.executable, str(script)], cwd=tmp_path, env=env, check=True, text=True, stdout=subprocess.PIPE
+        [sys.executable, str(script), *args], cwd=tmp_path, env=env, check=True, text=True, stdout=subprocess.PIPE
     )
 
 
@@ -84,11 +105,8 @@ def _run_program(code, tmp_path):
         ("impedance_surfaces", None, ["cu.h5", "pec.h5"]),
         ("eigenmode_port", None, ["straight_waveguide.h5", "straight_waveguide_sparameters.csv"]),
         ("eigenmode_tracking", None, ["tracked.h5"]),
-        ("DGTD", None, ["cylinder.h5"]),
-        pytest.param("DGTD", "dgtd-planar-pulse", ["planar.h5"], marks=pytest.mark.slow),
         ("DGTD_subgrid", None, ["targets.h5"]),
-        ("DGTD_subgrid", "dgtd-scan", ["survey.dgtd.scan.json"]),
-        ("DGTD", "dgtd-api-reference", []),
+        ("DGTD_API_reference", "dgtd-api-reference", []),
     ],
 )
 def test_first_program_is_self_contained(guide, section, outputs, tmp_path):
@@ -109,11 +127,10 @@ def test_first_program_is_self_contained(guide, section, outputs, tmp_path):
         assert "field_order=3" in result.stdout
     for name in outputs:
         assert (tmp_path / name).stat().st_size > 0
-    if section is None and guide in ("DGTD", "DGTD_subgrid"):
+    if section is None and guide == "DGTD_subgrid":
         with h5py.File(tmp_path / outputs[0]) as out:
-            _check_ascan(out, coupled=guide == "DGTD_subgrid")
-        # The mesh and trace plot needs only the HDF5 file from the first block.
-        _run_program(_guide_block(guide, section, index=1), tmp_path)
+            _check_ascan(out, coupled=True)
+        _run_program(_guide_block("DGTD_surveys", "dgtd-target-plots"), tmp_path)
     if guide == "eigenmode_port":
         _run_program(_guide_block(guide, section, 1), tmp_path)
         with h5py.File(tmp_path / "straight_waveguide.h5") as out:
@@ -127,10 +144,6 @@ def test_first_program_is_self_contained(guide, section, outputs, tmp_path):
         for path in snapshots:
             with h5py.File(path) as snapshot:
                 assert snapshot["Ez"].shape == shape
-    if section == "dgtd-scan":
-        shots = json.loads((tmp_path / outputs[0]).read_text())["shots"]
-        assert [shot["clear_rows"] for shot in shots] == [4, 3, 2]
-        assert [shot["profile"] for shot in shots] == ["broadband", "compact", "none"]
 
 
 @pytest.mark.integration
@@ -138,9 +151,9 @@ def test_first_program_is_self_contained(guide, section, outputs, tmp_path):
 def test_migration_free_space(tmp_path):
     pytest.importorskip("gmsh")
     section = "solver-shared-model"
-    yee = _guide_block("DGTD", section)
+    yee = _guide_block("DGTD_migration", section)
     dgtd = _apply_guide_diff(yee, section, 0)
-    compare = _guide_block("DGTD", section, 1)
+    compare = _guide_block("DGTD_migration", section, 1)
     for code in (yee, dgtd, compare):
         _run_program(code, tmp_path)
     for code in (yee, dgtd):
@@ -155,7 +168,7 @@ def test_migration_free_space(tmp_path):
 def test_migration_mesh_previews(tmp_path):
     pytest.importorskip("gmsh")
     section = "solver-migration"
-    yee = _guide_block("DGTD", section)
+    yee = _guide_block("DGTD_migration", section)
     for code in (yee, _apply_guide_diff(yee, section, 0), _apply_guide_diff(yee, section, 1)):
         preview = code.replace("geometry_only=False", "geometry_only=True")
         _run_program(preview.replace("geometry_order=2", "geometry_order=1"), tmp_path)
@@ -175,7 +188,7 @@ def test_migration_mesh_previews(tmp_path):
 def test_migrate_yee_cylinder(tmp_path):
     pytest.importorskip("gmsh")
     section = "solver-migration"
-    yee = _guide_block("DGTD", section)
+    yee = _guide_block("DGTD_migration", section)
     dgtd = _apply_guide_diff(yee, section, 0)
     coupled = _apply_guide_diff(yee, section, 1)
     for script in (yee, dgtd, coupled):
@@ -183,12 +196,12 @@ def test_migrate_yee_cylinder(tmp_path):
 
     _run_program(_apply_guide_diff(yee, section, 2), tmp_path)
     _run_program(_apply_guide_diff(coupled, section, 3), tmp_path)
-    _run_program(_guide_block("DGTD", section, 1), tmp_path)
+    _run_program(_guide_block("DGTD_migration", section, 1), tmp_path)
 
     for index, code in enumerate((dgtd, coupled)):
         assert _apply_guide_diff(code, section, index, reverse=True) == yee
     _run_program(_apply_guide_diff(yee, section, 4), tmp_path)
-    _run_program(_guide_block("DGTD", section, 2), tmp_path)
+    _run_program(_guide_block("DGTD_migration", section, 2), tmp_path)
 
     traces = {}
     for name in ("fdtd", "dgtd", "yee_empty", "coupled_empty", "coupled", "yee_restored"):
@@ -227,16 +240,73 @@ def test_recorded_echo_errors_and_timings():
         assert np.median(times) == pytest.approx(float(row["median_wall_s"]))
 
 
+@pytest.mark.integration
+def test_dgtd_plane_wave_and_rcs(tmp_path):
+    """The excitation and scattering pages describe the same two nested boxes."""
+    code = [
+        "import gprMax as g",
+        "region = g.DGTDDomain((0.162,) * 3)",
+        "region.add(g.DGTDMesh(max_frequency=6e9))",
+        _guide_block("DGTD_plane_wave", "dgtd-scattered-plane-wave"),
+        _guide_block("DGTD_NTFF", "dgtd-rcs"),
+        "assert len(region.make_spec().solid_cad['planes']) == 12",
+    ]
+    _run_program("\n".join(code), tmp_path)
+
+
+@pytest.mark.integration
+def test_dgtd_lumped_gap_and_circuit_examples(tmp_path):
+    """Each documented circuit must accept each documented 3D gap."""
+    common = _guide_block("DGTD_lumped", "dgtd-terminal-geometry")
+    code = ["import gprMax as g"]
+    for geometry in ("dgtd-volume-gap", "dgtd-sheet-gap", "dgtd-feed-physics"):
+        gap = _guide_block("DGTD_lumped", geometry)
+        for circuit in ("dgtd-voltage-feed", "dgtd-line-feed", "dgtd-network-feed"):
+            code.extend([
+                "region = g.DGTDDomain(p1=(0, 0, 0), p2=(0.08,) * 3)",
+                common,
+                gap,
+                _guide_block("DGTD_lumped", circuit),
+                "spec = region.make_spec()",
+            ])
+            if geometry == "dgtd-sheet-gap":
+                code.append("assert list(spec.terminal_sheets) == ['feed_gap']")
+            elif geometry == "dgtd-volume-gap":
+                code.append("assert 'feed_gap' in spec.materials")
+            else:
+                code.append("assert len(spec.terminal_columns) == 1")
+    _run_program("\n".join(code), tmp_path)
+
+
+@pytest.mark.integration
+def test_dgtd_pipe_starter(tmp_path):
+    pytest.importorskip("gmsh")
+    guide = (GUIDES / "DGTD.rst").read_text(encoding="utf-8")
+    runner = ROOT / "examples/dgtd/buried_pipe/run.py"
+    assert f":download:`run.py <../../{runner.relative_to(ROOT).as_posix()}>`" in guide
+    command = _guide_block("DGTD", None, language="console").split()
+    assert command[:3] == ["python", "-m", "examples.dgtd.buried_pipe.run"]
+    _run_program(runner.read_text(encoding="utf-8"), tmp_path, *command[3:])
+    folder = tmp_path / "runs/centre"
+    for name in ("center_trace.csv", "picks.csv", "trace.png"):
+        assert (folder / name).stat().st_size > 0
+    with h5py.File(folder / "pipe.h5") as out:
+        _check_ascan(out, coupled=False)
+    result = _run_program(_guide_block("DGTD", "dgtd-ascan", 1), tmp_path)
+    assert float(result.stdout.split("Return time (ns) ")[1].split()[0]) == pytest.approx(1.85, abs=0.03)
+
+
 def _check_ascan(out, *, coupled):
     dg = out["dgtd"]
-    assert dg.attrs["mode"] == "2D TMz" and dg.attrs["geometry_order"] == 2
-    assert dg.attrs["order"] == 2
+    assert dg.attrs["mode"] == "2D TMz"
+    assert dg.attrs["geometry_order"] == dg.attrs["order"] == (2 if coupled else 1)
     assert dg.attrs["time_integrator"] == ("lts-verlet" if coupled else "lts-ab3")
-    report = dg["mesh_refinement"]
-    step = report["pass_1"]
-    assert step.attrs["accepted"] and len(step["marked_centers"]) > 0
-    assert report.attrs["base_mesh_sha256"] != dg.attrs["mesh_sha256"]
-    assert step.attrs["candidate_mesh_sha256"] == dg.attrs["mesh_sha256"]
+    if coupled:
+        report = dg["mesh_refinement"]
+        step = report["pass_1"]
+        assert step.attrs["accepted"] and len(step["marked_centers"]) > 0
+        assert report.attrs["base_mesh_sha256"] != dg.attrs["mesh_sha256"]
+        assert step.attrs["candidate_mesh_sha256"] == dg.attrs["mesh_sha256"]
 
     vertices = dg["vertices"][:, :2]
     materials = dg["tri_names"].asstr()[:]
@@ -257,13 +327,13 @@ def _check_ascan(out, *, coupled):
     else:
         np.testing.assert_allclose(dg.attrs["pml_thickness_m"], [0.04, 0.04, 0] * 2)
         np.testing.assert_allclose(air_points.min(0), [0.0, 0.18], atol=1e-12)
-        np.testing.assert_allclose(air_points.max(0), [0.36, 0.36])
+        np.testing.assert_allclose(air_points.max(0), [0.36, 0.30])
         source = dg["line_sources/src1"]
         centre = [0.18, 0.10]
     pec = dg["edge_names"].asstr()[:][dg["edge_group"][:]] == "pec"
-    points = vertices[dg["edge3"][:][pec].ravel()]
+    points = vertices[dg["edge3" if coupled else "edge"][:][pec].ravel()]
     # The standalone model also has a PEC boundary outside the PML.
-    circle = points[((points > 0.04) & (points < 0.32)).all(axis=1)]
+    circle = points[((points > 0.04) & (points < [0.32, 0.26])).all(axis=1)]
     assert len(circle) > 0
     np.testing.assert_allclose(np.linalg.norm(circle - centre, axis=1), 0.02)
 

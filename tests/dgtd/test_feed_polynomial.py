@@ -7,27 +7,6 @@ from numpy.polynomial.chebyshev import chebval
 from testing.validation.feed_polynomial import lateral_neighbors, polygon_field, radial_span_ratio
 
 
-@pytest.mark.parametrize("frequency", [3, 7, 11])
-def test_cavity_field_matching_and_volume_voltage(frequency):
-    """Check continuity, regularity, the PEC wall and the voltage integral."""
-    from testing.validation.cylindrical_feed import (
-        CAVITY_RADIUS, DECAY_RATE, FEED_RADIUS, LENGTH, analytical_solution,
-    )
-
-    s = DECAY_RATE + 2j * np.pi * frequency * 1e9
-    a = FEED_RADIUS
-    samples, weights = np.polynomial.legendre.leggauss(16)
-    radii = a * (1 + samples) / 2
-    reference, fields = analytical_solution(
-        s, [0, np.nextafter(a, 0), a, CAVITY_RADIUS, *radii]
-    )
-    ez, h = np.array(fields).T
-    np.testing.assert_allclose(fields[1], fields[2], rtol=1e-12)
-    assert abs(h[0]) < 1e-12
-    assert abs(ez[3]) < 1e-10
-    np.testing.assert_allclose(-LENGTH * np.dot(weights, radii * ez[4:]) / a, reference, rtol=1e-12)
-
-
 def test_only_lateral_face_neighbors_are_promoted():
     # The first neighbour shares the end cap, the last only an edge.
     tet = np.array([[0, 1, 2, 3], [2, 1, 0, 4], [3, 5, 2, 1], [2, 3, 6, 7]])

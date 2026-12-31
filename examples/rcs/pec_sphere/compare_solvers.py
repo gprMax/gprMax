@@ -59,7 +59,7 @@ def build_scene(case, spacing=YEE_SPACING, *, dgtd_max_frequency=8e9):
     scene.add(g.PMLThickness(thickness_m=0.015))
     scene.add(g.Waveform(wave_type="ricker", freq=3.5e9, amp=1, id="pulse"))
     scene.add(
-        g.DiscretePlaneWaveAxial(p1=(0.025,) * 3, p2=(0.095,) * 3, axis="x", psi=90, waveform_id="pulse")
+        g.PlaneWave(p1=(0.025,) * 3, p2=(0.095,) * 3, axis="x", psi=90, waveform_id="pulse")
     )
     scene.add(g.NTFFSurface(p1=(0.020,) * 3, p2=(0.100,) * 3, origin=CENTRE, id="box"))
     scene.add(

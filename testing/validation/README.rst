@@ -8,17 +8,11 @@ solutions rather than with saved output from another gprMax version.
 Eigenmode tracking studies, including their classified result galleries, are
 listed in `eigenmode_tracking/README.rst <eigenmode_tracking/README.rst>`_.
 
-The `feed resolution guide <../../docs/source/DGTD_theory.rst#how-dgtd-resolves-a-feed>`_
-describes complementary tests. Run
-``python -m testing.validation.cylindrical_feed --csv cavity.csv``
-for a time-domain gap in a PEC cavity, checked against an independent
-Bessel-function solution. For a straight prismatic gap in a linear mesh,
+For a straight prismatic gap in a linear mesh,
 ``python -m testing.validation.feed_polynomial simulation.h5``
 measures the local best polynomial approximation of the magnetic field of
-the corresponding infinite current column.
-Run ``python -m testing.validation.feed_layer --csv probes.csv``
-to compare all three magnetic components in the first exterior layer
-with the cavity solution for uniform and mixed field orders.
+the corresponding infinite current column. See the
+`feed resolution guide <../../docs/source/DGTD_theory.rst#how-dgtd-resolves-a-feed>`_.
 
 Run ``python -m testing.validation.sheet_feed --csv sheet.csv`` to compare
 a 4 mm square current sheet with the sine-mode solution of a PEC cavity.
@@ -30,14 +24,6 @@ compares DGTD line and volume ports at fixed physical dimensions.
 Use ``python -m testing.validation.dipole_feeds study --case line0`` for
 one case. The example lists all ten runs, including the native Yee
 volume terminal. Repeat without ``--case`` to collect the mesh study.
-
-Run ``python -m testing.validation.voxel_feed`` to check a prescribed
-volume current on a tagged FDTD box and cylinder along each coordinate axis.
-The script verifies the first electric update using Ampère's law, the current
-through each cross section, the terminal work and the voltage under rotation.
-It uses the final voxel map from a geometry-only run and drives ordinary
-Hertzian dipoles. Compare with the native matched transmission line
-using ``python -m testing.other_codes.cst.dgtd.dipole_fdtd line --gap box``.
 
 The main validations are:
 

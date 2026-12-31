@@ -219,7 +219,7 @@ def _note_options(report, objects, region, spacing=None, prefix="", *, axis=None
                     direction /= spacing
                 vector = tuple((direction / np.linalg.norm(direction)).tolist())
                 report.record(
-                    prefix + "DiscretePlaneWaveVector",
+                    prefix + ("PlaneWave" if dg else "DiscretePlaneWaveVector"),
                     f"normal={vector} from " + ("m_vec / spacing" if spacing else "native m_vec"),
                 )
         if isinstance(obj, single.TimeWindow):
@@ -269,7 +269,7 @@ def _note_options(report, objects, region, spacing=None, prefix="", *, axis=None
             if messages:
                 report.feed_warnings.append(" ".join(messages))
         if isinstance(obj, multi.DiscretePlaneWaveAngles) and "max_angle_diff" in opts:
-            report.ignore(f"{prefix}DiscretePlaneWaveAngles.max_angle_diff (exact incidence on DGTD)")
+            report.ignore(f"{prefix}PlaneWave.max_angle_diff (exact incidence on DGTD)")
         if isinstance(obj, (multi.HertzianDipole, multi.MagneticDipole)):
             report.record(
                 prefix + "Dipole units",

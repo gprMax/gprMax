@@ -42,7 +42,7 @@ Start with a uniform reference and a p-only run on the same mesh. Add mesh
 refinement for short features or a large unresolved field fraction. Keep
 geometry order, excitation and time window fixed. Compare receiver, port or
 scattering errors, including phase where applicable. The [configuration
-guide](../../../docs/source/DGTD.rst#local-field-order-and-hp-refinement) describes the policy controls.
+guide](../../../docs/source/DGTD_refinement.rst#local-field-order-and-hp-refinement) describes the policy controls.
 The RK4 and LTS-AB3 studies provide separate TITAN RTX profiles. Recalibrate
 on your device before using their cost predictions for a deployment decision.
 
@@ -53,7 +53,7 @@ on your device before using their cost predictions for a deployment decision.
 | HP1 | Shared traces and physical mass restriction on affine and curved cells | [All P1–P4 face pairings, orientations and energy tests](../../../tests/dgtd/test_hp_core.py) |
 | HP2 | Compact triangular TM and TE operators, auxiliary states and monitors | [Planar regression tests](../../../tests/dgtd/test_hp_planar.py) and [cavity and interface sweeps](planar/README.md) |
 | HP3 | P2 pilot with a mass-weighted polynomial tail and tangential field jumps | [Transfer and pilot tests](../../../tests/dgtd/test_hp_selection.py) |
-| HP4 | Local degree maps, h marks, DOF and work limits, wavelength and region controls | [Policy controls](../../../docs/source/DGTD.rst#local-field-order-and-hp-refinement) and [buried-pipe comparisons](ground/README.md) |
+| HP4 | Local degree maps, h marks, DOF and work limits, wavelength and region controls | [Policy controls](../../../docs/source/DGTD_refinement.rst#local-field-order-and-hp-refinement) and [buried-pipe comparisons](ground/README.md) |
 | HP5 | Tetrahedral mixed-order evolution with physical mass projection and local stability estimates | [Volume tests](../../../tests/dgtd/test_hp_volume.py) and [36 cavity solves](volume/results/volume.csv) |
 | HP6 | Degree-specific CUDA Maxwell kernels, compact fields and histories, projected updates and mixed precision | [Oriented P1–P6 face transfers](../../../tests/dgtd/test_hp_maxwell.py), [local clocks](../../../tests/dgtd/test_hp_compact_lts.py) and [loads](../../../tests/dgtd/test_hp_compact_loads.py) checked against OpenMP |
 | HP7 | Yee coupling, aperture protection, LTS-Verlet and LTS-AB3 | [Coupled power, reversal and scan tests](../../../tests/dgtd/test_hp_coupled.py) and [modal cut tests](../../../tests/dgtd/test_hp_ports.py) |
@@ -66,4 +66,4 @@ python -m pytest tests/dgtd/test_hp_*.py -m "not gpu"
 python -m pytest tests/dgtd/test_hp_*.py -m gpu
 ```
 
-Standalone planar solves and eligible affine CUDA tetrahedra store the reduced field vector. Other tetrahedral and coupled solvers retain expanded fields. Some CUDA time histories are packed separately. The [storage guide](../../../docs/source/DGTD.rst#local-field-order-and-hp-refinement) describes dispatch and output. For a deployment decision repeat the timings on dedicated hardware and compare the fastest controls satisfying the same error limit.
+Standalone planar solves and eligible affine CUDA tetrahedra store the reduced field vector. Other tetrahedral and coupled solvers retain expanded fields. Some CUDA time histories are packed separately. The [storage guide](../../../docs/source/DGTD_refinement.rst#local-field-order-and-hp-refinement) describes dispatch and output. For a deployment decision repeat the timings on dedicated hardware and compare the fastest controls satisfying the same error limit.

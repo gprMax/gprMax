@@ -1,7 +1,6 @@
 """Exercise CST history, DGTD constitutive laws and the assembled time-domain operator."""
 
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import h5py
@@ -36,28 +35,26 @@ def _model(tmp_path, properties):
     return read_project(_file(tmp_path, properties))
 
 
-def test_published_multi_material_history(tmp_path):
-    path = (
-        Path(__file__).resolve().parents[2]
-        / "testing/other_codes/cst/dgtd/materials.txt"
-    )
-    model = read_project(_project(tmp_path, path.read_text(encoding="utf-8")))
-    assert len(model.solids) == 12
-    assert len(model.materials) == 11
-    assert model.materials["mixed"]["density"] == 1500
+def test_several_materials_in_one_history(tmp_path):
+    history = HISTORY + """
+With Material
+ .Name "sheet"
+ .Type "Ohmic Sheet"
+ .OhmicSheetImpedance "25","0"
+ .Create
+End With
+With Material
+ .Name "insulator"
+ .Type "Normal"
+ .Epsilon "3.2"
+ .Rho "1500"
+ .Create
+End With
+"""
+    model = read_project(_project(tmp_path, history))
+    assert set(model.materials) == {"board", "sheet", "insulator"}
+    assert model.materials["insulator"]["density"] == 1500
     assert model.materials["sheet"] == {"resistance": 25}
-    assert [p["dispersion"]["model"] for p in model.materials["diagonal"]["axes"]] == [
-        "debye",
-        "lorentz",
-        "drude",
-    ]
-    assert model.materials["table"]["electric_fit"]["samples"] == 3
-    assert model.materials["substrate"]["electric_fit"]["samples"] == 81
-    with pytest.warns(UserWarning, match="zero-thickness"):
-        region = build_scene(
-            model, order=2, max_size=0.006, pml=0.012, duration=10e-9, points=5
-        ).dgtd_domain
-    assert len(region.solids) == 12
 
 
 def test_cst_folder_and_generated_axis_ids_cannot_collide(tmp_path):

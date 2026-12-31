@@ -612,16 +612,14 @@ file, allowing array states to be evaluated without rerunning FDTD.
 Plane-wave and RCS studies
 ==========================
 
-A :class:`gprMax.PlaneWaveStudy` evaluates several incident plane waves while
-building the main Yee geometry only once. The Scene contains exactly one
-discrete-plane-wave object, which acts as the reusable template, and each case
-changes its direction, polarisation, timing, waveform, or amplitude. Other
-active source types are rejected so that scattered-field and RCS results have
-an unambiguous incident wave.
+A :class:`gprMax.PlaneWaveStudy` reuses one geometry for several incident
+waves. Define one ``PlaneWave`` and vary its direction, polarisation, timing,
+waveform or amplitude between cases. The source must be the only excitation
+so each radar cross section (RCS) has a single incident reference.
 
 .. code-block:: python
 
-    plane_wave = gprMax.DiscretePlaneWaveAngles(
+    plane_wave = gprMax.PlaneWave(
         p1=(0.03, 0.03, 0.03),
         p2=(0.07, 0.07, 0.07),
         theta=90,
@@ -642,33 +640,30 @@ an unambiguous incident wave.
 
     gprMax.run(scenes=[scene], study=study, outputfile='angular_rcs')
 
-The TFSF box, background material, and angular-approximation tolerance remain
-fixed because they define the reusable source topology. The parameters which
-may change depend on the template:
+Keep the TF/SF box, background material and direction convention fixed.
+For example, the two cases above vary ``phi``. A vector source can vary
+``m_vec`` and an axial source can vary ``axis``. All three forms accept
+per-case ``psi``, ``waveform_id``, ``start``, ``stop`` and nonzero dimensionless
+``scale``. The :ref:`equivalent FDTD commands <dgtd-scattering>` accept the
+same changes.
 
-* :class:`gprMax.DiscretePlaneWaveAngles`: ``theta``, ``phi``, and ``psi``;
-* :class:`gprMax.DiscretePlaneWaveVector`: ``m_vec`` and ``psi``;
-* :class:`gprMax.DiscretePlaneWaveAxial`: ``axis`` and ``psi``.
+**Standalone DGTD.** The solver evaluates the wave on the same mesh
+faces or edges for each case. It uses the specified angles directly.
+The ``resolved_case`` record under ``/study`` includes ``actual_angles``,
+the direction vector and the electric polarisation.
 
-All three forms also accept per-case ``waveform_id``, ``start``, ``stop``, and
-non-zero dimensionless ``scale``. The principal Yee arrays and material IDs
-are retained, but the small auxiliary one-dimensional DPW grid is rebuilt for
-each case. This is necessary because its length, rational integer mapping,
-field projections, material profile, and PML state depend on the propagation
-direction.
+**Yee grid.** FDTD retains the main field arrays, material IDs and angular
+tolerance. It rebuilds the auxiliary grid because the integer direction
+mapping, grid length, projections, material profile and PML state depend
+on the direction. The frequency transform's ``plane_wave`` group records the
+resolved parameters. The fixed TF/SF and NTFF surfaces can enclose an
+entire subgrid. Keep all other excitations off the host and the subgrid.
 
-Declarative NTFF transforms are also reconstructed for every case. Their
-surface geometry is reused, while all time/frequency accumulators and the
-incident-wave DFT are new. Consequently an RCS result cannot contain state
-from an earlier direction. Each numbered HDF5 file records the requested
-study case under ``/study`` and the actual rationalised plane-wave parameters
-under the frequency transform's ``plane_wave`` group. A complete subgrid may
-be enclosed by the fixed TFSF and NTFF surfaces, subject to the normal
-enclosure rules, but it cannot contain another excitation. Far-field
-observation directions are part of the fixed output definition rather than a
-case parameter. Request every direction needed by the study (for example a
-complete angular sweep), then select the appropriate monostatic or bistatic
-direction from each case file.
+Each case starts with new NTFF accumulators and a fresh incident-wave
+DFT. The numbered HDF5 files record the requested cases under ``/study``.
+The observation directions stay fixed. Request every direction needed
+by the study, then select the monostatic or bistatic direction from
+each file.
 
 
 

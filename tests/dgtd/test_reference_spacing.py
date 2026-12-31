@@ -61,7 +61,7 @@ def test_plane_wave_study_vector_matches_explicit_azimuth(tmp_path, mode, psi, c
         return scene
 
     shared = dict(p1=(0.018, 0.018, np.inf), p2=(0.042, 0.042, np.inf), psi=psi, waveform_id="pw")
-    wave = g.DiscretePlaneWaveVector(**shared, m_vec=(0, 1, 0))
+    wave = g.PlaneWave(**shared, m_vec=(0, 1, 0))
     study = g.PlaneWaveStudy([g.StudyCase("test", [g.ObjectState(wave, m_vec=(1, 1, 0))])])
     _run(model(wave), tmp_path / "vector", study)
     phi = np.rad2deg(np.arctan2(1.0, 2.0))

@@ -848,7 +848,7 @@ def test_coupled_api_metal(tmp_path, method, monkeypatch):
 @pytest.mark.usefixtures("metal_dgtd_device")
 def test_metal_curved_conductive_sphere(tmp_path):
     """Exercise the curved lift and material midpoint solve with automatic backend selection."""
-    from examples.dgtd_subgrid.dielectric_sphere.dgtd_sphere import scene
+    from tests.dgtd.fixtures.dielectric_sphere import scene
 
     traces = []
     for backend, device in (("OpenMP", {}), ("Metal", {"metal": True})):

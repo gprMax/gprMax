@@ -25,7 +25,7 @@ files and Python API models can be found together.
 
 ``dgtd/``
     Standalone triangular and tetrahedral models. Start with
-    `an A-scan over a buried cylinder <dgtd/buried_cylinder/README.md>`_ or browse the
+    `an A-scan over a buried pipe <dgtd/buried_pipe/README.md>`_ or browse the
     `standalone cases <dgtd/README.md>`_.
 
 ``dgtd_subgrid/``

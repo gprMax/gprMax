@@ -26,7 +26,7 @@ def media(monkeypatch):
 
 
 def test_mesh_uses_phase_wavelength_and_field_degree(media):
-    geo = Path(__file__).resolve().parents[2] / "examples/dgtd_subgrid/dielectric_sphere/dgtd_sphere.geo"
+    geo = Path(__file__).parent / "fixtures/dielectric_sphere.geo"
     air, glass = media
     f = 12e9
     glass.mr, glass.se, glass.sm = 2, 0.1, 3.0

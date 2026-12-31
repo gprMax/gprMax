@@ -3,7 +3,7 @@ Advanced features
 *****************
 
 Start with a runnable model and use the linked guides to interpret its
-output. For a fitted mesh, try the :ref:`buried cylinder <dgtd-ascan>`
+output. For a fitted mesh, try the :ref:`buried pipe <dgtd-ascan>`
 or the :ref:`two-target DGTD subgrid <dgtd-targets>`. The
 :ref:`sphere comparison <solver-sphere-comparison>` measures the scattering
 error of all three solvers against Mie theory.

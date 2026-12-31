@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 import gprMax as g
-from examples.dgtd_subgrid.layers.dgtd_layers import scene
+from tests.dgtd.fixtures.layers import scene
 
 
 def test_mixed_edge_keeps_both_pole_histories():

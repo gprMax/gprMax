@@ -2,7 +2,6 @@
 
 import json
 from itertools import permutations
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -13,9 +12,8 @@ from gprMax.toolboxes.cst import __main__ as cli
 from gprMax.toolboxes.cst import build_scene, read_project
 from gprMax.toolboxes.cst.project import Project, Solid
 from gprMax.toolboxes.cst.terminals import Terminal, feed_report, volume_feeds
-from tests.toolboxes.test_cst import _project
+from tests.toolboxes.test_cst import FACE_HISTORY, _project
 
-HISTORY = Path(__file__).resolve().parents[2] / "testing/other_codes/cst/dgtd/dipole_face.txt"
 TAG = "cst_gap_1"
 
 
@@ -108,14 +106,14 @@ def test_adjacent_line_uses_rectangular_clearance_and_rejects_overlap():
 
 @pytest.mark.parametrize("reverse", [False, True])
 def test_dipole_face_scene(tmp_path, reverse):
-    history = HISTORY.read_text()
+    history = FACE_HISTORY
     if reverse:
         history = history.replace('.InvertDirection "False"', '.InvertDirection "True"')
     model = read_project(_project(tmp_path, history))
     with pytest.warns(UserWarning, match="fitted zero-thickness sheets"):
         sheet = build_scene(model)
     spec = sheet.dgtd_domain.make_spec()
-    half_sheet = np.array([0.88561382775, 0., 2]) * 1e-3
+    half_sheet = np.array([0.75, 0., 2]) * 1e-3
     np.testing.assert_allclose(spec.terminal_sheets[TAG], [-half_sheet, half_sheet])
     assert spec.terminal_sheets[TAG] in spec.solid_cad["planes"]
     assert TAG not in spec.materials and not spec.terminal_columns
@@ -132,13 +130,13 @@ def test_dipole_face_scene(tmp_path, reverse):
     assert pulse.kwargs["amp"] == (-1 if reverse else 1)
     (box,) = (p for kind, p in scene.dgtd_domain.solids if kind == "Box" and p.get("tag") == TAG)
     assert box["material_id"] == "free_space"
-    half = np.array([0.88561382775, 0.125, 2]) * 1e-3
+    half = np.array([0.75, 0.125, 2]) * 1e-3
     np.testing.assert_allclose(box["p1"], -half)
     np.testing.assert_allclose(box["p2"], half)
 
 
 def test_cli_face_thickness_in_millimetres(tmp_path, capsys, monkeypatch):
-    source = _project(tmp_path, HISTORY.read_text())
+    source = _project(tmp_path, FACE_HISTORY)
     cli.main([str(source), "--inspect"])
     sheet = json.loads(capsys.readouterr().out)["volume_feeds"][TAG]
     assert sheet["shape"] == "sheet" and sheet["thickness"] is None
@@ -147,9 +145,9 @@ def test_cli_face_thickness_in_millimetres(tmp_path, capsys, monkeypatch):
     report = json.loads(capsys.readouterr().out)["volume_feeds"][TAG]
     assert report["shape"] == "rectangle" and not report["automatic"]
     assert (report["axis"], report["face_axis"], report["normal_axis"]) == (2, 0, 1)
-    assert report["width"] == pytest.approx(0.0017712276555)
+    assert report["width"] == pytest.approx(0.0015)
     assert report["thickness"] == pytest.approx(0.00025)
-    assert report["nominal_area_m2"] == pytest.approx(0.0017712276555 * 0.00025)
+    assert report["nominal_area_m2"] == pytest.approx(0.0015 * 0.00025)
 
     received = {}
 

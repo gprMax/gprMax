@@ -55,7 +55,7 @@ def build(directory, h_mm):
     domain.add(g.GmshGeometry(path, length_scale=1e-3, materials={"air": "free_space"}))
     domain.add(g.DGTDMesh(preset=None, geometry_order=1))
     domain.add(g.DGTDSolver(field_order=2, time_integrator="lts-ab3"))
-    domain.add(g.DGTDSheetGap((-WIDTH / 2, 0, 0), (WIDTH / 2, 0, LENGTH), "sheet"))
+    domain.add(g.Plate(p1=(-WIDTH / 2, 0, 0), p2=(WIDTH / 2, 0, LENGTH), tag="sheet"))
     domain.add(g.Waveform(wave_type="ricker", amp=1, freq=14e9, id="drive"))
     domain.add(
         g.TransmissionLine(

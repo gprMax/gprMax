@@ -38,6 +38,8 @@ class Plate(GeometryUserObject):
         material_ids: two material identifiers for the plate's tangential
             directions: y/z for a yz-plane plate, x/z for an xz-plane plate,
             or x/y for an xy-plane plate.
+        tag: In 3D DGTD, name a rectangular terminal gap. Omit material_id
+            and material_ids so the plate inherits the surrounding medium.
     """
 
     @property
@@ -50,11 +52,18 @@ class Plate(GeometryUserObject):
             "material_ids",
             "p1",
             "p2",
+            "tag",
         }
     )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
+
+    def declared_geometry_tags(self) -> tuple[str, ...]:
+        """Reject DGTD sheet tags before allocating a Yee volume tag map."""
+        if self.kwargs.get("tag") is not None:
+            raise ValueError("A tagged Plate requires a 3D DGTD region")
+        return ()
 
     def build(self, grid: FDTDGrid):
         try:

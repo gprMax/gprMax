@@ -2,7 +2,7 @@
 
 **Use exact pilot reuse for repeated solves.** On the three-shot test it saved 7.3% of wall time with identical degree maps and sampled traces. The calibrated selector with a fallback made fewer mixed faces. Median time stepping and field error stayed close to the [current hp selector](../selection/README.md). Accuracy at a specific receiver or port depends on the problem.
 
-All four features are optional. The [configuration guide](../../../../docs/source/DGTD.rst#local-field-order-and-hp-refinement) covers supported physics, limits and HDF5 diagnostics. Here “current hp” means the arithmetic `selector="cost"` at `db69a71a`. “Legacy” means the earlier ranking policy.
+All four features are optional. The [configuration guide](../../../../docs/source/DGTD_refinement.rst#local-field-order-and-hp-refinement) covers supported physics, limits and HDF5 diagnostics. Here “current hp” means the arithmetic `selector="cost"` at `db69a71a`. “Legacy” means the earlier ranking policy.
 
 ![Paired field error and stepping time ratios in 3D and 2D](results/optimized.png)
 

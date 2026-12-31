@@ -44,7 +44,7 @@ Volume ports and CST projects
   the assumed length is 1/10 of the design free-space wavelength. Two
   endpoints set the length. A named gap supplies the physical geometry.
   Existing point and line models can therefore give different impedances.
-* ``DGTDSheetGap`` defines a rectangular current sheet for 3D DGTD.
+* A :ref:`tagged Plate <dgtd-args-sheet>` defines a rectangular current sheet for 3D DGTD.
   Standalone runs use the upwind electric flux including the imposed
   magnetic jump. Subgrids use the central trace.
 * Eligible standalone LTS-AB3 runs automatically try local mesh refinement
@@ -54,7 +54,7 @@ Volume ports and CST projects
   Edge ports use finite-radius DGTD lines. Rectangular discrete face
   ports use :ref:`fitted current sheets <dgtd-args-sheet>`. Supply
   ``--face-thickness-mm`` to request a volume instead.
-* The :ref:`CST material importer <cst-materials>` reads diagonal media,
+* The :doc:`CST material importer <inc_CST>` reads diagonal media,
   mass density, loss tangents, electric Debye, Lorentz and Drude poles,
   general dispersion terms and opaque impedance walls. Passive fits
   for sampled data report their errors in ``--inspect`` and
@@ -90,9 +90,13 @@ DGTD and Yee–DGTD subgrids
 --------------------------
 
 * The :doc:`CST toolbox <inc_CST>` imports supported tetrahedral
-  frequency-domain projects, runs standalone 3D DGTD and writes a new CST
-  project with frequency-domain results. See :doc:`CST_validation` for the
-  numerical comparisons and their limitations.
+  frequency-domain projects. For ``model.cst``, standalone DGTD writes
+  CST results in ``model/Result/`` and solver files in ``model/DGTD/``.
+  Use ``--output`` to create a separate project copy. DGTD uses its own
+  mesh refinement and convergence settings.
+* :doc:`DGTD_plane_wave` describes the ``PlaneWave`` command. It accepts
+  angles, an axis or an integer normal. The existing FDTD commands select
+  the same source when placed in a DGTD domain or subgrid.
 * When an isolated waveguide mode crosses cutoff, the DGTD tracker uses
   electric-field overlap to preserve its phase reference. This corrects
   a phase error in broadband transmission through a straight guide.

@@ -1,4 +1,4 @@
-"""Plot the final quadratic mesh and total field from either introductory A-scan."""
+"""Plot the final quadratic mesh and total field from the two-target subgrid A-scan."""
 
 import argparse
 from pathlib import Path
@@ -28,17 +28,15 @@ def trace(path):
 
 def mesh_panel(ax, out, detail):
     dg = out["dgtd"]
-    coupled = "yee_storage" in dg
     points = 1000 * dg["vertices"][:, :2]
     lo, hi = points.min(axis=0), points.max(axis=0)
-    if coupled:
-        # The DGTD subgrid covers part of the Yee lattice.
-        step = 1000 * out.attrs["dx_dy_dz"][:2]
-        nx, ny = out.attrs["nx_ny_nz"][:2]
-        ax.axhspan(0, 180, color=SOIL)
-        ax.axhspan(180, 360, color=AIR)
-        ax.vlines(np.arange(nx + 1) * step[0], 0, 360, color="#859aa7", lw=0.36)
-        ax.hlines(np.arange(ny + 1) * step[1], 0, 360, color="#859aa7", lw=0.36)
+    # The DGTD subgrid covers part of the Yee lattice.
+    step = 1000 * out.attrs["dx_dy_dz"][:2]
+    nx, ny = out.attrs["nx_ny_nz"][:2]
+    ax.axhspan(0, 180, color=SOIL)
+    ax.axhspan(180, 360, color=AIR)
+    ax.vlines(np.arange(nx + 1) * step[0], 0, 360, color="#859aa7", lw=0.36)
+    ax.hlines(np.arange(ny + 1) * step[1], 0, 360, color="#859aa7", lw=0.36)
 
     # PEC is a hole in the mesh. Visit each quadratic edge's midside node
     # when drawing the boundaries of triangles, including those on the void.
@@ -54,8 +52,7 @@ def mesh_panel(ax, out, detail):
             zorder=3,
         )
     )
-    if coupled:
-        ax.add_patch(Rectangle(lo, *(hi - lo), fill=False, ec=ORANGE, lw=1.8, zorder=5))
+    ax.add_patch(Rectangle(lo, *(hi - lo), fill=False, ec=ORANGE, lw=1.8, zorder=5))
     for x, y, w, h in [(0, 0, 360, 40), (0, 320, 360, 40), (0, 40, 40, 280), (320, 40, 40, 280)]:
         ax.add_patch(Rectangle((x, y), w, h, fc=PML, alpha=0.55, zorder=4))
     ax.axhline(180, color=INK, lw=1, zorder=4)
@@ -80,12 +77,9 @@ def mesh_panel(ax, out, detail):
     if detail:
         targets = 1000 * dg["mesh_refinement/pass_1/targets"][:, :2]
         ax.scatter(*targets.T, marker="x", color=MARK, linewidths=1.8, s=40, zorder=6)
-        if coupled:
-            ax.set(xlim=(80, 280), ylim=(30, 230))
-            label(210, 90, "Air")
-        else:
-            ax.set(xlim=(100, 260), ylim=(70, 230))
-        x, y = (150, 110) if coupled else (180, 100)
+        ax.set(xlim=(80, 280), ylim=(30, 230))
+        label(210, 90, "Air")
+        x, y = 150, 110
         ax.text(x, y, "PEC", color="white", weight="bold", ha="center", va="center", zorder=6)
     else:
         ax.set(
@@ -101,14 +95,9 @@ def mesh_panel(ax, out, detail):
 def plot_mesh(path):
     fig, axes = plt.subplots(1, 2, figsize=(10.8, 5.9))
     with h5py.File(path) as out:
-        coupled = "yee_storage" in out["dgtd"]
         for ax, detail in zip(axes, (False, True)):
             mesh_panel(ax, out, detail)
-    titles = (
-        ("Yee grid with a DGTD subgrid", "Two targets in one subgrid")
-        if coupled
-        else ("Standalone DGTD", "Local refinement near the source")
-    )
+    titles = ("Yee grid with a DGTD subgrid", "Two targets in one subgrid")
     for ax, title in zip(axes, titles):
         ax.set_title(title, color=INK, weight="bold", pad=12, fontsize=14)
     handles = [
@@ -118,8 +107,7 @@ def plot_mesh(path):
         Patch(fc=PML, label="PML"),
         plt.Line2D([], [], marker="x", color=MARK, lw=0, mew=2, ms=7, label="Refinement target"),
     ]
-    if coupled:
-        handles.append(plt.Line2D([], [], color=ORANGE, lw=2, label="Subgrid boundary"))
+    handles.append(plt.Line2D([], [], color=ORANGE, lw=2, label="Subgrid boundary"))
     fig.legend(handles=handles, loc="lower center", ncol=len(handles), frameon=False, fontsize=11)
     fig.tight_layout(rect=[0, 0.07, 1, 1])
     fig.savefig(path.with_name(path.stem + "_mesh.png"), dpi=190, bbox_inches="tight")
@@ -160,7 +148,7 @@ def plot_trace(path):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("file", type=Path, help="cylinder.h5 or targets.h5")
+    parser.add_argument("file", type=Path, help="targets.h5")
     args = parser.parse_args()
     plot_mesh(args.file)
     plot_trace(args.file)

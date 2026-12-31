@@ -80,6 +80,48 @@ End With
 """
 
 
+# A minimal pair of contacts with a rectangular port for the parser and mesher.
+FACE_HISTORY = """
+ChangeSolverType "HF Frequency Domain"
+With Units
+ .Geometry "mm"
+ .Frequency "GHz"
+End With
+With Background
+ .Type "Normal"
+ .Mue "1"
+End With
+With Boundary
+""" + "".join(f' .{a}{b} "expanded open"\n' for a in "XYZ" for b in ("min", "max")) + "End With\n"
+for name, lo, hi in (("top", 2, 25), ("bottom", -25, -2)):
+    FACE_HISTORY += f"""
+With Brick
+ .Name "{name}"
+ .Component "contacts"
+ .Material "PEC"
+ .Xrange "-2","2"
+ .Yrange "-2","2"
+ .Zrange "{lo}","{hi}"
+ .Create
+End With
+"""
+FACE_HISTORY += """
+Pick.AddEdge "-0.75","0","-2","0.75","0","-2"
+Pick.AddEdge "-0.75","0","2","0.75","0","2"
+With DiscreteFacePort
+ .PortNumber "1"
+ .Impedance "50"
+ .SetP1 "True","0","0","-2"
+ .SetP2 "True","0","0","2"
+ .InvertDirection "False"
+ .Create
+End With
+With FDSolver
+ .AddSampleInterval "2","3","5","Equidistant","True"
+End With
+"""
+
+
 def _record(name, payload, method):
     raw = json.dumps(payload).encode("ascii")
     data = zlib.compress(raw)[2:-4] if method == 8 else raw
@@ -153,7 +195,8 @@ def test_broadband_launch_keeps_display_frequency_and_measurement_grid(tmp_path,
 
 
 def test_transient_limits_and_mesh_selection(tmp_path):
-    from gprMax.toolboxes.cst.scene import transient_settings
+    from gprMax.toolboxes.cst import transient_settings
+    from gprMax.toolboxes.cst.scene import _reference_pulse
 
     rules = """
 With Solver
@@ -171,6 +214,14 @@ End With
     model = read_project(_project(tmp_path, HISTORY + rules))
     default = read_project(_project(tmp_path))
     assert transient_settings(model) == transient_settings(default)
+    duration, automatic = transient_settings(model)
+    pulse = _reference_pulse(*model.band)
+    assert duration == 20 * (2 * pulse.chi + pulse.dt)
+    assert round(duration * 1e9, 3) == 74.424  # Pulse limit for a compact 2 to 3 GHz model.
+    assert automatic.interval == 0.5 / model.band[0]
+    assert automatic.energy_tolerance == 1e-4
+    assert automatic.dft_tolerance == 1e-3 and automatic.consecutive == 3
+    assert transient_settings(model, duration=20e-9, energy_db=None) == (20e-9, None)
     limit, policy = transient_settings(model, energy_db=-50, dft_tolerance=0.01, consecutive=4)
     assert limit > 8e-9
     assert policy.energy_tolerance == 1e-5 and policy.dft_tolerance == 0.01
@@ -194,6 +245,56 @@ End With
         transient_settings(model, np.nan)
     with pytest.raises(ValueError, match="HF Frequency Domain"):
         read_project(_project(tmp_path, HISTORY.replace("HF Frequency Domain", "HF Time Domain")))
+
+
+def test_round_trip_limit_matches_the_scene_and_inspection(tmp_path, capsys):
+    from scipy.constants import c
+
+    from gprMax import TimeWindow
+    from gprMax.toolboxes.cst import __main__ as cli, transient_settings
+
+    # Same band as the compact model, with a 1 m dielectric substrate.
+    source = _project(tmp_path, HISTORY.replace('"-4", "4"', '"-500", "500"'))
+    model = read_project(source)
+    clearance = c / (4 * 2.5e9)
+    # Include the port and ground, before the magnetic symmetry cut.
+    diagonal = np.linalg.norm(np.array([0.008, 1, 0.0021]) + 2 * clearance)
+    trip = 2 * diagonal * np.sqrt(4.4) / c
+    limit, _ = transient_settings(model)
+    assert limit == pytest.approx(20 * trip, abs=1e-18)
+    assert round(limit * 1e9, 3) == 297.773
+    for pml in (0.012, 0.035):
+        scene = build_scene(model, pml=pml, round_trips=25)
+        window = next(x for x in scene.single_use_objects if isinstance(x, TimeWindow))
+        assert window.time == pytest.approx(25 * trip, abs=1e-18)
+
+    cli.main([str(source), "--inspect", "--round-trips", "25"])
+    info = json.loads(capsys.readouterr().out)
+    limits = info["automatic_limits"]
+    assert limits["round_trips"] == 25
+    assert limits["diagonal_m"] == pytest.approx(diagonal)
+    assert limits["domain_limit_s"] > limits["pulse_limit_s"]
+    assert info["time_limit_s"] == limits["domain_limit_s"] == window.time
+    assert transient_settings(model, duration=20e-9, round_trips=25)[0] == 20e-9
+    assert transient_settings(model, round_trips=1)[0] == limits["pulse_limit_s"]
+    for invalid in (0, -1, True, 1.5):
+        with pytest.raises(ValueError, match="round_trips"):
+            transient_settings(model, round_trips=invalid)
+
+
+def test_round_trip_speed_uses_only_assigned_bulk_media(tmp_path):
+    from gprMax.toolboxes.cst.scene import _travel_index
+
+    model = read_project(_project(tmp_path))
+    model.materials["unused"] = dict(er=2500, mr=1)
+    model.materials["board"] = dict(axes=[
+        dict(er=2, mr=4),
+        dict(er=2, mr=1, dispersion=dict(model="debye", er_delta=[2, 5])),
+        dict(er=1, mr=1),
+    ])
+    assert _travel_index(model) == 6
+    model.materials["board"] = dict(conductivity=5.8e7)
+    assert _travel_index(model) == 1
 
 
 def test_port_selection_and_array_drives(tmp_path):
@@ -331,7 +432,7 @@ def test_refinement_comparison_and_time_limit(tmp_path, monkeypatch, capsys):
         )
 
     monkeypatch.setattr(runner.g, "run", solve)
-    monkeypatch.setattr(runner, "publish", lambda *args, **kwargs: target)
+    monkeypatch.setattr(runner, "_publish", lambda *args, **kwargs: target)
     cli.main(
         [
             str(source),
@@ -343,7 +444,7 @@ def test_refinement_comparison_and_time_limit(tmp_path, monkeypatch, capsys):
         ]
     )
     assert levels == [2, 0, 1]
-    directory = tmp_path / "solved_dgtd"
+    directory = tmp_path / "solved" / "DGTD"
     assert json.loads((directory / "materials.json").read_text()) == read_project(source).materials
     report = json.loads((directory / "convergence.json").read_text())
     assert report["reason"] == "converged"
@@ -389,6 +490,78 @@ def _modes(path):
         data = np.arange(1, 4)[:, None, None, None] * np.array([1, 3, 5])
         for component in ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz"):
             group[f"fields/{component}/values"] = data * (1 + 2j)
+
+
+@pytest.mark.parametrize("copy", [False, True])
+def test_project_results_use_the_project_directory(tmp_path, monkeypatch, copy):
+    from gprMax.toolboxes.cst import __main__ as cli, runner
+
+    folder = tmp_path / "model files"
+    folder.mkdir()
+    source = _project(folder)
+    original = source.read_bytes()
+    output = folder / "new.version.cst" if copy else source
+    root = output.with_suffix("")
+    if not copy:
+        root.mkdir()
+        (root / "notes.txt").write_text("keep")
+
+    def solve(*, outputfile, geometry_only, **kwargs):
+        assert geometry_only
+        assert outputfile.resolve() == root / "DGTD" / "simulation"
+        _modes(outputfile.with_name("cst.modes.h5"))
+
+    monkeypatch.setattr(runner.g, "run", solve)
+    monkeypatch.chdir(tmp_path)
+    if copy:
+        assert runner.run_project(source, output, modes_only=True) == output
+        assert not source.with_suffix("").exists()
+    else:
+        cli.main([str(source.relative_to(tmp_path)), "--modes-only"])
+        assert (root / "notes.txt").read_text() == "keep"
+    assert source.read_bytes() == output.read_bytes() == original
+    assert (root / "DGTD" / "cst.modes.h5").is_file()
+    assert (root / "Result" / "Model.res").is_file()
+    assert not output.with_name(output.stem + "_dgtd").exists()
+
+
+@pytest.mark.parametrize("existing", ["DGTD", "Result"])
+def test_existing_results_stop_before_the_solver(tmp_path, monkeypatch, existing):
+    from gprMax.toolboxes.cst import runner
+
+    source = _project(tmp_path)
+    directory = source.with_suffix("") / existing
+    directory.mkdir(parents=True)
+    saved = directory / "saved"
+    saved.write_bytes(b"keep")
+    monkeypatch.setattr(runner.g, "run", lambda **kwargs: pytest.fail("started solver"))
+    with pytest.raises(FileExistsError, match=existing):
+        runner.run_project(source)
+    assert saved.read_bytes() == b"keep"
+    assert list(source.with_suffix("").iterdir()) == [directory]
+
+
+def test_inspect_dgtd_settings_without_creating_results(tmp_path, capsys):
+    from gprMax.toolboxes.cst import __main__ as cli
+
+    source = _project(tmp_path)
+    cli.main([
+        str(source), "--inspect", "--order", "3", "--max-size-mm", "2", "--pml-mm", "15",
+        "--refinements", "1", "--duration-ns", "20", "--dft-tolerance", "0.0005",
+        "--energy-db", "-50", "--consecutive", "4",
+    ])
+    info = json.loads(capsys.readouterr().out)
+    assert info["time_limit_s"] == pytest.approx(20e-9)
+    assert info["automatic_limits"] is None
+    dg = info["dgtd"]
+    assert dg["field_order"] == 3 and dg["refinements"] == 1
+    assert dg["max_size_m"] == 0.002 and dg["pml_m"] == 0.015
+    assert dg["convergence"]["energy_tolerance"] == 1e-5
+    assert dg["convergence"]["dft_tolerance"] == 5e-4
+    assert dg["convergence"]["consecutive"] == 4
+    cli.main([str(source), "--inspect", "--no-convergence"])
+    assert json.loads(capsys.readouterr().out)["dgtd"]["convergence"] is None
+    assert not source.with_suffix("").exists()
 
 
 def test_publish_mode_grid_and_complex_signal(tmp_path):
@@ -1072,7 +1245,7 @@ def test_automatic_sweep_publishes_each_column_once(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "build_scene", prepare)
     monkeypatch.setattr(runner.g, "run", lambda **kwargs: None)
     monkeypatch.setattr(runner, "write_summary", lambda folder: {"mesh_sha256": "same"})
-    monkeypatch.setattr(runner, "publish", capture)
+    monkeypatch.setattr(runner, "_publish", capture)
     runner.run_project(path, tmp_path / "out.cst")
     assert order == [(1, 1), (1, 2)]
     assert [p.parent.name for p in outputs[0]["scattering"]] == ["port1_mode1", "port1_mode2"]

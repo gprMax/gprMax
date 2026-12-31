@@ -49,13 +49,6 @@ cavities with 4 × 4 and 10 × 10 subgrids, the two matched profiles gave
 late-to-early mean ratios of 0.989 to 1.002. This is a finite-duration
 stability check. The staggered energy oscillates during the run.
 
-The buried-cylinder example uses a separate fine P3 Q3 DGTD reference.
-Run `python -m examples.dgtd.buried_cylinder.dgtd_cylinder_2d --compare` and
-repeat with `--interface-matching none --output cylinder_unmatched`.
-The three cells before the lower PML allow compact matching. The
-background-subtracted relative echo errors fell from 1.58% to 1.04%
-for TM and from 1.37% to 0.97% for TE.
-
 ## Tetrahedral 3D subgrids
 
 The baseline is **unmatched Whitney coupling** (`interface_matching="none"`).

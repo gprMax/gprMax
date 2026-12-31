@@ -210,7 +210,7 @@ def test_compact_p5_p6_standalone(tmp_path, method, gpu_device):
 @pytest.mark.skipif(not (find_spec("OCP") or find_spec("OCC")), reason="requires STEP extras")
 def test_step_section_scan_keeps_hp_map(tmp_path):
     from dataclasses import replace
-    from examples.dgtd.step_assembly.dgtd_step import scene
+    from tests.dgtd.fixtures.step_assembly import scene
 
     model = scene("TM", cache_dir=tmp_path / "cache")
     region = model.dgtd_domain

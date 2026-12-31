@@ -22,6 +22,8 @@ positive crest between 1.65 and 2.40 ns. This run gave **1.850 ns and
 393 V/m**. The receiver records the signed field without background
 subtraction or gain.
 
+![Single shot above the pipe and the picked crest](results/trace.png)
+
 ## Run the survey
 
 ```bash

@@ -13,8 +13,10 @@ from .materials import add_materials
 from .project import AXES, FACES, _scalar, source_channels
 from .terminals import add_terminals, volume_feeds
 
+DEFAULT_ROUND_TRIPS = 20
 
-def _bounds(project, pml, feeds):
+
+def _bounds(project, feeds):
     bg = project.settings["background"]
     bc = project.settings["boundary"]
 
@@ -29,8 +31,8 @@ def _bounds(project, pml, feeds):
         raise ValueError("Expected a vacuum background")
     if set(project.boundaries.values()) != {"expanded open"}:
         raise ValueError("The CST adapter currently requires expanded open exterior boundaries")
-    if pml <= 0:
-        raise ValueError("Specify a positive UPML thickness in metres")
+    if not project.solids:
+        raise ValueError("Expected at least one solid to determine the CST domain")
     lo = np.min([b.lo for b in project.solids.values()], axis=0)
     hi = np.max([b.hi for b in project.solids.values()], axis=0)
     for port in project.ports.values():
@@ -108,24 +110,88 @@ def _modal_anchors(project, points, anchors, duration):
     return (pulse.lower_stop, *extra, pulse.upper_stop)
 
 
-def transient_settings(project, duration=None, *, energy_db=-40, dft_tolerance=1e-3, consecutive=3):
-    """Choose DGTD time controls independently of any saved CST transient settings."""
-    low, high = project.band
+def _travel_index(project):
+    """Estimate a slow bulk speed from the materials assigned to solids."""
+    index = 1.0
+    for name in {solid.material for solid in project.solids.values()}:
+        material = project.materials.get(name, {})
+        axes = material.get("axes", [material])
+        # PEC and impedance boundaries have no bulk propagation distance.
+        if "er" not in axes[0]:
+            continue
+        # Use the static dielectric contribution of Debye and Lorentz poles.
+        # A Drude term has no finite static permittivity.
+        er = max(a["er"] + sum(a.get("dispersion", {}).get("er_delta", ())) for a in axes)
+        mr = max(a["mr"] for a in axes)
+        index = max(index, np.sqrt(er * mr))
+    return float(index)
+
+
+def _automatic_limits(project, bounds, round_trips):
+    """Estimate travel across the full physical box before symmetry cuts or PML."""
+    if (
+        isinstance(round_trips, bool)
+        or not isinstance(round_trips, (int, np.integer))
+        or round_trips < 1
+    ):
+        raise ValueError("round_trips must be a positive integer")
+    lo, hi, margin, _, _ = bounds
+    diagonal = float(np.linalg.norm(hi - lo + 2 * margin))
+    index = _travel_index(project)
+    transit = 2 * diagonal * index / c
+    pulse = _reference_pulse(*project.band)
+    return dict(
+        pulse_limit_s=20 * (2 * pulse.chi + pulse.dt),
+        domain_limit_s=int(round_trips) * transit,
+        diagonal_m=diagonal,
+        travel_index=index,
+        round_trip_s=transit,
+        round_trips=int(round_trips),
+    )
+
+
+def _resolve_transient(
+    project, duration, *, round_trips, energy_db, dft_tolerance, consecutive,
+    bounds=None, **feed_options,
+):
+    limits = None
     if duration is None:
-        pulse = _reference_pulse(low, high)
-        duration = 20 * (2 * pulse.chi + pulse.dt)
+        if bounds is None:
+            bounds = _bounds(project, volume_feeds(project, **feed_options))
+        limits = _automatic_limits(project, bounds, round_trips)
+        duration = max(limits["pulse_limit_s"], limits["domain_limit_s"])
     if not np.isfinite(duration) or duration <= 0:
         raise ValueError("DGTD simulation time limit must be positive and finite")
     if energy_db is None:
-        return duration, None
+        return duration, None, limits
     if not np.isfinite(energy_db) or energy_db >= 0:
         raise ValueError("Energy threshold must be negative dB")
-    return duration, g.Convergence(
+    stopping = g.Convergence(
         energy_tolerance=10.0 ** (energy_db / 10.0),
-        interval=0.5 / low,
+        interval=0.5 / project.band[0],
         dft_tolerance=dft_tolerance,
         consecutive=consecutive,
     )
+    return duration, stopping, limits
+
+
+def transient_settings(
+    project, duration=None, *, round_trips=DEFAULT_ROUND_TRIPS,
+    energy_db=-40, dft_tolerance=1e-3, consecutive=3, **feed_options,
+):
+    """Return the time limit in seconds and the DGTD convergence policy.
+
+    The automatic limit is the larger of 20 reference pulse widths and
+    round_trips traversals of the physical domain diagonal in both directions.
+    Supply the same feed dimensions as build_scene to include them in the box.
+    An explicit duration overrides both estimates. Set energy_db=None to
+    disable early stopping and use the full window.
+    """
+    limit, policy, _ = _resolve_transient(
+        project, duration, round_trips=round_trips, energy_db=energy_db,
+        dft_tolerance=dft_tolerance, consecutive=consecutive, **feed_options,
+    )
+    return limit, policy
 
 
 def _plane_wave(domain, project, lo, hi, margin):
@@ -147,7 +213,7 @@ def _plane_wave(domain, project, lo, hi, margin):
         g.Waveform(wave_type="ricker", amp=amplitude, freq=sum(project.band) / 2, id="incident")
     )
     domain.add(
-        g.DiscretePlaneWaveAngles(
+        g.PlaneWave(
             p1=tuple(lo - margin / 4),
             p2=tuple(hi + margin / 4),
             theta=np.degrees(theta),
@@ -162,6 +228,7 @@ def build_scene(
     project,
     *,
     duration=None,
+    round_trips=DEFAULT_ROUND_TRIPS,
     refinements=0,
     order=2,
     pml=0.020,
@@ -188,8 +255,9 @@ def build_scene(
     """Map the saved band, PEC/dielectric solids, symmetry walls, ports and monitors.
 
     Lengths and times are SI. The source is a one-based (port, mode) pair.
-    Duration caps the automatic stopping check. Refinements selects up to
-    two local mesh adaptation pilots before the final transient.
+    Duration overrides the pulse and round-trip limits in transient_settings.
+    Refinements selects up to two local mesh adaptation pilots before the
+    final transient.
     Additional modal anchors (Hz) change the launch basis, never the field DFT bins.
     Discrete line ports and lumped loads default to finite-radius lines sized
     from the upper band edge. Set a line radius in feed_radii or load_radii.
@@ -204,13 +272,8 @@ def build_scene(
         or not 0 <= refinements <= 2
     ):
         raise ValueError("Specify 0, 1 or 2 mesh refinements")
-    duration, stopping = transient_settings(
-        project,
-        duration,
-        energy_db=energy_db,
-        dft_tolerance=dft_tolerance,
-        consecutive=consecutive,
-    )
+    if pml <= 0:
+        raise ValueError("Specify a positive UPML thickness in metres")
     points = project.sweep_points if points is None else points
     scattering = project.plane_wave is not None
     if not project.solids or not (project.ports or project.discrete or scattering):
@@ -229,13 +292,6 @@ def build_scene(
         drives = {tuple(source): (1, 0, 0)}
     elif source is not None or not drives:
         raise ValueError("Specify either a source or a nonempty array of drives")
-    for (port, mode), (amplitude, phase, delay) in (drives or {}).items():
-        if (
-            not np.isfinite([amplitude, phase, delay]).all()
-            or amplitude <= 0
-            or not 0 <= delay < duration
-        ):
-            raise ValueError(f"Invalid CST drive at port {port}, mode {mode}")
     feeds = volume_feeds(
         project,
         feed_widths=feed_widths,
@@ -274,7 +330,19 @@ def build_scene(
             UserWarning,
             stacklevel=2,
         )
-    lo, hi, margin, planes, default_size = _bounds(project, pml, feeds)
+    bounds = _bounds(project, feeds)
+    duration, stopping, _ = _resolve_transient(
+        project, duration, bounds=bounds, round_trips=round_trips,
+        energy_db=energy_db, dft_tolerance=dft_tolerance, consecutive=consecutive,
+    )
+    for (port, mode), (amplitude, phase, delay) in (drives or {}).items():
+        if (
+            not np.isfinite([amplitude, phase, delay]).all()
+            or amplitude <= 0
+            or not 0 <= delay < duration
+        ):
+            raise ValueError(f"Invalid CST drive at port {port}, mode {mode}")
+    lo, hi, margin, planes, default_size = bounds
 
     def clip(x):
         return tuple(max(v, planes.get(i, -np.inf)) for i, v in enumerate(x))

@@ -50,9 +50,6 @@ Start with :doc:`inc_README` to install gprMax and
     :caption: Solver choice and DGTD
 
     DGTD
-    DGTD_subgrid
-    DGTD_theory
-    DGTD_subgrid_theory
 
 .. toctree::
     :maxdepth: 2

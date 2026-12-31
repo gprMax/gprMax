@@ -2,7 +2,7 @@
 
 **For an existing hp model, start with `work_reference="arithmetic"` and validate the receiver trace.** This retains the current hp solution as a candidate at the same predicted work. Across 16 graded cavities it preserved median field error and took about the same time as current hp. Repricing the older legacy budget saved 9.6% median stepping time against current hp, with a wider range of errors.
 
-All options are opt-in. The [configuration guide](../../../../docs/source/DGTD.rst#local-field-order-and-hp-refinement) covers calibration, the optional time-tier limit and HDF5 diagnostics. The [earlier RK4 study](../optimization/README.md) uses a different profile.
+All options are opt-in. The [configuration guide](../../../../docs/source/DGTD_refinement.rst#local-field-order-and-hp-refinement) covers calibration, the optional time-tier limit and HDF5 diagnostics. The [earlier RK4 study](../optimization/README.md) uses a different profile.
 
 ![Paired CUDA timings and field errors for the guarded LTS-AB3 selector](results/calibrated-lts.png)
 

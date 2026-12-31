@@ -26,9 +26,9 @@ def build_host(spacing=SPACING, azimuth=0, polar_angle=90, polarisation=90, dura
     scene.add(g.Waveform(wave_type="ricker", amp=1, freq=3.5e9, id="pulse"))
     excitation = dict(p1=(0.025,) * 3, p2=(0.095,) * 3, psi=polarisation, waveform_id="pulse")
     if azimuth == 0 and polar_angle == 90:
-        wave = g.DiscretePlaneWaveAxial(axis="x", **excitation)
+        wave = g.PlaneWave(axis="x", **excitation)
     else:
-        wave = g.DiscretePlaneWaveAngles(theta=polar_angle, phi=azimuth, **excitation)
+        wave = g.PlaneWave(theta=polar_angle, phi=azimuth, **excitation)
     scene.add(wave)
     scene.add(g.NTFFSurface(p1=(0.020,) * 3, p2=(0.100,) * 3, origin=CENTER, id="box"))
     scene.add(

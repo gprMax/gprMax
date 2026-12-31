@@ -82,4 +82,4 @@ python -m testing.dgtd.hp_refinement.antenna.run --cases hp --gpu 0 --expanded -
 python -m testing.dgtd.hp_refinement.antenna.run --cases hp --gpu 0 --output runs/compact
 ```
 
-The [solver guide](../../../../docs/source/DGTD.rst#local-field-order-and-hp-refinement) lists fallback paths, HDF5 counters and limitations. P5 and P6 are available in standalone CPU and CUDA domains. Yee coupling, Metal and the separate port eigensolver retain a maximum degree of four.
+The [solver guide](../../../../docs/source/DGTD_refinement.rst#local-field-order-and-hp-refinement) lists fallback paths, HDF5 counters and limitations. P5 and P6 are available in standalone CPU and CUDA domains. Yee coupling, Metal and the separate port eigensolver retain a maximum degree of four.

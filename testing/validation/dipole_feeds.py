@@ -12,6 +12,7 @@ import h5py
 import numpy as np
 
 import gprMax as g
+from examples.dgtd.dipole import run_fdtd
 from examples.dgtd.dipole.run import impedance, run
 
 CASES = [f"{kind}{level}" for kind in ("line", "volume") for level in range(3)]
@@ -19,52 +20,15 @@ CASES += ["yee2", "yee4", "yee5", "yee6"]
 FREQUENCIES = np.linspace(2e9, 3e9, 41)
 
 
-def yee(path, n, gpu):
-    """Native Yee volume terminal on a mesh with n cells per millimetre."""
-
-    def point(x, y, z):
-        return ((24 + x) * 1e-3, (24 + y) * 1e-3, z * 1e-3)
-
-    scene = g.Scene()
-    scene.add(g.Domain(p1=(0.048, 0.048, 0.047)))
-    scene.add(g.Discretisation(p1=((1 / n) * 1e-3,) * 3))
-    scene.add(g.PMLThickness(thickness=6 * n))
-    scene.add(g.SymmetryBoundary(face="z0", type="pec"))
-    scene.add(g.TimeWindow(time=4e-9))
-    scene.add(g.OMPThreads(4))
-    scene.add(g.Box(p1=point(-2, -2, 2), p2=point(2, 2, 25), material_id="pec"))
-    scene.add(
-        g.Cylinder(
-            p1=point(0, 0, 0), p2=point(0, 0, 2), r=0.0005, tag="feed", material_id="free_space"
-        )
-    )
-    scene.add(g.Waveform(wave_type="ricker", amp=0.25, freq=2.5e9, id="pulse"))
-    scene.add(g.TransmissionLine(gap="feed", polarisation="z", resistance=25, waveform_id="pulse"))
-    g.run(
-        scenes=[scene],
-        outputfile=path,
-        hide_progress_bars=True,
-        gpu=[gpu] if gpu is not None else None,
-        gpu_precision="double",
-        cpu_precision="double",
-    )
-
-
 def record(path, name):
+    if name.startswith("yee"):
+        return run_fdtd.record(path)
     with h5py.File(path) as h5:
         p = h5["tls/tl1"]
-        if name.startswith("yee"):
-            t = p["time_current"][:]
-            raw = p["Vtotal"][: len(t)]
-            # Average two electric samples and double the half-model voltage.
-            v = np.r_[0.0, raw[1:] + raw[:-1]]
-            vs = 100 * p["Iinc"][: len(t)]
-            cells = int(np.prod(h5.attrs["nx_ny_nz"]))
-        else:
-            t = p["time"][:]
-            v = 2 * p["Vtotal"][:]
-            vs = 4 * p["Vgenerator"][:]
-            cells = int(h5["dgtd"].attrs["tetrahedra"])
+        t = p["time"][:]
+        v = 2 * p["Vtotal"][:]
+        vs = 4 * p["Vgenerator"][:]
+        cells = int(h5["dgtd"].attrs["tetrahedra"])
         i = p["Itotal"][: len(t)]
         np.testing.assert_allclose(v + 50 * i, vs, atol=1e-12)
     return cells, t, v, i
@@ -115,7 +79,7 @@ if __name__ == "__main__":
     if args.case:
         n = int(args.case[-1])
         if args.case.startswith("yee"):
-            yee(args.directory / args.case, n, args.gpu)
+            run_fdtd.run(args.directory / args.case, n, args.gpu)
         else:
             run(args.directory / args.case, n, args.case[:-1], args.gpu)
     else:

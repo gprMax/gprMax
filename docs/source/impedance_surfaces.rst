@@ -513,7 +513,7 @@ OpenCL, MPI domain decomposition, FDTD subgridding and thin wires on
 the same grid are unsupported for Yee impedance walls. The
 DGTD solver uses a separate implementation. Define the surface inside the
 DGTD region. See :ref:`3D antenna models <dgtd-antenna>`,
-:ref:`dgtd-impedance2d` and the :ref:`coupled horn <dgtd-subgrid-horn>`.
+:ref:`dgtd-impedance2d` and :doc:`DGTD_boundaries`.
 
 The :ref:`buried cylinder example <impedance-cylinder>` runs on the CPU,
 CUDA or Apple Metal.

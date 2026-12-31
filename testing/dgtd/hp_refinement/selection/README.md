@@ -13,7 +13,7 @@ solver = g.DGTDSolver(
 )
 ```
 
-For a remeshable CAD model add `mesh_refinement=True` to the solver. Upper limits on active DOFs, mandatory degrees, protected cells and promotion fraction still apply. See the [user guide](../../../../docs/source/DGTD.rst#local-field-order-and-hp-refinement) for the work cap and HDF5 diagnostics.
+For a remeshable CAD model add `mesh_refinement=True` to the solver. Upper limits on active DOFs, mandatory degrees, protected cells and promotion fraction still apply. See the [user guide](../../../../docs/source/DGTD_refinement.rst#local-field-order-and-hp-refinement) for the work cap and HDF5 diagnostics.
 
 ![Measured field errors and stepping time for two PEC cavity modes](results/selection.png)
 

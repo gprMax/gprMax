@@ -9,7 +9,7 @@ import pytest
 from scipy.constants import c
 
 import gprMax as g
-from examples.dgtd.step_assembly.dgtd_step import ASSEMBLY
+from tests.dgtd.fixtures.step_assembly import ASSEMBLY
 
 pytestmark = [
     pytest.mark.integration,

@@ -49,7 +49,7 @@ def build_scene(
     region.add(g.PMLThickness(thickness_m=0.015))
     region.add(g.Waveform(wave_type="ricker", freq=3.5e9, amp=1, id="incident"))
     region.add(
-        g.DiscretePlaneWaveAxial(
+        g.PlaneWave(
             p1=(center - 0.020,) * 3,
             p2=(center + 0.020,) * 3,
             axis="x",

@@ -49,7 +49,3 @@ The DGTD near-to-far-field transform uses the upwind flux from both sides of 980
 The [principal-plane cuts](results/far_field_cuts.csv) show directivity every 5°. The E-plane is yz and the H-plane is xz. Compare the peak at boresight and the angle where directivity falls by 3 dB on either side of the peak.
 
 ![Directivity in the E- and H-planes from 8 to 12 GHz](figures/patterns.png)
-
-## Try a coupled horn
-
-The [DGTD subgrid model](../../dgtd_subgrid/horn/README.md) reads Gmsh geometry, embeds the horn in a Yee host and lets you move the observation surface onto that host. It also includes a copper-wall variant. Its discretization differs from this standalone comparison.

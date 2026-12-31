@@ -111,7 +111,8 @@ class Feed:
         if self.line:
             return dict(p1=self.start, p2=self.end, radius="auto" if self.automatic else self.radius)
         if self.sheet:
-            domain.add(g.DGTDSheetGap(*self.bounds, tag=self.tag))
+            lo, hi = self.bounds
+            domain.add(g.Plate(p1=tuple(lo), p2=tuple(hi), tag=self.tag))
             return dict(gap=self.tag, polarisation="xyz"[self.axis])
         options = dict(material_id="free_space", tag=self.tag)
         if self.cylinder:

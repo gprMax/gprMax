@@ -1,6 +1,5 @@
 """Expanded open CST boundaries and the physical DGTD box inside the PML."""
 
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -8,11 +7,11 @@ from scipy.constants import c
 
 from gprMax.toolboxes.cst import build_scene
 from gprMax.toolboxes.cst.project import FACES, parse_project
+from tests.toolboxes.test_cst import FACE_HISTORY
 
 
 def _dipole(spaces=(), *, unit="mm", boundary="", reset=""):
-    path = Path(__file__).resolve().parents[2] / "testing/other_codes/cst/dgtd/dipole_face.txt"
-    history = path.read_text(encoding="utf-8").replace('.Geometry "mm"', f'.Geometry "{unit}"')
+    history = FACE_HISTORY.replace('.Geometry "mm"', f'.Geometry "{unit}"')
     extra = [f' .{face}Space "{size}"' for face, size in zip(FACES, spaces)]
     history = history.replace(' .Mue "1"', "\n".join([' .Mue "1"', *extra]))
     history = history.replace("With Boundary", reset + "With Boundary\n" + boundary)

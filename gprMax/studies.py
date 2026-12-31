@@ -855,13 +855,13 @@ class SourceStudy(Study):
 
 
 class PlaneWaveStudy(Study):
-    """Reusable-geometry study with one rebuilt discrete plane wave per case.
+    """Reuse one geometry and vary the incident plane wave between cases.
 
-    The main Yee geometry is retained, but the auxiliary one-dimensional DPW
-    grid is deliberately reconstructed because its integer direction mapping,
-    length, projections, material profile, and PML state depend on the case.
-    Declarative NTFF monitors are reconstructed with it so their accumulated
-    DFT and incident-wave normalisation state cannot leak between cases.
+    Standalone DGTD evaluates each incident field on the same injection
+    faces or edges. FDTD rebuilds its auxiliary one-dimensional grid to
+    account for the direction, field projections and material profile.
+    Each case starts with fresh field spectra and an independent incident
+    spectrum for radar cross-section normalisation.
     """
 
     supported_types = ("plane_wave",)
@@ -1117,8 +1117,8 @@ class PortStudyResult:
         s_source: uncorrected source-plane S matrix with shape ``(F, P, P)``.
         s: gap-corrected S matrix with shape ``(F, P, P)``; its axes are
             ``(frequency, output_port, input_port)``.
-        valid_s_source: validity mask for ``s_source``.
-        valid_s: validity mask for ``s``.
+        valid_s_source (numpy.ndarray): Boolean validity mask for ``s_source``.
+        valid_s (numpy.ndarray): Boolean validity mask for ``s``.
         output_file: aggregate study HDF5 path.
     """
 
@@ -1668,8 +1668,8 @@ class EigenmodeStudyResult:
         case_ids: identifiers of the independent excitation cases.
         s: generalized modal S matrix with shape ``(F, C, C)`` and axes
             ``(frequency, output_channel, input_channel)``.
-        power_wave_valid_s: physical propagating-power validity mask for ``s``.
-        coefficient_valid_s: generalized-coefficient validity mask for ``s``.
+        power_wave_valid_s (numpy.ndarray): Boolean mask for valid propagating power waves in ``s``.
+        coefficient_valid_s (numpy.ndarray): Boolean mask for valid generalized coefficients in ``s``.
         output_file: aggregate study HDF5 path.
         embedded_far_fields: mapping from ``transform_id/output_id`` to
             de-embedded :class:`EmbeddedFarFieldBank` objects.
@@ -1677,13 +1677,13 @@ class EigenmodeStudyResult:
             retained.
         outgoing_matrix: measured outgoing modal matrix for all cases, when
             retained.
-        power_wave_valid_matrix: physical power-wave validity for the measured
-            modal matrices.
-        coefficient_valid_wave_matrix: generalized-coefficient validity for
-            the measured modal matrices.
+        power_wave_valid_matrix (numpy.ndarray, optional): Boolean mask for
+            valid power waves in the measured modal matrices.
+        coefficient_valid_wave_matrix (numpy.ndarray, optional): Boolean mask for
+            valid generalized coefficients in the measured modal matrices.
         deembedding_condition_number: condition number of the incident-wave
             solve at each frequency.
-        deembedding_valid: validity of that solve at each frequency.
+        deembedding_valid (numpy.ndarray, optional): Boolean mask for valid de-embedding solves.
     """
 
     frequency: npt.NDArray[np.floating]
@@ -2069,7 +2069,7 @@ class EmbeddedFarFieldBank:
         sphere_weights: full-sphere solid-angle quadrature weights.
         sphere_etheta: embedded full-sphere :math:`E_\\theta` fields.
         sphere_ephi: embedded full-sphere :math:`E_\\phi` fields.
-        valid: physical modal-channel validity mask with shape ``(F, C)``.
+        valid (numpy.ndarray): Boolean mask of valid physical modal channels with shape ``(F, C)``.
         impedance: lossless exterior wave impedance in ohms.
         theta_order: full-sphere polar quadrature order.
         phi_order: full-sphere azimuthal quadrature order.
@@ -2127,7 +2127,7 @@ class ArrayFarFieldResult:
         maximum_directivity_dbi: maximum directivity in dBi.
         maximum_theta: polar angle of maximum directivity in degrees.
         maximum_phi: azimuthal angle of maximum directivity in degrees.
-        valid: frequency-bin validity mask.
+        valid (numpy.ndarray): Boolean mask of valid frequency bins.
     """
 
     transform_id: str
@@ -2168,7 +2168,7 @@ class ArrayStateResult:
         reflected_power: total reflected power in W.
         accepted_power: net accepted power in W.
         tarc: total active reflection coefficient.
-        valid: frequency-bin network validity mask.
+        valid (numpy.ndarray): Boolean mask of frequency bins with valid network results.
         far_fields: mapping from ``transform_id/output_id`` to synthesized
             :class:`ArrayFarFieldResult` objects.
     """

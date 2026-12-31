@@ -956,7 +956,7 @@ This timing-aware source schema is used by the
 available for other file-based deconvolution and post-processing.
 
 For DGTD lumped ports, check the placement and sign convention in
-:ref:`dgtd-lumped-examples`. A 3D regularized line records
+:ref:`dgtd-terminal-geometry`. A 3D regularized line records
 ``FeedRadius`` and ``FeedSupportRadius`` separately. ``FeedCompensation``
 identifies the terminal voltage calculation. A named volume records
 ``GapVolumeGroup``. A fitted sheet records ``GapSheetGroup``, ``FeedWidth``,

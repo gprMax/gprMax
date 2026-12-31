@@ -167,7 +167,7 @@ def _assert_examples_are_available(workspace: Path) -> None:
         subprocess.run([sys.executable, str(script), "--help"], cwd=copied, check=True)
     standalone = copied / "examples" / "dgtd"
     coupled = copied / "examples" / "dgtd_subgrid"
-    for folder in (standalone / "buried_cylinder", coupled / "buried_targets"):
+    for folder in (standalone / "buried_pipe", coupled / "buried_targets"):
         assert (folder / "run.py").is_file()
         assert (folder / "README.md").is_file()
     assert (standalone / "_shared" / "plot_ascan.py").is_file()
@@ -182,10 +182,6 @@ def _assert_examples_are_available(workspace: Path) -> None:
             cwd=copied,
             check=True,
         )
-    for folder, model in (("horn", "dgtd_horn"), ("dielectric_sphere", "dgtd_sphere")):
-        assert (coupled / folder / f"{model}.py").is_file()
-        assert (coupled / folder / f"{model}.geo").is_file()
-    assert (coupled / "horn" / "dgtd_horn_hybrid.geo").is_file()
 
 
 def _assert_matlab_utilities_are_available() -> None:

@@ -1,4 +1,4 @@
-"""Count direct Python CUDA copies and broadband source launches in five models.
+"""Count direct Python CUDA copies and broadband source launches in four models.
 
 Run from either checkout with its Python package and tests on PYTHONPATH.
 Pass a fresh output directory to retain HDF5 and S-parameter files for comparison.
@@ -11,7 +11,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 import gprMax as g
-from examples.dgtd.buried_cylinder.run import scene as cylinder
 from examples.features.eigenmode_ports.example_1_straight_waveguide.straight_waveguide import (
     build_scene as slab,
 )
@@ -92,7 +91,6 @@ def main():
         g.Convergence(frequencies=(18e9, 22e9, 26e9), interval=2e-10, min_time=2e-9)
     )
     for name, scene, precision in (
-        ("cylinder", cylinder(), "double"),
         ("slab", slab(), "single"),
         ("copper", wall, "double"),
     ):

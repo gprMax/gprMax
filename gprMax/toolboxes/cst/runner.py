@@ -1,4 +1,4 @@
-"""Read a CST project offline, run gprMax DGTD and publish a new CST copy."""
+"""Run gprMax DGTD and write the results beside a CST project."""
 
 import json
 
@@ -7,7 +7,7 @@ import gprMax as g
 from .arrays import write_array_pattern
 from .diagnostics import compare_scattering, write_summary
 from .project import read_project, source_channels
-from .publish import check_target, publish
+from .publish import _publish, check_target, publish
 from .scene import build_scene
 from .terminals import feed_report, terminal_column
 
@@ -52,7 +52,7 @@ def _compare_levels(directory, report, solve):
 
 def run_project(
     project,
-    target,
+    target=None,
     *,
     source=None,
     drives=None,
@@ -64,16 +64,23 @@ def run_project(
 ):
     """Solve the saved excitation list as independent columns, or one coherent array.
 
+    With no target, model.cst receives viewer data in model/Result and raw
+    files in model/DGTD. The input archive stays unchanged. Supply an unused
+    target .cst path to create a copy with its own results. Return the path
+    to the project to open in CST.
+
+    The DGTD mesh and stopping criteria are independent of CST settings.
+    Use refinements for up to two mesh passes. Set round_trips to adjust
+    the automatic time limit or duration (s) to override it. Pass energy_db,
+    dft_tolerance and consecutive to control early stopping in build_scene.
     Feed dimensions follow build_scene. Face ports default to fitted sheets.
     Supply face_thicknesses to extrude selected faces into volumes in metres.
     """
     model = read_project(project)
-    target = check_target(target)
+    target = check_target(project, target, run=True)
     if options.get("points") is None:
         options["points"] = model.sweep_points
-    root = target.with_name(target.stem + "_dgtd")
-    if root.exists():
-        raise FileExistsError(root)
+    root = target.with_suffix("") / "DGTD"
     plane = model.plane_wave is not None
     if modes_only and (not model.ports or refinements):
         raise ValueError("Modes preview requires waveguide ports and no refinement")
@@ -175,7 +182,7 @@ def run_project(
                 refinements=refinements,
                 **options,
             )
-    return publish(
+    return _publish(
         project,
         target,
         modes=directories[0] / "cst.modes.h5",

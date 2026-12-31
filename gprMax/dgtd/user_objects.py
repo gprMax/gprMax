@@ -39,28 +39,6 @@ _PRESETS = {
 
 
 @dataclass(frozen=True)
-class DGTDSheetGap:
-    """A fitted rectangular current sheet between opposite contact edges.
-
-    p1 and p2 are diagonal corners in metres. Supply tag as the terminal gap
-    and select the in-plane current direction with polarisation.
-    """
-
-    p1: tuple
-    p2: tuple
-    tag: str
-
-    def __post_init__(self):
-        ends = np.asarray([self.p1, self.p2], dtype=float)
-        if ends.shape != (2, 3) or not np.isfinite(ends).all() or np.count_nonzero(ends[1] != ends[0]) != 2:
-            raise ValueError("A DGTD sheet gap needs two finite corners of an axis-aligned rectangle")
-        if not isinstance(self.tag, str) or not self.tag.strip() or "\0" in self.tag:
-            raise ValueError("Use a nonempty sheet gap tag")
-        object.__setattr__(self, "p1", tuple(ends.min(axis=0)))
-        object.__setattr__(self, "p2", tuple(ends.max(axis=0)))
-
-
-@dataclass(frozen=True)
 class GmshGeometry:
     """A named Gmsh CAD model (.geo) or an already meshed model (.msh).
 
@@ -512,9 +490,35 @@ def _solid_definition(obj):
                 "Directional material_ids requires one bulk solid and three scalar material IDs"
             )
         kwargs["material_id"] = axis_ids(kwargs["material_ids"])
-    if "material_id" not in kwargs and kind != "ThinWire":
+    if kind == "Plate" and kwargs.get("tag") is not None:
+        if "material_id" in kwargs:
+            raise ValueError("A tagged Plate is a terminal gap. Omit the wall material_id.")
+    elif "material_id" not in kwargs and kind != "ThinWire":
         raise ValueError("DG solids require a material ID")
     return kind, {key: np.asarray(value).tolist() for key, value in kwargs.items()}
+
+
+def _ordered_solids(objects, sheets):
+    """Collect tagged plates separately because they leave the surrounding material intact."""
+    solids = []
+    for kind, params in objects:
+        tag = params.get("tag")
+        if kind != "Plate" or tag is None:
+            solids.append((kind, params))
+            continue
+        if not isinstance(tag, str) or not tag.strip() or "\0" in tag:
+            raise ValueError("Use a nonempty sheet gap tag")
+        if tag in sheets:
+            raise ValueError(f"Duplicate sheet gap {tag!r}")
+        ends = np.asarray([params.get("p1"), params.get("p2")], dtype=float)
+        if (
+            ends.shape != (2, 3)
+            or not np.isfinite(ends).all()
+            or np.count_nonzero(ends[1] != ends[0]) != 2
+        ):
+            raise ValueError("A DGTD sheet gap needs two finite corners of an axis-aligned rectangle")
+        sheets[tag] = (tuple(ends.min(axis=0)), tuple(ends.max(axis=0)))
+    return solids
 
 
 def resolve_dg_mode(requested_mode, bounds, *, host_mode=None):
@@ -565,7 +569,6 @@ class _Region:
         self.geometry = None
         self.step_instances = []
         self.solids = []
-        self.sheet_gaps = {}
         self.mesh = DGTDMesh()
         self.solver = DGTDSolver()
         self.children = []
@@ -584,11 +587,6 @@ class _Region:
         from .virtual_guide import reject_legacy_guide
 
         reject_legacy_guide(obj)
-        if isinstance(obj, DGTDSheetGap):
-            if obj.tag in self.sheet_gaps:
-                raise ValueError(f"Duplicate sheet gap {obj.tag!r}")
-            self.sheet_gaps[obj.tag] = (obj.p1, obj.p2)
-            return
         if isinstance(obj, STEPGeometry) and isinstance(self.geometry, STEPGeometry):
             if obj == self.geometry or obj in self.step_instances:
                 raise ValueError("Duplicate STEPGeometry placement")
@@ -686,11 +684,14 @@ class _Region:
             raise ValueError("STEPGeometry needs DGTD bounding corners p1 and p2")
         geo = None if step is not None else self.geometry
         cad = None
-        if self.solids and scene_geometry:
+        sheets = {}
+        solids = _ordered_solids(self.solids, sheets)
+        scene_solids = _ordered_solids(map(_solid_definition, scene_geometry), sheets)
+        if solids and scene_solids:
             raise ValueError(
                 "Declare ordered solids together on the scene or together on the DG region"
             )
-        solids = self.solids or [_solid_definition(obj) for obj in scene_geometry]
+        solids = solids or scene_solids
         if bounds is not None:
             axes = [i for i in range(3) if plane is None or i != plane.invariant_axis]
             for kind, params in solids:
@@ -795,13 +796,13 @@ class _Region:
             )
         from .pml_profiles import embed_slabs
 
-        if self.sheet_gaps:
+        if sheets:
             if plane is not None:
                 raise ValueError("A sheet gap requires a 3D DGTD region")
             names = set(geo.materials if geo else tags)
             names.update(solid.get("material_id") for _, solid in solids if isinstance(solid.get("material_id"), str))
             names.update(("free_space", "pec", "pmc"))
-            for tag, rectangle in self.sheet_gaps.items():
+            for tag, rectangle in sheets.items():
                 if tag in names:
                     raise ValueError(f"Sheet gap {tag!r} conflicts with a volume group")
                 if cad is not None:
@@ -826,7 +827,7 @@ class _Region:
                         o for o in (*objects, *self.children)
                         if isinstance(o, (multi.Waveform, multi.EigenmodeBand))
                     )
-                    terminal_columns = columns(cad, automatic, feed_frequency, self.sheet_gaps.values())
+                    terminal_columns = columns(cad, automatic, feed_frequency, sheets.values())
         embed_slabs(port_objects, cad, plane)
         if step is not None:
             step.configure(cad, plane, self.step_instances)
@@ -891,7 +892,7 @@ class _Region:
             virtual_lines=virtual,
             grade_feeds=self.mesh.feed_refinement,
             terminal_columns=terminal_columns,
-            terminal_sheets=dict(self.sheet_gaps),
+            terminal_sheets=sheets,
             feed_frequency=feed_frequency,
             precision=self.solver.precision,
             hp_refinement=self.solver.hp_refinement,

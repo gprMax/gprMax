@@ -121,12 +121,32 @@ def test_clock_comparison_rejects_mismatched_runs(tmp_path, monkeypatch):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("method", ["rk4", "ab3", "lts-ab3", "verlet", "lts-verlet"])
-def test_copper_horn_retains_method_and_exterior(method):
-    from examples.dgtd_subgrid.horn.dgtd_horn import build_scene as horn
+def test_copper_wall_retains_method_and_exterior(method, tmp_path):
+    import gprMax as g
 
     hybrid = method.endswith("verlet")
-    scene = horn(hybrid=hybrid, integrator=method, copper=True, lts_levels=3)
-    region = scene.dgtd_region if hybrid else scene.dgtd_domain
+    bounds = dict(p1=(0.01,) * 3, p2=(0.05,) * 3)
+    region = g.SubGridDGTD(**bounds) if hybrid else g.DGTDDomain(**bounds)
+    region.add(g.SurfaceImpedance(id="copper", preset="copper", fit_frequency_range=(8e9, 12e9), fit_order=4))
+    geometry = tmp_path / "wall.geo"
+    geometry.write_text(
+        """SetFactory("OpenCASCADE");
+Box(1) = {0.01, 0.01, 0.01, 0.04, 0.04, 0.04};
+Sphere(2) = {0.03, 0.03, 0.03, 0.005};
+air() = BooleanDifference{ Volume{1}; Delete; }{ Volume{2}; Delete; };
+wall() = Surface In BoundingBox{0.02, 0.02, 0.02, 0.04, 0.04, 0.04};
+outer() = Boundary{ Volume{air()}; };
+outer() = Abs(outer());
+outer() -= wall();
+Physical Volume("free_space") = {air()};
+Physical Surface("outer") = {outer()};
+Physical Surface("pec") = {wall()};
+""",
+        encoding="utf-8",
+    )
+    region.add(g.GmshGeometry(geometry, boundaries={"outer": "yee" if hybrid else "pec", "pec": "copper"}))
+    region.add(g.DGTDMesh(max_frequency=12e9))
+    region.add(g.DGTDSolver(time_integrator=method, lts_levels=3))
     spec = region.make_spec()
     assert spec.time_integrator == method
     assert spec.lts_levels == 3

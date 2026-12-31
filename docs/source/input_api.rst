@@ -683,6 +683,9 @@ Plate
 -----
 .. autoclass:: gprMax.user_objects.cmds_geometry.plate.Plate
 
+For a :ref:`3D DGTD sheet gap <dgtd-args-sheet>`, give the plate a
+``tag`` and omit the material. Use the same tag as the terminal's ``gap``.
+
 Sphere
 ------
 .. autoclass:: gprMax.user_objects.cmds_geometry.sphere.Sphere
@@ -1205,7 +1208,7 @@ when refining the grid. The source and terminal output attributes
 ``GapVolumeGroup``, ``FeedArea`` (m²), ``FeedBounds`` (m) and
 ``FeedEdgeCount`` describe the discretised geometry. ``Position`` is
 its centroid and ``P1`` and ``P2`` are the centres of the two end faces.
-See :ref:`cst-dipole-comparison` for a box and cylinder example.
+See :ref:`dgtd-dipole-yee` for a cylindrical feed on a Yee grid.
 
 Voltage Source
 --------------
@@ -1573,6 +1576,14 @@ normally contain only the source or sources that it needs:
         waveform_id='pulse',
     ))
 
+Plane wave
+----------
+
+.. autofunction:: gprMax.user_objects.cmds_multiuse.PlaneWave
+
+See :doc:`DGTD_plane_wave` for source placement in a DGTD domain or
+subgrid and :ref:`dgtd-args-plane-wave` for the direction conventions.
+
 Plane Wave Angles
 -----------------
 .. autoclass:: gprMax.user_objects.cmds_multiuse.DiscretePlaneWaveAngles
@@ -1672,8 +1683,9 @@ and is not subject to this launch convention.
 Termination of the auxiliary 1D grid
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The auxiliary one-dimensional grid that drives each discrete plane wave ends in
-an absorbing layer. By default the layer is designed for the precision of the
+On a Yee grid the auxiliary one-dimensional grid that drives each discrete
+plane wave ends in an absorbing layer. These options apply only to FDTD.
+By default the layer is designed for the precision of the
 solver: it is ``sum(|m_i|) * N`` 1D cells long, with ``N = 160`` in double
 precision and ``N = 20`` in single precision, a polynomial grading of order
 ``p = 6`` and a target reflection of -320 dB. Its conductivity is normalised

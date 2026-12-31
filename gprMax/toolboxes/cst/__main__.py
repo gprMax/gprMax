@@ -1,4 +1,8 @@
-"""Read a CST project offline, run gprMax DGTD and publish a new CST copy."""
+"""Run DGTD on a saved CST project. Results go in a folder named after
+the project. For example, antenna.cst uses antenna/Result for CST data
+and antenna/DGTD for solver files. DGTD uses its own mesh,
+time window and stopping criteria. Existing results are never replaced.
+"""
 
 import argparse
 import json
@@ -7,18 +11,18 @@ from pathlib import Path
 
 from .project import read_project
 from .runner import run_project
-from .scene import transient_settings
+from .scene import DEFAULT_ROUND_TRIPS, _resolve_transient
 from .terminals import feed_report
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("project", type=Path)
-    action = parser.add_mutually_exclusive_group(required=True)
+    parser.add_argument("project", type=Path, help="Path to your existing .cst file")
+    action = parser.add_mutually_exclusive_group()
     action.add_argument(
-        "--inspect", action="store_true", help="Print the evaluated model in SI units"
+        "--inspect", action="store_true", help="Print the model and DGTD settings without running"
     )
-    action.add_argument("--output", type=Path, help="New, unused .cst project path")
+    action.add_argument("--output", type=Path, help="Write a separate project at an unused .cst path")
     parser.add_argument(
         "--modes-only",
         action="store_true",
@@ -26,11 +30,17 @@ def main(argv=None):
     )
     policy = parser.add_mutually_exclusive_group()
     policy.add_argument(
-        "--energy-db", type=float, default=-40, help="Residual energy threshold in dB"
+        "--energy-db", type=float, default=-40, help="Residual energy relative to its peak (default -40 dB)"
     )
     policy.add_argument("--no-convergence", action="store_true", help="Use the full time window")
-    parser.add_argument("--dft-tolerance", type=float, default=1e-3)
-    parser.add_argument("--consecutive", type=int, default=3)
+    parser.add_argument(
+        "--dft-tolerance", type=float, default=1e-3,
+        help="Maximum relative change in the complex DFT (default 0.001)",
+    )
+    parser.add_argument(
+        "--consecutive", type=int, default=3,
+        help="Successive checks that must meet both thresholds (default 3)",
+    )
     parser.add_argument("--pml-mm", type=float, default=20)
     parser.add_argument("--curvature-points", type=int, help="Target mesh edges per circle")
     parser.add_argument("--max-size-mm", type=float, help="Maximum tetrahedron size")
@@ -45,13 +55,20 @@ def main(argv=None):
     parser.add_argument(
         "--anchors-ghz", type=float, nargs="+", default=(), help="Extra modal anchors"
     )
-    parser.add_argument("--duration-ns", type=float, help="DGTD time limit in ns")
+    parser.add_argument(
+        "--duration-ns", type=float,
+        help="Override the automatic time limit in ns (the longer of 20 pulse widths and the round-trip estimate)",
+    )
+    parser.add_argument(
+        "--round-trips", type=int, default=DEFAULT_ROUND_TRIPS,
+        help="Number of round trips along the physical domain diagonal for the automatic limit (default %(default)s)",
+    )
     parser.add_argument(
         "--refinements",
         type=int,
         choices=(0, 1, 2),
         default=0,
-        help="Maximum number of automatic local mesh refinement passes",
+        help="Maximum number of automatic local mesh refinement passes (default 0)",
     )
     parser.add_argument(
         "--compare-refinements",
@@ -113,9 +130,12 @@ def main(argv=None):
         parser.error("Automatic mesh refinement requires a transient solve")
     if args.compare_refinements and not args.refinements:
         parser.error("--compare-refinements needs --refinements 1 or 2")
-    model = read_project(args.project)
-    duration, _ = transient_settings(
-        model, None if args.duration_ns is None else args.duration_ns * 1e-9
+    time_options = dict(
+        duration=None if args.duration_ns is None else args.duration_ns * 1e-9,
+        round_trips=args.round_trips,
+        energy_db=None if args.no_convergence else args.energy_db,
+        dft_tolerance=args.dft_tolerance,
+        consecutive=args.consecutive,
     )
 
     def dimensions(entries):
@@ -136,10 +156,20 @@ def main(argv=None):
         load_widths=dimensions(args.load_width_mm),
     )
     if args.inspect:
+        model = read_project(args.project)
+        duration, stopping, limits = _resolve_transient(model, **time_options, **feed_options)
         fields = asdict(model)
         del fields["settings"]
         fields["sweep_points"] = args.points if args.points is not None else model.sweep_points
         fields["time_limit_s"] = duration
+        fields["automatic_limits"] = limits
+        fields["dgtd"] = dict(
+            field_order=args.order,
+            refinements=args.refinements,
+            max_size_m=None if args.max_size_mm is None else args.max_size_mm * 1e-3,
+            pml_m=args.pml_mm * 1e-3,
+            convergence=asdict(stopping) if stopping and not args.modes_only else None,
+        )
         fields["feed_refinement"] = not args.fixed_feed_mesh
         fields["volume_feeds"] = feed_report(
             model, curvature_points=args.curvature_points, **feed_options
@@ -156,7 +186,6 @@ def main(argv=None):
     output = run_project(
         args.project,
         args.output,
-        duration=duration,
         gpu=args.gpu,
         modes_only=args.modes_only,
         source=args.source,
@@ -167,9 +196,7 @@ def main(argv=None):
         compare_refinements=args.compare_refinements,
         anchors=tuple(hz * 1e9 for hz in args.anchors_ghz),
         angular_step=args.angular_step,
-        energy_db=None if args.no_convergence else args.energy_db,
-        dft_tolerance=args.dft_tolerance,
-        consecutive=args.consecutive,
+        **time_options,
         pml=args.pml_mm * 1e-3,
         max_size=None if args.max_size_mm is None else args.max_size_mm * 1e-3,
         precision=args.precision,
@@ -177,6 +204,7 @@ def main(argv=None):
         feed_refinement=not args.fixed_feed_mesh,
         **feed_options,
     )
+    print(f"DGTD files in {output.with_suffix('') / 'DGTD'}")
     print(f"Open {output} in CST.")
 
 

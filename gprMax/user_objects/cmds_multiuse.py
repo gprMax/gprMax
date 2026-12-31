@@ -959,8 +959,8 @@ class NetworkTerminal(GridUserObject):
         polarisation: Electric field axis x, y or z. Inferred for an endpoint pair.
         network_id: Identifier of a preceding :class:`RationalNetwork`.
         id: Unique terminal and HDF5 port identifier.
-        gap: FDTD geometry tag or DGTD volume or sheet tag. Overrides both endpoints and requires
-            an explicit polarisation.
+        gap: FDTD volume tag, DGTD physical group or 3D DGTD Plate tag.
+            Overrides both endpoints and requires an explicit polarisation.
     """
 
     @property
@@ -1137,8 +1137,8 @@ class VoltageSource(GridUserObject):
             free-space design wavelength for its length.
         radius: 3D DGTD line radius in metres, or 'auto' (default). A named gap
             already defines the complete cross section.
-        gap: FDTD geometry tag or DGTD physical group or sheet tag. Overrides both endpoints and requires
-            an explicit polarisation.
+        gap: FDTD volume tag, DGTD physical group or 3D DGTD Plate tag.
+            Overrides both endpoints and requires an explicit polarisation.
         resistance: float required for internal resistance (Ohms) of
                         voltage source.
         waveform_id: string required for identifier of waveform used with source.
@@ -1855,8 +1855,8 @@ class TransmissionLine(GridUserObject):
             free-space design wavelength for its length.
         radius: 3D DGTD line radius in metres, or 'auto' (default). A named gap
             already defines the complete cross section.
-        gap: FDTD geometry tag or DGTD physical group or sheet tag. Overrides both endpoints and requires
-            an explicit polarisation.
+        gap: FDTD volume tag, DGTD physical group or 3D DGTD Plate tag.
+            Overrides both endpoints and requires an explicit polarisation.
         resistance: float required for internal resistance (Ohms) of
                         voltage source.
         waveform_id: string required for identifier of waveform used with source.
@@ -2890,6 +2890,39 @@ class DiscretePlaneWaveAxial(GridUserObject):
         )
 
         grid.discreteplanewaves.append(DPW)
+
+
+def PlaneWave(*, p1, p2, psi, waveform_id, theta=None, phi=None, axis=None, m_vec=None, **options):
+    """Illuminate the total-field box between corners ``p1`` and ``p2`` (metres).
+
+    Give one direction as polar and azimuthal angles ``theta`` and ``phi``
+    (degrees), a positive coordinate ``axis`` or an integer normal ``m_vec``.
+    The polarization angle ``psi`` is in degrees. The waveform identified by
+    ``waveform_id`` sets the incident electric field in V/m.
+
+    The returned command accepts the options of the corresponding
+    ``DiscretePlaneWaveAngles``, ``DiscretePlaneWaveAxial`` or
+    ``DiscretePlaneWaveVector`` source. The region determines the injection
+    method. DGTD evaluates the incident field on mesh faces or edges.
+    A Yee grid uses the discrete plane-wave source.
+    """
+    if (theta is None) != (phi is None):
+        raise ValueError("PlaneWave requires both theta and phi for angular incidence")
+    if sum(value is not None for value in (theta, axis, m_vec)) != 1:
+        raise ValueError("PlaneWave requires exactly one direction: (theta, phi), axis or m_vec")
+    options.update(p1=p1, p2=p2, psi=psi, waveform_id=waveform_id)
+    if axis is not None:
+        return DiscretePlaneWaveAxial(axis=axis, **options)
+    if m_vec is not None:
+        return DiscretePlaneWaveVector(m_vec=m_vec, **options)
+    return DiscretePlaneWaveAngles(theta=theta, phi=phi, **options)
+
+
+PlaneWave._allowed_kwargs = (
+    DiscretePlaneWaveAngles._allowed_kwargs
+    | DiscretePlaneWaveAxial._allowed_kwargs
+    | DiscretePlaneWaveVector._allowed_kwargs
+)
 
 
 class EigenmodeBand(GridUserObject):

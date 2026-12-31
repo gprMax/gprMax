@@ -243,11 +243,9 @@ a private host-optimised Linux or macOS source build with
 Analytical validation
 =====================
 
-The :ref:`cylindrical feed test <cst-feed-study>` checks the DGTD terminal
-impedance and local electric and magnetic fields against an analytical PEC
-cavity solution. The :doc:`CST comparisons <CST_validation>` independently
-check solver agreement and native result readback. The archive reader and
-export tests in ``tests/toolboxes/test_cst.py`` run without CST.
+The :ref:`DGTD sphere test <dgtd-sphere>` compares the calculated radar
+cross section with the Mie solution. See :doc:`DGTD_examples` for the
+model inputs and the saved angular cuts.
 
 The higher-resolution drivers in ``testing/validation`` compare normal-incidence
 plane-wave reflection, Hertzian-dipole fields and antenna metrics, and PEC or

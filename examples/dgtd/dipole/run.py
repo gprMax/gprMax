@@ -101,6 +101,11 @@ def extract(out, feed):
     freq = freq[freq <= mesh_limit]
     if freq.size == 0 or freq[-1] < 3e9:
         raise ValueError("Refine the mesh to cover the 2–3 GHz comparison band.")
+    write_spectrum(out, t, v, i, freq)
+
+
+def write_spectrum(out, t, v, i, freq):
+    """Save full-dipole impedance and reflection at a 50 ohm reference."""
     z = impedance(t, v, i, freq)
     s = (z - 50) / (z + 50)
     print("Input impedance at 2.5 GHz", z[np.searchsorted(freq, 2.5e9)])

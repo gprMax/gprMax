@@ -403,19 +403,10 @@ Run one of the test models with Metal acceleration:
 
     $ python -m gprMax examples/gpr/basic/cylinder_Ascan_2D.in -metal
 
-To run the standalone DGTD horn and the coupled sphere examples from
-a checkout, install the Metal extra. The standard installation includes Gmsh.
-
-.. code-block:: console
-
-    $ python -m pip install -e ".[metal]"
-    $ python -m examples.dgtd_subgrid.horn.dgtd_horn --metal --output horn_metal
-    $ python -m examples.dgtd_subgrid.dielectric_sphere.dgtd_sphere --metal --output sphere_metal
-
-In Python, use ``gprMax.run(..., metal=True)`` for a
-:ref:`standalone domain <dgtd-domain-metal>` or a
-:ref:`DGTD subgrid <dgtd-subgrid-metal>`. Add ``--hybrid`` to the horn
-command to embed the antenna in a Yee grid.
+For DGTD on Apple Silicon, install the Metal extra with
+``python -m pip install -e ".[metal]"`` and pass ``metal=True`` to
+``gprMax.run``. See the :ref:`standalone <dgtd-domain-metal>` and
+:ref:`coupled <dgtd-subgrid-metal>` precision options.
 
 .. note::
 

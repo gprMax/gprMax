@@ -63,7 +63,7 @@ network terminals support a named volume feed on a
 :ref:`voxelised Yee grid <fdtd-volume-terminal>` or a
 :ref:`conformal DGTD mesh <dgtd-terminal-geometry>`. The 3D DGTD
 solvers also support :ref:`finite-radius lines and rectangular sheet
-feeds <dgtd-lumped-examples>`.
+feeds <dgtd-terminal-geometry>`.
 
 An ``EigenmodePort`` launches or measures guided modes in 2D TM, 2D TE
 and 3D models. On a Yee grid, gprMax solves the finite-difference
@@ -573,7 +573,7 @@ and single precision on :ref:`Apple Metal <dgtd-subgrid-metal>`.
 On all three backends, standalone DGTD supports P1–P6 and a DGTD subgrid
 supports P1–P4. Standalone models also support :ref:`mixed field precision
 <dgtd-mixed-precision>`, using hybrid Metal/OpenMP on Apple Silicon.
-See :doc:`DGTD_subgrid` for setup and :doc:`DGTD_subgrid_theory` for the
+See :doc:`DGTD_subgrid` for setup and :ref:`dgtd-subgrid-theory` for the
 surface updates.
 
 Dispersive materials

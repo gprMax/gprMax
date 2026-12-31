@@ -38,7 +38,7 @@ def _run(path, drive, *, line=True, distributed=True, gpu=None, metal=None):
         patch.add(source(p1=(0.057, 0.058, inf), polarisation="z", waveform_id="line"))
     if tm:
         patch.add(
-            g.DiscretePlaneWaveAngles(
+            g.PlaneWave(
                 p1=(0.05, 0.05, inf),
                 p2=(0.07, 0.07, inf),
                 theta=90,

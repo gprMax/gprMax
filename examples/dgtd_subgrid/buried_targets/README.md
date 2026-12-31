@@ -62,5 +62,5 @@ was 0.00033%. The 5 mm FDTD, coupled and standalone P2 results differed
 from the reference by 18.32%, 2.74% and 1.02%, respectively. These
 numbers describe this shot and resolution.
 
-For one buried cylinder on a full triangular mesh, see the
-[standalone example](../../dgtd/buried_cylinder/).
+For a buried pipe on a full triangular mesh, see the
+[standalone example](../../dgtd/buried_pipe/).

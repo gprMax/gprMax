@@ -1,10 +1,10 @@
 """CST tetrahedral discrete face ports use the picked sheet, with SI dimensions."""
 
-from pathlib import Path
 
 import pytest
 
 from gprMax.toolboxes.cst.project import parse_project, source_channels
+from tests.toolboxes.test_cst import FACE_HISTORY
 
 
 def _parse(*entries):
@@ -22,8 +22,7 @@ def _parse(*entries):
 
 @pytest.fixture
 def dipole():
-    path = Path(__file__).resolve().parents[2] / "testing/other_codes/cst/dgtd/dipole_face.txt"
-    return path.read_text(encoding="utf-8")
+    return FACE_HISTORY
 
 
 def test_saved_face_history(dipole):
@@ -35,11 +34,11 @@ def test_saved_face_history(dipole):
     assert port.p2 == (0, 0, 0.002)
     assert port.resistance == 50
     assert port.face_axis == 0
-    assert port.face_width == pytest.approx(0.0017712276555)
+    assert port.face_width == pytest.approx(0.0015)
 
 
 def test_refined_cst_mesh_keeps_sheet_dimensions(dipole):
-    refined = _parse(dipole, 'Solid.SetMeshStepwidthTet "dipole:top", "1"')
+    refined = _parse(dipole, 'Solid.SetMeshStepwidthTet "contacts:top", "1"')
     assert refined.discrete == _parse(dipole).discrete
 
 
@@ -116,8 +115,8 @@ def test_reject_invalid_edges(dipole, other):
         (EDGE1, EDGE2),
         (EDGE1, EDGE2, EDGE1, PORT),
         (EDGE1, EDGE2, "Pick.ClearAllPicks", PORT),
-        (EDGE1, 'Pick.PickFaceFromId "dipole:top", "2"', EDGE2, PORT),
-        (EDGE1, 'Pick.PickEndpoint "dipole:top", "2"', EDGE2, PORT),
+        (EDGE1, 'Pick.PickFaceFromId "contacts:top", "2"', EDGE2, PORT),
+        (EDGE1, 'Pick.PickEndpoint "contacts:top", "2"', EDGE2, PORT),
         (EDGE1, EDGE2, PORT.replace('"True"', '"False"')),
         (EDGE1, EDGE2, PORT.replace('"1","2","0"', '"1","4","3"')),  # along the width
         (EDGE1, EDGE2, PORT.replace('"1","2","0"', '"2","2","0"')),

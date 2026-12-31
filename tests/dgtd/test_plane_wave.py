@@ -21,6 +21,55 @@ def source(kind=g.DiscretePlaneWaveVector, **options):
     return kind(p1=(0.25,) * 3, p2=(0.75,) * 3, psi=90, waveform_id="ramp", **options)
 
 
+@pytest.mark.parametrize("owner", [g.DGTDDomain, g.SubGridDGTD])
+@pytest.mark.parametrize("planar", [False, True])
+@pytest.mark.parametrize(
+    "command,direction",
+    [
+        (g.DiscretePlaneWaveAngles, dict(theta=90, phi=31.2345, material_id="free_space")),
+        (g.DiscretePlaneWaveAxial, dict(axis="x")),
+        (g.DiscretePlaneWaveVector, dict(m_vec=(-1, 2, 0))),
+    ],
+)
+def test_plane_wave_names_share_dgtd_injection(owner, planar, command, direction):
+    def point(x):
+        return x, x, np.inf if planar else x
+
+    params = dict(p1=point(0.25), p2=point(0.75), psi=90, waveform_id="ramp", start=0, stop=1)
+    wave = g.PlaneWave(**params, **direction)
+    original = command(**params, **direction)
+    assert type(wave) is command
+    assert wave.kwargs == original.kwargs
+    np.testing.assert_array_equal(wave_axes(wave), wave_axes(original))
+
+    def surfaces(obj):
+        region = owner((0, 0, 0), point(1))
+        region.add(g.DGTDMesh(max_frequency=1))
+        region.add(obj)
+        return region.make_spec().solid_cad["planes"]
+
+    faces = surfaces(wave)
+    assert len(faces) == (4 if planar else 6)
+    assert faces == surfaces(original)
+
+
+@pytest.mark.parametrize(
+    "direction",
+    [{}, dict(theta=0), dict(phi=0), dict(axis="y", m_vec=(1, 0, 0)), dict(axis="x", theta=90, phi=0)],
+)
+def test_plane_wave_requires_one_complete_direction(direction):
+    with pytest.raises(ValueError, match="PlaneWave requires"):
+        source(g.PlaneWave, **direction)
+
+
+def test_plane_wave_forwards_only_options_for_the_selected_direction():
+    options = dict(theta=0, phi=0, max_angle_diff=0.01, precompute=True)
+    wave = source(g.PlaneWave, **options)
+    assert wave.kwargs == source(g.DiscretePlaneWaveAngles, **options).kwargs
+    with pytest.raises(TypeError, match="material_id"):
+        source(g.PlaneWave, axis="x", material_id="free_space")
+
+
 def test_physical_wavevector_and_fdtd_polarization():
     k, e = wave_axes(source(g.DiscretePlaneWaveAxial, axis="x"))
     np.testing.assert_allclose(k, [1, 0, 0], atol=1e-15)

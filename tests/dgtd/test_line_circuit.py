@@ -11,8 +11,10 @@ import pytest
 from scipy.constants import epsilon_0, mu_0
 
 import gprMax as g
+from gprMax.dgtd.convergence import terminal_spectrum
 from gprMax.dgtd.line_circuit import Correction, SheetFlux
 from gprMax.dgtd.native_networks import NetworkGap
+from gprMax.dgtd.native_ports import _Lumped
 from gprMax.network_ports import RationalNetworkModel
 
 
@@ -78,6 +80,60 @@ def test_radius_validation(kind):
         kind(**options, gap="gap", polarisation="x", radius=0.001)
 
 
+@pytest.mark.unit
+def test_plate_gap_reuses_geometry(tmp_path):
+    a, b = (0.1, 0.5, 0.2), (0.9, 0.5, 0.8)
+    plate = g.Plate(p1=b, p2=a, tag="feed")
+    line = g.TransmissionLine(gap="feed", polarisation="z", resistance=50, waveform_id="w")
+    region = g.DGTDDomain((1,) * 3, mesh=g.DGTDMesh(max_frequency=1e9))
+    spec = region.make_spec([line], scene_geometry=[plate])
+    assert spec.solid_cad["planes"] == [(a, b)]
+    assert not spec.solid_cad["solids"] and not spec.terminal_columns
+    assert spec.terminal_sheets == {"feed": (a, b)}
+    assert "feed" not in spec.materials
+
+    # A region-level current sheet does not change the scene's material order.
+    region.add(plate)
+    medium = g.Box(p1=(0.05,) * 3, p2=(0.95,) * 3, material_id="glass")
+    spec = region.make_spec([line], scene_geometry=[medium])
+    assert spec.solid_cad["planes"] == [(a, b)]
+    assert [p["material_id"] for _, p in spec.solid_cad["solids"]] == ["glass"]
+
+    # An imported mesh already has its triangles. Only the bounds are needed.
+    imported = g.DGTDDomain()
+    mesh = tmp_path / "feed.msh"
+    mesh.touch()
+    imported.add(g.GmshGeometry(mesh))
+    imported.add(plate)
+    imported.add(line)
+    spec = imported.make_spec()
+    assert spec.solid_cad is None
+    assert spec.terminal_sheets == {"feed": (a, b)}
+
+
+@pytest.mark.unit
+def test_plate_gap_rejects_ambiguous_geometry():
+    region = g.DGTDDomain((1,) * 3)
+    a, b = (0.1, 0.5, 0.2), (0.9, 0.5, 0.8)
+    with pytest.raises(ValueError, match="wall"):
+        region.add(g.Plate(p1=a, p2=b, tag="feed", material_id="pec"))
+    region.add(g.Plate(p1=a, p2=b, tag="feed"))
+    region.add(g.Box(p1=(0.1,) * 3, p2=(0.9,) * 3, material_id="free_space", tag="feed"))
+    with pytest.raises(ValueError, match="conflicts with a volume group"):
+        region.make_spec()
+
+
+@pytest.mark.unit
+def test_tagged_plate_requires_3d_dgtd():
+    plate = g.Plate(p1=(0.1, 0.5, 0.2), p2=(0.9, 0.5, 0.8), tag="feed")
+    with pytest.raises(ValueError, match="3D DGTD"):
+        plate.declared_geometry_tags()
+    planar = g.DGTDDomain((1, 1, np.inf))
+    planar.add(plate)
+    with pytest.raises(ValueError, match="3D DGTD"):
+        planar.make_spec()
+
+
 def _terminal_run(tmp_path, coupled, kind, gpu=None, *, sheet=False):
     scene = g.Scene()
     scene.add(g.OMPThreads(2))
@@ -112,8 +168,8 @@ def _terminal_run(tmp_path, coupled, kind, gpu=None, *, sheet=False):
     region.add(g.Waveform(id="w", amp=1, freq=2.5e9, wave_type="sine"))
     if sheet:
         region.add(
-            g.DGTDSheetGap(
-                (x - 0.001, x, x - 0.001), (x + 0.001, x, x + 0.001), "sheet"
+            g.Plate(
+                p1=(x - 0.001, x, x - 0.001), p2=(x + 0.001, x, x + 0.001), tag="sheet"
             )
         )
         ends = dict(gap="sheet", polarisation="z")
@@ -138,17 +194,21 @@ def _terminal_run(tmp_path, coupled, kind, gpu=None, *, sheet=False):
     scene.add(region)
     frequencies = np.array([1e9, 2.5e9])
     checkpoints = []
-    original = NetworkGap.write
+    # Central-flux sheets need no series correction for a voltage source or line.
+    direct = sheet and coupled and kind != "network"
+    writer = _Lumped if direct else NetworkGap
+    spectrum = terminal_spectrum if direct else NetworkGap.spectrum
+    original = writer.write
 
     def capture(port, h5, times):
         # Compare two convergence intervals, including the second interval's time origin.
         mid = len(times) // 2
         for a, b in ((0, mid), (mid, len(times))):
-            checkpoints.append(port.spectrum(frequencies, port.dt, a, b))
+            checkpoints.append(spectrum(port, frequencies, port.dt, a, b))
         original(port, h5, times)
 
     with (
-        patch.object(NetworkGap, "write", capture),
+        patch.object(writer, "write", capture),
         nullcontext()
         if sheet
         else pytest.warns(
@@ -204,8 +264,9 @@ def test_line_output_at_physical_terminal(tmp_path, coupled, kind):
 @pytest.mark.gpu
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
-@pytest.mark.parametrize("coupled,sheet", [(False, False), (True, False), (False, True)])
-@pytest.mark.parametrize("kind", ["tl", "network"])
+@pytest.mark.parametrize("coupled", [False, True])
+@pytest.mark.parametrize("sheet", [False, True])
+@pytest.mark.parametrize("kind", ["tl", "voltage", "network"])
 def test_cuda_terminal_output(tmp_path, coupled, kind, sheet, gpu_device):
     expected = _terminal_run(tmp_path, coupled, kind, sheet=sheet)
     actual = _terminal_run(tmp_path, coupled, kind, gpu=gpu_device, sheet=sheet)
@@ -215,9 +276,8 @@ def test_cuda_terminal_output(tmp_path, coupled, kind, sheet, gpu_device):
 
 @pytest.mark.integration
 @pytest.mark.skipif(find_spec("gmsh") is None, reason="requires Gmsh")
-@pytest.mark.parametrize(
-    "coupled,kind", [(False, "tl"), (False, "network"), (True, "network")]
-)
+@pytest.mark.parametrize("coupled", [False, True])
+@pytest.mark.parametrize("kind", ["tl", "voltage", "network"])
 def test_sheet_output_at_physical_terminal(tmp_path, coupled, kind):
     _terminal_run(tmp_path, coupled, kind, sheet=True)
 

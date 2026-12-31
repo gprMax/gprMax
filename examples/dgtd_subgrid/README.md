@@ -19,12 +19,7 @@ Compare with the [standalone calculation](../dgtd/buried_pipe/).
 |---|---|
 | [Two buried targets](buried_targets/) | Compare the echo error and CPU cost of three grids. |
 | [Buried pipe](buried_pipe/) | Follow the reflected pulse across the interface. |
-| [Dielectric sphere](dielectric_sphere/) | Measure the fields inside and beyond the target. |
 | [PEC sphere](pec_sphere/) | Read radar cross section on the host grid. |
-| [Pyramidal horn](horn/) | Check a CAD mesh and excite its guide. |
-| [Air and soil](layers/) | Send a pulse across a material boundary. |
-| [Moving transmitter](scan/) | Select an interface profile for a scan. |
-| [Two subgrids](multiple_subgrids/) | Follow a pulse through separate DGTD regions. |
 
 Keep the neighbouring [standalone cases](../dgtd/) and `rcs/` directory
 with this folder. They supply shared helpers and the analytical reference.
