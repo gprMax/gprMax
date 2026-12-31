@@ -1407,7 +1407,7 @@ Allows you to add rough surfaces to a ``#fractal_box`` in the model. A fractal d
 * ``str1`` is an identifier for the ``#fractal_box`` that the rough surface should be applied to.
 * ``i1`` is an optional parameter which controls the seeding of the random number generator used to create the fractals. By default (if you don't specify this parameter) the random number generator will be seeded by trying to read data from ``/dev/urandom`` (or the Windows analogue) if available or from the clock otherwise.
 
-Up to six ``#add_rough_surface commands`` can be given for any ``#fractal_box`` corresponding to the six surfaces.
+Up to six ``#add_rough_surface commands`` can be given for any ``#fractal_box`` corresponding to the six surfaces. Where two rough surfaces meet at an edge of the box, a cell is filled only if it is inside both of them, so the order of the commands does not matter.
 
 The surface must discretise to at least 2 cells in size in at least one of its two in-plane directions. A footprint that is a single cell in both directions (including one that only rounds down to it, e.g. 1.4 x 1.4 cells) cannot express any roughness variation and is rejected with an error; a 1-cell-wide strip (e.g. 1 x N cells) still varies along its long direction and is accepted.
 

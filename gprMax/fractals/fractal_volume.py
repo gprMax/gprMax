@@ -339,6 +339,29 @@ class FractalVolume:
         maskzf = (self.originalzf - self.originalzs) + maskzs
         self.mask[maskxs:maskxf, maskys:maskyf, maskzs:maskzf] = 1
 
+    def keep_other_faces(self, previous: npt.NDArray[np.int8]):
+        """Combine a rough surface just written to the mask with earlier faces.
+
+        Each face is written on its own, as if the rest of the box were solid.
+        Where two faces meet, a cell belongs to the box only if it is inside
+        both surfaces, so cells an earlier face removed stay removed, and its
+        water or grass is not turned back into box material. Outside the
+        original box a face only adds its own peaks, which are left alone.
+
+        Args:
+            previous: copy of the mask from before the surface was written.
+        """
+
+        box = tuple(
+            slice(first - start, last - start)
+            for first, last, start in zip(self.original_start, self.original_stop, self.start)
+        )
+        mask = self.mask[box]
+        previous = previous[box]
+        mask[previous == 0] = 0
+        refilled = (mask == 1) & (previous > 1)
+        mask[refilled] = previous[refilled]
+
 
 class MPIFractalVolume(FractalVolume):
     def __init__(

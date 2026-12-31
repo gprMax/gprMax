@@ -31,6 +31,13 @@ Rough surfaces
   were both one cell short, so opposite faces were not mirror images. Models
   with roughness on a minus face change by one cell along the face normal,
   including models that set a seed. The plus faces are unchanged.
+* Rough surfaces on two or more faces of the same fractal box now combine
+  correctly where the faces meet. Previously each face filled in what an
+  earlier face had removed near their shared edge, and replaced its surface
+  water with the box material, so the geometry depended on the order of the
+  commands. Models with rough surfaces on adjacent faces, or on opposite faces
+  whose ranges overlap, change near those edges, including models that set a
+  seed. Boxes with one rough face are unchanged.
 
 Execution
 ---------
