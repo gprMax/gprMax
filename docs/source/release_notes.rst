@@ -74,6 +74,18 @@ Eigenmode ports
   a physical wall, so a closed guide reduced by symmetry is classified like the
   full guide instead of reporting insufficient exterior geometry.
 
+Transmission lines
+------------------
+
+* ``#transmission_line`` start and stop times now bound only the excitation
+  waveform. The line is present and coupled for the whole simulation, so it
+  can receive external fields before its start time and keeps advancing after
+  its stop time, where waves already on the line continue to propagate and
+  the line continues to load its antenna. Previously it was inactive before
+  the start and froze at the stop, leaving the recorded total voltage and
+  current flat and the post-stop S11, input impedance and admittance wrong.
+  A zero-amplitude waveform gives a passive receiving line.
+
 Geometry import
 ---------------
 

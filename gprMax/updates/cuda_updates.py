@@ -475,7 +475,7 @@ class CUDAUpdates(Updates[CUDAGrid]):
         substitutions = dict(self.subs_func)
         substitutions.update(
             {
-                "NY_TLINFO": 10,
+                "NY_TLINFO": 8,
                 "NY_TLWAVES": self.grid.iterations + 1,
                 "NY_TLOUTPUTS": self.grid.iterations + 1,
             }
