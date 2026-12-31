@@ -8,8 +8,6 @@ import h5py
 import numpy as np
 import pytest
 
-from tests.ports.test_mpi_voltage_boundary_integration import _mpi_launcher, _run
-
 
 def _simulate(output, distributed):
     import gprMax as g
@@ -59,14 +57,16 @@ def _simulate(output, distributed):
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(
-    _mpi_launcher() is None or importlib.util.find_spec("mpi4py") is None,
-    reason="requires mpi4py and an MPI launcher",
-)
 def test_volume_ports_on_noncoordinator_rank(tmp_path):
+    # The workers execute this file outside the checkout, without the tests package.
+    from tests.ports.test_mpi_voltage_boundary_integration import _mpi_launcher, _run
+
+    launcher = _mpi_launcher()
+    if launcher is None or importlib.util.find_spec("mpi4py") is None:
+        pytest.skip("requires mpi4py and an MPI launcher")
     script = str(Path(__file__).resolve())
     _run((sys.executable, script, "serial"), tmp_path)
-    _run((_mpi_launcher(), "-n", "2", sys.executable, script, "distributed"), tmp_path)
+    _run((launcher, "-n", "2", sys.executable, script, "distributed"), tmp_path)
     with h5py.File(tmp_path / "serial.h5") as serial, h5py.File(tmp_path / "distributed.h5") as mpi:
         assert {"hard", "resistor", "n"} <= serial["ports"].keys()
         assert "tl1" in serial["tls"]
