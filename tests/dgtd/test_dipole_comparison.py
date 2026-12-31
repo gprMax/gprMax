@@ -21,6 +21,21 @@ def test_cst_dipole_sweep():
 
 
 @pytest.mark.unit
+def test_cst_dipole_mesh_history():
+    history = np.genfromtxt(RESULTS / "cst_mesh.csv", delimiter=",", names=True)
+    np.testing.assert_array_equal(history["pass"], np.arange(1, 8))
+    np.testing.assert_array_equal(history["tetrahedra"][[0, -1]], [527, 4206])
+    np.testing.assert_allclose(history["frequency_hz"], 3e9)
+    z = history["R_ohm"] + 1j * history["X_ohm"]
+    s = history["S_real"] + 1j * history["S_imag"]
+    np.testing.assert_allclose(z, 50 * (1 + s) / (1 - s))
+    f, sweep, _ = load(RESULTS / "cst.csv")
+    assert z[-1] == pytest.approx(sweep[f == 3].item())
+    assert z[-1].imag - z[-2].imag == pytest.approx(7.49, abs=0.005)
+    assert abs(s[-1] - s[-2]) == pytest.approx(0.0194, abs=0.00005)
+
+
+@pytest.mark.unit
 def test_dipole_feeds_at_comsol_frequencies():
     f, z, s = load(RESULTS / "comsol_1.csv")
     np.testing.assert_array_equal(f, np.linspace(2, 3, 9))

@@ -27,15 +27,28 @@ frequencies automatically over the same band. All five spectra
 refer to the full antenna at 50 Ω.
 
 .. figure:: ../../examples/dgtd/dipole/dipole.png
-   :alt: At 2.5 GHz the CST line port gives 52.00 ohms of reactance and both DGTD feeds give 3.54 ohms.
+   :alt: Input resistance, reactance and reflection from 2 to 3 GHz for five dipole models.
    :align: center
 
-   Resistance, reactance and reflection for the five runs. The red
-   curve shows the :download:`CST sweep <../../examples/dgtd/dipole/results/cst.csv>`.
-   The red dots mark the six frequencies that CST solved directly.
+   Markers show the nine frequencies common to DGTD, FDTD and
+   COMSOL and the six direct solutions in the
+   :download:`CST sweep <../../examples/dgtd/dipole/results/cst.csv>`.
 
-At 2.5 GHz, the two-point CST port gives :math:`55.02+j52.00\,\Omega`.
-The largest difference from the DGTD line port is in the reactance.
+**Why the line port matters.** The magnetic field around an ideal line
+current grows as :math:`1/r` near the axis. If the mesh sets the effective
+radius, refinement can change the inductance and hence the input
+reactance. DGTD uses :ref:`singularity subtraction <dgtd-line-theory>`
+for this feed. It projects a smooth current onto the mesh. A local
+circuit then corrects for the difference in self-impedance between
+the 0.5 mm feed and the smooth current distribution.
+
+At 2.5 GHz, both DGTD feeds give 3.54 Ω of reactance. The FDTD and
+COMSOL cylinders give 1.81 Ω and 1.30 Ω, respectively. The CST
+two-point line port gives :math:`55.02+j52.00\,\Omega`. For this port,
+the tetrahedral solver reports that the specified radius has no effect.
+The :ref:`mesh history <dgtd-dipole-cst-mesh>` shows how the reactance
+changed with refinement at 3 GHz.
+
 The table below compares the three time-domain runs with COMSOL at
 the nine frequencies they share.
 
@@ -220,6 +233,17 @@ refined solution and 0.00551 in complex :math:`S_{11}`. The mesh check
 does not bound the absolute error. The open boundaries also differ.
 COMSOL uses a second-order scattering boundary at a radius of 90 mm,
 whereas DGTD uses a rectangular PML.
+
+.. _dgtd-dipole-cst-mesh:
+
+**CST.** The solver adapted the mesh at 3 GHz. Over
+:download:`seven passes <../../examples/dgtd/dipole/results/cst_mesh.csv>`,
+the mesh grew from 527 to 4,206 tetrahedra and the reactance rose from
+63.75 to 114.80 Ω. On the last pass, :math:`|\Delta S_{11}|=0.0194`
+met the solver's stopping criterion. Resistance changed by only 0.09 Ω,
+while reactance rose by 7.49 Ω, from 107.31 to 114.80 Ω. At 2.5 GHz
+the solver used only the final mesh. These data cannot establish
+convergence at 2.5 GHz or identify how CST treats the line singularity.
 
 .. _dgtd-dipole-yee:
 

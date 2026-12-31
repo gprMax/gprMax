@@ -18,25 +18,38 @@ Matplotlib installed. It reads the saved spectra without running a solver.
 python -m examples.dgtd.dipole.plot --output comparison.png
 ```
 
-![Resistance, reactance and reflection for the CST line port, both DGTD feeds and the FDTD and COMSOL cylinders](dipole.png)
+![Input resistance, reactance and reflection from 2 to 3 GHz for the five dipole models](dipole.png)
+
+Markers on the DGTD and FDTD curves show the nine frequencies sampled
+by COMSOL. Markers on the CST sweep show the six frequencies that CST
+solved directly.
 
 | Solver and feed | Input impedance at 2.5 GHz | Reflection at 2.5 GHz |
 | --- | ---: | ---: |
-| CST [two-point port](results/cst.csv) | 55.019 + j51.998 Ω | −7.02 dB |
 | DGTD [regularized line](results/line.csv) | 61.827 + j3.539 Ω | −19.15 dB |
 | DGTD [fitted cylinder](results/volume.csv) | 61.673 + j3.539 Ω | −19.24 dB |
 | Yee FDTD [voxelized cylinder](results/fdtd.csv) | 61.417 + j1.806 Ω | −19.68 dB |
 | COMSOL [fitted cylinder](results/comsol_1.csv) | 63.693 + j1.303 Ω | −18.35 dB |
+| CST [two-point line port](results/cst.csv) | 55.019 + j51.998 Ω | −7.02 dB |
 
-The largest difference at 2.5 GHz is in the reactance. CST gives
-52.00 Ω, compared with 3.54 Ω for both DGTD feeds. The red dots mark
-the six frequencies that CST solved directly, including 2.5 GHz.
-The red curve shows the automatic broadband sweep.
+### Why the line port matters
 
-The two DGTD curves nearly coincide. Across all 41 DGTD samples in the
-band, the largest relative impedance difference is **0.34%** with the
-cylinder as the reference. The largest absolute difference in complex
-S11 is **0.00193**.
+The magnetic field around an ideal line current grows as 1/r near
+the axis. If the mesh sets the effective radius, refining it can change
+the inductance and hence the input reactance.
+
+DGTD uses singularity subtraction for the line feed. It projects a
+smooth current onto the mesh and adds a local circuit correction for
+the difference in self-impedance between the 0.5 mm feed and the smooth
+distribution. Across 41 frequencies, the DGTD line and fitted cylinder
+differ by at most **0.34%** in impedance relative to the cylinder and
+**0.00193** in complex S11.
+
+At 2.5 GHz, both DGTD feeds give 3.54 Ω of reactance, compared with
+1.81 Ω for FDTD, 1.30 Ω for COMSOL and 52.00 Ω for CST. The CST
+tetrahedral solver reports that the specified radius has no effect
+on this two-point line port. The results alone cannot tell us whether
+CST applies a similar singularity correction.
 
 ## Run the two DGTD models
 
@@ -100,10 +113,15 @@ python -m examples.dgtd.dipole.plot --cst cst_run/cst.csv
 
 The 50 Ω discrete port runs from (0, 0, −2) to (0, 0, 2) mm. CST
 uses its tetrahedral frequency-domain solver with automatic mesh
-refinement and frequency sampling from 2 to 3 GHz. The saved run took
-seven mesh passes at 3 GHz and ended with 4,206 tetrahedra. The
-`solved` column marks the six direct samples among the 1,001 points
-on the exported curve.
+refinement and frequency sampling from 2 to 3 GHz. The `solved` column
+marks the six direct samples among the 1,001 points on the exported curve.
+
+CST adapted the mesh at **3 GHz**. Over [seven passes](results/cst_mesh.csv)
+the mesh grew from 527 to 4,206 tetrahedra and the reactance rose from
+63.75 to 114.80 Ω. The last pass met CST's S-parameter stopping criterion
+with a change of 0.0194 in complex S11. Reactance still rose by 7.49 Ω,
+from 107.31 to 114.80 Ω. The sweep gives only one mesh result at 2.5 GHz,
+so it cannot establish convergence there.
 
 ## Run the COMSOL frequency sweep
 

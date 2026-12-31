@@ -64,7 +64,7 @@ def table(ax, spectra, styles):
     ax.set_xlim(0, 1)
     ax.set_ylim(0, 1)
     ax.set_title("Port response at 2.5 GHz", loc="left", fontsize=12, pad=8)
-    xcols = [0.025, 0.595, 0.765, 0.978]
+    xcols = [0.045, 0.595, 0.765, 0.978]
     for col, label in enumerate(["Solver and feed", "R (Ω)", "X (Ω)", "|S₁₁| (dB)"]):
         ax.text(
             xcols[col],
@@ -75,17 +75,15 @@ def table(ax, spectra, styles):
             fontweight="bold",
             ha="right" if col else "left",
         )
-    for i, (key, (name, col, *_)) in enumerate(styles.items()):
+    for i, (key, (name, col, _, marker)) in enumerate(styles.items()):
         freq, imp, refl = spectra[key]
         centre = np.flatnonzero(freq == 2.5)
         if centre.size != 1:
             raise ValueError(f"Missing 2.5 GHz sample for {name}")
         j = centre[0]
         y = 0.817 - i * 0.16
-        if i == 0:
-            ax.axhspan(y - 0.145, y, color="#fff1f3")
         ax.axhline(y, color="#dce5eb", lw=0.8)
-        ax.plot([0.006, 0.006], [y - 0.107, y - 0.04], color=col, lw=3, solid_capstyle="round")
+        ax.plot(0.016, y - 0.077, color=col, marker=marker, **MARKER_STYLE)
         for k, value in enumerate(
             [
                 name,
@@ -101,21 +99,20 @@ def table(ax, spectra, styles):
                 ha="right" if k else "left",
                 va="center",
                 fontsize=10.8,
-                color=RED if not i else INK,
-                weight="bold" if not i else "normal",
+                color=INK,
             )
     ax.axhline(0.025, color="#dce5eb", lw=0.8)
 
 
 INK = "#112C40"
 MUTED = "#415a70"
-RED = "#C72F4B"
+MARKER_STYLE = {"markersize": 5.8, "markeredgewidth": 1.4, "markerfacecolor": "none"}
 STYLES = {
-    "CST": ("CST · two-point port", RED, "-", 2.35, 6),
-    "line": ("DGTD · line", "#155DB0", (0, (5, 3)), 2.25, 4),
-    "volume": ("DGTD · cylinder", "#E08B12", "-", 2.7, 3),
-    "fdtd": ("FDTD · cylinder", "#78449D", (0, (1, 1.6)), 2.25, 5),
-    "comsol": ("COMSOL · cylinder", "#08795F", "none", 1.8, 7),
+    "line": ("DGTD · regularized line", "#1666A7", (0, (4, 2.5)), "o"),
+    "volume": ("DGTD · cylinder", "#BC690B", "-", "s"),
+    "fdtd": ("FDTD · cylinder", "#79519F", (0, (1, 1.6)), "^"),
+    "comsol": ("COMSOL · cylinder", "#087862", "none", "D"),
+    "CST": ("CST · two-point line port", "#975463", "-", "v"),
 }
 
 
@@ -132,80 +129,48 @@ STYLES = {
     }
 )
 def draw(spectra, samples, output):
-    fig, axs = plt.subplots(2, 2, figsize=(12.8, 8.7))
-    fig.subplots_adjust(
-        left=0.075, right=0.966, bottom=0.157, top=0.793, wspace=0.198, hspace=0.472
-    )
-    fig.text(0.047, 0.936, "50 mm PEC dipole", fontsize=22, fontweight="bold")
+    fig, axs = plt.subplots(2, 2, figsize=(12.8, 8.15))
+    fig.subplots_adjust(left=0.073, right=0.967, bottom=0.09, top=0.78, wspace=0.20, hspace=0.48)
+    fig.text(0.5, 0.935, "50 mm PEC dipole", ha="center", fontsize=22, fontweight="bold")
     fig.text(
-        0.048,
-        0.896,
+        0.5,
+        0.891,
         "Two 23 mm rods   ·   4 × 4 mm cross section   ·   4 mm vacuum gap   ·   50 Ω reference",
+        ha="center",
         fontsize=11,
         color=MUTED,
     )
-    fig.text(
-        0.965,
-        0.942,
-        "CST frequency-domain sweep",
-        ha="right",
-        fontsize=12,
-        fontweight="bold",
-        color=RED,
-    )
-    fig.text(
-        0.965,
-        0.898,
-        "2–3 GHz   /   adaptive tetrahedral mesh",
-        ha="right",
-        fontsize=10,
-        color=MUTED,
-    )
     axes = list(axs.flat)[:3]
+    common = spectra["comsol"][0]
     keys = []
-    for key, (name, col, ls, lw, order) in STYLES.items():
+    for key, (name, col, ls, marker) in STYLES.items():
         freq, imp, refl = spectra[key]
+        marked = samples if key == "CST" else np.isin(freq, common)
         db = 20 * np.log10(abs(refl))
         for ax, y in zip(axes, (imp.real, imp.imag, db)):
+            # Draw solid lines beneath the broken lines so that both feeds remain visible.
+            ax.plot(freq, y, color=col, ls=ls, lw=1.9, zorder=2 if ls == "-" else 3)
             ax.plot(
-                freq,
-                y,
+                freq[marked],
+                y[marked],
                 color=col,
-                ls=ls,
-                lw=lw,
-                zorder=order,
-                marker="o" if key == "comsol" else None,
-                ms=6.7,
-                mfc="none",
-                mew=1.6,
+                ls="none",
+                marker=marker,
+                zorder=4,
+                **MARKER_STYLE,
             )
-            if key == "CST":
-                ax.plot(
-                    freq[samples], y[samples], "o", ms=6.6, mec="white", mew=1.0, mfc=col, zorder=8
-                )
         keys.append(
-            Line2D(
-                [],
-                [],
-                lw=lw,
-                ls=ls,
-                color=col,
-                marker="o" if key in ("CST", "comsol") else None,
-                ms=6.2,
-                mew=1.5,
-                mfc="none" if key == "comsol" else col,
-                label=name,
-            )
+            Line2D([], [], lw=1.9, ls=ls, color=col, marker=marker, label=name, **MARKER_STYLE)
         )
     fig.legend(
         handles=keys,
         loc="center",
-        bbox_to_anchor=(0.511, 0.852),
+        bbox_to_anchor=(0.5, 0.845),
         ncol=5,
         frameon=False,
         fontsize=10.7,
-        handlelength=2.25,
-        columnspacing=1.7,
+        handlelength=2.7,
+        columnspacing=1.35,
     )
     for i, (ax, title, limits, ticks) in enumerate(
         zip(
@@ -229,25 +194,6 @@ def draw(spectra, samples, output):
             ax.axhline(0, color="#9aafbf", lw=1.05)
         ax.set_xlabel("Frequency (GHz)", labelpad=5)
     table(axs[1, 1], spectra, STYLES)
-    fig.add_artist(
-        Line2D([0.048, 0.965], [0.079, 0.079], color="#cddbe4", lw=0.9, transform=fig.transFigure)
-    )
-    count = "six" if len(samples) == 6 else str(len(samples))
-    fig.text(
-        0.048,
-        0.047,
-        f"Red dots mark the {count} frequencies solved by CST. The red curve is its adaptive sweep.",
-        fontsize=10,
-        color=MUTED,
-    )
-    fig.text(
-        0.048,
-        0.019,
-        "CST uses a line port defined by two points.",
-        fontsize=10,
-        color=RED,
-        weight="bold",
-    )
     fig.savefig(output, dpi=145)
     plt.close(fig)
 
