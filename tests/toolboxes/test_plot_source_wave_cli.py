@@ -155,6 +155,44 @@ class TestMainSuccess:
         assert saved.exists()
         assert saved.stat().st_size > 0
 
+    @pytest.mark.parametrize("fmt", ["pdf", "svg"])
+    def test_format_and_dpi_flags_save_requested_format(self, tmp_path, fmt):
+        target_dir = tmp_path / "formatted"
+        try:
+            main(
+                [
+                    "gaussian",
+                    "1",
+                    "1e9",
+                    "6e-9",
+                    "1.926e-12",
+                    "-o",
+                    f"{target_dir}/",
+                    "--format",
+                    fmt,
+                    "--dpi",
+                    "300",
+                ]
+            )
+        finally:
+            plt.close("all")
+        saved = target_dir / f"gaussian.{fmt}"
+        assert saved.exists()
+        assert saved.stat().st_size > 0
+
+    def test_output_extension_infers_vector_format(self, tmp_path):
+        target = tmp_path / "wave.pdf"
+        try:
+            main(["gaussian", "1", "1e9", "6e-9", "1.926e-12", "-o", str(target)])
+        finally:
+            plt.close("all")
+        assert target.exists()
+        assert target.read_bytes().startswith(b"%PDF")
+
+    def test_non_positive_dpi_rejected(self, tmp_path):
+        with pytest.raises(ValueError, match="Plot DPI must be a positive integer"):
+            main(["gaussian", "1", "1e9", "6e-9", "1.926e-12", "-o", str(tmp_path), "--dpi", "0"])
+
 
 class TestCheckTimewindow:
     @pytest.mark.parametrize("dt", [0, -1e-12])
