@@ -575,4 +575,130 @@ class TestGeometryHashErrorLogging:
         assert "requires at least seven parameters" in record.message
 
 
+class TestGeometryNumericValidation:
+    @pytest.mark.parametrize(
+        ("commands", "match"),
+        [
+            (["#geometry_objects_read: bad 0 0 geo.h5 mat.json"], r"parameter x1 \('bad'\)"),
+            (["#edge: 0 bad 0 1 1 1 pec"], r"parameter y1 \('bad'\)"),
+            (["#magnetic_edge: 0 0 bad 1 1 1 pmc"], r"parameter z1 \('bad'\)"),
+            (["#thin_wire: 0 0 0 1 1 1 bad"], r"parameter radius \('bad'\)"),
+            (["#plate: 0 0 0 1 bad 1 pec"], r"parameter y2 \('bad'\)"),
+            (["#triangle: 0 0 0 1 0 0 0 1 0 bad pec"], r"parameter thickness \('bad'\)"),
+            (["#box: abc 0 0 1 1 1 free_space"], r"parameter x1 \('abc'\)"),
+            (["#cylinder: 0 0 0 1 1 1 nope free_space"], r"parameter radius \('nope'\)"),
+            (
+                ["#helix: 0 0 0 0 0 1 0.01 0.01 bad 0.002 r pec"],
+                r"parameter turns \('bad'\)",
+            ),
+            (["#cone: 0 0 0 1 1 1 bad 0.1 pec"], r"parameter radius1 \('bad'\)"),
+            (
+                ["#cylindrical_sector: z bad 0.05 0 0.1 0.05 0 90 pec"],
+                r"parameter ctr1 \('bad'\)",
+            ),
+            (["#sphere: 0 0 0 nope free_space"], r"parameter radius \('nope'\)"),
+            (["#ellipsoid: 0 0 0 0.1 bad 0.1 free_space"], r"parameter y_radius \('bad'\)"),
+            (
+                ["#fractal_box: 0 0 0 0.1 0.1 0.1 1.5 1 1 1 bad mix fb1"],
+                r"parameter n_materials \('bad'\)",
+            ),
+            (
+                [
+                    "#fractal_box: 0 0 0 0.1 0.1 0.1 1.5 1 1 1 4 mix fb1",
+                    "#add_surface_roughness: 0 0.1 0 0.1 0.1 0.1 bad 1 1 0 0.01 fb1",
+                ],
+                r"parameter frac_dim \('bad'\)",
+            ),
+            (
+                [
+                    "#fractal_box: 0 0 0 0.1 0.1 0.1 1.5 1 1 1 4 mix fb1",
+                    "#add_surface_water: 0 0.1 0 0.1 0.1 0.1 bad fb1",
+                ],
+                r"parameter depth \('bad'\)",
+            ),
+            (
+                [
+                    "#fractal_box: 0 0 0 0.1 0.1 0.1 1.5 1 1 1 4 mix fb1",
+                    "#add_grass: 0 0.1 0 0.1 0.1 0.1 1.5 0.001 0.01 fifty fb1",
+                ],
+                r"parameter n_blades \('fifty'\)",
+            ),
+            (
+                [
+                    "#fractal_box: 0 0 0 0.1 0.1 0.1 1.5 1 1 1 4 mix fb1",
+                    "#add_grass: 0 0.1 0 0.1 0.1 0.1 1.5 0.001 0.01 10.5 fb1",
+                ],
+                r"parameter n_blades \('10\.5'\)",
+            ),
+        ],
+    )
+    def test_non_numeric_parameters_rejected_and_logged(self, commands, match, caplog):
+        with caplog.at_level("ERROR", logger="gprMax.hash_cmds_geometry"):
+            with pytest.raises(ValueError, match=match):
+                process_geometrycmds(commands)
+
+        assert len(caplog.records) == 1
+        assert caplog.records[0].levelname == "ERROR"
+        assert caplog.records[0].exc_info is None
+
+    @pytest.mark.parametrize(
+        ("commands", "match"),
+        [
+            (["#box: nan 0 0 1 1 1 free_space"], r"parameter x1 must be a non-NaN number"),
+            (["#sphere: 0 0 0 nan free_space"], r"parameter radius must be a finite number"),
+            (["#sphere: 0 0 0 inf free_space"], r"parameter radius must be a finite number"),
+            (
+                ["#cylinder: 0 0 0 1 1 1 -inf free_space"],
+                r"parameter radius must be a finite number",
+            ),
+            (["#thin_wire: 0 0 0 1 1 1 inf"], r"parameter radius must be a finite number"),
+            (
+                ["#cylindrical_sector: z inf 0.05 0 0.1 0.05 0 90 pec"],
+                r"parameter ctr1 must be a finite number",
+            ),
+            (
+                ["#cylindrical_sector: z 0.05 0.05 0 nan 0.05 0 90 pec"],
+                r"parameter extent2 must be a non-NaN number",
+            ),
+            (
+                ["#fractal_box: 0 0 0 0.1 0.1 0.1 inf 1 1 1 4 mix fb1"],
+                r"parameter frac_dim must be a finite number",
+            ),
+            (
+                ["#fractal_box: 0 0 0 0.1 0.1 0.1 1.5 1 1 1 nan mix fb1"],
+                r"parameter n_materials",
+            ),
+            (
+                [
+                    "#fractal_box: 0 0 0 0.1 0.1 0.1 1.5 1 1 1 4 mix fb1",
+                    "#add_surface_water: 0 0.1 0 0.1 0.1 0.1 inf fb1",
+                ],
+                r"parameter depth must be a finite number",
+            ),
+        ],
+    )
+    def test_nan_and_disallowed_inf_rejected(self, commands, match, caplog):
+        with caplog.at_level("ERROR", logger="gprMax.hash_cmds_geometry"):
+            with pytest.raises(ValueError, match=match):
+                process_geometrycmds(commands)
+
+        assert len(caplog.records) == 1
+        assert caplog.records[0].levelname == "ERROR"
+        assert caplog.records[0].exc_info is None
+
+    def test_2d_inf_extents_remain_allowed(self):
+        objs = process_geometrycmds(
+            [
+                "#box: 0 0 -inf 0.1 0.1 inf free_space",
+                "#cylindrical_sector: z 0.05 0.05 0 inf 0.05 0 90 pec",
+                "#triangle: 0 0 inf 0.1 0 inf 0 0.1 inf inf pec",
+            ]
+        )
+        assert len(objs) == 3
+        assert objs[0].kwargs["p1"] == (0.0, 0.0, float("-inf"))
+        assert objs[0].kwargs["p2"] == (0.1, 0.1, float("inf"))
+        assert objs[1].kwargs["extent2"] == float("inf")
+        assert objs[2].kwargs["thickness"] == float("inf")
+
+
 pytestmark = pytest.mark.unit

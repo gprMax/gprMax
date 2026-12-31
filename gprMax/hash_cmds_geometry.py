@@ -16,6 +16,7 @@
 # along with gprMax. If not, see <https://www.gnu.org/licenses/>.
 
 import logging
+import math
 
 import numpy as np
 
@@ -39,6 +40,54 @@ from .user_objects.cmds_geometry.triangle import Triangle
 from .utilities.utilities import round_value
 
 logger = logging.getLogger(__name__)
+
+
+def _raise_geometry_error(message):
+    logger.error(message)
+    raise ValueError(message)
+
+
+def _parse_float(token, name, command, *, allow_inf=False):
+    """Parse a float parameter, rejecting NaN, non-numeric tokens, and disallowed inf."""
+    try:
+        value = float(token)
+    except ValueError:
+        _raise_geometry_error(
+            f"'{command}' parameter {name} ('{token}') must be a valid floating-point number"
+        )
+    if math.isnan(value) or (not allow_inf and not math.isfinite(value)):
+        kind = "finite" if not allow_inf else "non-NaN"
+        _raise_geometry_error(
+            f"'{command}' parameter {name} must be a {kind} number, got '{token}'"
+        )
+    return value
+
+
+def _parse_point(tokens, start, names, command):
+    """Parse a 3D point tuple, allowing +/-inf coordinates used in 2D models."""
+    return (
+        _parse_float(tokens[start], names[0], command, allow_inf=True),
+        _parse_float(tokens[start + 1], names[1], command, allow_inf=True),
+        _parse_float(tokens[start + 2], names[2], command, allow_inf=True),
+    )
+
+
+def _parse_int(token, name, command):
+    """Parse an integer parameter token with contextual ERROR logging."""
+    try:
+        return int(token)
+    except ValueError:
+        _raise_geometry_error(f"'{command}' parameter {name} ('{token}') must be an integer")
+
+
+def _parse_material_count(token, command):
+    """Parse a fractal-box material count via round_value with contextual ERROR logging."""
+    try:
+        return round_value(token)
+    except ValueError:
+        _raise_geometry_error(
+            f"'{command}' parameter n_materials ('{token}') must be a finite numeric value"
+        )
 
 
 def _validate_fractal_modifier_targets(geometry):
@@ -146,7 +195,8 @@ def process_geometrycmds(geometry):
                 logger.error(message)
                 raise ValueError(message)
 
-            p1 = (float(tmp[1]), float(tmp[2]), float(tmp[3]))
+            command = " ".join(tmp)
+            p1 = _parse_point(tmp, 1, ("x1", "y1", "z1"), command)
 
             # The fifth parameter is a database name, without .json.
             # GeometryObjectsRead gives migration instructions for old .txt inputs.
@@ -169,9 +219,10 @@ def process_geometrycmds(geometry):
                 logger.error(message)
                 raise ValueError(message)
 
+            command = " ".join(tmp)
             edge = Edge(
-                p1=(float(tmp[1]), float(tmp[2]), float(tmp[3])),
-                p2=(float(tmp[4]), float(tmp[5]), float(tmp[6])),
+                p1=_parse_point(tmp, 1, ("x1", "y1", "z1"), command),
+                p2=_parse_point(tmp, 4, ("x2", "y2", "z2"), command),
                 material_id=tmp[7],
             )
 
@@ -183,9 +234,10 @@ def process_geometrycmds(geometry):
                 logger.error(message)
                 raise ValueError(message)
 
+            command = " ".join(tmp)
             magnetic_edge = MagneticEdge(
-                p1=(float(tmp[1]), float(tmp[2]), float(tmp[3])),
-                p2=(float(tmp[4]), float(tmp[5]), float(tmp[6])),
+                p1=_parse_point(tmp, 1, ("x1", "y1", "z1"), command),
+                p2=_parse_point(tmp, 4, ("x2", "y2", "z2"), command),
                 material_id=tmp[7],
             )
             scene_objects.append(magnetic_edge)
@@ -196,10 +248,11 @@ def process_geometrycmds(geometry):
                 logger.error(message)
                 raise ValueError(message)
 
+            command = " ".join(tmp)
             thin_wire = ThinWire(
-                p1=(float(tmp[1]), float(tmp[2]), float(tmp[3])),
-                p2=(float(tmp[4]), float(tmp[5]), float(tmp[6])),
-                radius=float(tmp[7]),
+                p1=_parse_point(tmp, 1, ("x1", "y1", "z1"), command),
+                p2=_parse_point(tmp, 4, ("x2", "y2", "z2"), command),
+                radius=_parse_float(tmp[7], "radius", command),
             )
             scene_objects.append(thin_wire)
 
@@ -209,19 +262,20 @@ def process_geometrycmds(geometry):
                 logger.error(message)
                 raise ValueError(message)
 
+            command = " ".join(tmp)
             # Isotropic case
             if len(tmp) == 8:
                 plate = Plate(
-                    p1=(float(tmp[1]), float(tmp[2]), float(tmp[3])),
-                    p2=(float(tmp[4]), float(tmp[5]), float(tmp[6])),
+                    p1=_parse_point(tmp, 1, ("x1", "y1", "z1"), command),
+                    p2=_parse_point(tmp, 4, ("x2", "y2", "z2"), command),
                     material_id=tmp[7],
                 )
 
             # Anisotropic case
             elif len(tmp) == 9:
                 plate = Plate(
-                    p1=(float(tmp[1]), float(tmp[2]), float(tmp[3])),
-                    p2=(float(tmp[4]), float(tmp[5]), float(tmp[6])),
+                    p1=_parse_point(tmp, 1, ("x1", "y1", "z1"), command),
+                    p2=_parse_point(tmp, 4, ("x2", "y2", "z2"), command),
                     material_ids=tmp[7:],
                 )
 
@@ -238,10 +292,11 @@ def process_geometrycmds(geometry):
                 logger.error(message)
                 raise ValueError(message)
 
-            p1 = (float(tmp[1]), float(tmp[2]), float(tmp[3]))
-            p2 = (float(tmp[4]), float(tmp[5]), float(tmp[6]))
-            p3 = (float(tmp[7]), float(tmp[8]), float(tmp[9]))
-            thickness = float(tmp[10])
+            command = " ".join(tmp)
+            p1 = _parse_point(tmp, 1, ("x1", "y1", "z1"), command)
+            p2 = _parse_point(tmp, 4, ("x2", "y2", "z2"), command)
+            p3 = _parse_point(tmp, 7, ("x3", "y3", "z3"), command)
+            thickness = _parse_float(tmp[10], "thickness", command, allow_inf=True)
 
             # Isotropic case with no user specified averaging
             if len(tmp) == 12:
@@ -280,8 +335,9 @@ def process_geometrycmds(geometry):
                 logger.error(message)
                 raise ValueError(message)
 
-            p1 = (float(tmp[1]), float(tmp[2]), float(tmp[3]))
-            p2 = (float(tmp[4]), float(tmp[5]), float(tmp[6]))
+            command = " ".join(tmp)
+            p1 = _parse_point(tmp, 1, ("x1", "y1", "z1"), command)
+            p2 = _parse_point(tmp, 4, ("x2", "y2", "z2"), command)
 
             # Isotropic case with no user specified averaging
             if len(tmp) == 8:
@@ -308,9 +364,10 @@ def process_geometrycmds(geometry):
                 logger.error(message)
                 raise ValueError(message)
 
-            p1 = (float(tmp[1]), float(tmp[2]), float(tmp[3]))
-            p2 = (float(tmp[4]), float(tmp[5]), float(tmp[6]))
-            r = float(tmp[7])
+            command = " ".join(tmp)
+            p1 = _parse_point(tmp, 1, ("x1", "y1", "z1"), command)
+            p2 = _parse_point(tmp, 4, ("x2", "y2", "z2"), command)
+            r = _parse_float(tmp[7], "radius", command)
 
             # Isotropic case with no user specified averaging
             if len(tmp) == 9:
@@ -339,12 +396,13 @@ def process_geometrycmds(geometry):
                 logger.error(message)
                 raise ValueError(message)
 
-            p1 = (float(tmp[1]), float(tmp[2]), float(tmp[3]))
-            p2 = (float(tmp[4]), float(tmp[5]), float(tmp[6]))
-            coil_radius = float(tmp[7])
-            pitch = float(tmp[8])
-            turns = float(tmp[9])
-            wire_radius = float(tmp[10])
+            command = " ".join(tmp)
+            p1 = _parse_point(tmp, 1, ("x1", "y1", "z1"), command)
+            p2 = _parse_point(tmp, 4, ("x2", "y2", "z2"), command)
+            coil_radius = _parse_float(tmp[7], "coil_radius", command)
+            pitch = _parse_float(tmp[8], "pitch", command)
+            turns = _parse_float(tmp[9], "turns", command)
+            wire_radius = _parse_float(tmp[10], "wire_radius", command)
             handedness = tmp[11]
 
             if len(tmp) == 13:
@@ -400,10 +458,11 @@ def process_geometrycmds(geometry):
                 logger.error(message)
                 raise ValueError(message)
 
-            p1 = (float(tmp[1]), float(tmp[2]), float(tmp[3]))
-            p2 = (float(tmp[4]), float(tmp[5]), float(tmp[6]))
-            r1 = float(tmp[7])
-            r2 = float(tmp[8])
+            command = " ".join(tmp)
+            p1 = _parse_point(tmp, 1, ("x1", "y1", "z1"), command)
+            p2 = _parse_point(tmp, 4, ("x2", "y2", "z2"), command)
+            r1 = _parse_float(tmp[7], "radius1", command)
+            r2 = _parse_float(tmp[8], "radius2", command)
 
             # Isotropic case with no user specified averaging
             if len(tmp) == 10:
@@ -438,14 +497,15 @@ def process_geometrycmds(geometry):
                 logger.error(message)
                 raise ValueError(message)
 
+            command = " ".join(tmp)
             normal = tmp[1].lower()
-            ctr1 = float(tmp[2])
-            ctr2 = float(tmp[3])
-            extent1 = float(tmp[4])
-            extent2 = float(tmp[5])
-            r = float(tmp[6])
-            start = float(tmp[7])
-            end = float(tmp[8])
+            ctr1 = _parse_float(tmp[2], "ctr1", command)
+            ctr2 = _parse_float(tmp[3], "ctr2", command)
+            extent1 = _parse_float(tmp[4], "extent1", command, allow_inf=True)
+            extent2 = _parse_float(tmp[5], "extent2", command, allow_inf=True)
+            r = _parse_float(tmp[6], "radius", command)
+            start = _parse_float(tmp[7], "start_angle", command)
+            end = _parse_float(tmp[8], "sector_angle", command)
 
             # Isotropic case with no user specified averaging
             if len(tmp) == 10:
@@ -506,8 +566,9 @@ def process_geometrycmds(geometry):
                 logger.error(message)
                 raise ValueError(message)
 
-            p1 = (float(tmp[1]), float(tmp[2]), float(tmp[3]))
-            r = float(tmp[4])
+            command = " ".join(tmp)
+            p1 = _parse_point(tmp, 1, ("x", "y", "z"), command)
+            r = _parse_float(tmp[4], "radius", command)
 
             # Isotropic case with no user specified averaging
             if len(tmp) == 6:
@@ -534,10 +595,11 @@ def process_geometrycmds(geometry):
                 logger.error(message)
                 raise ValueError(message)
 
-            p1 = (float(tmp[1]), float(tmp[2]), float(tmp[3]))
-            xr = float(tmp[4])
-            yr = float(tmp[5])
-            zr = float(tmp[6])
+            command = " ".join(tmp)
+            p1 = _parse_point(tmp, 1, ("x", "y", "z"), command)
+            xr = _parse_float(tmp[4], "x_radius", command)
+            yr = _parse_float(tmp[5], "y_radius", command)
+            zr = _parse_float(tmp[6], "z_radius", command)
 
             # Isotropic case with no user specified averaging
             if len(tmp) == 8:
@@ -574,11 +636,18 @@ def process_geometrycmds(geometry):
                 logger.error(message)
                 raise ValueError(message)
 
-            p1 = (float(tmp[1]), float(tmp[2]), float(tmp[3]))
-            p2 = (float(tmp[4]), float(tmp[5]), float(tmp[6]))
-            frac_dim = float(tmp[7])
-            weighting = np.array([float(tmp[8]), float(tmp[9]), float(tmp[10])])
-            n_materials = round_value(tmp[11])
+            command = " ".join(tmp)
+            p1 = _parse_point(tmp, 1, ("x1", "y1", "z1"), command)
+            p2 = _parse_point(tmp, 4, ("x2", "y2", "z2"), command)
+            frac_dim = _parse_float(tmp[7], "frac_dim", command)
+            weighting = np.array(
+                [
+                    _parse_float(tmp[8], "x_weighting", command),
+                    _parse_float(tmp[9], "y_weighting", command),
+                    _parse_float(tmp[10], "z_weighting", command),
+                ]
+            )
+            n_materials = _parse_material_count(tmp[11], command)
             mixing_model_id = tmp[12]
             ID = tmp[13]
 
@@ -639,11 +708,20 @@ def process_geometrycmds(geometry):
                     if tmp[12] != ID:
                         continue
 
-                    p1 = (float(tmp[1]), float(tmp[2]), float(tmp[3]))
-                    p2 = (float(tmp[4]), float(tmp[5]), float(tmp[6]))
-                    frac_dim = float(tmp[7])
-                    weighting = np.array([float(tmp[8]), float(tmp[9])])
-                    limits = [float(tmp[10]), float(tmp[11])]
+                    command = " ".join(tmp)
+                    p1 = _parse_point(tmp, 1, ("x1", "y1", "z1"), command)
+                    p2 = _parse_point(tmp, 4, ("x2", "y2", "z2"), command)
+                    frac_dim = _parse_float(tmp[7], "frac_dim", command)
+                    weighting = np.array(
+                        [
+                            _parse_float(tmp[8], "weighting1", command),
+                            _parse_float(tmp[9], "weighting2", command),
+                        ]
+                    )
+                    limits = [
+                        _parse_float(tmp[10], "lower_limit", command),
+                        _parse_float(tmp[11], "upper_limit", command),
+                    ]
                     fractal_box_id = tmp[12]
 
                     if len(tmp) == 13:
@@ -682,9 +760,10 @@ def process_geometrycmds(geometry):
                     if tmp[8] != ID:
                         continue
 
-                    p1 = (float(tmp[1]), float(tmp[2]), float(tmp[3]))
-                    p2 = (float(tmp[4]), float(tmp[5]), float(tmp[6]))
-                    depth = float(tmp[7])
+                    command = " ".join(tmp)
+                    p1 = _parse_point(tmp, 1, ("x1", "y1", "z1"), command)
+                    p2 = _parse_point(tmp, 4, ("x2", "y2", "z2"), command)
+                    depth = _parse_float(tmp[7], "depth", command)
                     fractal_box_id = tmp[8]
 
                     asf = AddSurfaceWater(p1=p1, p2=p2, depth=depth, fractal_box_id=fractal_box_id)
@@ -700,11 +779,15 @@ def process_geometrycmds(geometry):
                     if tmp[11] != ID:
                         continue
 
-                    p1 = (float(tmp[1]), float(tmp[2]), float(tmp[3]))
-                    p2 = (float(tmp[4]), float(tmp[5]), float(tmp[6]))
-                    frac_dim = float(tmp[7])
-                    limits = [float(tmp[8]), float(tmp[9])]
-                    n_blades = int(tmp[10])
+                    command = " ".join(tmp)
+                    p1 = _parse_point(tmp, 1, ("x1", "y1", "z1"), command)
+                    p2 = _parse_point(tmp, 4, ("x2", "y2", "z2"), command)
+                    frac_dim = _parse_float(tmp[7], "frac_dim", command)
+                    limits = [
+                        _parse_float(tmp[8], "lower_limit", command),
+                        _parse_float(tmp[9], "upper_limit", command),
+                    ]
+                    n_blades = _parse_int(tmp[10], "n_blades", command)
                     fractal_box_id = tmp[11]
 
                     if len(tmp) == 12:
