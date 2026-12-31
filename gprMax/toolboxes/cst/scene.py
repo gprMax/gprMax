@@ -9,6 +9,7 @@ import gprMax as g
 from gprMax.eigenmode_config import EigenmodeBandpassWaveform
 
 from .archive import evaluate
+from .materials import add_materials
 from .project import AXES, FACES, _scalar, source_channels
 from .terminals import add_terminals, volume_feeds
 
@@ -23,7 +24,7 @@ def _bounds(project, pml, feeds):
     if (
         _scalar(bg, "type").lower() != "normal"
         or value(bg, "epsilon", "1") != 1
-        or value(bg, "mue", "1") != 1
+        or value(bg, "mu", _scalar(bg, "mue", "1")) != 1
     ):
         raise ValueError("Expected a vacuum background")
     if set(project.boundaries.values()) != {"expanded open"}:
@@ -310,28 +311,28 @@ def build_scene(
         # DGTD fits the Huygens faces. Keep both adjacent cells clear of the PML.
         guard = 0.9 * margin
         domain.add(g.Box(p1=clip(lo - guard), p2=tuple(hi + guard), material_id="free_space"))
-    for name, params in project.materials.items():
-        if "conductivity" in params:
-            domain.add(g.SurfaceImpedance(id=name, **params, fit_frequency_range=project.band))
-        else:
-            domain.add(g.Material(id=name, **params))
+    assignments = add_materials(domain, project)
     for box in project.solids.values():
         lower = clip(box.lo)
         if np.any(np.asarray(box.hi) <= lower):
             continue
         name = {"vacuum": "free_space", "pec": "pec"}.get(box.material.lower(), box.material)
-        if name not in ("free_space", "pec") and name not in project.materials:
+        if name in ("free_space", "pec"):
+            material = dict(material_id=name)
+        elif name in assignments:
+            material = assignments[name]
+        else:
             raise ValueError(f"Unresolved material {name} on {box.name}")
         if box.kind == "brick":
-            domain.add(g.Box(p1=lower, p2=box.hi, material_id=name))
+            domain.add(g.Box(p1=lower, p2=box.hi, **material))
         elif lower != box.lo:
             raise ValueError("Use a full model for round solids cut by symmetry planes")
         elif box.kind == "sphere":
-            domain.add(g.Sphere(p1=box.centre, r=box.radius, material_id=name))
+            domain.add(g.Sphere(p1=box.centre, r=box.radius, **material))
         else:
             a, b = list(box.centre), list(box.centre)
             a[box.axis], b[box.axis] = box.lo[box.axis], box.hi[box.axis]
-            domain.add(g.Cylinder(p1=tuple(a), p2=tuple(b), r=box.radius, material_id=name))
+            domain.add(g.Cylinder(p1=tuple(a), p2=tuple(b), r=box.radius, **material))
 
     low, high = project.band
     if points < 2 or any(not low <= f <= high for f in near + far + [project.mode_frequency]):

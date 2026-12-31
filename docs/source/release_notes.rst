@@ -54,6 +54,11 @@ Volume ports and CST projects
   Edge ports use finite-radius DGTD lines. Rectangular discrete face
   ports use :ref:`fitted current sheets <dgtd-args-sheet>`. Supply
   ``--face-thickness-mm`` to request a volume instead.
+* The :ref:`CST material importer <cst-materials>` reads diagonal media,
+  mass density, loss tangents, electric Debye, Lorentz and Drude poles,
+  general dispersion terms and opaque impedance walls. Passive fits
+  for sampled data report their errors in ``--inspect`` and
+  ``materials.json``.
 
 Opaque sheets and diagonal contacts
 -----------------------------------

@@ -5,13 +5,14 @@ import math
 import re
 from dataclasses import dataclass, field, replace
 
+from . import materials
 from .archive import evaluate, read_history
 from .terminals import Terminal
 
 AXES = "xyz"
 FACES = tuple(axis + side for side in ("min", "max") for axis in AXES)
 _LENGTH = {"m": 1, "cm": 1e-2, "mm": 1e-3, "um": 1e-6}
-_FREQUENCY = {"hz": 1, "khz": 1e3, "mhz": 1e6, "ghz": 1e9}
+_FREQUENCY = {"hz": 1, "khz": 1e3, "mhz": 1e6, "ghz": 1e9, "thz": 1e12, "phz": 1e15}
 _SETTINGS = {"units", "background", "boundary", "solver"}
 _OBJECTS = {
     "brick",
@@ -193,6 +194,12 @@ def _commands(lines):
                 raise ValueError(f"Unsupported CST statement {line}")
             key, args = match.groups()
             key = key[1:].lower()
+            if name == "material":
+                # Material tables can have tab-separated quoted fields and
+                # spaces before commas. Keep quoted decimal commas intact.
+                args = re.sub(r'"\s+,', '",', args.replace("\t", " "))
+                materials.record(properties, key, _args(args))
+                continue
             if name == "background" and key in ("reset", "resetbackground"):
                 # Drop earlier assignments in this block as well as saved
                 # settings from preceding history entries.
@@ -320,29 +327,6 @@ def _extrusion(picked, solids, props, number, length):
     return (*box.lo[:2], z), (*box.hi[:2], z + height)
 
 
-def _material(props, number):
-    kind = _scalar(props, "type").lower()
-    if kind not in ("normal", "lossy metal"):
-        raise ValueError("Expected an isotropic normal material or a lossy metal")
-    _disabled(props, "usegeneraldispersioneps", "usegeneraldispersionmue")
-    if any(
-        _scalar(props, k, "none").lower() != "none" for k in ("dispmodelmue", "dispmodeleps")
-    ) or any(number(_scalar(props, k, "0")) for k in ("tand", "tandm")):
-        raise ValueError("CST dispersion and loss tangent require an explicit material fit")
-    if kind == "lossy metal":
-        sigma = number(_scalar(props, "kappa", "0"))
-        if sigma <= 0 or number(_scalar(props, "mue", "1")) != 1:
-            raise ValueError("Expected positive conductivity and nonmagnetic lossy metal")
-        _disabled(props, "useroughness", "usecoating")
-        return dict(conductivity=sigma)
-    return dict(
-        er=number(_scalar(props, "epsilon", "1")),
-        mr=number(_scalar(props, "mue", "1")),
-        se=number(_scalar(props, "kappa", "0")),
-        sm=number(_scalar(props, "kappam", "0")),
-    )
-
-
 def _apply(project, history, length, frequency):
     def number(expression):
         return evaluate(expression, project.parameters)
@@ -356,6 +340,7 @@ def _apply(project, history, length, frequency):
     picked = None
     point_picked = False
     edges = []
+    material_blocks = {}
     for entry in history:
         if entry["type"] != "vba":
             raise ValueError("Unsupported history entry type")
@@ -471,7 +456,11 @@ def _apply(project, history, length, frequency):
                 continue
             elif name == "material":
                 if "changecolour" not in props:
-                    project.materials[_scalar(props, "name")] = _material(props, number)
+                    label = props.get("name")
+                    if not label:
+                        raise ValueError("Expected a named CST material")
+                    folder = props.get("folder")
+                    material_blocks[f"{folder}/{label}" if folder else label] = props
             elif name in ("pick.nextpick", "pick.pickendpoint"):
                 point_picked = True
             elif name == "pick.addedge":
@@ -642,10 +631,16 @@ def _apply(project, history, length, frequency):
                     raise ValueError(f"Unsupported CST monitor {kind}")
                 hz = number(_scalar(props, "frequency")) * frequency
                 project.monitors[_scalar(props, "name")] = kind, hz
+            elif name in ("solid.add", "solid.subtract", "solid.intersect", "solid.insert"):
+                raise ValueError(
+                    f"Unsupported CST command {name}. Export the finished solids as a STEP "
+                    "assembly and map the parts with gprMax STEPGeometry in Python."
+                )
             elif name != "wcs":
                 raise ValueError(f"Unsupported CST command {name}")
     if edges:
         raise ValueError("Unused Pick.AddEdge selections at end of CST history")
+    return material_blocks
 
 
 def parse_project(parameters, history):
@@ -661,7 +656,7 @@ def parse_project(parameters, history):
         length_scale=length,
         frequency_scale=unit,
     )
-    _apply(project, history["history"], length, unit)
+    material_blocks = _apply(project, history["history"], length, unit)
     if project.solver != "HF Frequency Domain":
         raise ValueError(f"Expected a CST HF Frequency Domain project, found {project.solver!r}")
     if project.plane_wave and (project.ports or project.discrete):
@@ -676,6 +671,15 @@ def parse_project(parameters, history):
     low, high = project.band
     if not 0 < low < high:
         raise ValueError("DGTD modal bands need 0 < fmin < fmax")
+    for name, block in material_blocks.items():
+        try:
+            project.materials[name] = materials.resolve(block, project, _FREQUENCY)
+        except (KeyError, ValueError, ArithmeticError) as exc:
+            raise ValueError(f"CST material {name!r}: {exc}") from exc
+    # Contact placement also needs to recognise named PEC materials.
+    for key, solid in project.solids.items():
+        if project.materials.get(solid.material, {}).get("boundary") == "pec":
+            project.solids[key] = replace(solid, material="PEC")
     solver = project.settings.get("solver", {})
     factor = evaluate(_scalar(solver, "setmodefreqfactor", "0.5"), parameters)
     if not 0 <= factor <= 1:

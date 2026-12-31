@@ -62,7 +62,7 @@ In the **gprMax environment** start with an inspection and a mode preview.
    python -m gprMax.toolboxes.cst guide.cst --inspect
    python -m gprMax.toolboxes.cst guide.cst --output preview.cst --modes-only --pml-mm 6
 
-1. Check ``band``, ``ports``, ``solids``, ``symmetry`` and ``monitors`` in
+1. Check ``band``, ``ports``, ``solids``, ``materials``, ``symmetry`` and ``monitors`` in
    the JSON output. Evaluated positions are in metres and frequencies in
    hertz. Raw parameters and array history retain CST units. Inspection
    reads the saved history. It does not mesh the model or validate every
@@ -118,12 +118,12 @@ What the importer accepts
        solid and changing its material.
      - No general CAD import, Boolean history, tapered or twisted extrusions,
        zero-thickness bricks, hollow or faceted round solids.
-   * - Materials
-     - Vacuum, PEC, constant isotropic relative permittivity, permeability
-       and electric or magnetic conductivity. Smooth nonmagnetic lossy
-       metals use a surface impedance fit over the project band.
-     - No anisotropic or dispersive CST fits, explicit loss tangent or
-       metal roughness in this adapter.
+   * - :ref:`Materials <cst-materials>`
+     - Vacuum, PEC, isotropic and diagonal bulk materials, electric and
+       magnetic loss, electric dispersion, density, sampled data and
+       opaque impedance walls.
+     - Global Cartesian axes. One electric pole family per axis. No
+       magnetic poles, rotated tensors, rough or coated conductors.
    * - Exterior
      - Vacuum with six expanded open faces. The automatic clearance uses the
        wavelength at band centre divided by the saved distance factor
@@ -149,8 +149,131 @@ What the importer accepts
 
 Use the project's evaluated dimensions and inspect the resulting mesh.
 A readable file alone does not establish that every CST setting has been
-reproduced. Save unsupported CAD as a simplified project or build the
-model with :doc:`the gprMax API <DGTD_API_reference>`.
+reproduced.
+
+For a model that uses ``Solid.Add``, ``Solid.Subtract`` or
+``Solid.Intersect``, export the **finished solids** as a STEP assembly
+and load them with :ref:`STEPGeometry <dgtd-step>` in the DGTD Python
+API. Map each part to a material and define the ports and monitors in
+Python. This is a separate workflow. The CST importer stops at the
+unsupported Boolean command. DGTD divides overlapping primitives into
+conforming regions and gives the later solid priority in the overlap.
+That rule cannot in general reproduce a hole or an intersection.
+
+.. _cst-materials:
+
+Importing materials
+-------------------
+
+Run ``python -m gprMax.toolboxes.cst model.cst --inspect`` before
+meshing. The ``materials`` object lists the laws that DGTD will use.
+The importer reads the final saved parameter values and frequency band.
+High-frequency (``hf``) properties override common (``all``) values.
+A static material definition is ignored. Keep the exterior vacuum.
+
+.. list-table:: Mapping from CST history to standalone DGTD
+   :header-rows: 1
+   :widths: 28 72
+   :class: api-parameters
+
+   * - CST definition
+     - DGTD interpretation
+   * - ``Normal`` or ``Anisotropic``
+     - ``Epsilon`` and ``Mu`` or ``Mue`` give relative permittivity
+       and permeability. ``Sigma`` or ``Kappa`` is in S/m. ``SigmaM``
+       or ``KappaM`` is in Ω/m. For diagonal tensors, the ``axes``
+       array is ordered x, y, z. Positive ``Rho`` gives the mass
+       density in kg/m³ for all three axes.
+   * - ``Debye1st`` and ``Debye2nd``
+     - Each static value minus ``EpsInfinity`` gives a positive
+       relaxation strength. Relaxation times are in seconds. The two
+       static values precede the two times in ``Debye2nd``.
+   * - ``Lorentz`` and ``Drude``
+     - Divide the angular resonance or plasma frequency by :math:`2\pi`
+       to obtain the gprMax frequency in Hz. The Lorentz damping
+       coefficient is halved because DGTD uses :math:`2\delta` in the
+       equation of motion. Drude collision rates stay in s⁻¹.
+   * - ``General1st``, ``General2nd`` and ``General``
+     - Repeated first- and second-order terms are retained. Terms of
+       one supported family map directly. Mixed responses require a
+       passive fit over the band. Each Cartesian direction can use a
+       different family.
+   * - ``Lossy metal``
+     - A smooth good conductor becomes an opaque surface impedance
+       over the simulation band. For constant positive relative
+       permeability the effective conductivity passed to the
+       :doc:`metal fit <impedance_surfaces>` is :math:`\sigma/\mu_r`.
+   * - ``Ohmic sheet`` or an opaque impedance table
+     - A positive real resistance in ohms can bound an opaque solid.
+       Opaque tables can also give the good-conductor law
+       :math:`Z_s=(1+j)\sqrt{\pi f\mu_0/\sigma}`. A transmitting
+       film, an arbitrary reactance and a zero-thickness CST brick
+       are unsupported. This material is independent of a discrete
+       face port.
+
+**Loss tangents.** ``TanDGiven`` selects electric loss by tangent
+instead of conductivity. ``TanDMGiven`` does the same for magnetic
+loss. With ``ConstSigma`` (also ``ConstKappa``), DGTD uses a constant
+conductivity calculated at the specified reference frequency,
+
+.. math::
+
+   \sigma_e = 2\pi f_e \epsilon_0 \epsilon_r \tan\delta_e,
+   \qquad
+   \sigma_m = 2\pi f_m \mu_0 \mu_r \tan\delta_m.
+
+For example, a relative permittivity of 4 and loss tangent 0.02 at
+2.5 GHz give an electric conductivity of about 0.01113 S/m. The loss
+tangent then changes with frequency. ``ConstTanD`` instead requests
+a fit to a constant loss tangent across the band. A fit can change
+the high-frequency permittivity and add relaxation poles. Check the
+complex response in the band when comparing it with CST.
+
+**Sampled data.** Enable the user-defined electric or magnetic dispersion
+table in CST. Supply distinct positive frequencies spanning the project
+band. Frequencies in these tables and tangent reference frequencies
+use the material frequency unit when specified, otherwise the project
+unit. Analytical pole coefficients retain their SI units. For
+``Real_Imag`` enter the positive loss magnitude with the real part.
+The importer forms :math:`q=q'-j q''` for :math:`e^{j\omega t}`.
+For ``Real_Tand`` it uses :math:`q''=q'\tan\delta`. Each anisotropic
+row has three pairs in x, y, z order. Zero-weight rows are omitted.
+When CST restricts the data to the simulation range, include samples
+at both band edges.
+
+The toolbox fits the target data independently of CST's internal
+fitting algorithm. It uses nonnegative strengths, nonnegative loss
+and up to six electric poles in one family per axis. Magnetic data
+must be reproducible with constant permeability and magnetic
+conductivity. For an approximate law, ``electric_fit`` or
+``magnetic_fit`` records the source, sample count, frequency interval
+and two worst-case errors. Both limits must hold at every retained
+sample,
+
+.. math::
+
+   \frac{|q_{\rm DGTD}-q|}{|q|} \le 0.02, \qquad
+   \frac{|\operatorname{Im}(q_{\rm DGTD}-q)|}
+        {\max(|q''|,0.01|q|)} \le 0.10.
+
+The second check prevents a large real part from hiding an inaccurate
+loss. The denominator has a floor for nearly lossless samples.
+Sample narrow resonances densely. These checks say nothing about
+unmeasured frequencies or mesh convergence. The toolbox saves the
+same material parameters and fit diagnostics in ``materials.json``
+in each solve directory.
+
+The bulk laws require high-frequency relative permittivity and
+permeability of at least one, passive electric poles and underdamped
+Lorentz resonances. Use sampled data for a user-defined response
+such as a Djordjevic–Sarkar dielectric. Unsupported material models
+include off-diagonal tensors, nonlinear and spatially varying laws,
+magnetic pole dynamics and rough or coated conductors. A rejected
+fit names the material and reports both errors. Check the units,
+loss sign and band before changing the physical model.
+
+See :ref:`the multi-material example <cst-material-check>` for a
+runnable history and checks against native gprMax material definitions.
 
 Networks and driven arrays
 --------------------------

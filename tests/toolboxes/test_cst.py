@@ -344,6 +344,7 @@ def test_refinement_comparison_and_time_limit(tmp_path, monkeypatch, capsys):
     )
     assert levels == [2, 0, 1]
     directory = tmp_path / "solved_dgtd"
+    assert json.loads((directory / "materials.json").read_text()) == read_project(source).materials
     report = json.loads((directory / "convergence.json").read_text())
     assert report["reason"] == "converged"
     first, second = json.loads((directory / "mesh_comparison.json").read_text())
@@ -357,8 +358,9 @@ def test_refinement_comparison_and_time_limit(tmp_path, monkeypatch, capsys):
 def test_refuse_unknown_operations_and_corrupted_records(tmp_path):
     with pytest.raises(ValueError, match="Unsupported CST expression"):
         evaluate("__import__('os')", {})
-    with pytest.raises(ValueError, match="Unsupported CST command"):
-        read_project(_project(tmp_path, HISTORY + 'Solid.Subtract "foo", "bar"'))
+    for operation in ("Add", "Subtract", "Intersect", "Insert"):
+        with pytest.raises(ValueError, match="Unsupported CST command.*STEPGeometry"):
+            read_project(_project(tmp_path, HISTORY + f'Solid.{operation} "foo", "bar"'))
     with pytest.raises(ValueError, match="Zero-thickness"):
         read_project(_project(tmp_path, HISTORY.replace('"1.6"', '"0"')))
     with pytest.raises(ValueError, match="usesubvolume"):

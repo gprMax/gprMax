@@ -76,7 +76,10 @@ def evaluate(expression, parameters):
         ):
             return math.sqrt(number(node.args[0]))
         if isinstance(node, ast.Name):
-            return parameters[node.id.casefold()]
+            key = node.id.casefold()
+            if key == "pi" and key not in parameters:
+                return math.pi
+            return parameters[key]
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
             return number(node.operand) * (-1 if isinstance(node.op, ast.USub) else 1)
         if isinstance(node, ast.BinOp) and type(node.op) in _BINARY:

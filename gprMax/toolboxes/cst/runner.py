@@ -114,6 +114,10 @@ def run_project(
             )
             scene = build_scene(model, refinements=level, source=channel, drives=drives, **settings)
             folder.mkdir(parents=True)
+            if model.materials:
+                (folder / "materials.json").write_text(
+                    json.dumps(model.materials, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+                )
             if feeds:
                 (folder / "volume_feeds.json").write_text(
                     json.dumps(feeds, indent=2, allow_nan=False) + "\n", encoding="utf-8"

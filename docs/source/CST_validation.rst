@@ -13,6 +13,60 @@ denote the field order. The independent cavity test below used CUDA
 and quadratic geometry unless stated otherwise.
 These examples cover selected geometries and excitations.
 
+.. _cst-material-check:
+
+Material import and time-domain checks
+--------------------------------------
+
+Download the :download:`multi-material antenna history
+<../../testing/other_codes/cst/dgtd/materials.txt>`. Use the
+:doc:`project creation example <inc_CST>` with ``materials.txt``
+and save it as ``materials.cst``. The ten test blocks beside the
+dipole include a diagonal medium with Debye, Lorentz and Drude
+polarisation on its x, y and z axes. A separate resistive wall
+definition exercises parsing without adding a wall to the mesh.
+The material values are synthetic test inputs.
+
+.. code-block:: console
+
+   python -m gprMax.toolboxes.cst materials.cst --inspect
+   python -m gprMax.toolboxes.cst materials.cst --output check.cst --points 5 --order 2 --max-size-mm 6 --pml-mm 12 --duration-ns 10
+
+Use ``--gpu 0`` to run on the first CUDA device. Check
+``check_dgtd/materials.json``. For ``diagonal`` the x relaxation time
+is 40 ps, the y damping coefficient is :math:`10^9` s⁻¹ and the
+z collision rate is :math:`2\times10^9` s⁻¹. For ``substrate`` the
+target is :math:`4.3(1-j\,0.025)` across 2–3 GHz. The reported
+maximum relative complex error was about 0.30% on 81 samples.
+See :ref:`the material mapping <cst-materials>` for the error limits.
+
+The P2 CUDA run used 38,027 physical tetrahedra. Three consecutive
+checks passed at 5.501 ns. At the last check the relative energy was
+:math:`3.14\times10^{-11}` and the relative DFT change was
+:math:`1.15\times10^{-8}`. All five frequencies passed the incident
+power and mesh resolution checks. CST's Python results reader returned
+the same five complex :math:`S_{11}` values as the exported CSV.
+This verifies data transfer and time convergence. A mesh convergence
+study would require another mesh.
+
+The automated checks run without CST from the repository root.
+
+.. code-block:: console
+
+   python -m pytest -q tests/toolboxes/test_cst_materials.py
+
+They evaluate the imported constitutive laws against analytical responses,
+including frequencies between table entries. A small 3D LTS-AB3 test
+compares all final field components and three port voltage traces with
+the same anisotropic material specified through the gprMax Python API.
+
+A separate 2–3 GHz import check used the material definitions supplied
+with CST Studio Suite 2024 SP5. Of 779 definitions, 745 passed. For 21
+magnetic responses and seven electric responses the error exceeded a
+fit limit. Five tables lacked band coverage and one bulk permeability
+was below one. This check measures import coverage at that band.
+It does not establish agreement with a CST field solution.
+
 Networks and arrays
 -------------------
 

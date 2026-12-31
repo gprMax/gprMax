@@ -11,9 +11,11 @@ then run gprMax in the same environment with Gmsh installed.
 
 Choose an unused output name. Keep ``network.cst`` and ``network/Result/``
 together when opening the output in CST. The original file is unchanged.
-Inspect the raw data and stopping checks in ``network_dgtd/``.
+Review the evaluated material laws and any fit errors with ``--inspect``.
+For projects with materials, each solve directory in ``network_dgtd/``
+includes ``materials.json`` alongside the fields and stopping checks.
 
 See the `toolbox guide <../../../docs/source/inc_CST.rst>`_ for supported
-model history, discrete port volumes, modes, arrays, scattering and solver
-controls. The `validation report <../../../docs/source/CST_validation.rst>`_
+model history, materials, discrete line, sheet and volume feeds, modes,
+arrays, scattering and solver controls. The `validation report <../../../docs/source/CST_validation.rst>`_
 includes measured discrepancies and files for reproducing the comparisons.
