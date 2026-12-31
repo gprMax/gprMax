@@ -503,7 +503,8 @@ class Model:
 
             validate_ntff_source_enclosure(self, self.G)
 
-        self._output_geometry()
+        if not (config.sim_config.dry_run and not config.sim_config.geometry_only):
+            self._output_geometry()
 
     def _output_geometry(self):
         if self.eigenmode_field_outputs:
@@ -712,6 +713,7 @@ class Model:
 
         # Check memory requirements to run model
         total_mem_run, mem_strs_run = mem_check_run_all(grids)
+        self.preflight_memory = {"build_bytes": total_mem_build, "run_bytes": total_mem_run}
 
         if total_mem_build > total_mem_run:
             logger.info(

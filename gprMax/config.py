@@ -345,6 +345,14 @@ class SimulationConfig:
         self.geometry_fixed: bool = args.geometry_fixed
         self.study = getattr(args, "study", None)
         self.geometry_only: bool = args.geometry_only
+        self.dry_run: bool = bool(getattr(args, "dry_run", False))
+        raw_report_json = getattr(args, "report_json", None)
+        if raw_report_json is not None:
+            from gprMax.preflight import validate_report_json_path
+
+            self.report_json: Optional[Path] = validate_report_json_path(raw_report_json)
+        else:
+            self.report_json = None
         self.allow_underresolved = getattr(args, "allow_underresolved", False)
         if not isinstance(self.allow_underresolved, (bool, np.bool_)):
             raise ValueError("allow_underresolved must be True or False")

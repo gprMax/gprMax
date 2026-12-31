@@ -146,7 +146,20 @@ class Context:
 
         self.model.build()
 
-        if not config.sim_config.geometry_only:
+        if config.sim_config.dry_run or config.sim_config.report_json is not None:
+            from gprMax.preflight import (
+                collect_preflight_report,
+                format_preflight_summary,
+                write_preflight_report,
+            )
+
+            report = collect_preflight_report(self.model)
+            if config.sim_config.dry_run:
+                logger.info(format_preflight_summary(report))
+            if config.sim_config.report_json is not None:
+                write_preflight_report(report, config.sim_config.report_json)
+
+        if not (config.sim_config.geometry_only or config.sim_config.dry_run):
             solver = create_solver(self.model)
             self.model.solve(solver)
             del solver
@@ -284,7 +297,20 @@ class MPIContext(Context):
 
         self.model.build()
 
-        if not config.sim_config.geometry_only:
+        if config.sim_config.dry_run or config.sim_config.report_json is not None:
+            from gprMax.preflight import (
+                collect_preflight_report,
+                format_preflight_summary,
+                write_preflight_report,
+            )
+
+            report = collect_preflight_report(self.model)
+            if config.sim_config.dry_run:
+                logger.info(format_preflight_summary(report))
+            if config.sim_config.report_json is not None:
+                write_preflight_report(report, config.sim_config.report_json)
+
+        if not (config.sim_config.geometry_only or config.sim_config.dry_run):
             solver = create_solver(self.model)
             self.model.solve(solver)
             del solver

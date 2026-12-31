@@ -2182,6 +2182,7 @@ class FDTDGrid:
                 results["error"] = "; ".join(errors)
         if failure is not None:
             raise ValueError(f"Spatial-resolution analysis [{self.name}] failed: {failure}")
+        self.last_dispersion_analysis = results
         if results["error"]:
             if results["N"] is None:
                 report = (
