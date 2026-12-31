@@ -129,12 +129,14 @@ The MPI extra is needed for the complete developer test suite. Core serial
 users do not need it.
 
 The ``tests.yml`` workflow runs ``-m unit`` on multiple platforms.
-In ``pytest.yml`` a separate CPU job runs ``-m "not gpu"`` on ``tests/dgtd``
-and ``tests/test_guide_examples.py``. The other job excludes both paths
-and selects ``-m "not unit and not gpu and not slow"``. GPU tests require a
-separate run. Distributed fractal tests use Python 3.12 with FFTW and
-``mpi4py-fft``. Parallel geometry and snapshot tests also require MPI-enabled
-HDF5/h5py. To run the complete locally available suite, use
+In ``pytest.yml`` a dedicated job runs ``-m "not gpu"`` on ``tests/dgtd``
+and ``tests/test_guide_examples.py``. Four parallel jobs exclude both
+paths and run ``-m "not unit and not gpu and not slow"``. The required
+``CPU tests`` check passes only when all four jobs succeed.
+
+GPU tests require a separate run. Distributed fractal tests use Python 3.12
+with FFTW and ``mpi4py-fft``. Parallel geometry and snapshot tests also
+require MPI-enabled HDF5/h5py. To run the complete locally available suite, use
 
 .. code-block:: console
 
@@ -226,10 +228,15 @@ an isolated environment before any test runs.
 
 The workflow uses ``auditwheel``, ``delvewheel``, and ``delocate`` through
 ``cibuildwheel`` to repair platform wheels and bundle permitted shared-library
-dependencies. ``twine check`` validates every wheel and source archive. Pull
-requests changing packaging, compiled code, toolboxes, or packaged examples
-trigger the workflow; it may also be run manually. The resulting archives are
-retained as workflow artifacts but are not automatically published to PyPI.
+dependencies. ``twine check`` validates every wheel and source archive.
+
+Pull requests trigger the full build for changes to packaging, compiled
+code, package data, packaged examples, package initialisation, entry points
+or the distribution tests. Most changes confined to Python modules run the
+normal source tests without rebuilding every wheel. The full build also
+runs weekly and can be started manually, for example when a Python change
+could affect an installed package. The resulting archives are retained as
+workflow artifacts but are not automatically published to PyPI.
 The separate, manually dispatched ``Release distributions`` workflow reuses
 these builders, verifies a complete version-matched artifact set, and can
 publish directly through an approval-gated PyPI job, with TestPyPI available

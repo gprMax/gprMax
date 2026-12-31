@@ -2,6 +2,8 @@ name: pytest
 
 on:
   pull_request:
+  merge_group:
+    types: [checks_requested]
   push:
     branches:
       - devel
@@ -16,7 +18,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Both jobs use local MPI ranks, including the distributed DGTD tests.
+  # All jobs use local MPI ranks, including the distributed DGTD tests.
   FI_PROVIDER: shm
   OMPI_MCA_pml: ob1
   OMPI_MCA_btl: self,sm,tcp
@@ -47,11 +49,14 @@ jobs:
       - name: Run DGTD CPU tests
         run: python -m pytest -m "not gpu" tests/dgtd tests/test_guide_examples.py --durations=20
 
-  cpu-tests:
-    name: CPU tests
+  cpu-shards:
+    name: CPU integration (${{ matrix.shard }})
     runs-on: ubuntu-latest
-    # Installation and the full integration suite can take over an hour.
-    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [boundaries, modes, coupling, remaining]
+    timeout-minutes: 60
 
     steps:
       - name: Check out repository
@@ -78,5 +83,19 @@ jobs:
           python -m pip install -r requirements.txt
           python -m pip install --editable ".[mpi,step]"
 
-      - name: Run remaining CPU integration tests
-        run: python -m pytest --ignore=tests/dgtd --ignore=tests/test_guide_examples.py -m "not unit and not gpu and not slow" --durations=20
+      - name: Run standard CPU test selection
+        run: >-
+          python -m pytest -m "not unit and not gpu and not slow" --durations=20
+          --ignore=tests/dgtd --ignore=tests/test_guide_examples.py
+          -p testing.cpu_shards --cpu-shard ${{ matrix.shard }}
+
+  # Keep the existing required check. A skipped downstream job can count
+  # as passing, so explicitly check the matrix result even on failure.
+  cpu-tests:
+    name: CPU tests
+    needs: cpu-shards
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all CPU partitions to pass
+        run: test "${{ needs.cpu-shards.result }}" = success

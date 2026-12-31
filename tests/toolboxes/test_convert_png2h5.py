@@ -52,6 +52,35 @@ def test_cursor_preserves_integer_rgb_values(monkeypatch):
     np.testing.assert_array_equal(materials[0], [10, 20, 30])
 
 
+def test_cursor_uses_displayed_pixel_boundaries(monkeypatch):
+    monkeypatch.setattr("gprMax.toolboxes.Utilities.convert_png2h5.plt.connect", lambda *args: None)
+    image = np.arange(12, dtype=np.uint8).reshape(2, 2, 3)
+    materials = []
+    cursor = Cursor(image, materials)
+
+    for x, y in [(-0.6, 0), (0, 1.6), (0.6, 0.8)]:
+        cursor(SimpleNamespace(dblclick=False, xdata=x, ydata=y))
+
+    np.testing.assert_array_equal(materials, [image[1, 1]])
+
+
+@pytest.mark.parametrize("rows, columns", [(2, 1), (1, 2)])
+def test_cursor_just_inside_single_pixel_axis(monkeypatch, rows, columns):
+    monkeypatch.setattr("gprMax.toolboxes.Utilities.convert_png2h5.plt.connect", lambda *args: None)
+    image = np.arange(6, dtype=np.uint8).reshape(rows, columns, 3)
+    materials = []
+    cursor = Cursor(image, materials)
+
+    x, y = (0.5, 1) if columns == 1 else (1, 0.5)
+    cursor(SimpleNamespace(dblclick=False, xdata=x, ydata=y))
+    assert not materials
+
+    inside = np.nextafter(0.5, 0.0)
+    x, y = (inside, 1) if columns == 1 else (1, inside)
+    cursor(SimpleNamespace(dblclick=False, xdata=x, ydata=y))
+    np.testing.assert_array_equal(materials, [image[-1, -1]])
+
+
 def _png(filename):
     # Rows are stored top to bottom. The converter's established clockwise
     # rotation maps these to an (x, y) cell-centred geometry array.
