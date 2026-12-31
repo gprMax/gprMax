@@ -2,6 +2,8 @@ name: pytest
 
 on:
   pull_request:
+  merge_group:
+    types: [checks_requested]
   push:
     branches:
       - devel
@@ -16,10 +18,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  cpu-tests:
-    name: CPU tests
+  cpu-shards:
+    name: CPU integration (${{ matrix.shard }})
     runs-on: ubuntu-latest
-    # Includes dependency installation and the full CPU integration suite.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [boundaries, modes, coupling, remaining]
     timeout-minutes: 60
     env:
       FI_PROVIDER: shm
@@ -52,4 +57,17 @@ jobs:
           python -m pip install --editable ".[mpi,step]"
 
       - name: Run standard CPU test selection
-        run: python -m pytest -m "not unit and not gpu and not slow" --durations=20
+        run: >-
+          python -m pytest -m "not unit and not gpu and not slow" --durations=20
+          -p testing.cpu_shards --cpu-shard ${{ matrix.shard }}
+
+  # Keep the existing required check. A skipped downstream job can count
+  # as passing, so explicitly check the matrix result even on failure.
+  cpu-tests:
+    name: CPU tests
+    needs: cpu-shards
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all CPU partitions to pass
+        run: test "${{ needs.cpu-shards.result }}" = success
