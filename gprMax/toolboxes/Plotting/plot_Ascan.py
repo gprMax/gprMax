@@ -17,6 +17,7 @@
 
 import argparse
 import warnings
+from dataclasses import replace
 from pathlib import Path
 
 import h5py
@@ -25,7 +26,12 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from gprMax.receivers import Rx
-from gprMax.toolboxes.Utilities.receiver_identity import natural_key, receiver_recorded
+from gprMax.toolboxes.Utilities.receiver_identity import (
+    natural_key,
+    receiver_catalogue,
+    receiver_recorded,
+    select_receiver,
+)
 from gprMax.toolboxes.Utilities.trace_time import read_time_history
 from gprMax.utilities.utilities import fft_power, handle_plot_output
 
@@ -52,7 +58,41 @@ def fft_plot_range(freqs, power, floor_db=-60):
     return np.s_[0:stop]
 
 
-def mpl_plot(filename, outputs=Rx.defaultoutputs, fft=False, show=True, output_dir=None):
+def _select_receivers(f, paths, receivers):
+    """Map receiver selectors to ordered receiver keys within each grid path."""
+    if isinstance(receivers, str) or not hasattr(receivers, "__iter__"):
+        selectors = [receivers]
+    else:
+        selectors = list(receivers)
+    if not selectors:
+        return None
+
+    entries = {}
+    catalogue = {}
+    for path in paths:
+        prefix = path.strip("/")
+        for receiver_key in sorted(f[path + "rxs"], key=natural_key):
+            full_path = f"{prefix}/rxs/{receiver_key}" if prefix else f"rxs/{receiver_key}"
+            entries[full_path] = (path, receiver_key)
+        for identity in receiver_catalogue(f[path]).values():
+            full_path = f"{prefix}/{identity.path}" if prefix else identity.path
+            catalogue[full_path] = replace(identity, path=full_path)
+
+    selected = {}
+    seen = set()
+    for selector in selectors:
+        full_path = select_receiver(catalogue, selector).path
+        if full_path in seen:
+            continue
+        seen.add(full_path)
+        path, receiver_key = entries[full_path]
+        selected.setdefault(path, []).append(receiver_key)
+    return selected
+
+
+def mpl_plot(
+    filename, outputs=Rx.defaultoutputs, fft=False, show=True, output_dir=None, receivers=None
+):
     """Plots electric and magnetic fields and currents from all receiver points
         in the given output file. Each receiver point is plotted in a new figure
         window.
@@ -66,6 +106,11 @@ def mpl_plot(filename, outputs=Rx.defaultoutputs, fft=False, show=True, output_d
             is saved to file instead.
         output_dir: Path or str of output directory for saved plots. Defaults
             to None (saving in the same directory as ``filename``).
+        receivers: optional receiver selector or iterable of selectors. A
+            selector can be a main-grid receiver number, ``rxN``/``rxs/rxN``,
+            a complete receiver path (including subgrids), or a unique
+            ``name:label``, ``study:id``, or ``build:N`` identity. Defaults to
+            None, which selects every receiver.
 
     Returns:
         plt: matplotlib plot object.
@@ -77,10 +122,18 @@ def mpl_plot(filename, outputs=Rx.defaultoutputs, fft=False, show=True, output_d
         output_dir.mkdir(parents=True, exist_ok=True)
 
     with h5py.File(filename, "r") as output:
-        return _mpl_plot_file(Path(filename), outputs, fft, show, output, output_dir=output_dir)
+        return _mpl_plot_file(
+            Path(filename),
+            outputs,
+            fft,
+            show,
+            output,
+            output_dir=output_dir,
+            receivers=receivers,
+        )
 
 
-def _mpl_plot_file(file, outputs, fft, show, f, output_dir=None):
+def _mpl_plot_file(file, outputs, fft, show, f, output_dir=None, receivers=None):
     """Plot while the public entry point owns the file's lifetime."""
 
     # Paths to grid(s) to traverse for outputs
@@ -110,6 +163,8 @@ def _mpl_plot_file(file, outputs, fft, show, f, output_dir=None):
         f.close()
         raise ValueError(f"No receivers found in {file}")
 
+    selected_receivers = _select_receivers(f, paths, receivers) if receivers is not None else None
+
     # Loop through all grids
     recorded_receivers = False
     for path in paths:
@@ -118,8 +173,13 @@ def _mpl_plot_file(file, outputs, fft, show, f, output_dir=None):
             f.close()
             raise ValueError("A single output must be specified when using the -fft option")
 
+        if selected_receivers is None:
+            receiver_keys = sorted(f[path + "rxs"], key=natural_key)
+        else:
+            receiver_keys = selected_receivers.get(path, ())
+
         # New plot for each receiver
-        for receiver_key in sorted(f[path + "rxs"], key=natural_key):
+        for receiver_key in receiver_keys:
             rx = receiver_key.removeprefix("rx")
             rxpath = path + "rxs/" + receiver_key + "/"
             if not receiver_recorded(f[rxpath]):
@@ -340,7 +400,7 @@ def main(argv=None):
     # Parse command line arguments
     parser = argparse.ArgumentParser(
         description="Plots electric and magnetic fields and "
-        + "currents from all receiver points in the given output file. "
+        + "currents from receiver points in the given output file. "
         + "Each receiver point is plotted in a new figure window.",
         usage="python -m gprMax.toolboxes.Plotting.plot_Ascan outputfile",
     )
@@ -370,6 +430,14 @@ def main(argv=None):
             "Iz-",
         ],
         nargs="+",
+    )
+    parser.add_argument(
+        "--receiver",
+        action="append",
+        default=None,
+        dest="receivers",
+        help="receiver selector (number, rxN, path, name:label, study:id, or build:N); "
+        + "repeat to select several (default: all receivers)",
     )
     parser.add_argument(
         "-fft",
@@ -403,6 +471,7 @@ def main(argv=None):
         fft=args.fft,
         show=show,
         output_dir=args.output_dir,
+        receivers=args.receivers,
     )
 
 
