@@ -781,7 +781,10 @@ def test_plot_synthesis_results_handles_extensionless_and_symlink_targets(
     target = tmp_path / "plot_target"
     target.write_bytes(b"stale")
     link = tmp_path / "plot.png"
-    link.symlink_to(target)
+    try:
+        link.symlink_to(target)
+    except OSError as error:
+        pytest.skip(f"Filesystem does not permit symlink creation: {error}")
     plot_synthesis_results([result], output=link)
     assert link.is_symlink()
     assert target.read_bytes().startswith(b"\x89PNG")
@@ -790,7 +793,10 @@ def test_plot_synthesis_results_handles_extensionless_and_symlink_targets(
     target_pdf = tmp_path / "plot_target.pdf"
     target_pdf.write_bytes(b"stale")
     link_pdf = tmp_path / "plot_alias.png"
-    link_pdf.symlink_to(target_pdf)
+    try:
+        link_pdf.symlink_to(target_pdf)
+    except OSError as error:
+        pytest.skip(f"Filesystem does not permit symlink creation: {error}")
     plot_synthesis_results([result], output=link_pdf)
     assert link_pdf.is_symlink()
     assert target_pdf.read_bytes().startswith(b"\x89PNG")
