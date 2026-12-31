@@ -197,8 +197,8 @@ def test_source_study_keeps_passive_loads_and_restores_generator(short_tet, tmp_
             np.testing.assert_allclose(both[path][:], expected, atol=1e-12)
 
 
-def _planar(family="TM", precision="native"):
-    region = g.DGTDDomain((0.0, 0.0, 0.0), (0.06, 0.06, np.inf))
+def _planar(family="TM", precision="native", *, plane=0.0):
+    region = g.DGTDDomain((0.0, 0.0, plane), (0.06, 0.06, np.inf))
     region.add(g.DGTDMesh("extremely_coarse", max_frequency=1e9, max_size=0.02))
     region.add(g.DGTDSolver(field_order=1, time_integrator="rk4", precision=precision))
     region.add(g.TimeWindow(iterations=64))

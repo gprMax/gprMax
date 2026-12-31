@@ -160,10 +160,10 @@ class NetworkPort(OutputUserObject):
             port ID in the HDF5 output. Each terminal can have one ``NetworkPort``.
         reference_impedance (float): Positive power-wave reference impedance in
             ohms. Default 50.
-        spectrum_limit (float or str): Minimum number of cells per shortest
-            material wavelength (at least 3; values below 10 give a warning),
-            or ``'nyquist'`` to keep the full native spectrum with validity
-            masks for research use. Default 10.
+        spectrum_limit (float or str): Minimum Yee cells or DGTD polynomial
+            intervals per shortest material wavelength. The default is 10
+            and the minimum is 3. Use ``'nyquist'`` to keep the full native
+            spectrum with validity masks.
     """
 
     @property
@@ -257,7 +257,7 @@ class SAR(OutputUserObject):
     own spectral support and validity.
 
     Only electric absorption contributes to SAR. Magnetic properties still
-    affect the FDTD fields, but magnetic absorption is not included. Selected
+    affect the fields, but magnetic absorption is not included. Selected
     magnetic materials outside PML, excluding ideal PMC constraints, trigger
     a warning. With nonzero magnetic loss, the result is not total SAR.
     Lossless permeability alone adds no magnetic heating.
@@ -276,10 +276,11 @@ class SAR(OutputUserObject):
             built.
         id (str): Unique HDF5 output identifier. Default ``'sar1'``.
         target_amplitude (float): Peak phasor amplitude represented by the
-            normalised source spectrum. Default 1.
-        spectrum_limit (float or str): Minimum cells per shortest material
-            wavelength (at least 3; default 10), or ``'nyquist'`` for explicit
-            research output.
+            normalised source spectrum. Use the input waveform units for
+            ``'waveform'`` and A m for ``'current_moment'``. Default 1.
+        spectrum_limit (float or str): Minimum Yee cells or DGTD polynomial
+            intervals per shortest material wavelength (minimum 3, default 10).
+            Use ``'nyquist'`` to retain unresolved bins marked as invalid.
         source_floor_db (float): Frequencies below this relative
             source-spectrum level, in dB (negative), are stored as
             invalid/NaN. Default -40.
@@ -434,7 +435,7 @@ class Radiometry(OutputUserObject):
     amplitude for a portless local source.
 
     Only electric absorption contributes to these outputs. Magnetic
-    properties still affect the FDTD fields, but magnetic absorption is not
+    properties still affect the fields, but magnetic absorption is not
     included. Selected magnetic materials outside PML, excluding ideal PMC
     constraints, trigger a warning; radiometric weights omit any magnetic
     loss. Lossless permeability alone adds no magnetic heating.
@@ -450,11 +451,12 @@ class Radiometry(OutputUserObject):
             current-moment, and incident-flux normalisation; unused for
             port-power normalisation. Default None.
         id (str): Unique HDF5 output identifier. Default ``'radiometry1'``.
-        target_amplitude (float): Positive native source amplitude for
-            waveform and current-moment normalisation. Default 1.
-        spectrum_limit (float or str): Minimum cells per shortest material
-            wavelength (at least 3; default 10), or ``'nyquist'`` for
-            explicit research output.
+        target_amplitude (float): Positive peak amplitude in the input
+            waveform units for ``'waveform'`` or A m for ``'current_moment'``.
+            Default 1.
+        spectrum_limit (float or str): Minimum Yee cells or DGTD polynomial
+            intervals per shortest material wavelength (minimum 3, default 10).
+            Use ``'nyquist'`` to retain unresolved bins marked as invalid.
         source_floor_db (float): Source-support validity threshold in dB
             (negative). Default -40.
         window (str): One of 'rectangular', 'hann_end', or 'hann'. Default
@@ -587,8 +589,9 @@ class Snapshot(OutputUserObject):
         p2 (tuple of three floats): Upper right (x, y, z) coordinates of the
             volume of the snapshot in metres.
         dl (tuple of three floats): Spatial discretisation (dx, dy, dz) of the
-            snapshot in metres; each must be at least the model's spatial
-            discretisation.
+            snapshot in metres. On a Yee grid each spacing on an active
+            axis must be at least one cell. DGTD samples a Cartesian grid
+            independently of the element size.
         filename (str): Name of the file to store the snapshot.
         fileext (str or None): Type of snapshot file. One of '.vtkhdf' or
             '.h5'. Default None: ``'.vtkhdf'``.
@@ -599,8 +602,9 @@ class Snapshot(OutputUserObject):
             Default None.
         time (float or None): Time in seconds at which the snapshot is taken,
             used when ``iterations`` is not given. A time is mapped to the
-            nearest full time step. Magnetic fields retain their native
-            half-step staggering. Default None.
+            nearest full output step. Yee magnetic fields retain their
+            half-step staggering. DGTD samples both fields together and
+            uses the host output interval on a subgrid. Default None.
         outputs (sequence of str or None): Field components to store, any
             selection from ``'Ex'``, ``'Ey'``, ``'Ez'``, ``'Hx'``, ``'Hy'`` and
             ``'Hz'``. Default None: all six.
@@ -909,13 +913,18 @@ def _ksir_array_points(p1, p2, dl, real_dtype):
 
 
 class NTFFSurface(OutputUserObject):
-    """Define a reusable Yee-aligned field-transformation surface.
+    """Define an axis-aligned field-transformation surface or a 2D contour.
 
-    The cuboidal surface is defined on the main grid; a subgrid must be
-    either strictly enclosed by it or disjoint from it. Its field samples
-    must not enter the PML. It must strictly enclose the complete TFSF box
-    of any discrete plane wave (and the scatterer), and every other
-    impressed source except one admitted through an omitted face.
+    On the main Yee grid, each subgrid must lie strictly inside or wholly
+    outside the surface. In standalone DGTD or inside a DGTD subgrid the
+    surface follows paired interior element faces (edges in 2D). Keep
+    both adjacent elements clear of the coupling boundary and PML.
+    See :ref:`dgtd-ntff-surface` for DGTD mesh and placement requirements.
+
+    Keep the field samples out of PML. The surface must strictly enclose
+    the complete TFSF box of any discrete plane wave, the scatterer and
+    every other impressed source except one admitted through an omitted
+    face.
 
     The homogeneous-background transforms (``KSIRFrequencyTransform``,
     ``NTFFFrequencyTransform``, the KSIR time-domain receivers and the

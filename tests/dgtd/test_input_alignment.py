@@ -139,7 +139,9 @@ def test_receiver_layout_tracks_moving_repeated_names_and_pml(tmp_path, planar, 
     for i, x in enumerate((0.21, 0.31)):
         point = (x, 0.27, np.inf if planar else 0.47)
         objects = [g.Rx(point, id="pair") for _ in range(2)]
-        objects.append(g.RxArray(point, point, (0, 0, 0)))
+        # Arrays follow individual probes in the Yee receiver layout, even
+        # when an array was the first command in the scene.
+        objects.insert(0, g.RxArray(point, point, (0, 0, 0)))
         if planar:
             probes = FieldMonitors2D(op, objects, 0.1, 1, tmp_path)
         else:
@@ -151,6 +153,8 @@ def test_receiver_layout_tracks_moving_repeated_names_and_pml(tmp_path, planar, 
         with h5py.File(tmp_path / f"shot{i}.h5", "w") as h:
             probes.write(h, 1)
             catalogues.append(receiver_catalogue(h))
+            assert h["rxs/rx1"].attrs["Name"] == "pair"
+            assert h["rxs/rx3"].attrs["NameKind"] == "generated"
             assert h["rxs/rx1"].attrs["InPML"]
             assert h["rxs/rx1/Ez"].attrs["Units"] == "V/m"
             assert h["rxs/rx1/Hx"].attrs["Units"] == "A/m"
@@ -172,6 +176,12 @@ def test_single_precision_pitch_preserves_complete_intervals(tmp_path, end, coun
     snapshot = g.Snapshot((start,) * 3, (end,) * 3, (pitch,) * 3, "fields", time=0)
     output = FieldSnapshot(snapshot, FieldLocator(_box()), 0.1, 2, tmp_path)
     assert output.shape == (count,) * 3
+
+
+def test_snapshot_rejects_an_empty_file_extension(tmp_path):
+    snap = g.Snapshot((0,) * 3, (1,) * 3, (0.25,) * 3, "fields", time=0, fileext="")
+    with pytest.raises(ValueError, match="fileext"):
+        FieldSnapshot(snap, FieldLocator(_box()), 0.1, 2, tmp_path)
 
 
 def test_snapshot_rejects_invalid_time_and_off_plane_bounds(tmp_path):

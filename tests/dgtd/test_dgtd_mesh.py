@@ -228,6 +228,61 @@ def test_physics_mesh_keeps_embedded_sheet_and_finer_cad_field(tmp_path, media):
     assert np.median(h[d < 4]) < 0.5 * np.median(h[d > 15])
 
 
+@pytest.mark.parametrize("subgrid", [False, True])
+def test_equal_radius_cone_uses_cylinder_geometry(media, subgrid):
+    """The equal-radius limit has the same physical group and mesh as a cylinder."""
+    import gprMax as g
+
+    ends = dict(p1=(0.003, 0.003, 0.002), p2=(0.003, 0.003, 0.004),
+                material_id="glass", tag="core")
+    radius = 0.001
+    owner = g.SubGridDGTD if subgrid else g.DGTDDomain
+    region = owner((0,) * 3, (0.006,) * 3, mesh=g.DGTDMesh(max_frequency=2e9, geometry_order=1))
+    cone = g.Cone(**ends, r1=radius, r2=radius)
+    region.add(cone)
+    spec = region.make_spec()
+    reference = owner((0,) * 3, (0.006,) * 3, mesh=region.mesh)
+    reference.add(g.Cylinder(**ends, r=radius))
+    assert spec.solid_cad == reference.make_spec().solid_cad
+    assert spec.materials["core"] == "glass"
+    assert cone.kwargs["r1"] == cone.kwargs["r2"] == radius
+    if not subgrid and find_spec("gmsh") is not None:
+        mesh = read_mesh(spec, materials=media)
+        assert "core" in mesh["tet_names"]
+
+
+@pytest.mark.parametrize("kind,params", [
+    ("Cone", dict(p1=(0, 0, 0), p2=(0, 0, 1), r1=0, r2=0)),
+    ("Cone", dict(p1=(0, 0, 0), p2=(0, 0, 1), r1=-1, r2=1)),
+    ("Cone", dict(p1=(0, 0, 0), p2=(0, 0, 1), r1=[1], r2=[1])),
+    ("Sphere", dict(p1=(0, 0, 0), r=np.nan)),
+    ("Helix", dict(p1=(0, 0, 0), p2=(0, 0, 1), coil_radius=0.2, wire_radius=np.nan,
+                   pitch=0, turns=1, handedness="r")),
+    ("Ellipsoid", dict(p1=(0, 0, 0), xr=[1], yr=[1], zr=[1])),
+    ("Ellipsoid", dict(p1=(0, 0, 0), xr=-1, yr=1, zr=1)),
+    ("CylindricalSector", dict(normal="z", ctr1=0, ctr2=0, extent1=1, extent2=1,
+                               r=1, start=0, end=90, tag="gap")),
+])
+def test_invalid_volume_geometry_fails_before_meshing(kind, params):
+    import gprMax as g
+
+    region = g.DGTDDomain((2,) * 3, mesh=g.DGTDMesh(max_frequency=1e9))
+    region.add(getattr(g, kind)(**params, material_id="glass"))
+    with pytest.raises(ValueError, match="radi(us|i)|semiaxes|volume material"):
+        region.make_spec()
+
+
+def test_tagged_sector_can_span_the_invariant_axis():
+    import gprMax as g
+
+    region = g.DGTDDomain((0, 0, 0), (1, 1, np.inf), mesh=g.DGTDMesh(max_frequency=1e9))
+    region.add(g.CylindricalSector(
+        normal="z", ctr1=0.5, ctr2=0.5, r=0.1, start=0, end=90,
+        extent1=np.inf, extent2=np.inf, material_id="glass", tag="sample",
+    ))
+    assert region.make_spec(mode="TM").materials["sample"] == "glass"
+
+
 @pytest.mark.parametrize("radius", [-0.001, 0, np.inf, np.nan])
 def test_axial_cylinder_feed_rejects_invalid_radius(radius):
     import gprMax as g

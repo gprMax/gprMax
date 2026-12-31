@@ -46,6 +46,7 @@ def test_polynomial_receivers_and_snapshots(tmp_path):
         np.testing.assert_allclose(h["rxs/rx1/Hx"][:], -polynomial(*point))
     with h5py.File(tmp_path / "cut.h5") as h:
         assert h.attrs["iteration"] == 1
+        assert h.attrs["time"] == h.attrs["magnetic_time"] == 0.1
         coords = (np.indices((4, 2, 2)) + 0.5) * 0.5
         np.testing.assert_allclose(h["Hx"][:], -polynomial(*coords))
 

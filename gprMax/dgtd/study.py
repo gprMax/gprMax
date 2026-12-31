@@ -18,9 +18,11 @@ def bind_case(study, scene, objects, model_config, index):
     return objects
 
 
-def scaled_waveform(obj, waveform):
+def scaled_waveform(obj, waveform, *, input_units=False):
     """Give each case drive its own gain even for shared or sampled waveforms."""
     scale = getattr(obj, "_dgtd_scale", 1.0)
+    if input_units:
+        scale /= getattr(obj, "_dgtd_moment_factor", 1.0)
     if scale == 1:
         return waveform
     wave = copy(waveform)
@@ -176,6 +178,8 @@ def case_objects(objects, medium, mode, index):
         obj.kwargs = baseline.kwargs.copy()
         if hasattr(item, "_dgtd_reference_spacing"):
             obj._dgtd_reference_spacing = item._dgtd_reference_spacing
+        if hasattr(item, "_dgtd_moment_factor"):
+            obj._dgtd_moment_factor = item._dgtd_moment_factor
         children.append(obj)
         parameters = states.get(key, {})
         record = resolved[key] = dict(type=type(obj).__name__)

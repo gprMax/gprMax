@@ -947,7 +947,7 @@ class SurfaceImpedance(GridUserObject):
 
 
 class NetworkTerminal(GridUserObject):
-    """Connect a rational network model to an electric edge, segment or volume gap.
+    """Connect a rational network to an electric edge, line, sheet or volume gap.
 
     Args:
         p1: Source position or first terminal endpoint in metres.
@@ -1123,11 +1123,11 @@ class NetworkExcitation(GridUserObject):
 class VoltageSource(GridUserObject):
     """Specifies a voltage source at an electric field location.
 
-    In a 3-D or planar DGTD model the source also owns an automatic terminal monitor.
-    A hard
-    source on a domain-minimum transverse boundary remains a valid source, but
-    cannot provide that port output because its complete Ampere loop lies
-    partly outside the grid.
+    In 3D FDTD and in 2D or 3D DGTD the source owns a terminal monitor.
+    In FDTD a hard source on a domain-minimum transverse boundary can
+    drive the grid. Its Ampere loop lies partly outside the grid, so
+    the solver cannot measure the current needed for port output at
+    that location.
 
     Args:
         polarisation: Electric field axis x, y or z. Inferred for an endpoint pair.
@@ -1143,13 +1143,13 @@ class VoltageSource(GridUserObject):
                         voltage source.
         waveform_id: string required for identifier of waveform used with source.
         start: float optional to delay start time (secs) of source.
-        stop: float optional to time (secs) to remove source.
+        stop: Optional end time of the excitation in seconds.
         id: optional HDF5 port identifier. If omitted, ``portN`` is assigned.
-        spectrum_limit (float or str): Minimum number of cells per shortest
-            material wavelength that sets the highest frequency kept in the port
-            output spectrum, at least 3 (values below 10 give a warning), or
-            ``'nyquist'`` to keep the full spectrum up to the Nyquist frequency
-            (default 10).
+        spectrum_limit (float or str): Minimum resolution per shortest
+            material wavelength, measured in Yee cells or DGTD polynomial
+            intervals. The default is 10 and the minimum is 3. Use
+            ``'nyquist'`` to keep the full spectrum up to the Nyquist
+            frequency together with the mesh validity mask.
         reference_impedance: float optional wave-reference impedance (Ohms)
             for a hard source. The default is 50 Ohms. This final argument
             is not accepted for a finite-resistance source, whose physical
@@ -1512,7 +1512,7 @@ class HertzianDipole(GridUserObject):
         p1: tuple required for position of source x, y, z.
         waveform_id: string required for identifier of waveform used with source.
         start: float optional to delay start time (secs) of source.
-        stop: float optional to time (secs) to remove source.
+        stop: Optional end time of the excitation in seconds.
     """
 
     @property
@@ -1692,7 +1692,7 @@ class MagneticDipole(GridUserObject):
         p1: tuple required for position of source x, y, z.
         waveform_id: string required for identifier of waveform used with source.
         start: float optional to delay start time (secs) of source.
-        stop: float optional to time (secs) to remove source.
+        stop: Optional end time of the excitation in seconds.
     """
 
     @property
@@ -1857,10 +1857,10 @@ class TransmissionLine(GridUserObject):
             already defines the complete cross section.
         gap: FDTD volume tag, DGTD physical group or 3D DGTD Plate tag.
             Overrides both endpoints and requires an explicit polarisation.
-        resistance: float required for internal resistance (Ohms) of
-                        voltage source.
+        resistance: Positive characteristic impedance in ohms. In FDTD
+            it must be below the free-space wave impedance.
         waveform_id: string required for identifier of waveform used with source.
-        spectrum_limit: Minimum samples per shortest wavelength or "nyquist".
+        spectrum_limit: Yee cells or DGTD polynomial intervals per wavelength, or "nyquist".
         start: float optional to delay start time (secs) of source.
         stop: Optional end time of the excitation in seconds. The passive line remains connected.
     """
@@ -2035,11 +2035,11 @@ class TransmissionLine(GridUserObject):
 class MagneticFrillSource(GridUserObject):
     """Specifies a magnetic-frill (equivalent-feed) source at an electric
         field location, for an antenna fed through a PEC ground plane by a
-        coaxial line. Complements #transmission_line: a different,
-        well-established formulation (not a variant of the two-wire line -
-        no 1D line, no ABC, no magic timestep). The corrected Hyun feed-cell
-        formulation is supported by the CPU, CUDA, OpenCL, and Metal solvers,
-        and by HSG subgrids on CPU, CUDA and Metal.
+        coaxial line. FDTD uses the corrected Hyun feed-cell model on
+        CPU, CUDA, OpenCL and Metal, and in HSG subgrids on CPU, CUDA
+        and Metal. Standalone 3D DGTD integrates the magnetic current
+        over a coaxial aperture in the PEC wall. Use RK4, AB3 or
+        local time stepping with AB3 for this aperture.
 
     Args:
         polarisation: string required for polarisation of the source - x, y,
@@ -2049,17 +2049,17 @@ class MagneticFrillSource(GridUserObject):
         p1: tuple required for position of source x, y, z.
         zcoax: float required for the coax's characteristic impedance
             (Ohms), calculated from its physical radii and filler. The inner
-            radius used by the discrete feed cell is inferred from a
-            co-located ThinWire with the same polarisation.
+            radius comes from an axial ThinWire at p1. Standalone 3D
+            DGTD also accepts a PEC Cylinder starting at p1.
         waveform_id: string required for identifier of waveform used with
                         source.
         start: float optional delay before the incident waveform starts (secs).
         stop: float optional time at which the incident waveform stops (secs).
             The coaxial terminal relation remains active afterwards.
-        spectrum_limit (float or str): Minimum number of cells per shortest
-            material wavelength that sets the highest frequency kept in the
-            source's automatic port output spectrum, at least 3, or ``'nyquist'``
-            to keep the full spectrum up to the Nyquist frequency (default 10).
+        spectrum_limit (float or str): Minimum resolution per shortest
+            material wavelength, in Yee cells or DGTD polynomial intervals.
+            The default is 10 and the minimum is 3. Use ``'nyquist'`` to
+            retain the full spectrum and the mesh validity mask.
     """
 
     @property
@@ -2083,8 +2083,10 @@ class MagneticFrillSource(GridUserObject):
         from gprMax.ports import validate_spectrum_limit
 
         spectrum_limit = validate_spectrum_limit(spectrum_limit)
+        if not isinstance(polarisation, str):
+            raise ValueError("MagneticFrillSource polarisation must be x, y, or z.")
         kwargs = dict(
-            polarisation=polarisation,
+            polarisation=polarisation.lower(),
             p1=p1,
             zcoax=zcoax,
             waveform_id=waveform_id,
@@ -2096,7 +2098,7 @@ class MagneticFrillSource(GridUserObject):
         super().__init__(**kwargs)
 
         self.point = p1
-        self.polarisation = polarisation
+        self.polarisation = kwargs["polarisation"]
         self.zcoax = zcoax
         self.waveform_id = waveform_id
         self.start = start
@@ -2141,9 +2143,7 @@ class MagneticFrillSource(GridUserObject):
         if config.get_model_config().mode.startswith("2D"):
             raise ValueError(f"{self.params_str()} cannot be used in 2D mode.")
 
-        # Check polarity - x, y, or z, matching #transmission_line/
-        # calculate_Ix/Iy/Iz's own axis convention.
-        self.polarisation = self.polarisation.lower()
+        # Match the axis convention used by #transmission_line.
         if self.polarisation not in ("x", "y", "z"):
             raise ValueError(f"{self.params_str()} polarisation must be x, y, or z.")
 
@@ -2349,7 +2349,7 @@ class DiscretePlaneWaveAngles(GridUserObject):
         material_id: string optional of material identifier to use as the
                         background material in the TFSF box.
         start: float optional to delay start time (secs) of source.
-        stop: float optional to time (secs) to remove source.
+        stop: Optional end time of the excitation in seconds.
         precompute: boolean optional. If ``True`` (default), precompute the
             auxiliary plane-wave source history before time stepping.
             ``False`` is reserved for a future on-the-fly implementation and
@@ -2553,7 +2553,7 @@ class DiscretePlaneWaveVector(GridUserObject):
         material_id: string optional of material identifier to use as the
                         background material in the TFSF box.
         start: float optional to delay start time (secs) of source.
-        stop: float optional to time (secs) to remove source.
+        stop: Optional end time of the excitation in seconds.
         precompute: boolean optional. If ``True`` (default), precompute the
             auxiliary plane-wave source history before time stepping.
             ``False`` is reserved for a future on-the-fly implementation and
@@ -2742,7 +2742,7 @@ class DiscretePlaneWaveAxial(GridUserObject):
             field, scattered field (TFSF) box.
         waveform_id: string required for identifier of waveform used with source.
         start: float optional to delay start time (secs) of source.
-        stop: float optional to time (secs) to remove source.
+        stop: Optional end time of the excitation in seconds.
         precompute: boolean optional. If ``True`` (default), precompute the
             auxiliary plane-wave source history before time stepping.
             ``False`` is reserved for a future on-the-fly implementation and

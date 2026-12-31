@@ -29,8 +29,6 @@ conductivity (not stuck at se=inf the way a source landing on a
 tex()/tey()/tez()-forced position would be) - matching the equivalent TM
 verification.
 """
-import tempfile
-from pathlib import Path
 
 import gprMax
 import gprMax.model as model_mod
@@ -62,12 +60,13 @@ def _base_scene(dl=1e-3):
     return scene
 
 
+@pytest.mark.parametrize("invariant", [INF, -INF])
 def test_voltage_source_perpendicular_polarisation_and_plane_1_via_inf_changes_id(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, invariant
 ):
     scene = _base_scene()
     scene.add(
-        gprMax.VoltageSource(polarisation="x", p1=(0.01, 0.01, INF), resistance=50, waveform_id="w")
+        gprMax.VoltageSource(polarisation="x", p1=(0.01, 0.01, invariant), resistance=50, waveform_id="w")
     )
 
     captured = _capture_grid(monkeypatch)

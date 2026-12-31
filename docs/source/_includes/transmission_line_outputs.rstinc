@@ -1,4 +1,4 @@
-.. rubric:: Port and outputs
+.. rubric:: FDTD port and outputs
 
 Use ``spectrum_limit=10`` for a ten-cell wavelength limit, or
 ``spectrum_limit="nyquist"`` to retain all FFT bins with the mesh mask.

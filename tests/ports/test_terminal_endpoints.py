@@ -19,6 +19,15 @@ def test_endpoint_inputs(kind):
     assert obj.polarisation == "z"
     with pytest.raises(ValueError, match="p1"):
         _feed(kind, p2=b)
+    for bad in (1, (1,), (1, 2), (1, np.nan, 3)):
+        with pytest.raises(ValueError, match="p1"):
+            _feed(kind, p1=bad, polarisation="x")
+    for invariant in (-np.inf, np.inf):
+        start = (1, 2, invariant)
+        assert _feed(kind, p1=start, polarisation="X").polarisation == "x"
+        assert _feed(kind, p1=start, p2=(2, 2, invariant)).polarisation == "x"
+        with pytest.raises(ValueError, match="axis-aligned"):
+            _feed(kind, p1=a, p2=start)
     for bad in (a, (1, 3, 4), (1, np.nan, 3)):
         with pytest.raises(ValueError):
             _feed(kind, p1=a, p2=bad)
@@ -28,7 +37,12 @@ def test_endpoint_inputs(kind):
         _feed(kind, p1=a, p2=b, gap="chip")
     with pytest.raises(ValueError, match="gap"):
         _feed(kind, gap="", polarisation="x")
-    named = _feed(kind, gap="chip", polarisation="x")
+    with pytest.raises(ValueError, match="gap"):
+        _feed(kind, gap="chip\0a", polarisation="x")
+    with pytest.raises(ValueError, match="polarisation"):
+        _feed(kind, gap="chip", polarisation="xy")
+    named = _feed(kind, gap="chip", polarisation="X")
+    assert named.polarisation == named.kwargs["polarisation"] == "x"
     assert named.gap == "chip" and named.point is None and named.p2 is None
 
 

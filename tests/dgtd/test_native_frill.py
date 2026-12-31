@@ -26,7 +26,7 @@ def antenna(method="rk4"):
     base = (0.015, 0.015, 0)
     region.add(g.ThinWire(p1=base, p2=(0.015, 0.015, 0.016), radius=0.002))
     region.add(g.Waveform(id="w", wave_type="impulse", amp=1, freq=1e9))
-    source = g.MagneticFrillSource(p1=base, polarisation="z", zcoax=50.0, waveform_id="w")
+    source = g.MagneticFrillSource(p1=base, polarisation="Z", zcoax=50.0, waveform_id="w")
     region.add(source)
     return region, source
 
@@ -70,6 +70,7 @@ def test_terminated_frill(tmp_path, method, backend, request):
     g.run(scenes=[model], outputfile=path, gpu=gpu, log_level=40, hide_progress_bars=True)
     with h5py.File(path.with_suffix(".h5")) as f:
         feed = f["frills/frill1"]
+        assert feed.attrs["Polarisation"] == "z"
         v, i = feed["Vtotal"][:], feed["Itotal"][:]
         assert np.isfinite(i).all() and np.any(i)
         np.testing.assert_allclose(v + 50 * i, 2 * feed["Vinc"][:], atol=1e-13)

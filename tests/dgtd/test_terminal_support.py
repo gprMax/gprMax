@@ -14,11 +14,23 @@ from gprMax.dgtd.native_ports import NativePorts
 from gprMax.dgtd.operator2d import DGOperator2D
 from gprMax.dgtd.reference import Simplex
 from gprMax.dgtd.segment_intersections import _face_cuts
-from gprMax.dgtd.terminal import _segment
+from gprMax.dgtd.terminal import _segment, terminal_bounds, terminal_metadata
 from gprMax.dgtd.voltage2d import VoltageTerminals
 from gprMax.materials import Material
 from tests.dgtd.test_dgtd_native_ports import _box
 from tests.dgtd.test_standalone2d import _pair
+
+
+@pytest.mark.parametrize("invariant", [-np.inf, np.inf])
+def test_planar_terminal_reports_physical_plane(invariant):
+    op = _pair("TE", "rk4")
+    op.spec = replace(op.spec, bounds=((0, 0, 0.22), (1, 1, np.inf)))
+    source = g.VoltageSource(
+        p1=(0.25, 0.25, invariant), polarisation="x", resistance=50, waveform_id="w"
+    )
+    point = (0.25, 0.25, 0.22)
+    np.testing.assert_array_equal(terminal_metadata(op, source)["Position"], point)
+    np.testing.assert_array_equal(terminal_bounds(op, source), [point])
 
 
 @pytest.mark.parametrize("planar", [False, True])

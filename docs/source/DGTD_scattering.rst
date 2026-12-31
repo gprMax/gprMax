@@ -25,15 +25,22 @@ principal cuts with the Mie series at 3.5 GHz.
    python -m examples.dgtd.pec_sphere.plot_rcs runs/sphere/dg_p2_coarse.h5
 
 Open ``runs/sphere/rcs.png``. Zero degrees points along the incident wave.
-The last sample is backscatter. For the same sphere surrounded by a Yee
-grid, see :ref:`dgtd-subgrid-plane-wave`.
+The last sample is backscatter. The first command uses P2 fields,
+quadratic geometry and the coarse mesh preset at 6 GHz. A P1 pilot
+guides one automatic refinement pass before the 2.4 ns LTS-AB3 solve.
+Adding ``--geometry-only`` shows the initial mesh and skips the pilot.
+After a full run, check ``runs/sphere/dg_p2_coarse.json`` for the final
+mesh size and hash. For the same sphere surrounded by a Yee grid, see
+:ref:`dgtd-subgrid-plane-wave`.
 
 .. figure:: ../../examples/dgtd/pec_sphere/figures/rcs.png
    :alt: Two cuts through the standalone sphere scattering pattern
 
    Standalone DGTD samples the upwind flux just outside the plane-wave
-   injection surface. On the 8,083-element P2/Q2 mesh, the relative
-   :math:`L^2` errors against Mie theory at 3.5 GHz were 0.182% in the
+   injection surface. In the recorded CUDA run with Gmsh 4.15.2, the
+   pilot refined 6,460 tetrahedra to 8,083. The :download:`saved cuts
+   <../../examples/dgtd/pec_sphere/results/rcs.csv>` give relative
+   :math:`L^2` errors against Mie theory at 3.5 GHz of 0.182% in the
    H plane and 0.186% in the E plane.
 
 .. _dgtd-sphere-orders:
@@ -203,12 +210,19 @@ from the HDF5 file. Use a separate directory for each material.
    python -m examples.dgtd_subgrid.pec_sphere.run_dgtd --gpu 0 --dielectric 2 --debye 2 40 --output runs/subgrid_pec_sphere/debye
    python -m testing.dgtd.subgrid_pec_sphere.plot --runs runs/subgrid_pec_sphere/debye --output runs/subgrid_pec_sphere/debye
 
-In the archived dielectric tests with P2 fields on 2,916 straight-sided
-tetrahedra, the band RMS errors with uniform
-Verlet were 5.444% for the conductive case and 5.932% for the Debye
-case. With two-level LTS-Verlet on the same meshes, they were 6.595% and
-7.365%, respectively. The relative differences in complex far fields
-between the two time integrators were 0.557% and 0.754%.
+Open ``comparison.png`` to see the error at each frequency and the
+3.5 GHz H-plane cut. ``comparison.csv`` contains the simulated and
+analytical cross sections in square metres for both planes. The plotter
+prints the band RMS error as a percentage and saves it as a fraction
+in ``run_summary.csv`` under ``band_rms_relative_rcs_error``.
+
+To compare time integrators on a fixed mesh, repeat the same material
+case in two fresh directories with ``--no-mesh-refinement`` on both
+solver commands. Use ``--integrator verlet`` for one run and
+``--integrator lts-verlet --lts-levels 2`` for the other. Pass the
+corresponding ``--integrator`` to each plotter command. Check that
+``mesh_hash`` and ``host_dt_s`` agree in the two summaries before comparing
+the errors against Mie theory.
 
 .. _solver-sphere-comparison:
 

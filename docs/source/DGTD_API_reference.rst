@@ -632,7 +632,7 @@ A material ID defines one scalar constitutive law. Assign one ID to an isotropic
      - Material name used by geometry or an imported volume mapping.
    * - ``er``, ``mr``
      - Required
-     - Positive relative permittivity and permeability.
+     - Finite relative permittivity and permeability, each at least one.
    * - ``se``, ``sm``
      - Required
      - Finite nonnegative electric conductivity (S/m) and magnetic conductivity (Ω/m).
@@ -804,8 +804,8 @@ already contain matching triangles with a tetrahedron on each side.
 The in-plane polarisation selects the 4 mm current path. The other
 dimension gives a 2 mm width. Reversing the corners leaves the sheet
 unchanged. Use the drive amplitude to reverse the current.
-For a switched voltage drive with a stop time on standalone DGTD, use
-positive series resistance. See :ref:`dgtd-terminal-geometry`.
+On standalone DGTD, a sheet voltage drive with ``start`` and ``stop``
+requires positive series resistance. See :ref:`dgtd-terminal-geometry`.
 
 .. _dgtd-args-sources:
 
@@ -1096,7 +1096,7 @@ wavelength. Two endpoints set the length explicitly. In 2D, only
      - Positive reporting impedance for a zero-resistance source. A finite-resistance source uses its series resistance.
    * - ``spectrum_limit``
      - ``10``
-     - Resolution threshold in elements per wavelength for reporting the spectrum, or ``"nyquist"``.
+     - Resolution threshold in polynomial intervals per wavelength for reporting the spectrum, or ``"nyquist"``.
 
 TransmissionLine
 ^^^^^^^^^^^^^^^^
@@ -1137,7 +1137,40 @@ The DG line loads the gap with a matched semi-infinite line and records its inci
      - Positive characteristic resistance in ohms.
    * - ``spectrum_limit``
      - ``10.0``
-     - Minimum samples per shortest wavelength. Use ``"nyquist"`` to retain the full spectrum and its mesh validity mask.
+     - Minimum polynomial intervals per shortest wavelength. Use ``"nyquist"`` to retain the full spectrum and its mesh validity mask.
+
+MagneticFrillSource
+^^^^^^^^^^^^^^^^^^^
+
+Use a :ref:`magnetic frill <dgtd-frill>` on the fitted PEC wall of a
+standalone 3D domain. RK4, AB3 and LTS-AB3 support the annular aperture.
+
+.. list-table::
+   :class: api-parameters
+   :header-rows: 1
+   :widths: 26 23 51
+
+   * - Argument
+     - Default
+     - Expected input
+   * - ``p1``
+     - Required
+     - Aperture centre in global metres, at the base of a ``ThinWire`` or PEC ``Cylinder``.
+   * - ``polarisation``
+     - Required
+     - Axis ``x``, ``y`` or ``z``. The conductor must extend in the positive direction.
+   * - ``zcoax``
+     - Required
+     - Positive finite coaxial impedance in ohms. The annulus must fit on the wall.
+   * - ``waveform_id``
+     - Required
+     - Incident voltage waveform identifier.
+   * - ``start``, ``stop``
+     - ``None``
+     - Set both times in seconds to gate the drive. The matched load remains connected.
+   * - ``spectrum_limit``
+     - ``10``
+     - Minimum polynomial intervals per wavelength, or ``"nyquist"`` to retain all frequency bins.
 
 Rational network loads
 ^^^^^^^^^^^^^^^^^^^^^^
@@ -1191,7 +1224,7 @@ the full Nyquist spectrum retains the mesh validity mask.
      - ``start=None``, ``stop=None`` use the full run. Supply times in seconds for a gated drive.
    * - ``NetworkPort``
      - ``terminal_id``
-     - ``reference_impedance=50`` Ω, ``spectrum_limit=10`` elements per wavelength. Use ``"nyquist"`` to retain all frequency bins with validity masks.
+     - ``reference_impedance=50`` Ω, ``spectrum_limit=10`` polynomial intervals per wavelength. Use ``"nyquist"`` to retain all frequency bins with validity masks.
 
 .. _dgtd-args-plane-wave:
 
@@ -1388,6 +1421,14 @@ window. Modal reference frequencies must be in the port band. The mesh
 limit counts polynomial intervals per shortest wavelength. With
 ``spectrum_limit="nyquist"`` unresolved rows remain in the output with
 ``valid=False`` and NaN values.
+
+For ``normalisation="waveform"``, give ``target_amplitude`` in the
+:ref:`input units of the dipole <solver-units>`. For example, a 3D
+Hertzian dipole with a 5 mm reference spacing along the source axis
+and a target of 1 A gives the same SAR as ``normalisation="current_moment"``
+with ``target_amplitude=0.005`` A m. A dipole inside a DGTD subgrid
+already uses A m in 3D. Check ``TargetAmplitudeUnits`` before comparing
+results from different grids.
 
 With standalone Adams–Bashforth stepping or a DGTD subgrid using Verlet,
 the native DG dipole reference uses the current applied over each

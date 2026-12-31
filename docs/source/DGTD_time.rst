@@ -20,7 +20,8 @@ For a first run, you can omit ``DGTDSolver``. A standalone domain uses
 P2 fields, with ten values per component and tetrahedron. On generated
 meshes the default :ref:`geometry order <dgtd-geometry-order>` is then
 quadratic. For a field convergence study, reuse a fixed ``.msh`` file
-and vary ``field_order`` from 1 to 4.
+and vary ``field_order``. Standalone DGTD supports P1 through P6.
+Use P1 through P4 for comparisons with a DGTD subgrid.
 
 The default ``time_integrator="auto"`` selects third-order Adams–Bashforth
 with local time stepping (``"lts-ab3"``). A fine feed gap can then take

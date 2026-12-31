@@ -55,5 +55,6 @@ def prepare_dipoles(
         electric = isinstance(source, HertzianDipole)
         length = spacing["xyz".index(source.polarisation)] if electric else 1.0
         dipole = copy(source)
-        dipole._dgtd_scale = length / thickness
+        dipole._dgtd_moment_factor = length / thickness
+        dipole._dgtd_scale = dipole._dgtd_moment_factor
         objects[index] = dipole

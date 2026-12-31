@@ -64,4 +64,4 @@ Omit `--gpu 0` to run on CPU. On separate GPUs run the same command twice with `
 
 Run `python examples/dgtd/mesh_refinement/plot.py` to redraw all three figures from the included [plot data](results/comparison.npz) and [reference samples](results/reference_s11.csv). A redraw goes to `figures/mesh_refinement`. With `--runs`, the script writes a `comparison` folder beside the HDF5 files. Use `--output` to override either destination. The saved comparison used double precision, Gmsh 4.15.2 and NVIDIA TITAN RTX GPUs. The script checks that both runs started from the same mesh hash. If the candidate was rejected it reports the reason from `/dgtd/mesh_refinement/pass_1`.
 
-The manual chapter *Mesh, run and monitor a DGTD model* describes the solver controls.
+See [Adaptive mesh and polynomial refinement](https://docs.gprmax.com/en/latest/DGTD_refinement.html) for the solver controls.

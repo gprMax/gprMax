@@ -1322,11 +1322,12 @@ Measure the actual local approximation
 Run the :download:`projection diagnostic
 <../../testing/validation/feed_polynomial.py>` on a standalone 3D
 solution with a tagged, convex prismatic transmission-line gap and an
-affine mesh. Select the one-based HDF5 line index with ``--port``.
+affine mesh. Replace ``model.h5`` with your solution file. Select the
+one-based HDF5 line index with ``--port``.
 
 .. code-block:: console
 
-   python -m testing.validation.feed_polynomial round_dgtd/simulation.h5 --port 1 --degree 28 --csv projection.csv
+   python -m testing.validation.feed_polynomial model.h5 --port 1 --degree 28 --csv projection.csv
 
 The diagnostic reads only the mesh. It integrates the static field of
 an infinite **polygonal** current column with the actual meshed cross

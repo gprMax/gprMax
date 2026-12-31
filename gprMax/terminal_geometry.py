@@ -25,9 +25,11 @@ def terminal_geometry(p1, p2, polarisation, gap):
     Named groups fully specify the support. Discard redundant coordinates so
     that studies, refinement pilots and output cannot use a stale location.
     Endpoint order carries the sign, while the axis selects the E component.
+    Leave signed infinities on fixed coordinates to the solver's 2D point
+    resolver. Coordinates along the directed segment must be finite.
     """
     if gap is not None:
-        if not isinstance(gap, str) or not gap.strip():
+        if not isinstance(gap, str) or not gap.strip() or "\0" in gap:
             raise ValueError("gap must name a non-empty geometry tag or DGTD physical group")
         if polarisation is None:
             raise ValueError("A named gap requires polarisation")
@@ -45,7 +47,7 @@ def terminal_geometry(p1, p2, polarisation, gap):
         raise ValueError("A terminal needs p1 or a named gap")
     elif p2 is not None:
         ends = np.asarray([p1, p2], dtype=float)
-        if ends.shape != (2, 3) or not np.all(np.isfinite(ends) | np.isposinf(ends)):
+        if ends.shape != (2, 3) or np.isnan(ends).any():
             raise ValueError("Terminal endpoints must be two xyz coordinates in metres")
         axes = np.flatnonzero(ends[0] != ends[1])
         if len(axes) != 1 or not np.isfinite(ends[:, axes[0]]).all():
@@ -54,9 +56,16 @@ def terminal_geometry(p1, p2, polarisation, gap):
         if polarisation is not None and str(polarisation).lower() != direction:
             raise ValueError("Terminal polarisation must match the p1 to p2 axis")
         polarisation = direction
+    else:
+        # A scalar would otherwise broadcast over the DGTD line's xyz offset.
+        point = np.asarray(p1, dtype=float)
+        if point.shape != (3,) or np.isnan(point).any():
+            raise ValueError("Terminal p1 must be an xyz coordinate in metres")
     if polarisation is None:
         raise ValueError("Terminal polarisation is required unless p1 and p2 define the axis")
-    return p1, p2, polarisation
+    if not isinstance(polarisation, str) or polarisation.lower() not in ("x", "y", "z"):
+        raise ValueError("Terminal polarisation must be x, y or z")
+    return p1, p2, polarisation.lower()
 
 
 @dataclass(frozen=True)
@@ -299,6 +308,13 @@ def validate_terminal_edges(grid):
                         )
 
 
+def gap_endpoints(centre, bounds, axis):
+    """Project the feed centroid onto both axial limits in positive current order."""
+    endpoints = np.tile(centre, (2, 1))
+    endpoints[:, axis] = bounds[:, axis]
+    return endpoints
+
+
 def write_endpoints(group, source, length):
     """Record snapped physical endpoints relative to the global lower vertex."""
     if not getattr(source, "has_endpoints", False):
@@ -306,8 +322,7 @@ def write_endpoints(group, source, length):
     volume = getattr(source, "volume", None)
     if volume is not None:
         axis = "xyz".index(source.polarisation)
-        endpoints = np.tile(volume.centre, (2, 1))
-        endpoints[:, axis] = volume.bounds[:, axis]
+        endpoints = gap_endpoints(volume.centre, volume.bounds, axis)
         group.attrs.update(
             FeedModel="voxel",
             GapVolumeGroup=volume.gap,

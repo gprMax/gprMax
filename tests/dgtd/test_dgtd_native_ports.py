@@ -81,6 +81,12 @@ def _check_ports(backend, tmp_path):
             term.write_hdf5(data)
             output = data["tls/tl1" if constructor is gprMax.TransmissionLine else "ports/port1"]
             assert np.isfinite(output["Itotal"][0])
+            assert output.attrs["FeedModel"] == "volume"
+            assert output.attrs["FeedArea"] == pytest.approx(1)
+            assert output.attrs["GapLength"] == pytest.approx(2)
+            np.testing.assert_allclose(output.attrs["P1"], [0, 0.5, 0.5])
+            np.testing.assert_allclose(output.attrs["P2"], [2, 0.5, 0.5])
+            np.testing.assert_allclose(output.attrs["FeedBounds"], [[0, 0, 0], [2, 1, 1]])
             if constructor is gprMax.VoltageSource:
                 np.testing.assert_allclose(source_obj.result.s11, output["S11"][:], equal_nan=True)
         if resistance:

@@ -4,6 +4,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from gprMax.terminal_geometry import gap_endpoints
+
 from .geometry import (
     jacobians,
     map_points,
@@ -150,8 +152,12 @@ def _sheet(op, obj, axis, rectangle):
         component = 3 - normal - axis
         signs = np.repeat([1.0, -1.0], len(k))
         magnetic = (component, -eta * direction[component] * signs[:, None])
+    centre = (a + b) / 2
+    p1, p2 = gap_endpoints(centre, np.asarray(rectangle), axis)
     metadata = dict(
-        Position=(a + b) / 2,
+        Position=centre,
+        P1=p1,
+        P2=p2,
         FeedModel="sheet",
         FeedWidth=width,
         FeedSheetArea=length * width,
@@ -178,12 +184,19 @@ def _resolve(op, obj, axis, planar):
     if obj.gap is not None:
         rectangle = getattr(op.spec, "terminal_sheets", {}).get(obj.gap)
         if rectangle is not None:
+            # Imported meshes may define additional physical groups that were
+            # unknown when the region's geometry tags were checked.
+            if obj.gap in op.volume_names[: op.physical_count]:
+                raise ValueError(f"Sheet gap {obj.gap!r} conflicts with a volume group")
             return _sheet(op, obj, axis, rectangle)
         cells = _group(op, obj.gap, planar)
     elif not planar or getattr(obj, "p2", None) is not None:
         return _segment(op, obj, planar, axis)
     else:
-        uv = _point(op, obj.point)[list(op.axes[:2])]
+        # Store the physical plane coordinate, including translated planes,
+        # rather than the signed infinity used in the input.
+        position = _point(op, obj.point)
+        uv = position[list(op.axes[:2])]
         cells, _ = op.locate(uv[None])
         if cells[0] < 0:
             raise ValueError("2D DGTD VoltageSource lies outside the meshed plane")
@@ -201,7 +214,6 @@ def _resolve(op, obj, axis, planar):
     measure = scale * integrals
     lift = np.full_like(integrals, scale)
     if obj.gap is None:
-        position = obj.point
         bounds = np.asarray([position])
     else:
         position = _centroid(op, cells, planar)
@@ -212,7 +224,19 @@ def _resolve(op, obj, axis, planar):
             ).copy()
             coords[:, op.axes[:2]] = np.vstack((position, bounds))
             position, bounds = coords[0], coords[1:]
-    return _Gap(cells, length, measure, lift, bounds, dict(Position=position))
+    metadata = dict(Position=position)
+    if not planar:
+        # Named groups use the same centroid and positive-axis convention as
+        # a Yee volume. Integrate the actual tetrahedra, including curved maps.
+        p1, p2 = gap_endpoints(position, bounds, axis)
+        metadata.update(
+            FeedModel="volume",
+            FeedBounds=bounds,
+            FeedArea=integrals.sum() / length,
+            P1=p1,
+            P2=p2,
+        )
+    return _Gap(cells, length, measure, lift, bounds, metadata)
 
 
 def _gap(op, obj):
@@ -226,15 +250,18 @@ def _gap(op, obj):
     # operator, while hp selection, stability estimates and binding share it.
     if not hasattr(op, "_terminal_gaps"):
         op._terminal_gaps = {}
-    key = (direction, obj.gap)
+    # The drive type affects both the line compensation and whether an
+    # upwind sheet is admissible. A passive branch may already be cached.
+    gated_hard = (
+        getattr(obj, "resistance", None) == 0 and getattr(obj, "stop", None) is not None
+    )
+    key = (direction, obj.gap, gated_hard)
     if obj.gap is None:
         p2 = getattr(obj, "p2", None)
         key += (
             tuple(obj.point),
             None if p2 is None else tuple(p2),
             obj.radius,
-            getattr(obj, "resistance", None) == 0
-            and getattr(obj, "stop", None) is not None,
         )
     if key not in op._terminal_gaps:
         op._terminal_gaps[key] = _resolve(op, obj, "xyz".index(direction), planar)
@@ -312,8 +339,7 @@ def terminal_rows(op, obj):
 def _overlap(a, b, axis):
     """Only a shared length of a directed feed counts as a duplicate segment."""
     if "P2" not in a.metadata or "P2" not in b.metadata:
-        # Point and named gaps may have parallel finite circuit branches.
-        return False
+        return False  # Planar point sources may have parallel finite branches.
     transverse = np.arange(3) != axis
     tol = 64 * np.finfo(float).eps * max(abs(a.bounds).max(), abs(b.bounds).max())
     if "FeedArea" in a.metadata and "FeedArea" in b.metadata:
@@ -343,7 +369,9 @@ def validate_support(op, terminals):
         if direction != other.polarisation.lower():
             continue
         a, b = _gap(op, obj), _gap(op, other)
-        if _overlap(a, b, "xyz".index(direction)):
+        # Named gaps may have parallel finite circuit branches. Their P1/P2
+        # attributes describe contact centres, not independent current paths.
+        if obj.gap is None and other.gap is None and _overlap(a, b, "xyz".index(direction)):
             raise ValueError(
                 "Overlapping DG terminals require their own gap and polarisation"
             )

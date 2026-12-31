@@ -157,6 +157,12 @@ def array_points(obj):
     return np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
 
 
+def ordered_monitors(objects):
+    """Keep the Yee construction order (single probes before arrays) on DG meshes."""
+    monitors = (obj for obj in objects if isinstance(obj, (Rx, RxArray, Snapshot, DGTDVolumeDFT)))
+    return sorted(monitors, key=lambda obj: obj.order)
+
+
 def write_receiver_header(root, receivers, study):
     from gprMax.fields_outputs import write_receiver_layout
 
@@ -200,7 +206,7 @@ class FieldMonitors:
         self.snapshots = {}
         self.volumes = []
         self.projection = None
-        requested = [obj for obj in objects if isinstance(obj, (Rx, RxArray, Snapshot, DGTDVolumeDFT))]
+        requested = ordered_monitors(objects)
         if not requested:
             return
         self.receiver_trace = op.receiver_trace
@@ -284,6 +290,9 @@ class FieldSnapshot:
         self.index = obj.resolve_iteration(dt, steps)
         self.time = self.index * dt
         self.fields = components(obj.outputs)
+        ext = ".vtkhdf" if obj.file_extension is None else obj.file_extension
+        if ext not in (".h5", ".vtkhdf"):
+            raise ValueError("DG snapshot fileext must be .h5 or .vtkhdf")
         lo, hi, dl = np.asarray((obj.lower_bound, obj.upper_bound, obj.dl), dtype=float)
         if not np.isfinite([lo, hi, dl]).all() or np.any(hi <= lo) or np.any(dl <= 0):
             raise ValueError("DG snapshot requires finite ordered bounds and positive spacing")
@@ -295,9 +304,6 @@ class FieldSnapshot:
         axes = [a + (np.arange(n) + 0.5) * d for a, n, d in zip(lo, self.shape, dl)]
         points = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
         self.cells, self.weights = locator.locate(points)
-        ext = obj.file_extension or ".vtkhdf"
-        if ext not in (".h5", ".vtkhdf"):
-            raise ValueError("DG snapshot fileext must be .h5 or .vtkhdf")
         # The run selects the output directory, including any DGTD subgrid ID.
         path = Path(directory) / Path(obj.filename).name
         self.path = path.with_suffix(ext) if path.suffix in (".h5", ".vtkhdf") else path.with_name(path.name + ext)

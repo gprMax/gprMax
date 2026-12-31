@@ -22,18 +22,26 @@ def test_dgtd_example_gallery(solver):
     gallery = (GUIDES / "DGTD_examples.rst").read_text(encoding="utf-8")
     root = ROOT / "examples" / solver
     index = (root / "README.md").read_text(encoding="utf-8")
-    for folder in root.iterdir():
-        if folder.name.startswith(("_", ".")) or folder.name == "README.md":
-            continue
-        assert folder.is_dir() and f"]({folder.name}/)" in index, folder
-        prefix = f"../../examples/{solver}/{folder.name}/"
-        assert prefix + "README.md>" in gallery
+    # Retired examples can leave ignored __pycache__ directories in an
+    # existing checkout. Only folders with source or a guide are examples.
+    cases = {
+        folder.name
+        for folder in root.iterdir()
+        if not folder.name.startswith(("_", "."))
+        and ((folder / "README.md").is_file() or any(folder.glob("*.py")))
+    }
+    assert cases == set(re.findall(r"\]\(([\w-]+)/\)", index))
+    prefix = f"../../examples/{solver}/"
+    assert cases == set(re.findall(rf"{re.escape(prefix)}([\w-]+)/README\.md>", gallery))
+    for name in sorted(cases):
+        folder = root / name
+        case_prefix = f"{prefix}{name}/"
         readme = (folder / "README.md").read_text(encoding="utf-8")
         runner = next(p for p in (folder / "run.py", folder / "run_dgtd.py") if p.is_file())
-        assert prefix + runner.name + ">" in gallery
+        assert case_prefix + runner.name + ">" in gallery
         assert f"examples.{solver}.{folder.name}.{runner.stem}" in readme
         plots = re.findall(r"!\[[^]]+\]\(([^)]+\.png)\)", readme)
-        assert any("mesh" not in plot and prefix + plot + ">" in gallery for plot in plots), folder
+        assert any("mesh" not in plot and case_prefix + plot + ">" in gallery for plot in plots), folder
         for plot in plots:
             with (folder / plot).open("rb") as image:
                 assert image.read(8) == b"\x89PNG\r\n\x1a\n"

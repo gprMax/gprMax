@@ -31,8 +31,8 @@ files and Python API models can be found together.
 ``dgtd_subgrid/``
     Start with `two buried targets <dgtd_subgrid/buried_targets/README.md>`_
     to compare a DGTD subgrid with full DGTD and FDTD. The
-    `subgrid cases <dgtd_subgrid/README.md>`_ include GPR, antennas
-    and scattering with the observation surface on the host grid.
+    `subgrid cases <dgtd_subgrid/README.md>`_ include a buried pipe survey
+    and scattering by a PEC sphere with the observation surface on the host grid.
 
 ``features/``
     Measure broadband transmission between

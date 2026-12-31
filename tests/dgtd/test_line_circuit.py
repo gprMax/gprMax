@@ -109,6 +109,9 @@ def test_plate_gap_reuses_geometry(tmp_path):
     spec = imported.make_spec()
     assert spec.solid_cad is None
     assert spec.terminal_sheets == {"feed": (a, b)}
+    imported.add(g.Plate(p1=a, p2=b, tag="another"))
+    with pytest.raises(ValueError, match="coincides with another fitted surface"):
+        imported.make_spec()
 
 
 @pytest.mark.unit
@@ -118,6 +121,9 @@ def test_plate_gap_rejects_ambiguous_geometry():
     with pytest.raises(ValueError, match="wall"):
         region.add(g.Plate(p1=a, p2=b, tag="feed", material_id="pec"))
     region.add(g.Plate(p1=a, p2=b, tag="feed"))
+    modal = g.EigenmodePort(port=1, p1=b, p2=a, direction="+", modes=(1,), anchors=(1e9,))
+    with pytest.raises(ValueError, match="coincides with another fitted surface"):
+        region.make_spec([modal])
     region.add(g.Box(p1=(0.1,) * 3, p2=(0.9,) * 3, material_id="free_space", tag="feed"))
     with pytest.raises(ValueError, match="conflicts with a volume group"):
         region.make_spec()
@@ -225,6 +231,8 @@ def _terminal_run(tmp_path, coupled, kind, gpu=None, *, sheet=False):
     with h5py.File(tmp_path / "run.h5") as f:
         group = f["dgtd"] if coupled else f
         p = group["tls/tl1" if kind == "tl" else "ports/feed"]
+        np.testing.assert_allclose(p.attrs["P1"], [x, x, x - 0.001])
+        np.testing.assert_allclose(p.attrs["P2"], [x, x, x + 0.001])
         if sheet:
             assert p.attrs["GapSheetGroup"] == "sheet" and not p.attrs["GapVolumeGroup"]
             assert p.attrs["FeedModel"] == "sheet"
@@ -354,3 +362,30 @@ def test_sheet_rejects_missing_faces_and_out_of_plane_current():
                     gap="s", polarisation=direction, resistance=50, waveform_id="w"
                 ),
             )
+
+
+@pytest.mark.unit
+def test_sheet_rejects_a_physical_volume_name_found_at_mesh_import():
+    from gprMax.dgtd.terminal import terminal_rows
+    from tests.dgtd.test_dgtd_native_ntff import cube
+
+    op = cube(layer=1)
+    name = op.volume_names[0]
+    op.spec.terminal_sheets = {name: ((0.1, 0.5, 0.1), (0.9, 0.5, 0.9))}
+    line = g.TransmissionLine(gap=name, polarisation="z", waveform_id="w", resistance=50)
+    with pytest.raises(ValueError, match="conflicts with a volume group"):
+        terminal_rows(op, line)
+
+
+@pytest.mark.unit
+def test_gated_hard_sheet_rejected_even_after_passive_branch():
+    from gprMax.dgtd.terminal import terminal_rows
+    from tests.dgtd.test_dgtd_native_ntff import cube
+
+    op = cube(layer=1)
+    op.spec.terminal_sheets = {"s": ((0.1, 0.5, 0.1), (0.9, 0.5, 0.9))}
+    op.spec.time_integrator = "lts-ab3"
+    args = dict(gap="s", polarisation="z", waveform_id="w")
+    terminal_rows(op, g.TransmissionLine(**args, resistance=50))
+    with pytest.raises(ValueError, match="gated hard voltage"):
+        terminal_rows(op, g.VoltageSource(**args, resistance=0, start=0, stop=1))

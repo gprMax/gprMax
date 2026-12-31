@@ -498,6 +498,39 @@ def _solid_definition(obj):
     return kind, {key: np.asarray(value).tolist() for key, value in kwargs.items()}
 
 
+def _volume_shape(kind, params):
+    """Check 3D radii before CAD construction and handle a cone's cylindrical limit."""
+    def finite(*keys):
+        return all(isinstance(params[k], Real) and np.isfinite(params[k]) for k in keys)
+
+    if kind == "Cone":
+        r1, r2 = params["r1"], params["r2"]
+        if not finite("r1", "r2") or min(r1, r2) < 0 or max(r1, r2) == 0:
+            raise ValueError("Cone radii must be finite and nonnegative, with at least one positive")
+        if r1 == r2:
+            # OpenCASCADE rejects identical radii. Use the same geometry and
+            # axial feed treatment as an explicitly declared cylinder.
+            params = params.copy()
+            params["r"] = params.pop("r1")
+            del params["r2"]
+            return "Cylinder", params
+    elif kind == "Ellipsoid":
+        axes = ("xr", "yr", "zr")
+        if not finite(*axes) or any(params[k] <= 0 for k in axes):
+            raise ValueError("Ellipsoid semiaxes must be finite and positive")
+    elif kind == "Helix":
+        if not finite("coil_radius", "wire_radius", "pitch", "turns"):
+            raise ValueError("Helix radii, pitch and turns must be finite scalars")
+        points = np.asarray([params["p1"], params["p2"]], dtype=float)
+        if points.shape != (2, 3) or not np.isfinite(points).all():
+            raise ValueError("Helix endpoints must be finite xyz coordinates")
+    elif kind in ("Cylinder", "Sphere", "ThinWire", "CylindricalSector"):
+        key = "radius" if kind == "ThinWire" else "r"
+        if not finite(key) or params[key] <= 0:
+            raise ValueError(f"DGTD {kind} requires a positive finite radius")
+    return kind, params
+
+
 def _ordered_solids(objects, sheets):
     """Collect tagged plates separately because they leave the surrounding material intact."""
     solids = []
@@ -692,6 +725,8 @@ class _Region:
                 "Declare ordered solids together on the scene or together on the DG region"
             )
         solids = solids or scene_solids
+        if plane is None:
+            solids = [_volume_shape(kind, params) for kind, params in solids]
         if bounds is not None:
             axes = [i for i in range(3) if plane is None or i != plane.invariant_axis]
             for kind, params in solids:
@@ -734,6 +769,7 @@ class _Region:
                 if (
                     kind in ("FractalBox", "Plate", "ThinWire")
                     or (kind == "Triangle" and not p["thickness"])
+                    or (plane is None and kind == "CylindricalSector" and p["extent1"] == p["extent2"])
                     or name in opaque
                 ):
                     raise ValueError("DGTD geometry tags require a single bulk volume material")
@@ -802,14 +838,21 @@ class _Region:
             names = set(geo.materials if geo else tags)
             names.update(solid.get("material_id") for _, solid in solids if isinstance(solid.get("material_id"), str))
             names.update(("free_space", "pec", "pmc"))
+            # Include modal planes added after the NTFF surfaces. Imported
+            # meshes have no new CAD planes but still need unique sheet tags
+            # and rectangles.
+            fitted = () if cad is None else cad["planes"]
+            seen = {
+                (tuple(np.minimum(a, b)), tuple(np.maximum(a, b))) for a, b in fitted
+            }
             for tag, rectangle in sheets.items():
                 if tag in names:
                     raise ValueError(f"Sheet gap {tag!r} conflicts with a volume group")
+                if rectangle in seen:
+                    raise ValueError(f"Sheet gap {tag!r} coincides with another fitted surface")
+                seen.add(rectangle)
                 if cad is not None:
-                    if rectangle in seen:
-                        raise ValueError(f"Sheet gap {tag!r} coincides with another fitted surface")
                     cad["planes"].append(rectangle)
-                    seen.add(rectangle)
         terminal_columns = ()
         feed_frequency = None
         if plane is None:
@@ -868,8 +911,6 @@ class _Region:
                         continue
                     axes = np.flatnonzero(np.subtract(params["p2"], params["p1"]))
                     if len(axes) == 1 and (params["tag"], axes[0]) in feed_axes:
-                        if not np.isfinite(params["r"]) or params["r"] <= 0:
-                            raise ValueError("A cylindrical DGTD gap requires a positive finite radius")
                         params["axial_feed_sides"] = int(sizing.curvature_points)
         return _RegionSpec(
             geometry=geo.path if geo else None,

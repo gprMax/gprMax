@@ -494,8 +494,15 @@ def test_hard_voltage_port_uses_time_aligned_loop_current(monkeypatch, voltage_o
     assert result.terminal_valid[0]
 
 
-@pytest.mark.parametrize("output_type", [TransmissionLinePortOutput, MagneticFrillPortOutput])
-def test_automatic_source_ports_use_their_terminal_wave_definitions(monkeypatch, output_type):
+@pytest.mark.parametrize(
+    "output_type, volume",
+    [
+        pytest.param(TransmissionLinePortOutput, False, id="line"),
+        pytest.param(TransmissionLinePortOutput, True, id="volume"),
+        pytest.param(MagneticFrillPortOutput, False, id="frill"),
+    ],
+)
+def test_automatic_source_ports_use_their_terminal_wave_definitions(monkeypatch, output_type, volume):
     dt = 1e-3
     nsamples = 32
     frequency = 1 / (nsamples * dt)
@@ -514,6 +521,12 @@ def test_automatic_source_ports_use_their_terminal_wave_definitions(monkeypatch,
     output.result = SimpleNamespace()
     output.reference_impedance = 50.0
     output.minimum_wavelength_cells = 10.0
+    if output_type is TransmissionLinePortOutput:
+        output.volume = volume
+        if volume:
+            output.nsamples = nsamples
+            source.Iinc = incident / output.reference_impedance
+            source.Itotal = current
     grid = SimpleNamespace(dt=dt)
     monkeypatch.setattr(
         ports,
@@ -522,12 +535,17 @@ def test_automatic_source_ports_use_their_terminal_wave_definitions(monkeypatch,
     )
 
     result = evaluate_port_power_spectrum(output, grid, [frequency])
-    expected_incident = engineering_dft(incident, [frequency], dt)
-    expected_terminal = engineering_dft(terminal, [frequency], dt)
-    if output_type is TransmissionLinePortOutput:
+    if volume:
+        # Volume feeds store currents half a step before the electric field.
+        # The first sample precedes the first update and has zero voltage.
+        terminal = np.r_[0, (terminal[1:] + terminal[:-1]) / 2]
+    offset = -dt / 2 if volume else 0
+    expected_incident = engineering_dft(incident, [frequency], dt, time_offset=offset)
+    expected_terminal = engineering_dft(terminal, [frequency], dt, time_offset=offset)
+    if output_type is TransmissionLinePortOutput and not volume:
         expected_current = (2 * expected_incident - expected_terminal) / 50.0
     else:
-        expected_current = engineering_dft(current, [frequency], dt)
+        expected_current = engineering_dft(current, [frequency], dt, time_offset=offset)
 
     assert_allclose(result.incident_voltage, expected_incident)
     assert_allclose(result.terminal_voltage, expected_terminal)

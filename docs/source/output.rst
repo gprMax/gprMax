@@ -211,10 +211,18 @@ cell centre remains separate from this directional loss calculation.
 Because a finite transient spectrum is not itself a continuous-wave
 excitation, waveform normalisation divides the field DFT by the DFT of the
 selected source waveform and multiplies it by ``TargetAmplitude``. Exactly
-one active source may use that waveform. For a Hertzian electric dipole,
-``current_moment`` divides by the product of waveform spectrum and source-edge
-length, so ``TargetAmplitude`` is :math:`I\ell` in A m. For a discrete plane
-wave, the source waveform is the incident electric-field magnitude in V/m.
+one active source may use that waveform. ``SourceQuantity`` and
+``TargetAmplitudeUnits`` identify the input quantity and its units.
+
+A 3D Hertzian dipole on a Yee grid or a standalone DGTD domain with
+``Discretisation`` takes current in A. To normalise to a current moment
+:math:`I\ell` in A m, use ``normalisation="current_moment"``. The reference
+spectrum then includes the edge length ``SourceLength`` along the dipole.
+A dipole inside a DGTD subgrid or a standalone DGTD domain without
+``Discretisation`` already takes the moment in A m. The two normalisations
+give the same result for that source.
+
+For a discrete plane wave, the source waveform is the incident electric-field magnitude in V/m.
 It can either be used directly or converted to an incident power flux using
 
 .. math::
@@ -798,14 +806,17 @@ text when it came from a JSON file.
 
 Within each individual ``rx`` group are the following attributes:
 
-* ``Name`` is the name of the receiver if specified. Otherwise 'Rx(x,y,z)', where x,y,z is the position of the receiver, is used.
+* ``Name`` is the supplied receiver name. Generated names use the
+  lattice indices ``Rx(x,y,z)`` on Yee grids and the receiver number
+  ``RxN`` on DGTD meshes.
 * ``Position`` is the x, y, z position (in metres) of the receiver in the model.
-* ``GridPosition`` is the integer x, y, z position of the receiver on its
-  owning grid.
+* ``GridPosition`` is the integer x, y, z position on the owning Yee grid.
+  DGTD receivers use physical coordinates and record ``ReceiverTrace``
+  and ``InPML``.
 * ``BuildIndex`` is the zero-based public construction ordinal within this
   grid. For ordinary solver output, ``rxN`` has ``BuildIndex=N-1``.
 * ``NameKind`` distinguishes a user label (``user``) from an automatically
-  generated coordinate label (``generated``).
+  generated label (``generated``).
 
 .. _receiver-numbering:
 
@@ -909,19 +920,21 @@ Within each individual ``rx`` group can be the following datasets:
 * ``Hx`` is an array containing the time history (for the model time window) of the values of the x component of the magnetic field at that receiver position.
 * ``Hy`` is an array containing the time history (for the model time window) of the values of the y component of the magnetic field at that receiver position.
 * ``Hz`` is an array containing the time history (for the model time window) of the values of the z component of the magnetic field at that receiver position.
-* ``Ix`` is an optional array containing the time history (for the model time window) of the values of the x component of current (calculated around a single cell loop) at that receiver position.
-* ``Iy`` is an optional array containing the time history (for the model time window) of the values of the y component of current (calculated around a single cell loop) at that receiver position.
-* ``Iz`` is an optional array containing the time history (for the model time window) of the values of the z component of current (calculated around a single cell loop) at that receiver position.
+* ``Ix``, ``Iy`` and ``Iz`` are optional loop-current histories in amperes.
+  Each Yee contour spans one cell. DGTD reports the physical widths in
+  ``CurrentLoopWidths_m`` on the receiver and the individual centre in
+  ``CurrentLoopCenter_m`` on each current dataset.
 
 Every receiver component dataset has ``SampleInterval``, ``TimeSampleOffset``,
-and ``Quantity`` attributes. Electric fields have ``TimeSampleOffset=0`` and
-represent :math:`E^n`. Magnetic fields and magnetic-loop currents have
-``TimeSampleOffset=-\Delta t/2`` and represent :math:`H^{n-1/2}` at stored
-sample index :math:`n`. These explicit physical times are important when
-combining electric and magnetic quantities or deconvolving a source.
-Receivers are observed before each field update. Sample zero is the initial
-state: magnetic fields are zero, but an active zero-resistance voltage source
-can prescribe a nonzero electric field at its edge before this observation.
+``Units`` and ``Quantity`` attributes. At stored sample index :math:`n` the
+electric field represents :math:`E^n`. Yee magnetic fields and loop currents
+use :math:`H^{n-1/2}`, so their offset is :math:`-\Delta t/2`. DGTD samples
+all three quantities with zero offset. Use these times when combining
+electric and magnetic quantities or deconvolving a source.
+
+Yee receivers are observed before each field update. At sample zero
+the magnetic fields are zero. An active zero-resistance voltage source
+can already prescribe a nonzero electric field at its edge.
 
 Within each individual ``src`` group are the following attributes:
 
@@ -2177,7 +2190,17 @@ are outside the VTK image, so a standard viewer reads the cell data.
 Snapshots
 ---------
 
-Snapshot files contain a snapshot of the electromagnetic field values of a specified volume of the model domain at a specified point in time during the simulation. By default, snapshot files use version 2.2 of the open source `Visualization ToolKit (VTK) <http://www.vtk.org>`_ VTKHDF format. ParaView 5.12 or newer is required to view these files; the gprMax macro has been tested directly with ParaView 6.0.1. ParaView is an open-source, multi-platform data analysis and visualization application available for Linux, macOS, and Windows. You can optionally output snapshot files using the HDF5 format if desired. HDF5 snapshots include ``origin`` (global x, y, z coordinates), ``dx_dy_dz``, ``nx_ny_nz``, ``iteration``, ``time``, and ``magnetic_time`` attributes. ``time`` is the electric-field time :math:`n\Delta t`, and ``magnetic_time`` is the native staggered magnetic-field time :math:`(n-1/2)\Delta t`; no temporal averaging is applied. A snapshot owned by an HSG subgrid uses its fine-grid iteration and time step and is still positioned in this global coordinate frame.
+A snapshot stores fields in a specified volume at one instant. The default
+format is `Visualization ToolKit (VTK) <http://www.vtk.org>`_ VTKHDF 2.2.
+ParaView 5.12 or newer is required to view these files. The gprMax macro
+has been tested directly with ParaView 6.0.1.
+
+HDF5 snapshots include ``origin`` (global x, y, z coordinates), ``dx_dy_dz``,
+``nx_ny_nz``, ``iteration``, ``time`` and ``magnetic_time``. With output interval
+:math:`\Delta t` the electric-field time is :math:`n\Delta t`. Yee snapshots
+keep the staggered magnetic time :math:`(n-1/2)\Delta t`. An HSG subgrid
+uses its fine-grid iteration and time step. In DGTD both fields have
+the same time. A DGTD subgrid uses the Yee host output interval.
 
 A requested real time is rounded to the nearest full electric-field step
 (halfway values round to the earlier step). An integer iteration selects that
@@ -2186,12 +2209,12 @@ state. Valid indices are zero through one less than the owning grid's number
 of iterations. Spatial collocation of the staggered Yee components within a
 snapshot cell is a separate operation and is unchanged by this timing rule.
 
-All main-grid and subgrid snapshots for a model are written into the same
-snapshot directory. If two snapshots resolve to exactly the same filename,
-gprMax issues a warning because the later output will overwrite the earlier
-one. The comparison includes the file extension, so the same base name may be
-used safely for different formats, for example ``fields.h5`` and
-``fields.vtkhdf``.
+The main Yee grid and HSG subgrids share a snapshot directory. If two
+filenames coincide, gprMax warns that the later output will overwrite
+the earlier one. Each :ref:`DGTD subgrid <dgtd-subgrid-output>` writes
+to a separate subdirectory named after its ID. DGTD rejects duplicate
+filenames within the same region. The comparison includes the extension,
+so ``fields.h5`` and ``fields.vtkhdf`` can coexist.
 
 For a reduced 2-D model, a snapshot contains only the genuine invariant-axis
 field plane: index zero for TM and index one for TE. Bounds spanning the full

@@ -9,6 +9,7 @@ from gprMax.ntff.conventions import FORWARD_TRANSFORM_KERNEL, PHASOR_TIME_DEPEND
 from gprMax.ntff.frequency_domain import _window
 from gprMax.ntff.interface import validate_identifier
 from gprMax.sar import (
+    SOURCE_NORMALISATION_METADATA,
     AbsorptionReference,
     RadiometryResult,
     SARResult,
@@ -169,10 +170,28 @@ class ElementAbsorption(AbsorptionReference):
         obj = drives[0]
         times = self.grid_dt * np.arange(len(self.window))
         self._source_type = type(obj).__name__
+        source_kind = {
+            "NetworkExcitation": "RationalNetworkTerminal",
+            "EigenmodeExcitation": "EigenmodeSource",
+        }.get(self._source_type, self._source_type)
+        if isinstance(obj, PLANE_WAVES):
+            source_kind = "DiscretePlaneWave"
+        self._source_quantity, self._source_units = SOURCE_NORMALISATION_METADATA.get(
+            source_kind, ("source_waveform_amplitude", "source-defined")
+        )
+        # A shared Discretisation converts a Yee input to a DG load. The
+        # waveform reference must keep the input units and any study gain.
+        if not hasattr(obj, "_dgtd_moment_factor"):
+            if isinstance(obj, multi.HertzianDipole):
+                self._source_quantity, self._source_units = (
+                    ("electric_line_current", "A") if self.planar else ("electric_current_moment", "A m")
+                )
+            elif self.planar and isinstance(obj, multi.MagneticDipole):
+                self._source_quantity, self._source_units = "magnetic_line_current", "V"
         if self.normalisation == "current_moment":
             if not isinstance(obj, multi.HertzianDipole):
                 raise ValueError("DGTD current_moment requires a 3D Hertzian dipole")
-            self._source_length = 1.0  # The native load is already a current moment in A m.
+            self._source_length = getattr(obj, "_dgtd_moment_factor", 1.0)
         if isinstance(obj, PLANE_WAVES):
             plane = [x for x in objects if isinstance(x, PLANE_WAVES)].index(obj)
             if self.normalisation == "incident_flux":
@@ -183,7 +202,7 @@ class ElementAbsorption(AbsorptionReference):
             return
         if self.normalisation == "incident_flux":
             raise ValueError("DGTD incident_flux requires a plane-wave source")
-        wave = scaled_waveform(obj, waveforms[self.waveform_id])
+        wave = scaled_waveform(obj, waveforms[self.waveform_id], input_units=True)
         if isinstance(obj, multi.EigenmodeExcitation):
             from .modal_drives import drive_signals, group_drives
 
@@ -272,6 +291,8 @@ class ElementAbsorption(AbsorptionReference):
             power[:, block] = 0.5 * (norm * self.sigma[:, block]).sum(axis=-1)
         if self.planar:
             centers = np.zeros((len(ids), 3))
+            axis = op.axes[2]
+            centers[:, axis] = op.spec.bounds[0][axis]
             centers[:, self.op.axes[:2]] = op.map(np.full((1, 3), 1 / 3))[0][ids, 0]
         else:
             centers = map_points(op, ids, np.full((1, 4), 0.25))[:, 0]
@@ -380,14 +401,7 @@ class ElementAbsorption(AbsorptionReference):
             MinimumWavelengthCells=self.minimum_wavelength_cells,
             TagNames=np.asarray(self.tag_names, dtype=object),
         )
-        if self.waveform_id is not None:
-            group.attrs["SourceType"] = self._source_type
-        if self.normalisation == "current_moment":
-            group.attrs["TargetAmplitudeUnits"] = "A m"
-        if self.target_flux is not None:
-            group.attrs.update(TargetFlux=self.target_flux, TargetFluxUnits="W/m2")
-        if self.target_power is not None:
-            group.attrs.update(TargetPower=self.target_power, TargetPowerUnits="W/m" if self.planar else "W")
+        self._write_normalisation(group, planar=self.planar, radiometry=not self.is_sar)
         if self.planar:
             group.attrs["InvariantAxis"] = self.op.mode.invariant_axis_name
             group.attrs["Polarisation"] = self.op.mode.polarisation
@@ -447,3 +461,4 @@ class ElementAbsorption(AbsorptionReference):
                 weight = result.normalised_absorption_density[:, selected] @ measure
                 weight[~result.valid] = np.nan
                 tag["normalised_absorption"] = weight
+                tag.attrs["NormalisedAbsorptionUnits"] = group.attrs["IntegratedNormalisedAbsorptionUnits"]

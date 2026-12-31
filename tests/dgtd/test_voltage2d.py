@@ -36,7 +36,7 @@ def _scene(family, resistance, method, *, group=True, geometry=None):
         if group:
             geometry["gap"] = "feed_gap"
         else:
-            geometry["p1"] = (0.021, 0.019, np.inf)
+            geometry["p1"] = (0.021, 0.019, -np.inf if family == "TE" else np.inf)
     terminal = g.VoltageSource(**geometry, resistance=resistance, waveform_id="pulse", id="feed")
     domain.add(terminal)
     domain.add(g.Rx(p1=(0.04, 0.022, np.inf), outputs=["E" + p]))
@@ -54,6 +54,8 @@ def test_terminal_output(tmp_path, family, method, resistance):
         if method != "ab3":
             assert feed.attrs["GapArea_m2"] == pytest.approx(0.02 * 0.015)
             assert feed.attrs["GapLength"] == pytest.approx(1.0 if family == "TM" else 0.015)
+        else:
+            np.testing.assert_allclose(feed.attrs["Position"], (0.021, 0.019, 0))
         v, vg, i = (feed[key][:] for key in ("Vtotal", "Vgenerator", "Itotal"))
         assert np.linalg.norm(i) > 0 and np.linalg.norm(v) > 0
         assert np.linalg.norm(h["rxs/rx1/E" + ("z" if family == "TM" else "y")][:]) > 0
@@ -79,11 +81,11 @@ def test_gap_or_directed_segment(tmp_path):
         _, v2, field2 = run("ignored", **named, p1=(-1, -1, -1), p2=(1, 2, 3))
     np.testing.assert_allclose(v2, v)
     np.testing.assert_allclose(field2, field)
-    a, b = (0.021, 0.012, np.inf), (0.021, 0.024, np.inf)
+    a, b = (0.021, 0.012, -np.inf), (0.021, 0.024, -np.inf)
     attrs, v, field = run("forward", p1=a, p2=b)
     assert attrs["GapLength"] == pytest.approx(0.012)
-    np.testing.assert_allclose(attrs["P1"][:2], a[:2])
-    np.testing.assert_allclose(attrs["P2"][:2], b[:2])
+    np.testing.assert_allclose(attrs["P1"], (*a[:2], 0))
+    np.testing.assert_allclose(attrs["P2"], (*b[:2], 0))
     _, v2, field2 = run("reverse", p1=b, p2=a)
     assert np.linalg.norm(field) > 0
     np.testing.assert_allclose(v2, v)

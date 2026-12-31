@@ -369,6 +369,8 @@ Material
 --------
 .. autoclass:: gprMax.user_objects.cmds_multiuse.Material
 
+Both ``er`` and ``mr`` must be finite and at least one.
+
 User-defined material IDs must not contain ``+``. It is reserved for averaged
 and other internally generated materials; use ``_`` instead. This also applies
 to the optional ``id`` of :class:`gprMax.MaterialFromDatabase`. Generated names
@@ -1127,8 +1129,8 @@ Placing an electric terminal
 
 ``VoltageSource``, ``TransmissionLine`` and ``NetworkTerminal`` share the same
 placement options. With ``p1`` and ``polarisation``, FDTD uses one Yee edge and
-3D DGTD centres a volume feed on the point. To specify both ends, pass
-``p2`` by keyword. For example, this 50 Ω source spans four edges on a
+3D DGTD centres a finite-radius line on the point. To specify both ends,
+pass ``p2`` by keyword. For example, this 50 Ω source spans four edges on a
 Yee grid with 0.5 mm spacing along :math:`z`.
 
 .. code-block:: python
@@ -1158,8 +1160,9 @@ directly. Mesh refinement preserves these dimensions. DGTD reports
 the regularization radius because it affects the input impedance.
 A physical feed gap is usually preferable. Use ``gap`` to select a named
 volume or :ref:`fitted sheet <dgtd-args-sheet>` in 3D DGTD, or an area in
-2D DGTD. Supply ``polarisation`` to choose the field direction. In both solvers, ``gap`` takes precedence over any points
-supplied. The solver warns and ignores both points.
+2D DGTD. Supply ``polarisation`` to choose the field direction. In both
+solvers, ``gap`` takes precedence over any points supplied. The solver
+warns and ignores both points.
 See :ref:`dgtd-terminal-geometry` for examples.
 
 .. _fdtd-volume-terminal:
@@ -1217,12 +1220,13 @@ Voltage Source
 
 .. include:: _includes/voltage_port_outputs.rstinc
 
-A finite-resistance voltage source is a Thévenin gap source. It also
-acts as a port: after a supported 3-D simulation, ``source.result`` provides
-the sampled gap voltage together with the frequency-domain port
-quantities. Its physical resistance is the wave-reference impedance. A zero
+A finite-resistance voltage source is a Thévenin gap source.
+After a supported 3D FDTD model or a 2D or 3D DGTD model has solved,
+``source.result`` provides the sampled gap voltage and the frequency-domain
+port quantities. See :ref:`dgtd-terminal-output` for DGTD sampling times.
+The physical resistance is the wave-reference impedance. A zero
 resistance creates a hard source with an independent wave-reference
-impedance: ``reference_impedance`` defaults to 50 Ohms and does not add a
+impedance. ``reference_impedance`` defaults to 50 Ohms and does not add a
 physical resistance to the gap.
 
 .. code-block:: python
@@ -1455,14 +1459,11 @@ Transmission Line
 
 .. include:: _includes/transmission_line_outputs.rstinc
 
-Use :ref:`terminal-geometry` to specify one edge or both endpoints.
-Every transmission-line source automatically writes its incident and terminal
-voltage/current histories together with ``frequency``, ``S11``, ``Zin``, and
-``Yin`` beneath ``/tls/tlN`` in the model HDF5 output. ``Zin`` is derived from
-the voltage-wave S11 result; ``Zin_current`` is an independent, stagger-aware
-current-wave check. Voltage and transmission-line sources both own their
-terminal outputs, so no separate receiver-port object is required. See
-:ref:`Simulation Output <output>` for the equations and validity masks.
+See :ref:`terminal-geometry` to choose one point, a pair of endpoints
+or a named gap. In FDTD the resistance must be positive and below the
+free-space wave impedance (about 376.73 Ω). A 3D DGTD line accepts any
+positive finite resistance. It uses a matched termination at the gap.
+See :ref:`dgtd-terminal-output` for the DGTD wave histories and spectra.
 
 Magnetic Frill Source
 ---------------------

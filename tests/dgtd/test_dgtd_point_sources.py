@@ -385,8 +385,8 @@ def test_receiver_steps_match_stationary_probes(tmp_path):
     scene.add(g.RxSteps((0.005, 0, 0)))
     rx = g.Rx((0.055, 0.06, 0.06), id="moving", outputs=["Ez"])
     array = g.RxArray((0.055, 0.06, 0.06), (0.055, 0.064, 0.06), (0, 0.004, 0))
-    region.add(rx)
     region.add(array)
+    region.add(rx)
     _run(scene, tmp_path / "moving", 3)
     assert rx.point == array.lower_point == (0.055, 0.06, 0.06)
     assert array.upper_point == (0.055, 0.064, 0.06)
@@ -399,6 +399,7 @@ def test_receiver_steps_match_stationary_probes(tmp_path):
     with h5py.File(tmp_path / "control.h5") as control:
         for i in range(3):
             with h5py.File(tmp_path / f"moving{i+1}.h5") as shot:
+                assert shot["dgtd/rxs/rx1"].attrs["Name"] == "moving"
                 for j, offset in enumerate((0, 0, 1), 1):
                     moving = shot[f"dgtd/rxs/rx{j}"]
                     assert moving.attrs["ReceiverTrace"] == "average"

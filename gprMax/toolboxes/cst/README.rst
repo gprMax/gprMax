@@ -209,7 +209,7 @@ Supported inputs and limits
      - Bricks, straight picked Z-face extrusions, solid spheres and axis-aligned circular cylinders
      - General CAD import, Boolean operations and tapered or twisted extrusions
    * - Materials
-     - Vacuum, PEC, isotropic or diagonal media, loss, selected electric dispersion models and impedance walls
+     - Vacuum, PEC, isotropic or diagonal media, density, conductivity, Debye, Lorentz or Drude electric dispersion and impedance walls
      - Rotated tensors, magnetic dispersion, rough and coated conductors
    * - Boundaries
      - Expanded open faces with uniform clearance in vacuum and selected modal symmetry planes
@@ -220,3 +220,19 @@ Supported inputs and limits
    * - Results
      - S-parameters and supported in-band frequency monitors for electric fields, magnetic fields and far fields
      - Time monitors, monitor subvolumes and gain or efficiency export
+
+Checking imported materials
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Open ``materials.json`` in each DGTD run directory to check the properties
+used in the solve. Diagonal media use the global Cartesian axes in x, y, z
+order. The importer reads supported electric poles directly. For sampled
+data, enter loss as a positive value in CST. Magnetic fits can use only
+constant permeability and magnetic conductivity.
+
+For fitted properties, ``electric_fit`` and ``magnetic_fit`` record the
+frequency range in Hz and the largest errors over the samples used.
+The importer rejects a passive fit if the relative complex error exceeds
+2% or the scaled loss error exceeds 10% at any sample. The loss error is
+the absolute difference in loss divided by the greater of the specified
+loss and 1% of the magnitude of the complex property.

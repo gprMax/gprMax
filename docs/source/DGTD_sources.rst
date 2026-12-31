@@ -38,8 +38,9 @@ Defining the waveform
 
 The snippets in this guide use ``import gprMax as g``. Here ``region``
 is a ``DGTDDomain`` or a ``SubGridDGTD``. The example places a
-z-directed electric dipole in a homogeneous part of a 3D mesh.
-All coordinates are in metres.
+z-directed electric dipole of moment 0.005 A m in a homogeneous
+3D region. It uses native DGTD units. For a standalone domain,
+omit ``Discretisation`` in this example. All coordinates are in metres.
 
 .. code-block:: python
 
@@ -56,18 +57,30 @@ to resolve the part of the pulse spectrum you intend to measure.
 Electric and magnetic dipoles
 =============================
 
-In 3D, the waveform gives the current moment integrated over space. For a
-``HertzianDipole`` this is the electric current times length in A m.
-For example, 1 A along 5 mm corresponds to a waveform amplitude of
-``0.005``. To match the moment of a Yee Hertzian dipole, multiply its
-current amplitude by the Yee cell length along the polarisation axis.
-A ``MagneticDipole`` uses a magnetic current moment in V m.
-These values apply at every mesh size and field order.
+The waveform amplitude depends on where you place the dipole and
+whether you supply a :ref:`reference spacing <solver-units>`.
+Set ``polarisation`` to ``"x"``, ``"y"`` or ``"z"``.
 
-Set ``polarisation`` to ``"x"``, ``"y"`` or ``"z"``. In
-:ref:`two dimensions <dgtd-2d>` a dipole represents an infinite line.
-The integrated electric current is in A and the magnetic current in V.
-Select a component active in the chosen TM or TE plane.
+* In a DGTD subgrid or a standalone domain **without** ``Discretisation``,
+  specify the 3D current moment directly. A ``HertzianDipole`` uses
+  electric current times length in A m. A ``MagneticDipole`` uses
+  a magnetic current moment in V m.
+* On a Yee grid or a standalone DGTD domain **with** ``Discretisation``,
+  supply the electric current in A. The moment equals this current
+  multiplied by the spacing along the polarisation axis. The magnetic
+  input is already a moment in V m.
+
+For example, a 1 A source on a 5 mm Yee edge has the same moment as
+the example above. Keep ``amp=1`` when switching to standalone DGTD
+with that reference spacing. Use ``amp=0.005`` when moving the source
+into a DGTD subgrid. The host spacing does not rescale a source added
+to the subgrid.
+
+In :ref:`two dimensions <dgtd-2d>` the source represents an infinite
+line. In native DGTD units supply the integrated electric current in A
+or magnetic current in V. With a reference spacing the solver divides
+each 3D moment by the thickness along the invariant axis. Select a
+component active in the chosen TM or TE plane.
 
 .. _dgtd-source-placement:
 
@@ -90,9 +103,11 @@ integrates the active part of a step.
 Checking the source and receiver
 ================================
 
-For a 3D standalone run, check ``Position``, ``units`` and ``waveform``
-under ``/dgtd/point_sources/src1``. A 2D line source also records
-``input_scale``. Place the receiver away from the singular source when
+For a standalone run, check ``Position``, ``units``, ``waveform`` and
+``input_scale`` under ``/dgtd/point_sources/src1`` in 3D or
+``/dgtd/line_sources/src1`` in 2D. The scale converts the input
+waveform to the source strength in the recorded units.
+Place the receiver away from the singular source when
 checking convergence. See :ref:`dgtd-shot-data` for the output clock and
 :ref:`dgtd-coupled-scan` for a moving source inside a subgrid.
 

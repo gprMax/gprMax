@@ -63,6 +63,9 @@ def test_absorption_integrates_polynomial(short_tet, tmp_path, request, device):
         result = h["sar/sar1"]
         assert np.all(density > 0) and result["valid"][:].all()
         assert result.attrs["CollectionBackend"] == device.upper()
+        assert "SourceLength" not in result.attrs
+        assert h["radiometry/abs"].attrs["TargetAmplitudeUnits"] == "A m"
+        assert h["radiometry/abs"].attrs["SourceQuantity"] == "electric_current_moment"
         assert list(result.attrs["TagNames"]) == ["free_space"]
         assert list(result["materials/name"].asstr()[:]) == ["load"]
         np.testing.assert_allclose(result["source_spectrum"][:], drive)
@@ -96,16 +99,19 @@ def test_absorption_integrates_polynomial(short_tet, tmp_path, request, device):
 @pytest.mark.parametrize("family,source", [("TE", g.MagneticDipole), ("TM", g.HertzianDipole)])
 @pytest.mark.parametrize("precision", ["native", "mixed"])
 def test_planar_absorption_tag_per_unit_length(tmp_path, request, device, family, source, precision):
-    scene = _planar(family, precision)
+    plane = 0.02
+    scene = _planar(family, precision, plane=plane)
     scene.add(g.Material(id="water", er=3, se=0.08, mr=1, sm=0))
     scene.add(g.MaterialDensity(material_ids=["water"], density=1000.0))
-    scene.add(g.Box(p1=(0.01, 0.01, 0.0), p2=(0.05, 0.05, np.inf), material_id="water", tag="target"))
+    scene.add(g.Box(p1=(0.01, 0.01, plane), p2=(0.05, 0.05, np.inf), material_id="water", tag="target"))
     scene.add(g.Waveform(wave_type="user", id="pulse", user_func=lambda t: np.exp(-t / 2e-11)))
     scene.add(source((0.021, 0.024, np.inf), "z", "pulse"))
     scene.add(g.SAR(frequencies=0.1e9, waveform_id="pulse", tags="target"))
     _run(scene, tmp_path / "e", request=request, device=device)
     with h5py.File(tmp_path / "e.h5") as h:
         group = h["sar/sar1"]
+        assert group.attrs["TargetAmplitudeUnits"] == ("V" if family == "TE" else "A")
+        np.testing.assert_allclose(group["element_center"][:, 2], plane)
         area = group["element_area"][:]
         np.testing.assert_allclose(area.sum(), 0.04**2)
         tag = group["tags/target"]
@@ -243,6 +249,7 @@ def test_coupled_absorption_uses_source_clock(tmp_path, planar, on_host, device,
     _run(scene, tmp_path / "c", request=request, device=device)
     with h5py.File(tmp_path / "c.h5") as h:
         group = h["dgtd/radiometry/abs"]
+        assert group.attrs["TargetAmplitudeUnits"] == ("A" if on_host or planar else "A m")
         assert group["valid"][0]
         assert not group["absorbed_power_density"][:].any()
         if not planar:
@@ -306,3 +313,43 @@ def test_flux_normalisation_lossy_inclusion(tmp_path):
         tag = result["tags/body"]
         assert tag["absorbed_power_per_length"][0] > 0
         np.testing.assert_allclose(tag["normalised_absorption"][:], tag["absorbed_power_per_length"][:] / 3.5)
+
+
+def test_reference_spacing_keeps_waveform_current_and_moment_distinct(tmp_path):
+    scene = g.Scene()
+    region = g.DGTDDomain((0, 0, 0), (0.012,) * 3)
+    region.add(g.DGTDSolver(field_order=1, time_integrator="rk4"))
+    region.add(g.DGTDMesh("coarse", max_frequency=2e9, geometry_order=1))
+    region.add(g.TimeWindow(iterations=20))
+    region.add(g.Material(id="load", er=2.5, se=0.2, mr=1, sm=0))
+    region.add(g.MaterialDensity(material_ids="load", density=800.0))
+    region.add(g.Box(p1=(0, 0, 0), p2=(0.012,) * 3, material_id="load", tag="body"))
+    scene.add(region)
+    scene.add(g.OMPThreads(n=1))
+    scene.add(g.Waveform(wave_type="user", id="pulse", user_func=lambda t: np.exp(-t / 2e-11)))
+
+    scene.add(g.Discretisation((0.001, 0.002, 0.003)))
+    scene.add(g.PMLThickness(thickness=0))
+    source = g.HertzianDipole(POINT, "z", "pulse")
+    scene.add(source)
+    common = dict(frequencies=[0.55e9], tags="body", waveform_id="pulse")
+    scene.add(g.SAR(**common, id="amps"))
+    scene.add(g.SAR(**common, id="moment", normalisation="current_moment"))
+    scene.add(g.Radiometry(**common, id="weight"))
+    study = g.GPRStudy([g.StudyCase("scaled", [g.ObjectState(source, scale=-0.5)])])
+    _run(scene, tmp_path / "check", study)
+    with h5py.File(tmp_path / "check.h5") as h:
+        dt, n = h.attrs["dt"], h.attrs["Iterations"]
+        t = dt * np.arange(n)
+        drive = -0.5 * dt * np.sum(np.exp(-t / 2e-11) * np.exp(-2j * np.pi * 0.55e9 * t))
+        amps, moment, weight = h["sar/amps"], h["sar/moment"], h["radiometry/weight"]
+        for group in (amps, moment, weight):
+            np.testing.assert_allclose(group["source_spectrum"][:], drive)
+        assert amps.attrs["TargetAmplitudeUnits"] == "A"
+        assert moment.attrs["TargetAmplitudeUnits"] == "A m"
+        assert moment.attrs["SourceLength"] == pytest.approx(0.003)
+        assert weight.attrs["NormalisedAbsorptionDensityUnits"] == "W/m3/(A)2"
+        assert weight["tags/body"].attrs["NormalisedAbsorptionUnits"] == "W/(A)2"
+        assert np.all(amps["sar"][:] > 0)
+        np.testing.assert_allclose(amps["sar"][:], moment["sar"][:] * 0.003**2)
+        np.testing.assert_allclose(weight["absorbed_power_density"][:], amps["absorbed_power_density"][:])

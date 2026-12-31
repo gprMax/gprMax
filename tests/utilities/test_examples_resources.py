@@ -30,8 +30,26 @@ from packaging_config import EXCLUDED_PACKAGE_DATA, distribution_packages
 def test_example_categories_are_available():
     categories = dict(examples.list_examples())
 
-    assert {"gpr", "antennas", "features", "jupyter-notebooks", "rcs"} <= categories.keys()
+    assert {"gpr", "antennas", "features", "jupyter-notebooks", "rcs", "dgtd", "dgtd_subgrid"} <= categories.keys()
     assert all(count > 0 for count in categories.values())
+
+
+@pytest.mark.unit
+def test_example_source_uses_running_checkout_or_installed_resources(tmp_path, monkeypatch):
+    other = tmp_path / "installed" / "gprMax" / "_examples"
+    other.mkdir(parents=True)
+    monkeypatch.setattr(examples.resources, "files", lambda package: other, raising=False)
+
+    with examples._example_source() as source:
+        assert source == Path(__file__).resolve().parents[2] / "examples"
+
+    # A generic site-packages/examples directory may belong to another package.
+    unrelated = tmp_path / "installed" / "examples"
+    unrelated.mkdir()
+    (unrelated / "README.rst").touch()
+    monkeypatch.setattr(examples, "__file__", str(other.parent / "examples.py"))
+    with examples._example_source() as source:
+        assert source == other
 
 
 @pytest.mark.unit
@@ -76,6 +94,8 @@ def test_copy_examples_uses_versioned_default_and_preserves_layout(tmp_path, mon
     assert workspace == tmp_path / f"gprMax-examples-{__version__}"
     assert (workspace / "examples" / "README.rst").is_file()
     assert (workspace / "examples" / "gpr" / "basic" / "cylinder_Ascan_2D.in").is_file()
+    assert (workspace / "examples" / "dgtd" / "buried_pipe" / "run.py").is_file()
+    assert (workspace / "examples" / "dgtd_subgrid" / "buried_targets" / "run.py").is_file()
     assert not list((workspace / "examples").rglob("__pycache__"))
     assert not list((workspace / "examples").rglob("*.pyc"))
 

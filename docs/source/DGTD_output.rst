@@ -33,13 +33,20 @@ An ``RxArray`` records all six field components at regularly spaced points.
 With a standalone ``Discretisation``, zero spacing on a varying axis
 selects one reference cell. Otherwise specify a positive spacing there.
 Receiver histories appear under ``rxs/rx1``, ``rxs/rx2`` and subsequent
-groups in declaration order. The zero-based ``BuildIndex`` distinguishes
-repeated names across runs with the same ``ReceiverLayout``. Check
-``InPML`` before interpreting a field inside an absorbing layer.
-Field datasets record ``Units`` in V/m or A/m. Electric and magnetic
-fields have the same sample times. A snapshot samples the centres of the complete output cells
-that fit between its bounds at the requested spacing. Values inside metal cutouts or outside the physical
-mesh are NaN. Open the VTKHDF file from the run's ``_snaps`` directory in
+groups. As on the Yee grid, individual ``Rx`` commands come first,
+followed by ``RxArray`` commands. Within an array z varies fastest.
+See :ref:`receiver-numbering` for the zero-based ``BuildIndex`` and
+the ``ReceiverLayout`` used to match repeated names across runs.
+Check ``InPML`` before interpreting a field inside an absorbing layer.
+The ``Units`` attribute gives V/m, A/m or A. DGTD records electric
+fields, magnetic fields and loop currents at the same sample times.
+
+A snapshot samples the centres of the complete output cells that fit
+between its bounds at the requested spacing. Values inside metal cutouts
+or outside the physical mesh are NaN. DGTD writes the same ``time`` and
+``magnetic_time`` to HDF5. A coupled DGTD snapshot uses the host output
+interval even when the DG integration step is shorter.
+Open the VTKHDF file from the run's ``_snaps`` directory in
 ParaView, or select ``fileext=".h5"`` to read component arrays with h5py.
 
 Shared points and reciprocity
@@ -96,7 +103,7 @@ indices. Subsequent dipoles use ``src2``, ``src3`` and so on.
 Standalone receiver histories are under ``/rxs``. A coupled model writes
 host probes to ``/rxs`` and subgrid probes to ``/dgtd/rxs`` for one subgrid
 or ``/dgtd/<id>/rxs`` for :ref:`multiple subgrids <dgtd-multiple-subgrids>`.
-Each 3D DG receiver group records ``ReceiverTrace`` as ``lowest`` or
+Each DG receiver group records ``ReceiverTrace`` as ``lowest`` or
 ``average``. Trace merging requires the same convention across shots.
 Use the component dataset's ``SampleInterval`` and ``TimeSampleOffset``
 in seconds. Coupled DG probes record both electric and magnetic fields

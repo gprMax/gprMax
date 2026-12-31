@@ -700,6 +700,63 @@ class AbsorptionReference:
         )
         return np.real(1 / impedance)
 
+    def _write_normalisation(self, group, *, planar, radiometry):
+        """Describe the same physical reference in Yee and DG absorption outputs."""
+        if self.window_name == "hann_end":
+            group.attrs["WindowTaperFraction"] = HANN_END_FRACTION
+        if self.normalisation == "waveform":
+            group.attrs["NormalisationDefinition"] = "field_dft / waveform_dft * target_amplitude"
+            group.attrs["SourceType"] = self._source_type
+            group.attrs["SourceQuantity"] = self._source_quantity
+            group.attrs["TargetAmplitudeUnits"] = self._source_units
+        elif self.normalisation == "current_moment":
+            group.attrs["SourceType"] = self._source_type
+            if self._source_quantity == "electric_current_moment":
+                group.attrs["NormalisationDefinition"] = "field_dft / waveform_dft * target_current_moment"
+            else:
+                group.attrs["NormalisationDefinition"] = (
+                    "field_dft / (waveform_dft * source_length) * target_current_moment"
+                )
+                group.attrs["SourceLength"] = self._source_length
+                group.attrs["SourceLengthUnits"] = "m"
+            group.attrs["TargetAmplitudeUnits"] = "A m"
+        elif self.normalisation == "incident_flux":
+            group.attrs[
+                "NormalisationDefinition"
+            ] = "field_dft * sqrt(target_flux / incident_plane_wave_flux)"
+            group.attrs["SourceType"] = self._source_type
+            group.attrs["TargetFlux"] = self.target_flux
+            group.attrs["TargetFluxUnits"] = "W/m2"
+        else:
+            group.attrs[
+                "NormalisationDefinition"
+            ] = f"field_dft * sqrt(target_power / {self.normalisation})"
+            group.attrs["PortID"] = self.port_id
+            group.attrs["TargetPower"] = self.target_power
+            group.attrs["TargetPowerUnits"] = "W/m" if planar else "W"
+        if not radiometry:
+            return
+        group.attrs["NormalisedAbsorptionMeaning"] = {
+            "waveform": "absorbed power per squared source-native amplitude",
+            "current_moment": "absorbed power per squared electric-current moment",
+            "incident_flux": "absorption cross-section density",
+        }.get(self.normalisation, "absorbed-power fraction density")
+        if self.normalisation in ("incident_power", "accepted_power"):
+            normalised_units = "1/m2" if planar else "1/m3"
+            integrated_units = "1"
+        elif self.normalisation == "incident_flux":
+            normalised_units = "1/m"
+            integrated_units = "m" if planar else "m2"
+        else:
+            invariant = "/m" if planar else ""
+            amplitude_units = (
+                "A m" if self.normalisation == "current_moment" else self._source_units
+            )
+            normalised_units = f"W/m3/({amplitude_units})2"
+            integrated_units = f"W{invariant}/({amplitude_units})2"
+        group.attrs["NormalisedAbsorptionDensityUnits"] = normalised_units
+        group.attrs["IntegratedNormalisedAbsorptionUnits"] = integrated_units
+
     def _normalisation_data(self):
         """Return source/port spectra, validity masks, and field scaling."""
 
@@ -1603,39 +1660,11 @@ class SARMonitor(AbsorptionReference):
             group.attrs["WaveformID"] = self.waveform_id
         group.attrs["TargetAmplitude"] = self.target_amplitude
         group.attrs["Normalisation"] = self.normalisation
-        if self.normalisation == "waveform":
-            group.attrs["NormalisationDefinition"] = "field_dft / waveform_dft * target_amplitude"
-            group.attrs["SourceType"] = self._source_type
-            group.attrs["SourceQuantity"] = self._source_quantity
-            group.attrs["TargetAmplitudeUnits"] = self._source_units
-        elif self.normalisation == "current_moment":
-            group.attrs[
-                "NormalisationDefinition"
-            ] = "field_dft / (waveform_dft * source_length) * target_current_moment"
-            group.attrs["SourceType"] = self._source_type
-            group.attrs["SourceLength"] = self._source_length
-            group.attrs["SourceLengthUnits"] = "m"
-            group.attrs["TargetAmplitudeUnits"] = "A m"
-        elif self.normalisation == "incident_flux":
-            group.attrs[
-                "NormalisationDefinition"
-            ] = "field_dft * sqrt(target_flux / incident_plane_wave_flux)"
-            group.attrs["SourceType"] = self._source_type
-            group.attrs["TargetFlux"] = self.target_flux
-            group.attrs["TargetFluxUnits"] = "W/m2"
-        else:
-            group.attrs[
-                "NormalisationDefinition"
-            ] = f"field_dft * sqrt(target_power / {self.normalisation})"
-            group.attrs["PortID"] = self.port_id
-            group.attrs["TargetPower"] = self.target_power
-            group.attrs["TargetPowerUnits"] = "W/m" if self.mode2d is not None else "W"
+        self._write_normalisation(group, planar=self.mode2d is not None, radiometry=False)
         group.attrs["PhasorAmplitude"] = "peak"
         group.attrs["PhasorTimeDependence"] = PHASOR_TIME_DEPENDENCE
         group.attrs["ForwardTransformKernel"] = FORWARD_TRANSFORM_KERNEL
         group.attrs["Window"] = self.window_name
-        if self.window_name == "hann_end":
-            group.attrs["WindowTaperFraction"] = HANN_END_FRACTION
         group.attrs["CollectionBackend"] = self.collection_backend
         group.attrs["PMLCellPolicy"] = "excluded"
         group.attrs["ExcludedPMLCellCount"] = self.excluded_pml_cell_count
@@ -1819,62 +1848,11 @@ class RadiometryMonitor(SARMonitor):
             group.attrs["WaveformID"] = self.waveform_id
         group.attrs["TargetAmplitude"] = self.target_amplitude
         group.attrs["Normalisation"] = self.normalisation
-        if self.normalisation == "waveform":
-            group.attrs["NormalisationDefinition"] = "field_dft / waveform_dft * target_amplitude"
-            group.attrs["SourceType"] = self._source_type
-            group.attrs["SourceQuantity"] = self._source_quantity
-            group.attrs["TargetAmplitudeUnits"] = self._source_units
-            group.attrs[
-                "NormalisedAbsorptionMeaning"
-            ] = "absorbed power per squared source-native amplitude"
-        elif self.normalisation == "current_moment":
-            group.attrs[
-                "NormalisationDefinition"
-            ] = "field_dft / (waveform_dft * source_length) * target_current_moment"
-            group.attrs["SourceType"] = self._source_type
-            group.attrs["SourceLength"] = self._source_length
-            group.attrs["SourceLengthUnits"] = "m"
-            group.attrs["TargetAmplitudeUnits"] = "A m"
-            group.attrs[
-                "NormalisedAbsorptionMeaning"
-            ] = "absorbed power per squared electric-current moment"
-        elif self.normalisation == "incident_flux":
-            group.attrs[
-                "NormalisationDefinition"
-            ] = "field_dft * sqrt(target_flux / incident_plane_wave_flux)"
-            group.attrs["SourceType"] = self._source_type
-            group.attrs["TargetFlux"] = self.target_flux
-            group.attrs["TargetFluxUnits"] = "W/m2"
-            group.attrs["NormalisedAbsorptionMeaning"] = "absorption cross-section density"
-        else:
-            group.attrs[
-                "NormalisationDefinition"
-            ] = f"field_dft * sqrt(target_power / {self.normalisation})"
-            group.attrs["PortID"] = self.port_id
-            group.attrs["TargetPower"] = self.target_power
-            group.attrs["TargetPowerUnits"] = "W/m" if self.mode2d is not None else "W"
-            group.attrs["NormalisedAbsorptionMeaning"] = "absorbed-power fraction density"
-        if self.normalisation in ("incident_power", "accepted_power"):
-            normalised_units = "1/m2" if self.mode2d is not None else "1/m3"
-            integrated_units = "1"
-        elif self.normalisation == "incident_flux":
-            normalised_units = "1/m"
-            integrated_units = "m" if self.mode2d is not None else "m2"
-        else:
-            invariant = "/m" if self.mode2d is not None else ""
-            amplitude_units = (
-                "A m" if self.normalisation == "current_moment" else self._source_units
-            )
-            normalised_units = f"W/m3/({amplitude_units})2"
-            integrated_units = f"W{invariant}/({amplitude_units})2"
-        group.attrs["NormalisedAbsorptionDensityUnits"] = normalised_units
-        group.attrs["IntegratedNormalisedAbsorptionUnits"] = integrated_units
+        self._write_normalisation(group, planar=self.mode2d is not None, radiometry=True)
         group.attrs["PhasorAmplitude"] = "peak"
         group.attrs["PhasorTimeDependence"] = PHASOR_TIME_DEPENDENCE
         group.attrs["ForwardTransformKernel"] = FORWARD_TRANSFORM_KERNEL
         group.attrs["Window"] = self.window_name
-        if self.window_name == "hann_end":
-            group.attrs["WindowTaperFraction"] = HANN_END_FRACTION
         group.attrs["CollectionBackend"] = self.collection_backend
         group.attrs["PMLCellPolicy"] = "excluded"
         group.attrs["ExcludedPMLCellCount"] = self.excluded_pml_cell_count
@@ -1942,7 +1920,7 @@ class RadiometryMonitor(SARMonitor):
                 tag_group["absorbed_power_per_length"] = absorbed_power
                 tag_group.attrs["AbsorbedPowerPerLengthUnits"] = "W/m"
             tag_group["normalised_absorption"] = integrated
-            tag_group.attrs["NormalisedAbsorptionUnits"] = integrated_units
+            tag_group.attrs["NormalisedAbsorptionUnits"] = group.attrs["IntegratedNormalisedAbsorptionUnits"]
 
 
 def compile_sar_outputs(grid: "FDTDGrid", *, model: "Model | None" = None) -> None:

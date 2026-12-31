@@ -1,4 +1,4 @@
-.. rubric:: Port and outputs
+.. rubric:: FDTD port and outputs
 
 In a supported 3-D model this source automatically writes
 ``/ports/<id>`` (default ID ``portN``); no extra ``Rx`` is needed. A CPU or CUDA HSG

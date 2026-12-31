@@ -109,7 +109,9 @@ Sheet gap
 ---------
 
 Use a :ref:`tagged Plate <dgtd-args-sheet>` for a rectangular sheet.
-Omit ``material_id``. Both sides must have the same lossless isotropic
+Omit ``material_id``. Use a tag distinct from every volume group, including
+groups in an imported mesh. Give each sheet its own rectangle, clear
+of other fitted surfaces. Both sides must have the same lossless isotropic
 material. The current flows in the plane of the plate along the selected
 axis. A sheet in the xz plane can therefore carry a z-directed current.
 
@@ -198,7 +200,9 @@ A 1 V generator with 50 Ω series resistance delivers 0.5 V to a matched
 50 Ω load. Set ``resistance=0`` to impose the gap voltage during the
 drive interval. In that case ``reference_impedance`` sets the reporting
 reference for :math:`S_{11}` and defaults to 50 Ω. A resistive source
-uses its series resistance.
+uses its series resistance. In standalone DGTD the upwind sheet flux
+requires positive series resistance if you set ``start`` and ``stop``.
+For a prescribed voltage over a finite interval, use a volume gap.
 
 .. _dgtd-line-feed:
 
@@ -399,8 +403,8 @@ response so the pulse still contributes. Check the port attribute
 The incident signal and mesh validity masks still apply.
 
 For lines, voltage sources and network port outputs, ``spectrum_limit=10``
-stops the reported spectrum at the mesh limit for ten samples per shortest
-wavelength. Change this number to select a different resolution. Use
+stops the reported spectrum at the mesh limit for ten polynomial intervals
+per shortest wavelength. Change this number to select a different resolution. Use
 ``spectrum_limit="nyquist"`` to keep the full FFT including underresolved
 frequencies. This leaves the resolution mask in place. Filter impedance
 and admittance with ``valid_Zin`` and ``valid_Yin`` respectively.
@@ -409,6 +413,12 @@ reflection coefficient.
 
 Checking the resolved gap
 -------------------------
+
+For named 3D volumes and sheets, ``Position`` is the centroid. ``P1`` and
+``P2`` project that point onto the lower and upper bounds along the
+polarisation axis. Their separation is ``GapLength``. A volume records
+``FeedModel="volume"``, ``FeedBounds`` and an effective ``FeedArea``
+equal to the integrated mesh volume divided by ``GapLength``.
 
 A sheet measures the electric flux trace along the current direction,
 averaged over the width. Inspect ``GapSheetGroup``, ``FeedModel="sheet"``,

@@ -13,6 +13,7 @@ from .field_monitors import (
     FieldSnapshot,
     array_points,
     components,
+    ordered_monitors,
     receiver_group,
     warn_pml,
     write_receiver_header,
@@ -200,7 +201,7 @@ class FieldMonitors2D:
         self.current_projection = None
         self.snapshot_state = None
         paths = set()
-        for obj in objects:
+        for obj in ordered_monitors(objects):
             if isinstance(obj, Snapshot):
                 snap = self._snapshot(obj, steps, directory)
                 if snap.path in paths:

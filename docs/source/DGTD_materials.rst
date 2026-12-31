@@ -35,18 +35,18 @@ and the solver assigns ``feed_fill`` to those tetrahedra.
    cylinder(4.6, PORT_Z_MM, 0, "feed_fill")
 
 The feed now has a lower wave speed and a different characteristic
-impedance. The plots below use the original vacuum bore. For a lossy
-dielectric, supply electric
-conductivity in S/m. For example, a substrate might use
+impedance. The :ref:`monopole plots <dgtd-antenna>` use the original vacuum bore.
+For a lossy dielectric, supply electric conductivity in S/m. For example,
+a substrate might use
 ``g.Material(id="substrate", er=4.4, mr=1, se=0.005, sm=0)``.
 
 In a ``Material`` declaration, ``er`` and ``mr`` are relative permittivity
 and permeability. ``se`` and ``sm`` are electric and magnetic conductivity.
-Use positive high-frequency permittivity and permeability and finite,
-nonnegative conductivities. To give a dielectric a frequency-dependent
-permittivity, attach poles to its material ID. For example, this Debye
-material has relative permittivity 2.2 at high frequency and 3.4 at
-zero frequency. Its relaxation time is 40 ps.
+As in Yee FDTD, ``er`` and ``mr`` must each be finite and at least one.
+For a bulk dielectric, use finite, nonnegative conductivities. Attach
+poles to its material ID to model frequency dependence. In this Debye
+example the real part of the relative permittivity approaches 2.2 at
+high frequency and 3.4 at low frequency. The relaxation time is 40 ps.
 
 .. code-block:: python
 
@@ -163,8 +163,8 @@ as well. The rest defaults to free space.
 Interface checks
 ^^^^^^^^^^^^^^^^
 
-* Use passive isotropic media with positive permittivity and
-  permeability and finite nonnegative conductivities. Keep material
+* Use passive isotropic media with ``er`` and ``mr`` each at least one
+  and finite nonnegative conductivities. Keep material
   averaging enabled on the host. For dispersive soils enable
   ``g.DispersiveAveraging(True)`` and match the pole laws on each side.
 * Extend each layer through the one-cell exterior of the subgrid.
