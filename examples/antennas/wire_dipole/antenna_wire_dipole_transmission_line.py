@@ -62,5 +62,5 @@ scene.add(e1)
 scene.add(e2)
 scene.add(gv)
 
-if __name__ == "__main__":
-    gprMax.run(scenes=[scene], n=1, outputfile=fn)
+# Run the simulation
+gprMax.run(scenes=[scene], n=1, outputfile=fn)
