@@ -390,3 +390,158 @@ def test_study_csv_rejects_partial_position_and_duplicate_object(tmp_path):
     )
     with pytest.raises(ValueError, match="more than once"):
         Study.from_csv("gpr", duplicate)
+
+
+def _bind_scene_with_receivers(*receivers):
+    scene = gprMax.Scene()
+    for receiver in receivers:
+        scene.add(receiver)
+    return scene
+
+
+def test_study_rejects_alias_shadowing_later_canonical_id():
+    # The first receiver's explicit ID matches the ID generated for the
+    # second receiver. CSV rows addressed to "rx_2" must not silently land
+    # on the first receiver.
+    scene = _bind_scene_with_receivers(
+        gprMax.Rx(p1=(0.014, 0.01, 0.01), id="rx_2"),
+        gprMax.Rx(p1=(0.016, 0.01, 0.01)),
+    )
+    study = gprMax.GPRStudy(
+        [gprMax.StudyCase("case", [gprMax.ObjectState("rx_2", position=(0.017, 0.01, 0.01))])]
+    )
+
+    with pytest.raises(ValueError, match="alias 'rx_2' is not unique"):
+        study.bind_scene(scene)
+
+
+def test_study_rejects_alias_shadowing_earlier_canonical_id():
+    scene = _bind_scene_with_receivers(
+        gprMax.Rx(p1=(0.014, 0.01, 0.01)),
+        gprMax.Rx(p1=(0.016, 0.01, 0.01), id="rx_1"),
+    )
+    study = gprMax.GPRStudy(
+        [gprMax.StudyCase("case", [gprMax.ObjectState("rx_1", position=(0.017, 0.01, 0.01))])]
+    )
+
+    with pytest.raises(ValueError, match="alias 'rx_1' is not unique"):
+        study.bind_scene(scene)
+
+
+def test_study_rejects_alias_matching_other_type_canonical_id():
+    scene = gprMax.Scene()
+    scene.add(gprMax.HertzianDipole(polarisation="z", p1=(0.01, 0.01, 0.01), waveform_id="wave"))
+    scene.add(gprMax.Rx(p1=(0.014, 0.01, 0.01), id="hertzian_dipole_1"))
+    study = gprMax.GPRStudy(
+        [
+            gprMax.StudyCase(
+                "case",
+                [
+                    gprMax.ObjectState("hertzian_dipole_1", scale=1.0),
+                    gprMax.ObjectState("hertzian_dipole_1", position=(0.017, 0.01, 0.01)),
+                ],
+            )
+        ]
+    )
+
+    with pytest.raises(ValueError, match="alias 'hertzian_dipole_1' is not unique"):
+        study.bind_scene(scene)
+
+
+def test_study_rejects_duplicate_explicit_ids():
+    scene = _bind_scene_with_receivers(
+        gprMax.Rx(p1=(0.014, 0.01, 0.01), id="probe"),
+        gprMax.Rx(p1=(0.016, 0.01, 0.01), id="probe"),
+    )
+    study = gprMax.GPRStudy(
+        [gprMax.StudyCase("case", [gprMax.ObjectState("probe", position=(0.017, 0.01, 0.01))])]
+    )
+
+    with pytest.raises(ValueError, match="alias 'probe' is not unique"):
+        study.bind_scene(scene)
+
+
+def test_study_binds_distinct_aliases_and_self_ids():
+    scene = _bind_scene_with_receivers(
+        gprMax.Rx(p1=(0.013, 0.01, 0.01), id="probe"),
+        gprMax.Rx(p1=(0.015, 0.01, 0.01)),
+        gprMax.Rx(p1=(0.017, 0.01, 0.01), id="rx_3"),
+    )
+    study = gprMax.GPRStudy(
+        [
+            gprMax.StudyCase(
+                "case",
+                [
+                    gprMax.ObjectState("probe", position=(0.014, 0.01, 0.01)),
+                    gprMax.ObjectState("rx_2", position=(0.016, 0.01, 0.01)),
+                    gprMax.ObjectState("rx_3", position=(0.018, 0.01, 0.01)),
+                ],
+            )
+        ]
+    )
+
+    study.bind_scene(scene)
+
+    assert study.aliases == {"probe": "rx_1", "rx_3": "rx_3"}
+    assert set(study.registry) == {"rx_1", "rx_2", "rx_3"}
+    addressed = [state.object for state in study.cases[0].states]
+    assert addressed == ["rx_1", "rx_2", "rx_3"]
+
+
+def test_port_study_rejects_alias_shadowing_later_canonical_id():
+    scene = gprMax.Scene()
+    scene.add(
+        gprMax.VoltageSource(
+            p1=(0.01, 0.01, 0.01), polarisation="z", resistance=50, waveform_id="wave", id="voltage_source_2"
+        )
+    )
+    scene.add(gprMax.VoltageSource(p1=(0.02, 0.01, 0.01), polarisation="z", resistance=50, waveform_id="wave"))
+    study = gprMax.PortStudy(
+        [
+            gprMax.StudyCase(
+                "drive_first",
+                [
+                    gprMax.ObjectState("voltage_source_1", scale=1.0),
+                    gprMax.ObjectState("voltage_source_2", scale=0.0),
+                ],
+            ),
+            gprMax.StudyCase(
+                "drive_second",
+                [
+                    gprMax.ObjectState("voltage_source_1", scale=0.0),
+                    gprMax.ObjectState("voltage_source_2", scale=1.0),
+                ],
+            ),
+        ]
+    )
+
+    with pytest.raises(ValueError, match="alias 'voltage_source_2' is not unique"):
+        study.bind_scene(scene)
+
+
+@pytest.mark.integration
+def test_hash_study_rejects_alias_shadowing_receiver_id(tmp_path):
+    csvfile = tmp_path / "cases.csv"
+    csvfile.write_text(
+        "case_id,object_id,x_m,y_m,z_m\n" "caseA,hertzian_dipole_1,,,\n" "caseA,rx_2,0.03,0.05,0.05\n"
+    )
+    inputfile = tmp_path / "model.in"
+    inputfile.write_text(
+        "#domain: 0.1 0.1 0.1\n"
+        "#dx_dy_dz: 0.002 0.002 0.002\n"
+        "#time_window: 1e-9\n"
+        "#waveform: ricker 1 1.5e9 my_ricker\n"
+        "#hertzian_dipole: z 0.05 0.05 0.05 my_ricker\n"
+        "#rx: 0.04 0.05 0.05 rx_2 Ex\n"
+        "#rx: 0.06 0.05 0.05\n"
+        f"#study: gpr {csvfile.name}\n"
+    )
+
+    with pytest.raises(ValueError, match="alias 'rx_2' is not unique"):
+        gprMax.run(
+            inputfile=inputfile,
+            outputfile=tmp_path / "alias_shadow",
+            hide_progress_bars=True,
+            log_level=30,
+        )
+    assert not list(tmp_path.glob("alias_shadow*.h5"))

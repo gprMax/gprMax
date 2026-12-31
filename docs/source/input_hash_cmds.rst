@@ -2799,7 +2799,10 @@ For example:
 Objects receive deterministic IDs from their order of appearance within each
 object family: ``hertzian_dipole_1``, ``hertzian_dipole_2``,
 ``magnetic_dipole_1``, ``voltage_source_1``, and ``rx_1``. An explicit
-``#rx`` identifier is also accepted as an alias. A source listed in a case is
+``#rx`` identifier is also accepted as an alias. Identifiers must be unique
+across the study's objects: an explicit identifier matching an object's own
+generated ID is accepted, while one matching another object's explicit or
+generated ID is rejected. A source listed in a case is
 active by default; a source omitted from that case, or listed with
 ``active=false``, is inactive. A receiver omitted from a case remains at its
 baseline position and is still recorded. Setting ``record=false`` keeps the
