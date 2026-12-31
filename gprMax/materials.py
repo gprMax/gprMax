@@ -89,6 +89,7 @@ def validate_user_material_id(material_id: str) -> None:
             "IDs and other generated materials. Use '_' instead in user-defined material IDs."
         )
 
+
 def _validate_evaluation_frequency(freq, material_id) -> None:
     """Reject non-finite, complex, and empty frequencies; any finite real sign is allowed."""
 
@@ -115,6 +116,57 @@ def _validate_bin_count(nbins, owner_id) -> None:
             f"i.e. a positive integer bin count, got {nbins!r}."
         )
 
+
+def _finite_real(value, name: str, owner_id: str) -> float:
+    """Validate and coerce a finite real scalar (rejecting booleans and arrays)."""
+
+    if isinstance(value, (bool, np.bool_)) or np.ndim(value) != 0:
+        message = f"Mixture {owner_id!r} requires a finite real {name}, got {value!r}."
+        logger.error(message)
+        raise ValueError(message)
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        message = f"Mixture {owner_id!r} requires a finite real {name}, got {value!r}."
+        logger.error(message)
+        raise ValueError(message) from exc
+    if not np.isfinite(number):
+        message = f"Mixture {owner_id!r} requires a finite real {name}, got {value!r}."
+        logger.error(message)
+        raise ValueError(message)
+    return number
+
+
+def _finite_bounds(bounds, name: str, owner_id: str) -> tuple[float, float]:
+    """Validate a two-element (lower, upper) finite numeric pair with lower <= upper."""
+
+    try:
+        pair = tuple(bounds)
+    except TypeError as exc:
+        message = f"Mixture {owner_id!r} {name} must be a (lower, upper) pair, got {bounds!r}."
+        logger.error(message)
+        raise ValueError(message) from exc
+    if len(pair) != 2:
+        message = f"Mixture {owner_id!r} {name} must have two bounds, got {bounds!r}."
+        logger.error(message)
+        raise ValueError(message)
+    lower = _finite_real(pair[0], f"{name} lower bound", owner_id)
+    upper = _finite_real(pair[1], f"{name} upper bound", owner_id)
+    if lower > upper:
+        message = (
+            f"Mixture {owner_id!r} lower {name} ({lower:g}) must not exceed "
+            f"upper bound ({upper:g})."
+        )
+        logger.error(message)
+        raise ValueError(message)
+    return lower, upper
+
+
+def _reject_mixture(message: str) -> None:
+    logger.error(message)
+    raise ValueError(message)
+
+
 def create_directional_material(grid, materials):
     """Return a cell record retaining an ordered diagonal constitutive tensor.
 
@@ -138,9 +190,7 @@ def create_directional_material(grid, materials):
     result.averagable = False
     result.directional_materials = materials
     for parameter in ("er", "se", "mr", "sm"):
-        setattr(
-            result, parameter, np.mean(tuple(getattr(m, parameter) for m in materials), axis=0)
-        )
+        setattr(result, parameter, np.mean(tuple(getattr(m, parameter) for m in materials), axis=0))
     densities = tuple(m.mass_density for m in materials)
     if all(value == densities[0] for value in densities):
         result.mass_density = densities[0]
@@ -715,6 +765,34 @@ class PeplinskiSoil:
         """
 
         _validate_bin_count(nbins, self.ID)
+        nbins = int(nbins)
+
+        sand = _finite_real(self.S, "sand fraction", self.ID)
+        clay = _finite_real(self.C, "clay fraction", self.ID)
+        bulk_density = _finite_real(self.rb, "bulk density", self.ID)
+        sand_density = _finite_real(self.rs, "sand particle density", self.ID)
+        water_lower, water_upper = _finite_bounds(self.mu, "water volumetric fraction", self.ID)
+
+        if not (0 <= sand <= 1):
+            _reject_mixture(f"{self.ID} requires a sand fraction between 0 and 1.")
+        if not (0 <= clay <= 1):
+            _reject_mixture(f"{self.ID} requires a clay fraction between 0 and 1.")
+        if sand + clay > 1:
+            _reject_mixture(f"{self.ID} requires sand + clay fractions not to exceed 1.")
+        if bulk_density <= 0:
+            _reject_mixture(f"{self.ID} requires a positive bulk density.")
+        if sand_density <= 0:
+            _reject_mixture(f"{self.ID} requires a sand particle density greater than zero.")
+        if bulk_density >= sand_density:
+            _reject_mixture(
+                f"{self.ID} requires bulk density to be less than sand particle density."
+            )
+        if water_lower < 0:
+            _reject_mixture(f"{self.ID} requires a non-negative lower water volumetric fraction.")
+        if water_upper <= 0:
+            _reject_mixture(
+                f"{self.ID} requires an upper water volumetric fraction greater than zero."
+            )
 
         # Build a fresh map; other fractal volumes may still use the previous one.
         material_ids = []
@@ -822,6 +900,20 @@ class RangeMaterial:
 
         _validate_bin_count(nbins, self.ID)
         nbins = int(nbins)
+
+        er_lower, er_upper = _finite_bounds(self.er, "relative permittivity", self.ID)
+        sig_lower, sig_upper = _finite_bounds(self.sig, "conductivity", self.ID)
+        mr_lower, mr_upper = _finite_bounds(self.mu, "relative permeability", self.ID)
+        ro_lower, ro_upper = _finite_bounds(self.ro, "magnetic loss", self.ID)
+
+        if er_lower < 1 or er_upper < 1:
+            _reject_mixture(f"{self.ID} requires relative permittivity limits >= 1.")
+        if mr_lower < 1 or mr_upper < 1:
+            _reject_mixture(f"{self.ID} requires relative magnetic permeability limits >= 1.")
+        if sig_lower < 0 or sig_upper < 0:
+            _reject_mixture(f"{self.ID} requires non-negative conductivity limits.")
+        if ro_lower < 0 or ro_upper < 0:
+            _reject_mixture(f"{self.ID} requires non-negative magnetic loss limits.")
 
         material_ids = []
 
@@ -953,7 +1045,7 @@ class ListMaterial:
 
             if not material:
                 message = f"ListMaterial '{self.ID}' material(s) {requiredID!r} do not exist"
-                logger.exception(message)
+                logger.error(message)
                 raise ValueError(message)
 
             material_ids.append(material.numID)
@@ -1026,28 +1118,55 @@ class CrimMixture:
         """
 
         _validate_bin_count(nbins, self.ID)
+        nbins = int(nbins)
+
+        matrix_fraction = _finite_real(self.matrix_fraction, "matrix fraction", self.ID)
+        frac_lower, frac_upper = _finite_bounds(self.mu, "dispersive volumetric fraction", self.ID)
+        f_min = _finite_real(self.f_min, "f_min", self.ID)
+        f_max = _finite_real(self.f_max, "f_max", self.ID)
+        shape_factor = _finite_real(self.a, "shape factor", self.ID)
+
+        if not (0 <= matrix_fraction <= 1):
+            _reject_mixture(f"{self.ID} requires matrix fraction between 0 and 1.")
+        if frac_lower < 0:
+            _reject_mixture(
+                f"{self.ID} requires a non-negative lower dispersive volumetric fraction."
+            )
+        if frac_upper <= 0:
+            _reject_mixture(
+                f"{self.ID} requires an upper dispersive volumetric fraction greater than zero."
+            )
+        if matrix_fraction + frac_upper > 1:
+            _reject_mixture(
+                f"{self.ID} matrix fraction {matrix_fraction:g} plus upper dispersive "
+                f"fraction {frac_upper:g} exceeds 1 (implied air fraction is negative)"
+            )
+        if f_min <= 0 or f_max <= 0:
+            _reject_mixture(f"{self.ID} requires positive f_min and f_max.")
+        if f_min >= f_max:
+            _reject_mixture(f"{self.ID} requires f_min to be less than f_max.")
+        if shape_factor <= 0:
+            _reject_mixture(f"{self.ID} requires a positive shape factor.")
 
         material_ids = []
         matrix = next((m for m in G.materials if m.ID == self.matrix_id), None)
         if not matrix:
             message = f"{self.ID} material {self.matrix_id!r} does not exist"
-            logger.exception(message)
+            logger.error(message)
             raise ValueError(message)
         if isinstance(matrix, DispersiveMaterial) and matrix.poles > 0:
             message = f"{self.ID} matrix material {self.matrix_id!r} must be non-dispersive"
-            logger.exception(message)
+            logger.error(message)
             raise ValueError(message)
         if matrix.is_pec or matrix.is_pmc:
-            message = (
-                f"{self.ID} matrix material {self.matrix_id!r} cannot be a perfect conductor"
-            )
-            logger.exception(message)
+            message = f"{self.ID} matrix material {self.matrix_id!r} cannot be a perfect conductor"
+            logger.error(message)
             raise ValueError(message)
 
         dispersive = next((m for m in G.materials if m.ID == self.dispersive_id), None)
         if not dispersive:
             message = f"{self.ID} material {self.dispersive_id!r} does not exist"
-            logger.exception(message)
+            logger.error(message)
             raise ValueError(message)
         if (
             not isinstance(dispersive, DispersiveMaterial)
@@ -1058,7 +1177,7 @@ class CrimMixture:
                 f"{self.ID} dispersive material {self.dispersive_id!r} must be a "
                 "single-pole Debye material"
             )
-            logger.exception(message)
+            logger.error(message)
             raise ValueError(message)
 
         # CRIM is an electric-permittivity mixing model. Silently copying a
@@ -1071,7 +1190,7 @@ class CrimMixture:
                     f"{self.ID} {role} material {material.ID!r} must be non-magnetic "
                     "(mr=1 and sm=0)"
                 )
-                logger.exception(message)
+                logger.error(message)
                 raise ValueError(message)
 
         properties = (
@@ -1084,11 +1203,11 @@ class CrimMixture:
         )
         if not all(np.isfinite(value) for value in properties):
             message = f"{self.ID} constituent material properties must be finite"
-            logger.exception(message)
+            logger.error(message)
             raise ValueError(message)
         if matrix.er < 1 or matrix.se < 0:
             message = f"{self.ID} matrix material {matrix.ID!r} must have er >= 1 and se >= 0"
-            logger.exception(message)
+            logger.error(message)
             raise ValueError(message)
         if (
             dispersive.er < 1
@@ -1100,7 +1219,7 @@ class CrimMixture:
                 f"{self.ID} dispersive material {dispersive.ID!r} must define a passive "
                 "single-pole Debye response"
             )
-            logger.exception(message)
+            logger.error(message)
             raise ValueError(message)
 
         eps_matrix = matrix.er
@@ -1140,7 +1259,7 @@ class CrimMixture:
                     f"{self.ID} matrix fraction {self.matrix_fraction:g} plus dispersive "
                     f"fraction {f_disp:g} exceeds 1 (implied air fraction is negative)"
                 )
-                logger.exception(message)
+                logger.error(message)
                 raise ValueError(message)
 
             mix = (
@@ -1169,7 +1288,7 @@ class CrimMixture:
                     "check the constituent materials, fractions, frequency range, and "
                     "shape factor"
                 )
-                logger.exception(message)
+                logger.error(message)
                 raise ValueError(message)
 
             # Create individual materials

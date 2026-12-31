@@ -504,6 +504,23 @@ class TestPeplinskiSoilProperties:
         soil.calculate_properties(nbins=4, G=G)
         assert soil.matID == [m.numID for m in G.materials]
 
+    @pytest.mark.parametrize(
+        ("args", "match"),
+        [
+            (("s", 0.5, 0.5, 2.0, 0.0, (0.05, 0.15)), "sand particle density"),
+            (("s", 0.5, 0.5, 2.0, 2.66, (0.0, 0.0)), "water volumetric fraction"),
+            (("s", 0.5, 0.5, 2.0, 2.66, (0.3, 0.1)), "water volumetric fraction"),
+            (("s", 0.8, 0.7, 2.0, 2.66, (0.05, 0.15)), "sand \\+ clay"),
+            (("s", 0.4, 0.3, 2.66, 2.66, (0.05, 0.15)), "bulk density"),
+            (("s", float("nan"), 0.3, 1.6, 2.66, (0.05, 0.15)), "sand fraction"),
+        ],
+    )
+    def test_rejects_invalid_direct_parameters(self, fake_grid, args, match):
+        G = fake_grid()
+        soil = PeplinskiSoil(*args)
+        with pytest.raises(ValueError, match=match):
+            soil.calculate_properties(nbins=1, G=G)
+
 
 # ---------------------------------------------------------------------------
 # RangeMaterial
@@ -541,6 +558,22 @@ class TestRangeMaterialProperties:
         ers = [m.er for m in G.materials]
         assert ers == sorted(ers)
 
+    @pytest.mark.parametrize(
+        ("args", "match"),
+        [
+            (("r", (0.5, 2.0), (0.0, 0.1), (1.0, 1.0), (0.0, 0.0)), "relative permittivity"),
+            (("r", (5.0, 2.0), (0.0, 0.1), (1.0, 1.0), (0.0, 0.0)), "lower relative permittivity"),
+            (("r", (1.0, 2.0), (-0.1, 0.1), (1.0, 1.0), (0.0, 0.0)), "conductivity"),
+            (("r", (1.0, 2.0), (0.0, 0.1), (0.5, 1.0), (0.0, 0.0)), "permeability"),
+            (("r", (1.0, 2.0), (0.0, 0.1), (1.0, 1.0), (-1.0, 0.0)), "magnetic loss"),
+            (("r", (float("nan"), 2.0), (0.0, 0.1), (1.0, 1.0), (0.0, 0.0)), "lower bound"),
+        ],
+    )
+    def test_rejects_invalid_direct_ranges(self, fake_grid, args, match):
+        rm = RangeMaterial(*args)
+        with pytest.raises(ValueError, match=match):
+            rm.calculate_properties(nbins=1, G=fake_grid())
+
 
 # ---------------------------------------------------------------------------
 # ListMaterial
@@ -577,11 +610,15 @@ class TestListMaterialMissingMaterialBug:
     for missing materials.
     """
 
-    def test_missing_material_raises_attribute_error(self, fake_grid):
+    def test_missing_material_raises_attribute_error(self, fake_grid, caplog):
         G = fake_grid(materials=[])
         lm = ListMaterial("palette", ["does-not-exist"])
-        with pytest.raises(ValueError):
-            lm.calculate_properties(nbins=1, G=G)
+        with caplog.at_level("ERROR", logger="gprMax.materials"):
+            with pytest.raises(ValueError, match="does-not-exist"):
+                lm.calculate_properties(nbins=1, G=G)
+        assert len(caplog.records) == 1
+        assert caplog.records[0].levelname == "ERROR"
+        assert caplog.records[0].exc_info is None
 
 
 # ---------------------------------------------------------------------------
