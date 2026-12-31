@@ -597,6 +597,24 @@ def _copy_group_attrs(filename: str | Path, path: str, destination) -> None:
             _copy_attrs(source[path], destination)
 
 
+def _copy_trace_metadata(original, grid) -> None:
+    """Keep acquisition metadata for the sources and receivers written to this grid."""
+    source = original.get(grid.name.rstrip("/") + "/trace_metadata")
+    if not isinstance(source, h5py.Group):
+        return
+    metadata = grid.create_group("trace_metadata")
+    _copy_attrs(source, metadata)
+    for name, item in source.items():
+        if isinstance(item, h5py.Dataset):
+            source.copy(item, metadata)
+        elif name in grid and isinstance(grid[name], h5py.Group):
+            selected = metadata.create_group(name)
+            _copy_attrs(item, selected)
+            for object_name in grid[name]:
+                if object_name in item:
+                    item.copy(object_name, selected)
+
+
 def write_synthesised_output(filename: str | Path, result: SynthesisResult) -> Path:
     """Write a receiver-compatible HDF5 file, rejecting aliases of either input."""
 
@@ -687,4 +705,5 @@ def write_synthesised_output(filename: str | Path, result: SynthesisResult) -> P
             grids.extend(output["subgrids"].values())
         for grid in grids:
             grid.attrs["nrx"] = len(grid.get("rxs", {}))
+            _copy_trace_metadata(original, grid)
     return path
