@@ -2,53 +2,12 @@
 
 import argparse
 import json
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from pathlib import Path
 
-import gprMax as g
-
-from . import build_scene, publish, read_project
-from .diagnostics import compare_scattering, write_summary
-from .publish import check_target
+from .project import read_project
+from .runner import run_project
 from .scene import transient_settings
-
-
-def _compare_levels(directory, report, solve):
-    """Run only the predecessors of the actual, accepted final mesh."""
-    accepted = [step["mesh_sha256"] for step in report["refinement"] if step["accepted"]]
-    if not accepted:
-        print("No refinement accepted. No mesh comparison is available.")
-        return
-    previous = last_reason = None
-    comparisons = []
-    for level, mesh in enumerate([report["base_mesh_sha256"], *accepted]):
-        if level == len(accepted):
-            current, summary = directory, report
-        else:
-            current = directory / f"level_{level}"
-            solve(current, level)
-            summary = write_summary(current)
-        if summary["mesh_sha256"] != mesh:
-            raise ValueError(f"DGTD did not reproduce mesh level {level} for comparison")
-        path = current / "simulation_sparameters.csv"
-        if previous is not None:
-            changes = compare_scattering(previous, path)
-            comparisons.append(
-                dict(
-                    level=level,
-                    both_transients_converged=last_reason == summary["reason"] == "converged",
-                    channels=changes,
-                )
-            )
-            for channel in changes:
-                print(
-                    f"Mesh {level-1} -> {level}, {channel['source']} to {channel['destination']}, "
-                    f"max |delta S| = {channel['max_abs_delta_s']} on {channel['common_points']} frequencies"
-                )
-        previous, last_reason = path, summary["reason"]
-    (directory / "mesh_comparison.json").write_text(
-        json.dumps(comparisons, indent=2, allow_nan=False) + "\n", encoding="utf8"
-    )
 
 
 def main(argv=None):
@@ -60,20 +19,32 @@ def main(argv=None):
     )
     action.add_argument("--output", type=Path, help="New, unused .cst project path")
     parser.add_argument(
-        "--modes-only", action="store_true", help="Mesh and solve the port cross sections"
+        "--modes-only",
+        action="store_true",
+        help="Mesh and solve the port cross sections",
     )
-    parser.add_argument(
-        "--viewer", type=Path, help="Matching HF frequency domain .cst for the published copy"
+    policy = parser.add_mutually_exclusive_group()
+    policy.add_argument(
+        "--energy-db", type=float, default=-40, help="Residual energy threshold in dB"
     )
+    policy.add_argument("--no-convergence", action="store_true", help="Use the full time window")
+    parser.add_argument("--dft-tolerance", type=float, default=1e-3)
+    parser.add_argument("--consecutive", type=int, default=3)
+    parser.add_argument("--pml-mm", type=float, default=20)
+    parser.add_argument("--curvature-points", type=int, help="Target mesh edges per circle")
+    parser.add_argument("--max-size-mm", type=float, help="Maximum tetrahedron size")
+    parser.add_argument("--precision", default="native", choices=("native", "mixed"))
     parser.add_argument("--gpu", type=int, help="CUDA device index (default CPU)")
     parser.add_argument("--order", type=int, default=2, help="DGTD polynomial order")
-    parser.add_argument("--points", type=int, default=51, help="Number of S-parameter frequencies")
+    parser.add_argument(
+        "--points",
+        type=int,
+        help="Override the saved uniform sweep (fallback 51 points)",
+    )
     parser.add_argument(
         "--anchors-ghz", type=float, nargs="+", default=(), help="Extra modal anchors"
     )
-    parser.add_argument(
-        "--duration-ns", type=float, help="Override the pulse-count time limit in ns"
-    )
+    parser.add_argument("--duration-ns", type=float, help="DGTD time limit in ns")
     parser.add_argument(
         "--refinements",
         type=int,
@@ -86,10 +57,29 @@ def main(argv=None):
         action="store_true",
         help="Also solve each coarser level to measure the complex S-parameter change",
     )
-    parser.add_argument("--source", type=int, nargs=2, metavar=("PORT", "MODE"))
-    parser.add_argument("--volume-shape", type=int, nargs=3, default=(65, 65, 33))
+    excitation = parser.add_mutually_exclusive_group()
+    excitation.add_argument("--source", type=int, nargs=2, metavar=("PORT", "MODE"))
+    excitation.add_argument(
+        "--drive",
+        type=float,
+        nargs=5,
+        action="append",
+        metavar=("PORT", "MODE", "AMPLITUDE", "PHASE_DEG", "DELAY_NS"),
+    )
     parser.add_argument(
-        "--angular-step", type=int, default=5, help="Farfield angular spacing in degrees"
+        "--angular-step",
+        type=int,
+        default=5,
+        help="Farfield angular spacing in degrees",
+    )
+    parser.add_argument(
+        "--feed-width-mm",
+        type=float,
+        nargs=2,
+        action="append",
+        default=[],
+        metavar=("PORT", "WIDTH"),
+        help="Replace a discrete line by a square vacuum feed",
     )
     args = parser.parse_args(argv)
     if args.modes_only and args.refinements:
@@ -103,52 +93,46 @@ def main(argv=None):
     if args.inspect:
         fields = asdict(model)
         del fields["settings"]
+        fields["sweep_points"] = args.points if args.points is not None else model.sweep_points
         fields["time_limit_s"] = duration
         print(json.dumps(fields, indent=2))
         return
-    target = check_target(args.output)
-    if args.viewer is not None and read_project(args.viewer) != replace(
-        model, solver="HF Frequency Domain"
-    ):
-        parser.error("The frequency domain viewer must match the saved model and monitors")
-
-    def solve(folder, level):
-        scene = build_scene(
-            model,
-            duration=duration,
-            refinements=level,
-            order=args.order,
-            points=args.points,
-            anchors=[hz * 1e9 for hz in args.anchors_ghz],
-            source=args.source,
-            volume_shape=args.volume_shape,
-            angular_step=args.angular_step,
-        )
-        folder.mkdir(parents=True)
-        g.run(
-            scenes=[scene],
-            outputfile=folder / "simulation",
-            geometry_only=args.modes_only,
-            gpu=None if args.gpu is None else [args.gpu],
-        )
-
-    directory = target.with_name(target.stem + "_dgtd")
-    solve(directory, args.refinements)
-    if not args.modes_only:
-        report = write_summary(directory)
-    if read_project(args.project) != model:
-        raise ValueError("The CST input changed during the simulation")
-    output = publish(
+    drives = None
+    if args.drive:
+        drives = {}
+        for port, mode, amplitude, phase, delay in args.drive:
+            if not port.is_integer() or not mode.is_integer() or (port, mode) in drives:
+                parser.error("Use distinct integer port and mode pairs")
+            drives[int(port), int(mode)] = amplitude, phase, delay * 1e-9
+    widths = {}
+    for port, width in args.feed_width_mm:
+        if not port.is_integer() or port in widths:
+            parser.error("Use distinct integer port numbers for volume feeds")
+        widths[int(port)] = width * 1e-3
+    output = run_project(
         args.project,
-        target,
-        viewer=args.viewer,
-        modes=directory / "cst.modes.h5",
-        solution=None if args.modes_only else directory / "simulation.h5",
-        scattering=[] if args.modes_only else [directory / "simulation_sparameters.csv"],
+        args.output,
+        duration=duration,
+        gpu=args.gpu,
+        modes_only=args.modes_only,
+        source=args.source,
+        drives=drives,
+        points=args.points,
+        order=args.order,
+        refinements=args.refinements,
+        compare_refinements=args.compare_refinements,
+        anchors=tuple(hz * 1e9 for hz in args.anchors_ghz),
+        angular_step=args.angular_step,
+        energy_db=None if args.no_convergence else args.energy_db,
+        dft_tolerance=args.dft_tolerance,
+        consecutive=args.consecutive,
+        pml=args.pml_mm * 1e-3,
+        max_size=None if args.max_size_mm is None else args.max_size_mm * 1e-3,
+        precision=args.precision,
+        curvature_points=args.curvature_points,
+        feed_widths=widths,
     )
-    print(f"Open {output} in CST. Raw gprMax data in {directory}")
-    if args.compare_refinements:
-        _compare_levels(directory, report, solve)
+    print(f"Open {output} in CST.")
 
 
 if __name__ == "__main__":

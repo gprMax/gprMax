@@ -15,10 +15,9 @@ from gprMax import DGTDVolumeDFT, EigenmodePort
 from gprMax.toolboxes.cst import build_scene, publish, read_project
 from gprMax.toolboxes.cst.archive import evaluate
 from gprMax.toolboxes.cst.farfield import _deposit, display_mesh, farfield_entries
-from gprMax.toolboxes.cst.native import write_metadata, write_volume
 
 HISTORY = """
-ChangeSolverType "HF Time Domain"
+ChangeSolverType "HF Frequency Domain"
 Solver.FrequencyRange "0.8*f", "1.2*f"
 With Background
  .Type "Normal"
@@ -93,7 +92,10 @@ def _record(name, payload, method):
 def _project(tmp_path, commands=HISTORY):
     parameters = {"parameters": [{"name": "F", "value": 2.5}, {"name": "width", "value": 8}]}
     history = {
-        "general": {"length": "mm", "frequency": {"unit": "GHz", "minimum": 1, "maximum": 4}},
+        "general": {
+            "length": "mm",
+            "frequency": {"unit": "GHz", "minimum": 1, "maximum": 4},
+        },
         "history": [{"type": "vba", "code": commands.splitlines()}],
     }
     path = tmp_path / "source.cst"
@@ -125,13 +127,9 @@ def test_history_to_scene(tmp_path):
 
     assert volumes() == []
     model.monitors.update(e=("efield", 2.4e9), h=("hfield", 2.4e9), h2=("hfield", 2.5e9))
-    cartesian, tetrahedral = volumes()
-    assert cartesian.frequencies == tetrahedral.frequencies == (2.4e9, 2.5e9)
-    assert not cartesian.save_tetrahedra and tetrahedral.save_tetrahedra
-    assert cartesian.shape == (65, 65, 33)
-    assert tetrahedral.p1[0] == cartesian.p1[0] == 0  # Magnetic symmetry plane.
-    assert tetrahedral.p1[1] < cartesian.p1[1]
-    assert np.all(np.array(tetrahedral.p2) > cartesian.p2)
+    (tetrahedral,) = volumes()
+    assert tetrahedral.frequencies == (2.4e9, 2.5e9)
+    assert tetrahedral.save_tetrahedra and tetrahedral.p1[0] == 0
 
 
 @pytest.mark.parametrize("points,extra", [(5, ()), (4, ()), (5, (2.1e9, 2.9e9))])
@@ -170,16 +168,23 @@ With FDSolver
  .AddStopCriterion "All S-Parameters", "0.01", "2", "Tet", "True"
 End With
 """
-    default = read_project(_project(tmp_path))
     model = read_project(_project(tmp_path, HISTORY + rules))
-    assert model.steady_state_db == -50 and model.pulse_widths == 12
-    limit, policy = transient_settings(model)
+    default = read_project(_project(tmp_path))
+    assert transient_settings(model) == transient_settings(default)
+    limit, policy = transient_settings(model, energy_db=-50, dft_tolerance=0.01, consecutive=4)
     assert limit > 8e-9
-    assert limit == pytest.approx(0.6 * transient_settings(default)[0], abs=1e-15)
-    assert policy.energy_tolerance == 1e-5
-    assert policy.interval == 0.5 / model.band[0]
+    assert policy.energy_tolerance == 1e-5 and policy.dft_tolerance == 0.01
+    assert policy.interval == 0.5 / model.band[0] and policy.consecutive == 4
+    assert transient_settings(model, energy_db=None) == (limit, None)
     for level in (0, 1, 2):
-        solver = build_scene(model, duration=5e-9, refinements=level).dgtd_domain.solver
+        solver = build_scene(
+            model,
+            duration=5e-9,
+            energy_db=-50,
+            dft_tolerance=0.01,
+            consecutive=4,
+            refinements=level,
+        ).dgtd_domain.solver
         assert solver.convergence == policy
         assert (solver.mesh_refinement.max_passes if level else solver.mesh_refinement) == level
     for bad in (True, -1, 0.5, 3):
@@ -187,24 +192,69 @@ End With
             build_scene(model, refinements=bad)
     with pytest.raises(ValueError, match="time limit"):
         transient_settings(model, np.nan)
-    rules += 'Solver.SteadyStateLimit "No Check"\n'
-    fixed = read_project(_project(tmp_path, HISTORY + rules))
-    assert transient_settings(fixed) == (limit, None)
-    enabled = rules.replace('"False"', '"True"').replace(
-        "End With\nWith FDSolver",
-        '.AddStopCriterion "All Probes", "0.01", "2", "False"\nEnd With\nWith FDSolver',
+    with pytest.raises(ValueError, match="HF Frequency Domain"):
+        read_project(_project(tmp_path, HISTORY.replace("HF Frequency Domain", "HF Time Domain")))
+
+
+def test_port_selection_and_array_drives(tmp_path):
+    from gprMax import EigenmodeExcitation
+    from gprMax.dgtd.standalone import _objects
+    from gprMax.toolboxes.cst.project import source_channels
+
+    second = "With Port" + HISTORY.split("With Port")[1].split("With Monitor")[0]
+    second = (
+        second.replace('PortNumber "1"', 'PortNumber "2"')
+        .replace("ymax", "ymin")
+        .replace('"4", "4"', '"-4", "-4"')
     )
-    with pytest.raises(ValueError, match="Active custom"):
-        read_project(_project(tmp_path, HISTORY + enabled))
-    cleared = read_project(_project(tmp_path, HISTORY + enabled + "Solver.RemoveAllStopCriteria"))
-    assert cleared.steady_state_db is None
-    for command in (
-        'SteadyStateLimit "-81"',
-        'NumberOfPulseWidths "1.5"',
-        'SteadyStateDurationType "Time"',
-    ):
-        with pytest.raises(ValueError):
-            read_project(_project(tmp_path, HISTORY + "Solver." + command))
+    history = (HISTORY + second).replace('NumberOfModes "1"', 'NumberOfModes "2"')
+    model = read_project(_project(tmp_path, history))
+    assert source_channels(model) == [(1, 1), (1, 2), (2, 1), (2, 2)]
+    model = read_project(
+        _project(
+            tmp_path,
+            history
+            + """
+With FDSolver
+ .ResetExcitationList
+ .AddToExcitationList "1", "2"
+ .AddToExcitationList "2", "1;2"
+End With
+""",
+        )
+    )
+    assert source_channels(model) == [(1, 2), (2, 1), (2, 2)]
+    scene = build_scene(model, drives={(1, 2): (1, 0, 0), (2, 1): (0.5, 90, 1e-10)})
+    drives = [obj.kwargs for obj in _objects(scene) if isinstance(obj, EigenmodeExcitation)]
+    assert len(drives) == 2
+    assert drives[1]["phase_deg"] == 90 and drives[1]["delay_s"] == 1e-10
+    with pytest.raises(ValueError, match="channel"):
+        build_scene(model, source=(1, 3))
+
+
+def test_plane_wave_direction_and_polarization(tmp_path):
+    from gprMax import DiscretePlaneWaveAngles
+    from gprMax.dgtd.plane_wave import wave_axes
+    from gprMax.dgtd.standalone import _objects
+
+    commands = (
+        HISTORY.split("With Port")[0].replace('"magnetic"', '"none"')
+        + """
+With PlaneWave
+ .Normal (1, 2, 3)
+ .EVector "2", "-1", "0"
+ .Store
+End With
+"""
+        + "With Monitor"
+        + HISTORY.split("With Monitor")[1]
+    )
+    model = read_project(_project(tmp_path, commands))
+    scene = build_scene(model)
+    wave = next(obj for obj in _objects(scene) if isinstance(obj, DiscretePlaneWaveAngles))
+    k, e = wave_axes(wave)
+    np.testing.assert_allclose(k, np.array([1, 2, 3]) / np.sqrt(14))
+    np.testing.assert_allclose(e, np.array([2, -1, 0]) / np.sqrt(5), atol=1e-15)
 
 
 def test_copper_and_conducting_dielectric(tmp_path):
@@ -237,6 +287,7 @@ Solid.ChangeMaterial "patch:ground", "copper"
 
 def test_refinement_comparison_and_time_limit(tmp_path, monkeypatch, capsys):
     from gprMax.toolboxes.cst import __main__ as cli
+    from gprMax.toolboxes.cst import runner
 
     source = _project(tmp_path)
     target = tmp_path / "solved.cst"
@@ -273,13 +324,22 @@ def test_refinement_comparison_and_time_limit(tmp_path, monkeypatch, capsys):
         outputfile.with_name("simulation_sparameters.csv").write_text(
             "frequency_hz,source_port,source_mode,destination_port,destination_mode,"
             "S_real,S_imag,power_wave_valid,coefficient_valid\n"
-            f"2e9,1,1,1,1,0.1,{level*0.25},1,1\n"
-            f"3e9,1,1,1,1,{level},0,1,{int(level>0)}\n"
+            f"2e9,1,1,1,1,0.1,{level * 0.25},1,1\n"
+            f"3e9,1,1,1,1,{level},0,1,{int(level > 0)}\n"
         )
 
-    monkeypatch.setattr(cli.g, "run", solve)
-    monkeypatch.setattr(cli, "publish", lambda *args, **kwargs: target)
-    cli.main([str(source), "--output", str(target), "--refinements", "2", "--compare-refinements"])
+    monkeypatch.setattr(runner.g, "run", solve)
+    monkeypatch.setattr(runner, "publish", lambda *args, **kwargs: target)
+    cli.main(
+        [
+            str(source),
+            "--output",
+            str(target),
+            "--refinements",
+            "2",
+            "--compare-refinements",
+        ]
+    )
     assert levels == [2, 0, 1]
     directory = tmp_path / "solved_dgtd"
     report = json.loads((directory / "convergence.json").read_text())
@@ -302,7 +362,8 @@ def test_refuse_unknown_operations_and_corrupted_records(tmp_path):
     with pytest.raises(ValueError, match="usesubvolume"):
         read_project(
             _project(
-                tmp_path, HISTORY.replace("With Monitor", 'With Monitor\n .UseSubvolume "True"')
+                tmp_path,
+                HISTORY.replace("With Monitor", 'With Monitor\n .UseSubvolume "True"'),
             )
         )
     path = _project(tmp_path)
@@ -352,14 +413,13 @@ def test_publish_mode_grid_and_complex_signal(tmp_path):
     pmm = (result / "Port1_e1.pmm").read_bytes()
     assert struct.unpack_from("<i", pmm, 20)[0] == 3
     offsets = struct.unpack_from("<3i", pmm, len(pmm) - 12)
-    assert [struct.unpack_from("<id", pmm, i) for i in offsets] == [(0, 2.5e9), (1, 2e9), (2, 3e9)]
-    ref = result / "Port1_e1[2.5].prt"
-    assert ref.read_bytes() == (result / "adapt_Port1_e1.prt").read_bytes()
-    values = np.loadtxt(ref.read_text().splitlines()[29:]).reshape(6, 49, 49)
-    np.testing.assert_allclose(values[:, 0, 0], [2, 2, 2, 4, 4, 4])
-    assert values[0, 0, -1] == 10 and values[0, -1, 0] == 6
-    assert values[0, 12, 12] == 5 and values[0, -1, -1] == 0
-    meta = json.loads((result / "Port1_Info1[2.5].mmd").read_text())
+    assert [struct.unpack_from("<id", pmm, i) for i in offsets] == [
+        (0, 2.5e9),
+        (1, 2e9),
+        (2, 3e9),
+    ]
+    assert (result / "Port1_e1(#0000).sct").is_file()
+    meta = json.loads((result / "Port1_Info1(#0000).mmd").read_text())
     assert meta["port mode meta data"]["mode meta data"][0]["gamma imag (beta)"] == 70
     db = sqlite3.connect(result / "Storage.sdb")
     try:
@@ -376,37 +436,6 @@ def test_publish_mode_grid_and_complex_signal(tmp_path):
         publish(source, tmp_path / "partial.cst", modes=modes)
 
 
-def test_volume_records_and_invalid_samples(tmp_path):
-    project = read_project(_project(tmp_path))
-    project.monitors["electric"] = ("efield", 2.5e9)
-    with h5py.File(tmp_path / "fields.h5", "w") as volume:
-        volume["frequency"] = [2.5e9]
-        for a in "xyz":
-            volume[a] = [0, 0.001, 0.002]
-        xyz = np.arange(81).reshape(3, 3, 3, 3) * (1 + 2j)
-        valid = np.ones((3, 3, 3), bool)
-        valid[0, -1, 0] = False
-        xyz[~valid] = np.nan
-        volume["valid"] = valid
-        for j, a in enumerate("xyz"):
-            volume["E" + a] = xyz[None, ..., j]
-        mesh = display_mesh(project, volume, None)
-        mesh[1] = np.r_[-0.001, mesh[1], 0.003]
-        bounds = write_metadata(tmp_path, project, mesh)
-        (entry,) = write_volume(tmp_path, project, volume, bounds, "1", mesh)
-    assert "type=s:EFIELD3D" in entry
-    assert r"treepath=s:2D/3D Results\E-Field\e-field (f=2.5) [1]" in entry
-    (path,) = tmp_path.glob("*.m3d")
-    data = path.read_bytes()
-    assert struct.unpack_from("<7i", data) == (-100, -1, 45, 45, 45, 0, 1)
-    assert struct.unpack_from("<d", data, 208) == (2.5e9,)
-    blocks = np.frombuffer(data, dtype="<f4", offset=608).reshape(6, 3, 5, 3).transpose(3, 2, 1, 0)
-    np.testing.assert_equal(
-        blocks[:, 1:-1, :, :3] + 1j * blocks[:, 1:-1, :, 3:], np.nan_to_num(xyz)
-    )
-    assert not blocks[:, [0, -1]].any()
-
-
 def test_conservative_huygens_scatter():
     u = np.array([1.0, 3.0, 6.0, 8.0])
     v = np.array([0.0, 1.0, 2.0])
@@ -420,18 +449,15 @@ def test_conservative_huygens_scatter():
 
 
 @pytest.mark.parametrize("symmetric", [False, True])
-@pytest.mark.parametrize("frequency_domain", [False, True])
-def test_farfield_monitor_and_poynting_power(tmp_path, symmetric, frequency_domain):
+def test_farfield_monitor_and_poynting_power(tmp_path, symmetric):
     model = read_project(_project(tmp_path))
-    if frequency_domain:
-        model.solver = "HF Frequency Domain"
     if not symmetric:
         model.symmetry["x"] = "none"
     with h5py.File(tmp_path / "case.h5", "w") as f:
         f["frequencies"] = [2.75e9]
         f["far_field/pattern/radiated_power"] = [1.0]
         with pytest.raises(ValueError, match="surface DFT"):
-            display_mesh(model, None, f)
+            display_mesh(model, f)
         surf = f.create_group("surface_dft")
         normals = np.repeat(np.eye(3), 2, axis=0) * np.tile([-1, 1], 3)[:, None]
         surf["positions"] = normals * 0.015
@@ -439,7 +465,7 @@ def test_farfield_monitor_and_poynting_power(tmp_path, symmetric, frequency_doma
         surf["area_weights"] = np.ones(6) * 1.0e-3
         surf["magnetic_current"] = np.roll(normals, 1, axis=1)[None, :, :].astype(complex)
         surf["electric_current"] = np.roll(normals, 2, axis=1)[None, :, :].astype(complex)
-        mesh = display_mesh(model, None, f)
+        mesh = display_mesh(model, f)
         (entry,) = farfield_entries(tmp_path, model, f, mesh, "1")
     assert "type=s:FARFIELD" in entry
     assert r"treepath=s:Farfields\pattern [1]" in entry
@@ -449,12 +475,8 @@ def test_farfield_monitor_and_poynting_power(tmp_path, symmetric, frequency_doma
     header = struct.unpack_from(fmt, b, 31 + len("pattern"))
     assert header[12] == (11 if symmetric else 10)
     assert header[19:21] == (2.75e9, 1e9)
-    if frequency_domain:
-        # The tetrahedral viewer reconstructs its own integration mesh.
-        shape = (len(mesh[0]) - (1 if symmetric else 2), len(mesh[1]) - 2, len(mesh[2]) - 2)
-        assert header[-3:] == (0, np.prod(shape) - 1, 0)
-    else:
-        assert header[-3] == (0 if symmetric else 1) + len(mesh[0]) * (1 + len(mesh[1]))
+    shape = (len(mesh[0]) - (1 if symmetric else 2), len(mesh[1]) - 2, len(mesh[2]) - 2)
+    assert header[-3:] == (0, np.prod(shape) - 1, 0)
     k = 31 + len("pattern") + struct.calcsize(fmt)
     power = 0.0
     for face in range(6):
@@ -489,13 +511,6 @@ def test_frequency_template_and_native_tetrahedra(tmp_path):
     history = HISTORY.replace('"Farfield"', '"Efield"')
     target = tmp_path / "view.cst"
     source = _project(tmp_path, history)
-    fem = tmp_path / "fd"
-    fem.mkdir()
-    template = _project(fem, history.replace("HF Time Domain", "HF Frequency Domain"))
-    model = read_project(template)
-    assert model.solver == "HF Frequency Domain"
-    with pytest.raises(ValueError, match="matching"):
-        publish(source, target, modes=modes, viewer=source)
     with h5py.File(tmp_path / "solution.h5", "w") as f:
         g = f.create_group("dgtd")
         g.attrs.update(physical_tetrahedra=2, geometry_order=1)
@@ -506,7 +521,7 @@ def test_frequency_template_and_native_tetrahedra(tmp_path):
         g["tet"] = [[0, 1, 2, 3], [0, 1, 2, 4], [0, 1, 2, 5]]
         g["tet_names"] = [b"board", b"free_space"]
         g["tet_group"] = [0, 1, 1]
-        x = f.create_group("volume_dft/volume2")
+        x = f.create_group("volume_dft/volume1")
         x["frequency"] = [2.75e9]
         for a in "xyz":
             x[a] = [0.0, 0.001]
@@ -516,8 +531,8 @@ def test_frequency_template_and_native_tetrahedra(tmp_path):
         field = np.arange(60).reshape(1, 2, 10, 3) * (1.0 + 2j)
         for j, a in enumerate("xyz"):
             t["E" + a] = field[..., j]
-    publish(source, target, modes=modes, solution=tmp_path / "solution.h5", viewer=template)
-    assert target.read_bytes() == template.read_bytes()
+    publish(source, target, modes=modes, solution=tmp_path / "solution.h5")
+    assert target.read_bytes() == source.read_bytes()
     result = tmp_path / "view/Result"
     index = (result / "Model.res").read_text()
     assert "type=s:EFIELD3D_TET" in index
@@ -560,3 +575,285 @@ def test_frequency_template_and_native_tetrahedra(tmp_path):
     # tangential traces, even though the second tetrahedron was reoriented.
     np.testing.assert_array_equal(fields[0, :, 4, 0], [3, 33])
     np.testing.assert_array_equal(fields[1], 2 * fields[0])
+
+
+def test_solver_method_and_uniform_frequency_grid(tmp_path):
+    commands = (
+        HISTORY
+        + """
+With FDSolver
+ .SetMethod "Tetrahedral", "Discrete samples only"
+ .ResetSampleIntervals "all"
+ .AddSampleInterval "2","3","7","Equidistant","False"
+ .AddSampleInterval "2.5","2.5","1","Single","True"
+End With
+"""
+    )
+    model = read_project(_project(tmp_path, commands))
+    assert model.sweep_points == 7
+    with pytest.raises(ValueError, match="tetrahedral"):
+        read_project(_project(tmp_path, commands.replace("Tetrahedral", "Hexahedral")))
+
+
+@pytest.mark.parametrize("series", [True, False])
+@pytest.mark.parametrize(
+    "r,l,c",
+    [
+        (50, 0, 0),
+        (50, 0, 2e-12),
+        (50, 3e-9, 0),
+        (10, 3e-9, 2e-12),
+        (150, 3e-9, 2e-12),
+        (0, 3e-9, 2e-12),
+        (0, 3e-9, 0),
+    ],
+)
+def test_cst_lumped_network_admittance(series, r, l, c):
+    from gprMax.network_ports import RationalNetworkModel
+    from gprMax.toolboxes.cst.terminals import Terminal, admittance
+
+    f = np.array([1e9, 1.7e9, 4e9])
+    s = 2j * np.pi * f
+    terminal = Terminal((0, 0, 0), (0, 0, 1), r, l, c, series)
+    model = RationalNetworkModel("load", **admittance(terminal))
+    if series:
+        expected = 1 / (r + s * l + (1 / (s * c) if c else 0))
+    else:
+        expected = (1 / r if r else 0) + s * c + (1 / (s * l) if l else 0)
+    np.testing.assert_allclose(model.admittance(f), expected, rtol=1e-12)
+
+
+def test_discrete_and_volume_feed(tmp_path):
+    import gprMax as g
+    from gprMax.dgtd.standalone import _objects
+    from gprMax.toolboxes.cst.project import source_channels
+
+    commands = (
+        HISTORY.split("With Port")[0].replace('"magnetic"', '"none"')
+        + """
+With DiscretePort
+ .PortNumber "3"
+ .Type "SParameter"
+ .Impedance "75"
+ .SetP1 "False","0","0","2"
+ .SetP2 "False","0","0","3"
+ .Create
+End With
+With LumpedElement
+ .SetType "RLCSerial"
+ .SetR "25"
+ .SetL "1e-9"
+ .SetC "2e-12"
+ .SetP1 "False","2","0","2"
+ .SetP2 "False","2","0","3"
+ .Create
+End With
+"""
+    )
+    model = read_project(_project(tmp_path, commands))
+    assert source_channels(model) == [(3, 1)]
+    assert model.loads[0].series
+    objects = list(_objects(build_scene(model)))
+    assert any(isinstance(o, g.NetworkTerminal) for o in objects)
+    feed = next(o for o in objects if isinstance(o, g.TransmissionLine))
+    assert feed.p2 == (0.0, 0.0, 0.003) and feed.resistance == 75
+    objects = list(_objects(build_scene(model, feed_widths={3: 1e-3})))
+    feed = next(o for o in objects if isinstance(o, g.TransmissionLine))
+    assert feed.gap == "cst_gap_3" and feed.polarisation == "z"
+    with pytest.raises(ValueError, match="discrete ports"):
+        build_scene(model, feed_widths={1: 1e-3})
+    with pytest.raises(ValueError, match="axis-aligned"):
+        read_project(_project(tmp_path, commands.replace('"0","0","3"', '"1","0","3"')))
+
+
+def test_discrete_power_wave_normalization(tmp_path):
+    from gprMax.toolboxes.cst.curves import read_scattering
+    from gprMax.toolboxes.cst.project import Project
+    from gprMax.toolboxes.cst.terminals import Terminal, terminal_column
+
+    project = Project(
+        {},
+        (1e9, 2e9),
+        discrete={i: Terminal((0, 0, 0), (0, 0, 1), r) for i, r in [(2, 50), (7, 200)]},
+    )
+    with h5py.File(tmp_path / "simulation.h5", "w") as f:
+        for i in (1, 2):
+            line = f.create_group(f"tls/tl{i}")
+            line.attrs["MeshFrequencyLimit"] = 1.6e9
+            line["time"] = np.arange(32) * 1e-11
+            pulse = np.eye(1, 32, 4).ravel()
+            line["Vinc"] = pulse if i == 1 else 0 * pulse
+            line["Vtotal"] = pulse * (1.25 if i == 1 else 1.5)
+    terminal_column(tmp_path, project, [2], 3)
+    series, omitted = read_scattering([tmp_path / "simulation_sparameters.csv"])
+    assert omitted == 2
+    for port, expected in ((2, 0.25), (7, 0.75)):
+        np.testing.assert_allclose(
+            series[port, 1, 2, 1], [(1, expected, 0), (1.5, expected, 0)], atol=1e-14
+        )
+
+
+def test_cst_saved_drives_and_synthetic_array(tmp_path):
+    from scipy.constants import c
+
+    from gprMax.toolboxes.cst.arrays import array_factor
+
+    commands = (
+        HISTORY
+        + """
+With CombineResults
+ .SetLabel "pair"
+ .SetExcitationValues "port","1","1","1","90"
+ .Run
+End With
+With FarfieldArray
+ .Reset
+ .UseArray (True)
+ .Arraytype ("rectangular")
+ .XSet (2, 20, 0)
+ .SetList
+End With
+"""
+    )
+    model = read_project(_project(tmp_path, commands))
+    assert model.combinations == [("pair", [(1, 1, 1.0, 90.0)])]
+    angles = np.array([0.0, 90.0])
+    expected = [2, 0]
+    np.testing.assert_allclose(
+        array_factor(model, c / 0.04, angles, angles * 0), expected, atol=1e-12
+    )
+    edit = commands.replace('.Arraytype ("rectangular")', '.Arraytype ("edit")').replace(
+        ".SetList", ".Antenna (0,0,0,1,0)\n .Antenna (20,0,0,1,0)"
+    )
+    np.testing.assert_allclose(
+        array_factor(read_project(_project(tmp_path, edit)), c / 0.04, angles, angles * 0),
+        expected,
+        atol=1e-12,
+    )
+
+
+def test_quadrature_discrete_pulse():
+    from gprMax.toolboxes.cst.terminals import _dft, _phased_pulse
+
+    times = np.arange(0, 7e-9, 1e-12)
+    f = 2e9
+
+    def spectrum(phase, delay):
+        wave = _phased_pulse(f, 1, phase, delay)
+        return _dft(np.array([wave(t) for t in times]), times, [f])[0]
+
+    np.testing.assert_allclose(spectrum(90, 0) / spectrum(0, 0), 1j, atol=2e-3)
+    np.testing.assert_allclose(spectrum(90, 0.25 / f) / spectrum(0, 0), 1, atol=2e-3)
+
+
+@pytest.mark.parametrize(
+    "kind,properties",
+    [
+        ("Sphere", ".CenterRadius (1)\n .Center (2,1,3)"),
+        (
+            "Cylinder",
+            '.Axis ("y")\n .OuterRadius "1"\n .Xcenter "2"\n .Zcenter "3"\n .Yrange "0","2"',
+        ),
+    ],
+)
+def test_round_scatterer(tmp_path, kind, properties):
+    from gprMax.toolboxes.cst.native import _round_surface
+
+    commands = (
+        HISTORY.split("With Material")[0].replace('"magnetic"', '"none"')
+        + f"""
+With {kind}
+ .Name ("object")
+ .Component ("scatter")
+ .Material ("PEC")
+ {properties}
+ .Segments "0"
+ .Create
+End With
+With PlaneWave
+ .Store
+End With
+"""
+    )
+    model = read_project(_project(tmp_path, commands))
+    solid = model.solids["scatter:object"]
+    np.testing.assert_allclose(solid.centre, [0.002, 0.001, 0.003])
+    assert solid.radius == 0.001
+    scene = build_scene(model, curvature_points=44)
+    assert scene.dgtd_domain.solids[0][0] == kind
+    assert scene.dgtd_domain.mesh.curvature_points == 44
+    points, triangles = _round_surface(solid)
+    a, b, c = (points[triangles] - solid.centre).transpose(1, 0, 2)
+    assert np.all((np.cross(b - a, c - a) * a).sum(axis=1) > 0)
+    with pytest.raises(ValueError, match="smooth"):
+        read_project(_project(tmp_path, commands.replace('Segments "0"', 'Segments "10"')))
+
+
+def test_voltage_is_not_a_power_wave(tmp_path):
+    import gprMax as g
+
+    commands = (
+        HISTORY.split("With Port")[0].replace('"magnetic"', '"none"')
+        + """
+With DiscretePort
+ .PortNumber "4"
+ .Type "Voltage"
+ .Voltage "2"
+ .SetP1 "False","0","0","2"
+ .SetP2 "False","0","0","3"
+ .Create
+End With
+"""
+    )
+    model = read_project(_project(tmp_path, commands))
+    assert model.voltage_port == 4
+    scene = build_scene(model)
+    source = next(o for o in scene.dgtd_domain.children if isinstance(o, g.VoltageSource))
+    assert source.resistance == 0 and source.id == "cst_line_4"
+
+
+def test_valid_rcs_frequencies_and_components(tmp_path):
+    from gprMax.toolboxes.cst.curves import read_rcs, write_curves
+
+    with h5py.File(tmp_path / "test.h5", "w") as f:
+        f["frequencies"] = [2e9, 3e9]
+        group = f.create_group("far_field/pattern")
+        group["theta"] = [0.0, 180.0]
+        group["phi"] = [0.0, 0.0]
+        group["rcs_valid"] = [False, True]
+        group["fields/rcs"] = [[np.nan, np.nan], [2.0, 1.0]]
+        group["rcs_co"] = [[np.nan, np.nan], [1.0, 0.75]]
+        group["rcs_cross"] = [[np.nan, np.nan], [1.0, 0.25]]
+        curves = read_rcs(f)
+    assert curves["Cross theta=180 phi=0 (m^2)"] == [(3.0, 0.25, 0.0)]
+    assert len(curves) == 6
+    entries = write_curves(tmp_path, curves, area=True)
+    assert any("Radar Cross Section" in entry for entry in entries)
+
+
+def test_automatic_sweep_publishes_each_column_once(tmp_path, monkeypatch):
+    from gprMax.toolboxes.cst import runner
+
+    commands = HISTORY.replace('NumberOfModes "1"', 'NumberOfModes "2"')
+    path = _project(tmp_path, commands)
+    order = []
+
+    def prepare(model, source, **options):
+        order.append(source)
+        return source
+
+    outputs = []
+
+    def capture(project, target, **options):
+        outputs.append(options)
+        return target
+
+    monkeypatch.setattr(runner, "build_scene", prepare)
+    monkeypatch.setattr(runner.g, "run", lambda **kwargs: None)
+    monkeypatch.setattr(runner, "write_summary", lambda folder: {"mesh_sha256": "same"})
+    monkeypatch.setattr(runner, "publish", capture)
+    runner.run_project(path, tmp_path / "out.cst")
+    assert order == [(1, 1), (1, 2)]
+    assert [p.parent.name for p in outputs[0]["scattering"]] == ["port1_mode1", "port1_mode2"]
+    assert len(outputs[0]["solution"]) == 2
+    assert not outputs[0]["active"]

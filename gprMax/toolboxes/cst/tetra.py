@@ -25,7 +25,11 @@ def _surfaces(project, vertices, cells, volumes):
     # Positive orientation. Keep just one copy of each material interface.
     faces = cells[:, [[1, 2, 3], [0, 3, 2], [0, 1, 3], [0, 2, 1]]].reshape(-1, 3)
     _, first, owner, count = np.unique(
-        np.sort(faces, axis=1), axis=0, return_index=True, return_inverse=True, return_counts=True
+        np.sort(faces, axis=1),
+        axis=0,
+        return_index=True,
+        return_inverse=True,
+        return_counts=True,
     )
     last = np.zeros(len(first), int)
     np.maximum.at(last, owner.ravel(), np.arange(len(faces)))
@@ -39,7 +43,16 @@ def _surfaces(project, vertices, cells, volumes):
         inside = (
             (centres >= np.array(box.lo) - 1e-10) & (centres <= np.array(box.hi) + 1e-10)
         ).all(1)
+        if box.kind != "brick":
+            radial = xyz - box.centre
+            if box.axis is not None:
+                radial[:, :, box.axis] = 0
+            match = inside & (abs(np.linalg.norm(radial, axis=2) - box.radius) < 1e-9).all(axis=1)
+            ids[match] = 6 * i + 1 + (0 if box.axis != 0 else 2)
+            reverse[match] = (normals[match] * radial[match].mean(axis=1)).sum(axis=1) < 0
         for j in range(3):
+            if box.kind != "brick" and box.axis != j:
+                continue
             for side, bound in enumerate((box.lo[j], box.hi[j])):
                 match = inside & (np.abs(xyz[:, :, j] - bound) < 1e-10).all(1)
                 ids[match] = 6 * i + 2 * j + 1 + side
@@ -83,20 +96,30 @@ def _mesh_info(path, face_count, cell_count):
     def section(name, *rows):
         lines.extend(("// " + name, "// " + "^" * len(name), *rows, ""))
 
-    section("CST Tetrahedral High Frequency slim mesh related information, Version no.:", "1.3")
+    section(
+        "CST Tetrahedral High Frequency slim mesh related information, Version no.:",
+        "1.3",
+    )
     section('Geometric coord "zero" tolerance threshold:', "1e-05")
-    section("Model entity count: Vertices, Edges, Faces, Cells:", f"0 0 {face_count} {cell_count}")
+    section(
+        "Model entity count: Vertices, Edges, Faces, Cells:",
+        f"0 0 {face_count} {cell_count}",
+    )
     section(
         "Physical Object counts (#Obj3D,#Obj2D,#Obj1D,#Obj0D):",
-        f"{cell_count+1} {face_count+1} 1 1",
+        f"{cell_count + 1} {face_count + 1} 1 1",
     )
     section("Number of Ports (Ports are a subset of Object2D list):", "0")
     section(
         "Object3D GroupID, #UIDs  <immediately followed by> list of UIDs:",
         "0 0",
-        *(f"{i} 1\n{face_count+i}" for i in range(1, cell_count + 1)),
+        *(f"{i} 1\n{face_count + i}" for i in range(1, cell_count + 1)),
     )
-    section("Object2D GroupID, UID(s):", "0 0", *(f"{i} {i}" for i in range(1, face_count + 1)))
+    section(
+        "Object2D GroupID, UID(s):",
+        "0 0",
+        *(f"{i} {i}" for i in range(1, face_count + 1)),
+    )
     section("Object1D GroupID, #UIDs  <immediately followed by> list of UIDs:", "0 0")
     section("Object0D, UID:", "0 0")
     path.write_text("\n".join(lines), encoding="ascii", newline="\n")

@@ -7,7 +7,8 @@ import gprMax as g
 from gprMax.eigenmode_config import EigenmodeBandpassWaveform
 
 from .archive import evaluate
-from .project import AXES, FACES, _scalar
+from .project import AXES, FACES, _scalar, source_channels
+from .terminals import add_terminals
 
 
 def _bounds(project, pml):
@@ -33,6 +34,9 @@ def _bounds(project, pml):
     for port in project.ports.values():
         lo = np.minimum(lo, port.lo)
         hi = np.maximum(hi, port.hi)
+    for wire in [*project.discrete.values(), *project.loads]:
+        lo = np.minimum(lo, np.minimum(wire.p1, wire.p2))
+        hi = np.maximum(hi, np.maximum(wire.p1, wire.p2))
     freq = sum(project.band) / 2
     if _scalar(bc, "minimumdistanceatcenterfrequency", "true").lower() != "true":
         raise ValueError("Only band-centre automatic boundary spacing is supported")
@@ -82,26 +86,54 @@ def _modal_anchors(project, points, anchors, duration):
     return (pulse.lower_stop, *extra, pulse.upper_stop)
 
 
-def transient_settings(project, duration=None):
-    """Use CST's energy ratio and pulse-count limit with the actual DGTD source.
-
-    The time integrator's step is not available until after meshing. Estimate
-    the full support of the automatic Gaussian-edged drive on a separate
-    reference grid and round it up. The stop check uses the solver's own time
-    samples, including the effect of the modal launch and delayed sources.
-    """
+def transient_settings(project, duration=None, *, energy_db=-40, dft_tolerance=1e-3, consecutive=3):
+    """Choose DGTD time controls independently of any saved CST transient settings."""
     low, high = project.band
     if duration is None:
         pulse = _reference_pulse(low, high)
-        duration = project.pulse_widths * (2 * pulse.chi + pulse.dt)
+        duration = 20 * (2 * pulse.chi + pulse.dt)
     if not np.isfinite(duration) or duration <= 0:
-        raise ValueError("CST simulation time limit must be positive and finite")
-    stopping = None
-    if project.steady_state_db is not None:
-        # SteadyStateLimit is a power ratio, not a field amplitude ratio.
-        energy = min(10.0 ** (project.steady_state_db / 10.0), np.nextafter(1.0, 0.0))
-        stopping = g.Convergence(energy_tolerance=energy, interval=0.5 / low)
-    return duration, stopping
+        raise ValueError("DGTD simulation time limit must be positive and finite")
+    if energy_db is None:
+        return duration, None
+    if not np.isfinite(energy_db) or energy_db >= 0:
+        raise ValueError("Energy threshold must be negative dB")
+    return duration, g.Convergence(
+        energy_tolerance=10.0 ** (energy_db / 10.0),
+        interval=0.5 / low,
+        dft_tolerance=dft_tolerance,
+        consecutive=consecutive,
+    )
+
+
+def _plane_wave(domain, project, lo, hi, margin):
+    """Convert the CST propagation and E vectors to the DGTD angular convention."""
+    k, e = np.asarray(project.plane_wave, float)
+    if k.shape != (3,) or e.shape != (3,) or not np.linalg.norm(k) or not np.linalg.norm(e):
+        raise ValueError("PlaneWave requires nonzero 3D Normal and EVector")
+    k = k / np.linalg.norm(k)
+    amplitude = np.linalg.norm(e)
+    e = e / amplitude
+    if abs(k @ e) > 1e-8:
+        raise ValueError("CST EVector must be perpendicular to PlaneWave.Normal")
+    phi = np.arctan2(k[1], k[0])
+    theta = np.arctan2(np.hypot(*k[:2]), k[2])
+    ephi = np.array([-np.sin(phi), np.cos(phi), 0])
+    etheta = np.cross(ephi, k)
+    psi = np.arctan2(-e @ etheta, -e @ ephi)
+    domain.add(
+        g.Waveform(wave_type="ricker", amp=amplitude, freq=sum(project.band) / 2, id="incident")
+    )
+    domain.add(
+        g.DiscretePlaneWaveAngles(
+            p1=tuple(lo - margin / 4),
+            p2=tuple(hi + margin / 4),
+            theta=np.degrees(theta),
+            phi=np.degrees(phi) % 360,
+            psi=np.degrees(psi) % 360,
+            waveform_id="incident",
+        )
+    )
 
 
 def build_scene(
@@ -111,9 +143,15 @@ def build_scene(
     refinements=0,
     order=2,
     pml=0.020,
-    points=51,
+    points=None,
+    max_size=None,
+    curvature_points=None,
     anchors=(),
-    volume_shape=(65, 65, 33),
+    energy_db=-40,
+    dft_tolerance=1e-3,
+    consecutive=3,
+    drives=None,
+    feed_widths=None,
     angular_step=5,
     source=None,
     precision="native",
@@ -131,15 +169,38 @@ def build_scene(
         or not 0 <= refinements <= 2
     ):
         raise ValueError("Specify 0, 1 or 2 mesh refinements")
-    duration, stopping = transient_settings(project, duration)
-    if not project.solids or not project.ports:
-        raise ValueError("Expected solids and at least one waveguide port")
-    if source is None:
-        if len(project.ports) > 1 or next(iter(project.ports.values())).modes > 1:
-            raise ValueError("Select a single source=(port, mode) for this run")
-        source = next(iter(project.ports)), 1
-    if source[0] not in project.ports or not 1 <= source[1] <= project.ports[source[0]].modes:
-        raise ValueError("Invalid CST excitation channel")
+    duration, stopping = transient_settings(
+        project,
+        duration,
+        energy_db=energy_db,
+        dft_tolerance=dft_tolerance,
+        consecutive=consecutive,
+    )
+    points = project.sweep_points if points is None else points
+    scattering = project.plane_wave is not None
+    if not project.solids or not (project.ports or project.discrete or scattering):
+        raise ValueError("Expected solids and a port or plane wave")
+    if scattering:
+        if project.ports or project.discrete or drives is not None or source is not None:
+            raise ValueError("Use a separate port-free plane-wave model for RCS")
+        if any(kind != "none" for kind in project.symmetry.values()):
+            raise ValueError("DGTD RCS requires a full model without symmetry planes")
+    elif drives is None:
+        if source is None:
+            selected = source_channels(project)
+            if len(selected) != 1:
+                raise ValueError("Select one source or use run_project for an automatic sweep")
+            source = selected[0]
+        drives = {tuple(source): (1, 0, 0)}
+    elif source is not None or not drives:
+        raise ValueError("Specify either a source or a nonempty array of drives")
+    for (port, mode), (amplitude, phase, delay) in (drives or {}).items():
+        if (
+            not np.isfinite([amplitude, phase, delay]).all()
+            or amplitude <= 0
+            or not 0 <= delay < duration
+        ):
+            raise ValueError(f"Invalid CST drive at port {port}, mode {mode}")
     lo, hi, margin, planes = _bounds(project, pml)
 
     def clip(x):
@@ -162,7 +223,11 @@ def build_scene(
     )
     domain.add(
         g.DGTDMesh(
-            preset="coarse", max_frequency=project.band[1], geometry_order=1, max_size=margin / 3
+            preset="coarse",
+            max_frequency=project.band[1],
+            geometry_order=1,
+            curvature_points=curvature_points,
+            max_size=margin / 3 if max_size is None else max_size,
         )
     )
     far = project.frequencies("farfield")
@@ -184,11 +249,57 @@ def build_scene(
         name = {"vacuum": "free_space", "pec": "pec"}.get(box.material.lower(), box.material)
         if name not in ("free_space", "pec") and name not in project.materials:
             raise ValueError(f"Unresolved material {name} on {box.name}")
-        domain.add(g.Box(p1=lower, p2=box.hi, material_id=name))
+        if box.kind == "brick":
+            domain.add(g.Box(p1=lower, p2=box.hi, material_id=name))
+        elif lower != box.lo:
+            raise ValueError("Use a full model for round solids cut by symmetry planes")
+        elif box.kind == "sphere":
+            domain.add(g.Sphere(p1=box.centre, r=box.radius, material_id=name))
+        else:
+            a, b = list(box.centre), list(box.centre)
+            a[box.axis], b[box.axis] = box.lo[box.axis], box.hi[box.axis]
+            domain.add(g.Cylinder(p1=tuple(a), p2=tuple(b), r=box.radius, material_id=name))
 
     low, high = project.band
     if points < 2 or any(not low <= f <= high for f in near + far + [project.mode_frequency]):
         raise ValueError("Check the modal sweep and the monitor frequencies against the band")
+    add_terminals(domain, project, drives, feed_widths)
+    if scattering:
+        _plane_wave(domain, project, lo, hi, margin)
+    elif project.ports:
+        _add_ports(domain, project, clip, points, anchors, duration, drives)
+    if near:
+        # The selection includes the entire physical mesh. The CST viewer reads
+        # element-local polynomials, so only the minimum Cartesian grid is needed.
+        domain.add(
+            g.DGTDVolumeDFT(clip(lo - margin), hi + margin, (2, 2, 2), near, save_tetrahedra=True)
+        )
+    if far:
+        if angular_step <= 0 or angular_step >= 180 or 180 % angular_step:
+            raise ValueError("Angular step must be a proper divisor of 180 degrees")
+        theta = np.arange(0, 181, angular_step)
+        phi = np.arange(0, 360, angular_step)
+        domain.add(g.NTFFSurface(*inner, "box", origin=(0, 0, 0)))
+        # CST recomputes the angular pattern from the complex Huygens surface.
+        domain.add(g.NTFFFrequencyTransform("box", "radiation", far, save_surface_dft=True))
+        domain.add(
+            g.NTFFFarField(
+                theta=np.tile(theta, len(phi)),
+                phi=np.repeat(phi, len(theta)),
+                id="pattern",
+                transform_id="radiation",
+                outputs=("Etheta", "Ephi", "rcs" if scattering else "directivity_dbi"),
+            )
+        )
+    scene = g.Scene()
+    scene.add(g.OMPThreads(n=4))
+    scene.add(g.TimeWindow(time=duration))
+    scene.add(domain)
+    return scene
+
+
+def _add_ports(domain, project, clip, points, anchors, duration, drives):
+    low, high = project.band
     domain.add(g.EigenmodeBand(id="cst", fmin=low, fmax=high, points=points))
     # Keep CST's display frequency in the basis even for an even-length sweep.
     modal_anchors = _modal_anchors(project, points, anchors, duration)
@@ -210,33 +321,16 @@ def build_scene(
             )
         )
     domain.add(g.EigenmodeFieldOutput(filename="cst", ports=tuple(project.ports)))
-    domain.add(g.EigenmodeExcitation(port=source[0], mode=source[1], waveform="auto"))
-    if near:
-        # The Cartesian viewer requires a grid inside the Huygens box. The
-        # tetrahedral viewer needs the surrounding air up to the PML as well.
-        domain.add(g.DGTDVolumeDFT(clip(lo - margin / 3), hi + margin / 3, volume_shape, near))
+    for (number, mode), (amplitude, phase, delay) in drives.items():
+        if number not in project.ports or not 1 <= mode <= project.ports[number].modes:
+            raise ValueError("Invalid CST excitation channel")
         domain.add(
-            g.DGTDVolumeDFT(clip(lo - margin), hi + margin, (2, 2, 2), near, save_tetrahedra=True)
-        )
-    if far:
-        if angular_step <= 0 or angular_step >= 180 or 180 % angular_step:
-            raise ValueError("Angular step must be a proper divisor of 180 degrees")
-        theta = np.arange(0, 181, angular_step)
-        phi = np.arange(0, 360, angular_step)
-        domain.add(g.NTFFSurface(*inner, "box", origin=(0, 0, 0)))
-        # CST recomputes the angular pattern from the complex Huygens surface.
-        domain.add(g.NTFFFrequencyTransform("box", "radiation", far, save_surface_dft=True))
-        domain.add(
-            g.NTFFFarField(
-                theta=np.tile(theta, len(phi)),
-                phi=np.repeat(phi, len(theta)),
-                id="pattern",
-                transform_id="radiation",
-                outputs=("Etheta", "Ephi", "directivity_dbi"),
+            g.EigenmodeExcitation(
+                port=number,
+                mode=mode,
+                waveform="auto",
+                amplitude=amplitude,
+                phase_deg=phase,
+                delay_s=delay,
             )
         )
-    scene = g.Scene()
-    scene.add(g.OMPThreads(n=4))
-    scene.add(g.TimeWindow(time=duration))
-    scene.add(domain)
-    return scene

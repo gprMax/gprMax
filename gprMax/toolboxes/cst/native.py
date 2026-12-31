@@ -1,4 +1,4 @@
-"""CST 2025 result metadata, Cartesian display grid and geometry overlay.
+"""CST 2024/2025 result metadata, Cartesian display grid and geometry overlay.
 
 Coordinates in the binary mesh are metres. The geometry overlay, REX plot
 settings and GEX mesh planes use project length units. All files are made
@@ -77,8 +77,33 @@ def write_slim(path, vertices, triangles, groups):
     path.write_bytes(header.encode("ascii") + nodes.tobytes() + cells.tobytes())
 
 
+def _round_surface(solid):
+    """Triangulate a smooth body for the mode-only preview."""
+    from scipy.spatial import ConvexHull
+
+    axis = solid.axis if solid.axis is not None else 2
+    angles = np.arange(48) * np.pi / 24
+    circle = np.stack([np.cos(angles), np.sin(angles)], axis=1)
+    if solid.kind == "sphere":
+        rings = np.arange(-11, 12) * np.pi / 24
+        xy = (solid.radius * np.cos(rings)[:, None, None] * circle).reshape(-1, 2)
+        z = solid.radius * np.repeat(np.sin(rings), len(angles))
+        points = np.vstack([np.column_stack([xy, z]), [0, 0, solid.radius], [0, 0, -solid.radius]])
+    else:
+        half = (solid.hi[axis] - solid.lo[axis]) / 2
+        points = np.column_stack(
+            [solid.radius * np.tile(circle, (2, 1)), np.repeat([-half, half], len(angles))]
+        )
+    points = np.roll(points, axis - 2, axis=1)
+    faces = ConvexHull(points).simplices
+    a, b, c = points[faces].transpose(1, 0, 2)
+    inward = (np.cross(b - a, c - a) * a).sum(axis=1) < 0
+    faces[inward] = faces[inward, ::-1]
+    return points + solid.centre, faces
+
+
 def geometry(directory, project, axes):
-    """Build the same physical boxes as the input, including the unsolved half."""
+    """Build the same physical solids as the input, including the unsolved half."""
     scale = project.length_scale
     gex = xml.Element("MetaGeometryFile", version="20200202", creator="gprMax")
     components = element(gex, "Components")
@@ -102,6 +127,12 @@ def geometry(directory, project, axes):
         element(surfaces, "DS", list="")
         element(shape, "MeshGroup3D", list="")
         first = len(points)
+        if box.kind != "brick":
+            vertices, triangles = _round_surface(box)
+            points.extend(vertices)
+            faces.extend(triangles + first)
+            ids.extend([groups[0]] * len(triangles))
+            continue
         points.extend(product(*zip(box.lo, box.hi)))
         for uid, (a, b, c, d) in zip(
             groups,
@@ -123,7 +154,10 @@ def geometry(directory, project, axes):
         colour = "0.8 0.8 0.8" if name.lower() == "pec" else "1 0.5 0"
         element(material, "Drawstyle", color=colour, transparency=0, linestrength=1)
     element(gex, "Groups")
-    bounds = dict(min=numbers(a[0] / scale for a in axes), max=numbers(a[-1] / scale for a in axes))
+    bounds = dict(
+        min=numbers(a[0] / scale for a in axes),
+        max=numbers(a[-1] / scale for a in axes),
+    )
     element(gex, "SimulationDomain", **bounds)
     element(gex, "MeshType", type="HEX")
     grid = element(gex, "HexMesh")
@@ -131,7 +165,7 @@ def geometry(directory, project, axes):
     for a, v in zip("XYZ", axes):
         element(grid, "MeshPlanes" + a, values=numbers(v / scale))
     for a, v in zip("XYZ", axes):
-        element(grid, "SnappingPlanes" + a, values=f"0 {len(v)-1}")
+        element(grid, "SnappingPlanes" + a, values=f"0 {len(v) - 1}")
     element(gex, "Symmetries")
     element(gex, "UnitCell")
     element(
@@ -147,10 +181,7 @@ def geometry(directory, project, axes):
 
 
 def write_metadata(directory, project, axes):
-    if project.solver == "HF Frequency Domain":
-        flags = dict(AllRunSolverTypes=262181, CalculationType=102, DefaultMeshType=2)
-    else:
-        flags = dict(AllRunSolverTypes=262177, CalculationType=100, DefaultMeshType=0)
+    flags = dict(AllRunSolverTypes=262181, CalculationType=102, DefaultMeshType=2)
     (directory / "Model.db").write_bytes(_database({"objdata": {"GlobalParameter": flags}}))
     write_mesh(directory / "Model.msh", axes)
     # No split edges or grid adapters on the rectangular postprocessing grid.
@@ -180,7 +211,14 @@ def field_metadata(label, field, frequency, bounds, frames=1, plane=None):
         fieldscaling="PEAK",
         dB_Amplitude=20,
     )
-    element(root, "ResultDataType", vector=1, complex=1, timedomain=0, frequencymap=int(mode))
+    element(
+        root,
+        "ResultDataType",
+        vector=1,
+        complex=1,
+        timedomain=0,
+        frequencymap=int(mode),
+    )
     element(root, "SimulationDomain", **bounds)
     plot = element(
         root,
@@ -229,51 +267,6 @@ def field_metadata(label, field, frequency, bounds, frames=1, plane=None):
 def volume_vector(group, field, index):
     """Read one frequency from the Cartesian or element-local DGTD components."""
     return np.stack([group[field + axis][index] for axis in "xyz"], axis=-1)
-
-
-def write_volume(directory, project, volume, bounds, excitation, mesh):
-    """Write a complex, node-centred CST Result3D object for each requested field."""
-    axes = [volume[a][:] for a in "xyz"]
-    entries = []
-    for field in "EH":
-        for hz in project.frequencies(field.lower() + "field"):
-            index = frequency_index(volume["frequency"][:], hz)
-            data = volume_vector(volume, field, index)
-            data[~volume["valid"][:]] = 0
-            # The native viewer mirrors CST symmetry planes. Extra cells
-            # outside the requested DFT region carry no measured field.
-            offsets = [int(np.searchsorted(m, a[0])) for a, m in zip(axes, mesh)]
-            padding = [(k, len(m) - len(a) - k) for k, a, m in zip(offsets, axes, mesh)]
-            data = np.pad(data, padding + [(0, 0)])
-            if not np.isfinite(data).all():
-                raise ValueError("Invalid near-field samples")
-            f = hz / project.frequency_scale
-            label = f"{field.lower()}-field (f={f:.13g})"
-            filename = f"{label}_{excitation}"
-            label += f" [{excitation}]"
-            # Result3D.Initialize with complex vectors saves six flat component
-            # arrays in ReXYZ, ImXYZ order. x varies fastest in each array.
-            n = data.size // 3
-            header = bytearray(608)
-            struct.pack_into("<7i", header, 0, -100, -1, n, n, n, int(field == "H"), 1)
-            struct.pack_into("<d", header, 208, hz)
-            with (directory / (filename + ".m3d")).open("wb") as stream:
-                stream.write(header)
-                for component in (data.real, data.imag):
-                    stream.write(component.transpose(3, 2, 1, 0).astype("<f4").tobytes())
-            rex, groups = field_metadata(label, field, f, bounds)
-            frame = element(groups, "Frame", index=0)
-            element(frame, "FieldResultFile", filename=filename + ".m3d", type="m3d")
-            write_xml(directory / (filename + "_m3d.rex"), rex)
-            entries.append(
-                tree_item(
-                    field + "FIELD3D",
-                    rf"2D/3D Results\{field}-Field\{label}",
-                    filename + ".m3d",
-                    filename + "_m3d.rex",
-                )
-            )
-    return entries
 
 
 def frequency_index(frequencies, hz):

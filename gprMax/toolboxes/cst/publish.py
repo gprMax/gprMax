@@ -3,15 +3,14 @@
 import shutil
 import tempfile
 import warnings
-from dataclasses import replace
 from pathlib import Path
 
 import h5py
 
-from .curves import read_scattering, write_curves
+from .curves import read_rcs, read_scattering, write_curves
 from .farfield import display_mesh, farfield_entries
 from .modes import mode_entries
-from .native import write_metadata, write_volume
+from .native import write_metadata
 from .project import read_project
 from .tetra import write_fields, write_tetrahedra
 
@@ -33,6 +32,14 @@ def _excitation(model, solution, curves):
         for name, port in solution.get("eigenmode_ports", {}).items()
         if port.attrs.get("IsSource", False)
     ]
+    if model.voltage_port:
+        return str(model.voltage_port)
+    if model.discrete:
+        drives = [
+            (number, 1)
+            for i, number in enumerate(sorted(model.discrete), 1)
+            if solution[f"tls/tl{i}/Vinc"][:].any()
+        ]
     if not drives:
         drives = sorted({key[2:] for key in curves})
     if not drives and len(model.ports) == 1 and next(iter(model.ports.values())).modes == 1:
@@ -40,71 +47,92 @@ def _excitation(model, solution, curves):
     if len(drives) != 1:
         raise ValueError("Expected a single isolated drive for the CST field results")
     port, mode = drives[0]
+    if port in model.discrete and mode == 1:
+        return str(port)
     if port not in model.ports or not 1 <= mode <= model.ports[port].modes:
         raise ValueError("Field excitation does not match the CST project")
     return str(port) if model.ports[port].modes == 1 else f"{port},{mode}"
 
 
-def publish(project, target, *, modes, solution=None, scattering=(), viewer=None):
-    """Write CST 2025 views from the matching DGTD run. Never edit existing projects.
-
-    Pass just the modes file for a preview, or also the standalone HDF5 output
-    and one or more isolated-drive S-parameter CSVs for a complete experiment.
-    """
+def publish(project, target, *, modes=None, solution=None, scattering=(), active=False):
+    """Write a fresh CST HF Frequency Domain copy from one or more DGTD runs."""
     project = Path(project)
     target = check_target(target)
     model = read_project(project)
-    if viewer is not None:
-        template = read_project(viewer)
-        if (
-            template.solver != "HF Frequency Domain"
-            or replace(model, solver=template.solver) != template
-        ):
-            raise ValueError("Expected a matching CST HF frequency domain viewer project")
-        project, model = Path(viewer), template
+    solutions = (
+        []
+        if solution is None
+        else (list(solution) if isinstance(solution, (tuple, list)) else [solution])
+    )
+    if model.plane_wave is not None and (scattering or len(solutions) != 1):
+        raise ValueError("RCS requires one plane-wave solution and no port sweeps")
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         result = Path(tmp) / "Result"
         result.mkdir()
-        curves, entries = {}, []
+        curves, entries, views = {}, [], []
         if scattering:
-            curves, omitted = read_scattering(scattering)
+            curves, omitted = read_scattering(scattering, active=active)
             if omitted:
                 warnings.warn(f"Excluded {omitted} invalid power-wave samples", stacklevel=2)
             entries = write_curves(
-                result, curves, single_mode=all(p.modes == 1 for p in model.ports.values())
+                result,
+                curves,
+                single_mode=all(p.modes == 1 for p in model.ports.values()),
+                active=active,
             )
-        with h5py.File(modes, "r") as f:
-            views = mode_entries(result, model, f)
-        if solution is not None:
-            with h5py.File(solution, "r") as f:
-                excitation = _excitation(model, f, curves)
-                tetra = model.solver == "HF Frequency Domain"
-                near = None
-                if model.frequencies("efield", "hfield"):
-                    path = "volume_dft/volume2" if tetra else "volume_dft/volume1"
-                    if path not in f:
-                        raise ValueError(f"Missing {path}. Rerun the CST scene for near fields")
-                    near = f[path]
+        if model.ports:
+            with h5py.File(modes, "r") as f:
+                views = mode_entries(result, model, f)
+        if not solutions:
+            write_metadata(result, model, display_mesh(model, None))
+        seen = set()
+        for i, path in enumerate(solutions):
+            with h5py.File(path, "r") as f:
+                if model.voltage_port:
+                    if scattering or len(solutions) != 1:
+                        raise ValueError("A voltage-port run has no scattering matrix")
+                    line = f[f"ports/cst_line_{model.voltage_port}"]
+                    rows = [
+                        (hz / 1e9, value.real, value.imag)
+                        for hz, value, valid in zip(
+                            line["frequency"][:], line["Zin"][:], line["valid_Zin"][:]
+                        )
+                        if valid and model.band[0] <= hz <= model.band[1]
+                    ]
+                    if rows:
+                        curves = {model.voltage_port: rows}
+                        entries = write_curves(result, curves, impedance=True)
+                    else:
+                        warnings.warn(
+                            "No valid in-band impedance bins for voltage port", stacklevel=2
+                        )
+                plane = model.plane_wave is not None
+                excitation = (
+                    "pw" if plane else ("Array" if active else _excitation(model, f, curves))
+                )
+                if excitation in seen:
+                    raise ValueError(f"Duplicate CST field excitation {excitation}")
+                seen.add(excitation)
+                near = f["volume_dft/volume1"] if model.frequencies("efield", "hfield") else None
                 far = f["ntff/box/frequency/radiation"] if model.frequencies("farfield") else None
-                if tetra and ("dgtd" not in f or (near is not None and "tetrahedra" not in near)):
-                    raise ValueError(
-                        "Missing DGTD mesh or element spectra. Rerun with save_tetrahedra=True"
-                    )
-                # CST reconstructs a uniform farfield grid from its bounds
-                # for a tetrahedral viewer. The nodal E/H data are independent.
-                mesh = display_mesh(model, None if tetra else near, far)
-                bounds = write_metadata(result, model, mesh)
-                if tetra:
+                if "dgtd" not in f or (near is not None and "tetrahedra" not in near):
+                    raise ValueError("Missing DGTD mesh or element spectra. Rerun the CST scene")
+                identity = f["dgtd"].attrs.get("mesh_sha256")
+                if i == 0:
+                    mesh_id = identity
+                    mesh = display_mesh(model, far)
+                    write_metadata(result, model, mesh)
                     geometry = write_tetrahedra(result, model, f["dgtd"])
-                    if near is not None:
-                        views.extend(write_fields(result, model, near, geometry, excitation))
-                elif near is not None:
-                    views.extend(write_volume(result, model, near, bounds, excitation, mesh))
+                elif near is not None and (identity is None or identity != mesh_id):
+                    raise ValueError("CST volume fields require a common mesh for all excitations")
+                if near is not None:
+                    views.extend(write_fields(result, model, near, geometry, excitation))
                 if far is not None:
+                    if plane:
+                        curves = read_rcs(far)
+                        entries = write_curves(result, curves, area=True)
                     views.extend(farfield_entries(result, model, far, mesh, excitation))
-        else:
-            write_metadata(result, model, display_mesh(model, None, None))
         for view in views:
             entries.extend(view)
         size = len(curves) + len(views)

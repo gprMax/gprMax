@@ -1,4 +1,4 @@
-"""Experimental CST 2025 single-run, complex 1D signal storage."""
+"""Experimental CST 2024/2025 single-run, complex 1D signal storage."""
 
 import csv
 import math
@@ -9,22 +9,25 @@ from contextlib import closing
 from pathlib import Path
 
 
-def read_scattering(files):
+def read_scattering(files, *, active=False):
     """Group one or more isolated-drive CSVs by destination and source channel."""
     series = defaultdict(list)
     omitted = 0
     for filename in files:
         with Path(filename).open(newline="", encoding="utf-8-sig") as fp:
             for row in csv.DictReader(fp):
-                key = tuple(
-                    int(row[field])
-                    for field in (
-                        "destination_port",
-                        "destination_mode",
-                        "source_port",
-                        "source_mode",
+                if active:
+                    key = int(row["port"]), int(row["mode"])
+                else:
+                    key = tuple(
+                        int(row[field])
+                        for field in (
+                            "destination_port",
+                            "destination_mode",
+                            "source_port",
+                            "source_mode",
+                        )
                     )
-                )
                 if min(key) < 1:
                     raise ValueError("Port and mode numbers must start at one")
                 if row["coefficient_valid"] != "1" or row["power_wave_valid"] != "1":
@@ -32,8 +35,8 @@ def read_scattering(files):
                     continue
                 values = (
                     float(row["frequency_hz"]) / 1e9,
-                    float(row["S_real"]),
-                    float(row["S_imag"]),
+                    float(row["active_S_real" if active else "S_real"]),
+                    float(row["active_S_imag" if active else "S_imag"]),
                 )
                 if not all(map(math.isfinite, values)) or values[0] <= 0:
                     raise ValueError("Invalid frequency or complex coefficient marked valid")
@@ -52,14 +55,14 @@ def _text(value):
     return struct.pack("<IQ", 5, len(data)) + data
 
 
-def _metadata():
+def _metadata(title, *, area=False, impedance=False):
     # A generic complex curve. Do not imply 50 ohm renormalization.
     fields = {
-        "Data/CoDom/LogFactor": struct.pack("<Id", 2, 20.0),
-        "Data/CoDom/Unit": _text("&U:1^1"),
+        "Data/CoDom/LogFactor": struct.pack("<Id", 2, 10.0 if area else 20.0),
+        "Data/CoDom/Unit": _text("&U:Ohm^1" if impedance else ("&U:m^2" if area else "&U:1^1")),
         "Data/Dom/Label": _text("Frequency"),
         "Data/Dom/Unit": _text("&UG:Hz^1"),
-        "Data/Title": _text("gprMax modal S-parameters"),
+        "Data/Title": _text(title),
     }
     return struct.pack("<Q", len(fields)) + b"".join(_text(k) + v for k, v in fields.items())
 
@@ -97,18 +100,32 @@ def _initialize(db):
     )
 
 
-def write_curves(result, series, *, single_mode=False):
+def write_curves(result, series, *, single_mode=False, active=False, area=False, impedance=False):
+    """Publish network columns, active reflections or scattering cross sections."""
     entries = []
     with closing(sqlite3.connect(result / "Storage.sdb")) as db, db:
         _initialize(db)
         for i, (key, rows) in enumerate(sorted(series.items()), 1):
-            out_port, out_mode, in_port, in_mode = key
-            name = f"cS{out_port}({out_mode}){in_port}({in_mode}).sig"
-            label = f"S{out_port}({out_mode}),{in_port}({in_mode})"
-            if single_mode:
-                label = f"S{out_port},{in_port}"
+            if impedance:
+                name, folder, label = f"zin_{i}.sig", "Input Impedance", f"Zin{key}"
+            elif area:
+                name, folder, label = f"rcs_{i}.sig", "Radar Cross Section", key
+            elif active:
+                port, mode = key
+                name = f"activeS{port}({mode}).sig"
+                folder, label = "Active S-Parameters", f"Active S{port}({mode})"
+            else:
+                out_port, out_mode, in_port, in_mode = key
+                name = f"cS{out_port}({out_mode}){in_port}({in_mode}).sig"
+                folder = "S-Parameters"
+                label = f"S{out_port}({out_mode}),{in_port}({in_mode})"
+                if single_mode:
+                    label = f"S{out_port},{in_port}"
             db.execute("INSERT INTO SigHeader VALUES (?,?,0,2,1,4,1,1)", (i, name))
-            db.execute("INSERT INTO SigMetaBlobData VALUES (?,?)", (i, _metadata()))
+            db.execute(
+                "INSERT INTO SigMetaBlobData VALUES (?,?)",
+                (i, _metadata(label, area=area, impedance=impedance)),
+            )
             db.execute("INSERT INTO SigData1 VALUES (?,?)", (i, _signal(rows)))
             entries.extend(
                 [
@@ -119,9 +136,34 @@ def write_curves(result, series, *, single_mode=False):
                     "creation=s:external",
                     "lifetime=s:rebuild",
                     "result=s:1",
-                    rf"treepath=s:1D Results\S-Parameters\{label}",
+                    rf"treepath=s:1D Results\{folder}\{label}",
                     f"files=s:{name}",
                     "",
                 ]
             )
     return entries
+
+
+def read_rcs(radiation):
+    """Keep absolute cross sections separate from the normalised antenna viewer."""
+    import numpy as np
+
+    pattern = radiation["far_field/pattern"]
+    valid = pattern["rcs_valid"][:].astype(bool)
+    if not valid.any():
+        raise ValueError("No valid incident spectrum for RCS")
+    frequencies = radiation["frequencies"][:][valid] / 1e9
+    angles = list(zip(pattern["theta"][:], pattern["phi"][:]))
+    curves = {}
+    for label, dataset in (
+        ("Total", "fields/rcs"),
+        ("Co", "rcs_co"),
+        ("Cross", "rcs_cross"),
+    ):
+        values = pattern[dataset][:][valid]
+        if not np.all(np.isfinite(values)) or np.any(values < 0):
+            raise ValueError("Invalid RCS at a frequency marked valid")
+        for i, (theta, phi) in enumerate(angles):
+            key = f"{label} theta={theta:g} phi={phi:g} (m^2)"
+            curves[key] = [(hz, value, 0.0) for hz, value in zip(frequencies, values[:, i])]
+    return curves

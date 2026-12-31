@@ -1,219 +1,202 @@
-CST Studio Suite 2025 with gprMax DGTD
-======================================
+CST frequency-domain projects with standalone DGTD
+==================================================
 
-Use a CST **HF Frequency Domain** project to inspect gprMax results on the
-DGTD tetrahedra. The toolbox reads saved parameters and the declarative
-construction history directly, runs **time-domain** DGTD, and publishes a
-separate project with native CST results. Only gprMax runs a simulation.
-Reading and publishing work offline. Opening the project in CST uses the
-normal frontend and its licensing terms. Only open trusted projects.
+Use a saved **HF Frequency Domain** tetrahedral project to set up a
+standalone DGTD simulation. The toolbox reads the parameters and supported
+model history offline. gprMax builds its own tetrahedral mesh, advances
+the fields in time and accumulates complex frequency-domain results by DFT.
+It publishes a new CST project for visualisation. The normal workflow
+requires no CST solver invocation. Only open trusted files in CST.
 
 Quick start
 -----------
 
-Use the gprMax environment with standalone DGTD and Gmsh installed. Save
-the input project in CST. From the repository root, run these commands with
-new output names. Omit ``--gpu 0`` for CPU execution.
+Use the gprMax environment with standalone DGTD and Gmsh installed. Inspect
+the evaluated model in SI units first. Supply unused output names.
 
 .. code-block:: console
 
-   python -m gprMax.toolboxes.cst patch_fem.cst --inspect
-   python -m gprMax.toolboxes.cst patch_fem.cst --modes-only --output preview.cst
-   python -m gprMax.toolboxes.cst patch_fem.cst --gpu 0 --output solved.cst
+   python -m gprMax.toolboxes.cst guide.cst --inspect
+   python -m gprMax.toolboxes.cst guide.cst --modes-only --output preview.cst
+   python -m gprMax.toolboxes.cst guide.cst --output network.cst --gpu 0 --duration-ns 12 --energy-db -45
 
-If the model is saved as HF Time Domain, a matching frequency-domain copy
-can provide the viewer. The toolbox checks the evaluated model, band, ports,
-settings and monitors before running. Both inputs stay unchanged. For example,
-the two Antenna Magus patch projects can be used together.
+Omit ``--gpu`` for CPU execution. Open ``network.cst`` with its sibling
+``network/Result`` directory. Keep ``network_dgtd/`` for the HDF5 solutions,
+CSV data and stopping reports. A CST rebuild can discard external results.
+The source file is unchanged. Use self-contained projects because external
+sidecar assets and pre-existing results are excluded from the copy.
+
+Networks and driven arrays
+--------------------------
+
+* The default sweep uses the saved frequency-domain excitation list.
+  With all ports and modes selected, one independent transient per source
+  channel gives all columns of the S-matrix. Two ports with two modes each
+  require four solves and yield sixteen curves. Use ``--source 2 1`` for
+  just the column driven by mode 1 of port 2. Mode and port numbers start
+  at one. Each independent run has its own directory when several are needed.
+* Matched waveguide ports use the **gprMax mode tracker**, including automatic
+  intermediate solves, overlap matching and phase continuation. The saved
+  mode reference frequency and optional ``--anchors-ghz`` values enter the
+  basis. These anchors do not add measurement bins. A single equidistant
+  interval spanning the band supplies the sweep count. Other grids default
+  to 51 uniform points. Use ``--points`` to override it.
+* **1D Results / S-Parameters** contains complex samples with valid
+  power-wave normalisation. Invalid or evanescent samples are excluded.
+  Check the validity columns in the raw CSV. Modal impedances are retained
+  without conversion to a common 50 ohm reference. The triangular port-mode
+  maps are under **2D/3D Results / Port Modes**.
+* Repeat ``--drive PORT MODE AMPLITUDE PHASE_DEG DELAY_NS`` to solve a
+  physical array coherently, including mutual coupling. The following
+  example drives two elements in quadrature. **Active S-Parameters** shows
+  the outgoing wave divided by the incident wave at each driven channel.
+  These ratios depend on all drives.
 
 .. code-block:: console
 
-   python -m gprMax.toolboxes.cst patch_fit.cst --viewer patch_fem.cst --gpu 0 --output patch.cst
+   python -m gprMax.toolboxes.cst array.cst --output quadrature.cst --drive 1 1 1 0 0 --drive 2 1 1 90 0
 
-Passing only a time-domain project keeps that project type. It uses the
-Cartesian field viewer and omits the tetrahedral Mesh View.
+Saved frequency-domain ``CombineResults`` port combinations in the supported
+history are solved separately after the independent sweep. Look for
+``combination_1.cst`` and subsequent numbered projects in the run directory.
+A saved ``FarfieldArray`` definition instead synthesises an uncoupled array
+of identical elements. Rectangular progressions and explicit element lists
+produce ``array_pattern.csv`` with complex polar fields. The native farfield
+monitor contains the solved element so CST can apply its own array settings.
 
-Open ``solved.cst`` and keep its sibling ``solved/Result`` directory with it.
-The independent solver files are in ``solved_dgtd/``. The publisher requires
-a new project path and creates a fresh result database. Existing CST results
-and unrelated sidecar assets are not copied. Use a self-contained input.
-CST can discard external results on rebuild. Keep the raw gprMax files.
-
-What to inspect
----------------
-
-* **Mesh View** opens the DGTD volume mesh in the frequency-domain project.
-  It includes the physical domain and PML, with the original symmetry
-  planes. Auxiliary port guides are excluded. Use a full run to get the mesh.
-* **1D Results / S-Parameters** contains valid complex power-wave samples.
-  Switch among dB, phase and other CST displays. The reference impedance
-  comes from the modes without 50-ohm renormalisation.
-* **2D/3D Results / Port Modes / Port1 / e1** and **h1** each have a
-  frequency selector. The first frame is the CST reference. Use the
-  controls for phase and components. Frequency-domain projects retain the
-  original triangular aperture mesh. Time-domain projects use a 49 by 49
-  aperture grid with empty pixels at PEC holes.
-  The reported wave impedance is a field impedance. Line voltage, line
-  impedance, cutoff and mode classification are unavailable.
-* **2D/3D Results / E-Field** and **H-Field** open complex 3D vector plots
-  with the structure overlay. Use CST's field controls for cuts, component
-  selection and phase. The spectra are raw time integrals in V s/m and
-  A s/m. PML elements and invalid Cartesian points are zero for display.
-* **Farfields** opens CST's 3D farfield plot. Select **Directivity** in dBi.
-  The monitor contains equivalent currents normalised to 1 W radiated.
-  CST can recompute the pattern at other angles. Use the same phase origin
-  when comparing complex fields. Accepted and stimulated powers are unavailable,
-  so gain and efficiency are unsupported.
-
-The saved patch requests farfields at 2.205, 2.45 and 2.695 GHz. To obtain
-near fields, add frequency-domain E-field and/or H-field monitors in CST
-and save before running the toolbox. No near-field monitor means no volume
-DFT allocation. Both viewers use the same set of distinct near-field
-frequencies. The farfield transform uses just the saved farfield
-frequencies and completes the symmetry images.
-
-Huygens surface sampling
+Discrete ports and loads
 ------------------------
 
-For farfield monitors, standalone DGTD fits the Huygens box to mesh
-faces and combines the two field traces with the upwind flux at each
-synchronised observation time. The toolbox adds a free-space partition
-between the box and the absorber so both adjacent elements lie outside
-the PML. The transform stores four tangential components per face node
-and frequency. At output it evaluates the surface quadrature, completes
-the symmetry images and writes the equivalent currents to
-``/ntff/box/frequency/radiation/surface_dft``. The CST farfield viewer
-uses these currents independently of any near-field monitors.
+Axis-aligned, zero-radius ``DiscretePort`` S-parameter terminals map to
+matched transmission lines. Each line uses its own real reference impedance.
+The adapter evaluates the voltage spectra at the exact sweep frequencies.
+One ideal voltage port can drive a separate project. It produces the
+valid input impedance bins from the DGTD voltage and current histories.
+This is a DGTD extension. CST 2024 SP5 refuses to solve this source type
+with its frequency-domain solver. Use a discrete S-parameter port for a
+paired FEM comparison.
+Series and parallel RLC loads use scalar rational admittances, with pure
+resistors implemented as unexcited resistive sources. Use SI component
+values. Repeated series poles, active loads and overlapping constraints
+are unsupported.
 
-Solver choices
---------------
+**Line feeds are experimental.** A zero-width current path can give a
+strongly mesh-dependent input impedance. The two-point PEC dipole test
+showed a large discrepancy with CST even after the transient settled.
+For a known physical gap, ``--feed-width-mm 1 4`` explicitly replaces the
+line at port 1 with a 4 mm square vacuum prism extending between the
+endpoints. Use this only when it represents the intended feed. It changes
+the model. The copied CST geometry retains the original port. Compare
+like feed geometries and check the resulting impedance under refinement.
 
-The default is a P2 solve with a coarse linear tetrahedral mesh,
-20 mm UPML, a matched guide and one auto-generated broadband drive.
-These are starting values for checking the workflow. Check convergence
-in mesh, time window, PML spacing and aperture resolution before using
-results for design. The CST FIT mesh and its numerical dispersion are
-independent of the DGTD discretisation.
+Fields, radiation and radar cross section
+-----------------------------------------
 
-The time limit comes from the saved transient solver's **Number of pulses**.
-The toolbox estimates the support of the automatic DGTD pulse from the
-project band. For the patch, 20 pulses give about 50.6 ns. CST and DGTD
-have different excitation waveforms. Use ``--duration-ns`` to supply a
-different upper bound. ``--inspect`` includes this limit in seconds.
+Add frequency-domain E-field, H-field or farfield monitors to the saved
+CST model. Each monitor uses its saved frequency. Omitting near-field
+monitors avoids the volume DFT allocation.
 
-The saved **SteadyStateLimit** sets the residual energy threshold. For
-example, -40 dB means stored electromagnetic energy at most 0.0001 times
-its largest sampled value. After the drive decays, gprMax also requires
-the relative change in the cumulative complex modal waves and monitored
-Huygens currents to be at most 0.001. Both checks must pass three times
-in succession, spaced by half a period at the lower band edge. These are
-DGTD checks. The FD viewer's solver settings do not control this run.
-``No Check`` uses the entire time limit. Absent settings default to -40 dB
-and 20 pulses. Active custom stop rules and other duration types are
-rejected. Inspect ``convergence.json`` beside the raw output. A reason of
-``time_window`` means the checks did not pass before the limit. Full
-checkpoint histories are in ``/dgtd/convergence`` in the HDF5 file.
+* **Mesh View** displays the physical DGTD mesh including the PML. Auxiliary
+  port guides are excluded. If independent refinements give different
+  meshes, open each channel's ``fields.cst`` for its volume fields.
+* **2D/3D Results / E-Field** and **H-Field** use element-local complex
+  spectra from ``/volume_dft/volume1/tetrahedra``. The DFT uses the negative
+  exponential and includes the time step. Units are V s/m and A s/m.
+  CST displays four corners and six edge midpoints per element. P1 and
+  P2 are preserved and higher orders are sampled. Adjacent tetrahedra can
+  have distinct tangential traces. The HDF5 records preserve both.
+* **Farfields** uses the upwind numerical flux on a fitted Huygens box.
+  Both traces lie outside the absorber. The exporter deposits equivalent
+  currents on CST's integration grid. For antennas it normalises to 1 W
+  radiated for **Directivity**. Gain and efficiency are unavailable.
+* Use a full, port-free model with a stored linear plane wave for scattering.
+  The propagation normal and electric vector must be perpendicular.
+  **Radar Cross Section** contains total, co-polar and cross-polar curves
+  in square metres. The 3D monitor uses the incident electric spectrum.
+  ``--angular-step 5`` samples every five degrees. The spacing must divide
+  180 degrees. Check the incident-spectrum validity in the raw results.
 
-Use ``--refinements 1`` or ``--refinements 2`` to run up to two P1 pilots
-for local mesh adaptation before the final transient. The default is
-zero. Each proposal can be rejected, for example if its estimated work
-exceeds twice the baseline. See ``convergence.json`` for the decisions and
-``/dgtd/mesh_refinement`` for the selected regions and costs. To measure
-the effect on the results, request additional full solves as follows.
-
-.. code-block:: console
-
-   python -m gprMax.toolboxes.cst patch_fit.cst --viewer patch_fem.cst --gpu 0 --refinements 2 --compare-refinements --output adapted.cst
-
-The published project uses the last accepted mesh. The optional comparison
-reruns each preceding level in ``level_0/``, ``level_1/`` as needed, checks the
-mesh identities, and writes ``mesh_comparison.json`` with the maximum absolute
-change of each complex S-parameter on common valid frequencies. Check the
-frequency counts and both time convergence statuses before interpreting a
-difference. A rejected refinement provides no evidence of mesh convergence.
-
-``--points 51`` controls the uniform modal measurement sweep.
-``--anchors-ghz 2.2 2.45 2.7`` adds optional modal references in the band.
-The launch basis includes the CST display frequency and covers the drive
-spectrum beyond the measurement band. DGTD tracks modes using the joint
-electric and magnetic field overlap. It checks the Maxwell residual at
-interval midpoints and adds solves where the overlap or residual requires
-refinement. These extra frequencies leave the S-parameter sweep and the
-near- and far-field monitor frequencies unchanged. For multiple channels,
-select one isolated drive with ``--source PORT MODE``.
-
-``--order``, ``--duration-ns``, ``--volume-shape NX NY NZ`` and
-``--angular-step`` control DGTD order, duration, spatial sampling and
-angular sampling in degrees. The default near-field lattice spans the
-model and port bounds plus one third of the open-boundary clearance,
-clipped to symmetry. Defaults are 65 by 65 by 33 points and 5 degrees.
-
-The Python interface exposes the same operations.
+DGTD time and mesh controls
+---------------------------
 
 .. code-block:: python
 
-   from gprMax.toolboxes.cst import read_project, build_scene, publish
+   from gprMax.toolboxes.cst import read_project, build_scene, run_project
 
-   project = read_project("patch_fem.cst")
-   scene = build_scene(project, points=51, anchors=(2.45e9,), refinements=1)
-   # Recreate the view from the matching files produced by the CLI above.
-   publish("patch_fem.cst", "another_copy.cst",
-           modes="solved_dgtd/cst.modes.h5",
-           solution="solved_dgtd/simulation.h5",
-           scattering=["solved_dgtd/simulation_sparameters.csv"])
+   model = read_project("guide.cst")
+   scene = build_scene(model, source=(1, 1), order=2, duration=12e-9)
+   run_project("guide.cst", "refined.cst", refinements=2,
+               compare_refinements=True, pml=0.006, max_size=0.00235,
+               duration=12e-9, energy_db=-45, dft_tolerance=1e-3,
+               consecutive=3, points=51)
+   run_project("array.cst", "phased.cst",
+               drives={(1, 1): (1, 0, 0), (2, 1): (1, 90, 0)})
 
-The toolbox uses two ``DGTDVolumeDFT`` monitors so either CST viewer can
-open the same run. The Cartesian monitor fits inside the Huygens box.
-The solver accumulates all six field components at selected tetrahedral
-nodes, then interpolates once per bin. The ``/volume_dft/volume1`` group
-stores complex ``Ex``, ``Ey``, ``Ez``, ``Hx``, ``Hy`` and ``Hz`` arrays with
-axes ``frequency``, ``x``, ``y`` and ``z``. Each value is the unwindowed sum
-of field times ``dt * exp(-2j*pi*f*n*dt)`` starting at n = 0, in V s/m or
-A s/m. Samples marked false in ``valid`` are NaN in HDF5 and zero in CST.
+Python lengths and times are metres and seconds. Drive tuples give
+amplitude, phase in degrees and delay in seconds. Use ``feed_widths={1: 0.004}``
+for the optional square feed. ``build_scene`` prepares one transient and
+``run_project`` orchestrates the sweep and publication.
 
-The second monitor extends to the PML so the tetrahedral viewer includes
-the surrounding air. It uses ``save_tetrahedra=True`` and stores independent
-nodal traces in ``/volume_dft/volume2/tetrahedra``. The ``element_id`` values
-index ``/dgtd/tet``. CST M3T records store four corner values and six edge
-midpoints per element, preserving P1 and P2 polynomials.
-Higher orders are sampled at these same ten points for display. The SLIM
-mesh uses the original linear tetrahedra. The Cartesian lattice is an
-additional output and does not control the tetrahedral field resolution.
+The default is P2 on a coarse linear tetrahedral mesh with 20 mm UPML.
+Use ``--order``, ``--max-size-mm`` and ``--pml-mm`` to study spatial error.
+For curved boundaries, ``--curvature-points`` sets the target number of
+mesh edges per circle while keeping the viewer geometry linear.
+``--refinements 1`` or ``2`` allows local adaptation pilots. A proposal
+can be rejected on cost or quality grounds. ``--compare-refinements``
+repeats the accepted coarser levels for isolated port runs and records
+changes at common valid frequencies in ``mesh_comparison.json``.
 
-For example, on a shared edge each element evaluates its own complex
-vector polynomial at the edge midpoint. The two records may disagree
-even in their tangential component. There is no averaging or projection
-onto shared Nédélec degrees of freedom in the volume exporter. Port modes
-have their own triangular finite element basis.
+The default upper time limit uses twenty estimated pulse widths.
+``--duration-ns`` overrides it. The default stopping test requires
+residual energy below -40 dB and relative complex DFT change below 0.001
+for three consecutive checks after excitation. Controls are ``--energy-db``,
+``--dft-tolerance`` and ``--consecutive``. Use ``--no-convergence`` or
+``energy_db=None`` for the full window. The saved CST transient controls
+have no effect. Inspect ``convergence.json`` for each run. ``time_window``
+means the stopping test remained unsatisfied. Near-zero channels can give
+large relative changes. Check the absolute change in the quantity of interest
+across time windows as well as meshes.
 
-On the patch at 2.45 GHz, CST 2025 point exports at 160 interior edge
-midpoints agreed with the arithmetic mean over incident tetrahedra in
-one material. At 80 dielectric-air edges, approaching from each material
-gave the mean on that side. A query exactly on the interface picked the
-dielectric side in this test. These are observations of the viewer, not a
-continuity guarantee. Use the adjacent element records in HDF5 to evaluate
-jumps or compute fluxes. A conforming FEM reconstruction would require
-shared, consistently oriented tangential moments on edges and faces.
+Import scope and validation
+---------------------------
 
-For farfields, rerun older simulations that lack the saved Huygens surface DFT.
-The exporter deposits the tangential fields onto the staggered integration
-grid, preserving their spatial moments and the radiated power used by CST
-for directivity. This is a numerical projection. Compare the native plot
-with the HDF5 pattern at matching angles for new models.
+The reader handles declarative saved history with parameter arithmetic,
+bricks, straight picked Z-face extrusions, smooth solid cylinders and
+spheres, material changes and renames, PEC, isotropic materials with
+constant conductivities and smooth nonmagnetic lossy metals. It requires
+vacuum background and expanded open boundaries. Waveguide ports need free
+coordinates and zero reference-plane offset. Use full models for line
+terminals, scattering and round solids crossing a symmetry plane.
 
-Scope
------
+The reader does not execute VBA. General CAD operations, time-domain or
+hexahedral solver projects, mixed modal and discrete networks, arbitrary
+subvolume monitors, explicit loss tangent and dispersive fits, and arbitrary
+solver settings are outside this importer. Review ``--inspect`` before a run.
+The native result layout is experimental and version-specific.
 
-The reader supports the example's parameter arithmetic, axis-aligned bricks,
-straight picked Z-face extrusions, material changes and renames, PEC and
-isotropic non-dispersive materials with constant conductivity, smooth
-nonmagnetic lossy metals, free-coordinate waveguide ports without
-offsets, vacuum with expanded open boundaries, and symmetry planes. It does
-not execute VBA. A lossy metal uses a surface impedance fit over the saved
-frequency band. A constant substrate conductivity matches a specified
-loss tangent at only one frequency. General CAD operations, arbitrary
-macros, explicit loss tangent and dispersive dielectric models,
-arbitrary subvolume monitors and other CST solver settings are outside
-the adapter. Review ``--inspect`` when using a different project.
-The result layout is experimental and version-specific. The input archive
-and the solver outputs are the reproducible source of the views.
+Checks with CST Studio Suite 2024 SP5 used second-order tetrahedral FEM.
+The largest absolute complex difference over five frequencies was 0.00116
+for a P2 straight WR90 guide and 0.0131 for a P1 two-mode guide. Both hit
+their DGTD time limits. The native CST reader reproduced all 100 exported
+complex samples exactly. The radiating two-element P2 example had a larger
+active-reflection difference of 0.0717. These are individual checks of
+import, numerical agreement and readback. Establish convergence for each
+new model before using the results for design.
+
+Comparing with a CST reference
+------------------------------
+
+Save the independent CST tetrahedral FEM solution with its result directory.
+Check that the reference planes, mode ordering, mode phases, impedances,
+frequency units and sampling points agree. Close both projects. From the
+repository root, with the CST Python libraries available, run
+
+.. code-block:: console
+
+   python testing/other_codes/cst/dgtd/compare_networks.py guide.cst network.cst errors.csv
+
+The comparison writes the complex difference magnitude for each common
+sample and reports missing samples on both sides. Supply ``--limit`` with
+an absolute tolerance to require full coverage and enforce a threshold.
+The output file must be new. Repeat at higher CST mesh resolution and with
+longer DGTD time windows before drawing a conclusion about a discrepancy.

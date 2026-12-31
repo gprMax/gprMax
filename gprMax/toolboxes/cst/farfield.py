@@ -1,4 +1,4 @@
-"""Convert DGTD Huygens quadrature to CST 2025 native farfield monitors."""
+"""Convert DGTD Huygens quadrature to CST 2024/2025 native farfield monitors."""
 
 import re
 import struct
@@ -19,50 +19,23 @@ def _physical(project, xyz):
     return mask
 
 
-def display_mesh(project, volume, radiation):
-    """Keep every near-field sample in place and extend to the Huygens faces."""
-    axes = [volume[a][:] for a in "xyz"] if volume is not None else [None] * 3
+def display_mesh(project, radiation):
+    """CST indexes its far-field integration grid separately from the volume mesh."""
     if radiation is None:
-        if volume is None:
-            corners = np.array([(b.lo, b.hi) for b in project.solids.values()])
-            axes = [
-                np.linspace(a, b, 33) for a, b in zip(corners[:, 0].min(0), corners[:, 1].max(0))
-            ]
-            for i, a in enumerate("xyz"):
-                if project.symmetry[a] != "none":
-                    axes[i] = axes[i][16:]
-        return axes
+        corners = np.array([(b.lo, b.hi) for b in project.solids.values()])
+        return [np.linspace(a, b, 33) for a, b in zip(corners[:, 0].min(0), corners[:, 1].max(0))]
     if "surface_dft" not in radiation:
-        raise ValueError(
-            "Native CST farfields require the DGTD surface DFT. Run the updated CST scene."
-        )
+        raise ValueError("Native CST farfields require the DGTD surface DFT")
     positions = radiation["surface_dft/positions"][:]
     lower, upper = positions.min(axis=0), positions.max(axis=0)
     step = c / project.band[1] / 64
+    axes = []
     for j, a in enumerate("xyz"):
         symmetric = project.symmetry[a] != "none"
         lo = (lower[j] + upper[j]) / 2 if symmetric else lower[j]
         hi = upper[j]
-        if axes[j] is None:
-            inside = np.linspace(lo, hi, max(16, int(np.ceil((hi - lo) / step))) + 1)
-        else:
-            interior = axes[j]
-            if (
-                (symmetric and not np.isclose(lo, interior[0], rtol=0, atol=1e-12))
-                or (not symmetric and lo >= interior[0])
-                or hi <= interior[-1]
-            ):
-                raise ValueError("CST near-field grid must lie inside the Huygens box")
-            left = (
-                np.linspace(lo, interior[0], int(np.ceil((interior[0] - lo) / step)) + 1)[:-1]
-                if not symmetric
-                else []
-            )
-            right = np.linspace(interior[-1], hi, int(np.ceil((hi - interior[-1]) / step)) + 1)[1:]
-            inside = np.r_[left, interior, right]
-        # The viewer addresses the first and last integration points by
-        # linear index on the display mesh, with a guard cell on open sides.
-        axes[j] = np.r_[[] if symmetric else [lo - step], inside, hi + step]
+        inside = np.linspace(lo, hi, max(16, int(np.ceil((hi - lo) / step))) + 1)
+        axes.append(np.r_[[] if symmetric else [lo - step], inside, hi + step])
     return axes
 
 
@@ -210,23 +183,23 @@ def _write_monitor(path, label, hz, unit, mesh, project, surface, index, power):
             if not mask.any():
                 raise ValueError(f"No DGTD Huygens samples for {axis} side {sign}")
             grid = _face(
-                xyz[mask], normals[mask], areas[mask], electric[mask], magnetic[mask], axes, j
+                xyz[mask],
+                normals[mask],
+                areas[mask],
+                electric[mask],
+                magnetic[mask],
+                axes,
+                j,
             )
             dimensions.extend((grid.shape[2], grid.shape[1]))
             blocks.append(grid)
-    _conserve_power(blocks, axes)
-    stride = [1, len(mesh[0]), len(mesh[0]) * len(mesh[1])]
+    if project.plane_wave is None:
+        _conserve_power(blocks, axes)
     name = label.encode("ascii")
-    header = b"**FarfieldMonitor**" + struct.pack("<iii", 1, 9, len(name)) + name
-    # The frequency-domain viewer builds a uniform integration mesh from
-    # the face bounds. The transient viewer indexes the saved Model.msh.
-    fd = project.solver == "HF Frequency Domain"
-    first, last = (
-        (0, np.prod([len(a) for a in axes]) - 1)
-        if fd
-        else (np.dot(stride, starts), np.dot(stride, stops))
-    )
-    offset = 0.0 if fd else -1.0
+    version = 8 if project.version.startswith("2024") else 9
+    header = b"**FarfieldMonitor**" + struct.pack("<iii", 1, version, len(name)) + name
+    first, last = 0, np.prod([len(a) for a in axes]) - 1
+    offset = 0.0
     header += struct.pack(
         "<19i4di13dqqi",
         *dimensions,
@@ -237,7 +210,7 @@ def _write_monitor(path, label, hz, unit, mesh, project, surface, index, power):
         offset,
         offset,
         1,
-        1.0,
+        0.5 if project.plane_wave else 1.0,
         0.0,
         0.0,
         0.0,
@@ -249,6 +222,8 @@ def _write_monitor(path, label, hz, unit, mesh, project, surface, index, power):
         last,
         0,
     )
+    if version == 8:
+        header = header[:-4]
     path.write_bytes(header + b"".join(map(_encode, blocks)))
 
 
@@ -261,7 +236,13 @@ def farfield_entries(directory, project, radiation, mesh, excitation):
         if not re.fullmatch(r"[A-Za-z0-9_ .(),=+-]+", label) or label.startswith("."):
             raise ValueError(f"Unsafe or unsupported CST farfield monitor name {label!r}")
         index = frequency_index(radiation["frequencies"][:], hz)
-        power = radiation["far_field/pattern/radiated_power"][index]
+        if project.plane_wave:
+            if not radiation["rcs_valid"][index]:
+                continue
+            # CST uses a unit incident electric field for absolute RCS.
+            power = np.linalg.norm(radiation["incident_electric"][index]) ** 2
+        else:
+            power = radiation["far_field/pattern/radiated_power"][index]
         filename = f"{label}_{excitation}.ffm"
         _write_monitor(
             directory / filename,

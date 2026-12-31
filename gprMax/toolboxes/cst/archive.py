@@ -14,7 +14,7 @@ _LIMIT = 32 * 1024**2
 
 
 def read_history(path):
-    """Read ordinary stored/deflated CST 2025 DE records, checking lengths and CRC."""
+    """Read ordinary stored/deflated CST 2024/2025 DE records, checking lengths and CRC."""
     records = {}
     with Path(path).open("rb") as stream:
         while (signature := stream.read(4)) == b"DE\x03\x04":
@@ -43,7 +43,7 @@ def read_history(path):
     if signature != b"DE\x01\x02" or not {_PARAMETERS, _HISTORY} <= records.keys():
         raise ValueError("Expected a CST archive with Parameters.json and ModelHistory.json")
     params = {}
-    for row in records[_PARAMETERS]["parameters"]:
+    for row in records[_PARAMETERS]["parameters"] or ():
         key = row["name"].casefold()
         value = float(row["value"])
         if key in params or not math.isfinite(value):
@@ -67,6 +67,14 @@ def evaluate(expression, parameters):
     def number(node):
         if isinstance(node, ast.Constant) and type(node.value) in (int, float):
             return float(node.value)
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id.lower() == "sqr"
+            and len(node.args) == 1
+            and not node.keywords
+        ):
+            return math.sqrt(number(node.args[0]))
         if isinstance(node, ast.Name):
             return parameters[node.id.casefold()]
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
