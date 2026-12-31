@@ -108,6 +108,17 @@ def test_cutoff_and_lossy_rim():
     assert 0 < max(lossy.errors) < lossy.config.midpoint_tolerance
 
 
+def test_drive_guard_below_cutoff_preserves_wr90_measurement_phase():
+    fem = rectangle(4, 2, order=2)
+    below = fem.track(fem.solve(6e9, 3))
+    direct = fem.track(fem.solve(8e9, 3))
+    guarded = fem.track(fem.solve(8e9, 3), below)
+    assert not below.propagating[0] and guarded.propagating[0]
+    # TE10 must use the same reference on a driven and a passive port.
+    for a, b in zip(direct.fields(), guarded.fields()):
+        np.testing.assert_allclose(a[0], b[0], atol=1e-7, rtol=1e-7)
+
+
 def test_rotated_pair_requires_unrequested_partner():
     fem = _port(*_rings(8, jitter=0.00023), symmetry="C16v")
     frame = fem.track(fem.solve(14e9, 4), mode_polarizations="y", requested_modes=(1,))
