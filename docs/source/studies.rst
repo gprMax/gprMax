@@ -176,6 +176,29 @@ the returned object as the ``study`` argument to ``gprMax.run``.
 
 
 
+.. _study-survey-track:
+
+Importing a survey track
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Convert a WGS 84 GeoJSON LineString to a GPR study CSV with one case per
+vertex, in the original order. The command also accepts a Feature or a
+FeatureCollection containing a single LineString feature.
+
+.. code-block:: console
+
+    python -m gprMax.toolboxes.Utilities.survey_track track.geojson acquisition.csv \
+        --source-id hertzian_dipole_1 --receiver-id rx_1 \
+        --anchor 0.04 0.17 0 --receiver-offset 0.04 0 0
+
+Add ``#study: gpr acquisition.csv`` to the model and use the IDs of the
+source and receiver declared there. The first transmitter position is the
+anchor, in model metres. The tangent plane has east along x and north along
+y. The transmitter's z stays at the anchor value. The position's optional
+GeoJSON height is ignored, and the receiver uses a fixed model-coordinate
+offset from the transmitter. Choose an anchor, offset and model domain that
+contain the complete survey.
+
 .. _study-source:
 
 Fixed-topology terminal-source studies
