@@ -17,6 +17,27 @@ from scipy.constants import c
 
 from gprMax.toolboxes.Utilities.output_paths import atomic_output_path, validate_output_path
 
+_ALLOWED_FORMATS = ("png", "pdf", "svg")
+
+
+def _validate_plot_format(image_format):
+    """Validate and normalize an explicit output image format."""
+
+    fmt = str(image_format).lower().lstrip(".")
+    if fmt not in _ALLOWED_FORMATS:
+        raise ValueError(
+            f"Unsupported plot format {image_format!r}; expected one of {', '.join(_ALLOWED_FORMATS)}"
+        )
+    return fmt
+
+
+def _validate_dpi(dpi):
+    """Validate that plot DPI is a positive integer."""
+
+    if isinstance(dpi, bool) or not isinstance(dpi, (int, np.integer)) or dpi <= 0:
+        raise ValueError(f"Plot DPI must be a positive integer, got {dpi!r}")
+    return int(dpi)
+
 
 def load_pattern_data(filename):
     """Load the processed pattern data and metadata."""
@@ -58,10 +79,14 @@ def ring_ticks(minimum_db, ring_step_db):
     return ticks, labels
 
 
-def _resolve_plot_destination(destination, default_format=None):
+def _resolve_plot_destination(destination, default_format=None, image_format=None):
     """Return the final plot path and explicit Matplotlib format for a destination."""
 
     destination = Path(destination)
+    if image_format is not None:
+        plot_format = _validate_plot_format(image_format)
+        destination = destination.with_suffix(f".{plot_format}")
+        return destination, plot_format
     plot_format = destination.suffix[1:].lower()
     if not plot_format:
         plot_format = (default_format or plt.rcParams["savefig.format"]).lower()
@@ -69,10 +94,19 @@ def _resolve_plot_destination(destination, default_format=None):
     return destination, plot_format
 
 
-def plot_pattern(data, destination, minimum_db=-72, ring_step_db=12, show=False):
+def plot_pattern(
+    data,
+    destination,
+    minimum_db=-72,
+    ring_step_db=12,
+    show=False,
+    image_format=None,
+    dpi=150,
+):
     """Create the polar GPR antenna field-intensity plot."""
 
-    destination, plot_format = _resolve_plot_destination(destination)
+    destination, plot_format = _resolve_plot_destination(destination, image_format=image_format)
+    resolved_dpi = _validate_dpi(dpi)
     destination.parent.mkdir(parents=True, exist_ok=True)
     ticks, labels = ring_ticks(minimum_db, ring_step_db)
     patterns = np.asarray(data["patterns"], dtype=np.float64)
@@ -141,7 +175,9 @@ def plot_pattern(data, destination, minimum_db=-72, ring_step_db=12, show=False)
         velocity = c / np.sqrt(epsr * mur)
         wavelength = velocity / frequency
         if critical_angle is not None:
-            print(f"Critical angle for relative permittivity {epsr:g}: {critical_angle:.1f} degrees")
+            print(
+                f"Critical angle for relative permittivity {epsr:g}: {critical_angle:.1f} degrees"
+            )
         print(f"Wavelength in the homogeneous half-space: {wavelength:.3f} m")
         print(
             "Reactive/radiating near-field boundary: "
@@ -154,7 +190,13 @@ def plot_pattern(data, destination, minimum_db=-72, ring_step_db=12, show=False)
 
     try:
         with atomic_output_path(destination) as temporary:
-            figure.savefig(temporary, format=plot_format, bbox_inches="tight", pad_inches=0.1)
+            figure.savefig(
+                temporary,
+                dpi=resolved_dpi,
+                format=plot_format,
+                bbox_inches="tight",
+                pad_inches=0.1,
+            )
     except Exception:
         plt.close(figure)
         raise
@@ -173,16 +215,29 @@ def main(argv=None):
     )
     parser.add_argument("patternfile", type=Path, help="processed NPZ pattern data")
     parser.add_argument("--output", type=Path, help="plot filename; defaults to PDF")
+    parser.add_argument(
+        "--format",
+        choices=_ALLOWED_FORMATS,
+        default=None,
+        help="image format for saved plots (default: inferred from --output, or pdf)",
+    )
+    parser.add_argument(
+        "--dpi",
+        type=int,
+        default=150,
+        help="resolution in DPI for saved plots (default: 150)",
+    )
     parser.add_argument("--minimum-db", type=float, default=-72, help="radial plot minimum")
     parser.add_argument("--ring-step-db", type=float, default=12, help="radial ring spacing")
     parser.add_argument("--show", action="store_true", help="open the interactive plot window")
     args = parser.parse_args(argv)
 
     patternfile = args.patternfile.resolve()
-    destination = (
-        Path(os.path.abspath(args.output)) if args.output else patternfile.with_suffix(".pdf")
-    )
-    destination, _ = _resolve_plot_destination(destination)
+    if args.output:
+        destination = Path(os.path.abspath(args.output))
+    else:
+        destination = patternfile.with_suffix(f".{args.format or 'pdf'}")
+    destination, _ = _resolve_plot_destination(destination, image_format=args.format)
     validate_output_path(
         destination,
         [patternfile],
@@ -194,6 +249,8 @@ def main(argv=None):
         minimum_db=args.minimum_db,
         ring_step_db=args.ring_step_db,
         show=args.show,
+        image_format=args.format,
+        dpi=args.dpi,
     )
 
 
