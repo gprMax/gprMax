@@ -139,6 +139,64 @@ the staircased representation of the curved PEC surface; a formal convergence
 study should repeat the model at several spatial resolutions and compare the
 complex far fields as well as RCS.
 
+.. _sar-phantom:
+
+Cubical SAR in a tissue phantom
+===============================
+
+The :download:`phantom example <../../testing/dgtd/sar_phantom/run.py>`
+compares the specific absorption rate (SAR) at 500 MHz in a 24 mm cube
+of tissue weighing 13.824 g. A z-directed Hertzian dipole excites the
+phantom from 12 mm outside its nearest face. Each solver records 12 ns
+of the response and normalises the spectrum to a peak current moment
+of 1 µA·m.
+
+Run the three cases from the repository root. The reference runs used
+double precision on CUDA. Omit ``--gpu 0`` to run on the CPU.
+
+.. code-block:: console
+
+    python -m testing.dgtd.sar_phantom.run yee --output runs/sar_phantom --gpu 0
+    python -m testing.dgtd.sar_phantom.run dg --output runs/sar_phantom --gpu 0
+    python -m testing.dgtd.sar_phantom.run coupled --output runs/sar_phantom --gpu 0
+
+The FDTD grid has 0.6 mm cells. Standalone DGTD uses a 4 mm maximum
+target edge length and RK4. The DGTD subgrid uses a 1 mm Yee host,
+automatic interior sizing and Verlet time stepping. Both DGTD meshes
+use P2 fields on straight-sided tetrahedra.
+
+.. csv-table:: Absorbed power in nW and SAR in µW/kg at 12 ns
+    :header: "Solver", "Power", "1 g peak", "1 g centre", "10 g peak", "10 g centre"
+
+    FDTD, 23.14156, 7.54489, 0.69030, 2.28382, 1.39595
+    Standalone DGTD, 23.16409, 7.66570, 0.69643, 2.28479, 1.39875
+    DGTD subgrid, 23.25878, 7.76237, 0.69018, 2.29551, 1.40202
+
+**Why can the peaks differ?** Each solver divides the absorbed power
+inside a cube by the tissue mass it encloses. The peak is the largest
+average among the :ref:`cube positions searched <sar-cube-output>`.
+The centre columns use identical cubes centred at (45, 45, 45) mm, with
+sides of 10 mm and 21.54435 mm for 1 g and 10 g respectively.
+
+Both DGTD solvers found the 1 g peak at the upper edge of the tissue.
+The cube extends downwards from a face centred at (33, 45, 57) mm.
+Half of the cube lies in air, so it takes a side of 12.59921 mm to
+enclose 1 g. The FDTD search skips this exact position. Integrating the
+Yee losses over the same cube gives **7.68843 µW/kg**. This reduces
+the difference between the subgrid and FDTD from 2.88% for their
+separate peaks to 0.96% for the same cube. At 10 g all three peak
+cubes enclose the same tissue, spanning x = 33 to 50.36111 mm across
+the full width and height of the phantom.
+
+**Convergence.** Each of the four SAR columns changed by less than 2%
+when refining the mesh at 12 ns and when extending the recording from
+10 to 11 ns and from 11 to 12 ns on the final mesh. The largest changes
+were 1.863% on refinement and 1.042% on the final extension, both for
+the standalone 1 g centre value. This criterion measures the sensitivity
+of each solver to those changes. The
+:download:`convergence data <../../testing/dgtd/sar_phantom/convergence.csv>`
+give the mesh sizes, durations and measurements for each comparison.
+
 Building a heterogeneous soil
 =============================
 

@@ -1772,7 +1772,8 @@ positive masses in kg for research applications. FDTD uses the fraction
 of each tagged Yee cell inside the cube. Standalone DGTD and DGTD
 subgrids integrate the mass and electric loss over each tetrahedron's
 intersection with the cube. See :ref:`sar-cube-output` for the search
-positions and output arrays.
+positions and output arrays and :ref:`sar-phantom` for a worked
+comparison of the three solvers.
 
 For a one-watt accepted-power result from a named port, use:
 

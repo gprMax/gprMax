@@ -359,8 +359,8 @@ the zero-based row in ``position`` and ``peak_position`` gives those
 coordinates in metres. For a face-centred cube this is the centre of
 the starting face. A missing peak has index -1 and NaN coordinates.
 The parent group's ``cell_indices`` still identify tetrahedra.
-The :download:`tissue phantom <../../testing/dgtd/sar_phantom/run.py>`
-compares all three solvers with the same excitation and material.
+The :ref:`12 ns tissue phantom example <sar-phantom>` compares the
+three solvers' peaks and averages over the same physical cubes.
 
 Spatial 1 g/10 g averaging is currently restricted to 3-D models. A reduced
 2-D field solution is invariant, so such an average would require a deliberate

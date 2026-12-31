@@ -1357,9 +1357,9 @@ The search uses centred cubes first, then face-centred cubes at uncovered
 positions. A subgrid cube may extend into the host domain. Only tagged
 DG elements contribute to its mass and power. If there is insufficient
 tissue or no eligible cube, the peak is NaN. See :ref:`sar-cube-output`
-for the search positions and output layout. The
-:download:`three-solver phantom test <../../testing/dgtd/sar_phantom/run.py>`
-compares standalone DGTD, a DGTD subgrid and FDTD.
+for the search positions and output layout. The :ref:`12 ns phantom
+example <sar-phantom>` compares peak and centred 1 g and 10 g averages
+for standalone DGTD, a DGTD subgrid and FDTD.
 
 Radiation and scattering
 ========================

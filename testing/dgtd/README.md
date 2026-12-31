@@ -25,7 +25,7 @@ python -m testing.dgtd.subgrid_stability.plot_orders --output runs/stability_plo
 | [Lossy interface](lossy_matching/) | Can physical attenuation be separated from interface error? |
 | [Standalone sphere](pec_sphere/) | How do geometry and field order affect error against Mie theory? |
 | [Coupled sphere](subgrid_pec_sphere/) | What changes when the scattered field crosses the Yee interface? |
-| [Cubical SAR](sar_phantom/) | How do FDTD and both DGTD configurations average absorption over 1 g and 10 g of tissue? |
+| [Cubical SAR](sar_phantom/) | How do peak and centred 1 g and 10 g averages compare across solvers after 12 ns? |
 | [Antenna comparisons](antenna_comparisons/) | How do port spectra and patterns compare with FDTD, TEM theory and COMSOL? |
 | [Mesh and order refinement](hp_refinement/) | What accuracy and work follow from changes in resolution and local time step? |
 | [Acceleration measurements](acceleration_audit/) | Which operations dominate runtime on each backend? |
