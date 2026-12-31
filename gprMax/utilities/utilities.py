@@ -291,7 +291,7 @@ def handle_plot_output(plt, fig, base_filename, suffix="", show=True, *, input_f
             plot destination must not overwrite.
     """
 
-    is_interactive = plt.get_backend().lower() not in ["agg", "pdf", "svg", "ps", "template"]
+    is_interactive = plt.get_backend().lower() not in ["agg", "pdf", "pgf", "svg", "ps", "template"]
     base_path = Path(os.path.abspath(base_filename))
     if base_path.suffix.lower() in {".h5", ".hdf5", ".out", ".png"}:
         base_stem = base_path.stem
