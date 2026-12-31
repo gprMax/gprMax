@@ -42,8 +42,7 @@ PMC symmetry boundaries
   maximum face. For a transmission line this also gave wrong fields, S11 and
   input impedance. Rerun affected models. Zero-resistance voltage-source ports
   on a maximum face are corrected too; on a minimum face their port output is
-  still omitted.
-  Models without a PMC symmetry face are unchanged.
+  still omitted. Models without a PMC symmetry face are unchanged.
 
 Execution
 ---------

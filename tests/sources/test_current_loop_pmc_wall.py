@@ -37,10 +37,25 @@ WALLS = [
     ("z", ("x0", "y0")),
     ("z", ("xmax", "ymax")),
 ]
+WINDOW_WALLS = [
+    ("x", ("ymax",)),
+    ("y", ("x0",)),
+    ("z", ("xmax",)),
+    ("z", ("x0", "y0")),
+]
+# The drive stops in the middle of its pulse. The passive line's own window
+# opens only after it has started to receive, and closes before the run ends.
+DRIVE_WINDOW = (2e-11, 1.8e-10)
+PASSIVE_WINDOW = (2.6e-10, 2.8e-10)
 
 
-def _scene(polarisation, walls, full, source=gprMax.TransmissionLine, **source_options):
-    """A wire fed at its centre, lying on every wall in ``walls``."""
+def _scene(
+    polarisation, walls, full, source=gprMax.TransmissionLine, passive_line=False, **source_options
+):
+    """A wire fed at its centre, lying on every wall in ``walls``.
+
+    ``passive_line`` puts an undriven transmission line in a second gap.
+    """
     axis = "xyz".index(polarisation)
     cells = np.full(3, CELLS)
     feed = np.full(3, 5)
@@ -80,16 +95,32 @@ def _scene(polarisation, walls, full, source=gprMax.TransmissionLine, **source_o
         gprMax.Rx(p1=tuple(remote * DL), id="remote", outputs=["Ex", "Ey", "Ez"]),
     ):
         scene.add(obj)
+    if passive_line:
+        gap = feed + 2 * along
+        start, stop = PASSIVE_WINDOW
+        for obj in (
+            gprMax.Waveform(wave_type="gaussiandotnorm", amp=0, freq=6e9, id="silent"),
+            gprMax.Edge(p1=tuple(gap * DL), p2=tuple((gap + along) * DL), material_id="free_space"),
+            gprMax.TransmissionLine(
+                p1=tuple(gap * DL),
+                polarisation=polarisation,
+                resistance=50,
+                waveform_id="silent",
+                start=start,
+                stop=stop,
+            ),
+        ):
+            scene.add(obj)
     if not full:
         for wall in walls:
             scene.add(gprMax.SymmetryBoundary(face=wall, type="pmc"))
     return scene
 
 
-def _solve(output, polarisation, walls, full, **backend):
+def _solve(output, polarisation, walls, full, backend=None, **scene_options):
     options = backend or {"cpu_precision": "double"}
     gprMax.run(
-        scenes=[_scene(polarisation, walls, full)],
+        scenes=[_scene(polarisation, walls, full, **scene_options)],
         n=1,
         outputfile=output,
         hide_progress_bars=True,
@@ -108,6 +139,57 @@ def _read(output, polarisation):
             "line voltage": f["tls/tl1/Vtotal"][:],
             "remote field": np.array([receivers["remote"][c][:] for c in ("Ex", "Ey", "Ez")]),
         }
+
+
+def _solve_windowed(output, polarisation, walls, full, backend=None):
+    """Return the results and both lines' incident voltage, current and times."""
+    start, stop = DRIVE_WINDOW
+    results = _solve(
+        output,
+        polarisation,
+        walls,
+        full,
+        backend,
+        passive_line=True,
+        resistance=50,
+        start=start,
+        stop=stop,
+    )
+    with h5py.File(output.with_suffix(".h5")) as f:
+        passive = f["tls/tl2"]
+        results["passive line current"] = passive["Itotal"][:]
+        results["passive line voltage"] = passive["Vtotal"][:]
+        incident = passive["Vinc"][:]
+        times = f.attrs["dt"] * np.arange(len(incident))
+    return results, incident, times
+
+
+def _assert_lines_stay_active(results, passive_incident, times):
+    """Both lines keep responding outside their excitation windows."""
+    np.testing.assert_array_equal(passive_incident, 0)
+    before_start = times < PASSIVE_WINDOW[0]
+    # The last sample is never written during the run.
+    after_drive = np.flatnonzero(times > DRIVE_WINDOW[1])[1:-1]
+    after_passive = np.flatnonzero(times > PASSIVE_WINDOW[1])[1:-1]
+    for quantity in ("current", "voltage"):
+        received = results[f"passive line {quantity}"]
+        peak = np.max(np.abs(received))
+        assert np.max(np.abs(received[before_start])) > 0.1 * peak > 0
+        driven = results[f"line {quantity}"]
+        for samples in (driven[after_drive], received[after_passive]):
+            assert samples.size > 10
+            assert np.count_nonzero(np.diff(samples)) > 0.9 * (samples.size - 1)
+
+
+def _accelerator(request, backend):
+    if backend == "metal":
+        if sys.platform != "darwin":
+            pytest.skip("Metal requires macOS")
+        pytest.importorskip("Metal")
+        return {"metal": [0]}
+    if backend == "cuda":
+        return {"gpu": [request.getfixturevalue("gpu_device")]}
+    return {"opencl": [request.getfixturevalue("opencl_device")]}
 
 
 def _assert_matches(actual, reference, tolerance):
@@ -180,22 +262,34 @@ def test_two_ranks_on_pmc_wall_match_full_model(tmp_path, ranks):
 @pytest.mark.parametrize("backend", ("cuda", "opencl", "metal"))
 @pytest.mark.parametrize("polarisation, walls", WALLS)
 def test_accelerator_transmission_line_on_pmc_wall(tmp_path, request, backend, polarisation, walls):
-    if backend == "metal":
-        if sys.platform != "darwin":
-            pytest.skip("Metal requires macOS")
-        pytest.importorskip("Metal")
-        device = 0
-    else:
-        device = request.getfixturevalue("gpu_device" if backend == "cuda" else "opencl_device")
+    options = _accelerator(request, backend)
     reference = _solve(tmp_path / "full", polarisation, walls, full=True)
-    actual = _solve(
-        tmp_path / "wall",
-        polarisation,
-        walls,
-        full=False,
-        **{"gpu" if backend == "cuda" else backend: [device]},
-    )
+    actual = _solve(tmp_path / "wall", polarisation, walls, full=False, backend=options)
     # Accelerators run in single precision by default.
+    _assert_matches(actual, reference, 5e-6)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("polarisation, walls", WINDOW_WALLS)
+def test_windowed_and_passive_lines_on_pmc_wall_match_full_model(tmp_path, polarisation, walls):
+    reference, *_ = _solve_windowed(tmp_path / "full", polarisation, walls, full=True)
+    actual, incident, times = _solve_windowed(tmp_path / "wall", polarisation, walls, full=False)
+    _assert_lines_stay_active(actual, incident, times)
+    _assert_matches(actual, reference, 1e-12)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("backend", ("cuda", "opencl", "metal"))
+@pytest.mark.parametrize("polarisation, walls", WINDOW_WALLS)
+def test_accelerator_windowed_and_passive_lines_on_pmc_wall(
+    tmp_path, request, backend, polarisation, walls
+):
+    options = _accelerator(request, backend)
+    reference, *_ = _solve_windowed(tmp_path / "full", polarisation, walls, full=True)
+    actual, incident, times = _solve_windowed(
+        tmp_path / "wall", polarisation, walls, full=False, backend=options
+    )
+    _assert_lines_stay_active(actual, incident, times)
     _assert_matches(actual, reference, 5e-6)
 
 
