@@ -466,3 +466,15 @@ def test_fmcw_cli_rejects_plot_overwriting_output_or_input(tmp_path):
 
     with pytest.raises(ValueError, match="must not overwrite an input"):
         main(base_args + ["--plot", str(out_file)])
+
+
+def test_default_two_sample_window_preserves_fmcw_response():
+    chirp = Chirp(1e6, 3e6, 0.1, 2)
+    channel = _channel(chirp, np.ones(2, dtype=np.complex128))
+
+    fast = reconstruct_fast_time(channel)
+
+    assert fast.window == "rectangular"
+    assert_allclose(fast.complex_envelope, [1, 0])
+    with pytest.raises(ValueError, match="blackman window has no positive weights"):
+        reconstruct_fast_time(channel, window="blackman")

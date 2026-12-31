@@ -25,8 +25,6 @@ import h5py
 import numpy as np
 import numpy.typing as npt
 
-from gprMax.toolboxes.Utilities.output_paths import atomic_output_path
-from gprMax.toolboxes.Utilities.receiver_identity import matching_receiver_path
 from gprMax.toolboxes.SFCW.processing import (
     FrequencyResponse,
     _validate_output_path,
@@ -38,6 +36,8 @@ from gprMax.toolboxes.SFCW.processing import (
     spectral_window,
     tail_relative_db,
 )
+from gprMax.toolboxes.Utilities.output_paths import atomic_output_path
+from gprMax.toolboxes.Utilities.receiver_identity import matching_receiver_path
 
 
 @dataclass(frozen=True)
@@ -206,7 +206,9 @@ def process_channel(
             background_filename,
             background_receiver_path
             if background_receiver_path is not None
-            else matching_receiver_path(filename, target_receiver.path.rsplit("/", 1)[0], background_filename),
+            else matching_receiver_path(
+                filename, target_receiver.path.rsplit("/", 1)[0], background_filename
+            ),
             background_component or target_receiver.quantity,
         )
         background = direct_frequency_response(
@@ -463,7 +465,7 @@ def reconstruct_fast_time(
     *,
     instrument_response: npt.ArrayLike | None = None,
     receiver_delay_response: npt.ArrayLike | None = None,
-    window: str = "blackman",
+    window: str | None = None,
     gaussian_sigma: float = 0.2,
     normalise_window: bool = True,
     propagation_velocity: float | None = None,
@@ -475,6 +477,7 @@ def reconstruct_fast_time(
     before the axis-0 IFFT. The optional residual video phase (RVP) factor is
     ``exp(1j*pi*slope*delay**2)``; the delay-dependent receiver response is
     then applied in the delay domain, not as another frequency weight.
+    The default is Blackman for three or more samples and rectangular for two.
     All correction vectors have one entry per chirp sample and broadcast
     across traces. If velocity is supplied in m/s, range is ``velocity*delay/2``
     in metres: a two-way-delay conversion, not a geometry-derived distance.
@@ -486,6 +489,8 @@ def reconstruct_fast_time(
     if not np.all(channel.source_valid) or not np.all(np.isfinite(response)):
         raise ValueError("channel contains frequencies with an invalid source spectrum")
     count = channel.chirp.samples
+    if window is None:
+        window = "rectangular" if count == 2 else "blackman"
     weights = spectral_window(
         window,
         count,
